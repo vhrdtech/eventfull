@@ -255,8 +255,8 @@ commands! {
     SetLaneDigitsFrom(Track: TrackId, "track"; DigitsFrom: DigitsFrom, "from") => "lanes.digits_from", "Count lane digits over", "Counts a series lane's digits over its range's span, or at its larger bound.", None;
     /// Sets what a track's series lane writes at the cursor between two samples (TRK-2).
     SetLaneReadout(Track: TrackId, "track"; CursorReadout: CursorReadout, "readout") => "lanes.cursor_readout", "Lane cursor readout", "Writes the last sample, the line between the two, or both where the cursor lies between two samples.", None;
-    /// Sets how wide a track's series lane writes its numbers: natural, or fixed with figure spaces or zeros (TL-157).
-    SetLaneWidth(Track: TrackId, "track"; NumberWidth: NumberWidth, "width") => "lanes.number_width", "Lane number width", "Writes a series lane's numbers as wide as each needs, or as wide as its range's bound with figure spaces or zeros.", None;
+    /// Sets what fills the integer digits a track's series lane does not use: figure spaces or zeros (TL-157).
+    SetLaneWidth(Track: TrackId, "track"; NumberWidth: NumberWidth, "width") => "lanes.number_width", "Lane number width", "Fills the integer digits a series lane's number does not use with spaces or zeros.", None;
     /// Sets the colour of a track's lane: a palette entry or a colour of its own (TL-161).
     SetLaneColour(Track: TrackId, "track"; LaneColour: LaneColour, "colour") => "lanes.set_colour", "Set lane colour", "Draws a track's lane in a palette entry or in a colour of its own, over the hue the view picked.", None;
     /// Puts a track's lane back to the hue the view picks: its producer's hint, else its name's (TL-161).

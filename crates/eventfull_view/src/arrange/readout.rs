@@ -2,10 +2,12 @@
 //! priority to the bar's length; the view's width, which the bar's width button shows (TL-139).
 
 use eventfull_time::{AxisAnchor, ClockOrigin, FloatSecs, TickSpan};
+use exact_units::format::FIGURE_SPACE;
 
 use crate::exact::Grid;
-use crate::ruler::{delta, fmt_dur, fmt_wall_exact};
+use crate::ruler::fmt_wall_exact;
 use crate::state::ViewState;
+use crate::time_text::{WIDTH_DIGITS, duration_of};
 
 /// One field of the readout bar: a faint label and its value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,10 +61,13 @@ pub fn ranked_readout(view: &ViewState, extra: &[ReadoutField]) -> Vec<RankedFie
             ReadoutField::new("selection", format!("{} → {}", fmt_wall_exact(a, g, calendar), fmt_wall_exact(b, g, calendar))),
         );
         if let Some(units) = g.units(g.sub(b, a)) {
-            let (d, rate) = delta(units, g.per_s());
-            let value = match rate {
-                Some(r) => format!("{} · {r}", d.trim_start_matches("Δ ")),
-                None => d.trim_start_matches("Δ ").to_owned(),
+            let mut held = view.held_extent();
+            let length = held.length(units, g.per_s(), g.digits());
+            let value = match (held.rate(units, g.per_s()), held.rate_cells()) {
+                (Some(r), _) => format!("{length} · {r}"),
+                (None, 0) => length.to_string(),
+                // past a second the rate leaves its room, so the fields after it stay
+                (None, cells) => format!("{length}   {}", String::from(FIGURE_SPACE).repeat(cells)),
             };
             push(1, ReadoutField::new("Δ", value));
         }
@@ -120,14 +125,14 @@ pub fn fit_readout(fields: &[RankedField], room: f32, width: &dyn Fn(&ReadoutFie
     fields.into_iter().map(|f| f.field).collect()
 }
 
-/// The window's width on the reference clock's grid, "150 ms"; none on a clock without one.
+/// The window's width, "150.00 ms", its digits and unit in place while it zooms; none on a clock without a grid.
 pub fn view_width(view: &ViewState) -> Option<String> {
-    span_text(view, view.window().span())
+    Grid::of(view.clock()).map(|_| view.held_width().show(view.window().span(), WIDTH_DIGITS).to_string())
 }
 
 /// `span` on the reference clock's grid of `view`, "150 ms"; none on a clock without one.
 pub fn span_text(view: &ViewState, span: FloatSecs) -> Option<String> {
     let g = Grid::of(view.clock())?;
     let units = (span.get() * g.per_s() as f64).round();
-    (units.is_finite() && units > 0.0 && units < i128::MAX as f64).then(|| fmt_dur(units as i128, g.per_s()))
+    (units.is_finite() && units > 0.0 && units < i128::MAX as f64).then(|| duration_of(units as i128, g.per_s()).to_string())
 }

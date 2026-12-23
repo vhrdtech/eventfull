@@ -178,8 +178,8 @@ pub struct RowMut<'t> {
 
 impl RowMut<'_> {
     /// Gives the row's value the unit `unit`, drawn dimmer after it.
-    pub fn unit(self, unit: &str) -> Self {
-        let u = self.tooltip.texts.push(unit);
+    pub fn unit(self, unit: impl fmt::Display) -> Self {
+        let u = self.tooltip.texts.push_fmt(format_args!("{unit}"));
         if let Some(l) = self.tooltip.lines.last_mut() {
             l.unit = Some(u);
         }

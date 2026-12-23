@@ -8,6 +8,7 @@
 use eventfull_store::{Hole, HoleWhy, Missing};
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 
+use crate::amount::Size;
 use crate::axis::TimeAxis;
 use crate::exact::Grid;
 use crate::ruler::fmt_wall_exact;
@@ -134,7 +135,7 @@ pub fn card(mark: &HoleMark, clock: &Clock, states: bool) -> HoleCard {
         why_text(&h.why)
     }];
     if let HoleWhy::Evicted(e) = h.why {
-        lines.push(format!("Bound: {}", crate::overlay::bytes(e.bytes_max.get())));
+        lines.push(format!("Bound: {}", Size(e.bytes_max.get())));
         match (crate::comments::wall_text(e.first), crate::comments::wall_text(e.last)) {
             (Some(a), Some(b)) if a != b => lines.push(format!("Dropped from {a} to {b} UTC")),
             (Some(a), _) => lines.push(format!("Dropped at {a} UTC")),

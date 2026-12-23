@@ -4,11 +4,12 @@
 use eventfull_time::{Clock, ClockMap, FloatSecs, MapSegment};
 
 use super::{
-    Instant, LabelFit, LabelSpec, RULER_LEN_PX_MAX, Room, RulerLabel, RulerTick, Run, Rung, Scale, Slots, Steps, comb, fmt_off,
-    fmt_seconds, label_level, ladder, levels, place,
+    Instant, LabelFit, LabelSpec, RULER_LEN_PX_MAX, Room, RulerLabel, RulerTick, Run, Rung, Scale, Slots, Steps, comb, fmt_seconds,
+    label_level, ladder, levels, place,
 };
 use crate::axis::TimeAxis;
 use crate::exact::Grid;
+use crate::time_text::duration_of;
 
 /// A device comb's ticks are this share of the host's.
 pub const DEVICE_TICK_SCALE: f64 = 0.7;
@@ -196,7 +197,10 @@ fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], gd: &Grid) -> Vec<J
             continue;
         };
         if units != 0 {
-            out.push(Jump { along, text: format!("{} jump", fmt_off(units, per_s)) });
+            out.push(Jump {
+                along,
+                text: format!("{} jump", duration_of(units, per_s).distance()),
+            });
         }
     }
     out

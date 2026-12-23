@@ -146,7 +146,7 @@ fn each_kind_has_its_card() {
         first,
         [
             "The oldest data was dropped to stay within the memory bound.",
-            "Bound: 2.0 MB",
+            "Bound: 2 MB",
             "Dropped from 4 Dec 2026 14:03 to 4 Dec 2026 14:05 UTC",
         ],
         "{evicted:?}"

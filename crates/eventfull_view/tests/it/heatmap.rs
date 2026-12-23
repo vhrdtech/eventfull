@@ -202,7 +202,7 @@ fn the_frequency_ticks_sit_on_round_kilohertz() {
     let lane = layout(&run, &axis(run.clock(), 2.0, 0.1, 200.0));
     assert_eq!((lane.name.as_str(), lane.unit.as_str()), ("frequency", "Hz"));
     let texts: Vec<&str> = lane.ticks.iter().map(|t| t.text.as_str()).collect();
-    assert_eq!(texts, ["0 Hz", "20 kHz", "40 kHz", "60 kHz", "80 kHz"]);
+    assert_eq!(texts, ["0 kHz", "20 kHz", "40 kHz", "60 kHz", "80 kHz"]);
     assert!(lane.ticks.iter().map(|t| t.at).is_sorted(), "ticks rise across");
     let at_40k = lane.ticks.get(2).map(|t| t.at).expect("a tick");
     let want = (40_000.0 + bin_hz(1) / 2.0) / (bin_hz(SPECTRUM_BINS - 1) + bin_hz(1));
@@ -228,7 +228,7 @@ fn time_down_the_ticks_leave_room_for_their_texts() {
     let mut lane = HeatmapLane::default();
     heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
     let texts: Vec<&str> = lane.ticks.iter().map(|t| t.text.as_str()).collect();
-    assert_eq!(texts, ["0 Hz", "20 kHz", "40 kHz", "60 kHz", "80 kHz"]);
+    assert_eq!(texts, ["0 kHz", "20 kHz", "40 kHz", "60 kHz", "80 kHz"]);
     let gaps: Vec<f64> = lane.ticks.iter().zip(lane.ticks.iter().skip(1)).map(|(a, b)| (b.at - a.at) * 250.0).collect();
     assert!(gaps.iter().all(|g| *g >= 48.0), "{gaps:?}");
 }
@@ -250,6 +250,23 @@ fn the_pointer_reads_frequency_and_level() {
     assert!((level - -20.0).abs() < 2.0, "the chirp's level: {}", p.level);
     assert_eq!(lane.pointed(-1.0, across, ACROSS_PX, Orientation::Horizontal), None);
     assert_eq!(lane.pointed(10.0, ACROSS_PX, ACROSS_PX, Orientation::Horizontal), None);
+}
+
+/// TL-157: the coordinate and the level under the pointer are as wide in every row of a column, and the legend's two
+/// texts carry no spaces before them.
+#[test]
+fn the_pointer_moves_no_digit_from_row_to_row() {
+    let run = run();
+    let lane = layout(&run, &axis(run.clock(), 1.0, 0.5, 800.0));
+    let read = |y: u32| lane.pointed(400.5, f64::from(y) + 0.5, ACROSS_PX, Orientation::Horizontal);
+    let texts: Vec<_> = (0..ACROSS_PX as u32).filter_map(read).map(|p| (p.coordinate, p.level)).collect();
+    assert!(texts.len() > 100, "levels in most rows: {}", texts.len());
+    let width = |t: &(String, String)| (t.0.chars().count(), t.1.chars().count());
+    let first = texts.first().map(width).expect("a level");
+    let moved: Vec<_> = texts.iter().filter(|t| width(t) != first).collect();
+    assert!(moved.is_empty(), "{moved:?} beside {:?}", texts.first());
+    let (lo, hi) = lane.range_texts();
+    assert!(lo.starts_with('\u{2212}') && hi.starts_with('\u{2212}') && hi.ends_with(" dB"), "{lo:?} to {hi:?}");
 }
 
 /// A falling lane keeps its rows and reads its low end at the top (TL-270).

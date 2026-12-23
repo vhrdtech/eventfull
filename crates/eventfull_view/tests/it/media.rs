@@ -143,7 +143,7 @@ fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     let lines: Vec<(&str, &str)> = item.lines().collect();
     for want in [
         ("type", "IDR"),
-        ("size", "12.34"),
+        ("size", "~12.34"),
         ("pts", "0"),
         ("keyframe", "yes"),
         ("group", "from item 0"),

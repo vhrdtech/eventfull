@@ -21,7 +21,7 @@ use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 
 use crate::decode::{CellValue, Cells};
 use crate::series::{Digits, LaneDigits};
-use crate::time_text::{clock_time, duration};
+use crate::time_text::{clock_time, duration_on};
 use crate::{FIT_MARGIN_DEFAULT, Window};
 
 pub use read::{TableError, read_table};
@@ -440,12 +440,7 @@ impl EventTable {
 
     fn write_duration(&self, ticks: Option<i64>, out: &mut String) -> fmt::Result {
         let Some(t) = ticks else { return Ok(()) };
-        if t == 0 {
-            return out.write_str("0 s");
-        }
-        #[expect(clippy::cast_precision_loss, reason = "a duration shown")]
-        let s = t as f64 * self.per_tick;
-        write!(out, "{}", duration(FloatSecs::of(s)))
+        write!(out, "{}", duration_on(&self.clock, i128::from(t)))
     }
 
     fn write_field(&self, k: usize, r: usize, out: &mut String) -> fmt::Result {

@@ -426,6 +426,7 @@ fn ruler_input<'a>(row: &Row, clock: &'a eventfull_time::Clock, look: &Look, w: 
         looping: row.view.loop_span().is_some(),
         date: look.date,
         wall_zero: row.view.wall_zero(),
+        extent: row.view.held_extent(),
     }
 }
 

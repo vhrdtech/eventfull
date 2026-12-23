@@ -18,8 +18,9 @@ use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{ruler, series};
-use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
+use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle};
 use eventfull_view::series::{Channels, RangeRule, SeriesLaneInput, SeriesTrack, ValueAxisState, ValueScale, Wrap};
+use eventfull_view::time_text::duration_of;
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 /// The header cell, along a horizontal lane and above a vertical one.
@@ -402,10 +403,11 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         looping: false,
         date: DateStyle::default(),
         wall_zero: None,
+        extent: eventfull_view::HeldExtent::default(),
     };
     let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &tick_w));
     ruler::paint(p, rbody, theme, &rl);
-    let clock_name = format!("host · {}", fmt_dur((span_s * 1e9) as i128, 1_000_000_000));
+    let clock_name = format!("host · {}", duration_of((span_s * 1e9) as i128, 1_000_000_000));
     ruler::show_head(ui, p, rhead, theme, &rl, &clock_name, &mut rl.style.clone());
     p.rect_filled(head, 0.0, theme.colors.surface);
     p.text(head.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, panel.name, theme.label_font(), theme.colors.ink);

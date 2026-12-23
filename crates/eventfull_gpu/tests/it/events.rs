@@ -20,7 +20,8 @@ use eventfull_timeline::{events, ruler};
 use eventfull_view::events::{
     CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, LabelKind, count_texts,
 };
-use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
+use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle};
+use eventfull_view::time_text::duration_of;
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, Texts, TimeAxis, Viewport, Window};
 
 /// The CAN samples' flag bits by name.
@@ -155,10 +156,11 @@ pub(crate) fn compact_ruler(
         looping: false,
         date: DateStyle::default(),
         wall_zero: None,
+        extent: eventfull_view::HeldExtent::default(),
     };
     let rl = eventfull_view::ruler::layout(axis, &input, &LabelFit::new(o, &tick_w));
     ruler::paint(p, rbody, theme, &rl);
-    let clock_name = format!("host · {}", fmt_dur((span_s * 1e9) as i128, 1_000_000_000));
+    let clock_name = format!("host · {}", duration_of((span_s * 1e9) as i128, 1_000_000_000));
     ruler::show_head(ui, p, rhead, theme, &rl, &clock_name, &mut rl.style.clone());
 }
 

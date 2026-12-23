@@ -6,7 +6,8 @@ use egui::{Align2, Label, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2
 use eventfull_time::{Clock, FloatSecs, Rounding};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{cut, ruler};
-use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
+use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle};
+use eventfull_view::time_text::duration_of;
 use eventfull_view::{IdleMode, NO_SPANS, TimeAxis, ViewState, Viewport, WindowError};
 
 use super::ruler::view_orientation;
@@ -292,6 +293,7 @@ pub(super) fn ruler_band(
         looping: false,
         date: DateStyle::default(),
         wall_zero: view.wall_zero(),
+        extent: view.held_extent(),
     };
     let painter = ui.painter();
     let tick_w = ruler::tick_width(painter, theme);
@@ -299,7 +301,7 @@ pub(super) fn ruler_band(
     ruler::paint(painter, rbody, theme, &rl);
     #[expect(clippy::cast_possible_truncation, reason = "a window's span in nanoseconds")]
     let span_ns = (view.window().span().get() * 1e9) as i128;
-    let clock_name = format!("host · {}", fmt_dur(span_ns, 1_000_000_000));
+    let clock_name = format!("host · {}", duration_of(span_ns, 1_000_000_000));
     let across = match o {
         Orientation::Horizontal => rhead.height(),
         Orientation::Vertical => rhead.width(),

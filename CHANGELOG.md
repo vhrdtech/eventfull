@@ -40,6 +40,25 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Toolbar toggles, tools and the time selection stand on a neutral ground with a thin red edge (TL-321).
 - An open comment thread, tags, the histogram's picked range and the ruler's span are no longer red (TL-321).
 - vhrd_egui 0.80.0: the consumers follow it.
+### Changed
+
+- A lane's value at the cursor keeps its digits, sign and unit in place at every width (TL-157).
+- The lane menu's "Width" offers spaces or zeros in the unused digits; the natural width is gone (TL-157).
+- A lane changes its prefix up from 1 200 and down under 0.8, not at 1 000 (TL-45).
+- A value lane without a value at the cursor shows a dash with its unit, no longer "no data" (TRK-2).
+- A heat map writes its axis in one prefix and its pointed coordinate and level at one width (TL-157).
+- Thousands are grouped by a thin space (U+2009) in counts and values alike (TL-45).
+- **Breaking:** `LaneDigits::plain`, `exponent`, `decimals` and `series::value_text` are gone: `value_shown` writes the number (TL-45).
+- exact_units with `format::Field`, taken by the lockfile.
+- The selection's Δ, its rate, the view's width and a held sample's age keep digits and unit in place (TL-201).
+- The readout bar's Δ has every decimal of its clock's tick, the ruler's three, the rate two (TL-201).
+- Durations from a minute up read "3 min 20 s", no longer "3:20 min" (TL-201).
+- **Breaking:** `ruler::{fmt_dur, fmt_dur_exact, fmt_off, fmt_hz, delta}` are gone: `time_text::duration_of` writes them (TL-201).
+- **Breaking:** `RulerInput::extent` takes what the view holds of its Δ: `ViewState::held_extent()` (TL-201).
+- Sizes round to three digits, a card's with "~": "~12.3 kB", never "1000.0 kB" or rounded down (TL-324).
+- A drive's free space and a move's copied bytes keep the unit and width of the whole (TL-324).
+- **Breaking:** `card::Size`, `SizeValue` and `overlay::bytes` are gone: `amount::Size` writes sizes (TL-324).
+- `decode`'s `RowMut::unit` takes any `Display`; `Sheet`'s `measure` any `Into<String>` for the unit (TL-324).
 
 ## [0.129.1] - 2026-12-23
 
