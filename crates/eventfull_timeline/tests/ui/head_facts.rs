@@ -2,6 +2,7 @@
 //! the name's card where the lane is one line.
 
 use egui_kittest::kittest::Queryable;
+use eventfull_timeline::theme::Motion;
 use eventfull_timeline::widget::{HeadFact, HeadFacts};
 
 use crate::widget::{harness, settle};
@@ -52,10 +53,12 @@ fn a_hosts_facts_show_on_the_head_and_answer_the_pointer() {
     h.get_by_label(TEXT);
     h.get_by_label("overlap");
 
-    // taken back, the track's own show again
+    // taken back, the track's own show again, on the card under the resting pointer at its next update
     let t = h.state_mut().timeline.as_mut().expect("timeline");
     t.set_head_facts(track, None);
     assert!(t.head_facts(track).is_none());
-    h.run_steps(6);
-    assert!(h.query_by_label(TEXT).is_none());
+    h.run_steps((Motion::DEFAULT.card_update.as_secs_f64() * 60.0).ceil() as usize + 2);
+    let card = h.state().timeline.as_ref().and_then(|t| t.thing_popup());
+    assert!(card.is_some(), "the pointer still rests on the name");
+    assert!(h.query_by_label(TEXT).is_none(), "the host's words are gone");
 }
