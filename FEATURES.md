@@ -3722,6 +3722,19 @@ checked against the code on 3 Dec 2026.
     the names where none is at hand. A part whose place or size depends on the value says so.
   - A bundle is untrusted: nodes, depth, text, rows and layout steps have limits, and what was left out is said.
   - Where: `eventfull_view/src/inspect/type_tree/`. Tested: `tests/it/type_tree.rs`, sizes against written values.
+- ✅ **TL-358 known-types**
+  - A type a file only names is shown as the program knows it. The program gives `Decoders::set_known_types` the
+    definitions it embeds (`ww_api::snapshot_set!`) and its own name; eventfull names no crate of types.
+  - The file's own definition always leads, also a damaged one: its error is shown. The program's is taken for the very
+    crate version the file names, or where its wire version reads the file's. Else the page says both versions and shows
+    no fields.
+  - The inspector says where a definition came from, on both tabs of Type: "From this file." or "Known to Scopewright, not
+    in this file.". A type the file's definition leaves out by name is filled in from the program and said so.
+  - Every reader of definitions asks the same source: the fields of a lane, its card and table, the counts, the info
+    card, the settings of Made from, and a filter's field through its resolver. Nothing is decoded before it is asked for.
+  - A unit that a file written before AX-41 names by its symbol is found by it, for `exact_units` only.
+  - Where: `eventfull_view/src/known_types.rs`, `inspect/type_tree/`, `eventfull_timeline/src/inspector/type_section/`.
+    Tested: `eventfull_view/tests/it/known_types.rs`, `eventfull_timeline/tests/ui/inspector.rs`.
 - ✅ **TL-344 made-from**
   - How a track came to be, for the inspector (TL-328): the producers and tracks before and after it as a chain, its
     producer's settings by name, text and unit from the type the run saves (CORE-216), version and commit, what it read,

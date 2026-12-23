@@ -35,7 +35,7 @@ impl NumbersPage {
                 let mut rows = vec![row(one, element.to_string(), element_text(element))];
                 match &def.kind {
                     TrackKindOwned::Series(g) => rows.extend(series_rows(g, clock)),
-                    _ => rows.extend(around_rows(def, None)),
+                    _ => rows.extend(around_rows(def, None, false)),
                 }
                 rows.push(unit_row(unit.as_ref()));
                 if let TrackKindOwned::Series(g) = &def.kind {
@@ -61,7 +61,7 @@ impl NumbersPage {
             ItemsOwned::Unknown(_) => (("Unknown".to_owned(), "items of a kind this build does not know"), Vec::new()),
         };
         if !matches!(def.items, ItemsOwned::Numbers { .. }) {
-            rows.extend(around_rows(def, None));
+            rows.extend(around_rows(def, None, false));
         }
         Self { heading, table: Table::new([""; 3], None, rows) }
     }

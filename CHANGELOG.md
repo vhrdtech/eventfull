@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A type a file only names is shown as the program knows it; the inspector says where a definition came from (TL-358).
+- `known_types::KnownTypes` and `Decoders::set_known_types`: the definitions a program embeds, used after the file's (TL-358).
 - A double click on the overview strip fits all the data; a right click opens the width button's menu (TL-21).
 - `arrange::OverviewScale`: where the run and the window lie on an overview strip (TL-21).
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).
@@ -72,6 +74,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `SavedType::read` takes the program's `KnownTypes`; `FoundIn::Known` replaces `Build` and `LaterBuild` (TL-358).
 - Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
 - The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).

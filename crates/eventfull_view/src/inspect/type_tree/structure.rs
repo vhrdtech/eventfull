@@ -1,6 +1,6 @@
 //! The type as a tree: what each part is, its unit, size and place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eventfull_field::{StoredAt, named_prefix, named_unit, without_ratios};
@@ -32,6 +32,8 @@ pub struct TypeTree {
     pub item: Size,
     /// Whether a limit left something out: parts, docs or names.
     pub cut: bool,
+    /// Whether a part's definition is not in the type's own bundle but was found by the resolver.
+    pub filled: bool,
 }
 
 /// A type in its place in the tree.
@@ -169,7 +171,10 @@ impl At {
 }
 
 /// The type at `entry` of `bundle`, a prepared one.
-pub(super) fn tree(bundle: &ApiBundleOwned, entry: EntryNo, stored: Option<StoredAt>) -> TypeTree {
+///
+/// `stored` is the revision of the file's values where the bundle is a later one, and `named` the entries the bundle
+/// kept by name alone before the resolver.
+pub(super) fn tree(bundle: &ApiBundleOwned, entry: EntryNo, (stored, named): (Option<StoredAt>, BTreeSet<u32>)) -> TypeTree {
     let mut builder = Builder {
         bundle,
         layout: Layout::new(bundle, stored),
@@ -178,11 +183,13 @@ pub(super) fn tree(bundle: &ApiBundleOwned, entry: EntryNo, stored: Option<Store
         nodes_left: TREE_NODES_MAX,
         text_left: TREE_TEXT_BYTES_MAX,
         cut: false,
+        named,
+        filled: false,
     };
     let ty = TypeOwned::OutOfLine { type_idx: UNib32(entry.0) };
     let item = builder.layout.item_size(&ty);
     let root = builder.node(&ty, Some(At { base: 0, pos: Pos::default(), flagged: false }), 0);
-    TypeTree { root, item, cut: builder.cut }
+    TypeTree { root, item, cut: builder.cut, filled: builder.filled }
 }
 
 struct Builder<'a> {
@@ -195,6 +202,10 @@ struct Builder<'a> {
     nodes_left: u32,
     text_left: usize,
     cut: bool,
+    /// The entries the type's bundle kept by name alone.
+    named: BTreeSet<u32>,
+    /// Whether one of them is in the tree with its definition.
+    filled: bool,
 }
 
 impl Builder<'_> {
@@ -232,11 +243,13 @@ impl Builder<'_> {
             node.shape = Shape::NameOnly;
             return node;
         };
-        let (crate_idx, docs) = match def {
-            TypeOwned::Struct(def) => (def.crate_idx, &def.docs),
-            TypeOwned::Enum(def) => (def.crate_idx, &def.docs),
+        let (crate_idx, docs, generic) = match def {
+            TypeOwned::Struct(def) => (def.crate_idx, &def.docs, &def.instance_of),
+            TypeOwned::Enum(def) => (def.crate_idx, &def.docs, &def.instance_of),
             _ => return node,
         };
+        let generic = generic.as_ref().map(|of| of.type_idx.0);
+        self.filled |= self.named.contains(&no.0) || generic.is_some_and(|no| self.named.contains(&no));
         node.owner = self.owner(crate_idx);
         if self.inside.contains(&no) {
             node.shape = Shape::Recursive;

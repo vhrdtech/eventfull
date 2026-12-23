@@ -2191,13 +2191,17 @@ dependencies = [
  "shrink_wrap",
  "ve_dash",
  "ve_theme",
+ "ww_api",
+ "ww_snapshots",
  "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
 name = "eventfull_view"
 version = "0.130.0"
 dependencies = [
+ "anyhow",
  "eventfull_bursts",
  "eventfull_core",
  "eventfull_datagen",
@@ -2224,6 +2228,7 @@ dependencies = [
  "ww_numeric",
  "ww_quantity",
  "ww_self",
+ "ww_snapshots",
  "ww_tape",
  "ww_version",
 ]

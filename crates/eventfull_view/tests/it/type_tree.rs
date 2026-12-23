@@ -7,6 +7,7 @@ use eventfull_view::inspect::type_tree::{
     Bits, EntryNo, FieldAt, FoundIn, KEPT_TYPES_MAX, PartRole, Place, RECORD_ROWS_MAX, RECORD_TEXT_BYTES_MAX, Record, RecordField,
     RecordKind, SavedType, Shape, Size, TREE_DEPTH_MAX, TREE_NODES_MAX, TREE_TEXT_BYTES_MAX, TreeField, TypeError, TypeNode, TypeTree,
 };
+use eventfull_view::known_types::KnownTypes;
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
 use shrink_wrap::{ElementSize, UNib32};
@@ -144,7 +145,7 @@ fn in_project(bytes: Vec<u8>) -> BTreeMap<Vec<u8>, Arc<[u8]>> {
 
 /// The type `path` of a project holding a bundle of `types`.
 fn saved(path: &str, types: Vec<TypeOwned>, skipped: &[&str]) -> SavedType {
-    SavedType::read(&type_ref(path), &in_project(bundle(types, skipped))).expect("reads")
+    SavedType::read(&type_ref(path), &in_project(bundle(types, skipped)), &KnownTypes::default()).expect("reads")
 }
 
 fn tree(saved: &SavedType) -> TypeTree {
@@ -174,13 +175,13 @@ fn record_fields(record: &Record) -> &[RecordField] {
 }
 
 fn burst() -> SavedType {
-    SavedType::read(&eventfull_core::type_ref_owned("Burst"), &BTreeMap::new()).expect("eventfull's own")
+    SavedType::read(&eventfull_core::type_ref_owned("Burst"), &BTreeMap::new(), &KnownTypes::default()).expect("eventfull's own")
 }
 
 #[test]
 fn a_burst_has_units_and_places() {
     let burst = burst();
-    assert!(matches!(burst.found(), FoundIn::Build), "the project does not hold it");
+    assert!(matches!(burst.found(), FoundIn::Known(None)), "the project does not hold it");
     let tree = tree(&burst);
     assert_eq!(tree.root.name, "Burst");
     assert_eq!(
@@ -545,18 +546,22 @@ fn entry_at(wire: WireVersion) -> SavedType {
     let mut ty = eventfull_core::type_ref_owned("Entry");
     ty.bundle = HASH.to_vec();
     ty.wire = Some(wire);
-    SavedType::read(&ty, &BTreeMap::new()).expect("its wire line is read")
+    SavedType::read(&ty, &BTreeMap::new(), &KnownTypes::default()).expect("its wire line is read")
 }
 
 #[test]
 fn a_bundle_at_hand_gives_the_fields_of_a_type_kept_by_name() {
     let entry = entry_at(saved_wire());
     let wall = |tree: &TypeTree| fields(&tree.root).iter().find(|f| f.name == "wall").expect("wall").ty.clone();
-    let alone = wall(&tree(&entry));
+    let alone = tree(&entry);
+    assert!(!alone.filled, "nothing to fill it from");
+    let alone = wall(&alone);
     assert_eq!((alone.name.as_str(), &alone.shape), ("Tick", &Shape::NameOnly));
 
     let view = ww_self::snapshot::decode(eventfull_view::SOURCE_BUNDLE).expect("this crate's own");
-    let known = wall(&entry.structure(&|_krate| Some(&view)).expect("a tree"));
+    let known = entry.structure(&|_krate| Some(&view)).expect("a tree");
+    assert!(known.filled, "a part is from the other bundle");
+    let known = wall(&known);
     assert!(matches!(&known.shape, Shape::Struct { fields } if !fields.is_empty()), "{known:?}");
     assert_eq!(known.owner.as_ref().map(|o| o.krate.crate_id.as_str()), Some("eventfull_time"));
 }
@@ -574,7 +579,9 @@ fn a_field_newer_than_the_file_may_be_missing_from_it() {
 
 #[test]
 fn a_type_without_a_bundle_is_refused_by_name() {
-    let refused = |ty: &TypeRefOwned, bundles: BTreeMap<Vec<u8>, Arc<[u8]>>| SavedType::read(ty, &bundles).expect_err("refused");
+    let refused = |ty: &TypeRefOwned, bundles: BTreeMap<Vec<u8>, Arc<[u8]>>| {
+        SavedType::read(ty, &bundles, &KnownTypes::default()).expect_err("refused")
+    };
     assert!(matches!(refused(&type_ref("Item"), BTreeMap::new()), TypeError::NoBundle));
     assert!(matches!(refused(&type_ref("Item"), in_project(vec![1, 2, 3])), TypeError::Bundle(_)));
     let other = in_project(bundle(vec![TypeOwned::Struct(structure("Other", vec![]))], &[]));
@@ -586,18 +593,21 @@ fn an_earlier_builds_type_is_read_by_the_later_definition() {
     let mut earlier = eventfull_core::type_ref_owned("Burst");
     earlier.bundle = HASH.to_vec();
     earlier.wire = Some(saved_wire());
-    let saved = SavedType::read(&earlier, &BTreeMap::new()).expect("its wire line is read");
-    assert!(matches!(saved.found(), FoundIn::LaterBuild(_)));
+    let saved = SavedType::read(&earlier, &BTreeMap::new(), &KnownTypes::default()).expect("its wire line is read");
+    assert!(matches!(saved.found(), FoundIn::Known(Some(_))));
     assert!(fields(&tree(&saved).root).iter().all(|f| f.held));
     earlier.wire = None;
-    assert!(matches!(SavedType::read(&earlier, &BTreeMap::new()), Err(TypeError::NoBundle)));
+    assert!(matches!(
+        SavedType::read(&earlier, &BTreeMap::new(), &KnownTypes::default()),
+        Err(TypeError::Differs(_))
+    ));
 }
 
 #[test]
 fn a_bundle_in_the_project_says_its_size() {
     let bytes = bundle(vec![TypeOwned::Struct(structure("Item", vec![]))], &[]);
     let len = Bytes::new(bytes.len() as u64);
-    let saved = SavedType::read(&type_ref("Item"), &in_project(bytes)).expect("reads");
+    let saved = SavedType::read(&type_ref("Item"), &in_project(bytes), &KnownTypes::default()).expect("reads");
     assert_eq!(saved.found(), FoundIn::Project(len));
     assert_eq!(tree(&saved).item.bytes(), Some(Bytes::new(0)));
 }

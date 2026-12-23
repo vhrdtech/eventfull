@@ -11,8 +11,9 @@ use egui::Ui;
 use eventfull_core::RunId;
 use eventfull_view::group_digits;
 use eventfull_view::inspect::section::Section;
-use eventfull_view::inspect::type_tree::{SavedType, TypeError, TypeTree, no_resolve};
+use eventfull_view::inspect::type_tree::{FoundIn, SavedType, TypeError, TypeTree};
 use eventfull_view::inspect::words::unit_symbol;
+use eventfull_view::known_types::{Differs, KnownTypes};
 use ve_theme::segments::{Segment, Segments};
 use ww_tape::{ForeignOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
@@ -42,8 +43,10 @@ enum Tab {
 enum Read {
     /// The type and its tree.
     Found(Box<(SavedType, TypeTree)>),
-    /// The run keeps no definition of the type, nor does this build.
+    /// The run keeps no definition of the type, nor does the program.
     NoDefinition,
+    /// The run keeps no definition of the type, and the program knows its crate at other versions only.
+    Differs(Box<Differs>),
 }
 
 /// What a read was asked for: the run, the type, and whether the run held its definition then.
@@ -85,7 +88,7 @@ impl InspectorSection for TypeSection {
         let theme = cx.theme;
         let tabs = [
             (Tab::Structure, Segment::text("Structure", "Its fields with their units and texts")),
-            (Tab::Record, Segment::text("ww_self", "The definition as the file keeps it")),
+            (Tab::Record, Segment::text("ww_self", "The definition itself, entry by entry, as ww_self keeps it")),
         ];
         let picked = Segments::new("inspector-type-tabs")
             .choice(&self.tab, tabs)
@@ -128,8 +131,8 @@ impl InspectorSection for TypeSection {
             return None;
         };
         let key: Key = (cx.run, ty.clone(), described.bundles.contains_key(&ty.bundle));
-        let (asked, described) = (ty.clone(), std::sync::Arc::clone(described));
-        self.read.get(ui.ctx(), key, move || read(&asked, &described.bundles));
+        let (asked, described, known) = (ty.clone(), std::sync::Arc::clone(described), cx.known.clone());
+        self.read.get(ui.ctx(), key, move || read(&asked, &described.bundles, &known));
         let nth = self.read.taken();
         match self.read.reading() {
             Reading::Waiting => parts::quiet(ui, theme, "Reading the definition of the type."),
@@ -139,21 +142,28 @@ impl InspectorSection for TypeSection {
             }
             Reading::Ready(Read::NoDefinition) => {
                 parts::heading(ui, theme, last_name(&ty.path), &ty.krate.crate_id);
-                parts::quiet(ui, theme, "The project holds no definition of this type, only its name.");
+                parts::quiet(ui, theme, &nowhere_text(cx.known.host()));
+            }
+            Reading::Ready(Read::Differs(differs)) => {
+                parts::heading(ui, theme, last_name(&ty.path), &ty.krate.crate_id);
+                parts::quiet(ui, theme, &differs_text(differs));
             }
             Reading::Ready(Read::Found(found)) => {
                 let (saved, tree) = &**found;
                 if self.pages.as_ref().is_none_or(|p| p.of != nth) {
                     self.pages = Some(Pages {
                         of: nth,
-                        structure: StructurePage::new(tree.clone(), saved.found(), def),
+                        structure: StructurePage::new(tree.clone(), (saved.found(), cx.known.host()), def),
                         record: RecordPage::new(saved),
                     });
                 }
                 if let Some(pages) = &mut self.pages {
                     match self.tab {
                         Tab::Structure => structure_ui(ui, cx, &mut pages.structure),
-                        Tab::Record => pages.record.ui(ui, theme, saved),
+                        Tab::Record => {
+                            parts::say(ui, theme, &source_text(saved.found(), cx.known.host()));
+                            pages.record.ui(ui, theme, saved);
+                        }
                     }
                 }
             }
@@ -173,17 +183,45 @@ fn structure_ui(ui: &mut Ui, cx: &SectionCx<'_>, page: &mut StructurePage) {
     }
 }
 
-/// Reads the type `ty` names from `bundles`, off the UI's thread.
-fn read(ty: &TypeRefOwned, bundles: &std::collections::BTreeMap<Vec<u8>, std::sync::Arc<[u8]>>) -> Result<Read, String> {
+/// Where a definition was found, in words: `Known to Scopewright, not in this file.`
+fn source_text(found: FoundIn, host: &str) -> String {
+    match found {
+        FoundIn::Project(_) => "From this file.".to_owned(),
+        FoundIn::Known(None) => format!("Known to {host}, not in this file."),
+        FoundIn::Known(Some(_)) => format!("Known to {host}, not in this file: a later revision, which reads the items."),
+    }
+}
+
+/// What stands in place of a definition that neither the file nor `host` has.
+fn nowhere_text(host: &str) -> String {
+    format!("This file holds no definition of this type, only its name, and {host} does not know it.")
+}
+
+/// What stands in place of a definition the program knows at other versions only.
+fn differs_text(differs: &Differs) -> String {
+    let Differs { krate, file, host, known } = differs;
+    format!(
+        "This file holds no definition of this type, only its name. It names {krate} {file}; {host} knows {krate} {known}, \
+         whose definition may differ, so it is not shown."
+    )
+}
+
+/// Reads the type `ty` names from `bundles`, else from `known`, off the UI's thread.
+fn read(
+    ty: &TypeRefOwned,
+    bundles: &std::collections::BTreeMap<Vec<u8>, std::sync::Arc<[u8]>>,
+    known: &KnownTypes,
+) -> Result<Read, String> {
     let why = |e: TypeError| match std::error::Error::source(&e) {
         Some(source) => format!("{e}: {source}"),
         None => e.to_string(),
     };
-    let saved = match SavedType::read(ty, bundles) {
+    let saved = match SavedType::read(ty, bundles, known) {
         Err(TypeError::NoBundle) => return Ok(Read::NoDefinition),
+        Err(TypeError::Differs(differs)) => return Ok(Read::Differs(differs)),
         read => read.map_err(why)?,
     };
-    let tree = saved.structure(&no_resolve).map_err(why)?;
+    let tree = saved.structure(&|version| known.resolve(version)).map_err(why)?;
     Ok(Read::Found(Box::new((saved, tree))))
 }
 

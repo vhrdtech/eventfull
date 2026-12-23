@@ -94,8 +94,9 @@ pub fn named_types(def: &TrackDefOwned) -> impl Iterator<Item = &TypeRefOwned> {
     items.into_iter().chain(axes.iter().filter_map(|axis| axis.unit.as_ref()))
 }
 
-/// The types run `described` names whose definition its file does not hold, each once: of its tracks' items, their
-/// units and axes, and of its record's settings. Empty for a run whose file alone says what every type is.
+/// The types run `described` names whose definition its file does not hold, each once.
+///
+/// They are of its tracks' items, their units and axes, and of its record's settings. Empty for a run whose file alone says what every type is.
 ///
 /// Decodes each bundle named once: for a test of a writer, not for a frame.
 pub fn undefined_types(described: &Described) -> Vec<TypeRefOwned> {

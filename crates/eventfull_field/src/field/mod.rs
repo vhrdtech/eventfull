@@ -118,7 +118,8 @@ struct Typed {
 }
 
 impl Typed {
-    /// The type of the items of `def`, by a bundle of `bundles`, else by `known`, a bundle at hand and its hash.
+    /// The type of the items of `def`, by a bundle of `bundles`, else by `known`, a bundle at hand and its hash, else by
+    /// the bundle `resolve` has of the very crate version the track names.
     fn of(
         def: &TrackDefOwned,
         bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
@@ -129,15 +130,23 @@ impl Typed {
             return Err(FieldError::Untyped);
         };
         let exact = bundles.get(&ty.bundle).map(|b| &**b).or_else(|| (ty.bundle == known.0).then_some(known.1));
-        let mut bundle = ww_self::snapshot::decode(exact.unwrap_or(known.1)).map_err(|e| FieldError::Bundle(e.into()))?;
+        // a bundle without a wire version is its crate version's own; one with another reads the file's or does not
+        let is_own = |b: &ApiBundleOwned| ty.wire.is_none() || b.crate_wire(0) == ty.wire;
+        let resolved = if exact.is_some() { None } else { resolve(&ty.krate) };
+        let own = exact.is_some() || resolved.is_some_and(is_own);
+        let mut bundle = match resolved {
+            Some(bundle) => bundle.clone(),
+            None => ww_self::snapshot::decode(exact.unwrap_or(known.1)).map_err(|e| FieldError::Bundle(e.into()))?,
+        };
         // those left out are checked by the caller: only the item's own need them
         let _left = ww_self::inline::inline_skipped(&mut bundle, resolve);
         define_by_name(&mut bundle);
         // a field of a generic type (Fixed<Ratio, One, f32>) decodes once its uses are instantiated
         ww_self::generics::prepare(&mut bundle).map_err(|e| FieldError::Bundle(e.into()))?;
-        let (index, stored_at) = match exact {
-            Some(_) => (ww_self::inline::find_type(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?, None),
-            None => known_type(&bundle, ty).map(|(i, at)| (i, Some(at))).ok_or(FieldError::NoBundle)?,
+        let (index, stored_at) = if own {
+            (ww_self::inline::find_type(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?, None)
+        } else {
+            known_type(&bundle, ty).map(|(i, at)| (i, Some(at))).ok_or(FieldError::NoBundle)?
         };
         let root = TypeOwned::OutOfLine { type_idx: UNib32(index) };
         Ok(Self { bundle, root, stored_at })
