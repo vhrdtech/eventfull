@@ -7,6 +7,7 @@ use eventfull_store::describe::Described;
 use ww_self::ApiBundleOwned;
 
 use super::Decoders;
+use crate::known_types::KnownTypes;
 
 /// Bundles kept decoded; one more lets them all go. A project's runs name a few, one per API build.
 const KEPT_MAX: usize = 64;
@@ -23,8 +24,8 @@ struct Kept {
 
 impl RunBundles {
     /// The bundle of ApiHash `hash` that a run with definitions `described` carries; None where it carries none, or
-    /// one that does not decode.
-    pub(super) fn get(&self, described: &Described, hash: &[u8]) -> Option<Arc<ApiBundleOwned>> {
+    /// one that does not decode. The types it leaves out are taken from `known`.
+    pub(super) fn get(&self, described: &Described, hash: &[u8], known: &KnownTypes) -> Option<Arc<ApiBundleOwned>> {
         let bytes = described.bundles.get(hash)?;
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         // the hash is what the run says: another run may give other bytes under it
@@ -34,7 +35,7 @@ impl RunBundles {
         if kept.len() >= KEPT_MAX {
             kept.clear();
         }
-        let bundle = Decoders::decode_bundle(bytes).ok().map(Arc::new);
+        let bundle = Decoders::decode_with(bytes, known).ok().map(Arc::new);
         kept.insert(hash.to_vec(), Kept { bytes: Arc::clone(bytes), bundle: bundle.clone() });
         bundle
     }

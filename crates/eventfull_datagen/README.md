@@ -8,8 +8,9 @@ Seeded synthetic event workloads for tests, UI demos and benches:
 - sparse events
 - spans (back to back, with gaps, nested)
 - CAN traffic with ids, data, warnings and errors (`can`)
+- a type known only by its API bundle, and a later revision of it (`bundled`, `revised`)
 
-Every generator is deterministic for a given seed and has no dependencies.
+Every generator is deterministic for a given seed.
 
 ```rust
 let w = eventfull_datagen::bursty(100_000, 1);

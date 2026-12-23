@@ -164,6 +164,35 @@ fn begin_over(store: &Store, path: &Path, input: &Input, settings: &SettingsOwne
 }
 
 #[test]
+fn a_unit_passed_on_keeps_its_definition() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let mut options = RunOptions::deterministic();
+    eventfull_follow::carry_units(&mut options);
+    let mut w = store.begin_run(&record(), options).expect("input run");
+    let clock = w.add_clock(&clock()).expect("clock");
+    let element = ElementDesc::of(Element::I16);
+    let def = TrackDefOwned {
+        items: ww_tape::ItemsOwned::Numbers { element, unit: Some(eventfull_follow::db_unit()) },
+        ..series_def(clock, element, CHANNELS)
+    };
+    let series = w.add_series_track(&def, Tick(START), None, SeriesChain::Shared).expect("series");
+    let input = Input { id: w.id(), track: eventfull_store::describe::track_def_id(&def) };
+    drop(series);
+    w.close(CloseAs::Closed).expect("input closed");
+    let p = begin_over(&store, &path, &input, &SettingsOwned::channel(1)).expect("producer");
+    let run = p.run().id();
+    assert!(
+        matches!(&p.def().items, ww_tape::ItemsOwned::Numbers { unit: Some(_), .. }),
+        "the unit is passed on"
+    );
+    p.finish().expect("closed");
+    let undefined = eventfull_follow::undefined_types(&store.described(run).expect("the result"));
+    assert!(undefined.is_empty(), "the file holds no definition of {undefined:?}");
+}
+
+#[test]
 fn each_channel_is_copied_with_the_inputs_stretches_ticks_and_scales() {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("p.wwt");

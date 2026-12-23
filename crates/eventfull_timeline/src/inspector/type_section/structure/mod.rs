@@ -13,7 +13,7 @@ use eventfull_view::inspect::type_tree::{
 use eventfull_view::inspect::words::plain_words;
 use ww_tape::{Ends, TrackDefOwned, TrackKindOwned};
 
-use super::DASH;
+use super::{DASH, source_text};
 use crate::cut::{self, Cut};
 use crate::inspector::contents::{self, Count, CountAsk, Ink, Missing, values_ui};
 use crate::inspector::parts::{self, Cell, Look, Row, RowRole, Table, TableClick};
@@ -74,14 +74,14 @@ pub(super) struct StructurePage {
 
 impl StructurePage {
     /// The page of `tree`, found as `found` says, of the items of `def`.
-    pub(super) fn new(tree: TypeTree, found: FoundIn, def: &TrackDefOwned) -> Self {
+    pub(super) fn new(tree: TypeTree, (found, host): (FoundIn, &str), def: &TrackDefOwned) -> Self {
         Self {
             has_since: says_since(&tree.root),
             apart: apart_text(def),
+            around: Table::new([""; 3], None, around_rows(def, Some((found, host)), tree.filled)),
             tree,
             open: BTreeSet::new(),
             fields: None,
-            around: Table::new([""; 3], None, around_rows(def, Some(found))),
         }
     }
 
@@ -209,8 +209,9 @@ fn apart_text(def: &TrackDefOwned) -> &'static str {
     }
 }
 
-/// What a track keeps around the type of its items: how it keeps the items, and where the definition was `found`.
-pub(super) fn around_rows(def: &TrackDefOwned, found: Option<FoundIn>) -> Vec<Row> {
+/// What a track keeps around the type of its items: how it keeps the items, and where the definition was
+/// `found`, with the name of the program, and whether parts of it were `filled` in by the program.
+pub(super) fn around_rows(def: &TrackDefOwned, found: Option<(FoundIn, &str)>, filled: bool) -> Vec<Row> {
     let row = |name: &str, text: &str, size: String| {
         Row::plain([
             Cell::new(name, Look::Words),
@@ -228,16 +229,16 @@ pub(super) fn around_rows(def: &TrackDefOwned, found: Option<FoundIn>) -> Vec<Ro
         rows.push(row("Kind", kind, String::new()));
         rows.push(row("Flags", if e.flags { "kept with each item" } else { "none in this track" }, String::new()));
     }
-    if let Some(found) = found {
-        let (text, size) = match found {
-            FoundIn::Project(size) => {
-                let size = amount::Size(size.get()).to(3).to_string();
-                ("saved in the file with the names, texts and units above", size)
-            }
-            FoundIn::Build => ("not in the file: this build has the same one", String::new()),
-            FoundIn::LaterBuild(_) => ("not in the file: a later one this build has reads the items", String::new()),
+    if let Some((found, host)) = found {
+        let size = match found {
+            FoundIn::Project(size) => amount::Size(size.get()).to(3).to_string(),
+            FoundIn::Known(_) => String::new(),
         };
-        rows.push(row("Definition", text, size));
+        rows.push(row("Definition", &source_text(found, host), size));
+        if filled && matches!(found, FoundIn::Project(_)) {
+            let text = format!("Some types inside it are only named in this file. Their definitions are known to {host}.");
+            rows.push(row("Parts", &text, String::new()));
+        }
     }
     rows
 }

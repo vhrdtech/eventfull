@@ -112,6 +112,9 @@ fn each_cell_of_a_level_grid_is_the_level_of_the_power_grids_cell() {
         assert_eq!(g.scale, Magnitude::pow10(k), "a value is a step");
         let items = ww_tape::ItemsOwned::Numbers { element: ElementDesc::of(Element::I16), unit: Some(db_unit()) };
         assert_eq!(def.items, items, "levels in dB");
+        let written = RunReader::open(&path, run, ReadMode::Prefix).expect("the result read");
+        let undefined = eventfull_follow::undefined_types(written.chain_of(eventfull_store::describe::track_def_id(&def)).described());
+        assert!(undefined.is_empty(), "the file holds no definition of {undefined:?}");
         let (levels, _) = read_cells_of::<i16>(&path, &def, 64, Element::I16);
         assert_eq!(levels.len(), powers.len(), "{precision:?}: every cell once");
         for (at, p) in &powers {

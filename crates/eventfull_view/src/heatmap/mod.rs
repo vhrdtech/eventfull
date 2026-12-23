@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use eventfull_core::{RunId, TrackId, TrackNoteOwned};
+use eventfull_field::unit_symbol;
 use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, PieceSources, StoreError};
 use eventfull_time::{Clock, Tick};
 use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned};
@@ -550,16 +551,14 @@ pub(crate) fn axis_ends(axis: &FixedAxisOwned) -> [String; 2] {
     [first, last].map(|v| digits.tick_shown(v, u).to_string())
 }
 
-/// The unit of `axis`' coordinates by its path, an exact_units unit: "Hz"; empty for plain numbers.
+/// The symbol of the unit of `axis`' coordinates: "Hz"; empty for plain numbers.
 fn unit_of(axis: &FixedAxisOwned) -> String {
-    axis.unit
-        .as_ref()
-        .map_or_else(String::new, |u| u.path.rsplit("::").next().unwrap_or_default().to_owned())
+    axis.unit.as_ref().map_or_else(String::new, unit_symbol)
 }
 
-/// Whether grid `shape` holds levels in decibels: its items' unit is `dB`, as exact_units names it.
+/// Whether grid `shape` holds levels in decibels.
 pub(crate) fn holds_levels(shape: &GridShape) -> bool {
-    shape.unit.as_ref().is_some_and(|u| u.path.rsplit("::").next() == Some("dB"))
+    shape.unit.as_ref().is_some_and(|u| unit_symbol(u) == "dB")
 }
 
 /// Whether a grid holds counts: whole numbers from 0, a histogram's.

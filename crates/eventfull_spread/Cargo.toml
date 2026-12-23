@@ -27,6 +27,7 @@ ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 shrink_wrap = { workspace = true, features = ["std"] }

@@ -2,7 +2,6 @@
 
 use eventfull_core::RunRecordOwned;
 use eventfull_store::Described;
-use ww_self::signature::no_resolve;
 use ww_tape::{ItemsOwned, TypeRefOwned};
 use ww_version::WireVersion;
 
@@ -54,7 +53,8 @@ impl Settings {
         let Some(settings) = &record.settings else { return Self::None };
         let ty = &settings.ty;
         let name = type_name(ty);
-        let saved = match SavedType::read(ty, &described.bundles) {
+        let known = decoders.known_types();
+        let saved = match SavedType::read(ty, &described.bundles, known) {
             Ok(saved) => saved,
             Err(e) => {
                 let typed = !matches!(e, TypeError::NoBundle);
@@ -67,7 +67,7 @@ impl Settings {
             return Self::Unknown { name, why, typed: true };
         }
         // without its structure the values still read, their texts stay out
-        let tree = saved.structure(&no_resolve).ok();
+        let tree = saved.structure(&|version| known.resolve(version)).ok();
         let mut values = Tooltip::default();
         values.item(0);
         if !decoder.all_fields(&settings.value, 0, &mut values) {

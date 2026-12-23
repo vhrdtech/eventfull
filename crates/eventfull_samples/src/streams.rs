@@ -1,9 +1,10 @@
 //! Tracks of a WireWeaver API's streams that name no item type: the run's bundle and the track's path tell it.
 //!
 //! The API is the crate of [bundled] with streams at its root: `level` ([LEVEL]), plain `u16`s, and
-//! `ports`, an array of ports with a stream `msgs` ([MSGS]) of [Msg](crate::bundled::Msg) each.
+//! `ports`, an array of ports with a stream `msgs` ([MSGS]) of [Msg](eventfull_datagen::bundled::Msg) each.
 
 use eventfull_core::{ClockSpan, RunId, TickSpan, TrackId};
+use eventfull_datagen::{bundled, revised};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, RunOptions, Store};
 use eventfull_time::Tick;
@@ -13,7 +14,7 @@ use ww_numeric::{NumericAnyTypeOwned, NumericBaseType};
 use ww_self::{ApiItemKindOwned, ApiItemOwned, ApiLevelLocationOwned, ApiLevelOwned, Multiplicity, TypeOwned};
 use ww_tape::{Ends, EventsDef, ItemsOwned, TrackDefOwned, TrackKindOwned, WireVersion};
 
-use crate::{HOST, SampleError, bundled, ns_clock, record, revised};
+use crate::{HOST, SampleError, ns_clock, record};
 
 /// The path of the stream `level`.
 pub const LEVEL: [u32; 1] = [3];

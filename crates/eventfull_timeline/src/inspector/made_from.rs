@@ -78,8 +78,10 @@ impl InspectorSection for MadeFromSection {
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
         let theme = cx.theme;
         let (store, tracks, lane) = (Arc::clone(cx.store), Arc::clone(cx.tracks), cx.lane);
+        let mut decoders = Decoders::default();
+        decoders.set_known_types(cx.known.clone());
         let read = self.read.get(ui.ctx(), cx.stamp(ui.ctx()), move || {
-            let read = || MadeFrom::read(&store, (&tracks, lane), &Decoders::default());
+            let read = || MadeFrom::read(&store, (&tracks, lane), &decoders);
             read().map(Arc::new).map_err(|e| e.to_string())
         });
         parts::heading(ui, theme, "How this track came to be", "");

@@ -300,7 +300,7 @@ impl DescribeState {
     /// and the store's `note` about the run (a backfill run, a straightened one).
     ///
     /// A chain writes a bundle with the track or the typed item that names it. No track names the bundle of the record's
-    /// settings, so the settings are a typed item of the run too where `bundles` hold theirs.
+    /// settings or of what the application keeps in it, so each is a typed item of the run too where `bundles` hold its.
     pub fn new(
         record: &RunRecordOwned,
         run: RunId,
@@ -316,8 +316,8 @@ impl DescribeState {
             for (hash, bytes) in bundles {
                 s.push_def(&DescribeOwned::Bundle { hash: hash.clone(), bytes: bytes.clone() })?;
             }
-            if let Some(settings) = record.settings.as_ref().filter(|s| bundles.iter().any(|(hash, _)| *hash == s.ty.bundle)) {
-                s.push_typed(settings)?;
+            for item in own_items(record).filter(|i| bundles.iter().any(|(hash, _)| *hash == i.ty.bundle)) {
+                s.push_typed(item)?;
             }
         }
         if let Some(note) = note {
@@ -396,8 +396,8 @@ impl DescribeState {
             s.origin_revisions.insert(*track, d.origin_revisions.get(track).copied().unwrap_or(0));
             s.add_track_origin(*track, rows)?;
         }
-        // of other crates' items only its own settings: those of the project's other runs are theirs to put
-        for item in d.items.iter().filter(|i| is_of_eventfull(i) || record.settings.as_ref() == Some(*i)) {
+        // of other crates' items only its own record's: those of the project's other runs are theirs to put
+        for item in d.items.iter().filter(|i| is_of_eventfull(i) || own_items(record).any(|own| own == *i)) {
             s.push_typed(item)?;
         }
         Ok(Resumed { describe: s, tracks: added, clocks, maps, held_maps })
@@ -488,6 +488,16 @@ impl DescribeState {
         self.push_def(&DescribeOwned::Clock(clock_to_tape(number, c)))?;
         self.clocks.0.insert(c.key(), number);
         Ok(number)
+    }
+
+    /// Add API bundle `bytes` of hash `hash`; the definition as held, or None where the run has one of that hash.
+    pub(crate) fn add_bundle(&mut self, hash: &[u8], bytes: &[u8]) -> Result<Option<&[u8]>, StoreError> {
+        let named = |def: &[u8]| matches!(ww_tape::Describe::from_ww_bytes(def), Ok(ww_tape::Describe::Bundle { hash: held, .. }) if *held == *hash);
+        if self.bundle_defs().any(named) {
+            return Ok(None);
+        }
+        self.push_def(&DescribeOwned::Bundle { hash: hash.to_vec(), bytes: bytes.to_vec() })?;
+        Ok(self.defs.last().map(Vec::as_slice))
     }
 
     /// Add a map between two clocks added before; the map as held, on the run's clock numbers.
@@ -735,6 +745,11 @@ fn check_alone(bytes: &[u8]) -> Result<(), StoreError> {
         }
         _ => Ok(()),
     }
+}
+
+/// The typed items of other crates that `record` holds: its settings and what the application keeps with the run.
+fn own_items(record: &RunRecordOwned) -> impl Iterator<Item = &TypedItemOwned> {
+    record.settings.iter().chain(&record.application)
 }
 
 /// The encoded typed item of `declared`, which a chain puts at its close ([Chain::declare](crate::chain::Chain::declare)).
@@ -1439,6 +1454,10 @@ mod tests {
         assert_eq!(settings_put(&state(Some(&bundles[..]))), [settings(1, 5)]);
         assert_eq!(settings_put(&state(Some(&[]))), [], "no bundle of theirs given");
         assert_eq!(settings_put(&state(None)), [], "no bundles embedded");
+
+        let kept = eventfull_core::RunRecordOwned { application: Some(settings(1, 7)), ..record.clone() };
+        let kept = DescribeState::new(&kept, A, Some(&bundles[..]), None).expect("a state");
+        assert_eq!(settings_put(&kept), [settings(1, 5), settings(1, 7)], "what the application keeps too");
 
         let mut file = Described::of(TrackOwner::Of(A.to_tape()));
         file.items = vec![settings(2, 6), settings(1, 5)];

@@ -12,6 +12,7 @@ use eventfull_spread::Wake;
 use eventfull_store::{CloseAs, MemoryBound, SeriesChain, Store, StoreOptions};
 use eventfull_time::Tick;
 use eventfull_view::inspect::contents::{FieldShown, Subject};
+use eventfull_view::known_types::KnownTypes;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -120,7 +121,7 @@ fn grid_of(store: &Store, extents: &[(&str, u32)], value: impl Fn(usize) -> f32)
 }
 
 fn subject(store: &Store, (run, track): (RunId, TrackId)) -> Subject {
-    subject_of(&store.described(run).expect("described"), track).expect("it has figures")
+    subject_of(&store.described(run).expect("described"), track, &KnownTypes::default()).expect("it has figures")
 }
 
 /// Counts `of`, and tells of each report.
@@ -130,7 +131,7 @@ fn count(store: &Arc<Store>, of: (RunId, TrackId)) -> (Count, Receiver<()>) {
         // the test may be over before the count
         tell.send(()).ok();
     });
-    (Count::start(store, of, subject(store, of), wake), woken)
+    (Count::start(store, of, (subject(store, of), &KnownTypes::default()), wake), woken)
 }
 
 /// Counts a series long enough for a report midway, and holds the thread at each report until the test sends.
@@ -144,7 +145,7 @@ fn held_midway(store: &Arc<Store>) -> (Count, Receiver<()>, Sender<()>) {
         tell.send(()).ok();
         gate.lock().expect("one thread").recv().ok();
     });
-    let count = Count::start(store, of, subject(store, of), wake);
+    let count = Count::start(store, of, (subject(store, of), &KnownTypes::default()), wake);
     woken.recv().expect("a first report");
     (count, woken, go)
 }
@@ -289,7 +290,7 @@ fn a_track_a_live_run_adds_later_is_looked_for_again() {
     let s = w.add_series_track(&d, Tick(0), None, SeriesChain::Shared).expect("a series");
     let after = store.described(input.id).expect("described");
     let track = eventfull_store::describe::track_def_id(&d);
-    assert!(subject_of(&before, track).is_err() && subject_of(&after, track).is_ok());
+    assert!(subject_of(&before, track, &KnownTypes::default()).is_err() && subject_of(&after, track, &KnownTypes::default()).is_ok());
     assert_ne!(defined(&before), defined(&after), "a series brings no bundle, yet its definition is new");
     drop((s, e, w));
 }
@@ -391,7 +392,7 @@ fn a_count_that_breaks_off_says_why() {
     let mut other = series_def(Element::I16, Vec::new());
     other.key = TrackKey(0xcc);
     let missing = eventfull_store::describe::track_def_id(&other);
-    let mut h = show(Count::start(&store, (of.0, missing), subject(&store, of), wake));
+    let mut h = show(Count::start(&store, (of.0, missing), (subject(&store, of), &KnownTypes::default()), wake));
     until(&mut h, &woken, |h| has(h, "The count broke off: "));
     assert!(h.query_by_label("Count again").is_some());
 }

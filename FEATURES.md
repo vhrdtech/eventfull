@@ -1210,7 +1210,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/wire.rs`; `eventfull_field/src/known.rs`, `stream.rs`, `field/mod.rs`; `eventfull_view/src/decode/lacking/mod.rs`;
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
-    two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
+    two revisions of one crate in `eventfull_datagen/src/bundled.rs`, `revised.rs`.
 - ✅ **CORE-212 open-past-history**
   - A compact keeps, of the puts of a slot of the project's state, each piece's newest: a run removed cost an open some 18
     puts for good. A file compacted by an earlier version gets this at its next compact.
@@ -1288,6 +1288,15 @@ checked against the code on 3 Dec 2026.
     and changes no byte; `StoreError::is_damaged_end` tells the caller to begin another project.
   - Where: `eventfull_store/src/project/pieces.rs`, `read/mod.rs` (`piece_found`).
   - Tested: `eventfull_store/tests/it/piece_files.rs`, `run_file.rs`.
+- ✅ **CORE-221 add-bundle**
+  - `RunWriter::add_bundle` gives an open run the definitions of types it did not know at its start, such as those of a
+    device found while it is written. Readers in the process have them at once; the run's file and that of its late items
+    hold them. A bundle of a hash held changes nothing.
+  - What the application keeps with a run (`RunRecord::application`) keeps its bundle in the file, as the settings do.
+  - A stored name without a module finds the only type of that name (`eventfull_field::find_stored`): a crate names a
+    type it exports again at its root so. A name of two modules finds none.
+  - Where: `eventfull_store/src/write.rs`, `describe.rs`, `project/run.rs`; `eventfull_field/src/known.rs`.
+  - Tested: `eventfull_store/tests/it/project.rs`; unit tests of `known.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -3748,6 +3757,19 @@ checked against the code on 3 Dec 2026.
     the names where none is at hand. A part whose place or size depends on the value says so.
   - A bundle is untrusted: nodes, depth, text, rows and layout steps have limits, and what was left out is said.
   - Where: `eventfull_view/src/inspect/type_tree/`. Tested: `tests/it/type_tree.rs`, sizes against written values.
+- ✅ **TL-358 known-types**
+  - A type a file only names is shown as the program knows it. The program gives `Decoders::set_known_types` the
+    definitions it embeds (`ww_api::snapshot_set!`) and its own name; eventfull names no crate of types.
+  - The file's own definition always leads, also a damaged one: its error is shown. The program's is taken for the very
+    crate version the file names, or where its wire version reads the file's. Else the page says both versions and shows
+    no fields.
+  - The inspector says where a definition came from, on both tabs of Type: "From this file." or "Known to Scopewright, not
+    in this file.". A type the file's definition leaves out by name is filled in from the program and said so.
+  - Every reader of definitions asks the same source: the fields of a lane, its card and table, the counts, the info
+    card, the settings of Made from, and a filter's field through its resolver. Nothing is decoded before it is asked for.
+  - A unit that a file written before AX-41 names by its symbol is found by it, for `exact_units` only.
+  - Where: `eventfull_view/src/known_types.rs`, `inspect/type_tree/`, `eventfull_timeline/src/inspector/type_section/`.
+    Tested: `eventfull_view/tests/it/known_types.rs`, `eventfull_timeline/tests/ui/inspector.rs`.
 - ✅ **TL-344 made-from**
   - How a track came to be, for the inspector (TL-328): the producers and tracks before and after it as a chain, its
     producer's settings by name, text and unit from the type the run saves (CORE-216), version and commit, what it read,
@@ -4548,6 +4570,15 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_store/src/read/numbers.rs`; `eventfull_follow/src/values.rs`, `input.rs` (`SeriesInput`).
   - Tested: `eventfull_follow/tests/it/` (every element, bits refused), `eventfull_spectrogram` and `eventfull_bursts`,
     `eventfull_view/tests/it/xy.rs`.
+- ✅ **AX-41 runs-define-their-types**
+  - A run holds the definition of every type its tracks name, so its file alone says what they are. The spectrogram names
+    hertz and decibels by their types (`units::Hertz`, `units::Decibel`) and gives its run the bundle that defines them;
+    it named them by symbol, without one. The series operator and the filter pass on what their input's run holds.
+  - `eventfull_follow` has the units (`hz_unit`, `db_unit`, `carry_units`), the passing on (`carry`) and
+    `undefined_types`, which lists what a run names and does not define: for the test of a writer.
+  - `eventfull_field::unit_symbol` gives the symbol of a unit by its type, and of an earlier file's by its name.
+  - Where: `eventfull_follow/src/definitions.rs`; `eventfull_field/src/units.rs`.
+  - Tested: `eventfull_spectrogram/tests/it/levels.rs`, `eventfull_series_op/tests/it/main.rs`; a unit test of the symbols.
 - ✅ **AX-37 track-spread**
   - The numbers of a whole track counted: fields of an events track by path, the values of a series' samples, or a
     grid's cells. `Spread` gives least, most, mean, any quantile (the middle, 95 %), and bins on a linear or a log

@@ -64,6 +64,7 @@ impl Producer {
             Op::Channel(_) => {}
             Op::Unknown(_) => return Err(Error::Settings(crate::SettingsError::Op)),
         }
+        eventfull_follow::carry(&source.def, &reader.described().bundles, &mut options);
         let range = settings.span.map(|span| ClockSpan { clock: source.clock.key(), span });
         let krate = eventfull_follow::producer_crate!(crate, eventfull_follow::COMMIT);
         let record =

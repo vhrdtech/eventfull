@@ -1,10 +1,10 @@
 //! The result's grid track: time steps of power over one fixed axis, frequency in hertz.
 
+use eventfull_follow::{db_unit, hz_unit};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
 use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned, GridDefOwned, TrackDefOwned, TrackKindOwned};
 use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
-use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::Error;
 use crate::settings::Settings;
@@ -18,26 +18,6 @@ pub const AXIS: &str = "frequency";
 
 /// Most decimal places of the axis' scale: picohertz.
 const SCALE_DIGITS_MAX: u32 = 12;
-
-/// The type of the axis' coordinates: hertz, by its path `Hz`.
-pub fn hz_unit() -> ww_tape::TypeRefOwned {
-    ww_tape::TypeRefOwned {
-        bundle: Vec::new(),
-        krate: FullVersionOwned::new("exact_units".into(), VersionOwned::new(0, 1, 0)),
-        path: "Hz".into(),
-        wire: None,
-    }
-}
-
-/// The type of a level form's values: decibels, by their symbol `dB`.
-pub fn db_unit() -> ww_tape::TypeRefOwned {
-    ww_tape::TypeRefOwned {
-        bundle: Vec::new(),
-        krate: FullVersionOwned::new("exact_units".into(), VersionOwned::new(0, 1, 0)),
-        path: "dB".into(),
-        wire: None,
-    }
-}
 
 /// Power `power` as a level form holds it: `10·log10(power)` in steps of `10^exponent` dB.
 ///

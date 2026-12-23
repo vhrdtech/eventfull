@@ -7,7 +7,7 @@ use eventfull_follow::{Cause, EventsInput, EventsProducer, Progress};
 use eventfull_store::{ChainReader, CloseAs, EventsWriter, PieceSources, RunClosed, RunOptions, Store, StoreWriter};
 use eventfull_time::{Clock, Tick};
 use ww_self::signature::Resolve;
-use ww_tape::{ItemsOwned, TrackDefOwned};
+use ww_tape::TrackDefOwned;
 
 use crate::Error;
 use crate::settings::SettingsOwned;
@@ -73,12 +73,7 @@ impl EventsProducer for Producer {
         let EventsInput { def: input_def, clock, .. } = EventsInput::of(reader, input).map_err(Error::Input)?;
         let bundles = &reader.described().bundles;
         let field = Field::new(&input_def, bundles, &settings.filter.field, resolve).map_err(Error::Field)?;
-        if let ItemsOwned::ShrinkWrap(t) = &input_def.items
-            && let Some(bytes) = bundles.get(&t.bundle)
-            && options.bundles.iter().all(|(hash, _)| *hash != t.bundle)
-        {
-            options.bundles.push((t.bundle.clone(), bytes.to_vec()));
-        }
+        eventfull_follow::carry(&input_def, bundles, &mut options);
         let range = settings.span.map(|span| ClockSpan { clock: clock.key(), span });
         let krate = eventfull_follow::producer_crate!(crate, eventfull_follow::COMMIT);
         let record =

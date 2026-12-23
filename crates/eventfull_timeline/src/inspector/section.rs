@@ -11,6 +11,7 @@ use eventfull_store::{Described, LaneTrack, Store, TrackFacts, Tracks};
 use eventfull_time::{ClockKey, Tick};
 use eventfull_view::colour::LaneHue;
 use eventfull_view::inspect::section::Section;
+use eventfull_view::known_types::KnownTypes;
 use ww_tape::TrackDefOwned;
 
 use super::contents::Tally;
@@ -77,6 +78,8 @@ pub(crate) struct SectionCx<'a> {
     pub(crate) hue: Option<LaneHue>,
     /// The host's notes on the tracks.
     pub(crate) notes: Option<&'a LaneNotes>,
+    /// The definitions the program holds, for the types a run only names.
+    pub(crate) known: &'a KnownTypes,
     /// The definitions of [`Self::run`], read once by the window.
     pub(crate) described: Reading<'a, Arc<Described>>,
     /// The count of the track, which a page that shows its values asks for each frame it is drawn.
