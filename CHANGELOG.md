@@ -62,6 +62,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A derived run names the producer's commit in builds that take the crates by git (CORE-216).
 - `ProducerCrate` and `COMMIT` in `eventfull_follow`: a producer's crate as its runs name it (CORE-216).
 - The settings of the producers are on wire `w1.0`, their snapshots checked by `just lint` (CORE-216).
+- `ChainReader::layout_spans` and `fold_layout`: each block's owner, kind, place, bytes per column and codec, no payload read (CORE-217).
 
 ### Changed
 

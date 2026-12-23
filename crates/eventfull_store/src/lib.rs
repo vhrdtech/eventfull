@@ -111,6 +111,10 @@ pub use read::{
     RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
 };
 pub use read::{
+    BytePlace, ColumnBytes, LAYOUT_BUCKETS_MAX, LAYOUT_SPANS_MAX, LayoutBucket, LayoutFold, LayoutPart, LayoutSpan, LayoutSpans, SpanKind,
+    SpanOwner, SpanTicks,
+};
+pub use read::{
     CONTEXT, ChainReader, ChunkChecks, ChunkRef, ColumnStats, ContextAt, Damage, DamagedChunk, EventCount, EventItem, EventReads,
     EventSummary, GROUP_SHIFT_MAX, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT,
     PieceAt, Placed, RELATION_SCAN_CHUNKS_MAX, ReadMode, ReaderWork, Refreshed, Related, Relations, Residency, ResidencyColumn,
