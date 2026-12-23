@@ -19,7 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).
 - A line under the last lane lists the hidden tracks and shows them again; hiding one offers Undo (TL-339).
 - `IconRenderers::fit` and `Decoders::icons_fit`: whether an icon says anything of a track's values (TL-341).
-- Phosphor tubes P1, P3, P4, P7, P11, P31 and P39 on the XY view, each with its light and decay (TL-355).
+- The XY view's light in the colours and decay times of the phosphors P1, P3, P4, P7, P11, P31, P39 (TL-355).
 - Grids under an XY view's path: lines, dots, scope graticule, polar and constellation, each with a strength (TL-355).
 - `XyView::set_units`, `set_controls` and `screen_theme`; `XyDef` keeps tube and grid, layouts are `w5.32` (TL-355).
 - Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).

@@ -56,12 +56,12 @@ const fn light(glow: [u8; 3], hot: [u8; 3]) -> TubeLight {
     TubeLight { glow, hot }
 }
 
-/// A tube of one layer whose light falls to a tenth in `ms` milliseconds.
-const fn tube(name: &'static str, used_in: &'static str, ms: u64, light: TubeLight) -> Facts {
+/// A tube of one layer whose light falls to a tenth in `persistence`.
+const fn tube(name: &'static str, used_in: &'static str, persistence: Nanos<u64>, light: TubeLight) -> Facts {
     Facts {
         name,
         used_in,
-        persistence: Some(Nanos::new(ms * 1_000_000)),
+        persistence: Some(persistence),
         light: Some(light),
         flash: None,
         brightness: 1.0,
@@ -93,17 +93,27 @@ impl XyTube {
             Self::P1 => tube(
                 "P1",
                 "Yellowish green, medium: general purpose oscilloscopes and radar",
-                20,
+                Nanos::new(20_000_000),
                 light([0x5c, 0xff, 0x3a], [0xe8, 0xff, 0xde]),
             ),
-            Self::P3 => tube("P3", "Amber, medium: early radar screens", 13, light([0xff, 0xb0, 0x00], [0xff, 0xf2, 0xd0])),
-            Self::P4 => tube("P4", "White, medium: black and white television", 30, light([0xc4, 0xd6, 0xff], [0xff, 0xff, 0xff])),
+            Self::P3 => tube(
+                "P3",
+                "Amber, medium: early radar screens",
+                Nanos::new(13_000_000),
+                light([0xff, 0xb0, 0x00], [0xff, 0xf2, 0xd0]),
+            ),
+            Self::P4 => tube(
+                "P4",
+                "White, medium: black and white television",
+                Nanos::new(30_000_000),
+                light([0xc4, 0xd6, 0xff], [0xff, 0xff, 0xff]),
+            ),
             Self::P7 => Facts {
                 flash: Some(light([0x6f, 0x8c, 0xff], [0xea, 0xf0, 0xff])),
                 ..tube(
                     "P7",
                     "A blue flash, then a long yellow-green afterglow: radar and slow oscilloscope traces",
-                    3000,
+                    Nanos::new(3_000_000_000),
                     light([0xc8, 0xf0, 0x3c], [0xfb, 0xff, 0xd8]),
                 )
             },
@@ -112,7 +122,7 @@ impl XyTube {
                 ..tube(
                     "P11",
                     "Blue, short: photographing oscilloscope traces",
-                    2,
+                    Nanos::new(2_000_000),
                     light([0x3f, 0x7d, 0xff], [0xe2, 0xec, 0xff]),
                 )
             },
@@ -121,14 +131,14 @@ impl XyTube {
                 ..tube(
                     "P31",
                     "Green, bright and short: later general purpose oscilloscopes",
-                    1,
+                    Nanos::new(1_000_000),
                     light([0x2e, 0xff, 0xb0], [0xe0, 0xff, 0xf4]),
                 )
             },
             Self::P39 => tube(
                 "P39",
                 "Green, very long: display terminals and slow radar",
-                1000,
+                Nanos::new(1_000_000_000),
                 light([0x3d, 0xf2, 0x5a], [0xe2, 0xff, 0xe6]),
             ),
         }
