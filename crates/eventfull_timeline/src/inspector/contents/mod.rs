@@ -16,7 +16,7 @@ mod tests;
 use std::time::Duration;
 
 use egui::{Align, Layout, Sense, Ui, WidgetInfo, WidgetType, vec2};
-use eventfull_view::inspect::contents::{Figure, Step};
+use eventfull_view::inspect::contents::{Figure, ProgressShown, Step};
 use eventfull_view::inspect::section::Section;
 use ve_theme::segments::{Segment, Segments};
 
@@ -94,9 +94,13 @@ fn page(ui: &mut Ui, ink: Ink<'_>, count: &mut Count, view: &mut PageView) -> Op
     match &figures.figure {
         Some(Figure::Events(f)) => events::page(ui, ink, f),
         Some(Figure::Series(f)) => series::page(ui, ink, f, &mut view.lane),
-        Some(Figure::Grid(f)) => grid::page(ui, ink, (f, count.laid()), &mut view.pictures),
+        Some(Figure::Grid(f)) => {
+            if let Some(report) = count.report() {
+                grid::page(ui, ink, (f, report), &mut view.pictures);
+            }
+        }
         None => {
-            if let Some(text) = nothing(&figures.progress.step) {
+            if let Some(text) = nothing(&figures.progress) {
                 draw::caption(ui, ink.theme, text.to_owned());
             }
         }
@@ -119,9 +123,13 @@ pub(super) fn take(ui: &Ui, theme: &Theme, count: &mut Count) {
     }
 }
 
-/// What stands in place of figures at `step` of a count that found nothing.
-fn nothing(step: &Step) -> Option<&'static str> {
-    match step {
+/// What stands in place of the figures of a count that found nothing to draw.
+fn nothing(progress: &ProgressShown) -> Option<&'static str> {
+    // what is held without a number: the foot of the page says what became of it
+    let is_empty = progress.text.is_empty();
+    match progress.step {
+        Step::Done if !is_empty => Some("The track holds no number to draw."),
+        Step::Following if !is_empty => Some("Nothing written so far holds a number to draw."),
         Step::Done => Some("The track is empty: there is nothing to draw."),
         Step::Following => Some("Nothing is written yet; the figures come with the first data."),
         // the progress above says it
@@ -158,11 +166,13 @@ pub(super) fn progress(ui: &mut Ui, theme: &Theme, count: &Count) -> Option<Coun
         if shown.step == Step::Counting {
             bar(ui, theme, shown.share as f32);
         }
+        // before the words, whose width changes with each report: the button stays under the pointer
+        let look = theme.segment_look();
+        let picked = Segments::new("inspector-contents-count").actions([action]).look(look).show(ui).picked;
         if !says.is_empty() {
             draw::caption(ui, theme, says);
         }
-        let look = theme.segment_look();
-        Segments::new("inspector-contents-count").actions([action]).look(look).show(ui).picked
+        picked
     });
     if row.inner == Some(CountAsk::Cancel) {
         count.cancel();

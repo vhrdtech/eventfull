@@ -2,6 +2,7 @@
 
 #![expect(clippy::indexing_slicing, reason = "the tests index what they wrote")]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
@@ -61,11 +62,22 @@ fn id_of(def: &TrackDefOwned) -> TrackId {
 }
 
 /// What the track is laid out as when `wanted` holds of its count.
-fn laid_out_when(store: &Arc<Store>, (run, track): (RunId, TrackId), wanted: impl Fn(&Report) -> bool) -> Figures {
+fn laid_out_when(store: &Arc<Store>, of: (RunId, TrackId), wanted: impl Fn(&Report) -> bool) -> Figures {
+    let described = store.described(of.0).expect("described");
+    laid_out_by(store, of, &described.bundles, wanted)
+}
+
+/// [laid_out_when] with the types of `bundles` alone.
+fn laid_out_by(
+    store: &Arc<Store>,
+    (run, track): (RunId, TrackId),
+    bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
+    wanted: impl Fn(&Report) -> bool,
+) -> Figures {
     let described = store.described(run).expect("described");
     let def = described.track_by_id(track).expect("the track");
     let clock = &described.clocks[&def.clock.get()];
-    let subject = Subject::of(def, clock, &described.bundles, &no_resolve).expect("it has figures");
+    let subject = Subject::of(def, clock, bundles, &no_resolve).expect("it has figures");
     let (woken, reports) = channel();
     let target = Target { run, track, what: subject.what().clone() };
     let wake = Arc::new(move || {
@@ -183,6 +195,23 @@ fn a_types_fields_name_themselves_with_their_units() {
 }
 
 #[test]
+fn one_item_has_no_rate() {
+    let store = memory();
+    let of = bursts(&store, &[(SECOND, SECOND + 2_000, 1.0)]);
+    let figures = laid_out(&store, of);
+    let figure = events(&figures);
+    assert_eq!((&figure.rate.most, figure.rate.bars.len()), (&None, 0), "one start is no rate");
+    assert_eq!(said(figure, "length"), "always 2 ms");
+    assert_eq!(said(figure, "peak"), "1.00 in the one item");
+
+    // one store holds one run of the samples
+    let store = memory();
+    let of = bursts(&store, &[(0, 2_000, 1.0), (SECOND / 2, SECOND, 1.0)]);
+    let figures = laid_out(&store, of);
+    assert!(events(&figures).rate.most.is_some(), "{figures:?}");
+}
+
+#[test]
 fn a_field_that_not_every_item_holds_says_how_many_do() {
     let store = memory();
     let (mut w, mut e, input) = frames::begin(&store).expect("begun");
@@ -198,6 +227,36 @@ fn a_field_that_not_every_item_holds_says_how_many_do() {
         row.held_by
     );
     assert!(figures.quiet.iter().any(|q| q == "6 did not read and are left out."), "{:?}", figures.quiet);
+}
+
+#[test]
+fn damaged_items_are_said_without_a_number_field() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = frames::begin(&store).expect("begun");
+    for part in input.frames.chunks(100) {
+        frames::push(&mut e, part).expect("pushed");
+        e.seal().expect("sealed");
+    }
+    drop(e);
+    w.close(CloseAs::Closed).expect("closed");
+    let held = store.read_run(input.id).expect("read");
+    let chain = held.chain_of(input.track);
+    let chunk = chain.chunks(input.track).expect("chunks")[1];
+    let source = chain.pieces().get(chunk.piece).expect("its piece").source;
+    let file = chain.sources().paths()[source].clone();
+    drop(held);
+    store.close().expect("closed");
+    let mut bytes = std::fs::read(&file).expect("read");
+    bytes[usize::try_from(chunk.offset + u64::from(chunk.len) - 8).expect("in the file")] ^= 0x20;
+    std::fs::write(&file, bytes).expect("written");
+
+    let store = Arc::new(Store::open(&path, StoreOptions::deterministic()).expect("store"));
+    // without its type's bundle the track has no field to count
+    let figures = laid_out_by(&store, (input.id, input.track), &BTreeMap::new(), |r| matches!(r.state, State::Done));
+    let lost = format!("{} did not read and are left out.", chunk.count);
+    assert!(figures.quiet.contains(&lost), "{:?}", figures.quiet);
 }
 
 #[test]
@@ -256,6 +315,46 @@ fn a_series_shows_its_quiet_part_its_largest_sample_and_its_limit() {
     assert_eq!(rows[1], ("least", "−32\u{2009}768", "−1.00"), "{rows:?}");
     assert_eq!(rows.last(), Some(&("at the limit", "", "1 sample")));
     assert_eq!(lane.bar_texts.as_ref().map(|t| t.2.is_some()), Some(true), "zero lies between the ends");
+}
+
+/// A closed run with a series of the numbers `values`.
+fn floats_of(store: &Store, values: &[f32]) -> (RunId, TrackId) {
+    let mut w = begin(store);
+    let d = series_def(Element::F32, 1, Magnitude::ONE, Vec::new());
+    let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Shared).expect("a series");
+    s.push_samples(values).expect("samples");
+    drop(s);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    (run, id_of(&d))
+}
+
+#[test]
+fn an_infinite_sample_is_a_gap_beside_the_largest() {
+    let store = memory();
+    let mut values = [1.0_f32; 1_000];
+    values[500] = 8.0;
+    values[501] = f32::INFINITY;
+    let of = floats_of(&store, &values);
+    let figures = laid_out(&store, of);
+    let largest = series(&figures).lanes[0].largest.as_ref().expect("a largest sample");
+    assert_eq!(largest.range, (1.0, 8.0));
+    assert_eq!(largest.points.iter().filter(|p| p.1.is_nan()).count(), 1, "{largest:?}");
+    assert_eq!(figures.quiet, ["1 is infinite and is left out."]);
+}
+
+#[test]
+fn the_last_sample_and_the_last_step_have_their_length() {
+    let store = memory();
+    let of = series_of(&store, &[5], 1, Magnitude::ONE);
+    let figures = laid_out(&store, of);
+    assert_eq!(series(&figures).time.end, "1 ms");
+
+    // one store holds one run of the samples
+    let store = memory();
+    let of = grid_of(&store, vec![axis("row", 3, 1)], |_, _| 4.0);
+    let figures = laid_out(&store, of);
+    assert_eq!(grid(&figures).time.end, "40 ms");
 }
 
 #[test]
@@ -348,7 +447,7 @@ fn a_constant_grid_is_drawn_without_bars() {
 fn a_fact_says_how_much_a_track_holds() {
     let fact = |def: &TrackDefOwned, held: u64| {
         let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(6)), "host".into());
-        let bundles = std::collections::BTreeMap::new();
+        let bundles = BTreeMap::new();
         let subject = Subject::of(def, &clock.expect("a clock"), &bundles, &no_resolve).expect("it has figures");
         subject.fact(&Report {
             state: State::Counting,

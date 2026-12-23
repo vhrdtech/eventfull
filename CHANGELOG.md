@@ -129,6 +129,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A track's overview names damage in a grid, and damage that only its mean length finds (TL-328).
 - An overview's quiet level is no longer "0.000"; it names at most 12 inputs, readers or fields (TL-328).
 - An overview's wide numbers stay in their columns; its state, picture and storage bar have tooltips (TL-328).
+- A track's count no longer takes the items after a lost chunk twice, and says the lost ones (AX-37).
+- The Contents section says damaged items of a track without number fields; items lost no longer count as quiet (TL-348).
+- A live track's count makes a new report only once the last one was taken, not at every write (AX-37).
+- The Contents section's time axis holds the last sample, one start time has no rate, infinite samples are gaps (TL-348).
+- The Contents section redraws a new count's heat maps, finds tracks a live run adds, cuts wide numbers with hover (TL-348).
+- The Type section no longer calls a track of damaged items empty (TL-345).
 
 ## [0.130.0] - 2026-12-23
 

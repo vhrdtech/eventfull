@@ -1,10 +1,11 @@
 //! A series: each channel along time, how its samples spread, and the largest of them close up.
 
 use eventfull_spread::{Samples, Spread, Stat};
+use exact_units::Ratio64;
 use ww_tape::{ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use super::Count;
-use super::numbers::{Bars, BarsScale, TimeSpan, seconds_of, time_text, value_text};
+use super::numbers::{Bars, BarsScale, TimeSpan, seconds_of, ticks_of, time_text, value_text};
 use crate::digits::group_digits;
 use crate::series::{DisplayUnit, value_name};
 
@@ -20,6 +21,7 @@ const QUIET_TIMES_MAX: f64 = 1_048_576.0;
 pub(super) struct Values {
     channels: usize,
     parts: usize,
+    period: Ratio64,
     unit: String,
     /// Whether the numbers are stored as whole ones
     whole: bool,
@@ -34,6 +36,7 @@ impl Values {
         Some(Self {
             channels: usize::try_from(series.channels.0).ok()?.max(1),
             parts: usize::try_from(element.parts.0).ok()?.max(1),
+            period: series.period,
             unit: unit_name(unit.as_ref()),
             whole: element.exponent_bits == 0,
         })
@@ -105,7 +108,7 @@ pub struct Column {
 /// The samples around the one furthest from zero.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LargestFigure {
-    /// Each sample's place along the figure, 0 to 1, and its value in the unit.
+    /// Each sample's place along the figure, 0 to 1, and its value in the unit; NaN where that is no finite number.
     pub points: Vec<(f64, f64)>,
     /// The values at the bottom and the top.
     pub range: (f64, f64),
@@ -129,7 +132,7 @@ pub struct InAll {
 pub(super) fn figure(values: &Values, samples: &Samples, spreads: &[Spread], count: &Count<'_>) -> Option<SeriesFigure> {
     let columns = samples.columns();
     let (first, last) = columns.span()?;
-    let time = TimeSpan::new(count.clock, first, last);
+    let time = TimeSpan::new(count.clock, first, last.saturating_add(ticks_of(values.period)));
     let lanes = spreads
         .iter()
         .enumerate()
@@ -218,7 +221,9 @@ fn largest(samples: &Samples, lane: usize, time: &TimeSpan, count: &Count<'_>) -
     }
     #[expect(clippy::cast_precision_loss, reason = "places drawn, not stored")]
     let at = |tick: i64| tick.saturating_sub(from) as f64 / to.saturating_sub(from) as f64;
-    let points: Vec<(f64, f64)> = around.iter().map(|(tick, v)| (at(*tick), v * count.worth)).collect();
+    // an infinite sample is a gap, as one that is not a number: it would leave the others no height
+    let value = |v: f64| if v.is_finite() { v * count.worth } else { f64::NAN };
+    let points: Vec<(f64, f64)> = around.iter().map(|(tick, v)| (at(*tick), value(*v))).collect();
     let ends = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, v)| (lo.min(*v), hi.max(*v)));
     Some(LargestFigure {
         points,
