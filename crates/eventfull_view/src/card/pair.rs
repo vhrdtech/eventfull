@@ -308,7 +308,9 @@ mod tests {
         assert_eq!(c.key, "");
         let dash = LaneDigits::of_value(1.0, 3, "").value_text(f64::NAN, "").trim().to_owned();
         let said = rows(&c);
-        let [measured, expected, difference, ..] = said[..] else { panic!("three rows: {said:?}") };
+        let [measured, expected, difference, ..] = said[..] else {
+            panic!("three rows: {said:?}")
+        };
         assert_eq!(measured, ("measured", dash.as_str(), ""));
         assert_eq!(difference, ("difference", dash.as_str(), ""));
         assert_eq!(expected.1, "5.00");

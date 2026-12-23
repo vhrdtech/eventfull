@@ -193,7 +193,9 @@ fn items_are_as_high_as_their_peak_and_stand_at_their_time() {
     let figure = events(&figures);
     assert_eq!(figure.height, Some(("peak".to_owned(), BarsScale::Log)));
     let heights: Vec<f64> = figure.items.iter().map(|i| i.height).collect();
-    let [a, b, c, d] = heights[..] else { panic!("four items: {heights:?}") };
+    let [a, b, c, d] = heights[..] else {
+        panic!("four items: {heights:?}")
+    };
     let step = b - a;
     assert!((d - 1.0).abs() < 1e-6 && [c - b, d - c].iter().all(|s| (s - step).abs() < 1e-3), "{heights:?}");
     let second = figure.items.get(1).expect("the second item");
