@@ -39,6 +39,13 @@ fn frame_name(t: FrameType) -> &'static str {
     }
 }
 
+/// Writes the kind of an item of frame type `t` into `out`, with `what` the item is: `IDR frame`. Always true, as an item
+/// that decodes has a kind.
+fn frame_kind(t: FrameType, what: &str, out: &mut String) -> bool {
+    out.extend([frame_name(t), what]);
+    true
+}
+
 /// The colour category of a frame type: the pictures a decode starts at apart from the predicted ones.
 fn frame_category(t: FrameType) -> Option<u8> {
     match t {
@@ -78,10 +85,7 @@ impl Decoder for PacketDecoder {
     }
 
     fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
-        let Ok(p) = Packet::from_ww_bytes(payload) else { return false };
-        out.push_str(frame_name(p.frame_type));
-        out.push_str(" frame");
-        true
+        Packet::from_ww_bytes(payload).is_ok_and(|p| frame_kind(p.frame_type, " frame", out))
     }
 
     fn moves(&self) -> bool {
@@ -178,10 +182,7 @@ impl Decoder for KeyDecoder {
     }
 
     fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
-        let Ok(k) = Key::from_ww_bytes(payload) else { return false };
-        out.push_str(frame_name(k.frame_type));
-        out.push_str(" key");
-        true
+        Key::from_ww_bytes(payload).is_ok_and(|k| frame_kind(k.frame_type, " key", out))
     }
 
     fn tooltip(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Tooltip) {
