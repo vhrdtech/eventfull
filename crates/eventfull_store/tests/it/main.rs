@@ -22,6 +22,7 @@ mod event_reads;
 mod events_stream;
 mod evicted;
 mod explain;
+mod file_bytes;
 mod fixed_rate;
 mod follow;
 mod format;

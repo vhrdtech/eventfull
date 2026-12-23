@@ -281,8 +281,8 @@ impl Registry {
                 return Ok(Located::Copy(p, runs, looked));
             }
         }
-        if !recorded.is_empty() {
-            let path = folder.map_or_else(|| PathBuf::from(recorded), |f| f.join(recorded));
+        if let Some(folder) = folder.filter(|_| !recorded.is_empty()) {
+            let path = folder.join(recorded);
             if let Some(p) = take(path, &mut looked) {
                 return Ok(Located::Path(p, looked));
             }
@@ -350,7 +350,8 @@ fn candidate_files(dir: &Path) -> Vec<PathBuf> {
 #[derive(Debug)]
 pub(crate) struct Resolver {
     registry: Arc<Registry>,
-    /// The folder of the project resolving: the recorded paths are relative to it
+    /// The folder of the project resolving: the recorded paths are relative to it. None for one given as bytes: the
+    /// paths it records are not looked at
     folder: Option<PathBuf>,
     /// The project's folder of other files ([files_dir](crate::layout::files_dir)): a search by id looks there too
     files: Option<PathBuf>,
@@ -370,6 +371,12 @@ impl Resolver {
             files: Some(crate::layout::files_dir(path)),
             chain: Vec::new(),
         }))
+    }
+
+    /// The resolver of an open project made from bytes: it lies nowhere and its bytes may be anyone's, so no path it
+    /// records is looked at. Only what `registry` was given finds a project.
+    pub(crate) fn unplaced(registry: Arc<Registry>) -> Arc<Self> {
+        Arc::new(Self { registry, folder: None, files: None, chain: Vec::new() })
     }
 
     /// The registry it resolves through.
@@ -434,10 +441,10 @@ impl Resolver {
     /// Whether the open project references `store`'s project at `recorded` and a file of that project lies there,
     /// not where `store` was opened: another copy of it, referenced in its place.
     fn elsewhere(&self, store: &Store, recorded: &str) -> bool {
-        if !self.chain.is_empty() || recorded.is_empty() {
+        let Some(folder) = self.folder.as_deref().filter(|_| self.chain.is_empty() && !recorded.is_empty()) else {
             return false;
-        }
-        let path = self.folder.as_deref().map_or_else(|| PathBuf::from(recorded), |f| f.join(recorded));
+        };
+        let path = folder.join(recorded);
         store.path().is_some_and(|p| p != path) && crate::ProjectFile::read_id(&path).is_ok_and(|id| id == store.project().id())
     }
 

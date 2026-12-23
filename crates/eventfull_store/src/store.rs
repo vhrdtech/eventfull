@@ -312,10 +312,18 @@ impl Store {
         } else {
             ProjectFile::create_resolved(path, options.project.clone(), below, resolver)?
         };
+        Ok(Self::opened(project, VerdictTable::of_project(path), (options, registry)))
+    }
+
+    /// The store of `project`, open to write, every run it holds closed: the verdicts of its chunks kept in `verdicts`.
+    pub(crate) fn opened(
+        project: ProjectFile,
+        verdicts: Arc<VerdictTable>,
+        options: (StoreOptions, Arc<crate::references::Registry>),
+    ) -> Self {
         let runs = project.state().runs.keys().map(|id| (*id, Entry::Closed)).collect();
-        let verdicts = VerdictTable::of_project(path);
-        let inner = Inner::new(project, runs, (None, verdicts), (options, registry));
-        Ok(Self { inner: Arc::new(inner), watcher: Mutex::new(None) })
+        let inner = Inner::new(project, runs, (None, verdicts), options);
+        Self { inner: Arc::new(inner), watcher: Mutex::new(None) }
     }
 
     /// A store kept in memory, bounded by `bound`: a [ProjectFile::memory] with no file, no lock and no stream files.
@@ -328,8 +336,7 @@ impl Store {
     pub fn memory(options: StoreOptions, bound: crate::MemoryBound) -> Result<Self, StoreError> {
         let project = ProjectFile::memory(options.project.clone(), bound)?;
         let registry = crate::references::Registry::new(&options, Follow::OnRefresh);
-        let inner = Inner::new(project, BTreeMap::new(), (None, VerdictTable::new()), (options, registry));
-        Ok(Self { inner: Arc::new(inner), watcher: Mutex::new(None) })
+        Ok(Self::opened(project, VerdictTable::new(), (options, registry)))
     }
 
     /// Open the project file at `path` to read while another process may write it: no lock taken, nothing recovered,
@@ -588,8 +595,8 @@ impl Inner {
             return Err(StoreError::Reference(crate::references::ReferenceError::NotCopied { project, run: id }));
         }
         let project = self.project.inner();
+        let heads = project.run(id).map(|r| r.pruned).unwrap_or_default();
         if let Some(path) = project.path() {
-            let heads = project.run(id).map(|r| r.pruned).unwrap_or_default();
             // a file pruned by another process may still be kept open here: let go, its space is freed
             let files = crate::layout::files_dir(path);
             for track in heads.keys() {
@@ -600,7 +607,7 @@ impl Inner {
                 .map(|r| r.with_heads(&heads).with_memory(memory, &self.cache));
         }
         let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();
-        RunReader::open_memory(tapes, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts)
+        RunReader::open_memory(tapes, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts).map(|r| r.with_heads(&heads))
     }
 }
 

@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::write_file_bytes` and `Store::from_file_bytes`: a memory store saved as and opened from a project file's bytes (CORE-224).
+
 ## [0.131.0] - 2026-12-23
 
 ### Added

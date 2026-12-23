@@ -63,6 +63,8 @@ pub(crate) enum RunTapes {
 pub(crate) struct MemTapes {
     pub(crate) memory: MemPieces,
     spilled: Arc<RwLock<Spilled>>,
+    /// The pieces before this seq hold bytes from outside the process ([Self::loaded])
+    loaded_end: u64,
 }
 
 /// The files a memory project spilled to.
@@ -86,7 +88,18 @@ pub(crate) enum Found {
 impl MemTapes {
     /// The pieces of `memory`, none spilled.
     pub(crate) fn new(memory: MemPieces) -> Self {
-        Self { memory, spilled: Arc::default() }
+        Self::loaded(memory, 0)
+    }
+
+    /// The pieces of `memory`, none spilled, those before seq `end` made from bytes given from outside: a reader
+    /// checks these as it checks a file's.
+    pub(crate) fn loaded(memory: MemPieces, end: u64) -> Self {
+        Self { memory, spilled: Arc::default(), loaded_end: end }
+    }
+
+    /// Whether piece `seq` was made from bytes given from outside, maybe written on since.
+    pub(crate) fn is_loaded(&self, seq: u64) -> bool {
+        seq < self.loaded_end
     }
 
     fn spilled(&self) -> Spilled {

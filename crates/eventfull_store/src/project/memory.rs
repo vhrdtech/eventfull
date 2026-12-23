@@ -132,11 +132,11 @@ pub struct MemoryHeld {
 }
 
 /// What the chunks of each run's track placed in a piece held, by run and track id.
-type Starts = BTreeMap<(RunId, u64), InPiece>;
+pub(crate) type Starts = BTreeMap<(RunId, u64), InPiece>;
 
 /// The chunks of one track placed in a piece: the first and last start of their items, and how many there are.
 #[derive(Debug, Clone, Copy)]
-struct InPiece {
+pub(crate) struct InPiece {
     first: i64,
     last: i64,
     items: u64,
@@ -147,9 +147,16 @@ impl InPiece {
     fn join(&mut self, other: Self) {
         self.first = self.first.min(other.first);
         self.last = self.last.max(other.last);
-        self.items += other.items;
-        self.chunks += other.chunks;
+        // the counts of a piece loaded from bytes are what the bytes say
+        self.items = self.items.saturating_add(other.items);
+        self.chunks = self.chunks.saturating_add(other.chunks);
     }
+}
+
+/// Count in `starts` a chunk of the run and track `key`, its `items` starting from `first` to `last`.
+pub(crate) fn place_in(starts: &mut Starts, key: (RunId, u64), (first, last): (i64, i64), items: u64) {
+    let placed = InPiece { first, last, items, chunks: 1 };
+    starts.entry(key).and_modify(|p| p.join(placed)).or_insert(placed);
 }
 
 /// What a memory bound dropped of one track since the project started: whole chunks, counted exactly.
@@ -210,6 +217,14 @@ impl Ring {
         }
     }
 
+    /// The pieces in `tapes`, made before and taken up again, bounded by `bound`: `starts` says what each holds, oldest
+    /// first, for a bound that drops.
+    pub(crate) fn resumed(tapes: MemTapes, bound: MemoryBound, starts: VecDeque<(u64, Starts)>) -> Result<Self, StoreError> {
+        let mut ring = Self { starts, ..Self::new(tapes, bound) };
+        ring.wrote()?;
+        Ok(ring)
+    }
+
     /// Readers of run `live` see its chunks of dropped pieces go.
     pub(crate) fn add_run(&mut self, live: &Arc<LiveRun>) {
         self.lives.retain(|l| l.strong_count() > 0);
@@ -228,8 +243,7 @@ impl Ring {
             self.starts.push_back((seq, BTreeMap::new()));
         }
         if let Some((_, f)) = self.starts.iter_mut().rev().find(|(s, _)| *s == seq) {
-            let placed = InPiece { first, last, items, chunks: 1 };
-            f.entry((run, track)).and_modify(|p| p.join(placed)).or_insert(placed);
+            place_in(f, (run, track), (first, last), items);
         }
         if cut || self.newest.is_none_or(|n| n < seq) {
             self.newest = Some(seq);
@@ -352,8 +366,8 @@ impl Ring {
                 let Some((_, starts)) = self.starts.pop_front() else { break };
                 for (key, placed) in starts {
                     let count = self.dropped.entry(key).or_default();
-                    count.items += placed.items;
-                    count.chunks += placed.chunks;
+                    count.items = count.items.saturating_add(placed.items);
+                    count.chunks = count.chunks.saturating_add(placed.chunks);
                     dropped.entry(key).and_modify(|p| p.join(placed)).or_insert(placed);
                 }
             }
