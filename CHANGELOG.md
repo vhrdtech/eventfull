@@ -94,6 +94,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
 - The XY view's Phosphor, persistence and Fit are one segmented control; a switch that is on is not blue (TL-329).
 - `EventsProducer::track` replaces the producers' own `track`: a rate's and a histogram's is a `TrackId`, no `Option` (AX-33).
+- A lane's head counts the first event of a run at the cursor, where the stretch not recorded ends (TL-337).
 
 ### Fixed
 
