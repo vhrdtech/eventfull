@@ -40,9 +40,9 @@ fn l_and_j_step_one_times_each_way_and_k_pauses() {
     assert_eq!(t.playing(), Some(Speed::REVERSE), "after K, J plays back in real time");
     t.pause();
     t.play_pause();
-    assert_eq!(t.playing(), Some(Speed::FORWARD), "Space plays forward");
+    assert_eq!(t.playing(), Some(Speed::FORWARD), "it plays forward");
     t.play_pause();
-    assert_eq!(t.playing(), None, "Space pauses");
+    assert_eq!(t.playing(), None, "it pauses");
 }
 
 #[test]
@@ -398,10 +398,11 @@ fn transport_commands_run_on_the_view() {
             key("transport.reverse"),
             key("transport.pause"),
             key("transport.forward"),
+            key("transport.play_stretch"),
             key("transport.play_pause"),
             key("transport.loop")
         ],
-        [Some("J"), Some("K"), Some("L"), Some("Space"), Some("Ctrl+L")]
+        [Some("J"), Some("K"), Some("L"), Some("Space"), Some("Shift+Space"), Some("Ctrl+L")]
     );
 }
 
@@ -600,4 +601,138 @@ fn stop_brings_the_start_into_view_on_the_hosts_player_too() {
     assert_eq!(v.cursor(), Some(Tick(S / 2)));
     let shown = v.visible().expect("visible");
     assert!(shown.start() <= Tick(S / 2) && Tick(S / 2) <= shown.end(), "in view again: {shown:?}");
+}
+
+/// A view 10 s wide with stretches of 1 to 2 s, 4 to 5 s and 5 to 6 s, the last two touching.
+fn stretched() -> eventfull_view::ViewState {
+    let mut v = view(0.0, 10.0);
+    v.set_stretches(&std::sync::Arc::new([span(S, 2 * S), span(4 * S, 5 * S), span(5 * S, 6 * S)].into_iter().collect()));
+    v
+}
+
+/// Plays `v` by steps of 0.3 s until it pauses.
+fn play_out(v: &mut eventfull_view::ViewState) -> Option<Tick> {
+    let clock = ManualPlayClock::new();
+    for _ in 0..100 {
+        v.advance(&clock, Some(span(0, 9 * S))).expect("advance");
+        if speed(v).is_none() {
+            break;
+        }
+        clock.step(FloatSecs::of(0.3));
+    }
+    assert_eq!(speed(v), None, "it pauses");
+    v.cursor()
+}
+
+/// TL-359: a play to a stretch's end stops where nothing goes on, and pressed again goes on with the next.
+#[test]
+fn a_stretch_play_stops_at_the_end_of_each() {
+    let mut v = stretched();
+    v.set_cursor(Some(Tick(0)));
+    for want in [2 * S, 6 * S, 2 * S] {
+        assert!(v.play_stretch().expect("a play"));
+        assert!(v.transport().plays_stretch());
+        assert_eq!(play_out(&mut v), Some(Tick(want)), "the last one's end starts at the first again");
+        assert!(!v.transport().plays_stretch(), "paused");
+    }
+    v.transport_mut().play(Speed::REVERSE);
+    v.set_cursor(Some(Tick(5 * S)));
+    assert!(v.play_stretch().expect("a play"));
+    assert_eq!(play_out(&mut v), Some(Tick(4 * S)), "backward to its start");
+}
+
+/// TL-359: a second press pauses, a plain play after it runs on past the end, and with nothing recorded nothing plays.
+#[test]
+fn a_stretch_play_ends_by_a_press_or_a_plain_play() {
+    let mut v = stretched();
+    v.set_cursor(Some(Tick(S)));
+    v.play_stretch().expect("a play");
+    v.play_stretch().expect("a pause");
+    assert_eq!(speed(&v), None);
+    v.transport_mut().play_pause();
+    assert!(!v.transport().plays_stretch());
+    assert_eq!(play_out(&mut v), Some(Tick(9 * S)), "to the run's end");
+    let mut v = view(0.0, 10.0);
+    assert!(!v.play_stretch().expect("nothing to play"));
+    assert_eq!(speed(&v), None);
+}
+
+/// TL-359: play all the way asked for during a play to a stretch's end goes on past it at its speed, and pauses when asked
+/// again; the first button's toggle pauses either kind.
+#[test]
+fn play_through_goes_on_past_a_stretchs_end() {
+    let mut v = stretched();
+    v.set_cursor(Some(Tick(S)));
+    assert!(v.toggle_play().expect("a play"));
+    v.transport_mut().forward();
+    assert!(v.transport().plays_stretch() && !v.transport().plays_through());
+    assert_eq!(v.play_until(), Some(Tick(2 * S)));
+    v.toggle_through();
+    assert_eq!((speed(&v), v.play_until()), (Some(2), None), "no stop ahead, at the same speed");
+    assert!(v.transport().plays_through());
+    assert_eq!(play_out(&mut v), Some(Tick(9 * S)), "over the gaps to the run's end");
+    v.set_cursor(Some(Tick(S)));
+    v.toggle_through();
+    v.toggle_through();
+    assert_eq!(speed(&v), None, "the second toggle pauses what it started");
+    v.toggle_through();
+    assert!(v.toggle_play().expect("a pause"));
+    assert_eq!(speed(&v), None, "the first pauses it too");
+}
+
+/// TL-359: a loop is neither kind of play: play all the way ends it and goes on, the first button's toggle pauses it.
+#[test]
+fn play_through_ends_a_loop_and_goes_on() {
+    let mut v = stretched();
+    v.select(Selection::range_only(span(S, 2 * S)));
+    assert!(v.play_loop());
+    assert!(!v.transport().plays_through());
+    v.toggle_through();
+    assert!(v.transport().plays_through() && !v.transport().is_looping());
+    assert!(v.play_loop());
+    v.toggle_play().expect("a pause");
+    assert_eq!((speed(&v), v.transport().is_looping()), (None, false));
+}
+
+/// TL-359: the jumps step through every start and end, and before the first one to the run's start.
+#[test]
+fn the_jumps_step_through_starts_and_ends() {
+    let mut v = stretched();
+    let run = Some(span(S / 2, 9 * S));
+    v.set_cursor(Some(Tick(0)));
+    for want in [S, 2 * S, 4 * S, 6 * S] {
+        assert!(v.jump_stretch(true, run).expect("a jump"));
+        assert_eq!(v.cursor(), Some(Tick(want)));
+    }
+    assert!(!v.jump_stretch(true, run).expect("none ahead"));
+    for want in [4 * S, 2 * S, S, S / 2] {
+        assert!(v.jump_stretch(false, run).expect("a jump"));
+        assert_eq!(v.cursor(), Some(Tick(want)));
+    }
+    assert!(!v.jump_stretch(false, run).expect("at the run's start"));
+}
+
+/// TL-197: follow that takes the window while it plays eases it to its place; the playhead goes on evenly.
+#[test]
+fn follow_eases_as_it_takes_the_window() {
+    let mut v = view(0.0, 10.0);
+    let clock = ManualPlayClock::new();
+    v.set_following(false).expect("follow off");
+    v.set_glide_length(std::time::Duration::from_millis(200));
+    v.set_cursor(Some(Tick(8 * S)));
+    v.transport_mut().play(Speed::FORWARD);
+    v.advance(&clock, None).expect("advance");
+    v.set_following(true).expect("follow on");
+    let mut last = v.window().start().get();
+    assert!(last < 0.5, "it stands where it stood: {last}");
+    for _ in 0..40 {
+        clock.step(FloatSecs::of(0.01));
+        v.glide(std::time::Duration::from_millis(10)).expect("glide");
+        v.advance(&clock, None).expect("advance");
+        let now = v.window().start().get();
+        assert!((-1e-9..0.6).contains(&(now - last)), "from {last} to {now} in one frame");
+        last = now;
+    }
+    let at = v.cursor().expect("a playhead").0 as f64 / 1e9;
+    assert!(close(v.window().center().get(), at), "then at its place: {:?}", v.window());
 }

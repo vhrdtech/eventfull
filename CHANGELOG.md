@@ -16,12 +16,34 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::write_file_bytes` and `Store::from_file_bytes`: a memory store saved as and opened from a project file's bytes (CORE-224).
 - `eventfull_store`, `eventfull_view` and `eventfull_timeline` run in a browser page: its clock, no threads, `write_queued` once per frame (TL-360).
+- Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
+- Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
+- `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
+- `AudioInputApi::clear` starts one listener's held peaks and clipped samples anew (AUD-15).
+- `eventfull-audio-check listen` checks listening, a recording joined without a reopen, its stop and an unplug (AUD-15).
+- `FakePace`, `FakeInput::release`, `unplug`, `plug` and `set_sessions`: a fake sound card driven step by step (AUD-15).
+- `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
+- Space and the first play button play to the end of a recorded stretch, Shift+Space and the second all the way (TL-359).
+- `ViewState::play_stretch`, `toggle_play`, `toggle_through`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
+
+### Changed
+
+- Breaking: the bar's rewind is the jump back; `REWIND_LABEL` is `BACK_LABEL`. Shift-click rewinds at once (TL-359).
+- Follow eases the window to its place when it takes over during play, not in one frame (TL-197).
+- Breaking: `AudioInputServer::open` returns a `RecordStream`, which joins a listened stream; `I::Stream` must be `Send` (AUD-15).
+- Audio input types are on wire `w2.6`, additions only (AUD-15).
+- A sound input's gain, mute and probe work while it is listened to; the stream closes for a moment where needed (AUD-15).
+- A Windows program using a sound card is named by its file when its session has no name (AUD-15).
+- **Breaking:** the transport bar's `TransportAsk` has `Stretch`, `Through` and `Pause` in place of `PlayPause`; `transport.play_pause` is Shift+Space (TL-359).
+
+### Fixed
+
+- A result stays current when a later recording brings a clock of its own to the track it read (CORE-104).
 
 ## [0.131.0] - 2026-12-23
 
 ### Added
 
-- `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
 - A type a file only names is shown as the program knows it; the inspector says where from (TL-358).
 - `known_types::KnownTypes` and `Decoders::set_known_types`: the definitions a program embeds, used after the file's (TL-358).
 - `RunWriter::add_bundle` gives an open run the definitions of a device found while it is written (CORE-221).

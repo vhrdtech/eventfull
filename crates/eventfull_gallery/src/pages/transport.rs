@@ -32,8 +32,8 @@ inventory::submit! {
                       that frustrating.",
             setup: "The timeline over the sample store with its playhead and the transport's buttons. The playhead \
                     moves on the view's own clock, or a stand-in for an app's audio player owns time and drives it.",
-            try_it: "Press Space to play and pause, L one times faster, J one times slower and on into backward, K to \
-                     pause. Turn follow on with pages or at the handle (the ruler's triangle; drag it along), then drag \
+            try_it: "Press Space to play to the end of what is recorded and to pause, Shift+Space to play on through \
+                     the gaps, L one times faster, J one times slower and on into backward, K to pause. Turn follow on with pages or at the handle (the ruler's triangle; drag it along), then drag \
                      the lanes while playing: follow lets go until play starts again or the button after the ruler styles takes it \
                      back.",
             solution: "Play is part of the view model: speed steps, a source of time and a follow mode. With the host \
@@ -194,8 +194,9 @@ impl TransportPage {
 }
 
 /// The transport's keys and what each does, in the order a hint line names them.
-const KEY_HINTS: [(&str, &str); 5] = [
-    ("transport.play_pause", "play or pause"),
+const KEY_HINTS: [(&str, &str); 6] = [
+    ("transport.play_stretch", "play to the end of a recording, or pause"),
+    ("transport.play_pause", "play on through the gaps"),
     ("transport.forward", "one times faster"),
     ("transport.reverse", "one times slower, then backward"),
     ("transport.pause", "pause"),
@@ -350,7 +351,8 @@ mod tests {
         let rest = "click: seek";
         assert_eq!(
             keys_hint(&ctx, false, rest),
-            "Space: play or pause · L: one times faster · J: one times slower, then backward · K: pause · click: seek"
+            "Space: play to the end of a recording, or pause · Shift+Space: play on through the gaps · L: one times faster · J: one \
+             times slower, then backward · K: pause · click: seek"
         );
         let mut map = InputMap::default();
         map.keys
@@ -360,7 +362,8 @@ mod tests {
         eventfull_timeline::input::set_input_map(&ctx, map);
         assert_eq!(
             keys_hint(&ctx, true, rest),
-            "Space: play or pause · L: one times faster · P: pause · Ctrl+L: loop the selection · click: seek",
+            "Space: play to the end of a recording, or pause · Shift+Space: play on through the gaps · L: one times faster · P: \
+             pause · Ctrl+L: loop the selection · click: seek",
             "the host's key, an unbound one left out"
         );
     }

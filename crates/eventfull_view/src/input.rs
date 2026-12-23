@@ -403,12 +403,25 @@ const fn key(id: &'static str, title: &'static str, context: KeyContext, key: Op
 /// Every key eventfull's widgets take themselves, by context. A host lists them with its own and rebinds them through
 /// [KeyBindings]; an edit area's keys are the host's [EditKeys](crate::edit::EditKeys).
 pub const WIDGET_KEYS: &[WidgetKey] = &[
-    key("transport.play_pause", "Play or pause", TRANSPORT_KEYS, Some("Space")),
+    key("transport.play_stretch", "Play to the end of a recording", TRANSPORT_KEYS, Some("Space")),
+    key("transport.play_pause", "Play to the end of the run", TRANSPORT_KEYS, Some("Shift+Space")),
     key("transport.reverse", "Play backward", TRANSPORT_KEYS, Some("J")),
     key("transport.pause", "Pause", TRANSPORT_KEYS, Some("K")),
     key("transport.stop", "Stop", TRANSPORT_KEYS, None),
     key("transport.forward", "Play forward", TRANSPORT_KEYS, Some("L")),
     key("transport.loop", "Loop the selection", TRANSPORT_KEYS, Some("Ctrl+L")),
+    key(
+        "transport.previous_edge",
+        "Back to a recording's start or end",
+        TRANSPORT_KEYS,
+        Some("Shift+OpenBracket"),
+    ),
+    key(
+        "transport.next_edge",
+        "Forward to a recording's start or end",
+        TRANSPORT_KEYS,
+        Some("Shift+CloseBracket"),
+    ),
     key("lanes.jump_before", "Step to the previous item", LANE_KEYS, Some("OpenBracket")),
     key("lanes.jump_after", "Step to the next item", LANE_KEYS, Some("CloseBracket")),
     key("select.range", "Select a time range", LANE_KEYS, Some("Alt+1")),

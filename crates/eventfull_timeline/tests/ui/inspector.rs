@@ -217,6 +217,13 @@ fn a_section_reads_once_it_opens() {
     until_label(&mut h, "The largest magnitude of a sample");
 }
 
+/// The way back to the entry shown before: "Back to" and its number, unlike the transport's jump back.
+fn entry_back<'h>(h: &'h Harness<'_, State>) -> Option<egui_kittest::Node<'h>> {
+    let numbered = |label: String| label.strip_prefix("Back to ").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    h.query_all_by_label_contains("Back to ")
+        .find(|node| node.accesskit_node().label().is_some_and(numbered))
+}
+
 /// The `ww_self` tab shows the type's own record; a number in it leads to that entry, and Back returns.
 #[test]
 fn a_number_of_the_record_leads_to_its_entry_and_back() {
@@ -227,11 +234,11 @@ fn a_number_of_the_record_leads_to_its_entry_and_back() {
     link.click();
     h.run_steps(3);
     assert!(!has(&h, "Struct Burst"), "another entry stands");
-    let back = h.query_all_by_label_contains("Back to").next().expect("the way back");
+    let back = entry_back(&h).expect("the way back");
     back.click();
     h.run_steps(3);
     assert!(has(&h, "Struct Burst"));
-    assert!(!has(&h, "Back to"), "nothing stands before the first entry");
+    assert!(entry_back(&h).is_none(), "nothing stands before the first entry");
 }
 
 /// Shows track `label` from one more run on top, its `k`th, with one item of `eventfull_core`'s type `path`.

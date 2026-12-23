@@ -2,7 +2,9 @@
 //! accepted, read where the route maps it; no route stays refused or missing; a moved map moves its layer (CORE-196).
 
 use eventfull_core::{CallOwned, ClockSpan, DropMapSegment, Ends, EventsDef, PutMapSegment, RunId, RunRecordOwned};
-use eventfull_store::{Aborted, CloseAs, Covered, Missing, Owner, RunOptions, RunRefused, Store, StoreError, StoreOptions, TrackState};
+use eventfull_store::{
+    Aborted, CloseAs, Covered, Missing, Owner, RunOptions, RunRefused, Stale, Store, StoreError, StoreOptions, TrackState,
+};
 use eventfull_time::{ClockKey, MapSegment, Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape, TrackDefOwned};
@@ -240,5 +242,46 @@ fn a_grid_on_another_clock_is_placed_by_its_route(b) {
     assert_eq!(t.layers[0].reach, Some(span(SHIFT, last + 1)), "the device grid's steps, placed");
     assert!(t.place(dev).is_some(), "the device run is routed");
     assert!(t.place(host).is_none(), "the host run is on the track's clock");
+}
+}
+
+on_both! {
+fn a_result_stays_current_when_a_later_take_brings_its_own_clock(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
+    place_dev(&store, SHIFT);
+    let first = write(&store, 1, DEV, &(0..10).map(|t| (t, t)).collect::<Vec<_>>());
+    put(&store, first, None);
+    let mut record = crate::timeline::derived_record(2, first, &[Some((0, 10))], "rx");
+    for read in record.inputs.iter_mut().flat_map(|input| &mut input.tracks) {
+        read.range = Some(ClockSpan { clock: DEV, span: span(0, 10) });
+    }
+    let w = crate::timeline::begin_derived(&store, (&record, eventfull_store::Storage::default()), "result");
+    let result = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    store.put(result, &[crate::timeline::id_of("result")], None, Aborted::Refuse).expect("put");
+    assert_eq!(crate::timeline::whys(&store, "result"), [], "just computed");
+
+    // the next take counts the host's clock: the track does too now
+    let next = write(&store, 3, HOST, &[(3000, 3000), (3001, 3001)]);
+    put(&store, next, Some(ClockSpan { clock: HOST, span: span(3000, 3002) }));
+    let t = store.timeline().expect("timeline").track(track_id()).expect("track");
+    assert_eq!(t.clock, Some(HOST), "the newest giving run's clock");
+    assert_eq!(crate::timeline::whys(&store, "result"), [], "nothing it read was replaced");
+
+    // a take over a part of what it read does replace it, told in the ticks of the range read
+    let over = write(&store, 4, HOST, &[(1004, 1004), (1005, 1005), (1006, 1006)]);
+    put(&store, over, Some(ClockSpan { clock: HOST, span: span(1004, 1007) }));
+    let owner = Some(Owner { run: over, state: TrackState::Present });
+    assert_eq!(
+        crate::timeline::whys(&store, "result"),
+        [Stale::Replaced(vec![Covered { span: span(4, 7), owner }])],
+        "only what the later take covers"
+    );
+
+    store
+        .call(CallOwned::DropMapSegment(DropMapSegment { from: DEV, to: HOST, a0: Tick(0) }))
+        .expect("drop the segment");
+    assert_eq!(crate::timeline::whys(&store, "result"), [Stale::OtherClock { clock: HOST }], "not comparable without a route");
 }
 }

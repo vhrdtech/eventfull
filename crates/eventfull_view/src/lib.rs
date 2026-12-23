@@ -108,6 +108,7 @@ pub mod sources;
 mod spans;
 mod state;
 pub mod status;
+mod stretches;
 mod sweep;
 pub mod table;
 pub mod tape;

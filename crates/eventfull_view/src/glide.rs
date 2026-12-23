@@ -4,7 +4,7 @@
 
 use core::time::Duration;
 
-use eventfull_time::Clock;
+use eventfull_time::{Clock, FloatSecs};
 
 use crate::window::{Window, WindowError};
 
@@ -70,3 +70,60 @@ impl Glide {
 pub fn smoothstep(part: f64) -> f64 {
     part * part * (3.0 - 2.0 * part)
 }
+
+/// Follow taking the window over while the playhead plays (TL-197): the window goes to where follow holds it over some
+/// frames, while the playhead plays on, in place of jumping there.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TakeOver {
+    /// Follow holds the window already: a zoom about its place, or another place, shows at once.
+    held: bool,
+    /// How far the window stood from follow's when it was taken over, in seconds, while it still goes there.
+    off: Option<Off>,
+}
+
+/// The way the window still has to go.
+#[derive(Debug, Clone, Copy)]
+struct Off {
+    /// Seconds from where follow holds the window to where it stood.
+    by: FloatSecs,
+    duration: Duration,
+    gone: Duration,
+}
+
+impl TakeOver {
+    /// The seconds to add to follow's window start `to`, `window` being the one shown and `to` told from its anchor;
+    /// a move of `length` starts where follow did not hold the window yet.
+    pub(crate) fn off(&mut self, window: Window, to: FloatSecs, length: Duration) -> FloatSecs {
+        if !core::mem::replace(&mut self.held, true) {
+            let by = window.start() - to;
+            let far = by.get().abs() > window.span().get() * TAKE_OVER_MIN;
+            self.off = (far && !length.is_zero()).then_some(Off { by, duration: length, gone: Duration::ZERO });
+        }
+        let Some(off) = self.off else { return FloatSecs::of(0.0) };
+        off.by * (1.0 - smoothstep(off.gone.as_secs_f64() / off.duration.as_secs_f64()))
+    }
+
+    /// Goes on by `dt` of wall time; whether it is still on its way.
+    pub(crate) fn step(&mut self, dt: Duration) -> bool {
+        if let Some(off) = &mut self.off {
+            off.gone = off.gone.saturating_add(dt).min(off.duration);
+            if off.gone == off.duration {
+                self.off = None;
+            }
+        }
+        self.off.is_some()
+    }
+
+    /// Whether the window is on its way.
+    pub(crate) fn moves(&self) -> bool {
+        self.off.is_some()
+    }
+
+    /// Follow holds the window no more: it takes it over anew.
+    pub(crate) fn forget(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// The share of the window's width follow moves it by at once when it takes it over; a wider step takes time.
+const TAKE_OVER_MIN: f64 = 0.01;

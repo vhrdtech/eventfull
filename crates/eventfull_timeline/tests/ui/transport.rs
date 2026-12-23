@@ -3,8 +3,9 @@
 //! transport's part of the readout bar, its buttons, its speed menu and its disabled state (TL-237).
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use egui::{Key, Pos2, Rect, pos2, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_samples::store::SampleStore;
@@ -14,7 +15,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, SETTINGS_LABEL, Timeline, TimelineResponse};
 use eventfull_timeline::window::bar::BarParts;
 use eventfull_timeline::window::transport::{
-    LOOP_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, REWIND_LABEL, SPEED_LABEL, STOP_LABEL, TransportBar,
+    BACK_LABEL, LOOP_LABEL, NEXT_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, SPEED_LABEL, STOP_LABEL, THROUGH_LABEL, TransportBar,
 };
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::edit::KeyChord;
@@ -46,7 +47,13 @@ struct State {
     responses: Vec<TimelineResponse>,
 }
 
+/// The timeline over `window_s`, a jump of its window at once: these tests tell where the window ends up.
 fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
+    harness_gliding(window_s, Duration::ZERO)
+}
+
+/// The timeline over `window_s`, a jump of its window over `glide`.
+fn harness_gliding(window_s: (f64, f64), glide: Duration) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(window_s.0), FloatSecs::of(window_s.1)).expect("window");
     let state = State {
@@ -59,7 +66,8 @@ fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
         blocked: None,
         responses: Vec::new(),
     };
-    let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    let mut theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    theme.motion.glide = glide;
     cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
@@ -628,14 +636,15 @@ fn the_bars_play_button_plays_pause_holds_and_stop_goes_back() {
     assert!(disabled(&h, STOP_LABEL), "at the play start: nothing to go back to");
 }
 
-/// TL-310: Rewind puts the playhead at the run's start, in view, and leaves play as it is.
+/// TL-359: the jumps put the playhead at the end and the start of what is recorded, in view, by their buttons and
+/// keys, and leave play as it is; each is off where it goes nowhere.
 #[test]
-fn rewind_goes_to_the_runs_start() {
+fn the_jumps_go_to_the_recordings_ends() {
     let mut h = harness((4.0, 8.0));
     settle(&mut h);
     h.state_mut().view.set_cursor(Some(Tick(5 * S)));
     tick(&mut h);
-    click(&mut h, REWIND_LABEL);
+    click(&mut h, BACK_LABEL);
     // the window's glide first
     h.run_steps(60);
     settle(&mut h);
@@ -643,6 +652,16 @@ fn rewind_goes_to_the_runs_start() {
     let shown = h.state().view.visible().expect("a window");
     assert!(shown.contains(Tick(0)), "the start is in view: {shown:?}");
     assert_eq!(h.state().view.transport().playing(), None, "still paused");
+    assert!(disabled(&h, BACK_LABEL) && !disabled(&h, NEXT_LABEL), "nothing before the start");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::CloseBracket);
+    tick(&mut h);
+    h.run_steps(60);
+    settle(&mut h);
+    let end = cursor_s(&h);
+    assert!(end > 5.0, "at the end of what is recorded: {end}");
+    let shown = h.state().view.visible().expect("a window");
+    assert!(shown.contains(h.state().view.cursor().expect("a playhead")), "in view: {shown:?}");
+    assert!(disabled(&h, NEXT_LABEL), "nothing after the end");
 }
 
 /// TL-237: the speed menu plays at the speed picked, backward too, and the button shows it.
@@ -745,22 +764,28 @@ fn tooltip_holds(h: &mut Harness<'_, State>, label: &str, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
 }
 
-/// IX-23: the play button's tooltip names every key bound to each of its actions, read from the keymap: Space and L
-/// play, Space and K pause, and a key the host rebinds replaces the default there.
+/// IX-23, TL-359: the play buttons' tooltips say where each stops and name every key bound to each of their actions, read
+/// from the keymap: Space plays to a recording's end, Shift+Space and L all the way, Space and K pause, and a key the host
+/// rebinds replaces the default there.
 #[test]
 fn the_play_tooltip_names_every_key_of_each_action() {
     let mut h = harness((0.0, 4.0));
     settle(&mut h);
     h.state_mut().view.set_cursor(Some(Tick(S)));
     tick(&mut h);
-    let play = "Plays from the playhead at real time. Backward: J.";
+    let play = "Plays the recording under the playhead, or the next one, and pauses at the end of the recording.";
     assert!(tooltip_holds(&mut h, PLAY_LABEL, play), "stopped: {play}");
-    assert!(h.query_by_label("Space or L").is_some(), "the keys that play, in a place of their own");
+    assert!(h.query_by_label("Space").is_some(), "its key, in a place of its own");
+    let through = "Plays on through the gaps to the end of the run. Backward: J.";
+    assert!(tooltip_holds(&mut h, THROUGH_LABEL, through), "stopped: {through}");
+    assert!(h.query_by_label("Shift+Space or L").is_some(), "the keys that play all the way");
     h.key_press(Key::Space);
     tick(&mut h);
     let pause = "Pauses at the playhead. Faster: L. Slower, then backward: J.";
     assert!(tooltip_holds(&mut h, PAUSE_LABEL, pause), "playing: {pause}");
     assert!(h.query_by_label("Space or K").is_some(), "the keys that pause");
+    let on = "Plays on through the gaps to the end of the run.";
+    assert!(tooltip_holds(&mut h, THROUGH_LABEL, on), "it stops at the recording's end: {on}");
 
     let mut map = eventfull_view::InputMap::default();
     map.keys
@@ -900,4 +925,65 @@ fn a_click_while_playing_moves_the_cursor_every_time() {
             }
         }
     }
+}
+
+/// TL-359: Space and its button play to the end of what is recorded, Shift+Space and its button all the way: also on from
+/// the first kind without a stop. Each pauses its own, the first either.
+#[test]
+fn space_plays_to_the_recordings_end_and_shift_space_all_the_way() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(S)));
+    tick(&mut h);
+    let kind = |h: &Harness<'_, State>| {
+        let t = h.state().view.transport();
+        (t.plays_stretch(), t.plays_through())
+    };
+    let (rests, to_the_end, all_the_way) = ((false, false), (true, false), (false, true));
+    let space = |h: &mut Harness<'_, State>, modifiers| {
+        h.key_press_modifiers(modifiers, Key::Space);
+        tick(h);
+    };
+    space(&mut h, Modifiers::NONE);
+    assert_eq!(kind(&h), to_the_end, "Space");
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(kind(&h), all_the_way, "Shift+Space goes on");
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(kind(&h), rests, "and pauses its own");
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(kind(&h), all_the_way, "from a pause");
+    space(&mut h, Modifiers::NONE);
+    assert_eq!(kind(&h), rests, "Space pauses it too");
+    for (label, want) in [
+        (PLAY_LABEL, to_the_end),
+        (THROUGH_LABEL, all_the_way),
+        (THROUGH_LABEL, rests),
+        (THROUGH_LABEL, all_the_way),
+        (PAUSE_LABEL, rests),
+        (PLAY_LABEL, to_the_end),
+        (PAUSE_LABEL, rests),
+    ] {
+        click(&mut h, label);
+        assert_eq!(kind(&h), want, "a click on {label}");
+        tick(&mut h);
+    }
+}
+
+/// TL-197: play with the playhead off follow's place moves the window there over the theme's glide, never in one frame,
+/// and the playhead goes on all the while.
+#[test]
+fn follow_eases_to_its_place_when_play_starts() {
+    let mut h = harness_gliding((0.0, 4.0), Duration::from_millis(300));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(3 * S)));
+    h.key_press(Key::Space);
+    let mut before = h.state().view.window().start().get();
+    for _ in 0..30 {
+        h.state().clock.step(FloatSecs::of(1.0 / 60.0));
+        h.step();
+        let now = h.state().view.window().start().get();
+        assert!((now - before).abs() < 0.2, "no jump: from {before} s to {now} s");
+        before = now;
+    }
+    assert!((h.state().view.window().center().get() - cursor_s(&h)).abs() < 1e-6, "at follow's place");
 }

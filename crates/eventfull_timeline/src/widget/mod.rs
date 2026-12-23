@@ -203,7 +203,7 @@ pub struct TimelineResponse {
     /// The cursor moved this frame, and who moved it (API-3): a host playing on its own player seeks on
     /// [CursorBy::Pointer].
     pub cursor_moved: Option<CursorMove>,
-    /// A transport key (Space, J, K, L) changed the transport this frame (IX-15): a host playing on its own player
+    /// A transport key (Space, Shift+Space, J, K, L) changed the transport this frame (IX-15): a host playing on its own player
     /// reads [ViewState::transport] and plays, pauses or changes speed.
     pub transport_changed: bool,
     /// What an edit did this frame, with an editor set ([Timeline::set_editor]).
@@ -599,8 +599,8 @@ impl Timeline {
         self.id = id;
     }
 
-    /// Whether the widget takes the transport keys while it is the [active](crate::active) timeline: Space plays or
-    /// pauses, J / K / L run the speed ladder (IX-15). On by default; a host with its own key map (IX-11) turns it off
+    /// Whether the widget takes the transport keys while it is the [active](crate::active) timeline: Space plays to
+    /// a recording's end or pauses, Shift+Space plays on (TL-359), J / K / L run the speed ladder (IX-15). On by default; a host with its own key map (IX-11) turns it off
     /// and runs the transport commands itself.
     pub fn set_transport_keys(&mut self, on: bool) {
         self.transport_keys = on;
@@ -1051,6 +1051,8 @@ impl Timeline {
         self.list_layout.set_pinned(&self.pinned_runs());
         self.list_layout.follow(&self.store, &mut self.shown);
         view.set_quiet(self.list_layout.quiet(&self.store, view.clock().key()));
+        let picked = self.picked_tracks();
+        view.set_stretches(self.list_layout.stretches(layout, &picked, frame.run));
         // every jump of the window this frame glides by the theme's length (TL-60)
         view.set_glide_length(theme.motion.glide);
         let ui = &mut self.stand(ui, rect, view);
@@ -1058,7 +1060,7 @@ impl Timeline {
         let linked = view.sync();
         let converted = self.take_converted(view);
         let blocked = self.transport.blocked(view, frame.run);
-        let keyed = transport::keys(ui, view, self.takes_transport_keys(), blocked.as_deref())?;
+        let keyed = transport::keys(ui, view, self.takes_transport_keys(), (blocked.as_deref(), frame.run))?;
         self.unlock_lanes(layout);
         self.pinned_keys(ui, view);
         let mut edit = self.keys(ui, view);

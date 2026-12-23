@@ -39,7 +39,8 @@ use eventfull_view::status::StoreFacts;
 use eventfull_view::tape::Tape;
 use eventfull_view::unrecorded::UnrecordedMark;
 use eventfull_view::{
-    IdleMode, LaneDef, LaneMap, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport, Window, WindowError,
+    IdleMode, LaneDef, LaneMap, LayoutOwned, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport, Window,
+    WindowError,
 };
 
 use super::applies::LaneKind;
@@ -710,6 +711,12 @@ impl ListLayout {
     /// the store's timeline or of `to`.
     pub(crate) fn quiet(&mut self, store: &Store, to: ClockKey) -> &Arc<Spans> {
         self.quiet.spans(store, self.catalogue.tracks(), &mut self.routes, to)
+    }
+
+    /// The stretches where a lane of `picked`, else a lane `layout` shows, has data (TL-359), on the clock [Self::quiet]
+    /// was last asked for; `run`, the frame's, where nothing of the shown lanes is known.
+    pub(crate) fn stretches(&mut self, layout: &LayoutOwned, picked: &[LaneTrack], run: Option<TickSpan>) -> &Arc<Spans> {
+        self.quiet.stretches(self.catalogue.tracks(), layout, (picked, run))
     }
 
     /// The whole span of the data on the clock [Self::quiet] was last asked for (TL-139), what is being written reaching

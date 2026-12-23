@@ -268,6 +268,10 @@ pub struct Transport {
     /// Where the last play began, kept over a pause: where Stop puts the playhead back (TL-237). None before any
     /// play, and once the person puts the cursor while paused.
     pub(crate) started: Option<eventfull_time::Tick>,
+    /// Whether play stops at the end of a recorded stretch (TL-359); only while playing.
+    stretch: bool,
+    /// The end it stops at; none until the next playhead move finds it, and while play goes on.
+    pub(crate) until: Option<eventfull_time::Tick>,
 }
 
 impl PartialEq for Transport {
@@ -286,23 +290,37 @@ impl PartialEq for Transport {
             origin,
             from,
             started,
+            stretch,
+            until,
         } = *self;
         let origin_of = |x: Option<(eventfull_time::Tick, FloatSecs)>| x.map(|(t, s)| (t, s.get()));
-        (source, playing, top, follow, place, follow_on, detached, looping, hosted, from, started)
-            == (
-                o.source,
-                o.playing,
-                o.top,
-                o.follow,
-                o.place,
-                o.follow_on,
-                o.detached,
-                o.looping,
-                o.hosted,
-                o.from,
-                o.started,
-            )
-            && origin_of(origin) == origin_of(o.origin)
+        (
+            source,
+            playing,
+            top,
+            follow,
+            place,
+            follow_on,
+            detached,
+            looping,
+            hosted,
+            from,
+            started,
+            (stretch, until),
+        ) == (
+            o.source,
+            o.playing,
+            o.top,
+            o.follow,
+            o.place,
+            o.follow_on,
+            o.detached,
+            o.looping,
+            o.hosted,
+            o.from,
+            o.started,
+            (o.stretch, o.until),
+        ) && origin_of(origin) == origin_of(o.origin)
     }
 }
 
@@ -322,6 +340,8 @@ impl Transport {
             origin: None,
             from: None,
             started: None,
+            stretch: false,
+            until: None,
         }
     }
 
@@ -341,9 +361,10 @@ impl Transport {
         self.playing
     }
 
-    /// Plays at `speed` from where the playhead is; follow takes the view again.
+    /// Plays at `speed` from where the playhead is; follow takes the view again. A play to a stretch's end stays one.
     pub fn play(&mut self, speed: Speed) {
         self.playing = Some(speed);
+        self.until = None;
         self.origin = None;
         self.detached = false;
     }
@@ -355,6 +376,8 @@ impl Transport {
         self.looping = false;
         self.origin = None;
         self.from = None;
+        self.stretch = false;
+        self.until = None;
     }
 
     /// Whether play loops the selection's range (TL-212): set by
@@ -367,9 +390,42 @@ impl Transport {
     /// Loops while playing, or stops looping, play going on.
     pub(crate) fn set_looping(&mut self, on: bool) {
         self.looping = on && self.playing.is_some();
+        if self.looping {
+            self.stretch = false;
+            self.until = None;
+        }
     }
 
-    /// Pauses while playing, else plays forward in real time (Space).
+    /// Whether play stops at the end of a recorded stretch (TL-359): set by
+    /// [ViewState::play_stretch](crate::ViewState::play_stretch), ended by a pause or a loop. A speed step keeps it.
+    pub fn plays_stretch(&self) -> bool {
+        self.stretch
+    }
+
+    /// Whether play goes on over the gaps to the end of the run, neither stopping at a stretch's end nor looping (TL-359).
+    pub fn plays_through(&self) -> bool {
+        self.playing.is_some() && !self.stretch && !self.looping
+    }
+
+    /// Plays on over the gaps to the end of the run (TL-359): paused, forward in real time; a play to a stretch's end or a
+    /// loop goes on without a stop, at its speed.
+    pub fn play_through(&mut self) {
+        if self.playing.is_none() {
+            self.play(Speed::FORWARD);
+        }
+        self.stretch = false;
+        self.until = None;
+        self.looping = false;
+    }
+
+    /// Stops at the end of a stretch from now on while playing, no longer looping.
+    pub(crate) fn set_stretch(&mut self) {
+        self.stretch = self.playing.is_some();
+        self.until = None;
+        self.looping = false;
+    }
+
+    /// Pauses while playing, else plays forward in real time, on over the gaps.
     pub fn play_pause(&mut self) {
         match self.playing {
             Some(_) => self.pause(),
