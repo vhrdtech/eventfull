@@ -3,7 +3,7 @@
 //!
 //! The layout answers along the axis; this module places each part across the ruler by style and [Orientation], so
 //! one painter serves both orientations. The head cell holds the clock, the prefix the labels leave out, what offsets
-//! count from and the style switch; in a window, the follow button after it (TL-140).
+//! count from and the style switch; in a window, the follow button below it (TL-140, TL-334).
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use eventfull_time::TickSpan;
@@ -17,6 +17,8 @@ use crate::cut::{self, Cut};
 use crate::frame::{Frame, PixelGrid};
 use crate::head::{self, ExtrasAt, HeadGrid, HeadIcon, LaneHead};
 use crate::theme::Theme;
+
+mod follow;
 
 /// The spine's thickness across the ruler, in points.
 const SPINE_PX: f32 = 4.0;
@@ -466,28 +468,74 @@ pub fn paint_head(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLay
 struct HeadPlan {
     /// Design points to points at the ruler's size.
     k: f32,
-    /// Room for a text across the whole cell.
+    /// Room for a text across the whole cell, but for the clock's name.
     room: f32,
     /// The switch sits at the foot: the head is narrow, or the clock's name does not fit beside the switch.
     at_foot: bool,
     /// Room for the clock's name: beside the switch where it sits at the top.
     name_room: f32,
-    /// The switch's size; none where it is not drawn.
-    switch: egui::Vec2,
+    /// The switch, from the head's top left corner; empty where it is not drawn.
+    switch: Rect,
+    /// The follow button; none where it is not drawn.
+    follow: Option<follow::Placed>,
 }
 
 impl HeadPlan {
-    /// The plan of a head `width` wide for `clock` in `theme`, already sized to the ruler, with the switch `switch`
-    /// draws.
-    fn new(painter: &Painter, theme: &Theme, k: f32, width: f32, clock: &str, switch: Switch) -> Self {
-        let size = switch.size(painter, theme, k);
-        let drawn = !matches!(switch, Switch::None);
-        let room = width - 2.0 * HEAD_PAD_PX;
-        let name = text_size(painter, clock, theme.tick_bold_font()).x;
-        let beside = room - size.x - SWITCH_GAP_PX;
-        let at_foot = drawn && (width < SWITCH_FOOT_BELOW_PX || name > beside);
-        let name_room = if at_foot || !drawn { room } else { beside };
-        Self { k, room, at_foot, name_room, switch: size }
+    /// The plan of a head of `size` for `clock` and the time `time` in `theme`, already sized to the ruler, with the
+    /// switch `switch` draws.
+    fn new(painter: &Painter, theme: &Theme, k: f32, size: egui::Vec2, (clock, time): (&str, &str), switch: Switch) -> Self {
+        let whole = size.x - 2.0 * HEAD_PAD_PX;
+        let mut plan = Self {
+            k,
+            room: whole,
+            at_foot: false,
+            name_room: whole,
+            switch: Rect::ZERO,
+            follow: None,
+        };
+        if matches!(switch, Switch::None) {
+            return plan;
+        }
+        let styles = switch.size(painter, theme, k);
+        let name = text_size(painter, clock, theme.tick_bold_font());
+        let top = (plan.name_y() - styles.y / 2.0).max(1.0);
+        let button = matches!(switch, Switch::Follow(_)).then(|| follow::size(painter, theme));
+        let at_top = Rect::from_min_size(pos2(size.x - HEAD_PAD_PX - styles.x, top), styles);
+        let at_top = button.map_or((at_top, None), |b| {
+            let (styles, placed) = follow::under_or_after(at_top, b, size.y);
+            (styles, Some(placed))
+        });
+        let beside = at_top.0.left() - SWITCH_GAP_PX - HEAD_PAD_PX;
+        plan.at_foot = size.x < SWITCH_FOOT_BELOW_PX || name.x > beside;
+        if plan.at_foot {
+            let at_foot = Rect::from_min_size(pos2(HEAD_PAD_PX, size.y - styles.y - 2.0), styles);
+            plan.switch = at_foot;
+            if let Some(b) = button {
+                let texts = plan.text_end(painter, theme, time);
+                let (styles, placed) = follow::at_foot(at_foot, b, size, texts);
+                (plan.switch, plan.follow) = (styles, Some(placed));
+            }
+        } else {
+            (plan.switch, plan.follow) = at_top;
+            plan.name_room = beside;
+        }
+        if let Some(f) = plan.follow.filter(|f| f.beside_texts) {
+            let left = f.rect.left() - SWITCH_GAP_PX - HEAD_PAD_PX;
+            plan.room = left;
+            if f.rect.top() < plan.name_y() + name.y / 2.0 {
+                plan.name_room = plan.name_room.min(left);
+            }
+        }
+        plan
+    }
+
+    /// Where the clock's name and the head's time `time` end below the head's top.
+    fn text_end(&self, painter: &Painter, theme: &Theme, time: &str) -> f32 {
+        if time.is_empty() {
+            return self.name_y() + text_size(painter, "0", theme.tick_bold_font()).y / 2.0;
+        }
+        let line = text_size(painter, "0", theme.label_bold_font()).y;
+        self.prefix_y() - line / 2.0 + time_galley(painter, theme, time, self.room).size().y.max(line)
     }
 
     fn u(&self, x: f32) -> f32 {
@@ -502,11 +550,6 @@ impl HeadPlan {
     /// The prefix's line, from the head's top.
     fn prefix_y(&self) -> f32 {
         self.name_y() + self.u(15.0)
-    }
-
-    /// The foot switch's top, from the head's bottom.
-    fn switch_up(&self) -> f32 {
-        self.switch.y + 2.0
     }
 }
 
@@ -596,17 +639,8 @@ enum Switch {
     None,
     /// The style switch.
     Styles,
-    /// The style switch and the follow button in this state.
+    /// The style switch, and below it the follow button in this state.
     Follow(FollowButton),
-}
-
-/// A segment of the head's switch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeadKey {
-    /// The ruler in this style.
-    Style(RulerStyle),
-    /// Follow on or off.
-    Follow,
 }
 
 impl Switch {
@@ -618,7 +652,7 @@ impl Switch {
 
     /// The switch at ruler size `k` with `style` picked, each style by its picture, for a head at `head`: several
     /// heads may share one ui. None where nothing is drawn.
-    fn control(self, theme: &Theme, k: f32, style: RulerStyle, head: Pos2) -> Option<Segments<HeadKey>> {
+    fn control(self, theme: &Theme, k: f32, style: RulerStyle, head: Pos2) -> Option<Segments<RulerStyle>> {
         let styles = RulerStyle::ALL.map(|s| {
             let (drawn, tip) = match s {
                 RulerStyle::Vernier => (picture::RULER_VERNIER, "Two scales facing each other: wall time and offset"),
@@ -626,25 +660,21 @@ impl Switch {
                 _ => (picture::RULER_INSTRUMENT, "Instrument scale: wall time, offsets and landmarks"),
             };
             let name = format!("ruler style {}", s.letter());
-            (HeadKey::Style(s), Segment::picture(drawn, name, tip))
+            (s, Segment::picture(drawn, name, tip))
         });
         let control = Segments::new(("eventfull-ruler-switch", head.x.to_bits(), head.y.to_bits()))
-            .choice(&HeadKey::Style(style), styles)
+            .choice(&style, styles)
             .size(SegmentSize::Small)
             .height((SWITCH_PX * k).round())
             .look(theme.segment_look());
         match self {
             Self::None => None,
-            Self::Styles => Some(control),
-            Self::Follow(state) => {
-                let follow = Segment::picture(picture::FOLLOW, FOLLOW_LABEL, state.tip()).held_back(state == FollowButton::LetGo);
-                Some(control.toggles([(HeadKey::Follow, follow, state == FollowButton::On)]))
-            }
+            Self::Styles | Self::Follow(_) => Some(control),
         }
     }
 }
 
-/// The follow button's state, after the style switch in a window's ruler head (TL-140).
+/// The follow button's state, below the style switch in a window's ruler head (TL-140).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FollowButton {
     /// Follow is off.
@@ -709,16 +739,12 @@ pub fn head_need(painter: &Painter, theme: &Theme, ruler: &RulerLayout, clock: &
             2.0 * HEAD_PAD_PX + (name + switch + SWITCH_GAP_PX).max(prefix.x).max(time)
         }
         Orientation::Vertical => {
-            let plan = HeadPlan::new(painter, theme, k, across, clock, Switch::Styles);
-            let name = text_size(painter, clock, theme.tick_bold_font()).y;
-            let time = time_galley(painter, theme, &head_time(ruler), plan.room).size().y;
-            let text_end = if head_time(ruler).is_empty() {
-                plan.name_y() + name / 2.0
-            } else {
-                plan.prefix_y() - prefix.y / 2.0 + time.max(prefix.y)
-            };
+            let time = head_time(ruler);
+            // as high as it needs: only the foot switch's distance to the bottom counts
+            let plan = HeadPlan::new(painter, theme, k, vec2(across, 0.0), (clock, &time), Switch::Styles);
+            let text_end = plan.text_end(painter, theme, &time);
             if plan.at_foot {
-                text_end + plan.switch_up() + 2.0
+                text_end - plan.switch.top() + 2.0
             } else {
                 text_end
             }
@@ -747,10 +773,11 @@ fn offsets_line(ruler: &RulerLayout) -> Vec<String> {
     }
 }
 
-/// The head cell without its switch: its cut texts, and where the switch's top left corner goes.
-fn head_cell(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str, switch: Switch) -> (Vec<Cut>, Pos2) {
+/// The head cell without its controls: its cut texts, and where the controls go.
+fn head_cell(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str, switch: Switch) -> (Vec<Cut>, HeadPlan) {
     let theme = &theme.ruler_sized(ruler.scale);
-    let plan = HeadPlan::new(painter, theme, ruler.scale as f32, head.width(), clock, switch);
+    let time = head_time(ruler);
+    let plan = HeadPlan::new(painter, theme, ruler.scale as f32, head.size(), (clock, &time), switch);
     let (room, at_foot) = (plan.room, plan.at_foot);
     let u = |x: f32| plan.u(x);
     let c = &theme.colors;
@@ -766,7 +793,7 @@ fn head_cell(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, 
     }
     y = head.top() + plan.prefix_y();
     // the switch at the foot takes the hover there: no text reaches under it
-    let switch_top = head.bottom() - plan.switch_up();
+    let switch_top = head.top() + plan.switch.top();
     let foot = if at_foot { switch_top - 1.0 } else { head.bottom() };
     // the first wall label's time in full, never cut: smaller, then wrapped, where the cell is narrow
     let place = |time: &String| {
@@ -780,19 +807,19 @@ fn head_cell(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, 
             return None;
         }
         // a short head: beside the switch at its foot, centred on it where it fits, else up to the name's line
-        let beside = room - plan.switch.x - SWITCH_GAP_PX;
+        let beside = room - plan.switch.width() - SWITCH_GAP_PX;
         let galley = time_galley(painter, theme, time, beside);
         let h = galley.size().y;
-        let top = (switch_top + (plan.switch.y - h) / 2.0).min(head.bottom() - h);
+        let top = (switch_top + (plan.switch.height() - h) / 2.0).min(head.bottom() - h);
         // more rows than its own breaks: a part is wider than the room and would break inside a number
         let whole = galley.rows.len() == galley.text().lines().count();
         let fits = whole && galley.size().x <= beside && top >= rect.bottom() - NAME_OVERLAP_PX;
-        fits.then(|| (pos2(left + plan.switch.x + SWITCH_GAP_PX, top), galley))
+        fits.then(|| (pos2(left + plan.switch.width() + SWITCH_GAP_PX, top), galley))
     };
     // a head without room for the unit keeps the time without it, then without the zeros ending it; without room for that
     // either it has none, as the wall labels name the date and time themselves
     let bare = ruler.wall_unit.map(|_| [ruler.prefix_full.clone(), short_time(ruler)]);
-    let times = std::iter::once(head_time(ruler)).chain(bare.into_iter().flatten());
+    let times = std::iter::once(time).chain(bare.into_iter().flatten());
     if let Some((at, galley)) = times.filter(|t| !t.is_empty()).find_map(|t| place(&t)) {
         painter.galley(at, galley, c.ink);
     }
@@ -808,16 +835,10 @@ fn head_cell(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, 
             painter.galley(pos2(left, top), galley, c.ink3);
         }
     }
-    let switch_at = if at_foot {
-        pos2(left, switch_top)
-    } else {
-        let top = head.top() + plan.name_y() - plan.switch.y / 2.0;
-        pos2(head.right() - HEAD_PAD_PX - plan.switch.x, top.max(head.top() + 1.0))
-    };
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
     painter.line_segment([head.right_top() - vec2(0.5, 0.0), head.right_bottom() - vec2(0.5, 0.0)], hair);
     painter.line_segment([head.left_bottom() - vec2(0.0, 0.5), head.right_bottom() - vec2(0.0, 0.5)], hair);
-    (cuts, switch_at)
+    (cuts, plan)
 }
 
 /// The head cell, live, painted with `painter`: the style switch sets `style` on a click, and each cut text shows
@@ -826,7 +847,7 @@ pub fn show_head(ui: &Ui, painter: &Painter, head: Rect, theme: &Theme, ruler: &
     head_live(ui, (painter, head, theme), ruler, clock, style, Switch::Styles).style
 }
 
-/// [show_head] with the follow button after the style switch, drawn in state `follow` (TL-140): what was clicked.
+/// [show_head] with the follow button below the style switch, drawn in state `follow` (TL-140): what was clicked.
 pub fn show_head_follow(
     ui: &Ui,
     (painter, head, theme): (&Painter, Rect, &Theme),
@@ -847,7 +868,7 @@ fn head_live(
     style: &mut RulerStyle,
     switch: Switch,
 ) -> HeadClicks {
-    let (cuts, switch_at) = head_cell(painter, head, theme, ruler, clock, switch);
+    let (cuts, plan) = head_cell(painter, head, theme, ruler, clock, switch);
     // the cell itself, for assistive technology: what its texts sit in
     let id = ui.id().with(("ruler-head", head.min.x.to_bits(), head.min.y.to_bits()));
     ui.ctx().accesskit_node_builder(id, |n| {
@@ -863,13 +884,12 @@ fn head_live(
     cut::show(ui, &cuts);
     let control = switch.control(theme, ruler.scale as f32, ruler.style.known(), head.min);
     let mut clicks = HeadClicks::default();
-    match control.and_then(|c| c.show_at(ui, painter, switch_at).picked) {
-        Some(HeadKey::Style(s)) => {
-            clicks.style = s != *style;
-            *style = s;
-        }
-        Some(HeadKey::Follow) => clicks.follow = true,
-        None => {}
+    if let Some(s) = control.and_then(|c| c.show_at(ui, painter, head.min + plan.switch.min.to_vec2()).picked) {
+        clicks.style = s != *style;
+        *style = s;
+    }
+    if let (Switch::Follow(state), Some(placed)) = (switch, plan.follow) {
+        clicks.follow = follow::show(ui, (painter, head.min, theme), placed, state);
     }
     clicks
 }

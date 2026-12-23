@@ -199,6 +199,7 @@ fn stops(ui: &mut Ui, name: &str, of: &[&LaneAction]) -> Option<String> {
     let slider = StopSlider::new(name, &mut pick, of.iter().map(|e| e.label.clone()))
         .value_text(shown.map_or("", |e| e.label.as_str()))
         .value_width((longest as f32 * STOP_CHARACTER_PX).min(STOP_NAME_MAX_PX))
+        .stops_off(of.iter().map(|e| e.off.clone()))
         .tooltip(shown.map_or("", |e| e.off.as_deref().unwrap_or(&e.hover)));
     let resp = ui.add(slider);
     if resp.is_pointer_button_down_on() {

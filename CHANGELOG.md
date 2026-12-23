@@ -30,6 +30,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A series of plain numbers no longer offers Icons, saying why, until an icon is registered for it (TL-341).
 - A lane's automatic value range eases to a new one; a live peak stays inside throughout (TL-340).
 - **Breaking:** `theme::Motion` has a field `range` (TL-340).
+- Buttons that stand together have one size: the corner's, and those of the lane menu's rows (TL-333).
+- The follow button stands below the three ruler styles, as large as the settings button (TL-334).
+- A slider of fixed steps moves by its handle only; its number opens the list of steps (TL-335).
+- The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
 
 ### Fixed
 

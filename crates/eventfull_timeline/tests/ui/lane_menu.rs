@@ -217,16 +217,11 @@ fn a_slider_of_stops_reports_where_it_is_let_go() {
     settle(&mut h, 8);
     attach(&mut h, Some(mic));
     open_menu(&mut h, mic);
+    let handle = fft_handle(&h);
     let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, "FFT size").rect();
     let at = |share: f32| egui::pos2(bar.left() + bar.width() * share, bar.center().y);
-    let press = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
-    h.event(egui::Event::PointerMoved(at(0.6)));
-    h.event(press(at(0.6), true));
+    h.event(egui::Event::PointerMoved(handle));
+    h.event(press(handle, true));
     h.step();
     for share in [0.5, 0.3, 0.1, 0.01] {
         h.event(egui::Event::PointerMoved(at(share)));
@@ -236,4 +231,56 @@ fn a_slider_of_stops_reports_where_it_is_let_go() {
     h.event(press(at(0.01), false));
     h.run_steps(3);
     assert_eq!(chosen(&h), ["512"], "where it was let go");
+}
+
+fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// The handle of the FFT size's slider: on 2048, the third of four stops, its middle 6 points in at both ends.
+fn fft_handle(h: &Harness<'_, State>) -> egui::Pos2 {
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, "FFT size").rect().shrink(6.0);
+    egui::pos2(bar.left() + bar.width() * 2.0 / 3.0, bar.center().y)
+}
+
+/// The number beside a slider of stops is no part of its rail: a click on it changes nothing and lists the stops, and
+/// one click there reports the stop (TL-335).
+#[test]
+fn the_number_of_a_slider_of_stops_lists_them() {
+    let (sample, mic) = every_kind("mic0");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    attach(&mut h, Some(mic));
+    open_menu(&mut h, mic);
+    assert!(h.query_by_label("4096").is_none(), "closed at first");
+    click(&mut h, "FFT size: 2048");
+    assert!(chosen(&h).is_empty(), "the click on the number moves nothing");
+    for size in ["512", "1024", "2048", "4096"] {
+        assert!(h.query_by_label(size).is_some(), "{size} is in the list");
+    }
+    click(&mut h, "4096");
+    assert_eq!(chosen(&h), ["4096"]);
+}
+
+/// A press on the rail beside the handle changes nothing (TL-335).
+#[test]
+fn a_press_beside_the_handle_moves_no_slider_of_stops() {
+    let (sample, mic) = every_kind("mic0");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    attach(&mut h, Some(mic));
+    open_menu(&mut h, mic);
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, "FFT size").rect();
+    let at = egui::pos2(bar.left() + 8.0, bar.center().y);
+    h.event(egui::Event::PointerMoved(at));
+    h.event(press(at, true));
+    h.step();
+    h.event(press(at, false));
+    h.run_steps(3);
+    assert_eq!(chosen(&h), [] as [&str; 0]);
 }
