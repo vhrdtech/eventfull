@@ -160,3 +160,15 @@ fn a_type_cut_short_names_every_limit() {
         assert!(text.contains(limit), "{limit:?} in {text:?}");
     }
 }
+
+/// The numbers over an item of any size stand clear of each other.
+#[test]
+fn the_byte_numbers_do_not_touch() {
+    assert_eq!(number_step(42.0, 7.0), 1, "every byte of a small item has its number");
+    // a strip of 900 points: the item's bytes, and how wide its last number is
+    for (bytes, widest) in [(21.0, 14.0), (900.0, 21.0), (5_000.0, 30.0), (70_000.0, 40.0), (4.0e9, 80.0)] {
+        let byte_px: f32 = 900.0 / bytes;
+        let step = number_step(byte_px.min(BYTE_MAX_PX), widest);
+        assert!(step as f32 * byte_px.min(BYTE_MAX_PX) > widest, "{bytes} bytes: a number every {step}");
+    }
+}

@@ -19,8 +19,10 @@ use crate::theme::{FAMILY_MONO, Theme};
 
 /// The most points a byte of the strip is wide.
 const BYTE_MAX_PX: f32 = 42.0;
-/// The least points between two byte numbers of the strip.
+/// The least points from one byte number of the strip to the next.
 const NUMBER_GAP_PX: f32 = 18.0;
+/// The least points between the end of a byte number and the next one.
+const NUMBER_SPACE_PX: f32 = 4.0;
 /// The room of the byte numbers.
 const NUMBERS_PX: f32 = 16.0;
 /// The height of the fields in the strip.
@@ -394,12 +396,9 @@ fn strip_ui(ui: &mut Ui, theme: &Theme, (tree, ink): (&TypeTree, Color32)) {
     }
     let c = &theme.colors;
     let label = theme.label_font();
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a small whole number of bytes, at least 1"
-    )]
-    let step = ((NUMBER_GAP_PX / byte_px).ceil().max(1.0) as u64).next_power_of_two();
+    // the last number is the widest
+    let widest = ui.painter().layout_no_wrap(group_digits(bytes - 1), label.clone(), c.ink4).size().x;
+    let step = number_step(byte_px, widest);
     let mut n = 0;
     while n < bytes {
         let middle = r.min.x + points(n * BYTE_BITS, byte_px) + byte_px / 2.0;
@@ -428,6 +427,19 @@ fn strip_ui(ui: &mut Ui, theme: &Theme, (tree, ink): (&TypeTree, Color32)) {
         });
     }
     cut::show(ui, &cuts);
+}
+
+/// How many bytes from one number over the strip to the next, a power of two: none touches its neighbour where a byte is
+/// `byte_px` wide and the widest number `widest`.
+fn number_step(byte_px: f32, widest: f32) -> u64 {
+    let apart = NUMBER_GAP_PX.max(widest + NUMBER_SPACE_PX);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a whole number of bytes from 1 to one a power of two still fits after"
+    )]
+    let bytes = (apart / byte_px).ceil().clamp(1.0, 1e15) as u64;
+    bytes.next_power_of_two()
 }
 
 /// Where a field lies, in words: "bytes 4 to 7", "bit 3 of byte 20".
