@@ -6,6 +6,7 @@ use eventfull_time::{ClockKey, ClockOrigin, Rate};
 use exact_units::Magnitude;
 
 use super::*;
+use crate::status::StaleWhy;
 
 /// Ticks in a millisecond of [clock].
 const MS: i64 = 1000;
@@ -147,9 +148,9 @@ fn a_failure_gives_its_reason_and_a_stale_value_its_input() {
     assert_eq!(c.text, "The disk was full after 0:02.900.");
 
     let key = NoDataKey { value: "408".to_owned(), unit: "rpm".to_owned() };
-    let c = NoDataCard::stale("speed.lp", key.clone(), Tick(5), &["speed".to_owned()]);
+    let c = NoDataCard::stale("speed.lp", key.clone(), Tick(5), &[StaleCause { name: "speed".to_owned(), why: StaleWhy::Grew }]);
     assert_eq!((c.title, c.key, c.lead), ("speed.lp", Some(key), Lead::State(StateKind::Stale)));
-    assert_eq!(c.text, "Stale: speed changed since it was computed.");
+    assert_eq!(c.text, "Stale: speed went on after it was computed.");
 }
 
 /// TL-325: a missing source is named with where it was; a track that never had data says what it waits for.

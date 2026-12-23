@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 use egui::{Painter, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType};
 use eventfull_store::LaneTrack;
 use eventfull_time::Clock;
-use eventfull_view::status::{LaneState, LaneStatus, Progress, StoreFacts};
+use eventfull_view::status::{LaneState, LaneStatus, Progress, StateKind, StoreFacts};
 use eventfull_view::{Orientation, TimeAxis};
-use ve_theme::menu::StateMark;
+use ve_theme::menu::{LinkButton, StateMark};
 
-use super::Timeline;
+use super::{LaneActionChosen, LaneActions, Timeline};
 use crate::frame::{Frame, PixelGrid};
 use crate::theme::Theme;
 
@@ -64,8 +64,10 @@ impl Lights {
         self.painted.push(Painted { track, group: true, rect, status, besides });
     }
 
-    /// The lights' tooltips: each state's line, named for assistive tools by the most pressing one's.
-    pub(super) fn frame(&self, ui: &Ui) {
+    /// The lights' cards: each state's line, named for assistive tools by the most pressing one's. A stale lane's offers
+    /// the entry of `actions` that computes it again, or says why it can't now (TL-338); gives it when clicked.
+    pub(super) fn frame(&self, ui: &Ui, actions: Option<&LaneActions>) -> Option<LaneActionChosen> {
+        let mut chosen = None;
         for (i, p) in self.painted.iter().enumerate() {
             // a strip's head and the full one open beside it each have the lane's light (TL-314)
             let twin = self.painted.iter().take(i).any(|q| (q.track, q.group) == (p.track, p.group));
@@ -79,8 +81,21 @@ impl Lights {
             let resp = ui.interact(p.rect, ui.id().with(("eventfull-lane-light", p.track, p.group, twin)), Sense::hover());
             let label = p.status.top().map(LaneState::line).or(p.besides.as_deref().map(str::to_owned)).unwrap_or_default();
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &label));
-            resp.on_hover_text(tip);
+            let stale = p.status.states.iter().any(|s| s.kind() == StateKind::Stale);
+            resp.on_hover_ui(|ui| {
+                ui.label(tip);
+                let again = actions.filter(|_| stale).and_then(|f| f(p.track).into_iter().find(|a| a.recompute));
+                let Some(again) = again else { return };
+                let button = LinkButton::new(again.label.as_str())
+                    .tooltip(again.hover.as_str())
+                    .disabled_because(again.off.as_deref());
+                if ui.add(button).clicked() {
+                    chosen = Some(LaneActionChosen { track: p.track, id: again.id });
+                    ui.close();
+                }
+            });
         }
+        chosen
     }
 }
 

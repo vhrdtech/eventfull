@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A stale lane's light says which input or setting changed and offers to compute again (TL-338).
+
 ### Changed
 
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
@@ -19,6 +23,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).
 - **Breaking:** `EventLane` has a field `empty` (TL-337).
 - **Breaking:** `Stale` has a variant `Grew`: the input was written on after the result ended (CORE-104).
+- **Breaking:** `LaneState::Stale` holds `causes`, `StoreFacts::stale` the `StaleCause`s; `LaneAction` has a field `recompute` (TL-338).
 
 ### Fixed
 

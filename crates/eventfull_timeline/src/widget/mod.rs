@@ -1359,7 +1359,7 @@ impl Timeline {
         };
         let picked = self.sources.frame(ui, theme, (&self.shown.tracks, &clocks), &self.store, |host| self.peeking(host));
         let unsaved = self.sources.unsaved.frame(ui);
-        self.lights.frame(ui);
+        let again = self.lights.frame(ui, self.actions.as_ref());
         organize.heads(ui, (rect.min, &a), &|l| self.lane_name(l), (&self.lanes, layout), reached..a.slots.len());
         self.organize = organize;
         let resized = self.heads.edges(ui, (rect.min, &a, &mut self.scroll), layout);
@@ -1426,7 +1426,7 @@ impl Timeline {
             edit,
             resized,
             view_resized,
-            lane_action,
+            lane_action: lane_action.or(again),
             converted,
             opened,
             selection_action: menu.action,

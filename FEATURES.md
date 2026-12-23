@@ -3236,6 +3236,7 @@ checked against the code on 3 Dec 2026.
     failure and its reason: `Timeline::set_lane_status`, replacing the store's state of its kind.
   - A derived run being written draws the stretch still to compute over its lane, its edge marked, "computing N %"
     where it fits. The spectrogram producer moves its run's edge on each `seal`.
+  - A stale mark says which input or setting changed, and offers to compute again (TL-338).
   - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `widget/list.rs` (`statuses`),
     `widget/reads.rs` (`store_facts`); `eventfull_store/src/lineage.rs` (`progress`); `eventfull_spectrogram/src/producer.rs`.
   - Tested: `eventfull_timeline/tests/ui/status.rs` (snapshots `status_*.png`), `eventfull_view/tests/it/status.rs`,
@@ -3248,6 +3249,13 @@ checked against the code on 3 Dec 2026.
     head's hover.
   - Tested: `eventfull_timeline/tests/ui/sources.rs`
     `a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot`.
+- ✅ **TL-338 stale-says-why**
+  - The tooltip of a stale lane's light names each cause: the input or setting that changed, and how
+    (`StaleCause`, `StaleWhy`). A result that only waits for its next live piece is not stale (CORE-104).
+  - "Compute again" stands under it where the host offers it: the `LaneAction` marked `recompute`, reported as
+    `TimelineResponse::lane_action`; off, it says why. A host that offers none shows the causes alone.
+  - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `reads.rs`, `heads.rs`.
+  - Tested: `eventfull_view/tests/it/status.rs`; `eventfull_timeline/tests/ui/status.rs`.
 - 🐛 **TL-247 chip-over-head-button**
   - The near "+N lanes" chip (TL-138) is drawn over the top of a head scrolled part way under the ruler, its i button
     included: the button is hidden but still takes the pointer.
