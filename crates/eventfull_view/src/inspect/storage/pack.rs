@@ -2,6 +2,7 @@
 //! the file takes.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use eventfull_core::TrackId;
 use eventfull_store::{GridIndex, Tracks};
@@ -21,6 +22,60 @@ pub enum Part {
     Around,
     /// The blocks of a summary level.
     Level(SummaryLevel),
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Column(kind) => f.write_str(&column_name(*kind)),
+            Self::Relation(name) if name.is_empty() => f.write_str("relation"),
+            Self::Relation(name) => f.write_str(name),
+            Self::Around => f.write_str("heads and checksums"),
+            Self::Level(level) => level.fmt(f),
+        }
+    }
+}
+
+/// What a column of a chunk is called.
+fn column_name(kind: ColumnKind) -> String {
+    match kind {
+        ColumnKind::Starts => "starts".to_owned(),
+        ColumnKind::Ends => "ends".to_owned(),
+        ColumnKind::Flags => "flags".to_owned(),
+        ColumnKind::PayloadLengths => "payload lengths".to_owned(),
+        ColumnKind::Payloads => "payloads".to_owned(),
+        ColumnKind::Samples => "samples".to_owned(),
+        ColumnKind::Relation => "relation".to_owned(),
+        ColumnKind::OverviewMin => "least of each cell".to_owned(),
+        ColumnKind::OverviewMax => "most of each cell".to_owned(),
+        ColumnKind::OverviewMean => "mean of each cell".to_owned(),
+        ColumnKind::Other(n) => format!("column {n}"),
+    }
+}
+
+/// What a codec does, in words; its number where this build does not know it.
+pub fn codec_name(codec: Codec) -> String {
+    let inner = match codec.inner() {
+        Codec::RAW => "plain".to_owned(),
+        Codec::DURATIONS => "durations".to_owned(),
+        Codec::FLAGS | Codec::FLAG_RUNS | Codec::RUNS => "runs".to_owned(),
+        Codec::LENGTHS => "lengths".to_owned(),
+        Codec::BIG_ENDIAN => "plain, big-endian".to_owned(),
+        Codec::PACKED10_LSB | Codec::PACKED10_MSB => "10 bits packed".to_owned(),
+        Codec::PACKED12_LSB | Codec::PACKED12_MSB => "12 bits packed".to_owned(),
+        Codec::PACKED24_LSB | Codec::PACKED24_MSB => "24 bits packed".to_owned(),
+        Codec::ALP => "ALP".to_owned(),
+        Codec::DELTA => "delta".to_owned(),
+        Codec::STARTS | Codec::DELTA2 => "delta of delta".to_owned(),
+        Codec::LZ4 => "lz4".to_owned(),
+        Codec::SERIES => "series".to_owned(),
+        Codec(n) => format!("codec {n}"),
+    };
+    if codec.is_outer() {
+        format!("{inner}, compressed again")
+    } else {
+        inner
+    }
 }
 
 /// A part of a track's bytes as stored in one codec.
@@ -53,6 +108,23 @@ pub struct OwnerRow {
     pub name: Option<String>,
     /// Its blocks and bytes.
     pub taken: Taken,
+}
+
+impl OwnerRow {
+    /// Whose the bytes are, in words; `track` is the name of the track asked about.
+    pub fn text(&self, track: &str) -> String {
+        match self.owner {
+            Owner::Chunks => track.to_owned(),
+            Owner::Summaries => "its summaries".to_owned(),
+            Owner::OtherRuns => "its other runs".to_owned(),
+            Owner::Track(_) => self.name.clone().unwrap_or_else(|| "a track not shown".to_owned()),
+            Owner::Definitions => "definitions and types".to_owned(),
+            Owner::Records => "records".to_owned(),
+            Owner::Index => "index".to_owned(),
+            Owner::Unused => "unused".to_owned(),
+            Owner::Damaged => "damaged".to_owned(),
+        }
+    }
 }
 
 /// The parts of the chunks and summaries `file` has walked, the largest column first, then what is no column.
@@ -111,4 +183,16 @@ pub(super) fn owners(taken: &BTreeMap<Owner, Taken>, tracks: &Tracks) -> Vec<Own
     };
     rows.sort_by_key(|r| (group(r.owner), std::cmp::Reverse(r.taken.bytes)));
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_codec_says_what_it_does() {
+        assert_eq!(codec_name(Codec::ALP), "ALP");
+        assert_eq!(codec_name(Codec(Codec::LZ4.0 | Codec::OUTER)), "lz4, compressed again");
+        assert_eq!(codec_name(Codec(99)), "codec 99", "one this build does not know has its number");
+    }
 }

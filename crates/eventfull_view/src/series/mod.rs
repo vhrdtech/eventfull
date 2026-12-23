@@ -561,9 +561,10 @@ fn lane_name(texts: &mut Texts, i: usize, values: (usize, usize), names: &[Strin
     texts.push_fmt(format_args!("{}", value_name(i, values, names.get(i).map(String::as_str))))
 }
 
-/// The name of value `i` of `channels` values, `parts` per channel: its channel's `name`, else `[i]`; or `I`, `Q` of a
-/// complex channel, `[c] I` where there are more.
-pub(crate) fn value_name(i: usize, (channels, parts): (usize, usize), name: Option<&str>) -> impl std::fmt::Display + '_ {
+/// The name of value `i` of `channels` values, `parts` per channel.
+///
+/// It is its channel's `name`, else `[i]`; or `I`, `Q` of a complex channel, `[c] I` where there are more.
+pub fn value_name(i: usize, (channels, parts): (usize, usize), name: Option<&str>) -> impl std::fmt::Display + '_ {
     std::fmt::from_fn(move |f| {
         if parts != 2 {
             return match name {

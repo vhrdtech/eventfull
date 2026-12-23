@@ -1,13 +1,10 @@
 //! How the track's parts pack, and what everything in the file takes: two tables with bars.
 
 use egui::{Align, Color32, FontId, Label, Layout, Rect, RichText, Ui, UiBuilder, pos2, vec2};
-use eventfull_view::inspect::storage::{Owner, OwnerRow, PackRow, Part, Storage};
-use ww_tape::Codec;
-use ww_tape::chunk::ColumnKind;
+use eventfull_view::inspect::storage::{Owner, OwnerRow, PackRow, Storage, codec_name};
 
 use super::super::parts;
 use super::figure::{self, Marks, Pen, counted, size};
-use super::time::level_name;
 use crate::theme::Theme;
 
 /// A row of a table.
@@ -23,58 +20,6 @@ const BAR_PX: f32 = 7.0;
 const SWATCH_PX: f32 = 9.0;
 /// Other tracks named before the smaller ones fold.
 const OWNERS_SHOWN: usize = 6;
-
-/// What a column of a chunk is called.
-fn column_name(kind: ColumnKind) -> String {
-    match kind {
-        ColumnKind::Starts => "starts".to_owned(),
-        ColumnKind::Ends => "ends".to_owned(),
-        ColumnKind::Flags => "flags".to_owned(),
-        ColumnKind::PayloadLengths => "payload lengths".to_owned(),
-        ColumnKind::Payloads => "payloads".to_owned(),
-        ColumnKind::Samples => "samples".to_owned(),
-        ColumnKind::Relation => "relation".to_owned(),
-        ColumnKind::OverviewMin => "least of each cell".to_owned(),
-        ColumnKind::OverviewMax => "most of each cell".to_owned(),
-        ColumnKind::OverviewMean => "mean of each cell".to_owned(),
-        ColumnKind::Other(n) => format!("column {n}"),
-    }
-}
-
-fn part_name(part: &Part) -> String {
-    match part {
-        Part::Column(kind) => column_name(*kind),
-        Part::Relation(name) if name.is_empty() => "relation".to_owned(),
-        Part::Relation(name) => name.clone(),
-        Part::Around => "heads and checksums".to_owned(),
-        Part::Level(level) => level_name(*level),
-    }
-}
-
-/// What a codec does, in words; its number where this build does not know it.
-fn codec_name(codec: Codec) -> String {
-    let inner = match codec.inner() {
-        Codec::RAW => "plain".to_owned(),
-        Codec::DURATIONS => "durations".to_owned(),
-        Codec::FLAGS | Codec::FLAG_RUNS | Codec::RUNS => "runs".to_owned(),
-        Codec::LENGTHS => "lengths".to_owned(),
-        Codec::BIG_ENDIAN => "plain, big-endian".to_owned(),
-        Codec::PACKED10_LSB | Codec::PACKED10_MSB => "10 bits packed".to_owned(),
-        Codec::PACKED12_LSB | Codec::PACKED12_MSB => "12 bits packed".to_owned(),
-        Codec::PACKED24_LSB | Codec::PACKED24_MSB => "24 bits packed".to_owned(),
-        Codec::ALP => "ALP".to_owned(),
-        Codec::DELTA => "delta".to_owned(),
-        Codec::STARTS | Codec::DELTA2 => "delta of delta".to_owned(),
-        Codec::LZ4 => "lz4".to_owned(),
-        Codec::SERIES => "series".to_owned(),
-        Codec(n) => format!("codec {n}"),
-    };
-    if codec.is_outer() {
-        format!("{inner}, compressed again")
-    } else {
-        inner
-    }
-}
 
 /// A cell's text and how it looks.
 struct Text {
@@ -237,7 +182,7 @@ pub(super) fn parts_table(ui: &mut Ui, pen: &Pen<'_>, s: &Storage) {
         Row {
             swatch: None,
             cells: vec![
-                cell(Some(part_name(&p.part)), c.ink),
+                cell(Some(p.part.to_string()), c.ink),
                 cell(p.plain.map(size), c.ink3),
                 cell(Some(size(p.stored)), c.ink),
                 cell(p.times_smaller().map(times), c.ink),
@@ -280,18 +225,14 @@ pub(super) fn owners_table(ui: &mut Ui, pen: &Pen<'_>, s: &Storage, (name, open)
 fn owner_row(pen: &Pen<'_>, o: &OwnerRow, (name, all, most): (&str, u64, u64)) -> Row {
     let c = &pen.theme.colors;
     let other = c.ink3.gamma_multiply(0.45);
-    let (text, colour) = match o.owner {
-        Owner::Chunks => (name.to_owned(), pen.colour),
-        Owner::Summaries => ("its summaries".to_owned(), pen.colour.gamma_multiply(0.5)),
-        Owner::OtherRuns => ("its other runs".to_owned(), other),
-        // the file holds a track no lane is of
-        Owner::Track(_) => (o.name.clone().unwrap_or_else(|| "a track not shown".to_owned()), other),
-        Owner::Definitions => ("definitions and types".to_owned(), other),
-        Owner::Records => ("records".to_owned(), other),
-        Owner::Index => ("index".to_owned(), other),
-        Owner::Unused => ("unused".to_owned(), c.line),
-        Owner::Damaged => ("damaged".to_owned(), c.error),
+    let colour = match o.owner {
+        Owner::Chunks => pen.colour,
+        Owner::Summaries => pen.colour.gamma_multiply(0.5),
+        Owner::Unused => c.line,
+        Owner::Damaged => c.error,
+        _ => other,
     };
+    let text = o.text(name);
     let own = o.owner == Owner::Chunks;
     let ink = if o.owner == Owner::Damaged { c.error } else { c.ink };
     let share = o.taken.bytes as f64 * 100.0 / all as f64;
@@ -317,13 +258,6 @@ fn owner_row(pen: &Pen<'_>, o: &OwnerRow, (name, all, most): (&str, u64, u64)) -
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_codec_says_what_it_does() {
-        assert_eq!(codec_name(Codec::ALP), "ALP");
-        assert_eq!(codec_name(Codec(Codec::LZ4.0 | Codec::OUTER)), "lz4, compressed again");
-        assert_eq!(codec_name(Codec(99)), "codec 99", "one this build does not know has its number");
-    }
 
     #[test]
     fn a_ratio_has_three_digits() {

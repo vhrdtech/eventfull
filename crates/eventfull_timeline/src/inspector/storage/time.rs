@@ -10,7 +10,7 @@ use eventfull_view::group_digits;
 use eventfull_view::inspect::contents::TimeSpan;
 use eventfull_view::inspect::made_from::run_short;
 use eventfull_view::inspect::storage::{
-    FilePicture, LevelBlock, LevelStrip, STRIPS_SHOWN, Storage, SummaryLevel, TILE_MAP_COLUMNS, TileMap, TimeBox, TimeStrip,
+    FilePicture, LevelBlock, LevelStrip, STRIPS_SHOWN, Storage, TILE_MAP_COLUMNS, TileMap, TimeBox, TimeStrip,
 };
 
 use super::super::parts;
@@ -112,14 +112,6 @@ pub(super) fn states(s: &Storage) -> Vec<BoxState> {
         out.dedup();
     }
     out
-}
-
-/// What a level of the summaries is called.
-pub(super) fn level_name(level: SummaryLevel) -> String {
-    match level {
-        SummaryLevel::Overview(l) => format!("overview {l}"),
-        SummaryLevel::Along(l) => format!("summary {l}"),
-    }
 }
 
 /// The axis of the strips and what their signs mean.
@@ -229,14 +221,14 @@ fn level_strip(painter: &Painter, pen: &Pen<'_>, scale: &TimeScale, (level, r): 
         marks.fill(Rect::from_min_max(pos2(x0, r.min.y), pos2(x1, r.max.y)), fill);
     }
     marks.paint(painter);
-    name_at(painter, pen, r, &level_name(level.level));
+    name_at(painter, pen, r, &level.level.to_string());
 }
 
 fn over_level(pen: &Pen<'_>, scale: &TimeScale, level: &LevelStrip, at: Pos2) -> (Pointed, Vec<String>) {
     let tick = scale.tick(at.x);
     let whole = format!("{}, {} in all", counted(level.blocks, "block"), size(level.bytes));
     let found = level.list.iter().find(|b: &&LevelBlock| (b.ticks.0..=b.ticks.1).contains(&tick));
-    let mut lines = vec![level_name(level.level)];
+    let mut lines = vec![level.level.to_string()];
     lines.extend(found.map(|b| format!("{}, {}", pen.span(b.ticks), size(b.bytes))));
     lines.push(whole);
     let cursor = found.map_or(tick, |b| b.ticks.0);
