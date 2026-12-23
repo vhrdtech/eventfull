@@ -8,6 +8,7 @@
 //! - [store]: a store holding a closed run and runs being written, for the timeline over a store.
 //! - [pieces]: overlapping spans, a piece of a screen each, for lanes in rows (TL-199).
 //! - [references]: a project that shows runs of other projects, one of them missing (CORE-160, TL-204).
+//!   A lane written in pieces, one run each (TL-327).
 //! - [callsites]: two runs whose marks name callsites by ids each run defines, for decoders per run (TL-90).
 //! - [xy]: runs of a robot's pose driving figure-eights, for the XY view (TL-150).
 //! - [bundled]: items of a type only an API bundle describes, an enum among its fields (AX-33).

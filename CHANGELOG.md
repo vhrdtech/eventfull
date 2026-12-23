@@ -18,6 +18,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `known_type` and `StoredAt` in `eventfull_field`: a type found in a known bundle, and the fields its file holds (CORE-211).
 - `stream_item` and `known_stream` in `eventfull_field`: the item type of a stream, found by its path (TL-93).
 - `Decoders::for_described_track`: a track's decoder by the bundle its run carries (TL-93).
+- `LaneSources::groups` and `SourceGroup`: a lane's layers by the project holding their data (TL-327).
+- `ChunkedLane` in `eventfull_samples` and the gallery page "Layers by project": a lane written in 42 runs (TL-327).
 
 ### Changed
 
@@ -26,6 +28,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `Decoders` shows text or hex for a type without its bundle and of no or a newer wire (CORE-211).
 - Lanes decode by the bundle their run carries; the host need not pass it (TL-93).
 - A stream track without an item type shows its values by its path, no longer as hex (TL-93).
+- The layers list has one row per project, its runs in a fold, and scrolls inside the window (TL-327).
+- A layer's row says how long it covers, "over 40 s", no longer "over a span" (TL-327).
 - **Breaking:** `Decoders::per_run` takes the run's `Described` as well (TL-93).
 
 ## [0.129.1] - 2026-12-23

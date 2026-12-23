@@ -57,6 +57,9 @@ fn a_peeked_layer_on_another_clock_draws_at_its_mapped_ticks() {
     };
     assert_eq!(hidden, [file], "the file run alone hidden");
     open_badge_of(&mut h, track);
+    // the three layers are runs of this project, one row with a fold (TL-327)
+    h.get_by_label("3 runs of this project").click();
+    h.run_steps(30);
     h.get_by_label(PEEK_EXTRA_LABEL).click();
     h.run_steps(5);
     let pinned = LaneTrack::of(track).pinned(file);

@@ -2821,8 +2821,8 @@ checked against the code on 3 Dec 2026.
     the hidden and the missing ones counted; red for missing, amber for hidden, neutral for referenced. Its text folds
     from the names to a count to one fact to its icon, on a second line where the lane is tall enough. A head of one line
     has the icon alone before the gear, for hidden layers and for missing ones its light does not tell of; the name is cut.
-  - A click opens the track's layers top first (`Store::stack`): each project, its state, its span, the project that
-    put it; each opens alone, read only (`Store::referenced`, `TimelineResponse::opened`), or shows why not. Every
+  - A click opens the track's layers top first (`Store::stack`), a row per project (TL-327): its state, the time it
+    covers, the project that put it; each opens alone, read only (`Store::referenced`, `TimelineResponse::opened`), or shows why not. Every
     project referenced is folded below. The host names projects (`Timeline::set_project_names`).
   - Why: a referenced layer is never hidden without being shown.
   - Where: `eventfull_view/src/sources.rs`, `eventfull_timeline/src/widget/sources.rs`,
@@ -2830,6 +2830,18 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/sources.rs`, `eventfull_timeline/tests/ui/sources.rs` (snapshots
     `layer_badges.png`, `layer_opener.png`), `head_grid.rs` (`a_head_of_one_line_keeps_the_icon_of_a_pressing_badge`),
     `head_tools.rs` (`a_hidden_layers_badge_stays_on_a_head_of_one_line_beside_a_hosts_mark`).
+- ✅ **TL-327 layers-by-project**
+  - The layers list has one row for each project whose data the lane shows, where its topmost layer lies: its state,
+    "38 shown · 2 hidden by bench" where its layers differ, and the time they cover, overlaps counted once.
+  - Several layers of a project are in a closed fold, "40 runs of speech-model": each run's name or short id, state,
+    times and peek buttons. A project with one layer keeps its peek buttons in its row and has no fold.
+  - A list higher than the window scrolls inside it.
+  - Why: a track written in pieces, one run each, repeated its project's row 40 times and hid the other project.
+  - Where: `eventfull_view/src/sources.rs` (`LaneSources::groups`, `SourceGroup`),
+    `eventfull_timeline/src/widget/sources.rs` (`group_row`, `run_row`); sample `ChunkedLane` in
+    `eventfull_samples/src/references.rs`; gallery page "Layers by project".
+  - Tested: `eventfull_view/src/sources.rs`; `eventfull_timeline/tests/ui/layers_list.rs` (snapshot
+    `layers_by_project.png`), `sources.rs`, `layer_clocks.rs`.
 - 📋 **TL-205 missing-only-lane**
   - A track whose every layer is missing has no lane: the catalogue takes a track's facts from a layer whose run
     reads, so its badge never draws and its missing project shows only in another lane's opener (TL-204).

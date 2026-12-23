@@ -9,13 +9,19 @@
 //! ([ProjectNames::with_runs]): a lane holding several of them, such as recordings placed one after another on one
 //! track, says so in its badge and names each in its rows (TL-241). [LaneSources::of] reads a lane's whole stack, hidden
 //! layers included, top first. A lane of a project kept apart ([eventfull_store::LaneTrack]) stacks that project's layers
-//! alone, so its badge names its project.
+//! alone, so its badge names its project. [LaneSources::groups] gathers the rows by the project holding their data
+//! (TL-327): a track written in pieces, one run each, lists as one row of its project with its runs folded under it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use eventfull_core::{ClockSpan, Layer, ProjectId, RunId};
 use eventfull_store::{Apart, LaneTrack, Store};
+use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
+
+use crate::exact::Grid;
+use crate::spans::Spans;
+use crate::time_text::{clock_time, duration};
 
 /// The host's names for projects: none leaves a project its file's name.
 pub type NameHook = Box<dyn Fn(ProjectId) -> Option<String> + Send + Sync>;
@@ -218,6 +224,121 @@ impl SourceRow {
             (None, false) => "shown".to_owned(),
         }
     }
+
+    /// What its run is called: the host's name for it, else "run" and the short of its id.
+    pub fn run_label(&self) -> String {
+        self.run_name.clone().unwrap_or_else(|| {
+            let RunId { record: [a, b, c, d, ..], nonce } = self.run;
+            format!("run {a:02x}{b:02x}{c:02x}{d:02x}-{:04x}", nonce & 0xffff)
+        })
+    }
+
+    /// Who shows it and the projects on the way to it, "put by bench · via rig-a"; none for one its own project shows
+    /// and the open project reaches at once.
+    pub fn way(&self) -> Option<String> {
+        let by = self.shown_by.as_ref().map(|n| format!("put by {}", n.name));
+        let names: Vec<&str> = self.via.iter().map(|n| n.name.as_str()).collect();
+        let via = (!names.is_empty()).then(|| format!("via {}", names.join(", ")));
+        let both: Vec<String> = by.into_iter().chain(via).collect();
+        (!both.is_empty()).then(|| both.join(" · "))
+    }
+
+    /// When it shows: "at all times", or from and to on its clock as `clocks` gives it, "over a span" of a clock it
+    /// does not give.
+    pub fn times<'c>(&self, clocks: impl Fn(ClockKey) -> Option<&'c Clock>) -> String {
+        let Some(range) = self.range else { return ALL_TIMES.to_owned() };
+        clocks(range.clock).map_or_else(
+            || spans_of(1),
+            |c| format!("{} – {}", clock_time(c, range.span.start(), None), clock_time(c, range.span.end(), None)),
+        )
+    }
+}
+
+/// What a layer without a range reads as.
+const ALL_TIMES: &str = "at all times";
+
+/// `n` stretches of a clock that is not given.
+fn spans_of(n: usize) -> String {
+    if n == 1 {
+        "over a span".to_owned()
+    } else {
+        format!("over {n} spans")
+    }
+}
+
+/// The layers of a lane whose data lies in one project (TL-327), top first: one row of the lane's layers list, its runs
+/// folded under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceGroup<'a> {
+    /// The project whose file holds their data.
+    pub data_in: &'a Named,
+    /// Its layers, top first; never empty.
+    pub rows: Vec<&'a SourceRow>,
+}
+
+impl SourceGroup<'_> {
+    /// How many runs its layers show: a run put over several spans is one.
+    pub fn runs(&self) -> usize {
+        self.rows.iter().map(|r| r.run).collect::<BTreeSet<RunId>>().len()
+    }
+
+    /// The group's state in a few words: its layers' own where they agree, else how many are shown, hidden and
+    /// missing, "38 shown · 2 hidden by bench"; layers hidden by several are counted alone.
+    pub fn state(&self) -> String {
+        let states: BTreeSet<String> = self.rows.iter().map(|r| r.state()).collect();
+        if states.len() == 1 {
+            return states.into_iter().next().unwrap_or_default();
+        }
+        let missing = self.rows.iter().filter(|r| r.missing).count();
+        let hidden: Vec<String> = self.rows.iter().filter(|r| !r.missing && r.hidden_by.is_some()).map(|r| r.state()).collect();
+        let shown = self.rows.len().saturating_sub(missing + hidden.len());
+        let by = match hidden.split_first() {
+            Some((one, rest)) if rest.iter().all(|s| s == one) => one.as_str(),
+            _ => "hidden",
+        };
+        [(shown, "shown"), (hidden.len(), by), (missing, "missing")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, word)| format!("{n} {word}"))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    /// Who shows its layers and by which way, where all agree ([SourceRow::way]); none where they differ, for each
+    /// row to say.
+    pub fn way(&self) -> Option<String> {
+        let first = self.rows.first()?.way();
+        self.rows.iter().all(|r| r.way() == first).then_some(first).flatten()
+    }
+
+    /// How much time its layers cover: "at all times" when one has no range, else the length of their ranges, those
+    /// that overlap or touch counted once, "over 40 s", "over 40 s in 3 stretches". `clocks` gives a range's clock;
+    /// ranges of one it does not give are counted. Several clocks' are written one after another.
+    pub fn coverage<'c>(&self, clocks: impl Fn(ClockKey) -> Option<&'c Clock>) -> String {
+        let mut ranges: BTreeMap<ClockKey, Vec<TickSpan>> = BTreeMap::new();
+        for r in &self.rows {
+            let Some(range) = r.range else { return ALL_TIMES.to_owned() };
+            ranges.entry(range.clock).or_default().push(range.span);
+        }
+        let each = ranges.into_iter().map(|(clock, spans)| {
+            let spans = Spans::new(spans);
+            let n = spans.len();
+            let Some(grid) = clocks(clock).and_then(Grid::of) else {
+                return spans_of(n);
+            };
+            let ticks = spans
+                .as_slice()
+                .iter()
+                .fold(0_i64, |sum, s| sum.saturating_add(s.end().0.saturating_sub(s.start().0)));
+            let length = duration(grid.between(grid.tick(Tick(ticks)), grid.tick(Tick(0))));
+            if n == 1 {
+                format!("over {length}")
+            } else {
+                format!("over {length} in {n} stretches")
+            }
+        });
+        each.collect::<Vec<_>>().join(" and ")
+    }
 }
 
 /// How a [Badge] reads at a glance, the most pressing first.
@@ -268,6 +389,18 @@ impl LaneSources {
         let rows: Vec<SourceRow> = stack.iter().rev().map(|l| SourceRow::of(l, names)).collect();
         let badge = Self::badge(&rows);
         Self { rows, badge }
+    }
+
+    /// The rows by the project holding their data, each group where its topmost layer lies (TL-327).
+    pub fn groups(&self) -> Vec<SourceGroup<'_>> {
+        let mut groups: Vec<SourceGroup<'_>> = Vec::new();
+        for row in &self.rows {
+            match groups.iter_mut().find(|g| g.data_in.id == row.data_in.id) {
+                Some(g) => g.rows.push(row),
+                None => groups.push(SourceGroup { data_in: &row.data_in, rows: vec![row] }),
+            }
+        }
+        groups
     }
 
     fn badge(rows: &[SourceRow]) -> Option<Badge> {
@@ -333,6 +466,8 @@ impl LaneSources {
 mod tests {
     use super::*;
     use eventfull_core::{FactRef, Hider, Shows, Source};
+    use eventfull_time::{ClockOrigin, Rate};
+    use exact_units::Magnitude;
 
     fn id(b: u8) -> ProjectId {
         ProjectId([b; 16])
@@ -468,6 +603,89 @@ mod tests {
         let s = LaneSources::of(&[layer(1, 0, 0, Is::Hidden), layer(2, 0, 0, Is::Shown)], &names());
         let b = s.badge.expect("a badge");
         assert_eq!((b.tone, b.forms), (Tone::Hidden, vec!["1 hidden".to_owned()]));
+    }
+
+    fn host_clock() -> Clock {
+        let rate = Rate::new(Magnitude::ratio(1000, 1));
+        Clock::with_tick_resolution(ClockKey(1), ClockOrigin::RunStart, rate, "host".to_owned()).expect("a clock")
+    }
+
+    /// `layer` shown over seconds `from..to` of the host's clock.
+    fn over(mut layer: Layer, (from, to): (i64, i64)) -> Layer {
+        let span = TickSpan::new(Tick(from * 1000), Tick(to * 1000)).expect("a span");
+        layer.range = Some(ClockSpan { clock: host_clock().key(), span });
+        layer
+    }
+
+    /// A project's runs, another's layer between them: two groups, each where its topmost layer lies, with its runs
+    /// counted and the time they cover, overlaps and neighbours once.
+    #[test]
+    fn a_projects_layers_are_one_group() {
+        let shown = |run, project, range| over(layer(run, 0, project, Is::Shown), range);
+        let stack = [
+            shown(1, 1, (0, 2)),
+            shown(2, 1, (2, 3)),
+            shown(3, 2, (0, 1)),
+            shown(1, 1, (5, 6)),
+            shown(4, 1, (5, 7)),
+        ];
+        let s = LaneSources::of(&stack, &names());
+        let clock = host_clock();
+        let clocks = |k| (k == clock.key()).then_some(&clock);
+        let groups: Vec<(&str, usize, usize, String, String)> = s
+            .groups()
+            .iter()
+            .map(|g| (g.data_in.name.as_str(), g.rows.len(), g.runs(), g.state(), g.coverage(clocks)))
+            .collect();
+        let shown = || "shown".to_owned();
+        let want = [
+            ("bench", 4, 3, shown(), format!("over {} in 2 stretches", secs(5.0))),
+            ("rig-a", 1, 1, shown(), format!("over {}", secs(1.0))),
+        ];
+        assert_eq!(groups, want);
+        assert_eq!(
+            s.groups().first().map(|g| g.coverage(|_| None)).as_deref(),
+            Some("over 2 spans"),
+            "a clock not given"
+        );
+    }
+
+    fn secs(s: f64) -> String {
+        duration(eventfull_time::FloatSecs::of(s)).to_string()
+    }
+
+    /// A group's state: one word where its layers agree, else each counted, the hider named while it is one; a layer
+    /// without a range covers all times.
+    #[test]
+    fn a_groups_state_counts_what_differs() {
+        let state = |stack: &[Layer]| LaneSources::of(stack, &names()).groups().first().map(SourceGroup::state).expect("a group");
+        let hidden = |run| layer(run, 0, 1, Is::Hidden);
+        assert_eq!(state(&[hidden(1), hidden(2)]), "hidden by this project");
+        let mixed = [hidden(1), layer(2, 0, 1, Is::Shown), hidden(3), layer(4, 0, 1, Is::Missing)];
+        assert_eq!(state(&mixed), "1 shown · 2 hidden by this project · 1 missing");
+        let mut other = hidden(5);
+        other.hidden_by = Some(Hider { project: id(2), put: FactRef { run: run(9), ordinal: 0 } });
+        assert_eq!(state(&[hidden(1), other, layer(2, 0, 1, Is::Shown)]), "1 shown · 2 hidden", "two hiders");
+        let s = LaneSources::of(&[over(layer(1, 0, 1, Is::Shown), (0, 1)), layer(2, 0, 1, Is::Shown)], &names());
+        assert_eq!(s.groups().first().map(|g| g.coverage(|_| None)).as_deref(), Some("at all times"));
+    }
+
+    /// The way to a group's layers is the group's where they agree, else each row's own.
+    #[test]
+    fn a_groups_way_is_said_once_where_its_layers_agree() {
+        let way = |stack: &[Layer]| LaneSources::of(stack, &names()).groups().first().and_then(SourceGroup::way);
+        assert_eq!(way(&[layer(1, 1, 2, Is::Shown), layer(2, 1, 2, Is::Shown)]).as_deref(), Some("put by bench"));
+        assert_eq!(way(&[layer(1, 1, 2, Is::Shown), layer(2, 2, 2, Is::Shown)]), None, "one shows itself");
+    }
+
+    /// A run in the fold reads by its name, else its short id, with its times on the clock.
+    #[test]
+    fn a_run_in_the_fold_has_a_name_and_its_times() {
+        let s = LaneSources::of(&[over(layer(5, 0, 0, Is::Shown), (1, 2)), layer(1, 0, 0, Is::Shown)], &names());
+        let clock = host_clock();
+        let rows: Vec<(String, String)> = s.rows.iter().map(|r| (r.run_label(), r.times(|_| Some(&clock)))).collect();
+        let want = [("run 01010101-0000", "at all times"), ("take-1.wav", "0:00:01.000 – 0:00:02.000")];
+        assert_eq!(rows, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
     }
 
     /// A project not referenced, and the open one, do not open alone.
