@@ -161,8 +161,9 @@ impl TileMap {
             #[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss, reason = "a shade of a figure")]
             let density = (f64::from(c.len) / cells as f64) as f32;
             let (a, b) = place.ticks((c.first_tick, c.last_tick));
-            let row = &mut bytes_a_cell[row * TILE_MAP_COLUMNS..][..TILE_MAP_COLUMNS];
-            for held in &mut row[column(a)..=column(b)] {
+            let from = row * TILE_MAP_COLUMNS;
+            let cells = bytes_a_cell.get_mut(from + column(a)..=from + column(b));
+            for held in cells.into_iter().flatten() {
                 *held = held.max(density);
             }
         }

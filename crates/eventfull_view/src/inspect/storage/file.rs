@@ -54,14 +54,37 @@ impl FileUse {
         Self::Unused,
         Self::Damaged,
     ];
-
-    const fn at(self) -> usize {
-        self as usize
-    }
 }
 
-/// Bytes of each use in one cell. A cell of a file of 2^46 bytes still counts within a u32.
-type Cell = [u32; USES];
+/// Bytes of each use in one cell, in the order of [`FileUse::ALL`]. A cell of a file of 2^46 bytes still counts within a
+/// u32.
+#[derive(Debug, Clone, Copy, Default)]
+struct Cell([u32; USES]);
+
+impl Cell {
+    fn add(&mut self, of: FileUse, bytes: u32) {
+        for (sum, u) in self.0.iter_mut().zip(FileUse::ALL) {
+            if u == of {
+                *sum = sum.saturating_add(bytes);
+            }
+        }
+    }
+
+    fn join(&mut self, next: &Self) {
+        for (sum, n) in self.0.iter_mut().zip(next.0) {
+            *sum = sum.saturating_add(n);
+        }
+    }
+
+    /// Damage wherever there is some, else what most of the bytes are for; the first use of those with as many.
+    fn main_use(&self) -> FileUse {
+        let held = || FileUse::ALL.into_iter().zip(self.0);
+        if held().any(|(u, n)| u == FileUse::Damaged && n > 0) {
+            return FileUse::Damaged;
+        }
+        held().rev().max_by_key(|(_, n)| *n).map_or(FileUse::Unused, |(u, _)| u)
+    }
+}
 
 /// A file in cells of equal bytes, each with the bytes of each use in it.
 #[derive(Debug, Clone)]
@@ -80,8 +103,8 @@ impl Cells {
                 .chunks(2)
                 .map(|pair| {
                     let mut joined = Cell::default();
-                    for (sum, n) in pair.iter().flat_map(|c| c.iter().enumerate()) {
-                        joined[sum] = joined[sum].saturating_add(*n);
+                    for c in pair {
+                        joined.join(c);
                     }
                     joined
                 })
@@ -95,22 +118,16 @@ impl Cells {
             if self.cells.len() <= slot {
                 self.cells.resize(slot + 1, Cell::default());
             }
-            let sum = &mut self.cells[slot][of.at()];
-            *sum = sum.saturating_add(u32::try_from(end - at).unwrap_or(u32::MAX));
+            if let Some(cell) = self.cells.get_mut(slot) {
+                cell.add(of, u32::try_from(end - at).unwrap_or(u32::MAX));
+            }
             at = end;
         }
     }
 
-    /// The use of each cell: damage wherever there is some, else what most of its bytes are for.
+    /// The use of each cell.
     fn uses(&self) -> Vec<FileUse> {
-        let most = |c: &Cell| {
-            if c[FileUse::Damaged.at()] > 0 {
-                return FileUse::Damaged;
-            }
-            let of = FileUse::ALL.into_iter().rev().max_by_key(|u| c[u.at()]);
-            of.unwrap_or(FileUse::Unused)
-        };
-        self.cells.iter().map(most).collect()
+        self.cells.iter().map(Cell::main_use).collect()
     }
 }
 
@@ -346,13 +363,12 @@ impl FileFold {
             damaged: u64::from(span.damaged),
         };
         // the tiles of a grid's column hold the same time steps, written one after another
-        match self.chunks.last_mut().filter(|c| c.items.end > one.items.start && c.items.start <= one.items.start) {
-            Some(last) => last.take(&one),
-            None => {
-                self.counted += 1;
-                one.number = self.counted;
-                self.chunks.push(one);
-            }
+        if let Some(last) = self.chunks.last_mut().filter(|c| c.items.end > one.items.start && c.items.start <= one.items.start) {
+            last.take(&one);
+        } else {
+            self.counted += 1;
+            one.number = self.counted;
+            self.chunks.push(one);
         }
         let samples = span.columns.iter().filter(|c| c.kind == ColumnKind::Samples).count() as u64;
         let mut inside = 0;
@@ -554,38 +570,31 @@ mod tests {
         }
     }
 
-    /// A million chunks keep the picture within its bounds, lose no byte and no chunk, and each item is found.
-    #[test]
-    fn a_million_chunks_stay_bounded() {
-        const CHUNKS: u64 = 1_000_000;
+    const CHUNKS: u64 = 1_000_000;
+
+    /// A fold of [`CHUNKS`] chunks, each with a summary block after it.
+    fn long_fold() -> FileFold {
         let mut f = fold();
         let start = Instant::now();
         for c in 0..CHUNKS {
             f.add(&chunk(2 * c, c, 1));
             f.add(&LayoutSpan { kind: SpanKind::Summary(0), ..chunk(2 * c + 1, c, 1) });
         }
-        let p = f.picture(&[]);
-        let took = start.elapsed();
-        eprintln!("{CHUNKS} chunks and as many summary blocks: {:.3} s", took.as_secs_f64());
+        eprintln!("{CHUNKS} chunks and as many summary blocks: {:.3} s", start.elapsed().as_secs_f64());
+        f
+    }
 
+    /// A million chunks keep the picture and the levels within their bounds, and lose no byte and no chunk.
+    #[test]
+    fn a_million_chunks_stay_bounded() {
+        let f = long_fold();
+        let p = f.picture(&[]);
         assert_eq!((p.bytes, p.chunk_count), (2 * CHUNKS * LEN, CHUNKS));
         assert!(p.cells.len() <= FILE_CELLS_MAX && p.cells.len() * 4 > FILE_CELLS_MAX, "{} cells", p.cells.len());
         assert_eq!(p.cells.len() as u64, p.bytes.div_ceil(p.cell_bytes));
         assert!(p.chunks.len() <= FILE_CHUNKS_MAX, "{} chunks", p.chunks.len());
         assert_eq!(p.chunks.iter().map(|c| c.chunks).sum::<u64>(), CHUNKS);
         assert_eq!(p.chunks.iter().map(|c| c.bytes).sum::<u64>(), CHUNKS * LEN);
-        let mut number = 1;
-        for c in &p.chunks {
-            assert_eq!(c.number, number, "each says the number of its first chunk");
-            assert_eq!(c.items.start, (number - 1) * ITEMS);
-            number += c.chunks;
-        }
-        for item in [0, 1, ITEMS * 999_999, ITEMS * CHUNKS - 1] {
-            let i = p.index_of(item).expect("a chunk holds it");
-            assert!(p.chunks[i].items.contains(&item));
-            assert_eq!(p.index_at(p.chunks[i].place.start), Some(i));
-        }
-        assert_eq!(p.index_of(ITEMS * CHUNKS), None);
 
         let levels = f.levels();
         let [level] = &levels[..] else {
@@ -594,6 +603,25 @@ mod tests {
         assert_eq!((level.level, level.blocks, level.bytes), (SummaryLevel::Along(0), CHUNKS, CHUNKS * LEN));
         assert!(level.list.len() <= LEVEL_BLOCKS_MAX);
         assert_eq!(level.list.iter().map(|b| b.bytes).sum::<u64>(), level.bytes);
+    }
+
+    /// Joined chunks keep their numbers, and each item and byte finds its chunk.
+    #[test]
+    fn a_chunk_of_a_million_is_found() {
+        let p = long_fold().picture(&[]);
+        let mut number = 1;
+        for c in &p.chunks {
+            assert_eq!(c.number, number, "each says the number of its first chunk");
+            assert_eq!(c.items.start, (number - 1) * ITEMS);
+            number += c.chunks;
+        }
+        for item in [0, 1, ITEMS * (CHUNKS - 1), ITEMS * CHUNKS - 1] {
+            let i = p.index_of(item).expect("a chunk holds it");
+            let c = p.chunks.get(i).expect("its index is in the list");
+            assert!(c.items.contains(&item));
+            assert_eq!(p.index_at(c.place.start), Some(i));
+        }
+        assert_eq!(p.index_of(ITEMS * CHUNKS), None);
     }
 
     #[test]
@@ -612,7 +640,7 @@ mod tests {
         f.add(&span(6, SpanOwner::Definitions, SpanKind::Records));
         let p = f.picture(&[span(7, SpanOwner::Unknown, SpanKind::Blank)]);
         assert_eq!(p.bytes, 8 * LEN, "with the bytes that are no block yet");
-        let at = |n: u64| p.cells[usize::try_from((n * LEN + LEN / 2) / p.cell_bytes).expect("small")];
+        let at = |n: u64| *p.cells.get(usize::try_from((n * LEN + LEN / 2) / p.cell_bytes).expect("small")).expect("a cell");
         assert_eq!(
             [0, 1, 2, 3, 4, 5, 6, 7].map(at),
             [
