@@ -313,8 +313,9 @@ fn a_store_of_a_file_and_a_writer_that_fails_are_errors() {
     let of_file = file.write_file_bytes(&mut Vec::new());
     assert!(matches!(of_file, Err(StoreError::Refused(Refused::Layout { .. }))), "{of_file:?}");
     let (store, run) = small();
-    let mut short = [0u8; 100];
-    let full = store.write_file_bytes(&mut &mut short[..]);
+    let mut room = [0u8; 100];
+    let mut short = &mut room[..];
+    let full = store.write_file_bytes(&mut short);
     assert!(matches!(full, Err(StoreError::Output(_))), "{full:?}");
     assert_eq!(starts_of(&store, run), expected(40), "the store is as before");
 }
