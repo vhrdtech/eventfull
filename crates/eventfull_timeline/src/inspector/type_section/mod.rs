@@ -1,5 +1,5 @@
 //! The Type section: the type of a track's items as its definition describes it, and that definition as `ww_self`
-//! keeps it.
+//! keeps it, beside each field the values it takes in this track.
 //!
 //! Every name, text, number and unit comes from the file, so a new type of items needs no code here.
 
@@ -18,6 +18,7 @@ use ww_tape::{ForeignOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOw
 use self::numbers::NumbersPage;
 use self::record::RecordPage;
 use self::structure::StructurePage;
+use super::contents::{CountAsk, Ink};
 use super::parts;
 use super::read::{Reader, Reading};
 use super::section::{InspectorAsk, InspectorSection, SectionCx};
@@ -150,13 +151,24 @@ impl InspectorSection for TypeSection {
                 }
                 if let Some(pages) = &mut self.pages {
                     match self.tab {
-                        Tab::Structure => pages.structure.ui(ui, theme, cx.colour),
+                        Tab::Structure => structure_ui(ui, cx, &mut pages.structure),
                         Tab::Record => pages.record.ui(ui, theme, saved),
                     }
                 }
             }
         }
         None
+    }
+}
+
+/// Draws `page` with what the track's count has of each field.
+fn structure_ui(ui: &mut Ui, cx: &SectionCx<'_>, page: &mut StructurePage) {
+    let mut tally = cx.tally.borrow_mut();
+    let ink = Ink { theme: cx.theme, colour: cx.colour };
+    let counted = tally.count(ui.ctx(), cx);
+    let asked = page.ui(ui, ink, counted);
+    if asked == Some(CountAsk::Again) {
+        tally.again(ui.ctx());
     }
 }
 

@@ -1,6 +1,7 @@
 //! One inspector window: its head with the track's name and state, the rail of its sections, and the page of the one
 //! open.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use egui::{
@@ -14,6 +15,7 @@ use eventfull_view::inspect::section::Section;
 use ve_theme::segments::{Segment, Segments};
 use ve_theme::shows_focus;
 
+use super::contents::Tally;
 use super::read::{Reader, Reading};
 use super::section::{InspectorAsk, InspectorSection, SectionCx};
 use super::{Shown, sections};
@@ -80,6 +82,8 @@ pub(super) struct Window {
     described: Reader<(RunId, Option<u64>), Arc<Described>>,
     /// The run [Self::described] is read for.
     described_of: Option<RunId>,
+    /// What the track holds, counted once for all sections.
+    tally: RefCell<Tally>,
     /// It was asked for: the next frame brings it to the front and puts the keyboard on its rail.
     asked: bool,
 }
@@ -94,13 +98,15 @@ impl Window {
             sections: sections(),
             described: Reader::default(),
             described_of: None,
+            tally: RefCell::default(),
             asked: true,
         }
     }
 
-    /// Whether it waits for a read: of the definitions, or of the section open.
+    /// Whether it waits for a read: of the definitions, of the section open, or of the count it shows.
     pub(super) fn is_reading(&self) -> bool {
-        self.asked || self.described.is_reading() || self.sections.iter().any(|s| s.section() == self.on && s.is_reading())
+        let reads = self.asked || self.described.is_reading() || self.tally.borrow().is_reading();
+        reads || self.sections.iter().any(|s| s.section() == self.on && s.is_reading())
     }
 
     /// Opens `section` and brings the window to the front.
@@ -194,6 +200,7 @@ impl Window {
             hue: (shown.hue)(self.lane),
             notes: shown.notes,
             described: self.described.reading(),
+            tally: &self.tally,
         };
 
         let (head, rest) = all.split_top_bottom_at_y(all.min.y + HEAD_PX);
@@ -205,9 +212,6 @@ impl Window {
         ui.painter().hline(all.x_range(), head.max.y, line);
         ui.painter().vline(rail.max.x, rail.y_range(), line);
         self.on = to.unwrap_or(self.on);
-        for closed in self.sections.iter_mut().filter(|s| s.section() != self.on) {
-            closed.rest();
-        }
 
         let mut ask = None;
         if let Some(open) = self.sections.iter_mut().find(|s| s.section() == self.on) {
@@ -217,6 +221,7 @@ impl Window {
                 Frame::new().inner_margin(PAGE_PAD_PX).show(ui, |ui| ask = open.ui(ui, &cx));
             });
         }
+        self.tally.get_mut().frame_end();
         // a click that no field takes puts the keyboard back on the rail: Escape closes the window clicked last
         if !own_keys && is_clicked(ui) && ui.memory(|m| m.focused().is_none()) {
             let open = rail_id(ui, self.on);
