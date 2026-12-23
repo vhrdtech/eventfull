@@ -156,7 +156,7 @@ The card has the state's light and word from the head, the reason, and what woul
 
 | State | Says |
 |---|---|
-| Not recorded | since when, until when, why; the last value before, named as such |
+| Not recording | since when, until when, why; the last value before, named as such |
 | Nothing happened | that the track was recording, and the distance to both neighbours |
 | Computing | percent and time left; with no known end, how far the results reach |
 | Failed | the reason in one sentence |

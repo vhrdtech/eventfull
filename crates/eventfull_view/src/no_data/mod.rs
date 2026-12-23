@@ -364,7 +364,7 @@ impl NoDataCard<'static> {
             HoleKind::Pruned => (Lead::Lost, "Pruned"),
             HoleKind::Evicted => (Lead::Lost, "Dropped"),
             HoleKind::Gap if unknown => (Lead::NoData, "Value unknown"),
-            HoleKind::Gap => (Lead::NoData, "Not recorded"),
+            HoleKind::Gap => (Lead::NoData, "Gap"),
         };
         let text = if unknown {
             "Its last value may no longer hold.".to_owned()
@@ -456,7 +456,7 @@ impl<'a> NoData<'a> {
                 }
                 NoDataCard {
                     time: Some(u.span),
-                    ..NoDataCard::new(Lead::NoData, "Not recorded", text)
+                    ..NoDataCard::new(Lead::NoData, "Not recording", text)
                 }
             }
             Self::Reading { at } => NoDataCard::new(Lead::Clock, "Reading", "This stretch is being read from the disk.".to_owned()).at(at),

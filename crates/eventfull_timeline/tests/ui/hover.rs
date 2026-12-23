@@ -701,7 +701,7 @@ fn an_events_gap_has_its_card() {
     assert_eq!((m.span.start(), m.span.end()), (Tick(500 * ms), Tick(1500 * ms)));
     let at = at_along(&h, gapped, f64::midpoint(m.along.0, m.along.1));
     open_at(&mut h, at);
-    assert!(h.query_by_label("Not recorded").is_some(), "the hole's title");
+    assert!(h.query_by_label("Gap").is_some(), "the hole's title");
     assert!(h.query_by_label("The run recorded nothing here.").is_some(), "why");
     assert_eq!(h.query_all_by_label_contains(" \u{2026} ").count(), 1, "over which ticks");
     assert!(h.query_by_label("1 s").is_some(), "how long");

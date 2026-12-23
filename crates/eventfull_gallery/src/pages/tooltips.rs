@@ -218,7 +218,7 @@ fn no_data_examples(clock: &Clock) -> Vec<Example> {
         ("A computation failed", NoData::Failed { reason: "Its input holds samples of another shape." }),
         ("Being computed", computing),
         ("Expected", NoData::Expected(expected)),
-        ("Not recorded", NoData::NotRecorded(unrecorded)),
+        ("Not recording", NoData::NotRecorded(unrecorded)),
         ("Being read", NoData::Reading { at }),
         (
             "Nothing happened",
