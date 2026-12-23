@@ -156,7 +156,7 @@ pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, l
         }
         if icon.at_cursor {
             let ring = rect.expand(CURSOR_OUTSET_PX);
-            let wash = theme.colors.accent_wash;
+            let wash = theme.colors.wash;
             painter.rect(
                 ring,
                 theme.sizes.corner_px,

@@ -34,6 +34,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Under a resting pointer that card changes at most four times a second and keeps its item during scrolling (TL-182).
 - `TOOLTIP_DELAY` is 0.5 s, for heads and buttons; the lanes' card rests for `Motion::card_rest`, 0.2 s (TL-55).
 - **Breaking:** `Motion` has fields `card_rest` and `card_update` (TL-182).
+### Changed
+
+- **Breaking:** `theme::Colors::accent_wash` is `wash`, a neutral ground under what is picked or on (TL-321).
+- Toolbar toggles, tools and the time selection stand on a neutral ground with a thin red edge (TL-321).
+- An open comment thread, tags, the histogram's picked range and the ruler's span are no longer red (TL-321).
+- vhrd_egui 0.80.0: the consumers follow it.
 
 ## [0.129.1] - 2026-12-23
 

@@ -3330,6 +3330,17 @@ checked against the code on 3 Dec 2026.
     `width.rs`, `ruler.rs`, `histogram.rs`; `eventfull_view/src/arrange/readout.rs` (`RunPlace`).
   - Tested: `eventfull_timeline/tests/ui/transport.rs` `rewind_goes_to_the_runs_start`, `settings.rs`, `ruler.rs`,
     `host_bar.rs`; `eventfull_view/tests/it/transport.rs` (`a_rewind_*`), `arrange.rs`.
+- ✅ **TL-321 neutral-picks**
+  - What is picked or on stands on the neutral `Colors::wash`. These are the tools, the gear, scroll and follow,
+    the time selection, a selected lane's head and the cursor's icon. The accent is its thin edge or underline, and the cursor.
+  - The histogram's picked bars keep their grey over a thin red edge, the others fade.
+  - Neutral texts: the histogram's picked range, the vernier ruler's span, an open thread with its tags,
+    the count of anchors past a lane's end.
+  - Where: `eventfull_timeline/src/theme/mod.rs` (`Colors::wash`), `theme/controls.rs`, `histogram.rs`, `ruler.rs`,
+    `comment_panel/`, `widget/comments/lane.rs`.
+  - Tested: `eventfull_timeline/tests/ui/theme.rs` `what_is_picked_stands_on_a_neutral_ground`, `comment_panel.rs`
+    `an_open_thread_and_its_tags_are_not_red`, `histogram.rs`
+    `picked_bars_are_marked_by_a_thin_red_edge_only`, `comments.rs`.
 - ✅ **TL-311 project-ends**
   - Every lane ends where the project does, in a torn edge: from the earliest start to the latest end of all its runs,
     in a lane or not, each through its clock's map. Past it is the theme's quiet outside: no lane, no band, no label.

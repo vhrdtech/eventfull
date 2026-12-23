@@ -151,6 +151,18 @@ fn three_threads() -> (Harness<'static, State>, [EntryRef; 3]) {
     (harness(s), [spike, late, clipped])
 }
 
+/// An open thread is no trouble: its mark, state and tags are neutral, in the list and opened (TL-321).
+#[test]
+fn an_open_thread_and_its_tags_are_not_red() {
+    let (mut h, _) = three_threads();
+    open(&mut h, "late frame");
+    let c = Theme::of(Mode::Light).colors;
+    let neutral = crate::texts_in(&h, c.ink);
+    assert!(neutral.iter().any(|t| t == "Open"), "the opened thread says its state: {neutral:?}");
+    assert!(crate::texts_in(&h, c.ink2).iter().any(|t| t == "#can"), "and its tag");
+    assert_eq!(crate::texts_in(&h, c.accent), Vec::<String>::new(), "no text in the accent");
+}
+
 /// The author, tag, scope and search filters each narrow the list; clearing them brings every thread back.
 #[test]
 fn filters_narrow_the_list() {

@@ -486,7 +486,7 @@ impl Organize {
 /// The wash and the bar of a selected lane's `head`.
 fn wash(painter: &Painter, theme: &Theme, head: Rect, o: Orientation) {
     let c = &theme.colors;
-    painter.rect_filled(head, 0.0, c.accent_wash);
+    painter.rect_filled(head, 0.0, c.wash);
     let thick = theme.sizes.selected_bar_px;
     // beside the rail, which keeps its project's colour or its hatch
     let past = head.with_min_x(head.left() + RAIL_PX);
@@ -513,7 +513,7 @@ fn card(origin: Pos2, a: &Arrangement, d: &Drag, p: Pos2) -> Option<Rect> {
 fn paint_card(painter: &Painter, theme: &Theme, r: Rect, (name, count): (&str, usize)) {
     let c = &theme.colors;
     painter.rect_filled(r, 0.0, c.surface);
-    painter.rect_filled(r, 0.0, c.accent_wash);
+    painter.rect_filled(r, 0.0, c.wash);
     painter.rect_stroke(r, 0.0, Stroke::new(theme.sizes.hairline_px, c.accent), StrokeKind::Inside);
     let text = match count {
         0 | 1 => name.to_owned(),
