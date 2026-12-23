@@ -1198,6 +1198,21 @@ checked against the code on 3 Dec 2026.
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
     two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
+- ✅ **CORE-212 open-past-history**
+  - A compact keeps, of the puts of a slot of the project's state, each piece's newest: a run removed cost an open some 18
+    puts for good. A file compacted by an earlier version gets this at its next compact.
+  - A closed run takes no shared definition while a project opens to read (`RunFollow::settle`), and every reader of a
+    file shares one copy of each API bundle.
+  - Bench (`eventfull_benchmarks history`, release, busy PC): 1600 runs removed and compacted: state read 277 to 121 ms,
+    an open to write 770 to 335 ms, the file 13.7 to 8.0 MB. 800 runs: a catalogue from nothing 2.1 s to 90 ms.
+  - Open: an open still grows with the runs ever removed. Their entries (6 a run) are the project's history, replayed for
+    undo and to find lost ones; each keeps a slot and its facts track's definition. ww_tape's resume reads each closed
+    piece's index (P2646#12dec-2213). Less needs a new entry kind or file format.
+  - A compact starts no new piece at its end: an undo of an entry before it would be refused (`Missing::BeforeSnapshot`).
+  - Where: `eventfull_store/src/project/compact.rs` (`SlotPuts`), `project/state.rs` (`applied_at_end`), `follow.rs`,
+    `read/project_index.rs` (`Bundles`).
+  - Tested: `project/tests.rs` (`a_compact_keeps_the_newest_put_of_each_slot`), `tests/it/follow.rs`
+    (`closed_runs_take_no_shared_definitions_as_a_project_opens_to_read`), unit tests of `read/project_index.rs`.
 - ✅ **CORE-213 layers-near-linear**
   - A track's layers take steps near linear in its puts: each put asks its direct neighbours only, not every put it
     reaches. Bench (`history`, release): 400 puts 527 to 1.0 ms; 800 puts 1.4 ms.
