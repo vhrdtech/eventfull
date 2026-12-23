@@ -824,6 +824,8 @@ pub struct Cut {
     pub along0: f64,
     /// The first sample after it.
     pub along1: f64,
+    /// Their ticks on the track's clock.
+    pub span: TickSpan,
 }
 
 /// How a host draws the lane of a series track whose numbers carry no names or unit of their own (TL-128).
@@ -2027,13 +2029,14 @@ fn cuts(
         let (Some(t0), Some(t1)) = (b.last_tick(), a.first_tick()) else {
             continue;
         };
+        let Some(span) = TickSpan::new(Tick(t0), Tick(t1)) else { continue };
         let (along0, along1) = (along(t0), along(t1));
         if along0 > len_px {
             break;
         }
         if along1 >= 0.0 {
             let out = if seam { &mut *seams } else { &mut *cuts };
-            out.push(Cut { along0, along1 });
+            out.push(Cut { along0, along1, span });
         }
     }
 }
