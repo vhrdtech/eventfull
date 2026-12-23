@@ -109,7 +109,7 @@ use crate::texts::Texts;
 
 pub use burst::{BURST_ENERGY_UNIT, burst_about, burst_type};
 pub use cells::{CELLS_MAX, Cell, CellValue, Cells};
-pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
+pub use lane::{LAST_OF_KIND_BYTES_MAX, LAST_OF_KIND_ITEMS_MAX, LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
 pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
 pub use media::{key_type, packet_type};
@@ -235,6 +235,12 @@ pub trait Decoder: Send + Sync {
     /// default, for an item without one; such items share one row.
     fn key(&self, _payload: &[u8], _flags: u32, _out: &mut String) -> bool {
         false
+    }
+
+    /// Writes the item's kind into `out`, given empty, as people name it: `0x123`, `IDR frame`. A card says how long
+    /// before the item the last one of its kind was (TL-55). By default its key; false for an item without a kind.
+    fn item_kind(&self, payload: &[u8], flags: u32, out: &mut String) -> bool {
+        self.key(payload, flags, out)
     }
 
     /// Adds to `out` the numbers the item carries (AX-2): what a histogram or a table column of its track may read,
@@ -592,6 +598,14 @@ impl TrackDecoder {
     pub fn key(&self, payload: &[u8], flags: u32, out: &mut String) -> bool {
         match &self.chosen {
             Chosen::Registered(d) => d.key(payload, flags, out),
+            Chosen::Fields(_) | Chosen::Bytes => false,
+        }
+    }
+
+    /// Writes an item's kind into `out`, given empty, as [Decoder::item_kind]; false for every fallback.
+    pub fn item_kind(&self, payload: &[u8], flags: u32, out: &mut String) -> bool {
+        match &self.chosen {
+            Chosen::Registered(d) => d.item_kind(payload, flags, out),
             Chosen::Fields(_) | Chosen::Bytes => false,
         }
     }

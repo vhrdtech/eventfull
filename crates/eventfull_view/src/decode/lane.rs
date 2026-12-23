@@ -16,6 +16,12 @@ use crate::texts::Texts;
 /// Items a group's tooltip lists; the rest are counted.
 pub const TOOLTIP_ITEMS_MAX: usize = 16;
 
+/// Items before an item that [LaneDecoder::tooltip] looks through for the last one of its kind.
+pub const LAST_OF_KIND_ITEMS_MAX: u64 = 4096;
+
+/// Payload bytes it reads for that, past which it stops: a few seconds of video.
+pub const LAST_OF_KIND_BYTES_MAX: usize = 4 << 20;
+
 /// A track's decoders over its [EventReads](eventfull_store::EventReads), or its layers', reading payloads in place.
 ///
 /// Each payload is read by the lane's ordinal over layers ([EventLayers]). Each layer's items decode by its run's
@@ -135,7 +141,8 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
     }
 
     /// Fills `out` with the tooltip of the items `ordinals`, a lone item's or a group's: those [listed_near] item
-    /// `near`, each with its lines, the rest counted ([Tooltip::more]). Items no chunk has are left out.
+    /// `near`, each with its lines, the rest counted ([Tooltip::more]). Items no chunk has are left out. A lone item
+    /// has the last one of its kind too ([TooltipItem::last](super::TooltipItem::last)).
     pub fn tooltip(&self, ordinals: Range<u64>, near: u64, out: &mut Tooltip) -> Result<(), StoreError> {
         out.clear();
         let listed = listed_near(&ordinals, near);
@@ -148,7 +155,59 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
                 .with_layer_payload(ordinal, |layer, p| self.decoders.of(layer).tooltip(p, t.flags, out))?;
         }
         out.set_more((ordinals.end - ordinals.start).saturating_sub(listed.end - listed.start));
+        if ordinals.end - ordinals.start == 1
+            && let Some((kind, at)) = self.last_of_kind(ordinals.start)?
+        {
+            out.set_last(&kind, at);
+        }
         Ok(())
+    }
+
+    /// The kind of item `ordinal` and where the last item of that kind before it shows, none that shows after it: a
+    /// picture stored before the ones it is predicted from is no last one. None for an item without a kind, and where
+    /// [LAST_OF_KIND_ITEMS_MAX] items or [LAST_OF_KIND_BYTES_MAX] bytes back hold none.
+    fn last_of_kind(&self, ordinal: u64) -> Result<Option<(String, Tick)>, StoreError> {
+        let (mut kind, mut other) = (String::new(), String::new());
+        if self.item_kind(ordinal, &mut kind)?.is_none_or(|(named, _)| !named) {
+            return Ok(None);
+        }
+        let Some(shown) = self.shows(ordinal)? else { return Ok(None) };
+        let first = self.reads.first_ordinal().unwrap_or(ordinal);
+        let mut bytes_left = LAST_OF_KIND_BYTES_MAX;
+        for o in (first.max(ordinal.saturating_sub(LAST_OF_KIND_ITEMS_MAX))..ordinal).rev() {
+            let Some((named, bytes)) = self.item_kind(o, &mut other)? else {
+                continue;
+            };
+            if named
+                && other == kind
+                && let Some(at) = self.shows(o)?.filter(|&at| at <= shown)
+            {
+                return Ok(Some((kind, at)));
+            }
+            bytes_left = bytes_left.saturating_sub(bytes);
+            if bytes_left == 0 {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Writes the kind of item `ordinal` into `out`, cleared: whether it has one, and its payload's bytes. None for an
+    /// item no chunk has.
+    fn item_kind(&self, ordinal: u64, out: &mut String) -> Result<Option<(bool, usize)>, StoreError> {
+        out.clear();
+        let Some(t) = self.reads.times(ordinal)? else { return Ok(None) };
+        self.reads
+            .with_layer_payload(ordinal, |layer, p| (self.decoders.of(layer).item_kind(p, t.flags, out), p.len()))
+    }
+
+    /// Where item `ordinal` shows: its own place, else its start.
+    fn shows(&self, ordinal: u64) -> Result<Option<Tick>, StoreError> {
+        let moved = if self.moves() { self.shown_at(ordinal) } else { None };
+        Ok(match moved {
+            Some(at) => Some(at),
+            None => self.reads.start(ordinal)?.map(Tick),
+        })
     }
 }
 

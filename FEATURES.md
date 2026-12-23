@@ -1492,7 +1492,9 @@ checked against the code on 3 Dec 2026.
   - Tooltips show as cards (`eventfull_timeline::card`, TL-144): on a head or a button after `TOOLTIP_DELAY`, 0.5 s
     (`theme::install_tooltip_delay`); on a lane after `Motion::card_rest`, 0.2 s (TL-182).
   - The card's order as data: title with a key value, time, distance, a text or three fields, foot; eight lines at most.
-    A decoder places its rows with `RowMut::key`, `outcome`, `in_title` and `text`.
+    A decoder places its rows with `RowMut::key`, `main`, `outcome`, `in_title` and `text`.
+  - The last item of the same kind (`Decoder::item_kind`) is the nearest before it that also shows before it. The look
+    back ends after `LAST_OF_KIND_ITEMS_MAX` items or `LAST_OF_KIND_BYTES_MAX` bytes (`LaneDecoder::tooltip`).
   - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card.rs` (`QuickCard`), `decode/tooltip.rs`
     (`TooltipItem::quick`); TL-35, TL-14.
   - Its place is a pure function (`card_place.rs`; the lanes' card uses it, TL-182), turned with time down. On a lane:
@@ -3432,6 +3434,18 @@ checked against the code on 3 Dec 2026.
     in view counts as that half; a folded group and a lane out of view have none.
   - Where: `eventfull_view/src/value_place.rs` (`value_place`). Tested: its unit tests.
   - Open: reading each lane's value under the ruler's pointer, and painting it.
+  - Design: `docs/design/mockups/tooltips/README.md`.
+- 🚧 **TL-325 no-data-cards**
+  - A card for every stretch of a lane without data says why there is none and what would change it, as data. `Pointed`
+    is what is known of the point; `Pointed::why` picks one reason, `NoData::card` words it.
+  - Around the project: before it, after it, not yet, source missing.
+  - In its data: a hole (dropped, pruned, damaged, missing, gap), not recorded, no data yet, reading (after 300 ms),
+    nothing here.
+  - Of a computed track: failed, computing. `NoDataCard::stale` is the card of a stale value.
+  - A value from elsewhere is named as such. Data is promised after now only for a track being recorded.
+  - Where: `eventfull_view/src/no_data/mod.rs`. Tested: its unit tests, one per state and one for the order of reasons.
+  - Open: the widget fills `Pointed` and paints the card; `holes::card` serves its hover card until then. Why a
+    recording stopped, a job's time left and where a source was come from the host.
   - Design: `docs/design/mockups/tooltips/README.md`.
 
 ## Interaction (`IX`)

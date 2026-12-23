@@ -305,6 +305,27 @@ fn a_quick_card_says_nothing_twice() {
     assert_eq!(item.rows().len(), 8, "every row stays for the card with all fields");
 }
 
+/// TL-55: the decoder's main fields come first on the card, the others after them where there is room.
+#[test]
+fn a_quick_card_has_the_main_fields_first() {
+    let mut t = Tooltip::default();
+    t.title(format_args!("0x123"), crate::card::Mark::None);
+    t.heading("Frame");
+    t.line("format", format_args!("standard"));
+    t.line("length", format_args!("8"));
+    t.heading("Signals");
+    t.row("speed", format_args!("412.5")).unit("rpm").main();
+    t.row("torque", format_args!("-3.20")).unit("N·m").main();
+    let item = t.items().next().expect("an item");
+    assert_eq!(names(item.quick().fields.into_iter().flatten()), ["speed", "torque", "format"]);
+    assert_eq!(names(item.left_out()), ["length"]);
+    assert_eq!(
+        names(item.rows()),
+        ["format", "length", "speed", "torque"],
+        "the card with all fields keeps its groups"
+    );
+}
+
 /// TL-55: a text takes the fields' place, and an outcome reads in its tone.
 #[test]
 fn a_quick_card_has_a_text_in_its_fields_place() {

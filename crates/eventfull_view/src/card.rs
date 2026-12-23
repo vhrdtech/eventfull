@@ -75,7 +75,7 @@ pub struct KeyValue<'a> {
 pub struct LastOfKind<'a> {
     /// The kind, as people name it: `0x123`.
     pub kind: &'a str,
-    /// When it started.
+    /// Where it shows: its start, or its frame's presentation tick.
     pub at: Tick,
 }
 
@@ -108,7 +108,7 @@ pub struct QuickCard<'a> {
     pub last: Option<LastOfKind<'a>>,
     /// A text, wrapped to at most [CARD_TEXT_LINES_MAX] lines in the fields' place.
     pub text: Option<&'a str>,
-    /// Its fields, the decoder's first ones, without headings.
+    /// Its fields, the decoder's main ones first, without headings.
     pub fields: [Option<Row<'a>>; CARD_FIELDS_MAX],
     /// The last line.
     pub foot: Option<Foot<'a>>,

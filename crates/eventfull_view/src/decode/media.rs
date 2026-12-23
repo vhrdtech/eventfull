@@ -40,6 +40,13 @@ fn frame_name(t: FrameType) -> &'static str {
     }
 }
 
+/// Writes the kind of an item of frame type `t` into `out`, with `what` the item is: `IDR frame`. Always true, as an item
+/// that decodes has a kind.
+fn frame_kind(t: FrameType, what: &str, out: &mut String) -> bool {
+    out.extend([frame_name(t), what]);
+    true
+}
+
 /// The colour category of a frame type: the pictures a decode starts at apart from the predicted ones.
 fn frame_category(t: FrameType) -> Option<u8> {
     match t {
@@ -77,6 +84,10 @@ impl Decoder for PacketDecoder {
         Packet::from_ww_bytes(payload).ok().and_then(|p| frame_category(p.frame_type))
     }
 
+    fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        Packet::from_ww_bytes(payload).is_ok_and(|p| frame_kind(p.frame_type, " frame", out))
+    }
+
     fn moves(&self) -> bool {
         true
     }
@@ -104,9 +115,9 @@ impl Decoder for PacketDecoder {
             .key();
         out.line("keyframe", format_args!("{}", if p.keyframe { "yes" } else { "no" }));
         out.heading("Stamps");
-        out.row("pts", format_args!("{}", Stamp(p.pts))).unit("ticks");
+        out.row("pts", format_args!("{}", Stamp(p.pts))).unit("ticks").main();
         out.row("dts", format_args!("{}", Stamp(p.dts))).unit("ticks");
-        out.row("duration", format_args!("{}", p.duration)).unit("ticks");
+        out.row("duration", format_args!("{}", p.duration)).unit("ticks").main();
         out.heading("Stream");
         match &p.setup {
             Some(setup) => {
@@ -168,6 +179,10 @@ impl Decoder for KeyDecoder {
 
     fn category(&self, payload: &[u8], _flags: u32) -> Option<u8> {
         Key::from_ww_bytes(payload).ok().and_then(|k| frame_category(k.frame_type))
+    }
+
+    fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        Key::from_ww_bytes(payload).is_ok_and(|k| frame_kind(k.frame_type, " key", out))
     }
 
     fn tooltip(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Tooltip) {

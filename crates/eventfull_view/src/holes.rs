@@ -160,7 +160,7 @@ pub fn card(mark: &HoleMark, clock: &Clock, states: bool) -> HoleCard {
 }
 
 /// Why a hole has no data, in a sentence.
-fn why_text(why: &HoleWhy) -> String {
+pub(crate) fn why_text(why: &HoleWhy) -> String {
     match why {
         HoleWhy::Missing(m) => format!("The run {}.", missing_text(*m)),
         HoleWhy::Backfill(m) => format!("Its backfill run {}.", missing_text(*m)),

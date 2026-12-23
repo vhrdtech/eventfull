@@ -28,6 +28,9 @@ pub const BURST_ENERGY_UNIT: &str = "FS²·s";
 /// The name of a burst's peak, its key value on a card.
 const PEAK: &str = "peak";
 
+/// The fields a card shows first.
+const MAIN: [&str; 3] = ["rise", "centroid", "ratio"];
+
 /// What the field `name` of a [Burst] measures, in plain words with its unit; None for a name that is none of its
 /// fields.
 pub fn burst_about(name: &str) -> Option<&'static str> {
@@ -94,9 +97,16 @@ impl Decoder for BurstDecoder {
             let row = out.row(name, format_args!("{}", value(x, digits, unit)));
             if name == PEAK {
                 row.key();
+            } else if MAIN.contains(&name) {
+                row.main();
             }
         }
         out.row("cut", format_args!("{}", if b.cut { "yes" } else { "no" })).in_title();
+    }
+
+    fn item_kind(&self, _payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        out.push_str("burst");
+        true
     }
 
     fn cells(&self, payload: &[u8], _flags: u32, out: &mut Cells) -> bool {

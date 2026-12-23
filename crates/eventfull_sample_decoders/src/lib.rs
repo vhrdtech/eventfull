@@ -139,8 +139,13 @@ impl Decoder for CanFrames {
         let Some(m) = m else { return };
         out.heading("Signals");
         for s in m.signals.iter().filter(|s| s.raw(f.data).is_some()) {
-            out.row(s.name, format_args!("{}", Value(s, f.data, digits))).unit(s.unit);
+            out.row(s.name, format_args!("{}", Value(s, f.data, digits))).unit(s.unit).main();
         }
+    }
+
+    fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        use fmt::Write as _;
+        frame_of(payload).is_some_and(|f| write!(out, "0x{:03X}", f.id).is_ok())
     }
 
     fn packets(&self) -> bool {

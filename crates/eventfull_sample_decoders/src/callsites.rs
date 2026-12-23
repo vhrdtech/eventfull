@@ -58,6 +58,12 @@ impl Decoder for Marks {
             None => out.line("callsite id", format_args!("{}", payload.first().copied().unwrap_or_default())),
         }
     }
+
+    fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        let name = self.name(payload);
+        out.push_str(name.unwrap_or_default());
+        name.is_some()
+    }
 }
 
 #[cfg(test)]
@@ -127,6 +133,11 @@ mod tests {
         lane.tooltip(2..4, 2, &mut tip).expect("a tooltip");
         let lines: Vec<&str> = tip.items().flat_map(|i| i.lines().map(|(_, v)| v).collect::<Vec<_>>()).collect();
         assert_eq!(lines, [a1, b1], "a group's tooltip names each item from its run");
+        lane.tooltip(5..6, 5, &mut tip).expect("a tooltip");
+        let last = tip.items().next().and_then(|i| i.quick().last).map(|l| l.kind);
+        assert_eq!(last, Some(b1), "the last mark of the same callsite, over the first run's");
+        lane.tooltip(3..4, 3, &mut tip).expect("a tooltip");
+        assert_eq!(tip.items().next().and_then(|i| i.last()), None, "the other run's callsites have other names");
         assert!(LayerDecoders::Each(&each).registered());
     }
 

@@ -8,7 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, frame2_zooms, name, write_labels};
-use eventfull_view::decode::{Decoder, DecoderKind, Decoders, ItemLooks, ItemType, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
+use eventfull_samples::{Item, events_run, ns_clock};
+use eventfull_time::Tick;
+use eventfull_view::decode::{
+    Decoder, DecoderKind, Decoders, ItemLooks, ItemType, LAST_OF_KIND_BYTES_MAX, LAST_OF_KIND_ITEMS_MAX, LaneDecoder, TOOLTIP_ITEMS_MAX,
+    Tooltip,
+};
 use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, Glyph, GroupGlyph, LabelKind};
 use eventfull_view::{Orientation, Texts};
 
@@ -247,4 +252,86 @@ fn kept_looks_decode_each_item_once() {
     let texts = |l: &EventLane| l.labels.iter().map(|x| l.text(x).to_owned()).collect::<Vec<_>>();
     assert_eq!(texts(&again), texts(&fresh), "the labels kept are the ones decoded");
     assert_eq!(lone.iter().map(|o| plain.category(*o).expect("a read")).collect::<Vec<_>>(), categories);
+}
+
+/// Items whose kind is their payload's first byte.
+struct Kinds;
+
+impl Decoder for Kinds {
+    fn labels(&self, _payload: &[u8], _flags: u32, _digits: u8, _out: &mut Texts) {}
+
+    fn tooltip(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Tooltip) {
+        out.line("bytes", format_args!("{}", payload.len()));
+    }
+
+    fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        out.extend(payload.first().map(|&b| char::from(b)));
+        !out.is_empty()
+    }
+}
+
+/// The last of its kind for item `ordinal` of a run of items with `payloads`, a tick apart from tick 0.
+fn last_of(payloads: impl IntoIterator<Item = Vec<u8>>, ordinals: &[u64]) -> Vec<Option<(String, Tick)>> {
+    let mut decoders = Decoders::default();
+    decoders.register(can_type(), Arc::new(Kinds));
+    let track = decoders.for_type(Some(&can_type()));
+    let items = (0..).zip(payloads).map(|(t, payload)| Item { start: Tick(t), end: Tick(t), flags: 0, payload });
+    let run = events_run(ns_clock().expect("a clock"), "kinds", items).expect("a run");
+    let reads = run.reads().expect("reads");
+    let lane = LaneDecoder::new(&track, &reads);
+    let mut tip = Tooltip::default();
+    let mut last = |o: u64| {
+        lane.tooltip(o..o + 1, o, &mut tip).expect("reads");
+        tip.items().next().and_then(|i| i.quick().last).map(|l| (l.kind.to_owned(), l.at))
+    };
+    ordinals.iter().map(|&o| last(o)).collect()
+}
+
+/// TL-55: a card measures from the last item of the same kind before it; an item without a kind, or the first of its
+/// kind, has none.
+#[test]
+fn the_last_of_a_kind_is_the_nearest_before() {
+    let payloads = [
+        b"a".to_vec(),
+        b"b".to_vec(),
+        b"a".to_vec(),
+        Vec::new(),
+        b"a".to_vec(),
+        Vec::new(),
+        b"b".to_vec(),
+    ];
+    let a = |t| Some(("a".to_owned(), Tick(t)));
+    let b = Some(("b".to_owned(), Tick(1)));
+    assert_eq!(last_of(payloads, &[0, 1, 2, 3, 4, 5, 6]), [None, None, a(0), None, a(2), None, b]);
+}
+
+/// TL-55: the look back for the last of a kind ends after so many items, or bytes of them.
+#[test]
+fn the_look_for_the_last_of_a_kind_is_bounded() {
+    let max = LAST_OF_KIND_ITEMS_MAX;
+    let kinds = (0..max + 2).map(|o| match o {
+        0 => b"x".to_vec(),
+        1 => b"a".to_vec(),
+        o if o > max => b"a".to_vec(),
+        _ => b"b".to_vec(),
+    });
+    // items 1 and max + 1 are a kind, max items apart; item 0 is one more back
+    let near = last_of(kinds.clone(), &[max + 1]);
+    assert_eq!(near, [Some(("a".to_owned(), Tick(1)))], "the last item looked at");
+    let far = kinds.enumerate().map(|(o, p)| {
+        if o == 1 {
+            b"b".to_vec()
+        } else if o == 0 {
+            b"a".to_vec()
+        } else {
+            p
+        }
+    });
+    assert_eq!(last_of(far, &[max + 1]), [None], "one past it");
+
+    let half = || [vec![b'b'], vec![0; LAST_OF_KIND_BYTES_MAX / 2]].concat();
+    let one = [b"a".to_vec(), half(), b"a".to_vec()];
+    assert_eq!(last_of(one, &[2]), [Some(("a".to_owned(), Tick(0)))], "past half the bytes");
+    let two = [b"a".to_vec(), half(), half(), b"a".to_vec()];
+    assert_eq!(last_of(two, &[3]), [None], "past all of them");
 }

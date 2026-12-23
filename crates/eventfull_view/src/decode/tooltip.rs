@@ -4,7 +4,9 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::card::{CARD_FIELDS_MAX, KeyValue, Mark, QuickCard, Row, Tone};
+use eventfull_time::Tick;
+
+use crate::card::{CARD_FIELDS_MAX, KeyValue, LastOfKind, Mark, QuickCard, Row, Tone};
 use crate::texts::{Text, Texts};
 
 /// The rows of a tooltip over one item or a group's first items, kept across frames: [Tooltip::clear] keeps the
@@ -35,6 +37,8 @@ enum Place {
     /// Among its fields, while there is room.
     #[default]
     Field,
+    /// Among its fields, before the others.
+    Main,
     /// In the title's own words.
     Title,
     /// At the title's right.
@@ -47,6 +51,8 @@ enum Place {
 struct Item {
     ordinal: u64,
     title: Option<(Text, Mark)>,
+    /// The last item of its kind: the kind, and where that item shows.
+    last: Option<(Text, Tick)>,
     lines: Range<usize>,
 }
 
@@ -56,6 +62,7 @@ pub struct TooltipItem<'a> {
     tooltip: &'a Tooltip,
     ordinal: u64,
     title: Option<(Text, Mark)>,
+    last: Option<(Text, Tick)>,
     lines: &'a [Line],
 }
 
@@ -71,6 +78,12 @@ impl<'a> TooltipItem<'a> {
         self.title.map(|(text, mark)| (t.texts.get(text), mark))
     }
 
+    /// The last item of its kind before it, where one was found ([Tooltip::set_last]).
+    pub fn last(&self) -> Option<LastOfKind<'a>> {
+        let t = self.tooltip;
+        self.last.map(|(kind, at)| LastOfKind { kind: t.texts.get(kind), at })
+    }
+
     /// Its lines, name and value, in the order added.
     pub fn lines(&self) -> impl ExactSizeIterator<Item = (&'a str, &'a str)> + 'a {
         let t = self.tooltip;
@@ -78,7 +91,7 @@ impl<'a> TooltipItem<'a> {
     }
 
     /// Its rows, in the order added, each with its heading, unit and mark.
-    pub fn rows(&self) -> impl ExactSizeIterator<Item = Row<'a>> + 'a {
+    pub fn rows(&self) -> impl ExactSizeIterator<Item = Row<'a>> + use<'a> {
         let t = self.tooltip;
         self.lines.iter().map(move |l| Row {
             heading: l.heading.map(|h| t.texts.get(h)),
@@ -89,14 +102,20 @@ impl<'a> TooltipItem<'a> {
         })
     }
 
-    /// What a card says of the item at a glance: its title, key value, and its text or first [CARD_FIELDS_MAX] fields.
+    /// What a card says of the item at a glance: its title, key value, the last item of its
+    /// kind, and its text or first [CARD_FIELDS_MAX] fields, the main ones ([RowMut::main]) first.
     ///
     /// Nothing is said twice: the key value ([RowMut::key]), a row the title holds ([RowMut::in_title]) and one whose
     /// value is the title are no fields. Without a title of the decoder's, the first row gives it: its value, or its
     /// name when the value has a unit, the value then the key value unless another row is.
     pub fn quick(&self) -> QuickCard<'a> {
         let said = self.said();
-        let mut card = QuickCard { mark: said.mark, title: said.title, ..QuickCard::default() };
+        let mut card = QuickCard {
+            mark: said.mark,
+            title: said.title,
+            last: self.last(),
+            ..QuickCard::default()
+        };
         if let Some((at, tone)) = said.key {
             card.key = self.rows().nth(at).map(|r| KeyValue { value: r.value, unit: r.unit, tone });
         }
@@ -109,28 +128,28 @@ impl<'a> TooltipItem<'a> {
         card
     }
 
-    /// The rows [Self::quick] has no room for, in the order added: what a card with all fields shows more.
+    /// The rows [Self::quick] has no room for, in its order: what a card with all fields shows more.
     pub fn left_out(&self) -> impl Iterator<Item = Row<'a>> + 'a {
         let said = self.said();
         let shown = if said.text.is_some() { 0 } else { CARD_FIELDS_MAX };
         self.unsaid(said.rows()).skip(shown)
     }
 
-    /// The rows but those the title holds and those at `gone`.
+    /// The rows but those the title holds and those at `gone`: the main ones, then the others, each in the order added.
     fn unsaid(&self, gone: [Option<usize>; 3]) -> impl Iterator<Item = Row<'a>> + 'a {
-        let lines = self.lines;
-        self.rows()
-            .enumerate()
-            .zip(lines)
-            .filter(move |((at, _), l)| l.place != Place::Title && !gone.contains(&Some(*at)))
-            .map(|((_, row), _)| row)
+        let item = *self;
+        [true, false].into_iter().flat_map(move |main| {
+            let rows = item.rows().enumerate().zip(item.lines);
+            rows.filter(move |((at, _), l)| l.place != Place::Title && (l.place == Place::Main) == main && !gone.contains(&Some(*at)))
+                .map(|((_, row), _)| row)
+        })
     }
 
     /// Which rows the title, the key value and the text say.
     fn said(&self) -> Said<'a> {
         let marked = self.lines.iter().enumerate().find_map(|(at, l)| match l.place {
             Place::Key(tone) => Some((at, tone)),
-            Place::Field | Place::Title | Place::Text => None,
+            Place::Field | Place::Main | Place::Title | Place::Text => None,
         });
         let text = self.lines.iter().position(|l| l.place == Place::Text);
         if let Some((title, mark)) = self.title() {
@@ -209,6 +228,11 @@ impl RowMut<'_> {
         self.place(Place::Title)
     }
 
+    /// Makes the row one of the card's main fields, which come before the others: what the item is looked up for.
+    pub fn main(self) -> Self {
+        self.place(Place::Main)
+    }
+
     /// Wraps the row's value in the place of the card's fields: a log line, a note.
     pub fn text(self) -> Self {
         self.place(Place::Text)
@@ -235,7 +259,7 @@ impl Tooltip {
     /// Starts the lines of item `ordinal`; lines added before any item go to an item numbered 0.
     pub fn item(&mut self, ordinal: u64) {
         let at = self.lines.len();
-        self.items.push(Item { ordinal, title: None, lines: at..at });
+        self.items.push(Item { ordinal, title: None, last: None, lines: at..at });
         self.heading = None;
     }
 
@@ -247,6 +271,14 @@ impl Tooltip {
         }
         if let Some(last) = self.items.last_mut() {
             last.title = Some((t, mark));
+        }
+    }
+
+    /// Gives the current item the last one of its kind before it: `kind` as people name it, and where that item shows.
+    pub fn set_last(&mut self, kind: &str, at: Tick) {
+        let kind = self.texts.push(kind);
+        if let Some(last) = self.items.last_mut() {
+            last.last = Some((kind, at));
         }
     }
 
@@ -304,6 +336,7 @@ impl Tooltip {
             tooltip: self,
             ordinal: i.ordinal,
             title: i.title,
+            last: i.last,
             lines: self.lines.get(i.lines.clone()).unwrap_or_default(),
         })
     }
