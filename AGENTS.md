@@ -34,7 +34,7 @@ Cargo workspace (`crates/*`), edition 2024, one shared version.
 
 - `crates/eventfull_core/` — the contract, wire_weaver types only (CORE-63):
   - `ids.rs` (track identity, run and item ids), `run.rs` (run record, `RunDescribe`, store notes), `media.rs`, `hints.rs` (a producer's hints for a track's lane, its colour family among them).
-  - `Project` trait in `lib.rs`, one call per change; `entry.rs` (`Entry`, `Call`), `project.rs` (refusals), `model.rs` (each call's effect and inverse), `user.rs` (user items, actors), `wire.rs` (the wire versions a definition reads).
+  - `Project` trait in `lib.rs`, one call per change; `entry.rs` (`Entry`, `Call`), `project.rs` (refusals), `model.rs` (each call's effect and inverse), `layers/` (a track's layers; `put_order.rs` its puts in order), `user.rs` (user items, actors), `wire.rs` (the wire versions a definition reads).
   - Time types are `eventfull_time`'s own; type refs, typed items, dimensions and track kinds are ww_tape's, both re-exported.
   - No I/O. Saved data on wire `w4.0` (*Saved formats*); `own_snapshot!()` embeds the saved snapshot's bundle and its ApiHash.
 - `crates/eventfull_time/` — the time types (CORE-62): `clock.rs`, `tick.rs`, `period.rs`, `map/` (clock maps, composition, inverse), `epoch.rs` (epoch chains, wide ticks), `axis.rs` (view anchor, f64 affines).

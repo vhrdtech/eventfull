@@ -501,7 +501,7 @@ checked against the code on 3 Dec 2026.
     before).
 - ✅ **CORE-119 put-layers**
   - `ProjectModel::layers` gives a track's layers from puts, concurrent puts marked; pins above every put (CORE-125).
-  - Where: `eventfull_core/src/layers.rs`; `eventfull_store/src/store.rs`, `timeline.rs`, `catalogue.rs`, `lineage.rs`.
+  - Where: `eventfull_core/src/layers/mod.rs`; `eventfull_store/src/store.rs`, `timeline.rs`, `catalogue.rs`, `lineage.rs`.
   - Tested: `eventfull_core/tests/it/layers.rs`.
 - ✅ **CORE-120 owner-reads**
   - `ChainReader::open_as` with `TrackOwner::Of(owner)` reads one owner's tracks of a shared chain; `Piece` and
@@ -532,7 +532,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/store.rs` `an_undone_put_goes_and_a_redo_brings_it_back`.
 - ✅ **CORE-125 user-layer**
   - Markers, labels, pins and map segments as `Project` calls; undo, redo and revert one stack; `CallHook` vets calls.
-  - Where: `eventfull_core/src/model.rs`, `layers.rs`; `eventfull_store/src/project/hook.rs`.
+  - Where: `eventfull_core/src/model.rs`, `layers/mod.rs`; `eventfull_store/src/project/hook.rs`.
   - Tested: `eventfull_core/tests/it/undo.rs`, `eventfull_store/tests/it/user_layer.rs`, `timeline.rs`
     `a_pin_shows_its_run_over_the_puts`.
   - Open: the widget's edits, drawings, conflicts in place and `based_on` copies are API-5.
@@ -598,7 +598,7 @@ checked against the code on 3 Dec 2026.
   - Its chunks hold 64 KiB of values at most (`MEMORY_CHUNK_BYTES_MAX`), whatever the run's chunk bytes: the bound
     counts a track as it is written and drops it in small steps.
   - Where: `eventfull_store/src/project/memory_tracks.rs`; `write.rs` (`add_memory_track`); `series_writer.rs`;
-    `read/mod.rs` (`RunReader::memory`); `eventfull_core/src/layers.rs` (`run_layers`).
+    `read/mod.rs` (`RunReader::memory`); `eventfull_core/src/layers/mod.rs` (`run_layers`).
   - Tested: `eventfull_store/tests/it/memory_tracks.rs`; `project/memory_tracks.rs` unit test.
 - ✅ **CORE-136 track-gaps**
   - A `Gap` entry says a track recorded nothing over a stretch (`EventsWriter::gap`, `PacketWriter::gap`); timeline
@@ -756,7 +756,7 @@ checked against the code on 3 Dec 2026.
     project found there with other entries or data (`Diverged`), relinking the rest (`contain.rs`, `read/digest.rs`).
   - Flatten into one file: CORE-161, later.
   - The timeline's badge and layers opener: TL-204 ✅.
-  - Where: `eventfull_core/src/refs.rs`, `layers.rs`, `entry.rs` (`Reference`, `Dereference`, `Absorb`);
+  - Where: `eventfull_core/src/refs.rs`, `layers/mod.rs`, `entry.rs` (`Reference`, `Dereference`, `Absorb`);
     `eventfull_store/src/references.rs`, `contain.rs`, `project/mod.rs` (`Resolve`, `offer_noted`, `copies_named`),
     `store.rs` (`put_from`).
   - Tested: `eventfull_store/tests/it/references.rs`, `contain.rs`, `overlay.rs`.
@@ -1198,6 +1198,12 @@ checked against the code on 3 Dec 2026.
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
     two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
+- ✅ **CORE-213 layers-near-linear**
+  - A track's layers take steps near linear in its puts: each put asks its direct neighbours only, not every put it
+    reaches. Bench (`history`, release): 400 puts 527 to 1.0 ms; 800 puts 1.4 ms.
+  - Where: `eventfull_core/src/layers/put_order.rs`; `eventfull_store/src/timeline.rs` (`build`, `add_routes`).
+  - Tested: `eventfull_core/tests/it/layers.rs` (`stacks_match_the_plain_reference`: any puts against the rule written
+    plainly), `put_order.rs` (`steps_grow_with_the_puts_not_their_square`).
 - ✅ **CORE-214 grid-bytes**
   - `RunReader::track_bytes` counts a grid's chunks, space overviews and summary blocks, its open steps in memory;
     `ChainReader::explain_grid` tells its blocks per column and level over its time steps. The lane's figures have one
@@ -3909,7 +3915,7 @@ that model; the new viewer starts here.
   - Store: a track's layers are split into parts by project (`LaneTrack`, `Layer::origin`); each part merges on read
     as one project's reruns do (`Store::timeline_apart`, `Timeline::lane`, `Store::stack_in`, `Catalogue::set_apart`).
     A put is checked for one clock only against layers of its own project.
-  - Where: `eventfull_core/src/layers.rs` (`ProjectModel::layers_apart`), `eventfull_store/src/apart.rs`,
+  - Where: `eventfull_core/src/layers/mod.rs` (`ProjectModel::layers_apart`), `eventfull_store/src/apart.rs`,
     `timeline.rs`, `catalogue.rs`; `eventfull_view/src/layout.rs`, `lanes.rs`, `sources.rs`;
     `eventfull_timeline/src/widget/` (lanes by `LaneTrack`, `ListLayout::keep_apart`).
   - Tested: `eventfull_store/tests/it/attach.rs` (`attached_projects_kept_apart_*`), `eventfull_view/tests/it/apart.rs`,

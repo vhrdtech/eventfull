@@ -80,6 +80,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProducerCrate` and `COMMIT` in `eventfull_follow`: a producer's crate as its runs name it (CORE-216).
 - The settings of the producers are on wire `w1.0`, their snapshots checked by `just lint` (CORE-216).
 - `ChainReader::layout_spans` and `fold_layout`: each block's owner, kind, place, bytes per column and codec, no payload read (CORE-217).
+- A track's layers and coverage grow near linearly with its puts: 1 ms at 400, from 527 ms (CORE-213).
 
 ## [0.130.0] - 2026-12-23
 

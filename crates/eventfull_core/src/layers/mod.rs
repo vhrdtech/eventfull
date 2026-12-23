@@ -13,6 +13,8 @@
 //! reference, each resolved the same way, then its own puts and pins. An own unranged put of a track hides every band
 //! beneath it. [ProjectModel::stack] lists the hidden layers too, each with what hides it.
 
+mod put_order;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
@@ -240,70 +242,25 @@ impl ProjectModel {
     /// The layers this project's own puts that `shows` takes make, oldest first, those an unranged put hides
     /// included and marked.
     fn own_puts(&self, shows: &dyn Fn(&FactRef, &crate::model::PutState) -> bool) -> Vec<Layer> {
-        let puts: BTreeMap<FactRef, (&crate::model::PutState, BTreeSet<FactRef>)> = self
-            .state
-            .puts
-            .iter()
-            .filter(|(at, p)| shows(at, p))
-            .map(|(at, p)| (*at, (p, reached(&self.made, *at))))
-            .collect();
-        let mut hidden: BTreeMap<FactRef, FactRef> = BTreeMap::new();
-        for (at, (p, below)) in &puts {
-            if p.range.is_none() {
-                for b in below.iter().filter(|b| puts.contains_key(b)) {
-                    // the newest hider names it: one a later put reaches is itself hidden
-                    let newer = hidden.get(b).is_none_or(|h| puts.get(at).is_some_and(|(_, under)| under.contains(h)));
-                    if newer {
-                        hidden.insert(*b, *at);
-                    }
-                }
-            }
-        }
-        let shown: BTreeMap<FactRef, &BTreeSet<FactRef>> = puts
-            .iter()
-            .filter(|(at, _)| !hidden.contains_key(at))
-            .map(|(at, (_, below))| (*at, below))
-            .collect();
-        let key = |at: &FactRef| (self.made.get(at).map_or(Tick(0), |m| m.wall), at.run, at.ordinal);
-        let concurrent = |at: &FactRef, below: &BTreeSet<FactRef>| {
-            shown.iter().any(|(other, under)| other != at && !below.contains(other) && !under.contains(at))
-        };
-        // the hidden puts first, then those shown, each set ordered alone: the shown order is the one without them
-        let mut layers = Vec::with_capacity(puts.len());
-        for hidden_set in [true, false] {
-            let mut left: BTreeSet<FactRef> = puts.keys().filter(|at| hidden.contains_key(at) == hidden_set).copied().collect();
-            while let Some((at, (p, below))) = puts
-                .iter()
-                .filter(|(at, (_, below))| left.contains(at) && below.is_disjoint(&left))
-                .min_by_key(|(at, _)| key(at))
-            {
-                left.remove(at);
-                let hidden_by = hidden.get(at).map(|put| Hider { project: self.project, put: *put });
-                layers.push(Layer {
+        let puts = self.state.puts.iter().filter(|(at, p)| shows(at, p));
+        let listed: Vec<(FactRef, bool)> = puts.map(|(at, p)| (*at, p.range.is_none())).collect();
+        let over = |at: FactRef| self.made.get(&at).map_or(&[][..], |m| m.over.as_slice());
+        let key = |at: FactRef| (self.made.get(&at).map_or(Tick(0), |m| m.wall), at);
+        let placed = put_order::place(&listed, over, key);
+        placed
+            .into_iter()
+            .filter_map(|placed| {
+                let at = placed.at;
+                let p = self.state.puts.get(&at)?;
+                Some(Layer {
                     run: at.run,
-                    by: Shows::Put(*at),
+                    by: Shows::Put(at),
                     range: p.range,
-                    concurrent: hidden_by.is_none() && concurrent(at, below),
+                    concurrent: placed.concurrent,
                     source: self.source_of(at.run, p.from),
-                    hidden_by,
-                });
-            }
-            debug_assert!(left.is_empty(), "over-references name only earlier entries, so they hold no cycle");
-        }
-        layers
+                    hidden_by: placed.hidden_by.map(|put| Hider { project: self.project, put }),
+                })
+            })
+            .collect()
     }
-}
-
-/// Every put `from` reaches through the over-references of the puts made.
-fn reached(made: &BTreeMap<FactRef, Made>, from: FactRef) -> BTreeSet<FactRef> {
-    let mut seen = BTreeSet::new();
-    let mut next: Vec<FactRef> = made.get(&from).map(|m| m.over.clone()).unwrap_or_default();
-    while let Some(p) = next.pop() {
-        if seen.insert(p)
-            && let Some(m) = made.get(&p)
-        {
-            next.extend(m.over.iter().copied());
-        }
-    }
-    seen
 }
