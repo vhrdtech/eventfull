@@ -3610,6 +3610,16 @@ checked against the code on 3 Dec 2026.
     the names where none is at hand. A part whose place or size depends on the value says so.
   - A bundle is untrusted: nodes, depth, text, rows and layout steps have limits, and what was left out is said.
   - Where: `eventfull_view/src/inspect/type_tree/`. Tested: `tests/it/type_tree.rs`, sizes against written values.
+- 🚧 **TL-345 inspector-window**
+  - The window of TL-328: one per track, several open, a window of the system where the host has them, else one inside
+    egui's. Its head has the track's name, kind and state, and scrolls the lanes to it; its rail has the six sections,
+    each with one fact, and takes the arrow keys. Escape closes it.
+  - A section is an `InspectorSection`, which reads the store off the UI's thread and only while open.
+  - Type is built, on TL-343. Structure: fields that open level by level with units and texts, one item byte by byte,
+    what is kept around the type; for a series or a grid its numbers and axes. `ww_self`: the record as kept, its numbers
+    lead to their entries and back, any field as text to copy.
+  - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`.
+  - Open: the pages of the other five sections; each says in one line what is to come.
 
 ## Interaction (`IX`)
 

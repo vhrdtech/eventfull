@@ -16,6 +16,7 @@ pub mod histogram;
 pub mod holes;
 pub mod icons;
 pub mod input;
+mod inspector;
 pub mod kept;
 pub mod lane_view;
 pub mod overlay;
