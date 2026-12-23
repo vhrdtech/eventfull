@@ -10,7 +10,7 @@ use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{Catalogue, LaneTrack, SeriesChain};
 use eventfull_time::{Tick, TickSpan};
-use eventfull_timeline::widget::TimelineOptions;
+use eventfull_timeline::widget::{Timeline, TimelineOptions};
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::section::Section;
 
@@ -98,7 +98,7 @@ fn the_keyboard_walks_the_rail_and_closes() {
 #[test]
 fn show_in_lanes_scrolls_to_the_track() {
     let sample = SampleStore::with_bursts(5).expect("sample store");
-    let mut h = harness_sized(state_of(sample), TimelineOptions::default(), [900.0, 380.0]);
+    let mut h = harness_sized(state_of(sample), TimelineOptions::default(), [900.0, 230.0]);
     settle(&mut h, 8);
     let t = h.state().timeline.as_ref().expect("timeline");
     assert!(t.lane_scroll().abs() < f32::EPSILON, "the lanes stand at their start");
@@ -108,9 +108,11 @@ fn show_in_lanes_scrolls_to_the_track() {
         _ => None,
     });
     let last = from_the_last.next().expect("a lane");
+    assert_eq!(t.name_rect(last), None, "the last lane starts out of sight");
     inspect(&mut h, last, Section::Overview);
     click(&mut h, "Show in lanes");
-    until(&mut h, "the lanes scrolled", |s| s.timeline.as_ref().is_some_and(|t| t.lane_scroll() > 0.0));
+    let in_sight = |t: &Timeline| t.lane_scroll() > 0.0 && t.name_rect(last).is_some();
+    until(&mut h, "the last lane in sight", |s| s.timeline.as_ref().is_some_and(in_sight));
 }
 
 /// Steps until a widget's label contains `text`.
@@ -524,6 +526,16 @@ fn the_settings_of_the_producer_are_read_from_the_file() {
 fn gapped(sample: &SampleStore) -> TrackId {
     let ticks: Vec<i64> = (0..100).map(|k| k * 10 * MS).filter(|t| !(300 * MS..500 * MS).contains(t)).collect();
     sample.gapped("probe.gapped", &ticks, (300 * MS, 500 * MS)).expect("a gap")
+}
+
+/// The head of a track whose items name no type says its kind alone, with no dot after it.
+#[test]
+fn the_head_of_a_track_without_a_type_says_its_kind_alone() {
+    let sample = SampleStore::short(1).expect("samples");
+    let track = gapped(&sample);
+    let h = page(sample, (track, Section::Time), "The clock it counts");
+    assert!(h.query_by_label("events").is_some(), "the kind stands alone");
+    assert!(!has(&h, "events ·"));
 }
 
 /// A click in a gap of the strip, and one on its row, puts the cursor on its start.
