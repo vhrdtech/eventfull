@@ -122,8 +122,7 @@ impl LaneState {
             Self::Computing { progress: Some(p) } => format!("{word}: {} %", p.percent()),
             Self::Computing { progress: None } => format!("{word}: how far is not known"),
             Self::Live => format!("{word}: being recorded"),
-            Self::Stale { inputs } if inputs.is_empty() => format!("{word}: an input changed since it was computed"),
-            Self::Stale { inputs } => format!("{word}: {} changed since it was computed", inputs.join(", ")),
+            Self::Stale { inputs } => format!("{word}: {}", stale_text(inputs)),
             Self::Unsaved => format!("{word}: kept in RAM, lost on close"),
             Self::Done => format!("{word}: computed, its inputs current"),
         }
@@ -136,6 +135,16 @@ impl LaneState {
             _ => None,
         }
     }
+}
+
+/// Which of a stale track's `inputs` changed, as a clause without its full stop.
+pub(crate) fn stale_text(inputs: &[String]) -> String {
+    let changed = if inputs.is_empty() {
+        "an input".to_owned()
+    } else {
+        inputs.join(", ")
+    };
+    format!("{changed} changed since it was computed")
 }
 
 /// What the store says of a track for its light.

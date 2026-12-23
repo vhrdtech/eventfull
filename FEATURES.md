@@ -3393,6 +3393,18 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/value_place.rs` (`value_place`). Tested: its unit tests.
   - Open: reading each lane's value under the ruler's pointer, and painting it.
   - Design: `docs/design/mockups/tooltips/README.md`.
+- 🚧 **TL-325 no-data-cards**
+  - A card for every stretch of a lane without data says why there is none and what would change it, as data. `Pointed`
+    is what is known of the point; `Pointed::why` picks one reason, `NoData::card` words it.
+  - Around the project: before it, after it, not yet, source missing.
+  - In its data: a hole (dropped, pruned, damaged, missing, gap), not recorded, no data yet, reading (after 300 ms),
+    nothing here.
+  - Of a computed track: failed, computing. `NoDataCard::stale` is the card of a stale value.
+  - A value from elsewhere is named as such. Data is promised after now only for a track being recorded.
+  - Where: `eventfull_view/src/no_data/mod.rs`. Tested: its unit tests, one per state and one for the order of reasons.
+  - Open: the widget fills `Pointed` and paints the card; `holes::card` serves its hover card until then. Why a
+    recording stopped, a job's time left and where a source was come from the host.
+  - Design: `docs/design/mockups/tooltips/README.md`.
 
 ## Interaction (`IX`)
 
