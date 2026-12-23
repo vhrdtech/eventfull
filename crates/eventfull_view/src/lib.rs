@@ -128,7 +128,8 @@ pub use axis::{
     FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_RAMP_PX, FOLD_SHARE_MAX, FOLD_STRETCH_MAX, Fold, FoldOptions, IdleMode, Orientation, Piece, TimeAxis,
 };
 pub use command::{
-    ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, CommandSpec, Direction, HISTORY_MAX, apply,
+    ArgKind, CARD_ACTS_MAX, COMMANDS, CardAct, Command, CommandArg, CommandEnv, CommandError, CommandHistory, CommandSpec, Direction,
+    HISTORY_MAX, apply,
 };
 pub use context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use digits::group_digits;
