@@ -132,3 +132,16 @@ pub(crate) fn texts_in<S>(h: &egui_kittest::Harness<'_, S>, ink: egui::Color32) 
     });
     out
 }
+
+/// The texts of `h`'s last frame whose middle lies in `area`, each as drawn.
+pub(crate) fn texts_at<S>(h: &egui_kittest::Harness<'_, S>, area: egui::Rect) -> Vec<String> {
+    let mut out = Vec::new();
+    each_shape(h, &mut |shape| {
+        if let egui::Shape::Text(t) = shape
+            && area.contains(t.pos + t.galley.size() / 2.0)
+        {
+            out.push(t.galley.text().to_owned());
+        }
+    });
+    out
+}

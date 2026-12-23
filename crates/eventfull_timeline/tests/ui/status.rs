@@ -1,4 +1,4 @@
-//! A lane head's status light (TL-243): each state its own mark beside the unsaved band, a tooltip naming it, and a
+//! A lane head's status light (TL-243): each state its own mark beside the unsaved band, a card naming it, and a
 //! derived run being written filling its lane as it computes, the stretch still to compute drawn apart.
 
 use egui::{Pos2, Rect, vec2};
@@ -14,7 +14,7 @@ use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::status::{LaneState, StateKind};
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
-use crate::cpu_harness;
+use crate::{cpu_harness, texts_at};
 
 const WIDTH: f32 = 720.0;
 const HIGH: f32 = 280.0;
@@ -107,13 +107,13 @@ fn light(h: &Harness<'_, S>) -> (Rect, StateKind) {
     (rect, status.top().expect("a state").kind())
 }
 
-/// The lane's light's tooltip.
+/// The states the lane's light stands for, a line each.
 fn tip(h: &Harness<'_, S>) -> String {
     let s = h.state();
     s.timeline().lane_light(s.lane()).expect("the lane's light").1.tip()
 }
 
-/// Hovers `at` past the timeline's tooltip delay.
+/// Rests the pointer at `at` past the timeline's tooltip delay.
 fn hover(h: &mut Harness<'_, S>, at: Pos2) {
     h.hover_at(at);
     // the harness' frames are 1/60 s
@@ -133,22 +133,28 @@ fn drawn_share(h: &mut Harness<'_, S>, r: Rect) -> f64 {
     hits as f64 / f64::from(x1.saturating_sub(x0)).max(1.0)
 }
 
-/// Each state has its own mark, beside the unsaved band where there is one, its tooltip naming it.
+/// Each state has its own mark, beside the unsaved band where there is one, its card saying what it is and why.
 #[test]
 fn each_state_has_its_light_and_its_snapshot() {
     let cases = [
-        (Shown::Live, StateKind::Live, "live: being recorded".to_owned()),
-        (Shown::Computing, StateKind::Computing, "computing: 24 %".to_owned()),
+        (Shown::Live, StateKind::Live, "live: being recorded".to_owned(), ["Live", "Being recorded."]),
+        (Shown::Computing, StateKind::Computing, "computing: 24 %".to_owned(), ["Computing", "24 %"]),
         (
             Shown::Stale,
             StateKind::Stale,
             "stale: rx.level was replaced in part since it was computed".to_owned(),
+            ["Stale", "rx.level was replaced in part since it was computed"],
         ),
-        (Shown::Unsaved, StateKind::Unsaved, "unsaved: kept in RAM, lost on close".to_owned()),
-        (Shown::Failed, StateKind::Failed, format!("failed: {REASON}")),
+        (
+            Shown::Unsaved,
+            StateKind::Unsaved,
+            "unsaved: kept in RAM, lost on close".to_owned(),
+            ["Unsaved", "Kept in RAM, lost on close."],
+        ),
+        (Shown::Failed, StateKind::Failed, format!("failed: {REASON}"), ["Failed", REASON]),
     ];
     let mut failed = Vec::new();
-    for (shown, kind, line) in cases {
+    for (shown, kind, line, card) in cases {
         let mut h = harness(shown, Mode::Light);
         settle(&mut h);
         let (rect, drawn) = light(&h);
@@ -159,14 +165,18 @@ fn each_state_has_its_light_and_its_snapshot() {
         if let Some((band, _)) = s.timeline().unsaved_mark(s.lane()) {
             assert!(rect.left() >= band.right(), "{shown:?}: the light beside the unsaved band: {rect:?} {band:?}");
         }
-        assert_eq!(tip(&h), line, "{shown:?}: its tooltip names it");
+        assert_eq!(tip(&h), line, "{shown:?}: its states in words");
         assert!(h.query_by_label(&line).is_some(), "{shown:?}: named for assistive tools");
         let input = LaneTrack::of(s.sample.input);
         assert!(s.timeline().lane_light(input).is_none(), "{shown:?}: a closed recording has no light");
         hover(&mut h, rect.center());
-        assert_eq!(h.query_all_by_label(&line).count(), 2, "{shown:?}: its tooltip shows on hover");
+        let popup = h.state().timeline().thing_popup().expect("the light's card");
+        let said = texts_at(&h, popup);
+        assert!(card.iter().all(|c| said.iter().any(|t| t == c)), "{shown:?}: {card:?} on its card: {said:?}");
         h.event(egui::Event::PointerGone);
-        h.run_steps(4);
+        // past the time a card waits for the pointer to come back
+        h.run_steps(12);
+        assert_eq!(h.state().timeline().thing_popup(), None, "{shown:?}: gone with the pointer");
         let name = format!("status_{}", kind.word());
         if let Err(e) = h.try_snapshot_options(&name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60)) {
             failed.push(e.to_string());
@@ -243,11 +253,12 @@ fn a_hosts_state_comes_and_goes() {
     assert!(s.timeline().lane_light(s.lane()).is_none(), "the store's state again");
 }
 
-/// TL-338: a stale lane's card says what changed and computes the lane again where the host offers it; a lane that is not
-/// stale offers nothing there.
+/// TL-338: a stale lane's card says what a click on its light does where the host offers it, and the click computes the
+/// lane again; a lane that is not stale offers nothing there.
 #[test]
-fn a_stale_lanes_card_offers_to_compute_it_again() {
+fn a_click_on_a_stale_lanes_light_computes_it_again() {
     const LABEL: &str = "Compute again";
+    const WHY: &str = "It is being computed.";
     let offer = |off: Option<&str>| {
         let entry = LaneAction {
             id: "again".to_owned(),
@@ -264,30 +275,38 @@ fn a_stale_lanes_card_offers_to_compute_it_again() {
         let actions: LaneActions = Box::new(move |_| vec![other.clone(), entry.clone()]);
         actions
     };
-    let hovered = |shown, off| {
+    // the card over the light, and what a click there chose
+    let clicked = |shown, off| {
         let mut h = harness(shown, Mode::Light);
         settle(&mut h);
         h.state_mut().timeline.as_mut().expect("shown").set_lane_actions(Some(offer(off)));
         let at = light(&h).0.center();
         hover(&mut h, at);
-        h
+        let popup = h.state().timeline().thing_popup().expect("the light's card");
+        let said = texts_at(&h, popup);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        let s = h.state();
+        (said, s.chosen.clone().map(|c| (c.track == s.lane(), c.id)))
     };
-    let mut h = hovered(Shown::Stale, None);
-    assert!(h.query_by_label("Other").is_none(), "only what computes it again");
-    let button = h.get_by_label(LABEL).rect().center();
-    // the card stays as the pointer goes to its button
-    h.hover_at(button);
-    h.run_steps(2);
-    h.get_by_label(LABEL).click();
-    h.step();
-    let chosen = h.state().chosen.clone().expect("the entry");
-    assert_eq!((chosen.track, chosen.id.as_str()), (LaneTrack::of(h.state().sample.lane), "again"));
+    let says = |said: &[String], text: &str| said.iter().any(|t| t == text);
 
-    let mut h = hovered(Shown::Stale, Some("It is being computed."));
-    h.get_by_label(LABEL).click();
-    h.step();
-    assert_eq!(h.state().chosen, None, "off: does nothing");
+    let (said, chosen) = clicked(Shown::Stale, None);
+    assert!(says(&said, LABEL) && !says(&said, "Other"), "only what computes it again: {said:?}");
+    assert_eq!(chosen, Some((true, "again".to_owned())));
 
-    let h = hovered(Shown::Unsaved, None);
-    assert!(h.query_by_label(LABEL).is_none(), "nothing changed: nothing to compute again");
+    let (said, chosen) = clicked(Shown::Stale, Some(WHY));
+    assert!(says(&said, WHY) && !says(&said, LABEL), "why it cannot: {said:?}");
+    assert_eq!(chosen, None, "off: does nothing");
+
+    let (said, chosen) = clicked(Shown::Unsaved, None);
+    assert!(!says(&said, LABEL), "nothing changed: nothing to compute again: {said:?}");
+    assert_eq!(chosen, None);
 }

@@ -1,13 +1,14 @@
-//! A host's words on a head's facts line (TL-319): in place of the track's own, their meaning on hover, and on the
-//! name's tooltip where the lane is one line.
+//! A host's words on a head's facts line (TL-319): in place of the track's own, their names and values on hover, and on
+//! the name's card where the lane is one line.
 
 use egui_kittest::kittest::Queryable;
-use eventfull_timeline::widget::HeadFacts;
+use eventfull_timeline::widget::{HeadFact, HeadFacts};
 
 use crate::widget::{harness, settle};
 
 const TEXT: &str = "FFT 1024 · Hann";
-const HOVER: &str = "Its settings: FFT 1024, Hann, overlap 50 %";
+const TITLE: &str = "Spectrogram";
+const NOTE: &str = "Computed again when a setting changes.";
 /// A lane with room for its facts.
 const HIGH_PX: u16 = 76;
 
@@ -18,7 +19,17 @@ fn a_hosts_facts_show_on_the_head_and_answer_the_pointer() {
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     let track = h.state().sample.tracks[2];
     h.state_mut().layout.lane_mut(track).across_px = Some(HIGH_PX);
-    let facts = HeadFacts { text: TEXT.to_owned(), hover: HOVER.to_owned() };
+    let row = |name: &str, value: &str, unit: &str| HeadFact {
+        name: name.to_owned(),
+        value: value.to_owned(),
+        unit: unit.to_owned(),
+    };
+    let facts = HeadFacts {
+        text: TEXT.to_owned(),
+        title: TITLE.to_owned(),
+        rows: vec![row("window", "Hann", ""), row("overlap", "50", "%")],
+        note: NOTE.to_owned(),
+    };
     h.state_mut().timeline.as_mut().expect("timeline").set_head_facts(track, Some(facts));
     settle(&mut h, 8);
     let on = h.get_by_label(TEXT).rect();
@@ -26,7 +37,9 @@ fn a_hosts_facts_show_on_the_head_and_answer_the_pointer() {
     assert!(head.contains_rect(on), "{on:?} in {head:?}");
     h.hover_at(on.center());
     h.run_steps(6);
-    h.get_by_label(HOVER);
+    for part in [TITLE, "window", "Hann", "overlap", "50", "%", NOTE] {
+        h.get_by_label(part);
+    }
 
     // folded to one line, its name says them
     h.state_mut().layout.lane_mut(track).folded = true;
@@ -37,6 +50,7 @@ fn a_hosts_facts_show_on_the_head_and_answer_the_pointer() {
     h.hover_at(name.center());
     h.run_steps(6);
     h.get_by_label(TEXT);
+    h.get_by_label("overlap");
 
     // taken back, the track's own show again
     let t = h.state_mut().timeline.as_mut().expect("timeline");

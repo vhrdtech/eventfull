@@ -1,7 +1,7 @@
 //! What a folded group's row shows (TL-313): its lanes in little, a thin strip each in its lane's colour, in the lanes'
 //! order. An events track's items are ticks, denser where there are more, states are blocks, a series is its envelope, a
 //! grid its heat map; a stretch nothing was recorded in stays empty. Past [STRIPS_MAX] strips the lanes left share the
-//! last one. A click on a strip opens the group and selects that lane; the pointer on it names it. An open group's row
+//! last one. A click on a strip opens the group and selects that lane; its card names it. An open group's row
 //! holds its name in a faint ink at its end, and a click anywhere on it folds the group back.
 
 use egui::{Align2, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType};
@@ -12,6 +12,7 @@ use eventfull_view::icons::LaneForm;
 use eventfull_view::packets::LaneLook;
 use eventfull_view::series::{Channels, VALUE_PAD_PX};
 use eventfull_view::{GroupKeyOwned, LayoutOwned, Orientation, TimeAxis};
+use ve_theme::Tip;
 
 use super::lane_id::LaneId;
 use super::list::{LaneAsk, LaneBody};
@@ -47,6 +48,27 @@ struct Strip {
     place: usize,
     /// The strips of the row.
     of: usize,
+}
+
+/// Where a strip takes the pointer, and what it stands for.
+pub(super) struct StripCell<'a> {
+    pub(super) key: &'a GroupKeyOwned,
+    /// The group's name.
+    pub(super) label: &'a str,
+    /// The lanes of the group.
+    pub(super) members: usize,
+    /// Its place among the strips of the row.
+    pub(super) place: usize,
+    /// The lanes drawn in it: one, or those that share the last strip.
+    pub(super) tracks: Vec<LaneTrack>,
+    /// The lanes past [LANES_MAX] that the last strip leaves out.
+    pub(super) more: usize,
+    pub(super) rect: Rect,
+}
+
+/// What shows of the row of `slot` of `a` drawn at `origin`.
+fn clip(origin: Pos2, a: &Arrangement, slot: &Slot) -> Rect {
+    window::clear_of_scroll_bar(window::rect(origin, a.clip_of(slot)), origin, a)
 }
 
 /// The strips of this frame's folded groups.
@@ -95,8 +117,39 @@ impl Overviews {
         self.strips.iter().filter(move |s| s.group == *key)
     }
 
-    /// The pointer on the groups' rows of `a` drawn at `origin`. A folded group's strip names its lanes, `name` a lane's,
-    /// and a click opens the group in `layout`: the lane to select then. A click on an open group's row folds it.
+    /// The cells of the strips on screen, of the folded groups' rows of `a` drawn at `origin`.
+    pub(super) fn cells<'a>(&self, origin: Pos2, a: &'a Arrangement) -> Vec<StripCell<'a>> {
+        let mut cells = Vec::new();
+        for (_, slot) in a.visible_slots() {
+            let SlotKind::Group { key, label, collapsed: true, members, .. } = &slot.kind else {
+                continue;
+            };
+            let row = window::rect(origin, slot.body);
+            let clip = clip(origin, a, slot);
+            let drawn = self.of(key).count();
+            for place in 0..self.of(key).next().map_or(0, |s| s.of) {
+                let mut strips = self.of(key).filter(|s| s.place == place).peekable();
+                let Some(first) = strips.peek() else { continue };
+                let rect = first.cell(row, a.orientation).intersect(clip);
+                let last = place + 1 == first.of && drawn == LANES_MAX;
+                if rect.is_positive() {
+                    cells.push(StripCell {
+                        key,
+                        label,
+                        members: members.len(),
+                        place,
+                        tracks: strips.map(|s| s.track).collect(),
+                        more: if last { members.len().saturating_sub(drawn) } else { 0 },
+                        rect,
+                    });
+                }
+            }
+        }
+        cells
+    }
+
+    /// The pointer on the groups' rows of `a` drawn at `origin`. A folded group's strip is named by its lanes, `name` a
+    /// lane's, and a click opens the group in `layout`: the lane to select then. A click on an open group's row folds it.
     pub(super) fn frame(
         &self,
         ui: &Ui,
@@ -106,39 +159,29 @@ impl Overviews {
     ) -> Option<LaneId> {
         let mut chosen = None;
         for (_, slot) in a.visible_slots() {
-            let SlotKind::Group { key, label, collapsed, members, .. } = &slot.kind else {
+            let SlotKind::Group { key, label, collapsed, .. } = &slot.kind else {
                 continue;
             };
             let row = window::rect(origin, slot.body);
-            let clip = window::clear_of_scroll_bar(window::rect(origin, a.clip_of(slot)), origin, a);
-            if !collapsed {
-                open_row(ui, (key, label), row.intersect(clip), layout);
+            if *collapsed {
                 continue;
             }
-            let n = self.of(key).next().map_or(0, |s| s.of);
-            for place in 0..n {
-                let mut names: Vec<String> = self.of(key).filter(|s| s.place == place).map(|s| name(&LaneId::Track(s.track))).collect();
-                let drawn = self.of(key).count();
-                if place + 1 == n && drawn == LANES_MAX && members.len() > drawn {
-                    names.push(format!("{} more not drawn", members.len() - drawn));
-                }
-                let Some(first) = self.of(key).find(|s| s.place == place) else {
-                    continue;
-                };
-                let cell = first.cell(row, a.orientation).intersect(clip);
-                if !cell.is_positive() {
-                    continue;
-                }
-                let resp = ui.interact(cell, ui.id().with(("eventfull-group-strip", key, place)), Sense::click());
-                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{label}: {}", names.join(", "))));
-                if resp.clicked() {
-                    layout.set_collapsed(key, false);
-                    chosen = Some(LaneId::Track(first.track));
-                    ui.ctx().request_repaint();
-                }
-                let tip = format!("{}\nClick opens {label} and selects it.", names.join(", "));
-                resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text_at_pointer(tip);
+            open_row(ui, (key, label), row.intersect(clip(origin, a, slot)), layout);
+        }
+        for cell in self.cells(origin, a) {
+            let StripCell { key, label, place, tracks, more, rect, .. } = cell;
+            let mut names: Vec<String> = tracks.iter().map(|t| name(&LaneId::Track(*t))).collect();
+            if more > 0 {
+                names.push(format!("{more} more not drawn"));
             }
+            let resp = ui.interact(rect, ui.id().with(("eventfull-group-strip", key, place)), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{label}: {}", names.join(", "))));
+            if resp.clicked() {
+                layout.set_collapsed(key, false);
+                chosen = tracks.first().map(|t| LaneId::Track(*t));
+                ui.ctx().request_repaint();
+            }
+            resp.on_hover_cursor(CursorIcon::PointingHand);
         }
         chosen
     }
@@ -155,8 +198,9 @@ fn open_row(ui: &Ui, (key, label): (&GroupKeyOwned, &str), row: Rect, layout: &m
         layout.set_collapsed(key, true);
         ui.ctx().request_repaint();
     }
-    resp.on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text_at_pointer(format!("Click folds {label}."));
+    Tip::new("Fold the group")
+        .text(format!("{label}: its lanes in one row."))
+        .show(resp.on_hover_cursor(CursorIcon::PointingHand));
 }
 
 /// The name `label` of an open group in its row `row`: faint, at the end of what the window shows of it: the

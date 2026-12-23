@@ -32,9 +32,9 @@ const COLUMN_GAP_PX: f32 = 10.0;
 /// The least width of a row's name in an info window, so the values of its groups line up, in points.
 const NAME_COLUMN_PX: f32 = 72.0;
 /// Between a mark and its name, a value, its unit and its bar, in points.
-const VALUE_GAP_PX: f32 = 4.0;
+pub(crate) const VALUE_GAP_PX: f32 = 4.0;
 /// A category's swatch: its side, in points.
-const SWATCH_PX: f32 = 9.0;
+pub(crate) const SWATCH_PX: f32 = 9.0;
 /// A size bar: its length and thickness, in points.
 const BAR_PX: (f32, f32) = (60.0, 6.0);
 /// The corner of a swatch or a bar, in points.
@@ -222,7 +222,7 @@ fn row(ui: &mut Ui, theme: &Theme, r: &Row<'_>, (at, room): (&Columns, f32)) {
 }
 
 /// A quick card being drawn: what stands at its right edge waits until its lines have set its width.
-struct Quick<'u> {
+pub(crate) struct Quick<'u> {
     ui: &'u mut Ui,
     theme: &'u Theme,
     /// The texts at the right, each with the line it stands on.
@@ -233,7 +233,7 @@ struct Quick<'u> {
 
 impl Quick<'_> {
     /// Draws what `add` draws, at least as wide as `ui` is now and [QUICK_WIDTH_PX_MAX] at most.
-    fn show(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Quick<'_>)) {
+    pub(crate) fn show(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Quick<'_>)) {
         let edge = ui.min_rect().right();
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, LINE_GAP_PX);
@@ -255,7 +255,7 @@ impl Quick<'_> {
 
     /// A line of what `left` draws with `right`, a text, its font and ink, at the card's right edge. `left` is given the
     /// room it has.
-    fn parts(&mut self, right: Option<(String, FontId, Color32)>, left: impl FnOnce(&mut Ui, &Theme, f32)) {
+    pub(crate) fn parts(&mut self, right: Option<(String, FontId, Color32)>, left: impl FnOnce(&mut Ui, &Theme, f32)) {
         let theme = self.theme;
         let right = right.map(|(text, font, ink)| self.ui.painter().layout_no_wrap(text, font, ink));
         let taken = right.as_ref().map_or(0.0, |g| PARTS_GAP_PX + g.size().x);
@@ -267,7 +267,7 @@ impl Quick<'_> {
     }
 
     /// The title after what `lead` draws, its key value at the right.
-    fn title(&mut self, title: &str, key: Option<(String, Tone)>, lead: impl FnOnce(&mut Ui, &Theme)) {
+    pub(crate) fn title(&mut self, title: &str, key: Option<(String, Tone)>, lead: impl FnOnce(&mut Ui, &Theme)) {
         let c = &self.theme.colors;
         let font = FontId {
             size: self.theme.sizes.text_ui_px,
@@ -291,7 +291,7 @@ impl Quick<'_> {
     }
 
     /// The time, how long it lasts at the right.
-    fn time(&mut self, t: WhenText) {
+    pub(crate) fn time(&mut self, t: WhenText) {
         let (font, ink) = (self.theme.label_font(), self.theme.colors.ink2);
         self.parts(t.lasts.map(|l| (l.to_string(), font.clone(), ink)), |ui, _, _| {
             ui.label(RichText::new(t.when).font(font.clone()).color(ink));
@@ -299,7 +299,7 @@ impl Quick<'_> {
     }
 
     /// The distances, each with what it is measured from.
-    fn distances(&mut self, all: [Option<Distance<'_>>; 2]) {
+    pub(crate) fn distances(&mut self, all: [Option<Distance<'_>>; 2]) {
         let c = &self.theme.colors;
         let words = small_font(self.theme);
         self.parts(None, |ui, theme, room| {
@@ -322,7 +322,7 @@ impl Quick<'_> {
     }
 
     /// `text` wrapped to `lines_max` lines at most.
-    fn text(&mut self, text: &str, lines_max: usize) {
+    pub(crate) fn text(&mut self, text: &str, lines_max: usize) {
         let mut job = LayoutJob::simple(text.to_owned(), self.theme.ui_font(), self.theme.colors.ink2, TEXT_WIDTH_PX);
         job.wrap = TextWrapping {
             max_width: TEXT_WIDTH_PX,
@@ -334,7 +334,7 @@ impl Quick<'_> {
     }
 
     /// The fields.
-    fn fields(&mut self, rows: &[Row<'_>]) {
+    pub(crate) fn fields(&mut self, rows: &[Row<'_>]) {
         if !rows.is_empty() {
             self.ui.add_space(LINE_GAP_PX);
             columns(self.ui, self.theme, rows, (0.0, quick_room(self.theme)));
@@ -342,7 +342,7 @@ impl Quick<'_> {
     }
 
     /// The foot under a hairline: its key in a box, then what that shows.
-    fn foot(&mut self, foot: Foot<'_>) {
+    pub(crate) fn foot(&mut self, foot: Foot<'_>) {
         self.ui.add_space(FOOT_GAP_PX);
         self.hairline = Some(self.ui.cursor().min.y);
         self.ui.add_space(FOOT_GAP_PX);
@@ -491,22 +491,6 @@ fn glyph(ui: &mut Ui, theme: &Theme, mark: Mark) {
             ui.painter().rect_filled(filled, GLYPH_CORNER_PX, c.ink3);
             ui.painter().rect_stroke(rect, GLYPH_CORNER_PX, Stroke::new(hairline, c.line), StrokeKind::Inside);
         }
-    }
-}
-
-/// The compact card over a lane's name: the track's name, its kind and item type, where its items come from
-/// (CORE-200), the host's note's summary.
-pub fn summary(ui: &mut Ui, theme: &Theme, name: &str, (kind, origin, note): (Option<&str>, Option<&str>, Option<&str>)) {
-    let mut card = Card::new(ui, theme);
-    card.title(name, Mark::None, "");
-    if let Some(kind) = kind {
-        card.line(kind);
-    }
-    if let Some(origin) = origin {
-        card.text(origin);
-    }
-    if let Some(note) = note.filter(|n| !n.is_empty()) {
-        card.text(note);
     }
 }
 

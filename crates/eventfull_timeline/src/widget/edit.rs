@@ -711,8 +711,8 @@ fn along_of(s: &Scene<'_>, t: Tick) -> Option<f64> {
     s.axis.offset_of(s.view.clock(), t).map(|sec| s.axis.along_clamped(sec))
 }
 
-/// Points along the axis of screen point `p` in a lane body `row`.
-fn along_in(o: Orientation, row: Rect, p: Pos2) -> f64 {
+/// Points along the axis of screen point `p` in a lane body or another strip along time `row`.
+pub(super) fn along_in(o: Orientation, row: Rect, p: Pos2) -> f64 {
     f64::from(match o {
         Orientation::Horizontal => p.x - row.left(),
         Orientation::Vertical => p.y - row.top(),

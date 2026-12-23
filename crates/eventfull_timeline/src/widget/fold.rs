@@ -2,9 +2,10 @@
 //! place of a group's chevron, and a click there folds the lane to a line of its name, its light and one value, or
 //! opens it. The fold is the layout's; so are whether lanes fold at all and how high a folded one is.
 
-use egui::{CursorIcon, Id, Rect, Sense, Ui, WidgetInfo, WidgetType};
-use eventfull_view::arrange::{LaneSize, Slot};
+use egui::{CursorIcon, Id, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType};
+use eventfull_view::arrange::{LaneSize, Slot, SlotKind};
 use eventfull_view::{LayoutOwned, Orientation};
+use ve_theme::Tip;
 
 use super::Content;
 use super::lane_id::LaneId;
@@ -41,6 +42,11 @@ impl Folds {
         Pass { layout, arrows: &mut self.arrows }
     }
 
+    /// Whether an arrow, painted or not, takes the pointer at `p`.
+    pub(super) fn over(&self, p: Pos2) -> bool {
+        self.arrows.iter().any(|a| a.rect.contains(p))
+    }
+
     /// Takes the clicks on the arrows into `layout`. The lane whose arrow has the keyboard's focus, if one has.
     pub(super) fn frame(&self, ui: &Ui, layout: &mut LayoutOwned) -> Option<LaneId> {
         let mut focused = None;
@@ -57,11 +63,11 @@ impl Folds {
                 ui.ctx().request_repaint();
             }
             let tip = if folded {
-                "Open the lane to its full size."
+                Tip::new("Open the lane").text("To its full size.")
             } else {
-                "Fold the lane to one line."
+                Tip::new("Fold the lane").text("To one line: its name, its light and one value.")
             };
-            resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+            tip.show(resp.on_hover_cursor(CursorIcon::PointingHand));
         }
         focused
     }
@@ -109,6 +115,7 @@ impl Content<'_, '_> {
     /// one.
     pub(super) fn folded_state(&mut self, slot: &Slot, light: Rect) -> Option<HeadState> {
         let mut top: Option<(HeadState, _)> = None;
+        let mut lanes = Vec::with_capacity(slot.tracks().len());
         for &t in slot.tracks() {
             let (status, missing) = self.lane_status(t);
             let state = if self.expected.waiting(&self.list.tracks, t).is_some() {
@@ -116,11 +123,15 @@ impl Content<'_, '_> {
             } else {
                 HeadState::of(&status, missing)
             };
+            lanes.push((t, state));
             if let Some(s) = state
                 && top.as_ref().is_none_or(|(was, _)| s.rank() < was.rank())
             {
                 top = Some((s, (t, status)));
             }
+        }
+        if let SlotKind::Group { key, .. } = &slot.kind {
+            self.lights.group_lanes(key.clone(), lanes);
         }
         let (state, (t, status)) = top?;
         let name = self.list.tracks.get(t).map(|f| f.display.as_str());
@@ -131,7 +142,7 @@ impl Content<'_, '_> {
         {
             lines = format!("{lines}: {word}");
         }
-        self.lights.group_painted(t, light, (status, lines));
+        self.lights.group_painted(t, light, (status, state, lines));
         Some(state)
     }
 

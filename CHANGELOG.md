@@ -41,6 +41,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Contents section: a whole track counted in the background and drawn, with Cancel (TL-348).
 - `eventfull_view::inspect::contents` lays out what a whole track holds: fields, samples or cells as figures (TL-348).
 - `eventfull_field` reads quantities of any stored type without a resolver; `numbers_of` lists a type's numeric fields (AX-37).
+- Heads, groups, the cursor, playhead, selection, markers and project's ends have the lanes' card (TL-55).
+- `Timeline::thing_popup` says where the card over a head, group or marker lies (TL-55).
 
 ### Changed
 
@@ -78,6 +80,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run carries API bundles longer than 65,535 bytes; `eventfull_core`'s own may grow past that too (CORE-63).
 - **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
 - **Breaking:** `eventfull_view::sheet`, `card::sheet` and `Timeline::sheet` are gone; `Timeline::overview` takes their place (TL-328).
+- A click on a stale lane's light computes it again; the button in its tooltip is gone (TL-338).
+- **Breaking:** `HeadFacts` has `title`, `rows` of `HeadFact` and `note` in place of `hover` (TL-319).
+- **Breaking:** `card::summary` is gone (TL-55).
 
 ### Fixed
 

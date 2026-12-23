@@ -1,7 +1,7 @@
 //! Texts drawn shorter than they are: each painter that cuts a text answers a [Cut], and [show] gives every cut text
 //! its full form on hover, so no cut text is without it.
 
-use egui::{Color32, FontId, Painter, Rect, Sense, Ui, WidgetInfo, WidgetType};
+use egui::{Color32, FontId, Painter, Rect, Response, Sense, Ui, WidgetInfo, WidgetType};
 
 /// What a cut text ends in.
 pub const ELLIPSIS: char = '\u{2026}';
@@ -58,9 +58,22 @@ pub(crate) fn fit_middle(painter: &Painter, text: &str, font: &FontId, room: f32
 /// label for assistive technology.
 pub fn show(ui: &Ui, cuts: &[Cut]) {
     for c in cuts {
-        let id = ui.id().with(("eventfull-cut", c.rect.min.x.to_bits(), c.rect.min.y.to_bits()));
-        let r = ui.interact(c.rect, id, Sense::hover());
-        r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &c.shown));
-        r.on_hover_text(&c.full);
+        label(ui, c).on_hover_text(&c.full);
     }
+}
+
+/// Gives the texts of `cuts` their labels for assistive technology alone: what draws them has a card for their full
+/// forms.
+pub(crate) fn name(ui: &Ui, cuts: &[Cut]) {
+    for c in cuts {
+        label(ui, c);
+    }
+}
+
+/// The text of `c` as a label where it is drawn.
+fn label(ui: &Ui, c: &Cut) -> Response {
+    let id = ui.id().with(("eventfull-cut", c.rect.min.x.to_bits(), c.rect.min.y.to_bits()));
+    let r = ui.interact(c.rect, id, Sense::hover());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &c.shown));
+    r
 }

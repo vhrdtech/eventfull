@@ -1575,7 +1575,13 @@ checked against the code on 3 Dec 2026.
   - `eventfull_timeline::card::quick` draws it, 320 points wide at most. Its numbers align on their decimal mark and are
     never cut; a path is cut in its middle and a text wraps to four lines. A lone item's foot names what the card leaves out.
   - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes. The gallery's "Item tooltips" page shows every card.
-  - Open: heads and buttons still place egui's own tooltips; a group's card keeps its older form; pinning and copying.
+  - Things that are no lane have the same card (`Timeline::thing_popup`): a head's light, name, facts, chips and scale,
+    groups and their strips, the cursor's flag, the playhead, the selection, the markers and the project's ends. It goes
+    from thing to thing at once; a press, the wheel or a glide puts it away. Where: `eventfull_timeline/src/widget/thing/`.
+  - A button has `ve_theme::Tip`: its name, what it does, why it is off.
+  - Tested: `eventfull_timeline/tests/ui/things.rs`, `status.rs`, `head_facts.rs`, `head_tools.rs`.
+  - Open: the source badge, the clock's head and the project rail keep egui's tooltips; an item group's card keeps its
+    older form; pinning and copying.
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule
@@ -3306,7 +3312,7 @@ checked against the code on 3 Dec 2026.
 
 - ✅ **TL-243 lane-status-light**
   - A light in each track lane's head, after the unsaved band, shows its track's most pressing state: failed,
-    computing, live, stale, unsaved, done. A ring fills as a computation goes; the tooltip names every state.
+    computing, live, stale, unsaved, done. A ring fills as a computation goes; its card says each state and why.
   - The store says live, computing, done, stale and unsaved: `Timeline::progress` (`RunProgress`) gives a derived run's
     live edge (`RunWriter::cover_to`) against the ticks its inputs hold. A host sets what the store cannot, such as a
     failure and its reason: `Timeline::set_lane_status`, replacing the store's state of its kind.
@@ -3326,10 +3332,10 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/sources.rs`
     `a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot`.
 - ✅ **TL-338 stale-says-why**
-  - The tooltip of a stale lane's light names each cause: the input or setting that changed, and how
+  - The card of a stale lane's light names each cause: the input or setting that changed, and how
     (`StaleCause`, `StaleWhy`). A result that only waits for its next live piece is not stale (CORE-104).
-  - "Compute again" stands under it where the host offers it: the `LaneAction` marked `recompute`, reported as
-    `TimelineResponse::lane_action`; off, it says why. A host that offers none shows the causes alone.
+  - A click on the light computes the lane again where the host offers it: the `LaneAction` marked `recompute`, reported
+    as `TimelineResponse::lane_action`. The card says so; off, it says why. A host that offers none shows the causes alone.
   - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `reads.rs`, `heads.rs`.
   - Tested: `eventfull_view/tests/it/status.rs`; `eventfull_timeline/tests/ui/status.rs`.
 - ✅ **TL-339 hidden-lanes-line**
@@ -3584,8 +3590,9 @@ checked against the code on 3 Dec 2026.
     host's entries, `pictures.rs`), `widget/applies.rs`; gallery page "Lane menu".
   - Tested: `eventfull_timeline/tests/ui/lane_menu.rs` (a snapshot per lane kind, the host's controls), `applies.rs`.
 - ✅ **TL-319 host-head-facts**
-  - A host gives a lane's facts line its own words, in place of the track's own, and what they mean on hover
-    (`Timeline::set_head_facts`, `HeadFacts`). A head without a line for them says them on its name's tooltip.
+  - A host gives a lane's facts line its own words, in place of the track's own, and what they mean as names and values
+    on a card (`Timeline::set_head_facts`, `HeadFacts`, `HeadFact`). A head without a line for them says them on its
+    name's card.
   - Where: `eventfull_timeline/src/widget/head_facts.rs`, `src/head/lines.rs` (`PaintedHead::facts`).
   - Tested: `eventfull_timeline/tests/ui/head_facts.rs`.
 - 🚧 **TL-323 ruler-hover-values**

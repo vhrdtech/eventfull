@@ -60,7 +60,7 @@ pub mod tools;
 pub mod transport;
 mod width;
 
-pub(crate) use chrome::{SCROLL_GRAB_PX, clear_of_scroll_bar};
+pub(crate) use chrome::{MARKER_NAME_GAP_PX, SCROLL_GRAB_PX, clear_of_scroll_bar, group_shown, marker_box};
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
 pub use overview::OVERVIEW_LABEL;
 pub use select::{LaneDrag, Outline};
