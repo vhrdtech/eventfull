@@ -11,6 +11,8 @@ pub enum Absence {
     NoEvents,
     /// Its track is not in the project yet (TL-171).
     NotYet,
+    /// The track is computed over a span of its input alone, and this is outside it (TL-363).
+    NotComputed,
     /// Data is missing from what a run recorded (TL-230).
     Hole(HoleKind),
 }
@@ -22,6 +24,7 @@ impl Absence {
             Self::NotRecording => "not recording",
             Self::NoEvents => "no events",
             Self::NotYet => "no data yet",
+            Self::NotComputed => "not computed",
             Self::Hole(HoleKind::Missing) => "missing",
             Self::Hole(HoleKind::Backfill) => "incomplete",
             Self::Hole(HoleKind::Damaged) => "damaged",
@@ -40,7 +43,7 @@ mod tests {
     /// Each case has a word of its own, and none says only "no data".
     #[test]
     fn each_case_has_its_own_word() {
-        let mut words: Vec<&str> = [Absence::NotRecording, Absence::NoEvents, Absence::NotYet]
+        let mut words: Vec<&str> = [Absence::NotRecording, Absence::NoEvents, Absence::NotYet, Absence::NotComputed]
             .into_iter()
             .chain(HoleKind::ALL.map(Absence::Hole))
             .map(Absence::word)

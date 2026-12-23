@@ -223,6 +223,8 @@ pub(crate) struct Request {
     pub moved_px: f64,
     /// A lane shown as its hidden layer of one run instead of its merged one, by host (TRK-23).
     pub instead: Vec<(LaneTrack, RunId)>,
+    /// The span of the view's clock a lane is computed over alone, by track (TL-363).
+    pub computed: Vec<(LaneTrack, TickSpan)>,
 }
 
 /// The idle stretches a view folds, compared by identity: the view replaces them when they change
@@ -385,6 +387,8 @@ impl Request {
             self.waveforms.clone_from(&other.waveforms);
         }
         self.moved_px = other.moved_px;
+        self.instead.clone_from(&other.instead);
+        self.computed.clone_from(&other.computed);
     }
 }
 

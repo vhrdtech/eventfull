@@ -13,8 +13,9 @@
 //!
 //! Times are wall time, egui's input's; one repaint is asked for the end of each wait.
 //!
-//! An [egui::Area] on the tooltip layer in the theme's raised colour, never interactable, so it takes no hover from
-//! the lanes under it. Its size only grows while one subject stays under the pointer, so a shorter value does not make
+//! An [egui::Area] on the tooltip layer in the theme's raised colour. It takes no hover from the lanes under it, except
+//! one with the host's entries (TL-363): that one stays while the pointer is on it, and outlasts what the pointer passes
+//! on its way there for the grace time. Its size only grows while one subject stays under the pointer, so a shorter value does not make
 //! it jump; another lane or other items start it again at their own size.
 
 use eventfull_store::ItemTimes;
@@ -32,8 +33,11 @@ use eventfull_view::no_data::NoDataCard;
 
 use egui::{Align, Align2, Id, Order, Pos2, Rect, Vec2, pos2};
 
+use ve_theme::menu::LinkButton;
+
 use crate::card::{self, ItemsCard};
 use crate::theme::Theme;
+use crate::widget::heads::{LaneAction, LaneActionChosen};
 use crate::widget::list::ItemsSubject;
 use crate::widget::pair::PairOver;
 
@@ -71,6 +75,8 @@ pub(crate) struct NoDataHit {
     pub quiet: bool,
     /// The lane's colour; none for a lane without one.
     pub colour: Option<LaneColour>,
+    /// The host's entries the card carries (TL-363).
+    pub entries: Vec<LaneAction>,
 }
 
 impl Under<'_> {
@@ -220,16 +226,26 @@ impl HoverPopup {
     }
 
     /// Shows the card, egui's area `card`, over `area`, the timeline's response, for what is `under` the pointer in `lane`.
+    /// The host's entry clicked on it.
     pub(crate) fn frame(
         &mut self,
         (area, card): (&egui::Response, Id),
         scene: Scene<'_>,
         (lane, under): (Option<(Rect, Orientation)>, Under<'_>),
-    ) {
+    ) -> Option<LaneActionChosen> {
         let ctx = &area.ctx;
         let input = Input::read(ctx);
         let motion = &scene.theme.motion;
         let moved = self.stand.replace(scene.stand).is_some_and(|s| s != scene.stand);
+        if !input.wheeled && !scene.gliding && input.pointer.is_some_and(|p| self.takes(p)) {
+            self.over = input.now;
+            let chosen = self.show((ctx, card), scene);
+            if chosen.is_some() {
+                self.close();
+                self.away = input.now;
+            }
+            return chosen;
+        }
         // before the hover: a widget pressed takes it from the timeline
         if input.puts_away(moved) || scene.gliding || egui::Popup::is_any_open(ctx) {
             self.close();
@@ -237,21 +253,19 @@ impl HoverPopup {
             if input.pointer.is_some() {
                 repaint_after(ctx, secs(motion.card_rest));
             }
-            return;
+            return None;
         }
         let Some(pointer) = input.pointer.filter(|_| area.hovered()) else {
             self.close();
-            return;
+            return None;
         };
         if !self.open {
             // opens over a card read, once the pointer has rested
-            if under.subject().is_none() {
-                return;
-            }
+            under.subject()?;
             let wait = secs(motion.card_rest) - self.rested(&input);
             if wait.get() > 0.0 {
                 repaint_after(ctx, wait);
-                return;
+                return None;
             }
             self.open = true;
         }
@@ -277,11 +291,24 @@ impl HoverPopup {
             let left = secs(motion.hover_grace) - (input.now - self.over);
             if left.get() <= 0.0 {
                 self.close();
-                return;
+                return None;
             }
             repaint_after(ctx, left);
         }
-        self.show((ctx, card), scene);
+        self.show((ctx, card), scene)
+    }
+
+    /// The host's entries on the card.
+    fn entries(&self) -> &[LaneAction] {
+        match &self.content {
+            Content::NoData(hit) => &hit.entries,
+            _ => &[],
+        }
+    }
+
+    /// Whether the card, one with entries, is up at `p`: the pointer is on it, not on the lanes under it.
+    fn takes(&self, p: Pos2) -> bool {
+        self.open && !self.entries().is_empty() && self.rect.is_some_and(|r| r.contains(p))
     }
 
     /// How long the pointer has rested since it moved and since the card was put away.
@@ -290,10 +317,10 @@ impl HoverPopup {
         if away.get() < input.rested.get() { away } else { input.rested }
     }
 
-    /// Whether the pointer only passes a quiet stretch on its way to the next item: what the card shows then stays for
-    /// the `grace` time.
+    /// Whether the pointer only passes what is `under` it, a quiet stretch on its way to the next item or anything on its
+    /// way to the entries of the card: what the card shows then stays for the `grace` time.
     fn passes(&self, under: &Under<'_>, now: FloatSecs, grace: core::time::Duration) -> bool {
-        matches!(under, Under::NoData(hit) if hit.quiet)
+        (matches!(under, Under::NoData(hit) if hit.quiet) || !self.entries().is_empty())
             && self.subject.is_some()
             && under.subject() != self.subject
             && (now - self.over).get() < secs(grace).get()
@@ -428,9 +455,9 @@ impl HoverPopup {
         self.outer = Vec2::ZERO;
     }
 
-    /// Draws the card where [place] puts it.
-    fn show(&mut self, (ctx, card): (&egui::Context, Id), Scene { theme, clock, point, .. }: Scene<'_>) {
-        let Some((lane, orientation)) = self.lane else { return };
+    /// Draws the card where [place] puts it; the host's entry clicked on it.
+    fn show(&mut self, (ctx, card): (&egui::Context, Id), Scene { theme, clock, point, .. }: Scene<'_>) -> Option<LaneActionChosen> {
+        let (lane, orientation) = self.lane?;
         let screen = ctx.content_rect();
         let placed = place(&CardAsk {
             window: area_of(screen),
@@ -445,7 +472,7 @@ impl HoverPopup {
         let content = &self.content;
         let r = egui::Area::new(card)
             .order(Order::Tooltip)
-            .interactable(false)
+            .interactable(!self.entries().is_empty())
             .fade_in(false)
             .pivot(pivot)
             .fixed_pos(at)
@@ -456,18 +483,20 @@ impl HoverPopup {
                     .shadow(ui.style().visuals.popup_shadow)
                     .show(ui, |ui| {
                         ui.set_min_size(size);
-                        draw(ui, (theme, clock, point), content);
-                        ui.min_rect().size()
+                        let chosen = draw(ui, (theme, clock, point), content);
+                        (ui.min_rect().size(), chosen)
                     })
                     .inner
             });
+        let (inner, chosen) = r.inner;
         if core::mem::take(&mut self.first) {
             ctx.request_repaint();
         } else {
-            self.size = self.size.max(r.inner);
+            self.size = self.size.max(inner);
         }
         self.outer = self.outer.max(r.response.rect.size());
         self.rect = Some(r.response.rect);
+        chosen
     }
 }
 
@@ -495,8 +524,8 @@ pub(super) fn repaint_after(ctx: &egui::Context, wait: FloatSecs) {
     ctx.request_repaint_after_secs(wait.get() as f32);
 }
 
-/// Draws `content` in the card.
-fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>), content: &Content) {
+/// Draws `content` in the card; the host's entry clicked there.
+fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>), content: &Content) -> Option<LaneActionChosen> {
     match content {
         Content::Empty => {}
         Content::Items(it) => {
@@ -527,7 +556,23 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
             let on = CardClock { clock: &hit.clock, point };
             let colour = hit.colour.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
             card::no_data(ui, theme, &hit.card, (on, colour));
+            return entries(ui, hit);
         }
         Content::Pair(p) => card::pair(ui, theme, p, CardClock { clock, point }),
     }
+    None
+}
+
+/// The host's entries of `hit` as buttons, those that cannot be used disabled with why; the one clicked.
+fn entries(ui: &mut egui::Ui, hit: &NoDataHit) -> Option<LaneActionChosen> {
+    let mut chosen = None;
+    for entry in &hit.entries {
+        let button = LinkButton::new(entry.label.as_str())
+            .tooltip(entry.hover.as_str())
+            .disabled_because(entry.off.as_deref());
+        if ui.add(button).clicked() {
+            chosen = Some(LaneActionChosen { track: hit.track, id: entry.id.clone() });
+        }
+    }
+    chosen
 }

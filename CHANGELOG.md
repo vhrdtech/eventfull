@@ -28,6 +28,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::moved(ctx)`: a timeline taken to a window on another thread keeps its view, selection, folds and undo (TL-362).
 - `Store::write_file_bytes` and `Store::from_file_bytes`: a memory store saved as and opened from a project file's bytes (CORE-224).
 - `eventfull_store`, `_view` and `_timeline` run in a browser page, without threads; `write_queued` once per frame (TL-360).
+- A lane computed over a span is marked "not computed" outside it; its card offers the host's entries (TL-363).
+- `Timeline::set_computed_over` says which lanes are; `LaneAction::on_empty` puts an entry on that card (TL-363).
 
 ### Changed
 
@@ -40,6 +42,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `TransportAsk` has `Stretch`, `Through` and `Pause` in place of `PlayPause`; `transport.play_pause` is Shift+Space (TL-359).
 - Breaking: `LaneView`, `CommentWriter` and `ClipWriter` need `Send`; hosts replace `Rc` and `RefCell` in theirs (TL-362).
 - Breaking: the closures of `LaneNotes`, `LaneActions` and `SelectionActions` need `Send` (TL-362).
+- **Breaking:** `unrecorded::marks` takes the spans with their `Absence`, and `UnrecordedMark` has it as `absence` (TL-363).
 
 ### Fixed
 

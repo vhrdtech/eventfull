@@ -2,13 +2,14 @@
 //! events as the lane does, and says of a stretch where nothing happened how far the events beside it are.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{Tick, Ticks};
+use eventfull_store::LaneTrack;
+use eventfull_time::{Tick, TickSpan, Ticks};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Motion;
-use eventfull_timeline::widget::Timeline;
+use eventfull_timeline::widget::{ComputedOver, LaneAction, LaneActionChosen, Timeline};
 use eventfull_view::absence::Absence;
 use eventfull_view::holes::HoleKind;
 
@@ -71,6 +72,52 @@ fn a_band_not_recorded_has_a_card() {
         open_along(&mut h, track, gap.0 / 2.0);
         assert!(!titled(&h, Absence::NotRecording.word()), "{track:?}: inside a run");
     }
+}
+
+/// A lane computed over a span alone says "Not computed" outside it and what it covers; its card stays under the pointer
+/// and carries the host's entries, and the one clicked is reported (TL-363).
+#[test]
+fn a_lane_over_a_span_is_not_computed_outside_it() {
+    let mut h = shown(SampleStore::with_more_series(5).expect("sample store"));
+    let track = h.state().sample.tracks[1];
+    let over = ComputedOver {
+        span: TickSpan::new(Tick(500 * MS), Tick(700 * MS)).expect("ordered"),
+        text: "0:00:00.500, 200 ms".to_owned(),
+    };
+    let entry = |id: &str, off: Option<&str>| LaneAction {
+        id: id.to_owned(),
+        label: format!("Do {id}"),
+        off: off.map(str::to_owned),
+        on_empty: true,
+        ..LaneAction::default()
+    };
+    let entries = vec![
+        entry("whole", None),
+        entry("selection", Some("Nothing is selected")),
+        LaneAction { on_empty: false, ..entry("menu", None) },
+    ];
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_computed_over([(LaneTrack::of(track), over)].into());
+    t.set_lane_actions(Some(Box::new(move |_| entries.clone())));
+    settle(&mut h, 8);
+    let marks = timeline(&h).unrecorded(track);
+    assert!(marks.len() >= 2 && marks.iter().all(|m| m.absence == Absence::NotComputed), "{marks:?}");
+    assert_eq!((marks[0].span.end(), marks[1].span.start()), (Tick(500 * MS), Tick(700 * MS)));
+    open_along(&mut h, track, f64::midpoint(marks[1].along.0, marks[1].along.1));
+    assert!(titled(&h, Absence::NotComputed.word()), "the lane's word");
+    assert_eq!(says(&h, "This lane covers only 0:00:00.500, 200 ms."), 1);
+    assert!(h.query_by_label("Do menu").is_none(), "an entry of the menu alone");
+    assert!(h.get_by_label("Do selection").accesskit_node().is_disabled());
+    // the first draw only sizes the card
+    h.run_steps(2);
+    let button = h.get_by_label("Do whole").rect().center();
+    h.hover_at(button);
+    h.run_steps(30);
+    let card = popup(&h);
+    assert!(card.is_some_and(|r| r.contains(button)), "the card stays under the pointer: {card:?}, {button:?}");
+    h.get_by_label("Do whole").click();
+    h.run_steps(2);
+    assert_eq!(h.state().lane_actions, [LaneActionChosen { track: LaneTrack::of(track), id: "whole".to_owned() }]);
 }
 
 /// Over a gap between a series' samples, inside one run, the card says "Gap" and from when to when.
