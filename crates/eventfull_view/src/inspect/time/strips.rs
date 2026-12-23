@@ -107,7 +107,9 @@ fn damage(store: &Store, (run, track): (RunId, TrackId), span: TickSpan) -> Vec<
         let described = store.described(run)?;
         let run = store.read_run(run)?;
         let chain = run.chain_of(track);
-        let Some(def) = described.track_by_id(track) else { return Ok(ChunksExplain::default()) };
+        let Some(def) = described.track_by_id(track) else {
+            return Ok(ChunksExplain::default());
+        };
         match &def.kind {
             TrackKindOwned::Events(_) => Ok(chain.event_reads(track)?.explain(span, 1)),
             TrackKindOwned::Series(g) if g.axes.is_empty() => {
@@ -131,11 +133,7 @@ fn damage(store: &Store, (run, track): (RunId, TrackId), span: TickSpan) -> Vec<
 }
 
 /// The layers of `track`, whose ticks count `clock`.
-pub(super) fn read(
-    store: &Store,
-    (timeline, track): (&Timeline, &TimelineTrack),
-    clock: &Clock,
-) -> Result<Layers, StoreError> {
+pub(super) fn read(store: &Store, (timeline, track): (&Timeline, &TimelineTrack), clock: &Clock) -> Result<Layers, StoreError> {
     let mut span: Option<TickSpan> = None;
     for layer in &track.layers {
         if let Some(reach) = layer.reach

@@ -106,7 +106,10 @@ fn a_gap_is_marked_counted_and_listed() {
     let rows: Vec<(HoleKind, Tick, &str)> = t.holes.iter().map(|h| (h.kind, h.start, h.length.as_str())).collect();
     assert_eq!(rows, [(HoleKind::Gap, Tick(300 * MS), "200 ms")]);
     let marks = &t.strips[0].marks;
-    assert!(marks.iter().any(|m| m.hole == Some(HoleKind::Gap) && m.span == span(300 * MS, 500 * MS)), "{marks:?}");
+    assert!(
+        marks.iter().any(|m| m.hole == Some(HoleKind::Gap) && m.span == span(300 * MS, 500 * MS)),
+        "{marks:?}"
+    );
     assert!(t.fact().ends_with(", 1 gap"), "{}", t.fact());
 }
 
@@ -116,10 +119,19 @@ fn damage_shows_once_a_read_found_it() {
     let ticks: Vec<i64> = (0..80).map(|k| k * 10 * MS).collect();
     let track = s.damaged("probe.damaged", &ticks, (16, 2)).expect("a damaged chunk");
     assert_eq!(time(&s.store, track).counts, [], "nothing read it yet");
-    let read = s.store.timeline().expect("the timeline").track(track).expect("the track").items(None).expect("read around it");
+    let read = s
+        .store
+        .timeline()
+        .expect("the timeline")
+        .track(track)
+        .expect("the track")
+        .items(None)
+        .expect("read around it");
     assert_eq!(read.holes.len(), 1, "{:?}", read.holes);
     let t = time(&s.store, track);
-    let [hole] = t.holes.as_slice() else { panic!("one hole: {:?}", t.holes) };
+    let [hole] = t.holes.as_slice() else {
+        panic!("one hole: {:?}", t.holes)
+    };
     assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Tick(320 * MS)));
     assert!(t.strips[0].marks.iter().any(|m| m.hole == Some(HoleKind::Damaged)), "{:?}", t.strips[0].marks);
 }

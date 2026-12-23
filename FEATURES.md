@@ -3611,8 +3611,11 @@ checked against the code on 3 Dec 2026.
     egui's. Its head has the track's name, kind and state, and scrolls the lanes to it; its rail has the six sections,
     each with one fact, and takes the arrow keys. Escape closes it.
   - A section is an `InspectorSection`, which reads the store off the UI's thread and only while open.
+  - Type is built, on TL-343. Structure: fields that open level by level with units and texts, one item byte by byte,
+    what is kept around the type; for a series or a grid its numbers and axes. `ww_self`: the record as kept, its numbers
+    lead to their entries and back, any field as text to copy.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`.
-  - Open: the pages of the sections; each says in one line what is to come.
+  - Open: the pages of Overview, Contents and Storage; each says in one line what is to come.
 - 🚧 **TL-346 track-time**
   - When a track's data is and by which clock, for the inspector (TL-328): the clock's origin and rate, its maps to
     other clocks with error, drift and source, a strip per layer with the newest on top, and every hole by its kind.

@@ -2,6 +2,7 @@
 
 use egui::{Context, Rect};
 use eventfull_store::LaneTrack;
+use eventfull_time::Rounding;
 use eventfull_view::ViewState;
 use eventfull_view::arrange::{Arrangement, Slot};
 use eventfull_view::inspect::section::Section;
@@ -57,7 +58,7 @@ impl Timeline {
             }
             Some(InspectorAsk::At(clock, tick)) => {
                 let route = self.shown.tracks.clock_graph().route(clock, view.clock().key());
-                let there = route.ok().and_then(|r| r.map.map_tick(tick).ok());
+                let there = route.ok().and_then(|r| r.map.segment_at(tick)?.map(tick, Rounding::NearestEven));
                 // a clock nothing maps to the view's has no place in it: its lanes are not drawn either
                 if let Some(tick) = there {
                     view.go_to(tick).ok();

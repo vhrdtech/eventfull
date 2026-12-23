@@ -5,15 +5,16 @@ use std::sync::Arc;
 
 use egui::{Align, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use eventfull_view::decode::Decoders;
-use eventfull_view::inspect::made_from::{Amount, BoxKind, Chain, ChainBox, Input, MadeFrom, Maker, Settings, TrackAt, run_short};
+use eventfull_view::inspect::made_from::{
+    Amount, BoxKind, Chain, ChainBox, Input, MadeFrom, Maker, SettingRow, Settings, TrackAt, run_short,
+};
 use eventfull_view::inspect::section::Section;
 use eventfull_view::status::StaleCause;
 use ve_theme::shows_focus;
 
+use super::parts::{self, Cell, Look, Row, RowRole, Table, TableClick};
 use super::read::{Reader, Reading};
 use super::section::{InspectorAsk, InspectorSection, SectionCx, Stamp};
-use super::table::{Cell, Row, halves, say, table};
-use super::parts;
 use crate::cut;
 use crate::head::{HeadState, ICON_PX};
 use crate::theme::Theme;
@@ -45,9 +46,20 @@ const DASH: &str = "–";
 /// The section, and what it has read.
 #[derive(Debug, Default)]
 pub(super) struct MadeFromSection {
-    made: Reader<Stamp, MadeFrom>,
+    read: Reader<Stamp, Arc<MadeFrom>>,
+    page: Option<Page>,
     /// The chain was scrolled to the track looked at.
     in_sight: bool,
+}
+
+/// The tables over what was read.
+#[derive(Debug)]
+struct Page {
+    of: Arc<MadeFrom>,
+    settings: Table,
+    inputs: Table,
+    wrote: Table,
+    by: Table,
 }
 
 impl InspectorSection for MadeFromSection {
@@ -56,43 +68,102 @@ impl InspectorSection for MadeFromSection {
     }
 
     fn fact(&self, _cx: &SectionCx<'_>) -> Option<String> {
-        self.made.reading().ready().map(MadeFrom::fact)
+        self.read.reading().ready().map(|made| made.fact())
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
         let theme = cx.theme;
         let (store, tracks, lane) = (Arc::clone(cx.store), Arc::clone(cx.tracks), cx.lane);
-        let made = self.made.get(ui.ctx(), cx.stamp(ui.ctx()), move || {
+        let read = self.read.get(ui.ctx(), cx.stamp(ui.ctx()), move || {
             let read = || MadeFrom::read(&store, &store.timeline()?, (&tracks, lane), &Decoders::default());
-            read().map_err(|e| e.to_string())
+            read().map(Arc::new).map_err(|e| e.to_string())
         });
         parts::heading(ui, theme, "How this track came to be", "");
-        let made = match made {
+        let made = match read {
             Reading::Ready(made) => made,
             Reading::Waiting => {
-                say(ui, theme, "Reading the runs…", theme.colors.ink3);
+                parts::quiet(ui, theme, "Reading the runs it was made through.");
                 return None;
             }
             Reading::Failed(why) => {
-                say(ui, theme, &format!("The runs could not be read: {why}"), theme.colors.error);
+                parts::trouble(ui, theme, &format!("The runs could not be read: {why}"));
                 return None;
             }
         };
+        if self.page.as_ref().is_none_or(|p| !Arc::ptr_eq(&p.of, made)) {
+            self.page = Some(Page::new(made));
+        }
+        let page = self.page.as_mut()?;
         let mut ask = chain_ui(ui, cx, &made.chain, !self.in_sight);
         self.in_sight = true;
         if made.chain.cut {
-            say(ui, theme, "The chain goes on: the inspector of a track at its edge shows more.", theme.colors.ink3);
+            parts::say(ui, theme, "The chain goes on: the inspector of a track at its edge shows more.");
         }
-        halves(
+        let Page { settings, inputs, wrote, by, .. } = page;
+        parts::halves(
             ui,
-            |ui| settings_ui(ui, theme, made),
+            |ui| settings_ui(ui, theme, made, settings),
             |ui| {
-                ask = ask.or(inputs_ui(ui, theme, &made.inputs));
-                wrote_ui(ui, theme, made);
+                ask = ask.or(inputs_ui(ui, theme, &made.inputs, inputs));
+                parts::heading(ui, theme, "What it wrote", "");
+                wrote.show(ui, theme, "made-from-wrote");
+                parts::heading(ui, theme, "Made by", "");
+                by.show(ui, theme, "made-from-by");
             },
         );
         parts::quiet(ui, theme, &made.foot());
         ask
+    }
+}
+
+impl Page {
+    fn new(made: &Arc<MadeFrom>) -> Self {
+        let name = |text: &str| Cell::new(text, Look::Name);
+        let words = |text: &str| Cell::new(text, Look::Words);
+        let settings = match &made.settings {
+            Settings::Read { rows, .. } => rows.as_slice(),
+            Settings::None | Settings::Unknown { .. } => &[],
+        };
+        let setting = |r: &SettingRow| {
+            let unit = if r.unit.is_empty() { String::new() } else { format!(" {}", r.unit) };
+            Row::plain([name(&r.name), name(&r.value).and(unit, Look::Dim), words(&r.doc)])
+        };
+        let input = |i: &Input| Row {
+            role: if i.from.opens.is_some() {
+                RowRole::Pick { picked: false }
+            } else {
+                RowRole::Plain
+            },
+            ..Row::plain([name(&i.from.name), name(&run_short(i.from.run)), words(i.part_text())])
+        };
+        let pair = |what: &str, value: &str| Row::plain([words(what), name(value)]);
+        let held = match &made.wrote.amount {
+            Some(Amount::Items(_)) => "Items",
+            Some(Amount::Samples(_)) => "Samples",
+            Some(Amount::Cells { .. }) => "Cells",
+            None => "Holds",
+        };
+        let wrote = vec![
+            pair("Run", &run_short(made.wrote.run)),
+            pair("Track", &format!("{:016x}", made.wrote.track.0)),
+            pair(held, &holds(&made.wrote)),
+        ];
+        let mut by = vec![
+            pair("Producer", &made.maker.name),
+            pair("Version", &made.maker.version),
+            pair("Commit", made.maker.commit.as_deref().unwrap_or(DASH)),
+        ];
+        if let Settings::Read { name, wire, .. } = &made.settings {
+            let wire = wire.map_or_else(|| DASH.to_owned(), |w| w.to_string());
+            by.push(pair("Settings", &format!("{name}, wire {wire}")));
+        }
+        Self {
+            of: Arc::clone(made),
+            settings: Table::new(["setting", "", ""], Some(2), settings.iter().map(setting).collect()),
+            inputs: Table::new(["track", "of run", "part"], Some(2), made.inputs.iter().map(input).collect()),
+            wrote: Table::new(["", ""], Some(1), wrote),
+            by: Table::new(["", ""], Some(1), by),
+        }
     }
 }
 
@@ -191,7 +262,11 @@ fn lines_ui(ui: &mut Ui, theme: &Theme, chain: &Chain, boxes: &[Rect]) {
         let (Some(from), Some(to), Some(end)) = (boxes.get(line.from), boxes.get(line.to), chain.boxes.get(line.to)) else {
             continue;
         };
-        let ink = if line.stale.is_some() { HeadState::Stale.ink(theme) } else { theme.colors.ink3 };
+        let ink = if line.stale.is_some() {
+            HeadState::Stale.ink(theme)
+        } else {
+            theme.colors.ink3
+        };
         let (a, b) = (from.right_center(), to.left_center());
         let turn = b.x - GAP_PX.0 / 2.0;
         let arrow = !matches!(end.kind, BoxKind::Pass);
@@ -211,7 +286,11 @@ fn lines_ui(ui: &mut Ui, theme: &Theme, chain: &Chain, boxes: &[Rect]) {
         let text = if line.stale.is_some() { "changed since" } else { part };
         let galley = ui.painter().layout_no_wrap(text.to_owned(), theme.tick_font(), ink);
         // beside the last stretch, on the side the line does not come from
-        let y = if a.y < b.y { b.y + LABEL_GAP_PX } else { b.y - LABEL_GAP_PX - galley.size().y };
+        let y = if a.y < b.y {
+            b.y + LABEL_GAP_PX
+        } else {
+            b.y - LABEL_GAP_PX - galley.size().y
+        };
         let over = Rect::from_min_max(pos2(turn.min(a.x), b.y - PLACE_PX / 4.0), pos2(b.x, b.y + PLACE_PX / 4.0));
         if galley.size().x <= b.x - a.x {
             let left = f32::midpoint(a.x, b.x) - galley.size().x / 2.0;
@@ -239,8 +318,7 @@ fn maker_ui(ui: &mut Ui, theme: &Theme, (maker, at): (&Maker, usize), r: Rect) {
     let left = r.min.x + BOX_PAD_PX;
     let (name, _) = cut::fit(ui.painter(), &maker.name, &theme.heading_font(), room);
     let middle = r.center().y;
-    ui.painter()
-        .text(pos2(left, middle), egui::Align2::LEFT_BOTTOM, name, theme.heading_font(), c.ink);
+    ui.painter().text(pos2(left, middle), egui::Align2::LEFT_BOTTOM, name, theme.heading_font(), c.ink);
     let (version, _) = cut::fit(ui.painter(), &maker.version, &theme.tick_font(), room);
     ui.painter()
         .text(pos2(left, middle + LABEL_GAP_PX), egui::Align2::LEFT_TOP, version, theme.tick_font(), c.ink3);
@@ -267,7 +345,10 @@ fn track_ui(ui: &mut Ui, cx: &SectionCx<'_>, (track, at, looked_at): (&TrackAt, 
     let rule = r.min.y + RULE_PX;
     ui.painter().hline(r.x_range().shrink(hair), rule, Stroke::new(hair, c.line));
     if looked_at {
-        let mark = Rect::from_min_max(pos2(r.min.x + theme.sizes.corner_px, r.max.y - AT_PX), pos2(r.max.x - theme.sizes.corner_px, r.max.y));
+        let mark = Rect::from_min_max(
+            pos2(r.min.x + theme.sizes.corner_px, r.max.y - AT_PX),
+            pos2(r.max.x - theme.sizes.corner_px, r.max.y),
+        );
         ui.painter().rect_filled(mark, 0.0, c.accent);
     }
 
@@ -281,8 +362,7 @@ fn track_ui(ui: &mut Ui, cx: &SectionCx<'_>, (track, at, looked_at): (&TrackAt, 
     }
     let ink = if track.opens.is_some() { c.ink } else { c.ink3 };
     let (name, _) = cut::fit(ui.painter(), &track.name, &theme.label_bold_font(), r.max.x - BOX_PAD_PX - left);
-    ui.painter()
-        .text(pos2(left, row), egui::Align2::LEFT_CENTER, name, theme.label_bold_font(), ink);
+    ui.painter().text(pos2(left, row), egui::Align2::LEFT_CENTER, name, theme.label_bold_font(), ink);
     let ink = if track.lost.is_some() { c.error } else { c.ink3 };
     let holds = holds(track);
     let (text, _) = cut::fit(ui.painter(), &holds, &theme.tick_font(), r.width() - 2.0 * BOX_PAD_PX);
@@ -307,91 +387,37 @@ fn track_says(track: &TrackAt, looked_at: bool) -> String {
 }
 
 /// Draws what the producer was set to.
-fn settings_ui(ui: &mut Ui, theme: &Theme, made: &MadeFrom) {
+fn settings_ui(ui: &mut Ui, theme: &Theme, made: &MadeFrom, table: &mut Table) {
     parts::heading(ui, theme, &format!("{} was set to", made.maker.name), "");
-    let ink = theme.colors.ink2;
-    let rows = match &made.settings {
-        Settings::None => return say(ui, theme, "Its run saves no settings.", ink),
+    match &made.settings {
+        Settings::None => parts::say(ui, theme, "Its run saves no settings."),
         Settings::Unknown { name, why } => {
-            return say(ui, theme, &format!("Its run saves settings of type {name} that do not read: {why}."), ink);
+            parts::say(ui, theme, &format!("Its run saves settings of type {name} that do not read: {why}."));
         }
-        Settings::Read { rows, .. } if rows.is_empty() => return say(ui, theme, "It has nothing to set.", ink),
-        Settings::Read { rows, .. } => rows,
-    };
-    let rows: Vec<Row> = rows
-        .iter()
-        .map(|r| {
-            Row::new([
-                Cell::value(theme, &r.name),
-                Cell::value(theme, &r.value).right(),
-                Cell::unit(theme, &r.unit),
-                Cell::say(theme, &r.doc),
-            ])
-        })
-        .collect();
-    table(ui, theme, &["setting", "", "", ""], &rows, 3);
+        Settings::Read { rows, .. } if rows.is_empty() => parts::say(ui, theme, "It has nothing to set."),
+        Settings::Read { .. } => {
+            table.show(ui, theme, "made-from-settings");
+        }
+    }
 }
 
 /// Draws what the producer read, a row per track; a click on one opens it.
-fn inputs_ui(ui: &mut Ui, theme: &Theme, inputs: &[Input]) -> Option<InspectorAsk> {
+fn inputs_ui(ui: &mut Ui, theme: &Theme, inputs: &[Input], table: &mut Table) -> Option<InspectorAsk> {
     parts::heading(ui, theme, "What it read", "");
     if inputs.is_empty() {
-        say(ui, theme, "No track: it recorded or made its data itself.", theme.colors.ink2);
+        parts::say(ui, theme, "The record of its run names no track.");
         return None;
     }
-    let row = |input: &Input| {
-        let from = &input.from;
-        let row = Row::new([
-            Cell::value(theme, &from.name),
-            Cell::value(theme, run_short(from.run)),
-            Cell::say(theme, input.part_text()),
-        ]);
-        match from.opens {
-            Some(_) => row.click("Its inspector"),
-            None => row,
-        }
-    };
-    let rows: Vec<Row> = inputs.iter().map(row).collect();
-    let clicked = table(ui, theme, &["track", "of run", "part"], &rows, 2);
-    ui.add_space(LABEL_GAP_PX);
+    let click = table.show(ui, theme, "made-from-inputs");
     for input in inputs {
         if let Some(lost) = &input.from.lost {
-            say(ui, theme, &format!("{}: {lost}", input.from.name), theme.colors.error);
+            parts::trouble(ui, theme, &format!("{}: {lost}", input.from.name));
         }
         if let Some(why) = input.stale {
-            say(ui, theme, &stale_line(&input.from.name, why), HeadState::Stale.ink(theme));
+            let line = egui::RichText::new(stale_line(&input.from.name, why)).font(theme.ui_font());
+            ui.label(line.color(HeadState::Stale.ink(theme)));
         }
     }
-    let lane = inputs.get(clicked?)?.from.opens?;
-    Some(InspectorAsk::Open(lane, Section::MadeFrom))
-}
-
-/// Draws what the producer wrote, and who it is.
-fn wrote_ui(ui: &mut Ui, theme: &Theme, made: &MadeFrom) {
-    let pair = |name: &str, value: String| Row::new([Cell::say(theme, name), Cell::value(theme, value)]);
-    parts::heading(ui, theme, "What it wrote", "");
-    let holds = match &made.wrote.amount {
-        Some(Amount::Items(_)) => "Items",
-        Some(Amount::Samples(_)) => "Samples",
-        Some(Amount::Cells { .. }) => "Cells",
-        None => "Holds",
-    };
-    let wrote = [
-        pair("Run", run_short(made.wrote.run)),
-        pair("Track", format!("{:016x}", made.wrote.track.0)),
-        pair(holds, self::holds(&made.wrote)),
-    ];
-    table(ui, theme, &[], &wrote, 1);
-
-    parts::heading(ui, theme, "Made by", "");
-    let mut by = vec![
-        pair("Producer", made.maker.name.clone()),
-        pair("Version", made.maker.version.clone()),
-        pair("Commit", made.maker.commit.clone().unwrap_or_else(|| DASH.to_owned())),
-    ];
-    if let Settings::Read { name, wire, .. } = &made.settings {
-        let wire = wire.map_or_else(|| DASH.to_owned(), |w| w.to_string());
-        by.push(pair("Settings", format!("{name}, wire {wire}")));
-    }
-    table(ui, theme, &[], &by, 1);
+    let Some(TableClick::Row(at)) = click else { return None };
+    Some(InspectorAsk::Open(inputs.get(at)?.from.opens?, Section::MadeFrom))
 }

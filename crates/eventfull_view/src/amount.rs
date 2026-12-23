@@ -1,4 +1,4 @@
-//! Sizes in bytes and sample rates over exact_units' [Field]: [Size] and `sample_rate`, the one writer of each (TL-324).
+//! Sizes in bytes and sample rates over exact_units' [Field]: [Size] and [sample_rate], the one writer of each (TL-324).
 
 use std::fmt;
 
@@ -148,7 +148,7 @@ fn bytes(n: u64) -> Value {
 }
 
 /// The rate of samples `period` ticks of `clock` apart, a still text to four digits: "48 kS/s", "~44.12 kS/s", "0.5 S/s".
-pub(crate) fn sample_rate(clock: &Clock, period: Period) -> String {
+pub fn sample_rate(clock: &Clock, period: Period) -> String {
     let ((ticks, per), (num, den)) = (clock.ticks_per_second().parts(), period.ticks_per_sample().parts());
     let above = i128::from(ticks).checked_mul(i128::from(den));
     let below = u128::from(per).checked_mul(u128::from(num)).filter(|b| *b > 0);

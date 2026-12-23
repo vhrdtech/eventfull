@@ -11,10 +11,9 @@ use eventfull_view::inspect::section::Section;
 use eventfull_view::inspect::time::{HoleRow, MapFacts, Strip, StripMark, TimeFacts};
 use ve_theme::shows_focus;
 
-use super::parts;
+use super::parts::{self, Cell, Look, Row, RowRole, Table, TableClick};
 use super::read::{Reader, Reading};
 use super::section::{InspectorAsk, InspectorSection, SectionCx, Stamp};
-use super::table::{Cell, Row, halves, say, table};
 use crate::cut::{self, Cut};
 use crate::holes::look;
 use crate::theme::Theme;
@@ -46,7 +45,17 @@ const DASH: &str = "–";
 /// The section, and what it has read.
 #[derive(Debug, Default)]
 pub(super) struct TimeSection {
-    time: Reader<Stamp, TimeFacts>,
+    read: Reader<Stamp, Arc<TimeFacts>>,
+    page: Option<Page>,
+}
+
+/// The tables over what was read.
+#[derive(Debug)]
+struct Page {
+    of: Arc<TimeFacts>,
+    holes: Table,
+    maps: Table,
+    clock: Table,
 }
 
 impl InspectorSection for TimeSection {
@@ -55,42 +64,109 @@ impl InspectorSection for TimeSection {
     }
 
     fn fact(&self, _cx: &SectionCx<'_>) -> Option<String> {
-        self.time.reading().ready().map(TimeFacts::fact)
+        self.read.reading().ready().map(|time| time.fact())
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
+        const TITLE: &str = "What it covers";
         let theme = cx.theme;
         let (store, tracks, lane) = (Arc::clone(cx.store), Arc::clone(cx.tracks), cx.lane);
-        let time = self.time.get(ui.ctx(), cx.stamp(ui.ctx()), move || {
+        let read = self.read.get(ui.ctx(), cx.stamp(ui.ctx()), move || {
             let read = || TimeFacts::read(&store, &store.timeline()?, (&tracks, lane));
-            read().map_err(|e| e.to_string())
+            read().map(Arc::new).map_err(|e| e.to_string())
         });
-        let time = match time {
+        let time = match read {
             Reading::Ready(time) => time,
             Reading::Waiting => {
-                parts::heading(ui, theme, "What it covers", "");
-                say(ui, theme, "Reading the layers…", theme.colors.ink3);
+                parts::heading(ui, theme, TITLE, "");
+                parts::quiet(ui, theme, "Reading the layers of the track.");
                 return None;
             }
             Reading::Failed(why) => {
-                parts::heading(ui, theme, "What it covers", "");
-                say(ui, theme, &format!("The layers could not be read: {why}"), theme.colors.error);
+                parts::heading(ui, theme, TITLE, "");
+                parts::trouble(ui, theme, &format!("The layers could not be read: {why}"));
                 return None;
             }
         };
-        let beside = if time.length.is_empty() { time.covers.clone() } else { format!("{}, {}", time.covers, time.length) };
-        parts::heading(ui, theme, "What it covers", &beside);
+        if self.page.as_ref().is_none_or(|p| !Arc::ptr_eq(&p.of, time)) {
+            self.page = Some(Page::new(time));
+        }
+        let page = self.page.as_mut()?;
+        let beside = if time.length.is_empty() {
+            time.covers.clone()
+        } else {
+            format!("{}, {}", time.covers, time.length)
+        };
+        parts::heading(ui, theme, TITLE, &beside);
         let mut to = strips_ui(ui, cx, time);
         for strip in &time.strips {
             if let Some(trouble) = &strip.trouble {
-                say(ui, theme, &format!("{}: {trouble}", strip.name()), theme.colors.error);
+                parts::trouble(ui, theme, &format!("{}: {trouble}", strip.name()));
             }
         }
         legend_ui(ui, theme, time);
-        to = to.or(holes_ui(ui, theme, &time.holes));
-        halves(ui, |ui| maps_ui(ui, theme, time), |ui| clock_ui(ui, theme, time));
+        if !time.holes.is_empty() {
+            parts::heading(ui, theme, "Gaps", "");
+            if let Some(TableClick::Row(at)) = page.holes.show(ui, theme, "time-holes") {
+                to = time.holes.get(at).map(|h| h.start);
+            }
+        }
+        let Page { maps, clock, .. } = page;
+        parts::halves(
+            ui,
+            |ui| maps_ui(ui, theme, time, maps),
+            |ui| {
+                parts::heading(ui, theme, "The clock it counts", "");
+                clock.show(ui, theme, "time-clock");
+            },
+        );
         parts::quiet(ui, theme, &time.foot());
         to.map(|tick| InspectorAsk::At(time.clock.key, tick))
+    }
+}
+
+impl Page {
+    fn new(time: &Arc<TimeFacts>) -> Self {
+        let name = |text: &str| Cell::new(text, Look::Name);
+        let words = |text: &str| Cell::new(text, Look::Words);
+        let or_dash = |text: &str| name(if text.is_empty() { DASH } else { text });
+        let hole = |h: &HoleRow| Row {
+            role: RowRole::Pick { picked: false },
+            ..Row::plain([
+                words(h.kind.title()),
+                name(&h.at),
+                or_dash(&h.length),
+                name(&run_short(h.run)),
+                words(&h.why),
+            ])
+        };
+        let map = |m: &MapFacts| {
+            let says = match &m.unmapped {
+                Some(unmapped) => format!("{}. {unmapped}", m.source),
+                None => m.source.clone(),
+            };
+            let start = or_dash(m.start_at.as_deref().unwrap_or_default());
+            Row::plain([name(&m.to), start, name(&m.error), name(&m.drift), words(&says)])
+        };
+        let c = &time.clock;
+        let pair = |what: &str, value: Cell| Row::plain([words(what), value]);
+        let mut clock = vec![
+            pair("Name", name(&c.name)),
+            pair("Its zero", words(c.origin)),
+            pair("Rate", name(&c.rate)),
+            pair("A tick", name(&c.tick)),
+        ];
+        clock.extend(c.resolution.as_deref().map(|r| pair("Tells apart", name(r))));
+        Self {
+            of: Arc::clone(time),
+            holes: Table::new(["kind", "where", "length", "run", "why"], Some(4), time.holes.iter().map(hole).collect()),
+            maps: Table::new(
+                ["clock", "at the start here", "error", "drift", "says"],
+                Some(4),
+                time.maps.iter().map(map).collect(),
+            ),
+            clock: Table::new(["", ""], Some(1), clock),
+        }
     }
 }
 
@@ -135,7 +211,7 @@ impl Along {
 fn strips_ui(ui: &mut Ui, cx: &SectionCx<'_>, time: &TimeFacts) -> Option<Tick> {
     let theme = cx.theme;
     let Some(span) = time.span else {
-        say(ui, theme, "No layer holds anything yet.", theme.colors.ink2);
+        parts::say(ui, theme, "No layer holds anything yet.");
         return None;
     };
     let mut to = None;
@@ -154,12 +230,18 @@ fn strips_ui(ui: &mut Ui, cx: &SectionCx<'_>, time: &TimeFacts) -> Option<Tick> 
 
 /// Writes a strip's name in `r`.
 fn name_ui(ui: &Ui, theme: &Theme, strip: &Strip, r: Rect, cuts: &mut Vec<Cut>) {
-    let full = if strip.live { format!("{}, being written", strip.name()) } else { strip.name() };
-    let ink = if strip.trouble.is_some() { theme.colors.error } else { theme.colors.ink2 };
+    let full = if strip.live {
+        format!("{}, being written", strip.name())
+    } else {
+        strip.name()
+    };
+    let ink = if strip.trouble.is_some() {
+        theme.colors.error
+    } else {
+        theme.colors.ink2
+    };
     let (shown, was_cut) = cut::fit(ui.painter(), &full, &theme.label_font(), r.width() - LEGEND_GAP_PX);
-    let rect = ui
-        .painter()
-        .text(r.left_center(), egui::Align2::LEFT_CENTER, &shown, theme.label_font(), ink);
+    let rect = ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, &shown, theme.label_font(), ink);
     if was_cut {
         cuts.push(Cut { rect, shown, full });
     }
@@ -245,7 +327,7 @@ fn axis_ui(ui: &mut Ui, theme: &Theme, span: TickSpan, axis: &[(Tick, String)]) 
 /// Names each kind of hole there is by its look, with how many and how long.
 fn legend_ui(ui: &mut Ui, theme: &Theme, time: &TimeFacts) {
     if time.span.is_some() && time.counts.is_empty() && time.bare.is_none() {
-        say(ui, theme, "No gaps.", theme.colors.ink2);
+        parts::say(ui, theme, "No gaps.");
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = LEGEND_GAP_PX;
@@ -258,74 +340,24 @@ fn legend_ui(ui: &mut Ui, theme: &Theme, time: &TimeFacts) {
         }
     });
     if let Some(bare) = &time.bare {
-        say(ui, theme, bare, theme.colors.ink2);
+        parts::say(ui, theme, bare);
     }
-}
-
-/// Draws the table of the holes; a click on one gives its start.
-fn holes_ui(ui: &mut Ui, theme: &Theme, holes: &[HoleRow]) -> Option<Tick> {
-    if holes.is_empty() {
-        return None;
-    }
-    parts::heading(ui, theme, "Gaps", "");
-    let row = |h: &HoleRow| {
-        let length = if h.length.is_empty() { DASH } else { &h.length };
-        let title = Cell::say(theme, h.kind.title());
-        let title = if h.kind == HoleKind::Damaged { title.ink(theme.colors.error) } else { title };
-        let (at, length) = (Cell::value(theme, &h.at), Cell::value(theme, length).right());
-        Row::new([title, at, length, Cell::value(theme, run_short(h.run)), Cell::say(theme, &h.why)]).click("The cursor goes to its start")
-    };
-    let rows: Vec<Row> = holes.iter().map(row).collect();
-    let clicked = table(ui, theme, &["kind", "where", "length", "run", "why"], &rows, 4)?;
-    holes.get(clicked).map(|h| h.start)
 }
 
 /// Draws the maps of the clock to the others.
-fn maps_ui(ui: &mut Ui, theme: &Theme, time: &TimeFacts) {
+fn maps_ui(ui: &mut Ui, theme: &Theme, time: &TimeFacts, table: &mut Table) {
     parts::heading(ui, theme, "Its clock against others", "");
-    let row = |m: &MapFacts| {
-        let says = match &m.unmapped {
-            Some(unmapped) => format!("{}. {unmapped}", m.source),
-            None => m.source.clone(),
-        };
-        let start = m.start_at.clone().unwrap_or_else(|| DASH.to_owned());
-        Row::new([
-            Cell::value(theme, &m.to),
-            Cell::value(theme, start),
-            Cell::value(theme, &m.error).right(),
-            Cell::value(theme, &m.drift).right(),
-            Cell::say(theme, says),
-        ])
-    };
-    let rows: Vec<Row> = time.maps.iter().map(row).collect();
-    if !rows.is_empty() {
-        table(ui, theme, &["clock", "at the start here", "error", "drift", "says"], &rows, 4);
+    if !time.maps.is_empty() {
+        table.show(ui, theme, "time-maps");
     } else if time.maps_left.is_empty() {
-        say(ui, theme, "The project has no other clock.", theme.colors.ink2);
+        parts::say(ui, theme, "The project has no other clock.");
     }
     if !time.maps_left.is_empty() {
-        say(ui, theme, &time.maps_left, theme.colors.ink2);
+        parts::say(ui, theme, &time.maps_left);
     }
     for trouble in &time.trouble {
-        say(ui, theme, trouble, theme.colors.error);
+        parts::trouble(ui, theme, trouble);
     }
-}
-
-/// Draws what the clock is.
-fn clock_ui(ui: &mut Ui, theme: &Theme, time: &TimeFacts) {
-    parts::heading(ui, theme, "The clock it counts", "");
-    let pair = |name: &str, value: &str| Row::new([Cell::say(theme, name), Cell::value(theme, value)]);
-    let clock = &time.clock;
-    let mut rows = vec![
-        pair("Name", &clock.name),
-        Row::new([Cell::say(theme, "Its zero"), Cell::say(theme, clock.origin).ink(theme.colors.ink)]),
-        pair("Rate", &clock.rate),
-        pair("A tick", &clock.tick),
-    ];
-    if let Some(resolution) = &clock.resolution {
-        rows.push(pair("Tells apart", resolution));
-    }
-    table(ui, theme, &[], &rows, 1);
 }
 
 #[cfg(test)]
@@ -338,7 +370,11 @@ mod tests {
         let all = Along { span, left: 0.0, right: 100.0 };
         assert_eq!((all.tick(-5.0), all.tick(105.0)), (Tick(i64::MIN), Tick(i64::MAX)));
         assert_eq!(all.x(Tick(0)), 50.0);
-        let some = Along { span: TickSpan::new(Tick(100), Tick(300)).expect("ordered"), left: 10.0, right: 20.0 };
+        let some = Along {
+            span: TickSpan::new(Tick(100), Tick(300)).expect("ordered"),
+            left: 10.0,
+            right: 20.0,
+        };
         assert_eq!(some.tick(15.0), Tick(200));
         assert_eq!(some.x(Tick(200)), 15.0);
         let hole = some.rect(TickSpan::new(Tick(150), Tick(150)).expect("ordered"), (0.0, 1.0));
