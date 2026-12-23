@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Store::write_file_bytes` and `Store::from_file_bytes`: a memory store saved as and opened from a project file's bytes (CORE-224).
+- `eventfull_store`, `eventfull_view` and `eventfull_timeline` run in a browser page: its clock, no threads, `write_queued` once per frame (TL-360).
 
 ## [0.131.0] - 2026-12-23
 

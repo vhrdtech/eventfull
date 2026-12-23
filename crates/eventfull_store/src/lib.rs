@@ -158,5 +158,7 @@ pub use write::{
     WallSource, run_id, run_id_noted,
 };
 pub use ww_tape::TrackHash;
+/// Writes what the stores of a browser page hold queued: an app there calls it once per frame.
+pub use ww_tape_mux::write_queued;
 /// A series of bits' summaries per channel and node, as [NodeView::bits] holds them.
 pub use ww_tape_summary::{BitState, BitStats};

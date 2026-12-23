@@ -30,7 +30,9 @@
 //! ages. A constellation's grid is fitted to the path until its handle is dragged; a double-click fits it again.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use egui::{Align2, Color32, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use eventfull_time::{Clock, Tick};

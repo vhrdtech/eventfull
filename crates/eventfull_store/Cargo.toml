@@ -23,6 +23,12 @@ ww_tape_codecs = { workspace = true }
 ww_tape_fs = { workspace = true }
 ww_tape_mux = { workspace = true }
 ww_tape_summary = { workspace = true, features = ["std"] }
+# std's clocks, and the page's in a browser
+web-time = { workspace = true }
+
+# a browser page's random source, for a writer's nonce
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 eventfull_testfork = { workspace = true }

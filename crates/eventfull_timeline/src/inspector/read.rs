@@ -100,7 +100,21 @@ impl<K: PartialEq, T: Send + 'static> Reader<K, T> {
     }
 }
 
+/// Runs `read` here: a browser page has no other thread. The window draws again, as after a read on a thread.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn spawn<T>(
+    ctx: &Context,
+    read: impl FnOnce() -> Result<T, String>,
+) -> std::io::Result<Receiver<Result<T, String>>> {
+    let (to_window, on_its_way) = sync_channel(1);
+    // the receiver is held here and has room for the one value
+    to_window.send(read()).ok();
+    ctx.request_repaint_of(ctx.viewport_id());
+    Ok(on_its_way)
+}
+
 /// Runs `read` on a named thread and draws the window of `ctx` again when it ends, however it ends.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn spawn<T: Send + 'static>(
     ctx: &Context,
     read: impl FnOnce() -> Result<T, String> + Send + 'static,

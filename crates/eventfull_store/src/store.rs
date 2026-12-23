@@ -121,8 +121,8 @@ impl StoreOptions {
 /// The system clock's wall tick, nanoseconds since the Unix epoch; 0 before it, the most an i64 holds after 2262.
 pub fn system_wall() -> Tick {
     Tick(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)),
     )
 }
