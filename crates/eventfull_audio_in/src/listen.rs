@@ -1,4 +1,4 @@
-//! Listening to an endpoint before anything is recorded: what its stream is for now ([Activity]), what a listener
+//! Listening to an endpoint before anything is recorded: what its stream serves at the moment ([Activity]), what a listener
 //! gets ([Listening]) and which other programs use the device ([User], [users]).
 
 use core::fmt;

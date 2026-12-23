@@ -345,6 +345,7 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> Served<I> {
         let keeper = Keeper::new(Arc::clone(&self.input), self.id.clone(), self.metering.clone(), self.linger);
         std::thread::Builder::new()
             .name("audio-in-keep".to_owned())
+            // spirit-level: allow(lock-held-across) starting a thread waits for nothing, and the lock keeps it to one
             .spawn(move || keeper.run(&commands))
             .map_err(|e| RefusalOwned::Backend {
                 call: "spawning the thread that keeps the stream".to_owned(),

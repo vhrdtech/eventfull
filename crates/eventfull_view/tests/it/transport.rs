@@ -660,7 +660,7 @@ fn a_stretch_play_ends_by_a_press_or_a_plain_play() {
 /// TL-359: play all the way asked for during a play to a stretch's end goes on past it at its speed, and pauses when asked
 /// again; the first button's toggle pauses either kind.
 #[test]
-fn play_through_goes_on_past_a_stretchs_end() {
+fn play_through_goes_on_past_the_end_of_a_stretch() {
     let mut v = stretched();
     v.set_cursor(Some(Tick(S)));
     assert!(v.toggle_play().expect("a play"));
