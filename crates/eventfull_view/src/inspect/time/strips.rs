@@ -308,7 +308,7 @@ mod tests {
         let holes: Vec<Hole> = (0..many).map(|k| hole(k * 1_000, k * 1_000 + 1 + k, HoleWhy::Gap)).collect();
         let rows = rows(&holes, &clock(), None);
         assert_eq!(rows.len(), HOLE_ROWS_MAX);
-        assert_eq!(rows[0].start, Tick(20_000), "the 20 shortest are left out");
+        assert_eq!(rows.first().map(|r| r.start), Some(Tick(20_000)), "the 20 shortest are left out");
         assert!(rows.is_sorted_by_key(|r| r.start));
     }
 
