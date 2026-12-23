@@ -40,6 +40,7 @@ mod media;
 mod overlay;
 mod overlay_styles;
 mod overlays;
+mod overview;
 mod packets;
 mod placement;
 mod reorder;
