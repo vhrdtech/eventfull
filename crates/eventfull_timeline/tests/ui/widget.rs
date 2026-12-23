@@ -19,6 +19,7 @@ use eventfull_timeline::widget::{
     AroundLayout, Click, CursorMove, Frame, HeadExtras, LaneAction, LaneActionChosen, LaneId, LaneNote, LaneResize, Timeline,
     TimelineOptions,
 };
+use eventfull_timeline::window::Marker;
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::events::{Focus, Glyph};
 use eventfull_view::lanes::Entry;
@@ -100,6 +101,8 @@ pub(crate) struct State {
     pub(crate) host_strip: Rect,
     /// The frame's run, the overview's.
     pub(crate) run: Option<TickSpan>,
+    /// The frame's markers.
+    pub(crate) markers: Vec<Marker<'static>>,
 }
 
 /// The host's strip under the timeline, while [State::host_bar].
@@ -132,6 +135,7 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         host_bar: false,
         host_strip: Rect::NOTHING,
         run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+        markers: Vec::new(),
     }
 }
 
@@ -186,7 +190,7 @@ pub(crate) fn harness_themed(
             let frame = Frame {
                 title: "widget",
                 clock_name: "host · 1 ns",
-                markers: &[],
+                markers: &s.markers,
                 run: s.run,
                 narrow_ruler: NarrowRuler::AsSet,
             };
@@ -823,7 +827,7 @@ fn a_lane_s_name_shows_the_host_s_note() {
         })
     })));
     let label = t.tracks().get(frames).expect("frames known").label.clone();
-    let (head, errors_head) = (t.head_rect(frames).expect("frames' head"), t.head_rect(errors).expect("errors' head"));
+    let (head, errors_head) = (t.name_rect(frames).expect("frames' name"), t.name_rect(errors).expect("errors' name"));
     let note = format!("{label} carries CAN frames");
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     h.hover_at(head.center());
@@ -1654,8 +1658,9 @@ fn the_i_button_opens_the_track_s_overview() {
     })));
     let (head, button) = (t.head_rect(video).expect("the video's head"), t.info_button(video).expect("its i button"));
     assert!(head.contains_rect(button), "on the lane's name");
+    let name = t.name_rect(video).expect("the video's name");
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-    h.hover_at(head.left_center() + egui::vec2(20.0, 0.0));
+    h.hover_at(name.center());
     h.run_steps(2);
     h.get_by_label("packets · eventfull_core Packet");
     h.get_by_label("src.video carries the camera's packets");
@@ -1695,9 +1700,9 @@ fn a_host_line_and_rows_name_the_track_in_its_own_words() {
             ..LaneNote::default()
         })
     })));
-    let head = t.head_rect(video).expect("the video's head");
+    let name = t.name_rect(video).expect("the video's name");
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-    h.hover_at(head.left_center() + egui::vec2(20.0, 0.0));
+    h.hover_at(name.center());
     h.run_steps(2);
     h.get_by_label("video · H.264 · 30 fps");
     assert!(
@@ -2134,7 +2139,7 @@ fn a_lane_shows_where_its_items_come_from() {
     let [frames, errors, _] = h.state().sample.tracks;
     let line = FRAMES_ORIGIN.map(|(n, v)| format!("{n}: {v}")).join(" · ");
     let t = h.state().timeline.as_ref().expect("timeline");
-    let (head, errors_head) = (t.head_rect(frames).expect("frames' head"), t.head_rect(errors).expect("errors' head"));
+    let (head, errors_head) = (t.name_rect(frames).expect("frames' name"), t.name_rect(errors).expect("errors' name"));
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     h.hover_at(head.center());
     tooltip(&mut h, &line);

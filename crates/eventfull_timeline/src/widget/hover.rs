@@ -104,11 +104,11 @@ pub(crate) struct Scene<'a> {
 }
 
 /// The input of a frame that decides on the card.
-struct Input {
-    now: FloatSecs,
-    pointer: Option<Pos2>,
+pub(super) struct Input {
+    pub(super) now: FloatSecs,
+    pub(super) pointer: Option<Pos2>,
     /// How long the pointer has not moved.
-    rested: FloatSecs,
+    pub(super) rested: FloatSecs,
     /// A button is down, or went up in this frame.
     pressed: bool,
     /// The wheel or a pinch turns.
@@ -118,7 +118,7 @@ struct Input {
 }
 
 impl Input {
-    fn read(ctx: &egui::Context) -> Self {
+    pub(super) fn read(ctx: &egui::Context) -> Self {
         ctx.input(|i| Self {
             now: FloatSecs::of(i.time),
             pointer: i.pointer.hover_pos(),
@@ -131,7 +131,7 @@ impl Input {
     }
 
     /// Whether a person put the card away: a press, the wheel, or a key in a frame whose view `moved`.
-    fn puts_away(&self, moved: bool) -> bool {
+    pub(super) fn puts_away(&self, moved: bool) -> bool {
         self.pressed || self.wheeled || (moved && self.key)
     }
 }
@@ -466,17 +466,17 @@ impl HoverPopup {
 }
 
 /// `d` in seconds.
-fn secs(d: core::time::Duration) -> FloatSecs {
+pub(super) fn secs(d: core::time::Duration) -> FloatSecs {
     FloatSecs::of(d.as_secs_f64())
 }
 
 /// `r` as the view model's area.
-fn area_of(r: Rect) -> Area {
+pub(super) fn area_of(r: Rect) -> Area {
     Area::new(r.min.x, r.min.y, r.max.x, r.max.y)
 }
 
 /// The edge of the card that `held` holds, and where.
-fn edge(held: Held) -> (Align, f32) {
+pub(super) fn edge(held: Held) -> (Align, f32) {
     match held {
         Held::Start(at) => (Align::Min, at),
         Held::End(at) => (Align::Max, at),
@@ -485,7 +485,7 @@ fn edge(held: Held) -> (Align, f32) {
 
 /// Asks `ctx` to repaint after `wait`, under a second, in egui's f32 seconds.
 #[expect(clippy::cast_possible_truncation, reason = "a wait of under a second")]
-fn repaint_after(ctx: &egui::Context, wait: FloatSecs) {
+pub(super) fn repaint_after(ctx: &egui::Context, wait: FloatSecs) {
     ctx.request_repaint_after_secs(wait.get() as f32);
 }
 

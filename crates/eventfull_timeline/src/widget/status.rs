@@ -1,4 +1,4 @@
-//! A lane head's status light (TL-243): the most pressing state of its track, every state in its tooltip, and the
+//! A lane head's status light (TL-243): the most pressing state of its track, every state in its card, and the
 //! stretch a derived run being written has still to compute, drawn over its lane. The light itself is
 //! [HeadState](crate::head::HeadState)'s.
 //!
@@ -8,15 +8,20 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use egui::{Painter, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType};
+use egui::{CursorIcon, Painter, Pos2, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType};
 use eventfull_store::LaneTrack;
 use eventfull_time::Clock;
+use eventfull_view::card::Tone;
 use eventfull_view::status::{LaneState, LaneStatus, Progress, StateKind, StoreFacts};
-use eventfull_view::{Orientation, TimeAxis};
-use ve_theme::menu::{LinkButton, StateMark};
+use eventfull_view::{GroupKeyOwned, Orientation, TimeAxis};
+use ve_theme::menu::StateMark;
 
+use super::expected::NO_DATA;
+use super::head::MISSING_TIP;
+use super::thing::{Lead, ThingCard};
 use super::{LaneActionChosen, LaneActions, Timeline};
 use crate::frame::{Frame, PixelGrid};
+use crate::head::HeadState;
 use crate::theme::Theme;
 
 /// Room kept on each side of the pending stretch's word, in points.
@@ -24,27 +29,93 @@ const WORD_INSET_PX: f32 = 4.0;
 
 /// A light painted this frame.
 #[derive(Debug, Clone)]
-struct Painted {
-    track: LaneTrack,
+pub(super) struct Painted {
+    pub(super) track: LaneTrack,
     /// It is a folded group's, for `track` in it (TL-313).
-    group: bool,
-    rect: Rect,
+    pub(super) group: bool,
+    pub(super) rect: Rect,
     status: LaneStatus,
     /// What it stands for besides the status: a layer's data missing, a track not in the store yet, a group's lane.
     besides: Option<Cow<'static, str>>,
+    /// The state it draws.
+    state: Option<HeadState>,
 }
+
+impl Painted {
+    /// Whether one of its states is stale.
+    pub(super) fn stale(&self) -> bool {
+        self.status.states.iter().any(|s| s.kind() == StateKind::Stale)
+    }
+
+    /// Its card: the most pressing state as the title, how far or why, then the lane's other states.
+    pub(super) fn card(&self) -> ThingCard {
+        let mut card = ThingCard {
+            lead: self.state.map_or(Lead::None, Lead::Light),
+            ..ThingCard::default()
+        };
+        let mut others = self.status.states.as_slice();
+        match self.state {
+            Some(HeadState::Missing) => {
+                "Missing".clone_into(&mut card.title);
+                card.text.push(sentence(MISSING_TIP));
+            }
+            Some(HeadState::NoData) | None => card.title = capital(NO_DATA),
+            Some(_) => {
+                if let Some((top, rest)) = others.split_first() {
+                    others = rest;
+                    card.title = capital(top.kind().word());
+                    match (top, top.progress()) {
+                        (_, Some(p)) => card.key = Some((format!("{} %", p.percent()), Tone::Plain)),
+                        // the host's words and a track's name keep their letters
+                        (LaneState::Failed { .. } | LaneState::Stale { .. }, None) => card.text.push(reason(top)),
+                        (_, None) => card.text.push(sentence(&reason(top))),
+                    }
+                }
+            }
+        }
+        if self.state != Some(HeadState::Missing) && self.besides.as_deref() == Some(MISSING_TIP) {
+            card.text.push(sentence(MISSING_TIP));
+        }
+        card.text.extend(others.iter().map(|s| sentence(&s.line())));
+        card
+    }
+}
+
+/// What `state`'s line says after its word.
+fn reason(state: &LaneState) -> String {
+    let line = state.line();
+    line.split_once(": ").map_or_else(|| line.clone(), |(_, why)| why.to_owned())
+}
+
+/// `text` with its first letter a capital.
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// `text` as a sentence.
+fn sentence(text: &str) -> String {
+    let text = capital(text);
+    if text.ends_with('.') { text } else { format!("{text}.") }
+}
+
+/// The lanes of a folded group in their order, each with its state.
+type GroupLanes = Vec<(LaneTrack, Option<HeadState>)>;
 
 /// The host's states of lanes, and the lights painted this frame.
 #[derive(Default)]
 pub(super) struct Lights {
     host: BTreeMap<LaneTrack, LaneState>,
     painted: Vec<Painted>,
+    /// The folded groups on screen.
+    folded: Vec<(GroupKeyOwned, GroupLanes)>,
 }
 
 impl Lights {
     /// This frame's pass: last frame's lights let go.
     pub(super) fn pass(&mut self) {
         self.painted.clear();
+        self.folded.clear();
     }
 
     /// The status of `track`'s lane: the store's `facts` merged with the host's state.
@@ -54,46 +125,68 @@ impl Lights {
 
     /// Records `track`'s light with `status`, painted in `rect`, and what it stands for besides.
     pub(super) fn painted(&mut self, track: LaneTrack, rect: Rect, (status, besides): (LaneStatus, Option<&'static str>)) {
-        let besides = besides.map(Cow::Borrowed);
-        self.painted.push(Painted { track, group: false, rect, status, besides });
+        let state = match besides {
+            Some(NO_DATA) => Some(HeadState::NoData),
+            _ => HeadState::of(&status, besides == Some(MISSING_TIP)),
+        };
+        self.painted.push(Painted {
+            track,
+            group: false,
+            rect,
+            status,
+            besides: besides.map(Cow::Borrowed),
+            state,
+        });
     }
 
-    /// Records a folded group's light painted in `rect` for its lane of `track` with `status`, `lane` naming it.
-    pub(super) fn group_painted(&mut self, track: LaneTrack, rect: Rect, (status, lane): (LaneStatus, String)) {
-        let besides = Some(Cow::Owned(lane));
-        self.painted.push(Painted { track, group: true, rect, status, besides });
+    /// Records the `lanes` of the folded group `key`.
+    pub(super) fn group_lanes(&mut self, key: GroupKeyOwned, lanes: GroupLanes) {
+        self.folded.push((key, lanes));
     }
 
-    /// The lights' cards: each state's line, named for assistive tools by the most pressing one's. A stale lane's offers
-    /// the entry of `actions` that computes it again, or says why it can't now (TL-338); gives it when clicked.
+    /// The lanes of the folded group `key` with their states; none for a group open or off screen.
+    pub(super) fn folded(&self, key: &GroupKeyOwned) -> Option<&[(LaneTrack, Option<HeadState>)]> {
+        self.folded.iter().find(|(k, _)| k == key).map(|(_, lanes)| lanes.as_slice())
+    }
+
+    /// The light at `p`; of a strip's and the full head's beside it, the one there (TL-314).
+    pub(super) fn at(&self, p: Pos2) -> Option<&Painted> {
+        self.painted.iter().find(|l| l.rect.contains(p))
+    }
+
+    /// Records a folded group's light painted in `rect` for its lane of `track` with `status`, `state` as drawn, `lane`
+    /// naming it.
+    pub(super) fn group_painted(&mut self, track: LaneTrack, rect: Rect, (status, state, lane): (LaneStatus, HeadState, String)) {
+        self.painted.push(Painted {
+            track,
+            group: true,
+            rect,
+            status,
+            besides: Some(Cow::Owned(lane)),
+            state: Some(state),
+        });
+    }
+
+    /// The lights, named for assistive tools by the line of the most pressing state. A click on a stale lane's gives the
+    /// entry of `actions` that computes it again, unless that says why it can't now (TL-338); [the card](super::thing)
+    /// over it says which.
     pub(super) fn frame(&self, ui: &Ui, actions: Option<&LaneActions>) -> Option<LaneActionChosen> {
         let mut chosen = None;
         for (i, p) in self.painted.iter().enumerate() {
             // a strip's head and the full one open beside it each have the lane's light (TL-314)
             let twin = self.painted.iter().take(i).any(|q| (q.track, q.group) == (p.track, p.group));
-            let mut tip = p.status.tip();
-            if let Some(b) = &p.besides {
-                if !tip.is_empty() {
-                    tip.push('\n');
-                }
-                tip.push_str(b);
-            }
-            let resp = ui.interact(p.rect, ui.id().with(("eventfull-lane-light", p.track, p.group, twin)), Sense::hover());
+            let again = actions
+                .filter(|_| p.stale() && !p.group)
+                .and_then(|f| f(p.track).into_iter().find(|a| a.recompute && a.off.is_none()));
+            let sense = if again.is_some() { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(p.rect, ui.id().with(("eventfull-lane-light", p.track, p.group, twin)), sense);
             let label = p.status.top().map(LaneState::line).or(p.besides.as_deref().map(str::to_owned)).unwrap_or_default();
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &label));
-            let stale = p.status.states.iter().any(|s| s.kind() == StateKind::Stale);
-            resp.on_hover_ui(|ui| {
-                ui.label(tip);
-                let again = actions.filter(|_| stale).and_then(|f| f(p.track).into_iter().find(|a| a.recompute));
-                let Some(again) = again else { return };
-                let button = LinkButton::new(again.label.as_str())
-                    .tooltip(again.hover.as_str())
-                    .disabled_because(again.off.as_deref());
-                if ui.add(button).clicked() {
-                    chosen = Some(LaneActionChosen { track: p.track, id: again.id });
-                    ui.close();
-                }
-            });
+            let of = if again.is_some() { WidgetType::Button } else { WidgetType::Label };
+            resp.widget_info(|| WidgetInfo::labeled(of, true, &label));
+            let Some(again) = again else { continue };
+            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                chosen = Some(LaneActionChosen { track: p.track, id: again.id });
+            }
         }
         chosen
     }

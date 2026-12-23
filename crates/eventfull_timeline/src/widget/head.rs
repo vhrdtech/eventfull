@@ -10,9 +10,7 @@ use eventfull_view::icons::LaneForm;
 use eventfull_view::sources::{Badge, Tone};
 use eventfull_view::status::LaneStatus;
 
-use super::applies::NO_ICON_WHY;
 use super::expected::ExpectedLane;
-use super::head_facts::HeadFacts;
 use super::heads::HeadRow;
 use super::layers;
 use super::list::{LaneBody, TrackWords};
@@ -34,6 +32,7 @@ pub(super) struct ChipAt {
     pub(super) track: LaneTrack,
     pub(super) rect: Rect,
     pub(super) value: String,
+    pub(super) colour: Color32,
 }
 
 /// A chip as read for its lane: its layer's track, value at the cursor, colour, and whether it is drawn.
@@ -148,10 +147,13 @@ impl Content<'_, '_> {
         self.head_rows.push(HeadRow {
             track: t,
             icon: head.icon,
+            kind: shape_icon(e.shape),
             name: painted.name,
             extras: extras.map(|(r, _)| r),
-            facts: false,
-            own: vec![grid.light],
+            facts: None,
+            no_icon: false,
+            scale: None,
+            own: Vec::new(),
             cuts: Vec::new(),
         });
     }
@@ -230,14 +232,10 @@ impl Content<'_, '_> {
         let facts_said = host_facts.map(|f| f.text.as_str()).or(words.map(|w| w.facts.as_str())).unwrap_or_default();
         // a saved layout may ask for icons that say nothing of this track
         let icons_asked = || self.asks.iter().any(|a| a.track == t && a.form != LaneForm::Auto);
-        let without = (words.is_some_and(|w| w.no_icon) && icons_asked()).then(|| {
-            let hover = host_facts.map_or("", |f| f.hover.as_str());
-            HeadFacts {
-                text: format!("{NO_ICON} \u{b7} {facts_said}"),
-                hover: format!("{NO_ICON_WHY}\n{hover}").trim_end().to_owned(),
-            }
-        });
-        let host_facts = without.as_ref().or(host_facts);
+        let no_icon = words.is_some_and(|w| w.no_icon) && icons_asked();
+        let without = no_icon.then(|| format!("{NO_ICON} \u{b7} {facts_said}"));
+        let facts_said = without.as_deref().unwrap_or(facts_said);
+        let kind = icon(self.pictures.has(t), chips.len(), body, (facts, words));
         let head = LaneHead {
             colour: self.colours.get(&t).map(|h| self.theme.colors.lane(h.colour)),
             depth: slot.depth,
@@ -248,28 +246,35 @@ impl Content<'_, '_> {
             extras: extras.map(|(_, at)| at),
             chips: &chips,
             badge: badge.as_ref().map(|badge: &Badge| HeadBadge { badge, project: band.as_ref().map(|(c, _)| *c) }),
-            facts: host_facts.map_or(facts_said, |f| f.text.as_str()),
+            facts: facts_said,
             legend: levels.as_ref().map(|((lo, hi), map)| (lo.as_str(), hi.as_str(), *map)),
             value: Some((&value.0, value.1)),
-            ..LaneHead::new(arrow.unwrap_or_else(|| icon(self.pictures.has(t), chips.len(), body, (facts, words))), leaf(facts))
+            ..LaneHead::new(arrow.unwrap_or(kind), leaf(facts))
         };
         let mut painted = head::paint(painter, self.theme, &head, (rect, o));
-        if let Some(facts) = host_facts {
-            facts.answer(&mut painted);
+        // the facts a card explains carry their words for assistive tools, cut or not
+        if let Some(rect) = painted.facts.filter(|_| no_icon || host_facts.is_some())
+            && painted.cuts.iter().all(|c| c.rect != rect)
+        {
+            painted.cuts.push(Cut { rect, shown: facts_said.to_owned(), full: facts_said.to_owned() });
         }
         let mut cuts = self.scale(painter, t, &painted.grid, o);
         cuts.extend(painted.value.filter(|c| c.shown != c.full));
         cuts.extend(painted.cuts);
-        let mut own: Vec<Rect> = cuts.iter().map(|c| c.rect).collect();
+        let mut own: Vec<Rect> = Vec::new();
         if state.is_some() {
-            own.push(painted.grid.light);
             let missing = missing.then_some(MISSING_TIP);
             self.lights.painted(t, painted.grid.light, (status, missing));
         }
         for (n, r) in &painted.chips {
             if let Some(c) = read.get(*n) {
-                own.push(*r);
-                self.chips.push(ChipAt { host: t, track: c.track, rect: *r, value: c.value.clone() });
+                self.chips.push(ChipAt {
+                    host: t,
+                    track: c.track,
+                    rect: *r,
+                    value: c.value.clone(),
+                    colour: c.colour,
+                });
             }
         }
         if let Some((r, text)) = painted.badge {
@@ -277,6 +282,9 @@ impl Content<'_, '_> {
             self.sources.badge_painted(t, r, text);
         }
         self.sources.unsaved().painted(t, painted.grid.rail);
+        if rail != Rail::None {
+            own.push(painted.grid.rail.with_max_x(painted.grid.icon.left()));
+        }
         if let Some(band) = band {
             self.sources.band_painted(t, painted.grid.rail, band);
         }
@@ -284,9 +292,12 @@ impl Content<'_, '_> {
         self.head_rows.push(HeadRow {
             track: t,
             icon: head.icon,
+            kind,
             name: painted.name,
             extras: extras.map(|(r, _)| r),
-            facts: painted.facts.is_some(),
+            facts: painted.facts,
+            no_icon,
+            scale: (scaled && !painted.grid.column).then_some(painted.grid.scale),
             own,
             cuts,
         });

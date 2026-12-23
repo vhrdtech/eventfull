@@ -285,11 +285,12 @@ fn a_view_lane_folds_with_its_group() {
     }
 }
 
-/// A group's name cut short in its head shows whole on hover; a name that fits shows no tooltip (TL-211).
+/// A group's name cut short in its head shows whole on its card, under the cut one; a name that fits stands there once
+/// (TL-211).
 #[test]
 fn a_cut_group_name_shows_whole_on_hover() {
     let long = "Picture: frames, cuts, screen text, layout, furniture, faces and every other lane of the picture";
-    for (name, cut) in [(long, true), ("short", false)] {
+    for name in [long, "short"] {
         let (mut h, _) = with_view(62, Orientation::Horizontal, |_| ViewPlace::default());
         let member = h.state().sample.tracks[1];
         let group = GroupDefOwned { name: name.to_owned(), members: vec![member], views: Vec::new() };
@@ -299,6 +300,6 @@ fn a_cut_group_name_shows_whole_on_hover() {
         h.hover_at(head.center());
         // past the tooltip's delay in the harness's own time
         h.run_steps(40);
-        assert_eq!(h.query_by_label(name).is_some(), cut, "{name}: the whole name on hover only where it was cut");
+        assert_eq!(h.query_all_by_label(name).count(), 1, "{name}: whole on the card, once");
     }
 }

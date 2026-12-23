@@ -51,6 +51,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `amount::item_rate`: how often items come, in hertz (TL-55).
 - `card::PairCard`: a value against the expected one, two runs compared, an item and its answer (TL-55).
 - `Timeline::set_pair_card` shows a host's card in place of an item's or a lane's own (TL-55).
+- Heads, groups, the cursor, playhead, selection, markers and project's ends have the lanes' card (TL-55).
+- `Timeline::thing_popup` says where the card over a head, group or marker lies (TL-55).
 
 ### Changed
 
@@ -94,6 +96,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `card::Mark` has a variant `Lane`, a swatch in a lane's colour (TL-55).
 - A dense group's card counts its items by kind and names the nearest one, not the first items (TL-55).
 - **Breaking:** `card::ItemsCard` has `group` and `near` in place of `before` (TL-55).
+- A click on a stale lane's light computes it again; the button in its tooltip is gone (TL-338).
+- **Breaking:** `HeadFacts` has `title`, `rows` of `HeadFact` and `note` in place of `hover` (TL-319).
+- **Breaking:** `card::summary` is gone (TL-55).
 
 ### Fixed
 

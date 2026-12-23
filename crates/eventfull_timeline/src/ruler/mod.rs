@@ -23,7 +23,7 @@ mod follow;
 /// The spine's thickness across the ruler, in points.
 const SPINE_PX: f32 = 4.0;
 /// The cursor flag's thickness, in points.
-const FLAG_PX: f32 = 15.0;
+pub(crate) const FLAG_PX: f32 = 15.0;
 /// The style switch's height, in points.
 const SWITCH_PX: f32 = 16.0;
 /// A clock's relation keeps this far from its head's edge and from its name.

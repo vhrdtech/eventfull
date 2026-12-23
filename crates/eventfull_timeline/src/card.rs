@@ -303,7 +303,7 @@ impl Quick<'_> {
     }
 
     /// The distances, each with what it is measured from.
-    fn distances(&mut self, all: [Option<Distance<'_>>; 2]) {
+    pub(crate) fn distances(&mut self, all: [Option<Distance<'_>>; 2]) {
         let c = &self.theme.colors;
         let words = small_font(self.theme);
         self.parts(None, |ui, theme, room| {
@@ -346,7 +346,7 @@ impl Quick<'_> {
     }
 
     /// The foot under a hairline: its key in a box, then what that shows.
-    fn foot(&mut self, foot: Foot<'_>) {
+    pub(crate) fn foot(&mut self, foot: Foot<'_>) {
         self.ui.add_space(FOOT_GAP_PX);
         self.hairline = Some(self.ui.cursor().min.y);
         self.ui.add_space(FOOT_GAP_PX);
@@ -504,22 +504,6 @@ pub(crate) fn glyph(ui: &mut Ui, theme: &Theme, mark: Mark) {
             ui.painter().rect_filled(filled, GLYPH_CORNER_PX, c.ink3);
             ui.painter().rect_stroke(rect, GLYPH_CORNER_PX, Stroke::new(hairline, c.line), StrokeKind::Inside);
         }
-    }
-}
-
-/// The compact card over a lane's name: the track's name, its kind and item type, where its items come from
-/// (CORE-200), the host's note's summary.
-pub fn summary(ui: &mut Ui, theme: &Theme, name: &str, (kind, origin, note): (Option<&str>, Option<&str>, Option<&str>)) {
-    let mut card = Card::new(ui, theme);
-    card.title(name, Mark::None, "");
-    if let Some(kind) = kind {
-        card.line(kind);
-    }
-    if let Some(origin) = origin {
-        card.text(origin);
-    }
-    if let Some(note) = note.filter(|n| !n.is_empty()) {
-        card.text(note);
     }
 }
 

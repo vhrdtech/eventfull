@@ -60,9 +60,11 @@ fn an_expected_lane_shows_before_its_track_has_data() {
     h.get_by_label(&label);
     assert!(h.query_by_label("renamed").is_none(), "the catalogue's facts name a track in the store");
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-    h.hover_at(head.center());
+    let name = h.state().timeline.as_ref().and_then(|t| t.name_rect(WORDS)).expect("words' name");
+    assert!(head.contains_rect(name), "on its head: {name:?} {head:?}");
+    h.hover_at(name.center());
     h.run_steps(2);
-    assert_eq!(h.query_all_by_label("no data yet").count(), 3, "each lane's light, and the head's tooltip");
+    assert_eq!(h.query_all_by_label("no data yet").count(), 3, "each lane's light, and the name's card");
     let t = h.state_mut().timeline.as_mut().expect("timeline");
     t.set_expected_lanes(Vec::new());
     settle(&mut h, 8);
@@ -124,7 +126,7 @@ fn an_expected_lane_s_head_carries_the_host_s_widgets() {
     assert_eq!(
         h.query_all_by_label("no data yet").count(),
         1,
-        "the light alone: the head's tooltip stays off the mark"
+        "the light alone: the name's card stays off the mark"
     );
 }
 

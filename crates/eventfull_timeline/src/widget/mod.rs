@@ -54,6 +54,7 @@ mod sources;
 mod status;
 mod strip;
 mod tape;
+mod thing;
 mod transport;
 mod unhide;
 mod unrecorded;
@@ -92,7 +93,7 @@ use eventfull_view::heatmap::{ColourMap, LevelScale, LevelsShown};
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::series::{Channels, SeriesBudget};
 pub use expected::ExpectedLane;
-pub use head_facts::HeadFacts;
+pub use head_facts::{HeadFact, HeadFacts};
 use heads::HeadRow;
 pub use heads::{
     HeadExtras, LANE_ACROSS_MAX_TIMES_VIEW, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
@@ -270,6 +271,7 @@ pub struct Timeline {
     kept: Kept,
     /// The card under the pointer (TL-182).
     popup: hover::HoverPopup,
+    things: thing::ThingPopup,
     /// How long an item alone must be drawn for the pointer to pick it alone, in points, as the layout said this frame
     /// (TL-206).
     pick_min_px: f64,
@@ -406,6 +408,7 @@ impl Timeline {
             bodies: Vec::new(),
             kept: Kept::default(),
             popup: hover::HoverPopup::default(),
+            things: thing::ThingPopup::default(),
             pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
@@ -1308,7 +1311,6 @@ impl Timeline {
         };
         let host = heads::Host {
             notes: self.notes.as_ref(),
-            facts: &self.head_facts,
             actions: self.actions.as_ref(),
             lights: &self.lights,
             statuses: &self.shown.statuses,
@@ -1322,7 +1324,7 @@ impl Timeline {
             (rect.min, &a, body),
             (theme, &self.shown.tracks, host, &moves),
             (&self.gears, &self.head_rows),
-            (&self.shown.words, &self.expected, (&self.views, self.comments.as_ref())),
+            (&self.shown.words, &self.expected, &self.views),
             layout,
         );
         self.view_act(view_action, view);
@@ -1436,6 +1438,16 @@ impl Timeline {
         let over = (over_view.as_ref(), over_zero.as_ref(), over_hole.as_ref());
         let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
         self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
+        let drawn = thing::Drawn {
+            origin: rect.min,
+            a: &a,
+            axis: &axis,
+            window: &w,
+            markers: frame.markers,
+            view,
+            layout,
+        };
+        self.thing_card(ui, theme, drawn);
         self.mark_active(ui, rect, theme);
         Ok(TimelineResponse {
             window: w,
@@ -1717,7 +1729,7 @@ impl Timeline {
     /// A click on a chip makes its track the one its lane's pointer reads.
     fn chip_clicks(&mut self, ui: &Ui) {
         let mut clicked = None;
-        for head::ChipAt { host, track, rect, value } in &self.chips {
+        for head::ChipAt { host, track, rect, .. } in &self.chips {
             let (host, track) = (*host, *track);
             let id = ui.id().with(("eventfull-layer-chip", host, track));
             let resp = ui.interact(*rect, id, Sense::click());
@@ -1726,12 +1738,6 @@ impl Timeline {
             if resp.clicked() {
                 clicked = Some((host, track));
             }
-            // whole, whatever the chip has room for
-            resp.on_hover_text(if value.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name}: {value}")
-            });
         }
         if let Some((host, track)) = clicked {
             self.set_active_layer(host, track);
