@@ -1543,6 +1543,7 @@ dependencies = [
  "libm",
  "shrink_wrap",
  "tempfile",
+ "ww_api",
  "ww_tape",
  "ww_version",
 ]
@@ -1645,8 +1646,10 @@ dependencies = [
  "eventfull_time",
  "shrink_wrap",
  "tempfile",
+ "ww_api",
  "ww_self",
  "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
@@ -1745,8 +1748,10 @@ dependencies = [
  "exact_units",
  "shrink_wrap",
  "tempfile",
+ "ww_api",
  "ww_self",
  "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
@@ -1857,6 +1862,7 @@ dependencies = [
  "exact_units",
  "shrink_wrap",
  "tempfile",
+ "ww_api",
  "ww_self",
  "ww_snapshots",
  "ww_tape",
@@ -2014,6 +2020,7 @@ dependencies = [
  "exact_units",
  "shrink_wrap",
  "tempfile",
+ "ww_api",
  "ww_tape",
  "ww_version",
 ]
@@ -2041,6 +2048,7 @@ dependencies = [
  "rustfft",
  "shrink_wrap",
  "tempfile",
+ "ww_api",
  "ww_tape",
  "ww_tape_fs",
  "ww_tape_summary",
@@ -2184,12 +2192,16 @@ dependencies = [
 name = "eventfull_view"
 version = "0.130.0"
 dependencies = [
+ "eventfull_bursts",
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_field",
+ "eventfull_filter",
  "eventfull_histogram",
  "eventfull_picture",
+ "eventfull_rate",
  "eventfull_samples",
+ "eventfull_series_op",
  "eventfull_spectrogram",
  "eventfull_store",
  "eventfull_testalloc",

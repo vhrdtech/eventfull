@@ -58,6 +58,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane of plain numbers saved with icons draws its lines and says so, no longer blank (TL-341).
 - Crate `eventfull_spread`: a whole track's fields, samples or cells in bins with quantiles, on a cancellable thread (AX-37).
 - `eventfull_view::inspect::type_tree`: an item type as a tree with units and sizes, and its `ww_self` entry (TL-343).
+- A derived run saves its settings' type, wire version and bundle: names, texts and units read from the file (CORE-216).
+- A derived run names the producer's commit in builds that take the crates by git (CORE-216).
+- `ProducerCrate` and `COMMIT` in `eventfull_follow`: a producer's crate as its runs name it (CORE-216).
+- The settings of the producers are on wire `w1.0`, their snapshots checked by `just lint` (CORE-216).
+
+### Changed
+
+- Breaking: `eventfull_follow::record` takes a `ProducerCrate` and the run's options, to give them the settings' bundle (CORE-216).
+- Breaking: `producer_crate!` takes `crate` and a commit; the function `producer_crate` is `crate_version` (CORE-216).
+- The typed items a run's reader describes include the settings of the project's derived runs (CORE-216).
 
 ## [0.130.0] - 2026-12-23
 

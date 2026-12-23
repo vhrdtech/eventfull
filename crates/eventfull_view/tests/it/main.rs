@@ -56,6 +56,7 @@ mod series_runs;
 mod series_steady;
 mod series_through;
 mod series_wrap;
+mod settings;
 mod shape;
 mod snap;
 mod sources;

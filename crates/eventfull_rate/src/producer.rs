@@ -105,7 +105,7 @@ impl EventsProducer for Producer {
         store: &Store,
         (input_run, reader, input): (RunId, &ChainReader<P>, TrackId),
         settings: &SettingsOwned,
-        options: RunOptions,
+        mut options: RunOptions,
         resolve: Resolve<'_, '_>,
     ) -> Result<Self, Error> {
         settings.check().map_err(Error::Settings)?;
@@ -119,8 +119,9 @@ impl EventsProducer for Producer {
             None => None,
         };
         let range = settings.span.map(|span| ClockSpan { clock: clock.key(), span });
-        let record = eventfull_follow::record(PRODUCER, eventfull_follow::producer_crate!(), settings, (input_run, &input_def), range)
-            .map_err(Error::Record)?;
+        let krate = eventfull_follow::producer_crate!(crate, eventfull_follow::COMMIT);
+        let record =
+            eventfull_follow::record(PRODUCER, &krate, settings, (input_run, &input_def), range, &mut options).map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
         let number = run.add_clock(&clock)?;
         let def = Self::result_def(&input_def, (number, &clock), settings)?;

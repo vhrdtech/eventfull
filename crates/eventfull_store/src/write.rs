@@ -113,7 +113,8 @@ pub struct RunOptions {
     /// The reorder window W of the run's events tracks, unless a track sets its own ([EventsOptions::window]); at most
     /// [REORDER_WINDOW_MAX].
     pub window: u32,
-    /// API bundles of the item types, as (hash, bytes), written with `eventfull_core`'s own.
+    /// API bundles of the item types and of the run record's settings, as (hash, bytes), written with `eventfull_core`'s
+    /// own.
     pub bundles: Vec<(Vec<u8>, Vec<u8>)>,
     /// Write the bundles into every piece's describe set; without them a reader looks the types up by hash.
     pub embed_bundles: bool,

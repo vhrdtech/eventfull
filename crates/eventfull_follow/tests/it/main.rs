@@ -1,4 +1,8 @@
-//! One channel of a stored series of any numeric element, read at full scale 1.
+//! One channel of a stored series of any numeric element, read at full scale 1; what a producer's record says.
+
+#[path = "../../build/commit.rs"]
+mod commit;
+mod record;
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_follow::{InputError, SeriesInput, ValueBufs};

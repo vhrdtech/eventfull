@@ -10,6 +10,11 @@ license.workspace = true
 include.workspace = true
 publish = false
 
+# Wire version of the settings its runs' records keep: saved data. A change follows wire_weaver's evolution rules and
+# bumps it (AGENTS.md); `just lint` checks it against api_snapshots/
+[package.metadata.wire_weaver]
+wire = "w1.0"
+
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
 # the field binned, read as a filter reads it
@@ -25,6 +30,10 @@ shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 # the snapshot resolver the field takes
 ww_self = { workspace = true }
+# source_bundle!: the settings' bundle made from the source when the crate compiles, with its ApiHash
+ww_api = { workspace = true, features = ["std"] }
+# the WireVersion source_bundle! names (machete ignores it below)
+ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 eventfull_samples = { workspace = true }
@@ -32,3 +41,7 @@ tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+# ww_version is named only in what source_bundle! expands to, which machete does not see
+[package.metadata.cargo-machete]
+ignored = ["ww_version"]

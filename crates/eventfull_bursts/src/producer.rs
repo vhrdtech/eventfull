@@ -137,7 +137,7 @@ impl Producer {
         reader: &ChainReader<P>,
         input: eventfull_core::TrackId,
         settings: Settings,
-        options: RunOptions,
+        mut options: RunOptions,
     ) -> Result<Self, Error> {
         settings.check().map_err(Error::Settings)?;
         let input = SeriesInput::of(reader, input, settings.channel).map_err(Error::Input)?;
@@ -150,8 +150,9 @@ impl Producer {
             Detect::Real(Detector::new(&settings, rate).map_err(Error::Settings)?)
         };
         let range = settings.span.map(|span| ClockSpan { clock: input.clock.key(), span });
-        let record = eventfull_follow::record(PRODUCER, eventfull_follow::producer_crate!(), &settings, (input_run, &input.def), range)
-            .map_err(Error::Record)?;
+        let krate = eventfull_follow::producer_crate!(crate, eventfull_follow::COMMIT);
+        let record =
+            eventfull_follow::record(PRODUCER, &krate, &settings, (input_run, &input.def), range, &mut options).map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
         let clock = run.add_clock(&input.clock)?;
         let def = events_def(&input.def, 1, clock, settings.instance);

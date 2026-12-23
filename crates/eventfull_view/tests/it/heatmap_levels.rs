@@ -37,7 +37,7 @@ const HALF_STEP_DB: f32 = 0.05 + 1e-3;
 /// levels than as powers; nodes of more cells, on a longer sound, bring both closer.
 const FLOOR_OFF_DB: f64 = 0.4;
 
-fn record(name: &str) -> RunRecordOwned {
+pub(crate) fn record(name: &str) -> RunRecordOwned {
     RunRecordOwned {
         producer: ProducerOwned {
             id: name.into(),

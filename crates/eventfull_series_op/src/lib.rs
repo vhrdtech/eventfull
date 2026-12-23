@@ -26,6 +26,11 @@ mod producer;
 mod settings;
 mod track;
 
+// SOURCE_BUNDLE, the API bundle of [Settings] made from the source with every other crate's definition in-line, its
+// SOURCE_API_HASH and the wire version it declares (SOURCE_WIRE): a run's record names them and its file holds the
+// bundle, so the file alone reads the settings back.
+ww_api::source_bundle!();
+
 pub use eventfull_follow::{InputError, Progress};
 pub use input::Source;
 pub use op::Op;
