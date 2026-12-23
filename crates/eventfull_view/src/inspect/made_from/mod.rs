@@ -1,0 +1,420 @@
+//! How a track came to be (TL-344): the chain of producers and tracks it was made from, what its producer was set to,
+//! what that read and what it wrote.
+//!
+//! All of it comes from the run records of the project ([RunRecordOwned]): a producer nobody has heard of shows as
+//! any other. A run's settings read back by the type its file saves ([Settings::Read]), names, texts and units
+//! included. What the file does not hold is said ([MadeFrom::foot]), never guessed.
+//!
+//! [MadeFrom::read] opens every run of the chain and counts its items: call it off the frame. What it gives is
+//! owned, for a page to draw without the store.
+
+mod chain;
+mod settings;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use eventfull_core::{RunId, RunRecordOwned, TrackId, TrackReadOwned};
+use eventfull_store::layout::run_name;
+use eventfull_store::{
+    Claim, Described, LaneTrack, Missing, Refused, RunRefused, Store, StoreError, StoreSnapshot, Timeline, TrackShape, Tracks,
+};
+use ww_tape::{TrackDefOwned, TrackKindOwned};
+
+pub use chain::{BoxKind, CHAIN_BOXES_MAX, Chain, ChainBox, ChainLine};
+pub use settings::{SettingRow, Settings};
+
+use crate::decode::Decoders;
+use crate::digits::group_digits;
+use crate::holes::missing_text;
+use crate::status::StaleWhy;
+use crate::time_text::clock_time;
+
+/// Digits of a run's id its short name keeps.
+const RUN_SHORT_DIGITS: usize = 8;
+
+/// The first digits of `run`'s id in hex: enough to tell a project's runs apart.
+pub fn run_short(run: RunId) -> String {
+    let mut name = run_name(&run);
+    name.truncate(RUN_SHORT_DIGITS);
+    name
+}
+
+/// How much a run holds of a track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Amount {
+    /// Items of an events track.
+    Items(u64),
+    /// Samples of a series.
+    Samples(u64),
+    /// Cells of a grid.
+    Cells {
+        /// Its time steps.
+        steps: u64,
+        /// The extent of each of its axes beside time.
+        across: Vec<u32>,
+    },
+}
+
+impl fmt::Display for Amount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = |f: &mut fmt::Formatter<'_>, n: u64, one: &str| {
+            let s = if n == 1 { "" } else { "s" };
+            write!(f, "{} {one}{s}", group_digits(n))
+        };
+        match self {
+            Self::Items(n) => count(f, *n, "item"),
+            Self::Samples(n) => count(f, *n, "sample"),
+            Self::Cells { steps, across } => {
+                f.write_str(&group_digits(*steps))?;
+                for n in across {
+                    write!(f, " × {}", group_digits(u64::from(*n)))?;
+                }
+                f.write_str(" cells")
+            }
+        }
+    }
+}
+
+/// Who wrote a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Maker {
+    /// The run it wrote.
+    pub run: RunId,
+    /// Its name, as it gave it.
+    pub name: String,
+    /// The version of its crate.
+    pub version: String,
+    /// The commit of its build; None when the run does not say.
+    pub commit: Option<String>,
+}
+
+impl Maker {
+    fn of(run: RunId, record: &RunRecordOwned) -> Self {
+        let p = &record.producer;
+        let v = &p.version.version;
+        Self {
+            run,
+            name: p.id.clone(),
+            version: format!("{}.{}.{}", v.major.0, v.minor.0, v.patch.0),
+            commit: (!p.git_sha.is_empty()).then(|| p.git_sha.clone()),
+        }
+    }
+}
+
+/// Why a track a run read can not be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// Its run gives nothing.
+    Run(Missing),
+    /// The record names a run by an id this many runs claim.
+    Ambiguous(usize),
+}
+
+impl fmt::Display for Lost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Run(m) => write!(f, "The run {}.", missing_text(*m)),
+            Self::Ambiguous(n) => write!(f, "{n} runs claim the id it was read by."),
+        }
+    }
+}
+
+/// A track of a run, as the chain and the tables name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackAt {
+    /// The run that holds it.
+    pub run: RunId,
+    /// The track.
+    pub track: TrackId,
+    /// Its name for people; its id in hex when nothing names it.
+    pub name: String,
+    /// How its items are stored; None where that is not known.
+    pub shape: Option<TrackShape>,
+    /// How much the run holds of it; None where that does not read.
+    pub amount: Option<Amount>,
+    /// The lane an inspector opens for it; None when the project shows no such track.
+    pub opens: Option<LaneTrack>,
+    /// Why its run gives nothing.
+    pub lost: Option<Lost>,
+}
+
+/// One track a run read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Input {
+    /// The track read, in the run it was read from.
+    pub from: TrackAt,
+    /// The part read, on the track's clock; None for all of it.
+    pub part: Option<String>,
+    /// How it changed since; None while it is what was read, or where the project does not tell.
+    pub stale: Option<StaleWhy>,
+}
+
+impl Input {
+    /// The part read, in words.
+    pub fn part_text(&self) -> &str {
+        self.part.as_deref().unwrap_or("all of it")
+    }
+}
+
+/// How a track came to be.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MadeFrom {
+    /// The producers and tracks before it, beside it and after it.
+    pub chain: Chain,
+    /// Who wrote it.
+    pub maker: Maker,
+    /// What its producer was set to.
+    pub settings: Settings,
+    /// What its producer read, in the order of the record.
+    pub inputs: Vec<Input>,
+    /// The track itself, in the run it is shown from.
+    pub wrote: TrackAt,
+    /// The tracks made from it.
+    pub readers: usize,
+}
+
+impl MadeFrom {
+    /// How the track of `lane` in `tracks` came to be, as the runs of `store` say; `timeline` is the store's as of
+    /// now, `decoders` write the settings' values.
+    ///
+    /// # Errors
+    ///
+    /// `tracks` has no such lane, or its run does not read.
+    pub fn read(store: &Store, timeline: &Timeline, (tracks, lane): (&Tracks, LaneTrack), decoders: &Decoders) -> Result<Self, StoreError> {
+        let facts = tracks.get(lane).ok_or(StoreError::Refused(Refused::UnknownTrackId { id: lane.track }))?;
+        let mut runs = Runs::new(store, timeline, tracks)?;
+        let run = facts.run;
+        let known = runs.known(run).ok_or(StoreError::Runs(RunRefused::Unreadable { run }))?;
+        let wrote = TrackAt { opens: Some(lane), ..runs.track(run, lane.track, None) };
+        let inputs = runs.inputs(run, lane.track);
+        let derived = Derived::of(store, tracks);
+        Ok(Self {
+            chain: chain::build(&mut runs, &derived, &wrote),
+            maker: Maker::of(run, &known.record),
+            settings: Settings::read(&known.record, &known.described, decoders),
+            inputs,
+            readers: derived.from(lane.track).filter(|(_, t)| *t != lane.track).count(),
+            wrote,
+        })
+    }
+
+    /// The section's fact in the inspector's rail: `1 input`, `no input, 2 readers`.
+    pub fn fact(&self) -> String {
+        let count = |n: usize, one: &str| match n {
+            0 => format!("no {one}"),
+            1 => format!("1 {one}"),
+            n => format!("{} {one}s", group_digits(n as u64)),
+        };
+        if self.inputs.is_empty() && self.readers > 0 {
+            format!("{}, {}", count(0, "input"), count(self.readers, "reader"))
+        } else {
+            count(self.inputs.len(), "input")
+        }
+    }
+
+    /// The line at the page's foot: what the file does not hold.
+    pub fn foot(&self) -> String {
+        let mut lacks = Vec::new();
+        if self.maker.commit.is_none() {
+            lacks.push("the producer’s commit");
+        }
+        match self.settings {
+            Settings::None => lacks.push("any settings"),
+            Settings::Unknown { .. } => lacks.push("a type its settings read by"),
+            Settings::Read { .. } => {}
+        }
+        if self.inputs.iter().any(|i| i.from.lost.is_some()) {
+            lacks.push("every track it read");
+        }
+        let when = "when it ran";
+        if lacks.is_empty() {
+            format!("Not in the file: {when}.")
+        } else {
+            format!("Not in the file: {}, and {when}.", lacks.join(", "))
+        }
+    }
+}
+
+/// What the store keeps of a run.
+#[derive(Debug, Clone)]
+struct Known {
+    record: Arc<RunRecordOwned>,
+    described: Arc<Described>,
+}
+
+/// The runs a page reads, each opened once.
+struct Runs<'a> {
+    store: &'a Store,
+    timeline: &'a Timeline,
+    tracks: &'a Tracks,
+    /// The runs being written, whose last items are not in the file yet
+    snapshot: StoreSnapshot,
+    known: BTreeMap<RunId, Option<Known>>,
+}
+
+impl<'a> Runs<'a> {
+    fn new(store: &'a Store, timeline: &'a Timeline, tracks: &'a Tracks) -> Result<Self, StoreError> {
+        Ok(Self {
+            store,
+            timeline,
+            tracks,
+            snapshot: store.snapshot()?,
+            known: BTreeMap::new(),
+        })
+    }
+
+    /// The record and definitions of `run`; None where they do not read.
+    fn known(&mut self, run: RunId) -> Option<Known> {
+        let store = self.store;
+        self.known
+            .entry(run)
+            .or_insert_with(|| {
+                Some(Known {
+                    record: Arc::new(store.run_record(run).ok()?),
+                    described: store.described(run).ok()?,
+                })
+            })
+            .clone()
+    }
+
+    /// Track `track` of `run`; one already `lost` is only named.
+    fn track(&mut self, run: RunId, track: TrackId, lost: Option<Lost>) -> TrackAt {
+        let facts = self.tracks.get(track);
+        let mut at = TrackAt {
+            run,
+            track,
+            name: facts.map_or_else(|| format!("{:016x}", track.0), |f| f.display.clone()),
+            shape: facts.map(|f| f.kind),
+            amount: None,
+            opens: facts.map(eventfull_store::TrackFacts::lane),
+            lost,
+        };
+        if at.lost.is_some() {
+            return at;
+        }
+        let Some(known) = self.known(run) else {
+            at.lost = Some(Lost::Run(Missing::Unreadable));
+            return at;
+        };
+        let Some(def) = known.described.track_by_id(track) else {
+            at.lost = Some(Lost::Run(Missing::NoTrack));
+            return at;
+        };
+        if facts.is_none() && !def.label.is_empty() {
+            at.name.clone_from(&def.label);
+        }
+        at.shape = TrackShape::of(&def.kind);
+        at.amount = self.amount(run, track, def);
+        at
+    }
+
+    /// How much `run` holds of `track`, defined by `def`; None where its chain does not read.
+    fn amount(&self, run: RunId, track: TrackId, def: &TrackDefOwned) -> Option<Amount> {
+        match &def.kind {
+            TrackKindOwned::Events(_) => {
+                if let Some(live) = self.snapshot.runs.get(&run).and_then(|r| r.tracks.get(&track)) {
+                    return Some(Amount::Items(live.len()));
+                }
+                let run = self.store.read_run(run).ok()?;
+                Some(Amount::Items(run.chain_of(track).event_reads(track).ok()?.len()))
+            }
+            TrackKindOwned::Series(g) if g.axes.is_empty() => {
+                let run = self.store.read_run(run).ok()?;
+                let (timeline, _damage) = run.chain_of(track).series_timeline(track).ok()?;
+                let samples = timeline.stretches().iter().map(|s| s.end_item.get() - s.first_item.get());
+                Some(Amount::Samples(samples.sum()))
+            }
+            TrackKindOwned::Series(g) => {
+                let run = self.store.read_run(run).ok()?;
+                let steps = run.chain_of(track).grid_index(track).ok()?.items();
+                Some(Amount::Cells {
+                    steps: steps.end - steps.start,
+                    across: g.axes.iter().map(|a| a.extent.0).collect(),
+                })
+            }
+            TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => None,
+        }
+    }
+
+    /// What `run`, whose track `wrote` is looked at, read: none for a run that does not read.
+    fn inputs(&mut self, run: RunId, wrote: TrackId) -> Vec<Input> {
+        let Some(known) = self.known(run) else { return Vec::new() };
+        // a track without layers has nothing that could have changed under it
+        let stale = self.timeline.stale(wrote).unwrap_or_default();
+        let mut out = Vec::new();
+        for input in &known.record.inputs {
+            for read in &input.tracks {
+                let track = read.identity.id();
+                let (of, lost) = self.resolve(input.run);
+                let from = self.track(of, track, lost);
+                let why = stale.iter().find(|s| s.run == run && s.track == track && (s.input == input.run || s.input == of));
+                out.push(Input {
+                    part: self.part(of, read),
+                    from,
+                    stale: why.map(|s| StaleWhy::from(&s.why)),
+                });
+            }
+        }
+        out
+    }
+
+    /// The run of the project a record names as `named`, and why it gives nothing.
+    fn resolve(&self, named: RunId) -> (RunId, Option<Lost>) {
+        match self.store.claim(named) {
+            Ok(Claim::Run(run)) => {
+                let gone = self.store.run_state(run).is_none_or(|s| s.removed);
+                (run, gone.then_some(Lost::Run(Missing::Gone)))
+            }
+            Ok(Claim::None) => (named, Some(Lost::Run(Missing::Gone))),
+            Ok(Claim::Ambiguous { count, .. }) => (named, Some(Lost::Ambiguous(count))),
+            Err(_) => (named, Some(Lost::Run(Missing::Unreadable))),
+        }
+    }
+
+    /// The part of its track `read` names, on the clock it counts; None for all of it.
+    fn part(&mut self, run: RunId, read: &TrackReadOwned) -> Option<String> {
+        let range = read.range?;
+        let (from, to) = (range.span.start(), range.span.end());
+        let known = self.known(run);
+        let clock = known.as_ref().and_then(|k| k.described.clocks.values().find(|c| c.key() == range.clock));
+        Some(match clock {
+            Some(c) => format!("{} to {}", clock_time(c, from, None), clock_time(c, to, None)),
+            None => format!("ticks {} to {}", from.0, to.0),
+        })
+    }
+}
+
+/// Which shown tracks were made from which, by the records of the runs they are shown from.
+struct Derived {
+    /// Each input track with the runs that read it and the track each wrote
+    by_input: BTreeMap<TrackId, Vec<(RunId, TrackId)>>,
+}
+
+impl Derived {
+    fn of(store: &Store, tracks: &Tracks) -> Self {
+        let mut inputs: BTreeMap<RunId, Vec<TrackId>> = BTreeMap::new();
+        let mut by_input: BTreeMap<TrackId, Vec<(RunId, TrackId)>> = BTreeMap::new();
+        for facts in tracks.facts() {
+            let read = inputs.entry(facts.run).or_insert_with(|| {
+                // a run whose record does not read says nothing of its inputs
+                let record = store.run_record(facts.run).ok();
+                let read = record.iter().flat_map(|r| &r.inputs).flat_map(|i| &i.tracks);
+                read.map(|t| t.identity.id()).collect()
+            });
+            for input in read {
+                let made = by_input.entry(*input).or_default();
+                if !made.contains(&(facts.run, facts.id)) {
+                    made.push((facts.run, facts.id));
+                }
+            }
+        }
+        Self { by_input }
+    }
+
+    /// The tracks made from `track`, each with its run.
+    fn from(&self, track: TrackId) -> impl Iterator<Item = (RunId, TrackId)> + '_ {
+        self.by_input.get(&track).into_iter().flatten().copied()
+    }
+}

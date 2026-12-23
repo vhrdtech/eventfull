@@ -12,6 +12,7 @@ use eventfull_view::tape::TapeEnds;
 use eventfull_view::unrecorded::UnrecordedMark;
 
 use crate::frame::{Frame, PixelGrid};
+use crate::holes::Lean;
 use crate::theme::Theme;
 
 /// Between two lines of a band's hatch, left to right, in points: 4 points apart square to the lines.
@@ -42,7 +43,7 @@ pub(crate) fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &T
             continue;
         }
         painter.rect_filled(r, egui::CornerRadius::ZERO, c.stripe.gamma_multiply(HATCH_OPACITY));
-        hatch(&painter.with_clip_rect(r.intersect(painter.clip_rect())), r, lines);
+        hatch(&painter.with_clip_rect(r.intersect(painter.clip_rect())), r, Lean::Rising, lines);
         let (a, b) = match o {
             Orientation::Horizontal => ([r.left_top(), r.left_bottom()], [r.right_top(), r.right_bottom()]),
             Orientation::Vertical => ([r.left_top(), r.right_top()], [r.left_bottom(), r.right_bottom()]),
@@ -60,14 +61,17 @@ fn ends_at(tape: Option<&TapeEnds>, at: f64) -> bool {
     tape.is_some_and(|t| [t.start, t.end].into_iter().flatten().any(|end| (end - at).abs() < 0.5))
 }
 
-/// Lines rising to the right over `r`, [HATCH_STEP_PX] apart on a grid of screen points, so a band's hatch keeps its
-/// place as its edges move.
-fn hatch(painter: &Painter, r: Rect, stroke: Stroke) {
+/// Lines leaning `lean` over `r`, [HATCH_STEP_PX] apart on a grid of screen points, so a band's hatch keeps its place as
+/// its edges move.
+pub(crate) fn hatch(painter: &Painter, r: Rect, lean: Lean, stroke: Stroke) {
     let h = r.height();
-    let first = ((r.left() - h) / HATCH_STEP_PX).floor() * HATCH_STEP_PX;
-    let mut x = first;
+    let (from, to) = match lean {
+        Lean::Rising => (r.bottom(), r.top()),
+        Lean::Falling => (r.top(), r.bottom()),
+    };
+    let mut x = ((r.left() - h) / HATCH_STEP_PX).floor() * HATCH_STEP_PX;
     while x <= r.right() {
-        painter.line_segment([pos2(x, r.bottom()), pos2(x + h, r.top())], stroke);
+        painter.line_segment([pos2(x, from), pos2(x + h, to)], stroke);
         x += HATCH_STEP_PX;
     }
 }

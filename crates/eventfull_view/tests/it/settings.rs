@@ -28,7 +28,7 @@ struct Made {
 }
 
 /// A closed run of 4096 samples of two i16 channels, a sample a microsecond.
-fn write_stereo(store: &Store) -> (RunId, TrackId) {
+pub(crate) fn write_stereo(store: &Store) -> (RunId, TrackId) {
     let mut w = store.begin_run(&record("adc"), RunOptions::deterministic()).expect("a run");
     let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
     let def = TrackDefOwned {

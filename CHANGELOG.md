@@ -29,6 +29,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Gallery page "Inspector": a track's window opened on events, a series and spans (TL-345).
 - `amount::sample_rate`, `group_digits` and `type_tree::no_resolve` in `eventfull_view` are public (TL-345).
 - `Store::follow_definitions`: how many definitions the followed runs of a store open to read took (CORE-212).
+- `inspect::made_from::MadeFrom`: a track's chain of producers, their settings by name, and stale or lost inputs (TL-344).
+- `inspect::time::TimeFacts`: a track's clock, maps with their error, layers and holes (TL-346).
+- The inspector's Made from section: the chain as boxes that open their tracks, settings, inputs and results (TL-344).
+- The inspector's Time section: a strip per layer, gaps, clock maps; a click moves the cursor there (TL-346).
+- `SampleStore::analysed`: a sample track made by a real producer, with its settings and input (TL-344).
+- `Timeline::run_extent` and `TrackShape::of` are public (TL-346).
 
 ### Changed
 

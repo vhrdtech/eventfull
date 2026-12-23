@@ -1007,7 +1007,11 @@ impl Timeline {
     }
 
     /// The span run `run`'s items of `track` take, on the track's clock; None for a track without items.
-    pub(crate) fn run_extent(&self, run: RunId, track: TrackId) -> Result<Option<ClockSpan>, StoreError> {
+    ///
+    /// # Errors
+    ///
+    /// The run does not read.
+    pub fn run_extent(&self, run: RunId, track: TrackId) -> Result<Option<ClockSpan>, StoreError> {
         let at = self.run_at(run, track)?;
         Ok(at.clock.zip(at.extent()).map(|(clock, span)| ClockSpan { clock, span }))
     }

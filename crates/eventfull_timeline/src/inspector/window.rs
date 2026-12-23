@@ -177,6 +177,7 @@ impl Window {
             facts,
             run,
             colour: (shown.colour)(self.lane),
+            colour_of: shown.colour,
             described: self.described.reading(),
         };
 

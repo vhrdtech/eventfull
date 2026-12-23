@@ -2,15 +2,22 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
-use egui::{Color32, Ui};
+use egui::{Color32, Context, Ui};
 use eventfull_core::RunId;
 use eventfull_store::{Described, LaneTrack, Store, TrackFacts, Tracks};
+use eventfull_time::{ClockKey, Tick};
 use eventfull_view::inspect::section::Section;
 use ww_tape::TrackDefOwned;
 
 use super::read::Reading;
 use crate::theme::Theme;
+
+/// How often a section reads again a track being written; whole seconds.
+const STAMP_LIVE: Duration = Duration::from_secs(1);
+/// How long a value read stands while its window is drawn, whole seconds: reads of the lanes may find damage meanwhile.
+const STAMP: Duration = Duration::from_secs(5);
 
 /// One section of an inspector window: its line in the rail and its page.
 ///
@@ -40,10 +47,8 @@ pub(crate) struct SectionCx<'a> {
     /// The colours, fonts and sizes.
     pub(crate) theme: &'a Theme,
     /// The store the track is in.
-    #[expect(dead_code, reason = "a section to come reads it")]
     pub(crate) store: &'a Arc<Store>,
     /// Every track, for the names of others.
-    #[expect(dead_code, reason = "a section to come reads it")]
     pub(crate) tracks: &'a Arc<Tracks>,
     /// The track shown.
     pub(crate) lane: LaneTrack,
@@ -53,23 +58,47 @@ pub(crate) struct SectionCx<'a> {
     pub(crate) run: RunId,
     /// The track's colour, for its data alone.
     pub(crate) colour: Color32,
+    /// Any track's colour.
+    pub(crate) colour_of: &'a dyn Fn(LaneTrack) -> Color32,
     /// The definitions of [`Self::run`], read once by the window.
     pub(crate) described: Reading<'a, Arc<Described>>,
 }
 
 impl<'a> SectionCx<'a> {
+    /// What a value read over several runs is read for: the run shown, the catalogue, and how late it is. It changes
+    /// with the store, once a second while the run is written, and on a frame drawn later than [STAMP].
+    pub(crate) fn stamp(&self, ctx: &Context) -> Stamp {
+        let every = if self.facts.live { STAMP_LIVE } else { STAMP };
+        if self.facts.live {
+            ctx.request_repaint_after(every);
+        }
+        let since_start = Duration::try_from_secs_f64(ctx.input(|i| i.time)).unwrap_or_default();
+        let late = since_start.as_secs() / every.as_secs();
+        Stamp { run: self.run, tracks: self.tracks.version(), late }
+    }
+
     /// The track's definition, once read.
     pub(crate) fn def(&self) -> Option<&'a TrackDefOwned> {
         self.described.ready()?.track_by_id(self.lane.track)
     }
 }
 
+/// What a section's value was read for ([SectionCx::stamp]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    run: RunId,
+    /// The catalogue's version.
+    tracks: u64,
+    late: u64,
+}
+
 /// What a click in an inspector window asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InspectorAsk {
     /// A track's window at a section: its own window's other section, or another track's window.
-    #[expect(dead_code, reason = "a section to come asks for it")]
     Open(LaneTrack, Section),
     /// The track's lane in the timeline.
     Lane(LaneTrack),
+    /// The cursor at a tick of a clock.
+    At(ClockKey, Tick),
 }

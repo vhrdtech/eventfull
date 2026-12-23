@@ -6,9 +6,11 @@
 //! - [`read::Reader`] reads the store off the UI's thread. A section closed reads nothing.
 
 mod later;
+mod made_from;
 mod parts;
 mod read;
 mod section;
+mod time;
 mod type_section;
 mod window;
 
@@ -19,7 +21,10 @@ use eventfull_store::{LaneTrack, Store, Tracks};
 use eventfull_view::inspect::section::Section;
 
 use self::later::Later;
-use self::section::{InspectorAsk, InspectorSection};
+use self::made_from::MadeFromSection;
+pub(crate) use self::section::InspectorAsk;
+use self::section::InspectorSection;
+use self::time::TimeSection;
 use self::type_section::TypeSection;
 use self::window::Window;
 use crate::head::HeadState;
@@ -32,8 +37,8 @@ fn sections() -> [Box<dyn InspectorSection>; 6] {
         Box::new(Later(Section::Contents)),
         Box::new(TypeSection::default()),
         Box::new(Later(Section::Storage)),
-        Box::new(Later(Section::MadeFrom)),
-        Box::new(Later(Section::Time)),
+        Box::<MadeFromSection>::default(),
+        Box::<TimeSection>::default(),
     ]
 }
 
@@ -81,9 +86,9 @@ impl Inspector {
         self.windows.iter().find(|w| w.lane == lane)?.rect
     }
 
-    /// Draws every window, and closes those a person closed or whose track is gone. Gives the track whose lane was
-    /// asked for.
-    pub(crate) fn show(&mut self, ctx: &Context, shown: &Shown<'_>) -> Option<LaneTrack> {
+    /// Draws every window, and closes those a person closed or whose track is gone. Gives what a click asks of
+    /// the timeline: a lane or a time.
+    pub(crate) fn show(&mut self, ctx: &Context, shown: &Shown<'_>) -> Option<InspectorAsk> {
         // before the first catalogue every track is unknown
         if shown.tracks.version() == 0 {
             return None;
@@ -97,16 +102,16 @@ impl Inspector {
             asks.extend(ask);
             keep
         });
-        let mut lane = None;
+        let mut of_timeline = None;
         for ask in asks {
             match ask {
                 InspectorAsk::Open(track, section) => {
                     self.open(track, section);
                     ctx.request_repaint();
                 }
-                InspectorAsk::Lane(track) => lane = Some(track),
+                InspectorAsk::Lane(_) | InspectorAsk::At(..) => of_timeline = Some(ask),
             }
         }
-        lane
+        of_timeline
     }
 }

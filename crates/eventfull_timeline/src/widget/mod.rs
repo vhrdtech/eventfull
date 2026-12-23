@@ -1387,7 +1387,7 @@ impl Timeline {
         let resized = self.heads.edges(ui, (rect.min, &a, &mut self.scroll), layout);
         let (resized, view_resized) = heads::Resized::split(resized);
         self.keep_scroll(&a);
-        self.inspector_frame(ui.ctx(), theme, &a);
+        self.inspector_frame(ui.ctx(), (theme, &a), view);
         self.scroll_by += self.hidden.frame(ui, (theme, &self.colours), (rect.min, &a), layout);
         let opened = match picked {
             Some(sources::SourcesPick::Project(p)) => Some(p),

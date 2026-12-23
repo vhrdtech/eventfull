@@ -33,7 +33,7 @@ fn to_come(section: Section) -> &'static str {
         Section::Contents => "To come: the values along time, and how each field spreads.",
         Section::Type => "To come: the type of the items, and its definition as the file keeps it.",
         Section::Storage => "To come: the chunks in the file, and the bytes of each column.",
-        Section::MadeFrom => "To come: the producer with its settings, the inputs, and the tracks made from this one.",
-        Section::Time => "To come: the clock, the stretches covered, and the holes between them.",
+        // these have their pages
+        Section::MadeFrom | Section::Time => "",
     }
 }
