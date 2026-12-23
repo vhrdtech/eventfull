@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_project_cli"
-description = "eventfull-project: whether a project file's state holds every call its entries make, from the command line"
+description = "eventfull-project: what a project file or tape holds, why a result is stale, and an MCP server for agents"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -18,7 +18,15 @@ path = "src/main.rs"
 clap = { workspace = true }
 eventfull_core = { workspace = true }
 eventfull_export = { workspace = true }
+eventfull_project_args = { workspace = true }
+eventfull_query = { workspace = true }
+eventfull_query_mcp = { workspace = true }
 eventfull_store = { workspace = true }
+# Commands register themselves, so that help, run and completion have one list
+inventory = { workspace = true }
+serde_json = { workspace = true }
+# Runs the MCP server on stdin and stdout
+tokio = { workspace = true, features = ["io-std", "rt"] }
 vc_build = { workspace = true }
 vc_complete = { workspace = true }
 vc_ui = { workspace = true }
@@ -27,6 +35,7 @@ vc_ui = { workspace = true }
 vc_build = { workspace = true }
 
 [dev-dependencies]
+eventfull_samples = { workspace = true }
 eventfull_time = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 tempfile = { workspace = true }

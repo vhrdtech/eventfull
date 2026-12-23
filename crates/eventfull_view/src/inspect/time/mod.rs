@@ -17,7 +17,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Tick, TickSpan};
 use exact_units::Fraction;
 use exact_units::format::{Decimals, Field, Held, Value};
 
-pub use maps::{MAPS_MAX, MapFacts};
+pub use maps::{MAPS_MAX, MapFacts, Maps};
 pub use strips::{HOLE_ROWS_MAX, HoleCount, HoleRow, STRIP_MARKS_MAX, STRIPS_MAX, Strip, StripMark};
 
 use crate::digits::group_digits;
@@ -49,7 +49,8 @@ pub struct ClockFacts {
 }
 
 impl ClockFacts {
-    fn of(clock: &Clock) -> Self {
+    /// The facts of `clock`.
+    pub fn of(clock: &Clock) -> Self {
         let tick = duration_on(clock, 1).to_string();
         let resolution = duration_of_resolution(clock);
         Self {
@@ -120,7 +121,7 @@ impl TimeFacts {
         let described = store.described(facts.run).ok();
         let kind = described.as_ref().and_then(|d| Some(&d.track_by_id(lane.track)?.kind));
         let layers = strips::read(store, (&timeline, &track), (clock, kind))?;
-        let maps = maps::read(tracks.clock_graph(), &clocks, clock, layers.span);
+        let maps = Maps::read(tracks.clock_graph(), &clocks, clock, layers.span);
         Ok(Self {
             clock: ClockFacts::of(clock),
             covers: layers.span.map_or_else(|| "nothing".to_owned(), |s| span_text(clock, s)),
@@ -194,11 +195,12 @@ impl TimeFacts {
 }
 
 /// The clocks a project's shown runs define, by key.
-struct Clocks(BTreeMap<ClockKey, Clock>);
+#[derive(Debug, Clone)]
+pub struct Clocks(BTreeMap<ClockKey, Clock>);
 
 impl Clocks {
     /// Those of `layers`, then of every run a track of `tracks` is shown from.
-    fn of(store: &Store, tracks: &Tracks, layers: impl Iterator<Item = RunId>) -> Self {
+    pub fn of(store: &Store, tracks: &Tracks, layers: impl Iterator<Item = RunId>) -> Self {
         let mut runs: Vec<RunId> = layers.collect();
         for facts in tracks.facts() {
             if !runs.contains(&facts.run) {
@@ -216,11 +218,18 @@ impl Clocks {
         Self(clocks)
     }
 
-    fn get(&self, key: ClockKey) -> Option<&Clock> {
+    /// The clock of `key`; None where no run defines it.
+    pub fn get(&self, key: ClockKey) -> Option<&Clock> {
         self.0.get(&key)
     }
 
-    fn name(&self, key: ClockKey) -> String {
+    /// Every clock, by key.
+    pub fn iter(&self) -> impl Iterator<Item = &Clock> {
+        self.0.values()
+    }
+
+    /// What the clock of `key` is called: its key in hex where nothing names it.
+    pub fn name(&self, key: ClockKey) -> String {
         clock_name(key, self.get(key))
     }
 }
@@ -259,7 +268,7 @@ fn duration_of_resolution(clock: &Clock) -> String {
 }
 
 /// `span` on `clock`: its start and end, or the one end it has.
-pub(in crate::inspect) fn span_text(clock: &Clock, span: TickSpan) -> String {
+pub fn span_text(clock: &Clock, span: TickSpan) -> String {
     let at = |t: Tick| clock_time(clock, t, None);
     match (span.start().0, span.end().0) {
         (i64::MIN, i64::MAX) => "the whole track".to_owned(),

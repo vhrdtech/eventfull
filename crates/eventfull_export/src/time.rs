@@ -47,9 +47,9 @@ fn decimals(clock: &Clock) -> u32 {
     d
 }
 
-/// `tick` of `clock` in seconds from its tick 0, to [decimals], trailing zeros dropped: [parse_seconds] reads the
+/// `tick` of `clock` in seconds from its tick 0, to the fewest decimals that tell its ticks apart, trailing zeros dropped: [parse_seconds] reads the
 /// same tick back.
-pub(crate) fn seconds(clock: &Clock, tick: Tick) -> String {
+pub fn seconds(clock: &Clock, tick: Tick) -> String {
     let (num, den) = rate(clock);
     let d = decimals(clock);
     let scale = 10_i128.pow(d);
@@ -67,7 +67,7 @@ pub(crate) fn seconds(clock: &Clock, tick: Tick) -> String {
 
 /// The tick of `clock` nearest to `text` seconds; none for text that is no decimal number, or a time past the clock's
 /// ticks.
-pub(crate) fn parse_seconds(clock: &Clock, text: &str) -> Option<Tick> {
+pub fn parse_seconds(clock: &Clock, text: &str) -> Option<Tick> {
     if text.len() > SECONDS_CHARS_MAX {
         return None;
     }

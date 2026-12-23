@@ -34,6 +34,9 @@ eventfull_field = { path = "crates/eventfull_field" }
 eventfull_filter = { path = "crates/eventfull_filter" }
 eventfull_follow = { path = "crates/eventfull_follow" }
 eventfull_histogram = { path = "crates/eventfull_histogram" }
+eventfull_query = { path = "crates/eventfull_query" }
+eventfull_project_args = { path = "crates/eventfull_project_args" }
+eventfull_query_mcp = { path = "crates/eventfull_query_mcp" }
 eventfull_rate = { path = "crates/eventfull_rate" }
 eventfull_spectrogram = { path = "crates/eventfull_spectrogram" }
 eventfull_ffmpeg = { path = "crates/eventfull_ffmpeg" }
@@ -167,6 +170,8 @@ libc = { version = "0.2", default-features = false }
 futures-core = { version = "0.3", default-features = false, features = ["std"] }
 futures-lite = { version = "2", default-features = false, features = ["std"] }
 # eventfull_async's tests: one real runtime beside the hand-polled tests
+# Agents' protocol, in eventfull_query_mcp only: the server over any byte stream, and the client its tests ask with
+rmcp = { version = "3.11", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
 # The spectrogram's fast engine (eventfull_spectrogram): pure Rust, SIMD on x86_64 (SSE, AVX) and aarch64 (NEON);

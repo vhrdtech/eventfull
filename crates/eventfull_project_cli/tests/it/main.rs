@@ -1,4 +1,7 @@
 //! eventfull-project's tests: the binary run as a person runs it, on projects made here.
+#![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
+
+mod asks;
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};

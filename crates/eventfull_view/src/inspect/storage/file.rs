@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
@@ -180,6 +181,15 @@ pub enum SummaryLevel {
     Overview(u8),
     /// Level `l` of the samples or time steps joined along time.
     Along(u8),
+}
+
+impl fmt::Display for SummaryLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Overview(l) => write!(f, "overview {l}"),
+            Self::Along(l) => write!(f, "summary {l}"),
+        }
+    }
 }
 
 /// A block of a summary level, or neighbours joined past [`LEVEL_BLOCKS_MAX`].

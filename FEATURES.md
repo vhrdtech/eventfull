@@ -52,6 +52,10 @@ checked against the code on 3 Dec 2026.
 | `eventfull_locations` | Storage locations of an app's projects over several drives: markers, online state, free space, the new-projects target, discovery at mount points, a finder by project id. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
+| `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
+| `eventfull_query_mcp` | Those questions as MCP tools for agents, over any byte stream: replies of a bounded size, texts of a file marked as data. |
+| `eventfull_project_args` | The command line of `eventfull-project`, a type per command with the question it asks, live completion. |
+| `eventfull_project_cli` | Binary `eventfull-project`: the questions from a terminal as tables or JSON, `check`, and the MCP server (not published). |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_samples` | Seeded sample runs written to a store, cached once per process, for tests, the gallery and benches. |
 | `eventfull_sample_decoders` | Decoders of the samples' tracks: CAN frames as labels, colour categories and packets; generated video as a frame source. |
@@ -4846,6 +4850,22 @@ the same name was dropped (see below).
   - A byte stream as text in time order across sources, no row cap, each character jumping to its event.
 - 💡 **TBL-6 field-drag**
   - Drag a decoded field onto a table, a plot, the track list or the filter box; a path names it. Needs CORE-59.
+
+## Questions (`QRY`)
+
+- ✅ **QRY-1 project-questions**
+  - One crate answers questions over a project file, a single tape or an open store: summary, tracks, one track, its type,
+    runs, one run, made-from with the reason a result is stale, layers, clocks, storage, items, stats, check.
+    `eventfull-project` prints the answers as tables or `--json`; `eventfull-project mcp PATH...` serves them to agents.
+  - It only reads: no lock, no byte changed, also while another program writes. Reads, lists and texts are bounded; a cut
+    list gives a cursor. An agent reaches only the paths named at the start, and texts of a file are marked as data.
+  - Where: `eventfull_query/src/`, `eventfull_query_mcp/src/`, `eventfull_project_args/src/`, `eventfull_project_cli/src/`.
+  - Tested: `eventfull_query/tests/it/`, `eventfull_query_mcp/tests/it/`, `eventfull_project_cli/tests/it/asks.rs`.
+- 📋 **QRY-2 range-analysis**
+  - Questions over a range: least, most and mean per bucket, RMS, deviation and histograms, event rates, intervals and
+    durations, a spectrum with its peaks, a search by value, edge or text, two ranges or tracks compared.
+  - Each reads and replies within a limit and says where it cut. The work is `eventfull_dsp`'s, `eventfull_histogram`'s,
+    `eventfull_rate`'s and `eventfull_bursts`'.
 
 ## Storage locations (`LOC`)
 

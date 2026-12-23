@@ -1,0 +1,29 @@
+[package]
+name = "eventfull_query_mcp"
+description = "eventfull_query's questions as MCP tools over any byte stream, for agents"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_query = { workspace = true }
+# The protocol as a server, over any byte stream a host gives it (stdio, a socket)
+rmcp = { workspace = true, features = ["server", "transport-async-rw"] }
+serde_json = { workspace = true }
+# Answers read files: each runs on a thread that may block
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[dev-dependencies]
+eventfull_samples = { workspace = true }
+# The tests ask as an agent's client does, over an in-memory pipe
+rmcp = { workspace = true, features = ["client", "transport-async-rw"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros"] }
+
+[lints]
+workspace = true

@@ -92,7 +92,8 @@ pub struct Maker {
 }
 
 impl Maker {
-    fn of(run: RunId, record: &RunRecordOwned) -> Self {
+    /// Who wrote `run`, by its `record`.
+    pub fn of(run: RunId, record: &RunRecordOwned) -> Self {
         let p = &record.producer;
         let v = &p.version.version;
         Self {

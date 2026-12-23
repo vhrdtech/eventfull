@@ -49,7 +49,7 @@ pub struct SettingRow {
 
 impl Settings {
     /// The settings of `record`, by the types in `described`.
-    pub(super) fn read(record: &RunRecordOwned, described: &Described, decoders: &Decoders) -> Self {
+    pub fn read(record: &RunRecordOwned, described: &Described, decoders: &Decoders) -> Self {
         let Some(settings) = &record.settings else { return Self::None };
         let ty = &settings.ty;
         let name = type_name(ty);

@@ -27,7 +27,7 @@ use file::FileFold;
 pub use file::{
     FILE_CELLS_MAX, FILE_CHUNKS_MAX, FileChunk, FilePicture, FileUse, LEVEL_BLOCKS_MAX, LevelBlock, LevelStrip, Owner, SummaryLevel, Taken,
 };
-pub use pack::{OwnerRow, PackRow, Part};
+pub use pack::{OwnerRow, PackRow, Part, codec_name};
 pub use time::{OpenItems, TILE_MAP_COLUMNS, TILE_MAP_ROWS_MAX, TileMap, TimeBox, TimeStrip};
 
 /// Strips of runs shown before the older ones are asked for.
