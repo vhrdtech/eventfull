@@ -678,8 +678,8 @@ fn page(sample: SampleStore, (track, section): (TrackId, Section), ready: &str) 
     settle(&mut h, 8);
     inspect(&mut h, track, section);
     until_label(&mut h, ready);
-    // the rail is drawn before the page, so it has what the page read a frame later
-    h.step();
+    // the head and the rail have reads of their own
+    until_read(&mut h);
     h
 }
 
@@ -849,6 +849,7 @@ fn origin_picture(sample: SampleStore, (track, section): (TrackId, Section), (re
     settle(&mut h, 8);
     inspect(&mut h, track, section);
     until_label(&mut h, ready);
+    until_read(&mut h);
     h.run_steps(3);
     let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
     h.snapshot_options(format!("inspector_{picture}"), &options);
