@@ -391,3 +391,73 @@ fn a_grids_explain_adds_up_to_its_blocks() {
         assert_eq!(part.groups[0].ordinals, (64, 128), "{b:?}: the chunks reaching in, whole");
     }
 }
+
+/// What reads found of a grid's blocks is in the explain of any reader of its run: read ones are on disk, and a block of
+/// the cells, of an overview or of a summary that does not read has a stretch naming its place. Its file made good again, the
+/// block still answers damage, as a chunk's does (CORE-214).
+#[test]
+fn a_grids_explain_names_the_blocks_reads_found_damaged() {
+    use std::os::unix::fs::FileExt;
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let def = grid_of_two_axes();
+    let id = eventfull_store::describe::track_def_id(&def);
+    let mut w = common::W::new(
+        store
+            .begin_run(&common::run_record(98), eventfull_store::RunOptions::deterministic())
+            .expect("begin"),
+    );
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    drop(w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid"));
+    push_steps(&mut w, 256);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("close");
+
+    // another reader, its index made before the damage: the piece has none stored yet, so one made later ends there
+    let other = store.read_run(run).expect("open");
+    let explained = || other.chain_of(id).explain_grid(id, 0..256, 1).expect("an explain");
+    let before = explained();
+    assert_eq!((before.unread, before.damaged), (before.total, 0), "nothing read them yet");
+    let r = store.read_run(run).expect("open");
+    let chain = r.chain_of(id);
+    let index = chain.grid_index(id).expect("its index");
+    let bad = *index
+        .cell_chunks()
+        .map(|(_, c)| c)
+        .find(|c| c.first_item == 64)
+        .expect("a chunk of the second steps");
+    let boxed: Vec<_> = index.shape().axes.iter().map(|a| 0..a.extent.0).collect();
+    let read = |level| {
+        let all = i64::MIN..i64::MAX;
+        chain.grid_cells::<f32>(&index, all, &boxed, level, |_| ()).expect("cells").unread
+    };
+    let source = chain.pieces().get(bad.piece).expect("its piece").source;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&chain.sources().paths()[source])
+        .expect("its file");
+    let at = bad.offset + u64::from(bad.len) / 2;
+    let mut byte = [0];
+    file.read_exact_at(&mut byte, at).expect("a byte");
+    file.write_all_at(&[byte[0] ^ 0x20], at).expect("damaged");
+
+    assert_eq!(read(0), 1, "read around it");
+    for case in ["found", "made good again"] {
+        let e = explained();
+        assert_eq!((e.unread, e.damaged, e.states.damaged), (0, 1, 1), "{case}");
+        assert_eq!(e.states.disk as usize, e.total - 1, "{case}: the others read well");
+        let [s] = e.stretches.as_slice() else {
+            panic!("{case}: one stretch: {:?}", e.stretches)
+        };
+        assert_eq!((s.kind, s.ordinals.clone()), (StretchKind::Damaged, 64..128), "{case}");
+        assert_eq!(
+            s.place.map(|d| (d.offset, d.len)),
+            Some((bad.offset, u64::from(bad.len))),
+            "{case}: the chunk itself"
+        );
+        file.write_all_at(&byte, at).expect("made good");
+        assert_eq!(read(0), 1, "{case}: every read answers the same");
+    }
+    assert_eq!(read(1), 0, "the overview's chunks are judged apart");
+}

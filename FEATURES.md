@@ -1231,8 +1231,10 @@ checked against the code on 3 Dec 2026.
     entry per run a grid is shown from, with its chunks.
   - Where: `eventfull_store/src/read/bytes.rs`, `read/grid/mod.rs` (`GridBytes`), `read/grid/explain.rs`;
     `eventfull_timeline/src/widget/reads.rs` (`run_figures`).
-  - Tested: `eventfull_store/tests/it/bytes.rs` (one and two axes, a rerun, live); unit tests in `reads.rs`.
-  - Open: grid reads keep no verdict, so the explain gives a file's chunks as unread.
+  - A grid read keeps what it found of each block, per tile, as its verdict: a bad block stays bad for every reader. The
+    explain gives a chunk's state by it and the steps under damaged blocks, an overview's and a summary's too.
+  - Tested: `eventfull_store/tests/it/bytes.rs` (one and two axes, a rerun, live, damage found by a read); unit tests in
+    `reads.rs`, `verdicts.rs` and `read/grid/explain.rs`.
 - ✅ **CORE-215 kept-timeline**
   - A store keeps every track's layers, and the tracks built of closed runs alone, until its project, a memory-only track
     or an unsaved run changes. A track with a run still written is built for each timeline.
@@ -3695,8 +3697,8 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-346 track-time**
   - When a track's data is and by which clock, for the inspector (TL-328): the clock's origin and rate, its maps to
     other clocks with error, drift and source, a strip per layer with the newest on top, and every hole by its kind.
-  - No data is read for it, so damage shows once a read found it. Marks, rows, layers and maps have limits, and what
-    was left out is said.
+  - No data is read for it, so damage shows once a read found it, a grid's once for all blocks over the same time.
+    Marks, rows, layers and maps have limits, and what was left out is said.
   - Its page draws the strips over one axis, holes as the lanes draw them. A click on a strip or a hole's row moves
     the cursor there, through the map between the clocks.
   - Where: `eventfull_view/src/inspect/time/`, `eventfull_timeline/src/inspector/time.rs`. Tested:

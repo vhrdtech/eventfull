@@ -100,6 +100,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- The inspector's Time page and Overview show where a grid is damaged, once a read found it (CORE-214, TL-346).
+- `explain_grid` tells a grid's read, unread and damaged chunks apart; it gave a file's as unread (CORE-214).
 - `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
 - The overview strip shows how a window past the project's ends and the project lie to each other (TL-21).
 - The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).
