@@ -1,0 +1,139 @@
+// eventfull_spectrogram 0.131.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: 4c90ca349762928271aeb05e714f0204c2f6380732fe6976c53b6bcdfcdc3a70
+(magic: 2837124336, ww_self_version: (major: 0, minor: 17, patch: 0), root: (docs: [
+    "The spectrogram producer: the power spectra of a real or complex series track over time, written as a grid track",
+    "with one fixed axis, frequency in hertz (ww_tape\'s grids), that a heat-map lane draws.",
+    "",
+    "- [Settings]: FFT size, window, overlap, the time step, the tiles of bins, the engine, the cells\' [Precision] and",
+    "  the space overviews. A rerun with other settings is a new run, its record naming them and the input read.",
+    "- [Engine]: the arithmetic of whole time steps over contiguous samples, no store; [ExactEngine] the one with the",
+    "  same bits everywhere ([eventfull_dsp::ShortTime]), [RustFftEngine] the faster one with SIMD, picked by",
+    "  [Settings::engine] ([EngineKind]).",
+    "- [Stepper]: keeps the samples as they come and hands its engine the time steps they make.",
+    "- [Threads]: what an engine computes its batches on, kept from batch to batch: a pool of its own or a",
+    "  [ThreadSource] the application shares.",
+    "- [Producer]: reads an input as its caller\'s reader holds it, live up to its writer\'s newest samples or after the",
+    "  recording, and writes the result\'s run; it lags or backfills, never holding up the recording.",
+    "",
+    "A cell is a time step\'s power in one bin: a mean square at full scale 1 (an integer sample over its type\'s",
+    "largest magnitude), so a full-scale sine reads 1/2 summed over its bins. [Precision::Power] keeps it as an f32;",
+    "the level forms keep its level in dB as an i16 in steps of 0.01, 0.1 or 1 dB, some 2 to 4 times smaller.",
+    "The grid\'s summaries hold each tile\'s minimum, maximum and mean over time: zoomed out in time, the maximum is the",
+    "max-hold, and of a power grid the mean is the averaged power, a band\'s power the mean of a tile times its bins. Of",
+    "a level grid the mean is the mean level, below the averaged power\'s level by up to 2.5 dB on noise.",
+], crate_idx: 0, trait_name: "eventfull_spectrogram", items: [], compact_id: None, meta: None), types: [
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The engine computing a spectrogram\'s time steps, as a run\'s settings record it: another engine is another run.",
+    ], ident: "EngineKind", generics: [], variants: [
+        (docs: [
+            "[crate::ExactEngine]: the same bits on every platform.",
+        ], ident: "Exact", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "[crate::RustFftEngine]: rustfft\'s transforms, SIMD on x86_64 and aarch64; bits that depend on the CPU.",
+        ], ident: "RustFft", fields: Unit, discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How a spectrogram\'s cells hold their power, as a run\'s settings record it: another precision is another run.",
+        "",
+        "A level form holds `10·log10` of the power as an i16 in steps of its own, rounded to the nearest step, so a cell",
+        "is off its power\'s level by at most half a step. A level below the i16\'s range, zero power and NaN take its",
+        "lowest value; one above it its highest.",
+    ], ident: "Precision", generics: [], variants: [
+        (docs: [
+            "f32 linear power, as the engine computes it: about 3.5 bytes a cell on noise-like sound.",
+        ], ident: "Power", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Levels in steps of 0.01 dB, -327.68 to 327.67 dB: about 1.7 bytes a cell on noise-like sound.",
+        ], ident: "CentiDecibels", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Levels in steps of 0.1 dB, -3276.8 to 3276.7 dB: about 1.3 bytes a cell on noise-like sound. The default.",
+        ], ident: "DeciDecibels", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "Levels in steps of 1 dB: about 0.9 bytes a cell on noise-like sound.",
+        ], ident: "Decibels", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The settings of one spectrogram result: a rerun with other settings is another run.",
+        "",
+        "Time step `s` of the result reads the input\'s samples from `s * step` on (counted from the start of their",
+        "stretch): [Self::frames] frames of `fft` samples, each [Self::hop] after the one before, windowed, transformed and",
+        "their powers averaged per bin. With `step` under `fft`, one frame a step and the steps overlap by `fft - step`",
+        "(an STFT, [Self::stft]); with `step` over `fft`, the frames of a step overlap by `overlap` (Welch\'s average).",
+    ], ident: "Settings", generics: [], fields: Named([
+        (ident: Some("fft"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Points of the FFT, a power of two from 2 to [FFT_MAX]: the bins of a complex input; `fft / 2 + 1` of a real one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("window"), default: None, since: None, ty: OutOfLine(type_idx: 3), docs: [
+            "The window of each frame.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("step"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Input samples a time step of the result moves on.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("overlap"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Samples two frames of one time step share, under `fft`; unused with one frame a step.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("tile_bins"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Bins a tile of the grid holds along frequency: the heat map reads a band of tiles.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("channel"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The input\'s channel read, from 0.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("engine"), default: Some(Bool(false)), since: None, ty: OutOfLine(type_idx: 0), docs: [
+            "The engine computing the time steps.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("precision"), default: Some(Bool(false)), since: None, ty: OutOfLine(type_idx: 1), docs: [
+            "How the cells hold their power. A record without it is of [Precision::Power].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("overviews"), default: Some(Bool(false)), since: None, ty: Bool, docs: [
+            "The grid keeps space overviews along frequency, each level halving the bins: a lane narrower than the bins",
+            "reads fewer cells, for three values a cell on each level, about three times the cells\' own bytes. A record",
+            "without it keeps them.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("instance"), default: Some(Bool(false)), since: None, ty: NumericAny(Base(U32)), docs: [
+            "Which of several spectrograms of one input this is: 0 the first, any other number a grid track of its own",
+            "beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)). A record without it is of 0.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("span"), default: Some(Bool(false)), since: None, ty: Option(some_ty: OutOfLine(type_idx: 4)), docs: [
+            "The stretch of the input read, on its clock: only samples whose ticks lie in it. None: all of it. A record",
+            "without it read all of it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The window a frame is weighed by, as a run\'s settings record it.",
+    ], ident: "WindowKind", generics: [], variants: [
+        (docs: [
+            "Every coefficient 1.",
+        ], ident: "Rectangular", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Hann: sidelobes at -31 dB.",
+        ], ident: "Hann", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Four-term Blackman-Harris: sidelobes under -92 dB.",
+        ], ident: "BlackmanHarris", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "TickSpan", signature: [
+        195,
+        70,
+        21,
+        105,
+        205,
+        14,
+        81,
+        71,
+        44,
+        237,
+        164,
+        61,
+        15,
+        210,
+        65,
+        231,
+    ]),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_spectrogram", version: (major: 0, minor: 131, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_time", version: (major: 0, minor: 131, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+    Some((line: 1, revision: 1)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)
