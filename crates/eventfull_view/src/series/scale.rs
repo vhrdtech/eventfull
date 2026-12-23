@@ -833,7 +833,7 @@ impl Round {
     pub(crate) fn exact(self) -> Value {
         Fraction::pow10(self.exp10)
             .checked_mul_int(i128::from(self.mantissa))
-            .map_or(Value::Float(self.value()), Value::Exact)
+            .map_or_else(|| Value::from(self.value()), Value::Exact)
     }
 }
 
