@@ -5,6 +5,7 @@
 
 use eventfull_time::{Clock, TickSpan};
 
+use super::text::apart;
 use super::{Mark, Tone};
 use crate::amount::item_rate;
 use crate::decode::{Group, GroupKind};
@@ -180,14 +181,7 @@ fn fields(group: &Group, clock: &Clock) -> Vec<GroupField> {
             },
         ];
     }
-    let length = |ticks: i128| {
-        let text = duration_on(clock, ticks).brief().to_string();
-        // a length of two units keeps its first in the value: "3 min 20" and "s"
-        match text.rsplit_once(' ') {
-            Some((value, unit)) => (value.to_owned(), unit.to_owned()),
-            None => (text, String::new()),
-        }
-    };
+    let length = |ticks: i128| apart(duration_on(clock, ticks).brief().to_string());
     let field = |name, bounded: Option<&str>, ticks: i128| {
         let (value, unit) = length(ticks);
         GroupField {

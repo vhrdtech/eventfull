@@ -22,6 +22,7 @@ pub mod kept;
 pub mod lane_view;
 pub mod overlay;
 pub mod packets;
+mod pair_card;
 pub mod phosphor;
 pub mod pictures;
 pub mod ruler;

@@ -22,7 +22,7 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::Orientation;
 use eventfull_view::arrange::Area;
-use eventfull_view::card::{CardClock, GroupCard};
+use eventfull_view::card::{CardClock, GroupCard, PairCard, PairTime};
 use eventfull_view::card_place::{CardAsk, Held, Near, place};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::Tooltip;
@@ -34,6 +34,7 @@ use egui::{Align, Align2, Id, Order, Pos2, Rect, Vec2, pos2};
 use crate::card::{self, ItemsCard};
 use crate::theme::Theme;
 use crate::widget::list::ItemsSubject;
+use crate::widget::pair::PairOver;
 
 /// What is under the pointer this frame.
 pub(crate) enum Under<'a, 'v> {
@@ -49,6 +50,8 @@ pub(crate) enum Under<'a, 'v> {
     View(&'a str, &'a crate::lane_view::ViewHit),
     /// A hole of a lane (TL-230).
     Hole(&'a HoleHit),
+    /// What the host holds the item or the values against.
+    Pair(&'a PairOver),
 }
 
 /// A hole under the pointer: what its card says, its ticks on its track's clock.
@@ -73,6 +76,7 @@ impl Under<'_, '_> {
             Self::Values(track, ..) => Some(Subject::Values(*track)),
             Self::View(id, hit) => Some(Subject::View((*id).to_owned(), hit.title.clone())),
             Self::Hole(hit) => Some(Subject::Hole(hit.track, hit.card.title, hit.card.time)),
+            Self::Pair(p) => Some(Subject::Pair(p.lane, p.item)),
         }
     }
 }
@@ -140,6 +144,8 @@ enum Subject {
     View(String, String),
     /// A lane's hole: its title and its ticks.
     Hole(LaneTrack, &'static str, Option<TickSpan>),
+    /// An item of a lane, or the lane's values, held against another.
+    Pair(LaneTrack, Option<u64>),
 }
 
 /// The items of [ItemsCard], kept while the card is up.
@@ -171,6 +177,7 @@ enum Content {
         lines: Vec<String>,
     },
     Hole(Box<HoleHit>),
+    Pair(Box<PairCard>),
 }
 
 /// The card under the pointer, kept between frames.
@@ -289,6 +296,11 @@ impl HoverPopup {
 
     /// Whether the item or the group the card is about is in `visible`.
     fn item_in(&self, visible: TickSpan) -> bool {
+        if let Content::Pair(p) = &self.content
+            && let PairTime::Item(t) = p.time
+        {
+            return t.start() < visible.end() && t.end() >= visible.start();
+        }
         let Content::Items(it) = &self.content else { return false };
         if let Some(span) = it.group.as_ref().and_then(|g| g.time) {
             return span.start() < visible.end() && span.end() >= visible.start();
@@ -304,7 +316,7 @@ impl HoverPopup {
     /// content as it is.
     fn take(&mut self, under: Under<'_, '_>, pointer: Pos2) -> bool {
         let subject = under.subject();
-        let follows = matches!(under, Under::Values(..));
+        let follows = matches!(under, Under::Values(..) | Under::Pair(PairOver { item: None, .. }));
         if let Some(subject) = subject
             && (self.take_subject(subject) || follows)
         {
@@ -323,6 +335,11 @@ impl HoverPopup {
             Under::Hole(hit) => {
                 if !matches!(&self.content, Content::Hole(kept) if **kept == *hit) {
                     self.content = Content::Hole(Box::new(hit.clone()));
+                }
+            }
+            Under::Pair(p) => {
+                if !matches!(&self.content, Content::Pair(kept) if **kept == p.card) {
+                    self.content = Content::Pair(Box::new(p.card.clone()));
                 }
             }
         }
@@ -505,5 +522,6 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
             let colour = hit.colour.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
             card::no_data(ui, theme, &hit.card, (on, colour));
         }
+        Content::Pair(p) => card::pair(ui, theme, p, CardClock { clock, point }),
     }
 }

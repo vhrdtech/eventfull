@@ -8,13 +8,18 @@
 //! A [QuickCard] is what a tooltip over one item says at a glance (TL-55): at most [CARD_LINES_MAX] short lines in one
 //! order, a line without content left out. [QuickCard::lines] reads them out, a [CardClock] writes their times.
 //! A [GroupCard] is what one over a group of items says: how many of each kind, or how far apart and how strong.
+//! A [PairCard] is what one says of two things held against each other: a value and the one expected, two runs.
 
 mod group;
+mod pair;
 mod text;
 
 use eventfull_time::{Tick, TickSpan};
 
+use crate::colour::LaneColour;
+
 pub use group::{GROUP_KINDS_MAX, GroupCard, GroupField, KindRow};
+pub use pair::{Answered, ComparedRun, ComparedRuns, Judged, PairCard, PairRow, PairTime};
 pub use text::{CardClock, Distance, WhenText};
 
 /// What a row shows beside its value.
@@ -25,6 +30,8 @@ pub enum Mark {
     None,
     /// A swatch of colour category `n` (TL-40), the value in its colour: a frame type, a message.
     Category(u8),
+    /// A swatch of a lane's colour, the value in that colour: a signal, a run.
+    Lane(LaneColour),
     /// A bar filled to `fill_permille` thousandths of its length: a size against [size_fill_permille]'s scale.
     Bar {
         /// How much of the bar is filled, 0 to 1000.

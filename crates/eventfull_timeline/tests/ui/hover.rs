@@ -13,8 +13,10 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Motion;
-use eventfull_timeline::widget::{AroundLayout, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{AroundLayout, PairOver, Timeline, TimelineOptions};
+use eventfull_view::card::{Answered, Judged, Mark, PairCard, Tone};
 use eventfull_view::card_place::{CARD_COLUMN_GAP_PX, CARD_GAP_PX};
+use eventfull_view::colour::LaneColour;
 use eventfull_view::group_digits;
 use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
@@ -780,4 +782,70 @@ fn a_damaged_chunk_is_a_hole_and_the_lane_goes_on() {
     open_at(&mut h, at);
     assert!(h.query_by_label("Damaged").is_some(), "the hole's title");
     assert_eq!(h.query_all_by_label_contains("of its data do not read.").count(), 1, "why");
+}
+
+/// T25: the card a host gives for a lane's values shows in place of the lane's own, and only over that lane.
+#[test]
+fn a_host_s_card_stands_for_a_lane_s_values() {
+    let (mut h, phase, next) = neighbours();
+    let card = PairCard::judged(&Judged {
+        title: "v.out",
+        at: Tick(0),
+        measured: (4.71, LaneColour::palette(0)),
+        expected: (5.0, LaneColour::palette(1)),
+        limit: Some(0.2),
+        unit: "V".into(),
+        digits: 3,
+    });
+    let over = PairOver { lane: LaneTrack::of(phase), item: None, reaches: None, card };
+    h.state_mut().timeline.as_mut().expect("timeline").set_pair_card(Some(over));
+    let at = in_lane(&h, phase, 0.4);
+    size_at(&mut h, at);
+    assert!(h.query_by_label("outside").is_some(), "the host's card over its lane");
+    let at = in_lane(&h, next, 0.4);
+    size_at(&mut h, at);
+    let own = values_on(&mut h, next);
+    assert!(h.query_by_label("outside").is_none(), "not over another lane");
+    assert!(own.iter().all(|v| h.query_by_label(v).is_some()), "which shows its own values: {own:?}");
+}
+
+/// T25: the card of an item linked to one of another lane shows in place of the item's own, off both lanes; without it the
+/// item's own is back.
+#[test]
+fn a_linked_item_s_card_lies_off_both_lanes() {
+    let (mut h, phase, _) = neighbours();
+    let errors = h.state().sample.tracks[1];
+    let ((a, b), item) = marks(&h, errors)
+        .into_iter()
+        .find(|((a, _), o)| *a > 20.0 && o.end - o.start == 1)
+        .expect("an item alone");
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let card = PairCard::answered(
+        &Answered {
+            title: "read 12",
+            outcome: Some(("ok", Tone::Plain)),
+            time: TickSpan::instant(Tick(1_000_000)),
+            link: "answered by",
+            other: ("ok 12", Mark::Category(2)),
+            other_at: Tick(2_310_000),
+        },
+        &clock,
+    );
+    let over = PairOver {
+        lane: LaneTrack::of(errors),
+        item: Some(item.start),
+        reaches: Some(LaneTrack::of(phase)),
+        card,
+    };
+    h.state_mut().timeline.as_mut().expect("timeline").set_pair_card(Some(over));
+    let at = at_along(&h, errors, f64::midpoint(a, b));
+    size_at(&mut h, at);
+    assert!(h.query_by_label("answered by").is_some(), "the host's card over its item");
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let both = t.lane_rect(errors).expect("on screen").union(t.lane_rect(phase).expect("on screen"));
+    let r = popup(&h).expect("the card up");
+    assert!(beside_lane(r, both), "{r:?} off both lanes {both:?}");
+    h.state_mut().timeline.as_mut().expect("timeline").set_pair_card(None);
+    size_at(&mut h, at);
+    assert!(h.query_by_label("answered by").is_none(), "the item's own card again");
 }

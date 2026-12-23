@@ -260,6 +260,11 @@ impl HoverAsk {
         Self { track, ordinals, alone, along: if group { along } else { 0.0 } }
     }
 
+    /// Its item where the mark holds one alone.
+    pub fn lone(&self) -> Option<u64> {
+        (self.ordinals.end.checked_sub(self.ordinals.start) == Some(1)).then_some(self.ordinals.start)
+    }
+
     /// What its lane draws in focus.
     pub fn focus(&self) -> Focus {
         Focus { alone: self.alone, ..Focus::beam(&self.ordinals) }

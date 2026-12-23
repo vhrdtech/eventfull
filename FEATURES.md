@@ -1578,9 +1578,13 @@ checked against the code on 3 Dec 2026.
     its strongest and weakest item (`Decoder::level`). The nearest item follows. Count, span and rate come from the
     stored summaries, the rest from the first `GROUP_ITEMS_MAX` items or `GROUP_BYTES_MAX` bytes: past them "at least".
     Where: `eventfull_view/src/decode/group.rs`, `card/group.rs`, `eventfull_timeline/src/group_card.rs`.
-  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes; `eventfull_view/tests/it/decode.rs`.
+  - Two things held against each other have a card: a value and the expected one with its limit, two runs, an item and its
+    answer. The host knows what belongs together and gives it with `Timeline::set_pair_card`. A linked item's card lies
+    off both lanes. Where: `eventfull_view/src/card/pair.rs` (`PairCard`), `eventfull_timeline/src/pair_card.rs`,
+    `widget/pair.rs` (`PairOver`).
+  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, and `hover.rs`; `eventfull_view/tests/it/decode.rs`.
     The gallery's "Item tooltips" page shows every card.
-  - Open: heads and buttons still place egui's own tooltips; pinning and copying.
+  - Open: heads and buttons still place egui's own tooltips; pinning and copying; the arrows between linked items (TL-52).
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule

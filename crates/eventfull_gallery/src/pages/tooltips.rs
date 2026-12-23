@@ -1,5 +1,6 @@
 //! The tooltips page (TL-144, TL-55, TL-325): every card over a lane, in both themes. Packets of the sample video, a CAN
-//! frame, a log line, an outcome and two groups of CAN frames; then each reason a stretch of a lane shows no data.
+//! frame, a log line, an outcome and two groups of CAN frames; a value against the expected one, two
+//! runs, an item and its answer; then each reason a stretch of a lane shows no data.
 
 use core::time::Duration;
 
@@ -11,7 +12,10 @@ use eventfull_store::{Hole, HoleWhy, ItemTimes, Missing};
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::card::{self, ItemsCard, QUICK_WIDTH_PX_MAX};
 use eventfull_timeline::theme::{Mode, Theme};
-use eventfull_view::card::{CARD_FIELDS_MAX, CardClock, GroupCard, KeyValue, LastOfKind, Mark, QuickCard, Row, Tone};
+use eventfull_view::card::{
+    Answered, CARD_FIELDS_MAX, CardClock, ComparedRun, ComparedRuns, GroupCard, Judged, KeyValue, LastOfKind, Mark, PairCard, QuickCard,
+    Row, Tone,
+};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::{Decoders, Group, LaneDecoder, Tooltip, TrackDecoder, listed_near, packet_type};
 use eventfull_view::events::Checked;
@@ -31,7 +35,8 @@ inventory::submit! {
             problem: "A card over a lane listed every row a decoder knows, and an empty stretch of a lane had no card \
                       of its own look: what matters was hard to find at a glance.",
             setup: "Every card a lane can show, each in the dark and the light theme. First the items: two packets, a \
-                    CAN frame, a log line, an outcome and two groups. Then each reason a stretch shows no data.",
+                    CAN frame, a log line, an outcome and two groups. Then two things held against each other, and \
+                    each reason a stretch shows no data.",
             try_it: "Look for the same thing on several cards: the key value is at the top right, the duration under \
                      it, distances have their sign. Numbers align on their decimal mark.",
             solution: "Every card has its lines in one order, at most eight: title, time, distance, a text or three \
@@ -71,6 +76,8 @@ enum Shown {
     Items(Items),
     /// An item's card as data.
     Quick(QuickCard<'static>),
+    /// Something held against another.
+    Pair(PairCard),
     /// A stretch without data.
     NoData(NoDataCard<'static>),
 }
@@ -91,6 +98,7 @@ impl TooltipsPage {
         let clock = eventfull_samples::ns_clock().ok();
         let mut examples = item_examples();
         if let (Ok(all), Some(clock)) = (&mut examples, &clock) {
+            all.extend(pair_examples(clock));
             all.extend(no_data_examples(clock));
         }
         Self { clock, examples }
@@ -215,6 +223,44 @@ fn outcome() -> QuickCard<'static> {
         fields,
         ..QuickCard::default()
     }
+}
+
+/// The cards of two things held against each other: a value and the expected one, two runs, an item and its answer.
+fn pair_examples(clock: &Clock) -> Vec<Example> {
+    let judged = PairCard::judged(&Judged {
+        title: "v.out",
+        at: ms(3_400),
+        measured: (4.71, LaneColour::palette(0)),
+        expected: (5.0, LaneColour::palette(1)),
+        limit: Some(0.2),
+        unit: "V".into(),
+        digits: 3,
+    });
+    let run = |name, value, index| ComparedRun { name, value, colour: LaneColour::palette(index) };
+    let compared = PairCard::compared(&ComparedRuns {
+        title: "torque",
+        at: ms(3_400),
+        of: run("run B", -2.88, 3),
+        to: run("run A", -3.2, 0),
+        own: Some((clock, ms(41_225))),
+        unit: "N·m".into(),
+        digits: 3,
+    });
+    let answered = Answered {
+        title: "read 12",
+        outcome: Some(("ok", Tone::Plain)),
+        time: TickSpan::instant(ms(3_398)),
+        link: "answered by",
+        other: ("ok 12", Mark::Category(2)),
+        other_at: Tick(ms(3_399).0 + 310_000),
+    };
+    [
+        ("A value and the one expected", judged),
+        ("Two runs compared", compared),
+        ("An item and its answer", PairCard::answered(&answered, clock)),
+    ]
+    .map(|(name, card)| Example { name, card: Shown::Pair(card) })
+    .into()
 }
 
 /// A mark over `span` for a hole `why`, `joined` holes in it after the first.
@@ -343,6 +389,7 @@ fn draw(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
             card::items(ui, theme, &input);
         }
         Shown::Quick(q) => card::quick(ui, theme, q, on),
+        Shown::Pair(p) => card::pair(ui, theme, p, on),
         Shown::NoData(n) => card::no_data(ui, theme, n, (on, theme.colors.lane(LaneColour::palette(2)))),
     });
 }

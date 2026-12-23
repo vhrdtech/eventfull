@@ -17,6 +17,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Decoder::severity` and `level`: how bad and how strong an item is; `LaneDecoder::group` counts a group by them (TL-55).
 - `card::GroupCard`: what a dense group's card says of its kinds, gaps or levels (TL-55).
 - `amount::item_rate`: how often items come, in hertz (TL-55).
+- `card::PairCard`: a value against the expected one, two runs compared, an item and its answer (TL-55).
+- `Timeline::set_pair_card` shows a host's card in place of an item's or a lane's own (TL-55).
 - A double click on the overview strip fits all the data; a right click opens the width button's menu (TL-21).
 - `arrange::OverviewScale`: where the run and the window lie on an overview strip (TL-21).
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).
@@ -47,6 +49,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `card::Mark` has a variant `Lane`, a swatch in a lane's colour (TL-55).
 - A dense group's card counts its items by kind and names the nearest one, not the first items (TL-55).
 - **Breaking:** `card::ItemsCard` has `group` and `near` in place of `before` (TL-55).
 - Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).

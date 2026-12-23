@@ -7,7 +7,7 @@ use eventfull_view::card::{CardClock, GroupCard, KindRow, Mark, Row, Tone};
 use eventfull_view::time_text::clock_time;
 
 use crate::card::{
-    COLUMN_GAP_PX, GLYPH_CORNER_PX, ItemsCard, LINE_GAP_PX, Quick, SWATCH_PX, VALUE_GAP_PX, category, glyph, quick_room, read_note,
+    COLUMN_GAP_PX, GLYPH_CORNER_PX, ItemsCard, LINE_GAP_PX, Quick, SWATCH_PX, VALUE_GAP_PX, glyph, mark_ink, quick_room, read_note,
     shown_at, small_font, title, width,
 };
 use crate::cut::fit;
@@ -64,10 +64,7 @@ fn kinds(ui: &mut Ui, theme: &Theme, kinds: &[KindRow]) {
     let names: Vec<String> = kinds.iter().map(|k| fit(ui.painter(), &k.name, &name_font, room).0).collect();
     let name_px = names.iter().map(|n| width(ui, n, &name_font)).fold(0.0, f32::max);
     for (k, name) in kinds.iter().zip(&names) {
-        let own = match k.mark {
-            Mark::Category(n) => category(theme, n).0,
-            Mark::None | Mark::Bar { .. } => c.ink3,
-        };
+        let own = mark_ink(theme, k.mark).unwrap_or(c.ink3);
         let (ink, bar) = match k.tone {
             Tone::Plain => (c.ink, own),
             Tone::Warn => (c.warn, c.warn),
@@ -112,10 +109,7 @@ fn nearest(c: &mut Quick<'_>, card: &ItemsCard<'_>) {
         ui.add_space(VALUE_GAP_PX);
         ui.label(RichText::new(time).font(theme.label_font()).color(colors.ink2));
         ui.add_space(COLUMN_GAP_PX);
-        let ink = match mark {
-            Mark::Category(n) => category(theme, n).0,
-            Mark::None | Mark::Bar { .. } => colors.ink,
-        };
+        let ink = mark_ink(theme, mark).unwrap_or(colors.ink);
         let (says, _) = fit(ui.painter(), &says, &theme.label_font(), end - ui.cursor().min.x);
         ui.add(Label::new(RichText::new(says).font(theme.label_font()).color(ink)).wrap_mode(TextWrapMode::Extend));
     });

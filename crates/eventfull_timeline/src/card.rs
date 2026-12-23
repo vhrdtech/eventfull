@@ -27,6 +27,8 @@ use crate::group_card;
 use crate::head::{HeadState, LIGHT_PX};
 use crate::theme::{CATEGORIES, Theme};
 
+pub use crate::pair_card::pair;
+
 /// Above a group's heading, in points.
 const GROUP_GAP_PX: f32 = 6.0;
 /// Between a row's name and its value, in points.
@@ -163,7 +165,7 @@ fn number<'r>(r: &Row<'r>) -> Option<(&'r str, &'r str)> {
 fn columns(ui: &mut Ui, theme: &Theme, rows: &[Row<'_>], (name_min, room): (f32, f32)) {
     let (name_font, value_font) = (theme.ui_font(), theme.label_font());
     let swatch = |r: &Row<'_>| match r.mark {
-        Mark::Category(_) => SWATCH_PX + VALUE_GAP_PX,
+        Mark::Category(_) | Mark::Lane(_) => SWATCH_PX + VALUE_GAP_PX,
         Mark::None | Mark::Bar { .. } => 0.0,
     };
     let names = rows.iter().map(|r| swatch(r) + width(ui, r.name, &name_font)).fold(name_min, f32::max);
@@ -190,10 +192,10 @@ fn row(ui: &mut Ui, theme: &Theme, r: &Row<'_>, (at, room): (&Columns, f32)) {
         let left = ui.cursor().min.x;
         let go_to = |ui: &mut Ui, x: f32| ui.add_space((left + x - ui.cursor().min.x).max(0.0));
         let mut ink = c.ink;
-        if let Mark::Category(n) = r.mark {
+        if let Some(own) = mark_ink(theme, r.mark) {
             glyph(ui, theme, r.mark);
             ui.add_space(VALUE_GAP_PX);
-            ink = category(theme, n).0;
+            ink = own;
         }
         ui.label(RichText::new(r.name).font(theme.ui_font()).color(c.ink3));
         if let Some((whole, _)) = number(r) {
@@ -474,13 +476,22 @@ pub(crate) fn category(theme: &Theme, n: u8) -> (Color32, Color32) {
     (c.cat.get(at).copied().unwrap_or(c.ink), c.cat_bg.get(at).copied().unwrap_or(c.surface))
 }
 
+/// The colour `mark` gives its value; None for a mark without one.
+pub(crate) fn mark_ink(theme: &Theme, mark: Mark) -> Option<Color32> {
+    match mark {
+        Mark::Category(n) => Some(category(theme, n).0),
+        Mark::Lane(colour) => Some(theme.colors.lane(colour)),
+        Mark::None | Mark::Bar { .. } => None,
+    }
+}
+
 /// The swatch or bar `mark` draws; nothing for none.
 pub(crate) fn glyph(ui: &mut Ui, theme: &Theme, mark: Mark) {
     let hairline = theme.sizes.hairline_px;
     match mark {
         Mark::None => {}
-        Mark::Category(n) => {
-            let (ink, _) = category(theme, n);
+        Mark::Category(_) | Mark::Lane(_) => {
+            let ink = mark_ink(theme, mark).unwrap_or(theme.colors.ink3);
             let (rect, _) = ui.allocate_exact_size(vec2(SWATCH_PX, SWATCH_PX), Sense::hover());
             ui.painter().rect_filled(rect, GLYPH_CORNER_PX, ink);
         }
