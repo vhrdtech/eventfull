@@ -2,13 +2,15 @@
 
 use eventfull_store::{LayerView, Missing, TrackState};
 use eventfull_view::holes::{missing_text, why_text};
+use eventfull_view::inspect::time::Clocks;
 use serde::{Deserialize, Serialize};
 
 use crate::error::QueryError;
 use crate::names::{RunName, TrackName};
 use crate::page::{Rows, page};
-use crate::range::{Span, range};
-use crate::source::{Makers, Project};
+use crate::range::Span;
+use crate::source::{Makers, Project, View};
+use crate::times::Times;
 
 /// The most layers listed, the newest first.
 const LAYERS_MAX: usize = 200;
@@ -21,6 +23,8 @@ const HOLES_MAX: usize = 200;
 pub struct LayersArgs {
     /// The track.
     pub track: String,
+    /// The clock of the range and of the answer's times; the track's own unless given.
+    pub clock: Option<String>,
     /// Where the range starts.
     pub from: Option<String>,
     /// Where it ends.
@@ -102,43 +106,49 @@ pub(crate) fn state_text(state: TrackState) -> String {
     }
 }
 
-/// `layer` of a track of `project`, on its clock.
-pub(crate) fn row(project: &Project<'_>, makers: &mut Makers, clock: Option<&eventfull_time::Clock>, layer: &LayerView) -> LayerRow {
-    let own = |key| clock.filter(|c| c.key() == key);
+/// `layer` of a track of `project`: its part on the clock it was put on, its reach as `times` tells it.
+fn row(project: &Project<'_>, makers: &mut Makers, (times, clocks): (&Times, &Clocks), layer: &LayerView) -> LayerRow {
     LayerRow {
         run: project.runs.of(layer.run),
         maker: makers.of(project, layer.run),
         writing: project.is_live(layer.run),
         state: state_text(layer.state),
-        part: layer.range.map(|r| Span::of(own(r.clock), r.span)),
-        reach: layer.reach.map(|r| Span::of(clock, r)),
+        part: layer.range.map(|r| Span::of(clocks.get(r.clock), r.span)),
+        reach: layer.reach.map(|r| times.span(r)),
         concurrent: layer.concurrent,
     }
 }
 
-pub(crate) fn answer(project: &Project<'_>, args: &LayersArgs) -> Result<LayersAnswer, QueryError> {
+pub(crate) fn answer(view: &View<'_>, args: &LayersArgs) -> Result<LayersAnswer, QueryError> {
+    let project = view.project("layers")?;
     let all: Vec<_> = project.tracks.facts().map(|f| (f.id, f.display.clone())).collect();
     let chosen = project.chosen(crate::names::find_track(&all, &args.track)?, None)?;
-    let clock = chosen.clock.as_ref();
+    let times = Times::new(view, &chosen, args.clock.as_deref())?;
+    let clocks = project.clocks();
     let track = project.timeline.track(chosen.id)?;
-    let first = track.layers.iter().filter_map(|l| l.reach).map(|r| r.start()).min();
-    let asked = range(clock, first, (args.from.as_deref(), args.to.as_deref()))?;
+    let asked = times.range(view, &chosen, (args.from.as_deref(), args.to.as_deref()))?;
 
     let mut makers = Makers::default();
-    let layers: Vec<LayerRow> = track.layers.iter().rev().take(LAYERS_MAX).map(|l| row(project, &mut makers, clock, l)).collect();
+    let layers: Vec<LayerRow> = track
+        .layers
+        .iter()
+        .rev()
+        .take(LAYERS_MAX)
+        .map(|l| row(project, &mut makers, (&times, &clocks), l))
+        .collect();
     let mut covered = track.coverage(asked);
     // before the first layer and after the last one there is nothing to tell
     covered.retain(|c| c.owner.is_some() || (c.span.start().0 != i64::MIN && c.span.end().0 != i64::MAX));
     let coverage = page(&covered, (args.limit, args.cursor.as_deref()), |c| {
         Ok(CoverRow {
-            span: Span::of(clock, c.span),
+            span: times.span(c.span),
             run: c.owner.map(|o| project.runs.of(o.run)),
             state: c.owner.map_or_else(|| "no run".to_owned(), |o| state_text(o.state)),
         })
     })?;
     let holes = track.holes(Some(asked));
     Ok(LayersAnswer {
-        clock: clock.map_or_else(String::new, |c| crate::text::name(c.label())),
+        clock: times.name(),
         layers_left: (track.layers.len() - layers.len()) as u64,
         layers,
         coverage,
@@ -147,7 +157,7 @@ pub(crate) fn answer(project: &Project<'_>, args: &LayersArgs) -> Result<LayersA
             .iter()
             .take(HOLES_MAX)
             .map(|h| HoleRow {
-                span: Span::of(clock, h.span),
+                span: times.span(h.span),
                 run: project.runs.of(h.run),
                 why: crate::text::line(&why_text(&h.why)),
             })

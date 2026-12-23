@@ -15,6 +15,7 @@ fn every_question_listed_takes_the_arguments_it_lists() {
         for arg in info.args {
             let value = match serde_json::to_value(arg.kind).expect("a kind serialises").as_str() {
                 Some("number") => json!(3),
+                Some("real") => json!(1.5),
                 Some("flag") => json!(true),
                 _ => json!("12"),
             };

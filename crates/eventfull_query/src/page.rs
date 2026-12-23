@@ -28,6 +28,14 @@ pub(crate) fn limit(asked: Option<u32>) -> Result<usize, QueryError> {
     }
 }
 
+/// How many of `name` are asked for: `usual` unless given, `max` at most.
+pub(crate) fn up_to(name: &'static str, asked: Option<u32>, (usual, max): (u32, u32)) -> Result<usize, QueryError> {
+    match asked.unwrap_or(usual) {
+        n if (1..=max).contains(&n) => Ok(n as usize),
+        _ => Err(QueryError::Argument { name, why: format!("it is 1 to {max}") }),
+    }
+}
+
 /// The page of `all` that `cursor` starts, each row made by `row`: only the rows of the page are made.
 pub(crate) fn page<S, T>(
     all: &[S],

@@ -12,6 +12,8 @@ publish = false
 
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
+# the spectrum of a range
+eventfull_dsp = { workspace = true }
 # times as text and back
 eventfull_export = { workspace = true }
 # the numbers of a range counted: quantiles, mean

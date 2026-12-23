@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::layout::run_name;
+use eventfull_time::ClockKey;
 use serde::Serialize;
 
+use crate::clocks::key;
 use crate::error::QueryError;
 use crate::text;
 
@@ -119,6 +121,22 @@ fn one<T: Copy>(
             left: many.len().saturating_sub(NAMES_LISTED_MAX),
         }),
     }
+}
+
+/// The clock of `all` typed as `typed`: its whole name, else the first digits of its key, else the first letters of its
+/// name.
+pub(crate) fn find_clock(all: &[(ClockKey, String)], typed: &str) -> Result<ClockKey, QueryError> {
+    let typed = typed.trim();
+    let digits = typed.to_ascii_lowercase();
+    type Way<'a> = &'a dyn Fn(&(ClockKey, String)) -> bool;
+    let ways: [Way<'_>; 3] = [
+        &|(_, name)| !typed.is_empty() && name == typed,
+        &|(k, _)| !digits.is_empty() && key(*k).starts_with(&digits),
+        &|(_, name)| !typed.is_empty() && name.starts_with(typed),
+    ];
+    let found = ways.iter().map(|way| all.iter().filter(|c| way(c)).collect::<Vec<_>>()).find(|f| !f.is_empty());
+    let shown = |c: &&(ClockKey, String)| format!("{} ({})", text::name(&c.1), key(c.0));
+    one("clock", typed, &found.unwrap_or_default(), shown, || all.iter().map(|c| shown(&c)).collect()).map(|c| c.0)
 }
 
 /// The track of `all` typed as `typed`: its whole name, else the first digits of its id, else the first letters of its

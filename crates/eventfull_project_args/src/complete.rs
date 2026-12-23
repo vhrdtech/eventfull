@@ -1,10 +1,10 @@
-//! Live values for the shell: the tracks and runs of the project named earlier on the line.
+//! Live values for the shell: the tracks, runs and clocks of the project named earlier on the line.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use clap_complete::CompletionCandidate;
-use eventfull_query::{Answer, Question, ROWS_MAX, RunsArgs, Source, TracksArgs};
+use eventfull_query::{Answer, ClocksArgs, Question, ROWS_MAX, RunsArgs, Source, TracksArgs};
 
 /// The project named on the line being completed.
 fn asked() -> Option<Source> {
@@ -40,6 +40,19 @@ pub(crate) fn run(typed: &OsStr) -> Vec<CompletionCandidate> {
         let help = r.maker.map_or_else(String::new, |m| format!("{} {}, ", m.name, m.version));
         (r.run.short, format!("{help}{} tracks", r.tracks))
     });
+    rows.filter(|(value, _)| vc_complete::starts(value, &typed))
+        .map(|(value, help)| vc_complete::cand(value, help))
+        .collect()
+}
+
+/// The clocks by name, each with its rate.
+pub(crate) fn clock(typed: &OsStr) -> Vec<CompletionCandidate> {
+    let typed = typed.to_string_lossy();
+    let question = Question::Clocks(ClocksArgs { limit: Some(ROWS_MAX), cursor: None });
+    let Some(Ok(Answer::Clocks(found))) = asked().map(|s| s.ask(&question)) else {
+        return Vec::new();
+    };
+    let rows = found.clocks.rows.into_iter().map(|c| (if c.name.is_empty() { c.key } else { c.name }, c.rate));
     rows.filter(|(value, _)| vc_complete::starts(value, &typed))
         .map(|(value, help)| vc_complete::cand(value, help))
         .collect()

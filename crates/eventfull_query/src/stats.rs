@@ -1,30 +1,28 @@
-//! Statistics of a range: count, least, most, mean and percentiles of each field or channel.
+//! Statistics of a range: count, least, most, mean, RMS, deviation and percentiles of each field or channel.
 
 use std::ops::ControlFlow;
 
 use eventfull_spread::{Counter, Error as CountError, Lanes, Open, Spread, What};
-use eventfull_store::{ChainReader, NumberBufs, PieceSources};
+use eventfull_store::{ChainReader, PieceSources};
 use eventfull_time::TickSpan;
-use eventfull_view::decode::{CellValue, Cells};
+use eventfull_view::decode::CellValue;
 use serde::{Deserialize, Serialize};
 use ww_tape::TrackKindOwned;
 
+use crate::budget::Budget;
 use crate::error::QueryError;
-use crate::items::{RunDecoders, first_tick, value_names};
+use crate::items::value_names;
+use crate::moments::{Moments, real};
 use crate::names::TrackName;
-use crate::range::{Span, range};
-use crate::read::{element, events, not_sealed, series};
+use crate::pick::{INTERVAL, ItemCells, LENGTH, number, tick_worth};
+use crate::range::Span;
+use crate::read::{element, events_within, not_sealed, samples};
 use crate::source::{Chosen, View};
 use crate::text;
+use crate::times::Times;
 
-/// The most items decoded for one answer.
-pub const ITEMS_READ_MAX: u64 = 2_000_000;
-/// The most values read for one answer.
-pub const VALUES_READ_MAX: u64 = 50_000_000;
 /// The most fields counted.
 const FIELDS_MAX: usize = 64;
-/// Samples read at once.
-const SAMPLES_PIECE: u64 = 1 << 16;
 /// The percentiles told, in thousandths.
 const QUANTILES: [u32; 5] = [10, 100, 500, 900, 990];
 
@@ -36,6 +34,8 @@ pub struct StatsArgs {
     pub track: String,
     /// Only this run of it.
     pub run: Option<String>,
+    /// The clock of the range and of the answer's times; the track's own unless given.
+    pub clock: Option<String>,
     /// Where the range starts.
     pub from: Option<String>,
     /// Where it ends.
@@ -47,12 +47,16 @@ pub struct StatsArgs {
 pub struct StatsAnswer {
     /// The track.
     pub track: TrackName,
+    /// The clock its times are on.
+    pub clock: String,
     /// The range asked for.
     pub range: Span,
     /// Items, samples or cells counted.
     pub count: u64,
     /// What was counted: `items`, `samples` or `cells`.
     pub of: &'static str,
+    /// Items a second, from the start of the first counted to the start of the last; none for samples and cells.
+    pub rate: Option<f64>,
     /// A row for each number field, or each channel.
     pub fields: Vec<FieldStats>,
     /// Where counting stopped at the limit on data read: ask again with it as `from`. None when all was counted.
@@ -76,6 +80,10 @@ pub struct FieldStats {
     pub most: Option<f64>,
     /// The mean.
     pub mean: Option<f64>,
+    /// The square root of the mean square of the finite numbers; none for a grid.
+    pub rms: Option<f64>,
+    /// The standard deviation of the finite numbers; none for a grid.
+    pub deviation: Option<f64>,
     /// The percentiles.
     pub percentiles: Vec<Percentile>,
     /// Values that are no number (NaN), left out.
@@ -91,6 +99,28 @@ pub struct Percentile {
     pub value: f64,
     /// Whether it is exact; else it is near.
     pub exact: bool,
+}
+
+/// Numbers counted: their spread, mean and mean square.
+#[derive(Clone, Default)]
+pub(crate) struct Tally {
+    spread: Spread,
+    moments: Moments,
+}
+
+impl Tally {
+    pub(crate) fn add(&mut self, x: f64) {
+        self.spread.add(x);
+        self.moments.add(x);
+    }
+
+    pub(crate) fn row(&self, name: String, unit: String) -> FieldStats {
+        FieldStats {
+            rms: self.moments.rms(),
+            deviation: self.moments.deviation(),
+            ..row(name, unit, &self.spread, 1.0)
+        }
+    }
 }
 
 fn row(name: String, unit: String, spread: &Spread, worth: f64) -> FieldStats {
@@ -110,6 +140,8 @@ fn row(name: String, unit: String, spread: &Spread, worth: f64) -> FieldStats {
         least: spread.least().map(of),
         most: spread.most().map(of),
         mean: spread.mean().map(of),
+        rms: None,
+        deviation: None,
         percentiles: QUANTILES.into_iter().filter_map(percentile).collect(),
         nan: spread.nan(),
     }
@@ -119,6 +151,7 @@ fn row(name: String, unit: String, spread: &Spread, worth: f64) -> FieldStats {
 #[derive(Default)]
 struct Counted {
     count: u64,
+    rate: Option<f64>,
     fields: Vec<FieldStats>,
     cut_at: Option<i64>,
     trouble: Vec<String>,
@@ -126,10 +159,9 @@ struct Counted {
 
 pub(crate) fn answer(view: &View<'_>, args: &StatsArgs) -> Result<StatsAnswer, QueryError> {
     let chosen = view.track(&args.track, args.run.as_deref())?;
-    let clock = chosen.clock.as_ref();
     let bounded = args.from.is_some() || args.to.is_some();
-    let first = if bounded { first_tick(view, &chosen) } else { None };
-    let asked = range(clock, first, (args.from.as_deref(), args.to.as_deref()))?;
+    let times = Times::new(view, &chosen, args.clock.as_deref())?;
+    let asked = times.range(view, &chosen, (args.from.as_deref(), args.to.as_deref()))?;
     let (of, mut counted) = match &chosen.def.kind {
         TrackKindOwned::Events(_) => ("items", of_events(view, &chosen, asked)?),
         TrackKindOwned::Series(g) if g.axes.is_empty() => ("samples", of_series(view, &chosen, asked)?),
@@ -141,66 +173,57 @@ pub(crate) fn answer(view: &View<'_>, args: &StatsArgs) -> Result<StatsAnswer, Q
     };
     counted.trouble.extend(not_sealed(view, &chosen));
     Ok(StatsAnswer {
-        range: Span::of(clock, asked),
+        clock: times.name(),
+        range: times.span(asked),
         count: counted.count,
         of,
+        rate: counted.rate,
         fields: counted.fields,
-        cut_at: counted.cut_at,
+        cut_at: counted.cut_at.and_then(|t| times.tick(t)),
         trouble: counted.trouble,
         track: chosen.name,
     })
 }
 
 fn of_events(view: &View<'_>, chosen: &Chosen, asked: TickSpan) -> Result<Counted, QueryError> {
-    let mut decoders = RunDecoders::new(view, chosen);
+    let mut cells = ItemCells::new(view, chosen);
     let mut out = Counted::default();
-    let mut fields: Vec<(String, String, Spread)> = Vec::new();
-    let (mut lengths, mut left_out) = (Spread::default(), false);
-    let (mut cells, mut last) = (Cells::default(), i64::MIN);
-    events(view, chosen, asked, &mut |e| {
-        // items of one tick are counted together, so that a next range starts after them
-        if out.count >= ITEMS_READ_MAX && e.start > last {
-            out.cut_at = Some(e.start);
-            return ControlFlow::Break(());
+    let mut fields: Vec<(String, String, Tally)> = Vec::new();
+    let (mut lengths, mut intervals, mut left_out) = (Tally::default(), Tally::default(), false);
+    let (worth, unit) = tick_worth(chosen);
+    let mut starts: Option<(i64, i64)> = None;
+    out.cut_at = events_within(view, chosen, asked, &mut |e| {
+        out.count += 1;
+        if let Some((_, last)) = starts {
+            intervals.add(real(e.start.abs_diff(last)) * worth);
         }
-        (last, out.count) = (e.start, out.count + 1);
+        starts = Some((starts.map_or(e.start, |s| s.0), e.start));
         if e.end > e.start {
-            #[expect(clippy::cast_precision_loss, reason = "a length to count")]
-            lengths.add(e.end.abs_diff(e.start) as f64);
+            lengths.add(real(e.end.abs_diff(e.start)) * worth);
         }
-        let Some(decoder) = decoders.of(e.run) else {
-            return ControlFlow::Continue(());
-        };
-        decoder.cells(e.payload, e.flags, &mut cells);
-        for cell in cells.iter() {
-            #[expect(clippy::cast_precision_loss, reason = "a number to count")]
-            let x = match cell.value {
-                CellValue::Int(x) => x as f64,
-                CellValue::Number(x) => x,
-                CellValue::Flag(_) | CellValue::Text(_) => continue,
+        cells.read(e);
+        for (name, value, unit) in cells.iter() {
+            let (CellValue::Int(_) | CellValue::Number(_), Some(x)) = (value, number(value)) else {
+                continue;
             };
-            if let Some(f) = fields.iter_mut().find(|f| f.0 == cell.name) {
+            if let Some(f) = fields.iter_mut().find(|f| f.0 == name) {
                 f.2.add(x);
             } else if fields.len() < FIELDS_MAX {
-                let mut spread = Spread::default();
-                spread.add(x);
-                fields.push((cell.name.to_owned(), cell.unit.to_owned(), spread));
+                let mut tally = Tally::default();
+                tally.add(x);
+                fields.push((name.to_owned(), unit.to_owned(), tally));
             } else {
                 left_out = true;
             }
         }
         ControlFlow::Continue(())
     })?;
-    out.fields = fields.iter().map(|(name, unit, s)| row(text::name(name), text::name(unit), s, 1.0)).collect();
-    if lengths.count() > 0 {
-        let (per_second, unit) = chosen.clock.as_ref().map_or((1.0, "ticks"), |c| {
-            let (ticks, per) = c.ticks_per_second().parts();
-            #[expect(clippy::cast_precision_loss, reason = "a rate to show")]
-            let rate = ticks as f64 / per as f64;
-            (rate, "s")
-        });
-        out.fields.insert(0, row("(length)".to_owned(), unit.to_owned(), &lengths, 1.0 / per_second));
-    }
+    let times = [(LENGTH, &lengths), (INTERVAL, &intervals)].into_iter().filter(|(_, t)| t.moments.count > 0);
+    out.fields = times.map(|(name, t)| t.row(name.to_owned(), unit.to_owned())).collect();
+    out.fields.extend(fields.iter().map(|(name, unit, t)| t.row(text::name(name), text::name(unit))));
+    out.rate = starts
+        .filter(|(first, last)| last > first && chosen.clock.is_some())
+        .map(|(first, last)| real(out.count - 1) / (real(last.abs_diff(first)) * worth));
     if left_out {
         out.trouble.push(format!("Only the first {FIELDS_MAX} number fields are counted."));
     }
@@ -211,46 +234,51 @@ fn of_series(view: &View<'_>, chosen: &Chosen, asked: TickSpan) -> Result<Counte
     let (_, channels, parts) = element(chosen)?;
     let width = channels.saturating_mul(parts).max(1);
     let (names, unit) = value_names(chosen)?;
-    let mut spreads = vec![Spread::default(); names.len()];
-    let samples_max = (VALUES_READ_MAX / width as u64).max(1);
+    let mut tallies = vec![Tally::default(); names.len()];
     let mut out = Counted::default();
-    let mut bufs = NumberBufs::default();
-    series(view, chosen, asked, &mut |stretches| {
-        for part in stretches {
-            let mut from = part.samples.start;
-            while from < part.samples.end {
-                if out.count >= samples_max {
-                    out.cut_at = part.tick(from);
-                    return Ok(());
-                }
-                let to = part.samples.end.min(from + SAMPLES_PIECE.min(samples_max - out.count));
-                part.numbers(chosen.id, from..to, &mut bufs, &mut |_, numbers| {
-                    for sample in numbers.chunks_exact(width) {
-                        for (spread, v) in spreads.iter_mut().zip(sample) {
-                            spread.add((v - part.zero) * part.worth);
-                        }
-                    }
-                })?;
-                out.count += to - from;
-                from = to;
+    out.cut_at = samples(view, chosen, (asked, view.budget().samples(width)), &mut |part, _, numbers| {
+        for sample in numbers.chunks_exact(width) {
+            for (tally, v) in tallies.iter_mut().zip(sample) {
+                tally.add(part.value(*v));
             }
+            out.count += 1;
         }
-        Ok(())
+        ControlFlow::Continue(())
     })?;
-    out.fields = names.into_iter().zip(&spreads).map(|(name, s)| row(name, unit.clone(), s, 1.0)).collect();
-    if width > spreads.len() {
+    if width > tallies.len() {
         out.trouble
-            .push(format!("Only the first {} of {width} values of a sample are counted.", spreads.len()));
+            .push(format!("Only the first {} of {width} values of a sample are counted.", tallies.len()));
     }
+    out.fields = names.into_iter().zip(&tallies).map(|(name, t)| t.row(name, unit.clone())).collect();
     Ok(out)
 }
 
-/// The cells of the run a grid's definition is from.
+/// The cells of a grid counted.
+pub(crate) struct GridCells {
+    pub count: u64,
+    pub spread: Spread,
+    /// What 1 as it is stored is worth in the unit
+    pub worth: f64,
+    pub unit: String,
+    pub trouble: Vec<String>,
+}
+
 fn of_grid(view: &View<'_>, chosen: &Chosen) -> Result<Counted, QueryError> {
+    let cells = grid_cells(view, chosen)?;
+    Ok(Counted {
+        count: cells.count,
+        fields: vec![row("value".to_owned(), cells.unit, &cells.spread, cells.worth)],
+        trouble: cells.trouble,
+        ..Counted::default()
+    })
+}
+
+/// The cells of the run a grid's definition is from.
+pub(crate) fn grid_cells(view: &View<'_>, chosen: &Chosen) -> Result<GridCells, QueryError> {
     match view {
         View::Project(p) => {
             let reader = p.store.read_run(chosen.run)?;
-            let mut out = count_grid(reader.chain_of(chosen.id), chosen)?;
+            let mut out = count_grid(reader.chain_of(chosen.id), chosen, view.budget())?;
             if chosen.asked.is_none() && p.timeline.track(chosen.id)?.layers.len() > 1 {
                 let run = p.runs.of(chosen.run).short;
                 out.trouble
@@ -258,33 +286,35 @@ fn of_grid(view: &View<'_>, chosen: &Chosen) -> Result<Counted, QueryError> {
             }
             Ok(out)
         }
-        View::Tape(t) => count_grid(&t.chain, chosen),
+        View::Tape(t) => count_grid(&t.chain, chosen, t.budget),
     }
 }
 
-fn count_grid<P: PieceSources + Sync>(chain: &ChainReader<P>, chosen: &Chosen) -> Result<Counted, QueryError> {
+fn count_grid<P: PieceSources + Sync>(chain: &ChainReader<P>, chosen: &Chosen, budget: &Budget) -> Result<GridCells, QueryError> {
     let refused = |e: CountError| match e {
         CountError::Store(e) => QueryError::from(e),
         other => QueryError::Nothing(text::line(&format!("the cells are not counted: {other}"))),
     };
     let what = What::Numbers(Lanes::These(0..1));
     let mut counter = Counter::new(chain, chosen.id, what, &eventfull_view::inspect::type_tree::no_resolve).map_err(refused)?;
-    let mut out = Counted::default();
+    let mut trouble = Vec::new();
     let values = |c: &Counter| c.spreads().iter().map(Spread::count).sum::<u64>();
     loop {
+        budget.go_on()?;
         let progress = counter.read_piece(chain, Open::Count).map_err(refused)?;
         if progress.is_whole() {
             break;
         }
-        if values(&counter) >= VALUES_READ_MAX {
-            out.trouble
-                .push(format!("Only the first {} of {} time steps are counted.", progress.passed, progress.held));
+        if values(&counter) >= budget.samples(1) {
+            trouble.push(format!("Only the first {} of {} time steps are counted.", progress.passed, progress.held));
             break;
         }
     }
-    out.count = values(&counter);
-    let worth = counter.worth().to_f64();
-    let (_, unit) = value_names(chosen)?;
-    out.fields = counter.spreads().iter().map(|s| row("value".to_owned(), unit.clone(), s, worth)).collect();
-    Ok(out)
+    Ok(GridCells {
+        count: values(&counter),
+        spread: counter.spreads().first().cloned().unwrap_or_default(),
+        worth: counter.worth().to_f64(),
+        unit: value_names(chosen)?.1,
+        trouble,
+    })
 }

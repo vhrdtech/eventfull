@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use eventfull_core::RunId;
 use eventfull_store::NumberBufs;
 use eventfull_time::TickSpan;
-use eventfull_view::decode::{CellValue, Cells, DecoderKind, RunAt, TrackDecoder};
+use eventfull_view::decode::{CellValue, DecoderKind, RunAt, TrackDecoder};
 use eventfull_view::series::value_name;
 use serde::{Deserialize, Serialize};
 use ww_tape::{ItemsOwned, TrackKindOwned};
@@ -14,13 +14,13 @@ use ww_tape::{ItemsOwned, TrackKindOwned};
 use crate::error::QueryError;
 use crate::names::TrackName;
 use crate::page::{Rows, limit};
-use crate::range::{Span, range};
+use crate::pick::ItemCells;
+use crate::range::Span;
 use crate::read::{element, events, not_sealed, series};
 use crate::source::{Chosen, View, holds};
 use crate::text;
+use crate::times::Times;
 
-/// Bytes shown of an item no decoder reads.
-const BYTES_SHOWN_MAX: usize = 64;
 /// The most values shown of one sample.
 const VALUES_MAX: usize = 64;
 
@@ -32,6 +32,8 @@ pub struct ItemsArgs {
     pub track: String,
     /// Only this run of it.
     pub run: Option<String>,
+    /// The clock of the range and of the answer's times; the track's own unless given.
+    pub clock: Option<String>,
     /// Where the range starts.
     pub from: Option<String>,
     /// Where it ends.
@@ -47,7 +49,7 @@ pub struct ItemsArgs {
 pub struct ItemsAnswer {
     /// The track.
     pub track: TrackName,
-    /// The name of its clock.
+    /// The clock its times are on.
     pub clock: String,
     /// Whether a decoder read the fields; else an item is its bytes.
     pub decoded: bool,
@@ -136,7 +138,8 @@ fn decoder(view: &View<'_>, chosen: &Chosen, run: RunId) -> Option<TrackDecoder>
     }
 }
 
-fn field(name: &str, value: CellValue<'_>, unit: &str) -> Field {
+/// A cell as a field, its texts cleaned.
+pub(crate) fn field(name: &str, value: CellValue<'_>, unit: &str) -> Field {
     Field {
         name: text::name(name),
         value: match value {
@@ -150,7 +153,7 @@ fn field(name: &str, value: CellValue<'_>, unit: &str) -> Field {
 }
 
 /// Where a page starts: `1200+3` is the item after 3 that start at tick 1200.
-fn resume(cursor: Option<&str>, asked: TickSpan) -> Result<(TickSpan, u64), QueryError> {
+pub(crate) fn resume(cursor: Option<&str>, asked: TickSpan) -> Result<(TickSpan, u64), QueryError> {
     let Some(cursor) = cursor else { return Ok((asked, 0)) };
     let wrong = || QueryError::Argument { name: "cursor", why: "not one of an answer".to_owned() };
     let (tick, skip) = cursor.split_once('+').ok_or_else(wrong)?;
@@ -176,28 +179,24 @@ pub(crate) fn first_tick(view: &View<'_>, chosen: &Chosen) -> Option<eventfull_t
 
 pub(crate) fn answer(view: &View<'_>, args: &ItemsArgs) -> Result<ItemsAnswer, QueryError> {
     let chosen = view.track(&args.track, args.run.as_deref())?;
-    let first = if args.from.is_some() || args.to.is_some() {
-        first_tick(view, &chosen)
-    } else {
-        None
-    };
-    let asked = range(chosen.clock.as_ref(), first, (args.from.as_deref(), args.to.as_deref()))?;
+    let times = Times::new(view, &chosen, args.clock.as_deref())?;
+    let asked = times.range(view, &chosen, (args.from.as_deref(), args.to.as_deref()))?;
     let at = resume(args.cursor.as_deref(), asked)?;
     let limit = limit(args.limit)?;
     let (items, decoded) = match &chosen.def.kind {
         TrackKindOwned::Events(_) => {
-            let mut decoders = RunDecoders::new(view, &chosen);
-            let decoded = decoders.decodes();
-            (event_rows(view, &chosen, at, (limit, &mut decoders))?, decoded)
+            let mut cells = ItemCells::new(view, &chosen);
+            let decoded = cells.decodes();
+            (event_rows(view, (&chosen, &times), at, (limit, &mut cells))?, decoded)
         }
-        TrackKindOwned::Series(g) if g.axes.is_empty() => (sample_rows(view, &chosen, at.0, limit)?, true),
+        TrackKindOwned::Series(g) if g.axes.is_empty() => (sample_rows(view, (&chosen, &times), at.0, limit)?, true),
         TrackKindOwned::Series(_) => {
             return Err(QueryError::Nothing("a grid's cells are not listed; ask \"stats\" for what they hold".to_owned()));
         }
         _ => return Err(QueryError::Nothing("the track's kind holds no items this program reads".to_owned())),
     };
     Ok(ItemsAnswer {
-        clock: chosen.clock.as_ref().map_or_else(String::new, |c| text::name(c.label())),
+        clock: times.name(),
         decoded,
         items,
         trouble: not_sealed(view, &chosen).into_iter().collect(),
@@ -208,16 +207,14 @@ pub(crate) fn answer(view: &View<'_>, args: &ItemsArgs) -> Result<ItemsAnswer, Q
 /// The items that start in the span of `at`, but for as many at its first tick as it says.
 fn event_rows(
     view: &View<'_>,
-    chosen: &Chosen,
+    (chosen, times): (&Chosen, &Times),
     (span, skip): (TickSpan, u64),
-    (limit, decoders): (usize, &mut RunDecoders<'_>),
+    (limit, cells): (usize, &mut ItemCells<'_>),
 ) -> Result<Rows<ItemRow>, QueryError> {
-    let clock = chosen.clock.as_ref();
     let mut rows: Vec<ItemRow> = Vec::new();
     let mut next = None;
     // the tick of the last item seen and how many were seen there
     let mut seen = (i64::MIN, 0_u64);
-    let mut cells = Cells::default();
     events(view, chosen, span, &mut |e| {
         seen = if e.start == seen.0 { (seen.0, seen.1 + 1) } else { (e.start, 1) };
         if e.start == span.start().0 && seen.1 <= skip {
@@ -227,18 +224,11 @@ fn event_rows(
             next = Some(format!("{}+{}", e.start, seen.1 - 1));
             return ControlFlow::Break(());
         }
-        let decoder = decoders.of(e.run).filter(|d| d.kind() != DecoderKind::Bytes);
-        let (fields, fields_left) = if let Some(decoder) = decoder {
-            decoder.cells(e.payload, e.flags, &mut cells);
-            (cells.iter().map(|c| field(c.name, c.value, c.unit)).collect(), cells.dropped() as u64)
-        } else {
-            let hex = FieldValue::Text(text::hex(e.payload, BYTES_SHOWN_MAX));
-            (vec![Field { name: "bytes".to_owned(), value: hex, unit: String::new() }], 0)
-        };
-        let ends = eventfull_time::Tick(e.end.max(e.start));
+        cells.read(e);
+        let (fields, fields_left) = cells.fields();
         rows.push(ItemRow {
             number: e.number,
-            at: Span::of(clock, TickSpan::new(eventfull_time::Tick(e.start), ends).unwrap_or(span)),
+            at: times.span(e.span()),
             run: view.runs().of(e.run).short,
             fields,
             fields_left,
@@ -265,8 +255,7 @@ pub(crate) fn value_names(chosen: &Chosen) -> Result<(Vec<String>, String), Quer
     Ok((names.collect(), text::name(&unit)))
 }
 
-fn sample_rows(view: &View<'_>, chosen: &Chosen, span: TickSpan, limit: usize) -> Result<Rows<ItemRow>, QueryError> {
-    let clock = chosen.clock.as_ref();
+fn sample_rows(view: &View<'_>, (chosen, times): (&Chosen, &Times), span: TickSpan, limit: usize) -> Result<Rows<ItemRow>, QueryError> {
     let (_, channels, parts) = element(chosen)?;
     let width = channels.saturating_mul(parts).max(1);
     let (names, unit) = value_names(chosen)?;
@@ -287,17 +276,17 @@ fn sample_rows(view: &View<'_>, chosen: &Chosen, span: TickSpan, limit: usize) -
             let run = view.runs().of(part.run).short;
             part.numbers(chosen.id, part.samples.start..end, &mut bufs, &mut |first, numbers| {
                 for (i, sample) in (first..).zip(numbers.chunks_exact(width)) {
-                    let Some(at) = part.tick(i).and_then(|t| TickSpan::instant(eventfull_time::Tick(t)).into()) else {
+                    let Some(at) = part.tick(i) else {
                         continue;
                     };
                     let value = |(name, v): (&String, &f64)| Field {
                         name: name.clone(),
-                        value: FieldValue::Number((v - part.zero) * part.worth),
+                        value: FieldValue::Number(part.value(*v)),
                         unit: unit.clone(),
                     };
                     rows.push(ItemRow {
                         number: Some(i),
-                        at: Span::of(clock, at),
+                        at: times.instant(at),
                         run: run.clone(),
                         fields: names.iter().zip(sample).map(value).collect(),
                         fields_left: width.saturating_sub(names.len()) as u64,

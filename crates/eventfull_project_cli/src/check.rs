@@ -30,7 +30,7 @@ Of several projects the worst counts: 1, then 3, then 2.";
 
 inventory::submit! {
     Registered {
-        order: 12,
+        order: 17,
         command: || <CheckCommand as clap::Args>::augment_args(clap::Command::new("check").after_help(HELP)),
         run,
     }

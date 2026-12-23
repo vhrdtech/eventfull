@@ -1,5 +1,6 @@
 //! Answers as text for a person.
 
+mod figures;
 mod results;
 mod table;
 mod tracks;
@@ -40,6 +41,11 @@ impl Page {
             Answer::Storage(a) => self.storage(a),
             Answer::Items(a) => self.items(a),
             Answer::Stats(a) => self.stats(a),
+            Answer::Buckets(a) => self.buckets(a),
+            Answer::Histogram(a) => self.histogram(a),
+            Answer::Spectrum(a) => self.spectrum(a),
+            Answer::Search(a) => self.search(a),
+            Answer::Compare(a) => self.compare(a),
             Answer::Check(a) => self.check(a),
         }
         self.first = false;
@@ -85,6 +91,13 @@ impl Page {
     fn left(&mut self, left: u64, what: &str) {
         if left > 0 {
             self.line(self.paint.dim(&format!("{left} more {what} not listed")));
+        }
+    }
+
+    /// Where reading stopped at its limit, and how to go on.
+    fn cut(&mut self, at: Option<i64>) {
+        if let Some(at) = at {
+            self.trouble(&[format!("read up to tick {at}, the most read at a time: --from {at} goes on")]);
         }
     }
 

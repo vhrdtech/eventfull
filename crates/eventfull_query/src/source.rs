@@ -17,10 +17,13 @@ use eventfull_view::decode::Decoders;
 use eventfull_view::inspect::time::Clocks;
 use ww_tape::{TrackDefOwned, TrackKindOwned};
 
+use crate::budget::Budget;
 use crate::error::QueryError;
 use crate::names::{RunNames, TrackName, find_track, track_name};
 use crate::question::{Answer, Question};
-use crate::{check, clocks, items, layers, made_from, runs, stats, storage, summary, track, type_of};
+use crate::{
+    buckets, check, clocks, compare, histogram, items, layers, made_from, runs, search, spectrum, stats, storage, summary, track, type_of,
+};
 
 /// Files a tape's reader keeps open.
 const TAPE_FILES_OPEN: NonZeroUsize = NonZeroUsize::new(2).expect("two is not zero");
@@ -107,10 +110,20 @@ impl Source {
     ///
     /// The question names nothing there is, or the file does not read.
     pub fn ask(&self, question: &Question) -> Result<Answer, QueryError> {
+        self.ask_within(question, &Budget::default())
+    }
+
+    /// As [Self::ask], reading no more than `budget` allows and stopping when its flag is set.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::ask], and [QueryError::Cancelled].
+    pub fn ask_within(&self, question: &Question, budget: &Budget) -> Result<Answer, QueryError> {
+        budget.go_on()?;
         if let Question::Check(_) = question {
             return check::answer(self).map(Answer::Check);
         }
-        let view = self.view()?;
+        let view = self.view(budget)?;
         Ok(match question {
             Question::Summary(_) => Answer::Summary(summary::answer(&view)),
             Question::Tracks(args) => Answer::Tracks(track::list(&view, args)?),
@@ -119,11 +132,16 @@ impl Source {
             Question::Runs(args) => Answer::Runs(runs::list(&view, args)?),
             Question::Run(args) => Answer::Run(runs::one(&view, args)?),
             Question::MadeFrom(args) => made_from::answer(&view, args)?,
-            Question::Layers(args) => Answer::Layers(layers::answer(view.project("layers")?, args)?),
+            Question::Layers(args) => Answer::Layers(layers::answer(&view, args)?),
             Question::Clocks(args) => Answer::Clocks(clocks::answer(&view, args)?),
             Question::Storage(args) => Answer::Storage(storage::answer(&view, args)?),
             Question::Items(args) => Answer::Items(items::answer(&view, args)?),
             Question::Stats(args) => Answer::Stats(stats::answer(&view, args)?),
+            Question::Buckets(args) => Answer::Buckets(buckets::answer(&view, args)?),
+            Question::Histogram(args) => Answer::Histogram(histogram::answer(&view, args)?),
+            Question::Spectrum(args) => Answer::Spectrum(spectrum::answer(&view, args)?),
+            Question::Search(args) => Answer::Search(search::answer(&view, args)?),
+            Question::Compare(args) => Answer::Compare(Box::new(compare::answer(&view, args)?)),
             Question::Check(_) => Answer::Check(check::answer(self)?),
         })
     }
@@ -132,7 +150,7 @@ impl Source {
         matches!(self.kind, Kind::Tape(_))
     }
 
-    fn view(&self) -> Result<View<'_>, QueryError> {
+    fn view<'a>(&'a self, budget: &'a Budget) -> Result<View<'a>, QueryError> {
         match &self.kind {
             Kind::Project(store) => {
                 store.refresh()?;
@@ -141,6 +159,7 @@ impl Source {
                 let tracks = Arc::clone(catalogue.tracks());
                 drop(catalogue);
                 Ok(View::Project(Box::new(Project {
+                    budget,
                     decoders: &self.decoders,
                     timeline: store.timeline()?,
                     snapshot: store.snapshot()?,
@@ -154,6 +173,7 @@ impl Source {
                     .open()
                     .map_err(|source| QueryError::Open { path: file.path.clone(), source: Box::new(source) })?;
                 Ok(View::Tape(Box::new(Tape {
+                    budget,
                     decoders: &self.decoders,
                     path: &file.path,
                     run: file.run,
@@ -191,6 +211,7 @@ pub(crate) enum View<'a> {
 
 /// A project as one question sees it.
 pub(crate) struct Project<'a> {
+    pub budget: &'a Budget,
     pub store: &'a Store,
     pub decoders: &'a Decoders,
     pub tracks: Arc<Tracks>,
@@ -202,6 +223,7 @@ pub(crate) struct Project<'a> {
 
 /// A run's track alone in its file.
 pub(crate) struct Tape<'a> {
+    pub budget: &'a Budget,
     pub decoders: &'a Decoders,
     pub path: &'a Path,
     pub run: RunId,
@@ -238,6 +260,14 @@ impl<'a> View<'a> {
         match self {
             Self::Project(p) => &p.runs,
             Self::Tape(t) => &t.runs,
+        }
+    }
+
+    /// What the question may read.
+    pub(crate) fn budget(&self) -> &'a Budget {
+        match self {
+            Self::Project(p) => p.budget,
+            Self::Tape(t) => t.budget,
         }
     }
 

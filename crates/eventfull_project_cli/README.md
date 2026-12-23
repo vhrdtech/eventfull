@@ -9,6 +9,9 @@ eventfull-project made-from capture.wwt                    # every stale result,
 eventfull-project made-from capture.wwt "mic spectrogram"
 eventfull-project items capture.wwt rx.level --from 1.5s --to 2s
 eventfull-project stats capture.wwt rx.level --json
+eventfull-project buckets capture.wwt rx.level --buckets 20
+eventfull-project search capture.wwt can.frames --field id --equals 0x1f
+eventfull-project compare capture.wwt mic --run 1f0a22c4 --other-run 77b0c1d2 --align
 ```
 
 It only reads: no lock is taken and no byte changed, also while another program writes the project.
@@ -23,11 +26,18 @@ It only reads: no lock is taken and no byte changed, also while another program 
 | `layers` | which run owns each stretch of a track, and its holes |
 | `clocks` | the clocks and the maps between them |
 | `storage` | what a track's bytes are used for |
-| `items`, `stats` | the items or samples of a range; their count, extremes, mean and percentiles |
+| `items`, `stats` | the items or samples of a range; their count, rate, extremes, mean, RMS and percentiles |
+| `buckets` | the shape of a range: count, extremes, mean and RMS in equal buckets of time |
+| `histogram` | how often each value comes, and the most common ones |
+| `spectrum` | the strongest peaks of a range of samples, its floor, its level by band |
+| `search` | the items, or stretches of samples, past a level, equal to a value or with a text |
+| `compare` | two tracks, runs or ranges: what is equal, what one lacks, how far they are apart |
 | `check` | whether the state holds every call the entries make |
 | `mcp` | the same questions for an agent, on stdin and stdout |
 
 - A track is named by its name or the first digits of its id, a run by the first digits of its id.
+- `--clock NAME` reads and shows times on another clock of the project.
+- `--field` takes a field or channel, also `"(length)"` and `"(interval)"` of items.
 - `--json` prints the same answer as JSON. A long list stops at a page; it says how to get the rest.
 - `eventfull-project mcp PATH...` answers only about the files and folders named there.
 - Completion of commands, tracks and runs: `source <(COMPLETE=bash eventfull-project)`, also `zsh` and `fish`.
