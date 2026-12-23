@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use egui::{Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use eventfull_time::{Tick, TickSpan};
+use eventfull_view::group_digits;
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::made_from::run_short;
 use eventfull_view::inspect::section::Section;
-use eventfull_view::inspect::time::{HoleRow, MapFacts, Strip, StripMark, TimeFacts};
+use eventfull_view::inspect::time::{HoleCount, HoleRow, MapFacts, Strip, StripMark, TimeFacts};
 use ve_theme::shows_focus;
 
 use super::parts::{self, Cell, Look, Row, RowRole, Table, TableClick};
@@ -72,7 +73,7 @@ impl InspectorSection for TimeSection {
         let theme = cx.theme;
         let (store, tracks, lane) = (Arc::clone(cx.store), Arc::clone(cx.tracks), cx.lane);
         let read = self.read.get(ui.ctx(), cx.stamp(ui.ctx()), move || {
-            let read = || TimeFacts::read(&store, &store.timeline()?, (&tracks, lane));
+            let read = || TimeFacts::read(&store, (&tracks, lane));
             read().map(Arc::new).map_err(|e| e.to_string())
         });
         let time = match read {
@@ -108,7 +109,7 @@ impl InspectorSection for TimeSection {
         if !time.holes.is_empty() {
             parts::heading(ui, theme, "Gaps", "");
             if let Some(TableClick::Row(at)) = page.holes.show(ui, theme, "time-holes") {
-                to = time.holes.get(at).map(|h| h.start);
+                to = time.holes.get(at).and_then(|h| h.start);
             }
         }
         let Page { maps, clock, .. } = page;
@@ -131,7 +132,10 @@ impl Page {
         let words = |text: &str| Cell::new(text, Look::Words);
         let or_dash = |text: &str| name(if text.is_empty() { DASH } else { text });
         let hole = |h: &HoleRow| Row {
-            role: RowRole::Pick { picked: false },
+            role: match h.start {
+                Some(_) => RowRole::Pick { picked: false },
+                None => RowRole::Plain,
+            },
             ..Row::plain([
                 words(h.kind.title()),
                 name(&h.at),
@@ -283,7 +287,9 @@ fn strip_ui(ui: &Ui, cx: &SectionCx<'_>, (strip, at): (&Strip, usize), (along, r
     let clicked = response.clicked();
     response.on_hover_text(match hole.and_then(|m| m.hole.map(|kind| (kind, m.count))) {
         Some((kind, 1)) => format!("{}\nClick: the cursor goes to its start.", kind.title()),
-        Some((kind, n)) => format!("{}, {n} times\nClick: the cursor goes to the first.", kind.title()),
+        Some((kind, n)) => {
+            format!("{}, {} times\nClick: the cursor goes to the first.", kind.title(), group_digits(n as u64))
+        }
         None => format!("{}: {}\nClick: the cursor goes there.", strip.name(), strip.covers),
     });
     clicked.then(|| hole.map_or_else(|| along.tick(pointer.x), |m| m.span.start()))
@@ -334,8 +340,7 @@ fn legend_ui(ui: &mut Ui, theme: &Theme, time: &TimeFacts) {
         for count in &time.counts {
             let (r, _) = ui.allocate_exact_size(SAMPLE_PX, Sense::hover());
             hole_ui(&ui.painter().with_clip_rect(r.expand(1.0)), theme, count.kind, r);
-            let text = format!("{}: {}, {}", count.kind.title(), count.count, count.length);
-            ui.label(egui::RichText::new(text).font(theme.ui_font()).color(theme.colors.ink2));
+            ui.label(egui::RichText::new(count_text(count)).font(theme.ui_font()).color(theme.colors.ink2));
             ui.add_space(LEGEND_GAP_PX);
         }
     });
@@ -344,13 +349,21 @@ fn legend_ui(ui: &mut Ui, theme: &Theme, time: &TimeFacts) {
     }
 }
 
+/// How many holes of a kind there are and how long they take: `Gap: 1 100, 3 s`.
+fn count_text(count: &HoleCount) -> String {
+    let many = format!("{}: {}", count.kind.title(), group_digits(count.count as u64));
+    if count.length.is_empty() {
+        many
+    } else {
+        format!("{many}, {}", count.length)
+    }
+}
+
 /// Draws the maps of the clock to the others.
 fn maps_ui(ui: &mut Ui, theme: &Theme, time: &TimeFacts, table: &mut Table) {
     parts::heading(ui, theme, "Its clock against others", "");
     if !time.maps.is_empty() {
         table.show(ui, theme, "time-maps");
-    } else if time.maps_left.is_empty() {
-        parts::say(ui, theme, "The project has no other clock.");
     }
     if !time.maps_left.is_empty() {
         parts::say(ui, theme, &time.maps_left);
@@ -363,6 +376,15 @@ fn maps_ui(ui: &mut Ui, theme: &Theme, time: &TimeFacts, table: &mut Table) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_of_holes_has_its_digits_grouped_and_its_length_where_known() {
+        let mut count = HoleCount { kind: HoleKind::Gap, count: 1_100, length: "3 s".to_owned() };
+        let title = HoleKind::Gap.title();
+        assert_eq!(count_text(&count), format!("{title}: {}, 3 s", group_digits(1_100)));
+        count.length.clear();
+        assert_eq!(count_text(&count), format!("{title}: {}", group_digits(1_100)), "no comma after it");
+    }
 
     #[test]
     fn a_place_on_a_strip_gives_its_tick_back_over_the_whole_of_time() {

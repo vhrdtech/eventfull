@@ -204,7 +204,7 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
         measured,
     });
     // after the reads above, which find the damage it counts
-    let time = store.timeline().and_then(|t| TimeFacts::read(store, &t, (tracks, facts.lane())));
+    let time = TimeFacts::read(store, (tracks, facts.lane()));
     Ok(TrackInfo { overview, picture, size, time: time.ok().map(|t| t.fact()) })
 }
 

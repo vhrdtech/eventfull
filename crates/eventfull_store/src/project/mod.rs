@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use eventfull_core::{
     Actor, CallOwned, CreateOwned, EntryOwned, EntryRef, OpenId, OpenedOwned, ProjectId, ProjectModel, ProjectState, RunId,
 };
-use eventfull_time::Tick;
+use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     BlockId, BlockKind, BlockWriter, ChainOptions, ClockNum, ClockOrigin, ClockSpec, ClockTime, EventsDef, Items, Magnitude, PieceTapes,
@@ -1512,6 +1512,12 @@ fn chain_options(tapes: PieceTapes, cut: ww_tape::CutPolicy, index: ww_tape::Ind
         ..ww_tape::WriterOptions::default()
     };
     ChainOptions { writer, tapes, cut }
+}
+
+/// Whether `key` is a clock the store keeps for itself: that of the project's entries, of its state or of a run's
+/// lineage. No track of a producer counts it, and no map leads to it.
+pub fn is_store_clock(key: ClockKey) -> bool {
+    key == crate::input::LINEAGE_CLOCK || [entry_clock(), state::place_clock()].iter().any(|c| c.key.get() == key.0)
 }
 
 /// The clock of the entry tracks: wall nanoseconds since the Unix epoch.

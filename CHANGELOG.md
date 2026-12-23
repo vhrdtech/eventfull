@@ -49,6 +49,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
 - `ChunkRef::end_item` in `eventfull_store` is public: past a chunk's last item (TL-349).
+- `eventfull_store::is_store_clock`: whether a clock is the store's own, not a producer's (TL-346).
+- `SampleStore::damaged_chunks` and `damaged_placed`: tracks with several damaged chunks, or on another clock (TL-346).
 
 ### Changed
 
@@ -135,7 +137,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The Contents section says damaged items of a track without number fields; items lost no longer count as quiet (TL-348).
 - A live track's count makes a new report only once the last one was taken, not at every write (AX-37).
 - The Contents section's time axis holds the last sample, one start time has no rate, infinite samples are gaps (TL-348).
-- The Contents section redraws a new count's heat maps, finds tracks a live run adds, cuts wide numbers with hover (TL-348).
+- The Contents section redraws a new count's heat maps, finds tracks a live run adds, cuts wide numbers (TL-348).
 - The Type section no longer calls a track of damaged items empty (TL-345).
 
 ## [0.130.0] - 2026-12-23

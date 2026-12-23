@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 use eventfull_core::{RunId, TrackId};
 
 use super::{Derived, Input, Maker, Runs, TrackAt};
+use crate::digits::group_digits;
 use crate::status::StaleWhy;
 
 /// The most boxes of a chain: past them the farthest are left out, and [Chain::cut] says so.
@@ -94,15 +95,20 @@ impl Found {
         Some(at)
     }
 
-    fn join(&mut self, from: usize, to: usize, read: Option<&Input>) {
-        if !self.lines.iter().any(|l| (l.from, l.to) == (from, to)) {
-            self.lines.push(ChainLine {
-                from,
-                to,
-                part: read.map(|i| i.part_text().to_owned()),
-                stale: read.and_then(|i| i.stale),
-            });
+    /// Adds the line between two boxes; `reads` are all the reads it stands for, none for a producer's own track.
+    fn join(&mut self, from: usize, to: usize, reads: &[Input]) {
+        if self.lines.iter().any(|l| (l.from, l.to) == (from, to)) {
+            return;
         }
+        let part = match reads {
+            [] => None,
+            [one] => Some(one.part_text().to_owned()),
+            many => Some(format!("{} parts", group_digits(many.len() as u64))),
+        };
+        // a change known goes before one that only may be
+        let whys = || reads.iter().filter_map(|i| i.stale);
+        let stale = whys().find(|w| *w != StaleWhy::Unknown).or_else(|| whys().next());
+        self.lines.push(ChainLine { from, to, part, stale });
     }
 
     /// Adds the producer of the track in box `at` and what it read; the boxes of the tracks read.
@@ -116,12 +122,17 @@ impl Found {
         let Some(known) = runs.known(run) else { return Vec::new() };
         let made = self.add(Key::Maker(run), column - 1, || BoxKind::Maker(Maker::of(run, &known.record)));
         let Some(maker) = made else { return Vec::new() };
-        self.join(maker, at, None);
+        self.join(maker, at, &[]);
         let mut read = Vec::new();
-        for input in runs.inputs(run, track) {
-            let key = Key::Track(input.from.run, input.from.track);
-            if let Some(from) = self.add(key, column - 2, || BoxKind::Track(input.from.clone())) {
-                self.join(from, maker, Some(&input));
+        let mut inputs = runs.inputs(run, track);
+        while let Some(first) = inputs.first().map(|i| i.from.clone()) {
+            // a track read in parts has a line for all of them
+            let of_it = |i: &Input| (i.from.run, i.from.track) == (first.run, first.track);
+            let (reads, rest) = inputs.into_iter().partition::<Vec<_>, _>(of_it);
+            inputs = rest;
+            let key = Key::Track(first.run, first.track);
+            if let Some(from) = self.add(key, column - 2, || BoxKind::Track(first)) {
+                self.join(from, maker, &reads);
                 read.push(from);
             }
         }
@@ -133,20 +144,19 @@ impl Found {
         let Some(&(Key::Track(of, track), column, _)) = self.boxes.get(at) else {
             return;
         };
-        for (run, made) in derived.from(track) {
-            let read = runs.inputs(run, made).into_iter().find(|i| (i.from.run, i.from.track) == (of, track));
-            let (Some(read), Some(known)) = (read, runs.known(run)) else {
-                continue; // it read the track from another run
-            };
+        for (run, made) in derived.from((of, track)) {
             if self.boxes.len() + 2 > CHAIN_BOXES_MAX {
-                self.cut = true;
-                return;
+                self.cut |= !self.index.contains_key(&Key::Track(run, made));
+                continue;
             }
+            let Some(known) = runs.known(run) else { continue };
+            let mut reads = runs.inputs(run, made);
+            reads.retain(|i| (i.from.run, i.from.track) == (of, track));
             let maker = self.add(Key::Maker(run), column + 1, || BoxKind::Maker(Maker::of(run, &known.record)));
             let wrote = self.add(Key::Track(run, made), column + 2, || BoxKind::Track(runs.track(run, made, None)));
             if let (Some(maker), Some(wrote)) = (maker, wrote) {
-                self.join(at, maker, Some(&read));
-                self.join(maker, wrote, None);
+                self.join(at, maker, &reads);
+                self.join(maker, wrote, &[]);
             }
         }
     }
@@ -196,12 +206,15 @@ impl Found {
     }
 }
 
-/// The chain around `at`: all it was made from, the other tracks made of what it read, and those made of it.
+/// The chain around `at`: all it was made from, the other tracks made of what it read, and those made of it. The boxes
+/// go to what is near first: what it read, what reads it, then what lies before.
 pub(super) fn build(runs: &mut Runs<'_>, derived: &Derived, at: &TrackAt) -> Chain {
     let mut found = Found::default();
-    let mut queue: VecDeque<usize> = found.add(Key::Track(at.run, at.track), 0, || BoxKind::Track(at.clone())).into_iter().collect();
-    let mut direct = None;
-    let mut read = Vec::new();
+    found.add(Key::Track(at.run, at.track), 0, || BoxKind::Track(at.clone()));
+    let direct = found.add_maker(runs, 0);
+    found.add_readers(runs, derived, 0);
+    let mut read = direct.clone();
+    let mut queue = VecDeque::from(direct.clone());
     while let Some(next) = queue.pop_front() {
         for from in found.add_maker(runs, next) {
             if !read.contains(&from) {
@@ -209,11 +222,8 @@ pub(super) fn build(runs: &mut Runs<'_>, derived: &Derived, at: &TrackAt) -> Cha
                 queue.push_back(from);
             }
         }
-        // the first step gives what the track itself was made from
-        direct.get_or_insert_with(|| read.clone());
     }
-    found.add_readers(runs, derived, 0);
-    for input in direct.unwrap_or_default() {
+    for input in direct {
         found.add_readers(runs, derived, input);
     }
     found.settle();
