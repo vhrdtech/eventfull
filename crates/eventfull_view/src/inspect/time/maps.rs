@@ -1,5 +1,6 @@
 //! A clock's maps to the others, in words.
 
+use eventfull_core::RunId;
 use eventfull_store::{ClockGraph, MapFault, MapSource, MapUse, RouteRefused};
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 
@@ -9,6 +10,8 @@ use crate::time_text::{clock_time, duration_on};
 
 /// The most maps [TimeFacts](super::TimeFacts) lists.
 pub const MAPS_MAX: usize = 32;
+/// The most sentences on what is wrong with maps, and the most runs one of them names.
+const TROUBLE_MAX: (usize, usize) = (16, 3);
 /// Parts in a million of a ratio.
 const PPM: f64 = 1e6;
 /// A drift under this many parts in a million is none: finer than any oscillator holds.
@@ -36,7 +39,7 @@ pub struct MapFacts {
 /// The maps of a clock.
 pub(super) struct Maps {
     pub maps: Vec<MapFacts>,
-    /// The clocks not listed, in a sentence; empty when all are
+    /// The clocks not listed, in a sentence, or that there is no other; empty when all are listed
     pub left: String,
     pub trouble: Vec<String>,
 }
@@ -101,11 +104,11 @@ pub(super) fn read(graph: &ClockGraph, clocks: &Clocks, clock: &Clock, span: Opt
         count(past, "more mapped ", "is not listed", "are not listed"),
         count(apart, "other ", "of the project has no map to this one", "of the project have no map to this one"),
     ];
-    Maps {
-        maps,
-        left: left.into_iter().flatten().collect::<Vec<_>>().join(" "),
-        trouble,
+    let mut left = left.into_iter().flatten().collect::<Vec<_>>().join(" ");
+    if maps.is_empty() && left.is_empty() && trouble.is_empty() {
+        "The project has no other clock.".clone_into(&mut left);
     }
+    Maps { maps, left, trouble: cut_trouble(trouble) }
 }
 
 fn time_text(clock: Option<&Clock>, t: Tick) -> String {
@@ -125,16 +128,52 @@ fn drift_text(from: &Clock, to: &Clock, segments: &[eventfull_time::MapSegment])
     });
     let Some(first) = drifts.next() else { return "–".to_owned() };
     let (lo, hi) = drifts.fold((first, first), |(lo, hi), d| (lo.min(d), hi.max(d)));
-    let one = |d: f64| {
-        let sign = if d < 0.0 { "−" } else { "+" };
-        format!("{sign}{:.3}", d.abs())
-    };
     if lo.abs() < DRIFT_MIN_PPM && hi.abs() < DRIFT_MIN_PPM {
         "none".to_owned()
     } else if hi - lo < DRIFT_MIN_PPM {
-        format!("{} ppm", one(lo))
+        format!("{} ppm", signed(lo))
     } else {
-        format!("{} to {} ppm", one(lo), one(hi))
+        format!("{} to {} ppm", signed(lo), signed(hi))
+    }
+}
+
+/// A drift with its sign; a zero has none.
+fn signed(ppm: f64) -> String {
+    let sign = match ppm {
+        d if d.abs() < DRIFT_MIN_PPM => "",
+        d if d < 0.0 => "−",
+        _ => "+",
+    };
+    format!("{sign}{:.3}", ppm.abs())
+}
+
+/// `trouble` with what is past [TROUBLE_MAX] counted in its last sentence.
+fn cut_trouble(mut trouble: Vec<String>) -> Vec<String> {
+    let more = trouble.len().saturating_sub(TROUBLE_MAX.0);
+    trouble.truncate(TROUBLE_MAX.0);
+    match more {
+        0 => {}
+        1 => trouble.push("1 more map is not used or not clear.".to_owned()),
+        n => trouble.push(format!("{} more maps are not used or not clear.", group_digits(n as u64))),
+    }
+    trouble
+}
+
+/// The names of the first `runs`, the others counted.
+fn run_list(runs: &[RunId]) -> String {
+    let named: Vec<String> = runs.iter().take(TROUBLE_MAX.1).map(|r| run_short(*r)).collect();
+    match runs.len().saturating_sub(TROUBLE_MAX.1) {
+        0 => named.join(", "),
+        n => format!("{} and {} more", named.join(", "), group_digits(n as u64)),
+    }
+}
+
+/// Why a map is not used, after "is not used".
+fn fault_text(why: &MapFault) -> String {
+    match why {
+        MapFault::Map(e) => e.to_string(),
+        MapFault::Hole(h) => crate::holes::why_text(&h.why).trim_end_matches('.').to_owned(),
+        MapFault::Payload { .. } => "an item of its track does not read as a map".to_owned(),
     }
 }
 
@@ -176,19 +215,46 @@ fn faults(graph: &ClockGraph, clocks: &Clocks, at: ClockKey) -> Vec<String> {
     let mut out = Vec::new();
     let pair = |from: ClockKey, to: ClockKey| format!("from {} to {}", clocks.name(from), clocks.name(to));
     for f in graph.failed().iter().filter(|f| f.from == at || f.to == at) {
-        let why = match &f.why {
-            MapFault::Map(e) => e.to_string(),
-            MapFault::Hole(h) => crate::holes::why_text(&h.why).trim_end_matches('.').to_owned(),
-            MapFault::Payload { start, why } => format!("the item at tick {} does not read: {why:?}", start.0),
-        };
-        out.push(format!("The map {} is not used: {why}.", pair(f.from, f.to)));
+        out.push(format!("The map {} is not used: {}.", pair(f.from, f.to), fault_text(&f.why)));
     }
     for c in graph.conflicts().iter().filter(|c| c.from == at || c.to == at) {
-        let runs: Vec<String> = c.runs.iter().map(|r| run_short(*r)).collect();
-        out.push(format!("Runs give different maps {}: {}. The first is used.", pair(c.from, c.to), runs.join(", ")));
+        let runs = run_list(&c.runs);
+        out.push(format!("Runs give different maps {}: {runs}. The first is used.", pair(c.from, c.to)));
     }
     for l in graph.loops().iter().filter(|l| l.from == at || l.to == at) {
         out.push(format!("The map {} is not used: other maps already join these clocks.", pair(l.from, l.to)));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drift_of_nothing_has_no_sign() {
+        assert_eq!([signed(-0.000_1), signed(0.0)], ["0.000", "0.000"]);
+        assert_eq!([signed(-5.0), signed(5.0)], ["−5.000", "+5.000"]);
+    }
+
+    #[test]
+    fn many_troubles_and_runs_are_counted() {
+        let many = cut_trouble((0..TROUBLE_MAX.0 + 1_100).map(|k| k.to_string()).collect());
+        assert_eq!(many.len(), TROUBLE_MAX.0 + 1);
+        let last = many.last().expect("a count");
+        assert_eq!(last, &format!("{} more maps are not used or not clear.", group_digits(1_100)));
+        assert_eq!(cut_trouble(vec!["one".to_owned()]), ["one"], "nothing to count");
+
+        let run = |k: u8| RunId { record: [k; 16], nonce: 0 };
+        let runs: Vec<RunId> = (0..10).map(run).collect();
+        assert!(run_list(&runs).ends_with(" and 7 more"), "{}", run_list(&runs));
+        assert_eq!(run_list(&runs[..2]), format!("{}, {}", run_short(run(0)), run_short(run(1))));
+    }
+
+    #[test]
+    fn a_fault_is_told_in_words() {
+        let why = shrink_wrap::Error::OutOfBoundsReadU4;
+        let text = fault_text(&MapFault::Payload { start: Tick(5), why });
+        assert_eq!(text, "an item of its track does not read as a map");
+    }
 }

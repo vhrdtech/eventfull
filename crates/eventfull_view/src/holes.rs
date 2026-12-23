@@ -119,7 +119,7 @@ pub(crate) fn why_text(why: &HoleWhy) -> String {
     match why {
         HoleWhy::Missing(m) => format!("The run {}.", missing_text(*m)),
         HoleWhy::Backfill(m) => format!("Its backfill run {}.", missing_text(*m)),
-        HoleWhy::Damaged(d) => format!("{} bytes of its data do not read.", d.len),
+        HoleWhy::Damaged(d) => format!("{} bytes of its data do not read.", crate::digits::group_digits(d.len)),
         HoleWhy::Pruned => "Its items were removed; their summaries remain.".to_owned(),
         HoleWhy::Gap => "The run recorded nothing here.".to_owned(),
         HoleWhy::Evicted(_) => "The oldest data was dropped to stay within the memory bound.".to_owned(),

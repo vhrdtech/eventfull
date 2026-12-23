@@ -76,9 +76,9 @@ pub struct TimeFacts {
     pub length: String,
     /// The clock's maps to other clocks.
     pub maps: Vec<MapFacts>,
-    /// Clocks of the project with no map to this one, and those past [MAPS_MAX].
+    /// Clocks of the project with no map to this one, and those past [MAPS_MAX]; or that there is no other clock.
     pub maps_left: String,
-    /// What is wrong with maps of this clock, a sentence each.
+    /// What is wrong with maps of this clock, a sentence each; past a limit their count.
     pub trouble: Vec<String>,
     /// The layers, the newest first.
     pub strips: Vec<Strip>,

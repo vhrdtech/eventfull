@@ -3,15 +3,16 @@
 
 use std::sync::Arc;
 
-use eventfull_core::TrackId;
-use eventfull_samples::hosts;
+use eventfull_core::{CallOwned, PutMapSegment, TrackId};
 use eventfull_samples::references::AttachedPair;
 use eventfull_samples::store::{PHASE_END, PLACED_AT, SampleStore};
+use eventfull_samples::{FILE_CLOCK, HOST, hosts};
 use eventfull_store::{Catalogue, LaneTrack, Store, Tracks};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{MapSegment, Tick, TickSpan};
 use eventfull_view::LayoutOwned;
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::time::{MapFacts, TimeFacts};
+use exact_units::Ratio64;
 
 const MS: i64 = 1_000_000;
 
@@ -104,8 +105,8 @@ fn a_gap_is_marked_counted_and_listed() {
     let t = time(&s.store, track);
     let counts: Vec<(HoleKind, usize, &str)> = t.counts.iter().map(|c| (c.kind, c.count, c.length.as_str())).collect();
     assert_eq!(counts, [(HoleKind::Gap, 1, "200 ms")]);
-    let rows: Vec<(HoleKind, Tick, &str)> = t.holes.iter().map(|h| (h.kind, h.start, h.length.as_str())).collect();
-    assert_eq!(rows, [(HoleKind::Gap, Tick(300 * MS), "200 ms")]);
+    let rows: Vec<(HoleKind, Option<Tick>, &str)> = t.holes.iter().map(|h| (h.kind, h.start, h.length.as_str())).collect();
+    assert_eq!(rows, [(HoleKind::Gap, Some(Tick(300 * MS)), "200 ms")]);
     let marks = &t.strips[0].marks;
     assert!(
         marks.iter().any(|m| m.hole == Some(HoleKind::Gap) && m.span == span(300 * MS, 500 * MS)),
@@ -133,7 +134,7 @@ fn damage_shows_once_a_read_found_it() {
     let [hole] = t.holes.as_slice() else {
         panic!("one hole: {:?}", t.holes)
     };
-    assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Tick(320 * MS)));
+    assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Some(Tick(320 * MS))));
     assert!(t.strips[0].marks.iter().any(|m| m.hole == Some(HoleKind::Damaged)), "{:?}", t.strips[0].marks);
 }
 
@@ -207,7 +208,7 @@ fn damage_of_a_layer_on_another_clock_lies_where_its_data_does() {
     let [hole] = t.holes.as_slice() else {
         panic!("one hole: {:?}", t.holes)
     };
-    assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Tick(PLACED_AT.0 + 640 * MS)));
+    assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Some(Tick(PLACED_AT.0 + 640 * MS))));
 }
 
 #[test]
@@ -232,4 +233,23 @@ fn each_of_many_damaged_chunks_is_a_hole_of_its_own() {
     let t = time(&s.store, track);
     assert_eq!(t.counts.iter().map(|c| (c.kind, c.count)).collect::<Vec<_>>(), [(HoleKind::Damaged, 80)]);
     assert!(t.holes.iter().all(|h| !h.why.starts_with("0 bytes")), "each says its bytes: {:?}", t.holes);
+}
+
+/// One clock with no way to it is another clock: the page names it, and does not say there is none.
+#[test]
+fn a_clock_reached_one_way_only_is_not_no_other_clock() {
+    let s = SampleStore::short(1).expect("samples");
+    let track = named(&s.store, "motor.phase");
+    let alone = time(&s.store, track);
+    assert_eq!((alone.maps_left.as_str(), alone.trouble.len()), ("The project has no other clock.", 0));
+
+    let segment = MapSegment::new(Tick(0), None, Tick(0), Ratio64::new(1, 1).expect("a slope"), 0).expect("a segment");
+    let put = PutMapSegment { from: FILE_CLOCK, to: HOST, segment, one_way: true };
+    s.store.call(CallOwned::PutMapSegment(put)).expect("a map");
+    let t = time(&s.store, track);
+    assert_eq!((t.maps.len(), t.maps_left.as_str()), (0, ""));
+    let [trouble] = t.trouble.as_slice() else {
+        panic!("one sentence: {:?}", t.trouble)
+    };
+    assert!(trouble.contains("goes one way"), "{trouble}");
 }

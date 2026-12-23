@@ -1,7 +1,7 @@
 //! What each layer of a track covers, and its holes.
 
 use eventfull_core::RunId;
-use eventfull_store::{Hole, HoleWhy, Store, StoreError, Timeline, TimelineTrack, TrackState};
+use eventfull_store::{Covered, Hole, HoleWhy, Store, StoreError, Timeline, TimelineTrack, TrackState};
 use eventfull_time::{Clock, Tick, TickSpan};
 
 use super::{damage, length_text, span_text};
@@ -64,7 +64,7 @@ pub struct HoleCount {
     pub kind: HoleKind,
     /// How many there are.
     pub count: usize,
-    /// How long they are together, over the track's span.
+    /// How long they are together, over the track's span; empty for a track without one.
     pub length: String,
 }
 
@@ -81,8 +81,8 @@ pub struct HoleRow {
     pub at: String,
     /// How long it is; empty for one with an open end.
     pub length: String,
-    /// The tick its start is drawn at.
-    pub start: Tick,
+    /// The tick its start is drawn at; None for one with an open start on a track without a span.
+    pub start: Option<Tick>,
 }
 
 /// The layers of a track.
@@ -150,9 +150,8 @@ pub(super) fn read(store: &Store, (timeline, track): (&Timeline, &TimelineTrack)
             marks,
         });
     }
-    let bare = covered.iter().filter(|c| c.owner.is_none() && !in_hole(&holes, c.span));
     Ok(Layers {
-        bare: bare.fold((0, 0), |(n, t), c| (n + 1, t + ticks(c.span))),
+        bare: bare(&covered, &holes),
         counts: counts(&holes, clock, span),
         holes: rows(&holes, clock, span),
         left: track.layers.len().saturating_sub(STRIPS_MAX),
@@ -162,9 +161,22 @@ pub(super) fn read(store: &Store, (timeline, track): (&Timeline, &TimelineTrack)
     })
 }
 
-/// Whether a hole of `holes` lies over the start of `span`: a stretch its run recorded nothing in has no owner.
-fn in_hole(holes: &[Hole], span: TickSpan) -> bool {
-    holes.iter().any(|h| h.span.start() <= span.start() && h.span.end() > span.start())
+/// The stretches of `covered` no run owns, and the ticks they take: without those that start in a hole of `holes`,
+/// as a stretch does that its run recorded nothing in. Both are in order of start, and gone through once.
+fn bare(covered: &[Covered], holes: &[Hole]) -> (usize, i128) {
+    let mut holes = holes.iter().peekable();
+    let mut held = Tick(i64::MIN);
+    let (mut count, mut long) = (0, 0);
+    for c in covered.iter().filter(|c| c.owner.is_none()) {
+        while let Some(h) = holes.next_if(|h| h.span.start() <= c.span.start()) {
+            held = held.max(h.span.end());
+        }
+        if held <= c.span.start() {
+            count += 1;
+            long += ticks(c.span);
+        }
+    }
+    (count, long)
 }
 
 /// `reach` of run `run`, an open end held to the run's items; None where neither says.
@@ -204,7 +216,7 @@ fn counts(holes: &[Hole], clock: &Clock, span: Option<TickSpan>) -> Vec<HoleCoun
         let mine = holes.iter().filter(move |h| HoleKind::of(&h.why) == kind);
         let long: i128 = mine.clone().filter_map(|h| h.span.intersect(span?)).map(ticks).sum();
         let count = mine.count();
-        let length = crate::time_text::duration_on(clock, long).to_string();
+        let length = span.map(|_| crate::time_text::duration_on(clock, long).to_string()).unwrap_or_default();
         (count > 0).then_some(HoleCount { kind, count, length })
     };
     HoleKind::ALL.into_iter().filter_map(of_kind).collect()
@@ -223,7 +235,10 @@ fn rows(holes: &[Hole], clock: &Clock, span: Option<TickSpan>) -> Vec<HoleRow> {
         run: h.layer,
         at: span_text(clock, h.span),
         length: length_text(clock, h.span),
-        start: span.map_or(h.span.start(), |s| h.span.start().clamp(s.start(), s.end())),
+        start: match span {
+            Some(s) => Some(h.span.start().clamp(s.start(), s.end())),
+            None => Some(h.span.start()).filter(|t| t.0 > i64::MIN),
+        },
     };
     kept.into_iter().map(row).collect()
 }
@@ -279,8 +294,27 @@ mod tests {
         let holes: Vec<Hole> = (0..many).map(|k| hole(k * 1_000, k * 1_000 + 1 + k, HoleWhy::Gap)).collect();
         let rows = rows(&holes, &clock(), None);
         assert_eq!(rows.len(), HOLE_ROWS_MAX);
-        assert_eq!(rows[0].start, Tick(20_000), "the 20 shortest are left out");
+        assert_eq!(rows[0].start, Some(Tick(20_000)), "the 20 shortest are left out");
         assert!(rows.is_sorted_by_key(|r| r.start));
+    }
+
+    /// A track whose one run is gone has no span: its hole over all of time has no place to go to and no length.
+    #[test]
+    fn a_hole_over_all_of_time_has_no_start_to_go_to() {
+        let holes = [hole(i64::MIN, i64::MAX, HoleWhy::Missing(Missing::Gone))];
+        assert_eq!(rows(&holes, &clock(), None)[0].start, None);
+        assert_eq!(counts(&holes, &clock(), None)[0].length, "");
+        let span = TickSpan::new(Tick(5), Tick(9));
+        assert_eq!(rows(&holes, &clock(), span)[0].start, Some(Tick(5)), "held to a span there is");
+    }
+
+    #[test]
+    fn a_stretch_in_a_hole_is_not_bare() {
+        let own = |from, to| Covered { span: hole(from, to, HoleWhy::Gap).span, owner: None };
+        // the first hole reaches past the second, over the stretch from 40
+        let holes = [hole(0, 50, HoleWhy::Gap), hole(10, 20, HoleWhy::Gap), hole(60, 70, HoleWhy::Gap)];
+        let covered = [own(15, 25), own(40, 45), own(50, 55), own(65, 66), own(70, 90)];
+        assert_eq!(bare(&covered, &holes), (2, 25), "from 50 and from 70");
     }
 
     #[test]
