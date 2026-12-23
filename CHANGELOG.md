@@ -84,6 +84,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A histogram's axis writes its ticks with the same decimals, and counts have their thousands apart (TL-350).
 - `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
 - The overview strip shows how a window past the project's ends and the project lie to each other (TL-21).
 - The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).

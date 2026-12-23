@@ -3696,11 +3696,12 @@ checked against the code on 3 Dec 2026.
   - Histogram over time: the items of the bin, their share of the window's, and how many that has.
   - The ruler says the pointer's time at once, over the hover line: the digits the zoom tells apart, the distance from the
     cursor, and under it the time on the clock of the lane pointed at. Labels under it are left out.
+  - A histogram's axis writes all ticks with one count of decimals, counts in groups of three digits.
   - Where: `eventfull_view/src/lane_card.rs` (`LaneCard`), `series/card.rs`, `series/edges.rs`, `heatmap/card.rs`,
-    `ruler/pointer.rs` (`RulerLayout::point_at`);
+    `ruler/pointer.rs` (`RulerLayout::point_at`), `histogram/plot.rs` (`Axis::tick_texts`);
     `eventfull_timeline/src/card/lane.rs`, `widget/lane_card.rs`, `ruler/mod.rs` (`paint_pointer`).
   - Tested: `eventfull_view/tests/it/` `series_bits.rs`, `series_steady.rs`, `heatmap.rs`, `heatmap_counts.rs`,
-    `ruler.rs`; `eventfull_timeline/tests/ui/hover.rs`, `heatmap.rs`, `widget.rs`.
+    `ruler.rs`, `histogram.rs`; `eventfull_timeline/tests/ui/hover.rs`, `heatmap.rs`, `widget.rs`.
 
 ## Interaction (`IX`)
 
