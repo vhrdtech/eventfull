@@ -275,6 +275,78 @@ fn tooltip_rows_carry_headings_units_and_marks() {
     assert_eq!(second.rows().next().and_then(|r| r.heading), None, "a heading ends with its item");
 }
 
+/// The names of `rows`.
+fn names<'a>(rows: impl IntoIterator<Item = crate::card::Row<'a>>) -> Vec<&'a str> {
+    rows.into_iter().map(|r| r.name).collect()
+}
+
+/// TL-55: a card takes the title, the key value and three fields; what they say is no field, the rest is left out.
+#[test]
+fn a_quick_card_says_nothing_twice() {
+    use crate::card::{KeyValue, Mark, Tone};
+    let mut t = Tooltip::default();
+    t.item(7);
+    t.title(format_args!("0x123"), Mark::Category(2));
+    t.heading("Frame");
+    t.row("bus", format_args!("can0")).in_title();
+    t.line("id", format_args!("0x123"));
+    t.line("speed", format_args!("412.5"));
+    t.row("size", format_args!("8")).unit("B").key();
+    for name in ["torque", "gear", "flags", "counter"] {
+        t.line(name, format_args!("1"));
+    }
+    let item = t.items().next().expect("an item");
+    let card = item.quick();
+    assert_eq!((card.title, card.mark), ("0x123", Mark::Category(2)));
+    assert_eq!(card.key, Some(KeyValue { value: "8", unit: "B", tone: Tone::Plain }));
+    assert_eq!(names(card.fields.into_iter().flatten()), ["speed", "torque", "gear"]);
+    assert!(card.fields.iter().flatten().all(|r| r.heading.is_none()), "no groups at a glance");
+    assert_eq!(names(item.left_out()), ["flags", "counter"]);
+    assert_eq!(item.rows().len(), 8, "every row stays for the card with all fields");
+}
+
+/// TL-55: a text takes the fields' place, and an outcome reads in its tone.
+#[test]
+fn a_quick_card_has_a_text_in_its_fields_place() {
+    use crate::card::{Mark, Tone};
+    let mut t = Tooltip::default();
+    t.title(format_args!("motor"), Mark::None);
+    t.row("message", format_args!("Calibration failed")).text();
+    t.row("level", format_args!("error")).outcome(Tone::Error);
+    t.line("line", format_args!("12"));
+    let item = t.items().next().expect("an item");
+    let card = item.quick();
+    assert_eq!(card.text, Some("Calibration failed"));
+    assert_eq!(card.key.map(|k| (k.value, k.tone)), Some(("error", Tone::Error)));
+    assert_eq!(card.fields, [None; 3]);
+    assert_eq!(names(item.left_out()), ["line"], "the fields go to the card with all of them");
+}
+
+/// TL-55: a decoder without a title: the first row gives it, by its value, or by its name where the value has a unit.
+#[test]
+fn a_quick_card_s_title_falls_back_to_the_first_row() {
+    let mut t = Tooltip::default();
+    t.item(0);
+    t.line("state", format_args!("run"));
+    t.line("was", format_args!("run"));
+    t.item(1);
+    t.row("supply", format_args!("12.84")).unit("mA");
+    t.line("raw", format_args!("1052"));
+    t.item(2);
+    t.row("supply", format_args!("12.84")).unit("mA");
+    t.row("size", format_args!("8")).unit("B").key();
+    t.item(3);
+    let cards: Vec<_> = t.items().map(|i| i.quick()).collect();
+    let titles: Vec<_> = cards.iter().map(|c| (c.title, c.key.map(|k| k.value))).collect();
+    assert_eq!(titles, [("run", None), ("supply", Some("12.84")), ("supply", Some("8")), ("item", None)]);
+    let fields: Vec<_> = cards.iter().map(|c| names(c.fields.into_iter().flatten())).collect();
+    assert_eq!(
+        fields,
+        [vec!["was"], vec!["raw"], vec!["supply"], vec![]],
+        "only the row the title came from is gone"
+    );
+}
+
 #[test]
 fn series_looks_come_from_the_host_by_label() {
     let mut decoders = Decoders::default();

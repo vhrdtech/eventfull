@@ -1,32 +1,36 @@
 //! The card under the pointer (TL-182): one popup that stays up while the pointer moves from one lane or item to the
 //! next.
 //!
-//! Its content changes in place and it follows the pointer; it never hides and shows again between neighbours. It
-//! opens once the pointer rests over something for the context's tooltip delay (the timeline's is
-//! [TOOLTIP_DELAY](crate::theme::TOOLTIP_DELAY)), and goes when the pointer leaves the timeline, presses, or rests
-//! over nothing for [Motion::hover_grace](crate::theme::Motion::hover_grace) of wall time: the time of egui's
-//! input. While the grace time runs, the card keeps what it showed last; one repaint is asked for its end.
+//! It lies under its lane beside the pointer's column ([eventfull_view::card_place]). It stays still while the pointer
+//! moves inside one item, and follows the column over a series or a heat map.
+//!
+//! - It opens once the pointer rests over something for [Motion::card_rest](crate::theme::Motion::card_rest).
+//! - It never hides and shows again between neighbours: over nothing it keeps what it showed last for
+//!   [Motion::hover_grace](crate::theme::Motion::hover_grace), then goes.
+//! - A press, the wheel, a key that moves the view and an open menu put it away at once, till the pointer rests anew.
+//! - Under a resting pointer it changes at most every [Motion::card_update](crate::theme::Motion::card_update), and while
+//!   the lanes scroll on it keeps its item until that leaves the window.
+//!
+//! Times are wall time, egui's input's; one repaint is asked for the end of each wait.
 //!
 //! An [egui::Area] on the tooltip layer in the theme's raised colour, never interactable, so it takes no hover from
 //! the lanes under it. Its size only grows while one subject stays under the pointer, so a shorter value does not make
 //! it jump; another lane or other items start it again at their own size.
 
-use std::time::Duration;
-
 use eventfull_store::ItemTimes;
 use eventfull_store::LaneTrack;
-use eventfull_time::{Clock, FloatSecs, Tick};
+use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_view::Orientation;
+use eventfull_view::arrange::Area;
+use eventfull_view::card_place::{CardAsk, Held, Near, place};
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
 
-use egui::{Align2, Id, Order, Pos2, Rect, Stroke, Vec2, vec2};
+use egui::{Align, Align2, Id, Order, Pos2, Rect, Stroke, Vec2, pos2};
 
 use crate::card::{self, ItemsCard};
 use crate::theme::Theme;
 use crate::widget::list::ItemsSubject;
-
-/// From the pointer to the card's near corner, in points: egui's own gap for a tooltip at the pointer.
-const GAP_PX: f32 = 12.0;
 
 /// What is under the pointer this frame.
 pub(crate) enum Under<'a, 'v> {
@@ -40,6 +44,73 @@ pub(crate) enum Under<'a, 'v> {
     Values(LaneTrack, &'a str, &'a mut dyn Iterator<Item = &'v str>),
     /// What a view lane's hit names (TL-202): the view's id, then the card's title and lines.
     View(&'a str, &'a crate::lane_view::ViewHit),
+}
+
+impl Under<'_, '_> {
+    /// What a card of it is about; None where there is none to read.
+    fn subject(&self) -> Option<Subject> {
+        match self {
+            Self::Nothing | Self::Pending => None,
+            Self::Items(mark, _) => Some(Subject::Items(*mark)),
+            Self::Values(track, ..) => Some(Subject::Values(*track)),
+            Self::View(id, hit) => Some(Subject::View((*id).to_owned(), hit.title.clone())),
+        }
+    }
+}
+
+/// Where the view stands this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Stand {
+    /// The ticks in the window.
+    pub visible: Option<TickSpan>,
+    /// How far the lanes are scrolled.
+    pub scroll: f32,
+}
+
+/// The view a card shows over.
+#[derive(Clone, Copy)]
+pub(crate) struct Scene<'a> {
+    pub theme: &'a Theme,
+    /// The clock the times are on.
+    pub clock: &'a Clock,
+    /// What a point covers, the times' precision.
+    pub point: Option<FloatSecs>,
+    pub stand: Stand,
+    /// Whether the window glides to where a person sent it.
+    pub gliding: bool,
+}
+
+/// The input of a frame that decides on the card.
+struct Input {
+    now: FloatSecs,
+    pointer: Option<Pos2>,
+    /// How long the pointer has not moved.
+    rested: FloatSecs,
+    /// A button is down, or went up in this frame.
+    pressed: bool,
+    /// The wheel or a pinch turns.
+    wheeled: bool,
+    /// A key went down.
+    key: bool,
+}
+
+impl Input {
+    fn read(ctx: &egui::Context) -> Self {
+        ctx.input(|i| Self {
+            now: FloatSecs::of(i.time),
+            pointer: i.pointer.hover_pos(),
+            rested: FloatSecs::of(f64::from(i.pointer.time_since_last_movement())),
+            pressed: i.pointer.any_down() || i.pointer.any_released(),
+            wheeled: i.smooth_scroll_delta != Vec2::ZERO
+                || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. } | egui::Event::Zoom(_))),
+            key: i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
+        })
+    }
+
+    /// Whether a person put the card away: a press, the wheel, or a key in a frame whose view `moved`.
+    fn puts_away(&self, moved: bool) -> bool {
+        self.pressed || self.wheeled || (moved && self.key)
+    }
 }
 
 /// What the card is about: its size is kept only while this stays the same.
@@ -91,9 +162,19 @@ pub(crate) struct HoverPopup {
     open: bool,
     /// The wall time something was last under the pointer while the card was up.
     over: FloatSecs,
+    /// The wall time the card was last put away: the pointer's rest counts from here.
+    away: FloatSecs,
+    /// When and where the pointer took the content, and where the view stood.
+    taken: Option<(FloatSecs, Pos2, Stand)>,
+    /// Where the view stood last frame.
+    stand: Option<Stand>,
+    /// The pointer the card is placed beside.
+    at: Pos2,
     /// The largest the card's content has been for its subject, and the card's own size on screen.
     size: Vec2,
     outer: Vec2,
+    /// The lane the card is about, as drawn, and which way its time runs.
+    lane: Option<(Rect, Orientation)>,
     /// Where the card was last drawn; None while it is down.
     rect: Option<Rect>,
 }
@@ -104,80 +185,129 @@ impl HoverPopup {
         self.rect
     }
 
-    /// Shows the card, egui's area `card`, over `area`, the timeline's response, for what is `under` the pointer, its times on `clock`.
+    /// Shows the card, egui's area `card`, over `area`, the timeline's response, for what is `under` the pointer in `lane`.
     pub(crate) fn frame(
         &mut self,
         (area, card): (&egui::Response, Id),
-        (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>),
-        under: Under<'_, '_>,
+        scene: Scene<'_>,
+        (lane, under): (Option<(Rect, Orientation)>, Under<'_, '_>),
     ) {
         let ctx = &area.ctx;
-        let (now, pointer, rested, pressed) = ctx.input(|i| {
-            let p = &i.pointer;
-            let clicked_last = p.time_since_last_click() < p.time_since_last_movement() + CLICK_SLACK.as_secs_f32();
-            let rested = FloatSecs::of(f64::from(p.time_since_last_movement()));
-            (FloatSecs::of(i.time), p.hover_pos(), rested, p.any_down() || clicked_last)
-        });
-        let over = area.hovered() && !pressed && !egui::Popup::is_any_open(ctx);
-        let Some(pointer) = pointer.filter(|_| over) else {
+        let input = Input::read(ctx);
+        let motion = &scene.theme.motion;
+        let moved = self.stand.replace(scene.stand).is_some_and(|s| s != scene.stand);
+        // before the hover: a widget pressed takes it from the timeline
+        if input.puts_away(moved) || scene.gliding || egui::Popup::is_any_open(ctx) {
+            self.close();
+            self.away = input.now;
+            if input.pointer.is_some() {
+                repaint_after(ctx, secs(motion.card_rest));
+            }
+            return;
+        }
+        let Some(pointer) = input.pointer.filter(|_| area.hovered()) else {
             self.close();
             return;
         };
-        let read = matches!(under, Under::Items(..) | Under::Values(..) | Under::View(..));
-        let something = match under {
-            Under::Nothing => false,
-            Under::Pending => true,
-            Under::Items(mark, card) => {
-                self.take_subject(Subject::Items(mark));
-                self.take_items(&card);
-                true
-            }
-            Under::Values(track, time, values) => {
-                self.take_subject(Subject::Values(track));
-                self.take_values(time, values);
-                true
-            }
-            Under::View(id, hit) => {
-                self.take_subject(Subject::View(id.to_owned(), hit.title.clone()));
-                if !matches!(&self.content, Content::View { title, lines } if *title == hit.title && *lines == hit.lines) {
-                    self.content = Content::View { title: hit.title.clone(), lines: hit.lines.clone() };
-                }
-                true
-            }
-        };
-        if something {
-            self.over = now;
-        }
         if !self.open {
             // opens over a card read, once the pointer has rested
-            if !read {
+            if under.subject().is_none() {
                 return;
             }
-            let wait = FloatSecs::of(f64::from(ctx.global_style().interaction.tooltip_delay)) - rested;
+            let wait = secs(motion.card_rest) - self.rested(&input);
             if wait.get() > 0.0 {
                 repaint_after(ctx, wait);
                 return;
             }
             self.open = true;
-        } else if !something {
-            let left = FloatSecs::of(theme.motion.hover_grace.as_secs_f64()) - (now - self.over);
+        }
+        let read = under.subject().is_some();
+        if let Some(wait) = self.held(&under, (&input, pointer), scene) {
+            self.over = input.now;
+            if wait.get() > 0.0 {
+                repaint_after(ctx, wait);
+            }
+        } else if self.take(under, pointer) {
+            // what is not read yet leaves the card as and where it is
+            if read {
+                self.taken = Some((input.now, pointer, scene.stand));
+                self.lane = lane.or(self.lane);
+            }
+            self.over = input.now;
+        } else {
+            let left = secs(motion.hover_grace) - (input.now - self.over);
             if left.get() <= 0.0 {
                 self.close();
                 return;
             }
             repaint_after(ctx, left);
         }
-        self.show((ctx, card), (theme, clock, point), pointer);
+        self.show((ctx, card), scene);
     }
 
-    /// Forgets the card's size when `subject` is not what it was about.
-    fn take_subject(&mut self, subject: Subject) {
-        if self.subject.as_ref() != Some(&subject) {
+    /// How long the pointer has rested since it moved and since the card was put away.
+    fn rested(&self, input: &Input) -> FloatSecs {
+        let away = input.now - self.away;
+        if away.get() < input.rested.get() { away } else { input.rested }
+    }
+
+    /// Whether the card keeps its content under a pointer at rest, whatever is `under` it now, and for how long at most;
+    /// zero for as long as nothing else changes.
+    fn held(&self, under: &Under<'_, '_>, (input, pointer): (&Input, Pos2), scene: Scene<'_>) -> Option<FloatSecs> {
+        let (at, _, stand) = self.taken.filter(|(_, from, _)| *from == pointer)?;
+        let subject = under.subject();
+        if subject.is_some() && subject == self.subject {
+            let left = secs(scene.theme.motion.card_update) - (input.now - at);
+            return (left.get() > 0.0).then_some(left);
+        }
+        // the lanes scrolled on under the pointer: the card keeps its item while that is in the window
+        (stand != scene.stand && self.item_in(scene.stand.visible?)).then_some(FloatSecs::of(0.0))
+    }
+
+    /// Whether an item the card lists is in `visible`.
+    fn item_in(&self, visible: TickSpan) -> bool {
+        let Content::Items(it) = &self.content else { return false };
+        let shown = it.shown.iter().copied().chain(core::iter::repeat(None));
+        it.items.iter().zip(shown).any(|(i, at)| {
+            let start = at.unwrap_or(Tick(i.start));
+            start < visible.end() && Tick(i.end).max(start) >= visible.start()
+        })
+    }
+
+    /// Takes what is `under` the `pointer` as the content; false where there is nothing. What is not read yet leaves the
+    /// content as it is.
+    fn take(&mut self, under: Under<'_, '_>, pointer: Pos2) -> bool {
+        let subject = under.subject();
+        let follows = matches!(under, Under::Values(..));
+        if let Some(subject) = subject
+            && (self.take_subject(subject) || follows)
+        {
+            self.at = pointer;
+        }
+        match under {
+            Under::Nothing => return false,
+            Under::Pending => {}
+            Under::Items(_, card) => self.take_items(&card),
+            Under::Values(_, time, values) => self.take_values(time, values),
+            Under::View(_, hit) => {
+                if !matches!(&self.content, Content::View { title, lines } if *title == hit.title && *lines == hit.lines) {
+                    self.content = Content::View { title: hit.title.clone(), lines: hit.lines.clone() };
+                }
+            }
+        }
+        true
+    }
+
+    /// Forgets the card's size when `subject` is not what it was about; whether it is not.
+    fn take_subject(&mut self, subject: Subject) -> bool {
+        let new = self.subject.as_ref() != Some(&subject);
+        if new {
             self.subject = Some(subject);
             self.first = true;
             self.size = Vec2::ZERO;
             self.outer = Vec2::ZERO;
         }
+        new
     }
 
     /// Takes `card` as the content, copying only what changed.
@@ -233,27 +363,31 @@ impl HoverPopup {
     fn close(&mut self) {
         self.open = false;
         self.subject = None;
+        self.taken = None;
         self.rect = None;
         self.size = Vec2::ZERO;
         self.outer = Vec2::ZERO;
     }
 
-    /// Draws the card beside `pointer`: below and after it, before or above it where the screen has no room.
-    fn show(&mut self, (ctx, card): (&egui::Context, Id), (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>), pointer: Pos2) {
+    /// Draws the card where [place] puts it.
+    fn show(&mut self, (ctx, card): (&egui::Context, Id), Scene { theme, clock, point, .. }: Scene<'_>) {
+        let Some((lane, orientation)) = self.lane else { return };
         let screen = ctx.content_rect();
-        let right = pointer.x + GAP_PX + self.outer.x <= screen.max.x;
-        let down = pointer.y + GAP_PX + self.outer.y <= screen.max.y;
-        let (pivot, at) = match (right, down) {
-            (true, true) => (Align2::LEFT_TOP, pointer + vec2(GAP_PX, GAP_PX)),
-            (false, true) => (Align2::RIGHT_TOP, pointer + vec2(-GAP_PX, GAP_PX)),
-            (true, false) => (Align2::LEFT_BOTTOM, pointer + vec2(GAP_PX, -GAP_PX)),
-            (false, false) => (Align2::RIGHT_BOTTOM, pointer + vec2(-GAP_PX, -GAP_PX)),
-        };
+        let placed = place(&CardAsk {
+            window: area_of(screen),
+            near: Near::Lane(area_of(lane)),
+            pointer: (self.at.x, self.at.y),
+            size: (self.outer.x, self.outer.y),
+            orientation,
+        });
+        let ((left, x), (top, y)) = (edge(placed.x), edge(placed.y));
+        let (pivot, at) = (Align2([left, top]), pos2(x, y));
         let size = self.size;
         let content = &self.content;
         let r = egui::Area::new(card)
             .order(Order::Tooltip)
             .interactable(false)
+            .fade_in(false)
             .pivot(pivot)
             .fixed_pos(at)
             .constrain_to(screen)
@@ -280,9 +414,23 @@ impl HoverPopup {
     }
 }
 
-/// How soon after a click the pointer may still move a little without the click hiding the card: egui's own slack for
-/// a tooltip.
-const CLICK_SLACK: Duration = Duration::from_millis(100);
+/// `d` in seconds.
+fn secs(d: core::time::Duration) -> FloatSecs {
+    FloatSecs::of(d.as_secs_f64())
+}
+
+/// `r` as the view model's area.
+fn area_of(r: Rect) -> Area {
+    Area::new(r.min.x, r.min.y, r.max.x, r.max.y)
+}
+
+/// The edge of the card that `held` holds, and where.
+fn edge(held: Held) -> (Align, f32) {
+    match held {
+        Held::Start(at) => (Align::Min, at),
+        Held::End(at) => (Align::Max, at),
+    }
+}
 
 /// Asks `ctx` to repaint after `wait`, under a second, in egui's f32 seconds.
 #[expect(clippy::cast_possible_truncation, reason = "a wait of under a second")]

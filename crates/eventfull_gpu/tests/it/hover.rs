@@ -2,6 +2,8 @@
 //! picked alone lights its own glyph and nothing beside it, across or along; zoomed out, the beam lights a cluster.
 //! The pointer is real: kittest moves it, the timeline picks what it points at and draws the lane in that focus.
 
+use std::time::Duration;
+
 use egui::{Color32, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
@@ -10,7 +12,7 @@ use eventfull_samples::store::SampleStore;
 use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
-use eventfull_timeline::theme::{self, Theme};
+use eventfull_timeline::theme::{self, Motion, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::events::{EventLane, Focus, Glyph, Mark};
@@ -52,13 +54,15 @@ fn harness((start_s, span_s): (f64, f64)) -> (Harness<'static, State>, TrackId) 
         layout: LayoutOwned::new("hover"),
     };
     let (builder, render_state) = gpu_harness();
-    let theme = Theme::LIGHT;
+    let theme = Theme {
+        motion: Motion { card_rest: Duration::from_hours(1), ..Motion::DEFAULT },
+        ..Theme::LIGHT
+    };
     let h = builder.with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
             if !theme::install_fonts(ui.ctx()) {
                 return;
             }
-            ui.ctx().all_styles_mut(|style| style.interaction.tooltip_delay = f32::MAX);
             let lanes = s
                 .lanes
                 .get_or_insert_with(|| GpuLanes::new(ui.ctx(), Some(&render_state)).expect("a wgpu render state"));

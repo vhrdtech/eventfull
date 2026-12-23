@@ -22,6 +22,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Field::new` reads `eventfull_core` types of earlier builds by wire version; fields the file may lack are `Absent` (CORE-211).
 - `Decoders` reads a type without its bundle by wire version, not package version, and hides fields it may lack (CORE-211).
 - Breaking: `Decoders` shows text or hex for a type without its bundle and of no or a newer wire (CORE-211).
+- `card::QuickCard` and `TooltipItem::quick`: a tooltip's lines in one order, as data; the painter follows (TL-55).
+- `RowMut::key`, `outcome`, `in_title` and `text`: a decoder says where a row stands on the card (TL-55).
+- `card_place::place`: where a card lies by its lane, head or button, for either orientation (TL-55).
+- `value_place::value_place`: where a lane's value stands while the pointer is on the ruler (TL-323).
+
+### Changed
+
+- The card over the lanes lies under its lane beside the pointer's column, off the lane's data (TL-55, TL-182).
+- That card goes at once on the wheel, a press or a key that moves the view (TL-182).
+- Under a resting pointer that card changes at most four times a second and keeps its item during scrolling (TL-182).
+- `TOOLTIP_DELAY` is 0.5 s, for heads and buttons; the lanes' card rests for `Motion::card_rest`, 0.2 s (TL-55).
+- **Breaking:** `Motion` has fields `card_rest` and `card_update` (TL-182).
 
 ## [0.129.1] - 2026-12-23
 

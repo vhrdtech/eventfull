@@ -62,7 +62,6 @@ fn the_card_reads_frequency_and_level_under_the_pointer() {
     let mic = spectrogram(&h);
     let rect = timeline(&h).lane_rect(mic).expect("the spectrogram on screen");
     let up = up_of(chirp_hz(1.0)) as f32;
-    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     h.hover_at(pos2(rect.center().x, rect.max.y - up * rect.height()));
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
     let level = h.query_by_label_contains("level").expect("the level's line");

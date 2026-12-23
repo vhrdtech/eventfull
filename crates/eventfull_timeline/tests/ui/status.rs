@@ -112,7 +112,8 @@ fn tip(h: &Harness<'_, S>) -> String {
 /// Hovers `at` past the timeline's tooltip delay.
 fn hover(h: &mut Harness<'_, S>, at: Pos2) {
     h.hover_at(at);
-    h.run_steps(20);
+    // the harness' frames are 1/60 s
+    h.run_steps(35);
 }
 
 /// The share of the pixels of `r` drawn as the lane is at 0.35 s, in the stretch still to compute: sampled on a line

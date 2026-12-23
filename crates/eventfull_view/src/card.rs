@@ -4,8 +4,13 @@
 //! unit, drawn dimmer, and a [Mark]: the colour of the item's category beside it, or a bar of its size. A
 //! [Tooltip](crate::decode::Tooltip) holds an item's rows in a kept buffer, a [Sheet](crate::sheet::Sheet) a track's
 //! as strings; both read out as [Row]s, and `eventfull_timeline`'s card draws them.
+//!
+//! A [QuickCard] is what a tooltip over one item says at a glance (TL-55): at most [CARD_LINES_MAX] short lines in one
+//! order, a line without content left out. [QuickCard::lines] reads them out.
 
 use std::fmt;
+
+use eventfull_time::{Tick, TickSpan};
 
 /// What a row shows beside its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,6 +40,121 @@ pub struct Row<'a> {
     pub unit: &'a str,
     /// What it shows beside its value.
     pub mark: Mark,
+}
+
+/// Fields a [QuickCard] shows at most.
+pub const CARD_FIELDS_MAX: usize = 3;
+/// Lines a [QuickCard]'s text wraps to at most.
+pub const CARD_TEXT_LINES_MAX: usize = 4;
+/// Lines a [QuickCard] takes at most: title, time, distance, its text wrapped, foot.
+pub const CARD_LINES_MAX: usize = CARD_TEXT_LINES_MAX + 4;
+
+/// How a key value reads: an outcome's colour beside its word, never the colour alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tone {
+    /// In ink.
+    #[default]
+    Plain,
+    /// In the warning colour.
+    Warn,
+    /// In the error colour.
+    Error,
+}
+
+/// The value at the right of a [QuickCard]'s title: a size, a level, an outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyValue<'a> {
+    /// The value.
+    pub value: &'a str,
+    /// Its unit; empty for none.
+    pub unit: &'a str,
+    /// How it reads.
+    pub tone: Tone,
+}
+
+/// The item of the same kind before the one a card is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastOfKind<'a> {
+    /// The kind, as people name it: `0x123`.
+    pub kind: &'a str,
+    /// When it started.
+    pub at: Tick,
+}
+
+/// A card's last line: a key and what it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Foot<'a> {
+    /// The key's name, or a press: `P`, `click`.
+    pub key: &'a str,
+    /// What it shows or does.
+    pub shows: &'a str,
+}
+
+/// A tooltip over one item as data (TL-55): what each line says, before any time is written.
+///
+/// [TooltipItem::quick](crate::decode::TooltipItem::quick) fills the title, key value, text and fields from the
+/// decoder's rows; who shows the card adds the times and the foot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct QuickCard<'a> {
+    /// The mark before the title, in the item's colour.
+    pub mark: Mark,
+    /// What it is.
+    pub title: &'a str,
+    /// The value at the title's right.
+    pub key: Option<KeyValue<'a>>,
+    /// When it starts and ends; an instant has no duration.
+    pub time: Option<TickSpan>,
+    /// The cursor, which the start's distance is measured from.
+    pub cursor: Option<Tick>,
+    /// The last item of the same kind, which the start's distance is measured from.
+    pub last: Option<LastOfKind<'a>>,
+    /// A text, wrapped to at most [CARD_TEXT_LINES_MAX] lines in the fields' place.
+    pub text: Option<&'a str>,
+    /// Its fields, the decoder's first ones, without headings.
+    pub fields: [Option<Row<'a>>; CARD_FIELDS_MAX],
+    /// The last line.
+    pub foot: Option<Foot<'a>>,
+}
+
+/// One line of a [QuickCard]; its [Text](Self::Text) wraps to several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardLine<'a> {
+    /// The mark, what it is, and at the right its key value.
+    Title(Mark, &'a str, Option<KeyValue<'a>>),
+    /// The start, and at the right the duration.
+    Time(TickSpan),
+    /// How far `start` is from the cursor and from the last item of its kind: one of the two at least.
+    Distance {
+        /// The item's start.
+        start: Tick,
+        /// The cursor.
+        cursor: Option<Tick>,
+        /// The last item of its kind.
+        last: Option<LastOfKind<'a>>,
+    },
+    /// A text in the fields' place.
+    Text(&'a str),
+    /// A field.
+    Field(Row<'a>),
+    /// A key and what it shows.
+    Foot(Foot<'a>),
+}
+
+impl<'a> QuickCard<'a> {
+    /// Its lines in the one order every card has: title, time, distance, the text or else the fields, foot. A line
+    /// without content is left out.
+    pub fn lines(&self) -> impl Iterator<Item = CardLine<'a>> + use<'a> {
+        let Self { mark, title, key, time, cursor, last, text, fields, foot } = *self;
+        let measured = cursor.is_some() || last.is_some();
+        let distance = time.filter(|_| measured).map(|t| CardLine::Distance { start: t.start(), cursor, last });
+        let fields = fields.into_iter().flatten().filter(move |_| text.is_none());
+        core::iter::once(CardLine::Title(mark, title, key))
+            .chain(time.map(CardLine::Time))
+            .chain(distance)
+            .chain(text.map(CardLine::Text))
+            .chain(fields.map(CardLine::Field))
+            .chain(foot.map(CardLine::Foot))
+    }
 }
 
 /// Bits of the largest size a size bar fills: 16 MiB.
@@ -116,6 +236,63 @@ impl fmt::Display for SizeValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A field named `name`.
+    fn field(name: &str) -> Row<'_> {
+        Row { heading: None, name, value: "1", unit: "", mark: Mark::None }
+    }
+
+    /// TL-55: a card with everything has its lines in the one order, a text in the fields' place, eight at most.
+    #[test]
+    fn a_full_card_reads_in_one_order() {
+        let key = Some(KeyValue { value: "8", unit: "B", tone: Tone::Plain });
+        let time = TickSpan::new(Tick(100), Tick(118)).expect("ordered");
+        let last = Some(LastOfKind { kind: "0x123", at: Tick(90) });
+        let foot = Foot { key: "P", shows: "flags" };
+        let card = QuickCard {
+            mark: Mark::Category(1),
+            title: "0x123",
+            key,
+            time: Some(time),
+            cursor: Some(Tick(40)),
+            last,
+            text: None,
+            fields: [Some(field("speed")), Some(field("torque")), Some(field("data"))],
+            foot: Some(foot),
+        };
+        let head = [
+            CardLine::Title(Mark::Category(1), "0x123", key),
+            CardLine::Time(time),
+            CardLine::Distance { start: Tick(100), cursor: Some(Tick(40)), last },
+        ];
+        let fields = ["speed", "torque", "data"].map(|n| CardLine::Field(field(n)));
+        let foot = [CardLine::Foot(foot)];
+        assert_eq!(card.lines().collect::<Vec<_>>(), [&head[..], &fields[..], &foot[..]].concat());
+        let texted = QuickCard { text: Some("motor stalled"), ..card };
+        assert_eq!(
+            texted.lines().collect::<Vec<_>>(),
+            [&head[..], &[CardLine::Text("motor stalled")], &foot[..]].concat(),
+            "a text takes the fields' place"
+        );
+        assert_eq!(texted.lines().count() - 1 + CARD_TEXT_LINES_MAX, CARD_LINES_MAX, "its text wrapped, the most lines");
+        assert!(card.lines().count() <= CARD_LINES_MAX, "fields take fewer");
+    }
+
+    /// TL-55: a line without content is left out; a distance needs a time and something to measure from.
+    #[test]
+    fn a_card_leaves_out_lines_without_content() {
+        let bare = QuickCard { title: "0x123", ..QuickCard::default() };
+        let title = CardLine::Title(Mark::None, "0x123", None);
+        assert_eq!(bare.lines().collect::<Vec<_>>(), [title]);
+        let at = TickSpan::new(Tick(5), Tick(5)).expect("an instant");
+        let timed = QuickCard { time: Some(at), ..bare };
+        assert_eq!(timed.lines().collect::<Vec<_>>(), [title, CardLine::Time(at)], "nothing to measure from");
+        let untimed = QuickCard { cursor: Some(Tick(3)), ..bare };
+        assert_eq!(untimed.lines().collect::<Vec<_>>(), [title], "nothing to measure");
+        let far = QuickCard { cursor: Some(Tick(3)), ..timed };
+        let distance = CardLine::Distance { start: Tick(5), cursor: Some(Tick(3)), last: None };
+        assert_eq!(far.lines().last(), Some(distance), "from the cursor alone");
+    }
 
     #[test]
     fn sizes_read_in_their_unit_rounded_down() {
