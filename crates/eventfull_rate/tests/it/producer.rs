@@ -271,20 +271,16 @@ fn an_input_without_the_field_or_not_of_events_is_refused() {
     };
     assert!(matches!(begin(nested, input.track), Err(Error::Field(FieldError::NoField))));
     assert!(matches!(begin(settings(), TrackId(0xdead)), Err(Error::Input(InputError::NoTrack))));
-    let unresolved = Producer::begin(&store, (input.id, chain, input.track), &peak_over(0.5), RunOptions::deterministic(), &no_resolve);
-    assert!(
-        matches!(unresolved, Err(Error::Field(FieldError::Skipped(_)))),
-        "a peak is exact_units' Fixed, left out of the bundle"
-    );
-    let causes = [begin(settings(), TrackId(0xdead)), unresolved].map(|r| Producer::cause(&r.err().expect("refused")));
-    assert_eq!(causes, [Cause::Input, Cause::Unresolved]);
+    assert_eq!(Producer::cause(&begin(settings(), TrackId(0xdead)).err().expect("refused")), Cause::Input);
+    let by_name = Producer::begin(&store, (input.id, chain, input.track), &peak_over(0.5), RunOptions::deterministic(), &no_resolve);
+    assert!(by_name.is_ok(), "a peak is exact_units' Fixed, read by its name");
     let cut = SettingsOwned {
         filter: Some(FilterOwned { field: "cut".into(), above: Some(0.5), below: None }),
         ..settings()
     };
     let mut p = begin(cut, input.track).expect("a bool field");
     p.catch_up(chain).expect("caught up");
-    assert_eq!(p.unread(), 3, "a bool is no number: not counted, each said");
+    assert_eq!(p.unread(), 0, "a bool reads as 0 or 1");
     store.close().expect("store closed");
 }
 

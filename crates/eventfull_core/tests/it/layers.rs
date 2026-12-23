@@ -1,7 +1,7 @@
 //! The layers of a track from puts and withdrawals: in any interleaving they match a stack per track, a put that
 //! names no other is concurrent with the rest, and an undone withdrawal puts the put back where it was.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::*;
 use proptest::prelude::*;
@@ -148,4 +148,141 @@ fn an_undone_withdrawal_puts_the_put_back_in_its_place() {
     assert_eq!(puts(&m), vec![(a, false), (b, false), (c, false)], "back between the puts it was between");
     m.apply(Tick(6), ACTOR, &CallOwned::Redo(Redo { of: undo })).expect("redo");
     assert_eq!(puts(&m), vec![(a, false), (c, false)]);
+}
+
+/// A put as a test made it: what it went over and when.
+type Made = BTreeMap<FactRef, (Vec<FactRef>, i64)>;
+
+/// A layer as [plain] and [ProjectModel::stack] give it: the put, whether it is concurrent, what hides it.
+type Plain = (FactRef, bool, Option<FactRef>);
+
+/// Every put `from` reaches through the over-references of the puts made.
+fn reached(made: &Made, from: FactRef) -> BTreeSet<FactRef> {
+    let mut seen = BTreeSet::new();
+    let mut next = made.get(&from).map(|(over, _)| over.clone()).unwrap_or_default();
+    while let Some(p) = next.pop() {
+        if seen.insert(p) {
+            next.extend(made.get(&p).into_iter().flat_map(|(over, _)| over.iter().copied()));
+        }
+    }
+    seen
+}
+
+/// The stack of `track` by its definition, each put's whole reach held: the plain reference.
+fn plain(made: &Made, state: &ProjectState, track: TrackId) -> Vec<Plain> {
+    let shows = state.puts.iter().filter(|(_, p)| p.tracks.contains(&track));
+    let puts: BTreeMap<FactRef, (bool, BTreeSet<FactRef>)> = shows.map(|(at, p)| (*at, (p.range.is_none(), reached(made, *at)))).collect();
+    let mut hidden: BTreeMap<FactRef, FactRef> = BTreeMap::new();
+    for (at, (_, below)) in puts.iter().filter(|(_, (unranged, _))| *unranged) {
+        for b in below.iter().filter(|b| puts.contains_key(b)) {
+            // the newest hider names it: one a later put reaches is itself hidden
+            if hidden.get(b).is_none_or(|h| below.contains(h)) {
+                hidden.insert(*b, *at);
+            }
+        }
+    }
+    let concurrent = |at: &FactRef, below: &BTreeSet<FactRef>| {
+        let mut shown = puts.iter().filter(|(other, _)| !hidden.contains_key(other));
+        shown.any(|(other, (_, under))| other != at && !below.contains(other) && !under.contains(at))
+    };
+    let mut layers = Vec::new();
+    for hidden_set in [true, false] {
+        let mut left: BTreeSet<FactRef> = puts.keys().filter(|at| hidden.contains_key(at) == hidden_set).copied().collect();
+        while !left.is_empty() {
+            let free = puts.iter().filter(|(at, (_, below))| left.contains(at) && below.is_disjoint(&left));
+            let (at, (_, below)) = free.min_by_key(|(at, _)| (made[at].1, at.run, at.ordinal)).expect("no cycle");
+            left.remove(at);
+            let hider = hidden.get(at).copied();
+            layers.push((*at, hider.is_none() && concurrent(at, below), hider));
+        }
+    }
+    layers
+}
+
+/// What a generated step does to the project.
+#[derive(Debug, Clone)]
+enum Step {
+    /// A put of run `run` on the tracks of the bits `tracks`, over the puts made that `over` picks, or over the tops.
+    Put {
+        run: u8,
+        tracks: u8,
+        range: Option<(i64, i64)>,
+        over: Option<Vec<usize>>,
+        wall: i64,
+    },
+    /// The shown put `put` picks, taken off the tracks of the bits `tracks`.
+    Withdraw { put: usize, tracks: u8 },
+    /// The newest withdrawal undone.
+    Undo,
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    // short spans, long ones around them, and none
+    let range = prop_oneof![
+        3 => (0..40_i64, 1..5_i64).prop_map(Some),
+        1 => (0..10_i64, 10..40_i64).prop_map(Some),
+        1 => Just(None),
+    ];
+    // mostly over the tops as a writer puts them, else over any puts: beside others, or over what lies deep
+    let over = prop_oneof![2 => Just(None), 1 => prop::collection::vec(any::<usize>(), 0..4).prop_map(Some)];
+    let put = (1..=3_u8, 1..8_u8, range, over, 0..50_i64).prop_map(|(run, tracks, range, over, wall)| Step::Put {
+        run,
+        tracks,
+        range,
+        over,
+        wall,
+    });
+    let withdraw = (any::<usize>(), 1..8_u8).prop_map(|(put, tracks)| Step::Withdraw { put, tracks });
+    prop::collection::vec(prop_oneof![6 => put, 2 => withdraw, 1 => Just(Step::Undo)], 1..60)
+}
+
+fn tracks_of(bits: u8) -> Vec<TrackId> {
+    TRACKS.iter().copied().enumerate().filter(|(i, _)| bits & (1 << i) != 0).map(|(_, t)| t).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    /// Puts of several runs beside, inside and over each other, replaced, withdrawn and put back, over the tops or
+    /// over any puts, with clocks that disagree: every track's stack is what its definition gives, in every field.
+    #[test]
+    fn stacks_match_the_plain_reference(steps in steps()) {
+        let mut model = begun();
+        let mut made = Made::new();
+        let mut withdrawn = Vec::new();
+        for step in steps {
+            match step {
+                Step::Put { run, tracks, range, over, wall } => {
+                    let tracks = tracks_of(tracks);
+                    let over: BTreeSet<FactRef> = match over {
+                        None => tracks.iter().flat_map(|t| model.put_tops(*t)).collect(),
+                        Some(picks) => picks.iter().filter_map(|i| made.keys().nth(i % made.len().max(1)).copied()).collect(),
+                    };
+                    let over: Vec<FactRef> = over.into_iter().collect();
+                    let range = range.map(|(from, len)| ClockSpan { clock: ClockKey(1), span: span(from, from + len) });
+                    let at = put(&mut model, wall, run, &tracks, range, over.clone());
+                    made.insert(at, (over, wall));
+                }
+                Step::Withdraw { put, tracks } => {
+                    let Some(at) = model.state.puts.keys().nth(put % model.state.puts.len().max(1)).copied() else { continue };
+                    let tracks: Vec<TrackId> =
+                        tracks_of(tracks).into_iter().filter(|t| model.state.puts.get(&at).is_some_and(|p| p.tracks.contains(t))).collect();
+                    if tracks.is_empty() {
+                        continue;
+                    }
+                    let call = CallOwned::Withdraw(WithdrawOwned { put: at, tracks });
+                    withdrawn.push(model.apply(Tick(60), ACTOR, &call).expect("a shown put's tracks withdraw").0);
+                }
+                Step::Undo => {
+                    let Some(of) = withdrawn.pop() else { continue };
+                    model.apply(Tick(60), ACTOR, &CallOwned::Undo(Undo { of })).expect("a withdrawal is undone once");
+                }
+            }
+        }
+        for t in TRACKS {
+            let got: Vec<Plain> =
+                model.stack(t).iter().map(|l| (l.put().expect("a put"), l.concurrent, l.hidden_by.map(|h| h.put))).collect();
+            prop_assert_eq!(got, plain(&made, &model.state, t), "track {:?}", t);
+        }
+    }
 }

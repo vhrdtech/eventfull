@@ -52,6 +52,23 @@ pub enum TrackShape {
     },
 }
 
+impl TrackShape {
+    /// How a track defined as `kind` is stored; None for bytes, a kind this build does not know, more channels than a
+    /// [u16] counts or more fixed axes than a [u8].
+    pub fn of(kind: &TrackKindOwned) -> Option<Self> {
+        Some(match kind {
+            TrackKindOwned::Events(e) => Self::Events { spans: e.ends == Ends::Spans, flags: e.flags },
+            TrackKindOwned::Series(s) if !s.axes.is_empty() => Self::Grid {
+                axes: u8::try_from(s.axes.len()).ok()?,
+                channels: u16::try_from(s.channels.0).ok()?,
+            },
+            TrackKindOwned::Series(s) => Self::Series { channels: u16::try_from(s.channels.0).ok()? },
+            // bytes, or a kind this reader doesn't know: no lane can draw it
+            TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => return None,
+        })
+    }
+}
+
 /// The type of one value of a series: what tells whether two series can share a value range.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ValueType {
@@ -309,16 +326,7 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
     } else {
         def.label.clone()
     };
-    let kind = match &def.kind {
-        TrackKindOwned::Events(e) => TrackShape::Events { spans: e.ends == Ends::Spans, flags: e.flags },
-        TrackKindOwned::Series(s) if !s.axes.is_empty() => TrackShape::Grid {
-            axes: u8::try_from(s.axes.len()).ok()?,
-            channels: u16::try_from(s.channels.0).ok()?,
-        },
-        TrackKindOwned::Series(s) => TrackShape::Series { channels: u16::try_from(s.channels.0).ok()? },
-        // bytes, or a kind this reader doesn't know: no lane can draw it
-        TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => return None,
-    };
+    let kind = TrackShape::of(&def.kind)?;
     Some(TrackFacts {
         id,
         project: None,

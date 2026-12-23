@@ -22,11 +22,14 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::Orientation;
 use eventfull_view::arrange::Area;
+use eventfull_view::card::CardClock;
 use eventfull_view::card_place::{CardAsk, Held, Near, place};
+use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
+use eventfull_view::no_data::NoDataCard;
 
-use egui::{Align, Align2, Id, Order, Pos2, Rect, Stroke, Vec2, pos2};
+use egui::{Align, Align2, Id, Order, Pos2, Rect, Vec2, pos2};
 
 use crate::card::{self, ItemsCard};
 use crate::theme::Theme;
@@ -44,6 +47,21 @@ pub(crate) enum Under<'a, 'v> {
     Values(LaneTrack, &'a str, &'a mut dyn Iterator<Item = &'v str>),
     /// What a view lane's hit names (TL-202): the view's id, then the card's title and lines.
     View(&'a str, &'a crate::lane_view::ViewHit),
+    /// A hole of a lane (TL-230).
+    Hole(&'a HoleHit),
+}
+
+/// A hole under the pointer: what its card says, its ticks on its track's clock.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HoleHit {
+    /// The lane.
+    pub track: LaneTrack,
+    /// What the card says.
+    pub card: NoDataCard<'static>,
+    /// The track's clock.
+    pub clock: Clock,
+    /// The lane's colour; none for a lane without one.
+    pub colour: Option<LaneColour>,
 }
 
 impl Under<'_, '_> {
@@ -54,6 +72,7 @@ impl Under<'_, '_> {
             Self::Items(mark, _) => Some(Subject::Items(*mark)),
             Self::Values(track, ..) => Some(Subject::Values(*track)),
             Self::View(id, hit) => Some(Subject::View((*id).to_owned(), hit.title.clone())),
+            Self::Hole(hit) => Some(Subject::Hole(hit.track, hit.card.title, hit.card.time)),
         }
     }
 }
@@ -119,11 +138,14 @@ enum Subject {
     Items(ItemsSubject),
     Values(LaneTrack),
     View(String, String),
+    /// A lane's hole: its title and its ticks.
+    Hole(LaneTrack, &'static str, Option<TickSpan>),
 }
 
 /// The items of [ItemsCard], kept while the card is up.
 #[derive(Debug)]
 struct Items {
+    cursor: Option<Tick>,
     count: u64,
     before: u64,
     items: Vec<ItemTimes>,
@@ -147,6 +169,7 @@ enum Content {
         title: String,
         lines: Vec<String>,
     },
+    Hole(Box<HoleHit>),
 }
 
 /// The card under the pointer, kept between frames.
@@ -155,8 +178,7 @@ pub(crate) struct HoverPopup {
     content: Content,
     /// What `content` is about.
     subject: Option<Subject>,
-    /// Whether the next draw is the subject's first: egui lays its grids out in the last card's column widths, so that
-    /// draw's size is not kept.
+    /// Whether the next draw is the subject's first: that draw's size is not kept.
     first: bool,
     /// Whether the card is up.
     open: bool,
@@ -294,6 +316,11 @@ impl HoverPopup {
                     self.content = Content::View { title: hit.title.clone(), lines: hit.lines.clone() };
                 }
             }
+            Under::Hole(hit) => {
+                if !matches!(&self.content, Content::Hole(kept) if **kept == *hit) {
+                    self.content = Content::Hole(Box::new(hit.clone()));
+                }
+            }
         }
         true
     }
@@ -314,6 +341,7 @@ impl HoverPopup {
     fn take_items(&mut self, card: &ItemsCard<'_>) {
         if !matches!(self.content, Content::Items(_)) {
             self.content = Content::Items(Items {
+                cursor: None,
                 count: 0,
                 before: 0,
                 items: Vec::new(),
@@ -324,7 +352,7 @@ impl HoverPopup {
             });
         }
         let Content::Items(it) = &mut self.content else { return };
-        (it.count, it.before) = (card.count, card.before);
+        (it.cursor, it.count, it.before) = (card.cursor, card.count, card.before);
         it.items.clear();
         it.items.extend_from_slice(card.items);
         it.shown.clear();
@@ -392,11 +420,9 @@ impl HoverPopup {
             .fixed_pos(at)
             .constrain_to(screen)
             .show(ctx, |ui| {
-                // egui's popup margins and shadow, in the theme's colours: the card's text is in the theme's ink
-                egui::Frame::popup(ui.style())
-                    .fill(theme.colors.raised)
-                    .stroke(Stroke::new(theme.sizes.hairline_px, theme.colors.line))
-                    .corner_radius(theme.sizes.corner_px)
+                // egui's popup shadow under the card's own frame
+                card::frame(theme)
+                    .shadow(ui.style().visuals.popup_shadow)
                     .show(ui, |ui| {
                         ui.set_min_size(size);
                         draw(ui, (theme, clock, point), content);
@@ -445,6 +471,7 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
         Content::Items(it) => {
             let card = ItemsCard {
                 clock,
+                cursor: it.cursor,
                 point,
                 count: it.count,
                 before: it.before,
@@ -463,6 +490,11 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
             for l in lines {
                 c.line(l);
             }
+        }
+        Content::Hole(hit) => {
+            let on = CardClock { clock: &hit.clock, point };
+            let colour = hit.colour.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
+            card::no_data(ui, theme, &hit.card, (on, colour));
         }
     }
 }

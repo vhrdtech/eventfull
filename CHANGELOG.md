@@ -17,9 +17,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::inspect` opens a track's inspector in a window of its own, with a rail of six sections (TL-345).
 - `inspect::storage::StorageReader` in `eventfull_view`: a track's file, chunks, summaries and compression, bounded at any length (TL-349).
 - The inspector's Type section: an item's fields with units and texts, and its `ww_self` record (TL-345).
+- The inspector's Overview section: the info window's picture, numbers and lines; a line opens its section (TL-345).
 - The inspector's Storage section: a track's file, chunks along time and compression; a click moves the cursor (TL-349).
 - Gallery page "Inspector": a track's window opened on events, a series and spans (TL-345).
-- `amount::sample_rate`, `group_digits`, `type_tree::no_resolve`, `sheet::run_name` and `heatmap::round_step` in `eventfull_view` are public (TL-345, TL-349).
+- `amount::sample_rate`, `group_digits`, `type_tree::no_resolve` and `heatmap::round_step` in `eventfull_view` are public (TL-345, TL-349).
 - A double click on the overview strip fits all the data; a right click opens the width button's menu (TL-21).
 - `arrange::OverviewScale`: where the run and the window lie on an overview strip (TL-21).
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).
@@ -28,9 +29,26 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).
 - `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
+- `card::CardClock` words a card's time line and its distances; `Row::decimal_mark` says where a number aligns (TL-55).
+- `card::quick` and `card::no_data` draw a card in one order of lines, 320 points wide at most (TL-55).
+- `Store::follow_definitions`: how many definitions the followed runs of a store open to read took (CORE-212).
+- `inspect::made_from::MadeFrom`: a track's chain of producers, their settings by name, and stale or lost inputs (TL-344).
+- `inspect::time::TimeFacts`: a track's clock, maps with their error, layers and holes (TL-346).
+- The inspector's Made from section: the chain as boxes that open their tracks, settings, inputs and results (TL-344).
+- The inspector's Time section: a strip per layer, gaps, clock maps; a click moves the cursor there (TL-346).
+- `SampleStore::analysed`: a sample track made by a real producer, with its settings and input (TL-344).
+- `Timeline::run_extent` and `TrackShape::of` are public (TL-346).
+- `inspect::overview`: a track's state, three numbers, a line per section and its picture's axis, as data (TL-328).
+- The info window shows a track's picture, numbers and a line per section; a click opens the inspector there (TL-328).
+- `Timeline::overview`: what a track's open info window says (TL-328).
+- The inspector's Contents section: a whole track counted in the background and drawn, with Cancel (TL-348).
+- `eventfull_view::inspect::contents` lays out what a whole track holds: fields, samples or cells as figures (TL-348).
+- `eventfull_field` reads quantities of any stored type without a resolver; `numbers_of` lists a type's numeric fields (AX-37).
 
 ### Changed
 
+- Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
+- The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
 - An events track without events says "no events" in its head, not "none" (TL-337).
 - Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).
@@ -47,9 +65,26 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
 - **Breaking:** `XyView::new` takes the paths' `Clock`; `show` takes `(theme, beams)`, `None` for lines alone (TL-329).
 - **Breaking:** `XyResponse` has `look_changed`, `theme::Colors` has `beam` and `beam_hot` (TL-329).
+- Breaking: `eventfull_follow::record` takes a `ProducerCrate` and the run's options, to give them the settings' bundle (CORE-216).
+- Breaking: `producer_crate!` takes `crate` and a commit; the function `producer_crate` is `crate_version` (CORE-216).
+- The typed items a run's reader describes include the settings of the project's derived runs (CORE-216).
+- `ChainReader::explain_grid`: a grid's chunks, bytes and summary levels over a range of time steps (CORE-214).
+- `GridIndex::chunk_count`: the chunks of a grid's cells (CORE-214).
+- `GridPart::shown`: the time steps and ticks a part of a grid shows (CORE-214).
+- A lone item's card shows its key value, distances and three fields; its foot names what it leaves out (TL-55).
+- A card's numbers align on their decimal mark, units in a column of their own (TL-144).
+- The card over a hole has its state's light, the stretch with its length, and why (TL-325, TL-230).
+- A drop's card names its limit, no longer the wall time it happened (TL-230).
+- **Breaking:** `ItemsCard` has a field `cursor`, which a lone item's distance is measured from (TL-55).
+- **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
+- `Store::timeline` keeps its layers and closed runs' tracks until the project changes; asking again is near free (CORE-215).
+- A run carries API bundles longer than 65,535 bytes; `eventfull_core`'s own may grow past that too (CORE-63).
+- **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
+- **Breaking:** `eventfull_view::sheet`, `card::sheet` and `Timeline::sheet` are gone; `Timeline::overview` takes their place (TL-328).
 
 ### Fixed
 
+- `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
 - The overview strip shows how a window past the project's ends and the project lie to each other (TL-21).
 - The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).
 - Offset labels far from the cursor differ and are exact; the head says the part they share (TL-332).
@@ -88,6 +123,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
+- A compact keeps only the newest put of each state slot a piece: smaller file, faster opens (CORE-212).
+- Opening a project to read, and its first catalogue, no longer copy every shared definition per closed run (CORE-212).
+- A track's layers and coverage grow near linearly with its puts: 1 ms at 400, from 527 ms (CORE-213).
+- `eventfull_spread::Detail`: the same along time, lengths and pauses of items, the largest sample, a grid along its axes (AX-37).
+- A producer's field reads a bool as 0 or 1, and an optional number where the item holds one (AX-37).
 
 ## [0.130.0] - 2026-12-23
 

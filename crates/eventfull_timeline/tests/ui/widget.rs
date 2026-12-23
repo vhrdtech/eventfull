@@ -20,7 +20,6 @@ use eventfull_timeline::widget::{
     TimelineOptions,
 };
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::card::Mark;
 use eventfull_view::events::{Focus, Glyph};
 use eventfull_view::lanes::Entry;
 use eventfull_view::ruler::Rung;
@@ -1113,8 +1112,8 @@ fn decoders_give_categories_and_tooltip_lines() {
     let first = t.hovered_lines().items().next().expect("an item");
     assert_eq!(first.lines().collect::<Vec<_>>(), [("kind", "crc")]);
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
-    h.get_by_label("kind");
-    assert_eq!(h.query_all_by_label("crc").count(), 2, "its first value titles the card, and its row");
+    h.get_by_label("crc");
+    assert!(h.query_by_label("kind").is_none(), "its first value titles the card, and no row says it again");
 }
 
 #[test]
@@ -1563,7 +1562,7 @@ fn mark_of(h: &Harness<'_, State>, track: TrackId, ordinal: u64) -> eventfull_vi
 }
 
 /// A packet lane draws each packet at its presentation tick, so an IDR picture sits on its key in the keys lane; the
-/// tooltip gives its decode time; the lane's menu switches it to decode order (TL-142).
+/// card's foot names its decode time; the lane's menu switches it to decode order (TL-142).
 #[test]
 fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     use eventfull_samples::media::VIDEO_FRAME;
@@ -1587,7 +1586,7 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
-    assert!(h.query_by_label_contains("decoded").is_some(), "the tooltip gives the decode time");
+    assert!(h.query_by_label_contains("decode time").is_some(), "its foot names the decode time");
 
     let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(video)).expect("the video's head");
     drag(&mut h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
@@ -1600,8 +1599,8 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     assert_eq!(mark_of(&h, video, 30).start, Tick(30 * VIDEO_FRAME.0), "in decode order, at its decode tick");
 }
 
-/// Hovering a packet shows its card: titled by its frame type, its rows grouped under headings, its size in kB with
-/// its unit apart (TL-144), to the lane's readout digits (TL-45).
+/// Hovering a packet shows its card: titled by its frame type, its size in kB as the key value (TL-55), to the lane's
+/// readout digits (TL-45), its main fields, and a foot that names the rest.
 #[test]
 fn a_hovered_packet_shows_its_card() {
     let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")));
@@ -1614,47 +1613,34 @@ fn a_hovered_packet_shows_its_card() {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
-    for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "kB", "decoded"] {
+    for label in ["IDR frame", "pts", "duration", "keyframe"] {
         assert!(h.query_by_label(label).is_some(), "{label} on the card");
     }
-    assert!(h.query_by_label("24").is_some(), "its size, a whole number of kB, without decimals (TL-324)");
+    assert!(
+        h.query_by_label("24 kB").is_some(),
+        "its size at the right, a whole number of kB, without decimals (TL-324)"
+    );
+    assert!(h.query_by_label_contains("also decode time").is_some(), "its foot names what it has more");
 }
 
-/// The sample video's sheet: its kind and items, its size in memory and on disk with bars (TL-169), its producer and
-/// its one run with the run's total.
-fn video_sheet(sheet: &eventfull_view::sheet::Sheet) {
-    assert_eq!(sheet.line, "packets · eventfull_core Packet");
-    assert_eq!(sheet.value("Track", "kind"), Some("packets of spans, with flags"));
-    assert_eq!(sheet.value("Content", "items"), Some("300"));
-    video_bytes(sheet);
-    assert!(sheet.value("Content", "chunks").is_some(), "{sheet:?}");
-    assert_eq!(sheet.value("Written by", "producer"), Some("samples 0.1.0"));
-    let runs = sheet.groups.iter().find(|g| g.name == "Runs").expect("the runs");
-    assert_eq!(runs.rows.len(), 1);
-    let total = &runs.rows[0].value;
-    assert!(total.contains("; the run: "), "the run's total: {runs:?}");
-    assert!(total.ends_with(" on disk"), "{runs:?}");
+/// The sample video's overview: what it is, its items and rate, its bytes in its run and who wrote it.
+fn video_overview(o: &eventfull_view::inspect::overview::Overview) {
+    assert_eq!(o.line, "packets · Packet");
+    let [items, rate, _] = &o.numbers;
+    assert_eq!((items.value.as_str(), items.caption.as_str()), ("300", "items"));
+    assert!(rate.value.starts_with("30") && rate.unit == "/s", "thirty pictures a second: {rate:?}");
+    let storage = o.named("Storage").expect("a line");
+    assert!(storage.value.ends_with("kB"), "its bytes in the file: {storage:?}");
+    assert!(storage.share.is_some_and(|s| s > 0.0 && s < 1.0), "a part of its run: {storage:?}");
+    assert!(storage.note.contains("chunk"), "{storage:?}");
+    let made = o.named("Made from").expect("a line");
+    assert!(made.note.starts_with("by samples 0.1.0"), "{made:?}");
 }
 
-/// The sample video's sizes in its sheet (TL-169): in memory with a bar, its parts with their units, on disk with a bar.
-fn video_bytes(sheet: &eventfull_view::sheet::Sheet) {
-    let row = |name: &str| sheet.groups.iter().flat_map(|g| &g.rows).find(|r| r.name == name).expect(name);
-    let disk = row("on disk");
-    assert_eq!(disk.unit, "kB", "{sheet:?}");
-    assert!(matches!(disk.mark, Mark::Bar { fill_permille: 1..=1000 }), "a size bar: {disk:?}");
-    let ram = row("in memory");
-    assert!(["B", "kB", "MB"].contains(&ram.unit.as_str()), "{ram:?}");
-    assert!(matches!(ram.mark, Mark::Bar { .. }), "a size bar: {ram:?}");
-    for part in ["items in memory", "summaries in memory"] {
-        assert!(!row(part).unit.is_empty(), "{part} with its unit: {sheet:?}");
-    }
-}
-
-/// The i button on a lane's name opens a window with its track's full definition: kind and item type, clock, items,
-/// span and size, its runs and who wrote them, with the host's note and pass; the name's tooltip stays a compact
-/// summary (TL-143).
+/// The i button on a lane's name opens a window with its track's overview (TL-328), with the host's note and pass; the
+/// name's tooltip stays a compact summary (TL-143).
 #[test]
-fn the_i_button_opens_the_track_s_definition() {
+fn the_i_button_opens_the_track_s_overview() {
     let mut h = harness_of(state_of(SampleStore::with_video(5).expect("sample store")));
     settle(&mut h, 8);
     let video = h.state().sample.more[0];
@@ -1682,10 +1668,10 @@ fn the_i_button_opens_the_track_s_definition() {
         [LaneId::from(video)],
         "a click opens it"
     );
-    until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(video).is_some()));
+    crate::info::read(&mut h, video);
     let t = h.state().timeline.as_ref().expect("timeline");
     assert_eq!(t.info_open(), [LaneId::from(video)]);
-    video_sheet(t.sheet(video).expect("the sheet"));
+    video_overview(t.overview(video).expect("the overview"));
     h.run_steps(2);
     assert!(h.query_by_label_contains("One per frame.").is_some(), "the window holds the whole note");
     h.get_by_label("capture");
@@ -1721,13 +1707,13 @@ fn a_host_line_and_rows_name_the_track_in_its_own_words() {
 
     h.hover_at(egui::pos2(SIZE[0] + 50.0, SIZE[1] + 50.0));
     h.state_mut().timeline.as_mut().expect("timeline").toggle_info(video);
-    until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(video).is_some()));
+    crate::info::read(&mut h, video);
     h.run_steps(2);
     h.get_by_label("video · H.264 · 30 fps");
     assert!(h.query_by_label("packets · eventfull_core Packet").is_none(), "the window's line is the host's");
     h.get_by_label("Stream");
     h.get_by_label("high 4.1");
-    h.get_by_label("packets of spans, with flags");
+    assert!(h.query_by_label_contains("Storage: ").is_some(), "the overview's own lines stay");
 }
 
 /// The pointer over the lanes gives the view the time under it (IX-1), and leaving the window clears it; a skim another
@@ -2158,15 +2144,13 @@ fn a_lane_shows_where_its_items_come_from() {
 
     h.hover_at(egui::pos2(head.center().x, 4.0));
     h.state_mut().timeline.as_mut().expect("timeline").toggle_info(frames);
-    until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(frames).is_some()));
-    let sheet = h.state().timeline.as_ref().and_then(|t| t.sheet(frames)).expect("the sheet");
-    let group = sheet
-        .groups
-        .iter()
-        .find(|g| g.name == eventfull_view::sheet::ORIGIN_GROUP)
-        .expect("an origin group");
-    let rows: Vec<(&str, &str)> = group.rows.iter().map(|r| (r.name.as_str(), r.value.as_str())).collect();
-    assert_eq!(rows, FRAMES_ORIGIN, "its rows in order");
+    crate::info::read(&mut h, frames);
+    h.run_steps(2);
+    h.get_by_label("Origin");
+    for (name, value) in FRAMES_ORIGIN {
+        h.get_by_label(name);
+        h.get_by_label(value);
+    }
 }
 
 /// A lane's menu sets how a series lane draws its channels (TL-292): a stereo track overlays its two by default and

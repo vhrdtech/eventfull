@@ -5,11 +5,14 @@
 //! - [`section::InspectorSection`] is one section. [`sections`] lists them all: a new one takes its place there.
 //! - [`read::Reader`] reads the store off the UI's thread. A section closed reads nothing.
 
-mod later;
+mod contents;
+mod made_from;
+mod overview;
 mod parts;
-mod read;
+pub(crate) mod read;
 mod section;
 mod storage;
+mod time;
 mod type_section;
 mod window;
 
@@ -18,25 +21,31 @@ use std::sync::Arc;
 use egui::{Color32, Context, Rect};
 use eventfull_store::{LaneTrack, Store, Tracks};
 use eventfull_time::{ClockKey, Tick};
+use eventfull_view::colour::LaneHue;
 use eventfull_view::inspect::section::Section;
 
-use self::later::Later;
+use self::contents::ContentsSection;
+use self::made_from::MadeFromSection;
+use self::overview::OverviewSection;
 use self::section::{InspectorAsk, InspectorSection};
 use self::storage::StorageSection;
+use self::time::TimeSection;
 use self::type_section::TypeSection;
 use self::window::Window;
 use crate::head::HeadState;
 use crate::theme::Theme;
+use crate::widget::LaneNotes;
+use crate::widget::info_read;
 
 /// A new window's sections, in the order of the rail.
 fn sections() -> [Box<dyn InspectorSection>; 6] {
     [
-        Box::new(Later(Section::Overview)),
-        Box::new(Later(Section::Contents)),
+        Box::new(OverviewSection::default()),
+        Box::new(ContentsSection::default()),
         Box::new(TypeSection::default()),
         Box::new(StorageSection::default()),
-        Box::new(Later(Section::MadeFrom)),
-        Box::new(Later(Section::Time)),
+        Box::<MadeFromSection>::default(),
+        Box::<TimeSection>::default(),
     ]
 }
 
@@ -50,6 +59,12 @@ pub(crate) struct Shown<'a> {
     pub(crate) colour: &'a dyn Fn(LaneTrack) -> Color32,
     /// A track's most pressing state, with its line in words; none for one recorded or computed and current.
     pub(crate) state: &'a dyn Fn(LaneTrack) -> Option<(HeadState, String)>,
+    /// What a track's overview is read from.
+    pub(crate) from: info_read::From<'a>,
+    /// A track's colour as the view gives it; None where no lane shows it.
+    pub(crate) hue: &'a dyn Fn(LaneTrack) -> Option<LaneHue>,
+    /// The host's notes on the tracks.
+    pub(crate) notes: Option<&'a LaneNotes>,
     /// Whether the timeline shows a lane of a track.
     pub(crate) in_lanes: &'a dyn Fn(LaneTrack) -> bool,
 }

@@ -94,7 +94,7 @@ fn a_stretch_not_recorded_says_why_and_the_value_before() {
     };
     let p = Pointed { unrecorded: Some(off), ..Pointed::new(Tick(3000 * MS), &st) };
     let c = card(&p);
-    assert_eq!((c.title, c.lead, c.time), ("Not recorded", Lead::NoData, Some(off.span)));
+    assert_eq!((c.title, c.lead, c.time), ("Not recording", Lead::NoData, Some(off.span)));
     assert_eq!(c.text, "Recording was stopped by hand. The value before was 1.302 A.");
     let unknown = Unrecorded { why: None, before: None, ..off };
     let c = card(&Pointed { unrecorded: Some(unknown), ..p });
@@ -125,14 +125,17 @@ fn a_computation_says_how_far_it_is() {
         ..Pointed::new(Tick(3400 * MS), &known)
     };
     let c = card(&p);
-    assert_eq!((c.title, c.lead), ("Computing", Lead::State(StateKind::Computing)));
+    assert_eq!((c.title, c.lead), ("Computing", Lead::Computing { percent: Some(62) }));
     assert_eq!(c.key, Some(NoDataKey { value: "62".to_owned(), unit: "%".to_owned() }));
     assert_eq!(c.text, "Reaches this point in about 8 s.");
     assert_eq!(rows(&c), [("done", "1240 of 2000", "")]);
 
     let open = status([LaneState::Computing { progress: None }]);
     let c = card(&Pointed { status: &open, reaches_in: None, ..p });
-    assert_eq!((c.key, c.text.as_str()), (None, "How far is not known. Results so far end at 0:00:03.398."));
+    assert_eq!(
+        (c.lead, c.key, c.text.as_str()),
+        (Lead::Computing { percent: None }, None, "How far is not known. Results so far end at 0:00:03.398.")
+    );
     let c = card(&Pointed { status: &open, reaches_in: None, reached: None, ..p });
     assert_eq!(c.text, "How far is not known. There are no results yet.");
     let c = card(&Pointed { at: Tick(3398 * MS), ..p });
@@ -197,7 +200,7 @@ fn lost_data_says_which_way_it_was_lost() {
     let titled = |t: &str, lead| (t.to_owned(), lead, Vec::<String>::new());
     assert_eq!(of(dropped, false, 0), ("Dropped".to_owned(), Lead::Lost, vec!["limit 512 MB".to_owned()]));
     assert_eq!(of(HoleWhy::Pruned, false, 0), titled("Pruned", Lead::Lost));
-    assert_eq!(of(HoleWhy::Gap, false, 0), titled("Not recorded", Lead::NoData));
+    assert_eq!(of(HoleWhy::Gap, false, 0), titled("Gap", Lead::NoData));
     assert_eq!(of(HoleWhy::Gap, true, 0), titled("Value unknown", Lead::NoData));
     assert_eq!(of(HoleWhy::Missing(Missing::Gone), false, 0), titled("Run missing", Lead::Missing));
     assert_eq!(of(HoleWhy::Pruned, false, 2).2, ["holes 3, drawn as one "]);
@@ -251,7 +254,7 @@ fn the_reason_behind_the_others_is_said() {
         "Pruned",
         "Failed",
         "No data yet",
-        "Not recorded",
+        "Not recording",
         "Reading",
         "Nothing here",
     ];

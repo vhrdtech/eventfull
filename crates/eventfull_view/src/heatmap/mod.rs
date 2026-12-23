@@ -464,14 +464,14 @@ impl Columns {
 
 /// A fixed axis as a lane reads it: the coordinate of each cell, in the axis' unit.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Coords {
+pub(crate) struct Coords {
     /// The coordinates of the cells, by cell
     cells: Vec<f64>,
 }
 
 impl Coords {
     /// The coordinates of `axis`' cells; the cell numbers where its coordinates are of a kind this build doesn't know.
-    fn of(axis: &FixedAxisOwned) -> Self {
+    pub(crate) fn of(axis: &FixedAxisOwned) -> Self {
         let scale = axis.scale.to_f64();
         let n = axis.extent.0;
         #[expect(clippy::cast_precision_loss, reason = "a coordinate drawn, not stored")]
@@ -485,7 +485,7 @@ impl Coords {
 
     /// The coordinate at `at` across, 0 the low end of the first cell to 1 the high end of the last, between the
     /// cells' centres in proportion.
-    fn at(&self, at: f64) -> f64 {
+    pub(crate) fn at(&self, at: f64) -> f64 {
         let n = self.cells.len();
         let x = at * n as f64 - 0.5;
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "held to the cells")]
@@ -497,7 +497,7 @@ impl Coords {
     }
 
     /// The digits of every coordinate from the low end to the high one: two neighbouring cells read apart.
-    fn digits(&self, unit: DisplayUnit<'_>) -> LaneDigits {
+    pub(crate) fn digits(&self, unit: DisplayUnit<'_>) -> LaneDigits {
         let (lo, hi) = (self.at(0.0), self.at(1.0));
         #[expect(clippy::cast_precision_loss, reason = "a width shown to a few digits")]
         let cell = (hi - lo).abs() / self.cells.len().max(1) as f64;
@@ -506,7 +506,7 @@ impl Coords {
 
     /// Ticks at round coordinates at least `gap` points apart over `across_px`, each where its coordinate lies,
     /// all in one prefix with as many decimals as the step between them needs.
-    fn ticks(&self, (across_px, gap): (f64, f64), unit: &str) -> Vec<AxisTick> {
+    pub(crate) fn ticks(&self, (across_px, gap): (f64, f64), unit: &str) -> Vec<AxisTick> {
         let (lo, hi) = (self.at(0.0), self.at(1.0));
         let span = (hi - lo).abs();
         if !(span > 0.0 && across_px > 0.0) {
@@ -553,12 +553,12 @@ fn unit_of(axis: &FixedAxisOwned) -> String {
 }
 
 /// Whether grid `shape` holds levels in decibels: its items' unit is `dB`, as exact_units names it.
-fn holds_levels(shape: &GridShape) -> bool {
+pub(crate) fn holds_levels(shape: &GridShape) -> bool {
     shape.unit.as_ref().is_some_and(|u| u.path.rsplit("::").next() == Some("dB"))
 }
 
 /// Whether a grid holds counts: whole numbers from 0, a histogram's.
-fn holds_counts(shape: &GridShape) -> bool {
+pub(crate) fn holds_counts(shape: &GridShape) -> bool {
     shape.shape.element == ElementDesc::of(Element::U32)
 }
 

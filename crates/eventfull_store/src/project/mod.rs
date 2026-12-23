@@ -579,7 +579,7 @@ impl ProjectFile {
     /// nothing recovered. A file being written reads as far as its whole blocks go. Its own entries only: nothing of
     /// a project it rests on or references.
     pub fn read_state(path: &Path) -> Result<ProjectState, StoreError> {
-        read_model(path, None, None)?
+        read_model(path, None, None, ReadFor::State)?
             .map(|read| read.model.state)
             .ok_or(StoreError::Refused(Refused::NotAProject))
     }
@@ -819,7 +819,8 @@ impl ProjectInner {
         };
         let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(each, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
-        let Some(ModelRead { project: read, model, lost, known }) = read_model(path, base, resolver.as_deref())? else {
+        let read = read_model(path, base, resolver.as_deref(), ReadFor::Writing)?;
+        let Some(ModelRead { project: read, model, lost, known }) = read else {
             // torn before its first entry was whole: the project was never made, its create is made now
             let mut project = Self::start(home_at(path), id, options, mux, (ProjectModel::new(id), state::Known::default()))?;
             project.resolver = resolver;
@@ -834,7 +835,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
         check_offered(&model, base, resolver.is_some())?;
-        let mut project = Self::start(home_at(path), id, options, mux, (model, known))?;
+        let mut project = Self::start(home_at(path), id, options, mux, (model, known.unwrap_or_default()))?;
         project.lost = Mutex::new(Arc::new(lost));
         project.resolver = resolver;
         Ok(project)
@@ -939,7 +940,7 @@ impl ProjectInner {
     /// [ProjectFile::lost] from now on. Whether that changed, and the model the read made when anything is lost.
     pub(crate) fn read_lost(&self, path: &Path) -> Result<(bool, Option<ProjectModel>), StoreError> {
         // a project the entries name and that isn't found is the walk's to say
-        let read = read_entries(path, None, self.resolver.as_deref())?;
+        let read = read_entries(path, None, self.resolver.as_deref(), ReadFor::State)?;
         let (model, lost) = read.map_or((None, EntriesLost::default()), |(r, _)| (Some(r.model), r.lost));
         let any = !lost.is_empty();
         let mut held = self.lost.held("no panic holds what the read passed over");
@@ -1120,6 +1121,15 @@ impl ProjectInner {
             return self.lock().shown_at;
         }
         self.version.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// What [Self::layers_apart] rests on as of now: the entries applied, also those not shown yet, and the
+    /// memory-only tracks.
+    pub(crate) fn layers_stamp(&self) -> crate::kept_timeline::ProjectStamp {
+        crate::kept_timeline::ProjectStamp {
+            version: self.version.load(std::sync::atomic::Ordering::Acquire),
+            memory: self.memory_tracks().runs_by_track(),
+        }
     }
 
     /// The layers of every track some put shows, oldest first, with the layers of each project in `apart` kept apart
@@ -1565,8 +1575,17 @@ pub(crate) struct ModelRead {
     project: ProjectId,
     pub(crate) model: ProjectModel,
     lost: EntriesLost,
-    /// The slots at the chain's end
-    known: state::Known,
+    /// The slots at the chain's end, for an open to write
+    known: Option<state::Known>,
+}
+
+/// What an open does with the entries it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadFor {
+    /// The state is all it needs
+    State,
+    /// It writes on: it has to know every slot in the file ([state::Known])
+    Writing,
 }
 
 /// A reader of the entries of the project in folder `path`, of id `project`, from its newest piece holding one, with
@@ -1614,8 +1633,13 @@ fn entries_reader(path: &Path) -> Result<(ChainReader<crate::sources::ProjectPie
 
 /// The project file at `path` read by its entries, on base `given` when given; None for one torn before its first.
 /// Fails when a project it names can't be resolved.
-pub(crate) fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resolve>) -> Result<Option<ModelRead>, StoreError> {
-    let Some((read, failed)) = read_entries(path, given, resolver)? else {
+pub(crate) fn read_model(
+    path: &Path,
+    given: Option<ProjectId>,
+    resolver: Option<&dyn Resolve>,
+    read_for: ReadFor,
+) -> Result<Option<ModelRead>, StoreError> {
+    let Some((read, failed)) = read_entries(path, given, resolver, read_for)? else {
         return Ok(None);
     };
     match failed.into_values().next() {
@@ -1625,7 +1649,12 @@ pub(crate) fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option
 }
 
 /// [read_model] with the resolutions that failed beside it.
-fn read_entries(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resolve>) -> Result<Option<(ModelRead, Failed)>, StoreError> {
+fn read_entries(
+    path: &Path,
+    given: Option<ProjectId>,
+    resolver: Option<&dyn Resolve>,
+    read_for: ReadFor,
+) -> Result<Option<(ModelRead, Failed)>, StoreError> {
     let (r, newest) = entries_reader(path)?;
     let owner = r
         .piece_info(r.pieces().first())
@@ -1655,8 +1684,7 @@ fn read_entries(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Res
         None => return Err(StoreError::Refused(Refused::StateNotHeld)),
     };
     let mut read = replay(&r, start, given, resolver)?;
-    let mut known = state::known_at_end(&r, read.model.next_place())?;
-    read.missed(known.applied);
+    read.missed(state::applied_at_end(&r)?);
     let mut lost = EntriesLost {
         damage: r.damage(),
         missing: read.missing,
@@ -1670,11 +1698,14 @@ fn read_entries(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Res
     {
         let again = replay(&r, end, given, resolver)?;
         if again.missing.is_empty() && again.refused.is_empty() {
-            known = state::known_at_end(&r, again.model.next_place())?;
             (read.model, read.failed) = (again.model, again.failed);
             lost.from_slots = true;
         }
     }
+    let known = match read_for {
+        ReadFor::State => None,
+        ReadFor::Writing => Some(state::known_at_end(&r, read.model.next_place())?),
+    };
     Ok(Some((ModelRead { project: id, model: read.model, lost, known }, read.failed)))
 }
 

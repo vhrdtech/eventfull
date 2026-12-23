@@ -1,16 +1,20 @@
 //! A track's inspector (TL-328): a window of its own per track, its rail, its keys and what it reads.
 
+use std::time::Duration;
+
+use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{Catalogue, LaneTrack, SeriesChain};
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::widget::TimelineOptions;
+use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::section::Section;
 
-use crate::widget::{State, harness_of, harness_sized, harness_themed, settle, state_of, until};
+use crate::widget::{State, drag, harness_of, harness_sized, harness_themed, settle, state_of, until};
 
 /// The harness over the video sample, its lanes read; two of its tracks.
 fn sample() -> (Harness<'static, State>, [TrackId; 2]) {
@@ -26,7 +30,7 @@ fn sample() -> (Harness<'static, State>, [TrackId; 2]) {
     (h, two)
 }
 
-fn inspect(h: &mut Harness<'_, State>, track: TrackId, section: Section) {
+pub(crate) fn inspect(h: &mut Harness<'_, State>, track: TrackId, section: Section) {
     h.state_mut().timeline.as_mut().expect("timeline").inspect(LaneTrack::of(track), section);
     until(h, "the window", |s| rect(s, track).is_some());
     h.run_steps(2);
@@ -116,11 +120,13 @@ fn until_label(h: &mut Harness<'_, State>, text: &str) {
         if h.query_all_by_label_contains(text).next().is_some() {
             return;
         }
+        // a read takes real time, which a step does not
+        std::thread::sleep(Duration::from_millis(5));
     }
     panic!("no label contains {text:?} after 200 frames");
 }
 
-fn has(h: &Harness<'_, State>, text: &str) -> bool {
+pub(crate) fn has(h: &Harness<'_, State>, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
 }
 
@@ -134,7 +140,7 @@ fn type_page(sample: SampleStore, ready: &str) -> (Harness<'static, State>, Trac
     (h, track)
 }
 
-fn click(h: &mut Harness<'_, State>, label: &str) {
+pub(crate) fn click(h: &mut Harness<'_, State>, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(3);
 }
@@ -262,8 +268,6 @@ fn damaged() -> (SampleStore, TrackId) {
     assert_eq!(bad, 8, "the items of one chunk");
     (sample, track)
 }
-
-const MS: i64 = 1_000_000;
 
 /// Brings the figure called `label` in sight; where it stands.
 fn figure(h: &mut Harness<'_, State>, label: &str) -> Rect {
@@ -432,4 +436,199 @@ fn the_window_in_the_light_theme() {
 #[test]
 fn the_window_in_the_dark_theme() {
     pictures(egui::Theme::Dark, "dark");
+}
+
+const MS: i64 = 1_000_000;
+/// How the label of a strip starts: the producer of the samples, then its run.
+const STRIP: &str = "samples ";
+
+/// The section `section` of `track`, once `ready` stands in it.
+fn page(sample: SampleStore, (track, section): (TrackId, Section), ready: &str) -> Harness<'static, State> {
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    inspect(&mut h, track, section);
+    until_label(&mut h, ready);
+    h
+}
+
+/// The frames of the CAN bus with a track derived from it and from its errors.
+fn derived() -> (SampleStore, TrackId) {
+    let sample = SampleStore::short(7).expect("samples");
+    let over = TickSpan::new(Tick(0), Tick(1_000 * MS)).expect("a span");
+    let made = sample.derived("can0.late", (&["can0.frames", "can0.errors"], Some(over)), &[10, 20]);
+    (sample, made.expect("derived"))
+}
+
+/// How many buttons have `text` in their label, and the place of the first.
+fn buttons(h: &Harness<'_, State>, text: &str) -> (usize, Option<Pos2>) {
+    let all: Vec<Pos2> = h
+        .query_all_by_label_contains(text)
+        .filter(|n| n.accesskit_node().role() == Role::Button)
+        .map(|n| n.rect().center())
+        .collect();
+    (all.len(), all.first().copied())
+}
+
+/// Clicks the one button with `text` in its label.
+fn press_button(h: &mut Harness<'_, State>, text: &str) {
+    let (count, at) = buttons(h, text);
+    assert_eq!(count, 1, "one button says {text:?}");
+    drag(h, at.expect("the button"), egui::Vec2::ZERO, egui::PointerButton::Primary);
+    h.run_steps(3);
+}
+
+/// The box of an input opens that track in the window; the box of the track looked at does nothing.
+#[test]
+fn a_box_of_the_chain_opens_its_track() {
+    let (sample, track) = derived();
+    let input = sample.tracks[0];
+    let mut h = page(sample, (track, Section::MadeFrom), "What it read");
+    assert_eq!(buttons(&h, "can0.late: 2 items").0, 0, "the track looked at opens nothing");
+    press_button(&mut h, "can0.frames: ");
+    assert!(open(&h).contains(&(input, Section::MadeFrom)), "{:?}", open(&h));
+}
+
+/// An input shown from another run since it was read says so on its line and under the inputs.
+#[test]
+fn a_changed_input_is_said() {
+    let (sample, track) = derived();
+    let h = page(sample, (track, Section::MadeFrom), "What it read");
+    assert!(!has(&h, "since it was computed"));
+    drop(h);
+    let (sample, track) = derived();
+    let span = TickSpan::new(Tick(0), Tick(10 * MS));
+    sample.rerun_frames(&[5 * MS], span).expect("a rerun");
+    let h = page(sample, (track, Section::MadeFrom), "What it read");
+    assert!(has(&h, "can0.frames was replaced in part since it was computed."));
+    assert!(!has(&h, "can0.errors was replaced"));
+}
+
+/// The settings stand by the names, values and texts of their type, the producer with what it wrote.
+#[test]
+fn the_settings_of_the_producer_are_read_from_the_file() {
+    let sample = SampleStore::short(5).expect("samples");
+    let track = sample.analysed().expect("a spectrogram");
+    let h = page(sample, (track, Section::MadeFrom), "was set to");
+    for text in [
+        "eventfull_spectrogram was set to",
+        "256",
+        "Points of the FFT",
+        "Settings, wire w",
+        "Made from: 1 input",
+    ] {
+        assert!(has(&h, text), "{text:?} stands in the window");
+    }
+}
+
+/// A track with one gap, from 300 to 500 ms.
+fn gapped(sample: &SampleStore) -> TrackId {
+    let ticks: Vec<i64> = (0..100).map(|k| k * 10 * MS).filter(|t| !(300 * MS..500 * MS).contains(t)).collect();
+    sample.gapped("probe.gapped", &ticks, (300 * MS, 500 * MS)).expect("a gap")
+}
+
+/// A click in a gap of the strip, and one on its row, puts the cursor on its start.
+#[test]
+fn a_click_on_a_gap_moves_the_cursor_there() {
+    let sample = SampleStore::short(1).expect("samples");
+    let track = gapped(&sample);
+    let mut h = page(sample, (track, Section::Time), "The clock it counts");
+    let cursor = |h: &Harness<'_, State>| h.state().view.cursor();
+    assert_eq!(cursor(&h), None);
+    press_button(&mut h, HoleKind::Gap.title());
+    assert_eq!(cursor(&h), Some(Tick(300 * MS)));
+
+    h.state_mut().view.go_to(Tick(0)).expect("a place");
+    h.run_steps(3);
+    // the middle of the strip is at 495 ms, in the gap
+    press_button(&mut h, STRIP);
+    assert_eq!(cursor(&h), Some(Tick(300 * MS)));
+}
+
+/// A click on a gap out of sight brings the view to it.
+#[test]
+fn a_click_on_a_gap_out_of_sight_shows_it() {
+    let sample = SampleStore::short(1).expect("samples");
+    let track = gapped(&sample);
+    let mut h = page(sample, (track, Section::Time), "The clock it counts");
+    let sees = |s: &State| s.view.visible().is_ok_and(|v| v.contains(Tick(300 * MS)));
+    h.state_mut().view.go_to(Tick(60_000 * MS)).expect("a place");
+    until(&mut h, "the view far from the gap", |s| !sees(s));
+    press_button(&mut h, HoleKind::Gap.title());
+    assert_eq!(h.state().view.cursor(), Some(Tick(300 * MS)));
+    until(&mut h, "the gap in sight", sees);
+}
+
+/// What the picture of the Overview section is called.
+const PICTURE: &str = "The track over all of its time";
+
+/// The Overview section says the track in short, and its rail the same count.
+#[test]
+fn the_overview_says_the_track_in_short() {
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let track = *sample.more.last().expect("bursts");
+    let h = page(sample, (track, Section::Overview), PICTURE);
+    assert!(!has(&h, "Overview: –"), "the rail has its fact");
+    assert!(has(&h, "Burst, wire w4."), "a line says the type");
+    assert_eq!(h.query_all_by_label("Inspect").count(), 0, "it is the inspector already");
+}
+
+/// A line of the overview and its picture lead to their sections in the same window.
+#[test]
+fn a_line_of_the_overview_opens_its_section() {
+    for (label, section) in [("Storage: ", Section::Storage), (PICTURE, Section::Contents)] {
+        let sample = SampleStore::with_bursts(5).expect("sample store");
+        let track = *sample.more.last().expect("bursts");
+        let mut h = page(sample, (track, Section::Overview), PICTURE);
+        // the rail has a line of the same name at the page's left
+        let line = h
+            .query_all_by_label_contains(label)
+            .filter(|n| n.accesskit_node().role() == Role::Button)
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        line.expect("the line").click();
+        h.run_steps(3);
+        assert_eq!(open(&h), [(track, section)], "{label:?}");
+    }
+}
+
+/// A track shown from two runs has a strip for each.
+#[test]
+fn each_layer_has_its_strip() {
+    let sample = SampleStore::short(1).expect("samples");
+    let track = sample.tracks[2];
+    sample.rerun_phase(4_000, 2_000).expect("a second run");
+    let h = page(sample, (track, Section::Time), "The clock it counts");
+    assert_eq!(buttons(&h, STRIP).0, 2);
+    assert!(has(&h, "No gaps."));
+}
+
+/// The pages of Overview, Made from and Time in `theme`.
+fn origin_pictures(theme: egui::Theme, name: &str) {
+    let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
+    let shoot = |sample: SampleStore, (track, section): (TrackId, Section), (ready, picture): (&str, &str)| {
+        let mut h = harness_themed(state_of(sample), (TimelineOptions::default(), [1180.0, 800.0]), Some(theme));
+        settle(&mut h, 8);
+        inspect(&mut h, track, section);
+        until_label(&mut h, ready);
+        h.run_steps(3);
+        h.snapshot_options(format!("inspector_{picture}_{name}"), &options);
+    };
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let track = *sample.more.last().expect("bursts");
+    shoot(sample, (track, Section::Overview), (PICTURE, "overview"));
+    let sample = SampleStore::short(5).expect("samples");
+    let track = sample.analysed().expect("a spectrogram");
+    shoot(sample, (track, Section::MadeFrom), ("What it read", "made_from"));
+    let sample = SampleStore::with_hosts(5).expect("sample store");
+    let track = gapped(&sample);
+    shoot(sample, (track, Section::Time), ("The clock it counts", "time"));
+}
+
+#[test]
+fn overview_made_from_and_time_in_the_light_theme() {
+    origin_pictures(egui::Theme::Light, "light");
+}
+
+#[test]
+fn overview_made_from_and_time_in_the_dark_theme() {
+    origin_pictures(egui::Theme::Dark, "dark");
 }

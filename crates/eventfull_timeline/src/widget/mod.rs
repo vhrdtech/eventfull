@@ -28,6 +28,8 @@ mod heat;
 mod hidden;
 mod hover;
 mod info;
+pub(crate) mod info_card;
+pub(crate) mod info_read;
 mod inspect;
 mod jump;
 mod lane_id;
@@ -42,6 +44,7 @@ mod pictures;
 mod quiet;
 mod ranges;
 mod reads;
+mod request;
 mod routes;
 mod select;
 mod settings;
@@ -69,6 +72,7 @@ use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::LaneMotion;
 use eventfull_view::arrange::{self, Arrangement, HeadStep, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::Lanes;
+use eventfull_view::no_data::NoDataCard;
 use eventfull_view::tape::TapeEnds;
 use eventfull_view::time_text::clock_time;
 use eventfull_view::unrecorded::{UnrecordedMark, along};
@@ -390,37 +394,7 @@ impl Timeline {
             built: None,
             built_views: (0, false),
             expected: expected::Expected::default(),
-            request: Request {
-                clock: view.clock().clone(),
-                window: view.window(),
-                idle: (list::FoldingRef(Arc::clone(view.folding())), view.idle()),
-                origin: None,
-                end: None,
-                to_now: false,
-                edges: Vec::new(),
-                along_px: 0.0,
-                pixels_per_point: 1.0,
-                orientation: Orientation::Horizontal,
-                cursor: None,
-                labels: true,
-                font: (egui::FontId::default(), 0.0),
-                lanes: Vec::new(),
-                folded: Vec::new(),
-                hover: None,
-                pointed: None,
-                decoders: list::DecodersRef::default(),
-                selected: None,
-                info: Vec::new(),
-                jump: None,
-                convert: None,
-                spans: Vec::new(),
-                snap: None,
-                clips: Vec::new(),
-                framed: Vec::new(),
-                waveforms: BTreeMap::new(),
-                moved_px: 0.0,
-                instead: Vec::new(),
-            },
+            request: Request::new(view.clock().clone(), view.window(), (Arc::clone(view.folding()), view.idle())),
             scroll: 0.0,
             anchor: None,
             scroll_by: 0.0,
@@ -712,11 +686,10 @@ impl Timeline {
         self.info.rect(&lane.into())
     }
 
-    /// The sheet of `track`'s open info window, as the layout last wrote it, without the host's note; None while
-    /// its window is closed or not read yet.
-    pub fn sheet(&self, track: impl Into<LaneTrack>) -> Option<&eventfull_view::sheet::Sheet> {
-        let track = track.into();
-        self.shown.info.iter().find(|(t, _)| *t == track).and_then(|(_, s)| s.as_ref().ok())
+    /// The overview in `track`'s open info window, as last read, without the host's note; None while its window is
+    /// closed or not read yet.
+    pub fn overview(&self, track: impl Into<LaneTrack>) -> Option<&eventfull_view::inspect::overview::Overview> {
+        self.info.overview(track.into())
     }
 
     /// The lanes as last built.
@@ -738,14 +711,15 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built, no lane slides in, slides out or changes place, and no inspector window waits for a
-    /// read. The next frame lays nothing out unless the store, the view or the layout moves.
+    /// lane's bins were built, no lane slides in, slides out or changes place, and no info or inspector window
+    /// waits for a read. The next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
         self.still
             && !self.lane_motion.moving()
             && !self.hidden.moving(self.lane_motion.length())
             && !self.organize.moving()
             && !self.inspector.is_reading()
+            && !self.info.is_reading()
     }
 
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
@@ -1367,13 +1341,24 @@ impl Timeline {
         organize.paint(ui, theme, (rect.min, &a), &|l| self.lane_name(l));
         let tip = |id: &str, ui: &mut Ui| self.views.head_tip(self.comments.as_ref(), id, ui, theme);
         let shown = info::Shown {
-            sheets: &self.shown.info,
+            from: info_read::From {
+                store: &self.store,
+                tracks: &self.shown.tracks,
+                decoders: &self.request.decoders,
+                lineage: self.links.lineage(),
+                font: &self.request.font.0,
+                changes: self.list_layout.changes(),
+            },
+            colour: &|t| self.colours.get(&t).copied(),
             notes: self.notes.as_ref(),
             views: &self.views.measured,
             tip: &tip,
         };
-        let focused = self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
-        self.heads.hold(ui, focused.or(arrow));
+        let asked = self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
+        if let Some((track, section)) = asked.inspect {
+            self.inspector.open(track, section);
+        }
+        self.heads.hold(ui, asked.focused.or(arrow));
         let clocks = |key| {
             let own = self.shown.clocks.iter().map(|c| &c.clock).find(|c| c.key() == key);
             own.or_else(|| Some(view.clock()).filter(|c| c.key() == key))
@@ -1436,7 +1421,7 @@ impl Timeline {
         let heat = w.hover.as_ref().and_then(|h| self.heat_pointed(&a, (view, &axis), h));
         let over_hole = w.hover.as_ref().and_then(|h| self.hole_hit(&a, h));
         let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
-        let over = (over_view.as_ref(), over_zero.as_ref().or(over_hole.as_ref()));
+        let over = (over_view.as_ref(), over_zero.as_ref(), over_hole.as_ref());
         let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
         self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
         self.mark_active(ui, rect, theme);
@@ -1584,7 +1569,7 @@ impl Timeline {
         (area, lane, scroll): (&egui::Response, Option<(Rect, Orientation)>, f32),
         theme: &Theme,
         view: &ViewState,
-        (point, (over_view, over_hole), heat): (FloatSecs, Over<'_>, Option<HeatPointed>),
+        (point, (over_view, over_zero, over_hole), heat): (FloatSecs, Over<'_>, Option<HeatPointed>),
     ) {
         let Self { id, shown, request, popup, .. } = self;
         let h = &shown.hovered;
@@ -1602,6 +1587,7 @@ impl Timeline {
             };
             let card = ItemsCard {
                 clock,
+                cursor: view.cursor(),
                 point: Some(point),
                 count: a.ordinals.end - a.ordinals.start,
                 before: h.items.first().map_or(0, |i| i.ordinal.saturating_sub(a.ordinals.start)),
@@ -1612,8 +1598,10 @@ impl Timeline {
                 unread: mark.map_or(0, |m| m.unread),
             };
             hover::Under::Items(a.subject(), card)
-        } else if let Some((id, hit)) = over_hole {
+        } else if let Some((id, hit)) = over_zero {
             hover::Under::View(id, hit)
+        } else if let Some(hit) = over_hole {
+            hover::Under::Hole(hit)
         } else if let Some((track, tick, v)) = pointed_values(shown, request) {
             time = clock_time(clock, tick, Some(point)).to_string();
             values = v;
@@ -1886,8 +1874,6 @@ impl Timeline {
             r.clock.clone_from(view.clock());
         }
         r.hover = hover;
-        r.info.clear();
-        r.info.extend(self.info.open().iter().filter_map(LaneId::track));
         r.window = view.window();
         if !Arc::ptr_eq(&r.idle.0.0, view.folding()) {
             r.idle.0 = list::FoldingRef(Arc::clone(view.folding()));
@@ -1975,9 +1961,8 @@ impl Timeline {
         Some(HoverAsk::new(track, (f.ordinals(), f.alone), along))
     }
 
-    /// The hole under `hit` in an event or series lane as its card (TL-230): a subject naming the lane and the hole's
-    /// kind, its title and lines, its ticks on its track's clock.
-    fn hole_hit(&self, a: &Arrangement, hit: &Hit) -> Option<(String, ViewHit)> {
+    /// The hole under `hit` in an event or series lane as its card (TL-230), its ticks on its track's clock.
+    fn hole_hit(&self, a: &Arrangement, hit: &Hit) -> Option<hover::HoleHit> {
         let Hit::Lane { slot, along, .. } = *hit else { return None };
         let track = self.active_layer(a.slots.get(slot)?.track()?);
         let holes = match self.shown.lanes.get(&track) {
@@ -1990,17 +1975,12 @@ impl Timeline {
         let described = self.store.described(facts.run).ok()?;
         let clock = described.clocks.values().find(|k| k.key() == facts.clock)?;
         let states = self.shown.words.get(&track).is_some_and(|w| w.states);
-        let card = eventfull_view::holes::card(mark, clock, states);
-        let subject = format!("hole {track:?} {:?} {:?}", mark.kind(), mark.span);
-        Some((
-            subject,
-            ViewHit {
-                span: None,
-                items: Vec::new(),
-                title: card.title.to_owned(),
-                lines: card.lines,
-            },
-        ))
+        Some(hover::HoleHit {
+            track,
+            card: NoDataCard::hole(mark, states),
+            clock: clock.clone(),
+            colour: self.colours.get(&track).map(|h| h.colour),
+        })
     }
 
     /// The lane under `hit` as its jump buttons need it (TL-27), its body placed from `min`.
@@ -2048,8 +2028,9 @@ impl Timeline {
     }
 }
 
-/// What a card under the pointer may be about besides items and values: a view lane's hit, then a hole (TL-230).
-type Over<'a> = (Option<&'a (String, ViewHit)>, Option<&'a (String, ViewHit)>);
+/// What a card under the pointer may be about besides items and values: a view lane's hit, a row's mark
+/// of zero past its range (TL-308), then a hole (TL-230).
+type Over<'a> = (Option<&'a (String, ViewHit)>, Option<&'a (String, ViewHit)>, Option<&'a hover::HoleHit>);
 
 /// The first track's lane at or past `offset` across, and how far into it `offset` lies: what keeps the lanes in place
 /// while the list changes.
@@ -2062,7 +2043,6 @@ fn edges(store: &Store, tracks: &Tracks, r: &mut Request) {
         .lanes
         .iter()
         .map(|a| a.track)
-        .chain(r.info.iter().copied())
         .chain(r.jump.map(|j| j.track))
         .chain(r.snap.and_then(|(t, ..)| Some(tracks.parts(t).next()?.lane())));
     for lane in asked {

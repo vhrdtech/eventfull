@@ -31,6 +31,13 @@ const INDENT_PX: f32 = 14.0;
 /// The mark that opens and closes a row, across and down.
 const MARK_PX: f32 = 7.0;
 
+/// Between two halves of a page side by side.
+const HALVES_GAP_PX: f32 = 26.0;
+/// The share of a page's width its left half takes.
+const LEFT_SHARE: f32 = 0.6;
+/// A page with less room has its halves one under the other.
+const HALVES_MIN_PX: f32 = 660.0;
+
 /// A heading, and `beside` it, dimmer, what it is about.
 pub(crate) fn heading(ui: &mut Ui, theme: &Theme, text: &str, beside: &str) {
     if ui.min_rect().height() > 0.0 {
@@ -59,6 +66,34 @@ pub(crate) fn quiet(ui: &mut Ui, theme: &Theme, text: &str) {
 /// What went wrong, in red.
 pub(crate) fn trouble(ui: &mut Ui, theme: &Theme, text: &str) {
     ui.label(egui::RichText::new(text).font(theme.ui_font()).color(theme.colors.error));
+}
+
+/// A sentence of a page.
+pub(crate) fn say(ui: &mut Ui, theme: &Theme, text: &str) {
+    ui.label(egui::RichText::new(text).font(theme.ui_font()).color(theme.colors.ink2));
+}
+
+/// Draws `left` and `right` side by side, one under the other in a narrow page.
+pub(crate) fn halves(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    let room = ui.available_width() - HALVES_GAP_PX;
+    if room < HALVES_MIN_PX {
+        left(ui);
+        right(ui);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = HALVES_GAP_PX;
+        half(ui, room * LEFT_SHARE, left);
+        half(ui, room * (1.0 - LEFT_SHARE), right);
+    });
+}
+
+/// Draws one half of a page, `wide` points.
+fn half(ui: &mut Ui, wide: f32, draw: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(vec2(wide, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(wide);
+        draw(ui);
+    });
 }
 
 /// How a piece of a cell's text looks.

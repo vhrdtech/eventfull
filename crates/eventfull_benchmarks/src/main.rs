@@ -48,6 +48,8 @@
 //!   `state_at` and the whole item list (`N=` sets the count).
 //! - `refresh-cost [SCRATCH]`: a run grown round by round under a held reader: its refresh and a frame's reads of an
 //!   events, a state and a series track at growing lengths, and what its caches took per refresh (CORE-199).
+//! - `history [SCRATCH] [TABLE]`: opens of a project against the runs removed from it, a track's layers and coverage against
+//!   its puts, an open to read and a catalogue against the runs, questions asked of an unchanged store ([history]).
 //! - `inputs [SCRATCH]`: items read through a run's writer from a source in the same process, its lineage kept and
 //!   not, over chunk sizes and up to 512 Ki items (`N=` sets the largest count).
 //! - `lineage [SCRATCH]`: `context_at` and `read_by` per call against the runs in the root, and `verify_lineage` per
@@ -83,6 +85,7 @@ mod events_open;
 mod frame_index;
 mod gpu_lanes;
 mod heatmap_lane;
+mod history;
 mod inputs;
 mod lineage;
 mod live;
@@ -539,6 +542,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
         Some("refresh-cost") => refresh_cost::run(args.get(2).map_or(".", String::as_str))?,
         Some("project-open") => project_open::run(args.get(2).map_or(".", String::as_str))?,
+        Some("history") => history::run(args.get(2).map_or(".", String::as_str), args.get(3).map(String::as_str))?,
         Some("store-open") => store_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-open-runs") => store_open::many(args.get(2).map_or(".", String::as_str), args.get(3).map_or("500", String::as_str))?,
         Some("store-open-file") => store_open::file(args.get(2).map_or("", String::as_str))?,

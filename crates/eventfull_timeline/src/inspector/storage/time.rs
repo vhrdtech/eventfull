@@ -7,10 +7,10 @@ use egui::{
 use eventfull_core::RunId;
 use eventfull_store::{Residency, ResidencyColumn};
 use eventfull_view::group_digits;
+use eventfull_view::inspect::made_from::run_short;
 use eventfull_view::inspect::storage::{
     FilePicture, LevelBlock, LevelStrip, Storage, SummaryLevel, TILE_MAP_COLUMNS, TileMap, TimeBox, TimeStrip,
 };
-use eventfull_view::sheet::run_name;
 
 use super::super::parts;
 use super::Page;
@@ -149,7 +149,7 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (run, lit): (RunId, 
     }
     for (i, strip) in s.strips.iter().enumerate() {
         let r = row(levels_px + i as f32 * (strip_px + STRIP_GAP_PX), strip_px);
-        let name = (s.strips.len() > 1).then(|| run_name(strip.run));
+        let name = (s.strips.len() > 1).then(|| format!("run {}", run_short(strip.run)));
         let file = (strip.run == run).then_some(&s.file);
         if ui.is_rect_visible(r) {
             run_strip(ui.painter(), pen, &scale, (strip, r), &Drawn { name, file, most, lit });

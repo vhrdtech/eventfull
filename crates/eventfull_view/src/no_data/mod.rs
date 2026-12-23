@@ -15,7 +15,7 @@ use crate::card::{CARD_FIELDS_MAX, CARD_LINES_MAX, CARD_TEXT_LINES_MAX};
 use crate::holes::{HoleKind, HoleMark, why_text};
 use crate::status::{LaneState, LaneStatus, Progress, StaleCause, StateKind, stale_text};
 use crate::tape::Tape;
-use crate::time_text::{clock_time, duration};
+use crate::time_text::{clock_time, duration, duration_on};
 
 /// How long a read takes before a card says so: a fast disk never shows it.
 pub const READING_SHOWN_AFTER: Duration = Duration::from_millis(300);
@@ -25,6 +25,11 @@ pub const READING_SHOWN_AFTER: Duration = Duration::from_millis(300);
 pub enum Lead {
     /// The light of a state, as the lane's head shows it.
     State(StateKind),
+    /// The light of a computation, a pie filled to `percent`; it turns while that is not known.
+    Computing {
+        /// The share done.
+        percent: Option<u8>,
+    },
     /// The light of a stretch without data.
     NoData,
     /// The light of data that was there and is lost.
@@ -346,6 +351,40 @@ impl<'a> NoDataCard<'a> {
     }
 }
 
+impl NoDataCard<'static> {
+    /// The card of the hole `mark`: the case in its first word, the stretch, why, and the limit that caused a drop. `states`
+    /// for a state track's, whose value a gap leaves unknown.
+    pub fn hole(mark: &HoleMark, states: bool) -> Self {
+        let why = &mark.hole.why;
+        let unknown = states && *why == HoleWhy::Gap;
+        let kind = mark.kind();
+        let lead = match kind {
+            HoleKind::Missing | HoleKind::Backfill => Lead::Missing,
+            HoleKind::Damaged | HoleKind::Pruned | HoleKind::Evicted => Lead::Lost,
+            HoleKind::Gap => Lead::NoData,
+        };
+        let title = if unknown { "Value unknown" } else { kind.title() };
+        let text = if unknown {
+            "Its last value may no longer hold.".to_owned()
+        } else {
+            why_text(why)
+        };
+        let mut rows = Vec::new();
+        if let HoleWhy::Evicted(e) = why {
+            let limit = Size(e.bytes_max.get()).to(3);
+            rows.push(NoDataRow {
+                unit: limit.unit().to_string(),
+                ..NoDataRow::text("limit", limit.value().to_string())
+            });
+        }
+        if mark.joined > 0 {
+            rows.push(NoDataRow::text("holes", format!("{}, drawn as one", u64::from(mark.joined) + 1)));
+        }
+        debug_assert!(rows.len() <= CARD_FIELDS_MAX, "a hole has two rows at most");
+        Self { time: Some(mark.span), rows, ..Self::new(lead, title, text) }
+    }
+}
+
 impl<'a> NoData<'a> {
     /// The card that says it, the times in its sentence on `clock`, as finely as `point`, the time one point of the
     /// screen covers, tells apart ([clock_time]).
@@ -365,7 +404,11 @@ impl<'a> NoData<'a> {
             Self::NotYet { at, now, records } => {
                 let mut text = format!("Now is {}.", time(now));
                 if records {
-                    text.extend([" Data will come here in ", &duration(between(clock, now, at)).to_string(), "."]);
+                    text.extend([
+                        " Data will come here in ",
+                        &duration_on(clock, i128::from(at.0) - i128::from(now.0)).to_string(),
+                        ".",
+                    ]);
                 }
                 let lead = if records { Lead::State(StateKind::Live) } else { Lead::Clock };
                 NoDataCard::new(lead, "Not yet", text).at(at)
@@ -378,7 +421,7 @@ impl<'a> NoData<'a> {
                     ..NoDataCard::new(Lead::Missing, "Source missing", text.to_owned())
                 }
             }
-            Self::Hole { mark, states } => hole(mark, states),
+            Self::Hole { mark, states } => NoDataCard::hole(mark, states),
             Self::Failed { reason } => NoDataCard::new(Lead::State(StateKind::Failed), "Failed", reason.to_owned()),
             Self::Computing { progress, reached, reaches_in } => {
                 let mut said = Vec::new();
@@ -397,7 +440,7 @@ impl<'a> NoData<'a> {
                 NoDataCard {
                     key: progress.map(|p| NoDataKey { value: p.percent().to_string(), unit: "%".to_owned() }),
                     rows: steps.into_iter().collect(),
-                    ..NoDataCard::new(Lead::State(StateKind::Computing), "Computing", said.join(" "))
+                    ..NoDataCard::new(Lead::Computing { percent: progress.map(|p| p.percent()) }, "Computing", said.join(" "))
                 }
             }
             Self::Expected(e) => NoDataCard {
@@ -411,7 +454,7 @@ impl<'a> NoData<'a> {
                 }
                 NoDataCard {
                     time: Some(u.span),
-                    ..NoDataCard::new(Lead::NoData, "Not recorded", text)
+                    ..NoDataCard::new(Lead::NoData, "Not recording", text)
                 }
             }
             Self::Reading { at } => NoDataCard::new(Lead::Clock, "Reading", "This stretch is being read from the disk.".to_owned()).at(at),
@@ -429,50 +472,6 @@ impl<'a> NoData<'a> {
             }
         }
     }
-}
-
-/// The card of the hole `mark`: the case in its first word, the stretch, why, and the limit that caused a drop.
-fn hole<'a>(mark: &HoleMark, states: bool) -> NoDataCard<'a> {
-    let why = &mark.hole.why;
-    let unknown = states && *why == HoleWhy::Gap;
-    let (lead, title) = match mark.kind() {
-        HoleKind::Missing => (Lead::Missing, "Run missing"),
-        HoleKind::Backfill => (Lead::Missing, "Late items may be missing"),
-        HoleKind::Damaged => (Lead::Lost, "Damaged"),
-        HoleKind::Pruned => (Lead::Lost, "Pruned"),
-        HoleKind::Evicted => (Lead::Lost, "Dropped"),
-        HoleKind::Gap if unknown => (Lead::NoData, "Value unknown"),
-        HoleKind::Gap => (Lead::NoData, "Not recorded"),
-    };
-    let text = if unknown {
-        "Its last value may no longer hold.".to_owned()
-    } else {
-        why_text(why)
-    };
-    let mut rows = Vec::new();
-    if let HoleWhy::Evicted(e) = why {
-        let limit = Size(e.bytes_max.get()).to(3);
-        rows.push(NoDataRow {
-            unit: limit.unit().to_string(),
-            ..NoDataRow::text("limit", limit.value().to_string())
-        });
-    }
-    if mark.joined > 0 {
-        rows.push(NoDataRow::text("holes", format!("{}, drawn as one", u64::from(mark.joined) + 1)));
-    }
-    debug_assert!(rows.len() <= CARD_FIELDS_MAX, "a hole has two rows at most");
-    NoDataCard {
-        time: Some(mark.span),
-        rows,
-        ..NoDataCard::new(lead, title, text)
-    }
-}
-
-/// The time from `a` to `b` of `clock`.
-fn between(clock: &Clock, a: Tick, b: Tick) -> FloatSecs {
-    let (num, den) = clock.ticks_per_second().parts();
-    let ticks = i128::from(b.0) - i128::from(a.0);
-    FloatSecs::of(ticks as f64 * den as f64 / num as f64)
 }
 
 #[cfg(test)]

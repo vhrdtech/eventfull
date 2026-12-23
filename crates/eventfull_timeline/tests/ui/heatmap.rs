@@ -139,14 +139,14 @@ fn a_grid_tracks_info_names_it_a_grid() {
     settle(&mut h, 8);
     let mic = spectrogram(&h);
     h.state_mut().timeline.as_mut().expect("timeline").toggle_info(mic);
-    until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(mic).is_some()));
-    let sheet = timeline(&h).sheet(mic).expect("the sheet");
-    assert_eq!(sheet.line, "grid · f32");
-    let kind = sheet.value("Track", "kind").expect("its kind");
-    assert!(kind.starts_with("grid of ") && kind.ends_with(" frequency cells a time step"), "{kind}");
-    let bins: String = kind.chars().filter(char::is_ascii_digit).collect();
-    assert_eq!(bins, SPECTRUM_BINS.to_string(), "{kind}");
-    assert!(sheet.value("Content", "time steps").is_some(), "{sheet:?}");
+    crate::info::read(&mut h, mic);
+    let o = timeline(&h).overview(mic).expect("the overview");
+    assert!(o.line.starts_with("grid · frequency × time"), "{}", o.line);
+    let [steps, cells, mean] = &o.numbers;
+    assert!(steps.caption.ends_with(" time steps"), "{steps:?}");
+    let bins: String = cells.value.chars().filter(char::is_ascii_digit).collect();
+    assert_eq!(bins, SPECTRUM_BINS.to_string(), "{cells:?}");
+    assert!(mean.caption.starts_with("mean of "), "{mean:?}");
 }
 
 /// A grid track without a time step and with the producer's note draws the note over its span, from 0.5 s to 1 s:

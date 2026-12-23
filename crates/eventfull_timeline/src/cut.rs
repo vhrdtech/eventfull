@@ -33,6 +33,27 @@ pub fn fit(painter: &Painter, text: &str, font: &FontId, room: f32) -> (String, 
     (shown, true)
 }
 
+/// `text` as it fits in `room` points in `font`: whole where it fits, else its two ends about an [ELLIPSIS], as many
+/// characters of each as fit.
+pub(crate) fn fit_middle(painter: &Painter, text: &str, font: &FontId, room: f32) -> String {
+    let fits = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x <= room;
+    if fits(text) {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let kept = |n: usize| -> String {
+        let (head, tail) = (n.div_ceil(2), n / 2);
+        let ends = chars.iter().take(head).chain(std::iter::once(&ELLIPSIS));
+        ends.chain(chars.iter().skip(chars.len() - tail)).collect()
+    };
+    let (mut fit, mut not) = (0, chars.len());
+    while not - fit > 1 {
+        let n = usize::midpoint(fit, not);
+        if fits(&kept(n)) { fit = n } else { not = n }
+    }
+    kept(fit)
+}
+
 /// Makes every cut of `cuts` answer the pointer: its full form as a tooltip on hover, and the text it shows as its
 /// label for assistive technology.
 pub fn show(ui: &Ui, cuts: &[Cut]) {

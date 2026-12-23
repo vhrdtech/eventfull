@@ -177,6 +177,10 @@ impl Window {
             facts,
             run,
             colour: (shown.colour)(self.lane),
+            colour_of: shown.colour,
+            from: shown.from,
+            hue: (shown.hue)(self.lane),
+            notes: shown.notes,
             described: self.described.reading(),
         };
 
@@ -189,6 +193,9 @@ impl Window {
         ui.painter().hline(all.x_range(), head.max.y, line);
         ui.painter().vline(rail.max.x, rail.y_range(), line);
         self.on = to.unwrap_or(self.on);
+        for closed in self.sections.iter_mut().filter(|s| s.section() != self.on) {
+            closed.rest();
+        }
 
         let mut ask = None;
         if let Some(open) = self.sections.iter_mut().find(|s| s.section() == self.on) {
@@ -241,8 +248,8 @@ fn head_ui(ui: &mut Ui, r: Rect, cx: &SectionCx<'_>, (state, in_lanes): (Option<
         let (kind, ink) = match (cx.described, cx.def()) {
             (Reading::Failed(why), _) => (format!("its definition could not be read: {why}"), c.error),
             (Reading::Ready(d), Some(def)) => {
-                let facts = eventfull_view::sheet::facts_line(def, d.clocks.get(&def.clock.0.0));
-                (format!("{} · {facts}", eventfull_view::sheet::kind_name(def)), c.ink3)
+                let facts = eventfull_view::inspect::words::facts_line(def, d.clocks.get(&def.clock.0.0));
+                (format!("{} · {facts}", eventfull_view::inspect::words::kind_name(def)), c.ink3)
             }
             _ => (DASH.to_owned(), c.ink3),
         };

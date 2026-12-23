@@ -10,7 +10,7 @@ use eventfull_view::inspect::section::Section;
 use eventfull_view::state::ViewState;
 use eventfull_view::status::{LaneState, LaneStatus};
 
-use super::Timeline;
+use super::{Timeline, info_read};
 use crate::head::HeadState;
 use crate::inspector;
 use crate::theme::Theme;
@@ -33,7 +33,7 @@ impl Timeline {
     }
 
     /// Draws the inspector windows, scrolls the lanes `a` places to the track asked for in one, and moves the cursor of
-    /// `view` where one asks. Whether it moved the cursor.
+    /// `view` where one asks, with the view where the time is out of sight. Whether it moved the cursor.
     pub(super) fn inspector_frame(&mut self, ctx: &Context, theme: &Theme, (a, view): (&Arrangement, &mut ViewState)) -> bool {
         let slot = |t: LaneTrack| a.slots.iter().find(|s| s.tracks().contains(&t));
         let shown = inspector::Shown {
@@ -49,6 +49,16 @@ impl Timeline {
                 }
                 Some((HeadState::of(&status, false)?, status.top()?.line()))
             },
+            from: info_read::From {
+                store: &self.store,
+                tracks: &self.shown.tracks,
+                decoders: &self.request.decoders,
+                lineage: self.links.lineage(),
+                font: &self.request.font.0,
+                changes: self.list_layout.changes(),
+            },
+            hue: &|t| self.colours.get(&t).copied(),
+            notes: self.notes.as_ref(),
             in_lanes: &|t| slot(t).is_some(),
         };
         let asked = self.inspector.show(ctx, &shown);
@@ -57,12 +67,16 @@ impl Timeline {
             self.set_lane_scroll(at);
             ctx.request_repaint();
         }
-        let to = asked.cursor.and_then(|at| self.on_clock(at, view.clock().key()));
-        if to.is_some() {
-            view.set_cursor(to);
-            ctx.request_repaint();
+        let Some(to) = asked.cursor.and_then(|at| self.on_clock(at, view.clock().key())) else {
+            return false;
+        };
+        if view.visible().is_ok_and(|seen| seen.contains(to)) {
+            view.set_cursor(Some(to));
+        } else if view.go_to(to).is_err() {
+            return false;
         }
-        to.is_some()
+        ctx.request_repaint();
+        true
     }
 
     /// `tick` of the clock `from` on the clock `to`; None where no map leads there or none holds the tick.

@@ -1,6 +1,6 @@
 //! The contract of eventfull: every type a store, a file, a widget and a tool share, as wire_weaver types. The
 //! README tells them apart. These lines go into every file, with the types' own docs, as [SNAPSHOT_BUNDLE]: keep them
-//! short, a definition holds 65535 bytes.
+//! short.
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod burst;

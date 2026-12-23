@@ -2,13 +2,17 @@
 //!
 //! A card has a title, a line under it and rows of name and value in groups under headings. A row's value may carry a
 //! unit, drawn dimmer, and a [Mark]: the colour of the item's category beside it, or a bar of its size. A
-//! [Tooltip](crate::decode::Tooltip) holds an item's rows in a kept buffer, a [Sheet](crate::sheet::Sheet) a track's
-//! as strings; both read out as [Row]s, and `eventfull_timeline`'s card draws them.
+//! [Tooltip](crate::decode::Tooltip) holds an item's rows in a kept buffer and reads them out as [Row]s, which
+//! `eventfull_timeline`'s card draws.
 //!
 //! A [QuickCard] is what a tooltip over one item says at a glance (TL-55): at most [CARD_LINES_MAX] short lines in one
-//! order, a line without content left out. [QuickCard::lines] reads them out.
+//! order, a line without content left out. [QuickCard::lines] reads them out, a [CardClock] writes their times.
+
+mod text;
 
 use eventfull_time::{Tick, TickSpan};
+
+pub use text::{CardClock, Distance, WhenText};
 
 /// What a row shows beside its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -25,7 +29,7 @@ pub enum Mark {
     },
 }
 
-/// One row of a card, as read out of a [Tooltip](crate::decode::Tooltip) or a [Sheet](crate::sheet::Sheet).
+/// One row of a card, as read out of a [Tooltip](crate::decode::Tooltip).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row<'a> {
     /// The heading of the group this row starts; None for a row that goes on the group before it.
@@ -79,12 +83,12 @@ pub struct LastOfKind<'a> {
     pub at: Tick,
 }
 
-/// A card's last line: a key and what it shows.
+/// A card's last line: a key and what it shows, or what the card leaves out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Foot<'a> {
-    /// The key's name, or a press: `P`, `click`.
-    pub key: &'a str,
-    /// What it shows or does.
+    /// The key's name, or a press: `P`, `click`; none where no key shows it.
+    pub key: Option<&'a str>,
+    /// What it shows or does: `flags, CRC`.
     pub shows: &'a str,
 }
 
@@ -181,7 +185,7 @@ mod tests {
         let key = Some(KeyValue { value: "8", unit: "B", tone: Tone::Plain });
         let time = TickSpan::new(Tick(100), Tick(118)).expect("ordered");
         let last = Some(LastOfKind { kind: "0x123", at: Tick(90) });
-        let foot = Foot { key: "P", shows: "flags" };
+        let foot = Foot { key: Some("P"), shows: "flags" };
         let card = QuickCard {
             mark: Mark::Category(1),
             title: "0x123",

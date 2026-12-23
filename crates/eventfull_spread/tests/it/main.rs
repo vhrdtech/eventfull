@@ -5,5 +5,6 @@
 
 mod counts;
 mod damage;
+mod detail;
 mod job;
 mod tracks;

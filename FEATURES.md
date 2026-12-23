@@ -501,7 +501,7 @@ checked against the code on 3 Dec 2026.
     before).
 - ✅ **CORE-119 put-layers**
   - `ProjectModel::layers` gives a track's layers from puts, concurrent puts marked; pins above every put (CORE-125).
-  - Where: `eventfull_core/src/layers.rs`; `eventfull_store/src/store.rs`, `timeline.rs`, `catalogue.rs`, `lineage.rs`.
+  - Where: `eventfull_core/src/layers/mod.rs`; `eventfull_store/src/store.rs`, `timeline.rs`, `catalogue.rs`, `lineage.rs`.
   - Tested: `eventfull_core/tests/it/layers.rs`.
 - ✅ **CORE-120 owner-reads**
   - `ChainReader::open_as` with `TrackOwner::Of(owner)` reads one owner's tracks of a shared chain; `Piece` and
@@ -532,7 +532,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/store.rs` `an_undone_put_goes_and_a_redo_brings_it_back`.
 - ✅ **CORE-125 user-layer**
   - Markers, labels, pins and map segments as `Project` calls; undo, redo and revert one stack; `CallHook` vets calls.
-  - Where: `eventfull_core/src/model.rs`, `layers.rs`; `eventfull_store/src/project/hook.rs`.
+  - Where: `eventfull_core/src/model.rs`, `layers/mod.rs`; `eventfull_store/src/project/hook.rs`.
   - Tested: `eventfull_core/tests/it/undo.rs`, `eventfull_store/tests/it/user_layer.rs`, `timeline.rs`
     `a_pin_shows_its_run_over_the_puts`.
   - Open: the widget's edits, drawings, conflicts in place and `based_on` copies are API-5.
@@ -598,7 +598,7 @@ checked against the code on 3 Dec 2026.
   - Its chunks hold 64 KiB of values at most (`MEMORY_CHUNK_BYTES_MAX`), whatever the run's chunk bytes: the bound
     counts a track as it is written and drops it in small steps.
   - Where: `eventfull_store/src/project/memory_tracks.rs`; `write.rs` (`add_memory_track`); `series_writer.rs`;
-    `read/mod.rs` (`RunReader::memory`); `eventfull_core/src/layers.rs` (`run_layers`).
+    `read/mod.rs` (`RunReader::memory`); `eventfull_core/src/layers/mod.rs` (`run_layers`).
   - Tested: `eventfull_store/tests/it/memory_tracks.rs`; `project/memory_tracks.rs` unit test.
 - ✅ **CORE-136 track-gaps**
   - A `Gap` entry says a track recorded nothing over a stretch (`EventsWriter::gap`, `PacketWriter::gap`); timeline
@@ -756,7 +756,7 @@ checked against the code on 3 Dec 2026.
     project found there with other entries or data (`Diverged`), relinking the rest (`contain.rs`, `read/digest.rs`).
   - Flatten into one file: CORE-161, later.
   - The timeline's badge and layers opener: TL-204 ✅.
-  - Where: `eventfull_core/src/refs.rs`, `layers.rs`, `entry.rs` (`Reference`, `Dereference`, `Absorb`);
+  - Where: `eventfull_core/src/refs.rs`, `layers/mod.rs`, `entry.rs` (`Reference`, `Dereference`, `Absorb`);
     `eventfull_store/src/references.rs`, `contain.rs`, `project/mod.rs` (`Resolve`, `offer_noted`, `copies_named`),
     `store.rs` (`put_from`).
   - Tested: `eventfull_store/tests/it/references.rs`, `contain.rs`, `overlay.rs`.
@@ -1106,7 +1106,7 @@ checked against the code on 3 Dec 2026.
     later one replaces it: each carries a `revision` (wire `w4.14`, view `w5.24`) and the highest counts, as a tape lists typed
     items by hash, not in the order given. A reader finds it in `Described::track_origins` and `TrackFacts::origin`.
   - Shown in a lane's info window as an "Origin" group and in its head's tooltip in one line.
-  - Where: `eventfull_store/src/describe.rs` (`add_track_origin`), `eventfull_view/src/sheet.rs` (`origin_line`),
+  - Where: `eventfull_store/src/describe.rs` (`add_track_origin`), `eventfull_view/src/inspect/words.rs` (`origin_line`),
     `eventfull_timeline/src/widget/heads.rs` (`note`); P2482#21dec-1910.
   - Tested: `eventfull_store/tests/it/catalogue.rs`, `eventfull_timeline/tests/ui/widget.rs`.
 - 🐛 **CORE-202 memory-close-last-summaries**
@@ -1198,6 +1198,27 @@ checked against the code on 3 Dec 2026.
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
     two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
+- ✅ **CORE-212 open-past-history**
+  - A compact keeps, of the puts of a slot of the project's state, each piece's newest: a run removed cost an open some 18
+    puts for good. A file compacted by an earlier version gets this at its next compact.
+  - A closed run takes no shared definition while a project opens to read (`RunFollow::settle`), and every reader of a
+    file shares one copy of each API bundle.
+  - Bench (`eventfull_benchmarks history`, release, busy PC): 1600 runs removed and compacted: state read 277 to 121 ms,
+    an open to write 770 to 335 ms, the file 13.7 to 8.0 MB. 800 runs: a catalogue from nothing 2.1 s to 90 ms.
+  - Open: an open still grows with the runs ever removed. Their entries (6 a run) are the project's history, replayed for
+    undo and to find lost ones; each keeps a slot and its facts track's definition. ww_tape's resume reads each closed
+    piece's index (P2646#12dec-2213). Less needs a new entry kind or file format.
+  - A compact starts no new piece at its end: an undo of an entry before it would be refused (`Missing::BeforeSnapshot`).
+  - Where: `eventfull_store/src/project/compact.rs` (`SlotPuts`), `project/state.rs` (`applied_at_end`), `follow.rs`,
+    `read/project_index.rs` (`Bundles`).
+  - Tested: `project/tests.rs` (`a_compact_keeps_the_newest_put_of_each_slot`), `tests/it/follow.rs`
+    (`closed_runs_take_no_shared_definitions_as_a_project_opens_to_read`), unit tests of `read/project_index.rs`.
+- ✅ **CORE-213 layers-near-linear**
+  - A track's layers take steps near linear in its puts: each put asks its direct neighbours only, not every put it
+    reaches. Bench (`history`, release): 400 puts 527 to 1.0 ms; 800 puts 1.4 ms.
+  - Where: `eventfull_core/src/layers/put_order.rs`; `eventfull_store/src/timeline.rs` (`build`, `add_routes`).
+  - Tested: `eventfull_core/tests/it/layers.rs` (`stacks_match_the_plain_reference`: any puts against the rule written
+    plainly), `put_order.rs` (`steps_grow_with_the_puts_not_their_square`).
 - ✅ **CORE-214 grid-bytes**
   - `RunReader::track_bytes` counts a grid's chunks, space overviews and summary blocks, its open steps in memory;
     `ChainReader::explain_grid` tells its blocks per column and level over its time steps. The lane's figures have one
@@ -1206,6 +1227,12 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/src/widget/reads.rs` (`run_figures`).
   - Tested: `eventfull_store/tests/it/bytes.rs` (one and two axes, a rerun, live); unit tests in `reads.rs`.
   - Open: grid reads keep no verdict, so the explain gives a file's chunks as unread.
+- ✅ **CORE-215 kept-timeline**
+  - A store keeps every track's layers, and the tracks built of closed runs alone, until its project, a memory-only track
+    or an unsaved run changes. A track with a run still written is built for each timeline.
+  - At most 4 sets of projects kept apart, and tracks reading 8192 runs in sum. A run let go of is let go of here too.
+  - Where: `eventfull_store/src/kept_timeline.rs`, `parts.rs` (`Readers`), `timeline.rs` (`is_settled`).
+  - Tested: `store.rs` (`the_timeline_is_kept_until_the_project_changes`).
 - ✅ **CORE-216 settings-type**
   - A derived run saves its settings' type: their bundle, with every definition in it, and the wire version. A file alone
     gives their names, texts and units. A file without them opens as before.
@@ -1541,12 +1568,16 @@ checked against the code on 3 Dec 2026.
     A decoder places its rows with `RowMut::key`, `main`, `outcome`, `in_title` and `text`.
   - The last item of the same kind (`Decoder::item_kind`) is the nearest before it that also shows before it. The look
     back ends after `LAST_OF_KIND_ITEMS_MAX` items or `LAST_OF_KIND_BYTES_MAX` bytes (`LaneDecoder::tooltip`).
-  - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card.rs` (`QuickCard`), `decode/tooltip.rs`
+  - `CardClock` words its times: the start in full, signed distances from the cursor and the last of the kind.
+    `Row::decimal_mark` says where a number aligns.
+  - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card/` (`QuickCard`), `decode/tooltip.rs`
     (`TooltipItem::quick`); TL-35, TL-14.
   - Its place is a pure function (`card_place.rs`; the lanes' card uses it, TL-182), turned with time down. On a lane:
     under it 4 px, 12 px beside the pointer's column, else over it, else in it. On a head: beside it. On a button: over it.
-  - Open: the painter draws the older card (TL-144) until it takes up `QuickCard`; heads and buttons still place egui's
-    own tooltips; pinning and copying.
+  - `eventfull_timeline::card::quick` draws it, 320 points wide at most. Its numbers align on their decimal mark and are
+    never cut; a path is cut in its middle and a text wraps to four lines. A lone item's foot names what the card leaves out.
+  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes. The gallery's "Item tooltips" page shows every card.
+  - Open: heads and buttons still place egui's own tooltips; a group's card keeps its older form; pinning and copying.
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule
@@ -2195,11 +2226,11 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/head_tools.rs` `the_hover_line_follows_the_pointer_and_moves_no_cursor`.
   - Open: the ruler's hover readout of the exact time (TL-47) does not show it yet.
 - ✅ **TL-143 lane-info**
-  - An i button on a lane's name opens its track's full definition, a `Sheet` from `track_sheet`
-    (`Timeline::toggle_info`).
-  - Where: `eventfull_view/src/sheet.rs`, `eventfull_timeline/src/widget/info.rs`, `src/card.rs`.
+  - An i button on a lane's name opens a window with its track's overview (TL-328), the host's
+    note and what the producer says of its origin (`Timeline::toggle_info`).
+  - Where: `eventfull_timeline/src/widget/info.rs`, `info_card.rs`, `src/card.rs`.
   - The window takes the wheel and the pointer over it (`window::hover_pos`); the lanes under it get none.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`;
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_overview`;
     `tests/ui/info.rs` `the_wheel_over_an_info_window_leaves_the_timeline`.
   - The window is vhrd_egui's `ve_theme::window::Window`: a compact header with the track's name and a
     Close button: `tests/ui/info.rs` `an_info_window_has_the_compact_header`.
@@ -2208,7 +2239,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-144 rich-tooltips**
   - Every tooltip and the info window draw as one card: title, time, grouped rows with units and marks
     (`eventfull_view::card`).
-  - Where: `eventfull_view/src/card.rs`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card.rs`.
+  - Where: `eventfull_view/src/card/`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card.rs`.
   - Tested: `eventfull_view/tests/it/media.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_hovered_packet_shows_its_card`.
 - ✅ **TL-145 wheel-modifiers**
@@ -2599,7 +2630,7 @@ checked against the code on 3 Dec 2026.
     its lane's, and a `~` where rounded (`~12.3 kB`); a label or a list has no `~`.
   - A size that changes up to a bound (free of a drive's size, copied of a project's, the overlay's memory band) keeps
     the bound's unit, decimals and width; one without a bound keeps one width from kB up.
-  - Where: `eventfull_view/src/amount.rs` (`Size`, `SizeText`, `sample_rate`); used by `sheet.rs`, `decode/media.rs`,
+  - Where: `eventfull_view/src/amount.rs` (`Size`, `SizeText`, `sample_rate`); used by `inspect/`, `decode/media.rs`,
     `holes.rs`, `overlay/`, `eventfull_timeline/src/overlay.rs`, `eventfull_locations_ui/src/text.rs`.
   - Tested: `amount.rs`; `eventfull_view/tests/it/media.rs`, `holes.rs`; `eventfull_locations_ui/tests/it/widget.rs`.
 - ✅ **TL-182 steady-hover-card**
@@ -2872,18 +2903,18 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/frames.rs`; `eventfull_gpu/tests/it/viewer.rs`.
   - Open: the zoom is not kept in a layout; no zoom command or readout beyond the frame's note.
 - ✅ **TL-169 sheet-bytes**
-  - A lane's info sheet shows the track's bytes in memory (items or samples, summaries) and on disk, or "kept in
-    memory" for a run with no file; each run's row adds the whole run's total.
+  - A lane's info window shows the track's bytes on disk with its share of its run, or its bytes in memory and "in
+    memory only" for a run with no file.
   - A track counts every block it owns: its chunks and summary blocks, or a stream file of its own whole. The run's
     total on disk is its files whole, the project file's shared index, definitions and records included.
   - Counters, no scan: the chunk cache counts bytes per run and track (`ChunkCache::track_bytes`), the series blocks
     per track; the chunk blocks come from the directory, the summary blocks are summed once per refresh. A run being
-    written grows as it seals; a run followed only for a sheet is let go the pass after no sheet asks.
+    written grows as it seals.
   - Where: `eventfull_store/src/read/bytes.rs` (`TrackBytes`, `ChainReader::track_bytes`, `RunReader::bytes`),
     `src/read/events/explain.rs` (`EventReads::bytes`), `eventfull_timeline/src/widget/reads.rs` (`figures`),
-    `eventfull_view/src/sheet.rs`.
+    `eventfull_view/src/inspect/overview.rs`.
   - Tested: `eventfull_store/tests/it/bytes.rs` (memory run, file run, live run); `tests/ui/widget.rs`
-    `the_i_button_opens_the_track_s_definition`; `widget/reads.rs` `a_run_followed_for_a_sheet_is_let_go_when_no_sheet_asks`.
+    `the_i_button_opens_the_track_s_overview`; `widget/reads.rs` `a_run_being_written_has_its_bytes`.
   - Open: chunks a reader with neither a cache nor pieces in memory holds are not counted.
 - ✅ **TL-171 expected-lanes**
   - A host lists the lanes it expects before their tracks are in the store (`Timeline::set_expected_lanes`): each an
@@ -3143,10 +3174,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-230 hole-looks**
   - A lane draws each hole of its track with its kind's look, never as empty data: missing run, backfill missing,
     damaged, pruned, gap, dropped (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
-    the bound and when it happened.
+    the bound.
   - `TimelineTrack::holes` gives a track's holes known without reading a chunk; `EventLane::holes` and
-    `SeriesLane::holes` mark them, neighbours of one kind within a point joined (`HoleMark`), `holes::card` words
-    them.
+    `SeriesLane::holes` mark them, neighbours of one kind within a point joined (`HoleMark`), `NoDataCard::hole`
+    words them (TL-325).
   - Looks: a hatch leaning back for missing, incomplete and damaged data, leaning forward for dropped data, edges alone for
     a gap, a plain stripe for pruned items; the kind's word over it where it fits. The widget's hover card shows the
     hole's card. Damaged holes come from the chunks a lane's layers read around (TL-232).
@@ -3503,7 +3534,7 @@ checked against the code on 3 Dec 2026.
   - Every lane's head, a group's and a clock's too, is one grid: rail, the kind's icon, name, gear, i button, light, and
     the scale at the edge toward the lane. Nothing a lane has or lacks moves a part; a part without room hides.
   - Under the name: channel chips in their colours, the source badge, the state in words with the lane's facts
-    (`eventfull_view::sheet::facts_line`), a heat map's colours. A cut text shows whole on hover.
+    (`eventfull_view::inspect::words::facts_line`), a heat map's colours. A cut text shows whole on hover.
   - The light's colour is the lane's state. Something computing fills a pie; a sector turns while the share is unknown,
     still under reduced motion (vhrd_egui DASH-5).
   - Where: `eventfull_timeline/src/head/` (`LaneHead`, `HeadGrid`, `HeadIcon`, `HeadState`, `scale`),
@@ -3575,13 +3606,19 @@ checked against the code on 3 Dec 2026.
   - Of a computed track: failed, computing. `NoDataCard::stale` is the card of a stale value.
   - A value from elsewhere is named as such. Data is promised after now only for a track being recorded.
   - Where: `eventfull_view/src/no_data/mod.rs`. Tested: its unit tests, one per state and one for the order of reasons.
-  - Open: the widget fills `Pointed` and paints the card; `holes::card` serves its hover card until then. Why a
-    recording stopped, a job's time left and where a source was come from the host.
+  - `eventfull_timeline::card::no_data` draws it. The widget shows it over a hole (`NoDataCard::hole`).
+  - Open: the widget fills `Pointed` for the other empty stretches. Why a recording stopped, a job's time left and where
+    a source was come from the host.
   - Design: `docs/design/mockups/tooltips/README.md`.
-- 📋 **TL-328 track-inspector**
+- 🚧 **TL-328 track-inspector**
   - The i button opens an overview of the track: picture, three numbers, a line per section. A line opens the inspector
     window: contents, type, storage, provenance, time, all derived from the track, its type and the store.
   - Replaces the sheet of TL-143. Needs CORE-214, CORE-216.
+  - Overview as data: `eventfull_view/src/inspect/overview.rs` (state, numbers, lines, picture axis, means read in steps).
+    Tested: `eventfull_view/tests/it/inspect_overview.rs`.
+  - The overview behind the i button: `eventfull_timeline/src/widget/info_card.rs` draws it, `info_read.rs` reads it off
+    the UI's thread, again at most once a second while the store changes. Tested: `tests/ui/info.rs`.
+  - Open: the picture of icons, clips and host pictures is empty.
   - Design and steps: `docs/design/mockups/inspector/README.md`.
 - ✅ **TL-333 one-size-of-buttons**
   - Buttons that stand together have one size: the direction and settings buttons in the corner, and the buttons of the
@@ -3610,6 +3647,15 @@ checked against the code on 3 Dec 2026.
     the names where none is at hand. A part whose place or size depends on the value says so.
   - A bundle is untrusted: nodes, depth, text, rows and layout steps have limits, and what was left out is said.
   - Where: `eventfull_view/src/inspect/type_tree/`. Tested: `tests/it/type_tree.rs`, sizes against written values.
+- ✅ **TL-344 made-from**
+  - How a track came to be, for the inspector (TL-328): the producers and tracks before and after it as a chain, its
+    producer's settings by name, text and unit from the type the run saves (CORE-216), version and commit, what it read,
+    which input is stale or gone, and what it wrote.
+  - A file without a settings type says so; the chain is cut at 64 boxes and says so.
+  - Its page draws the chain first; a box opens its track's inspector. Settings, inputs and results stand below as
+    tables. A changed input takes the stale colour, a lost one red.
+  - Where: `eventfull_view/src/inspect/made_from/`, `eventfull_timeline/src/inspector/made_from.rs`. Tested:
+    `tests/it/made_from.rs`, on files real producers wrote, and `tests/ui/inspector.rs`.
 - 🚧 **TL-345 inspector-window**
   - The window of TL-328: one per track, several open, a window of the system where the host has them, else one inside
     egui's. Its head has the track's name, kind and state, and scrolls the lanes to it; its rail has the six sections,
@@ -3621,7 +3667,9 @@ checked against the code on 3 Dec 2026.
   - Storage is built: TL-349.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
     the gallery's Inspector page.
-  - Open: the pages of the other four sections; each says in one line what is to come.
+  - Overview is what the i button opens, drawn by the same painter; a line or the picture goes to its section.
+  - Open: the column of Type that says how a field reads in this track. A box of Made from opens its track in a window
+    of its own; the design has it in the same window, with a way back.
 - ✅ **TL-349 inspector-storage**
   - The Storage page of TL-345: where a track's bytes are, from CORE-217's walk of its file and the store's explain.
   - `StorageReader` reads it, on while the run is written, bounded at any length: the file as cells of equal bytes, the
@@ -3631,6 +3679,27 @@ checked against the code on 3 Dec 2026.
     axis, two tables. A chunk under the pointer lights up in both pictures; a click moves the cursor to its start.
   - Where: `eventfull_view/src/inspect/storage/`, `eventfull_timeline/src/inspector/storage/`. Tested:
     `tests/it/storage.rs`, `file.rs` over a million chunks, `tests/ui/inspector.rs`.
+- ✅ **TL-346 track-time**
+  - When a track's data is and by which clock, for the inspector (TL-328): the clock's origin and rate, its maps to
+    other clocks with error, drift and source, a strip per layer with the newest on top, and every hole by its kind.
+  - No data is read for it, so damage shows once a read found it. Marks, rows, layers and maps have limits, and what
+    was left out is said.
+  - Its page draws the strips over one axis, holes as the lanes draw them. A click on a strip or a hole's row moves
+    the cursor there, through the map between the clocks.
+  - Where: `eventfull_view/src/inspect/time/`, `eventfull_timeline/src/inspector/time.rs`. Tested:
+    `tests/it/inspect_time.rs`, `tests/ui/inspector.rs`, and beside the code.
+- ✅ **TL-348 inspector-contents**
+  - What a whole track holds, as figures. Events: the items along time as high as their first number, items a second,
+    and for their length, the quiet between them and each field how the values spread. Series: each channel's envelope
+    and rms, the quiet part drawn higher, the largest sample close up, the samples by value, and the numbers over all.
+    Grid: per axis a heat map and the mean and the most along it, and the cells by value.
+  - Names, texts and units come from the track's definition and its type's bundle, so a new item type needs no code.
+  - The count runs off the UI's thread while the section is open: a blue bar, what is counted so far, Cancel. Closed, an
+    unfinished count stops and a whole one keeps its figures. A live track counts on, laid out four times a second.
+  - Where: `eventfull_view/src/inspect/contents/` (`Subject`, `Figures`: laid out, no egui),
+    `eventfull_timeline/src/inspector/contents/` (`count.rs` the job, a painter per kind of track).
+  - Tested: `eventfull_view/tests/it/contents.rs`, `eventfull_timeline/src/inspector/contents/tests.rs`,
+    `eventfull_timeline/tests/ui/inspector_contents.rs`.
 
 ## Interaction (`IX`)
 
@@ -3927,7 +3996,7 @@ that model; the new viewer starts here.
   - Store: a track's layers are split into parts by project (`LaneTrack`, `Layer::origin`); each part merges on read
     as one project's reruns do (`Store::timeline_apart`, `Timeline::lane`, `Store::stack_in`, `Catalogue::set_apart`).
     A put is checked for one clock only against layers of its own project.
-  - Where: `eventfull_core/src/layers.rs` (`ProjectModel::layers_apart`), `eventfull_store/src/apart.rs`,
+  - Where: `eventfull_core/src/layers/mod.rs` (`ProjectModel::layers_apart`), `eventfull_store/src/apart.rs`,
     `timeline.rs`, `catalogue.rs`; `eventfull_view/src/layout.rs`, `lanes.rs`, `sources.rs`;
     `eventfull_timeline/src/widget/` (lanes by `LaneTrack`, `ListLayout::keep_apart`).
   - Tested: `eventfull_store/tests/it/attach.rs` (`attached_projects_kept_apart_*`), `eventfull_view/tests/it/apart.rs`,
@@ -4355,11 +4424,18 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - `Counter` reads a bounded piece a call; a stretch of a series whose summaries say it is one number is counted
     without its samples. `Job` runs it on a thread: a report whenever the last one was taken, cancel after a piece, a
     run this process writes followed until it closes. At most `SPREADS_MAX` (64) fields or values at once.
+  - `Detail` holds the same numbers along time, in at most `COLUMNS_MAX` (1024) columns whose width doubles as the track
+    grows: least, most, mean and rms of samples, items that start in each. Beside it: how long items are and how quiet
+    it is between them, the largest sample with those around it, samples at the element's limits, and a grid's mean
+    and most at each place of each axis (`PLACES_MAX`, 8192) with the axis against time.
+  - A bool field counts as 0 or 1, an optional one where it holds a value.
+  - `eventfull_field::numbers_of` lists the fields to count, each with its unit. A number of `exact_units` that a file
+    keeps by name alone is read by that name, so no item type needs a resolver.
   - Its own crate beside AX-34: a histogram is a run written with bins fixed beforehand, over windows of time.
   - Where: `eventfull_spread/src/spread.rs`, `bins.rs`, `quantiles.rs`, `counter.rs` (`fields.rs`, `samples.rs`,
-    `cells.rs`), `job.rs`.
+    `cells.rs`), `columns.rs`, `detail.rs`, `job.rs`.
   - Tested: `eventfull_spread/tests/it/` (each kind against a naive count, a scale change, NaN, empty, damage, dropped
-    items, cancel midway, a live run followed); unit tests of bins, quantiles and `Spread`.
+    items, cancel midway, a live run followed, everything along time and along axes); unit tests of columns, bins, quantiles and `Spread`.
   - Open: state tracks; a run another process writes is counted as far as it was held, not followed; an events
     track's open items count once sealed.
 

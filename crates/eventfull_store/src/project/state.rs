@@ -10,8 +10,8 @@
 //! undo of an entry before the slots an open starts from is refused
 //! ([Missing::BeforeSnapshot](eventfull_core::Missing)).
 //!
-//! The slots catch up with the model where this open knows them behind: written by a build before slots, after a
-//! compact, or after a put failed. The next write or cut then puts every slot and deletes every other key.
+//! The slots catch up with the model where this open knows them behind: written by a build before slots, or after a
+//! put failed. The next write or cut then puts every slot and deletes every other key.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,10 +81,13 @@ impl SlotsWritten {
         Ok(Self { handle, keys: known.keys, behind: known.behind })
     }
 
-    /// The slots now written by `mux`, behind the model: a compact's copy of the file, ended by entries of its own.
-    pub(super) fn moved(&mut self, mux: &TapeMux<RunTapes>) -> Result<(), StoreError> {
+    /// The slots now written by `mux`: a compact's copy of the file, ended by the entries `made`, the newest of
+    /// `model`. Those they changed are put.
+    pub(super) fn moved(&mut self, mux: &TapeMux<RunTapes>, model: &ProjectModel, made: &[EntryRef]) -> Result<(), StoreError> {
         self.handle = mux.state(self.handle.track()).map_err(StoreError::Mux)?;
-        self.behind = true;
+        if let Some(last) = model.next_place().checked_sub(1).filter(|_| !self.behind) {
+            self.after_entries(model, made, last);
+        }
         Ok(())
     }
 
@@ -92,8 +95,13 @@ impl SlotsWritten {
     /// The entries are the project: slots the mux failed to take stay behind, put whole by the next write or cut,
     /// and the cut reports why they can't be.
     pub(super) fn after_entry(&mut self, model: &ProjectModel, at: EntryRef, place: u64) {
+        self.after_entries(model, &[at], place);
+    }
+
+    /// [Self::after_entry] of several entries, the last applied at place `place`.
+    fn after_entries(&mut self, model: &ProjectModel, made: &[EntryRef], place: u64) {
         // a put refused leaves the slots behind, put whole again by the next write or cut
-        let taken = self.put(model, Some(at), place).is_ok();
+        let taken = self.put(model, Some(made), place).is_ok();
         debug_assert!(taken || self.behind, "slots the mux failed to take are behind");
     }
 
@@ -105,14 +113,14 @@ impl SlotsWritten {
         self.put(model, None, last)
     }
 
-    /// Put the slots entry `at` changed in `model`, or every slot when they are behind or `at` is None, at place
-    /// `place`.
-    fn put(&mut self, model: &ProjectModel, at: Option<EntryRef>, place: u64) -> Result<(), StoreError> {
-        let keys: Vec<SlotKey> = match at {
-            Some(at) if !self.behind => model.changed_slots(at).into_iter().collect(),
+    /// Put the slots the entries `made` changed in `model`, or every slot when they are behind or `made` is None, at
+    /// place `place`.
+    fn put(&mut self, model: &ProjectModel, made: Option<&[EntryRef]>, place: u64) -> Result<(), StoreError> {
+        let keys: BTreeSet<SlotKey> = match made {
+            Some(made) if !self.behind => made.iter().flat_map(|at| model.changed_slots(*at)).collect(),
             _ => model.slots().into_iter().map(|(k, _)| k).collect(),
         };
-        let full = self.behind || at.is_none();
+        let full = self.behind || made.is_none();
         let mut puts: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::with_capacity(keys.len());
         let mut head = None;
         let mut gone_runs = BTreeSet::new();
@@ -174,8 +182,6 @@ pub(crate) struct Known {
     pub keys: BTreeSet<Vec<u8>>,
     /// The slots at the chain's end are not the model's the open read
     pub behind: bool,
-    /// The place after the entries those slots are the state of, when they are whole
-    pub applied: Option<u64>,
 }
 
 /// The slots of the state track at `at`, a model of project `project` made of them and the place of the next entry
@@ -234,21 +240,34 @@ pub(crate) fn model_held(path: &std::path::Path, project: ProjectId) -> Result<O
     }
 }
 
-/// The keys live at the chain's end and whether they are behind a model that applied `applied` entries.
+/// The keys live at the chain's end and whether they are behind a model that applied `applied` entries. Reads every
+/// live slot: only an open to write needs them.
 pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, applied: u64) -> Result<Known, StoreError> {
     let Some(keys) = r.keys_at(state_id(), Tick(i64::MAX), &[])? else {
-        return Ok(Known { keys: BTreeSet::new(), behind: true, applied: None });
+        return Ok(Known { keys: BTreeSet::new(), behind: true });
     };
     let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-    let at_end = keys.keys.get(&head).and_then(|v| match SlotOwned::from_ww_bytes_owned(&v.value) {
-        Ok(SlotOwned::Head(h)) => Some(h.applied),
-        _ => None,
-    });
+    let at_end = keys.keys.get(&head).and_then(|v| applied_by(&v.value));
     Ok(Known {
         behind: !keys.whole || at_end != Some(applied),
-        applied: at_end.filter(|_| keys.whole),
         keys: keys.keys.into_keys().collect(),
     })
+}
+
+/// The place after the entries the slots at the chain's end are the state of, by the head slot, the only one read.
+/// None without one, or when a record not known may be a newer one.
+pub(super) fn applied_at_end<P: PieceSources>(r: &ChainReader<P>) -> Result<Option<u64>, StoreError> {
+    let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+    let at_end = r.key_at(state_id(), &head, Tick(i64::MAX))?.filter(|k| k.whole);
+    Ok(at_end.and_then(|k| k.value).and_then(|v| applied_by(&v.value)))
+}
+
+/// The place the head slot of bytes `slot` states; None for another slot, or one that doesn't read.
+fn applied_by(slot: &[u8]) -> Option<u64> {
+    match SlotOwned::from_ww_bytes_owned(slot) {
+        Ok(SlotOwned::Head(h)) => Some(h.applied),
+        _ => None,
+    }
 }
 
 /// The place after the entries the put `item` of the state track is the state of, when it puts the head slot.

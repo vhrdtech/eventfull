@@ -40,7 +40,7 @@ fn record() -> RunRecordOwned {
     }
 }
 
-fn track() -> TrackDefOwned {
+pub(crate) fn track() -> TrackDefOwned {
     TrackDefOwned {
         number: ww_tape::TrackNum::new(1),
         key: ww_tape::track_key(0xbe7c, &[ww_tape::Segment::Name("rx")]),

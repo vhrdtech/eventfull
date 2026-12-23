@@ -675,9 +675,9 @@ fn a_pruned_track_s_hole_has_its_card() {
     assert!(m.along.1 - m.along.0 > 10.0, "over the run: {:?}", m.along);
     let at = at_along(&h, phase, f64::midpoint(m.along.0, m.along.1));
     open_at(&mut h, at);
-    assert!(h.query_by_label("Items pruned").is_some(), "the hole's title");
+    assert!(h.query_by_label("Pruned").is_some(), "the hole's title");
     assert!(h.query_by_label("Its items were removed; their summaries remain.").is_some(), "why");
-    assert_eq!(h.query_all_by_label_contains("Since ").count(), 1, "since when");
+    assert_eq!(h.query_all_by_label_contains(" \u{2026} ").count(), 1, "from when to when");
 }
 
 /// A stretch an events track's writer said holds nothing is a gap in its lane, marked as such, its card saying why and
@@ -701,12 +701,13 @@ fn an_events_gap_has_its_card() {
     assert_eq!((m.span.start(), m.span.end()), (Tick(500 * ms), Tick(1500 * ms)));
     let at = at_along(&h, gapped, f64::midpoint(m.along.0, m.along.1));
     open_at(&mut h, at);
-    assert!(h.query_by_label("Nothing recorded").is_some(), "the hole's title");
+    assert!(h.query_by_label("Gap").is_some(), "the hole's title");
     assert!(h.query_by_label("The run recorded nothing here.").is_some(), "why");
-    assert_eq!(h.query_all_by_label_contains("Since ").count(), 1, "over which ticks");
+    assert_eq!(h.query_all_by_label_contains(" \u{2026} ").count(), 1, "over which ticks");
+    assert!(h.query_by_label("1 s").is_some(), "how long");
 }
 
-/// A state track's gap has a card saying the state is unknown, and since when (TL-230).
+/// A state track's gap has a card saying the state is unknown, and from when to when (TL-230).
 #[test]
 fn a_state_gap_says_since_when_it_is_unknown() {
     let sample = SampleStore::new(9).expect("sample store");
@@ -726,7 +727,7 @@ fn a_state_gap_says_since_when_it_is_unknown() {
     open_at(&mut h, at);
     assert!(h.query_by_label("Value unknown").is_some(), "the hole's title");
     assert!(h.query_by_label("Its last value may no longer hold.").is_some(), "why");
-    assert_eq!(h.query_all_by_label_contains("Since ").count(), 1, "since when");
+    assert_eq!(h.query_all_by_label_contains(" \u{2026} ").count(), 1, "from when to when");
 }
 
 /// A chunk of an events track that does not read is a damaged hole in its lane, over the ticks its items start in,
@@ -753,6 +754,6 @@ fn a_damaged_chunk_is_a_hole_and_the_lane_goes_on() {
     assert_eq!(items(24..56), 32, "the items after it, numbered on: {:?}", lane.marks);
     let at = at_along(&h, damaged, f64::midpoint(m.along.0, m.along.1));
     open_at(&mut h, at);
-    assert!(h.query_by_label("Damaged data").is_some(), "the hole's title");
+    assert!(h.query_by_label("Damaged").is_some(), "the hole's title");
     assert_eq!(h.query_all_by_label_contains("of its data do not read.").count(), 1, "why");
 }

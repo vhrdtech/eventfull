@@ -37,12 +37,3 @@ fn bundle_is_reproducible() {
         assert!(!text.contains(leak), "the bundle names {leak}");
     }
 }
-
-/// The bundle the next release saves fits the one definition of a file that carries it, whose bytes are counted by a
-/// `u16`: past that no file could be written.
-#[test]
-fn next_bundle_fits_a_definition() {
-    let source = wire_weaver_core::load_crate(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).expect("walks");
-    let next = ww_self::snapshot::encode(&source).expect("encodes").len();
-    assert!(next <= usize::from(u16::MAX) - 1024, "{next} bytes: shorten the docs of eventfull_core's types");
-}

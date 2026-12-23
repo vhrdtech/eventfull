@@ -259,7 +259,7 @@ pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step
     let options = StoreOptions { missing_references: MissingReferences::Listed, ..options.clone() };
     let registry = Registry::new(&options, Follow::OnRefresh);
     let resolver = Resolver::root(registry.clone(), path)?;
-    let read = || Ok(crate::project::read_model(path, None, Some(&*resolver))?.map(|read| read.model));
+    let read = || Ok(crate::project::read_model(path, None, Some(&*resolver), crate::project::ReadFor::State)?.map(|read| read.model));
     compare(&scan, Some(&*resolver), read, || registry.not_found().into_iter().collect())
 }
 

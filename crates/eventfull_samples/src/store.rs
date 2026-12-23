@@ -1179,6 +1179,31 @@ impl SampleStore {
         self.put_over(w, &d, (first, last + 1))
     }
 
+    /// Computes the spectrogram of the phase with its real producer, as one closed run whose record holds the settings
+    /// and the input, shown whole (TL-344).
+    ///
+    /// # Errors
+    ///
+    /// The producer or the store refused.
+    pub fn analysed(&self) -> Result<TrackId, SampleError> {
+        let [_, _, phase] = self.tracks;
+        let input = self.store.read_run(self.run)?;
+        let mut p = eventfull_spectrogram::Producer::begin_on(
+            &self.store,
+            self.run,
+            input.chain_of(phase),
+            phase,
+            eventfull_spectrogram::Settings::stft(256, 128),
+            eventfull_store::RunOptions::deterministic(),
+            eventfull_spectrogram::Threads::caller(),
+        )?;
+        let (run, track) = (p.run().id(), p.track());
+        p.catch_up(input.chain_of(phase))?;
+        p.finish()?;
+        self.store.put(run, &[track], None, Aborted::Refuse)?;
+        Ok(track)
+    }
+
     /// Writes events track `label` of instants at `ticks`, in order, as one closed run whose writer says `gap` holds
     /// nothing recorded, put over its ticks, first to last.
     ///

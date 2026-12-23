@@ -6,10 +6,11 @@ use eventfull_core::TrackId;
 use eventfull_field::FieldError;
 use eventfull_follow::InputError;
 use eventfull_store::{ChainReader, PieceSources, StoreError};
-use exact_units::Magnitude;
+use exact_units::{Magnitude, Ratio64};
 use ww_tape::TrackKindOwned;
 
 use crate::cells::Cells;
+use crate::detail::Detail;
 use crate::fields::Fields;
 use crate::samples::Samples;
 use crate::spread::Spread;
@@ -29,7 +30,8 @@ pub enum Lanes {
 /// What of a track is counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum What {
-    /// The numeric fields at these paths (`frame.id.Standard`) of an events track's items, a spread each.
+    /// The numeric fields at these paths (`frame.id.Standard`) of an events track's items, a spread each; with none,
+    /// the items' times alone.
     Fields(Vec<String>),
     /// The samples of a series, or the cells of a grid all together: a spread for each of these values of a sample.
     Numbers(Lanes),
@@ -47,7 +49,7 @@ pub enum Error {
         /// Why it is not read.
         why: FieldError,
     },
-    /// Nothing is to be counted: no field, or no value of a sample.
+    /// Nothing is to be counted: no value of a sample.
     Nothing,
     /// The sample holds `held` values, fewer than asked for.
     Lanes {
@@ -84,7 +86,7 @@ impl core::fmt::Display for Error {
         match self {
             Self::Input(e) => write!(f, "input: {e}"),
             Self::Field { path, why } => write!(f, "field `{path}`: {why}"),
-            Self::Nothing => f.write_str("no field or channel to count"),
+            Self::Nothing => f.write_str("no channel to count"),
             Self::Lanes { held } => write!(f, "a sample holds {held} values, fewer than asked for"),
             Self::TooMany { asked } => write!(f, "{asked} spreads asked for, {SPREADS_MAX} at most"),
             Self::Store(e) => write!(f, "store: {e}"),
@@ -135,7 +137,7 @@ impl Progress {
 /// How a kind of track is read.
 #[derive(Debug)]
 enum Kind {
-    Fields(Fields),
+    Fields(Box<Fields>),
     Samples(Box<Samples>),
     Cells(Box<Cells>),
 }
@@ -206,7 +208,7 @@ impl Counter {
         let (kind, spreads) = match (what, &def.kind) {
             (What::Fields(paths), _) => {
                 let count = paths.len();
-                (Kind::Fields(Fields::new(reader, track, paths, resolve)?), count)
+                (Kind::Fields(Box::new(Fields::new(reader, track, paths, resolve)?)), count)
             }
             (What::Numbers(_), TrackKindOwned::Series(s)) if s.media.is_some() => return Err(InputError::Media.into()),
             (What::Numbers(lanes), TrackKindOwned::Series(s)) if s.axes.is_empty() => {
@@ -249,6 +251,15 @@ impl Counter {
         Ok(self.progress)
     }
 
+    /// What is counted so far beside the spreads.
+    pub fn detail(&self) -> Detail {
+        match &self.kind {
+            Kind::Fields(f) => Detail::Items(Box::new(f.detail().clone())),
+            Kind::Samples(s) => Detail::Samples(s.detail().clone()),
+            Kind::Cells(c) => Detail::Cells(c.detail().clone()),
+        }
+    }
+
     /// What is counted so far: a spread for each field in the order asked for, or each value of a sample.
     pub fn spreads(&self) -> &[Spread] {
         &self.spreads
@@ -281,6 +292,12 @@ pub enum Open {
     Leave,
     /// It is closed, or its writer is gone: they count too.
     Count,
+}
+
+/// Whole ticks from one item of `period` ticks to the next, rounded up.
+pub(crate) fn ticks_of(period: Ratio64) -> u64 {
+    let (ticks, items) = period.parts();
+    ticks.div_ceil(items.max(1))
 }
 
 /// What a number at scale `scale` is worth at `worth`.

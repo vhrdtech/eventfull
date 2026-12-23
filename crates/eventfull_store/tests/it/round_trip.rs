@@ -1,6 +1,7 @@
 //! A run written and read back: items, clocks, maps, tracks, run record, finish.
 
 use eventfull_store::CloseAs;
+use eventfull_time::Tick;
 
 use crate::common::{self, DEV, HOST};
 
@@ -36,6 +37,41 @@ fn the_description_reads_back() {
     }
     let core = d.bundles.get(eventfull_core::SNAPSHOT_API_HASH.as_slice()).expect("eventfull_core's bundle");
     assert_eq!(&**core, eventfull_core::SNAPSHOT_BUNDLE, "its bytes, for a reader decoding items by field");
+}
+
+/// A run whose tracks name API bundles longer than 65,535 bytes reads back with their bytes by hash, beside
+/// `eventfull_core`'s own.
+#[test]
+fn bundles_over_64_kb_read_back() {
+    let bundles: Vec<(Vec<u8>, Vec<u8>)> = [80_000, 200_000]
+        .map(|len| {
+            let bytes: Vec<u8> = eventfull_core::SNAPSHOT_BUNDLE.iter().copied().cycle().take(len).collect();
+            (blake3::hash(&bytes).as_bytes().to_vec(), bytes)
+        })
+        .to_vec();
+    let root = tempfile::tempdir().expect("scratch");
+    let mut options = eventfull_store::RunOptions::deterministic();
+    options.bundles.clone_from(&bundles);
+    let mut w = common::start(root.path(), 7, options);
+    // a file holds the bundles its tracks name
+    for ((hash, _), number) in bundles.iter().zip(1..) {
+        let mut def = common::track(number, 1, &format!("t{number}"), "a", eventfull_core::EventsDef::INSTANTS);
+        let ww_tape::ItemsOwned::WireWeaver { bundle, .. } = &mut def.items else {
+            unreachable!("track() gives wire_weaver items")
+        };
+        bundle.clone_from(hash);
+        w.add_events_track(&def).expect("track");
+        w.push(number, Tick(10), Tick(10), 0, b"item").expect("push");
+    }
+    let done = w.close(CloseAs::Closed).expect("close");
+    let r = common::read_run(root.path(), done.id);
+    assert!(r.report().is_whole(), "{:?}", r.report());
+    let d = r.described();
+    assert_eq!(d.bundles.len(), 3, "each once: {:?}", d.bundles.values().map(|b| b.len()).collect::<Vec<_>>());
+    for (hash, bytes) in &bundles {
+        let read = d.bundles.get(hash).expect("the bundle");
+        assert!(**read == **bytes, "{} bytes read of {}", read.len(), bytes.len());
+    }
 }
 
 #[test]

@@ -554,21 +554,28 @@ fn stretch_extent<P: PieceSources>(
     Ok((lo, hi))
 }
 
-/// Writes the name of value `i` of `channels` values, `parts` per channel, into `texts`: its channel's name in
-/// `names`, else `[i]`; or `I`, `Q` of a complex channel, `[c] I` where there are more.
-fn lane_name(texts: &mut Texts, i: usize, (channels, parts): (usize, usize), names: &[String]) -> Text {
-    if parts != 2 {
-        return match names.get(i) {
-            Some(name) => texts.push(name),
-            None => texts.push_fmt(format_args!("[{i}]")),
-        };
-    }
-    let part = if i.is_multiple_of(2) { "I" } else { "Q" };
-    if channels > 2 {
-        texts.push_fmt(format_args!("[{}] {part}", i / 2))
-    } else {
-        texts.push(part)
-    }
+/// Writes the name of value `i` of `channels` values, `parts` per channel, into `texts`: see [value_name].
+fn lane_name(texts: &mut Texts, i: usize, values: (usize, usize), names: &[String]) -> Text {
+    texts.push_fmt(format_args!("{}", value_name(i, values, names.get(i).map(String::as_str))))
+}
+
+/// The name of value `i` of `channels` values, `parts` per channel: its channel's `name`, else `[i]`; or `I`, `Q` of a
+/// complex channel, `[c] I` where there are more.
+pub(crate) fn value_name(i: usize, (channels, parts): (usize, usize), name: Option<&str>) -> impl std::fmt::Display + '_ {
+    std::fmt::from_fn(move |f| {
+        if parts != 2 {
+            return match name {
+                Some(name) => f.write_str(name),
+                None => write!(f, "[{i}]"),
+            };
+        }
+        let part = if i.is_multiple_of(2) { "I" } else { "Q" };
+        if channels > 2 {
+            write!(f, "[{}] {part}", i / 2)
+        } else {
+            f.write_str(part)
+        }
+    })
 }
 
 /// Parts of a value of `element`: 2 for a complex element (I, Q), else 1.

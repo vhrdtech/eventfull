@@ -160,6 +160,25 @@ impl LaneDigits {
         Self::lone(v, decimals, unit.into())
     }
 
+    /// [Self::of_value]'s digits in the prefix that `usual` takes: for the numbers of a row under one unit, each with
+    /// digits of its own.
+    pub(crate) fn of_value_near<'u>(v: f64, usual: f64, digits: u8, unit: impl Into<DisplayUnit<'u>>) -> Self {
+        let unit = unit.into();
+        let near = Self::of_value(usual, digits, unit);
+        let named = near.unit_alone(unit).to_string();
+        // the number field does not say which prefix it took
+        let prefix = Prefix::ALL.into_iter().find(|p| {
+            let field = in_prefix(near.field, Some(*p));
+            let mut held = Held::new();
+            field.range(&mut held, usual, usual, &unit.tree());
+            Self { field, held, ..near }.unit_alone(unit).to_string() == named
+        });
+        let field = in_prefix(Field::live(Decimals::significant(digits)).sign(SignPlace::WhenNegative), prefix);
+        let mut held = near.held;
+        field.range(&mut held, v, v, &unit.tree());
+        Self { field, held, ..near }
+    }
+
     fn lone(v: f64, decimals: Decimals, unit: DisplayUnit<'_>) -> Self {
         let field = in_prefix(Field::live(decimals).sign(SignPlace::WhenNegative), prefix_of(unit, v.abs()));
         let mut held = Held::new();

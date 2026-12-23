@@ -214,7 +214,7 @@ fn a_track_not_counted_as_asked_is_refused() {
     assert!(matches!(refused(frames, What::Numbers(Lanes::All)), Error::Input(_)));
     assert!(matches!(refused(samples, paths(1)), Error::Input(_)));
     assert!(matches!(refused(frames, What::Fields(vec!["volume".into()])), Error::Field { path, .. } if path == "volume"));
-    assert!(matches!(refused(frames, paths(0)), Error::Nothing));
+    assert!(matches!(refused(samples, What::Numbers(Lanes::These(1..1))), Error::Nothing));
     assert!(matches!(refused(frames, paths(SPREADS_MAX + 1)), Error::TooMany { asked } if asked == SPREADS_MAX + 1));
     assert!(matches!(refused(samples, What::Numbers(Lanes::These(2..4))), Error::Lanes { held: 3 }));
 }

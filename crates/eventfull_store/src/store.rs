@@ -456,6 +456,13 @@ impl Store {
         follower.held("a follower that panicked leaves its runs in no state to trust").start()
     }
 
+    /// In a store open to read, the definitions the followed runs took so far, one taken by two runs counted twice: the
+    /// count a test or a bench reads to show that closed runs take none. 0 for a store not open to read.
+    pub fn follow_definitions(&self) -> u64 {
+        let follower = self.inner.follower.as_ref();
+        follower.map_or(0, |f| f.held("a follower that panicked leaves its runs in no state to trust").settled())
+    }
+
     /// In a store open to read, where the follow of run `run`'s stream file of track `track` started: right after
     /// the newest checkpoint of its newest piece that has one, the blocks before it taken from the file's index. None for a walk from
     /// the first block, a file not followed (its run closed, or not known yet), or a store not open to read.
@@ -950,7 +957,8 @@ impl Store {
 
     /// The layers of `track`, oldest first.
     pub fn layers(&self, track: TrackId) -> Vec<Layer> {
-        self.inner.layers().remove(&track).unwrap_or_default()
+        let layers = self.inner.layers_apart(&crate::Apart::new());
+        layers.get(&crate::LaneTrack::of(track)).cloned().unwrap_or_default()
     }
 
     /// The layers of every track some put shows, oldest first.
@@ -1072,13 +1080,14 @@ impl Store {
     /// The timeline of the store as of now with the layers of each project in `apart` kept apart
     /// ([LaneTrack](crate::LaneTrack)): each part of a track read as a track of its own ([Timeline::lane]).
     pub fn timeline_apart(&self, apart: &crate::Apart) -> Result<Timeline, StoreError> {
-        Ok(Timeline::new(Arc::clone(&self.inner), Arc::new(self.inner.layers_apart(apart))))
+        let (layers, tracks) = self.inner.kept_layers(apart);
+        Ok(Timeline::new(Arc::clone(&self.inner), layers).keeping(&tracks))
     }
 
     /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
     /// `apart` kept apart ([LaneTrack](crate::LaneTrack)).
     pub fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
-        self.inner.layers_apart(apart)
+        self.inner.layers_apart(apart).as_ref().clone()
     }
 
     /// The definitions of run `id`: of its writer while this process writes it, else of the project file.
@@ -2639,6 +2648,64 @@ pub(crate) mod tests {
             .add_events_track_with(&instants_track(1, "rx"), crate::EventsOptions { window: Some(0), ..Default::default() })
             .expect("track");
         (writer, std::rc::Rc::new(std::cell::RefCell::new(track)))
+    }
+
+    /// Questions between two changes take the layers once and build a settled track once; a run being written grows
+    /// without a new take, its own track read anew and the others kept; a put takes them again.
+    #[test]
+    fn the_timeline_is_kept_until_the_project_changes() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (store, mut writer, track) = live_store(root.path(), RunOptions::deterministic());
+        let settled = track.borrow().id();
+        track.borrow_mut().push(Tick(1), Tick(1), 0, &[1]).expect("pushed");
+        drop(track);
+        let closed = writer.close(CloseAs::Closed).expect("closed").id;
+        drop(writer);
+        store.put(closed, &[settled], None, Aborted::Refuse).expect("put");
+        let mut live = store.begin_run(&record("grows"), RunOptions::deterministic()).expect("run");
+        let clock = Clock::with_tick_resolution(
+            ClockKey(1),
+            eventfull_time::ClockOrigin::Boot,
+            eventfull_time::Rate::new(exact_units::Magnitude::pow10(9)),
+            "host".into(),
+        );
+        live.add_clock(&clock.expect("clock")).expect("clock added");
+        let mut grows = live
+            .add_events_track_with(&instants_track(1, "tx"), crate::EventsOptions { window: Some(0), ..Default::default() })
+            .expect("track");
+        store.put(live.id(), &[grows.id()], None, Aborted::Refuse).expect("put");
+
+        let made = || store.inner.lock_readers().timelines.made;
+        let items = |track| {
+            let t = store.timeline().expect("timeline").track(track).expect("track");
+            t.cursor(None).expect("cursor").collect().expect("items").items.len()
+        };
+        let first = store.timeline().expect("timeline").track(settled).expect("track");
+        let before = made();
+        for n in 1..=5 {
+            grows.push(Tick(n), Tick(n), 0, &[1]).expect("pushed");
+            assert_eq!(items(grows.id()), usize::try_from(n).expect("small"), "the growing run is read as it is now");
+            let again = store.timeline().expect("timeline").track(settled).expect("track");
+            assert!(Arc::ptr_eq(&first, &again), "the settled track is kept while another run grows");
+        }
+        assert_eq!(made(), before, "no question took the layers again");
+
+        store
+            .put(
+                closed,
+                &[settled],
+                Some(ClockSpan {
+                    clock: ClockKey(1),
+                    span: TickSpan::new(Tick(0), Tick(9)).expect("span"),
+                }),
+                Aborted::Refuse,
+            )
+            .expect("put");
+        let after = store.timeline().expect("timeline").track(settled).expect("track");
+        assert_eq!(after.layers.len(), 2, "the new put shows");
+        assert_eq!(made(), before + 1, "a put takes the layers again, once");
+        drop((first, after));
+        assert!(!store.inner.held_out(closed), "a run only the store keeps is let go when it is asked for");
     }
 
     /// Push one item at the poll's pause point, the first time it is reached.
