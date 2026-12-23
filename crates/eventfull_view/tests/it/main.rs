@@ -75,6 +75,7 @@ mod type_tree;
 mod unrecorded;
 mod window;
 mod xy;
+mod xy_grid;
 
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
