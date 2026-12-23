@@ -44,7 +44,6 @@ pub(crate) struct SectionCx<'a> {
     /// Its facts.
     pub(crate) facts: &'a TrackFacts,
     /// The run shown: the lane's own where it is pinned to one, else the facts'.
-    #[expect(dead_code, reason = "a section to come reads it")]
     pub(crate) run: RunId,
     /// The track's colour, for its data alone.
     pub(crate) colour: Color32,
