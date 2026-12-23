@@ -872,6 +872,82 @@ fn time_running_down_the_overview_box_drags_along_its_height() {
     assert!((start_s(&h) - 1.0).abs() < 0.05, "a drag down the box pans to later: {}", start_s(&h));
 }
 
+/// Shows `span_s` seconds from `start_s`, at once.
+fn show_window(h: &mut Harness<'_, State>, start_s: f64, span_s: f64) {
+    let clock = h.state().view.clock().key();
+    let window = Window::new(AxisAnchor::new(clock, Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a window");
+    h.state_mut().view.set_window(window).expect("the view takes it");
+    h.step();
+}
+
+/// TL-21: a window past the run on both sides fills the strip, the run a lighter part with the ground beside it.
+#[test]
+fn the_overview_draws_the_run_inside_a_wider_window() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    // the run is 10 s: from a quarter to three quarters of the strip
+    show_window(&mut h, -5.0, 20.0);
+    let r = strip(&h);
+    let img = h.render().expect("render");
+    let c = Theme::of(eventfull_timeline::theme::Mode::Light).colors;
+    let at = |f: f32| img.get_pixel((r.left() + r.width() * f) as u32, r.center().y as u32).0;
+    let ground = c.outside.to_array();
+    let run = c.surface.to_array();
+    assert_ne!(ground, run, "the theme tells the two apart");
+    assert_eq!([at(0.1), at(0.2), at(0.8), at(0.9)], [ground; 4], "beside the run");
+    assert_eq!([at(0.3), at(0.5), at(0.7)], [run; 3], "the run");
+    let edge = |x: f32| (-2..=2).any(|dx| img.get_pixel((x as i32 + dx) as u32, r.center().y as u32).0 == c.accent.to_array());
+    // the frame runs past the picture on the right: that end is checked on the scale (`eventfull_view`, overview)
+    assert!(edge(r.left() + 2.0), "the window's box starts with the strip");
+}
+
+/// TL-21: the strip's scale changes while a drag takes the window off the run; the drag keeps the one of its press.
+#[test]
+fn an_overview_drag_past_the_run_and_back_brings_the_window_back() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let r = strip(&h);
+    let at = |f: f32| pos2(r.left() + r.width() * f, r.center().y);
+    drag(&mut h, PointerButton::Primary, at(0.2), &[at(0.5), at(0.9), at(0.98)]);
+    assert!((start_s(&h) - 7.8).abs() < 0.05, "the box follows the pointer past the run's end: {}", start_s(&h));
+    show_window(&mut h, 0.0, 4.0);
+    drag(&mut h, PointerButton::Primary, at(0.2), &[at(0.5), at(0.9), at(0.98), at(0.9), at(0.5), at(0.2)]);
+    assert!(start_s(&h).abs() < 0.05, "back where it was pressed: {}", start_s(&h));
+}
+
+/// TL-21: a double click on the strip fits all the data, as Fit all in the width menu does.
+#[test]
+fn a_double_click_on_the_overview_fits_all_the_data() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    show_window(&mut h, -40_000.0, 97_200.0);
+    let data = crate::folds::sampled(&h.state().sample);
+    let want = at_once(&h.state().view, |v| v.fit(data).expect("fits"));
+    let at = strip(&h).center();
+    drag(&mut h, PointerButton::Primary, at, &[]);
+    drag(&mut h, PointerButton::Primary, at, &[]);
+    crate::glided(&mut h, |s| &s.view);
+    assert_eq!(h.state().view.window(), want, "all the data with the fit's margin");
+}
+
+/// TL-21: a right click on the strip opens the width button's menu there, and moves nothing by itself.
+#[test]
+fn a_right_click_on_the_overview_opens_the_width_menu() {
+    let mut h = harness(Orientation::Horizontal, [1000.0, 700.0]);
+    let before = h.state().view.window();
+    let r = strip(&h);
+    let beside = pos2(r.left() + r.width() * 0.8, r.center().y);
+    drag(&mut h, PointerButton::Secondary, beside, &[]);
+    h.step();
+    assert_eq!(h.state().view.window(), before, "the right click leaves the window");
+    let all = h.get_by_label(eventfull_timeline::window::FIT_ALL_LABEL).rect();
+    assert!(all.left() >= beside.x - 1.0 && all.top() >= beside.y - 1.0, "at the pointer: {all:?}");
+    let want = at_once(&h.state().view, |v| v.set_span(FloatSecs::of(0.01)).expect("a width"));
+    h.get_by_label("10 ms").click();
+    h.step();
+    h.step();
+    crate::glided(&mut h, |s| &s.view);
+    assert_eq!(h.state().view.window(), want, "the width picked");
+    assert!(h.query_by_label(eventfull_timeline::window::FIT_ALL_LABEL).is_none(), "the menu closes on the pick");
+}
+
 /// Hovers `at` past the delay of a head's or button's tooltip.
 fn rest_at(h: &mut Harness<'_, State>, at: Pos2) {
     h.hover_at(at);

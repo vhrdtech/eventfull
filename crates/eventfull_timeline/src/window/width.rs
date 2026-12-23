@@ -1,7 +1,7 @@
 //! The width button at the readout bar's right end (TL-139): it shows the window's width, and a click lists Fit all
-//! and the standard widths ([VIEW_WIDTHS]). Fit all fits the data's whole span; a width zooms about the cursor where
-//! the window shows it, else about its middle. Both glide (TL-60). A width the view does not show, and Fit all without
-//! data, are listed disabled with the reason.
+//! and the standard widths ([VIEW_WIDTHS]). A right click on the overview strip lists the same (TL-21). Fit all fits
+//! the data's whole span; a width zooms about the cursor where the window shows it, else about its middle. Both glide
+//! (TL-60). A width the view does not show, and Fit all without data, are listed disabled with the reason.
 
 use egui::{Painter, Rect, RectAlign, Ui};
 use eventfull_view::arrange::{span_text, view_width};
@@ -122,36 +122,47 @@ impl WidthMenu {
         let open = egui::Popup::is_id_open(ui.ctx(), popup);
         let out = self.button(theme, r.height(), open).show_at(ui, painter, r.min);
         let resp = out.segment(&())?;
-        let span = self.span;
         egui::Popup::menu(resp)
             .id(popup)
             .align(RectAlign::TOP_END)
             .gap(MENU_GAP_PX)
             .width(MENU_PX)
-            .show(|ui| {
-                let font = |t: &str| egui::RichText::new(t).font(theme.label_font());
-                let all = ui.add_enabled(self.all.is_some(), egui::Button::selectable(false, font(FIT_ALL_LABEL)));
-                let mut picked = all
-                    .on_hover_text("Fit the window to all the data")
-                    .on_disabled_hover_text(NO_DATA)
-                    .clicked()
-                    .then_some(WidthPick::All);
-                ui.separator();
-                for (w, label, why) in &self.widths {
-                    let current = (*w - span).get().abs() <= span.get() * SAME_WIDTH;
-                    let item = egui::Button::selectable(current, font(label));
-                    let r = ui.add_enabled(why.is_none(), item);
-                    let r = match why {
-                        Some(why) => r.on_disabled_hover_text(why),
-                        None => r,
-                    };
-                    if r.clicked() {
-                        picked = Some(WidthPick::Span(*w));
-                    }
-                }
-                picked
-            })
+            .show(|ui| self.entries(ui, theme))
             .and_then(|r| r.inner)
+    }
+
+    /// The same menu at the pointer after a right click on `resp`; the width picked in it.
+    pub(super) fn context_menu(&self, resp: &egui::Response, theme: &Theme) -> Option<WidthPick> {
+        egui::Popup::context_menu(resp)
+            .width(MENU_PX)
+            .show(|ui| self.entries(ui, theme))
+            .and_then(|r| r.inner)
+    }
+
+    /// The menu's entries: Fit all, then the widths, the window's own marked; the one clicked.
+    fn entries(&self, ui: &mut Ui, theme: &Theme) -> Option<WidthPick> {
+        let span = self.span;
+        let font = |t: &str| egui::RichText::new(t).font(theme.label_font());
+        let all = ui.add_enabled(self.all.is_some(), egui::Button::selectable(false, font(FIT_ALL_LABEL)));
+        let mut picked = all
+            .on_hover_text("Fit the window to all the data")
+            .on_disabled_hover_text(NO_DATA)
+            .clicked()
+            .then_some(WidthPick::All);
+        ui.separator();
+        for (w, label, why) in &self.widths {
+            let current = (*w - span).get().abs() <= span.get() * SAME_WIDTH;
+            let item = egui::Button::selectable(current, font(label));
+            let r = ui.add_enabled(why.is_none(), item);
+            let r = match why {
+                Some(why) => r.on_disabled_hover_text(why),
+                None => r,
+            };
+            if r.clicked() {
+                picked = Some(WidthPick::Span(*w));
+            }
+        }
+        picked
     }
 }
 

@@ -13,6 +13,7 @@
 //! orientation turns along and across into x and y. Lanes keep their own along and across coordinates for their
 //! painters.
 
+mod overview;
 mod place;
 mod readout;
 
@@ -27,6 +28,7 @@ use crate::layout::GroupKeyOwned;
 use crate::ruler::RulerStyle;
 use crate::sweep::Sweep;
 
+pub use overview::OverviewScale;
 pub use readout::{RankedField, ReadoutField, RunPlace, fit_readout, ranked_readout, readout, run_place, span_text, view_width};
 
 /// From this window width on, the vertical marker column shows names and the header column is wide (S12).
