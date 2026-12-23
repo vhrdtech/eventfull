@@ -1593,7 +1593,9 @@ checked against the code on 3 Dec 2026.
     `widget/pair.rs` (`PairOver`).
   - Things that are no lane have the same card (`Timeline::thing_popup`): a head's light, name, facts, chips and scale,
     groups and their strips, the cursor's flag, the playhead, the selection, the markers and the project's ends. It goes
-    from thing to thing at once; a press, the wheel or a glide puts it away. Where: `eventfull_timeline/src/widget/thing/`.
+    from thing to thing at once; a press, the wheel or a glide puts it away. Over one thing it changes at most every
+    `Motion::card_update`. A scale's card has the ends of the row pointed at (`SeriesLane::scale_ends`).
+    Where: `eventfull_timeline/src/widget/thing/`.
   - A button has `ve_theme::Tip`: its name, what it does, why it is off.
   - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, `hover.rs`, `things.rs`, `status.rs`, `head_facts.rs`,
     `head_tools.rs`; `eventfull_view/tests/it/decode.rs`. The gallery's "Item tooltips" page shows every card.
@@ -2660,8 +2662,9 @@ checked against the code on 3 Dec 2026.
   - P pins the card of the items under the pointer, else of the selected item, with every field. It stays where it is in
     the window while the lanes scroll and zoom, until Esc (the last one first) or its cross.
   - A thin dashed line leads to its item. Out of view, the line ends at the lane's edge with an arrow, the item's title
-    and how far past the edge it lies. Go to brings the item back, the title moves the card. Copy takes the card's text,
-    its numbers plain with their unit (`4096000 Hz`).
+    and how far past the edge it lies; a long title is cut there, the distance never. Go to brings the item back, the
+    title moves the card. It keeps its widest width while the cursor moves. Copy takes the card's text, its numbers
+    plain with their unit (`4096000 Hz`).
   - A group's card lists the items read; a click on one goes to it. A card whose items a memory bound dropped stays and
     says `dropped`.
   - At most `PINNED_CARDS_MAX` (8): one more closes the oldest. The foot of an item's card names P.
@@ -3749,7 +3752,8 @@ checked against the code on 3 Dec 2026.
   - The card over a lane of values has the order of every card (TL-55): title and value, time, distances, rows.
   - Series: one channel's value beside the title, else a row per channel in its colour, four at most, then "4 of 12
     channels". Zoomed out the least, mean and most of the samples under the point, and how long a point is.
-  - A line of bits: its level and from when to when it holds, period and duty where it repeats, the other lines' levels.
+  - A line of bits: its level and from when to when it holds, period and duty where it repeats, the other lines' levels,
+    a dash for one of both.
   - Heat map: the level, the cell's time and coordinate and its size; zoomed out how many cells share the point.
   - Histogram over time: the items of the bin, their share of the window's, and how many that has.
   - The ruler says the pointer's time at once, over the hover line: the digits the zoom tells apart, the distance from the

@@ -73,7 +73,7 @@ impl Timeline {
         (0.0..=ask.across_px).contains(&at).then_some((&**lane, f64::from(at)))
     }
 
-    fn lane_ask(&self, track: LaneTrack) -> Option<&LaneAsk> {
+    pub(super) fn lane_ask(&self, track: LaneTrack) -> Option<&LaneAsk> {
         self.request.lanes.iter().find(|l| l.track == track)
     }
 

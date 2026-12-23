@@ -11,8 +11,10 @@ use crate::group_digits;
 use crate::lane_card::{LaneCard, LaneNumber, LanePart, LaneRow, LaneTime, LaneValue};
 use crate::time_text::duration_on;
 
-/// What stands for a level that is not known.
+/// What stands for a level that is not known, or is no one level.
 const DASH: &str = "\u{2013}";
+/// The levels of a line whose point covers samples of both.
+const BOTH: &str = "low \u{2026} high";
 /// Lines of bits one row of a card holds.
 const BITS_MAX: usize = 12;
 /// Digits of a duty in percent.
@@ -125,8 +127,11 @@ fn since_cursor(input: &SeriesLaneInput<'_>, out: &SeriesLane, zoomed_out: bool)
         return None;
     }
     let far = here.value? - there.value?;
-    let text = here.digits?.0.tick_shown(far, input.unit).to_string();
-    Some(if far > 0.0 { format!("+{text}") } else { text })
+    let digits = here.digits?.0;
+    let text = digits.tick_shown(far, input.unit).to_string();
+    // a distance under the last digit has no side
+    let shows = digits.number(Some(far), input.unit).value.contains(|c: char| ('1'..='9').contains(&c));
+    Some(if far > 0.0 && shows { format!("+{text}") } else { text })
 }
 
 /// The column of channel `c`'s envelope at `along`.
@@ -169,7 +174,7 @@ fn bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         let held = level.zip(ls).map_or_else(Held::default, |(level, ls)| held(input, ls, level, set));
         let word = match r.value {
             None => DASH,
-            Some(_) if mixed => "low \u{2026} high",
+            Some(_) if mixed => BOTH,
             Some(_) if set => "high",
             Some(_) => "low",
         };
@@ -265,7 +270,7 @@ impl Pointed {
             let shown = from..(from + BITS_MAX).min(self.rows.len());
             let name = |c: usize| self.rows.get(c).map_or("", |r| r.name.as_str());
             let level = |c: usize| match (self.rows.get(c).map(|r| &r.value), self.levels.get(c)) {
-                (Some(LaneValue::One(word)), _) if word == DASH => DASH,
+                (Some(LaneValue::One(word)), _) if word == DASH || word == BOTH => DASH,
                 (_, Some(held)) if held.set => "1",
                 _ => "0",
             };
@@ -296,10 +301,29 @@ impl SeriesLane {
         })
     }
 
+    /// The lowest and the highest value ticked on the row `across` points across, or nearest to it, as written there:
+    /// "\u{2212}250", "250 mm". None where that row is too thin for ticks.
+    pub fn scale_ends(&self, across: f64) -> Option<(&str, &str)> {
+        let row = self.row_at(across)?;
+        let map = self.scratch.maps.get(row)?;
+        let end = |at: f64| {
+            let ticks = self.ticks_of(self.lanes.get(row)?).iter().map(|t| (t.across, self.text(t.text)));
+            let named = ticks.filter(|(_, text)| !text.is_empty());
+            named.min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs())).map(|(_, text)| text)
+        };
+        Some((end(map.across_lo())?, end(map.across_hi())?))
+    }
+
     /// The channel whose lane lies `across` points across, or nearest to it; None where the channels share one lane.
     fn channel_at(&self, across: f64) -> Option<usize> {
-        let gap = |l: &super::Lane| (l.across0 - across).max(across - l.across1).max(0.0);
-        let nearest = self.lanes.iter().min_by(|a, b| gap(a).total_cmp(&gap(b)))?;
+        let nearest = self.lanes.get(self.row_at(across)?)?;
         (self.lanes.len() > 1).then_some(nearest.channels.start)
+    }
+
+    /// The index of the row `across` points across, or nearest to it.
+    fn row_at(&self, across: f64) -> Option<usize> {
+        let gap = |l: &super::Lane| (l.across0 - across).max(across - l.across1).max(0.0);
+        let rows = self.lanes.iter().enumerate();
+        rows.min_by(|(_, a), (_, b)| gap(a).total_cmp(&gap(b))).map(|(i, _)| i)
     }
 }

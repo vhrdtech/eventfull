@@ -118,6 +118,53 @@ fn the_cursors_flag_is_the_playhead_while_it_plays() {
     assert!(!says(&texts, "Cursor"), "one card: {texts:?}");
 }
 
+/// Over a playhead that moves each frame the card's time changes four times a second at most.
+#[test]
+fn the_playheads_time_changes_four_times_a_second() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    at_once(&mut h);
+    let at = |frame: i64| Some(Tick(1_000 * MS + frame * 100_000));
+    let view = &mut h.state_mut().view;
+    view.set_cursor(at(0));
+    view.transport_mut().set_source(PlaySource::Host);
+    view.transport_mut().play(Speed::FORWARD);
+    h.run_steps(2);
+    let (_, mut shown) = above_lanes(&mut h, 0.5, "Playhead");
+    let mut changes = Vec::new();
+    for frame in 1..=60 {
+        h.state_mut().view.set_cursor(at(frame));
+        h.step();
+        let (_, now) = card(&h).expect("the card up");
+        if now != shown {
+            changes.push(frame);
+            shown = now;
+        }
+    }
+    assert!((3..=4).contains(&changes.len()), "at frames {changes:?}");
+}
+
+/// The scale beside a lane's head says its lower end first, then its upper one with the unit.
+#[test]
+fn a_scales_card_goes_from_its_lower_end_to_its_upper() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    at_once(&mut h);
+    let phase = h.state().sample.tracks[2];
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("the lane");
+    let found = (1..60_u8).find_map(|left| {
+        let at = pos2(lane.left() - f32::from(left), lane.center().y);
+        rest(&mut h, at).filter(|(_, texts)| says(texts, "Scale"))
+    });
+    let (_, texts) = found.expect("the scale's card");
+    let after = |name: &str| {
+        let at = texts.iter().position(|t| t == name).expect("the row");
+        texts.get(at + 1).expect("its value").clone()
+    };
+    assert!(after("from").starts_with('\u{2212}'), "{texts:?}");
+    assert!(!after("to").starts_with('\u{2212}'), "{texts:?}");
+}
+
 /// The selection's stretch on the ruler says its length; beside it the ruler has no card.
 #[test]
 fn a_selections_stretch_says_its_length() {

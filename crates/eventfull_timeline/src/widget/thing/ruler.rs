@@ -9,6 +9,7 @@ use eventfull_view::ruler::FLAG_LOOP;
 
 use super::card::{Away, Fact, Lead, Line, ThingCard};
 use super::{Drawn, Thing};
+use crate::card::items_text;
 use crate::ruler::FLAG_PX;
 use crate::theme::Theme;
 use crate::widget::Timeline;
@@ -87,7 +88,7 @@ impl Timeline {
             card.foot = self.transport_keys.then(|| ("Space", "pauses".to_owned()));
         }
         Some(Thing {
-            id: Id::new("eventfull-thing-cursor"),
+            id: Id::new(("eventfull-thing-cursor", view.transport().playing().is_some())),
             near: Near::Lane(area_of(ruler)),
             card,
         })
@@ -133,17 +134,10 @@ fn selection_thing(theme: &Theme, (p, ruler): (Pos2, Rect), drawn: Drawn<'_>) ->
     }
     let selection = view.selection();
     let WhenText { when, lasts } = card_clock(drawn).stretch(selection.range()?);
-    let items = selection.items().len();
+    let items = selection.items().len() as u64;
     let mut facts = Vec::new();
     if items > 0 {
-        facts.push(Fact::new(
-            "holds",
-            if items == 1 {
-                "1 item".to_owned()
-            } else {
-                format!("{items} items")
-            },
-        ));
+        facts.push(Fact::new("holds", items_text(items)));
     }
     if mark.looping {
         facts.push(Fact::new("play", "loops it"));

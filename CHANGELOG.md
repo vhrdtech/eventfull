@@ -59,6 +59,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The ruler shows the pointer's time, its distance from the cursor and the time on a second clock (TL-350).
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
 - P pins the card under the pointer with every field, a line to its item, plain-text Copy (TL-352).
+- `SeriesLane::scale_ends`: the lower and upper value ticked on the row at a point (TL-55).
 
 ### Changed
 
@@ -151,6 +152,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A track's overview names damage in a grid, and damage that only its mean length finds (TL-328).
 - An overview's quiet level is no longer "0.000"; it names at most 12 inputs, readers or fields (TL-328).
 - An overview's wide numbers stay in their columns; its state, picture and storage bar have tooltips (TL-328).
+- The card of a lane's scale names its lower end first, and the ends of the row pointed at (TL-55).
+- The playhead's card changes four times a second at most (TL-55).
+- A pinned card keeps its width while the cursor moves (TL-352).
+- A long title by a pinned card's arrow is cut, its distance whole and in the window (TL-352).
+- A group's pinned card and a selection's card group the digits of their counts (TL-55, TL-352).
+- A card of bits has a dash for another line that is both low and high under the point (TL-350).
+- A value's distance from the cursor that shows only zeros has no sign (TL-350).
 
 ## [0.130.0] - 2026-12-23
 

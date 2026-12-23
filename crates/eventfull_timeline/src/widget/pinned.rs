@@ -30,7 +30,7 @@ use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 
 use super::list::{HoverAsk, LaneBody};
 use super::{Timeline, layers};
-use crate::card::{self, Card};
+use crate::card::{self, Card, items_text};
 use crate::cut::fit;
 use crate::theme::Theme;
 use crate::window;
@@ -156,6 +156,8 @@ struct Pin {
     /// The corner held and where; none until its first frame places it.
     at: Option<(Align2, Pos2)>,
     rect: Option<Rect>,
+    /// The widest its lines have been, in points: a distance that changes with the cursor moves nothing.
+    wide: f32,
     line: Option<PinLine>,
     gone: Option<&'static str>,
 }
@@ -188,7 +190,7 @@ impl Pin {
     fn title(&self) -> (String, Mark) {
         match self.items.first() {
             Some(it) if self.lone() => card::title(&self.tooltip, it.ordinal),
-            _ => (format!("{} items", self.count), Mark::None),
+            _ => (items_text(self.count), Mark::None),
         }
     }
 
@@ -452,6 +454,7 @@ impl Timeline {
             sought: None,
             at,
             rect: None,
+            wide: 0.0,
             line: None,
             gone: None,
         };
@@ -675,11 +678,11 @@ fn show(ui: &Ui, (id, theme, lane): (Id, &Theme, egui::Color32), p: &mut Pin, (c
     r.inner
 }
 
-/// The title row and the lines of `p`, no wider than `room`.
+/// The title row and the lines of `p`, no wider than `room` and no narrower than before.
 fn contents(
     ui: &mut Ui,
     (theme, lane): (&Theme, egui::Color32),
-    p: &Pin,
+    p: &mut Pin,
     (cursor, there, room): (Option<Tick>, bool, f32),
 ) -> Option<Asked> {
     ui.style_mut().interaction.selectable_labels = true;
@@ -700,7 +703,8 @@ fn contents(
     let rows = times.iter().chain(&fields).map(|r| columns.width(ui, theme, r));
     let items = listed.iter().map(|(time, title, _)| item_width(ui, theme, time, title));
     let wanted = rows.chain(items).fold(title_width(ui, theme, &title), f32::max);
-    let width = wanted.ceil().clamp(LINES_PX_MIN, room);
+    let width = wanted.ceil().max(p.wide).clamp(LINES_PX_MIN, room);
+    p.wide = width;
     ui.set_width(width);
 
     let asked = title_row(ui, (theme, lane), (&title, mark), (width, there));
@@ -960,8 +964,37 @@ fn button(ui: &Ui, theme: &Theme, rect: Rect, (label, enabled): (&str, bool)) ->
     if enabled { r.on_hover_cursor(CursorIcon::PointingHand) } else { r }
 }
 
+/// What stands by an arrow: `title`, cut to the `room` the whole takes at most, and how far past the edge its item lies
+/// (`past`), whole.
+fn arrow_says(painter: &egui::Painter, (title, past): (&str, Option<(PastEdge, FloatSecs)>), font: &egui::FontId, room: f32) -> String {
+    let far = match past {
+        Some((PastEdge::Left | PastEdge::Top, by)) => format!(", {} earlier", duration(by)),
+        Some((PastEdge::Right | PastEdge::Bottom, by)) => format!(", {} later", duration(by)),
+        None => String::new(),
+    };
+    let taken = painter.layout_no_wrap(far.clone(), font.clone(), egui::Color32::PLACEHOLDER).size().x;
+    fit(painter, title, font, room - taken).0 + &far
+}
+
+/// `rect` inside `screen` along the lines of text and off the `texts` painted before: the next free place towards the
+/// middle of the screen.
+fn free_place(rect: Rect, texts: &[Rect], screen: Rect) -> Rect {
+    let x = rect.min.x.min(screen.max.x - rect.width()).max(screen.min.x);
+    let mut rect = rect.translate(vec2(x - rect.min.x, 0.0));
+    let down = rect.center().y < screen.center().y;
+    while let Some(taken) = texts.iter().find(|t| t.intersects(rect)) {
+        let by = if down {
+            taken.max.y - rect.min.y + 1.0
+        } else {
+            taken.min.y - rect.max.y - 1.0
+        };
+        rect = rect.translate(vec2(0.0, by));
+    }
+    rect
+}
+
 /// Paints the line of `p` over the lanes: dashed, a dot on its item; for an item out of view an arrow at the edge with
-/// its title and how far past the edge it lies. Its text keeps clear of the `texts` painted before.
+/// its title and how far past the edge it lies. Its text stays in the window, clear of the `texts` painted before.
 fn paint_line(ui: &Ui, theme: &Theme, (line, p, past): (&PinLine, &Pin, Option<(PastEdge, FloatSecs)>), texts: &mut Vec<Rect>) {
     let c = &theme.colors;
     let painter = ui.ctx().layer_painter(ui.layer_id());
@@ -976,16 +1009,16 @@ fn paint_line(ui: &Ui, theme: &Theme, (line, p, past): (&PinLine, &Pin, Option<(
         Some(it) => card::title(&p.tooltip, it.ordinal).0,
         None => p.title().0,
     };
-    let says = match past {
-        Some((PastEdge::Left | PastEdge::Top, by)) => format!("{title}, {} earlier", duration(by)),
-        Some((PastEdge::Right | PastEdge::Bottom, by)) => format!("{title}, {} later", duration(by)),
-        None => title,
+    let screen = ui.ctx().content_rect();
+    let off = ARROW_PX.0 + 3.0 * ARROW_TEXT_GAP_PX;
+    let room = match edge {
+        PastEdge::Left => screen.max.x - line.to.x - off,
+        PastEdge::Right => line.to.x - screen.min.x - off,
+        PastEdge::Top | PastEdge::Bottom => screen.width() - 2.0 * ARROW_TEXT_GAP_PX,
     };
+    let says = arrow_says(&painter, (&title, past), &theme.label_font(), room);
     let text = painter.layout_no_wrap(says, theme.label_font(), c.ink2);
-    let mut rect = arrow_text(line.to, edge, text.size()).expand(ARROW_TEXT_GAP_PX);
-    while let Some(taken) = texts.iter().find(|t| t.intersects(rect)) {
-        rect = rect.translate(vec2(0.0, taken.max.y - rect.min.y + 1.0));
-    }
+    let rect = free_place(arrow_text(line.to, edge, text.size()).expand(ARROW_TEXT_GAP_PX), texts, screen);
     texts.push(rect);
     painter.rect_filled(rect, theme.sizes.corner_px, c.raised);
     painter.galley(rect.min + Vec2::splat(ARROW_TEXT_GAP_PX), text, c.ink2);
@@ -993,17 +1026,17 @@ fn paint_line(ui: &Ui, theme: &Theme, (line, p, past): (&PinLine, &Pin, Option<(
 
 #[cfg(test)]
 mod tests {
-    use egui::{Rect, pos2, vec2};
+    use egui::{Color32, Context, FontId, Rect, pos2, vec2};
 
     use eventfull_core::TrackId;
     use eventfull_store::{ItemTimes, LaneTrack};
-    use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
+    use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Rate};
     use eventfull_view::card::Mark;
     use eventfull_view::decode::Tooltip;
     use eventfull_view::events::Checked;
     use eventfull_view::group_digits;
 
-    use super::{PastEdge, Pin, arrow, arrow_text, pin_line, plain};
+    use super::{PINNED_CARDS_MAX, PastEdge, Pin, arrow, arrow_says, arrow_text, free_place, pin_line, plain};
 
     fn lane() -> Rect {
         Rect::from_min_max(pos2(100.0, 50.0), pos2(900.0, 80.0))
@@ -1026,13 +1059,19 @@ mod tests {
             Some("4\u{2009}096\u{2009}000"),
             "as shown"
         );
+        let pin = pin(1, tooltip);
+        assert_eq!(pin.text(None), "config\nat\t0:00:03.400120\nrate\t4096000 Hz\noffset\t-12340.5e-9");
+    }
+
+    /// The card of `count` items at 3.4 s, the first alone read.
+    fn pin(count: u64, tooltip: Tooltip) -> Pin {
         let rate = Rate::new(exact_units::Magnitude::ratio(1_000_000, 1));
-        let pin = Pin {
+        Pin {
             number: 0,
             track: LaneTrack::from(TrackId(1)),
             run: None,
             clock: Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, rate, "t".to_owned()).expect("a clock"),
-            count: 1,
+            count,
             before: 0,
             items: vec![ItemTimes { ordinal: 0, start: 3_400_120, end: 3_400_120, flags: 0 }],
             shown: vec![None],
@@ -1042,10 +1081,57 @@ mod tests {
             sought: None,
             at: None,
             rect: None,
+            wide: 0.0,
             line: None,
             gone: None,
+        }
+    }
+
+    /// A group's card groups the digits of its count, and copies them plain.
+    #[test]
+    fn a_group_s_title_groups_its_digits() {
+        let pin = pin(12_345, Tooltip::default());
+        assert_eq!(pin.title().0, "12\u{2009}345 items");
+        assert!(pin.text(None).starts_with("12345 items\n"), "{:?}", pin.text(None));
+    }
+
+    /// A long title by an arrow is cut to the room; how far its item is stays whole.
+    #[test]
+    fn a_long_title_by_the_arrow_leaves_the_distance_whole() {
+        let ctx = Context::default();
+        let font = FontId::monospace(11.0);
+        let past = Some((PastEdge::Left, FloatSecs::of(5.0)));
+        let mut said = Vec::new();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for title in ["config", &"a very long name ".repeat(20)] {
+                let says = arrow_says(ui.painter(), (title, past), &font, 300.0);
+                let wide = ui.painter().layout_no_wrap(says.clone(), font.clone(), Color32::WHITE).size().x;
+                said.push((says, wide));
+            }
+        });
+        out.textures_delta.clear();
+        let [short, long] = said.as_slice() else {
+            panic!("two texts: {said:?}")
         };
-        assert_eq!(pin.text(None), "config\nat\t0:00:03.400120\nrate\t4096000 Hz\noffset\t-12340.5e-9");
+        assert!(short.0.starts_with("config, ") && short.0.ends_with(" earlier"), "{short:?}");
+        let far = short.0.trim_start_matches("config");
+        assert!(long.0.starts_with("a very") && long.0.ends_with(&format!("\u{2026}{far}")), "{long:?}");
+        assert!(long.1 <= 301.0, "{long:?}");
+    }
+
+    /// Texts by arrows at one place lie clear of each other and in the window, at its foot too.
+    #[test]
+    fn texts_by_arrows_stay_in_the_window() {
+        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+        for at in [pos2(4.0, 2.0), pos2(380.0, 284.0)] {
+            let mut texts: Vec<Rect> = Vec::new();
+            for _ in 0..PINNED_CARDS_MAX {
+                let rect = free_place(Rect::from_min_size(at, vec2(120.0, 14.0)), &texts, screen);
+                assert!(screen.contains_rect(rect), "{rect:?}");
+                assert!(texts.iter().all(|t| !t.intersects(rect)), "{rect:?} over {texts:?}");
+                texts.push(rect);
+            }
+        }
     }
 
     /// Only a space inside a number goes: words, a unit after a thin space and a lone minus stay.

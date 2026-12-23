@@ -226,3 +226,74 @@ fn the_cursor_reads_fractional_counts_in_the_lanes_digits() {
         }
     }
 }
+
+/// The ends of a scale are the lower and the upper bound of the row pointed at, whichever way it is drawn; on a log
+/// scale the outermost decades with a text (TL-55).
+#[test]
+fn a_scale_s_ends_are_those_of_the_row_pointed_at() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let r = lane(&How { o, across_px: 400.0, unit: "V", ..How::auto(AutoRange::MinMax) });
+        let ends = |k: usize| {
+            let l = row(&r, k);
+            r.scale_ends(f64::midpoint(l.across0, l.across1)).expect("ticks")
+        };
+        assert_ne!(ends(0), ends(1), "{o:?}: a range each");
+        for k in 0..3 {
+            let texts: Vec<&str> = r.ticks_of(row(&r, k)).iter().map(|t| r.text(t.text)).collect();
+            let bounds = texts.last().copied().zip(texts.first().copied());
+            assert_eq!(Some(ends(k)), bounds, "{o:?}, row {k}: lower, then upper");
+        }
+        let round = How::auto(AutoRange::Round);
+        let value = ValueAxisState { scale: ValueScale::Log, ..round.value.clone() };
+        let log = lane(&How { value, o, across_px: 400.0, ..round });
+        let (lo, hi) = log.scale_ends(0.0).expect("ticks");
+        assert!(lo.starts_with('\u{2212}') && !hi.is_empty() && !hi.starts_with('\u{2212}'), "{o:?}: {lo} to {hi}");
+    }
+}
+
+/// A value whose distance from the cursor's shows no digit but zeros has no sign; another has its own (TL-350).
+#[test]
+fn a_distance_that_shows_zero_has_no_sign() {
+    let stretch = Stretch {
+        start: None,
+        per_count: (1, 32_768),
+        counts: triangle().take(SAMPLES).collect(),
+    };
+    let run = stretches_run(ns_clock().expect("the clock"), "one", 1, RATE_HZ, &[stretch]).expect("the run");
+    let a = axis(run.clock(), 0.0, 0.05, 1000.0);
+    let value = ValueAxisState::default();
+    let far = |bound: f64, hover: i64| {
+        let given = RangeRule::Bounds(ValueBounds::new(-bound, bound).expect("in order"));
+        let track = SeriesTrack::open_with(run.chain(), run.track(), given).expect("a series track");
+        let input = SeriesLaneInput {
+            budget: Default::default(),
+            digits: Digits::DEFAULT,
+            digits_from: DigitsFrom::Span,
+            width: NumberWidth::Natural,
+            readout: CursorReadout::Held,
+            end: None,
+            axis: &a,
+            clock: run.clock(),
+            map: None,
+            orientation: Orientation::Horizontal,
+            across_px: ACROSS_PX,
+            channels: Channels::Overlay,
+            unit: "V".into(),
+            names: &[],
+            value: &value,
+            cursor: Some(Tick(22_500_000)),
+            hover: Some(Tick(hover)),
+            wrap: None,
+        };
+        let lane = series::layout(run.chain(), &track, &input).expect("a lane");
+        lane.card(30.0).and_then(|c| c.since_cursor).expect("the distance")
+    };
+    // 225 samples in the triangle rises until 300
+    let (after, before) = (24_500_000, 20_500_000);
+    assert!(far(0.01, after).starts_with('+'), "{}", far(0.01, after));
+    assert!(far(0.01, before).starts_with('\u{2212}'), "{}", far(0.01, before));
+    for hover in [after, before] {
+        let none = far(1000.0, hover);
+        assert!(none.starts_with('0') && none.ends_with('V'), "{none}");
+    }
+}

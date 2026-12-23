@@ -3,6 +3,7 @@
 
 use egui::{Id, Pos2, Rect, Ui};
 use eventfull_store::LaneTrack;
+use eventfull_view::Orientation;
 use eventfull_view::arrange::SlotKind;
 use eventfull_view::card::Tone;
 use eventfull_view::card_place::Near;
@@ -48,8 +49,12 @@ impl Timeline {
             && let Some(lane) = LaneId::of(slot)
         {
             let place = HeadPlace::of(origin, a, (i, slot));
+            let across = f64::from(match a.orientation {
+                Orientation::Horizontal => p.y - place.head.top(),
+                Orientation::Vertical => p.x - place.head.left(),
+            });
             let (part, card) = match &lane {
-                LaneId::Track(t) => self.track_part(theme, (p, &place), *t)?,
+                LaneId::Track(t) => self.track_part(theme, (p, across, &place), *t)?,
                 LaneId::View(_) if self.on_button(p) => return None,
                 LaneId::View(id) => ("view", self.view_card(theme, id)?),
             };
@@ -75,8 +80,9 @@ impl Timeline {
         rects.any(|r| r.contains(p)) || self.lane_folds.over(p) || self.folds.iter().any(|(_, r)| r.contains(p))
     }
 
-    /// The part of `t`'s head at `p` and its card: the part's word tells the card from the other parts' cards.
-    fn track_part(&self, theme: &Theme, (p, place): (Pos2, &HeadPlace), t: LaneTrack) -> Option<(&'static str, ThingCard)> {
+    /// The part of `t`'s head at `p`, `across` points across it, and its card: the part's word tells the card from the
+    /// other parts' cards.
+    fn track_part(&self, theme: &Theme, (p, across, place): (Pos2, f64, &HeadPlace), t: LaneTrack) -> Option<(&'static str, ThingCard)> {
         // a strip's cell and the full head beside it each have a row
         let row = self.head_rows.iter().find(|r| r.track == t && place.shown.intersects(r.name));
         let at = |r: &Rect| r.contains(p);
@@ -102,7 +108,7 @@ impl Timeline {
                 return Some(("cut", ThingCard::whole(cut.full.as_str())));
             }
             if row.scale.as_ref().is_some_and(at)
-                && let Some(card) = self.scale_card(t)
+                && let Some(card) = self.scale_card(t, across)
             {
                 return Some(("scale", card));
             }
@@ -152,12 +158,13 @@ impl Timeline {
         })
     }
 
-    /// The ends of the scale of `t`'s lane; none for a lane that draws no values.
-    fn scale_card(&self, t: LaneTrack) -> Option<ThingCard> {
+    /// The ends of the scale of `t`'s lane, of the row `across` points across the lane where it has several; none for a
+    /// lane that draws no values.
+    fn scale_card(&self, t: LaneTrack, across: f64) -> Option<ThingCard> {
         let (lo, hi) = match self.shown.lanes.get(&t)? {
             LaneBody::Series(lane) => {
-                let (lo, hi) = (lane.ticks.first()?, lane.ticks.last()?);
-                (lane.text(lo.text).to_owned(), lane.text(hi.text).to_owned())
+                let (lo, hi) = lane.scale_ends(across - f64::from(self.lane_ask(t)?.at_px))?;
+                (lo.to_owned(), hi.to_owned())
             }
             LaneBody::Heatmap(lane) => lane.range_texts(),
             _ => return None,
