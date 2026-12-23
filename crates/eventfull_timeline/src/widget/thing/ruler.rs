@@ -87,7 +87,7 @@ impl Timeline {
             card.foot = self.transport_keys.then(|| ("Space", "pauses".to_owned()));
         }
         Some(Thing {
-            id: Id::new("eventfull-thing-cursor"),
+            id: Id::new(("eventfull-thing-cursor", view.transport().playing().is_some())),
             near: Near::Lane(area_of(ruler)),
             card,
         })

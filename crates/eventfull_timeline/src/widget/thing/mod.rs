@@ -46,6 +46,8 @@ pub(super) struct ThingPopup {
     shown: Option<Thing>,
     /// Whether the next draw is the thing's first: that draw's size is not kept.
     first: bool,
+    /// The wall time the card last took what it says.
+    taken: FloatSecs,
     /// The wall time a thing was last under the pointer while the card was up.
     over: FloatSecs,
     /// The wall time the card was last put away: the pointer's rest counts from here.
@@ -64,6 +66,7 @@ pub(super) struct ThingPopup {
 impl ThingPopup {
     /// Shows the card of the thing `under` the pointer as egui's area `area`, a view lane's own words through `tip`. It
     /// opens once the pointer rests, goes from thing to thing at once, and is put away by a press, the wheel or a glide.
+    /// Over one thing it changes at most every [card_update](crate::theme::Motion::card_update).
     fn frame(
         &mut self,
         (ui, area): (&Ui, Id),
@@ -99,7 +102,13 @@ impl ThingPopup {
                     (self.first, self.at, self.size, self.outer) = (true, pointer, Vec2::ZERO, Vec2::ZERO);
                 }
                 self.over = input.now;
-                self.shown = Some(thing);
+                let left = secs(theme.motion.card_update) - (input.now - self.taken);
+                if same && left.get() > 0.0 {
+                    repaint_after(ctx, left);
+                } else {
+                    self.shown = Some(thing);
+                    self.taken = input.now;
+                }
             }
             _ if self.shown.is_some() => {
                 let left = secs(theme.motion.hover_grace) - (input.now - self.over);

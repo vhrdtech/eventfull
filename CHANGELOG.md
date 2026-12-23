@@ -153,6 +153,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An overview's quiet level is no longer "0.000"; it names at most 12 inputs, readers or fields (TL-328).
 - An overview's wide numbers stay in their columns; its state, picture and storage bar have tooltips (TL-328).
 - The card of a lane's scale names its lower end first, and the ends of the row pointed at (TL-55).
+- The playhead's card changes four times a second at most (TL-55).
 - A card of bits has a dash for another line that is both low and high under the point (TL-350).
 - A value's distance from the cursor that shows only zeros has no sign (TL-350).
 
