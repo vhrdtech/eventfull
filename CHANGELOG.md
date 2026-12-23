@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A lane computed over a span is marked "not computed" outside it; its card offers the host's entries (TL-363).
+- `Timeline::set_computed_over` says which lanes are; `LaneAction::on_empty` puts an entry on that card (TL-363).
 - Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
 - Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
 - `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
@@ -29,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `unrecorded::marks` takes the spans with their `Absence`, and `UnrecordedMark` has it as `absence` (TL-363).
 - Breaking: the bar's rewind is the jump back; `REWIND_LABEL` is `BACK_LABEL`. Shift-click rewinds at once (TL-359).
 - Follow eases the window to its place when it takes over during play, not in one frame (TL-197).
 - Breaking: `AudioInputServer::open` returns a `RecordStream`, which joins a listened stream; `I::Stream` must be `Send` (AUD-15).

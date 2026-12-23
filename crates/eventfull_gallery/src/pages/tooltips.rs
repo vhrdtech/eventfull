@@ -340,7 +340,7 @@ fn no_data_examples(clock: &Clock) -> Vec<Example> {
     said.into_iter()
         .map(|(name, why)| (name, why.card(clock, Some(POINT))))
         .chain(holes.map(|(name, why, span, joined)| (name, NoDataCard::hole(&hole(why, span, joined), false))))
-        .chain([stale])
+        .chain([stale, ("Not computed", NoDataCard::not_computed("20:46:18.1, 1.26 s"))])
         .map(|(name, card)| Example { name, card: Shown::NoData(card) })
         .collect()
 }

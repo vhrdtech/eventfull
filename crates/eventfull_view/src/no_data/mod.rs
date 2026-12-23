@@ -371,6 +371,12 @@ impl NoDataCard<'static> {
         Self::new(Lead::State(StateKind::Failed), "Failed", reason.to_owned())
     }
 
+    /// The card over a stretch outside the span a lane is computed over (TL-363), `covers`: that span in the host's
+    /// words, `20:46:18.1, 1.26 s`.
+    pub fn not_computed(covers: &str) -> Self {
+        Self::new(Lead::NoData, "Not computed", format!("This lane covers only {covers}."))
+    }
+
     /// The card of the hole `mark`: the case in its first word, the stretch, why, and the limit that caused a drop. `states`
     /// for a state track's, whose value a gap leaves unknown.
     pub fn hole(mark: &HoleMark, states: bool) -> Self {

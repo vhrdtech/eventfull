@@ -1,13 +1,12 @@
 //! How a lane draws a stretch no run of its track recorded (TL-277): a quiet hatched band across the whole lane,
 //! named "not recording" where the word fits.
 //!
-//! The band reads apart from a hole: its hatch is fine, dense and thinned, and its edges take the faint line colour,
+//! One its computation leaves out is drawn alike and named "not computed" (TL-363). The band reads apart from a hole: its hatch is fine, dense and thinned, and its edges take the faint line colour,
 //! where a hole's hatch takes the full idle ink. It is drawn under the lane's marks and texts, so what ends a run stays
 //! whole, and never hides the cursor or the live edge. Its name goes over the marks and rows, whole or not at all.
 
 use egui::{Painter, Rect, Stroke, pos2};
 use eventfull_view::Orientation;
-use eventfull_view::absence::Absence;
 use eventfull_view::tape::TapeEnds;
 use eventfull_view::unrecorded::UnrecordedMark;
 
@@ -76,14 +75,14 @@ pub(crate) fn hatch(painter: &Painter, r: Rect, lean: Lean, stroke: Stroke) {
     }
 }
 
-/// Names each band of `marks` "not recording" within the lane's data row `data`, over its rows: at the band's top,
+/// Names each band of `marks` by its word, one for the whole lane, within the lane's data row `data`, over its rows: at the band's top,
 /// else at its bottom, whole and clear of the `taken` texts of the lane, or not at all.
 pub(crate) fn names(painter: &Painter, (data, o): (Rect, Orientation), theme: &Theme, marks: &[UnrecordedMark], taken: &[Rect]) {
-    if marks.is_empty() {
+    let Some(word) = marks.first().map(|m| m.absence.word()) else {
         return;
-    }
+    };
     let f = Frame { rect: data, o, k: 1.0, pixels: PixelGrid::POINTS };
-    let galley = painter.layout_no_wrap(Absence::NotRecording.word().to_owned(), theme.tick_font(), theme.colors.ink3);
+    let galley = painter.layout_no_wrap(word.to_owned(), theme.tick_font(), theme.colors.ink3);
     let size = galley.size();
     for m in marks {
         let r = f.rect(m.along.0, m.along.1, 0.0, f.thick());

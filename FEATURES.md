@@ -1557,6 +1557,16 @@ checked against the code on 3 Dec 2026.
     `a_stopped_run_is_not_recording_up_to_the_projects_end`, `a_track_stopped_inside_a_live_run_is_not_recording_from_its_stop`,
     `a_live_run_is_never_marked_not_recording`, `a_live_track_without_a_put_is_never_marked_not_recording`,
     `a_moving_now_lays_nothing_out_again`); gallery `page_project_colours`, `page_distribution_of_a_field`.
+- ✅ **TL-363 not-computed-band**
+  - A lane computed over a span of its input alone (`Timeline::set_computed_over`) marks the rest of the project as
+    TL-277 marks what was not recorded, with the word "not computed". A computed lane that names no span marks nothing.
+  - The card there says which span the lane covers, in the host's words, and carries the host's entries flagged
+    `LaneAction::on_empty` as buttons: one that cannot be used is disabled with its reason. The pointer can reach that
+    card, which stays while the pointer is on it.
+  - Where: `eventfull_view/src/{absence,unrecorded}.rs`, `no_data` (`NoDataCard::not_computed`);
+    `eventfull_timeline/src/widget/{unrecorded,no_data,hover}.rs`.
+  - Tested: view `tests/it/unrecorded.rs`; timeline `tests/ui/no_data.rs`
+    `a_lane_over_a_span_is_not_computed_outside_it`; the gallery's Item tooltips page.
 - ✅ **TL-337 one-word-per-absence**
   - `absence::Absence` names each reason a lane shows no data, one word a case: "not recording", "no events", "no data
     yet", and a hole's: "missing", "incomplete", "damaged", "pruned", "gap", "dropped". Marks, heads and lanes take it from there.

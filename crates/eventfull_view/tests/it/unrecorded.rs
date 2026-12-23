@@ -2,6 +2,7 @@
 //! stopped one, never past the start of a run being written.
 
 use eventfull_time::{Tick, TickSpan};
+use eventfull_view::absence::Absence;
 use eventfull_view::unrecorded::{Recorded, UnrecordedMark, spans, up_to};
 
 fn span(a: i64, b: i64) -> TickSpan {
@@ -59,7 +60,11 @@ fn a_stretch_on_another_clock_moves_with_it_and_keeps_its_open_ends() {
 
 #[test]
 fn marks_end_at_now_and_none_start_past_it() {
-    let mark = |a: i64, b: i64| UnrecordedMark { along: (a as f64, b as f64), span: span(a, b) };
+    let mark = |a: i64, b: i64| UnrecordedMark {
+        along: (a as f64, b as f64),
+        span: span(a, b),
+        absence: Absence::NotRecording,
+    };
     let marks = [mark(0, 10), mark(20, i64::MAX), mark(60, 70)];
     let held: Vec<UnrecordedMark> = up_to(&marks, Some((Tick(50), 50.0))).collect();
     assert_eq!(held, [mark(0, 10), mark(20, 50)], "the open mark ends at now, the one past now is gone");
