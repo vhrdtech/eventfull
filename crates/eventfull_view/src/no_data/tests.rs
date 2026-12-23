@@ -45,7 +45,7 @@ fn hole(why: HoleWhy, span: TickSpan, joined: u32) -> HoleMark {
 
 /// The card's rows, name, value and unit.
 fn rows<'c>(c: &'c NoDataCard<'_>) -> Vec<(&'c str, &'c str, &'c str)> {
-    c.rows.iter().map(|r| (r.name, r.value.as_str(), r.unit)).collect()
+    c.rows.iter().map(|r| (r.name, r.value.as_str(), r.unit.as_str())).collect()
 }
 
 /// TL-325: outside the project a card gives the distance to its start or end; past a live edge it says when data comes,
