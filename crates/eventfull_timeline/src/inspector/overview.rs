@@ -31,10 +31,6 @@ impl InspectorSection for OverviewSection {
         Section::Overview
     }
 
-    fn fact(&self, cx: &SectionCx<'_>) -> Option<String> {
-        Some(cx.info.ready()?.overview.fact(Section::Overview).to_owned())
-    }
-
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
         let (wide, _) = picture_px(ui.available_width());
         let info = match cx.info {

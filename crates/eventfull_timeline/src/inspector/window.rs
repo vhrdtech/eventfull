@@ -23,7 +23,7 @@ use crate::cut;
 use crate::head::{HeadState, ICON_PX, LIGHT_PX};
 use crate::theme::{FAMILY_MONO_BOLD, Theme};
 use crate::widget::head::shape_icon;
-use crate::widget::info_read::InfoReader;
+use crate::widget::info_read::{Again, InfoReader};
 
 /// A window's size when it opens, in points.
 const SIZE_PX: Vec2 = vec2(1180.0, 760.0);
@@ -81,7 +81,7 @@ pub(super) struct Window {
     sections: [Box<dyn InspectorSection>; 6],
     /// The definitions of the run shown, read again when the run changes or, while it is written, the catalogue.
     described: Reader<(RunId, Option<u64>), Arc<Described>>,
-    /// The track in short, for the Overview page and for what the rail says of Storage.
+    /// The track in short, for the Overview page and the rail: read as the window opens, whatever section is open.
     info: InfoReader,
     /// The run [Self::described] is read for.
     described_of: Option<RunId>,
@@ -107,16 +107,15 @@ impl Window {
         }
     }
 
-    /// Whether it waits for a read: of the definitions, of the section open, or of the count it shows.
+    /// Whether it waits for a read: of the definitions, of the track in short, of the section open, or of the count it shows.
     pub(super) fn is_reading(&self) -> bool {
-        let reads =
-            self.asked || self.described.is_reading() || (self.tells_info() && self.info.is_reading()) || self.tally.borrow().is_reading();
+        let reads = self.asked || self.described.is_reading() || self.info.is_reading() || self.tally.borrow().is_reading();
         reads || self.sections.iter().any(|s| s.section() == self.on && s.is_reading())
     }
 
-    /// Whether the section open tells of the track in short, on its page or in its line of the rail.
+    /// Whether the page open tells what the rail says too, so the rail has to keep up with the store as the page does.
     fn tells_info(&self) -> bool {
-        matches!(self.on, Section::Overview | Section::Storage)
+        matches!(self.on, Section::Overview | Section::Storage | Section::Time)
     }
 
     /// Opens `section` and brings the window to the front.
@@ -197,11 +196,14 @@ impl Window {
         let store = Arc::clone(shown.store);
         self.described
             .get(ui.ctx(), (run, written), move || store.described(run).map_err(|e| e.to_string()));
-        if self.tells_info() {
-            // of one size for both sections, or the way from one to the other would read it again
-            let room = all.width() - RAIL_PX - 2.0 * PAGE_PAD_PX;
-            self.info.get(ui.ctx(), self.lane, &shown.from, super::overview::picture_px(room));
-        }
+        // of one size for all sections, or the way from one to the other would read it again
+        let room = all.width() - RAIL_PX - 2.0 * PAGE_PAD_PX;
+        let again = if self.tells_info() || facts.live {
+            Again::Changes
+        } else {
+            Again::Catalogue
+        };
+        self.info.get(ui.ctx(), (self.lane, again), &shown.from, super::overview::picture_px(room));
         let cx = SectionCx {
             theme,
             store: shown.store,

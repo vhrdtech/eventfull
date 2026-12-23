@@ -105,22 +105,6 @@ impl Subject {
         }
     }
 
-    /// What the track holds in a word or two, "6 fields", "12 000 samples"; None before the count knows how much.
-    pub fn fact(&self, report: &Report) -> Option<String> {
-        let held = report.progress.held;
-        let (n, one) = match &self.kind {
-            Kind::Events(fields) => (fields.count()? as u64, "field"),
-            Kind::Series(_) if held > 0 => (held, "sample"),
-            Kind::Grid(cells) if held > 0 => (held.saturating_mul(cells.per_step()), "cell"),
-            Kind::Series(_) | Kind::Grid(_) => return None,
-        };
-        Some(match n {
-            0 => format!("no {one}s"),
-            1 => format!("1 {one}"),
-            n => format!("{} {one}s", group_digits(n)),
-        })
-    }
-
     fn progress(&self, report: &Report) -> ProgressShown {
         let (passed, held) = (report.progress.passed, report.progress.held);
         let of = match self.kind {

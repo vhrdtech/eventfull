@@ -207,7 +207,6 @@ fn a_count_no_section_asks_for_stops_and_a_whole_one_is_kept() {
     tally.frame_end();
     tally.frame_end();
     assert!(tally.count.is_some(), "its figures are there when a section asks again");
-    assert!(tally.fact(of.0).is_some_and(|fact| fact.contains('3')), "{:?}", tally.fact(of.0));
 }
 
 #[test]

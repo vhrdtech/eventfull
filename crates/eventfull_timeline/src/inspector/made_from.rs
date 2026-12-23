@@ -67,10 +67,6 @@ impl InspectorSection for MadeFromSection {
         Section::MadeFrom
     }
 
-    fn fact(&self, _cx: &SectionCx<'_>) -> Option<String> {
-        self.read.reading().ready().map(|made| made.fact())
-    }
-
     fn is_reading(&self) -> bool {
         self.read.is_reading()
     }
