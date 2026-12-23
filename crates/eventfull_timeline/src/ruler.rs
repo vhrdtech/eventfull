@@ -516,9 +516,14 @@ impl HeadPlan {
 /// ending its decimals are dropped, the value unchanged ("12:03:14.000 000" reads "12:03:14"), unless the labels show
 /// only such decimals: then all of the first one's stay with the unit of the last ("12:03:14.750 094 500 ns").
 pub fn head_time(ruler: &RulerLayout) -> String {
-    if let Some(unit) = ruler.wall_unit {
-        return format!("{}{THIN_SPACE}{unit}", ruler.prefix_full);
+    match ruler.wall_unit {
+        Some(unit) => format!("{}{THIN_SPACE}{unit}", ruler.prefix_full),
+        None => short_time(ruler),
     }
+}
+
+/// [head_time] without a unit, the zeros ending its decimals dropped.
+fn short_time(ruler: &RulerLayout) -> String {
     let t = if ruler.prefix_full.is_empty() {
         &ruler.prefix
     } else {
@@ -763,34 +768,33 @@ fn head_cell(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, 
     // the switch at the foot takes the hover there: no text reaches under it
     let switch_top = head.bottom() - plan.switch_up();
     let foot = if at_foot { switch_top - 1.0 } else { head.bottom() };
-    let time = head_time(ruler);
-    // a head too short for the unit's line keeps the time without it
-    let short =
-        |t: &String| y - text_size(painter, "0", theme.label_bold_font()).y / 2.0 + time_galley(painter, theme, t, room).size().y > foot;
-    let time = match ruler.wall_unit {
-        Some(_) if !at_foot && short(&time) => ruler.prefix_full.clone(),
-        _ => time,
-    };
-    if !time.is_empty() {
-        // the first wall label's time in full, never cut: smaller, then wrapped, where the cell is narrow; dropped only
-        // where it would reach the switch, as the wall labels name the date and time themselves
-        let galley = time_galley(painter, theme, &time, room);
+    // the first wall label's time in full, never cut: smaller, then wrapped, where the cell is narrow
+    let place = |time: &String| {
+        let galley = time_galley(painter, theme, time, room);
         let line = text_size(painter, "0", theme.label_bold_font()).y;
         let at = pos2(left, y - line / 2.0);
         if at.y + galley.size().y <= foot {
-            painter.galley(at, galley, c.ink);
-        } else if at_foot {
-            // a short head: beside the switch at its foot, centred on it where it fits, else up to the name's line
-            let beside = room - plan.switch.x - SWITCH_GAP_PX;
-            let galley = time_galley(painter, theme, &time, beside);
-            let h = galley.size().y;
-            let top = (switch_top + (plan.switch.y - h) / 2.0).min(head.bottom() - h);
-            // more rows than its own breaks: a part is wider than the room and would break inside a number
-            let whole = galley.rows.len() == galley.text().lines().count();
-            if whole && galley.size().x <= beside && top >= rect.bottom() - NAME_OVERLAP_PX {
-                painter.galley(pos2(left + plan.switch.x + SWITCH_GAP_PX, top), galley, c.ink);
-            }
+            return Some((at, galley));
         }
+        if !at_foot {
+            return None;
+        }
+        // a short head: beside the switch at its foot, centred on it where it fits, else up to the name's line
+        let beside = room - plan.switch.x - SWITCH_GAP_PX;
+        let galley = time_galley(painter, theme, time, beside);
+        let h = galley.size().y;
+        let top = (switch_top + (plan.switch.y - h) / 2.0).min(head.bottom() - h);
+        // more rows than its own breaks: a part is wider than the room and would break inside a number
+        let whole = galley.rows.len() == galley.text().lines().count();
+        let fits = whole && galley.size().x <= beside && top >= rect.bottom() - NAME_OVERLAP_PX;
+        fits.then(|| (pos2(left + plan.switch.x + SWITCH_GAP_PX, top), galley))
+    };
+    // a head without room for the unit keeps the time without it, then without the zeros ending it; without room for that
+    // either it has none, as the wall labels name the date and time themselves
+    let bare = ruler.wall_unit.map(|_| [ruler.prefix_full.clone(), short_time(ruler)]);
+    let times = std::iter::once(head_time(ruler)).chain(bare.into_iter().flatten());
+    if let Some((at, galley)) = times.filter(|t| !t.is_empty()).find_map(|t| place(&t)) {
+        painter.galley(at, galley, c.ink);
     }
     let galley = offsets_line(ruler).into_iter().find_map(|line| {
         let galley = painter.layout_no_wrap(line, theme.ui_font(), c.ink3);

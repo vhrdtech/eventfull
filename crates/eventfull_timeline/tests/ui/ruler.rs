@@ -893,3 +893,42 @@ fn the_head_says_what_far_labels_leave_out() {
         }
     }
 }
+
+/// A head of time down too short for the time with its unit names the time without the zeros ending it (TL-332).
+#[test]
+fn a_short_head_keeps_its_time_without_the_unit() {
+    let theme = Theme::DARK;
+    let clock = utc();
+    let window = Window::new(
+        AxisAnchor::new(ClockKey(1), Tick(CURSOR + offset(8.750_5))),
+        FloatSecs::of(0.0),
+        FloatSecs::of(4e-6),
+    )
+    .expect("valid");
+    let o = Orientation::Vertical;
+    let texts = painted_texts(|ui| {
+        let axis = TimeAxis::new(&clock, window, Viewport::new(600.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+        let input = RulerInput {
+            style: RulerStyle::Compact,
+            clock: &clock,
+            cursor: None,
+            selection: None,
+            markers: &[],
+            data: NO_SPANS,
+            idle: NO_SPANS,
+            reference: OffsetReference::WindowStart,
+            played_from: None,
+            looping: false,
+            date: DateStyle::default(),
+            wall_zero: None,
+            extent: eventfull_view::HeldExtent::default(),
+        };
+        let width = ruler::tick_width(ui.painter(), &theme);
+        let mut layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &width));
+        (layout.prefix_full, layout.wall_unit) = ("00:00:19.998\u{2009}500\u{2009}000".to_owned(), Some("ns"));
+        let head = Rect::from_min_size(pos2(10.0, 10.0), vec2(ruler::thickness(&theme, RulerStyle::Compact, o), 64.0));
+        ruler::show_head(ui, ui.painter(), head, &theme, &layout, "host", &mut RulerStyle::Compact);
+    });
+    let texts: Vec<_> = texts.iter().map(|t| t.0.replace('\n', "")).collect();
+    assert!(texts.iter().any(|t| t == "00:00:19.998\u{2009}5"), "{texts:?}");
+}

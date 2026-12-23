@@ -37,8 +37,8 @@ const EDGE_MARK_MIN_PX: f64 = 3.0;
 
 /// Between the cursor's line and its values, in points.
 const CURSOR_TEXT_GAP_PX: f32 = 4.0;
-/// How far a value may pass its lane across and still count as fitting, in points: a rounding.
-const FIT_SLACK_PX: f32 = 0.5;
+/// How far a value may pass its lane across and still count as fitting, in points: the blank at its glyphs' sides.
+const FIT_SLACK_PX: f32 = 1.0;
 
 /// The room the cursor's values need after the cursor, in the tick font's sizes: with less they go before it.
 const CURSOR_AFTER_ROOM_EM: f32 = 12.0;
@@ -251,8 +251,9 @@ pub(crate) fn cursor_after(kept: &Kept, f: &Frame, theme: &Theme, along: f64) ->
 
 /// Beside the cursor's line (the surface provider's), at the top of each lane, its channels' values in their colours,
 /// one under the other, on the side [cursor_after] keeps, each added to `taken`. Without data there is no value to
-/// write, and the lane's own mark says why. A value that does not fit across its lane is left out, never cut. A held sample (TRK-2) has its dots ringed where the lane
-/// draws dots, and its age faintly under the values where it fits in the lane.
+/// write, and the lane's own mark says why. A value that does not fit across its lane is left out, never cut. A held
+/// sample (TRK-2) has its dots ringed where the lane draws dots, and its age faintly under the values where it fits in
+/// the lane.
 fn cursor_value(
     painter: &Painter,
     f: &Frame,
@@ -272,30 +273,27 @@ fn cursor_value(
     let below = f32::from(layer.lines_from) * line;
     for l in &drawn.lanes {
         let thick = (l.across1 - l.across0) as f32;
-        // a lane as thin as its text, a row of bits, holds it in its middle
-        let inset = match f.o {
-            Orientation::Horizontal => PILL_INSET_PX.min((thick - line).max(0.0) / 2.0),
-            Orientation::Vertical => PILL_INSET_PX,
-        };
+        // a lane as thin as its text, a row of bits or a narrow column, holds it in its middle
+        let inset_of = |reach: f32| PILL_INSET_PX.min((thick - reach).max(0.0) / 2.0);
         // one value under the other on screen: across a horizontal lane, along a vertical one
         let (mut across, mut down) = match f.o {
-            Orientation::Horizontal => (l.across0 as f32 + inset + below, 0.0_f32),
-            Orientation::Vertical => (l.across0 as f32 + inset, if after { below } else { -below }),
+            Orientation::Horizontal => (l.across0 as f32 + inset_of(line) + below, 0.0_f32),
+            Orientation::Vertical => (l.across0 as f32, if after { below } else { -below }),
         };
         for ch in l.channels.clone() {
             let Some(text) = drawn.texts.nth(c.texts, ch) else { continue };
             let colour = layer_colour(theme, layer, ch, &drawn.axes);
             let g = painter.layout_no_wrap(text.to_owned(), theme.tick_font(), colour);
             let size = g.size();
-            let reach = match f.o {
-                Orientation::Horizontal => size.y,
-                Orientation::Vertical => size.x,
+            let (start, reach) = match f.o {
+                Orientation::Horizontal => (across, size.y),
+                Orientation::Vertical => (across + inset_of(size.x), size.x),
             };
-            if across + reach > l.across1 as f32 + FIT_SLACK_PX {
+            if start + reach > l.across1 as f32 + FIT_SLACK_PX {
                 continue;
             }
             let gap = f64::from(CURSOR_TEXT_GAP_PX);
-            let at = f.pt(if after { c.along + gap } else { c.along - gap }, across) + vec2(0.0, down);
+            let at = f.pt(if after { c.along + gap } else { c.along - gap }, start) + vec2(0.0, down);
             // after the line along the axis, or before it
             let top_left = match (f.o, after) {
                 (_, true) => at,
@@ -336,8 +334,8 @@ fn held_rings(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, (
     }
 }
 
-/// A held sample's `age`, faint, under lane `l`'s values beside the cursor at `along`, `across` and `down` from its
-/// start; left out where it would pass the lane's far edge.
+/// A held sample's `age`, faint, under lane `l`'s values beside the cursor at `along`, `across` and `down` where the
+/// next value would start; left out where it would pass the lane's far edge.
 fn held_age(
     painter: &Painter,
     f: &Frame,
@@ -355,7 +353,11 @@ fn held_age(
         return;
     }
     let gap = f64::from(CURSOR_TEXT_GAP_PX);
-    let at = f.pt(if after { along + gap } else { along - gap }, across) + vec2(0.0, down);
+    let start = match f.o {
+        Orientation::Horizontal => across,
+        Orientation::Vertical => across + PILL_INSET_PX,
+    };
+    let at = f.pt(if after { along + gap } else { along - gap }, start) + vec2(0.0, down);
     let top_left = match (f.o, after) {
         (_, true) => at,
         (Orientation::Horizontal, false) => at - vec2(size.x, 0.0),
