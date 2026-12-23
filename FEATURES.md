@@ -1561,6 +1561,8 @@ checked against the code on 3 Dec 2026.
   - Far from the cursor the offset labels count from whole periods (1 ms, 1 s, ... that hold 100 steps); the head says
     that shared part once, "offset from cursor +8.750 s". Label and shared part add up to the exact offset.
   - A step's shared part changes once a period, never back; the labelled step holds past the first one.
+  - The compact style writes offsets of minutes short, "+1:05", so every label of a row keeps its offset.
+  - A selection's length keeps three decimals of a second up to an hour: "1 min 03.450 s".
   - The head's time ends in the unit of the wall labels' last digits where they hold no decimal point.
   - Where: `eventfull_view/src/ruler/offsets.rs`, `RulerLayout::{offset_shared, wall_unit}`; `eventfull_timeline/src/ruler.rs`
     (`offsets_line`, `head_time`).

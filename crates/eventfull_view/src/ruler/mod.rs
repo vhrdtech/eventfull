@@ -1006,7 +1006,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let (wall_lv, off_lv) = (levels(&wall_ladder, axis.s_per_px()), levels(&off_ladder, axis.s_per_px()));
 
     let Anchors { cursor, reference, ref_at, reference_along, sel } = anchors(axis, input);
-    let offsets = Offsets::new(g, ref_at, &runs);
+    let offsets = Offsets::new(g, ref_at, &runs, input.style);
 
     let dmy = calendar && input.date == DateStyle::DayMonthYear;
     let full = move |t: Instant| {

@@ -89,7 +89,7 @@ pub(super) fn span_landmark(lm: &Lm, s: Sel, pad: f64, taken: &mut Slots, out: &
     false
 }
 
-/// The selection's extent, to three decimals, and rate texts. Their unit and decimals stay while an end is dragged; the
+/// The selection's extent, to three decimals under an hour, and rate texts. Their unit and decimals stay while an end is dragged; the
 /// spaces that keep their width are left out, as the text stands midway between two ends that move.
 fn extent(s: Sel) -> Option<(String, Option<String>)> {
     let units = s.units?;

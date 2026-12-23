@@ -1562,6 +1562,10 @@ fn parse_offset(text: &str) -> i128 {
     if bare == "0" {
         return 0;
     }
+    if let Some((m, s)) = bare.split_once(':') {
+        assert_eq!(s.len(), 2, "{text:?}: whole seconds");
+        return sign * (m.parse::<i128>().expect("minutes") * 60 + s.parse::<i128>().expect("seconds")) * 1_000_000_000;
+    }
     let parts: Vec<&str> = bare.split_whitespace().collect();
     assert!(!parts.is_empty() && parts.len().is_multiple_of(2), "{text:?}: numbers with units");
     let ns = |pair: &[&str]| -> i128 {
@@ -1649,6 +1653,36 @@ fn offset_labels_differ_and_are_exact_at_any_distance() {
         }
     }
     assert!(steps.contains(&1) && steps.contains(&i128::from(DAY)), "steps from 1 ns to days: {steps:?}");
+}
+
+/// The compact style writes minutes short, so an offset stands under every wall label of a row of half minutes; the
+/// others, with a row of their own, spell them out (TL-332).
+#[test]
+fn compact_offsets_write_minutes_short() {
+    let c = utc();
+    let of = |style| {
+        let l = ruler::layout(
+            &axis(0, 300.0, 700.0),
+            &input(&c, style, Some(Tick(BASE)), None, &[]),
+            &fit(Orientation::Horizontal),
+        );
+        offsets_read(&l)
+    };
+    let compact = of(RulerStyle::Compact);
+    let texts: Vec<&str> = compact.iter().map(|(_, l)| l.text.as_str()).collect();
+    assert!(texts.contains(&"+1:30") && texts.contains(&"\u{2212}1:30") && texts.contains(&"+30 s"), "{texts:?}");
+    assert!(of(RulerStyle::Instrument).iter().all(|(_, l)| !l.text.contains(':')));
+}
+
+/// A selection of a minute and more keeps the fraction it has under one, while an end is dragged over the minute too.
+#[test]
+fn a_selection_over_a_minute_keeps_its_fraction() {
+    let c = utc();
+    let sel = span(BASE - 42_660_000_000, BASE + 20_790_000_000);
+    let inp = input(&c, RulerStyle::Instrument, Some(Tick(BASE)), Some(sel), &[]);
+    let l = ruler::layout(&axis(0, 540.0, 2000.0), &inp, &fit(Orientation::Horizontal));
+    let texts: Vec<&str> = l.landmarks.iter().map(|m| m.text.as_str()).collect();
+    assert!(texts.iter().any(|t| said(t) == "Δ 1 min 03.450 s"), "{texts:?}");
 }
 
 /// Near the cursor the head shows no shared part and the labels read as offsets by themselves (TL-332).

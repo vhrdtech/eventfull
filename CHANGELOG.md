@@ -21,6 +21,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).
 - Offset labels far from the cursor differ and are exact; the head says the part they share (TL-332).
 - The ruler's head names the unit of the wall labels' last digits: "12:03:14.750 094 500 ns" (TL-332).
+- A selection's length on the ruler keeps its fraction above a minute: "1 min 03.450 s" (TL-332).
+- The compact ruler writes offsets of minutes as "+1:05", so none is left out (TL-332).
 
 ## [0.130.0] - 2026-12-23
 

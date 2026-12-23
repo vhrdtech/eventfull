@@ -4,11 +4,10 @@
 //! the whole periods up to the window's far end, so it changes once a period as the window pans and is none near the
 //! reference. A label is under a period, or before it by less than the window: exact in two decimals.
 
-use super::{APPROX, Grid, Instant, Run, Rung, duration_of};
+use super::{APPROX, Grid, Instant, RulerStyle, Run, Rung, duration_of};
 use crate::exact::pow10;
 
 /// The fewest steps a period holds.
-// spirit-level: allow(C0033) exact arithmetic on i128 units of the grid: exact_units stores no i128
 const PERIOD_STEPS: i128 = 100;
 /// The decimal exponents of the periods below a second, finest first.
 const PERIODS_SUB: [u32; 5] = [15, 12, 9, 6, 3];
@@ -23,14 +22,16 @@ pub(super) struct Offsets<'a> {
     ref_at: Instant,
     /// The first and last offset in view.
     ends: (i128, i128),
+    /// Minutes are written short, "+1:05": every tick of the compact style wants its label.
+    short_minutes: bool,
 }
 
 impl<'a> Offsets<'a> {
     /// The offsets from `ref_at` over `runs`; None without a run, or past `i128`.
-    pub(super) fn new(g: &'a Grid, ref_at: Instant, runs: &[Run]) -> Option<Self> {
+    pub(super) fn new(g: &'a Grid, ref_at: Instant, runs: &[Run], style: RulerStyle) -> Option<Self> {
         let at = |t: Instant| g.units(g.sub(t, ref_at));
         let ends = (at(runs.first()?.lo)?, at(runs.last()?.hi)?);
-        Some(Self { g, ref_at, ends })
+        Some(Self { g, ref_at, ends, short_minutes: style == RulerStyle::Compact })
     }
 
     /// The period of `rung` in units, and the decimals of a second it is written with; None for steps of an hour and
@@ -90,11 +91,20 @@ impl<'a> Offsets<'a> {
 
     /// The label of `t`, a step of `rung`: [Self::past], with every decimal where two are too few.
     pub(super) fn label(&self, t: Instant, rung: Rung) -> Option<String> {
-        let text = self.past(t, Some(rung))?;
-        if !text.starts_with(APPROX) {
-            return Some(text);
+        let units = self.g.units(self.g.sub(t, self.ref_at))? - self.shared(rung);
+        if units == 0 {
+            return self.past(t, Some(rung));
         }
-        Some(self.exact(self.g.units(self.g.sub(t, self.ref_at))? - self.shared(rung)))
+        Some(self.step_text(units, rung))
+    }
+
+    /// `units`, a whole number of steps of `rung`, as its label writes it.
+    fn step_text(&self, units: i128, rung: Rung) -> String {
+        let per_s = self.g.per_s();
+        if self.short_minutes && rung.step_units(self.g).is_some_and(|s| s % per_s == 0) && units % per_s == 0 {
+            return duration_of(units, per_s).distance().with_colon().to_string();
+        }
+        self.exact(units)
     }
 
     /// `units` in the short form where that is exact, else with every decimal.
@@ -113,7 +123,7 @@ impl<'a> Offsets<'a> {
     /// while the window pans until the labels grow by a digit, and for good past a shared part, so the labelled level
     /// does too.
     pub(super) fn longest(&self, rung: Rung) -> Option<String> {
-        let nine = |step: i128| self.exact(9 * step);
+        let nine = |step: i128| self.step_text(9 * step, rung);
         let Some(step) = rung.step_units(self.g) else { return None };
         let shared = self.shared(rung);
         let far = (self.ends.0 - shared).saturating_abs().max((self.ends.1 - shared).saturating_abs()) - step / 2;
@@ -135,8 +145,8 @@ impl<'a> Offsets<'a> {
             Some(p) if shared != 0 => p,
             _ => unit.map_or(limit, |u| u.min(limit)),
         };
-        let past = period.filter(|p| *p <= far).map(|p| self.exact(p + step));
-        [nine(step), self.exact((limit - 1) / step * step)]
+        let past = period.filter(|p| *p <= far).map(|p| self.step_text(p + step, rung));
+        [nine(step), self.step_text((limit - 1) / step * step, rung)]
             .into_iter()
             .chain(past)
             .max_by_key(|s| s.chars().count())
