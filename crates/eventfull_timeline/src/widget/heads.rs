@@ -118,7 +118,8 @@ impl LaneNote {
 
 /// A host's entries in the menu of a track's lane (TL-176), above the lane's own settings; empty: none.
 ///
-/// Called while the menu is open or a stale lane's light shows (TL-338), for an expected lane's track too, before
+/// Called while the menu is open, a stale lane's light shows (TL-338) or the pointer is over a part not computed
+/// (TL-363), for an expected lane's track too, before
 /// it is in the store.
 pub type LaneActions = Box<dyn Fn(LaneTrack) -> Vec<LaneAction> + Send>;
 
@@ -147,9 +148,12 @@ pub struct LaneAction {
     pub picture: Option<LanePicture>,
     /// It computes the lane's track again: a click on a stale lane's light does it too (TL-338).
     pub recompute: bool,
+    /// It shows on the card over the part of a lane its computation leaves out too (TL-363).
+    pub on_empty: bool,
 }
 
-/// A host's entry chosen in a lane's menu (TL-176), or by a click on its light (TL-338).
+/// A host's entry chosen in a lane's menu (TL-176), by a click on its light (TL-338), or on the card over the part not
+/// computed (TL-363).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneActionChosen {
     /// The lane's track.

@@ -1,9 +1,10 @@
 //! The stretch without data under the pointer (TL-325), worded as its lane words it ([Absence](eventfull_view::absence::Absence)):
-//! a hole, a band not recorded, a gap between a series' samples, or a stretch of an event lane where nothing happened.
+//! a hole, a band not recorded or not computed, a gap between a series' samples, or a stretch of an event lane where nothing happened.
 
 use eventfull_core::RunId;
 use eventfull_store::{Hole, HoleWhy, LaneTrack};
 use eventfull_time::{Clock, Rounding, Tick};
+use eventfull_view::absence::Absence;
 use eventfull_view::arrange::{Arrangement, Hit};
 use eventfull_view::events::EventLane;
 use eventfull_view::holes::{HoleMark, hole_at};
@@ -122,12 +123,22 @@ impl Timeline {
         self.hole_card(track, &mark)
     }
 
-    /// The card of the band `mark` no run recorded, its ticks on the view's `clock`.
+    /// The card of the band `mark` no run recorded, or that the track's computation leaves out (TL-363), its ticks on the view's `clock`.
     fn band_card(&self, track: LaneTrack, mark: &UnrecordedMark, clock: &Clock) -> NoDataHit {
-        // TODO(TL-325): a host's reason why the recording stopped goes in `why`
-        let unrecorded = Unrecorded { span: mark.span, why: None, before: None };
         // the end moves on while a run is written: the band is the one that starts here
         let stretch = (Some(mark.span.start()), None);
+        if mark.absence == Absence::NotComputed
+            && let Some(over) = self.computed.get(&track)
+        {
+            let entries = self.actions.as_ref().map(|of| of(track)).unwrap_or_default();
+            let hit = self.hit(track, NoDataCard::not_computed(&over.text), clock, stretch);
+            return NoDataHit {
+                entries: entries.into_iter().filter(|e| e.on_empty).collect(),
+                ..hit
+            };
+        }
+        // TODO(TL-325): a host's reason why the recording stopped goes in `why`
+        let unrecorded = Unrecorded { span: mark.span, why: None, before: None };
         self.hit(track, NoData::NotRecorded(unrecorded).card(clock, None), clock, stretch)
     }
 
@@ -170,6 +181,7 @@ impl Timeline {
             clock: clock.clone(),
             stretch,
             quiet: false,
+            entries: Vec::new(),
             colour: self.colours.get(&track).map(|h| h.colour),
         }
     }

@@ -120,6 +120,7 @@ pub use settings::{
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
 pub use sources::{BADGE_LABEL, ColourHook, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL};
 pub use transport::{Click, CursorMove};
+pub use unrecorded::ComputedOver;
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
 
 use crate::active::{Standing, TimelineId};
@@ -375,6 +376,8 @@ pub struct Timeline {
     lights: status::Lights,
     /// A lane's top layer shown as its hidden layer of this run instead, by host (TRK-23).
     instead: BTreeMap<LaneTrack, RunId>,
+    /// The spans the host says lanes are computed over alone (TL-363).
+    computed: BTreeMap<LaneTrack, ComputedOver>,
     /// A lane's hidden layer of this run shown as a lane of its own under it, by host (TRK-23).
     peek: BTreeMap<LaneTrack, RunId>,
     /// The pinned lanes [Self::apply_peek] last wrote into [Self::layers], so a dropped pin's row is taken out again.
@@ -470,6 +473,7 @@ impl Timeline {
             sources: sources::Sources::default(),
             lights: status::Lights::default(),
             instead: BTreeMap::new(),
+            computed: BTreeMap::new(),
             peek: BTreeMap::new(),
             peeked: BTreeSet::new(),
             now: None,
@@ -1446,7 +1450,7 @@ impl Timeline {
         let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
         let over = (over_view.as_ref(), over_zero.as_ref(), over_blank.as_ref());
         let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
-        self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, values));
+        let on_card = self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, values));
         let drawn = thing::Drawn {
             origin: rect.min,
             a: &a,
@@ -1468,7 +1472,7 @@ impl Timeline {
             edit,
             resized,
             view_resized,
-            lane_action: lane_action.or(again),
+            lane_action: lane_action.or(again).or(on_card),
             converted,
             opened,
             selection_action: menu.action,
@@ -1598,14 +1602,14 @@ impl Timeline {
 
     /// The card under the pointer (TL-182): a view lane's hit, else the hovered items once the layout read them, else
     /// a row's mark of zero past its range (TL-308) or a stretch without data (TL-325), else what a lane of `values` holds
-    /// there (TL-350).
+    /// there (TL-350). The host's entry chosen on it (TL-363).
     fn hover_card(
         &mut self,
         (area, lane, scroll): (&egui::Response, Option<(Rect, Orientation)>, f32),
         theme: &Theme,
         view: &ViewState,
         (point, (over_view, over_zero, over_blank), values): (FloatSecs, Over<'_>, Option<LanePointed>),
-    ) {
+    ) -> Option<LaneActionChosen> {
         let reached = self.pair.as_ref().and_then(|p| self.lane_rect(p.reaches?));
         let Self { id, shown, request, popup, pair, pinned, .. } = self;
         let pair_of = |lane, item| pair.as_ref().filter(|p| p.is_over(lane, item));
@@ -1660,7 +1664,7 @@ impl Timeline {
             (hover::Under::Pair(_), Some(to)) => lane.map(|(rect, o)| (rect.union(to), o)),
             _ => lane,
         };
-        popup.frame((area, id.key("hover-card")), scene, (lane, under));
+        popup.frame((area, id.key("hover-card")), scene, (lane, under))
     }
 
     fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
@@ -1929,6 +1933,8 @@ impl Timeline {
         r.font = (theme.label_font(), events::line_px(theme));
         r.instead.clear();
         r.instead.extend(self.instead.iter().map(|(&t, &run)| (t, run)));
+        r.computed.clear();
+        r.computed.extend(self.computed.iter().map(|(&t, over)| (t, over.span)));
         r.lanes.clear();
         r.folded.clear();
         r.folded.extend(

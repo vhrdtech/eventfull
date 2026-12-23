@@ -43,6 +43,7 @@ impl Request {
             waveforms: BTreeMap::new(),
             moved_px: 0.0,
             instead: Vec::new(),
+            computed: Vec::new(),
         }
     }
 }
