@@ -15,6 +15,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `reads_wire` in `eventfull_core`: whether a definition reads a value stored on a wire version (CORE-211).
+- `known_type` and `StoredAt` in `eventfull_field`: a type found in a known bundle, and the fields its file holds (CORE-211).
+
+### Changed
+
+- `Field::new` reads `eventfull_core` types of earlier builds by wire version; fields the file may lack are `Absent` (CORE-211).
 
 ## [0.129.1] - 2026-12-23
 

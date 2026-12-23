@@ -3,10 +3,13 @@
 //!
 //! - [FilterOwned]: the field's path and the range it passes in, part of a producer's settings.
 //! - [Field]: a field of one track's items by its path through structs and enum variants, their type decoded from the
-//!   bundle the run holds; [Reading] what an item holds there.
+//!   bundle the run holds, else from a known one that reads its wire version; [Reading] what an item holds there.
+//! - [known_type]: that second choice, for any reader of stored types; [StoredAt] tells the fields the file may lack.
 
 mod field;
 mod filter;
+mod known;
 
 pub use field::{Field, FieldError, Reading};
 pub use filter::{Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX, path_in_range};
+pub use known::{StoredAt, known_type};
