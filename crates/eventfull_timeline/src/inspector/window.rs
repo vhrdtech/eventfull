@@ -25,7 +25,7 @@ use crate::widget::head::shape_icon;
 /// A window's size when it opens, in points.
 const SIZE_PX: Vec2 = vec2(1180.0, 760.0);
 /// The least it can be made.
-const SIZE_MIN_PX: Vec2 = vec2(560.0, 320.0);
+const SIZE_MIN_PX: Vec2 = vec2(560.0, 360.0);
 /// Between a window inside egui's and the next one opened, across and down.
 const CASCADE_PX: f32 = 28.0;
 /// The head's height.
@@ -44,6 +44,10 @@ const RAIL_ROW_PX: f32 = 46.0;
 const RAIL_PAD_PX: f32 = 14.0;
 /// The bar at the open section's line.
 const RAIL_BAR_PX: f32 = 2.0;
+const _: () = assert!(
+    HEAD_PX + RAIL_TOP_PX + 6.0 * RAIL_ROW_PX <= SIZE_MIN_PX.y,
+    "every section stands in the rail of the least window"
+);
 /// Around a page.
 const PAGE_PAD_PX: f32 = 18.0;
 /// What the head and the rail show where nothing is known.

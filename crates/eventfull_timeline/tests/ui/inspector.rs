@@ -97,6 +97,22 @@ fn the_keyboard_walks_the_rail_and_closes() {
     assert_eq!(press(&mut h, Key::Escape), None);
 }
 
+/// On a screen too low for the window every section still stands in its rail.
+#[test]
+fn a_low_window_shows_every_section() {
+    let sample = SampleStore::short(1).expect("samples");
+    let track = sample.tracks[0];
+    let mut h = harness_sized(state_of(sample), TimelineOptions::default(), [900.0, 380.0]);
+    settle(&mut h, 8);
+    inspect(&mut h, track, Section::Type);
+    let window = rect(h.state(), track).expect("open");
+    for s in Section::ALL {
+        let mut lines = h.query_all_by_label_contains(&format!("{}: ", s.name()));
+        let line = lines.find(|n| (n.rect().left() - window.left()).abs() < 1.0).expect("a line of the rail");
+        assert!(line.rect().bottom() <= window.bottom(), "{} is cut", s.name());
+    }
+}
+
 /// Show in lanes scrolls the lanes to the window's track.
 #[test]
 fn show_in_lanes_scrolls_to_the_track() {
