@@ -30,7 +30,7 @@ use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 
 use super::list::{HoverAsk, LaneBody};
 use super::{Timeline, layers};
-use crate::card::{self, Card};
+use crate::card::{self, Card, items_text};
 use crate::cut::fit;
 use crate::theme::Theme;
 use crate::window;
@@ -188,7 +188,7 @@ impl Pin {
     fn title(&self) -> (String, Mark) {
         match self.items.first() {
             Some(it) if self.lone() => card::title(&self.tooltip, it.ordinal),
-            _ => (format!("{} items", self.count), Mark::None),
+            _ => (items_text(self.count), Mark::None),
         }
     }
 
@@ -1026,13 +1026,19 @@ mod tests {
             Some("4\u{2009}096\u{2009}000"),
             "as shown"
         );
+        let pin = pin(1, tooltip);
+        assert_eq!(pin.text(None), "config\nat\t0:00:03.400120\nrate\t4096000 Hz\noffset\t-12340.5e-9");
+    }
+
+    /// The card of `count` items at 3.4 s, the first alone read.
+    fn pin(count: u64, tooltip: Tooltip) -> Pin {
         let rate = Rate::new(exact_units::Magnitude::ratio(1_000_000, 1));
-        let pin = Pin {
+        Pin {
             number: 0,
             track: LaneTrack::from(TrackId(1)),
             run: None,
             clock: Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, rate, "t".to_owned()).expect("a clock"),
-            count: 1,
+            count,
             before: 0,
             items: vec![ItemTimes { ordinal: 0, start: 3_400_120, end: 3_400_120, flags: 0 }],
             shown: vec![None],
@@ -1044,8 +1050,15 @@ mod tests {
             rect: None,
             line: None,
             gone: None,
-        };
-        assert_eq!(pin.text(None), "config\nat\t0:00:03.400120\nrate\t4096000 Hz\noffset\t-12340.5e-9");
+        }
+    }
+
+    /// A group's card groups the digits of its count, and copies them plain.
+    #[test]
+    fn a_group_s_title_groups_its_digits() {
+        let pin = pin(12_345, Tooltip::default());
+        assert_eq!(pin.title().0, "12\u{2009}345 items");
+        assert!(pin.text(None).starts_with("12345 items\n"), "{:?}", pin.text(None));
     }
 
     /// Only a space inside a number goes: words, a unit after a thin space and a lone minus stay.

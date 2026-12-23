@@ -21,6 +21,7 @@ use eventfull_view::card::{
 };
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
+use eventfull_view::group_digits;
 use eventfull_view::no_data::{Lead, NoDataCard};
 use eventfull_view::status::StateKind;
 
@@ -154,6 +155,11 @@ struct Columns {
     mark: f32,
     /// The units of its numbers.
     unit: f32,
+}
+
+/// How many items a card is about, in words: "1 item", "12 345 items".
+pub(crate) fn items_text(n: u64) -> String {
+    format!("{} item{}", group_digits(n), if n == 1 { "" } else { "s" })
 }
 
 /// The width of `text` in `font`.
