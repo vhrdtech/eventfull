@@ -1,7 +1,7 @@
-//! The ruler's texts: wall times, offsets, durations and rates, fraction digits grouped by three (TL-47).
+//! The ruler's wall times, fraction digits grouped by three (TL-47); its lengths of time are `time_text`'s.
 //!
-//! Every value is exact: a time is an [Instant] on a [Grid], a duration `units / per_s` seconds. A text that had to
-//! round its value starts with [APPROX] ("~11 ms", "~42.6 Hz"); one without it is the value itself.
+//! Every value is exact: a time is an [Instant] on a [Grid]. A text that had to round its value starts with [APPROX];
+//! one without it is the value itself.
 
 use super::ladder::{DAY_S, Rung};
 use crate::exact::{Grid, Instant, civil_from_days, div_round, gcd, group3, pow10};
@@ -225,200 +225,12 @@ pub fn fmt_seconds(t: Instant, g: &Grid, digits: u32) -> String {
 }
 
 /// `a · m / b` rounded half up and whether it was exact, for `a >= 0`, `b > 0`, `m > 0`; `None` past `i128`.
-fn scaled_round(a: i128, b: i128, m: i128) -> Option<(i128, bool)> {
+pub(crate) fn scaled_round(a: i128, b: i128, m: i128) -> Option<(i128, bool)> {
     let g = gcd(m, b);
     let (m, b) = (m / g, b / g);
     let (q, r) = (a / b, a % b);
     let (lo, exact) = div_round(r.checked_mul(m)?, b);
     Some((q.checked_mul(m)?.checked_add(lo)?, exact))
-}
-
-/// Units of a duration, finest first: name and decimal exponent below a second.
-const DUR_UNITS: [(&str, u32); 6] = [("fs", 15), ("ps", 12), ("ns", 9), ("µs", 6), ("ms", 3), ("s", 0)];
-/// Seconds print in seconds below this many hundredths (120 s); longer ones in minutes.
-const SECONDS_HUNDREDTHS_MAX: i128 = 12_000;
-/// Minutes print below this many seconds (2 h); longer ones in hours.
-// spirit-level: allow(C0033) whole seconds of the exact i128 time a text writes: exact_units stores no i128
-const MINUTES_S_MAX: i128 = 7_200;
-/// Hours print below this many tenths of an hour (48 h); longer ones in days.
-const HOURS_TENTHS_MAX: i128 = 480;
-
-/// `r` hundredths with as many decimals as it needs, at most two.
-fn hundredths(r: i128) -> String {
-    match (r % 100, r % 10) {
-        (0, _) => format!("{}", r / 100),
-        (_, 0) => format!("{}.{}", r / 100, r % 100 / 10),
-        _ => format!("{}.{:02}", r / 100, r % 100),
-    }
-}
-
-/// `r` tenths with one decimal unless whole.
-fn tenths(r: i128) -> String {
-    if r % 10 == 0 {
-        format!("{}", r / 10)
-    } else {
-        format!("{}.{}", r / 10, r % 10)
-    }
-}
-
-/// The magnitude of a duration: the value rounded to the digits shown, then the unit; whether that was exact.
-fn magnitude(a: i128, per_s: i128) -> (String, bool) {
-    for (name, e) in DUR_UNITS {
-        let Some((r, exact)) = scaled_round(a, per_s, 100 * pow10(e)) else {
-            continue;
-        };
-        let max = if e == 0 { SECONDS_HUNDREDTHS_MAX } else { 100_000 };
-        if r < max {
-            return (format!("{} {name}", hundredths(r)), exact);
-        }
-    }
-    if let Some((s, exact)) = scaled_round(a, per_s, 1)
-        && s < MINUTES_S_MAX
-    {
-        let (m, sec) = (s / 60, s % 60);
-        let text = if sec == 0 {
-            format!("{m} min")
-        } else {
-            format!("{m}:{sec:02} min")
-        };
-        return (text, exact);
-    }
-    if let Some((r, exact)) = per_s.checked_mul(3600).and_then(|b| scaled_round(a, b, 10))
-        && r < HOURS_TENTHS_MAX
-    {
-        return (format!("{} h", tenths(r)), exact);
-    }
-    match per_s.checked_mul(DAY_S).and_then(|b| scaled_round(a, b, 10)) {
-        Some((r, exact)) => (format!("{} d", tenths(r)), exact),
-        None => (format!("{:.1} d", a as f64 / per_s as f64 / DAY_S as f64), false),
-    }
-}
-
-fn signed(units: i128, per_s: i128, plus: bool) -> String {
-    if units == 0 {
-        return if plus { "0".into() } else { "0 s".into() };
-    }
-    let (body, exact) = magnitude(units.checked_abs().unwrap_or(i128::MAX), per_s);
-    let mut out = String::new();
-    if !exact {
-        out.push(APPROX);
-    }
-    if units < 0 {
-        out.push(MINUS);
-    } else if plus {
-        out.push('+');
-    }
-    out.push_str(&body);
-    out
-}
-
-/// A duration of `units / per_s` seconds: "23.5 ms", "1.2 s", "3:20 min", "6 h", "2.5 d"; a minus when negative.
-///
-/// The value is rounded to the digits shown before the unit is picked, so 999 999 999 ns reads "~1 s", never
-/// "1000 ms".
-pub fn fmt_dur(units: i128, per_s: i128) -> String {
-    signed(units, per_s, false)
-}
-
-/// A signed offset of `units / per_s` seconds: "+20 ms", "−1.5 µs", "0".
-pub fn fmt_off(units: i128, per_s: i128) -> String {
-    signed(units, per_s, true)
-}
-
-/// Rate prefixes, by thousands.
-const HZ_UNITS: [&str; 5] = ["Hz", "kHz", "MHz", "GHz", "THz"];
-/// Significant digits of a rate.
-const HZ_DIGITS: u32 = 4;
-
-/// The rate of one event per `units / per_s` seconds (`units > 0`) to four significant digits, trailing zeros of an
-/// exact value left out: "~42.55 Hz", "4 kHz", "~250.6 kHz".
-pub fn fmt_hz(units: i128, per_s: i128) -> String {
-    let rough = || format!("{APPROX}{:.3e} Hz", per_s as f64 / units as f64);
-    let mut pick = None;
-    for (j, name) in HZ_UNITS.iter().enumerate() {
-        let Some(b) = units.checked_mul(pow10(3 * j as u32)) else { break };
-        let whole = per_s / b.max(1);
-        pick = Some((b, whole, *name));
-        if whole < 1000 {
-            break;
-        }
-    }
-    let Some((b, whole, name)) = pick else { return rough() };
-    let mut dec = HZ_DIGITS.saturating_sub(whole.max(1).ilog10() + 1);
-    let Some((mut r, exact)) = scaled_round(per_s, b, pow10(dec)) else {
-        return rough();
-    };
-    while exact && dec > 0 && r % 10 == 0 {
-        r /= 10;
-        dec -= 1;
-    }
-    let ten = pow10(dec);
-    let approx = if exact { "" } else { "~" };
-    match dec {
-        0 => format!("{approx}{r} {name}"),
-        _ => format!("{approx}{}.{:0w$} {name}", r / ten, r % ten, w = dec as usize),
-    }
-}
-
-/// Fraction digits a duration shows where its decimal does not terminate.
-const DUR_APPROX_DIGITS: u32 = 3;
-/// SI units of a duration in full: decimal exponents below a second.
-const DUR_EXPONENTS: [u32; 6] = [0, 3, 6, 9, 12, 15];
-
-/// A duration of `units / per_s` seconds in full.
-///
-/// Fraction digits in groups of three, as many as write it exactly ("3.990 µs", "23.500 ms", "30.517 578 125 µs");
-/// `DUR_APPROX_DIGITS` and [APPROX] where its decimal does not terminate ("~333.333 ms").
-///
-/// From 2 min on it reads as a clock: "m:ss min", "h:mm:ss h", "d d hh:mm:ss", with the same fraction.
-pub fn fmt_dur_exact(units: i128, per_s: i128) -> String {
-    if units == 0 {
-        return "0 s".into();
-    }
-    let a = units.checked_abs().unwrap_or(i128::MAX);
-    let sign = if units < 0 { MINUS.to_string() } else { String::new() };
-    let whole = a / per_s;
-    let exact_s = exact_digits(a % per_s, per_s);
-    let si = whole < SECONDS_HUNDREDTHS_MAX / 100;
-    // the largest unit in which the value is 1 or more, seconds at most
-    let e = if si {
-        DUR_EXPONENTS
-            .into_iter()
-            .find(|e| a.checked_mul(pow10(*e)).is_none_or(|x| x >= per_s))
-            .unwrap_or(15)
-    } else {
-        0
-    };
-    let d = exact_s.map_or(DUR_APPROX_DIGITS, |k| group3(k.saturating_sub(e)));
-    let Some((n, _)) = (e + d <= EXACT_DIGITS_MAX).then(|| scaled_round(a, per_s, pow10(e + d))).flatten() else {
-        return fmt_dur(units, per_s);
-    };
-    let lead = if exact_s.is_some() { "" } else { "~" };
-    let (int, frac) = (n / pow10(d), n % pow10(d));
-    let mut fr = String::new();
-    if d > 0 {
-        fr.push('.');
-        push_fraction(&mut fr, frac, d);
-    }
-    if si {
-        let name = DUR_UNITS.iter().find(|(_, x)| *x == e).map_or("s", |(n, _)| n);
-        return format!("{lead}{sign}{int}{fr} {name}");
-    }
-    let (m, sec) = (int / 60, int % 60);
-    if int < MINUTES_S_MAX {
-        return format!("{lead}{sign}{m}:{sec:02}{fr} min");
-    }
-    let (h, mi) = (m / 60, m % 60);
-    if h < HOURS_TENTHS_MAX / 10 {
-        return format!("{lead}{sign}{h}:{mi:02}:{sec:02}{fr} h");
-    }
-    format!("{lead}{sign}{} d {:02}:{mi:02}:{sec:02}{fr}", h / 24, h % 24)
-}
-
-/// A selection's extent in full, "Δ 23.500 ms", and its rate, "~42.55 Hz", for spans of a second and shorter.
-pub fn delta(units: i128, per_s: i128) -> (String, Option<String>) {
-    let rate = (units > 0 && units <= per_s).then(|| fmt_hz(units, per_s));
-    (format!("Δ {}", fmt_dur_exact(units, per_s)), rate)
 }
 
 /// The ruler's size (S30, an app setting: the user's, across projects), apart from the app's zoom: its text, combs
@@ -618,71 +430,9 @@ mod tests {
         );
     }
 
-    /// Unit edges: the value is rounded to the digits shown before the unit is picked, the sign in every branch.
     #[test]
-    fn durations_round_at_unit_edges() {
-        let cases: [(i128, &str); 16] = [
-            (0, "0 s"),
-            (10_999_999, "~11 ms"),
-            (999_999_999, "~1 s"),
-            (119_999_000_000, "~2 min"),
-            (1_999, "~2 µs"),
-            (1_500, "1.5 µs"),
-            (23_500_000, "23.5 ms"),
-            (999, "999 ns"),
-            (99_999, "~100 µs"),
-            (-200 * NS, "\u{2212}3:20 min"),
-            (21_600 * NS, "6 h"),
-            (-7_200 * NS, "\u{2212}2 h"),
-            (47 * 3600 * NS + 59 * 60 * NS, "~2 d"),
-            (48 * 3600 * NS, "2 d"),
-            (-90 * 3600 * NS, "~\u{2212}3.8 d"),
-            (34_700_000_000, "34.7 s"),
-        ];
-        for (units, text) in cases {
-            assert_eq!(fmt_dur(units, NS), text, "{units} ns");
-        }
-        assert_eq!(fmt_off(10_999_999, NS), "~+11 ms");
-        assert_eq!(fmt_off(-1_500, NS), "\u{2212}1.5 µs");
-        assert_eq!(fmt_off(0, NS), "0");
-        // femtoseconds on an attosecond grid
-        assert_eq!(fmt_dur(1_500, 1_000_000_000_000_000_000), "1.5 fs");
-    }
-
-    #[test]
-    fn rates() {
-        assert_eq!(fmt_hz(1, 10 * NS), "10 GHz");
-        assert_eq!(fmt_hz(23_500_000, NS), "~42.55 Hz");
-        assert_eq!(fmt_hz(1, 4_000), "4 kHz");
-        assert_eq!(fmt_hz(1, 1_000_000 * NS), "1000 THz");
-        assert_eq!(fmt_hz(3_990, NS), "~250.6 kHz");
-        assert_eq!(fmt_hz(8, 1_000), "125 Hz");
-        assert_eq!(fmt_hz(64, 1_000), "~15.63 Hz");
-        assert_eq!(delta(23_500_000, NS), ("Δ 23.500 ms".into(), Some("~42.55 Hz".into())));
-        assert_eq!(delta(2 * NS, NS).1, None);
-        assert_eq!(delta(NS, NS).1, Some("1 Hz".into()));
+    fn a_time_in_seconds_keeps_its_decimals() {
         assert_eq!(fmt_seconds(at(1_234_560_000_000), &ns(), 3), "1234.560 s");
-    }
-
-    /// O3: a selection's extent in full where it terminates, "~" with three fraction digits where it does not.
-    #[test]
-    fn exact_durations() {
-        let cases: [(i128, i128, &str); 11] = [
-            (3_990, NS, "3.990 µs"),
-            (3_990_123, NS, "3.990\u{2009}123 ms"),
-            (999, NS, "999 ns"),
-            (NS, NS, "1 s"),
-            (1, 32_768, "30.517\u{2009}578\u{2009}125 µs"),
-            (1, 3, "~333.333 ms"),
-            (-1_500, NS, "\u{2212}1.500 µs"),
-            (200 * NS + 1, NS, "3:20.000\u{2009}000\u{2009}001 min"),
-            (7_200 * NS, NS, "2:00:00 h"),
-            (49 * 3_600 * NS, NS, "2 d 01:00:00"),
-            (0, NS, "0 s"),
-        ];
-        for (units, per_s, text) in cases {
-            assert_eq!(fmt_dur_exact(units, per_s), text, "{units} / {per_s}");
-        }
     }
 
     #[test]

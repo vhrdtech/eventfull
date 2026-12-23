@@ -146,6 +146,23 @@ fn rows_stand_a_line_apart_and_errors_on_top() {
     assert!(l.text(err.text).contains("CRC error"), "{}", l.text(err.text));
 }
 
+/// A character of the lane's tick font across, in points.
+const TICK_CHAR_PX: f64 = 6.0;
+
+/// The longest usual Δ to the item before, rounded and signed, fits the room the row keeps for it (TL-201).
+#[test]
+fn a_delta_fits_its_column() {
+    for (delta_us, text) in [(434_666, "~+435 ms"), (1_054_321, "~+1.05 s"), (10_543, "~+10.5 ms")] {
+        let run = eventfull_samples::can::run(&[frame(0, 0x0C4, &[0x10], Fault::None), frame(delta_us, 0x0C4, &[0x10], Fault::None)]);
+        let run = run.expect("a run");
+        let a = axis(run.clock(), delta_us as f64 * 1e-6 - 0.001, 0.002, 400.0);
+        let l = lane(&run, &a, 300.0, (RowRule::Line, None));
+        let r = l.rows.iter().find(|r| r.ordinal == 1).expect("the second row");
+        assert_eq!(l.text(r.delta), text);
+        assert!(text.chars().count() as f64 * TICK_CHAR_PX <= packets::DELTA_PX, "{text} is too wide");
+    }
+}
+
 /// A row's parts drop as its column narrows: raw bytes below 520 points, fields below 240, Δ below 200, the length
 /// below 160; the id and message name stay.
 #[test]

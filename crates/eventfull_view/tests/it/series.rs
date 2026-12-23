@@ -1191,7 +1191,7 @@ fn the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end() {
     for readout in [CursorReadout::Held, CursorReadout::Interpolated, CursorReadout::Neighbours] {
         let (at, texts, held, age) = read(tick + 250_000_000, readout, Some(end));
         assert_eq!((at, &texts, held), (CursorSample::Past(index), &on_it, Some(index)), "{readout:?}: held");
-        assert_eq!(age.as_deref(), Some("250 ms ago"), "{readout:?}");
+        assert_eq!(age.as_deref().map(said).as_deref(), Some("250.0 ms ago"), "{readout:?}");
     }
     assert_eq!(read(end, CursorReadout::Held, Some(end)).0, CursorSample::Past(index), "up to the run's end");
     let none = vec![format!("{0}{0}{0}\u{2008}{0}\u{2013} A", "\u{2007}"); 3];
@@ -1204,6 +1204,11 @@ fn the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end() {
     assert_eq!((unknown.0, unknown.1), (CursorSample::NoData, none.clone()), "then no data");
     let gap = read(11_000_000_000, CursorReadout::Held, Some(end));
     assert_eq!((gap.0, gap.1), (CursorSample::NoData, none), "a restart's gap");
+}
+
+/// `text` without the spaces that keep its width.
+fn said(text: &str) -> String {
+    text.replace(['\u{2007}', '\u{2009}'], "")
 }
 
 /// The value at the cursor gives its sample's age only once the next sample is due: a live edge less than a period
@@ -1225,8 +1230,12 @@ fn the_age_shows_only_once_the_next_sample_is_due() {
     for k in [1, period / 2, period - 1] {
         assert_eq!(age(tick + k), None, "{k} ticks past a sample of period {period}");
     }
-    assert_eq!(age(tick + period).as_deref(), Some("21 \u{b5}s ago"), "the next sample due: late");
-    assert_eq!(age(tick + 10 * period).as_deref(), Some("208 \u{b5}s ago"), "ten periods");
+    assert_eq!(
+        age(tick + period).as_deref().map(said).as_deref(),
+        Some("20.8 \u{b5}s ago"),
+        "the next sample due: late"
+    );
+    assert_eq!(age(tick + 10 * period).as_deref().map(said).as_deref(), Some("208.3 \u{b5}s ago"), "ten periods");
 }
 
 /// On a sample's tick the cursor takes that sample, its value and its ring: a sample holds from its own tick on. One

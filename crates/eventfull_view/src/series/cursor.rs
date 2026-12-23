@@ -12,9 +12,10 @@ use exact_units::format::Held;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
-use super::lane_digits::{LaneDigits, alone_shown};
+use super::lane_digits::LaneDigits;
 use super::scale::{Digits, DigitsFrom, NumberWidth, ValueAxis};
 use super::{DisplayUnit, SeriesChains, SeriesTrack, read};
+use crate::time_text::{Fineness, HeldLength};
 use crate::{Text, TextList, Texts};
 
 /// Where the cursor falls among a track's samples.
@@ -249,11 +250,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         let name = fmt::from_fn(|f| names.get(c).map_or(Ok(()), |n| write!(f, "{n} ")));
         let read = |k: usize| values.get(k * channels + c).map(|v| v * scale.to_f64());
         if bits {
-            let bit = |v: f64| if v == 0.0 { "false" } else { "true" };
-            match (read(0), read(1)) {
-                (Some(a), Some(b)) => texts.list_fmt(format_args!("{name}{} \u{2026} {}", bit(a), bit(b))),
-                (a, _) => texts.list_fmt(format_args!("{name}{}", a.map_or("no data", bit))),
-            }
+            texts.list_fmt(format_args!("{name}{}", bits_shown(read(0), read(1))));
             continue;
         }
         let shown = match (read(0), read(1), readout) {
@@ -269,6 +266,15 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         }
     }
     Ok((texts.list_since(start), held))
+}
+
+/// A lane of bits' value at the cursor: the sample `a`, or `a` and `b` where the cursor lies between the two.
+fn bits_shown(a: Option<f64>, b: Option<f64>) -> impl fmt::Display {
+    let bit = |v: f64| if v == 0.0 { "false" } else { "true" };
+    fmt::from_fn(move |f| match (a, b) {
+        (Some(a), Some(b)) => write!(f, "{} \u{2026} {}", bit(a), bit(b)),
+        (a, _) => f.write_str(a.map_or("no data", bit)),
+    })
 }
 
 /// Each value of `track`'s sample held at tick `t`, read from its source's chain in `chains`, into `out` in the unit:
@@ -292,9 +298,11 @@ pub(crate) fn held_values<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     Ok(read::tick(&ls.stretch, ls.period, i).map(Tick).filter(|_| !out.is_empty()))
 }
 
-/// How long `age` ago was, to two digits: "12 ms ago", "4.2 s ago".
-pub(super) fn age_shown(age: FloatSecs) -> impl fmt::Display {
-    fmt::from_fn(move |f| write!(f, "{} ago", alone_shown(age.get(), AGE_DIGITS, "s")))
+/// How long `age` ago was: "12.0 ms ago", "4.2 s ago", its digits and unit in place as it grows. `held` is what the
+/// readout kept from its last age.
+pub(super) fn age_shown(held: &mut HeldLength, age: FloatSecs) -> impl fmt::Display + use<> {
+    let age = held.show(age, Fineness::Digits(AGE_DIGITS));
+    fmt::from_fn(move |f| write!(f, "{age} ago"))
 }
 
 /// Significant digits of a held sample's age.

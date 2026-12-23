@@ -710,7 +710,7 @@ fn the_width_button_lists_standard_widths_and_zooms_about_the_cursor() {
     h.state_mut().view.set_cursor(Some(Tick(1_000_000_000)));
     h.step();
     let button = h.get_by_label_contains(eventfull_timeline::window::WIDTH_LABEL);
-    assert!(button.accesskit_node().label().is_some_and(|l| l.contains("4 s")), "it shows the window's width");
+    assert!(button.accesskit_node().label().is_some_and(|l| l.contains("4.00 s")), "it shows the window's width");
     let before = cursor_place(&h);
     button.click();
     h.step();
@@ -730,7 +730,7 @@ fn the_width_button_lists_standard_widths_and_zooms_about_the_cursor() {
         h.get_by_label_contains(eventfull_timeline::window::WIDTH_LABEL)
             .accesskit_node()
             .label()
-            .is_some_and(|l| l.contains("10 ms")),
+            .is_some_and(|l| l.contains("10.00 ms")),
         "the button shows the new width"
     );
 }

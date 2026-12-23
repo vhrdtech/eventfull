@@ -1549,7 +1549,10 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             let age = FloatSecs::of((t.0 - tick) as f64 * den as f64 / per_s as f64);
             // the next sample is due a period on: until then the held one is no older than the track is fast
             let late = ls.and_then(|ls| ls.tick(index + 1)).is_some_and(|due| t.0 >= due);
-            let age = late.then(|| out.texts.push_fmt(format_args!("{}", cursor::age_shown(age))));
+            let age = late.then(|| {
+                let kept = if pointer { &mut steady.pointer_age } else { &mut steady.cursor_age };
+                out.texts.push_fmt(format_args!("{}", cursor::age_shown(kept, age)))
+            });
             HeldSample { index, tick: Tick(tick), along: along(tick), age }
         });
         Ok(Some(CursorValue { tick: shown, along: a, at: at.0, texts, held }))

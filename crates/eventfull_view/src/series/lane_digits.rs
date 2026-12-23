@@ -12,7 +12,7 @@ use exact_units::{Fraction, Magnitude, Prefix};
 
 use crate::digits::StackText;
 use crate::ruler::{MINUS, THIN_SPACE};
-use crate::time_text::{duration, long_time, seconds_per};
+use crate::time_text::{HeldLength, duration, long_time, seconds_per};
 
 use super::scale::{Digits, DigitsFrom, NumberWidth, Padding, Round, ValueRange};
 use super::units::{DisplayUnit, UnitTree};
@@ -20,9 +20,10 @@ use super::units::{DisplayUnit, UnitTree};
 /// A number written exactly, however many decimals that takes.
 const EXACT: Field = Field::still(Decimals::Places(30));
 
-/// How a lane writes its values: a number field of exact_units over the lane's range, one SI prefix for the whole lane
-/// and a fixed count of decimals (TL-45), each number as wide as the range's larger bound with a place for the sign
-/// (TL-157).
+/// How a lane writes its values: a number field of exact_units over the lane's range (TL-45).
+///
+/// The whole lane has one SI prefix and a fixed count of decimals, each number as wide as the range's larger bound with
+/// a place for the sign (TL-157).
 ///
 /// exact_units chooses the prefix and the decimals from the larger magnitude of the range's bounds, with the
 /// significant digits asked for there ([Digits]). A value read at the cursor then keeps its digits in place as it
@@ -315,16 +316,6 @@ fn decade(x: f64, digits: u8) -> Option<i32> {
     t.as_str().rsplit_once('e')?.1.parse().ok()
 }
 
-/// The one value `v` with `unit`, to `digits` significant digits, as wide as it needs; a time of a minute and more as a
-/// [duration].
-pub(crate) fn alone_shown<'u>(v: f64, digits: u8, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
-    let unit = unit.into();
-    fmt::from_fn(move |f| match long_time(v, unit.symbol()) {
-        Some(s) => write!(f, "{}", duration(s)),
-        None => write!(f, "{}", LaneDigits::of_value(v, digits, unit).value_shown(v, unit)),
-    })
-}
-
 /// `v` with `unit`, exactly, in the prefix given or the one it asks for.
 fn exact_shown(v: Value, prefix: Option<Prefix>, unit: DisplayUnit<'_>) -> impl fmt::Display + '_ {
     let t = unit.tree();
@@ -412,6 +403,10 @@ pub(super) struct Steady {
     pub(super) cursor: Vec<Held>,
     /// By channel, at the pointer.
     pub(super) pointer: Vec<Held>,
+    /// The age of the sample held at the cursor.
+    pub(super) cursor_age: HeldLength,
+    /// The age of the sample held at the pointer.
+    pub(super) pointer_age: HeldLength,
 }
 
 impl Steady {

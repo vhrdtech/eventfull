@@ -24,14 +24,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `Decoders` shows text or hex for a type without its bundle and of no or a newer wire (CORE-211).
 ### Changed
 
-- A lane's value at the cursor keeps its digits, sign and unit in place as it changes, at the default width too (TL-157).
+- A lane's value at the cursor keeps its digits, sign and unit in place at every width (TL-157).
 - The lane menu's "Width" offers spaces or zeros in the unused digits; the natural width is gone (TL-157).
-- A lane whose range goes to and fro over 1 000 keeps its prefix, up from 1 200 and down under 0.8 (TL-45).
+- A lane changes its prefix up from 1 200 and down under 0.8, not at 1 000 (TL-45).
 - A value lane without a value at the cursor shows a dash with its unit, no longer "no data" (TRK-2).
 - A heat map writes its axis in one prefix and its pointed coordinate and level at one width (TL-157).
 - Thousands are grouped by a thin space (U+2009) in counts and values alike (TL-45).
 - **Breaking:** `LaneDigits::plain`, `exponent`, `decimals` and `series::value_text` are gone: `value_shown` writes the number (TL-45).
 - exact_units with `format::Field`, taken by the lockfile.
+- The selection's Δ, its rate, the view's width and a held sample's age keep digits and unit in place (TL-201).
+- The readout bar's Δ has every decimal of its clock's tick, the ruler's three, the rate two (TL-201).
+- Durations from a minute up read "3 min 20 s", no longer "3:20 min" (TL-201).
+- **Breaking:** `ruler::{fmt_dur, fmt_dur_exact, fmt_off, fmt_hz, delta}` are gone: `time_text::duration_of` writes them (TL-201).
+- **Breaking:** `RulerInput::extent` takes what the view holds of its Δ: `ViewState::held_extent()` (TL-201).
 
 ## [0.129.1] - 2026-12-23
 

@@ -8,8 +8,9 @@ use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_l
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler, series};
 use eventfull_view::events::{CountScale, EventLaneInput, FlagTable, GroupGlyph};
-use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
+use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle};
 use eventfull_view::series::{Channels, SeriesLaneInput, ValueAxisState};
+use eventfull_view::time_text::duration_of;
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::drive::{Hour, Tapes, frame_labels, mode_labels};
@@ -119,13 +120,14 @@ fn paint_panel(
         looping: false,
         date: DateStyle::default(),
         wall_zero: None,
+        extent: eventfull_view::HeldExtent::default(),
     };
     let tick_w = ruler::tick_width(p, theme);
     let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(ORIENTATION, &tick_w));
     ruler::paint(p, rbody, theme, &rl);
     #[expect(clippy::cast_possible_truncation, reason = "a window of at most an hour in ns is far inside i128")]
     let span_ns = (panel.span.get() * 1e9).round() as i128;
-    ruler::paint_head(p, rhead, theme, &rl, &format!("{clock_name} · {}", fmt_dur(span_ns, 1_000_000_000)));
+    ruler::paint_head(p, rhead, theme, &rl, &format!("{clock_name} · {}", duration_of(span_ns, 1_000_000_000)));
     y += thick;
     for lane in panel.lanes {
         let (head, body) = cells(y, lane_px(*lane));

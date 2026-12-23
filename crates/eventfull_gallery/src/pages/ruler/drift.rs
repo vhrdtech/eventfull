@@ -7,7 +7,8 @@ use eventfull_time::{
 };
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
-use eventfull_view::ruler::{APPROX, ClockComb, fmt_dur_exact};
+use eventfull_view::ruler::{APPROX, ClockComb};
+use eventfull_view::time_text::duration_of;
 use exact_units::Magnitude;
 
 use super::BASE;
@@ -184,11 +185,11 @@ impl Drift {
     pub fn both(&self, span: TickSpan) -> Option<String> {
         let (a, ea) = self.device_at(span.start())?;
         let (b, eb) = self.device_at(span.end())?;
-        let host = fmt_dur_exact(i128::from(span.end().0) - i128::from(span.start().0), 1_000_000_000);
+        let host = duration_of(i128::from(span.end().0) - i128::from(span.start().0), 1_000_000_000).in_full();
         let lead = if ea && eb { "" } else { "~" };
         Some(format!(
             "host {host} · device {lead}{}",
-            fmt_dur_exact(i128::from(b) - i128::from(a), 1_000_000_000)
+            duration_of(i128::from(b) - i128::from(a), 1_000_000_000).in_full()
         ))
     }
 }
@@ -196,11 +197,7 @@ impl Drift {
 /// `units` ns with its sign, "~" ahead when the device's reading was rounded.
 fn signed(units: i128, exact: bool) -> String {
     let lead = if exact { String::new() } else { APPROX.to_string() };
-    match units {
-        0 => format!("{lead}0 s"),
-        u if u < 0 => format!("{lead}{}", fmt_dur_exact(u, 1_000_000_000)),
-        u => format!("{lead}+{}", fmt_dur_exact(u, 1_000_000_000)),
-    }
+    format!("{lead}{}", duration_of(units, 1_000_000_000).distance().in_full())
 }
 
 /// Paints the map strip over `body`: the rate deviation of each segment as a line about zero, a tick at each
