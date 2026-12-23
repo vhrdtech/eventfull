@@ -9,6 +9,7 @@
 //! - [Beam]: the light a phosphor screen keeps of a path (TL-329), its decay and its exposure, for a GPU to draw;
 //!   [XyLook] is a view's choice between lines and phosphor, saved in the layout as [XyDef].
 //! - [XyTube]: the real phosphors that light can have (TL-355), their colours, decay times and uses.
+//! - [XyScreen]: the ground the path is drawn on (TL-361), among them real tubes' faces with the beam off.
 //! - [XyGrid]: the grid under a path (TL-355), laid out by [GridLayout] for a frame's transform: lines or dots on round
 //!   values, a scope's graticule, rings and spokes, or a modulation's decision grid.
 //! - [runs_with]: the runs holding the same series, whose paths a view draws dimmed as ghosts.
@@ -21,6 +22,7 @@ mod grid;
 mod look;
 mod path;
 mod read;
+mod screen;
 mod transform;
 mod tube;
 
@@ -29,5 +31,6 @@ pub use grid::{GridAnchor, GridInput, GridLabel, GridLayout, GridLine, GridWeigh
 pub use look::{GRID_STRENGTH, PERSISTENCE_CHOICES, XyDef, XyDefOwned, XyGridLook, XyLook, XyStyle, persistence_text};
 pub use path::{ALONG_SAMPLES_MAX, Bounds, LEAF_SAMPLES, TRACE_STEP_MIN_PX, Trace, TraceView, XyPath, XyPathError};
 pub use read::{XyChannel, XyError, XyRead, XyReadOn, XyRuns, XyTracks, read_path, runs_with};
+pub use screen::XyScreen;
 pub use transform::{FIT_MARGIN, PX_PER_UNIT_MAX, PX_PER_UNIT_MIN, XyTransform, YAxis};
 pub use tube::{TubeLight, XyTube};

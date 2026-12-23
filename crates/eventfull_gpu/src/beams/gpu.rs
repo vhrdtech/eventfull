@@ -15,12 +15,15 @@ const BEAMS_WGSL: &str = include_str!("beams.wgsl");
 const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// Bytes of a segment: its ends and its light, six f32.
 const SEGMENT_BYTES: usize = 24;
-/// Bytes of a beam's uniform: five vec4.
-const BEAM_BYTES: u64 = 80;
+/// Bytes of a beam's uniform: six vec4.
+const BEAM_BYTES: u64 = 96;
 /// The spread of the halo, in points; it reaches [LIGHT_MARGIN_PX](eventfull_view::xy::LIGHT_MARGIN_PX).
 const HALO_SIGMA_PX: f32 = 4.0;
 /// The size of a halo texel, in points: half the halo's spread, so its bilinear steps do not show.
 const HALO_TEXEL_PX: f32 = 2.0;
+/// The spread of the light in the glass, in points, and the halo's texels under one of its own each way.
+const SPREAD_SIGMA_PX: f32 = 24.0;
+const SPREAD_STEP: u32 = 4;
 
 /// What a beam's texture was drawn for: another one draws it again whole.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,6 +43,7 @@ struct BeamState {
     rect: egui::Rect,
     light_unit: f32,
     gain: f32,
+    spread: f32,
     colours: [egui::Color32; 2],
     light: Option<Light>,
 }
@@ -50,14 +54,20 @@ struct Light {
     light: wgpu::TextureView,
     halo_x: wgpu::TextureView,
     halo: wgpu::TextureView,
+    spread_x: wgpu::TextureView,
+    spread: wgpu::TextureView,
     uniform: wgpu::Buffer,
     beam_group: wgpu::BindGroup,
-    /// The light alone as the blur's source, the first blur as the second's, and both to show.
-    sources: [wgpu::BindGroup; 3],
+    /// What each blur reads: the light, the halo's first pass, the halo, the spread's first pass.
+    sources: [wgpu::BindGroup; 4],
+    /// The light, its halo and its spread, to show.
+    shown: wgpu::BindGroup,
     buffer: GrowBuffer,
     drawn: Option<Drawn>,
     /// Bytes of [BeamState::bytes] in the texture.
     drawn_bytes: usize,
+    /// The spread is that of the light as it is.
+    spread_drawn: bool,
 }
 
 /// One paint callback's beam.
@@ -77,6 +87,7 @@ impl Slot {
             rect: egui::Rect::NOTHING,
             light_unit: 1.0,
             gain: 0.0,
+            spread: 0.0,
             colours: [egui::Color32::TRANSPARENT; 2],
             light: None,
         });
@@ -96,6 +107,7 @@ impl Slot {
         s.rect = frame.rect;
         s.light_unit = frame.beam.light_unit();
         s.gain = frame.beam.gain() * frame.exposure;
+        s.spread = frame.spread.clamp(0.0, 1.0);
         s.colours = [frame.colour, frame.hot];
     }
 }
@@ -119,6 +131,8 @@ pub(super) struct BeamsRenderer {
     segments: wgpu::RenderPipeline,
     halo_x: wgpu::RenderPipeline,
     halo_y: wgpu::RenderPipeline,
+    spread_x: wgpu::RenderPipeline,
+    spread_y: wgpu::RenderPipeline,
     show: wgpu::RenderPipeline,
 }
 
@@ -173,6 +187,7 @@ impl BeamsRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                texture(3),
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -241,6 +256,8 @@ impl BeamsRenderer {
             segments: pipeline(&segments, into_light(Some(wgpu::BlendState { color: add, alpha: add }))),
             halo_x: pipeline(&reads("vs_whole", "fs_halo_x"), into_light(None)),
             halo_y: pipeline(&reads("vs_whole", "fs_halo_y"), into_light(None)),
+            spread_x: pipeline(&reads("vs_whole", "fs_spread_x"), into_light(None)),
+            spread_y: pipeline(&reads("vs_whole", "fs_spread_y"), into_light(None)),
             show: pipeline(&reads("vs_show", "fs_show"), target.color_target()),
             target,
             screen,
@@ -271,7 +288,10 @@ impl BeamsRenderer {
         let light = texture(w, h);
         let halo_x = texture(w.div_ceil(step), h);
         let halo = texture(w.div_ceil(step), h.div_ceil(step));
-        let source = |a: &wgpu::TextureView, b: &wgpu::TextureView| {
+        let wide = step * SPREAD_STEP;
+        let spread_x = texture(w.div_ceil(wide), h.div_ceil(step));
+        let spread = texture(w.div_ceil(wide), h.div_ceil(wide));
+        let source = |[a, b, c]: [&wgpu::TextureView; 3]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("eventfull beam light"),
                 layout: &self.source_layout,
@@ -282,6 +302,7 @@ impl BeamsRenderer {
                         binding: 2,
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
                     },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(c) },
                 ],
             })
         };
@@ -298,15 +319,19 @@ impl BeamsRenderer {
         });
         Light {
             size_px,
-            sources: [source(&light, &light), source(&halo_x, &halo_x), source(&light, &halo)],
+            sources: [&light, &halo_x, &halo, &spread_x].map(|t| source([t; 3])),
+            shown: source([&light, &halo, &spread]),
             light,
             halo_x,
             halo,
+            spread_x,
+            spread,
             uniform,
             beam_group,
             buffer: GrowBuffer::new(device, "eventfull beam segments", wgpu::BufferUsages::VERTEX),
             drawn: None,
             drawn_bytes: 0,
+            spread_drawn: false,
         }
     }
 
@@ -321,8 +346,24 @@ impl BeamsRenderer {
             pass.draw(0..6, 0..count);
         }
         drop(pass);
-        let [from_light, from_x, _] = &l.sources;
-        for (into, pipeline, source) in [(&l.halo_x, &self.halo_x, from_light), (&l.halo, &self.halo_y, from_x)] {
+        let [from_light, from_x, ..] = &l.sources;
+        self.blur(encoder, l, [(&l.halo_x, &self.halo_x, from_light), (&l.halo, &self.halo_y, from_x)]);
+    }
+
+    /// Blurs `l`'s halo into the light spread in the glass.
+    fn draw_spread(&self, encoder: &mut wgpu::CommandEncoder, l: &Light) {
+        let [.., from_halo, from_x] = &l.sources;
+        self.blur(encoder, l, [(&l.spread_x, &self.spread_x, from_halo), (&l.spread, &self.spread_y, from_x)]);
+    }
+
+    /// Runs the two passes of a blur of `l`, each into a texture, through a pipeline, from a source.
+    fn blur(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        l: &Light,
+        passes: [(&wgpu::TextureView, &wgpu::RenderPipeline, &wgpu::BindGroup); 2],
+    ) {
+        for (into, pipeline, source) in passes {
             let mut pass = begin(encoder, into, DARK);
             pass.set_bind_group(0, self.screen.group(), &[]);
             pass.set_bind_group(1, &l.beam_group, &[]);
@@ -364,7 +405,7 @@ fn halo_step(ppp: f32) -> u32 {
 }
 
 /// A colour's parts in 0 to 1, gamma, not premultiplied.
-fn parts(c: egui::Color32) -> [f32; 4] {
+pub(super) fn parts(c: egui::Color32) -> [f32; 4] {
     c.to_srgba_unmultiplied().map(|v| f32::from(v) / 255.0)
 }
 
@@ -409,6 +450,7 @@ impl CallbackTrait for SlotCallback {
             [SPOT_SIGMA_PX * ppp, HALO_SIGMA_PX * ppp, halo_step(ppp) as f32, s.gain],
             parts(s.colours[0]),
             parts(s.colours[1]),
+            [s.spread, SPREAD_SIGMA_PX * ppp / halo_step(ppp) as f32, 0.0, 0.0],
         ];
         let mut uniform = [0; BEAM_BYTES as usize];
         for (to, v) in uniform.as_chunks_mut::<4>().0.iter_mut().zip(values.iter().flatten()) {
@@ -420,12 +462,21 @@ impl CallbackTrait for SlotCallback {
             l.drawn_bytes = 0;
         }
         let new = s.bytes.get(l.drawn_bytes..).unwrap_or_default();
-        if !again && new.is_empty() {
+        let adds = again || !new.is_empty();
+        if !adds {
+            if s.spread > 0.0 && !l.spread_drawn {
+                r.draw_spread(encoder, l);
+                l.spread_drawn = true;
+            }
             return Vec::new();
         }
         l.buffer.write(device, queue, new);
         let count = u32::try_from(new.len() / SEGMENT_BYTES).unwrap_or(u32::MAX);
         r.draw(encoder, l, count, if again { DARK } else { wgpu::LoadOp::Load });
+        l.spread_drawn = s.spread > 0.0;
+        if l.spread_drawn {
+            r.draw_spread(encoder, l);
+        }
         l.drawn_bytes = s.bytes.len();
         l.drawn = Some(drawn);
         drop(guard);
@@ -444,7 +495,7 @@ impl CallbackTrait for SlotCallback {
         pass.set_pipeline(&r.show);
         pass.set_bind_group(0, r.screen.group(), &[]);
         pass.set_bind_group(1, &l.beam_group, &[]);
-        pass.set_bind_group(2, &l.sources[2], &[]);
+        pass.set_bind_group(2, &l.shown, &[]);
         pass.draw(0..6, 0..1);
     }
 }
