@@ -314,6 +314,11 @@ impl SeriesLane {
         Some((end(map.across_lo())?, end(map.across_hi())?))
     }
 
+    /// The name of the row `across` points across, or nearest to it; None where the lane has one.
+    pub fn row_name(&self, across: f64) -> Option<&str> {
+        self.name(self.lanes.get(self.row_at(across)?)?)
+    }
+
     /// The channel whose lane lies `across` points across, or nearest to it; None where the channels share one lane.
     fn channel_at(&self, across: f64) -> Option<usize> {
         let nearest = self.lanes.get(self.row_at(across)?)?;

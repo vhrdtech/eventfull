@@ -159,6 +159,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A group's pinned card and a selection's card group the digits of their counts (TL-55, TL-352).
 - A card of bits has a dash for another line that is both low and high under the point (TL-350).
 - A value's distance from the cursor that shows only zeros has no sign (TL-350).
+- The card of a scale names its row where the lane has several (TL-55).
 
 ## [0.130.0] - 2026-12-23
 

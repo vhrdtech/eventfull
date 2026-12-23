@@ -1594,7 +1594,8 @@ checked against the code on 3 Dec 2026.
   - Things that are no lane have the same card (`Timeline::thing_popup`): a head's light, name, facts, chips and scale,
     groups and their strips, the cursor's flag, the playhead, the selection, the markers and the project's ends. It goes
     from thing to thing at once; a press, the wheel or a glide puts it away. Over one thing it changes at most every
-    `Motion::card_update`. A scale's card has the ends of the row pointed at (`SeriesLane::scale_ends`).
+    `Motion::card_update`. A scale's card has the ends of the row pointed at, named where there are several
+    (`SeriesLane::scale_ends`, `row_name`).
     Where: `eventfull_timeline/src/widget/thing/`.
   - A button has `ve_theme::Tip`: its name, what it does, why it is off.
   - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, `hover.rs`, `things.rs`, `status.rs`, `head_facts.rs`,
