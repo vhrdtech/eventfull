@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_view::inspect::type_tree`: an item type as a tree with units and sizes, and its `ww_self` entry (TL-343).
+
 ## [0.130.0] - 2026-12-23
 
 ### Added

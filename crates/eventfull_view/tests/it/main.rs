@@ -64,6 +64,7 @@ mod table;
 mod tape;
 mod transport;
 mod trim;
+mod type_tree;
 mod unrecorded;
 mod window;
 mod xy;

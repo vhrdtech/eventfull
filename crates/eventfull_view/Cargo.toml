@@ -36,6 +36,8 @@ ww_tape = { workspace = true, features = ["std"] }
 ww_self = { workspace = true }
 # the fields fallback's quantities: a Fixed or Quantity field read with its unit (TL-160)
 ww_quantity = { workspace = true }
+# the numbers of a type's definition, which ww_self names and does not export (TL-328)
+ww_numeric = { workspace = true }
 
 [dev-dependencies]
 # the test binary's allocator, counting allocations per thread

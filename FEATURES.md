@@ -3481,6 +3481,14 @@ checked against the code on 3 Dec 2026.
     window: contents, type, storage, provenance, time, all derived from the track, its type and the store.
   - Replaces the sheet of TL-143. Needs CORE-214, CORE-216.
   - Design and steps: `docs/design/mockups/inspector/README.md`.
+- ✅ **TL-343 type-tree**
+  - An item type read out of its saved bundle, as data: its structure (fields, docs, units, since, variants, sizes and
+    places in an item), and its `ww_self` entry as the file keeps it, with the entries it names, the bundle around it
+    and any part as text. Both tabs of Type in the inspector (TL-328).
+  - A type kept by name alone gets its fields from a bundle the caller has; its unit and stored number are read from
+    the names where none is at hand. A part whose place or size depends on the value says so.
+  - A bundle is untrusted: nodes, depth, text, rows and layout steps have limits, and what was left out is said.
+  - Where: `eventfull_view/src/inspect/type_tree/`. Tested: `tests/it/type_tree.rs`, sizes against written values.
 
 ## Interaction (`IX`)
 
