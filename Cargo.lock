@@ -2164,6 +2164,7 @@ version = "0.129.1"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_field",
  "eventfull_histogram",
  "eventfull_picture",
  "eventfull_samples",

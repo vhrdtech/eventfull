@@ -1182,6 +1182,18 @@ checked against the code on 3 Dec 2026.
   - Cost: 1.4 GB with 1000 runs, 1.1 s of a 66 s compact; 24 s read once from a busy disk.
   - Where: `eventfull_store/src/check/refuse.rs`, `project/compact.rs` (`state_whole`), `project/pieces.rs` (`trim_loses_no_call`).
   - Tested: `eventfull_store/tests/it/refuse.rs`, `eventfull_project_cli/tests/it/`.
+- ✅ **CORE-211 read-by-wire-version**
+  - A stored type is read by the bundle its file names, else by a known definition of its crate on the same wire line, at
+    the file's revision or a later one: `reads_wire`, one rule for the field reader, `Decoders`, recordings and the store.
+  - No wire, the design line, another line or a newer revision: only the exact bundle reads it. A newer revision's
+    variant would shift the fields after it.
+  - A field an older file may lack is absent (`StoredAt::holds`), never its default: a filter, rate or histogram does not
+    count it, a lane does not show it. A default without `#[since]`, or in another crate's type, can't be told: absent too.
+  - Registered decoders still match by crate and path alone.
+  - Where: `eventfull_core/src/wire.rs`; `eventfull_field/src/known.rs`, `field/mod.rs`; `eventfull_view/src/decode/lacking/mod.rs`;
+    `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
+  - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
+    two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -1628,7 +1640,8 @@ checked against the code on 3 Dec 2026.
   - Where: `SeriesBlocks` in `eventfull_store/src/read/series_summaries.rs`.
   - Open: kept per chain reader up to `SERIES_BLOCKS_KEPT` (32 MiB) each, outside the cache.
 - ✅ **TL-90 decoders-by-item-type**
-  - `Decoders` picks a lane's `Decoder` by `ItemType`; else fields by name (`ww_self`), UTF-8 text or hex.
+  - `Decoders` picks a lane's `Decoder` by `ItemType`; else fields by name (`ww_self`; which bundle: CORE-211), UTF-8 text
+    or hex.
   - Every decoder writes floats to the lane's digits (`TrackDecoder::with_digits`, TL-45): `Decoder` calls take them,
     `decode::float` writes one; media sizes and the samples' CAN signals follow.
   - A `DecoderFactory` (`Decoders::register_per_run`) makes a decoder per run from the run's reader, for items that
@@ -2985,7 +2998,7 @@ checked against the code on 3 Dec 2026.
 - 🐛 **TL-228 core-quantity-fields-opaque**
   - The fields fallback shows an `eventfull_core` item with a quantity field (`Burst`) as opaque: the core's bundle
     leaves `exact_units`' definitions out, and `Decoders` does not put them back from a snapshot resolver.
-  - Found by AX-23, whose filter takes a resolver (`eventfull_field/src/field.rs`); `Decoders::decode_bundle` could too.
+  - Found by AX-23, whose filter takes a resolver (`eventfull_field/src/field/mod.rs`); `Decoders::decode_bundle` could too.
 - ✅ **TL-230 hole-looks**
   - A lane draws each hole of its track with its kind's look, never as empty data: missing run, backfill missing,
     damaged, pruned, gap, evicted (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
@@ -3946,7 +3959,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     items only, live or after the recording; a window is written once an item starts at or after its end.
   - `eventfull_follow::record` takes a track definition, so a producer over an events track makes its run record.
   - Where: `eventfull_rate/src/settings.rs`, `counter.rs`, `track.rs`, `producer.rs`; the filter in
-    `eventfull_field/src/filter.rs` and `field.rs`.
+    `eventfull_field/src/filter.rs` and `field/mod.rs`.
   - Tested: `eventfull_rate/tests/it/` (counts against a naive count over window shapes, edges, ticks under 0, spans,
     empty windows; bursts filtered on their peak, live, a rerun another run, refusals).
 - ✅ **AX-27 result-per-input**
@@ -4027,7 +4040,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - The rate, the filter and the histogram implement one trait, `EventsProducer`: a host runs each the same way, and
     `track_of` names a result's track from the store before the producer adds it. `cause` sorts a producer's error
     into a `Cause` (settings, input, field, unresolved field, fault), so a host answers each refusal alike.
-  - Where: `eventfull_filter/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_field/src/field.rs`
+  - Where: `eventfull_filter/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_field/src/field/mod.rs`
     (`Field::read`, `Reading`), `filter.rs` (`passes_reading`); `eventfull_follow/src/input.rs` (`EventsInput`),
     `producer.rs` (`EventsProducer`).
   - Tested: `eventfull_filter/tests/it/main.rs` (whole, live, a span, refusals, track identities, a label);

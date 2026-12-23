@@ -198,7 +198,7 @@ fn registered_decoder_reads_a_type_an_older_bundle_names() {
 }
 
 #[test]
-fn fields_of_a_type_an_older_bundle_names_come_from_the_newest_of_its_crate() {
+fn fields_of_a_core_type_named_by_another_hash_come_from_the_bundle_given() {
     let d = with_core_bundle().for_track(&ItemsOwned::ShrinkWrap(older_core_type("LiveLogMark")));
     assert_eq!(d.kind(), DecoderKind::Fields);
     let v = eventfull_core::LiveLogMark { track: 3, on: true, first_ordinal: 1200 };
@@ -323,7 +323,7 @@ fn fields_of_a_generic_type_decode() {
     let added = d.add_bundle(&bytes).expect("the crate's bundle");
     let t = TypeRefOwned {
         bundle: added.hash.to_vec(),
-        krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        krate: d.bundles.get(added.hash.as_slice()).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
         path: "Reading".to_owned(),
         wire: Some(ww_tape::WireVersion::new(1, 0)),
     };
@@ -363,7 +363,7 @@ fn fields_write_floats_to_the_lanes_digits() {
     let added = d.add_bundle(&bytes).expect("the crate's bundle");
     let t = TypeRefOwned {
         bundle: added.hash.to_vec(),
-        krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        krate: d.bundles.get(added.hash.as_slice()).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
         path: "Sensor".to_owned(),
         wire: Some(ww_tape::WireVersion::new(1, 0)),
     };
@@ -503,7 +503,7 @@ fn fields_write_quantities_with_their_unit() {
     let added = d.add_bundle(&bytes).expect("the crate's bundle");
     let t = TypeRefOwned {
         bundle: added.hash.to_vec(),
-        krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        krate: d.bundles.get(added.hash.as_slice()).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
         path: "Weighing".to_owned(),
         wire: Some(ww_tape::WireVersion::new(1, 0)),
     };
@@ -532,7 +532,7 @@ fn quantity_decoder(bytes: &[u8], name: &str) -> TrackDecoder {
     let added = d.add_bundle(bytes).expect("the crate's bundle");
     let t = TypeRefOwned {
         bundle: added.hash.to_vec(),
-        krate: d.newest.get(&added.krate).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        krate: d.bundles.get(added.hash.as_slice()).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
         path: name.to_owned(),
         wire: Some(ww_tape::WireVersion::new(1, 0)),
     };

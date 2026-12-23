@@ -18,7 +18,8 @@
 //!
 //! 1. its fields by name, decoded by wire_weaver's dynamic decoder (`ww_self`, W1) from the bundle the track names:
 //!    the one its run carries ([Decoders::for_track_in]), exact for an item of any age, else one given to
-//!    [Decoders::add_bundle] with that hash, else the newest given of the type's crate;
+//!    [Decoders::add_bundle] with that hash, else the newest given of the type's crate
+//!    whose wire version reads the type's ([eventfull_core::reads_wire]), without the fields an older item may lack;
 //! 2. the payload as text, when it is UTF-8 with no control characters;
 //! 3. the payload's bytes in hex.
 //!
@@ -81,6 +82,7 @@ mod burst;
 mod cells;
 mod fallback;
 mod fields;
+mod lacking;
 mod lane;
 mod looks;
 mod media;
@@ -95,6 +97,7 @@ use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
+use eventfull_field::known_type;
 use eventfull_time::Tick;
 use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned};
@@ -298,8 +301,6 @@ pub struct Decoders {
     by_type: BTreeMap<ItemType, Registered>,
     /// The bundles given, by ApiHash.
     bundles: BTreeMap<Vec<u8>, Arc<ApiBundleOwned>>,
-    /// The last bundle given of each root crate, by crate id: the types of a track whose run carries no bundle.
-    newest: BTreeMap<String, Arc<ApiBundleOwned>>,
     /// The host's look of a series track, by its label.
     series: Option<SeriesLooks>,
     /// The renderers of icon lanes, by track label and type (TL-162).
@@ -311,7 +312,6 @@ impl fmt::Debug for Decoders {
         f.debug_struct("Decoders")
             .field("types", &self.by_type.keys().collect::<Vec<_>>())
             .field("bundles", &self.bundles.len())
-            .field("newest", &self.newest.keys().collect::<Vec<_>>())
             .field("series", &self.series.is_some())
             .field("icons", &self.icons)
             .finish()
@@ -323,7 +323,6 @@ impl Default for Decoders {
         let mut d = Self {
             by_type: BTreeMap::new(),
             bundles: BTreeMap::new(),
-            newest: BTreeMap::new(),
             series: None,
             icons: IconRenderers::default(),
         };
@@ -385,8 +384,8 @@ impl Decoders {
     }
 
     /// Takes the API bundle `bytes` (`ww_self` `ApiBundle` in shrink_wrap, as a run's describe set holds it), for the
-    /// fields fallback of the types it defines: of a track naming its hash, and of a track of its root crate whose run
-    /// carries no bundle, when no later bundle of that crate was given.
+    /// fields fallback of the types it defines: of a track naming its hash, and of a track of its root crate named by
+    /// a hash not given, whose wire version this bundle's reads ([eventfull_core::reads_wire]).
     pub fn add_bundle(&mut self, bytes: &[u8]) -> Result<AddedBundle, DecodeError> {
         let bundle = Arc::new(Self::decode_bundle(bytes)?);
         let hash = ww_self::signature::api_hash(bytes);
@@ -395,8 +394,7 @@ impl Decoders {
             .map_err(|e| DecodeError::Bundle(e.into()))?
             .crate_id
             .clone();
-        self.bundles.insert(hash.to_vec(), Arc::clone(&bundle));
-        self.newest.insert(krate.clone(), bundle);
+        self.bundles.insert(hash.to_vec(), bundle);
         Ok(AddedBundle { hash, krate })
     }
 
@@ -456,18 +454,17 @@ impl Decoders {
         }
     }
 
-    /// The fields of type `t`: from the run's bundle or the bundle given with its hash, else from the newest given of
-    /// its crate, under that bundle's version of the crate.
+    /// The fields of type `t`: from the run's bundle or the bundle given with its hash, else from the one given of
+    /// its crate on the newest wire version that reads `t`'s.
     fn fields_of(&self, t: &TypeRefOwned, run_bundle: Option<&Arc<ApiBundleOwned>>) -> Option<Arc<fields::Fields>> {
         let exact = run_bundle.or_else(|| self.bundles.get(&t.bundle));
-        let found = exact.and_then(|b| Some((b, ww_self::inline::find_type(b, &t.krate, &t.path)?))).or_else(|| {
-            let b = self.newest.get(&t.krate.crate_id)?;
-            let version = b.ext_crates.iter().find(|v| v.crate_id == t.krate.crate_id)?;
-            Some((b, ww_self::inline::find_type(b, version, &t.path)?))
-        });
-        let (bundle, idx) = found?;
+        let found = exact.and_then(|b| Some((b, ww_self::inline::find_type(b, &t.krate, &t.path)?, None)));
+        let (bundle, idx, stored_at) = found.or_else(|| {
+            let known = self.bundles.values().filter_map(|b| known_type(b, t).map(|(i, at)| (b, i, Some(at))));
+            known.max_by_key(|(b, ..)| b.crate_wire(0))
+        })?;
         let ty = TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
-        Some(Arc::new(fields::Fields::new(Arc::clone(bundle), ty, &t.path)))
+        Some(Arc::new(fields::Fields::new(Arc::clone(bundle), ty, &t.path, stored_at)))
     }
 }
 

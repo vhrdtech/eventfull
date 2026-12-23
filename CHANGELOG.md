@@ -20,6 +20,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `Field::new` reads `eventfull_core` types of earlier builds by wire version; fields the file may lack are `Absent` (CORE-211).
+- `Decoders` reads a type without its bundle by wire version, not package version, and hides fields it may lack (CORE-211).
+- Breaking: `Decoders` shows text or hex for a type without its bundle and of no or a newer wire (CORE-211).
 
 ## [0.129.1] - 2026-12-23
 
