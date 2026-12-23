@@ -877,10 +877,7 @@ fn title_row(
     let font = theme.caption_font();
     let height = ui.fonts_mut(|f| f.row_height(&font)).max(SWATCH_PX) + 2.0;
     let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let ink = match mark {
-        Mark::Category(n) => card::category(theme, n).0,
-        Mark::None | Mark::Bar { .. } => lane,
-    };
+    let ink = card::mark_ink(theme, mark).unwrap_or(lane);
     swatch(ui, row.left_center(), ink);
     let x = row.min.x + SWATCH_PX + TEXT_GAP_PX;
     let end = row.max.x - buttons_width(ui, theme);
