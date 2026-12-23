@@ -127,8 +127,11 @@ fn since_cursor(input: &SeriesLaneInput<'_>, out: &SeriesLane, zoomed_out: bool)
         return None;
     }
     let far = here.value? - there.value?;
-    let text = here.digits?.0.tick_shown(far, input.unit).to_string();
-    Some(if far > 0.0 { format!("+{text}") } else { text })
+    let digits = here.digits?.0;
+    let text = digits.tick_shown(far, input.unit).to_string();
+    // a distance under the last digit has no side
+    let shows = digits.number(Some(far), input.unit).value.contains(|c: char| ('1'..='9').contains(&c));
+    Some(if far > 0.0 && shows { format!("+{text}") } else { text })
 }
 
 /// The column of channel `c`'s envelope at `along`.
