@@ -34,6 +34,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Made from section: the chain as boxes that open their tracks, settings, inputs and results (TL-344).
 - The inspector's Time section: a strip per layer, gaps, clock maps; a click moves the cursor there (TL-346).
 - `SampleStore::analysed`: a sample track made by a real producer, with its settings and input (TL-344).
+- `SampleStore::damaged_chunks` and `damaged_placed`: tracks with several damaged chunks, or on another clock (TL-346).
 - `Timeline::run_extent` and `TrackShape::of` are public (TL-346).
 - `inspect::overview`: a track's state, three numbers, a line per section and its picture's axis, as data (TL-328).
 - The info window shows a track's picture, numbers and a line per section; a click opens the inspector there (TL-328).
