@@ -276,7 +276,8 @@ fn a_live_run_is_counted_on_after_a_refresh() {
     push(&mut w, 0..230);
     let mut chain = common::read_run(root.path(), w.id());
     let mut count = LayoutFold::new(64);
-    while !chain.fold_layout(&mut count, 5).expect("counted") {}
+    let mut each = Vec::new();
+    while !chain.fold_layout_with(&mut count, 5, |s| each.push((s.at, s.len))).expect("counted") {}
     let items = |f: &LayoutFold| f.parts().filter(|(_, k, _)| *k == SpanKind::Chunk).map(|(_, _, p)| p.items).sum::<u64>();
     let first = len();
     assert_eq!((count.bytes(), items(&count)), (first, 200), "the sealed chunks; the open items are in no file");
@@ -284,8 +285,12 @@ fn a_live_run_is_counted_on_after_a_refresh() {
     push(&mut w, 230..1000);
     assert_eq!(fold(&chain, 64, 100).bytes(), first, "as the reader last saw the file");
     chain.refresh().expect("refresh");
-    while !chain.fold_layout(&mut count, 5).expect("counted") {}
+    while !chain.fold_layout_with(&mut count, 5, |s| each.push((s.at, s.len))).expect("counted") {}
     assert!(len() > first);
+    let whole: Vec<_> = spans(&chain).iter().map(|s| (s.at, s.len)).collect();
+    let (blocks, tail) = whole.split_at(each.len());
+    assert_eq!(tail.len(), count.tail().len(), "all but the bytes that are no block yet");
+    assert_eq!(each, blocks, "each span given once, those before the refresh not again");
     assert_eq!((count.bytes(), items(&count)), (len(), 1000));
     let anew = fold(&chain, 64, 100);
     assert_eq!(count.buckets(), anew.buckets(), "as if counted at once");

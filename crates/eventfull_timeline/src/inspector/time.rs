@@ -125,7 +125,7 @@ impl InspectorSection for TimeSection {
             },
         );
         parts::quiet(ui, theme, &time.foot());
-        to.map(|tick| InspectorAsk::At(time.clock.key, tick))
+        to.map(|tick| InspectorAsk::Cursor { clock: time.clock.key, tick })
     }
 }
 

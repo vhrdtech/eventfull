@@ -178,6 +178,9 @@ impl Window {
             run,
             colour: (shown.colour)(self.lane),
             colour_of: shown.colour,
+            from: shown.from,
+            hue: (shown.hue)(self.lane),
+            notes: shown.notes,
             described: self.described.reading(),
         };
 

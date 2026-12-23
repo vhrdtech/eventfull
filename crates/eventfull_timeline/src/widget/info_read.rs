@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
 
 use egui::{Context, FontId};
 use eventfull_core::TrackId;
@@ -20,29 +21,29 @@ use super::reads::{Edge, LaneError, Readers, Runs};
 use crate::inspector::read::{Reader, Reading};
 
 /// A picture's size, in points.
-pub(super) const PICTURE_PX: (f32, f32) = (432.0, 72.0);
-/// The least time from one read of a track to the next while the store changes, in seconds.
-const REREAD_S: f64 = 1.0;
+pub(crate) const PICTURE_PX: (f32, f32) = (432.0, 72.0);
+/// The least time from one read of a track to the next while the store changes.
+const REREAD: Duration = Duration::from_secs(1);
 
 /// What a track's info window shows.
 #[derive(Debug)]
-pub(super) struct TrackInfo {
-    pub(super) overview: Overview,
+pub(crate) struct TrackInfo {
+    pub(crate) overview: Overview,
     /// Its lane over all of its time; None for a track that holds nothing.
-    pub(super) picture: Option<(Picture, LaneBody)>,
+    pub(crate) picture: Option<(Picture, LaneBody)>,
 }
 
 /// What the infos are read from.
 #[derive(Clone, Copy)]
-pub(super) struct From<'a> {
-    pub(super) store: &'a Arc<Store>,
-    pub(super) tracks: &'a Arc<Tracks>,
-    pub(super) decoders: &'a DecodersRef,
+pub(crate) struct From<'a> {
+    pub(crate) store: &'a Arc<Store>,
+    pub(crate) tracks: &'a Arc<Tracks>,
+    pub(crate) decoders: &'a DecodersRef,
     /// The relations the host named; those the runs recorded are read again.
-    pub(super) lineage: &'a Arc<Lineage>,
-    pub(super) font: &'a FontId,
+    pub(crate) lineage: &'a Arc<Lineage>,
+    pub(crate) font: &'a FontId,
     /// How many changes of the store were taken in.
-    pub(super) changes: u64,
+    pub(crate) changes: u64,
 }
 
 /// What an info was read at: at another, it may be old.
@@ -55,7 +56,7 @@ struct At {
 
 /// The info of one track, read again while its window is open and the store changes.
 #[derive(Debug, Default)]
-pub(super) struct InfoReader {
+pub(crate) struct InfoReader {
     reader: Reader<At, TrackInfo>,
     /// What was asked for last, and when, in seconds.
     asked: Option<(At, f64)>,
@@ -63,8 +64,8 @@ pub(super) struct InfoReader {
 
 impl InfoReader {
     /// The info of `lane`, as last read; read again off this thread where the store changed, at most every
-    /// [REREAD_S].
-    pub(super) fn get(&mut self, ctx: &Context, lane: LaneTrack, from: &From<'_>) -> Reading<'_, TrackInfo> {
+    /// [REREAD].
+    pub(crate) fn get(&mut self, ctx: &Context, lane: LaneTrack, from: &From<'_>) -> Reading<'_, TrackInfo> {
         let now = ctx.input(|i| i.time);
         let new = At {
             changes: from.changes,
@@ -73,8 +74,8 @@ impl InfoReader {
         };
         let at = match self.asked {
             Some((at, _)) if at == new => at,
-            Some((at, when)) if now - when < REREAD_S => {
-                ctx.request_repaint_after_secs((REREAD_S - (now - when)) as f32);
+            Some((at, when)) if now - when < REREAD.as_secs_f64() => {
+                ctx.request_repaint_after(REREAD.saturating_sub(Duration::try_from_secs_f64(now - when).unwrap_or_default()));
                 at
             }
             _ => {
@@ -99,12 +100,12 @@ impl InfoReader {
     }
 
     /// Whether a read is on its way.
-    pub(super) fn is_reading(&self) -> bool {
+    pub(crate) fn is_reading(&self) -> bool {
         self.reader.is_reading()
     }
 
     /// The info as last read.
-    pub(super) fn info(&self) -> Option<&TrackInfo> {
+    pub(crate) fn info(&self) -> Option<&TrackInfo> {
         self.reader.reading().ready()
     }
 }

@@ -6,11 +6,12 @@
 //! - [`read::Reader`] reads the store off the UI's thread. A section closed reads nothing.
 
 mod contents;
-mod later;
 mod made_from;
+mod overview;
 mod parts;
 pub(crate) mod read;
 mod section;
+mod storage;
 mod time;
 mod type_section;
 mod window;
@@ -19,26 +20,30 @@ use std::sync::Arc;
 
 use egui::{Color32, Context, Rect};
 use eventfull_store::{LaneTrack, Store, Tracks};
+use eventfull_time::{ClockKey, Tick};
+use eventfull_view::colour::LaneHue;
 use eventfull_view::inspect::section::Section;
 
 use self::contents::ContentsSection;
-use self::later::Later;
 use self::made_from::MadeFromSection;
-pub(crate) use self::section::InspectorAsk;
-use self::section::InspectorSection;
+use self::overview::OverviewSection;
+use self::section::{InspectorAsk, InspectorSection};
+use self::storage::StorageSection;
 use self::time::TimeSection;
 use self::type_section::TypeSection;
 use self::window::Window;
 use crate::head::HeadState;
 use crate::theme::Theme;
+use crate::widget::LaneNotes;
+use crate::widget::info_read;
 
 /// A new window's sections, in the order of the rail.
 fn sections() -> [Box<dyn InspectorSection>; 6] {
     [
-        Box::new(Later(Section::Overview)),
+        Box::new(OverviewSection::default()),
         Box::new(ContentsSection::default()),
         Box::new(TypeSection::default()),
-        Box::new(Later(Section::Storage)),
+        Box::new(StorageSection::default()),
         Box::<MadeFromSection>::default(),
         Box::<TimeSection>::default(),
     ]
@@ -54,8 +59,23 @@ pub(crate) struct Shown<'a> {
     pub(crate) colour: &'a dyn Fn(LaneTrack) -> Color32,
     /// A track's most pressing state, with its line in words; none for one recorded or computed and current.
     pub(crate) state: &'a dyn Fn(LaneTrack) -> Option<(HeadState, String)>,
+    /// What a track's overview is read from.
+    pub(crate) from: info_read::From<'a>,
+    /// A track's colour as the view gives it; None where no lane shows it.
+    pub(crate) hue: &'a dyn Fn(LaneTrack) -> Option<LaneHue>,
+    /// The host's notes on the tracks.
+    pub(crate) notes: Option<&'a LaneNotes>,
     /// Whether the timeline shows a lane of a track.
     pub(crate) in_lanes: &'a dyn Fn(LaneTrack) -> bool,
+}
+
+/// What the windows ask of the timeline in a frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    /// The track whose lane is to be in sight.
+    pub(crate) lane: Option<LaneTrack>,
+    /// Where the cursor is to go, on the clock its tick counts on.
+    pub(crate) cursor: Option<(ClockKey, Tick)>,
 }
 
 /// The inspector windows open, in the order opened, one per track.
@@ -88,12 +108,12 @@ impl Inspector {
         self.windows.iter().find(|w| w.lane == lane)?.rect
     }
 
-    /// Draws every window, and closes those a person closed or whose track is gone. Gives what a click asks of
-    /// the timeline: a lane or a time.
-    pub(crate) fn show(&mut self, ctx: &Context, shown: &Shown<'_>) -> Option<InspectorAsk> {
+    /// Draws every window, and closes those a person closed or whose track is gone. Gives what was
+    /// asked for in them.
+    pub(crate) fn show(&mut self, ctx: &Context, shown: &Shown<'_>) -> Asked {
         // before the first catalogue every track is unknown
         if shown.tracks.version() == 0 {
-            return None;
+            return Asked::default();
         }
         let mut asks = Vec::new();
         let mut at = 0;
@@ -104,16 +124,17 @@ impl Inspector {
             asks.extend(ask);
             keep
         });
-        let mut of_timeline = None;
+        let mut asked = Asked::default();
         for ask in asks {
             match ask {
                 InspectorAsk::Open(track, section) => {
                     self.open(track, section);
                     ctx.request_repaint();
                 }
-                InspectorAsk::Lane(_) | InspectorAsk::At(..) => of_timeline = Some(ask),
+                InspectorAsk::Lane(track) => asked.lane = Some(track),
+                InspectorAsk::Cursor { clock, tick } => asked.cursor = Some((clock, tick)),
             }
         }
-        of_timeline
+        asked
     }
 }

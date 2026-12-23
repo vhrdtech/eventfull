@@ -8,11 +8,14 @@ use egui::{Color32, Context, Ui};
 use eventfull_core::RunId;
 use eventfull_store::{Described, LaneTrack, Store, TrackFacts, Tracks};
 use eventfull_time::{ClockKey, Tick};
+use eventfull_view::colour::LaneHue;
 use eventfull_view::inspect::section::Section;
 use ww_tape::TrackDefOwned;
 
 use super::read::Reading;
 use crate::theme::Theme;
+use crate::widget::LaneNotes;
+use crate::widget::info_read;
 
 /// How often a section reads again a track being written; whole seconds.
 const STAMP_LIVE: Duration = Duration::from_secs(1);
@@ -63,6 +66,12 @@ pub(crate) struct SectionCx<'a> {
     pub(crate) colour: Color32,
     /// Any track's colour.
     pub(crate) colour_of: &'a dyn Fn(LaneTrack) -> Color32,
+    /// What the track's overview is read from.
+    pub(crate) from: info_read::From<'a>,
+    /// The track's colour as the view gives it; None where no lane shows it.
+    pub(crate) hue: Option<LaneHue>,
+    /// The host's notes on the tracks.
+    pub(crate) notes: Option<&'a LaneNotes>,
     /// The definitions of [`Self::run`], read once by the window.
     pub(crate) described: Reading<'a, Arc<Described>>,
 }
@@ -102,6 +111,11 @@ pub(crate) enum InspectorAsk {
     Open(LaneTrack, Section),
     /// The track's lane in the timeline.
     Lane(LaneTrack),
-    /// The cursor at a tick of a clock.
-    At(ClockKey, Tick),
+    /// The timeline's cursor at a tick of a clock.
+    Cursor {
+        /// The clock the tick counts on.
+        clock: ClockKey,
+        /// Where the cursor goes.
+        tick: Tick,
+    },
 }

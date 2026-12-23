@@ -66,6 +66,7 @@ mod snap;
 mod sources;
 mod states;
 mod status;
+mod storage;
 mod table;
 mod tape;
 mod transport;

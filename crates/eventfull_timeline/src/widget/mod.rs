@@ -28,8 +28,8 @@ mod heat;
 mod hidden;
 mod hover;
 mod info;
-mod info_card;
-mod info_read;
+pub(crate) mod info_card;
+pub(crate) mod info_read;
 mod inspect;
 mod jump;
 mod lane_id;
@@ -1371,7 +1371,7 @@ impl Timeline {
         let resized = self.heads.edges(ui, (rect.min, &a, &mut self.scroll), layout);
         let (resized, view_resized) = heads::Resized::split(resized);
         self.keep_scroll(&a);
-        self.inspector_frame(ui.ctx(), (theme, &a), view);
+        let sought = self.inspector_frame(ui.ctx(), theme, (&a, &mut *view));
         self.scroll_by += self.hidden.frame(ui, (theme, &self.colours), (rect.min, &a), layout);
         let opened = match picked {
             Some(sources::SourcesPick::Project(p)) => Some(p),
@@ -1403,7 +1403,7 @@ impl Timeline {
         // a snap that waits for its answer left the cursor where it was: it moves when the answer comes
         let pointer = snapped == settings::Snapped::Moved || (snapped == settings::Snapped::Not && (click.is_some() || w.scrubbed));
         // Stop is a seek for a host's player
-        let by = (pointer || played_by.stopped)
+        let by = (pointer || sought || played_by.stopped)
             .then_some(CursorBy::Pointer)
             .or(played.then_some(CursorBy::Playhead))
             .or((linked && view.cursor() != first).then_some(CursorBy::Linked));

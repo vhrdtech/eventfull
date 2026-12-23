@@ -41,6 +41,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Contents section: a whole track counted in the background and drawn, with Cancel (TL-348).
 - `eventfull_view::inspect::contents` lays out what a whole track holds: fields, samples or cells as figures (TL-348).
 - `eventfull_field` reads quantities of any stored type without a resolver; `numbers_of` lists a type's numeric fields (AX-37).
+- `inspect::storage::StorageReader` in `eventfull_view`: a track's file, chunks, summaries and compression, bounded at any length (TL-349).
+- The inspector's Overview section: the info window's picture, numbers and lines; a line opens its section (TL-345).
+- The inspector's Storage section: a track's file, chunks along time and compression; a click moves the cursor (TL-349).
+- `amount::sample_rate`, `group_digits`, `type_tree::no_resolve` and `heatmap::round_step` in `eventfull_view` are public (TL-345, TL-349).
 
 ### Changed
 
@@ -106,6 +110,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A track's layers and coverage grow near linearly with its puts: 1 ms at 400, from 527 ms (CORE-213).
 - `eventfull_spread::Detail`: the same along time, lengths and pauses of items, the largest sample, a grid along its axes (AX-37).
 - A producer's field reads a bool as 0 or 1, and an optional number where the item holds one (AX-37).
+- `ChainReader::fold_layout_with` gives each span as it is counted; `GridIndex::cell_chunks` lists a grid's chunks by tile (CORE-217).
 
 ## [0.130.0] - 2026-12-23
 

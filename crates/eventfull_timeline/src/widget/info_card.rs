@@ -52,19 +52,29 @@ const ENVELOPE_ALPHA: f32 = 0.75;
 /// The section the picture opens: what it draws is what the track contains.
 const PICTURE_OPENS: Section = Section::Contents;
 
+/// Where a track's info is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// In a window of its own: its foot leads to the inspector.
+    Window,
+    /// In the inspector, as its first page.
+    Inspector,
+}
+
 /// A track to draw the info of: which, its shape, its colour, and what its windows keep between frames.
-pub(super) struct Of<'a> {
-    pub(super) track: LaneTrack,
-    pub(super) shape: TrackShape,
+pub(crate) struct Of<'a> {
+    pub(crate) track: LaneTrack,
+    pub(crate) shape: TrackShape,
     /// Where its items come from, as its producer says.
-    pub(super) origin: &'a [(String, String)],
-    pub(super) hue: Option<LaneHue>,
-    pub(super) kept: &'a Kept,
+    pub(crate) origin: &'a [(String, String)],
+    pub(crate) hue: Option<LaneHue>,
+    pub(crate) kept: &'a Kept,
+    pub(crate) place: Place,
 }
 
 /// Draws `info` with the host's `note`: its line in place of the overview's, its rows and its text under the lines.
 /// Gives the section a click opens.
-pub(super) fn show(ui: &mut Ui, theme: &Theme, of: &Of<'_>, info: &TrackInfo, note: Option<&LaneNote>) -> Option<Section> {
+pub(crate) fn show(ui: &mut Ui, theme: &Theme, of: &Of<'_>, info: &TrackInfo, note: Option<&LaneNote>) -> Option<Section> {
     let o = &info.overview;
     ui.style_mut().interaction.selectable_labels = false;
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -85,7 +95,7 @@ pub(super) fn show(ui: &mut Ui, theme: &Theme, of: &Of<'_>, info: &TrackInfo, no
         }
     }
     said(ui, theme, of.origin, note);
-    foot(ui, theme, o).or(to)
+    foot(ui, theme, o, of.place).or(to)
 }
 
 /// The head: the track's kind and what it is, `line`, with its state at the right.
@@ -319,12 +329,16 @@ fn said(ui: &mut Ui, theme: &Theme, origin: &[(String, String)], note: Option<&L
     }
 }
 
-/// The foot: what the file does not hold, what a line does, and the button that opens the inspector.
-fn foot(ui: &mut Ui, theme: &Theme, o: &Overview) -> Option<Section> {
+/// The foot: what the file does not hold, and in a window of its own what a line does and the button that opens the
+/// inspector.
+fn foot(ui: &mut Ui, theme: &Theme, o: &Overview, place: Place) -> Option<Section> {
     let quiet = |text: &str| RichText::new(text).font(theme.ui_font()).color(theme.colors.ink3);
     ui.add_space(GAP_PX);
     for text in &o.absent {
         ui.label(quiet(text));
+    }
+    if place == Place::Inspector {
+        return None;
     }
     ui.add_space(GAP_PX);
     ui.horizontal(|ui| {

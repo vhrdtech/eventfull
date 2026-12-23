@@ -528,10 +528,28 @@ impl Coords {
     }
 }
 
-/// The smallest of 1, 2 and 5 times a power of ten at least `min`.
-pub(crate) fn round_step(min: f64) -> f64 {
+/// The smallest of 1, 2 and 5 times a power of ten at least `min`, which is above zero.
+pub fn round_step(min: f64) -> f64 {
     let p = 10f64.powf(min.log10().floor());
     [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * p).find(|s| *s >= min).unwrap_or(10.0 * p)
+}
+
+/// The coordinates of the first cell of `axis` and the last, with the axis' unit.
+pub(crate) fn axis_ends(axis: &FixedAxisOwned) -> [String; 2] {
+    let coords = Coords::of(axis);
+    let unit = unit_of(axis);
+    let u = DisplayUnit::new(&unit, None);
+    let first = coords.cells.first().copied().unwrap_or(f64::NAN);
+    let last = coords.cells.last().copied().unwrap_or(f64::NAN);
+    let digits = LaneDigits::of_span((first, last), None, CELL_DIGITS, u);
+    [first, last].map(|v| digits.tick_shown(v, u).to_string())
+}
+
+/// The unit of `axis`' coordinates by its path, an exact_units unit: "Hz"; empty for plain numbers.
+fn unit_of(axis: &FixedAxisOwned) -> String {
+    axis.unit
+        .as_ref()
+        .map_or_else(String::new, |u| u.path.rsplit("::").next().unwrap_or_default().to_owned())
 }
 
 /// Whether grid `shape` holds levels in decibels: its items' unit is `dB`, as exact_units names it.
@@ -553,12 +571,7 @@ fn axis_of(index: &GridIndex) -> Result<(&FixedAxisOwned, String), HeatmapError>
     if shape.lanes != 1 {
         return Err(HeatmapError::Shape);
     }
-    // an exact_units unit by its path: "Hz"
-    let unit = axis
-        .unit
-        .as_ref()
-        .map_or_else(String::new, |u| u.path.rsplit("::").next().unwrap_or_default().to_owned());
-    Ok((axis, unit))
+    Ok((axis, unit_of(axis)))
 }
 
 /// Lays out the heat-map lane of grid track `track` of `chain` into `lane`, as `input` says.

@@ -1,12 +1,14 @@
 //! A track's inspector (TL-328): a window of its own per track, its rail, its keys and what it reads.
 
+use std::time::Duration;
+
 use egui::accesskit::Role;
-use egui::{Key, Pos2, Rect};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_store::LaneTrack;
+use eventfull_store::{Catalogue, LaneTrack, SeriesChain};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::widget::TimelineOptions;
 use eventfull_view::holes::HoleKind;
@@ -49,10 +51,10 @@ fn it_opens_at_the_section_asked_for() {
     let (mut h, [a, _]) = sample();
     inspect(&mut h, a, Section::Storage);
     assert_eq!(open(&h), [(a, Section::Storage)]);
-    assert!(h.query_by_label_contains("the chunks in the file").is_some(), "the page of the section stands");
+    until_label(&mut h, "read like a page");
     inspect(&mut h, a, Section::Time);
     assert_eq!(open(&h), [(a, Section::Time)]);
-    assert!(h.query_by_label_contains("the chunks in the file").is_none(), "the page before is gone");
+    assert!(!has(&h, "read like a page"), "the page before is gone");
 }
 
 /// Two tracks have their windows open side by side, each at its own section; Close closes its own alone.
@@ -118,6 +120,8 @@ fn until_label(h: &mut Harness<'_, State>, text: &str) {
         if h.query_all_by_label_contains(text).next().is_some() {
             return;
         }
+        // a read takes real time, which a step does not
+        std::thread::sleep(Duration::from_millis(5));
     }
     panic!("no label contains {text:?} after 200 frames");
 }
@@ -239,6 +243,174 @@ fn a_grid_shows_its_axes() {
     for text in ["0 to ", "Hz, every ", "Chunk"] {
         assert!(has(&h, text), "{text:?} stands in the window");
     }
+}
+
+/// The Storage section of `track`, read.
+fn storage_page(sample: SampleStore, track: TrackId) -> Harness<'static, State> {
+    let mut h = harness_sized(state_of(sample), TimelineOptions::default(), [1180.0, 900.0]);
+    settle(&mut h, 8);
+    inspect(&mut h, track, Section::Storage);
+    until_label(&mut h, "How it packs");
+    h
+}
+
+/// Eighty items a millisecond apart, eight a chunk, the fourth chunk damaged and every chunk read once.
+fn damaged() -> (SampleStore, TrackId) {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ticks: Vec<i64> = (0..80).map(|i| i * MS).collect();
+    let track = sample.damaged("bus.damaged", &ticks, (8, 3)).expect("a damaged track");
+    let mut catalogue = Catalogue::new();
+    catalogue.refresh(&sample.store, &[]).expect("the catalogue");
+    let run = catalogue.tracks().get(LaneTrack::of(track)).expect("the track").run;
+    let held = sample.store.read_run(run).expect("the run");
+    let reads = held.chain_of(track).event_reads(track).expect("reads");
+    let bad = (0..80).filter(|i| reads.payload(*i).is_err()).count();
+    assert_eq!(bad, 8, "the items of one chunk");
+    (sample, track)
+}
+
+/// Brings the figure called `label` in sight; where it stands.
+fn figure(h: &mut Harness<'_, State>, label: &str) -> Rect {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(20);
+    h.get_by_label(label).rect()
+}
+
+fn click_at(h: &mut Harness<'_, State>, at: Pos2) {
+    h.hover_at(at);
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+/// A chunk under the pointer says its number; a click on it puts the cursor at its start.
+#[test]
+fn a_click_on_a_chunk_along_time_moves_the_cursor_to_its_start() {
+    let (sample, track) = damaged();
+    let mut h = storage_page(sample, track);
+    let r = figure(&mut h, "The chunks along time");
+    // the sixth chunk, over 40 to 47 ms of 79; the names of the rows stand left of it
+    let left = r.left() + 96.0;
+    let at = pos2(left + (r.right() - left) * 44.0 / 79.0, r.bottom() - 2.0);
+    h.hover_at(at);
+    until_label(&mut h, "Chunk 6");
+    click_at(&mut h, at);
+    assert_eq!(h.state().view.cursor(), Some(Tick(40 * MS)));
+    let last = h.state().moves.last().expect("the host hears of it");
+    assert_eq!(last.to, Some(Tick(40 * MS)));
+}
+
+/// The same in the file: wherever a chunk is clicked, the cursor stands at the start of one.
+#[test]
+fn a_click_on_a_chunk_in_the_file_moves_the_cursor_to_its_start() {
+    let (sample, track) = damaged();
+    let mut h = storage_page(sample, track);
+    let r = figure(&mut h, "The chunks in the file");
+    let mut found = None;
+    for i in 1..40 {
+        let part = i as f32 / 40.0;
+        // along the lines, a little further down each time
+        let at = pos2(r.left() + 70.0 + (r.width() - 80.0) * (part * 7.0).fract(), r.top() + r.height() * part);
+        click_at(&mut h, at);
+        found = h.state().view.cursor();
+        if found.is_some() {
+            break;
+        }
+    }
+    let Tick(at) = found.expect("one of the clicks met a chunk");
+    assert!((0..10).any(|k| at == k * 8 * MS), "{at} is the start of a chunk");
+}
+
+/// Each state the chunks of a track are in stands under its strip, in words.
+#[test]
+fn the_state_of_the_chunks_is_said() {
+    let says = |h: &Harness<'_, State>, word: &str| h.query_all_by_label(word).next().is_some();
+
+    let (sample, track) = damaged();
+    let h = storage_page(sample, track);
+    assert!(says(&h, "damaged"));
+    assert!(!says(&h, "open") && !says(&h, "pruned"));
+    assert!(!has(&h, "Nothing found damaged"));
+
+    let sample = SampleStore::new(9).expect("sample store");
+    let phase = sample.tracks[2];
+    sample.store.prune_track(sample.run, phase).expect("a prune");
+    let h = storage_page(sample, phase);
+    assert!(says(&h, "pruned") && !says(&h, "damaged"));
+
+    let sample = SampleStore::new(9).expect("sample store");
+    let mut live = sample.live_series("motor.live", SeriesChain::Own).expect("a live run");
+    live.push(4_000).expect("a push");
+    live.push_open(500).expect("a push");
+    let track = live.track;
+    let h = storage_page(sample, track);
+    assert!(says(&h, "open"), "the samples in no chunk yet");
+    assert!(has(&h, "Nothing found damaged"));
+}
+
+/// The parts of the chunks and the other tracks stand in tables, their names from the store.
+#[test]
+fn the_tables_say_what_packs_and_what_the_others_take() {
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let track = *sample.more.last().expect("bursts");
+    let mut h = storage_page(sample, track);
+    // a table draws its rows in sight alone
+    figure(&mut h, "Beside the others");
+    for text in [
+        "payload lengths",
+        "payloads",
+        "definitions and types",
+        "Beside the others",
+        "Bytes of one field: not known",
+    ] {
+        assert!(has(&h, text), "{text:?} stands in the window");
+    }
+}
+
+/// A grid's chunks stand over its axis too, under the axis's own name.
+#[test]
+fn the_chunks_of_a_grid_stand_over_its_axis() {
+    let sample = SampleStore::with_spectrogram(5).expect("sample store");
+    let track = *sample.more.first().expect("a grid");
+    let mut h = storage_page(sample, track);
+    let r = figure(&mut h, "The chunks along frequency");
+    assert!(h.state().view.cursor().is_none());
+    click_at(&mut h, r.center());
+    assert!(h.state().view.cursor().is_some(), "a click there moves the cursor as well");
+}
+
+/// The Storage page of a damaged events track and of a grid in `theme`.
+fn storage_pictures(theme: egui::Theme, name: &str) {
+    let grid = SampleStore::with_spectrogram(5).expect("sample store");
+    let of_grid = *grid.more.first().expect("a grid");
+    let (events, of_events) = damaged();
+    for (sample, track, kind) in [(events, of_events, "damaged"), (grid, of_grid, "grid")] {
+        let mut h = harness_themed(state_of(sample), (TimelineOptions::default(), [1180.0, 1000.0]), Some(theme));
+        settle(&mut h, 8);
+        inspect(&mut h, track, Section::Storage);
+        until_label(&mut h, "How it packs");
+        h.run_steps(3);
+        let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
+        h.snapshot_options(format!("inspector_storage_{kind}_{name}"), &options);
+    }
+}
+
+#[test]
+fn the_storage_page_in_the_light_theme() {
+    storage_pictures(egui::Theme::Light, "light");
+}
+
+#[test]
+fn the_storage_page_in_the_dark_theme() {
+    storage_pictures(egui::Theme::Dark, "dark");
 }
 
 /// The window at `section` of the bursts track in `theme`, both tabs of Type among them.
@@ -372,6 +544,52 @@ fn a_click_on_a_gap_moves_the_cursor_there() {
     assert_eq!(cursor(&h), Some(Tick(300 * MS)));
 }
 
+/// A click on a gap out of sight brings the view to it.
+#[test]
+fn a_click_on_a_gap_out_of_sight_shows_it() {
+    let sample = SampleStore::short(1).expect("samples");
+    let track = gapped(&sample);
+    let mut h = page(sample, (track, Section::Time), "The clock it counts");
+    let sees = |s: &State| s.view.visible().is_ok_and(|v| v.contains(Tick(300 * MS)));
+    h.state_mut().view.go_to(Tick(60_000 * MS)).expect("a place");
+    until(&mut h, "the view far from the gap", |s| !sees(s));
+    press_button(&mut h, HoleKind::Gap.title());
+    assert_eq!(h.state().view.cursor(), Some(Tick(300 * MS)));
+    until(&mut h, "the gap in sight", sees);
+}
+
+/// What the picture of the Overview section is called.
+const PICTURE: &str = "The track over all of its time";
+
+/// The Overview section says the track in short, and its rail the same count.
+#[test]
+fn the_overview_says_the_track_in_short() {
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let track = *sample.more.last().expect("bursts");
+    let h = page(sample, (track, Section::Overview), PICTURE);
+    assert!(!has(&h, "Overview: –"), "the rail has its fact");
+    assert!(has(&h, "Burst, wire w4."), "a line says the type");
+    assert_eq!(h.query_all_by_label("Inspect").count(), 0, "it is the inspector already");
+}
+
+/// A line of the overview and its picture lead to their sections in the same window.
+#[test]
+fn a_line_of_the_overview_opens_its_section() {
+    for (label, section) in [("Storage: ", Section::Storage), (PICTURE, Section::Contents)] {
+        let sample = SampleStore::with_bursts(5).expect("sample store");
+        let track = *sample.more.last().expect("bursts");
+        let mut h = page(sample, (track, Section::Overview), PICTURE);
+        // the rail has a line of the same name at the page's left
+        let line = h
+            .query_all_by_label_contains(label)
+            .filter(|n| n.accesskit_node().role() == Role::Button)
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        line.expect("the line").click();
+        h.run_steps(3);
+        assert_eq!(open(&h), [(track, section)], "{label:?}");
+    }
+}
+
 /// A track shown from two runs has a strip for each.
 #[test]
 fn each_layer_has_its_strip() {
@@ -383,7 +601,7 @@ fn each_layer_has_its_strip() {
     assert!(has(&h, "No gaps."));
 }
 
-/// The pages of Made from and Time in `theme`.
+/// The pages of Overview, Made from and Time in `theme`.
 fn origin_pictures(theme: egui::Theme, name: &str) {
     let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
     let shoot = |sample: SampleStore, (track, section): (TrackId, Section), (ready, picture): (&str, &str)| {
@@ -394,6 +612,9 @@ fn origin_pictures(theme: egui::Theme, name: &str) {
         h.run_steps(3);
         h.snapshot_options(format!("inspector_{picture}_{name}"), &options);
     };
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let track = *sample.more.last().expect("bursts");
+    shoot(sample, (track, Section::Overview), (PICTURE, "overview"));
     let sample = SampleStore::short(5).expect("samples");
     let track = sample.analysed().expect("a spectrogram");
     shoot(sample, (track, Section::MadeFrom), ("What it read", "made_from"));
@@ -403,11 +624,11 @@ fn origin_pictures(theme: egui::Theme, name: &str) {
 }
 
 #[test]
-fn made_from_and_time_in_the_light_theme() {
+fn overview_made_from_and_time_in_the_light_theme() {
     origin_pictures(egui::Theme::Light, "light");
 }
 
 #[test]
-fn made_from_and_time_in_the_dark_theme() {
+fn overview_made_from_and_time_in_the_dark_theme() {
     origin_pictures(egui::Theme::Dark, "dark");
 }

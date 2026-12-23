@@ -12,7 +12,7 @@ use eventfull_view::inspect::section::Section;
 use ve_theme::window::Window;
 
 use super::heads::LaneNotes;
-use super::info_card::{self, Of};
+use super::info_card::{self, Of, Place};
 use super::info_read::{From, InfoReader, PICTURE_PX};
 use super::lane_id::LaneId;
 use crate::card::Card;
@@ -159,6 +159,7 @@ impl InfoWindows {
                                     origin: &facts.origin,
                                     hue: (shown.colour)(*track),
                                     kept: &self.kept,
+                                    place: Place::Window,
                                 };
                                 if let Some(section) = info_card::show(ui, theme, &of, info, note.as_ref()) {
                                     asked.inspect = Some((*track, section));

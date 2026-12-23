@@ -244,6 +244,16 @@ impl GridIndex {
         self.chunks.first().map_or(0, |tiles| tiles.values().map(Segmented::len).sum())
     }
 
+    /// The chunks of the cells as written, each with its tile and its first time step, tile by tile and each tile's in
+    /// order of time.
+    pub fn cell_chunks(&self) -> impl Iterator<Item = (TileCoords, &ChunkRef)> {
+        self.chunks
+            .first()
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .flat_map(|tile| tile.iter_from(0).map(|b| (b.tile, &b.chunk)))
+    }
+
     /// The grid's shape.
     pub fn shape(&self) -> &GridShape {
         &self.shape

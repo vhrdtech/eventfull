@@ -1248,6 +1248,8 @@ checked against the code on 3 Dec 2026.
     ticks, and a chunk's bytes per column with the codec. The spans touch, so their lengths sum to the file's.
   - `ChainReader::fold_layout` counts a whole chain, a bounded step at a time: totals per owner and kind, and at most
     4096 buckets in file order. It goes on after a refresh of a live run.
+  - `fold_layout_with` gives each span to the caller once, in file order. `GridIndex::cell_chunks` lists a grid's chunks
+    by tile.
   - A chunk is read by its head alone. Not known without its payload: whether the payload is good, the bytes per field of
     an item, the decoded length.
   - Where: `eventfull_store/src/read/layout_report.rs`.
@@ -3662,10 +3664,21 @@ checked against the code on 3 Dec 2026.
   - Type is built, on TL-343. Structure: fields that open level by level with units and texts, one item byte by byte,
     what is kept around the type; for a series or a grid its numbers and axes. `ww_self`: the record as kept, its numbers
     lead to their entries and back, any field as text to copy.
+  - Storage is built: TL-349.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
     the gallery's Inspector page.
-  - Open: the pages of Overview and Storage, and the column of Type that says how a field reads in this track; each says in one line what is to come. A box of Made from
-    opens its track in a window of its own; the design has it in the same window, with a way back.
+  - Overview is what the i button opens, drawn by the same painter; a line or the picture goes to its section.
+  - Open: the column of Type that says how a field reads in this track. A box of Made from opens its track in a window
+    of its own; the design has it in the same window, with a way back.
+- ✅ **TL-349 inspector-storage**
+  - The Storage page of TL-345: where a track's bytes are, from CORE-217's walk of its file and the store's explain.
+  - `StorageReader` reads it, on while the run is written, bounded at any length: the file as cells of equal bytes, the
+    track's chunks numbered with their times, a strip of chunks a run along time, summary levels, a grid's chunks over
+    its axis, bytes by column and codec, bytes by owner. Damage counts once a read has found it.
+  - Figures: the file line after line, the runs' strips along time with each chunk's state, a grid's chunks over its
+    axis, two tables. A chunk under the pointer lights up in both pictures; a click moves the cursor to its start.
+  - Where: `eventfull_view/src/inspect/storage/`, `eventfull_timeline/src/inspector/storage/`. Tested:
+    `tests/it/storage.rs`, `file.rs` over a million chunks, `tests/ui/inspector.rs`.
 - ✅ **TL-346 track-time**
   - When a track's data is and by which clock, for the inspector (TL-328): the clock's origin and rate, its maps to
     other clocks with error, drift and source, a strip per layer with the newest on top, and every hole by its kind.
