@@ -3606,6 +3606,13 @@ checked against the code on 3 Dec 2026.
   - A file without a settings type says so; the chain is cut at 64 boxes and says so.
   - Where: `eventfull_view/src/inspect/made_from/`. Tested: `tests/it/made_from.rs`, on files real producers wrote.
   - Open: its page in the window.
+- 🚧 **TL-346 track-time**
+  - When a track's data is and by which clock, for the inspector (TL-328): the clock's origin and rate, its maps to
+    other clocks with error, drift and source, a strip per layer with the newest on top, and every hole by its kind.
+  - Damage is known once data was read, so the caller hands in the holes its reads found. Marks, rows, layers and maps
+    have limits, and what was left out is said.
+  - Where: `eventfull_view/src/inspect/time/`. Tested: `tests/it/inspect_time.rs`, and beside the code.
+  - Open: its page in the window.
 
 ## Interaction (`IX`)
 

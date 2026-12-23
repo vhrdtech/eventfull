@@ -31,6 +31,7 @@ mod holes;
 mod host;
 mod icons;
 mod input;
+mod inspect_time;
 mod intents;
 mod jump;
 mod lanes;
