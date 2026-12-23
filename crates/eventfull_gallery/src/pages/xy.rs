@@ -213,12 +213,12 @@ impl Page for XyPage {
                 .err()
                 .map(|e| e.to_string());
         }
-        let theme = g.theme;
-        let mut grid = |p: &Painter, f: &XyFrame| maze_grid(p, f, &theme);
         let mut child = ui.new_child(UiBuilder::new().max_rect(right));
         let mut beams = g.lanes.as_ref().map(|l| l.borrow_mut());
         let beams = beams.as_deref_mut().map(|l| l as &mut dyn BeamProvider);
         d.xy.set_look(d.layout.xy_look(XY_VIEW));
+        let screen = d.xy.screen_theme(&g.theme, beams.is_some());
+        let mut grid = |p: &Painter, f: &XyFrame| maze_grid(p, f, &screen);
         let shown = d.xy.show(&mut child, right, (&g.theme, beams), Some(&mut grid));
         if let Some(look) = shown.look_changed {
             d.layout.set_xy_look(XY_VIEW, look);

@@ -95,7 +95,7 @@ impl Slot {
         s.bytes.extend(new.iter().flat_map(segment_bytes));
         s.rect = frame.rect;
         s.light_unit = frame.beam.light_unit();
-        s.gain = frame.beam.gain();
+        s.gain = frame.beam.gain() * frame.exposure;
         s.colours = [frame.colour, frame.hot];
     }
 }

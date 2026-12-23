@@ -1,5 +1,5 @@
 //! A phosphor beam's light on the GPU (TL-329): its segments added into a float texture of the view's size, with a halo
-//! blurred from it, shown through a tone curve in the theme's beam colours.
+//! blurred from it, shown through a tone curve in the beam's colours, the theme's or a tube's.
 //!
 //! The light of each [Beam](eventfull_view::xy::Beam) stays on the GPU between frames. While the beam only adds
 //! segments, a frame draws the new ones; a beam begun again, or a view of another size, scale or place within its

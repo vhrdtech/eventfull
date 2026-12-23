@@ -60,6 +60,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
 - P pins the card under the pointer with every field, a line to its item, plain-text Copy (TL-352).
 - `SeriesLane::scale_ends`: the lower and upper value ticked on the row at a point (TL-55).
+- The XY view's light in the colours and decay times of real phosphors, P1 to P39 (TL-355).
+- Grids under an XY view's path: lines, dots, scope graticule, polar and constellation, each with a strength (TL-355).
+- `XyView::set_units`, `set_controls` and `screen_theme`; `XyDef` keeps tube and grid, layouts are `w5.32` (TL-355).
 
 ### Changed
 
@@ -115,6 +118,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
 - The XY view's Phosphor, persistence and Fit are one segmented control; a switch that is on is not blue (TL-329).
 - `EventsProducer::track` replaces the producers' own `track`: a rate's and a histogram's is a `TrackId`, no `Option` (AX-33).
+- **Breaking:** `XyLook` has `tube` and `grid` and is no longer `Eq`; `BeamFrame` has `exposure` (TL-355).
 
 ### Fixed
 

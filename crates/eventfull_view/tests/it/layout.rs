@@ -643,9 +643,9 @@ fn an_xy_view_s_look_reads_back() {
     let plain = layout("lines");
     let old = as_w515(&plain).to_ww_bytes_owned().expect("encodes");
     let read = LayoutOwned::from_ww_bytes_owned(&old).expect("reads");
-    assert_eq!(read.xy_look("pwm"), XyLook { style: XyStyle::Lines, persistence: None });
+    assert_eq!(read.xy_look("pwm"), XyLook::default());
     for persistence in PERSISTENCE_CHOICES {
-        let look = XyLook { style: XyStyle::Phosphor, persistence };
+        let look = XyLook { style: XyStyle::Phosphor, persistence, ..XyLook::default() };
         let mut l = plain.clone();
         l.set_xy_look("pwm", XyLook::default());
         l.set_xy_look("pwm", look);
@@ -653,4 +653,27 @@ fn an_xy_view_s_look_reads_back() {
         let read = LayoutOwned::from_ww_bytes_owned(&l.to_ww_bytes_owned().expect("encodes")).expect("reads");
         assert_eq!((read.xy_look("pwm"), read.xy_look("other"), read.xy.len()), (look, XyLook::default(), 1));
     }
+}
+
+/// A view's tube and grid read back with the layout, the grid's strength and level too; one saved with nothing of them
+/// reads as the path's own colour without a grid (TL-355).
+#[test]
+fn an_xy_view_s_tube_and_grid_read_back() {
+    use eventfull_view::xy::{GRID_STRENGTH, XyDefOwned, XyGrid, XyGridLook, XyLook, XyModulation, XyTube};
+    let read = |l: &LayoutOwned| LayoutOwned::from_ww_bytes_owned(&l.to_ww_bytes_owned().expect("encodes")).expect("reads");
+    let mut l = layout("scope");
+    for tube in XyTube::ALL {
+        for kind in XyGrid::ALL {
+            for modulation in XyModulation::ALL {
+                let grid = XyGridLook { kind, strength: 75, modulation, level: Some(0.25) };
+                let look = XyLook { grid, ..XyLook::default().with_tube(tube) };
+                l.set_xy_look("iq", look);
+                assert_eq!(read(&l).xy_look("iq"), look);
+            }
+        }
+    }
+    let mut later = XyDefOwned::new("iq", XyLook::default());
+    (later.tube, later.grid, later.modulation) = (XyTube::Unknown(15), XyGrid::Unknown(15), XyModulation::Unknown(15));
+    (later.grid_strength, later.constellation_level) = (GRID_STRENGTH, Some(-1.0));
+    assert_eq!(later.look(), XyLook::default(), "what a later build saved reads as the default");
 }

@@ -2337,12 +2337,31 @@ checked against the code on 3 Dec 2026.
   - `GpuLanes` adds the segments into a half float texture and shows it through a tone curve in `Colors::beam` and
     `beam_hot`, green. A still view draws no segment, a live one its new ones; a new epoch, view or cursor going back
     draws them all. Without a wgpu renderer the switch is disabled and says why.
-  - The switch, its persistence and Fit are one segmented control (`xy.rs` `controls`): on is neutral, not blue.
+  - The switch, its persistence and Fit are one segmented control (`xy/controls.rs`): on is neutral, not blue.
   - `phosphor::BeamProvider` takes any `Beam`: series lanes can use it (TL-37). Ghosts and the selection stay lines.
   - Where: `eventfull_view/src/xy/beam/`, `xy/look.rs`; `eventfull_timeline/src/phosphor.rs`, `xy.rs`;
     `eventfull_gpu/src/beams/`; bench `xy-view`, light lines.
   - Tested: `eventfull_view` `xy::beam::tests`, `tests/it/layout.rs` `an_xy_view_s_look_reads_back`; kittests
     `eventfull_timeline/tests/ui/xy.rs`; pixels in `eventfull_gpu/tests/it/beams.rs`.
+- ✅ **TL-355 xy-tubes-and-grids**
+  - The XY view's phosphor takes a tube from a menu of swatches: the path's own colour (as before, the default), P1, P31,
+    P39, P3, P11, P4 and P7. A tube brings its glow, its near-white core, its brightness and the time it glows, which stays
+    a setting of its own. P7 is two lights, a blue flash fading 16 times as fast as the yellow-green one under it.
+  - Light needs a dark ground: a tube brings its dark screen on the light theme too (`XyView::screen_theme`, for a host's
+    background). The path's own colour stays on the theme's ground.
+  - A grid under the path from a menu of pictures: lines, dots, a scope's graticule of 10 by 8 round divisions, rings and
+    spokes, or the decision grid of BPSK, QPSK, 8-PSK, 16, 64 and 256-QAM. One strength, off to full. Lines along an axis
+    are one pixel wide on whole pixels; a layout's cost follows the view's size alone.
+  - A constellation fits the path's power until its handle is dragged; a double-click fits it again. Both axes always have
+    one scale, and the tips of polar and constellation say why.
+  - Tube, Grid, Phosphor, persistence and Fit are one neutral row at the view's upper right, with no outer edge. A narrow
+    view shows Phosphor and Fit as pictures, so every control stays. A view under 120 points has a grid without labels.
+  - Kept with the layout per view (`XyDef`, `w5.32`); a tube, grid or modulation a build does not know reads as the default.
+  - Where: `eventfull_view/src/xy/tube.rs`, `xy/grid/`, `xy/look.rs`; `eventfull_timeline/src/xy/`;
+    `BeamFrame::exposure` in `phosphor.rs`; gallery page "Tubes and grids".
+  - Tested: `eventfull_view/tests/it/xy_grid.rs`, `tests/it/layout.rs` `an_xy_view_s_tube_and_grid_read_back`; kittests in
+    `eventfull_timeline/tests/ui/xy.rs`; `eventfull_gpu/tests/it/beams.rs`
+    `a_p7_trace_turns_from_blue_to_yellow_green_as_it_ages`.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.

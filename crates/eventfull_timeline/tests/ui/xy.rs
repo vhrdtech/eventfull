@@ -2,15 +2,15 @@
 
 use std::sync::Arc;
 
-use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, pos2, vec2};
-use egui_kittest::Harness;
+use egui::{Color32, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, pos2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
 use eventfull_datagen::pose::figure_eight;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::phosphor::{BeamFrame, BeamProvider};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::xy::{POINTS_MAX, XyFrame, XyLayer, XyView};
-use eventfull_view::xy::{XyLook, XyPath, XyStyle};
+use eventfull_view::xy::{XyGrid, XyGridLook, XyLook, XyModulation, XyPath, XyStyle, XyTransform, XyTube, YAxis};
 use eventfull_view::{Selection, Skim, ViewContext, ViewState, Window};
 
 use exact_units::Nanos;
@@ -33,15 +33,18 @@ struct State {
     beams: Option<Beams>,
     /// The looks a person chose.
     looks: Vec<XyLook>,
+    /// The view's size.
+    size: [f32; 2],
 }
 
-/// A provider that notes the beam of each frame it is given: its version and its segments.
+/// A provider that notes the beam of each frame it is given, its version and its segments, then its glow and exposure.
 #[derive(Default)]
-struct Beams(Vec<(u64, usize)>);
+struct Beams(Vec<(u64, usize)>, Vec<(Color32, f32)>);
 
 impl BeamProvider for Beams {
     fn beam(&mut self, frame: &BeamFrame<'_>) -> Option<egui::Shape> {
         self.0.push((frame.beam.version(), frame.beam.segments().len()));
+        self.1.push((frame.colour, frame.exposure));
         None
     }
 }
@@ -65,6 +68,10 @@ fn harness(path: Option<Arc<XyPath>>) -> Harness<'static, State> {
 }
 
 fn harness_with(path: Option<Arc<XyPath>>, beams: Option<Beams>) -> Harness<'static, State> {
+    harness_in(Mode::Light, path, beams)
+}
+
+fn harness_in(mode: Mode, path: Option<Arc<XyPath>>, beams: Option<Beams>) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let ctx = ViewContext::new(clock.key());
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(6.0)).expect("window");
@@ -72,14 +79,14 @@ fn harness_with(path: Option<Arc<XyPath>>, beams: Option<Beams>) -> Harness<'sta
     let mut view = ViewState::new(clock, window).expect("view");
     view.link(&ctx).expect("same clock");
     xy.set_path(path.map(|path| XyLayer { name: "run".to_owned(), path }));
-    let theme = Theme::of(Mode::Light);
-    let state = State { ctx, xy, view, frame: None, beams, looks: Vec::new() };
+    let theme = Theme::of(mode);
+    let state = State { ctx, xy, view, frame: None, beams, looks: Vec::new(), size: SIZE };
     let mut h = cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
             }
-            let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
+            let rect = Rect::from_min_size(Pos2::ZERO, s.size.into());
             let mut seen = None;
             let mut grid = |_: &egui::Painter, f: &XyFrame| seen = Some(*f);
             let beams = s.beams.as_mut().map(|b| b as &mut dyn BeamProvider);
@@ -303,7 +310,7 @@ fn the_phosphor_switch_and_its_persistence_change_the_look() {
 
     h.get_by_label("Phosphor").click();
     h.run_steps(3);
-    let on = XyLook { style: XyStyle::Phosphor, persistence: None };
+    let on = XyLook { style: XyStyle::Phosphor, persistence: None, ..XyLook::default() };
     assert_eq!(h.state().looks, [on]);
     assert!(h.state().beams.as_ref().is_some_and(|b| !b.0.is_empty()), "the light is drawn");
 
@@ -357,7 +364,9 @@ fn the_controls_share_one_look_and_the_switch_on_is_not_blue() {
 #[test]
 fn without_a_gpu_the_phosphor_switch_says_why() {
     let mut h = harness(Some(eight(0, SAMPLES)));
-    h.state_mut().xy.set_look(XyLook { style: XyStyle::Phosphor, persistence: None });
+    h.state_mut()
+        .xy
+        .set_look(XyLook { style: XyStyle::Phosphor, persistence: None, ..XyLook::default() });
     h.run_steps(2);
     let switch = h.get_by_label("Phosphor");
     assert!(switch.accesskit_node().is_disabled());
@@ -373,7 +382,9 @@ fn without_a_gpu_the_phosphor_switch_says_why() {
 #[test]
 fn a_still_view_adds_no_light_and_a_live_one_only_its_new_segments() {
     let mut h = harness_with(Some(eight(0, SAMPLES)), Some(Beams::default()));
-    h.state_mut().xy.set_look(XyLook { style: XyStyle::Phosphor, persistence: None });
+    h.state_mut()
+        .xy
+        .set_look(XyLook { style: XyStyle::Phosphor, persistence: None, ..XyLook::default() });
     h.run_steps(5);
     let seen = |h: &Harness<'_, State>| h.state().beams.as_ref().and_then(|b| b.0.last().copied()).expect("drawn");
     let (version, segments) = seen(&h);
@@ -389,4 +400,264 @@ fn a_still_view_adds_no_light_and_a_live_one_only_its_new_segments() {
     let (after, grown) = seen(&h);
     assert_eq!(after, version, "nothing is drawn again");
     assert!((1..=100).contains(&(grown - segments)), "{} new segments", grown - segments);
+}
+
+/// A circle of radius 1 about the origin: a constellation's four symbols at half its power each way.
+fn circle() -> Arc<XyPath> {
+    let mut p = XyPath::new(false);
+    for k in 0..=360 {
+        let (y, x) = f64::from(k).to_radians().sin_cos();
+        p.push(Tick(i64::from(k) * MS), x, y, None).expect("ascending");
+    }
+    Arc::new(p)
+}
+
+/// The colour drawn at `p`.
+fn color_at(h: &mut Harness<'_, State>, p: Pos2) -> Color32 {
+    let ppp = h.ctx.pixels_per_point();
+    let img = h.render().expect("render");
+    let [r, g, b, _] = img.get_pixel((p.x * ppp) as u32, (p.y * ppp) as u32).0;
+    Color32::from_rgb(r, g, b)
+}
+
+/// A tube chosen from the menu lights the path in its colours for its own time; P7 is a flash over its afterglow (TL-355).
+#[test]
+fn a_tube_from_the_menu_lights_the_path_as_long_as_the_real_one() {
+    let mut h = harness_with(Some(eight(0, SAMPLES)), Some(Beams::default()));
+    h.get_by_label("Tube").click();
+    h.run_steps(5);
+    h.get_by_label("P7").click();
+    h.run_steps(3);
+    let p7 = XyLook::default().with_tube(XyTube::P7);
+    assert_eq!(h.state().looks, [p7]);
+    assert_eq!((p7.style, p7.persistence), (XyStyle::Phosphor, XyTube::P7.persistence()));
+    let last = |h: &Harness<'_, State>, n: usize| {
+        let seen = &h.state().beams.as_ref().expect("beams").1;
+        seen[seen.len() - n..].to_vec()
+    };
+    let glow = |l: eventfull_view::xy::TubeLight| Color32::from_rgb(l.glow[0], l.glow[1], l.glow[2]);
+    let [after, flash] = [XyTube::P7.light(), XyTube::P7.flash()].map(|l| glow(l.expect("a light")));
+    assert_eq!(last(&h, 2), [(after, 1.0), (flash, 1.0)], "the flash over the afterglow");
+    assert!(h.state().xy.flash().is_some());
+
+    h.get_by_label("P31").click();
+    h.run_steps(3);
+    let bright = (glow(XyTube::P31.light().expect("a light")), XyTube::P31.brightness());
+    assert_eq!(last(&h, 2), [bright, bright], "one light a frame, brighter");
+    assert!(h.state().xy.flash().is_none(), "the flash is gone");
+}
+
+/// A tube's light stays visible on the light theme: its screen is dark, and the path's own colour keeps the theme's (TL-355).
+#[test]
+fn a_tube_brings_its_dark_screen_to_the_light_theme() {
+    let mut h = harness_with(Some(eight(0, SAMPLES)), Some(Beams::default()));
+    let corner = pos2(14.0, SIZE[1] - 14.0);
+    let own = XyLook { style: XyStyle::Phosphor, ..XyLook::default() };
+    h.state_mut().xy.set_look(own);
+    h.run_steps(2);
+    assert_eq!(color_at(&mut h, corner), Theme::of(Mode::Light).colors.bg);
+    h.state_mut().xy.set_look(own.with_tube(XyTube::P1));
+    h.run_steps(2);
+    assert_eq!(color_at(&mut h, corner), Theme::of(Mode::Dark).colors.bg);
+    let light = Theme::of(Mode::Light);
+    assert_eq!(h.state().xy.screen_theme(&light, true).mode, Mode::Dark);
+    assert_eq!(
+        h.state().xy.screen_theme(&light, false),
+        light,
+        "without a GPU the path draws as lines on the theme"
+    );
+}
+
+/// Without a GPU the tubes are off and say why; the grids need none (TL-355).
+#[test]
+fn without_a_gpu_the_tubes_say_why_and_the_grids_work() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    let tube = h.get_by_label("Tube");
+    assert!(tube.accesskit_node().is_disabled());
+    let at = tube.rect().center();
+    h.get_by_label("Grid").click();
+    h.run_steps(5);
+    h.get_by_label("Scope").click();
+    h.run_steps(3);
+    assert_eq!(h.state().looks, [XyLook::default().with_grid(XyGrid::Scope)]);
+    assert!(
+        h.state().xy.grid().labels.iter().any(|l| l.text.ends_with("/div")),
+        "{:?}",
+        h.state().xy.grid().labels
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(5);
+    h.hover_at(at);
+    h.run_steps(90);
+    assert!(h.query_by_label_contains("wgpu renderer").is_some(), "the tooltip says what it needs");
+}
+
+/// The strength slider draws the grid stronger, and at Off not at all (TL-355).
+#[test]
+fn the_strength_of_a_grid_goes_from_off_to_full() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    h.state_mut().xy.set_look(XyLook::default().with_grid(XyGrid::Lines));
+    h.run_steps(2);
+    h.get_by_label("Grid").click();
+    h.run_steps(5);
+    h.get_by_label("Grid strength").focus();
+    h.run_steps(2);
+    let mut strengths = Vec::new();
+    for key in [
+        egui::Key::ArrowRight,
+        egui::Key::ArrowLeft,
+        egui::Key::ArrowLeft,
+        egui::Key::ArrowLeft,
+    ] {
+        h.key_press(key);
+        h.run_steps(3);
+        strengths.push(h.state().xy.look().grid.strength);
+    }
+    assert_eq!(strengths, [75, 50, 25, 0]);
+    assert!(h.state().xy.grid().lines.is_empty(), "off lays out nothing");
+}
+
+/// The handle scales the decision grid as it is dragged, the look takes it at the end, a double-click fits it again (TL-355).
+#[test]
+fn the_handle_scales_a_constellation_and_a_double_click_fits_it() {
+    let mut h = harness(Some(circle()));
+    let grid = XyGridLook {
+        modulation: XyModulation::Qpsk,
+        ..XyLook::default().with_grid(XyGrid::Constellation).grid
+    };
+    h.state_mut().xy.set_look(XyLook { grid, ..XyLook::default() });
+    h.run_steps(2);
+    let frame = h.state().frame.expect("drawn");
+    let handle = |h: &Harness<'_, State>| {
+        let p = h.state().xy.grid().handle.expect("a handle");
+        frame.rect.center() + vec2(p[0], p[1])
+    };
+    let fitted = frame.to_world(handle(&h));
+    assert!(
+        (fitted[0] - core::f64::consts::FRAC_1_SQRT_2).abs() < 0.01,
+        "fitted to the circle's power: {fitted:?}"
+    );
+
+    let to = frame.to_screen([0.9, 0.9]);
+    let from = handle(&h);
+    drag(&mut h, PointerButton::Primary, from, &[from + vec2(12.0, -12.0), to]);
+    let level = h.state().xy.look().grid.level.expect("set by hand");
+    assert!((level - 0.9).abs() < 0.01, "{level}");
+    assert_eq!(h.state().looks.len(), 1, "told once, at the end");
+    assert!((handle(&h) - to).length() < 1.0, "the handle stays under the pointer");
+    assert_eq!(h.state().view.cursor(), None, "the path under it takes nothing");
+
+    click(&mut h, to);
+    click(&mut h, to);
+    assert_eq!(h.state().xy.look().grid.level, None);
+    assert!((frame.to_world(handle(&h))[0] - fitted[0]).abs() < 1e-3, "fitted again");
+}
+
+/// Grid lines take one pixel each at any zoom: none is blurred over two (TL-355).
+#[test]
+fn a_grid_line_is_one_pixel_wide_at_any_zoom() {
+    let mut h = harness(None);
+    h.state_mut().xy.set_look(XyLook {
+        grid: XyGridLook { strength: 100, ..XyLook::default().with_grid(XyGrid::Lines).grid },
+        ..XyLook::default()
+    });
+    h.run_steps(2);
+    let start = h.state().xy.transform().expect("shown");
+    let bg = Theme::of(Mode::Light).colors.bg;
+    let ppp = h.ctx.pixels_per_point();
+    for k in 0..6 {
+        h.state_mut().xy.set_transform(start.zoomed_about([31.3, 17.9], 1.0 + 0.137 * f64::from(k)));
+        h.run_steps(2);
+        let img = h.render().expect("render");
+        let mid = h.state().frame.expect("drawn").rect.center();
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        for l in &h.state().xy.grid().lines {
+            if l.from[0] == l.to[0] {
+                xs.push(mid.x + l.from[0]);
+            } else {
+                ys.push(mid.y + l.from[1]);
+            }
+        }
+        ys.sort_by(f32::total_cmp);
+        let gap = ys.windows(2).find(|w| w[0] > SIZE[1] / 3.0).expect("two lines below the controls");
+        let row = (f32::midpoint(gap[0], gap[1]) * ppp) as u32;
+        let shown = xs.iter().filter(|x| (1.0..SIZE[0] - 1.0).contains(*x)).count();
+        let edge = ppp as u32;
+        // the labels of y stand in the last 64 points
+        let to = ((SIZE[0] - 64.0) * ppp) as u32;
+        let drawn: Vec<u32> = (edge..to)
+            .filter(|x| {
+                let [r, g, b, _] = img.get_pixel(*x, row).0;
+                Color32::from_rgb(r, g, b) != bg
+            })
+            .collect();
+        assert!(!drawn.is_empty() && drawn.len() <= shown, "{} pixels for {shown} lines: {drawn:?}", drawn.len());
+        assert!(drawn.windows(2).all(|w| w[1] - w[0] > 4), "each line one pixel: {drawn:?}");
+    }
+}
+
+/// Every grid as it looks under a path, in both themes (TL-355).
+#[test]
+fn every_grid_under_a_path() {
+    let mut all = SnapshotResults::new();
+    for (mode, theme) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        for kind in XyGrid::ALL.into_iter().filter(|k| *k != XyGrid::None) {
+            let mut h = harness_in(mode, Some(circle()), None);
+            h.state_mut().xy.set_units("V", "V");
+            h.state_mut().xy.set_look(XyLook::default().with_grid(kind));
+            h.run_steps(3);
+            let name = format!("xy_grid_{}_{theme}", kind.name().to_lowercase());
+            h.snapshot_options(&name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(40));
+            all.extend_harness(&mut h);
+        }
+    }
+}
+
+/// The menus of tubes and of grids open, in both themes (TL-355).
+#[test]
+fn the_menus_show_a_picture_of_each_choice() {
+    let mut all = SnapshotResults::new();
+    for (mode, theme) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        for menu in ["Tube", "Grid"] {
+            let mut h = harness_in(mode, Some(circle()), Some(Beams::default()));
+            h.ctx.set_theme(if mode == Mode::Dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let look = XyLook::default().with_tube(XyTube::P7).with_grid(XyGrid::Constellation);
+            h.state_mut().xy.set_look(look);
+            h.run_steps(2);
+            h.get_by_label(menu).click();
+            // the menu has faded in and the pointer rests on nothing
+            h.run_steps(2);
+            h.hover_at(pos2(20.0, SIZE[1] - 20.0));
+            h.run_steps(40);
+            let name = format!("xy_menu_{}_{theme}", menu.to_lowercase());
+            h.snapshot_options(&name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(40));
+            all.extend_harness(&mut h);
+        }
+    }
+}
+
+/// In a narrow view the switch and Fit show as pictures, and every control stays in the view, in one row (TL-355).
+#[test]
+fn a_narrow_view_keeps_every_control_in_its_row() {
+    let mut h = harness_with(Some(circle()), Some(Beams::default()));
+    let controls = ["Tube", "Grid", "Phosphor", "For ever", "Fit"];
+    let widths = |h: &Harness<'_, State>| controls.map(|name| h.get_by_label(name).rect());
+    let wide = widths(&h);
+    h.state_mut().size = [200.0, 160.0];
+    h.run_steps(3);
+    let narrow = widths(&h);
+    for (w, n) in wide.iter().zip(&narrow) {
+        assert!(n.left() >= 0.0 && n.right() <= 200.0, "in the view: {n:?}");
+        assert_eq!(n.y_range(), w.y_range(), "one row");
+    }
+    assert!(narrow[2].width() < wide[2].width() / 2.0, "a picture for the word: {:?}", narrow[2]);
+    let fit = narrow[4].center();
+    h.state_mut().xy.set_transform(XyTransform::new([9.0, 9.0], 3.0, YAxis::Up).expect("finite"));
+    h.run_steps(1);
+    click(&mut h, fit);
+    assert_ne!(h.state().xy.transform().expect("shown").center(), [9.0, 9.0], "Fit works as a picture");
 }
