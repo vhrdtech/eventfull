@@ -156,6 +156,8 @@ struct Pin {
     /// The corner held and where; none until its first frame places it.
     at: Option<(Align2, Pos2)>,
     rect: Option<Rect>,
+    /// The widest its lines have been, in points: a distance that changes with the cursor moves nothing.
+    wide: f32,
     line: Option<PinLine>,
     gone: Option<&'static str>,
 }
@@ -452,6 +454,7 @@ impl Timeline {
             sought: None,
             at,
             rect: None,
+            wide: 0.0,
             line: None,
             gone: None,
         };
@@ -675,11 +678,11 @@ fn show(ui: &Ui, (id, theme, lane): (Id, &Theme, egui::Color32), p: &mut Pin, (c
     r.inner
 }
 
-/// The title row and the lines of `p`, no wider than `room`.
+/// The title row and the lines of `p`, no wider than `room` and no narrower than before.
 fn contents(
     ui: &mut Ui,
     (theme, lane): (&Theme, egui::Color32),
-    p: &Pin,
+    p: &mut Pin,
     (cursor, there, room): (Option<Tick>, bool, f32),
 ) -> Option<Asked> {
     ui.style_mut().interaction.selectable_labels = true;
@@ -700,7 +703,8 @@ fn contents(
     let rows = times.iter().chain(&fields).map(|r| columns.width(ui, theme, r));
     let items = listed.iter().map(|(time, title, _)| item_width(ui, theme, time, title));
     let wanted = rows.chain(items).fold(title_width(ui, theme, &title), f32::max);
-    let width = wanted.ceil().clamp(LINES_PX_MIN, room);
+    let width = wanted.ceil().max(p.wide).clamp(LINES_PX_MIN, room);
+    p.wide = width;
     ui.set_width(width);
 
     let asked = title_row(ui, (theme, lane), (&title, mark), (width, there));
@@ -1048,6 +1052,7 @@ mod tests {
             sought: None,
             at: None,
             rect: None,
+            wide: 0.0,
             line: None,
             gone: None,
         }

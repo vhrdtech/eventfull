@@ -199,3 +199,21 @@ fn copy_takes_every_line_of_the_card() {
         "{copied}"
     );
 }
+
+/// The distance from a cursor that moves leaves the card's width: it grows for a longer one and never shrinks.
+#[test]
+fn a_moving_cursor_does_not_shrink_the_card() {
+    let (mut h, track) = video();
+    h.state_mut().view.set_cursor(None);
+    pin_packet(&mut h, track, 30, 1);
+    leave(&mut h);
+    let width = |h: &mut Harness<'_, State>, cursor: i64| {
+        h.state_mut().view.set_cursor(Some(Tick(cursor)));
+        h.run_steps(3);
+        pinned(h.state())[0].rect.expect("drawn").width()
+    };
+    let item = 31 * VIDEO_FRAME.0;
+    let far = width(&mut h, item + 3_600_000_000_000 * 25 + 123_456_789);
+    let near = width(&mut h, item + 1);
+    assert!((near - far).abs() < 0.5, "{far} then {near}");
+}
