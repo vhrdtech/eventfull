@@ -1410,7 +1410,8 @@ impl Timeline {
         let over_hole = w.hover.as_ref().and_then(|h| self.hole_hit(&a, h));
         let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
         let over = (over_view.as_ref(), over_zero.as_ref().or(over_hole.as_ref()));
-        self.hover_card(&area, theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
+        let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
+        self.hover_card((&area, lane), theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
         self.mark_active(ui, rect, theme);
         Ok(TimelineResponse {
             window: w,
@@ -1553,7 +1554,7 @@ impl Timeline {
     /// read on a heat-map lane (TL-223).
     fn hover_card(
         &mut self,
-        area: &egui::Response,
+        (area, lane): (&egui::Response, Option<(Rect, Orientation)>),
         theme: &Theme,
         view: &ViewState,
         (point, (over_view, over_hole), heat): (FloatSecs, Over<'_>, Option<HeatPointed>),
@@ -1599,7 +1600,7 @@ impl Timeline {
         } else {
             hover::Under::Nothing
         };
-        popup.frame((area, id.key("hover-card")), (theme, clock, Some(point)), under);
+        popup.frame((area, id.key("hover-card")), (theme, clock, Some(point)), (lane, under));
     }
 
     fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
@@ -2036,6 +2037,13 @@ fn edges(store: &Store, tracks: &Tracks, r: &mut Request) {
         }
     }
     r.edges = edges;
+}
+
+/// The part in view of the lane under `hit`, the window's corner at `min`, and which way its time runs.
+fn lane_under(min: Pos2, a: &Arrangement, hit: &Hit) -> Option<(Rect, Orientation)> {
+    let Hit::Lane { slot, .. } = *hit else { return None };
+    let slot = a.slots.get(slot)?;
+    Some((window::rect(min, a.body_now(slot).intersect(&a.clip_of(slot))), a.orientation))
 }
 
 fn anchor_at(a: &Arrangement, offset: f32) -> Option<(LaneTrack, f32)> {

@@ -16,6 +16,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `card::QuickCard` and `TooltipItem::quick`: a tooltip's lines in one order, as data; the painter follows (TL-55).
 - `RowMut::key`, `outcome`, `in_title` and `text`: a decoder says where a row stands on the card (TL-55).
+- `card_place::place`: where a card lies by its lane, head or button, for either orientation (TL-55).
+
+### Changed
+
+- The card over the lanes lies under its lane beside the pointer's column, off the lane's data (TL-55, TL-182).
 
 ## [0.129.1] - 2026-12-23
 

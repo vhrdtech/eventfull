@@ -1482,7 +1482,10 @@ checked against the code on 3 Dec 2026.
     A decoder places its rows with `RowMut::key`, `outcome`, `in_title` and `text`.
   - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card.rs` (`QuickCard`), `decode/tooltip.rs`
     (`TooltipItem::quick`); TL-35, TL-14.
-  - Open: the painter draws the older card (TL-144) until it takes up `QuickCard`; pinning and copying.
+  - Its place is a pure function: under the lane 4 px, 12 px beside the pointer's column, else over the lane, else in it;
+    beside a head; over a button; turned with time down (`card_place.rs`; the lanes' card uses it, TL-182).
+  - Open: the painter draws the older card (TL-144) until it takes up `QuickCard`; heads and buttons still place egui's
+    own tooltips; pinning and copying.
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule
@@ -2480,8 +2483,8 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/src/card.rs`.
   - Tested: `time_text.rs`; `eventfull_timeline/tests/ui/hover.rs` (`cards_over_spans_and_points_show_clock_times`).
 - ✅ **TL-182 steady-hover-card**
-  - One card at the pointer over the lanes: it stays up from one lane or item to the next, its content changed in
-    place, and follows the pointer. It goes when the pointer leaves the timeline or presses, or after
+  - One card over the lanes: it stays up from one lane or item to the next, its content changed in place, under its
+    lane beside the pointer's column (`eventfull_view/src/card_place.rs`, TL-55). It goes when the pointer leaves the timeline or presses, or after
     `Motion::hover_grace_s` (150 ms of wall time) over nothing, with one repaint for its end.
   - An `egui::Area` on the tooltip layer in the theme's raised colour. Its size only grows while one subject (a series
     lane's values, or one range of a lane's items) stays under the pointer; another subject starts at its own size.

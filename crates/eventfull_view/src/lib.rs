@@ -25,6 +25,7 @@
 //! - [colour]: a lane's colour (TL-161): a hue of the palette by its key, axes in red, green, blue, or a person's pick.
 //! - [card]: a tooltip's and an info window's rows (TL-144): a title, groups under headings, units, colour swatches
 //!   and size bars.
+//! - [card_place]: where a tooltip's card lies (TL-55): under its lane beside the pointer's column.
 //! - [packets]: a packet lane's layout (E14, frame v02): with time down, items as rows of decoded fields, rows nearer
 //!   than a line merged into groups, errors on top, and the inspector card of a selected row.
 //! - [Transport]: replay (IX-15, IX-22): play, pause, the J / K / L speed steps and follow, the playhead moved by a [PlayClock] or
@@ -58,6 +59,7 @@
 pub mod arrange;
 mod axis;
 pub mod card;
+pub mod card_place;
 pub mod clips;
 pub mod colour;
 mod command;

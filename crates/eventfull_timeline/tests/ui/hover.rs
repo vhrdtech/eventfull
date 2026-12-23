@@ -14,7 +14,8 @@ use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Motion;
 use eventfull_timeline::widget::{AroundLayout, Timeline, TimelineOptions};
-use eventfull_view::{ViewState, Viewport, Window};
+use eventfull_view::card_place::{CARD_COLUMN_GAP_PX, CARD_GAP_PX};
+use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
 use crate::widget::{State, harness_of, harness_sized, settle, state_of, until};
 
@@ -95,8 +96,52 @@ fn empty_spot(h: &Harness<'_, State>) -> Pos2 {
     pos2(body.min.x + along, t.lane_rect(errors).expect("on screen").center().y)
 }
 
-/// A swipe from one lane to the one under it keeps the one card up every frame, beside the pointer, and its content
-/// becomes the new lane's in place.
+/// Whether the card `r` lies right under `lane`, or right over it.
+fn beside_lane(r: Rect, lane: Rect) -> bool {
+    (r.min.y - lane.max.y - CARD_GAP_PX).abs() <= 1.0 || (lane.min.y - r.max.y - CARD_GAP_PX).abs() <= 1.0
+}
+
+/// The card lies outside its lane, right of the pointer's column, and left of it where the window ends (TL-55).
+#[test]
+fn the_card_lies_beside_the_column_and_off_its_lane() {
+    let (mut h, phase, _) = neighbours();
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("on screen");
+    for (share, right) in [(0.3, true), (0.95, false)] {
+        let at = in_lane(&h, phase, share);
+        size_at(&mut h, at);
+        let r = popup(&h).expect("the card up");
+        assert!(beside_lane(r, lane), "at {share}: {r:?} off its lane {lane:?}");
+        let gap = if right { r.min.x - at.x } else { at.x - r.max.x };
+        assert!((gap - CARD_COLUMN_GAP_PX).abs() <= 1.0, "at {share}: {r:?} beside the column at {}", at.x);
+    }
+}
+
+/// With time running down the card lies beside its lane, below the pointer's row (TL-55).
+#[test]
+fn with_time_down_the_card_lies_beside_its_lane() {
+    let mut st = state_of(SampleStore::new(5).expect("sample store"));
+    st.layout.arrangement.orientation = Orientation::Vertical;
+    let mut h = harness_of(st);
+    settle(&mut h, 8);
+    let frames = h.state().sample.tracks[0];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (lane, body) = (t.lane_rect(frames).expect("on screen"), t.bodies_rect().expect("bodies on screen"));
+    let Some(Body::Events(events)) = t.body(frames) else {
+        panic!("events laid out")
+    };
+    let mark = events.marks.iter().find(|m| m.reach.0 > 20.0).expect("a mark");
+    #[expect(clippy::cast_possible_truncation, reason = "a point on screen")]
+    let along = f64::midpoint(mark.along0, mark.along1) as f32;
+    let at = pos2(lane.center().x, body.min.y + along);
+    size_at(&mut h, at);
+    let r = popup(&h).expect("the card up");
+    let beside = (r.min.x - lane.max.x - CARD_GAP_PX).abs() <= 1.0 || (lane.min.x - r.max.x - CARD_GAP_PX).abs() <= 1.0;
+    assert!(beside, "{r:?} beside its lane {lane:?}");
+    assert!((r.min.y - at.y - CARD_COLUMN_GAP_PX).abs() <= 1.0, "{r:?} below the row at {}", at.y);
+}
+
+/// A swipe from one lane to the one under it keeps the one card up every frame, by either lane and off the pointer, and
+/// its content becomes the new lane's in place.
 #[test]
 fn the_card_stays_up_from_one_lane_to_the_next() {
     let (mut h, phase, next) = neighbours();
@@ -105,13 +150,16 @@ fn the_card_stays_up_from_one_lane_to_the_next() {
     let first = values_on(&mut h, phase);
     assert!(first.iter().all(|v| h.query_by_label(v).is_some()), "the card shows the phase's values: {first:?}");
     let to = in_lane(&h, next, 0.45);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let lanes = [phase, next].map(|k| t.lane_rect(k).expect("on screen"));
     let steps = 24_u8;
     for k in 1..=steps {
         let p = from + (to - from) * (f32::from(k) / f32::from(steps));
         h.hover_at(p);
         h.step();
         let r = popup(&h).unwrap_or_else(|| panic!("step {k} at {p:?}: the card went down"));
-        assert!(r.min.x > p.x && r.min.y > p.y, "step {k}: the card beside the pointer: {r:?} {p:?}");
+        assert!(lanes.iter().any(|&l| beside_lane(r, l)), "step {k}: {r:?} by one of {lanes:?}");
+        assert!(!r.contains(p), "step {k}: the card off the pointer: {r:?} {p:?}");
     }
     let last = values_on(&mut h, next);
     assert_ne!(first, last, "another lane's values");

@@ -1,7 +1,7 @@
 //! The card under the pointer (TL-182): one popup that stays up while the pointer moves from one lane or item to the
 //! next.
 //!
-//! Its content changes in place and it follows the pointer; it never hides and shows again between neighbours. It
+//! It lies under its lane beside the pointer's column ([eventfull_view::card_place]), and its content changes in place; it never hides and shows again between neighbours. It
 //! opens once the pointer rests over something for the context's tooltip delay (the timeline's is
 //! [TOOLTIP_DELAY](crate::theme::TOOLTIP_DELAY)), and goes when the pointer leaves the timeline, presses, or rests
 //! over nothing for [Motion::hover_grace](crate::theme::Motion::hover_grace) of wall time: the time of egui's
@@ -16,17 +16,17 @@ use std::time::Duration;
 use eventfull_store::ItemTimes;
 use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, FloatSecs, Tick};
+use eventfull_view::Orientation;
+use eventfull_view::arrange::Area;
+use eventfull_view::card_place::{CardAsk, Held, Near, place};
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
 
-use egui::{Align2, Id, Order, Pos2, Rect, Stroke, Vec2, vec2};
+use egui::{Align, Align2, Id, Order, Pos2, Rect, Stroke, Vec2, pos2};
 
 use crate::card::{self, ItemsCard};
 use crate::theme::Theme;
 use crate::widget::list::ItemsSubject;
-
-/// From the pointer to the card's near corner, in points: egui's own gap for a tooltip at the pointer.
-const GAP_PX: f32 = 12.0;
 
 /// What is under the pointer this frame.
 pub(crate) enum Under<'a, 'v> {
@@ -94,6 +94,8 @@ pub(crate) struct HoverPopup {
     /// The largest the card's content has been for its subject, and the card's own size on screen.
     size: Vec2,
     outer: Vec2,
+    /// The lane the card is about, as drawn, and which way its time runs.
+    lane: Option<(Rect, Orientation)>,
     /// Where the card was last drawn; None while it is down.
     rect: Option<Rect>,
 }
@@ -109,7 +111,7 @@ impl HoverPopup {
         &mut self,
         (area, card): (&egui::Response, Id),
         (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>),
-        under: Under<'_, '_>,
+        (lane, under): (Option<(Rect, Orientation)>, Under<'_, '_>),
     ) {
         let ctx = &area.ctx;
         let (now, pointer, rested, pressed) = ctx.input(|i| {
@@ -147,6 +149,7 @@ impl HoverPopup {
         };
         if something {
             self.over = now;
+            self.lane = lane.or(self.lane);
         }
         if !self.open {
             // opens over a card read, once the pointer has rested
@@ -238,17 +241,19 @@ impl HoverPopup {
         self.outer = Vec2::ZERO;
     }
 
-    /// Draws the card beside `pointer`: below and after it, before or above it where the screen has no room.
+    /// Draws the card where [place] puts it for `pointer`.
     fn show(&mut self, (ctx, card): (&egui::Context, Id), (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>), pointer: Pos2) {
+        let Some((lane, orientation)) = self.lane else { return };
         let screen = ctx.content_rect();
-        let right = pointer.x + GAP_PX + self.outer.x <= screen.max.x;
-        let down = pointer.y + GAP_PX + self.outer.y <= screen.max.y;
-        let (pivot, at) = match (right, down) {
-            (true, true) => (Align2::LEFT_TOP, pointer + vec2(GAP_PX, GAP_PX)),
-            (false, true) => (Align2::RIGHT_TOP, pointer + vec2(-GAP_PX, GAP_PX)),
-            (true, false) => (Align2::LEFT_BOTTOM, pointer + vec2(GAP_PX, -GAP_PX)),
-            (false, false) => (Align2::RIGHT_BOTTOM, pointer + vec2(-GAP_PX, -GAP_PX)),
-        };
+        let placed = place(&CardAsk {
+            window: area_of(screen),
+            near: Near::Lane(area_of(lane)),
+            pointer: (pointer.x, pointer.y),
+            size: (self.outer.x, self.outer.y),
+            orientation,
+        });
+        let ((left, x), (top, y)) = (edge(placed.x), edge(placed.y));
+        let (pivot, at) = (Align2([left, top]), pos2(x, y));
         let size = self.size;
         let content = &self.content;
         let r = egui::Area::new(card)
@@ -283,6 +288,19 @@ impl HoverPopup {
 /// How soon after a click the pointer may still move a little without the click hiding the card: egui's own slack for
 /// a tooltip.
 const CLICK_SLACK: Duration = Duration::from_millis(100);
+
+/// `r` as the view model's area.
+fn area_of(r: Rect) -> Area {
+    Area::new(r.min.x, r.min.y, r.max.x, r.max.y)
+}
+
+/// The edge of the card that `held` holds, and where.
+fn edge(held: Held) -> (Align, f32) {
+    match held {
+        Held::Start(at) => (Align::Min, at),
+        Held::End(at) => (Align::Max, at),
+    }
+}
 
 /// Asks `ctx` to repaint after `wait`, under a second, in egui's f32 seconds.
 #[expect(clippy::cast_possible_truncation, reason = "a wait of under a second")]
