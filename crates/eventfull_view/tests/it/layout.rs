@@ -634,3 +634,23 @@ fn a_lane_s_value_range_mode_round_trips() {
     }
     rt(&l);
 }
+
+/// An XY view's look reads back by its name, a view not listed draws lines, and a layout saved before the looks reads
+/// (TL-329).
+#[test]
+fn an_xy_view_s_look_reads_back() {
+    use eventfull_view::xy::{PERSISTENCE_CHOICES, XyLook, XyStyle};
+    let plain = layout("lines");
+    let old = as_w515(&plain).to_ww_bytes_owned().expect("encodes");
+    let read = LayoutOwned::from_ww_bytes_owned(&old).expect("reads");
+    assert_eq!(read.xy_look("pwm"), XyLook { style: XyStyle::Lines, persistence: None });
+    for persistence in PERSISTENCE_CHOICES {
+        let look = XyLook { style: XyStyle::Phosphor, persistence };
+        let mut l = plain.clone();
+        l.set_xy_look("pwm", XyLook::default());
+        l.set_xy_look("pwm", look);
+        rt(&l);
+        let read = LayoutOwned::from_ww_bytes_owned(&l.to_ww_bytes_owned().expect("encodes")).expect("reads");
+        assert_eq!((read.xy_look("pwm"), read.xy_look("other"), read.xy.len()), (look, XyLook::default(), 1));
+    }
+}
