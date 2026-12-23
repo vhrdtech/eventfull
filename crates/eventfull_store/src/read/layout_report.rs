@@ -465,8 +465,15 @@ impl<P: PieceSources> ChainReader<P> {
     ///
     /// After a refresh of a chain still being written a further call takes what was added.
     pub fn fold_layout(&self, fold: &mut LayoutFold, spans_max: usize) -> Result<bool, StoreError> {
+        self.fold_layout_with(fold, spans_max, |_| ())
+    }
+
+    /// [Self::fold_layout], with `each` given every span as it is counted, in file order and once: a caller keeps more
+    /// than the fold does from one walk. The bytes at the end that are no block yet are [LayoutFold::tail]'s until a
+    /// block follows them.
+    pub fn fold_layout_with(&self, fold: &mut LayoutFold, spans_max: usize, each: impl FnMut(&LayoutSpan)) -> Result<bool, StoreError> {
         let step = self.layout_spans(fold.start(), spans_max)?;
-        fold.take(step);
+        fold.take(step, each);
         Ok(fold.is_done())
     }
 
@@ -640,14 +647,16 @@ impl LayoutFold {
     }
 
     /// Count the step `step`, from [Self::start].
-    fn take(&mut self, step: LayoutSpans) {
+    fn take(&mut self, step: LayoutSpans, mut each: impl FnMut(&LayoutSpan)) {
         for span in step.spans {
             self.end = BytePlace { offset: span.end(), ..span.at };
             if span.kind.is_block() {
                 for s in std::mem::take(&mut self.tail) {
                     self.count(&s);
+                    each(&s);
                 }
                 self.count(&span);
+                each(&span);
                 continue;
             }
             // one stretch a step's end cut in two
@@ -714,7 +723,7 @@ mod tests {
     fn a_fold_keeps_its_buckets_bounded() {
         for (buckets_max, spans) in [(2, 1), (2, 1000), (3, 1000), (5, 999), (8, 8), (8, 9)] {
             let mut fold = LayoutFold::new(buckets_max);
-            fold.take(step((0..spans).map(|i| span(i, SpanKind::Index)).collect(), None));
+            fold.take(step((0..spans).map(|i| span(i, SpanKind::Index)).collect(), None), |_| ());
             assert!(fold.buckets().len() <= buckets_max, "{buckets_max} buckets of {spans}: {}", fold.buckets().len());
             assert_eq!(fold.bytes(), spans * 10);
             let mut at = 0;
@@ -731,7 +740,7 @@ mod tests {
     fn a_bucket_names_what_all_its_spans_are() {
         let mut fold = LayoutFold::new(2);
         let kinds = [SpanKind::Index, SpanKind::Index, SpanKind::Index, SpanKind::Records];
-        fold.take(step((0..).zip(kinds).map(|(i, k)| span(i, k)).collect(), None));
+        fold.take(step((0..).zip(kinds).map(|(i, k)| span(i, k)).collect(), None), |_| ());
         let of: Vec<_> = fold.buckets().iter().map(|b| b.of).collect();
         assert_eq!(of, [Some((SpanOwner::Unknown, SpanKind::Index)), None]);
     }
@@ -740,14 +749,17 @@ mod tests {
     #[test]
     fn a_tail_is_read_again_until_a_block_follows() {
         let mut fold = LayoutFold::new(8);
-        fold.take(step(vec![span(0, SpanKind::Index), span(1, SpanKind::Blank)], Some(20)));
+        fold.take(step(vec![span(0, SpanKind::Index), span(1, SpanKind::Blank)], Some(20)), |_| ());
         assert_eq!(fold.start().offset, 20, "the walk goes on");
-        fold.take(step(vec![span(2, SpanKind::Blank)], None));
+        fold.take(step(vec![span(2, SpanKind::Blank)], None), |_| ());
         assert_eq!((fold.tail().len(), fold.bytes()), (1, 30), "one stretch, counted in the bytes");
         assert_eq!(fold.start().offset, 10, "from the start of the tail");
         assert!(!fold.is_done(), "a step that fails here is taken again from the same place");
         assert_eq!((fold.start().offset, fold.bytes()), (10, 10));
-        fold.take(step(vec![span(1, SpanKind::Index), span(2, SpanKind::Damaged), span(3, SpanKind::Index)], None));
+        fold.take(
+            step(vec![span(1, SpanKind::Index), span(2, SpanKind::Damaged), span(3, SpanKind::Index)], None),
+            |_| (),
+        );
         assert_eq!(fold.tail(), []);
         assert_eq!((fold.bytes(), fold.parts().count()), (40, 2), "the damage is a part of its own");
         assert_eq!(fold.start().offset, 40, "past the end");

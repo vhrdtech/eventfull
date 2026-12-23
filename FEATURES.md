@@ -1221,6 +1221,8 @@ checked against the code on 3 Dec 2026.
     ticks, and a chunk's bytes per column with the codec. The spans touch, so their lengths sum to the file's.
   - `ChainReader::fold_layout` counts a whole chain, a bounded step at a time: totals per owner and kind, and at most
     4096 buckets in file order. It goes on after a refresh of a live run.
+  - `fold_layout_with` gives each span to the caller once, in file order. `GridIndex::cell_chunks` lists a grid's chunks
+    by tile.
   - A chunk is read by its head alone. Not known without its payload: whether the payload is good, the bytes per field of
     an item, the decoded length.
   - Where: `eventfull_store/src/read/layout_report.rs`.

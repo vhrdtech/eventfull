@@ -215,6 +215,24 @@ fn a_grid_read_over_a_time_range_gives_the_chunks_meeting_it() {
 }
 
 #[test]
+fn a_grid_lists_the_chunks_of_each_tile() {
+    let (pieces, grid, _) = run(1_000);
+    let r = common::from_bytes(pieces, ReadMode::Prefix).expect("open");
+    let index = r.grid_index(grid).expect("a grid");
+    let mut steps: BTreeMap<Vec<u32>, u64> = BTreeMap::new();
+    for (tile, c) in index.cell_chunks() {
+        let held = steps.entry(tile.as_slice().to_vec()).or_default();
+        assert_eq!(c.first_item, *held, "a tile's chunks follow each other");
+        assert!(c.len > 0);
+        *held += c.count;
+    }
+    let tiles = index.shape().layout.tiles().iter().product::<u32>();
+    assert_eq!(steps.len(), tiles as usize);
+    assert!(steps.values().all(|s| *s == STEPS), "{steps:?}");
+    assert_eq!(index.cell_chunks().count(), index.chunk_count());
+}
+
+#[test]
 fn a_grid_overview_halves_the_frequency_axis() {
     let (pieces, grid, _) = run(1_000);
     let r = common::from_bytes(pieces, ReadMode::Prefix).expect("open");
