@@ -350,7 +350,7 @@ fn type_name(t: &TypeRefOwned) -> String {
 }
 
 /// A run's short name: the first bytes of its record's id in hex, and its nonce where it has one.
-fn run_name(run: RunId) -> String {
+pub fn run_name(run: RunId) -> String {
     let hex: String = run
         .record
         .iter()

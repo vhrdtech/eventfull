@@ -528,8 +528,8 @@ impl Coords {
     }
 }
 
-/// The smallest of 1, 2 and 5 times a power of ten at least `min`.
-fn round_step(min: f64) -> f64 {
+/// The smallest of 1, 2 and 5 times a power of ten at least `min`, which is above zero.
+pub fn round_step(min: f64) -> f64 {
     let p = 10f64.powf(min.log10().floor());
     [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * p).find(|s| *s >= min).unwrap_or(10.0 * p)
 }
