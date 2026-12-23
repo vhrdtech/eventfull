@@ -265,6 +265,21 @@ fn the_selection_s_menu_shows_a_host_entry_in_its_submenu() {
     assert!(h.query_by_label("Analyse span ⏵").is_none(), "a choice closes the menu");
 }
 
+/// TL-207: a tool button says what a drag draws, its key in a place of its own.
+#[test]
+fn a_tool_button_says_what_a_drag_selects_and_its_key() {
+    let (mut h, ..) = drawn(2081);
+    let lasso = h.get_by_label(&format!("{TOOL_LABEL} {}", SelectTool::Lasso.title())).rect().center();
+    h.hover_at(lasso);
+    // past the card's delay in the harness's own time
+    h.run_steps(40);
+    assert!(
+        h.query_by_label("A drag over the lanes selects what its outline holds.").is_some(),
+        "what a drag does"
+    );
+    assert!(h.query_by_label("Alt+3").is_some(), "its key");
+}
+
 #[test]
 fn the_menu_zooms_to_the_selection_and_clears_it() {
     let (mut h, ..) = drawn(2079);
