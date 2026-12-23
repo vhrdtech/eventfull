@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_export_core`: tables exported in pieces with exact values, progress, stop and no half file; CSV (CORE-222).
+- `eventfull_export_xlsx`: the same tables as Excel workbooks, numbers as numbers, parameters on a second sheet (CORE-222).
 - A double click on the overview strip fits all the data; a right click opens the width button's menu (TL-21).
 - `arrange::OverviewScale`: where the run and the window lie on an overview strip (TL-21).
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).

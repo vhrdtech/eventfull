@@ -199,6 +199,13 @@ checked against the code on 3 Dec 2026.
     (CORE-70).
   - Where: `eventfull_store/src/write.rs`; CORE-71, CORE-85.
   - Open: the app side: reload after a lost connection, SD card pulls, ranges not pulled yet (TL-26).
+- ✅ **CORE-222 export-base**
+  - A `Source` gives typed columns and rows in pieces, a `Format` writes them, `export` carries them to a file off the
+    UI thread: progress, stop, no half file, typed errors.
+  - Values are exact: integers, decimals, ratios and ticks never pass through a float. What a format cannot hold it
+    names before, as a `Loss`. Not recorded differs from empty and from 0.
+  - Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `Samples` become a table.
+  - Where: `crates/eventfull_export_core`, `crates/eventfull_export_xlsx`.
 - 📋 **CORE-49 import-export-formats**
   - Export tracks to CSV, XLS, JSON, RON and Matlab; import VCD and others; generic parts of IOWeaver's importers move
     here.
