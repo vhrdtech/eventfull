@@ -65,14 +65,16 @@ enum Step {
     /// A variant of the enum at hand: an item of another variant holds no such field. `into` steps into its one
     /// unnamed field, `held` as for [Self::Field]; else the next name is one of its named fields.
     Variant { name: String, into: bool, held: bool },
+    /// The value of the option at hand: an item without one holds no such field.
+    Some,
 }
 
 /// What an item holds at a field's path.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Reading {
-    /// The field's number; a quantity in its unit without a prefix.
+    /// The field's number; a quantity in its unit without a prefix; 1 for a true bool, 0 for a false one.
     Number(f64),
-    /// The item is of another variant of an enum on the path, or of an older revision of its type that may lack the
+    /// The item is of another variant of an enum on the path, has none of an option's value there, or is of an older revision of its type that may lack the
     /// field: it holds no such field, as far as the file tells.
     Absent,
     /// The payload did not decode, or holds no number at the path.
@@ -87,6 +89,7 @@ impl Field {
     ///
     /// A name is a field of the struct before it, or a variant of the enum before it. A variant of one unnamed field
     /// stands for that field (`id.Standard`, an 11-bit ID); the names after a variant of named fields are its fields.
+    /// An option stands for the value it may hold.
     pub fn new(
         def: &TrackDefOwned,
         bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
@@ -133,11 +136,13 @@ impl Field {
         let mut at = &value;
         for step in &self.steps {
             let next = match (step, at) {
-                (Step::Field { held: false, .. }, ValueOwned::Struct { .. } | ValueOwned::Enum { .. }) => return Reading::Absent,
+                (Step::Some, ValueOwned::Option(None))
+                | (Step::Field { held: false, .. }, ValueOwned::Struct { .. } | ValueOwned::Enum { .. }) => return Reading::Absent,
                 (Step::Field { name, .. }, ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. }) => named(fields, name),
                 (Step::Variant { name, .. }, ValueOwned::Enum { variant, .. }) if variant != name => return Reading::Absent,
                 (Step::Variant { held: false, .. }, ValueOwned::Enum { .. }) => return Reading::Absent,
                 (Step::Variant { into: false, .. }, ValueOwned::Enum { .. }) => Some(at),
+                (Step::Some, ValueOwned::Option(Some(one))) => Some(&**one),
                 (Step::Variant { into: true, .. }, ValueOwned::Enum { fields: FieldsValueOwned::Unnamed(one), .. }) => one.first(),
                 _ => None,
             };
@@ -146,6 +151,7 @@ impl Field {
         }
         let number = match at {
             ValueOwned::Numeric(n) => Some(n.to_f64()),
+            ValueOwned::Bool(is) => Some(f64::from(u8::from(*is))),
             v => self
                 .leaf
                 .get_in_line(&self.bundle)
@@ -163,6 +169,14 @@ fn named<'v>(fields: &'v FieldsValueOwned, name: &str) -> Option<&'v ValueOwned>
     fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
 }
 
+/// Where `leaf` is an option, step to what it may hold.
+fn into_some(leaf: &mut TypeOwned, steps: &mut Vec<Step>) {
+    while let TypeOwned::Option { some_ty } = leaf {
+        *leaf = TypeOwned::clone(some_ty);
+        steps.push(Step::Some);
+    }
+}
+
 /// The type at `path` from `root`, and the steps there; `stored_at`: the file's revision where `bundle` is not its own.
 fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str, stored_at: Option<StoredAt>) -> Result<(TypeOwned, Vec<Step>), FieldError> {
     let mut leaf = root.clone();
@@ -171,6 +185,7 @@ fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str, stored_at: Option
     let held = |owner, def: &FieldOwned| stored_at.is_none_or(|at| at.holds(owner, def));
     let mut steps = Vec::new();
     for name in path.split('.') {
+        into_some(&mut leaf, &mut steps);
         let (owner, fields) = match in_variant.take() {
             Some(fields) => fields,
             None => match leaf.get_in_line(bundle) {
@@ -206,6 +221,7 @@ fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str, stored_at: Option
         leaf = found.ty.clone();
         steps.push(Step::Field { name: name.to_owned(), held: held(owner, found) });
     }
+    into_some(&mut leaf, &mut steps);
     if in_variant.is_some() || matches!(leaf.get_in_line(bundle), Ok(TypeOwned::Enum(_))) {
         return Err(FieldError::NoField);
     }
