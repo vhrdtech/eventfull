@@ -304,7 +304,7 @@ fn swatch(size: egui::Vec2, tube: XyTube, bg: Color32, own: [Color32; 2]) -> Pic
 fn bar_picture_of(size: egui::Vec2, grid: XyGrid) -> Picture {
     let (shown, strength) = if grid == XyGrid::None { (XyGrid::Lines, 0.4) } else { (grid, 1.0) };
     Picture::painted(size, move |painter, rect, ink| {
-        paint_picture(painter, rect.shrink(1.0), ink.gamma_multiply(strength), shown)
+        paint_picture(painter, rect.shrink(1.0), ink.gamma_multiply(strength), shown);
     })
 }
 

@@ -40,7 +40,7 @@ fn lines_stand_on_round_values_and_never_crowd_at_any_zoom() {
         let g = plain(XyGrid::Lines, &t);
         let xs = verticals(&g);
         assert!(xs.len() > 8, "{} lines at {scale}", xs.len());
-        let least = xs.windows(2).map(|w| w[1] - w[0]).fold(f32::MAX, f32::min);
+        let least = xs.iter().zip(xs.iter().skip(1)).map(|(a, b)| b - a).fold(f32::MAX, f32::min);
         assert!(least > 12.0, "{least} points apart at {scale}");
         for l in &g.lines {
             assert!(l.from.iter().chain(&l.to).all(|v| v.abs() <= 320.5), "cut to the view: {l:?}");
@@ -77,11 +77,15 @@ fn a_pan_moves_labels_with_their_lines_and_leaves_their_form() {
 #[test]
 fn a_scope_has_ten_by_eight_divisions_of_a_round_value() {
     let g = plain(XyGrid::Scope, &view([12.0, 3.0], 200.0));
-    let whole = |i: usize| {
-        let long = |l: &&eventfull_view::xy::GridLine| l.from[i] == l.to[i] && (l.to[1 - i] - l.from[1 - i]).abs() > 20.0;
+    // `along` puts the axis a line stands across first
+    let whole = |along: fn([f32; 2]) -> [f32; 2]| {
+        let long = |l: &&eventfull_view::xy::GridLine| {
+            let ([at, from], [to_at, to]) = (along(l.from), along(l.to));
+            at == to_at && (to - from).abs() > 20.0
+        };
         g.lines.iter().filter(long).count()
     };
-    assert_eq!((whole(0), whole(1)), (11, 9), "the lines around 10 by 8 divisions");
+    assert_eq!((whole(|p| p), whole(|[x, y]| [y, x])), (11, 9), "the lines around 10 by 8 divisions");
     let ticks = g.lines.iter().filter(|l| (l.to[0] - l.from[0]).hypot(l.to[1] - l.from[1]) < 20.0).count();
     assert_eq!(ticks, 18 * 4, "each division ticked in fifths on the middle axes");
     assert_eq!(texts(&g), ["200 mV/div"]);
@@ -100,7 +104,7 @@ fn rings_are_round_about_the_origin_wherever_it_is() {
         assert!((2..=16).contains(&g.rings.len()), "{} rings about {center:?}", g.rings.len());
         for ring in &g.rings {
             let r = |p: &[f32; 2]| (f64::from(p[0]) - origin[0]).hypot(f64::from(p[1]) - origin[1]);
-            let first = r(&ring[0]);
+            let first = r(ring.first().expect("a chord"));
             assert!(ring.iter().all(|p| (r(p) - first).abs() < 0.1), "a circle of {first} about {center:?}");
             assert!(ring.len() < 2000, "{} chords", ring.len());
         }
@@ -128,8 +132,9 @@ fn decision_lines_run_between_the_symbols() {
         let xs = verticals(&g);
         assert_eq!(xs.len(), side + 1, "{}", m.name());
         for p in &g.points {
-            let left = xs.iter().filter(|x| **x < p[0]).count();
-            let middle = f32::midpoint(xs[left - 1], xs[left]);
+            let left = xs.iter().copied().rfind(|x| *x < p[0]).expect("a line to the left");
+            let right = xs.iter().copied().find(|x| *x >= p[0]).expect("a line to the right");
+            let middle = f32::midpoint(left, right);
             assert!((p[0] - middle).abs() < 0.01, "{} at {p:?}", m.name());
         }
         let handle = g.handle.expect("a handle");

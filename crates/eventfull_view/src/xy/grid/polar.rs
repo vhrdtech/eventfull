@@ -2,7 +2,7 @@
 
 use core::f64::consts::{PI, TAU};
 
-use super::{BOTTOM_PX, GridAnchor, GridInput, GridLabel, GridLayout, GridWeight, LABEL_GAP_PX, LINES_MAX, TOP_PX, digits_for};
+use super::{Axis, BOTTOM_PX, GridAnchor, GridInput, GridLabel, GridLayout, GridWeight, LABEL_GAP_PX, LINES_MAX, TOP_PX, digits_for};
 use crate::heatmap::round_step;
 use crate::series::DisplayUnit;
 
@@ -26,13 +26,13 @@ impl GridLayout {
         self.spokes(input, origin);
         let step = round_step(RING_PX / input.transform.px_per_unit());
         let step_px = step * input.transform.px_per_unit();
-        let outside = [0, 1].map(|a| (origin[a].abs() - half[a]).max(0.0));
+        let outside = Axis::BOTH.map(|a| (a.of(origin).abs() - a.of(half)).max(0.0));
         let nearest = outside[0].hypot(outside[1]);
         let farthest = (origin[0].abs() + half[0]).hypot(origin[1].abs() + half[1]);
         let first = (nearest / step_px).ceil().max(1.0);
         let count = ((farthest / step_px).floor() - first + 1.0).clamp(0.0, LINES_MAX) as u32;
         let unit = DisplayUnit::from(input.units[0]);
-        let digits = digits_for(input, 0, step, unit);
+        let digits = digits_for(input, Axis::X, step, unit);
         let row = origin[1].clamp(TOP_PX - half[1], half[1] - BOTTOM_PX);
         let seen = seen_from(origin, half);
         for k in 0..count {
@@ -66,7 +66,7 @@ impl GridLayout {
             let Some(edge) = self.cut(input, (origin, to), weight) else {
                 continue;
             };
-            let at = [0, 1].map(|a| edge[a] - d[a] * ANGLE_PX);
+            let at = Axis::BOTH.map(|a| a.of(edge) - a.of(d) * ANGLE_PX);
             // the horizontal spokes hold the radii
             let free = k % (SPOKES / 2) != 0 && at[1] > TOP_PX - half[1];
             let clear = self

@@ -219,6 +219,9 @@ fn search<P: PieceSources>(
     Ok(channels)
 }
 
+/// The samples a piece covers and each channel's part over them.
+type Read = (Range<u64>, Vec<Part>);
+
 /// The samples of `piece` and each channel's part over them; None where they are too many to read. A node with more
 /// changes than its summary tells is read as samples where a search of `channels` still goes on in it.
 fn read<P: PieceSources>(
@@ -226,7 +229,7 @@ fn read<P: PieceSources>(
     track: &SeriesTrack,
     (piece, channels): (&NodePiece<'_>, &[Search]),
     raw: &mut NumberBufs,
-) -> Result<Option<(Range<u64>, Vec<Part>)>, SeriesLaneError> {
+) -> Result<Option<Read>, SeriesLaneError> {
     let over = match piece {
         NodePiece::Raw(r) => r.clone(),
         NodePiece::Node(first, items, bits) => {

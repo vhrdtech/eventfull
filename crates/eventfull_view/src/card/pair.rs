@@ -293,7 +293,8 @@ mod tests {
                 ("limit", "\u{b1}0.20", "V"),
             ]
         );
-        assert_eq!([c.rows[0].mark, c.rows[1].mark], [Mark::Lane(MEASURED), Mark::Lane(EXPECTED)]);
+        let marks: Vec<Mark> = c.rows.iter().take(2).map(|r| r.mark).collect();
+        assert_eq!(marks, [Mark::Lane(MEASURED), Mark::Lane(EXPECTED)]);
         let c = judged(5.2, Some(0.2));
         assert_eq!((c.key.as_str(), c.tone), ("inside", Tone::Plain), "at the limit itself");
         let c = judged(4.71, None);
@@ -307,9 +308,12 @@ mod tests {
         assert_eq!(c.key, "");
         let dash = LaneDigits::of_value(1.0, 3, "").value_text(f64::NAN, "").trim().to_owned();
         let said = rows(&c);
-        assert_eq!(said[0], ("measured", dash.as_str(), ""));
-        assert_eq!(said[2], ("difference", dash.as_str(), ""));
-        assert_eq!(said[1].1, "5.00");
+        let [measured, expected, difference, ..] = said[..] else {
+            panic!("three rows: {said:?}")
+        };
+        assert_eq!(measured, ("measured", dash.as_str(), ""));
+        assert_eq!(difference, ("difference", dash.as_str(), ""));
+        assert_eq!(expected.1, "5.00");
     }
 
     /// T25: the run under the pointer comes first, then the other, then how far apart; its own time is a line of its own.
@@ -357,7 +361,7 @@ mod tests {
         let c = of(2_310);
         assert_eq!((c.title.as_str(), c.key.as_str()), ("read 12", "ok"));
         assert_eq!(rows(&c), [("answered by", "ok 12", ""), ("after", "1.31", "ms")]);
-        assert_eq!(c.rows[0].mark, Mark::Category(2));
-        assert_eq!(rows(&of(500))[1], ("before", "500", "\u{b5}s"));
+        assert_eq!(c.rows.first().map(|r| r.mark), Some(Mark::Category(2)));
+        assert_eq!(rows(&of(500)).get(1), Some(&("before", "500", "\u{b5}s")));
     }
 }

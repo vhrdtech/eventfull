@@ -134,10 +134,10 @@ fn symbols() -> Result<XyPath, Box<dyn core::error::Error>> {
     let mut path = XyPath::new(false);
     for i in 0..SYMBOLS * (REST + HOP) {
         let (k, within) = (i / (REST + HOP), i % (REST + HOP));
-        let (from, to) = (at(k), at(k + 1));
+        let ([x0, y0], [x1, y1]) = (at(k), at(k + 1));
         let gone = within.saturating_sub(REST) as f64 / HOP as f64;
-        let [x, y] = [0, 1].map(|a| from[a] + (to[a] - from[a]) * gone);
-        path.push(Tick(i64::try_from(i)? * 1000), x, y, None)?;
+        let along = |from: f64, to: f64| from + (to - from) * gone;
+        path.push(Tick(i64::try_from(i)? * 1000), along(x0, x1), along(y0, y1), None)?;
     }
     Ok(path)
 }

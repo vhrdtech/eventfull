@@ -174,7 +174,7 @@ struct Items {
 enum Content {
     #[default]
     Empty,
-    Items(Items),
+    Items(Box<Items>),
     Lane(Box<LaneCard>),
     View {
         title: String,
@@ -266,7 +266,7 @@ impl HoverPopup {
             if wait.get() > 0.0 {
                 repaint_after(ctx, wait);
             }
-        } else if self.take(under, pointer) {
+        } else if self.take(&under, pointer) {
             // what is not read yet leaves the card as and where it is
             if read {
                 self.taken = Some((input.now, pointer, scene.stand));
@@ -332,7 +332,7 @@ impl HoverPopup {
 
     /// Takes what is `under` the `pointer` as the content; false where there is nothing. What is not read yet leaves the
     /// content as it is.
-    fn take(&mut self, under: Under<'_>, pointer: Pos2) -> bool {
+    fn take(&mut self, under: &Under<'_>, pointer: Pos2) -> bool {
         let subject = under.subject();
         let follows = match under {
             Under::Lane(..) | Under::Pair(PairOver { item: None, .. }) => true,
@@ -344,13 +344,18 @@ impl HoverPopup {
         {
             self.at = pointer;
         }
+        self.take_content(under);
+        !matches!(under, Under::Nothing)
+    }
+
+    /// Takes what `under` shows as the content, copying only what changed.
+    fn take_content(&mut self, under: &Under<'_>) {
         match under {
-            Under::Nothing => return false,
-            Under::Pending => {}
-            Under::Items(_, card) => self.take_items(&card),
+            Under::Nothing | Under::Pending => {}
+            Under::Items(_, card) => self.take_items(card),
             Under::Lane(_, card) => {
-                if !matches!(&self.content, Content::Lane(kept) if **kept == *card) {
-                    self.content = Content::Lane(Box::new(card.clone()));
+                if !matches!(&self.content, Content::Lane(kept) if **kept == **card) {
+                    self.content = Content::Lane(Box::new((*card).clone()));
                 }
             }
             Under::View(_, hit) => {
@@ -359,8 +364,8 @@ impl HoverPopup {
                 }
             }
             Under::NoData(hit) => {
-                if !matches!(&self.content, Content::NoData(kept) if **kept == *hit) {
-                    self.content = Content::NoData(Box::new(hit.clone()));
+                if !matches!(&self.content, Content::NoData(kept) if **kept == **hit) {
+                    self.content = Content::NoData(Box::new((*hit).clone()));
                 }
             }
             Under::Pair(p) => {
@@ -369,7 +374,6 @@ impl HoverPopup {
                 }
             }
         }
-        true
     }
 
     /// Forgets the card's size when `subject` is not what it was about; whether it is not.
@@ -387,7 +391,7 @@ impl HoverPopup {
     /// Takes `card` as the content, copying only what changed.
     fn take_items(&mut self, card: &ItemsCard<'_>) {
         if !matches!(self.content, Content::Items(_)) {
-            self.content = Content::Items(Items {
+            self.content = Content::Items(Box::new(Items {
                 cursor: None,
                 count: 0,
                 group: None,
@@ -397,7 +401,7 @@ impl HoverPopup {
                 tooltip: Tooltip::default(),
                 checked: card.checked,
                 unread: 0,
-            });
+            }));
         }
         let Content::Items(it) = &mut self.content else { return };
         (it.cursor, it.count, it.near) = (card.cursor, card.count, card.near);

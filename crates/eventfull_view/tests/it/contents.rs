@@ -155,16 +155,18 @@ fn said(figure: &EventsFigure, name: &str) -> String {
     }
 }
 
+/// Four bursts over 4 s, each peak ten times the one before.
+const DECADES: [(i64, i64, f32); 4] = [
+    (0, 2_000, 0.001),
+    (SECOND, SECOND + 4_000, 0.01),
+    (3 * SECOND, 3 * SECOND + 4_000, 0.1),
+    (4 * SECOND - 9_000, 4 * SECOND, 1.0),
+];
+
 #[test]
 fn a_types_fields_name_themselves_with_their_units() {
     let store = memory();
-    let items = [
-        (0, 2_000, 0.001),
-        (SECOND, SECOND + 4_000, 0.01),
-        (3 * SECOND, 3 * SECOND + 4_000, 0.1),
-        (4 * SECOND - 9_000, 4 * SECOND, 1.0),
-    ];
-    let of = bursts(&store, &items);
+    let of = bursts(&store, &DECADES);
     let figures = laid_out(&store, of);
     let figure = events(&figures);
     let names = |rows: &[FieldRow]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
@@ -180,18 +182,28 @@ fn a_types_fields_name_themselves_with_their_units() {
     assert_eq!(said(figure, "cut"), "true in 1 of 4 items");
     assert!(said(figure, "centroid").ends_with("kHz"), "{}", said(figure, "centroid"));
     assert!(figures.quiet.is_empty(), "{:?}", figures.quiet);
+}
 
-    // each item is as high as its peak on a log scale, where a decade is a third of the way
+/// Each item is as high as its peak on a log scale, where a decade is a third of the way, and stands at its time.
+#[test]
+fn items_are_as_high_as_their_peak_and_stand_at_their_time() {
+    let store = memory();
+    let of = bursts(&store, &DECADES);
+    let figures = laid_out(&store, of);
+    let figure = events(&figures);
     assert_eq!(figure.height, Some(("peak".to_owned(), BarsScale::Log)));
     let heights: Vec<f64> = figure.items.iter().map(|i| i.height).collect();
-    assert_eq!(heights.len(), 4);
-    let steps: Vec<f64> = heights.windows(2).map(|w| w[1] - w[0]).collect();
-    assert!((heights[3] - 1.0).abs() < 1e-6 && steps.iter().all(|s| (s - steps[0]).abs() < 1e-3), "{heights:?}");
-    assert!((figure.items[1].at.0 - 0.25).abs() < 0.002, "{:?}", figure.items);
+    let [a, b, c, d] = heights[..] else {
+        panic!("four items: {heights:?}")
+    };
+    let step = b - a;
+    assert!((d - 1.0).abs() < 1e-6 && [c - b, d - c].iter().all(|s| (s - step).abs() < 1e-3), "{heights:?}");
+    let second = figure.items.get(1).expect("the second item");
+    assert!((second.at.0 - 0.25).abs() < 0.002, "{:?}", figure.items);
 
     let marks: Vec<&str> = figure.time.marks.iter().map(|m| m.text.as_str()).collect();
-    assert_eq!((marks[0], figure.time.end.as_str()), ("0 s", "4 s"), "{marks:?}");
-    assert!(figure.time.marks.windows(2).all(|w| w[0].at < w[1].at), "{:?}", figure.time.marks);
+    assert_eq!((marks.first().copied(), figure.time.end.as_str()), (Some("0 s"), "4 s"), "{marks:?}");
+    assert!(figure.time.marks.is_sorted_by(|a, b| a.at < b.at), "{:?}", figure.time.marks);
 }
 
 #[test]

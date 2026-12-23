@@ -8,7 +8,7 @@
 //!
 //! Series summary blocks have verdicts of their own in the same table, by track, level and first sample, under the
 //! same rules; they are not chunk verdicts and [VerdictTable::run] leaves them out. So have a grid's blocks, by track,
-//! kind, level, tile and first time step ([TileBlocks]): its tiles share item numbers.
+//! kind, level, tile and first time step (`TileBlocks`): its tiles share item numbers.
 //!
 //! A verdict belongs to the stored bytes of one backing of a chunk ([Backing]): its piece file, or a piece in memory
 //! that is the only copy. It is keyed by run, track, the chunk's first item and the backing; a mirror of the bytes

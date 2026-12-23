@@ -692,7 +692,7 @@ checked against the code on 3 Dec 2026.
   - A times-only read records `Verdict::TimesIntact`; a whole chunk's segment takes the flags of its kept sums. Groups
     over unchecked chunks draw as any, the card says "unchecked"; "flags unread" is hatched only where flags are drawn.
   - Where: `eventfull_store/src/verdicts.rs`, `read/events/timed.rs`, `read/segments.rs` (`unit`); `eventfull_view`
-    `Mark::unknown`, `FlagTable::draws_flags`; `eventfull_timeline/src/card.rs`; gallery page.
+    `Mark::unknown`, `FlagTable::draws_flags`; `eventfull_timeline/src/card/mod.rs`; gallery page.
   - Tested: store `times_apart::a_times_read_leaves_no_chunk_unread`,
     `verdicts::a_whole_chunk_carries_the_flags_of_its_kept_sums`; view `a_count_from_unchecked_chunks_is_drawn_as_any`;
     card `a_group_card_says_how_far_it_was_read`; gallery snapshot `page_groups_over_unchecked_chunks.png`.
@@ -2255,7 +2255,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-143 lane-info**
   - An i button on a lane's name opens a window with its track's overview (TL-328), the host's
     note and what the producer says of its origin (`Timeline::toggle_info`).
-  - Where: `eventfull_timeline/src/widget/info.rs`, `info_card.rs`, `src/card.rs`.
+  - Where: `eventfull_timeline/src/widget/info.rs`, `info_card.rs`, `src/card/mod.rs`.
   - The window takes the wheel and the pointer over it (`window::hover_pos`); the lanes under it get none.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_overview`;
     `tests/ui/info.rs` `the_wheel_over_an_info_window_leaves_the_timeline`.
@@ -2266,7 +2266,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-144 rich-tooltips**
   - Every tooltip and the info window draw as one card: title, time, grouped rows with units and marks
     (`eventfull_view::card`).
-  - Where: `eventfull_view/src/card/`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card.rs`.
+  - Where: `eventfull_view/src/card/`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card/mod.rs`.
   - Tested: `eventfull_view/tests/it/media.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_hovered_packet_shows_its_card`.
 - ✅ **TL-145 wheel-modifiers**
@@ -2305,7 +2305,7 @@ checked against the code on 3 Dec 2026.
     frame: three 1 h runs at 1 kHz take 4.3 ms a frame (`eventfull_benchmarks` README, XY view).
   - x, y and the heading each come from a run of their own on one clock (`XyRuns`), so two series recorded or computed
     apart draw against each other.
-  - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_timeline/src/xy.rs`
+  - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_timeline/src/xy/mod.rs`
     (`XyView`); `eventfull_samples/src/xy.rs`; gallery page "Path beside the timeline", example `xy_view`; bench
     `xy-view`.
   - Tested: `eventfull_view/tests/it/xy.rs`; kittest `eventfull_timeline/tests/ui/xy.rs`; the gallery's page snapshot.
@@ -2323,7 +2323,7 @@ checked against the code on 3 Dec 2026.
   - Cost: 48 samples read and 16 traced a frame at 1 kHz whatever the path's length, the refresh included (CORE-199);
     reading a 163 200 pose path whole again takes 13 ms (`eventfull_benchmarks` README, XY view, live lines).
   - Where: `eventfull_view/src/xy/read.rs` (`XyRead`), `xy/path.rs` (`push`, `trace_on`);
-    `eventfull_timeline/src/xy.rs` (`Traced`, `path_mut`); `eventfull_store/src/store.rs` (`refresh_held`);
+    `eventfull_timeline/src/xy/mod.rs` (`Traced`, `path_mut`); `eventfull_store/src/store.rs` (`refresh_held`);
     `eventfull_samples/src/xy.rs` (`PoseRun`).
   - Tested: `eventfull_view/tests/it/xy.rs` (`a_live_path_reads_on_past_its_items_across_a_seal`,
     `a_path_read_on_settles_the_x_samples_left_waiting`, `a_trace_goes_on_over_the_samples_a_path_grew_by`,
@@ -2670,7 +2670,7 @@ checked against the code on 3 Dec 2026.
     keeps them. A packet row's Δ has three digits at most, for its narrow column.
   - A decoder's value in seconds reads as a duration from one minute up.
   - Where: `eventfull_view/src/time_text/mod.rs` (`clock_time`), `time_text/length.rs` (`TimeText`, `HeldLength`,
-    `HeldExtent`), `series/scale.rs`, `decode/fields.rs`, `eventfull_timeline/src/card.rs`.
+    `HeldExtent`), `series/scale.rs`, `decode/fields.rs`, `eventfull_timeline/src/card/mod.rs`.
   - Tested: `time_text/mod.rs`, `time_text/length.rs`; `eventfull_view/tests/it/arrange.rs`
     (`a_drag_and_a_zoom_move_nothing_beside_their_numbers`); `eventfull_timeline/tests/ui/hover.rs` (`cards_over_spans_and_points_show_clock_times`).
 - ✅ **TL-324 one-size-writer**
