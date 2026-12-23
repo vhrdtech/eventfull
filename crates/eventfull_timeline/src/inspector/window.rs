@@ -89,6 +89,11 @@ impl Window {
         }
     }
 
+    /// Whether it waits for a read: of the definitions, or of the section open.
+    pub(super) fn is_reading(&self) -> bool {
+        self.asked || self.described.is_reading() || self.sections.iter().any(|s| s.section() == self.on && s.is_reading())
+    }
+
     /// Opens `section` and brings the window to the front.
     pub(super) fn go_to(&mut self, section: Section) {
         self.on = section;

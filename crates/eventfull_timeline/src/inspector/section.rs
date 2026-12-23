@@ -24,6 +24,12 @@ pub(crate) trait InspectorSection: fmt::Debug {
     /// Its one fact in the rail, from what is held already; None shows a dash. Runs each frame, open or not.
     fn fact(&self, cx: &SectionCx<'_>) -> Option<String>;
 
+    /// Whether a read its page waits for is on its way: a [`Reader`](super::read::Reader)'s `is_reading`. A picture of
+    /// the window waits until none is.
+    fn is_reading(&self) -> bool {
+        false
+    }
+
     /// Draws its page, from the top of `ui` down as far as it needs: the window scrolls it.
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk>;
 }

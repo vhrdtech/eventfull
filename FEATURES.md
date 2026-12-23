@@ -3607,7 +3607,8 @@ checked against the code on 3 Dec 2026.
   - Type is built, on TL-343. Structure: fields that open level by level with units and texts, one item byte by byte,
     what is kept around the type; for a series or a grid its numbers and axes. `ww_self`: the record as kept, its numbers
     lead to their entries and back, any field as text to copy.
-  - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`.
+  - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
+    the gallery's Inspector page.
   - Open: the pages of the other five sections; each says in one line what is to come.
 - 🚧 **TL-348 inspector-contents**
   - What a whole track holds, as figures. Events: the items along time as high as their first number, items a second,
