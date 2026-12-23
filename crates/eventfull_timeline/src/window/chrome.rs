@@ -1,12 +1,13 @@
 //! The window's parts, each painted from the arrangement.
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eventfull_time::Clock;
 use eventfull_view::arrange::{Arrangement, GroupHead, HeadStep, OverviewScale, Slot, SlotKind};
 use eventfull_view::ruler::RulerLayout;
-use eventfull_view::{GroupKeyOwned, Orientation, Selection, ViewState};
+use eventfull_view::{GroupKeyOwned, Orientation, Selection, TimeAxis, ViewState};
 use ve_theme::segments::{Segment, Segments, picture};
 
-use super::{LaneContent, WindowInput, along_of, rect};
+use super::{LaneContent, Marker, WindowInput, along_of, rect};
 use crate::cut;
 use crate::head::{self, HeadGrid, HeadIcon, HeadState, LaneHead};
 use crate::theme::Theme;
@@ -169,6 +170,36 @@ pub(super) fn hover_line(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arr
     Some(along)
 }
 
+/// Points between a marker's box and its name.
+pub(crate) const MARKER_NAME_GAP_PX: f32 = 4.0;
+
+/// The box of `m`'s number in the marker column `area` of `a`; none where its tick is not on `axis`.
+pub(crate) fn marker_box(
+    painter: &Painter,
+    theme: &Theme,
+    (area, a): (Rect, &Arrangement),
+    (axis, clock): (&TimeAxis, &Clock),
+    m: &Marker<'_>,
+) -> Option<Rect> {
+    let along = axis.offset_of(clock, m.tick).and_then(|s| axis.along_at(s))?;
+    let at = match a.orientation {
+        Orientation::Horizontal => pos2(area.left() + along as f32, area.center().y),
+        Orientation::Vertical => pos2(area.left() + 4.0, area.top() + along as f32),
+    };
+    let size = painter.layout_no_wrap(m.number.to_string(), theme.label_bold_font(), theme.colors.bg).size();
+    Some(Rect::from_min_size(at - vec2(0.0, size.y / 2.0 + 1.0), size + vec2(6.0, 2.0)))
+}
+
+/// What shows of the head of group `g` of `a` drawn at `origin`, and what it is cut to.
+pub(crate) fn group_shown(origin: Pos2, a: &Arrangement, g: &GroupHead) -> (Rect, Rect) {
+    // the row of a group in a group that folds or opens slides with its lanes (TL-269)
+    let row = a.slots.get(g.slots.start);
+    let cut = row
+        .filter(|s| a.orientation == Orientation::Horizontal || matches!(s.kind, SlotKind::Group { .. }))
+        .map_or(rect(origin, a.heads), |s| rect(origin, a.head_clip_of(s)));
+    (rect(origin, g.area).intersect(cut), cut)
+}
+
 /// The marker column (or lane): a numbered box per marker, its name beside it when the column shows names; nothing
 /// while no marker exists, the arrangement giving it no room.
 pub(super) fn markers(painter: &Painter, origin: Pos2, theme: &Theme, input: &WindowInput, view: &ViewState) {
@@ -186,22 +217,21 @@ pub(super) fn markers(painter: &Painter, origin: Pos2, theme: &Theme, input: &Wi
         markers_title(painter, theme, head, a);
     }
     let clip = painter.with_clip_rect(area);
-    let font = theme.label_bold_font();
     for m in input.markers {
-        let Some(along) = input.axis.offset_of(view.clock(), m.tick).and_then(|s| input.axis.along_at(s)) else {
+        let Some(box_) = marker_box(&clip, theme, (area, a), (input.axis, view.clock()), m) else {
             continue;
         };
-        let at = match a.orientation {
-            Orientation::Horizontal => pos2(area.left() + along as f32, area.center().y),
-            Orientation::Vertical => pos2(area.left() + 4.0, area.top() + along as f32),
-        };
-        let number = m.number.to_string();
-        let galley = clip.layout_no_wrap(number, font.clone(), c.bg);
-        let box_ = Rect::from_min_size(at - vec2(0.0, galley.size().y / 2.0 + 1.0), galley.size() + vec2(6.0, 2.0));
+        let galley = clip.layout_no_wrap(m.number.to_string(), theme.label_bold_font(), c.bg);
         clip.rect_filled(box_, 1.0, c.ink);
         clip.galley(box_.min + vec2(3.0, 1.0), galley, c.bg);
         if a.marker_names || a.orientation == Orientation::Horizontal {
-            clip.text(box_.right_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, m.name, theme.label_font(), c.ink);
+            clip.text(
+                box_.right_center() + vec2(MARKER_NAME_GAP_PX, 0.0),
+                Align2::LEFT_CENTER,
+                m.name,
+                theme.label_font(),
+                c.ink,
+            );
         }
     }
 }
@@ -256,11 +286,8 @@ pub(super) fn heads(
     let mut toggled = None;
     for (i, g) in a.groups.iter().enumerate() {
         let row = a.slots.get(g.slots.start);
-        // the row of a group in a group that folds or opens slides with its lanes (TL-269)
-        let cut = row
-            .filter(|s| a.orientation == Orientation::Horizontal || matches!(s.kind, SlotKind::Group { .. }))
-            .map_or(area, |s| rect(origin, a.head_clip_of(s)));
-        let (r, shown) = (rect(origin, g.area), rect(origin, g.area).intersect(cut));
+        let r = rect(origin, g.area);
+        let (shown, cut) = group_shown(origin, a, g);
         if !shown.is_positive() {
             continue;
         }
@@ -272,13 +299,9 @@ pub(super) fn heads(
         };
         let light = HeadGrid::of(a.head_step, (r, a.orientation), g.depth, false).light;
         let state = own.and_then(|s| content.folded_state(s, light));
-        let cut = group_head(&clip, theme, (g, &lanes, state), (r, a.orientation), a.head_step);
+        group_head(&clip, theme, (g, &lanes, state), (r, a.orientation), a.head_step);
         let id = ui.id().with(("eventfull-group-head", i));
-        let mut resp = ui.interact(shown, id, Sense::click());
-        if cut {
-            // the name cut short in the head shows whole on hover
-            resp = resp.on_hover_text_at_pointer(&g.label);
-        }
+        let resp = ui.interact(shown, id, Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("group {}", g.label)));
         if resp.clicked() {
             toggled = Some(g.key.clone());
@@ -298,14 +321,14 @@ pub(super) fn heads(
 
 /// One group's head: a chevron and its name, and folded the most pressing `state` of its lanes with their number,
 /// `lanes` in words (TL-313). A folded group's column with time down has its name written down it. In a strip (TL-314)
-/// the lanes' number is left out. Whether the name was cut to fit.
+/// the lanes' number is left out.
 fn group_head(
     painter: &Painter,
     theme: &Theme,
     (g, lanes, state): (&GroupHead, &str, Option<HeadState>),
     (r, o): (Rect, Orientation),
     step: HeadStep,
-) -> bool {
+) {
     let c = &theme.colors;
     let icon = if g.collapsed { HeadIcon::Unfold } else { HeadIcon::Fold };
     let font = theme.caption_font();
@@ -317,7 +340,7 @@ fn group_head(
         value: (g.collapsed && step == HeadStep::Full).then_some((lanes, c.ink3)),
         ..LaneHead::new(icon, &g.label)
     };
-    let cut = head::paint(painter, theme, &head, (r, o)).cut.is_some();
+    head::paint(painter, theme, &head, (r, o));
     if o == Orientation::Vertical && !g.collapsed {
         let stroke = Stroke::new(theme.sizes.hairline_px, c.line);
         painter.line_segment([pos2(r.left() + 0.5, r.top()), pos2(r.left() + 0.5, r.bottom())], stroke);
@@ -326,7 +349,6 @@ fn group_head(
             Stroke::new(theme.sizes.hairline_px, c.grid),
         );
     }
-    cut
 }
 
 /// The overview strip: its ground, a darker one outside the run, the host's content over the run, and the window's box.

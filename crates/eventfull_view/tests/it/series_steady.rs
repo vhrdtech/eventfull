@@ -4,6 +4,7 @@
 use eventfull_samples::store::SampleStore;
 use eventfull_store::SeriesChain;
 use eventfull_time::{Clock, Tick};
+use eventfull_view::lane_card::LaneValue;
 use eventfull_view::series::{
     self, AutoRange, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, NumberWidth, Padding, RangeRule, SeriesLane,
     SeriesLaneInput, SeriesTrack, ValueAxisState, ValueBounds,
@@ -160,4 +161,46 @@ fn a_range_around_a_prefix_keeps_the_unit() {
         assert_eq!(frame(hi), ["A"], "±{hi} A: over 0.8 A");
     }
     assert_eq!(frame(0.7), ["mA"], "past the margin back");
+}
+
+/// A number as a lane writes it, read back.
+fn number(text: &str) -> f64 {
+    text.replace(['\u{2007}', '\u{2008}', '\u{2009}'], "")
+        .replace('\u{2212}', "-")
+        .parse()
+        .expect("a number")
+}
+
+/// The card has a row per channel: its value zoomed in, the least, mean and most under the point zoomed out, with the
+/// unit once beside the title (TL-350).
+#[test]
+fn the_card_has_each_channel_s_value_or_its_spread() {
+    let (run, track) = phase();
+    let value = ValueAxisState::default();
+    let card = |span_s: f64, len: f64| {
+        let a = axis(run.clock(), 12.55, span_s, len);
+        let mut lane = SeriesLane::default();
+        let at = input((&a, run.clock()), &value, Tick(12_551_000_000), (NumberWidth::Natural, CursorReadout::Held));
+        series::layout_into(run.chain(), track, &at, &mut lane).expect("a lane");
+        lane.card(30.0).expect("the pointer over data")
+    };
+    let near = card(0.003, 1320.0);
+    assert_eq!((near.rows.len(), near.rows_all), (3, 3));
+    for r in &near.rows {
+        let LaneValue::One(v) = &r.value else { panic!("one sample: {r:?}") };
+        assert!(number(v).is_finite() && r.unit.ends_with('A') && !r.name.is_empty(), "{r:?}");
+    }
+    let far = card(2.0, 1000.0);
+    assert_eq!(far.rows.len(), 3);
+    for r in &far.rows {
+        let LaneValue::Spread { least, mean, most } = &r.value else {
+            panic!("many samples: {r:?}")
+        };
+        let [least, mean, most] = [least, mean, most].map(|v| number(v));
+        assert!(least <= mean && mean <= most && least < most, "{r:?}");
+        assert_eq!(r.unit, "", "the unit stands beside the title");
+    }
+    let key = far.key.as_ref().expect("the unit");
+    assert!(key.value.is_empty() && key.unit.ends_with('A'), "{key:?}");
+    assert!(far.beside.as_deref().is_some_and(|b| b.ends_with(" a point")), "{:?}", far.beside);
 }

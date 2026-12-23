@@ -42,11 +42,13 @@ pub(crate) struct Reader<K, T> {
     key: Option<K>,
     on_its_way: Option<Receiver<Result<T, String>>>,
     held: Option<Result<T, String>>,
+    /// How many values were taken, failures among them.
+    taken: u64,
 }
 
 impl<K, T> Default for Reader<K, T> {
     fn default() -> Self {
-        Self { key: None, on_its_way: None, held: None }
+        Self { key: None, on_its_way: None, held: None, taken: 0 }
     }
 }
 
@@ -56,9 +58,9 @@ impl<K: PartialEq, T: Send + 'static> Reader<K, T> {
     pub(crate) fn get(&mut self, ctx: &Context, key: K, read: impl FnOnce() -> Result<T, String> + Send + 'static) -> Reading<'_, T> {
         if let Some(on_its_way) = &self.on_its_way {
             match on_its_way.try_recv() {
-                Ok(value) => self.held = Some(value),
+                Ok(value) => self.take(value),
                 Err(TryRecvError::Empty) => return self.reading(),
-                Err(TryRecvError::Disconnected) => self.held = Some(Err("the read broke off".to_owned())),
+                Err(TryRecvError::Disconnected) => self.take(Err("the read broke off".to_owned())),
             }
             self.on_its_way = None;
         }
@@ -66,10 +68,21 @@ impl<K: PartialEq, T: Send + 'static> Reader<K, T> {
             self.key = Some(key);
             match spawn(ctx, read) {
                 Ok(on_its_way) => self.on_its_way = Some(on_its_way),
-                Err(e) => self.held = Some(Err(format!("no thread to read on: {e}"))),
+                Err(e) => self.take(Err(format!("no thread to read on: {e}"))),
             }
         }
         self.reading()
+    }
+
+    fn take(&mut self, value: Result<T, String>) {
+        self.held = Some(value);
+        self.taken += 1;
+    }
+
+    /// The number of the value held, 0 before the first: what is made of a value is made again when it changes. The
+    /// key does not tell, as the value of the key before stays while the next is read.
+    pub(crate) fn taken(&self) -> u64 {
+        self.taken
     }
 
     /// Whether a read is on its way whose value no frame has taken yet.
@@ -154,6 +167,21 @@ mod tests {
         assert!(matches!(during, Reading::Ready(1)));
         go.send(()).expect("the read waits");
         until(&mut r, 3, 3);
+    }
+
+    #[test]
+    fn the_number_of_the_value_changes_with_the_value_and_not_with_the_key() {
+        let ctx = Context::default();
+        let mut r = Reader::default();
+        assert_eq!(r.taken(), 0);
+        until(&mut r, 1, 1);
+        assert_eq!(r.taken(), 1);
+        let (go, wait) = channel::<()>();
+        r.get(&ctx, 2, move || wait.recv().map(|()| 2).map_err(|e| e.to_string()));
+        assert_eq!(r.taken(), 1, "the value of the key before stays");
+        go.send(()).expect("the read waits");
+        until(&mut r, 2, 2);
+        assert_eq!(r.taken(), 2);
     }
 
     #[test]

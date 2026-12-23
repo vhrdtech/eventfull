@@ -19,7 +19,8 @@ use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{Apart, Catalogue, ItemTimes, LayerPlace, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
-use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders, Tooltip, listed_near};
+use eventfull_view::card::GroupCard;
+use eventfull_view::decode::{Decoders, Group, ItemLooks, LaneDecoder, LayerDecoders, Tooltip, listed_near};
 use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
     KeyOf, LaneRows, RowIndex, StateLaneInput,
@@ -191,6 +192,8 @@ pub(crate) struct Request {
     /// The series lane under the pointer and the tick of the view's clock there, for its channels' values in a
     /// tooltip (TL-131).
     pub pointed: Option<(LaneTrack, eventfull_time::Tick)>,
+    /// The other tracks drawn in that lane, read at the same tick for the same card (TL-350).
+    pub pointed_beside: Vec<LaneTrack>,
     /// What decodes the items of event lanes.
     pub decoders: DecodersRef,
     /// The selected item: its packet row is outlined and its card laid out.
@@ -259,6 +262,11 @@ impl HoverAsk {
         Self { track, ordinals, alone, along: if group { along } else { 0.0 } }
     }
 
+    /// Its item where the mark holds one alone.
+    pub fn lone(&self) -> Option<u64> {
+        (self.ordinals.end.checked_sub(self.ordinals.start) == Some(1)).then_some(self.ordinals.start)
+    }
+
     /// What its lane draws in focus.
     pub fn focus(&self) -> Focus {
         Focus { alone: self.alone, ..Focus::beam(&self.ordinals) }
@@ -299,6 +307,8 @@ pub(crate) struct Hovered {
     pub shown: Vec<Option<Tick>>,
     /// Their decoded lines.
     pub tooltip: Tooltip,
+    /// What a group holds of each kind; none for a lone item.
+    pub group: Option<GroupCard>,
 }
 
 impl Hovered {
@@ -337,6 +347,7 @@ impl Request {
         self.folded.clone_from(&other.folded);
         self.hover.clone_from(&other.hover);
         self.pointed = other.pointed;
+        self.pointed_beside.clone_from(&other.pointed_beside);
         if self.decoders != other.decoders {
             self.decoders.clone_from(&other.decoders);
         }
@@ -1011,6 +1022,7 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, at): (&R
     out.items.clear();
     out.shown.clear();
     out.tooltip.clear();
+    out.group = None;
     out.ask.clone_from(&r.hover);
     let Some(ask) = &r.hover else { return };
     let Some(facts) = tracks.get(ask.track) else { return };
@@ -1029,6 +1041,11 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, at): (&R
     }
     // lines that do not read are left out; the items' times still show
     lane.tooltip(ask.ordinals.clone(), out.near, &mut out.tooltip).ok();
+    if ask.ordinals.end - ask.ordinals.start > 1 {
+        let mut group = Group::default();
+        lane.group(&ask.ordinals, &mut group);
+        out.group = Some(GroupCard::of(&group, &r.clock));
+    }
 }
 
 /// The sample or item start of `track` nearest `t` of `clock`, the view's; none when the track counts another clock,
@@ -1130,14 +1147,19 @@ pub(super) fn lay_out_alone(
         series: SeriesBudget::default(),
     };
     let (mut body, mut bins, mut budget) = (LaneBody::Empty, BTreeMap::new(), u64::MAX);
-    lay_out_lane(
-        store,
-        readers,
-        (&common, main, Ok(None)),
-        ((facts, f64::from(across_px), None), &ask),
-        (&mut body, &mut bins, &mut budget),
-    )?;
-    Ok(body)
+    loop {
+        lay_out_lane(
+            store,
+            readers,
+            (&common, main, Ok(None)),
+            ((facts, f64::from(across_px), None), &ask),
+            (&mut body, &mut bins, &mut budget),
+        )?;
+        // a heat map reads a frame's budget of blocks a layout: no frame waits here, so it goes on until it is whole
+        if !matches!(&body, LaneBody::Heatmap(l) if l.pending && l.blocks > 0) {
+            return Ok(body);
+        }
+    }
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its
@@ -1204,7 +1226,8 @@ fn lay_out_lane(
             // the cursor and the pointer's tick count the view's clock, which a lane on a clock of its own cannot read
             let main = core::ptr::eq(axis, c.main);
             let cursor = c.r.cursor.filter(|_| main);
-            let hover = c.r.pointed.filter(|(t, _)| main && *t == facts.lane()).map(|(_, tick)| tick);
+            let reads = |t: LaneTrack| t == facts.lane() || c.r.pointed_beside.contains(&facts.lane());
+            let hover = c.r.pointed.filter(|(t, _)| main && reads(*t)).map(|(_, tick)| tick);
             // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
             let look = c.r.decoders.0.series_look(&facts.label);
             let own = ValueAxisState {

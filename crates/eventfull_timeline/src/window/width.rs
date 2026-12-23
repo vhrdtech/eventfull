@@ -6,6 +6,7 @@
 use egui::{Painter, Rect, RectAlign, Ui};
 use eventfull_view::arrange::{span_text, view_width};
 use eventfull_view::{VIEW_WIDTHS, ViewState, WindowError};
+use ve_theme::Tip;
 use ve_theme::segments::{Segment, Segments};
 
 use crate::theme::Theme;
@@ -22,7 +23,9 @@ const SAME_WIDTH: f64 = 1e-6;
 /// The menu's first entry.
 pub const FIT_ALL_LABEL: &str = "Fit all";
 /// Why Fit all is off.
-const NO_DATA: &str = "No data to fit";
+const NO_DATA: &str = "there is no data to fit yet";
+/// The button's longest text: it keeps this room, so a zoom moves neither the tools nor the chip beside it.
+const WIDTH_ROOM: &str = "59 min 59 s";
 
 /// What the width menu picked.
 #[derive(Debug, Clone, Copy)]
@@ -106,11 +109,15 @@ impl WidthMenu {
 
     /// The button for a bar `height` high, drawn pressed while its menu is `open`.
     pub(super) fn button(&self, theme: &Theme, height: f32, open: bool) -> Segments<()> {
-        let segment = Segment::text(&self.text, "Set the window's width to a standard span")
-            .named(format!("{WIDTH_LABEL} {}", self.text))
+        // the figure spaces that hold the number's place say nothing in a name
+        let width = self.text.trim_start_matches('\u{2007}');
+        let segment = Segment::text(&self.text, "Sets the window to a standard width, or to all the data.")
+            .named(format!("{WIDTH_LABEL} {width}"))
+            .holding(WIDTH_ROOM)
             .open(open);
         Segments::new("eventfull-window-width")
             .menus([((), segment)])
+            .digits()
             .in_bar(height)
             .left_line()
             .look(theme.segment_look())
@@ -144,18 +151,18 @@ impl WidthMenu {
         let span = self.span;
         let font = |t: &str| egui::RichText::new(t).font(theme.label_font());
         let all = ui.add_enabled(self.all.is_some(), egui::Button::selectable(false, font(FIT_ALL_LABEL)));
-        let mut picked = all
-            .on_hover_text("Fit the window to all the data")
-            .on_disabled_hover_text(NO_DATA)
-            .clicked()
-            .then_some(WidthPick::All);
+        let all = Tip::new(FIT_ALL_LABEL)
+            .text("Fits the window to all the data.")
+            .off_because(self.all.is_none().then_some(NO_DATA))
+            .show(all);
+        let mut picked = all.clicked().then_some(WidthPick::All);
         ui.separator();
         for (w, label, why) in &self.widths {
             let current = (*w - span).get().abs() <= span.get() * SAME_WIDTH;
             let item = egui::Button::selectable(current, font(label));
             let r = ui.add_enabled(why.is_none(), item);
             let r = match why {
-                Some(why) => r.on_disabled_hover_text(why),
+                Some(why) => Tip::new(*label).off_because(Some(why.as_str())).show(r),
                 None => r,
             };
             if r.clicked() {
@@ -181,8 +188,8 @@ fn why_not(view: &ViewState, span: FloatSecs) -> String {
     let (min, max) = (view.settings().span_min(), view.span_max());
     let text = |s: FloatSecs| span_text(view, s).unwrap_or_else(|| format!("{} s", s.get()));
     if span.get() < min.get() {
-        format!("Shorter than this view's shortest width, {}", text(min))
+        format!("shorter than this view's shortest width, {}", text(min))
     } else {
-        format!("Longer than this view's longest width, {}", text(max))
+        format!("longer than this view's longest width, {}", text(max))
     }
 }

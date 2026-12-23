@@ -48,6 +48,7 @@ mod live_steady;
 mod media;
 mod organize;
 mod pair;
+mod pinned;
 mod project_colours;
 mod resize;
 mod rows;
@@ -62,6 +63,7 @@ mod sources;
 mod status;
 mod tape;
 mod theme;
+mod things;
 mod transport;
 mod unsaved;
 mod value_scale;
@@ -127,6 +129,19 @@ pub(crate) fn texts_in<S>(h: &egui_kittest::Harness<'_, S>, ink: egui::Color32) 
         let own = |c: egui::Color32| if c == egui::Color32::PLACEHOLDER { t.fallback_color } else { c };
         let mut inks = t.galley.job.sections.iter().map(|s| t.override_text_color.unwrap_or(own(s.format.color)));
         if inks.any(|c| c == ink) {
+            out.push(t.galley.text().to_owned());
+        }
+    });
+    out
+}
+
+/// The texts of `h`'s last frame whose middle lies in `area`, each as drawn.
+pub(crate) fn texts_at<S>(h: &egui_kittest::Harness<'_, S>, area: egui::Rect) -> Vec<String> {
+    let mut out = Vec::new();
+    each_shape(h, &mut |shape| {
+        if let egui::Shape::Text(t) = shape
+            && area.contains(t.pos + t.galley.size() / 2.0)
+        {
             out.push(t.galley.text().to_owned());
         }
     });

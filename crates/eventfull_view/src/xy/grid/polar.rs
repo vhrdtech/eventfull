@@ -14,6 +14,8 @@ const CHORD_PX: f64 = 0.1;
 const SPOKES: u32 = 12;
 /// How far from the view's edge a spoke's angle stands along it, in points.
 const ANGLE_PX: f64 = 16.0;
+/// The room an angle takes: one nearer to another than this is left out.
+const ANGLE_ROOM_PX: [f64; 2] = [34.0, 14.0];
 
 impl GridLayout {
     /// Rings a round radius apart and spokes 30 degrees apart about the origin, the radii on the origin's row, or on the
@@ -51,7 +53,8 @@ impl GridLayout {
         }
     }
 
-    /// The spokes from `origin`, each with its angle by the view's edge while the origin is in view.
+    /// The spokes from `origin`, each with its angle by the view's edge while the origin is in view and the
+    /// angle has room.
     fn spokes(&mut self, input: &GridInput<'_>, origin: [f64; 2]) {
         let half = input.size_px.map(|s| s / 2.0);
         let inside = origin[0].abs() < half[0] && origin[1].abs() < half[1];
@@ -66,7 +69,11 @@ impl GridLayout {
             let at = [0, 1].map(|a| edge[a] - d[a] * ANGLE_PX);
             // the horizontal spokes hold the radii
             let free = k % (SPOKES / 2) != 0 && at[1] > TOP_PX - half[1];
-            if inside && free {
+            let clear = self
+                .labels
+                .iter()
+                .all(|l| l.at.iter().zip(at).zip(ANGLE_ROOM_PX).any(|((l, at), room)| (f64::from(*l) - at).abs() >= room));
+            if inside && free && clear {
                 let text = format!("{}°", k * 360 / SPOKES);
                 self.labels.push(GridLabel { at: at.map(|v| v as f32), anchor: GridAnchor::Center, text });
             }

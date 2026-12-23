@@ -191,3 +191,42 @@ fn a_tube_brings_its_time_and_a_flash_fades_before_its_afterglow() {
     };
     assert!(off.with_grid(XyGrid::Scope).grid.strength > 0, "a grid chosen shows");
 }
+
+/// In a small view the angles of a polar grid that would lie on each other are left out (TL-355).
+#[test]
+fn angles_never_lie_on_each_other() {
+    for size in [[160.0, 120.0], [300.0, 130.0], [640.0, 420.0]] {
+        let t = view([0.0, 0.0], 20.0);
+        let input = GridInput {
+            transform: &t,
+            size_px: size,
+            units: ["V", "V"],
+            modulation: XyModulation::Qpsk,
+            level: 1.0,
+        };
+        let g = GridLayout::new(XyGrid::Polar, &input);
+        let angles: Vec<[f32; 2]> = g.labels.iter().filter(|l| l.text.ends_with('°')).map(|l| l.at).collect();
+        assert!(!angles.is_empty(), "angles at {size:?}");
+        for (i, a) in angles.iter().enumerate() {
+            for b in angles.iter().take(i) {
+                assert!((a[0] - b[0]).abs() >= 34.0 || (a[1] - b[1]).abs() >= 14.0, "{a:?} and {b:?} at {size:?}");
+            }
+        }
+    }
+}
+
+/// A view too small for texts beside its path keeps the grid and drops the labels (TL-355).
+#[test]
+fn a_small_view_has_its_grid_without_labels() {
+    let t = view([0.0, 0.0], 20.0);
+    for kind in [XyGrid::Lines, XyGrid::Dots, XyGrid::Scope, XyGrid::Polar, XyGrid::Constellation] {
+        let laid = |size_px| {
+            let (modulation, level) = (XyModulation::Qpsk, 1.0);
+            GridLayout::new(kind, &GridInput { transform: &t, size_px, units: ["V", "V"], modulation, level })
+        };
+        let small = laid([160.0, 81.0]);
+        assert!(small.labels.is_empty(), "{kind:?}");
+        assert!(!small.lines.is_empty() || !small.dots.is_empty(), "{kind:?}");
+        assert!(!laid(SIZE).labels.is_empty(), "{kind:?}");
+    }
+}

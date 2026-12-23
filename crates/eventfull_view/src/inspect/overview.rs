@@ -9,7 +9,7 @@
 use core::ops::Range;
 
 use eventfull_core::{RunId, RunRecordOwned};
-use eventfull_store::{ChainReader, GridBlocks, GridIndex, Hole, PieceSources, StoreError, TrackBytes, TrackFacts};
+use eventfull_store::{ChainReader, Damage, GridBlocks, GridIndex, Hole, PieceSources, StoreError, TrackBytes, TrackFacts};
 use eventfull_time::{AxisAnchor, Clock, ClockOrigin, FloatSecs, Period, Tick, TickSpan};
 
 use ww_quantity::DynUnit;
@@ -35,12 +35,14 @@ pub const UNKNOWN: &str = "–";
 pub const MEAN_ITEMS_MAX: u64 = 1 << 16;
 /// The items one [MeanLength::step] reads at most.
 pub const MEAN_STEP_ITEMS: u64 = 1 << 12;
-/// The most ticks of a [Picture]'s axis between its ends.
-pub const PICTURE_TICKS_MAX: usize = 4;
+/// The least room a tick of a [Picture]'s axis between its ends takes, in points: a wider picture has a finer axis.
+pub const PICTURE_TICK_PX: f64 = 90.0;
+/// The most tracks a line names, and the most parts of an item type; the section it opens lists every one.
+pub const NAMES_MAX: usize = 12;
 /// The significant digits of a number.
 const NUMBER_DIGITS: u8 = 3;
-/// How near its end a [Picture]'s axis has no tick, as a share of its length: the end's own text stands there.
-const END_CLEAR: f64 = 0.15;
+/// How near its end a [Picture]'s axis has no tick, in points: the end's own text stands there.
+const END_CLEAR_PX: f64 = 64.0;
 
 /// What one run holds of a track, as its lane reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +55,9 @@ pub struct RunFigures {
     pub items: u64,
     /// The first item's start or sample's tick shown; None when it shows none.
     pub first: Option<Tick>,
-    /// The last one's.
-    pub last: Option<Tick>,
+    /// The latest end of an item shown, which an earlier one may have; a series' last sample's tick and a grid's last
+    /// time step's.
+    pub end: Option<Tick>,
     /// Its chunks of the track; None where the reads do not say.
     pub chunks: Option<u64>,
     /// What the track takes of the run: in memory, by what holds it, and in the run's file (TL-169).
@@ -189,6 +192,17 @@ impl TrackState {
             Self::Closed => "closed",
         }
     }
+
+    /// What its word means, for the pointer resting on it.
+    pub const fn meaning(self) -> &'static str {
+        match self {
+            Self::Damaged => "Some of its data does not read",
+            Self::Stale => "An input or a setting it was computed from changed since",
+            Self::Live => "A run of it is being written",
+            Self::Empty => "It holds nothing",
+            Self::Closed => "Written to its end and current",
+        }
+    }
 }
 
 impl Number {
@@ -214,7 +228,7 @@ fn length_of(clock: &Clock, ticks: f64) -> FloatSecs {
 /// What a track's runs hold together.
 struct Totals {
     items: u64,
-    /// From the first item to the end of the last: a series' last sample lasts one period.
+    /// From the first item to the latest end: a series' last sample lasts one period.
     span: Option<(Tick, Tick)>,
     bytes: TrackBytes,
     /// The bytes on disk of its runs, every track of them.
@@ -225,14 +239,14 @@ struct Totals {
 
 impl Totals {
     fn of(def: &TrackDefOwned, runs: &[RunFigures]) -> Self {
-        let last = runs.iter().filter_map(|r| r.last).max();
+        let end = runs.iter().filter_map(|r| r.end).max();
         let period = match &def.kind {
             TrackKindOwned::Series(g) => i64::try_from(g.period.num.div_ceil(g.period.den.max(1))).unwrap_or(0),
             _ => 0,
         };
         Self {
             items: runs.iter().map(|r| r.items).sum(),
-            span: runs.iter().filter_map(|r| r.first).min().zip(last.map(|t| Tick(t.0.saturating_add(period)))),
+            span: runs.iter().filter_map(|r| r.first).min().zip(end.map(|t| Tick(t.0.saturating_add(period)))),
             bytes: runs.iter().map(|r| r.bytes).fold(TrackBytes::default(), TrackBytes::plus),
             runs_disk: runs.iter().map(|r| r.run_bytes.and_then(|b| b.disk)).sum(),
             chunks: runs.iter().map(|r| r.chunks).sum(),
@@ -265,7 +279,7 @@ pub fn overview(input: &OverviewInput<'_>) -> Overview {
         lines.push(Line {
             section: Section::MadeFrom,
             name: "Read by",
-            value: input.readers.join(", "),
+            value: names_text(input.readers),
             ..Line::default()
         });
     }
@@ -303,6 +317,21 @@ fn state_of(input: &OverviewInput<'_>, totals: &Totals) -> TrackState {
 /// `n` of `one`, `many` of them otherwise: `1 chunk`, `17 chunks`.
 fn count(n: u64, one: &str, many: &str) -> String {
     format!("{} {}", group_digits(n), if n == 1 { one } else { many })
+}
+
+/// The first [NAMES_MAX] of `names`, and how many more there are.
+fn names_text(names: &[String]) -> String {
+    let named = names.get(..NAMES_MAX).unwrap_or(names).join(", ");
+    match more_text(names.len()) {
+        Some(more) => format!("{named} {more}"),
+        None => named,
+    }
+}
+
+/// How many of `n` names a line leaves to its section: `and 1 088 more`; None where it names them all.
+fn more_text(n: usize) -> Option<String> {
+    let more = n.saturating_sub(NAMES_MAX);
+    (more > 0).then(|| format!("and {} more", group_digits(more as u64)))
 }
 
 /// The last name of type path `path`.
@@ -430,7 +459,8 @@ fn magnitude_number(input: &OverviewInput<'_>, scale: f64) -> Number {
         return Number::new(UNKNOWN, unit, caption);
     };
     let v = if lo.abs() > hi.abs() { lo.abs() } else { hi.abs() };
-    if one {
+    // three decimals show a level under 0.1 as less than it is, and one under 0.0005 as none
+    if one && (v == 0.0 || v >= 0.1) {
         return Number::new(format!("{v:.3}"), "", caption);
     }
     number_of(v, &unit, caption)
@@ -490,7 +520,8 @@ fn worth_or(v: f64, unit: &str) -> String {
 }
 
 fn mean_number(mean: Option<GridMean>, unit: &str) -> Number {
-    match mean {
+    // a grid may hold cells that are no number
+    match mean.filter(|m| m.value.is_finite()) {
         Some(m) if m.whole => number_of(m.value, unit, "mean of all cells"),
         Some(m) => number_of(m.value, unit, "mean of the cells in summaries"),
         None => Number::new(UNKNOWN, unit, "mean of all cells"),
@@ -517,7 +548,11 @@ fn type_line(input: &OverviewInput<'_>, absent: &mut Vec<String>) -> Line {
                 return Line { value: last_name(&t.path).to_owned(), ..line };
             };
             match parts_of(tree) {
-                Some((names, ..)) if !names.is_empty() => Line { badges: names.into_iter().map(str::to_owned).collect(), ..line },
+                Some((names, ..)) if !names.is_empty() => Line {
+                    note: more_text(names.len()).unwrap_or_default(),
+                    badges: names.into_iter().take(NAMES_MAX).map(str::to_owned).collect(),
+                    ..line
+                },
                 _ => Line { value: tree.root.name.clone(), ..line },
             }
         }
@@ -530,6 +565,10 @@ fn storage_line(input: &OverviewInput<'_>, totals: &Totals) -> Line {
     let mut note: Vec<String> = Vec::new();
     if totals.bytes.disk.is_none() {
         note.push("in memory only".to_owned());
+    } else {
+        // the size counts the files alone
+        let n = input.runs.iter().filter(|r| r.items > 0 && r.bytes.disk.is_none()).count() as u64;
+        note.extend((n > 0).then(|| format!("{} in memory only", count(n, "run", "runs"))));
     }
     note.extend(totals.chunks.map(|n| count(n, "chunk", "chunks")));
     if input.runs.len() > 1 {
@@ -575,7 +614,7 @@ fn made_from_line(input: &OverviewInput<'_>, absent: &mut Vec<String>) -> Line {
         value: if input.record.is_none() && input.sources.is_empty() {
             UNKNOWN.to_owned()
         } else {
-            input.sources.join(", ")
+            names_text(input.sources)
         },
         note,
         trouble,
@@ -656,14 +695,7 @@ fn fact(section: Section, input: &OverviewInput<'_>, totals: &Totals) -> String 
                 n => format!("{inputs}, {}", count(n, "reader", "readers")),
             }
         }
-        Section::Time => format!(
-            "{long}, {}",
-            if input.holes.is_empty() {
-                "no gaps".to_owned()
-            } else {
-                count(input.holes.len() as u64, "gap", "gaps")
-            }
-        ),
+        Section::Time => format!("{long}, {}", gaps_text(input.holes)),
     }
 }
 
@@ -711,7 +743,7 @@ impl Picture {
     /// without an item. A track of one instant shows a second around it.
     pub fn of(def: &TrackDefOwned, clock: &Clock, runs: &[RunFigures], len_px: f64) -> Option<Self> {
         let (a, b) = Totals::of(def, runs).span?;
-        // the last item's start is known, not its end: a little room lets its mark show
+        // an instant at the end has no length: a little room lets its mark show
         let ticks = (i128::from(b.0) - i128::from(a.0)).max(0);
         let room = i64::try_from(ticks / 200).unwrap_or(i64::MAX);
         let window = if ticks == 0 {
@@ -733,8 +765,11 @@ impl Picture {
 /// The times under a picture of a track as long as `length`.
 fn times_under(length: FloatSecs, len_px: f64) -> Vec<PictureTick> {
     let mut out = vec![PictureTick { along: 0.0, text: "0 s".to_owned() }];
-    let (secs, step) = (length.get(), round_step(length).get());
-    let inner = (1..=PICTURE_TICKS_MAX).map(|k| k as f64 * step).take_while(|t| *t <= secs * (1.0 - END_CLEAR));
+    let most = (len_px / PICTURE_TICK_PX).floor().max(1.0);
+    let (secs, step) = (length.get(), round_step(length, most).get());
+    let inner = (1..=most as usize)
+        .map(|k| k as f64 * step)
+        .take_while(|t| *t <= secs * (1.0 - END_CLEAR_PX / len_px));
     out.extend(inner.map(|t| PictureTick {
         along: t / secs * len_px,
         text: duration(FloatSecs::of(t)).to_string(),
@@ -743,13 +778,13 @@ fn times_under(length: FloatSecs, len_px: f64) -> Vec<PictureTick> {
     out
 }
 
-/// The smallest round step that gives at most [PICTURE_TICKS_MAX] ticks within `length`.
-fn round_step(length: FloatSecs) -> FloatSecs {
+/// The smallest round step that gives at most `most` ticks within `length`.
+fn round_step(length: FloatSecs, most: f64) -> FloatSecs {
     /// Round steps from a minute to a day, in seconds.
     const CLOCK_STEPS: [f64; 13] = [
         60.0, 120.0, 300.0, 600.0, 900.0, 1_800.0, 3_600.0, 7_200.0, 10_800.0, 21_600.0, 43_200.0, 86_400.0, 172_800.0,
     ];
-    let least = length.get() / (PICTURE_TICKS_MAX as f64 + 1.0);
+    let least = length.get() / (most + 1.0);
     if least > 30.0
         && let Some(s) = CLOCK_STEPS.into_iter().find(|s| *s > least)
     {
@@ -819,13 +854,22 @@ pub struct GridMean {
     pub whole: bool,
 }
 
-/// The mean of the cells of grid `index` of `chain`, from its summaries alone, the coarsest that hold each time step;
-/// None where they hold none, or the cells are not single numbers.
-pub fn grid_mean<P: PieceSources>(chain: &ChainReader<P>, index: &GridIndex) -> Result<Option<GridMean>, StoreError> {
+/// What [grid_mean] read.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GridMeanRead {
+    /// The mean; None where the summaries hold no cell, or the cells are not single numbers.
+    pub mean: Option<GridMean>,
+    /// The first summary block that does not read.
+    pub damage: Option<Damage>,
+}
+
+/// The mean of the cells of grid `index` of `chain`, from its summaries alone, the coarsest that hold each time step.
+pub fn grid_mean<P: PieceSources>(chain: &ChainReader<P>, index: &GridIndex) -> Result<GridMeanRead, StoreError> {
     let shape = index.shape();
     if shape.lanes != 1 {
-        return Ok(None);
+        return Ok(GridMeanRead::default());
     }
+    let mut damage = None;
     let cells: Vec<Range<u32>> = shape.axes.iter().map(|a| 0..a.extent.0).collect();
     let steps = index.items();
     let mut levels: Vec<u8> = index.summary_levels().map(|(level, _)| level).collect();
@@ -839,7 +883,7 @@ pub fn grid_mean<P: PieceSources>(chain: &ChainReader<P>, index: &GridIndex) -> 
         if end <= from {
             continue;
         }
-        chain.grid_nodes(index, a..b.saturating_add(1), &cells, level, |n| {
+        let visit = chain.grid_nodes(index, a..b.saturating_add(1), &cells, level, |n| {
             if n.first_item < from || n.first_item >= end {
                 return;
             }
@@ -848,8 +892,12 @@ pub fn grid_mean<P: PieceSources>(chain: &ChainReader<P>, index: &GridIndex) -> 
             sum += c.sum[0] * n.stats.scale.to_f64();
             read += of_tile * n.items as f64;
         })?;
+        if let Some(StoreError::Damaged(d)) = visit.first_unread {
+            damage.get_or_insert(d);
+        }
         from = end;
     }
     let all = cells.iter().map(|r| f64::from(r.end)).product::<f64>() * (steps.end - steps.start) as f64;
-    Ok((read > 0.0).then(|| GridMean { value: sum / read, whole: read >= all }))
+    let mean = (read > 0.0).then(|| GridMean { value: sum / read, whole: read >= all });
+    Ok(GridMeanRead { mean, damage })
 }

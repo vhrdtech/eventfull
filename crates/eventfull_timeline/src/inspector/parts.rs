@@ -73,13 +73,17 @@ pub(crate) fn say(ui: &mut Ui, theme: &Theme, text: &str) {
     ui.label(egui::RichText::new(text).font(theme.ui_font()).color(theme.colors.ink2));
 }
 
-/// Draws `left` and `right` side by side, one under the other in a narrow page.
+/// Draws `left` and `right`, each from its heading on, side by side, one under the other in a narrow page.
 pub(crate) fn halves(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
     let room = ui.available_width() - HALVES_GAP_PX;
     if room < HALVES_MIN_PX {
         left(ui);
         right(ui);
         return;
+    }
+    // each half is a page of its own to its first heading, which so leaves no space above it
+    if ui.min_rect().height() > 0.0 {
+        ui.add_space(HEADING_ABOVE_PX);
     }
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = HALVES_GAP_PX;
@@ -236,6 +240,8 @@ pub(crate) struct Table {
     /// The column that takes the room the others leave, its text broken over lines.
     wraps: Option<usize>,
     rows: Vec<Row>,
+    /// The size of a cell of the last column, where the caller draws that one itself.
+    drawn: Option<Vec2>,
     measured: Option<Measured>,
 }
 
@@ -246,8 +252,16 @@ impl Table {
             titles: titles.into_iter().collect(),
             wraps,
             rows,
+            drawn: None,
             measured: None,
         }
+    }
+
+    /// With its last column left to the caller of [`Self::show_with`]: no row has a cell for it, and each is high
+    /// enough for one of `size`.
+    pub(crate) fn with_drawn(mut self, size: Vec2) -> Self {
+        self.drawn = Some(size);
+        self
     }
 
     /// Its rows.
@@ -257,6 +271,18 @@ impl Table {
 
     /// Draws it, and gives what was clicked. `salt` tells it from the other tables of its page.
     pub(crate) fn show(&mut self, ui: &mut Ui, theme: &Theme, salt: &'static str) -> Option<TableClick> {
+        self.show_with(ui, theme, salt, |_, _, _| {})
+    }
+
+    /// Draws it as [`Self::show`] does; `draw` draws the cell of row `i` in the column of [`Self::with_drawn`], where it
+    /// is in sight, with an id of its own.
+    pub(crate) fn show_with(
+        &mut self,
+        ui: &mut Ui,
+        theme: &Theme,
+        salt: &'static str,
+        mut draw: impl FnMut(&Ui, usize, (Rect, Id)),
+    ) -> Option<TableClick> {
         let measured = self.measure(ui, theme);
         let titles: Vec<Cell> = self.titles.iter().map(|t| Cell::new(*t, Look::Quiet)).collect();
         let id = ui.id().with(salt);
@@ -267,11 +293,21 @@ impl Table {
             row_ui(ui, theme, (&row, id.with("titles")), (&measured.widths, height));
         }
         for (i, (row, height)) in self.rows.iter().zip(&measured.heights).enumerate() {
+            let at = ui.cursor().min;
             click = match row_ui(ui, theme, (row, id.with(i)), (&measured.widths, *height)) {
                 Some(RowClick::Name) => Some(TableClick::Row(i)),
                 Some(RowClick::Link(to)) => Some(TableClick::Link(to)),
                 None => click,
             };
+            if let Some(size) = self.drawn
+                && let Some((_, before)) = measured.widths.split_last()
+            {
+                let left = at.x + before.iter().map(|w| w + COLUMN_GAP_PX).sum::<f32>();
+                let cell = Rect::from_min_size(pos2(left, at.y + ROW_PAD_PX), size);
+                if ui.is_rect_visible(cell) {
+                    draw(ui, i, (cell, id.with((i, "drawn"))));
+                }
+            }
         }
         self.measured = Some(measured);
         click
@@ -294,13 +330,17 @@ impl Table {
                 *width = width.max(cell.laid(ui, theme, f32::INFINITY).size().x + set_in);
             }
         }
+        if let (Some(size), Some(width)) = (self.drawn, widths.last_mut()) {
+            *width = width.max(size.x);
+        }
         if let Some(w) = self.wraps {
             let fixed: f32 = widths.iter().enumerate().filter(|(i, _)| *i != w).map(|(_, w)| w + COLUMN_GAP_PX).sum();
             if let Some(width) = widths.get_mut(w) {
                 *width = width.min((key[0] - fixed).max(WRAP_MIN_PX));
             }
         }
-        let heights = self.rows.iter().map(|row| row_height(ui, theme, row, &widths)).collect();
+        let least = self.drawn.map_or(0.0, |size| size.y + 2.0 * ROW_PAD_PX);
+        let heights = self.rows.iter().map(|row| row_height(ui, theme, row, &widths).max(least)).collect();
         Measured { key, widths, heights }
     }
 }

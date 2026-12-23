@@ -27,7 +27,8 @@
 //! same order: a struct or an enum decodes as if the track named it, a bare number by the stream's name.
 //!
 //! [Decoders::for_track] picks one per track, once; [LaneDecoder] reads payloads by ordinal from a track's
-//! [EventReads](eventfull_store::EventReads) and gives `look` and tooltips, a group's listing up to [TOOLTIP_ITEMS_MAX] items. Everything is
+//! [EventReads](eventfull_store::EventReads) and gives `look` and tooltips, a group's listing up to [TOOLTIP_ITEMS_MAX] items, and what a
+//! [Group] holds of each kind. Everything is
 //! `Send + Sync`, for a lane laid out on any thread. A registered decoder, the text and the hex fallback allocate
 //! nothing once the buffers they write into have grown; the fields fallback builds a value tree per call.
 //!
@@ -85,6 +86,7 @@ mod burst;
 mod cells;
 mod fallback;
 mod fields;
+mod group;
 mod lacking;
 mod lane;
 mod looks;
@@ -108,12 +110,14 @@ use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned};
 
 use crate::digits::StackText;
+use crate::events::Severity;
 use crate::icons::{IconKey, IconRenderer, IconRenderers, IconTrack};
 use crate::series::{Digits, LaneDigits, SeriesLook};
 use crate::texts::Texts;
 
 pub use burst::{BURST_ENERGY_UNIT, burst_about, burst_type};
 pub use cells::{CELLS_MAX, Cell, CellValue, Cells};
+pub use group::{GROUP_BYTES_MAX, GROUP_ITEMS_MAX, Gaps, Group, GroupKind, Level};
 pub use lane::{LAST_OF_KIND_BYTES_MAX, LAST_OF_KIND_ITEMS_MAX, LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
 pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
@@ -247,6 +251,18 @@ pub trait Decoder: Send + Sync {
     /// before the item the last one of its kind was (TL-55). By default its key; false for an item without a kind.
     fn item_kind(&self, payload: &[u8], flags: u32, out: &mut String) -> bool {
         self.key(payload, flags, out)
+    }
+
+    /// How bad the item is, from its payload: a frame refused, a checksum that does not match. A group's card counts a
+    /// kind's bad items apart and names them always (TL-55). Normal by default.
+    fn severity(&self, _payload: &[u8], _flags: u32) -> Severity {
+        Severity::Normal
+    }
+
+    /// How strong the item is, in any one unit that orders the lane's items: a burst's peak. A group's card shows the
+    /// key value ([RowMut::key]) of its strongest and its weakest item (TL-55). None by default.
+    fn level(&self, _payload: &[u8], _flags: u32) -> Option<f64> {
+        None
     }
 
     /// Adds to `out` the numbers the item carries (AX-2): what a histogram or a table column of its track may read,
@@ -660,6 +676,22 @@ impl TrackDecoder {
         match &self.chosen {
             Chosen::Registered(d) => d.item_kind(payload, flags, out),
             Chosen::Fields(_) | Chosen::Bytes => false,
+        }
+    }
+
+    /// How bad an item is, as [Decoder::severity]; normal for every fallback.
+    pub fn severity(&self, payload: &[u8], flags: u32) -> Severity {
+        match &self.chosen {
+            Chosen::Registered(d) => d.severity(payload, flags),
+            Chosen::Fields(_) | Chosen::Bytes => Severity::Normal,
+        }
+    }
+
+    /// How strong an item is, as [Decoder::level]; None for every fallback.
+    pub fn level(&self, payload: &[u8], flags: u32) -> Option<f64> {
+        match &self.chosen {
+            Chosen::Registered(d) => d.level(payload, flags),
+            Chosen::Fields(_) | Chosen::Bytes => None,
         }
     }
 

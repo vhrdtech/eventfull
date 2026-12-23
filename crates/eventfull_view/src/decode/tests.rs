@@ -51,7 +51,8 @@ fn older_core_type(path: &str) -> TypeRefOwned {
         bundle: vec![0x01; 8],
         krate,
         path: path.to_owned(),
-        wire: Some(eventfull_core::VERSION),
+        // what the bundle at hand was saved at: behind `VERSION` while a change waits for a release
+        wire: ww_self::snapshot::decode(eventfull_core::SNAPSHOT_BUNDLE).expect("this build's own").crate_wire(0),
     }
 }
 
@@ -107,12 +108,12 @@ fn typed_struct_is_shown_by_field_name() {
     assert_eq!(
         labels(&d, &bytes),
         [
-            "LiveLogMark track=3 on=true first_ordinal=1200",
+            "LiveLogMark track=3 on=true first_ordinal=1\u{2009}200",
             "LiveLogMark track=3",
             "LiveLogMark"
         ]
     );
-    assert_eq!(tooltip(&d, &bytes), pairs(&[("track", "3"), ("on", "true"), ("first_ordinal", "1200")]));
+    assert_eq!(tooltip(&d, &bytes), pairs(&[("track", "3"), ("on", "true"), ("first_ordinal", "1\u{2009}200")]));
     assert_eq!(title(&d, &bytes).as_deref(), Some("LiveLogMark"), "titled by its type");
 }
 
@@ -205,7 +206,7 @@ fn fields_of_a_core_type_named_by_another_hash_come_from_the_bundle_given() {
     let bytes = v.to_ww_bytes_owned().expect("encodes");
     assert_eq!(
         labels(&d, &bytes).first().map(String::as_str),
-        Some("LiveLogMark track=3 on=true first_ordinal=1200")
+        Some("LiveLogMark track=3 on=true first_ordinal=1\u{2009}200")
     );
 }
 
@@ -466,13 +467,17 @@ fn fields_write_floats_to_the_lanes_digits() {
         .to_ww_bytes_owned()
         .expect("encodes");
     let first = |d: &TrackDecoder| labels(d, &payload).into_iter().next().expect("a label");
-    assert_eq!(first(&decoder), "Sensor grip=0.561 count=1234567 slip=\u{2212}12.3e\u{2212}6");
+    assert_eq!(first(&decoder), "Sensor grip=0.561 count=1\u{2009}234\u{2009}567 slip=\u{2212}12.3e\u{2212}6");
     assert_eq!(
         tooltip(&decoder, &payload),
-        pairs(&[("grip", "0.5612"), ("count", "1234567"), ("slip", "\u{2212}12.35e\u{2212}6")])
+        pairs(&[
+            ("grip", "0.5612"),
+            ("count", "1\u{2009}234\u{2009}567"),
+            ("slip", "\u{2212}12.35e\u{2212}6")
+        ])
     );
     let six = decoder.clone().with_digits(Digits::new(6).expect("in range"));
-    assert_eq!(first(&six), "Sensor grip=0.561234 count=1234567 slip=\u{2212}12.346e\u{2212}6");
+    assert_eq!(first(&six), "Sensor grip=0.561234 count=1\u{2009}234\u{2009}567 slip=\u{2212}12.346e\u{2212}6");
     assert_eq!(tooltip(&six, &payload).first(), Some(&("grip".to_owned(), "0.5612345".to_owned())));
 }
 

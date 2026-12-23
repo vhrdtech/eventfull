@@ -106,9 +106,17 @@ impl Row<'_> {
     }
 }
 
-/// Whether `text` is one number as this crate writes them: "~" and a sign, digits in groups, a decimal mark, an exponent.
+/// The number and the unit of a length, whose last unit is apart: "3 min 20" and "s".
+pub(super) fn apart(length: String) -> (String, String) {
+    match length.rsplit_once(' ') {
+        Some((value, unit)) => (value.to_owned(), unit.to_owned()),
+        None => (length, String::new()),
+    }
+}
+
+/// Whether `text` is one number as this crate writes them: "~", "±" and a sign, digits in groups, a decimal mark, an exponent.
 fn is_number(text: &str) -> bool {
-    let digits = text.trim_start_matches(['~', '+', '-', '\u{2212}']);
+    let digits = text.trim_start_matches(['~', '\u{b1}', '+', '-', '\u{2212}']);
     let (number, exponent) = digits.split_once(['e', 'E']).map_or((digits, None), |(n, e)| (n, Some(e)));
     let grouped = |c: char| c.is_ascii_digit() || matches!(c, '\u{2009}' | '\u{2007}' | '\u{a0}' | '\u{202f}');
     let whole = |t: &str| t.contains(|c: char| c.is_ascii_digit()) && t.chars().all(grouped);

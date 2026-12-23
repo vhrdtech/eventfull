@@ -16,8 +16,10 @@ use crate::series::{DisplayUnit, LaneDigits};
 
 pub use constellation::XyModulation;
 
-/// The least width and height of a view with a grid, in points: a smaller one has no room for labels.
+/// The least width and height of a view with a grid, in points.
 const VIEW_MIN_PX: f64 = 80.0;
+/// The least width and height of a view whose grid has labels, in points: in a smaller one they cover the path.
+const LABELS_MIN_PX: f64 = 120.0;
 /// The least distance between two labelled lines, in points.
 const MAJOR_PX: f64 = 64.0;
 /// The least distance between two dots, in points.
@@ -192,6 +194,9 @@ impl GridLayout {
             XyGrid::Scope => out.scope(input),
             XyGrid::Polar => out.polar(input),
             XyGrid::Constellation => out.constellation(input),
+        }
+        if input.size_px.iter().any(|s| *s < LABELS_MIN_PX) {
+            out.labels.clear();
         }
         out
     }

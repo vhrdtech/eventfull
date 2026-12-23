@@ -415,6 +415,7 @@ fn an_unsaved_result_is_stale_only_once_its_input_goes_on_without_it() {
     let store = file_store(root.path());
     let mut input = begin(&store, 1, Storage::default());
     push(&mut input, 0..4, 8);
+    input.seal_all().expect("seal");
     let (from, rec) = (input.id(), |seed| derived_record(seed, input.id(), &[None], "rx"));
     let follows = begin_derived(&store, (&rec(2), Storage::unsaved()), "follows");
     let early = begin_derived(&store, (&rec(3), Storage::unsaved()), "early");
@@ -423,7 +424,7 @@ fn an_unsaved_result_is_stale_only_once_its_input_goes_on_without_it() {
     store.set_current(early_id).expect("current");
     assert_eq!((whys(&store, "follows"), whys(&store, "early")), (vec![], vec![]), "both read on");
     early.close(CloseAs::Closed).expect("close");
-    assert_eq!(whys(&store, "early"), [eventfull_store::Stale::Grew], "its input goes on");
+    assert_eq!(whys(&store, "early"), [], "its input is open and holds no more");
     push(&mut input, 10..14, 8);
     input.close(CloseAs::Closed).expect("close");
     follows.close(CloseAs::Closed).expect("close");

@@ -26,7 +26,7 @@ inventory::submit! {
                     every grid lies under a path it suits. The left half is the dark theme, the right half the light one.",
             try_it: "Wheel to zoom and drag to pan in any of them: grid lines stay sharp and labels move with their \
                      lines. Compare P7's blue head with its yellow-green tail. On the page before, the two menus at \
-                     the view's upper left choose among them.",
+                     the view's upper right choose among them.",
             solution: "A tube's light needs a dark ground, so a tube brings its dark screen on the light theme too; the \
                        path's own colour stays ink on the theme's ground. A grid is laid out for the frame, each line on \
                        whole pixels, and its cost follows the view's size alone.",
@@ -125,8 +125,9 @@ fn spiral(lap: Nanos<u64>) -> Result<XyPath, Box<dyn core::error::Error>> {
 /// A 16-QAM signal of 1.2 V that rests on one symbol after another, a little off each.
 fn symbols() -> Result<XyPath, Box<dyn core::error::Error>> {
     let ideal = XyModulation::Qam16.points();
+    // triangular numbers meet every one of sixteen
     let at = |k: usize| {
-        let p = ideal.get((k * 7 + k * k * 3) % ideal.len()).copied().unwrap_or_default();
+        let p = ideal.get(k * (k + 1) / 2 % ideal.len()).copied().unwrap_or_default();
         let off = (k as f64 * 2.4).sin_cos();
         [p[0] * 1.2 + 0.05 * off.0, p[1] * 1.2 + 0.05 * off.1]
     };

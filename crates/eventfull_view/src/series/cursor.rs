@@ -185,6 +185,15 @@ impl Forms<'_> {
     }
 }
 
+/// What a channel reads at the pointer or the cursor, for the lane's card ([super::card]).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Reading {
+    /// Its value in the unit: the first of two samples written; 0 or 1 of a bit; none where there is no data.
+    pub(super) value: Option<f64>,
+    /// The digits it is written with, then those of a mean of such values; none for a bit.
+    pub(super) digits: Option<(LaneDigits, LaneDigits)>,
+}
+
 /// What a lane of counts writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Counts {
@@ -199,13 +208,14 @@ enum Counts {
 /// into `values` through `raw`. Between two samples `readout` says what is written. Values are written as `forms` says; a
 /// count, an integer whose scale is a whole number, on a lane without a unit with every digit. Where there is no value a
 /// dash stands in the number's place, the unit in its own.
+/// Each channel's reading goes to `reads` too.
 /// Answers the texts and, under [CursorReadout::Held], the held sample's index and tick.
 pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
     (t, at, s, readout): (i64, CursorSample, Option<&LayerStretch>, CursorReadout),
     (names, forms): (&[String], &mut Forms<'_>),
-    (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut NumberBufs),
+    (texts, values, raw, reads): (&mut Texts, &mut Vec<f64>, &mut NumberBufs, &mut Vec<Reading>),
 ) -> Result<(TextList, Option<(u64, i64)>), StoreError> {
     let channels = track.channels.max(1);
     let start = texts.list_start();
@@ -223,6 +233,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         CursorSample::NoData => (0..0, None),
     };
     values.clear();
+    reads.clear();
     let mut held = None;
     // where the cursor lies between the two samples, 0 to 1, for the line between them
     let mut part = None;
@@ -251,6 +262,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         let read = |k: usize| values.get(k * channels + c).map(|v| v * scale.to_f64());
         if bits {
             texts.list_fmt(format_args!("{name}{}", bits_shown(read(0), read(1))));
+            reads.push(Reading { value: read(0), digits: None });
             continue;
         }
         let shown = match (read(0), read(1), readout) {
@@ -258,6 +270,12 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             (a, b, _) => [a, b],
         };
         let digits = forms.of(c, shown, counts);
+        let mean = if counts.is_some() {
+            forms.of(c, shown, Some(Counts::Between))
+        } else {
+            digits
+        };
+        reads.push(Reading { value: shown[0], digits: Some((digits, mean)) });
         let unit = forms.unit;
         let first = digits.maybe_shown(shown[0], unit);
         match shown[1] {

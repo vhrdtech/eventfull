@@ -63,8 +63,8 @@ fn texts(rows: &[Row]) -> Vec<Vec<String>> {
 fn rows_open_level_by_level() {
     let root = message();
     let mut open = BTreeSet::new();
-    let (rows, paths) = rows_of(&root, &open);
-    assert_eq!(paths, [vec![0], vec![1]]);
+    let (rows, ats) = rows_of(&root, &open);
+    assert_eq!(ats.iter().map(|at| at.path.clone()).collect::<Vec<_>>(), [vec![0], vec![1]]);
     let roles: Vec<_> = rows.iter().map(|r| r.role).collect();
     assert_eq!(
         roles,
@@ -77,7 +77,7 @@ fn rows_open_level_by_level() {
         open.insert(path.clone());
         path.push(0);
     }
-    let (rows, paths) = rows_of(&root, &open);
+    let (rows, ats) = rows_of(&root, &open);
     let names: Vec<_> = rows.iter().map(|r| (r.cells.first().map(Cell::text).unwrap_or_default(), r.depth)).collect();
     let named = [
         ("level", 0),
@@ -90,7 +90,58 @@ fn rows_open_level_by_level() {
     ];
     assert_eq!(names, named.map(|(n, d)| (n.to_owned(), d)));
     assert_eq!(texts(&rows).get(4).expect("the variant"), &["On", "= 4", "–", "Runs."]);
-    assert_eq!(paths.last(), Some(&vec![1, 0, 0, 1]));
+    assert_eq!(ats.last().map(|at| &at.path), Some(&vec![1, 0, 0, 1]));
+}
+
+/// The path each row's values are counted by, all rows of `root` open.
+fn counted(root: &TypeNode) -> Vec<(String, Option<String>)> {
+    let mut open = BTreeSet::new();
+    loop {
+        let (rows, ats) = rows_of(root, &open);
+        let before = open.len();
+        open.extend(ats.iter().map(|at| at.path.clone()));
+        if open.len() == before {
+            let names = rows.iter().map(|r| r.cells.first().map(Cell::text).unwrap_or_default());
+            return names.zip(ats.into_iter().map(|at| at.counted)).collect();
+        }
+    }
+}
+
+/// A row finds its values by the path they are counted by: through options and variants, never into a list.
+#[test]
+fn a_row_has_the_path_its_values_are_counted_by() {
+    let variant = |name: &str, fields| TreeVariant {
+        name: name.to_owned(),
+        discriminant: 0,
+        docs: Vec::new(),
+        since: None,
+        fields,
+    };
+    let id = node(
+        "Id",
+        Shape::Enum {
+            variants: vec![
+                variant("Standard", vec![field("0", volts())]),
+                variant("Pair", vec![field("low", volts())]),
+            ],
+        },
+    );
+    let maybe = node("Option<Id>", Shape::Holds(vec![(PartRole::Some, id)]));
+    let root = node("Frame", Shape::Struct { fields: vec![field("id", maybe)] });
+    let named = [
+        ("id", "id"),
+        ("its value", "id"),
+        ("Standard", "id.Standard"),
+        ("0", "id.Standard"),
+        ("Pair", "id.Pair"),
+        ("low", "id.Pair.low"),
+    ];
+    assert_eq!(counted(&root), named.map(|(name, path)| (name.to_owned(), Some(path.to_owned()))));
+
+    let of_the_list = counted(&message());
+    let (outside, inside) = of_the_list.split_at(2);
+    assert_eq!(outside.iter().map(|(_, path)| path.as_deref()).collect::<Vec<_>>(), [Some("level"), Some("list")]);
+    assert!(!inside.is_empty() && inside.iter().all(|(_, path)| path.is_none()), "{inside:?}");
 }
 
 /// What the file may lack, and its default, are said after a field's text.
@@ -102,6 +153,29 @@ fn a_field_the_file_may_lack_says_so() {
     assert_eq!(about, "[] where an item lacks it. The items of this file may lack it.");
 }
 
+/// An option or a list of a type without parts here has nothing to open, so its own row says why.
+#[test]
+fn a_type_held_without_its_parts_says_why() {
+    let held = |shape| {
+        node(
+            "Option<Vec<T>>",
+            Shape::Holds(vec![(PartRole::Some, node("Vec<T>", Shape::Holds(vec![(PartRole::Element, node("T", shape))])))]),
+        )
+    };
+    let fields = [Shape::Recursive, Shape::NameOnly, Shape::Cut, Shape::Plain].map(|shape| field("f", held(shape)));
+    let root = node("Row", Shape::Struct { fields: fields.to_vec() });
+    let (rows, _) = rows_of(&root, &BTreeSet::new());
+    assert!(rows.iter().all(|r| r.role == RowRole::Plain));
+    let about: Vec<String> = texts(&rows).into_iter().filter_map(|mut r| r.pop()).collect();
+    let said = [
+        "The type it lies in: its parts are shown there.",
+        "The file keeps its name alone, not its parts.",
+        "Its parts are left out here.",
+        "",
+    ];
+    assert_eq!(about, said);
+}
+
 /// A type that is one number is one row.
 #[test]
 fn a_type_without_fields_is_one_row() {
@@ -111,7 +185,7 @@ fn a_type_without_fields_is_one_row() {
 
 #[test]
 fn docs_are_joined_into_paragraphs() {
-    let docs = ["One", " two.", "", "Three."].map(ToOwned::to_owned);
+    let docs = ["One", " [two](a::b).", "", "`Three`."].map(ToOwned::to_owned);
     assert_eq!(paragraph(&docs), "One two.\nThree.");
 }
 
@@ -122,4 +196,30 @@ fn a_place_is_said_in_bytes_or_bits() {
     assert_eq!(at(8, 8), "byte 1");
     assert_eq!(at(163, 1), "bit 3 of byte 20");
     assert_eq!(at(4, 8), "bit 4 of byte 0 to bit 3 of byte 1");
+}
+
+/// A type may be cut for its texts alone, so the line names each limit and does not say the parts shown reach theirs.
+#[test]
+fn a_type_cut_short_names_every_limit() {
+    let text = cut_text();
+    for limit in [
+        "at most",
+        &group_digits(TREE_NODES_MAX.into()),
+        "32 deep",
+        &group_digits(TREE_TEXT_BYTES_MAX as u64),
+    ] {
+        assert!(text.contains(limit), "{limit:?} in {text:?}");
+    }
+}
+
+/// The numbers over an item of any size stand clear of each other.
+#[test]
+fn the_byte_numbers_do_not_touch() {
+    assert_eq!(number_step(42.0, 7.0), 1, "every byte of a small item has its number");
+    // a strip of 900 points: the item's bytes, and how wide its last number is
+    for (bytes, widest) in [(21.0, 14.0), (900.0, 21.0), (5_000.0, 30.0), (70_000.0, 40.0), (4.0e9, 80.0)] {
+        let byte_px: f32 = 900.0 / bytes;
+        let step = number_step(byte_px.min(BYTE_MAX_PX), widest);
+        assert!(step as f32 * byte_px.min(BYTE_MAX_PX) > widest, "{bytes} bytes: a number every {step}");
+    }
 }

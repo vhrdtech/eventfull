@@ -60,7 +60,7 @@ pub mod tools;
 pub mod transport;
 mod width;
 
-pub(crate) use chrome::{SCROLL_GRAB_PX, clear_of_scroll_bar};
+pub(crate) use chrome::{MARKER_NAME_GAP_PX, SCROLL_GRAB_PX, clear_of_scroll_bar, group_shown, marker_box};
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
 pub use overview::OVERVIEW_LABEL;
 pub use select::{LaneDrag, Outline};
@@ -71,9 +71,9 @@ pub use width::{FIT_ALL_LABEL, WIDTH_LABEL, WidthPick, open_menu as open_width_m
 use std::time::Duration;
 
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
-use eventfull_time::{Rounding, Tick, TickSpan};
-use eventfull_view::arrange::{self, Area, Arrangement, Hit, RaisedOf, ReadoutField, Slot, Wheel, WheelAction};
-use eventfull_view::ruler::{DateStyle, LabelFit, RulerInput, RulerLayout, RulerStyle};
+use eventfull_time::{Clock, ClockKey, Rounding, Tick, TickSpan};
+use eventfull_view::arrange::{self, Area, Arrangement, Hit, RaisedOf, ReadoutField, Slot, SlotKind, Wheel, WheelAction};
+use eventfull_view::ruler::{DateStyle, LabelFit, Pointed, RulerInput, RulerLayout, RulerStyle};
 use eventfull_view::shape::{SelectTool, Shape};
 use eventfull_view::{GroupKeyOwned, Orientation, Spans, TimeAxis, ViewState, Viewport, WindowError};
 
@@ -119,6 +119,12 @@ pub trait LaneContent {
     /// body; its widgets take the pointer over the window's own (TL-202). Nothing by default.
     fn view_body(&mut self, ui: &mut Ui, view: &mut ViewState, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
         let _ = (ui, view, slot, rect, clip, axis);
+    }
+    /// The clock `key` of a lane group and the group's own axis, as long as `main`, for the pointer's time on the ruler
+    /// (TL-350); none by default.
+    fn clock_axis(&self, key: ClockKey, main: &TimeAxis) -> Option<(&Clock, TimeAxis)> {
+        let _ = (key, main);
+        None
     }
     /// Paints the overview strip's content inside `rect`, along its length; nothing by default (TL-51).
     fn overview(&mut self, painter: &Painter, rect: Rect, o: Orientation) {
@@ -279,7 +285,7 @@ pub fn show(
     let r = |x: Area| rect(origin, x);
     let painter = ui.painter().clone();
     painter.rect_filled(r(Area::new(0.0, 0.0, a.readout.x1, a.readout.y1)), 0.0, theme.colors.bg);
-    let ruler_layout = lay_out_ruler(&painter, theme, view, input);
+    let mut ruler_layout = lay_out_ruler(&painter, theme, view, input);
     // a sweep paints along time as a plain window, then moves it into its parts (TL-197)
     let swept = a
         .sweep
@@ -302,6 +308,10 @@ pub fn show(
         chrome::skim(&painter, origin, theme, input, view);
         hover_line = hover_pos(ui).and_then(|p| chrome::hover_line(&painter, origin, theme, a, p));
     });
+    if let Some((along, at)) = hover_line.zip(hover_pos(ui)) {
+        let second = clock_under(&*content, input, a.hit(at.x - origin.x, at.y - origin.y));
+        point_ruler(&painter, theme, (view, input), (along, second), &mut ruler_layout);
+    }
     let toggled = chrome::heads(ui, (&painter, origin, theme), a, content);
     along_time(&mut || ruler::paint(&painter, r(a.ruler), theme, &ruler_layout));
     let cells = a.corner_cells();
@@ -396,6 +406,38 @@ fn lay_out_ruler(painter: &Painter, theme: &Theme, view: &ViewState, input: &Win
     };
     let width = ruler::tick_width(painter, theme);
     eventfull_view::ruler::layout(input.axis, &ri, &LabelFit::new(a.orientation, &width))
+}
+
+/// The clock and the axis of the lane group under the pointer, where it runs on a clock of its own (TL-350).
+fn clock_under<'c>(content: &'c dyn LaneContent, input: &WindowInput, hit: Option<Hit>) -> Option<(&'c Clock, TimeAxis)> {
+    let Some(Hit::Lane { slot, .. }) = hit else { return None };
+    let slots = &input.arrangement.slots;
+    let group = slots.get(slot)?.lane_group;
+    let key = slots.iter().find_map(|s| match s.kind {
+        SlotKind::Clock(key) if s.lane_group == group => Some(key),
+        _ => None,
+    })?;
+    content.clock_axis(key, input.axis)
+}
+
+/// Puts the pointer's time, `along` the axis, on `ruler`, with that of the `second` clock under it (TL-350).
+fn point_ruler(
+    painter: &Painter,
+    theme: &Theme,
+    (view, input): (&ViewState, &WindowInput),
+    (along, second): (f32, Option<(&Clock, TimeAxis)>),
+    ruler: &mut RulerLayout,
+) {
+    let width = ruler::tick_width(painter, theme);
+    let pointed = Pointed {
+        along: f64::from(along),
+        clock: view.clock(),
+        cursor: view.cursor(),
+        date: DateStyle::default(),
+        wall_zero: view.wall_zero(),
+        second: second.as_ref().map(|(clock, axis)| (*clock, axis)),
+    };
+    ruler.point_at(input.axis, &pointed, &LabelFit::new(input.arrangement.orientation, &width));
 }
 
 /// Points of a right-drag along time that zoom by a factor of e.

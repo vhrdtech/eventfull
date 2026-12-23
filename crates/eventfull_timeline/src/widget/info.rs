@@ -9,6 +9,7 @@ use eventfull_store::{LaneTrack, Tracks};
 use eventfull_view::colour::LaneHue;
 use eventfull_view::inspect::overview::Overview;
 use eventfull_view::inspect::section::Section;
+use ve_theme::Tip;
 use ve_theme::window::Window;
 
 use super::heads::LaneNotes;
@@ -108,7 +109,8 @@ impl InfoWindows {
             if resp.has_focus() {
                 asked.focused = Some(lane.clone());
             }
-            if resp.on_hover_text("What the lane shows and where it comes from").clicked() {
+            let tip = Tip::new("What this lane shows").text("Its track, source, clock, settings and sizes.");
+            if tip.show(resp).clicked() {
                 self.toggle(lane);
             }
         }
@@ -150,7 +152,7 @@ impl InfoWindows {
                     LaneId::Track(track) => {
                         ui.set_width(PICTURE_PX.0);
                         let Some(facts) = tracks.get(*track) else { return };
-                        match self.readers.entry(*track).or_default().get(ui.ctx(), *track, &shown.from) {
+                        match self.readers.entry(*track).or_default().get(ui.ctx(), *track, &shown.from, PICTURE_PX) {
                             Reading::Ready(info) => {
                                 let note = shown.notes.and_then(|n| n(facts));
                                 let of = Of {

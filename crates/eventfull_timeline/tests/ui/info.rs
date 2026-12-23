@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::{Harness, SnapshotOptions};
-use eventfull_core::TrackId;
+use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
+use eventfull_core::{Burst, TrackId};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
@@ -16,7 +16,7 @@ use eventfull_view::Window;
 use eventfull_view::inspect::overview::{Overview, TrackState, UNKNOWN};
 use eventfull_view::inspect::section::Section;
 
-use crate::widget::{State, harness_of, harness_themed, settle, state_of};
+use crate::widget::{State, harness_of, harness_themed, settle, state_of, tooltip};
 
 /// The most steps a read is waited for, 5 ms each.
 const READ_STEPS: usize = 2000;
@@ -186,13 +186,15 @@ fn a_drag_of_the_header_moves_the_window() {
         pressed,
         modifiers: Modifiers::NONE,
     };
-    let by = vec2(120.0, 60.0);
+    // up: it opens near the screen's bottom, which it does not leave
+    let by = vec2(120.0, -60.0);
     h.hover_at(grip);
     h.step();
     h.event(press(grip, true));
     h.step();
     h.hover_at(grip + by);
-    h.step();
+    // the first frame past the click's distance begins the drag, the next one moves the window
+    h.run_steps(2);
     h.event(press(grip + by, false));
     h.run_steps(3);
     let moved = at(&h).min - before.min;
@@ -214,7 +216,20 @@ fn marked(h: &mut Harness<'_, State>, theme: egui::Theme) -> usize {
         .count()
 }
 
-/// The window of a track of each kind in `theme`: its picture draws the track.
+/// On a screen lower than the window of `track`, the window stays on it and scrolls to its last button.
+fn scrolls_to_its_end(h: &mut Harness<'_, State>, track: TrackId) {
+    let screen = vec2(1000.0, 300.0);
+    h.set_size(screen);
+    h.run_steps(4);
+    let window = h.state().timeline.as_ref().expect("timeline").info_rect(track).expect("shown");
+    assert!(window.top() >= 0.0 && window.bottom() <= screen.y, "{window:?} on {screen:?}");
+    let end = |h: &Harness<'_, State>| h.get_by_label("Inspect").rect();
+    assert!(end(h).bottom() > window.bottom(), "the end is in sight unscrolled: {:?} in {window:?}", end(h));
+    wheel(h, window.center(), vec2(0.0, -2000.0), Modifiers::NONE);
+    assert!(window.contains_rect(end(h)), "{:?} in {window:?}", end(h));
+}
+
+/// The window of a track of each kind in `theme`: its picture draws the track, and a low screen scrolls it.
 fn pictures(theme: egui::Theme, name: &str) {
     let series = SampleStore::new(5).expect("sample store");
     let phase = series.tracks[2];
@@ -229,12 +244,15 @@ fn pictures(theme: egui::Theme, name: &str) {
         ("grid", last(&grid), grid),
         ("packets", packets, video),
     ];
+    let mut all = SnapshotResults::new();
     for (kind, track, sample) in kinds {
         let mut h = opened_in(sample, track, theme);
         let marked = marked(&mut h, theme);
         assert!(marked > 200, "the picture of {kind} is as good as empty: {marked} pixels");
         let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
         h.snapshot_options(format!("info_{kind}_{name}"), &options);
+        all.extend(h.take_snapshot_results());
+        scrolls_to_its_end(&mut h, track);
     }
 }
 
@@ -309,4 +327,97 @@ fn a_derived_track_and_its_source_name_each_other() {
     let o = overview(&h, frames);
     let by = o.named("Read by").expect("a line");
     assert!(by.value.contains("can0.rate"), "{by:?}");
+}
+
+/// A burst from `start` to `end`, in milliseconds.
+fn burst(start: i64, end: i64) -> (i64, i64, Burst) {
+    let burst = Burst {
+        peak: Default::default(),
+        rise: Default::default(),
+        energy: Default::default(),
+        centroid: Default::default(),
+        ratio: Default::default(),
+        cut: false,
+    };
+    (start * 1_000_000, end * 1_000_000, burst)
+}
+
+/// A track lasts until the latest end of its items, whichever has it: not until the last one starts.
+#[test]
+fn a_track_of_spans_lasts_until_the_latest_end() {
+    for (items, time) in [
+        (vec![burst(0, 2_000)], "0 to 2.00 s"),
+        (vec![burst(0, 4_000), burst(1_000, 1_100), burst(2_000, 2_100)], "0 to 4.00 s"),
+    ] {
+        let sample = SampleStore::new(9).expect("sample store");
+        let track = sample.bursts("mic0.long", &items).expect("the spans");
+        let h = opened_in(sample, track, egui::Theme::Light);
+        let o = overview(&h, track);
+        let value = &o.named("Time").expect("a line").value;
+        let number = |s: &str| s.split_whitespace().nth(2).and_then(|n| n.parse::<f64>().ok());
+        assert_eq!(number(value), number(time), "{value}");
+        h.get_by_label(PICTURE);
+    }
+}
+
+/// A damaged chunk at either end of a track leaves its time, its chunks and its picture: the directory knows them.
+#[test]
+fn a_track_damaged_at_an_end_keeps_its_time() {
+    let ticks: Vec<i64> = (0..64).map(|i| i * 10_000_000).collect();
+    for k in [0, 7] {
+        let sample = SampleStore::new(9).expect("sample store");
+        let track = sample.damaged("can0.broken", &ticks, (8, k)).expect("a damaged run");
+        let h = opened_in(sample, track, egui::Theme::Light);
+        let o = overview(&h, track);
+        assert_eq!(o.state, TrackState::Damaged, "chunk {k}");
+        let time = &o.named("Time").expect("a line").value;
+        assert!(time.starts_with("0 to ") && time.contains("630"), "chunk {k}: {time}");
+        assert_eq!(o.named("Storage").expect("a line").note, "8 chunks", "chunk {k}");
+        h.get_by_label(PICTURE);
+    }
+}
+
+/// A damaged chunk that only the mean length reads is named too: the picture is drawn from the summaries.
+#[test]
+fn a_chunk_only_the_mean_length_reads_is_named() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ticks: Vec<i64> = (0..20_000).map(|i| i * 1_000_000).collect();
+    let track = sample.damaged("can0.broken", &ticks, (256, 30)).expect("a damaged run");
+    let h = opened_in(sample, track, egui::Theme::Light);
+    let o = overview(&h, track);
+    assert_eq!(o.state, TrackState::Damaged);
+    assert!(!o.named("Storage").expect("a line").trouble.is_empty(), "its bytes are named");
+}
+
+/// A grid whose summaries or whose cells do not read is damaged, not closed: its mean or its picture lacks them.
+#[test]
+fn a_damaged_grid_is_not_called_closed() {
+    for summaries in [true, false] {
+        let sample = SampleStore::with_spectrogram(3).expect("sample store");
+        let track = *sample.more.last().expect("the grid");
+        sample.damage_grid(track, summaries).expect("damaged");
+        let h = opened_in(sample, track, egui::Theme::Light);
+        let o = overview(&h, track);
+        assert_eq!(o.state, TrackState::Damaged, "summaries {summaries}");
+        assert!(!o.named("Storage").expect("a line").trouble.is_empty(), "summaries {summaries}");
+        assert!(o.named("Time").expect("a line").note.contains("damaged"), "summaries {summaries}");
+    }
+}
+
+/// The state, the picture and the bar of the storage line say what they are under the pointer.
+#[test]
+fn the_state_the_picture_and_the_share_explain_themselves() {
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let track = *sample.more.last().expect("the bursts");
+    let mut h = opened_in(sample, track, egui::Theme::Light);
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let state = overview(&h, track).state;
+    for (at, says) in [
+        (h.get_by_label(state.word()).rect(), state.meaning()),
+        (h.get_by_label(PICTURE).rect(), "All of its time; a click opens"),
+        (h.get_by_label_contains("Storage: ").rect(), "of what its runs take on disk"),
+    ] {
+        h.hover_at(at.center());
+        tooltip(&mut h, says);
+    }
 }

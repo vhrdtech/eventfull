@@ -434,9 +434,14 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-104 run-facts**
   - What is said about a run after its record goes as `Entry` records (CORE-117) on its `FACTS_TRACK`.
   - Where: `eventfull_core/src/entry.rs`; `eventfull_store/src/project/mod.rs`, `write.rs`.
-  - A result that read all of its input is stale once the input is written on after the result ended (`Stale::Grew`):
-    never while the result is still written, nor for a range nothing was recorded in yet. Runs of one project are
-    ordered by its entries, others by this process (`store.rs` `Inner::read_whole`, `Session`).
+  - A result that read all of its input is stale once the input keeps more items than when the result closed
+    (`Stale::Grew`): never while the result is still written, nor because the input is still open or closes later.
+  - A run being written shows itself, put or not, so a result over it is not `Stale::NoPointer`.
+  - The result's close notes the count per input track (`StoreNote::ReadUpTo`; `store.rs` `StoreWriter::end_as`,
+    `lineage.rs` `reads_now`). A run without the note (an older file, a recovered run) is judged by the order of the
+    closes: in one project by its entries, else by this process (`store.rs` `Inner::read_whole`, `Session`).
+  - Limit: items sealed between a producer's last read and its close count as read.
+  - Tested: `tests/it/stale_reads.rs`, `timeline.rs`, `unsaved.rs`.
   - Open: `InputRead::last_close` is never written, so runs of two projects do not compare across opens.
 - ✅ **CORE-105 no-finished-state**
   - A run is only closed (`RunWriter::close(CloseAs)`), never finished; `Store::reopen` and `reopen_in` write on.
@@ -468,6 +473,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/read/mod.rs` (`is_lone`).
   - Tested: `tests/it/lone.rs`.
 - ✅ **CORE-111 track-catalogue**
+  - A run being written shows its tracks without a put; one begun with `RunOptions::kept_back` shows none until a put.
   - `Catalogue` gives `TrackFacts` per track a view shows (label, path, dimensions, clock, kind, relations, hints), from
     the newest defining layer.
   - Where: `eventfull_store/src/catalogue.rs`.
@@ -1511,7 +1517,8 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-337 one-word-per-absence**
   - `absence::Absence` names each reason a lane shows no data, one word a case: "not recording", "no events", "no data
     yet", and a hole's: "missing", "incomplete", "damaged", "pruned", "gap", "dropped". Marks, heads and lanes take it from there.
-  - An events track armed without an event says "no events" in its head, with a cursor and without. Inside a
+  - An events track armed without an event says "no events" in its head, with a cursor and without. One that holds
+    events says nothing at a cursor between them; its chip keeps the value's room (`HeadChip::keeps_room`). Inside a
     not-recording band the band alone says it: no value labels, no dash, nothing in an events head.
   - The cursor's values are left out in rows thinner than a text; a band's name and an event's label never overlap.
   - Where: `eventfull_view/src/absence.rs`; `eventfull_timeline/src/unrecorded.rs` (`names`), `surface.rs` (`Beside`),
@@ -1576,8 +1583,22 @@ checked against the code on 3 Dec 2026.
     under it 4 px, 12 px beside the pointer's column, else over it, else in it. On a head: beside it. On a button: over it.
   - `eventfull_timeline::card::quick` draws it, 320 points wide at most. Its numbers align on their decimal mark and are
     never cut; a path is cut in its middle and a text wraps to four lines. A lone item's foot names what the card leaves out.
-  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes. The gallery's "Item tooltips" page shows every card.
-  - Open: heads and buttons still place egui's own tooltips; a group's card keeps its older form; pinning and copying.
+  - A dense group's card counts by kind, the most first, a kind with errors always. One kind has its rate and its gaps, or
+    its strongest and weakest item (`Decoder::level`). The nearest item follows. Count, span and rate come from the
+    stored summaries, the rest from the first `GROUP_ITEMS_MAX` items or `GROUP_BYTES_MAX` bytes: past them "at least".
+    Where: `eventfull_view/src/decode/group.rs`, `card/group.rs`, `eventfull_timeline/src/group_card.rs`.
+  - Two things held against each other have a card: a value and the expected one with its limit, two runs, an item and its
+    answer. The host knows what belongs together and gives it with `Timeline::set_pair_card`. A linked item's card lies
+    off both lanes. Where: `eventfull_view/src/card/pair.rs` (`PairCard`), `eventfull_timeline/src/pair_card.rs`,
+    `widget/pair.rs` (`PairOver`).
+  - Things that are no lane have the same card (`Timeline::thing_popup`): a head's light, name, facts, chips and scale,
+    groups and their strips, the cursor's flag, the playhead, the selection, the markers and the project's ends. It goes
+    from thing to thing at once; a press, the wheel or a glide puts it away. Where: `eventfull_timeline/src/widget/thing/`.
+  - A button has `ve_theme::Tip`: its name, what it does, why it is off.
+  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, `hover.rs`, `things.rs`, `status.rs`, `head_facts.rs`,
+    `head_tools.rs`; `eventfull_view/tests/it/decode.rs`. The gallery's "Item tooltips" page shows every card.
+  - Open: the source badge, the clock's head and the project rail keep egui's tooltips; pinning and copying; the arrows
+    between linked items (TL-52).
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule
@@ -2177,13 +2198,14 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-139 view-width**
   - The readout bar's width button lists Fit all, then standard widths (`VIEW_WIDTHS`); a pick zooms about the cursor
     (`ViewState::set_span`). Both glide (TL-60).
+  - The button and the selection's chip keep room for their longest usual text: a zoom or a count moves no control.
   - Fit all, and a double-click on the lanes, fit where the data of every track on the view's clock lies, from what the
     store's timeline says each layer owns (`widget/quiet.rs`, `Quiet::data`). What is being written reaches to the end
     of `Frame::run`. While a track has no layer, its extent is not known and they fit `Frame::run`.
   - Open: the menu runs off the top of a window too short for it.
   - Where: `eventfull_view/src/width.rs`, `eventfull_timeline/src/window/width.rs`.
   - Tested: `eventfull_view/tests/it/window.rs`; `eventfull_timeline/tests/ui/window.rs`
-    `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`; `tests/ui/folds.rs`
+    `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`, `a_zoom_moves_no_control_of_the_bar`; `tests/ui/folds.rs`
     `fit_all_fits_the_data_and_not_the_frames_run`, `fit_all_reaches_the_end_of_the_frames_run_while_one_is_written`.
 - ✅ **TL-140 timeline-follow**
   - Follow holds the cursor at a place on screen (`Follow::Place`, `Follow::Page`), with a ruler button and a handle.
@@ -2313,6 +2335,7 @@ checked against the code on 3 Dec 2026.
   - `GpuLanes` adds the segments into a half float texture and shows it through a tone curve in `Colors::beam` and
     `beam_hot`, green. A still view draws no segment, a live one its new ones; a new epoch, view or cursor going back
     draws them all. Without a wgpu renderer the switch is disabled and says why.
+  - The switch, its persistence and Fit are one segmented control (`xy/controls.rs`): on is neutral, not blue.
   - `phosphor::BeamProvider` takes any `Beam`: series lanes can use it (TL-37). Ghosts and the selection stay lines.
   - Where: `eventfull_view/src/xy/beam/`, `xy/look.rs`; `eventfull_timeline/src/phosphor.rs`, `xy.rs`;
     `eventfull_gpu/src/beams/`; bench `xy-view`, light lines.
@@ -2329,6 +2352,8 @@ checked against the code on 3 Dec 2026.
     are one pixel wide on whole pixels; a layout's cost follows the view's size alone.
   - A constellation fits the path's power until its handle is dragged; a double-click fits it again. Both axes always have
     one scale, and the tips of polar and constellation say why.
+  - Tube, Grid, Phosphor, persistence and Fit are one neutral row at the view's upper right, with no outer edge. A narrow
+    view shows Phosphor and Fit as pictures, so every control stays. A view under 120 points has a grid without labels.
   - Kept with the layout per view (`XyDef`, `w5.32`); a tube, grid or modulation a build does not know reads as the default.
   - Where: `eventfull_view/src/xy/tube.rs`, `xy/grid/`, `xy/look.rs`; `eventfull_timeline/src/xy/`;
     `BeamFrame::exposure` in `phosphor.rs`; gallery page "Tubes and grids".
@@ -2650,6 +2675,19 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/amount.rs` (`Size`, `SizeText`, `sample_rate`); used by `inspect/`, `decode/media.rs`,
     `holes.rs`, `overlay/`, `eventfull_timeline/src/overlay.rs`, `eventfull_locations_ui/src/text.rs`.
   - Tested: `amount.rs`; `eventfull_view/tests/it/media.rs`, `holes.rs`; `eventfull_locations_ui/tests/it/widget.rs`.
+- ✅ **TL-352 pinned-cards**
+  - P pins the card of the items under the pointer, else of the selected item, with every field. It stays where it is in
+    the window while the lanes scroll and zoom, until Esc (the last one first) or its cross.
+  - A thin dashed line leads to its item. Out of view, the line ends at the lane's edge with an arrow, the item's title
+    and how far past the edge it lies. Go to brings the item back, the title moves the card. Copy takes the card's text,
+    its numbers plain with their unit (`4096000 Hz`).
+  - A group's card lists the items read; a click on one goes to it. A card whose items a memory bound dropped stays and
+    says `dropped`.
+  - At most `PINNED_CARDS_MAX` (8): one more closes the oldest. The foot of an item's card names P.
+  - Commands: `card.pin`, `card.close`, `card.go_to`. Series values, holes and other cards are not pinned.
+  - Where: `eventfull_timeline/src/widget/pinned.rs` (`Timeline::pinned_cards`), `card.rs` (the foot),
+    `eventfull_view/src/command.rs` (`CardAct`), `state.rs` (`take_card_acts`).
+  - Tested: `eventfull_timeline/tests/ui/pinned.rs`, `widget/pinned.rs`, `eventfull_view/tests/it/commands.rs`.
 - ✅ **TL-182 steady-hover-card**
   - One card over the lanes: it stays up from one lane or item to the next, its content changed in place, under its
     lane beside the pointer's column (`eventfull_view/src/card_place.rs`, TL-55).
@@ -3041,7 +3079,7 @@ checked against the code on 3 Dec 2026.
   - A comment on a shape keeps its outline: one entry puts the thread's root and, as its children, a drawing per
     piece (`CommentWrite::Post`, `DraftOf::Thread`); a series piece names its values (CORE-162).
   - The widget: a tool strip and the selection's chip on the readout bar (`window/tools.rs`); a drag with a shape tool
-    draws, and the sweep stays unrolled while a shape tool or shape is on. Escape, a click on an empty place or the
+    draws (each tool says on hover what it selects, and its key), and the sweep stays unrolled while a shape tool or shape is on. Escape, a click on an empty place or the
     chip's cross clears; Escape goes to the editor only while it has something to cancel.
   - A right click on the selection opens its menu: the host's entries (`set_selection_actions`, answered in
     `TimelineResponse::selection_action`), then comment on it, play it, zoom to it, copy its times, clear it. A
@@ -3278,7 +3316,8 @@ checked against the code on 3 Dec 2026.
   - The readout bar starts with the transport: play or pause (Space), Stop, loop play of the selection (Ctrl+L), the
     play speed with a menu of speeds forward and backward, and the playhead's place in the run ("0:01.250 / 0:10.000").
     It is vhrd_egui's transport widget (TL-310).
-    Tooltips name each control's keys; `TransportBar` is a part of `BarParts`, and `transport_ui` draws it in a host's
+    A control's card on hover (ve_theme's `Tip`) has its name, its keys, what a click does now ("Goes back to 0:01.000,
+    where the last play began."), and while it is off the reason and what turns it on. `TransportBar` is a part of `BarParts`, and `transport_ui` draws it in a host's
     bar.
   - Stop (`ViewState::stop`, command `transport.stop`, unbound) pauses and puts the playhead back where the last play
     began; a cursor put while paused forgets that place. The widget reports Stop's move as a pointer's, a seek for a
@@ -3291,7 +3330,8 @@ checked against the code on 3 Dec 2026.
     `eventfull_view/src/state.rs` (`stop`, `stop_to`), `arrange/readout.rs` (`run_place`).
   - Tested: `eventfull_timeline/tests/ui/transport.rs` (`the_bars_play_button_plays_pause_holds_and_stop_goes_back`,
     `the_speed_menu_plays_at_the_speed_picked`, `the_loop_button_loops_the_selected_range`,
-    `a_blocked_play_disables_the_button_and_says_why`, `the_transport_bar_snapshot`), `tests/ui/host_bar.rs`
+    `a_blocked_play_disables_the_button_and_says_why`, `stop_and_loop_say_what_a_click_does_now`,
+    `the_transport_bar_snapshot`), `tests/ui/host_bar.rs`
     (`the_host_s_play_button_plays_and_pauses`); `eventfull_view/tests/it/transport.rs` (`stop_*`),
     `tests/it/arrange.rs` (`run_place_counts_from_the_start_of_the_run`).
 
@@ -3325,7 +3365,7 @@ checked against the code on 3 Dec 2026.
 
 - ✅ **TL-243 lane-status-light**
   - A light in each track lane's head, after the unsaved band, shows its track's most pressing state: failed,
-    computing, live, stale, unsaved, done. A ring fills as a computation goes; the tooltip names every state.
+    computing, live, stale, unsaved, done. A ring fills as a computation goes; its card says each state and why.
   - The store says live, computing, done, stale and unsaved: `Timeline::progress` (`RunProgress`) gives a derived run's
     live edge (`RunWriter::cover_to`) against the ticks its inputs hold. A host sets what the store cannot, such as a
     failure and its reason: `Timeline::set_lane_status`, replacing the store's state of its kind.
@@ -3345,10 +3385,10 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/sources.rs`
     `a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot`.
 - ✅ **TL-338 stale-says-why**
-  - The tooltip of a stale lane's light names each cause: the input or setting that changed, and how
+  - The card of a stale lane's light names each cause: the input or setting that changed, and how
     (`StaleCause`, `StaleWhy`). A result that only waits for its next live piece is not stale (CORE-104).
-  - "Compute again" stands under it where the host offers it: the `LaneAction` marked `recompute`, reported as
-    `TimelineResponse::lane_action`; off, it says why. A host that offers none shows the causes alone.
+  - A click on the light computes the lane again where the host offers it: the `LaneAction` marked `recompute`, reported
+    as `TimelineResponse::lane_action`. The card says so; off, it says why. A host that offers none shows the causes alone.
   - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `reads.rs`, `heads.rs`.
   - Tested: `eventfull_view/tests/it/status.rs`; `eventfull_timeline/tests/ui/status.rs`.
 - ✅ **TL-339 hidden-lanes-line**
@@ -3603,8 +3643,9 @@ checked against the code on 3 Dec 2026.
     host's entries, `pictures.rs`), `widget/applies.rs`; gallery page "Lane menu".
   - Tested: `eventfull_timeline/tests/ui/lane_menu.rs` (a snapshot per lane kind, the host's controls), `applies.rs`.
 - ✅ **TL-319 host-head-facts**
-  - A host gives a lane's facts line its own words, in place of the track's own, and what they mean on hover
-    (`Timeline::set_head_facts`, `HeadFacts`). A head without a line for them says them on its name's tooltip.
+  - A host gives a lane's facts line its own words, in place of the track's own, and what they mean as names and values
+    on a card (`Timeline::set_head_facts`, `HeadFacts`, `HeadFact`). A head without a line for them says them on its
+    name's card.
   - Where: `eventfull_timeline/src/widget/head_facts.rs`, `src/head/lines.rs` (`PaintedHead::facts`).
   - Tested: `eventfull_timeline/tests/ui/head_facts.rs`.
 - 🚧 **TL-323 ruler-hover-values**
@@ -3635,6 +3676,8 @@ checked against the code on 3 Dec 2026.
     Tested: `eventfull_view/tests/it/inspect_overview.rs`.
   - The overview behind the i button: `eventfull_timeline/src/widget/info_card.rs` draws it, `info_read.rs` reads it off
     the UI's thread, again at most once a second while the store changes. Tested: `tests/ui/info.rs`.
+  - Damage that a read of the overview finds is named, a grid's too. A line names at most 12 tracks or fields and says
+    how many more its section lists.
   - Open: the picture of icons, clips and host pictures is empty.
   - Design and steps: `docs/design/mockups/inspector/README.md`.
 - ✅ **TL-333 one-size-of-buttons**
@@ -3684,9 +3727,10 @@ checked against the code on 3 Dec 2026.
   - Storage is built: TL-349.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
     the gallery's Inspector page.
-  - Overview is what the i button opens, drawn by the same painter; a line or the picture goes to its section.
-  - Open: the column of Type that says how a field reads in this track. A box of Made from opens its track in a window
-    of its own; the design has it in the same window, with a way back.
+  - Overview is what the i button opens, drawn by the same painter over the page's width, with a higher picture and a
+    finer time axis; a line or the picture goes to its section.
+  - Open: a box of Made from opens its track in a window of its own; the design has it in the same window, with a way
+    back.
 - ✅ **TL-349 inspector-storage**
   - The Storage page of TL-345: where a track's bytes are, from CORE-217's walk of its file and the store's explain.
   - `StorageReader` reads it, on while the run is written, bounded at any length: the file as cells of equal bytes, the
@@ -3711,12 +3755,30 @@ checked against the code on 3 Dec 2026.
     and rms, the quiet part drawn higher, the largest sample close up, the samples by value, and the numbers over all.
     Grid: per axis a heat map and the mean and the most along it, and the cells by value.
   - Names, texts and units come from the track's definition and its type's bundle, so a new item type needs no code.
-  - The count runs off the UI's thread while the section is open: a blue bar, what is counted so far, Cancel. Closed, an
-    unfinished count stops and a whole one keeps its figures. A live track counts on, laid out four times a second.
+  - A window has one count for its sections: Type shows from it, beside each field, the values it takes in this track.
+  - The count runs off the UI's thread while one of them is open: a blue bar, what is counted so far, Cancel. Both
+    closed, an unfinished count stops and a whole one keeps its figures. A live track counts on, laid out four times a
+    second.
   - Where: `eventfull_view/src/inspect/contents/` (`Subject`, `Figures`: laid out, no egui),
-    `eventfull_timeline/src/inspector/contents/` (`count.rs` the job, a painter per kind of track).
+    `eventfull_timeline/src/inspector/contents/` (`count.rs` the job, `tally.rs` the one count of a window,
+    a painter per kind of track).
   - Tested: `eventfull_view/tests/it/contents.rs`, `eventfull_timeline/src/inspector/contents/tests.rs`,
     `eventfull_timeline/tests/ui/inspector_contents.rs`.
+- ✅ **TL-350 value-cards**
+  - The card over a lane of values has the order of every card (TL-55): title and value, time, distances, rows.
+  - Series: one channel's value beside the title, else a row per channel in its colour, four at most, then "4 of 12
+    channels". Zoomed out the least, mean and most of the samples under the point, and how long a point is.
+  - A line of bits: its level and from when to when it holds, period and duty where it repeats, the other lines' levels.
+  - Heat map: the level, the cell's time and coordinate and its size; zoomed out how many cells share the point.
+  - Histogram over time: the items of the bin, their share of the window's, and how many that has.
+  - The ruler says the pointer's time at once, over the hover line: the digits the zoom tells apart, the distance from the
+    cursor, and under it the time on the clock of the lane pointed at. Labels under it are left out.
+  - A histogram's axis writes all ticks with one count of decimals, counts in groups of three digits.
+  - Where: `eventfull_view/src/lane_card.rs` (`LaneCard`), `series/card.rs`, `series/edges.rs`, `heatmap/card.rs`,
+    `ruler/pointer.rs` (`RulerLayout::point_at`), `histogram/plot.rs` (`Axis::tick_texts`);
+    `eventfull_timeline/src/card/lane.rs`, `widget/lane_card.rs`, `ruler/mod.rs` (`paint_pointer`).
+  - Tested: `eventfull_view/tests/it/` `series_bits.rs`, `series_steady.rs`, `heatmap.rs`, `heatmap_counts.rs`,
+    `ruler.rs`, `histogram.rs`; `eventfull_timeline/tests/ui/hover.rs`, `heatmap.rs`, `widget.rs`.
 
 ## Interaction (`IX`)
 
@@ -4156,6 +4218,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - ✅ **AX-1 instance-table**
   - One row per event of any events track: start, duration, gap, each decoded field; sorted by any column. A click
     selects and moves the cursor, a double-click zooms, the hover and skim are shared; 100 000 rows scroll.
+  - A column's numbers share one prefix and align on the decimal mark, a "~" before a rounded one; over six decades
+    each keeps its own prefix.
   - A column's head says on hover what it measures: the time columns by the table, a field by its decoder
     (`Decoder::about`; a burst's by `burst_about`).
   - Where: `eventfull_view/src/table/` (`EventTable`, `read_table`, `Decoder::cells`); `eventfull_table` (egui_tabular).
@@ -4293,8 +4357,10 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - `eventfull_follow::record` takes a track definition, so a producer over an events track makes its run record.
   - Where: `eventfull_rate/src/settings.rs`, `counter.rs`, `track.rs`, `producer.rs`; the filter in
     `eventfull_field/src/filter.rs` and `field/mod.rs`.
+  - Its track is in the run from the start, empty until the first window: bursts over a rate begin right after it.
   - Tested: `eventfull_rate/tests/it/` (counts against a naive count over window shapes, edges, ticks under 0, spans,
-    empty windows; bursts filtered on their peak, live, a rerun another run, refusals).
+    empty windows; bursts filtered on their peak, live, a rerun another run, refusals;
+    `bursts_begin_over_a_rate_that_has_no_sample_yet`).
 - ✅ **AX-27 result-per-input**
   - A producer's result track takes its identity from its input's: key `TRACK_KEY`, dimensions `input` (the input's
     key), `input.NAME` (each of the input's) and `producer`. Results of two inputs of one label (two sound files'
@@ -4371,7 +4437,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Settings: the filter, a span of the input (items starting in it), the result's instance, its track's label (its
     lane's title, at most `LABEL_LEN_MAX` bytes). A rerun with other settings is another run.
   - The rate, the filter and the histogram implement one trait, `EventsProducer`: a host runs each the same way, and
-    `track_of` names a result's track from the store before the producer adds it. `cause` sorts a producer's error
+    `track_of` names a result's track from the store. Each adds its track as it begins, also for an input without
+    items, so a producer over the result begins at once. `cause` sorts a producer's error
     into a `Cause` (settings, input, field, unresolved field, fault), so a host answers each refusal alike.
   - Where: `eventfull_filter/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_field/src/field/mod.rs`
     (`Field::read`, `Reading`), `filter.rs` (`passes_reading`); `eventfull_follow/src/input.rs` (`EventsInput`),

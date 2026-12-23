@@ -1,11 +1,12 @@
-//! The XY view's choice of a tube and a grid (TL-355): two menus at its upper left, each choice a picture of itself.
+//! The XY view's controls, one row at its upper right: the tube and the grid (TL-355), each choice a picture of itself,
+//! the Phosphor switch with its persistence (TL-329), and Fit.
 
 use egui::{Align2, Color32, FontId, Mesh, Painter, Popup, PopupCloseBehavior, Rect, Shape, Stroke, Ui, pos2, vec2};
-use eventfull_view::xy::{XyGrid, XyGridLook, XyLook, XyModulation, XyStyle, XyTube, persistence_text};
+use eventfull_view::xy::{PERSISTENCE_CHOICES, XyGrid, XyGridLook, XyLook, XyModulation, XyStyle, XyTube, persistence_text};
 use ve_theme::menu::{Group, LinkButton, Picture, Row, StopSlider, Tile, Tiles};
-use ve_theme::segments::{Segment, SegmentSize, Segments};
+use ve_theme::segments::{Segment, SegmentLook, SegmentSize, Segments, SegmentsResponse, picture};
 
-use super::FIT_PAD_PX;
+use super::PAD_PX;
 use crate::theme::{Mode, Theme};
 
 /// The strengths a grid is offered in, percent, and how the menu writes them.
@@ -18,54 +19,157 @@ const TILE_PICTURE_PX: [f32; 2] = [44.0, 20.0];
 const BAR_PICTURE_PX: [f32; 2] = [14.0, 14.0];
 /// Columns a swatch blends its colours over.
 const SWATCH_COLUMNS: u32 = 16;
-/// A view narrower than this has the menus in a row of their own under the buttons.
-const ONE_ROW_PX: f32 = 280.0;
-const ROW_PX: f32 = 24.0;
+/// How far the lines between the controls keep from the row's top and bottom.
+const LINE_INSET_PX: f32 = 3.0;
 /// Room for a strength beside its slider.
 const STRENGTH_PX: f32 = 36.0;
 
-/// A menu of the strip.
+/// The view's controls, in their order.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Menu {
+enum Control {
+    /// The phosphor the path is drawn on.
     Tube,
+    /// The grid under the path.
     Grid,
+    /// The path as light, or as lines.
+    Phosphor,
+    /// How long that light stays.
+    Persistence,
+    /// The paths fitted in the view.
+    Fit,
 }
 
-/// Shows the two menus at the upper left of `rect`; the look a person chose. Without a GPU to draw light the tubes are off,
-/// saying why.
-pub(super) fn show(ui: &Ui, theme: &Theme, rect: Rect, look: XyLook, can_glow: bool) -> Option<XyLook> {
+/// What the controls stand at.
+#[derive(Clone, Copy)]
+pub(super) struct Now {
+    pub(super) look: XyLook,
+    /// There is a GPU to draw light.
+    pub(super) can_glow: bool,
+    /// There is a path to fit.
+    pub(super) has_path: bool,
+}
+
+/// Shows the controls at the upper right of `rect`, one row in one neutral look: the look after a person's choice, and
+/// whether the paths are to be fitted. Each says why it is off.
+pub(super) fn show(ui: &Ui, theme: &Theme, rect: Rect, now: Now) -> (XyLook, bool) {
+    let painter = ui.painter_at(rect);
+    let room = rect.width() - 2.0 * PAD_PX;
+    let whole = row(ui, theme, now, false);
+    let whole_px = whole.measure(&painter).x;
+    let (row, width) = if whole_px <= room {
+        (whole, whole_px)
+    } else {
+        let short = row(ui, theme, now, true).room(room);
+        let width = short.measure(&painter).x;
+        (short, width)
+    };
+    let out = row.show_at(ui, &painter, pos2(rect.right() - PAD_PX - width, rect.top() + PAD_PX));
+    part(&painter, theme, &out);
+    let mut look = now.look;
+    menus(theme, &out, now, &mut look);
+    if out.picked == Some(Control::Phosphor) {
+        look.style = if glows(look) { XyStyle::Lines } else { XyStyle::Phosphor };
+    }
+    (look, out.picked == Some(Control::Fit))
+}
+
+/// Whether the look draws the path as light.
+fn glows(look: XyLook) -> bool {
+    look.style.known() == XyStyle::Phosphor
+}
+
+/// The timeline's segments without an outline and without red: they lie on the picture, where red is the cursor.
+fn neutral(theme: &Theme) -> SegmentLook {
+    let c = &theme.colors;
+    // on the light theme what is raised has the view's own white
+    let well = match theme.mode {
+        Mode::Dark => c.raised,
+        Mode::Light => c.surface,
+    };
+    SegmentLook { well, edge: well, accent: c.ink2, ..theme.segment_look() }
+}
+
+/// The row; `short` shows pictures in place of the words that have one.
+fn row(ui: &Ui, theme: &Theme, Now { look, can_glow, has_path }: Now, short: bool) -> Segments<Control> {
     let size = vec2(BAR_PICTURE_PX[0], BAR_PICTURE_PX[1]);
     let (tube, grid) = (look.tube.known(), look.grid.kind.known());
     let own = [theme.colors.beam, theme.colors.beam_hot];
+    let no_gpu = (!can_glow).then_some("Phosphor is drawn on the GPU: it needs the app to run on eframe's wgpu renderer");
+    let no_light = no_gpu.or((!glows(look)).then_some("Switch Phosphor on to set how long it glows"));
+    let no_path = (!has_path).then_some("No path to fit: the view shows no samples");
+    let word = |name: &str, lines: picture::Picture, tip: &str| {
+        if short {
+            Segment::picture(lines, name, tip)
+        } else {
+            Segment::text(name, tip)
+        }
+    };
     let tubes = Segment::picture(
         swatch(size, tube, theme.colors.bg, own),
         "Tube",
         format!("The phosphor the path is drawn on. Now {}: {}", tube.name(), tube.used_in()),
     );
-    let no_gpu = "The light of a tube is drawn on the GPU: it needs the app to run on eframe's wgpu renderer";
     let grids = Segment::picture(
-        picture_of(size, grid),
+        bar_picture_of(size, grid),
         "Grid",
         format!("The grid under the path. Now {}: {}", grid.name(), grid.about()),
     );
-    let down = if rect.width() < ONE_ROW_PX { ROW_PX } else { 0.0 };
-    let strip = Segments::new(ui.id().with("eventfull-xy-screen"))
-        .menus([(Menu::Tube, tubes.off_because((!can_glow).then_some(no_gpu))), (Menu::Grid, grids)])
+    let phosphor = word(
+        "Phosphor",
+        picture::WAVE,
+        "Draw the path as a CRT does: bright where it is slow or crosses itself, faint where it is fast",
+    );
+    let glow = Segment::text(
+        persistence_text(look.persistence),
+        "How long the phosphor glows: the time in which its light falls to a tenth",
+    );
+    // the widest choice has its room, so the row holds still
+    let glow = PERSISTENCE_CHOICES.into_iter().fold(glow, |s, p| s.holding(persistence_text(p)));
+    let fit = word("Fit", picture::RECT, "Fit the paths in the view (double-click off the path)");
+    Segments::new(ui.id().with("eventfull-xy-controls"))
+        .menus([(Control::Tube, tubes.off_because(no_gpu)), (Control::Grid, grids)])
+        .toggles([(Control::Phosphor, phosphor.off_because(no_gpu), glows(look))])
+        .menus([(Control::Persistence, glow.off_because(no_light))])
+        .actions([(Control::Fit, fit.off_because(no_path))])
         .size(SegmentSize::Medium)
-        .look(theme.segment_look())
-        .show_at(ui, ui.painter(), rect.min + vec2(FIT_PAD_PX, FIT_PAD_PX + down));
-    let menu = |menu: Menu| {
-        let r = strip.segment(&menu)?;
-        Some(Popup::menu(r).close_behavior(PopupCloseBehavior::CloseOnClickOutside).width(MENU_PX))
+        .look(neutral(theme))
+}
+
+/// Parts the row's sections by the short line that parts the segments of one.
+fn part(painter: &Painter, theme: &Theme, out: &SegmentsResponse<Control>) {
+    for first in [Control::Phosphor, Control::Persistence, Control::Fit] {
+        if let Some(r) = out.segment(&first) {
+            let x = painter.round_to_pixel_center(r.rect.left() - 0.5);
+            painter.vline(x, r.rect.shrink(LINE_INSET_PX).y_range(), Stroke::new(1.0, theme.colors.line));
+        }
+    }
+}
+
+/// The menus of the row that are open.
+fn menus(theme: &Theme, out: &SegmentsResponse<Control>, now: Now, look: &mut XyLook) {
+    let pictures = |c: Control| {
+        let menu = Popup::menu(out.segment(&c)?);
+        Some(menu.close_behavior(PopupCloseBehavior::CloseOnClickOutside).width(MENU_PX))
     };
-    let mut to = look;
-    if let Some(m) = menu(Menu::Tube).filter(|_| can_glow) {
-        m.show(|ui| tube_menu(ui, theme, &mut to));
+    if let Some(m) = pictures(Control::Tube).filter(|_| now.can_glow) {
+        m.show(|ui| tube_menu(ui, theme, look));
     }
-    if let Some(m) = menu(Menu::Grid) {
-        m.show(|ui| grid_menu(ui, &mut to));
+    if let Some(m) = pictures(Control::Grid) {
+        m.show(|ui| grid_menu(ui, look));
     }
-    (to != look).then_some(to)
+    if let Some(r) = out.segment(&Control::Persistence) {
+        Popup::menu(r).show(|ui| persistence_menu(ui, theme, look));
+    }
+}
+
+/// How long the light may stay.
+fn persistence_menu(ui: &mut Ui, theme: &Theme, look: &mut XyLook) {
+    for p in PERSISTENCE_CHOICES {
+        let text = egui::RichText::new(persistence_text(p)).font(theme.ui_font());
+        if ui.selectable_label(p == look.persistence, text).clicked() {
+            look.persistence = p;
+        }
+    }
 }
 
 /// Every tube as its own light; a click draws the path on it and lets it glow as long as the tube did.
@@ -190,6 +294,14 @@ fn swatch(size: egui::Vec2, tube: XyTube, bg: Color32, own: [Color32; 2]) -> Pic
             }
         }
         painter.add(Shape::mesh(mesh));
+    })
+}
+
+/// [picture_of] for the bar, where nothing says what is picked from: no grid is a faint one.
+fn bar_picture_of(size: egui::Vec2, grid: XyGrid) -> Picture {
+    let (shown, strength) = if grid == XyGrid::None { (XyGrid::Lines, 0.4) } else { (grid, 1.0) };
+    Picture::painted(size, move |painter, rect, ink| {
+        paint_picture(painter, rect.shrink(1.0), ink.gamma_multiply(strength), shown)
     })
 }
 

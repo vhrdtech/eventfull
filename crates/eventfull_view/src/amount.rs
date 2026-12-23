@@ -1,10 +1,11 @@
-//! Sizes in bytes and sample rates over exact_units' [Field]: [Size] and [sample_rate], the one writer of each (TL-324).
+//! Sizes in bytes and rates over exact_units' [Field]: [Size], [sample_rate] and [item_rate], the one writer of each
+//! (TL-324).
 
 use std::fmt;
 
 use eventfull_time::{Clock, Period};
 use exact_units::format::{Decimals, Field, Held, SignPlace, Value};
-use exact_units::units::Byte;
+use exact_units::units::{Byte, Hertz};
 use exact_units::{Fraction, Prefix, Unit as _};
 
 use crate::series::DisplayUnit;
@@ -163,6 +164,24 @@ pub fn sample_rate(clock: &Clock, period: Period) -> String {
     field.show(&mut Held::new(), Some(rate), &DisplayUnit::from("S/s").tree()).to_string()
 }
 
+/// The rate of `intervals` items over `ticks` of `clock`, a still text to four digits: "~29.41 kHz", "50 Hz", "0.5 Hz".
+/// None over no time.
+pub fn item_rate(clock: &Clock, intervals: u64, ticks: i128) -> Option<String> {
+    let ticks = u128::try_from(ticks).ok().filter(|t| *t > 0)?;
+    let (per_s, per) = clock.ticks_per_second().parts();
+    let above = i128::from(intervals).checked_mul(i128::from(per_s));
+    let below = ticks.checked_mul(u128::from(per));
+    let rate = match (above, below) {
+        (Some(above), Some(below)) => Value::Exact(Fraction::new(above, below)),
+        _ => (intervals as f64 * (per_s as f64 / per as f64) / ticks as f64).into(),
+    };
+    let field = Field::still(Decimals::significant(RATE_DIGITS));
+    // under one a second it has no prefix: "0.5 Hz" is plainer than "500 mHz"
+    let slow = above.zip(below).is_some_and(|(above, below)| above.unsigned_abs() < below);
+    let field = if slow { field.prefix(Prefix::Unit) } else { field };
+    Some(field.show(&mut Held::new(), Some(rate), &Hertz::EXPR).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use eventfull_time::{ClockKey, ClockOrigin, Rate, Ratio64};
@@ -222,5 +241,15 @@ mod tests {
         assert_eq!([of(48_000, (1, 1)), of(1_000_000_000, (8, 1))], ["48 kS/s", "125 MS/s"]);
         assert_eq!([of(44_117, (1, 1)), of(44_100, (1, 1))], ["~44.12 kS/s", "44.1 kS/s"]);
         assert_eq!([of(1, (2, 1)), of(100, (1, 1)), of(1, (3, 1))], ["0.5 S/s", "100 S/s", "~0.3333 S/s"]);
+    }
+    /// TL-55: a group's rate counts the intervals between its items; none over no time.
+    #[test]
+    fn an_item_rate_is_in_hertz() {
+        let rate = Rate::new(Magnitude::ratio(1_000_000, 1));
+        let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, rate, "c".to_owned()).expect("a valid clock");
+        let of = |intervals, ticks| item_rate(&clock, intervals, ticks);
+        assert_eq!([of(50, 1_000_000), of(29_400, 1_000_000)].map(Option::unwrap), ["50 Hz", "29.4 kHz"]);
+        assert_eq!([of(1, 2_000_000), of(1, 34)].map(Option::unwrap), ["0.5 Hz", "~29.41 kHz"]);
+        assert_eq!([of(3, 0), of(3, -5)], [None, None]);
     }
 }

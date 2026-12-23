@@ -7,13 +7,12 @@ use std::collections::BTreeMap;
 use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
-use eventfull_view::arrange::{Arrangement, Hit, RaisedOf};
+use eventfull_view::arrange::{Arrangement, Hit, RaisedOf, Slot};
 use eventfull_view::status::StoreFacts;
 use eventfull_view::{LayoutOwned, Orientation};
+use ve_theme::Tip;
 
-use super::comments::Commenting;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
-use super::head_facts::HeadFacts;
 use super::hidden::Hidden;
 use super::lane_id::LaneId;
 use super::lane_menu::{self, LaneActionControl, LaneActionGroup, LanePicture};
@@ -29,18 +28,48 @@ use crate::window;
 #[derive(Debug, Clone)]
 pub(super) struct HeadRow {
     pub(super) track: LaneTrack,
-    /// The icon in the kind's place.
+    /// The icon in the kind's place: the kind's, or the arrow that folds the lane.
     pub(super) icon: HeadIcon,
+    /// Its kind's.
+    pub(super) kind: HeadIcon,
     /// The name as drawn, cut to fit.
     pub(super) name: Rect,
     /// The host's widgets; none where it added none.
     pub(super) extras: Option<Rect>,
-    /// Whether its facts show on a line of their own.
-    pub(super) facts: bool,
-    /// The parts with a tooltip of their own: the light (TL-243), the badge, the scale's cut texts.
+    /// Its line of facts; none where it has no room for one.
+    pub(super) facts: Option<Rect>,
+    /// Its facts say first that no icon fits its track.
+    pub(super) no_icon: bool,
+    /// Its scale; none for a lane without one.
+    pub(super) scale: Option<Rect>,
+    /// The parts with a tooltip of their own: the badge, the rail of a project or of an unsaved run.
     pub(super) own: Vec<Rect>,
-    /// The scale's texts drawn cut.
+    /// The texts drawn cut, and the facts a card explains.
     pub(super) cuts: Vec<Cut>,
+}
+
+/// Where the head of a lane is on screen.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HeadPlace {
+    /// What shows of its cell in the heads' column.
+    pub(super) cell: Rect,
+    /// The head: its cell, or the full one open beside its strip (TL-314).
+    pub(super) head: Rect,
+    /// What shows of the head.
+    pub(super) shown: Rect,
+}
+
+impl HeadPlace {
+    /// Where the head of `slot`, the slot `i` of `a` drawn at `origin`, is.
+    pub(super) fn of(origin: Pos2, a: &Arrangement, (i, slot): (usize, &Slot)) -> Self {
+        let raised = a.raised.filter(|r| r.of == RaisedOf::Head(i));
+        let cell = window::rect(origin, slot.head).intersect(window::rect(origin, a.head_clip_of(slot)));
+        Self {
+            cell,
+            head: window::rect(origin, raised.map_or(a.head_now(slot), |r| r.place)),
+            shown: raised.map_or(cell, |r| window::rect(origin, r.shown)),
+        }
+    }
 }
 
 /// A host's own widgets on the heads of track lanes (TL-215), passed each frame to
@@ -89,7 +118,7 @@ impl LaneNote {
 
 /// A host's entries in the menu of a track's lane (TL-176), above the lane's own settings; empty: none.
 ///
-/// Called while the menu is open or a stale lane's light is hovered (TL-338), for an expected lane's track too, before
+/// Called while the menu is open or a stale lane's light shows (TL-338), for an expected lane's track too, before
 /// it is in the store.
 pub type LaneActions = Box<dyn Fn(LaneTrack) -> Vec<LaneAction>>;
 
@@ -116,11 +145,11 @@ pub struct LaneAction {
     pub control: LaneActionControl,
     /// Its drawing on a tile, a choice or a computed lane's command; none: its label alone.
     pub picture: Option<LanePicture>,
-    /// It computes the lane's track again: also a button in the card of a stale lane's light (TL-338).
+    /// It computes the lane's track again: a click on a stale lane's light does it too (TL-338).
     pub recompute: bool,
 }
 
-/// A host's entry chosen in a lane's menu (TL-176), or in the card of its light (TL-338).
+/// A host's entry chosen in a lane's menu (TL-176), or by a click on its light (TL-338).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneActionChosen {
     /// The lane's track.
@@ -199,7 +228,6 @@ impl Resized {
 #[derive(Clone, Copy)]
 pub(super) struct Host<'a> {
     pub(super) notes: Option<&'a LaneNotes>,
-    pub(super) facts: &'a BTreeMap<LaneTrack, HeadFacts>,
     pub(super) actions: Option<&'a LaneActions>,
     /// The lanes' states: the host's, and the store's.
     pub(super) lights: &'a Lights,
@@ -252,9 +280,6 @@ struct EdgeDrag {
     scroll0: f32,
 }
 
-/// The view lanes and the comment lane while it is on: what the heads ask of them.
-pub(super) type ViewsShown<'a> = (&'a Views, Option<&'a Commenting>);
-
 /// A view lane's own entry chosen in its menu this frame (TL-202): the timeline runs it on the view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ViewActionChosen {
@@ -287,9 +312,9 @@ impl Heads {
         }
     }
 
-    /// Takes the pointer over the heads of `a` drawn at `origin`, track lanes' and view lanes' alike (TL-261): a note
-    /// on the hovered name from `notes` under its track's kind from `kinds`, an expected lane named by `expected` while
-    /// its track is not in `tracks`, a view's card from `views`; the lane's one menu with the host's entries from
+    /// Takes the pointer over the heads of `a` drawn at `origin`, track lanes' and view lanes' alike (TL-261), each named
+    /// for assistive tools: an expected lane by `expected` while its track is not in `tracks`; the lane's one menu under
+    /// its track's kind from `kinds` with the host's entries from
     /// `actions` or the view's own, opened on its head, its gear or as `body` says on its body, told by `moves` whether
     /// a lane's items move and its colour; the menu writes into `layout`. Gives the host's entry
     /// chosen, the sync lock asked for where a clip writer takes it, and a view lane's own entry chosen.
@@ -299,20 +324,11 @@ impl Heads {
         (origin, a, body): (Pos2, &Arrangement, Option<LaneTrack>),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(LaneTrack) -> lane_menu::Laid),
         gears: Gears<'_>,
-        (kinds, expected, views): (&BTreeMap<LaneTrack, TrackWords>, &Expected, ViewsShown<'_>),
+        (kinds, expected, views): (&BTreeMap<LaneTrack, TrackWords>, &Expected, &Views),
         layout: &mut LayoutOwned,
     ) -> (Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
         let (gears, rows) = gears;
-        let Host {
-            notes,
-            facts: host_facts,
-            actions,
-            lights,
-            statuses,
-            writes_lock,
-            hidden,
-        } = host;
-        let (views, comments) = views;
+        let Host { notes, actions, lights, statuses, writes_lock, hidden } = host;
         let mut chosen = None;
         let mut asked = None;
         let mut view_action = None;
@@ -322,17 +338,14 @@ impl Heads {
         for (i, slot) in a.visible_slots() {
             let Some(lane) = LaneId::of(slot) else { continue };
             // the full head where one is open beside its strip (TL-314); the strip's cell takes the pointer too
-            let raised = a.raised.filter(|r| r.of == RaisedOf::Head(i));
-            let cell = window::rect(origin, slot.head).intersect(window::rect(origin, a.head_clip_of(slot)));
-            let head = window::rect(origin, raised.map_or(a.head_now(slot), |r| r.place));
+            let HeadPlace { cell, head, shown } = HeadPlace::of(origin, a, (i, slot));
             if let Some(track) = lane.track() {
                 self.rects.push((track, head));
             }
-            let shown = raised.map_or(cell, |r| window::rect(origin, r.shown));
             if !shown.is_positive() {
                 continue;
             }
-            // the head's card, and what the menu holds besides every lane's settings: a track's, or a view's as measured
+            // the head's name, and what the menu holds besides every lane's settings: a track's, or a view's as measured
             let (resp, of, entries, name, kind) = match &lane {
                 LaneId::Track(track) => {
                     let facts = tracks.get(*track);
@@ -340,17 +353,16 @@ impl Heads {
                     let said = kinds.get(track);
                     let kind = said.map(|w| w.kind.as_str()).or_else(|| facts.is_none().then_some(NO_DATA));
                     let row = rows.iter().find(|r| r.track == *track);
-                    let unsaid = host_facts.get(track).filter(|_| row.is_some_and(|r| !r.facts));
-                    let resp = note(ui, (theme, shown, row), (*track, name.unwrap_or_default(), facts, kind), (notes, unsaid));
+                    let resp = head_label(ui, &lane, shown, name.unwrap_or_default());
                     if let Some(row) = row {
-                        cut::show(ui, &row.cuts);
+                        cut::name(ui, &row.cuts);
                     }
                     let of = lane_menu::Of::Track { facts, laid: moves(*track), writes_lock };
                     (resp, of, actions.map(|f| f(*track)).unwrap_or_default(), name.unwrap_or_default(), kind)
                 }
                 LaneId::View(id) => {
                     let Some(m) = views.measured(id) else { continue };
-                    let resp = view_card(ui, theme, (shown, id, &m.name), (views, comments));
+                    let resp = head_label(ui, &lane, shown, &m.name);
                     (resp, lane_menu::Of::View(m), m.actions.clone(), m.name.as_str(), Some(VIEW_KIND))
                 }
             };
@@ -525,22 +537,20 @@ impl Heads {
     }
 }
 
-/// The card over view lane `id`'s head `shown`, named `name`: its name and kind, and what the view says of itself
-/// (TL-214), from `views` or the comment lane `comments`; its name for assistive tools.
-fn view_card(ui: &Ui, theme: &Theme, (shown, id, name): (Rect, &str, &str), (views, comments): ViewsShown<'_>) -> Response {
-    let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", id)), Sense::hover());
+/// The head of `lane` at `shown`, `name` its name for assistive tools; its menu opens from it, and its card is
+/// [the thing card's](super::thing).
+fn head_label(ui: &Ui, lane: &LaneId, shown: Rect, name: &str) -> Response {
+    let id = match lane {
+        LaneId::Track(track) => ui.id().with(("eventfull-lane-head", *track)),
+        LaneId::View(id) => ui.id().with(("eventfull-lane-head", id.as_str())),
+    };
+    let resp = ui.interact(shown, id, Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
-    if !resp.hovered() {
-        return resp;
-    }
-    resp.on_hover_ui_at_pointer(|ui| {
-        crate::card::summary(ui, theme, name, (Some(VIEW_KIND), None, None));
-        views.head_tip(comments, id, ui, theme);
-    })
+    resp
 }
 
 /// What a view lane's card and menu call its kind.
-const VIEW_KIND: &str = "view";
+pub(super) const VIEW_KIND: &str = "view";
 
 /// The room a lane's menu leaves above and below it in the window, in points.
 pub(super) const MENU_EDGE_PX: f32 = 16.0;
@@ -565,35 +575,7 @@ fn gear_click(ui: &Ui, lane: &LaneId, r: Rect) -> Response {
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    resp.on_hover_text("Lane settings: the lane's menu, also on a right click on its head")
-}
-
-/// The head of `track`, `name`, named for assistive tools; while the pointer rests there, a compact tooltip: its name,
-/// its kind and item type `kind`, where its items come from (CORE-200), and the first paragraph of the host's note
-/// (TL-143). The host's facts take the kind's place where the head has no line for them, `unsaid` (TL-319). None over the
-/// host's widgets (TL-215) and the parts of `row` with tooltips of their own.
-fn note(
-    ui: &Ui,
-    (theme, shown, row): (&Theme, Rect, Option<&HeadRow>),
-    (track, name, facts, kind): (LaneTrack, &str, Option<&TrackFacts>, Option<&str>),
-    (notes, unsaid): (Option<&LaneNotes>, Option<&HeadFacts>),
-) -> Response {
-    let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track)), Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
-    let on_own = resp
-        .hover_pos()
-        .is_some_and(|p| row.is_some_and(|r| r.extras.iter().chain(&r.own).any(|r| r.contains(p))));
-    if !resp.hovered() || on_own {
-        return resp;
-    }
-    let note = facts.zip(notes).and_then(|(f, notes)| notes(f));
-    let host_line = unsaid.map(|f| f.text.as_str());
-    let kind = host_line.or(note.as_ref().and_then(|n| n.line.as_deref())).or(kind);
-    let origin = facts.and_then(eventfull_view::inspect::words::origin_line);
-    // at the pointer: a tall head's own rect would put the note far under it
-    resp.on_hover_ui_at_pointer(|ui| {
-        crate::card::summary(ui, theme, name, (kind, origin.as_deref(), note.as_ref().map(LaneNote::summary)));
-    })
+    Tip::new("Lane settings").text("The lane's menu, also on a right click on its head.").show(resp)
 }
 
 /// The band that grabs the lower edge of the lane whose head is `head`: its bottom with time across, its right side

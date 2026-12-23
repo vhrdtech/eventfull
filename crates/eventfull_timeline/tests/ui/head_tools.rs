@@ -379,9 +379,9 @@ fn a_hidden_layers_badge_stays_on_a_head_of_one_line_beside_a_hosts_mark() {
     assert!(h.query_by_label_contains("Layers of ").is_some(), "a click lists the layers");
 }
 
-/// A head's tooltip opens next to the pointer on its name, wherever the head sits in the list and however tall it is.
+/// A name's card lies beside its head, level with its top, wherever the head sits in the list and however tall it is.
 #[test]
-fn a_heads_tooltip_opens_at_the_pointer_for_every_head() {
+fn a_names_card_lies_beside_its_head() {
     let mut st = state_of(SampleStore::with_more_series(11).expect("sample store"));
     let tracks = st.sample.tracks;
     for (t, px) in tracks.iter().zip([40_u16, 120, 200]) {
@@ -394,7 +394,7 @@ fn a_heads_tooltip_opens_at_the_pointer_for_every_head() {
         Some(eventfull_timeline::widget::LaneNote { text: format!("note of {}", f.label), ..Default::default() })
     })));
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-    let mut below = Vec::new();
+    let mut shown = 0;
     for track in tracks {
         let t = h.state().timeline.as_ref().expect("timeline");
         let (Some(head), Some(name)) = (t.head_rect(track), t.name_rect(track)) else {
@@ -408,16 +408,12 @@ fn a_heads_tooltip_opens_at_the_pointer_for_every_head() {
         h.run_steps(6);
         h.get_by_label(&format!("note of {label}"));
         // the card's title: the name again, apart from the head's own node
-        let tip = h.get_all_by_label(&display).map(|n| n.rect()).find(|r| *r != head).expect("the card's title");
-        below.push((head.height(), tip.top() - at.y, tip.left() - at.x));
+        assert!(h.get_all_by_label(&display).any(|n| n.rect() != head), "{display}: the card's title");
+        let card = h.state().timeline.as_ref().and_then(|t| t.thing_popup()).expect("the card");
+        let (right, down) = (card.left() - head.right(), card.top() - head.top());
+        assert!((0.0..12.0).contains(&right), "{display}: its card {right} right of the head {head:?}");
+        assert!(down.abs() < 1.0, "{display}: its card {down} below the head's top {head:?}");
+        shown += 1;
     }
-    assert_eq!(below.len(), 3, "every head shown: {below:?}");
-    for &(tall, down, right) in &below {
-        assert!(
-            (0.0..40.0).contains(&down),
-            "a head {tall} tall: its card {down} below the pointer, not under the head"
-        );
-        assert!((-20.0..20.0).contains(&right), "a head {tall} tall: its card {right} right of the pointer");
-        assert!((down - below[0].1).abs() < 1.0, "the same distance from the pointer on every head: {below:?}");
-    }
+    assert_eq!(shown, 3, "every head shown");
 }

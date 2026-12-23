@@ -31,8 +31,10 @@
 
 mod axis_state;
 mod bits;
+mod card;
 mod cursor;
 mod ease;
+mod edges;
 mod lane_digits;
 mod range;
 pub(crate) mod read;
@@ -913,6 +915,8 @@ pub struct SeriesLane {
     pub cursor: Option<CursorValue>,
     /// The value at the pointer's tick ([SeriesLaneInput::hover]), when it lies on the axis.
     pub hover: Option<CursorValue>,
+    /// What the lane's card says of the pointer's tick ([Self::card]).
+    pointed: Option<card::Pointed>,
     /// Restarts in or touching the window.
     pub cuts: Vec<Cut>,
     /// Seams in or touching the window: from the last sample of one layer's stretch to the first of another's.
@@ -1157,6 +1161,7 @@ impl SeriesLane {
             at_ends,
             cursor,
             hover,
+            pointed,
             cuts,
             seams,
             texts,
@@ -1188,7 +1193,7 @@ impl SeriesLane {
         at_ends.clear();
         texts.clear();
         (*dropped, *dots, *digital, *axis, *samples_per_px, *level) = (None, false, false, None, 0.0, None);
-        (*cursor, *hover, *pan_anchor, *mean) = (None, None, 0.0, MeanLine::default());
+        (*cursor, *hover, *pointed, *pan_anchor, *mean) = (None, None, None, 0.0, MeanLine::default());
         (*nodes_read, *samples_read, *column_samples, *answered, *truncated_at) = (0, 0, 0, None, None);
     }
 }
@@ -1215,6 +1220,9 @@ struct Scratch {
     summary: SummaryRead,
     /// The samples at the cursor.
     values: Vec<f64>,
+    /// What each channel reads at the cursor, and at the pointer.
+    at_cursor: Vec<cursor::Reading>,
+    at_pointer: Vec<cursor::Reading>,
     /// The value range each lane draws on its way to the one laid out ([SeriesLane::ease_range]).
     eased: Vec<ease::Eased>,
     /// What the numbers written hold from the frame before.
@@ -1530,7 +1538,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             return Ok(None);
         }
         let at = cursor::locate(track, t.0, input.end.map(|e| e.0));
-        let Scratch { maps, values, raw, steady, .. } = &mut out.scratch;
+        let Scratch { maps, values, raw, steady, at_cursor, at_pointer, .. } = &mut out.scratch;
         // a row's channel on the row's axis, channels of one lane on the lane's
         let axis_of = |c: usize| {
             let row = if c < maps.len() { c } else { 0 };
@@ -1550,7 +1558,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             track,
             (t.0, at.0, at.1, input.readout),
             (input.names, &mut forms),
-            (&mut out.texts, values, raw),
+            (&mut out.texts, values, raw, if pointer { at_pointer } else { at_cursor }),
         )?;
         let ls = at.1;
         let held = held.map(|(index, tick)| {
@@ -1569,6 +1577,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     };
     out.cursor = value_at(input.cursor, false, out)?;
     out.hover = value_at(input.hover, true, out)?;
+    out.pointed = card::pointed(chains, (track, input), envelope, out)?;
     Ok(())
 }
 

@@ -5,11 +5,14 @@ use egui::{Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_core::RunId;
-use eventfull_store::{Hole, HoleWhy};
+use eventfull_store::{Hole, HoleWhy, ItemTimes};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
-use eventfull_timeline::card::{self, QUICK_WIDTH_PX_MAX};
+use eventfull_timeline::card::{self, ItemsCard, QUICK_WIDTH_PX_MAX};
 use eventfull_timeline::theme::{Mode, Theme};
-use eventfull_view::card::{CardClock, Foot, KeyValue, LastOfKind, Mark, QuickCard, Row, Tone};
+use eventfull_view::card::{CardClock, Foot, GroupCard, Judged, KeyValue, KindRow, LastOfKind, Mark, PairCard, QuickCard, Row, Tone};
+use eventfull_view::colour::LaneColour;
+use eventfull_view::decode::Tooltip;
+use eventfull_view::events::Checked;
 use eventfull_view::holes::HoleMark;
 use eventfull_view::no_data::NoDataCard;
 
@@ -123,6 +126,91 @@ fn a_long_text_never_widens_the_card_or_cuts_a_value() {
         let line = at(&h, "also flags").height();
         assert!(text > 3.0 * line && text < 5.5 * line, "wrapped to four lines: {text} of {line}");
         assert!(h.query_by_label("speed").is_none(), "in the fields' place");
+    }
+}
+
+/// A kind's row, its bar `fill` thousandths of the longest.
+fn kind(name: &str, tone: Tone, count: &str, fill: u16) -> KindRow {
+    KindRow {
+        name: name.to_owned(),
+        mark: Mark::Category(1),
+        tone,
+        count: count.to_owned(),
+        fill_permille: fill,
+    }
+}
+
+/// Q265: a group's card has its count, its span, a row for each kind with the counts ending on one edge, then the item
+/// nearest the pointer.
+#[test]
+fn a_group_s_card_counts_its_kinds_then_names_the_nearest_item() {
+    let group = GroupCard {
+        title: "38 items".to_owned(),
+        key: "2 kinds".to_owned(),
+        time: TickSpan::new(Tick(10 * MS), Tick(19 * MS)),
+        kinds: vec![kind("0x0A0", Tone::Plain, "24", 1000), kind("0x123, error", Tone::Error, "2", 83)],
+        ..GroupCard::default()
+    };
+    let clock = eventfull_samples::ns_clock().expect("the clock");
+    let mut tooltip = Tooltip::default();
+    tooltip.item(7);
+    tooltip.title(format_args!("0x0A0 near"), Mark::Category(1));
+    let near = ItemTimes { ordinal: 7, start: 12 * MS, end: 12 * MS, flags: 0 };
+    for mode in MODES {
+        let (group, clock, tooltip) = (group.clone(), clock.clone(), tooltip.clone());
+        let (h, frame) = drawn(mode, move |ui, theme, on| {
+            let card = ItemsCard {
+                clock: &clock,
+                cursor: None,
+                point: on.point,
+                count: 38,
+                group: Some(&group),
+                near: 7,
+                items: &[near],
+                shown: &[],
+                tooltip: &tooltip,
+                checked: Checked::Read,
+                unread: 0,
+            };
+            card::items(ui, theme, &card);
+        });
+        let lines = ["38 items", "9 ms", "0x0A0", "0x123, error", "nearest"].map(|t| at(&h, t).center().y);
+        assert!(lines.is_sorted_by(|a, b| a < b), "{mode:?}: {lines:?}");
+        assert!((at(&h, "24").right() - at(&h, "2").right()).abs() < 1.0, "the counts end on one edge");
+        assert!(at(&h, "2 kinds").right() <= frame.right(), "the key value inside the frame");
+        assert!(h.query_by_label("0x0A0 near").is_some(), "the nearest item's title");
+        assert!(frame.width() <= QUICK_WIDTH_PX_MAX, "{mode:?}: {}", frame.width());
+    }
+}
+
+/// T25: a value held against the expected one has its outcome at the right of the title, then the time, then both behind
+/// their lanes' swatches and what lies between, every number on one decimal mark.
+#[test]
+fn a_card_holds_a_value_against_the_expected_one() {
+    let pair = PairCard::judged(&Judged {
+        title: "v.out",
+        at: Tick(12 * MS),
+        measured: (4.71, LaneColour::palette(0)),
+        expected: (5.0, LaneColour::palette(1)),
+        limit: Some(0.2),
+        unit: "V".into(),
+        digits: 3,
+    });
+    for mode in MODES {
+        let pair = pair.clone();
+        let (h, frame) = drawn(mode, move |ui, theme, on| card::pair(ui, theme, &pair, on));
+        let lines = ["v.out", "measured", "expected", "difference", "limit"].map(|t| at(&h, t).center().y);
+        assert!(lines.is_sorted_by(|a, b| a < b), "{mode:?}: {lines:?}");
+        let key = at(&h, "outside");
+        assert_eq!(key.center().y.round(), at(&h, "v.out").center().y.round(), "the outcome on the title's line");
+        assert!(
+            key.left() > at(&h, "v.out").right() && key.right() <= frame.right(),
+            "{mode:?}: at the right, inside"
+        );
+        assert!(at(&h, "measured").left() > at(&h, "difference").left() + 4.0, "after its lane's swatch");
+        // two decimals each, in mono: the marks align where the right ends do
+        let ends = ["4.71", "5.00", "\u{2212}0.29", "\u{b1}0.20"].map(|t| at(&h, t).right());
+        assert!(ends.iter().all(|x| (x - ends[0]).abs() < 1.0), "{mode:?}: {ends:?}");
     }
 }
 

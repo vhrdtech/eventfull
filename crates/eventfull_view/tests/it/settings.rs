@@ -131,7 +131,7 @@ fn a_run_of_every_producer(path: &Path) -> Vec<Made> {
         Made {
             krate: "eventfull_spectrogram",
             run: spectrogram_run,
-            rows: &[("fft", "256"), ("window", "Hann"), ("span.end.0", "4096000")],
+            rows: &[("fft", "256"), ("window", "Hann"), ("span.end.0", "4\u{2009}096\u{2009}000")],
             doc: ("step", "Input samples a time step of the result moves on."),
         },
         Made {

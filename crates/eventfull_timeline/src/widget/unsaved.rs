@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use egui::{Button, CursorIcon, Popup, PopupCloseBehavior, Rect, Sense, Ui, WidgetInfo, WidgetType};
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{LaneTrack, Store};
+use ve_theme::Tip;
 
 /// The unsaved mark's tooltip, and the label it gives assistive tools.
 pub const UNSAVED_TIP: &str = "not saved: kept in RAM, lost on close";
@@ -88,7 +89,8 @@ impl Marks {
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            let resp = resp.on_hover_text(format!("{UNSAVED_TIP}\nA click saves or discards it."));
+            let tip = Tip::new("Unsaved").text(format!("{UNSAVED_TIP}. A click saves or discards it."));
+            let resp = tip.show(resp);
             let picked = Popup::from_toggle_button_response(&resp)
                 .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| actions(ui, m.run));

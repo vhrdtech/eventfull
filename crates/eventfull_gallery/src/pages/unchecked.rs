@@ -9,7 +9,8 @@ use eventfull_timeline::card::{self, ItemsCard};
 use eventfull_timeline::cut;
 use eventfull_timeline::events;
 use eventfull_timeline::surface::Body;
-use eventfull_view::decode::Tooltip;
+use eventfull_view::card::GroupCard;
+use eventfull_view::decode::{Decoders, Group, LaneDecoder, Tooltip};
 use eventfull_view::events::{CountScale, EventLane, EventLaneInput, Glyph, GroupGlyph, Mark};
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::{ViewState, Window};
@@ -141,12 +142,13 @@ impl UncheckedPage {
         Self { panels, ruler_style: RulerStyle::Compact, head: HeadFit::new() }
     }
 
-    /// Each panel's widest group's card, side by side: its count, how far it was read, its first items. The items are
+    /// Each panel's widest group's card, side by side: its count, its rate and gaps, how far it was read. The items are
     /// read from the run whose times were read already, the same bursts, so no card read checks a chunk of the other.
     fn cards(&self, ui: &mut Ui, g: &Globals) {
         let Ok(panels) = &self.panels else { return };
         let theme = &g.theme;
         let tooltip = Tooltip::default();
+        let bytes = Decoders::default().for_type(None);
         let Some(read) = panels.last().and_then(|p| p.run.reads().ok()) else {
             return;
         };
@@ -155,6 +157,9 @@ impl UncheckedPage {
                 let Some(m) = p.widest() else { continue };
                 let listed = m.ordinals.start..m.ordinals.end.min(m.ordinals.start + CARD_ITEMS);
                 let items: Vec<_> = read.iter_times(listed).filter_map(Result::ok).collect();
+                let mut held = Group::default();
+                LaneDecoder::new(&bytes, &read).group(&m.ordinals, &mut held);
+                let group = GroupCard::of(&held, p.view.clock());
                 ui.vertical(|ui| {
                     ui.label(RichText::new(p.caption).font(theme.ui_font()).color(theme.colors.ink3));
                     let input = ItemsCard {
@@ -162,7 +167,8 @@ impl UncheckedPage {
                         cursor: None,
                         point: None,
                         count: m.count,
-                        before: 0,
+                        group: Some(&group),
+                        near: m.ordinals.start,
                         items: &items,
                         shown: &[],
                         tooltip: &tooltip,

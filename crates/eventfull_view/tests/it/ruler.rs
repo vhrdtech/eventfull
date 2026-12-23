@@ -5,9 +5,9 @@ use std::cell::Cell;
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, FloatSecs, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::ruler::{
-    self, APPROX, DateStyle, Grid, Instant, LABEL_FADE_PX, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference,
-    RulerInput, RulerLabel, RulerLayout, RulerSize, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil,
-    label_alpha, ladder, levels, nests, tick_len,
+    self, APPROX, DateStyle, Grid, Instant, LABEL_FADE_PX, LabelFit, LandmarkKind, MINUS, OffsetReference, Pointed, RULER_LEN_PX_MAX,
+    Reference, RulerInput, RulerLabel, RulerLayout, RulerSize, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE,
+    days_from_civil, label_alpha, ladder, levels, nests, tick_len,
 };
 use eventfull_view::{
     FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_STRETCH_MAX, FoldOptions, IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, ViewState, Viewport,
@@ -1747,4 +1747,134 @@ fn wall_digits_past_the_point_name_their_unit() {
             assert!(l.prefix_full.ends_with(&first.text), "{:?} ends in {:?}", l.prefix_full, first.text);
         }
     }
+}
+
+/// The ruler over `a` in `style` with the cursor and the pointer put on it.
+fn pointed_at(a: &TimeAxis, c: &Clock, (style, o): (RulerStyle, Orientation), (cursor, along): (Option<Tick>, f64)) -> RulerLayout {
+    let mut l = ruler::layout(a, &input(c, style, cursor, None, &[]), &fit(o));
+    let p = Pointed {
+        along,
+        clock: c,
+        cursor,
+        date: DateStyle::Iso,
+        wall_zero: None,
+        second: None,
+    };
+    l.point_at(a, &p, &fit(o));
+    l
+}
+
+/// The pointer's time reads back to its point, with digits that tell it from the next point's (TL-350).
+#[test]
+fn the_pointer_s_time_has_the_digits_the_zoom_tells_apart() {
+    let c = clock(ClockOrigin::RunStart, 1_000_000_000, 1);
+    for (span_s, digits) in [(1.0, 3), (0.05, 5)] {
+        let a = axis_on(&c, 84_000_000_000, span_s, 1000.0);
+        for style in RulerStyle::ALL {
+            for along in [120.0, 500.4, 880.0] {
+                let at = |along| {
+                    let l = pointed_at(&a, &c, (style, Orientation::Horizontal), (None, along));
+                    l.pointer.expect("the pointer's tag").text
+                };
+                let text = at(along);
+                assert!(!text.contains(APPROX), "{text}");
+                let decimals = text.split_once('.').map_or(0, |(_, d)| d.chars().filter(char::is_ascii_digit).count());
+                assert_eq!(decimals, digits, "{text} over {span_s} s");
+                let read = a.along_at(a.offset_of_instant(parse_wall(&text, a.grid(), false))).expect("on the axis");
+                assert!((read - along).abs() <= 1.0, "{text} reads {read}, the pointer is at {along}");
+                assert_ne!(text, at(along + 1.0), "the next point's time");
+            }
+        }
+    }
+}
+
+/// No label the pointer's time covers is left under it, and those off it stay (TL-350).
+#[test]
+fn no_label_lies_under_the_pointer_s_time() {
+    let c = clock(ClockOrigin::RunStart, 1_000_000_000, 1);
+    let a = axis_on(&c, 84_000_000_000, 1.0, 1000.0);
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        for style in RulerStyle::ALL {
+            let before = ruler::layout(&a, &input(&c, style, None, None, &[]), &fit(o));
+            let label = walls(&before)
+                .into_iter()
+                .min_by(|x, y| (x.along - 500.0).abs().total_cmp(&(y.along - 500.0).abs()));
+            let along = label.expect("a wall label").along;
+            let l = pointed_at(&a, &c, (style, o), (None, along));
+            let tag = l.pointer.as_ref().expect("the pointer's tag");
+            assert!(tag.along0 < along && along < tag.along1, "{tag:?} over the pointer");
+            let beside = |x: &RulerLabel| {
+                let half = fit(o).size(&x.text, x.bold) / 2.0;
+                x.along + half <= tag.along0 || x.along - half >= tag.along1
+            };
+            let left: Vec<_> = l.labels.iter().filter(|x| o == Orientation::Vertical || x.scale == Scale::Wall).collect();
+            assert!(left.iter().all(|x| beside(x)), "{style:?} {o:?}: {left:?} under {tag:?}");
+            assert!(!left.is_empty() && l.labels.len() < before.labels.len(), "{style:?} {o:?}: the others stay");
+        }
+    }
+}
+
+/// The distance from the cursor stands beside the pointer's time with its sign while the cursor is in view, and the tag
+/// keeps off the cursor's flag and on the ruler (TL-350).
+#[test]
+fn the_pointer_s_time_says_how_far_the_cursor_is() {
+    let c = clock(ClockOrigin::RunStart, 1_000_000_000, 1);
+    let centre = 84_000_000_000;
+    // the cursor at 550 points, a millisecond a point
+    let a = axis_on(&c, centre, 1.0, 1000.0);
+    let at = |cursor, along| pointed_at(&a, &c, (RulerStyle::Instrument, Orientation::Horizontal), (Some(Tick(cursor)), along));
+    let beside = |cursor, along| at(cursor, along).pointer.expect("the pointer's tag").beside.map(|b| said(&b));
+    let after = beside(centre, 700.0).expect("the cursor in view");
+    assert!(after.trim_start().starts_with('+') && after.contains("150"), "{after}");
+    let before = beside(centre, 400.0).expect("the cursor in view");
+    assert!(before.trim_start().starts_with(MINUS) && before.contains("150"), "{before}");
+    assert_eq!(beside(centre + 10_000_000_000, 700.0), None, "the cursor out of view");
+
+    let l = at(centre, 560.0);
+    let (tag, flag) = (l.pointer.expect("the pointer's tag"), l.cursor.expect("the cursor's flag"));
+    let half = fit(Orientation::Horizontal).size(&flag.text, true) / 2.0;
+    assert!(tag.along0 >= flag.along + half || tag.along1 <= flag.along - half, "{tag:?} beside {flag:?}");
+    for along in [2.0, 998.0] {
+        let tag = at(centre, along).pointer.expect("the pointer's tag");
+        assert!(tag.along0 >= 0.0 && tag.along1 <= 1000.0, "{tag:?} on the ruler");
+    }
+}
+
+/// On a clock with a calendar the pointer's time leaves out the date the head shows.
+#[test]
+fn the_pointer_s_time_leaves_the_date_to_the_head() {
+    let l = pointed_at(&axis(0, 1.0, 1000.0), &utc(), (RulerStyle::Instrument, Orientation::Horizontal), (None, 700.0));
+    assert!(l.prefix.contains("2026-11-18"), "{:?}", l.prefix);
+    let text = l.pointer.expect("the pointer's tag").text;
+    assert!(text.starts_with("12:03:14."), "{text}");
+}
+
+/// Over lanes on a clock of their own the time on it stands under the first with the clock's name, and no offset lies
+/// under it (TL-350).
+#[test]
+fn a_second_clock_s_time_stands_under_the_pointer_s() {
+    let c = clock(ClockOrigin::RunStart, 1_000_000_000, 1);
+    let a = axis_on(&c, 84_000_000_000, 0.05, 1000.0);
+    let rate = Rate::new(Magnitude::ratio(1_000_000, 1));
+    let device = Clock::with_tick_resolution(ClockKey(2), ClockOrigin::Boot, rate, "device".to_owned()).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(2), Tick(81_224_800)), FloatSecs::of(-0.0275), FloatSecs::of(0.05)).expect("valid");
+    let own = TimeAxis::new(&device, w, Viewport::new(1000.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("on the clock");
+    let f = fit(Orientation::Horizontal);
+    let mut l = ruler::layout(&a, &plain(&c), &f);
+    let p = Pointed {
+        along: 550.0,
+        clock: &c,
+        cursor: None,
+        date: DateStyle::Iso,
+        wall_zero: None,
+        second: Some((&device, &own)),
+    };
+    l.point_at(&a, &p, &f);
+    let tag = l.pointer.as_ref().and_then(|t| t.second.as_ref()).expect("the second clock's time");
+    assert_eq!(said(&tag.text), "device 81.22480 s");
+    let under = l.labels.iter().filter(|x| x.scale == Scale::Offset).find(|x| {
+        let half = f.size(&x.text, x.bold) / 2.0;
+        x.along + half > tag.along0 && x.along - half < tag.along1
+    });
+    assert_eq!(under, None, "no offset under {tag:?}");
 }

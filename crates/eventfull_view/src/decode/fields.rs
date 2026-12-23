@@ -9,6 +9,8 @@ use std::fmt::{self, Display as _, Write as _};
 use std::sync::Arc;
 
 use eventfull_field::{StoredAt, StreamItem};
+use exact_units::Prefix;
+use exact_units::format::{Decimals, Field, Held, Value as Exact};
 use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned, enum_set};
 
 use super::ItemType;
@@ -19,7 +21,7 @@ use super::number::NumberField;
 use super::packet::Packet;
 use super::resolution::{Peers, Resolution, Written};
 use super::tooltip::Tooltip;
-use crate::series::DisplayUnit;
+use crate::series::{DisplayUnit, UnitTree};
 use crate::texts::Texts;
 use crate::time_text::long_time;
 
@@ -728,8 +730,11 @@ impl fmt::Display for Braced<'_> {
     }
 }
 
-/// A number: integers exact, floats to `digits` significant digits as [super::float] writes them: "0.561", "1",
-/// "561e−9".
+/// An integer: every digit, no prefix.
+const WHOLE: Field = Field::still(Decimals::Places(0)).prefix(Prefix::Unit);
+
+/// A number: integers exact, a thin space between thousands ("1 200"); floats to `digits` significant digits as
+/// [super::float] writes them: "0.561", "1", "561e−9".
 struct Number {
     int: Option<i128>,
     float: f64,
@@ -738,8 +743,14 @@ struct Number {
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut whole = |x: Exact| write!(f, "{}", WHOLE.show(&mut Held::new(), Some(x), &UnitTree::None).number());
         match self.int {
-            Some(i) => write!(f, "{i}"),
+            Some(i) => match (i64::try_from(i), u64::try_from(i)) {
+                (Ok(i), _) => whole(i.into()),
+                (_, Ok(i)) => whole(i.into()),
+                // more digits than an exact number has
+                _ => write!(f, "{i}"),
+            },
             None => write!(f, "{}", super::float(self.float, self.digits)),
         }
     }

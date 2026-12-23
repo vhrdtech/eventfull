@@ -209,6 +209,12 @@ commands! {
     PreviousError => "nav.previous_error", "Previous error", "Selects the previous item with an error before the cursor and brings it into view.", Some("Shift+E");
     /// Clears the selection.
     ClearSelection => "select.clear", "Clear selection", "Clears the selected items and range.", WIDGET;
+    /// Pins the card under the pointer, else the selected item's (TL-352).
+    PinCard => "card.pin", "Pin card", "Keeps the card under the pointer open, or the selected item's when none is under it.", WIDGET;
+    /// Closes the card pinned last (TL-352).
+    CloseCard => "card.close", "Close pinned card", "Closes the card pinned last.", None;
+    /// Brings the item of the card pinned last into view (TL-352).
+    GoToCard => "card.go_to", "Go to pinned card's item", "Brings the item of the card pinned last into view, the cursor at its start.", None;
     /// Pins every lane whose readable path, joined by `.`, contains the pattern; an empty pattern is refused.
     PinLanesMatching(Text: String, "pattern") => "lanes.pin_matching", "Pin lanes matching", "Keeps lanes whose path contains the pattern at the start of their lane group.", None;
     /// Unpins every lane.
@@ -297,6 +303,20 @@ pub trait CommandEnv {
     /// The tracks the view shows.
     fn tracks(&self) -> &[TrackInfo];
 }
+
+/// What a command asks of a view's cards, which its timeline does in its next frame (TL-352).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardAct {
+    /// Pins the card under the pointer, else the selected item's.
+    Pin,
+    /// Closes the card pinned last.
+    CloseLast,
+    /// Brings the item of the card pinned last into view.
+    GoToLast,
+}
+
+/// Card commands kept for a timeline that shows no frame meanwhile; the oldest go first.
+pub const CARD_ACTS_MAX: usize = 16;
 
 /// Why a command did nothing.
 #[derive(Debug, Clone, PartialEq)]
@@ -450,6 +470,9 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::NextError => step(view, Direction::Forward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,
         Command::PreviousError => step(view, Direction::Backward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,
         Command::ClearSelection => view.select(Selection::default()),
+        Command::PinCard => view.ask_card(CardAct::Pin),
+        Command::CloseCard => view.ask_card(CardAct::CloseLast),
+        Command::GoToCard => view.ask_card(CardAct::GoToLast),
         Command::PinLanesMatching(pattern) => {
             if pattern.is_empty() {
                 return Err(CommandError::EmptyPattern);

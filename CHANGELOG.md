@@ -48,6 +48,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Overview section: the info window's picture, numbers and lines; a line opens its section (TL-345).
 - The inspector's Storage section: a track's file, chunks along time and compression; a click moves the cursor (TL-349).
 - `amount::sample_rate`, `group_digits`, `type_tree::no_resolve` and `heatmap::round_step` in `eventfull_view` are public (TL-345, TL-349).
+- `inspect::words::plain_words`: a doc comment without its marks; the inspector's Type and Made from show docs so (TL-344).
+- `Decoder::severity` and `level`: how bad and how strong an item is; `LaneDecoder::group` counts a group by them (TL-55).
+- `card::GroupCard`: what a dense group's card says of its kinds, gaps or levels (TL-55).
+- `amount::item_rate`: how often items come, in hertz (TL-55).
+- `card::PairCard`: a value against the expected one, two runs compared, an item and its answer (TL-55).
+- `Timeline::set_pair_card` shows a host's card in place of an item's or a lane's own (TL-55).
+- Heads, groups, the cursor, playhead, selection, markers and project's ends have the lanes' card (TL-55).
+- `Timeline::thing_popup` says where the card over a head, group or marker lies (TL-55).
+- The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
+- P pins the card under the pointer with every field; a line leads to its item (TL-352).
+- Cards over series, bits, heat maps and histograms: value, time, distances, and the spread of samples zoomed out (TL-350).
+- The ruler shows the pointer's time, its distance from the cursor and the time on a second clock (TL-350).
+- The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
+- P pins the card under the pointer with every field, a line to its item, plain-text Copy (TL-352).
 
 ### Changed
 
@@ -86,6 +100,24 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run carries API bundles longer than 65,535 bytes; `eventfull_core`'s own may grow past that too (CORE-63).
 - **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
 - **Breaking:** `eventfull_view::sheet`, `card::sheet` and `Timeline::sheet` are gone; `Timeline::overview` takes their place (TL-328).
+- Table columns write their numbers in one prefix, aligned on the decimal mark; decoded integers group their thousands (AX-1).
+- The width button and the selection's chip keep their width while a zoom or a count changes them (TL-139).
+- Transport and bottom bar cards: name, key, what a click does now, or why it is off (TL-237).
+- Breaking: `card::Mark` has a variant `Lane`, a swatch in a lane's colour (TL-55).
+- A dense group's card counts its items by kind and names the nearest one, not the first items (TL-55).
+- **Breaking:** `card::ItemsCard` has `group` and `near` in place of `before` (TL-55).
+- A click on a stale lane's light computes it again; the button in its tooltip is gone (TL-338).
+- **Breaking:** `HeadFacts` has `title`, `rows` of `HeadFact` and `note` in place of `hover` (TL-319).
+- **Breaking:** `card::summary` is gone (TL-55).
+- **Breaking:** `card::values` is gone, `card::lane::lane` draws a `LaneCard`; `RulerLayout` has a field `pointer` (TL-350).
+- A lane's head says "no events" only for a track that holds none, not at a cursor between events (TL-337).
+- **Breaking:** `HeadChip` has a field `keeps_room`: the chips hold still where the cursor finds no event (TL-337).
+- **Breaking:** `Stale` has a variant `Grew`: the input took more items after the result ended (CORE-104).
+- **Breaking:** `StoreNote` has a variant `ReadUpTo`: how much of an input a result read (CORE-104).
+- **Breaking:** `RunOptions` and `RunSnapshot` have a field `kept_back`: a run being written stays off the timeline until put (CORE-111).
+- Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
+- The XY view's Phosphor, persistence and Fit are one segmented control; a switch that is on is not blue (TL-329).
+- `EventsProducer::track` replaces the producers' own `track`: a rate's and a histogram's is a `TrackId`, no `Option` (AX-33).
 
 ### Fixed
 
@@ -115,6 +147,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_spread::Detail`: the same along time, lengths and pauses of items, the largest sample, a grid along its axes (AX-37).
 - A producer's field reads a bool as 0 or 1, and an optional number where the item holds one (AX-37).
 - `ChainReader::fold_layout_with` gives each span as it is counted; `GridIndex::cell_chunks` lists a grid's chunks by tile (CORE-217).
+- A histogram's axis writes its ticks with the same decimals, and counts have their thousands apart (TL-350).
+- A result is no longer stale because its input is still open or closed later with nothing more (CORE-104).
+- A result over a capture still being recorded no longer says its input is no longer shown (CORE-104).
+- A rate and a histogram add their track at begin, so results over them can follow at once (AX-23, AX-34).
+- A track's overview lasts to its items' latest end, also where an end chunk is damaged (TL-328).
+- A track's overview names damage in a grid, and damage that only its mean length finds (TL-328).
+- An overview's quiet level is no longer "0.000"; it names at most 12 inputs, readers or fields (TL-328).
+- An overview's wide numbers stay in their columns; its state, picture and storage bar have tooltips (TL-328).
 
 ## [0.130.0] - 2026-12-23
 

@@ -416,6 +416,7 @@ pub const WIDGET_KEYS: &[WidgetKey] = &[
     key("select.lasso", "Select with a lasso", LANE_KEYS, Some("Alt+3")),
     key("select.stroke", "Select with a free stroke", LANE_KEYS, Some("Alt+4")),
     key("select.clear", "Clear selection", LANE_KEYS, Some("Escape")),
+    key("card.pin", "Pin card", LANE_KEYS, Some("P")),
     key("comments.compose", "Comment", COMMENT_KEYS, Some("C")),
     key("nav.next_thread", "Next comment", COMMENT_KEYS, Some("Alt+N")),
     key("nav.previous_thread", "Previous comment", COMMENT_KEYS, Some("Alt+Shift+N")),

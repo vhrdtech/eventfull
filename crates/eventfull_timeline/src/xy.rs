@@ -32,11 +32,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Align, Align2, Color32, Layout, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Color32, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use eventfull_time::{Clock, Tick};
 use eventfull_view::xy::{
-    Beam, BeamInput, Bounds, Decay, GridInput, GridLayout, PERSISTENCE_CHOICES, Trace, TraceChange, TraceView, XyGrid, XyLook, XyPath,
-    XyStyle, XyTransform, XyTube, YAxis, persistence_text,
+    Beam, BeamInput, Bounds, Decay, GridInput, GridLayout, Trace, TraceChange, TraceView, XyGrid, XyLook, XyPath, XyStyle, XyTransform,
+    XyTube, YAxis,
 };
 use eventfull_view::{Shared, ViewContext, ViewLink};
 
@@ -55,9 +55,8 @@ pub const STEP_PX: f64 = 1.0;
 pub const POINTS_MAX: usize = 16_384;
 /// A trace at a kept step with fewer than this share of [POINTS_MAX] points starts again at [STEP_PX].
 const COARSE_SHARE: usize = 4;
-/// The Fit button's size and its distance from the view's corner.
-const FIT_SIZE_PX: [f32; 2] = [36.0, 20.0];
-const FIT_PAD_PX: f32 = 6.0;
+/// The distance of the controls and of the legend from the view's corners.
+const PAD_PX: f32 = 6.0;
 /// The pose's arrow: from its point to its tip, and half its base.
 const ARROW_PX: (f32, f32) = (11.0, 5.0);
 /// The radius of a pose without a heading, and of the skim's ring.
@@ -449,7 +448,7 @@ impl XyView {
         XyResponse { response, cursor_moved, hovered, look_changed }
     }
 
-    /// The handle, the buttons and the menus over the view: the handle in the `screen`'s colours, the rest in the app's
+    /// The handle and the row of controls over the view: the handle in the `screen`'s colours, the row in the app's
     /// `theme`. The look when a person changed it.
     fn show_controls(
         &mut self,
@@ -459,16 +458,18 @@ impl XyView {
         frame: &XyFrame,
         can_glow: bool,
     ) -> Option<XyLook> {
-        let rect = frame.rect;
         let levelled = self.level_handle(ui, painter, screen, frame);
-        let fit = self.fit_button(ui, theme, rect);
-        let switched = self.look_controls(ui, theme, Rect::from_min_max(rect.min, fit.left_bottom()), can_glow);
-        let chosen = controls::show(ui, theme, rect, self.look, can_glow);
-        if let Some(look) = chosen {
-            self.look = look;
+        let now = controls::Now { look: self.look, can_glow, has_path: self.bounds().is_some() };
+        let (look, fit) = controls::show(ui, theme, frame.rect, now);
+        let chosen = look != self.look;
+        self.look = look;
+        if fit {
+            self.transform = None;
+        }
+        if fit || chosen {
             ui.ctx().request_repaint();
         }
-        (levelled || switched.is_some() || chosen.is_some()).then_some(self.look)
+        (levelled || chosen).then_some(self.look)
     }
 
     /// Lays out the look's grid for `frame`; a constellation without a level of its own takes the path's.
@@ -718,7 +719,7 @@ impl XyView {
         let font = theme.caption_font();
         let current = if self.beam.is_some() { c.beam } else { c.ink2 };
         let lift = if self.grid.labels_below { LEGEND_LIFT_PX } else { 0.0 };
-        let mut at = rect.left_bottom() + vec2(FIT_PAD_PX, -FIT_PAD_PX - lift);
+        let mut at = rect.left_bottom() + vec2(PAD_PX, -PAD_PX - lift);
         let rows = self
             .ghosts
             .iter()
@@ -730,64 +731,6 @@ impl XyView {
             painter.line_segment([pos2(at.x, r.center().y), pos2(at.x + 10.0, r.center().y)], Stroke::new(2.0, color));
             at.y = r.top() - 2.0;
         }
-    }
-
-    /// The Fit button at the upper right; disabled, saying why, while no path is shown. Its place.
-    fn fit_button(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect) -> Rect {
-        let at = Rect::from_min_size(
-            pos2(rect.right() - FIT_PAD_PX - FIT_SIZE_PX[0], rect.top() + FIT_PAD_PX),
-            vec2(FIT_SIZE_PX[0], FIT_SIZE_PX[1]),
-        );
-        let can = self.bounds().is_some();
-        let mut child = ui.new_child(UiBuilder::new().max_rect(at));
-        let button = egui::Button::new(egui::RichText::new("Fit").font(theme.ui_font())).min_size(at.size());
-        let r = child
-            .add_enabled(can, button)
-            .on_hover_text("Fit the paths in the view (double-click off the path)")
-            .on_disabled_hover_text("No path to fit: the view shows no samples");
-        if r.clicked() {
-            self.transform = None;
-            ui.ctx().request_repaint();
-        }
-        at
-    }
-
-    /// The Phosphor switch and its persistence at the right end of `rect`; the look a person chose. Without a GPU to
-    /// draw the light, and the persistence while the path draws as lines, they are disabled, saying why.
-    fn look_controls(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, can_glow: bool) -> Option<XyLook> {
-        let before = self.look;
-        let on = self.look.style.known() == XyStyle::Phosphor;
-        let place = Rect::from_min_max(pos2(rect.left(), rect.bottom() - FIT_SIZE_PX[1]), rect.max - vec2(FIT_PAD_PX, 0.0));
-        let mut child = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::right_to_left(Align::Center)));
-        child.spacing_mut().item_spacing.x = FIT_PAD_PX;
-        let text = |s: String| egui::RichText::new(s).font(theme.ui_font());
-        child.add_enabled_ui(can_glow && on, |ui| {
-            let button = egui::Button::new(text(persistence_text(self.look.persistence))).min_size(vec2(0.0, FIT_SIZE_PX[1]));
-            let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-                for p in PERSISTENCE_CHOICES {
-                    if ui.selectable_label(p == self.look.persistence, text(persistence_text(p))).clicked() {
-                        self.look.persistence = p;
-                        ui.close();
-                    }
-                }
-            });
-            r.on_hover_text("How long the phosphor glows: the time in which its light falls to a tenth")
-                .on_disabled_hover_text("How long the phosphor glows: switch Phosphor on to set it");
-        });
-        let switch = egui::Button::selectable(on, text("Phosphor".to_owned()))
-            .frame_when_inactive(true)
-            .min_size(vec2(0.0, FIT_SIZE_PX[1]));
-        let r = child
-            .add_enabled(can_glow, switch)
-            .on_hover_text("Draw the path as a CRT does: bright where it is slow or crosses itself, faint where it is fast")
-            .on_disabled_hover_text("Phosphor is drawn on the GPU: it needs the app to run on eframe's wgpu renderer");
-        if r.clicked() {
-            self.look.style = if on { XyStyle::Lines } else { XyStyle::Phosphor };
-        }
-        (self.look != before).then(|| {
-            ui.ctx().request_repaint();
-            self.look
-        })
     }
 }
 

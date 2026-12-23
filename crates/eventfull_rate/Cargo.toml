@@ -34,6 +34,8 @@ ww_api = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+# a producer over the rate, begun before the rate has a sample
+eventfull_bursts = { workspace = true }
 tempfile = { workspace = true }
 ww_snapshots = { workspace = true }
 

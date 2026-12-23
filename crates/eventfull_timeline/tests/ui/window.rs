@@ -735,6 +735,33 @@ fn the_width_button_lists_standard_widths_and_zooms_about_the_cursor() {
     );
 }
 
+/// TL-139: the width button, the tools and the chip beside it keep their place while the window zooms through every
+/// unit, and the chip its width while its count grows.
+#[test]
+fn a_zoom_moves_no_control_of_the_bar() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let range = TickSpan::new(Tick(0), Tick(1_000_000_000)).expect("a span");
+    h.state_mut().view.select(eventfull_view::Selection::range_only(range));
+    let mut first = None;
+    for span in [4.0, 0.9, 0.0112, 1.1e-3, 9.99e-4, 1.2e-5, 2e-6, 95.0, 4000.0] {
+        let clock = h.state().view.clock().key();
+        let window = Window::new(AxisAnchor::new(clock, Tick(0)), FloatSecs::of(0.0), FloatSecs::of(span)).expect("a window");
+        h.state_mut().view.set_window(window).expect("the view shows it");
+        h.run_steps(2);
+        let tool = format!(
+            "{} {}",
+            eventfull_timeline::window::tools::TOOL_LABEL,
+            eventfull_view::shape::SelectTool::Range.title()
+        );
+        let at = [
+            h.get_by_label_contains(eventfull_timeline::window::WIDTH_LABEL).rect(),
+            h.get_by_label(&tool).rect(),
+            h.get_by_label_contains("selected: ").rect(),
+        ];
+        assert_eq!(*first.get_or_insert(at), at, "a window {span} s wide");
+    }
+}
+
 /// The window as a jump of `jump` leaves it at once, with no glide.
 fn at_once(view: &ViewState, jump: impl FnOnce(&mut ViewState)) -> Window {
     let mut v = view.clone();
@@ -824,7 +851,7 @@ fn a_width_the_view_does_not_show_is_listed_disabled_with_the_reason() {
         h.step();
     }
     assert!(
-        h.query_by_label_contains("Shorter than this view's shortest width, 1 ms").is_some(),
+        h.query_by_label_contains("Off: shorter than this view's shortest width, 1 ms").is_some(),
         "its tooltip says why"
     );
 }

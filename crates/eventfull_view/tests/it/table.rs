@@ -178,8 +178,69 @@ fn a_built_table_keeps_mixed_cells_missing_ones_last() {
     let t = b.finish();
     let len = t.field("len").expect("len");
     assert!(t.numeric(len), "missing cells do not make a column text");
-    assert_eq!(texts(&t, len), ["3", "", "-1", "3"]);
+    assert_eq!(texts(&t, len), ["\u{2007}3", "", "\u{2212}1", "\u{2007}3"], "as wide as each other, a real minus");
     assert_eq!(ordinals(&t, up(len)), [2, 0, 3, 1]);
     assert_eq!(ordinals(&t, down(len)), [0, 3, 2, 1], "missing last down too, ties in time order");
     assert_eq!(ordinals(&t, up(t.field("op").expect("op"))), [3, 0, 2, 1]);
+}
+
+/// A table of one field, `value`: a number of `unit` a row.
+fn numbers(unit: &str, values: &[f64]) -> EventTable {
+    let clock = ns_clock().expect("a clock");
+    let mut b = EventTableBuilder::new(RunId { record: [1; 16], nonce: 0 }, TrackId(2), "readings", clock);
+    let mut c = Cells::default();
+    for (k, &x) in (0u64..).zip(values) {
+        c.clear();
+        c.number("value", x, unit);
+        let at = Tick(i64::try_from(k).expect("small") * MS);
+        assert!(b.push(k, (at, at), &c), "room for the row");
+    }
+    b.finish()
+}
+
+/// The cells of [numbers]' field.
+fn number_texts(unit: &str, values: &[f64]) -> Vec<String> {
+    let t = numbers(unit, values);
+    texts(&t, t.field("value").expect("the field"))
+}
+
+/// AX-1: 4 mA and -200 uA stand in one column in one prefix, the decimal marks under each other.
+#[test]
+fn the_numbers_of_a_column_share_a_prefix_and_align_on_the_decimal_mark() {
+    let cells = number_texts("A", &[0.004, -0.0002, 0.0125]);
+    assert_eq!(cells, ["\u{2007}\u{2007}4\u{2008}\u{2007} mA", "\u{2007}\u{2212}0.2 mA", "\u{2007}12.5 mA"]);
+    let long = number_texts("s", &[1500.0, 2.0]);
+    assert_eq!(long, ["1\u{2009}500 s", "\u{2007}\u{2009}\u{2007}\u{2007}2 s"], "seconds have no kilo");
+}
+
+/// AX-1: a cell says that it was rounded, and an `f32`'s own digits are not a rounding.
+#[test]
+fn a_rounded_cell_says_so() {
+    assert_eq!(number_texts("V", &[1.234_567]), ["~1.235 V"], "more digits than the table shows");
+    assert_eq!(number_texts("V", &[f64::from(0.9_f32)]), ["900 mV"], "exact as the f32 it was");
+}
+
+/// AX-1: numbers too far apart for one prefix keep their own, so that a small one is not a row of zeros.
+#[test]
+fn a_column_over_many_decades_gives_each_number_its_prefix() {
+    let cells = number_texts("Hz", &[5e-3, 2e6]);
+    let cells: Vec<_> = cells.iter().map(|c| c.trim()).collect();
+    assert_eq!(cells, ["5 mHz", "2 MHz"]);
+}
+
+/// AX-1: the integers of a column have thin spaces between thousands and one width.
+#[test]
+fn integers_group_their_thousands() {
+    let clock = ns_clock().expect("a clock");
+    let mut b = EventTableBuilder::new(RunId { record: [1; 16], nonce: 0 }, TrackId(2), "packets", clock);
+    let mut c = Cells::default();
+    for (k, bytes) in (0u64..).zip([1_234_567, 64]) {
+        c.clear();
+        c.int("bytes", bytes);
+        assert!(b.push(k, (Tick(0), Tick(0)), &c), "room for the row");
+    }
+    let t = b.finish();
+    let cells = texts(&t, t.field("bytes").expect("the field"));
+    assert_eq!(cells.first().map(String::as_str), Some("1\u{2009}234\u{2009}567"));
+    assert_eq!(cells.iter().map(|c| c.chars().count()).collect::<Vec<_>>(), [9, 9], "one width");
 }

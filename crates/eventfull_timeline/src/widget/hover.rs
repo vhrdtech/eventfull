@@ -22,11 +22,12 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::Orientation;
 use eventfull_view::arrange::Area;
-use eventfull_view::card::CardClock;
+use eventfull_view::card::{CardClock, GroupCard, PairCard, PairTime};
 use eventfull_view::card_place::{CardAsk, Held, Near, place};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
+use eventfull_view::lane_card::LaneCard;
 use eventfull_view::no_data::NoDataCard;
 
 use egui::{Align, Align2, Id, Order, Pos2, Rect, Vec2, pos2};
@@ -34,21 +35,24 @@ use egui::{Align, Align2, Id, Order, Pos2, Rect, Vec2, pos2};
 use crate::card::{self, ItemsCard};
 use crate::theme::Theme;
 use crate::widget::list::ItemsSubject;
+use crate::widget::pair::PairOver;
 
 /// What is under the pointer this frame.
-pub(crate) enum Under<'a, 'v> {
+pub(crate) enum Under<'a> {
     /// Nothing: a gap, an empty stretch of a lane, a lane without a card.
     Nothing,
     /// Something whose card the layout has not read yet: the card shows what it showed while it is up.
     Pending,
     /// The items of an event lane's mark, read, and which mark it is.
     Items(ItemsSubject, ItemsCard<'a>),
-    /// A series lane's values at the pointer: its track, the time there, then each channel's value.
-    Values(LaneTrack, &'a str, &'a mut dyn Iterator<Item = &'v str>),
+    /// What a lane of values holds at the pointer: its track and the card, its ticks on the scene's clock.
+    Lane(LaneTrack, &'a LaneCard),
     /// What a view lane's hit names (TL-202): the view's id, then the card's title and lines.
     View(&'a str, &'a crate::lane_view::ViewHit),
     /// A hole of a lane (TL-230).
     Hole(&'a HoleHit),
+    /// What the host holds the item or the values against.
+    Pair(&'a PairOver),
 }
 
 /// A hole under the pointer: what its card says, its ticks on its track's clock.
@@ -64,15 +68,16 @@ pub(crate) struct HoleHit {
     pub colour: Option<LaneColour>,
 }
 
-impl Under<'_, '_> {
+impl Under<'_> {
     /// What a card of it is about; None where there is none to read.
     fn subject(&self) -> Option<Subject> {
         match self {
             Self::Nothing | Self::Pending => None,
             Self::Items(mark, _) => Some(Subject::Items(*mark)),
-            Self::Values(track, ..) => Some(Subject::Values(*track)),
+            Self::Lane(track, _) => Some(Subject::Lane(*track)),
             Self::View(id, hit) => Some(Subject::View((*id).to_owned(), hit.title.clone())),
             Self::Hole(hit) => Some(Subject::Hole(hit.track, hit.card.title, hit.card.time)),
+            Self::Pair(p) => Some(Subject::Pair(p.lane, p.item)),
         }
     }
 }
@@ -100,11 +105,11 @@ pub(crate) struct Scene<'a> {
 }
 
 /// The input of a frame that decides on the card.
-struct Input {
-    now: FloatSecs,
-    pointer: Option<Pos2>,
+pub(super) struct Input {
+    pub(super) now: FloatSecs,
+    pub(super) pointer: Option<Pos2>,
     /// How long the pointer has not moved.
-    rested: FloatSecs,
+    pub(super) rested: FloatSecs,
     /// A button is down, or went up in this frame.
     pressed: bool,
     /// The wheel or a pinch turns.
@@ -114,7 +119,7 @@ struct Input {
 }
 
 impl Input {
-    fn read(ctx: &egui::Context) -> Self {
+    pub(super) fn read(ctx: &egui::Context) -> Self {
         ctx.input(|i| Self {
             now: FloatSecs::of(i.time),
             pointer: i.pointer.hover_pos(),
@@ -127,7 +132,7 @@ impl Input {
     }
 
     /// Whether a person put the card away: a press, the wheel, or a key in a frame whose view `moved`.
-    fn puts_away(&self, moved: bool) -> bool {
+    pub(super) fn puts_away(&self, moved: bool) -> bool {
         self.pressed || self.wheeled || (moved && self.key)
     }
 }
@@ -136,10 +141,13 @@ impl Input {
 #[derive(Debug, PartialEq, Eq)]
 enum Subject {
     Items(ItemsSubject),
-    Values(LaneTrack),
+    /// A lane of values, wherever the pointer is on it.
+    Lane(LaneTrack),
     View(String, String),
     /// A lane's hole: its title and its ticks.
     Hole(LaneTrack, &'static str, Option<TickSpan>),
+    /// An item of a lane, or the lane's values, held against another.
+    Pair(LaneTrack, Option<u64>),
 }
 
 /// The items of [ItemsCard], kept while the card is up.
@@ -147,7 +155,8 @@ enum Subject {
 struct Items {
     cursor: Option<Tick>,
     count: u64,
-    before: u64,
+    group: Option<GroupCard>,
+    near: u64,
     items: Vec<ItemTimes>,
     shown: Vec<Option<Tick>>,
     tooltip: Tooltip,
@@ -161,15 +170,13 @@ enum Content {
     #[default]
     Empty,
     Items(Items),
-    Values {
-        time: String,
-        values: Vec<String>,
-    },
+    Lane(Box<LaneCard>),
     View {
         title: String,
         lines: Vec<String>,
     },
     Hole(Box<HoleHit>),
+    Pair(Box<PairCard>),
 }
 
 /// The card under the pointer, kept between frames.
@@ -212,7 +219,7 @@ impl HoverPopup {
         &mut self,
         (area, card): (&egui::Response, Id),
         scene: Scene<'_>,
-        (lane, under): (Option<(Rect, Orientation)>, Under<'_, '_>),
+        (lane, under): (Option<(Rect, Orientation)>, Under<'_>),
     ) {
         let ctx = &area.ctx;
         let input = Input::read(ctx);
@@ -275,7 +282,7 @@ impl HoverPopup {
 
     /// Whether the card keeps its content under a pointer at rest, whatever is `under` it now, and for how long at most;
     /// zero for as long as nothing else changes.
-    fn held(&self, under: &Under<'_, '_>, (input, pointer): (&Input, Pos2), scene: Scene<'_>) -> Option<FloatSecs> {
+    fn held(&self, under: &Under<'_>, (input, pointer): (&Input, Pos2), scene: Scene<'_>) -> Option<FloatSecs> {
         let (at, _, stand) = self.taken.filter(|(_, from, _)| *from == pointer)?;
         let subject = under.subject();
         if subject.is_some() && subject == self.subject {
@@ -286,9 +293,17 @@ impl HoverPopup {
         (stand != scene.stand && self.item_in(scene.stand.visible?)).then_some(FloatSecs::of(0.0))
     }
 
-    /// Whether an item the card lists is in `visible`.
+    /// Whether the item or the group the card is about is in `visible`.
     fn item_in(&self, visible: TickSpan) -> bool {
+        if let Content::Pair(p) = &self.content
+            && let PairTime::Item(t) = p.time
+        {
+            return t.start() < visible.end() && t.end() >= visible.start();
+        }
         let Content::Items(it) = &self.content else { return false };
+        if let Some(span) = it.group.as_ref().and_then(|g| g.time) {
+            return span.start() < visible.end() && span.end() >= visible.start();
+        }
         let shown = it.shown.iter().copied().chain(core::iter::repeat(None));
         it.items.iter().zip(shown).any(|(i, at)| {
             let start = at.unwrap_or(Tick(i.start));
@@ -298,9 +313,9 @@ impl HoverPopup {
 
     /// Takes what is `under` the `pointer` as the content; false where there is nothing. What is not read yet leaves the
     /// content as it is.
-    fn take(&mut self, under: Under<'_, '_>, pointer: Pos2) -> bool {
+    fn take(&mut self, under: Under<'_>, pointer: Pos2) -> bool {
         let subject = under.subject();
-        let follows = matches!(under, Under::Values(..));
+        let follows = matches!(under, Under::Lane(..) | Under::Pair(PairOver { item: None, .. }));
         if let Some(subject) = subject
             && (self.take_subject(subject) || follows)
         {
@@ -310,7 +325,11 @@ impl HoverPopup {
             Under::Nothing => return false,
             Under::Pending => {}
             Under::Items(_, card) => self.take_items(&card),
-            Under::Values(_, time, values) => self.take_values(time, values),
+            Under::Lane(_, card) => {
+                if !matches!(&self.content, Content::Lane(kept) if **kept == *card) {
+                    self.content = Content::Lane(Box::new(card.clone()));
+                }
+            }
             Under::View(_, hit) => {
                 if !matches!(&self.content, Content::View { title, lines } if *title == hit.title && *lines == hit.lines) {
                     self.content = Content::View { title: hit.title.clone(), lines: hit.lines.clone() };
@@ -319,6 +338,11 @@ impl HoverPopup {
             Under::Hole(hit) => {
                 if !matches!(&self.content, Content::Hole(kept) if **kept == *hit) {
                     self.content = Content::Hole(Box::new(hit.clone()));
+                }
+            }
+            Under::Pair(p) => {
+                if !matches!(&self.content, Content::Pair(kept) if **kept == p.card) {
+                    self.content = Content::Pair(Box::new(p.card.clone()));
                 }
             }
         }
@@ -343,7 +367,8 @@ impl HoverPopup {
             self.content = Content::Items(Items {
                 cursor: None,
                 count: 0,
-                before: 0,
+                group: None,
+                near: 0,
                 items: Vec::new(),
                 shown: Vec::new(),
                 tooltip: Tooltip::default(),
@@ -352,7 +377,10 @@ impl HoverPopup {
             });
         }
         let Content::Items(it) = &mut self.content else { return };
-        (it.cursor, it.count, it.before) = (card.cursor, card.count, card.before);
+        (it.cursor, it.count, it.near) = (card.cursor, card.count, card.near);
+        if it.group.as_ref() != card.group {
+            it.group = card.group.cloned();
+        }
         it.items.clear();
         it.items.extend_from_slice(card.items);
         it.shown.clear();
@@ -361,30 +389,6 @@ impl HoverPopup {
             it.tooltip.clone_from(card.tooltip);
         }
         (it.checked, it.unread) = (card.checked, card.unread);
-    }
-
-    /// Takes the series values as the content, in the room the last ones left.
-    fn take_values(&mut self, at: &str, from: &mut dyn Iterator<Item = &str>) {
-        if !matches!(self.content, Content::Values { .. }) {
-            self.content = Content::Values { time: String::new(), values: Vec::new() };
-        }
-        let Content::Values { time, values } = &mut self.content else {
-            return;
-        };
-        time.clear();
-        time.push_str(at);
-        let mut n = 0;
-        for v in from {
-            match values.get_mut(n) {
-                Some(s) => {
-                    s.clear();
-                    s.push_str(v);
-                }
-                None => values.push(v.to_owned()),
-            }
-            n += 1;
-        }
-        values.truncate(n);
     }
 
     /// Takes the card down: the next one opens after the rest delay, at its own size.
@@ -441,17 +445,17 @@ impl HoverPopup {
 }
 
 /// `d` in seconds.
-fn secs(d: core::time::Duration) -> FloatSecs {
+pub(super) fn secs(d: core::time::Duration) -> FloatSecs {
     FloatSecs::of(d.as_secs_f64())
 }
 
 /// `r` as the view model's area.
-fn area_of(r: Rect) -> Area {
+pub(super) fn area_of(r: Rect) -> Area {
     Area::new(r.min.x, r.min.y, r.max.x, r.max.y)
 }
 
 /// The edge of the card that `held` holds, and where.
-fn edge(held: Held) -> (Align, f32) {
+pub(super) fn edge(held: Held) -> (Align, f32) {
     match held {
         Held::Start(at) => (Align::Min, at),
         Held::End(at) => (Align::Max, at),
@@ -460,7 +464,7 @@ fn edge(held: Held) -> (Align, f32) {
 
 /// Asks `ctx` to repaint after `wait`, under a second, in egui's f32 seconds.
 #[expect(clippy::cast_possible_truncation, reason = "a wait of under a second")]
-fn repaint_after(ctx: &egui::Context, wait: FloatSecs) {
+pub(super) fn repaint_after(ctx: &egui::Context, wait: FloatSecs) {
     ctx.request_repaint_after_secs(wait.get() as f32);
 }
 
@@ -474,7 +478,8 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
                 cursor: it.cursor,
                 point,
                 count: it.count,
-                before: it.before,
+                group: it.group.as_ref(),
+                near: it.near,
                 items: &it.items,
                 shown: &it.shown,
                 tooltip: &it.tooltip,
@@ -483,7 +488,7 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
             };
             card::items(ui, theme, &card);
         }
-        Content::Values { time, values } => card::values(ui, theme, time, values.iter().map(String::as_str)),
+        Content::Lane(card) => card::lane::lane(ui, theme, card, CardClock { clock, point }),
         Content::View { title, lines } => {
             let mut c = card::Card::new(ui, theme);
             c.title(title, eventfull_view::card::Mark::None, "");
@@ -496,5 +501,6 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
             let colour = hit.colour.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
             card::no_data(ui, theme, &hit.card, (on, colour));
         }
+        Content::Pair(p) => card::pair(ui, theme, p, CardClock { clock, point }),
     }
 }

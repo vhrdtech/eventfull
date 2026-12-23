@@ -51,6 +51,7 @@ fn check(ui: &egui::Ui, theme: &Theme, (width, o): (f32, Orientation)) {
     let chips = [HeadChip {
         name: "current",
         value: "6.2",
+        keeps_room: true,
         colour: Color32::RED,
         active: true,
         drawn: true,
