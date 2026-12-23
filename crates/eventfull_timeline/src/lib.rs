@@ -32,7 +32,16 @@ pub mod surface;
 mod tape;
 pub mod theme;
 pub mod unrecorded;
+mod wake;
 pub mod widget;
 pub mod window;
 pub mod xy;
 mod zero;
+
+/// What a host draws goes to a window on another thread (TL-362).
+const _: () = {
+    const fn sendable<T: Send>() {}
+    sendable::<widget::Timeline>();
+    sendable::<xy::XyView>();
+    sendable::<histogram::HistogramView>();
+};

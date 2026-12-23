@@ -29,7 +29,7 @@ use crate::theme::Theme;
 
 /// A host's entries in the selection's menu (TL-207), above the built-in ones; empty: none. Called while the menu is
 /// open, with the selection.
-pub type SelectionActions = Box<dyn Fn(&Selection) -> Vec<LaneAction>>;
+pub type SelectionActions = Box<dyn Fn(&Selection) -> Vec<LaneAction> + Send>;
 
 /// What the selection's menu names its built-in entries, as a screen reader and a test read them: the menu is the
 /// selection's, so "it" is the selection.

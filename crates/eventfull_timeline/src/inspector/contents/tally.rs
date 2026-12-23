@@ -14,6 +14,7 @@ use crate::inspector::parts;
 use crate::inspector::read::{Reader, Reading};
 use crate::inspector::section::SectionCx;
 use crate::theme::Theme;
+use crate::wake::Waker;
 
 /// What of a track is counted, or a sentence why nothing is.
 type Counted = Result<Subject, String>;
@@ -30,6 +31,8 @@ pub(crate) struct Tally {
     /// Whether a section asked for the count in the frame being drawn, and in the last one drawn.
     pub(super) asked: bool,
     pub(super) shown: bool,
+    /// The window the count wakes.
+    waker: Waker,
 }
 
 /// Why there is no count.
@@ -58,6 +61,7 @@ impl Tally {
     /// The count of the track of `cx`, started where there is none of the run shown.
     pub(crate) fn count(&mut self, ctx: &Context, cx: &SectionCx<'_>) -> Result<&mut Count, Missing> {
         self.asked = true;
+        self.waker.aim(ctx);
         let described = match cx.described {
             Reading::Waiting => return Err(Missing::Waiting("Reading the definitions of the run.")),
             // the window's head says why
@@ -77,8 +81,16 @@ impl Tally {
             Reading::Waiting | Reading::Ready(_) => return Err(Missing::Waiting("Reading the definition of the track.")),
         };
         let held = self.count.take_if(|c| c.run() == cx.run && c.subject() == subject);
-        let count = held.unwrap_or_else(|| Count::start(cx.store, (cx.run, track), (subject.clone(), cx.known), wake(ctx)));
+        let count = held.unwrap_or_else(|| Count::start(cx.store, (cx.run, track), (subject.clone(), cx.known), wake(&self.waker)));
         Ok(self.count.insert(count))
+    }
+
+    /// Lets the count's next report be taken at once: the window is drawn in another egui context, whose time starts
+    /// elsewhere.
+    pub(crate) fn moved(&mut self) {
+        if let Some(count) = &mut self.count {
+            count.moved();
+        }
     }
 
     /// Lets go of the count, so the next frame starts one.
@@ -116,8 +128,8 @@ pub(super) fn subject_of(described: &Described, track: TrackId, known: &KnownTyp
     Subject::of(def, clock, &described.bundles, &|version| known.resolve(version))
 }
 
-/// Draws the window of `ctx` again.
-fn wake(ctx: &Context) -> Wake {
-    let (ctx, window) = (ctx.clone(), ctx.viewport_id());
-    Arc::new(move || ctx.request_repaint_of(window))
+/// Draws the window of `waker` again.
+fn wake(waker: &Waker) -> Wake {
+    let waker = waker.clone();
+    Arc::new(move || waker.wake())
 }

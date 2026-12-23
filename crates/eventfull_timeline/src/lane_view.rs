@@ -91,7 +91,9 @@ pub struct ViewCx<'a> {
 }
 
 /// A lane the host draws: one or more tracks projected into a view of its own (TL-202).
-pub trait LaneView {
+///
+/// It is drawn by one thread at a time, and goes with its timeline to a window on another (TL-362).
+pub trait LaneView: Send {
     /// What its head names it.
     fn name(&self) -> &str;
 

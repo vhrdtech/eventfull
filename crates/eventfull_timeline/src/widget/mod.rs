@@ -38,6 +38,7 @@ mod layers;
 mod lineage;
 mod list;
 mod motion;
+mod moved;
 mod no_data;
 mod organize;
 mod overview;
@@ -445,6 +446,7 @@ impl Timeline {
             standing: Standing {
                 keys: false,
                 leads: false,
+                takes_lead: false,
                 active: false,
                 several: false,
                 peers: false,
@@ -1478,7 +1480,8 @@ impl Timeline {
     /// are its own, whatever `ui` the host draws it in: two timelines in one never share a menu, a drag or a popup.
     fn stand(&mut self, ui: &mut Ui, rect: Rect, view: &mut ViewState) -> Ui {
         self.standing = crate::active::draw(ui, self.id, rect, view.context());
-        if self.standing.leads {
+        self.list_layout.drawn_in(ui.ctx());
+        if self.standing.takes_lead {
             view.lead();
         }
         ui.advance_cursor_after_rect(rect);

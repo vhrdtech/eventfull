@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline::moved(ctx)`: a timeline taken to a window on another thread keeps its view, selection, folds and undo (TL-362).
 - A type a file only names is shown as the program knows it; the inspector says where from (TL-358).
 - `known_types::KnownTypes` and `Decoders::set_known_types`: the definitions a program embeds, used after the file's (TL-358).
 - `RunWriter::add_bundle` gives an open run the definitions of a device found while it is written (CORE-221).
@@ -83,6 +84,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `LaneView`, `CommentWriter` and `ClipWriter` need `Send`; hosts replace `Rc` and `RefCell` in theirs (TL-362).
+- Breaking: the closures of `LaneNotes`, `LaneActions` and `SelectionActions` need `Send` (TL-362).
 - `SavedType::read` takes the program's `KnownTypes`; `FoundIn::Known` replaces `Build` and `LaterBuild` (TL-358).
 - Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
 - The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
@@ -146,6 +149,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Timelines in windows with their own egui contexts no longer take the lead from each other every frame (TL-362).
 - Spectrograms and series made from a series hold the definitions of their units, not only the names (AX-41).
 - `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
 - The overview strip shows how a window past the project's ends and the project lie to each other (TL-21).
