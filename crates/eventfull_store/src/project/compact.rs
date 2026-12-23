@@ -206,7 +206,7 @@ impl ProjectInner {
     fn resume_compacted(&self, path: &Path, tracks: EntryTracks) -> Result<TapeMux<RunTapes>, StoreError> {
         sync_parent(path)?;
         let tapes = RunTapes::file(path);
-        let options = chain_options(PieceTapes::One, self.options.cut, self.options.index);
+        let options = self.options.chain(PieceTapes::One);
         let (mux, _) = TapeMux::resume(tapes, self.id.to_tape(), 0, options, self.options.mux).map_err(StoreError::Mux)?;
         assert_eq!(EntryTracks::define(&mux)?, tracks, "a compact copies every definition under its number");
         Ok(mux)

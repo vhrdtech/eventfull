@@ -119,6 +119,56 @@ fn a_project_in_piece_files_lists_its_labelled_pieces() {
     p.close().expect("close");
 }
 
+/// The last of [ProjectFile::pieces], without its last wall time: an open project says now.
+fn last_listed(p: &ProjectFile) -> eventfull_store::PieceListed {
+    let mut last = p.pieces().expect("the pieces").pop().expect("a piece");
+    last.last_wall = None;
+    last
+}
+
+/// An open to write and the piece it writes read of the pieces before the newest only where they start and how they
+/// end, the head, the final index and the close: here all the data between is garbage.
+#[test]
+fn an_open_reads_no_data_of_the_pieces_before_the_newest() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (p, w, _, _) = cut_into_pieces(root.path());
+    let written = |p: &ProjectFile| {
+        let mut l = p.piece_written().expect("the piece written").expect("a piece");
+        l.last_wall = None;
+        l
+    };
+    assert_eq!(written(&p), last_listed(&p), "in the project that cut it");
+    w.close(CloseAs::Closed).expect("close the run");
+    p.close().expect("close");
+    let p = ProjectFile::open(&folder(root.path()), options()).expect("open");
+    let last = last_listed(&p);
+    assert_eq!(written(&p), last, "in one opened again");
+    p.close().expect("close");
+
+    let mut pieces = ww_tape_fs::chain::piece_files(&folder(root.path())).expect("the pieces");
+    pieces.pop();
+    for (k, f) in pieces.iter().enumerate() {
+        let mut bytes = std::fs::read(&f.path).expect("read");
+        let r = ww_tape::TapeReader::open(&bytes[..]).expect("a piece");
+        let (close, _) = r.pieces()[0].close.as_ref().expect("a close");
+        let end = close.final_index.expect("an index") as usize;
+        let mut head = ww_tape::block_len(&bytes).expect("the head");
+        if k == 0 {
+            // the project's wire line, which the definitions after the first piece's head state
+            head += 8 << 10;
+        }
+        assert!(head + 1024 < end, "piece {k} holds data");
+        bytes[head..end].fill(0xa5);
+        std::fs::write(&f.path, &bytes).expect("write");
+    }
+    let p = ProjectFile::open(&folder(root.path()), options()).expect("open with garbage in the pieces before");
+    assert_eq!(p.runs_len(), 2);
+    assert_eq!(written(&p), last);
+    let run = W::begin_in(&p, &common::run_record(9), run_options()).expect("begin");
+    run.close(CloseAs::Closed).expect("close the run");
+    p.close().expect("close");
+}
+
 #[test]
 fn trimming_the_oldest_pieces_reads_the_runs_as_cut_at_the_head() {
     let root = tempfile::tempdir().expect("scratch");

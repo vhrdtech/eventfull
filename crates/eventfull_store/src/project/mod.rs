@@ -92,12 +92,49 @@ pub struct ProjectOptions {
     pub cut: ww_tape::CutPolicy,
     /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it.
     pub index: ww_tape::IndexPolicy,
+    /// What the project's files outlast.
+    pub outlasts: Outlasts,
     /// How a project created is laid out: in one file by default. An open takes the layout it finds.
     pub layout: ProjectLayout,
     /// The label a project created in a folder ([ProjectLayout::Pieces]) names its first piece file with, in force
     /// until [ProjectFile::cut_labelled] sets another; None for none. An open takes the label of the newest piece
     /// file. A create in one file refuses one ([Refused::Layout]).
     pub label: Option<String>,
+}
+
+/// What the files of a project outlast ([ProjectOptions::outlasts], [RunOptions::outlasts](crate::RunOptions::outlasts)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Outlasts {
+    /// A power failure once closed, and a lost sector: a close waits for the disk twice, and a definition gets a
+    /// second copy once 4 KiB of records follow it.
+    #[default]
+    PowerFailure,
+    /// The end of the process: for a program that runs for a moment and writes little, such as a command's log.
+    ///
+    /// - A close leaves its bytes to the system. A power failure may take the newest seconds, in any order: the project
+    ///   then reads up to the first hole, and an open to write refuses it when good blocks lie behind that hole,
+    ///   changing nothing.
+    /// - A definition gets its second copy once [COPY_FIRST_PROCESS] of records follow it.
+    /// - A cut still waits for the disk, and so does [ProjectFile::sync].
+    Process,
+}
+
+/// Bytes of records after which a definition gets its second copy in a project that [outlasts](Outlasts) the process
+/// alone: 64 KiB. A run of a few lines never gets there; the log of a long one has its copies.
+pub const COPY_FIRST_PROCESS: exact_units::Bytes<u64> = exact_units::Bytes::new(64 << 10);
+
+impl Outlasts {
+    /// `writer` with the closes and copies of a project that outlasts this.
+    pub(crate) fn applied(self, writer: ww_tape::WriterOptions) -> ww_tape::WriterOptions {
+        match self {
+            Self::PowerFailure => writer,
+            Self::Process => ww_tape::WriterOptions {
+                close_sync: ww_tape::CloseSync::LeftToOs,
+                near: ww_tape::NearPolicy { copy_first: COPY_FIRST_PROCESS, ..writer.near },
+                ..writer
+            },
+        }
+    }
 }
 
 /// How a project's pieces are kept on disk.
@@ -123,6 +160,7 @@ impl ProjectOptions {
             mux: MuxOptions::default(),
             cut: ww_tape::CutPolicy::default(),
             index: ww_tape::IndexPolicy::default(),
+            outlasts: Outlasts::PowerFailure,
             layout: ProjectLayout::File,
             label: None,
         }
@@ -140,6 +178,13 @@ impl ProjectOptions {
 
     fn wall_now(&self) -> Tick {
         self.wall.now()
+    }
+
+    /// The chain options of the project's pieces on `tapes`.
+    fn chain(&self, tapes: PieceTapes) -> ChainOptions {
+        let mut chain = chain_options(tapes, self.cut, self.index);
+        chain.writer = self.outlasts.applied(chain.writer);
+        chain
     }
 }
 
@@ -237,6 +282,8 @@ pub(crate) struct ProjectInner {
     held_items: Mutex<held::HeldItems>,
     /// How the projects this one rests on or references are found; None resolves none
     resolver: Option<Arc<dyn Resolve>>,
+    /// The newest piece as an open to write found it, see [ModelRead::newest]
+    newest: Option<(u64, Option<Tick>)>,
     /// A resolution that failed while following the file, given to the open that read it first
     resolve_failed: Mutex<Failed>,
     /// The bound this memory project shares with others, asked after each chunk placed (CORE-188)
@@ -721,6 +768,18 @@ impl ProjectFile {
         self.inner.mux()?.flush().map_err(StoreError::Mux)
     }
 
+    /// [Self::flush], then wait until the disk holds it, whatever the project [outlasts](Outlasts): what a power
+    /// failure must not take.
+    pub fn sync(&self) -> Result<(), StoreError> {
+        self.inner.mux()?.sync().map_err(StoreError::Mux)
+    }
+
+    /// The runs the project holds, those of a base it rests on included: what an application counts to begin its next
+    /// project. Copies nothing, unlike [Self::state].
+    pub fn runs_len(&self) -> usize {
+        self.inner.with_model(|m| m.state.runs.len())
+    }
+
     /// What the project's runs share with it.
     pub(crate) fn inner(&self) -> &Arc<ProjectInner> {
         &self.inner
@@ -769,8 +828,7 @@ impl ProjectInner {
                 (Home::Pieces(crate::live::FolderPieces::new(path.to_path_buf())), tapes, PieceTapes::Each)
             }
         };
-        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(each, options.cut, options.index), options.mux)
-            .map_err(StoreError::Mux)?;
+        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], options.chain(each), options.mux).map_err(StoreError::Mux)?;
         let mut project = Self::start(home, id, options, mux, (model, state::Known::default()))?;
         project.resolver = resolver;
         let create = CreateOwned {
@@ -817,10 +875,9 @@ impl ProjectInner {
             Home::Pieces(_) => (RunTapes::folder(path, last_label(path)?), PieceTapes::Each),
             _ => (RunTapes::file(path), PieceTapes::One),
         };
-        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(each, options.cut, options.index), options.mux)
-            .map_err(StoreError::Mux)?;
+        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
         let read = read_model(path, base, resolver.as_deref(), ReadFor::Writing)?;
-        let Some(ModelRead { project: read, model, lost, known }) = read else {
+        let Some(ModelRead { project: read, model, lost, known, newest, hole }) = read else {
             // torn before its first entry was whole: the project was never made, its create is made now
             let mut project = Self::start(home_at(path), id, options, mux, (ProjectModel::new(id), state::Known::default()))?;
             project.resolver = resolver;
@@ -834,9 +891,13 @@ impl ProjectInner {
         if read != id {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
+        if let Some(offset) = hole {
+            return Err(StoreError::Refused(Refused::Hole { offset }));
+        }
         check_offered(&model, base, resolver.is_some())?;
         let mut project = Self::start(home_at(path), id, options, mux, (model, known.unwrap_or_default()))?;
         project.lost = Mutex::new(Arc::new(lost));
+        project.newest = newest;
         project.resolver = resolver;
         Ok(project)
     }
@@ -874,6 +935,7 @@ impl ProjectInner {
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             held_items: Mutex::default(),
             resolver,
+            newest: None,
             resolve_failed: Mutex::default(),
             shared_bound: std::sync::RwLock::new(None),
         })
@@ -1011,6 +1073,7 @@ impl ProjectInner {
             hook: Mutex::new(None),
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             held_items: Mutex::default(),
+            newest: None,
             resolver: None,
             resolve_failed: Mutex::default(),
             shared_bound: std::sync::RwLock::new(None),
@@ -1583,6 +1646,10 @@ pub(crate) struct ModelRead {
     lost: EntriesLost,
     /// The slots at the chain's end, for an open to write
     known: Option<state::Known>,
+    /// The newest piece of a project in a folder: its seq and when it starts ([PieceListed::first_wall])
+    newest: Option<(u64, Option<Tick>)>,
+    /// Where the newest piece holds bytes that are no block, before others that may be
+    hole: Option<u64>,
 }
 
 /// What an open does with the entries it reads.
@@ -1612,12 +1679,11 @@ fn newest_entries(
         ChainReader::open_as(ProjectPieces::Folder(chain), ReadMode::Prefix, TrackOwner::Entries)
     };
     for f in files.iter().rev() {
-        // a piece that doesn't read is left to the read of the whole chain
-        let Ok(one) = reader(f.seq..=f.seq) else { return Ok(None) };
-        if one.entry_order().is_empty() {
+        // the pieces after this one hold no entry; one that doesn't read is left to the read of the whole chain
+        let Ok(r) = reader(f.seq..=u64::MAX) else { return Ok(None) };
+        if r.entry_order().is_empty() {
             continue;
         }
-        let Ok(r) = reader(f.seq..=u64::MAX) else { return Ok(None) };
         return Ok(state::start(&r, project)?.map(|s| (r, s)));
     }
     Ok(None)
@@ -1662,6 +1728,8 @@ fn read_entries(
     read_for: ReadFor,
 ) -> Result<Option<(ModelRead, Failed)>, StoreError> {
     let (r, newest) = entries_reader(path)?;
+    let newest_piece = if path.is_dir() { pieces::newest_start(&r) } else { None };
+    let hole = r.pieces().end().checked_sub(1).and_then(|k| r.piece_info(k)).and_then(|p| p.cut);
     let owner = r
         .piece_info(r.pieces().first())
         .and_then(crate::read::piece_owner)
@@ -1712,7 +1780,17 @@ fn read_entries(
         ReadFor::State => None,
         ReadFor::Writing => Some(state::known_at_end(&r, read.model.next_place())?),
     };
-    Ok(Some((ModelRead { project: id, model: read.model, lost, known }, read.failed)))
+    Ok(Some((
+        ModelRead {
+            project: id,
+            model: read.model,
+            lost,
+            known,
+            newest: newest_piece,
+            hole,
+        },
+        read.failed,
+    )))
 }
 
 /// What [replay] made of a project's entries.

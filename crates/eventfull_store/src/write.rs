@@ -64,8 +64,8 @@ use crate::grid_writer::{AnyGrid, GridValue, GridWriter};
 use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
 use crate::live::{LiveRun, LogAt};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
-use crate::project::MemoryHeld;
 use crate::project::run::{Sends, TrackOut};
+use crate::project::{MemoryHeld, Outlasts, ProjectOptions};
 use crate::series_writer::{SeriesTrack, SeriesWriter};
 use crate::sources::MemoryChain;
 use crate::sync::Guarded;
@@ -142,6 +142,8 @@ pub struct RunOptions {
     /// Keep the run off the timeline while it is written and no put shows it: a [Catalogue](crate::Catalogue) lists
     /// none of its tracks. Otherwise a run being written shows itself. For a result made ahead of its use.
     pub kept_back: bool,
+    /// What the run's stream files outlast, and the project a [RunFile](crate::RunFile) holds the run in.
+    pub outlasts: Outlasts,
     /// Whether the run goes into the project file from its start, or stays in memory until saved (CORE-188).
     pub storage: Storage,
 }
@@ -239,7 +241,18 @@ impl RunOptions {
             wall: WallClock::Fixed(0),
             put: None,
             kept_back: false,
+            outlasts: Outlasts::PowerFailure,
             storage: Storage::Saved,
+        }
+    }
+
+    /// `project` with this run's say on how the pieces are written: [Self::cut], [Self::index] and [Self::outlasts].
+    pub fn project(&self, project: ProjectOptions) -> ProjectOptions {
+        ProjectOptions {
+            cut: self.cut,
+            index: self.index,
+            outlasts: self.outlasts,
+            ..project
         }
     }
 
@@ -552,13 +565,19 @@ impl Core {
         written
     }
 
-    /// Define track `def`, identity `id`, just added to the describe state, in the project file, put the run's
-    /// describe items again, and give where the track's items go as `sends` says.
-    pub(crate) fn add_to_project(&mut self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<TrackOut, StoreError> {
+    /// Define tracks `defs`, each with its identity id, just added to the describe state, in the project file, put the
+    /// run's describe items again once, and give where the items of each go as its [Sends] says.
+    pub(crate) fn add_all_to_project(&mut self, defs: &[(&TrackDefOwned, u64, Sends)]) -> Result<Vec<TrackOut>, StoreError> {
         let items = self.describe.whole_items(Scope::Shared)?;
-        let out = self.project.add_track(def, id, sends)?;
+        let outs = self.project.add_tracks(defs)?;
         self.project.put_items(&items)?;
-        Ok(out)
+        Ok(outs)
+    }
+
+    /// [Self::add_all_to_project] of track `def`, identity `id`, alone.
+    pub(crate) fn add_to_project(&mut self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<TrackOut, StoreError> {
+        let mut outs = self.add_all_to_project(&[(def, id, sends)])?;
+        Ok(outs.pop().expect("one track defined has one place its items go"))
     }
 
     /// Define grid track `def`, identity `id`, as [Self::add_to_project] does, and give the mux's handle of its whole
@@ -1007,9 +1026,8 @@ impl Shared {
         Ok(id)
     }
 
-    /// Add track `def` to the describe records, held by the chain `scope` names, with `note`; nothing is added when
-    /// it is refused. Under the shared lock `core`, so the caller writes its first records in the same step.
-    pub fn add_track(&self, core: &mut Core, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
+    /// The identity id of track `def` and the runs its relation values point into; refused when the run can't take it.
+    fn check_add(core: &Core, def: &TrackDefOwned) -> Result<(u64, Vec<[u8; crate::read::TARGET_RUN_LEN]>), StoreError> {
         let id = crate::describe::track_def_id(def).0;
         let reserved = def.number.get() == LIVE_LOG_TRACK || (def.number.get() == LINEAGE_TRACK && !core.adding_lineage);
         if core.ids.contains_key(&id) || reserved {
@@ -1030,6 +1048,43 @@ impl Shared {
                 number: def.number.get(),
             })));
         }
+        core.describe.check_track(def)?;
+        Ok((id, targets))
+    }
+
+    /// Add events tracks `defs` to the run in one step and make their handles, in order: [EventsWriter::add] of each,
+    /// with reorder window `window` in the shared chain, their definitions in one put and one entry. Refused with none
+    /// added when any is.
+    pub(crate) fn add_events(self: &Arc<Self>, defs: &[TrackDefOwned], window: u32) -> Result<Vec<EventsWriter>, StoreError> {
+        let kinds = defs
+            .iter()
+            .map(|def| crate::events::EventsKind::of(def, self.unordered))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut core = self.core();
+        let mut ids = Vec::with_capacity(defs.len());
+        let mut numbers = std::collections::BTreeSet::new();
+        for def in defs {
+            let (id, _) = Self::check_add(&core, def)?;
+            if !numbers.insert(def.number.get()) || ids.contains(&id) {
+                return Err(StoreError::Refused(Refused::TrackNumberTaken { number: def.number.get() }));
+            }
+            ids.push(id);
+        }
+        for def in defs {
+            self.add_track(&mut core, def, Scope::Shared, None)?;
+        }
+        let sent: Vec<_> = defs.iter().zip(&ids).zip(&kinds).map(|((def, id), kind)| (def, *id, kind.sends())).collect();
+        let outs = core.add_all_to_project(&sent)?;
+        drop(core);
+        let made = defs.iter().zip(kinds).zip(outs);
+        made.map(|((def, kind), out)| kind.start(self, def, window, crate::events::EventsOut::Shared(Box::new(out))))
+            .collect()
+    }
+
+    /// Add track `def` to the describe records, held by the chain `scope` names, with `note`; nothing is added when
+    /// it is refused. Under the shared lock `core`, so the caller writes its first records in the same step.
+    pub fn add_track(&self, core: &mut Core, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
+        let (id, targets) = Self::check_add(core, def)?;
         core.describe.add_track(def, scope, note)?;
         core.targets.extend(targets.into_iter().map(|t| (def.number.get(), t)));
         core.ids.insert(id, def.number.get());
@@ -1470,6 +1525,15 @@ impl RunWriter {
     /// its handle. Its reorder window is the run's ([RunOptions::window]).
     pub fn add_events_track(&mut self, def: &TrackDefOwned) -> Result<EventsWriter, StoreError> {
         self.add_events_track_with(def, EventsOptions::default())
+    }
+
+    /// [Self::add_events_track] of each of `defs`, their handles in order: the file says them once together, so a run
+    /// that starts with several tracks writes one entry and one put of its describe items, not one per track. Refused
+    /// with none added when any is refused.
+    pub fn add_events_tracks(&mut self, defs: &[TrackDefOwned]) -> Result<Vec<EventsWriter>, StoreError> {
+        let window = self.shared.options.window;
+        check_window(window)?;
+        self.shared.add_events(defs, window)
     }
 
     /// [Self::add_events_track] with the track's own `options`: its reorder window, and the chain its chunks go to

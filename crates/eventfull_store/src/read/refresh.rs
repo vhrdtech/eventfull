@@ -675,7 +675,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         (finished, walked): (bool, Option<usize>),
     ) -> Result<(Again, Option<PieceFound>), StoreError> {
         let src = self.sources.open(source)?;
-        let t = TapeReader::open(&*src).map_err(read_err)?;
+        let mut t = TapeReader::open(&*src).map_err(read_err)?;
         let Some(old) = self.infos.get(source) else {
             return Ok((Again::Other, None));
         };
@@ -696,7 +696,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if t.pieces().len() > from {
             // only the new pieces' indexes are read: those before were taken
             for piece in from..t.pieces().len() {
-                found.push(super::piece_found(&t, (piece, source), true, (&mut self.known, &mut self.damage))?);
+                found.push(super::piece_found(&mut t, (piece, source), true, (&mut self.known, &mut self.damage))?);
             }
         }
         let len = self.lens.get(source).copied();
@@ -709,7 +709,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             *l = t.len();
         }
         let walked = match walked {
-            Some(piece) => super::piece_found(&t, (piece, source), true, (&mut self.known, &mut self.damage))?,
+            Some(piece) => super::piece_found(&mut t, (piece, source), true, (&mut self.known, &mut self.damage))?,
             None => None,
         };
         let again = if found.is_empty() {

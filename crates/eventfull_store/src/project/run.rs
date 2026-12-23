@@ -240,17 +240,27 @@ impl ProjectRun {
         self.project.mux()?.define_all(&[def]).map_err(StoreError::Mux)
     }
 
-    /// Define track `def` of the run in the project file, owned by the run and on the mux's number of its clock, name
-    /// it in a [TracksAdded](eventfull_core::Call::TracksAdded) entry, and give where its items go as `sends` says.
-    pub(crate) fn add_track(&mut self, def: &TrackDefOwned, id: u64, sends: Sends) -> Result<TrackOut, StoreError> {
-        let number = self.define(def)?;
-        let to = self.to(number, sends, 0)?;
-        let tracks = vec![eventfull_core::TrackId(id)];
+    /// Define tracks `defs` of the run in the project file, each with its identity id, owned by the run and on the mux's
+    /// number of its clock, name them in one [TracksAdded](eventfull_core::Call::TracksAdded) entry, and give where the
+    /// items of each go as its [Sends] says. None are defined for none.
+    pub(crate) fn add_tracks(&mut self, defs: &[(&TrackDefOwned, u64, Sends)]) -> Result<Vec<TrackOut>, StoreError> {
+        if defs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let numbers = defs.iter().map(|(def, ..)| self.define_only(def)).collect::<Result<Vec<_>, _>>()?;
+        self.project.mux()?.put_definitions(&numbers).map_err(StoreError::Mux)?;
+        self.tracks.extend(defs.iter().map(|(def, ..)| def.number.get()).zip(numbers.iter().copied()));
+        let outs = defs
+            .iter()
+            .zip(numbers)
+            .map(|((_, _, sends), number)| Ok(self.out(self.to(number, *sends, 0)?)))
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let tracks = defs.iter().map(|(_, id, _)| eventfull_core::TrackId(*id)).collect();
         self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
-        Ok(self.out(to))
+        Ok(outs)
     }
 
-    /// Define grid track `def` of the run in the project file as [Self::add_track] does, and give the mux's handle of
+    /// Define grid track `def` of the run in the project file as [Self::add_tracks] does, and give the mux's handle of
     /// its whole grid, of values `S`, cut into chunks as `options` say.
     pub(crate) fn add_grid<S: Scalar + Sample + Send + 'static>(
         &mut self,
@@ -333,15 +343,19 @@ impl ProjectRun {
     /// which no producer's call names. Its definition is put into the file now and into every later piece, so a track
     /// that never gets data is read back present and empty.
     fn define_unnumbered(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
+        let number = self.define_only(def)?;
+        self.project.mux()?.put_definitions(&[number]).map_err(StoreError::Mux)?;
+        Ok(number)
+    }
+
+    /// Define track `def` in the mux, its definition not put into the file yet.
+    fn define_only(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
         let clock = LogOut::clock(self, def.clock.get())?;
         let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
         spec.clock = clock;
         spec.owner = self.owner.0;
-        let mux = self.project.mux()?;
-        let number = mux.define_track(spec).map_err(StoreError::Mux)?;
-        mux.put_definitions(&[number]).map_err(StoreError::Mux)?;
-        Ok(number)
+        self.project.mux()?.define_track(spec).map_err(StoreError::Mux)
     }
 
     /// Define state track `def`, kept by the store for the run ([Self::define_unnumbered]), and its handle.

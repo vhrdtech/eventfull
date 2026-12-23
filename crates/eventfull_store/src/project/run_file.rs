@@ -19,18 +19,19 @@ pub struct RunFile {
 
 impl RunFile {
     /// Create the project file at `path` (which must not exist) with `project` and begin the run of `run` in it with
-    /// `options`. The project's pieces are cut as the run's options say ([RunOptions::cut], [RunOptions::index]).
+    /// `options`. The project's pieces are written as the run's options say ([RunOptions::cut], [RunOptions::index],
+    /// [RunOptions::outlasts]).
     pub fn create(path: &Path, project: ProjectOptions, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
-        let project = ProjectFile::create(path, ProjectOptions { cut: options.cut, index: options.index, ..project })?;
+        let project = ProjectFile::create(path, options.project(project))?;
         Self::begin(project, run, options)
     }
 
     /// Open the project at `path` to write, or create it when there is none, and begin the run of `run` in it with
     /// `options`: [ProjectFile::open], or [Self::create]. A run a stopped writer left in the project is recovered
     /// first. Refused while another writer holds the project, as [ProjectFile::open] refuses. The project's pieces are
-    /// cut as the run's options say ([RunOptions::cut], [RunOptions::index]).
+    /// written as the run's options say ([RunOptions::cut], [RunOptions::index], [RunOptions::outlasts]).
     pub fn open(path: &Path, project: ProjectOptions, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
-        let project = ProjectOptions { cut: options.cut, index: options.index, ..project };
+        let project = options.project(project);
         let held = path.try_exists().map_err(crate::error::io("look for a project", path))?;
         let project = if held {
             ProjectFile::open(path, project)?
@@ -45,7 +46,10 @@ impl RunFile {
         Self::begin(ProjectFile::memory(project, bound)?, run, options)
     }
 
-    fn begin(project: ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
+    /// Begin the run of `run` with `options` in `project`, open to write and to hold until the run closes: for an
+    /// application that looks at the project first. Its options are the project's own; [RunOptions::project] gives
+    /// those [Self::open] uses. A run refused closes the project.
+    pub fn begin(project: ProjectFile, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
         match RunWriter::begin_in(&project, run, options) {
             Ok(writer) => Ok(Self { writer, project }),
             Err(e) => {

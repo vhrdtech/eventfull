@@ -1268,7 +1268,7 @@ fn seed_of(path: &Path) -> Result<Option<Seed>, StoreError> {
 fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seeded>)> {
     let files = PieceFiles::pinned(path.to_path_buf(), crate::sources::default_open_files()).ok()?;
     let src = files.open(0).ok()?;
-    let t = ww_tape::TapeReader::open(&*src).ok()?;
+    let mut t = ww_tape::TapeReader::open(&*src).ok()?;
     // a stream file is one file: its pieces follow each other in it; a piece just cut has no checkpoint yet, the
     // close of the piece before then bounds the walk
     let from = (0..t.pieces().len())
@@ -1286,15 +1286,16 @@ fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seede
     let mut damage = Vec::new();
     let mut known = crate::read::known::KnownDefinitions::default();
     let mut records_at = None;
-    for (piece, info) in t.pieces().iter().enumerate().take_while(|(_, i)| i.start < at) {
-        let found = crate::read::piece_found(&t, (piece, 0), false, (&mut known, &mut damage)).ok()??;
+    let starts: Vec<u64> = t.pieces().iter().map(|p| p.start).take_while(|start| *start < at).collect();
+    for (piece, start) in starts.into_iter().enumerate() {
+        let found = crate::read::piece_found(&mut t, (piece, 0), false, (&mut known, &mut damage)).ok()??;
         if !damage.is_empty() {
             return None;
         }
         let head = t.head(piece).ok()?.head.as_ref().map(|(h, _)| h.ident);
         seed.push(Seeded::Piece(head.map_or(0, |i| i.seq), head.map(|i| i.owner)));
         for e in &found.entries {
-            let offset = info.start.saturating_add(e.offset);
+            let offset = start.saturating_add(e.offset);
             if offset >= at {
                 break;
             }
