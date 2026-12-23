@@ -20,7 +20,14 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order of the rail.
-    pub const ALL: [Self; 6] = [Self::Overview, Self::Contents, Self::Type, Self::Storage, Self::MadeFrom, Self::Time];
+    pub const ALL: [Self; 6] = [
+        Self::Overview,
+        Self::Contents,
+        Self::Type,
+        Self::Storage,
+        Self::MadeFrom,
+        Self::Time,
+    ];
 
     /// Its name on the screen.
     pub const fn name(self) -> &'static str {
