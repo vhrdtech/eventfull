@@ -9,6 +9,7 @@ mod later;
 mod parts;
 mod read;
 mod section;
+mod type_section;
 mod window;
 
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use eventfull_view::inspect::section::Section;
 
 use self::later::Later;
 use self::section::{InspectorAsk, InspectorSection};
+use self::type_section::TypeSection;
 use self::window::Window;
 use crate::head::HeadState;
 use crate::theme::Theme;
@@ -28,7 +30,7 @@ fn sections() -> [Box<dyn InspectorSection>; 6] {
     [
         Box::new(Later(Section::Overview)),
         Box::new(Later(Section::Contents)),
-        Box::new(Later(Section::Type)),
+        Box::new(TypeSection::default()),
         Box::new(Later(Section::Storage)),
         Box::new(Later(Section::MadeFrom)),
         Box::new(Later(Section::Time)),

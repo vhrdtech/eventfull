@@ -226,10 +226,12 @@ fn head_ui(ui: &mut Ui, r: Rect, cx: &SectionCx<'_>, (state, in_lanes): (Option<
     let icon = Rect::from_center_size(pos2(left.min.x + ICON_PX / 2.0, r.center().y), Vec2::splat(ICON_PX));
     shape_icon(cx.facts.kind).paint(ui.painter(), icon, cx.colour);
     let texts = left.with_min_x(icon.max.x + HEAD_GAP_PX);
-    let mut names = ui.new_child(UiBuilder::new().max_rect(texts).layout(Layout::left_to_right(Align::Center)));
-    names.vertical(|ui| {
+    let font = FontId::new(theme.sizes.text_caption_px, FontFamily::Name(FAMILY_MONO_BOLD.into()));
+    // both lines as one block in the middle of the head
+    let lines = ui.fonts_mut(|f| f.row_height(&font) + f.row_height(&theme.ui_font())) + theme.sizes.hairline_px;
+    let texts = Rect::from_center_size(texts.center(), vec2(texts.width(), lines.ceil()));
+    ui.scope_builder(UiBuilder::new().max_rect(texts).layout(Layout::top_down(Align::Min)), |ui| {
         ui.spacing_mut().item_spacing.y = theme.sizes.hairline_px;
-        let font = FontId::new(theme.sizes.text_caption_px, FontFamily::Name(FAMILY_MONO_BOLD.into()));
         ui.add(egui::Label::new(RichText::new(&cx.facts.display).font(font).color(c.ink)).truncate());
         let (kind, ink) = match (cx.described, cx.def()) {
             (Reading::Failed(why), _) => (format!("its definition could not be read: {why}"), c.error),

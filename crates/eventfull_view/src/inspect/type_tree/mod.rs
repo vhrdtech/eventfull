@@ -28,6 +28,7 @@ pub use record::{
 pub use structure::{
     Owner, PartRole, Place, Shape, TREE_DEPTH_MAX, TREE_NODES_MAX, TREE_TEXT_BYTES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
 };
+pub use ww_self::signature::no_resolve;
 
 /// The most bytes of a type's name; a longer one shows as [NAME_UNREAD].
 pub const NAME_BYTES_MAX: usize = 1024;
