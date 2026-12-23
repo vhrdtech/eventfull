@@ -195,7 +195,7 @@ impl Timeline {
                     let j = read.identity.id();
                     let stale = |why| StaleInput { run, input: input.run, track: j, why };
                     // a run being written shows itself, put or not: nothing lies over what was read of it
-                    let shows_itself = self.inner().is_written(input.run) && !self.layers(j).iter().any(|l| l.run == input.run);
+                    let shows_itself = self.inner().shows_as_written(input.run) && !self.layers(j).iter().any(|l| l.run == input.run);
                     if self.layers(j).is_empty() && !shows_itself {
                         out.push(stale(Stale::NoPointer));
                         continue;

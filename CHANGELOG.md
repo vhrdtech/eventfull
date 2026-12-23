@@ -33,6 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `StoreNote` has a variant `ReadUpTo`: how much of an input a result read (CORE-104).
 - Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
 - **Breaking:** `LaneState::Stale` holds `causes`, `StoreFacts::stale` the `StaleCause`s; `LaneAction` has a field `recompute` (TL-338).
+- **Breaking:** `RunOptions` and `RunSnapshot` have a field `kept_back`: a run being written stays off the timeline until put (CORE-111).
 - **Breaking:** `arrange::Input` has a field `hidden` and `Arrangement` one for its place (TL-339).
 - A series of plain numbers no longer offers Icons, saying why, until an icon is registered for it (TL-341).
 - A lane's automatic value range eases to a new one; a live peak stays inside throughout (TL-340).

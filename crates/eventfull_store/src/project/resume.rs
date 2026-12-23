@@ -255,7 +255,7 @@ fn take(
     let log = options.live_log.is_some().then(|| resumed.describe.add_live_log()).transpose()?;
     let items = resumed.describe.whole_items(Scope::Shared)?;
     let reopened = (how == Retake::Reopen).then_some(CallOwned::Reopened(RunOnly { run: id }));
-    let live = LiveRun::new(id, verdicts, project.memory_bound().is_some());
+    let live = LiveRun::new(id, verdicts, project.memory_bound().is_some(), options.kept_back);
     let mut p = ProjectRun::resume(Arc::clone(project), (id, &live), (reopened, resumed.describe.bundle_defs()), &items)?;
     name_tracks(project, id, &resumed.tracks)?;
     for (i, clock) in resumed.clocks.iter().enumerate() {

@@ -1510,9 +1510,14 @@ impl Inner {
         self.run_index(id)?.described()
     }
 
-    /// Whether run `id` is being written, here or by the process this one follows.
-    pub(crate) fn is_written(&self, id: RunId) -> bool {
-        matches!(self.lock_runs().get(&id), Some(Entry::Live(_) | Entry::Followed(..)))
+    /// Whether run `id` is being written, here or by the process this one follows, and shows itself: its writer does not
+    /// keep it back.
+    pub(crate) fn shows_as_written(&self, id: RunId) -> bool {
+        match self.lock_runs().get(&id) {
+            Some(Entry::Live(run)) => !run.is_kept_back(),
+            Some(Entry::Followed(..)) => true,
+            _ => false,
+        }
     }
 
     /// The runs this process writes or follows.

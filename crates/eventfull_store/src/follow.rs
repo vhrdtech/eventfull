@@ -519,7 +519,16 @@ impl RunFollow {
             );
             tracks.insert(id, snap);
         }
-        (RunSnapshot { run: self.run, tracks, series: BTreeMap::new(), backfill: None }, described)
+        (
+            RunSnapshot {
+                run: self.run,
+                tracks,
+                series: BTreeMap::new(),
+                backfill: None,
+                kept_back: false,
+            },
+            described,
+        )
     }
 }
 

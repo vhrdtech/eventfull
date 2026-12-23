@@ -473,6 +473,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/read/mod.rs` (`is_lone`).
   - Tested: `tests/it/lone.rs`.
 - ✅ **CORE-111 track-catalogue**
+  - A run being written shows its tracks without a put; one begun with `RunOptions::kept_back` shows none until a put.
   - `Catalogue` gives `TrackFacts` per track a view shows (label, path, dimensions, clock, kind, relations, hints), from
     the newest defining layer.
   - Where: `eventfull_store/src/catalogue.rs`.

@@ -138,6 +138,9 @@ pub struct RunOptions {
     /// Show the run over these tracks from its start, over the range or whole: a put the store writes as the run
     /// begins, over the tracks' tops then ([Store::put](crate::Store::put)). What a rerun asks for.
     pub put: Option<(Vec<eventfull_core::TrackId>, Option<eventfull_core::ClockSpan>)>,
+    /// Keep the run off the timeline while it is written and no put shows it: a [Catalogue](crate::Catalogue) lists
+    /// none of its tracks. Otherwise a run being written shows itself. For a result made ahead of its use.
+    pub kept_back: bool,
     /// Whether the run goes into the project file from its start, or stays in memory until saved (CORE-188).
     pub storage: Storage,
 }
@@ -234,6 +237,7 @@ impl RunOptions {
             open: OpenId(0),
             wall: WallClock::Fixed(0),
             put: None,
+            kept_back: false,
             storage: Storage::Saved,
         }
     }
@@ -1275,7 +1279,7 @@ impl RunWriter {
         let mut describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), note)?;
         let log = options.live_log.is_some().then(|| describe.add_live_log()).transpose()?;
         let items = describe.whole_items(Scope::Shared)?;
-        let live = LiveRun::new(id, verdicts, project.memory_bound().is_some());
+        let live = LiveRun::new(id, verdicts, project.memory_bound().is_some(), options.kept_back);
         let mut p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, (describe.bundle_defs(), &items), &live)?;
         if let Some((clock, track)) = &log {
             p.add_live_log((clock, track))?;
