@@ -1,6 +1,6 @@
 //! The transport's part of the readout bar, at its left (TL-237).
 //!
-//! Play or pause, play to the end of a recorded stretch, stop, the jumps between their starts and ends (TL-359), loop
+//! Play to the end of a recorded stretch or pause, play on to the end of the run, stop, the jumps between their starts and ends (TL-359), loop
 //! play of the selection, the play speed and the playhead's place in the run.
 //!
 //! [TransportBar] is the part's state of one frame, taken from the view; [BarParts](super::bar::BarParts) carries it
@@ -16,14 +16,15 @@ use ve_theme::transport::{KeyText, Playhead, Transport, TransportAsk as Asked, T
 
 use crate::theme::Theme;
 
-/// What the play button is named for assistive technology while paused.
+/// What the first play button is named for assistive technology while paused: it plays to the end of a recorded stretch
+/// (TL-359).
 pub const PLAY_LABEL: &str = "Play";
-/// What the play button is named for assistive technology while playing.
+/// What the first play button is named for assistive technology while anything plays.
 pub const PAUSE_LABEL: &str = "Pause";
 /// What the stop button is named for assistive technology.
 pub const STOP_LABEL: &str = "Stop";
-/// What the button that plays to the end of a recorded stretch is named for assistive technology (TL-359).
-pub const STRETCH_LABEL: &str = "Play to the end of a recording";
+/// What the second play button, which plays on to the end of the run, is named for assistive technology (TL-359).
+pub const THROUGH_LABEL: &str = "Play to the end of the run";
 /// What the button that jumps back to a start or end is named for assistive technology (TL-359).
 pub const BACK_LABEL: &str = "Back to a recording's start or end";
 /// What the button that jumps on to a start or end is named for assistive technology (TL-359).
@@ -35,9 +36,10 @@ pub const SPEED_LABEL: &str = "play speed";
 /// What the playhead's place is named for assistive technology, before its text.
 pub const POSITION_LABEL: &str = "playhead";
 
-/// What the button that plays to the end of a stretch does.
-const STRETCH_TEXT: &str =
-    "Plays to the end of the recording under the playhead, or of the next one, and pauses there. Of the lanes selected, else of all shown.";
+/// What the first play button does while paused.
+const STRETCH_TEXT: &str = "Plays the recording under the playhead, or the next one, and pauses at the end of the recording. It goes by the lanes selected, else by all shown.";
+/// What the second play button does while it does not play all the way.
+const THROUGH_TEXT: &str = "Plays on through the gaps to the end of the run.";
 /// What the jump back does.
 const BACK_TEXT: &str = "Puts the playhead at the start or end of a recording before it. Again: further back, to the run's start in the end. With Shift: there at once.";
 /// What the jump on does.
@@ -62,8 +64,8 @@ pub struct TransportBar {
     /// Where Stop puts the playhead back, written as the bar writes the playhead's place, "0:03.300"; none before any
     /// play or without a run.
     stop_to: Option<String>,
-    /// Whether play stops at the end of a recorded stretch.
-    stretch: bool,
+    /// Whether it plays on to the end of the run.
+    through: bool,
     /// Why play to the end of a stretch does nothing now.
     stretch_why: Option<&'static str>,
     /// Why the jump back does nothing now.
@@ -79,10 +81,12 @@ pub struct TransportBar {
 /// What a click on the transport's part asks of the timeline (TL-237).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportAsk {
-    /// Play from the playhead at real time, or pause.
-    PlayPause,
-    /// Play to the end of the recorded stretch under the playhead, or of the next one; pause while it does (TL-359).
+    /// Play to the end of the recorded stretch under the playhead, or of the next one (TL-359).
     Stretch,
+    /// Play on over the gaps to the end of the run, also from a play to a stretch's end (TL-359).
+    Through,
+    /// Pause.
+    Pause,
     /// Pause and put the playhead back where play began.
     Stop,
     /// Put the playhead at the start or end of a recorded stretch before it (TL-359).
@@ -130,7 +134,7 @@ impl TransportBar {
             blocked,
             stop_why,
             stop_to,
-            stretch: t.plays_stretch(),
+            through: t.plays_through(),
             stretch_why: none,
             back_why: edge(false, "nothing starts or ends before the playhead."),
             next_why: edge(true, "nothing starts or ends after the playhead."),
@@ -156,9 +160,10 @@ impl TransportBar {
         let state = self.state(ui.ctx());
         let out = widget(&state, theme, bar.height()).room(bar.width()).show_at(ui, painter, bar.min);
         let ask = out.ask.and_then(|ask| match ask {
-            Asked::PlayPause => Some(TransportAsk::PlayPause),
             Asked::Stop => Some(TransportAsk::Stop),
             Asked::Stretch => Some(TransportAsk::Stretch),
+            Asked::Through => Some(TransportAsk::Through),
+            Asked::Pause => Some(TransportAsk::Pause),
             Asked::Back => Some(TransportAsk::Back),
             Asked::Next => Some(TransportAsk::Next),
             Asked::Rewind => Some(TransportAsk::Rewind),
@@ -181,10 +186,19 @@ impl TransportBar {
         let playing = self.playing.is_some();
         let change = format!("{}{}", also("Faster", "transport.forward"), also("Slower, then backward", "transport.reverse"));
         let play = if playing {
-            KeyText::new(format!("Pauses at the playhead.{change}")).key(keys(&["transport.play_pause", "transport.pause"]))
+            KeyText::new(format!("Pauses at the playhead.{change}")).key(keys(&["transport.play_stretch", "transport.pause"]))
+        } else {
+            KeyText::new(STRETCH_TEXT)
+                .key(keys(&["transport.play_stretch"]))
+                .off_because(blocked.clone().or_else(|| self.stretch_why.map(str::to_owned)))
+        };
+        let through = if self.through {
+            KeyText::new("Pauses at the playhead.").key(keys(&["transport.play_pause", "transport.pause"]))
+        } else if playing {
+            KeyText::new(THROUGH_TEXT).key(keys(&["transport.play_pause"]))
         } else {
             let backward = also("Backward", "transport.reverse");
-            KeyText::new(format!("Plays from the playhead at real time.{backward}"))
+            KeyText::new(format!("{THROUGH_TEXT}{backward}"))
                 .key(keys(&["transport.play_pause", "transport.forward"]))
                 .off_because(blocked.clone())
         };
@@ -198,11 +212,6 @@ impl TransportBar {
             let why = blocked.clone().or_else(|| (!self.has_range).then_some(no_range));
             ("Plays the selected range again and again.", why)
         };
-        let stretch = if self.stretch {
-            KeyText::new("Pauses at the playhead.")
-        } else {
-            KeyText::new(STRETCH_TEXT).off_because(blocked.clone().or_else(|| self.stretch_why.map(str::to_owned)))
-        };
         let speed = format!("Plays at the speed picked, in times real time; minus is backward.{change}");
         let display_tip = if self.place.is_some() {
             "The playhead's time from the run's start, and the run's length; the cursor field gives its time on the clock"
@@ -214,8 +223,8 @@ impl TransportBar {
             playing,
             play,
             stop: KeyText::new(self.stop_text()).key(keys(&["transport.stop"])).off_because(self.stop_why),
-            stretch: self.stretch,
-            stretch_key: stretch.key(keys(&["transport.play_stretch"])),
+            through: self.through,
+            through_key: through,
             back: KeyText::new(BACK_TEXT).key(keys(&["transport.previous_edge"])).off_because(self.back_why),
             next: KeyText::new(NEXT_TEXT).key(keys(&["transport.next_edge"])).off_because(self.next_why),
             looping: self.looping,
@@ -269,7 +278,7 @@ fn widget<'a>(state: &'a TransportState, theme: &Theme, height: f32) -> Transpor
         play: PLAY_LABEL.to_owned(),
         pause: PAUSE_LABEL.to_owned(),
         stop: STOP_LABEL.to_owned(),
-        stretch: STRETCH_LABEL.to_owned(),
+        through: THROUGH_LABEL.to_owned(),
         back: BACK_LABEL.to_owned(),
         next: NEXT_LABEL.to_owned(),
         looping: LOOP_LABEL.to_owned(),

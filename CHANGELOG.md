@@ -23,6 +23,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull-audio-check listen` checks listening, a recording joined without a reopen, its stop and an unplug (AUD-15).
 - `FakePace`, `FakeInput::release`, `unplug`, `plug` and `set_sessions`: a fake sound card driven step by step (AUD-15).
 - `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
+- Space and the first play button play to the end of a recorded stretch, Shift+Space and the second all the way (TL-359).
+- `ViewState::play_stretch`, `toggle_play`, `toggle_through`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
 
 ### Changed
 
@@ -32,6 +34,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Audio input types are on wire `w2.6`, additions only (AUD-15).
 - A sound input's gain, mute and probe work while it is listened to; the stream closes for a moment where needed (AUD-15).
 - A Windows program using a sound card is named by its file when its session has no name (AUD-15).
+- **Breaking:** the transport bar's `TransportAsk` has `Stretch`, `Through` and `Pause` in place of `PlayPause`; `transport.play_pause` is Shift+Space (TL-359).
 
 ## [0.131.0] - 2026-12-23
 

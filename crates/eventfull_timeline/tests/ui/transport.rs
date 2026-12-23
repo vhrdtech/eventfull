@@ -15,7 +15,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, SETTINGS_LABEL, Timeline, TimelineResponse};
 use eventfull_timeline::window::bar::BarParts;
 use eventfull_timeline::window::transport::{
-    BACK_LABEL, LOOP_LABEL, NEXT_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, SPEED_LABEL, STOP_LABEL, STRETCH_LABEL, TransportBar,
+    BACK_LABEL, LOOP_LABEL, NEXT_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, SPEED_LABEL, STOP_LABEL, THROUGH_LABEL, TransportBar,
 };
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::edit::KeyChord;
@@ -764,22 +764,28 @@ fn tooltip_holds(h: &mut Harness<'_, State>, label: &str, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
 }
 
-/// IX-23: the play button's tooltip names every key bound to each of its actions, read from the keymap: Space and L
-/// play, Space and K pause, and a key the host rebinds replaces the default there.
+/// IX-23, TL-359: the play buttons' tooltips say where each stops and name every key bound to each of their actions, read
+/// from the keymap: Space plays to a recording's end, Shift+Space and L all the way, Space and K pause, and a key the host
+/// rebinds replaces the default there.
 #[test]
 fn the_play_tooltip_names_every_key_of_each_action() {
     let mut h = harness((0.0, 4.0));
     settle(&mut h);
     h.state_mut().view.set_cursor(Some(Tick(S)));
     tick(&mut h);
-    let play = "Plays from the playhead at real time. Backward: J.";
+    let play = "Plays the recording under the playhead, or the next one, and pauses at the end of the recording.";
     assert!(tooltip_holds(&mut h, PLAY_LABEL, play), "stopped: {play}");
-    assert!(h.query_by_label("Space or L").is_some(), "the keys that play, in a place of their own");
+    assert!(h.query_by_label("Space").is_some(), "its key, in a place of its own");
+    let through = "Plays on through the gaps to the end of the run. Backward: J.";
+    assert!(tooltip_holds(&mut h, THROUGH_LABEL, through), "stopped: {through}");
+    assert!(h.query_by_label("Shift+Space or L").is_some(), "the keys that play all the way");
     h.key_press(Key::Space);
     tick(&mut h);
     let pause = "Pauses at the playhead. Faster: L. Slower, then backward: J.";
     assert!(tooltip_holds(&mut h, PAUSE_LABEL, pause), "playing: {pause}");
     assert!(h.query_by_label("Space or K").is_some(), "the keys that pause");
+    let on = "Plays on through the gaps to the end of the run.";
+    assert!(tooltip_holds(&mut h, THROUGH_LABEL, on), "it stops at the recording's end: {on}");
 
     let mut map = eventfull_view::InputMap::default();
     map.keys
@@ -921,23 +927,46 @@ fn a_click_while_playing_moves_the_cursor_every_time() {
     }
 }
 
-/// TL-359: Shift+Space and its button play to the end of what is recorded, and a second press pauses; Space alone still
-/// plays on.
+/// TL-359: Space and its button play to the end of what is recorded, Shift+Space and its button all the way: also on from
+/// the first kind without a stop. Each pauses its own, the first either.
 #[test]
-fn shift_space_plays_to_the_recordings_end() {
+fn space_plays_to_the_recordings_end_and_shift_space_all_the_way() {
     let mut h = harness((0.0, 4.0));
     settle(&mut h);
     h.state_mut().view.set_cursor(Some(Tick(S)));
     tick(&mut h);
-    h.key_press_modifiers(Modifiers::SHIFT, Key::Space);
-    tick(&mut h);
-    assert!(h.state().view.transport().plays_stretch(), "to the stretch's end");
-    click(&mut h, STRETCH_LABEL);
-    assert_eq!(h.state().view.transport().playing(), None, "a second press pauses");
-    h.key_press(Key::Space);
-    tick(&mut h);
-    let t = h.state().view.transport();
-    assert!(t.playing().is_some() && !t.plays_stretch(), "Space plays on");
+    let kind = |h: &Harness<'_, State>| {
+        let t = h.state().view.transport();
+        (t.plays_stretch(), t.plays_through())
+    };
+    let (rests, to_the_end, all_the_way) = ((false, false), (true, false), (false, true));
+    let space = |h: &mut Harness<'_, State>, modifiers| {
+        h.key_press_modifiers(modifiers, Key::Space);
+        tick(h);
+    };
+    space(&mut h, Modifiers::NONE);
+    assert_eq!(kind(&h), to_the_end, "Space");
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(kind(&h), all_the_way, "Shift+Space goes on");
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(kind(&h), rests, "and pauses its own");
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(kind(&h), all_the_way, "from a pause");
+    space(&mut h, Modifiers::NONE);
+    assert_eq!(kind(&h), rests, "Space pauses it too");
+    for (label, want) in [
+        (PLAY_LABEL, to_the_end),
+        (THROUGH_LABEL, all_the_way),
+        (THROUGH_LABEL, rests),
+        (THROUGH_LABEL, all_the_way),
+        (PAUSE_LABEL, rests),
+        (PLAY_LABEL, to_the_end),
+        (PAUSE_LABEL, rests),
+    ] {
+        click(&mut h, label);
+        assert_eq!(kind(&h), want, "a click on {label}");
+        tick(&mut h);
+    }
 }
 
 /// TL-197: play with the playhead off follow's place moves the window there over the theme's glide, never in one frame,

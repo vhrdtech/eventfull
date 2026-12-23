@@ -40,9 +40,9 @@ fn l_and_j_step_one_times_each_way_and_k_pauses() {
     assert_eq!(t.playing(), Some(Speed::REVERSE), "after K, J plays back in real time");
     t.pause();
     t.play_pause();
-    assert_eq!(t.playing(), Some(Speed::FORWARD), "Space plays forward");
+    assert_eq!(t.playing(), Some(Speed::FORWARD), "it plays forward");
     t.play_pause();
-    assert_eq!(t.playing(), None, "Space pauses");
+    assert_eq!(t.playing(), None, "it pauses");
 }
 
 #[test]
@@ -398,10 +398,11 @@ fn transport_commands_run_on_the_view() {
             key("transport.reverse"),
             key("transport.pause"),
             key("transport.forward"),
+            key("transport.play_stretch"),
             key("transport.play_pause"),
             key("transport.loop")
         ],
-        [Some("J"), Some("K"), Some("L"), Some("Space"), Some("Ctrl+L")]
+        [Some("J"), Some("K"), Some("L"), Some("Space"), Some("Shift+Space"), Some("Ctrl+L")]
     );
 }
 
@@ -654,6 +655,43 @@ fn a_stretch_play_ends_by_a_press_or_a_plain_play() {
     let mut v = view(0.0, 10.0);
     assert!(!v.play_stretch().expect("nothing to play"));
     assert_eq!(speed(&v), None);
+}
+
+/// TL-359: play all the way asked for during a play to a stretch's end goes on past it at its speed, and pauses when asked
+/// again; the first button's toggle pauses either kind.
+#[test]
+fn play_through_goes_on_past_a_stretchs_end() {
+    let mut v = stretched();
+    v.set_cursor(Some(Tick(S)));
+    assert!(v.toggle_play().expect("a play"));
+    v.transport_mut().forward();
+    assert!(v.transport().plays_stretch() && !v.transport().plays_through());
+    assert_eq!(v.play_until(), Some(Tick(2 * S)));
+    v.toggle_through();
+    assert_eq!((speed(&v), v.play_until()), (Some(2), None), "no stop ahead, at the same speed");
+    assert!(v.transport().plays_through());
+    assert_eq!(play_out(&mut v), Some(Tick(9 * S)), "over the gaps to the run's end");
+    v.set_cursor(Some(Tick(S)));
+    v.toggle_through();
+    v.toggle_through();
+    assert_eq!(speed(&v), None, "the second toggle pauses what it started");
+    v.toggle_through();
+    assert!(v.toggle_play().expect("a pause"));
+    assert_eq!(speed(&v), None, "the first pauses it too");
+}
+
+/// TL-359: a loop is neither kind of play: play all the way ends it and goes on, the first button's toggle pauses it.
+#[test]
+fn play_through_ends_a_loop_and_goes_on() {
+    let mut v = stretched();
+    v.select(Selection::range_only(span(S, 2 * S)));
+    assert!(v.play_loop());
+    assert!(!v.transport().plays_through());
+    v.toggle_through();
+    assert!(v.transport().plays_through() && !v.transport().is_looping());
+    assert!(v.play_loop());
+    v.toggle_play().expect("a pause");
+    assert_eq!((speed(&v), v.transport().is_looping()), (None, false));
 }
 
 /// TL-359: the jumps step through every start and end, and before the first one to the run's start.

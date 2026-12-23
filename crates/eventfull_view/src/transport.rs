@@ -402,6 +402,22 @@ impl Transport {
         self.stretch
     }
 
+    /// Whether play goes on over the gaps to the end of the run, neither stopping at a stretch's end nor looping (TL-359).
+    pub fn plays_through(&self) -> bool {
+        self.playing.is_some() && !self.stretch && !self.looping
+    }
+
+    /// Plays on over the gaps to the end of the run (TL-359): paused, forward in real time; a play to a stretch's end or a
+    /// loop goes on without a stop, at its speed.
+    pub fn play_through(&mut self) {
+        if self.playing.is_none() {
+            self.play(Speed::FORWARD);
+        }
+        self.stretch = false;
+        self.until = None;
+        self.looping = false;
+    }
+
     /// Stops at the end of a stretch from now on while playing, no longer looping.
     pub(crate) fn set_stretch(&mut self) {
         self.stretch = self.playing.is_some();
@@ -409,7 +425,7 @@ impl Transport {
         self.looping = false;
     }
 
-    /// Pauses while playing, else plays forward in real time (Space).
+    /// Pauses while playing, else plays forward in real time, on over the gaps.
     pub fn play_pause(&mut self) {
         match self.playing {
             Some(_) => self.pause(),
