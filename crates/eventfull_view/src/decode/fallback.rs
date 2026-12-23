@@ -76,7 +76,7 @@ pub(super) fn tooltip(payload: &[u8], out: &mut Tooltip) {
     if let Some(s) = as_text(payload) {
         out.title(format_args!("Text"), Mark::None);
         let (shown, was_cut) = cut(s, TOOLTIP_CHARS_MAX);
-        out.line("text", format_args!("{shown}{}", if was_cut { ".." } else { "" }));
+        out.row("text", format_args!("{shown}{}", if was_cut { ".." } else { "" })).text();
         out.line("bytes", format_args!("{}", payload.len()));
         return;
     }

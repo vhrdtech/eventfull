@@ -1478,8 +1478,11 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-55 tooltip-rules**
   - Tooltips show after `TOOLTIP_DELAY_S` (`theme::install_tooltip_delay`) as cards (`eventfull_timeline::card`,
     TL-144).
-  - Where: `eventfull_timeline/src/theme/mod.rs`; TL-35, TL-14.
-  - Open: pinning and copying; the duration and delta to the previous event of the kind.
+  - The card's order as data: title with a key value, time, distance, a text or three fields, foot; eight lines at most.
+    A decoder places its rows with `RowMut::key`, `outcome`, `in_title` and `text`.
+  - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card.rs` (`QuickCard`), `decode/tooltip.rs`
+    (`TooltipItem::quick`); TL-35, TL-14.
+  - Open: the painter draws the older card (TL-144) until it takes up `QuickCard`; pinning and copying.
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule

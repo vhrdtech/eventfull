@@ -131,8 +131,11 @@ impl Decoder for CanFrames {
             None => out.title(format_args!("frame 0x{:03X}", f.id), mark),
         }
         out.heading("Frame");
-        out.row("id", format_args!("0x{:03X}", f.id)).mark(mark);
-        out.row("data", format_args!("{}", f.data.len())).unit("bytes");
+        let id = out.row("id", format_args!("0x{:03X}", f.id)).mark(mark);
+        if m.is_none() {
+            id.in_title();
+        }
+        out.row("data", format_args!("{}", f.data.len())).unit("bytes").key();
         let Some(m) = m else { return };
         out.heading("Signals");
         for s in m.signals.iter().filter(|s| s.raw(f.data).is_some()) {

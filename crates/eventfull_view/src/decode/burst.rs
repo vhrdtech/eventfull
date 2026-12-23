@@ -25,11 +25,14 @@ pub(crate) struct BurstDecoder;
 /// is a second; the symbol says it is no duration.
 pub const BURST_ENERGY_UNIT: &str = "FS²·s";
 
+/// The name of a burst's peak, its key value on a card.
+const PEAK: &str = "peak";
+
 /// What the field `name` of a [Burst] measures, in plain words with its unit; None for a name that is none of its
 /// fields.
 pub fn burst_about(name: &str) -> Option<&'static str> {
     Some(match name {
-        "peak" => {
+        PEAK => {
             "How strong the burst gets: its largest sample, ignoring the sign, as a share of full scale (FS). \
              1 is full scale, 0.5 is half of it (−6 dBFS). No unit."
         }
@@ -58,7 +61,7 @@ pub fn burst_about(name: &str) -> Option<&'static str> {
 /// A burst's fields: name, value, unit.
 fn fields(b: &Burst) -> [(&'static str, f64, &'static str); 5] {
     [
-        ("peak", f64::from(b.peak.get()), ""),
+        (PEAK, f64::from(b.peak.get()), ""),
         ("rise", f64::from(b.rise.get()), "s"),
         ("energy", f64::from(b.energy.get()), BURST_ENERGY_UNIT),
         ("centroid", f64::from(b.centroid.get()), "Hz"),
@@ -88,9 +91,12 @@ impl Decoder for BurstDecoder {
         };
         out.title(format_args!("{}", if b.cut { "burst, cut" } else { "burst" }), crate::card::Mark::None);
         for (name, x, unit) in fields(&b) {
-            out.line(name, format_args!("{}", value(x, digits, unit)));
+            let row = out.row(name, format_args!("{}", value(x, digits, unit)));
+            if name == PEAK {
+                row.key();
+            }
         }
-        out.line("cut", format_args!("{}", if b.cut { "yes" } else { "no" }));
+        out.row("cut", format_args!("{}", if b.cut { "yes" } else { "no" })).in_title();
     }
 
     fn cells(&self, payload: &[u8], _flags: u32, out: &mut Cells) -> bool {

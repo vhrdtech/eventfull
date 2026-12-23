@@ -152,6 +152,10 @@ fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     ] {
         assert!(lines.contains(&want), "{want:?} in {lines:?}");
     }
+    let card = item.quick();
+    assert_eq!(card.key.map(|k| (k.value, k.unit)), Some(("12.34", "kB")), "its size at the title's right");
+    let fields: Vec<&str> = card.fields.iter().flatten().map(|r| r.name).collect();
+    assert!(!fields.contains(&"type") && !fields.contains(&"size"), "the title says them: {fields:?}");
     let rows: Vec<Row<'_>> = item.rows().collect();
     let headings: Vec<&str> = rows.iter().filter_map(|r| r.heading).collect();
     assert_eq!(headings, ["Frame", "Stamps", "Stream"]);

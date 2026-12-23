@@ -1,10 +1,10 @@
 //! A tooltip's rows per item, in one kept buffer: a title, then name and value in groups under headings, each value
-//! with its unit and [Mark] (TL-144).
+//! with its unit and [Mark] (TL-144). [TooltipItem::quick] picks what a card shows at a glance (TL-55).
 
 use std::fmt;
 use std::ops::Range;
 
-use crate::card::{Mark, Row};
+use crate::card::{CARD_FIELDS_MAX, KeyValue, Mark, QuickCard, Row, Tone};
 use crate::texts::{Text, Texts};
 
 /// The rows of a tooltip over one item or a group's first items, kept across frames: [Tooltip::clear] keeps the
@@ -26,6 +26,21 @@ struct Line {
     value: Text,
     unit: Option<Text>,
     mark: Mark,
+    place: Place,
+}
+
+/// Where a [QuickCard] says a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Place {
+    /// Among its fields, while there is room.
+    #[default]
+    Field,
+    /// In the title's own words.
+    Title,
+    /// At the title's right.
+    Key(Tone),
+    /// Wrapped, in the fields' place.
+    Text,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,9 +88,90 @@ impl<'a> TooltipItem<'a> {
             mark: l.mark,
         })
     }
+
+    /// What a card says of the item at a glance: its title, key value, and its text or first [CARD_FIELDS_MAX] fields.
+    ///
+    /// Nothing is said twice: the key value ([RowMut::key]), a row the title holds ([RowMut::in_title]) and one whose
+    /// value is the title are no fields. Without a title of the decoder's, the first row gives it: its value, or its
+    /// name when the value has a unit, the value then the key value unless another row is.
+    pub fn quick(&self) -> QuickCard<'a> {
+        let said = self.said();
+        let mut card = QuickCard { mark: said.mark, title: said.title, ..QuickCard::default() };
+        if let Some((at, tone)) = said.key {
+            card.key = self.rows().nth(at).map(|r| KeyValue { value: r.value, unit: r.unit, tone });
+        }
+        card.text = said.text.and_then(|at| self.rows().nth(at)).map(|r| r.value);
+        if card.text.is_none() {
+            for (slot, row) in card.fields.iter_mut().zip(self.unsaid(said.rows())) {
+                *slot = Some(Row { heading: None, ..row });
+            }
+        }
+        card
+    }
+
+    /// The rows [Self::quick] has no room for, in the order added: what a card with all fields shows more.
+    pub fn left_out(&self) -> impl Iterator<Item = Row<'a>> + 'a {
+        let said = self.said();
+        let shown = if said.text.is_some() { 0 } else { CARD_FIELDS_MAX };
+        self.unsaid(said.rows()).skip(shown)
+    }
+
+    /// The rows but those the title holds and those at `gone`.
+    fn unsaid(&self, gone: [Option<usize>; 3]) -> impl Iterator<Item = Row<'a>> + 'a {
+        let lines = self.lines;
+        self.rows()
+            .enumerate()
+            .zip(lines)
+            .filter(move |((at, _), l)| l.place != Place::Title && !gone.contains(&Some(*at)))
+            .map(|((_, row), _)| row)
+    }
+
+    /// Which rows the title, the key value and the text say.
+    fn said(&self) -> Said<'a> {
+        let marked = self.lines.iter().enumerate().find_map(|(at, l)| match l.place {
+            Place::Key(tone) => Some((at, tone)),
+            Place::Field | Place::Title | Place::Text => None,
+        });
+        let text = self.lines.iter().position(|l| l.place == Place::Text);
+        if let Some((title, mark)) = self.title() {
+            let row = self.rows().position(|r| r.value == title && r.unit.is_empty());
+            return Said { title, mark, row, key: marked, text };
+        }
+        let first = self.rows().enumerate().find(|(at, _)| Some(*at) != text && Some(*at) != marked.map(|(m, _)| m));
+        match first {
+            None => Said { title: "item", mark: Mark::None, row: None, key: marked, text },
+            Some((at, r)) if r.unit.is_empty() => Said { title: r.value, mark: r.mark, row: Some(at), key: marked, text },
+            Some((at, r)) => Said {
+                title: r.name,
+                mark: r.mark,
+                row: None,
+                key: marked.or(Some((at, Tone::Plain))),
+                text,
+            },
+        }
+    }
 }
 
-/// The row [Tooltip::row] added, to give a unit or a mark.
+/// What a [QuickCard] says besides its fields, and by which rows.
+struct Said<'a> {
+    title: &'a str,
+    mark: Mark,
+    /// The row whose value is the title.
+    row: Option<usize>,
+    /// The row whose value is the key value.
+    key: Option<(usize, Tone)>,
+    /// The row whose value is the text.
+    text: Option<usize>,
+}
+
+impl Said<'_> {
+    /// The rows it says.
+    fn rows(&self) -> [Option<usize>; 3] {
+        [self.row, self.key.map(|(at, _)| at), self.text]
+    }
+}
+
+/// The row [Tooltip::row] added, to give a unit, a mark or its place in a [QuickCard].
 pub struct RowMut<'t> {
     tooltip: &'t mut Tooltip,
 }
@@ -94,6 +190,33 @@ impl RowMut<'_> {
     pub fn mark(self, mark: Mark) -> Self {
         if let Some(l) = self.tooltip.lines.last_mut() {
             l.mark = mark;
+        }
+        self
+    }
+
+    /// Makes the row's value the card's key value, at the title's right: a size, a level. An item's first one counts.
+    pub fn key(self) -> Self {
+        self.outcome(Tone::Plain)
+    }
+
+    /// Makes the row's value the card's key value, as [Self::key], read as `tone`: how a call ended.
+    pub fn outcome(self, tone: Tone) -> Self {
+        self.place(Place::Key(tone))
+    }
+
+    /// Says the title holds the row's value already: `IDR` of an `IDR frame`.
+    pub fn in_title(self) -> Self {
+        self.place(Place::Title)
+    }
+
+    /// Wraps the row's value in the place of the card's fields: a log line, a note.
+    pub fn text(self) -> Self {
+        self.place(Place::Text)
+    }
+
+    fn place(self, place: Place) -> Self {
+        if let Some(l) = self.tooltip.lines.last_mut() {
+            l.place = place;
         }
         self
     }
@@ -157,7 +280,14 @@ impl Tooltip {
             self.item(0);
         }
         let heading = self.heading.take();
-        self.lines.push(Line { heading, name, value, unit: None, mark: Mark::None });
+        self.lines.push(Line {
+            heading,
+            name,
+            value,
+            unit: None,
+            mark: Mark::None,
+            place: Place::Field,
+        });
         if let Some(last) = self.items.last_mut() {
             last.lines.end = self.lines.len();
         }

@@ -95,12 +95,13 @@ impl Decoder for PacketDecoder {
         let mark = frame_mark(p.frame_type);
         out.title(format_args!("{} frame", frame_name(p.frame_type)), mark);
         out.heading("Frame");
-        out.row("type", format_args!("{}", frame_name(p.frame_type))).mark(mark);
+        out.row("type", format_args!("{}", frame_name(p.frame_type))).mark(mark).in_title();
         let bytes = payload_len(&p) as u64;
         let size = Size(bytes);
         out.row("size", format_args!("{}", size.value_to(digits)))
             .unit(size.unit())
-            .mark(Mark::Bar { fill_permille: size_fill_permille(bytes) });
+            .mark(Mark::Bar { fill_permille: size_fill_permille(bytes) })
+            .key();
         out.line("keyframe", format_args!("{}", if p.keyframe { "yes" } else { "no" }));
         out.heading("Stamps");
         out.row("pts", format_args!("{}", Stamp(p.pts))).unit("ticks");
@@ -174,7 +175,7 @@ impl Decoder for KeyDecoder {
             Ok(k) => {
                 let mark = frame_mark(k.frame_type);
                 out.title(format_args!("{} key", frame_name(k.frame_type)), mark);
-                out.row("frame type", format_args!("{}", frame_name(k.frame_type))).mark(mark);
+                out.row("frame type", format_args!("{}", frame_name(k.frame_type))).mark(mark).in_title();
                 out.line("packet", format_args!("item {}", k.item));
             }
             Err(e) => out.line("key", format_args!("does not decode: {e:?}")),
