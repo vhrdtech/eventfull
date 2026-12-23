@@ -322,6 +322,16 @@ impl Hovered {
 }
 
 impl Request {
+    /// The digits the lane of `track` writes its values with.
+    pub(crate) fn digits_of(&self, track: LaneTrack) -> Digits {
+        self.lanes.iter().find(|a| a.track == track).map_or(Digits::DEFAULT, |a| a.digits)
+    }
+
+    /// Those of the lane under the pointer.
+    fn hover_digits(&self) -> Digits {
+        self.hover.as_ref().map_or(Digits::DEFAULT, |h| self.digits_of(h.track))
+    }
+
     /// Makes this `other`, keeping its room: a warm copy allocates nothing.
     fn copy_from(&mut self, other: &Self) {
         if self.clock != other.clock {
@@ -769,9 +779,25 @@ impl ListLayout {
         let tracks = &Arc::clone(&list.tracks);
         let at = hover_tick(r, (axis, own), &list.clocks);
         epoch.with_dependent_mut(|_, readers| {
-            hover(store, (readers, tracks), (r, at), &mut list.hovered);
+            hover(store, (readers, tracks), (r, r.hover_digits()), (r.hover.as_ref(), at), &mut list.hovered);
             list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
         });
+    }
+
+    /// Reads the items `ordinals` of `track` with their decoded lines as `r` decodes them,
+    /// [TOOLTIP_ITEMS_MAX](eventfull_view::decode::TOOLTIP_ITEMS_MAX) at most from the first, values with `digits`; none
+    /// when they do not read.
+    pub(crate) fn items(
+        &mut self,
+        store: &Store,
+        (r, tracks): (&Request, &Tracks),
+        (track, ordinals, digits): (LaneTrack, core::ops::Range<u64>, Digits),
+    ) -> Hovered {
+        let mut out = Hovered::default();
+        let ask = HoverAsk::new(track, (ordinals, false), 0.0);
+        self.epoch
+            .with_dependent_mut(|_, readers| hover(store, (readers, tracks), (r, digits), (Some(&ask), None), &mut out));
+        out
     }
 }
 
@@ -939,7 +965,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     let scratch = &mut list.unrecorded_scratch;
     unrecorded((readers, tracks, &list.statuses), (r, axis, found), routes, (&mut list.unrecorded, scratch));
     let at = hover_tick(r, (axis, own), &list.clocks);
-    hover(store, (readers, tracks), (r, at), &mut list.hovered);
+    hover(store, (readers, tracks), (r, r.hover_digits()), (r.hover.as_ref(), at), &mut list.hovered);
     list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes, r.jump);
     list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
     list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
@@ -1027,17 +1053,22 @@ fn item_at(reads: EventLayers<'_, '_>, ordinals: &core::ops::Range<u64>, at: Opt
     after.saturating_sub(1).clamp(ordinals.start, ordinals.end - 1)
 }
 
-/// Reads the items `r` hovers into `out`, those at tick `at` of a group, with their decoded lines; nothing when they
-/// do not read.
-fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, at): (&Request, Option<Tick>), out: &mut Hovered) {
+/// Reads the items `ask` names into `out`, those at tick `at` of a group, with their decoded lines as `r` decodes
+/// them, values with `digits`; nothing when they do not read.
+fn hover(
+    store: &Store,
+    (readers, tracks): (&mut Readers, &Tracks),
+    (r, digits): (&Request, Digits),
+    (ask, at): (Option<&HoverAsk>, Option<Tick>),
+    out: &mut Hovered,
+) {
     out.items.clear();
     out.shown.clear();
     out.tooltip.clear();
     out.group = None;
-    out.ask.clone_from(&r.hover);
-    let Some(ask) = &r.hover else { return };
+    out.ask = ask.cloned();
+    let Some(ask) = ask else { return };
     let Some(facts) = tracks.get(ask.track) else { return };
-    let digits = r.lanes.iter().find(|a| a.track == ask.track).map_or(Digits::DEFAULT, |a| a.digits);
     let Ok(decoders) = readers.decoders(store, facts, (&r.decoders.0, digits)) else {
         return;
     };

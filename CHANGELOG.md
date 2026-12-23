@@ -54,12 +54,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Heads, groups, the cursor, playhead, selection, markers and project's ends have the lanes' card (TL-55).
 - `Timeline::thing_popup` says where the card over a head, group or marker lies (TL-55).
 - The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
-- P pins the card under the pointer with every field; a line leads to its item (TL-352).
-- A card says why a lane is empty: not recording, a gap, no events, or how far the nearest events are (TL-325).
+- A card says why a lane is empty: not recording, a gap, no events, or the nearest events' distance (TL-325).
 - Cards over series, bits, heat maps and histograms: value, time, distances, and the spread of samples zoomed out (TL-350).
 - The ruler shows the pointer's time, its distance from the cursor and the time on a second clock (TL-350).
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
 - P pins the card under the pointer with every field, a line to its item, plain-text Copy (TL-352).
+- A pinned group lists every item, scrolling in a bounded height; Copy takes up to 10 000 of them (TL-352).
 - `SeriesLane::scale_ends`: the lower and upper value ticked on the row at a point (TL-55).
 - The XY view's light in the colours and decay times of real phosphors, P1 to P39 (TL-355).
 - Grids under an XY view's path: lines, dots, scope graticule, polar and constellation, each with a strength (TL-355).
@@ -171,7 +171,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A value's distance from the cursor that shows only zeros has no sign (TL-350).
 - The card of a scale names its row where the lane has several (TL-55).
 - The card of lanes drawn together keeps their rows in order; the one nearest the pointer is only marked (TL-350).
-- The card over a series has the unit by the value at every zoom, no longer by the title zoomed out (TL-350).
+- The card over a series has the unit by the value at every zoom, never by the title (TL-350).
 - A track's count no longer takes the items after a lost chunk twice, and says the lost ones (AX-37).
 - The Contents section says damaged items of a track without number fields; items lost no longer count as quiet (TL-348).
 - A live track's count makes a new report only once the last one was taken, not at every write (AX-37).

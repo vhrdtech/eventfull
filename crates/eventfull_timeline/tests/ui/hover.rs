@@ -480,7 +480,7 @@ const FRAMES: (usize, usize) = (20_000, 60);
 
 /// The harness over a live lane of [FRAMES] video frames, all of them in the window with room for as many again, the
 /// lists laid out counted.
-fn live_frames() -> (Harness<'static, State>, LiveSample) {
+pub(crate) fn live_frames() -> (Harness<'static, State>, LiveSample) {
     let mut st = state_of(SampleStore::new(5).expect("sample store"));
     let mut live = st.sample.live("live.frames").expect("live run");
     live.push_frames(FRAMES.0).expect("push");
@@ -501,7 +501,7 @@ fn live_frames() -> (Harness<'static, State>, LiveSample) {
 }
 
 /// The marks of `track`'s event lane: where along each is drawn, and its items.
-fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<((f64, f64), Range<u64>)> {
+pub(crate) fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<((f64, f64), Range<u64>)> {
     match h.state().timeline.as_ref().and_then(|t| t.body(track)) {
         Some(Body::Events(l)) => l.marks.iter().map(|m| ((m.along0, m.along1), m.ordinals.clone())).collect(),
         _ => panic!("events laid out"),

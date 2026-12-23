@@ -382,7 +382,7 @@ fn figure(h: &mut Harness<'_, State>, label: &str) -> Rect {
     h.get_by_label(label).rect()
 }
 
-fn click_at(h: &mut Harness<'_, State>, at: Pos2) {
+pub(crate) fn click_at(h: &mut Harness<'_, State>, at: Pos2) {
     h.hover_at(at);
     h.step();
     for pressed in [true, false] {
