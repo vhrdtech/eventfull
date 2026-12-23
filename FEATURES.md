@@ -1447,7 +1447,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-47 ruler-design**
   - `eventfull_view::ruler` lays out exact wall time and offsets on one ladder along a `TimeAxis`: styles A B C (S2),
     UTC dates, fades, size (S30).
-  - Where: `eventfull_view/src/ruler/`, `eventfull_timeline/src/ruler.rs`; CHANGELOG TL-47.
+  - Where: `eventfull_view/src/ruler/`, `eventfull_timeline/src/ruler/mod.rs`; CHANGELOG TL-47.
   - Tested: `eventfull_view/tests/it/ruler.rs`; `eventfull_timeline/tests/ui/ruler.rs` (`the_head_shows_the_full_time`);
     bench `ruler`.
   - Open: hover readout of the exact time; stacked rulers; zoom presets on keys (TL-139 gives a menu of widths).
@@ -1468,7 +1468,7 @@ checked against the code on 3 Dec 2026.
     (`open_fold`), a skip pill moves the view past its stretch. The gear's popover switches folded and true time,
     sets the threshold and folds again what was opened.
   - Pan, zoom, the cursor and a scrub work at the scale of the time drawn (`ViewState::axis`, `pan_s`).
-  - Where: `eventfull_view/src/axis.rs`, `state.rs`, `eventfull_timeline/src/ruler.rs` (`picks`),
+  - Where: `eventfull_view/src/axis.rs`, `state.rs`, `eventfull_timeline/src/ruler/mod.rs` (`picks`),
     `widget/quiet.rs`, `widget/settings.rs`, `window/mod.rs` (`ruler_pick`); TL-26, TL-31.
   - Tested: `eventfull_view/tests/it/folds.rs`, `eventfull_timeline/tests/ui/folds.rs`.
   - Open: the list of bursts.
@@ -1574,7 +1574,7 @@ checked against the code on 3 Dec 2026.
     `a_band_spans_the_mapped_values_in_whole_pixels`.
 - ✅ **TL-72 cut-text-tooltips**
   - A text drawn shorter shows its full form on hover: painters give `Cut`s from `cut::fit`, `cut::show` tooltips them.
-  - Where: `eventfull_timeline/src/cut.rs`, `ruler.rs`, `events.rs`.
+  - Where: `eventfull_timeline/src/cut.rs`, `ruler/mod.rs`, `events.rs`.
   - Tested: gallery `tests/it/cut.rs` `every_cut_text_on_the_rulers_shows_its_full_form`.
 - ✅ **TL-73 dead-ruler-switch**
   - Only `ruler::show_head` and `show_head_follow` draw the A B C switch; `paint_head` draws none.
@@ -1595,7 +1595,7 @@ checked against the code on 3 Dec 2026.
     `the_styles_switch_and_the_bands_follow_pans_and_zooms`.
 - ✅ **TL-77 ruler-head-cuts**
   - A ruler head cuts a text only when wider than its cell (`HeadPlan`); `ruler::head_need` its least length.
-  - Where: `eventfull_timeline/src/ruler.rs`; gallery `panel::HeadFit`.
+  - Where: `eventfull_timeline/src/ruler/mod.rs`; gallery `panel::HeadFit`.
   - Tested: gallery `tests/it/cut.rs` `no_ruler_head_cuts_a_text_that_fits`.
 - ✅ **TL-78 dropped-stretch-lanes**
   - Event and series lanes mark what a memory run's bound dropped (CORE-98) as a hatched `DroppedMark`, "N dropped".
@@ -2082,7 +2082,7 @@ checked against the code on 3 Dec 2026.
     `fit_all_fits_the_data_and_not_the_frames_run`, `fit_all_reaches_the_end_of_the_frames_run_while_one_is_written`.
 - ✅ **TL-140 timeline-follow**
   - Follow holds the cursor at a place on screen (`Follow::Place`, `Follow::Page`), with a ruler button and a handle.
-  - Where: `eventfull_view/src/transport.rs`, `src/state.rs`; `eventfull_timeline/src/ruler.rs`, `src/window/follow.rs`.
+  - Where: `eventfull_view/src/transport.rs`, `src/state.rs`; `eventfull_timeline/src/ruler/mod.rs`, `src/window/follow.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`; `eventfull_timeline/tests/ui/transport.rs`
     `a_zoom_keeps_follow_about_the_handle`.
 - ✅ **TL-141 offsets-from-play-start**
@@ -2437,7 +2437,7 @@ checked against the code on 3 Dec 2026.
   - Hosts that play themselves read `ViewState::loop_span` and `loop_seek`. `eventfull_player` loops by them
     (`Player::set_loop`, set by `drive`): no sound past the loop's end, the device's latency played out on the wall.
   - Where: `eventfull_view/src/{transport,state}.rs` (`play_loop`, `toggle_loop`, `loop_span`, `loop_seek`),
-    `eventfull_timeline/src/ruler.rs`, `widget/{transport,shape}.rs`.
+    `eventfull_timeline/src/ruler/mod.rs`, `widget/{transport,shape}.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs` (`a_loop_play_wraps_within_the_selection_until_paused`,
     `a_selection_changed_while_looping_loops_the_new_range`, `a_loop_backward_wraps_at_the_start_and_the_host_hears_where_to_seek`),
     `eventfull_player/tests/it/play.rs` (`a_loop_plays_its_span_again_and_again_with_no_sound_past_its_end`,
@@ -3347,7 +3347,7 @@ checked against the code on 3 Dec 2026.
   - The transport gains Rewind (`ViewState::rewind`): the playhead goes to the run's start, in view; play goes on from
     there.
   - Where: `eventfull_timeline/src/theme/controls.rs`, `window/bar.rs`, `chrome.rs`, `tools.rs`, `transport.rs`,
-    `width.rs`, `ruler.rs`, `histogram.rs`; `eventfull_view/src/arrange/readout.rs` (`RunPlace`).
+    `width.rs`, `ruler/mod.rs`, `histogram.rs`; `eventfull_view/src/arrange/readout.rs` (`RunPlace`).
   - Tested: `eventfull_timeline/tests/ui/transport.rs` `rewind_goes_to_the_runs_start`, `settings.rs`, `ruler.rs`,
     `host_bar.rs`; `eventfull_view/tests/it/transport.rs` (`a_rewind_*`), `arrange.rs`.
 - ✅ **TL-321 neutral-picks**
@@ -3356,7 +3356,7 @@ checked against the code on 3 Dec 2026.
   - The histogram's picked bars keep their grey over a thin red edge, the others fade.
   - Neutral texts: the histogram's picked range, the vernier ruler's span, an open thread with its tags,
     the count of anchors past a lane's end.
-  - Where: `eventfull_timeline/src/theme/mod.rs` (`Colors::wash`), `theme/controls.rs`, `histogram.rs`, `ruler.rs`,
+  - Where: `eventfull_timeline/src/theme/mod.rs` (`Colors::wash`), `theme/controls.rs`, `histogram.rs`, `ruler/mod.rs`,
     `comment_panel/`, `widget/comments/lane.rs`.
   - Tested: `eventfull_timeline/tests/ui/theme.rs` `what_is_picked_stands_on_a_neutral_ground`, `comment_panel.rs`
     `an_open_thread_and_its_tags_are_not_red`, `histogram.rs`
@@ -3376,7 +3376,7 @@ checked against the code on 3 Dec 2026.
   - The light's colour is the lane's state. Something computing fills a pie; a sector turns while the share is unknown,
     still under reduced motion (vhrd_egui DASH-5).
   - Where: `eventfull_timeline/src/head/` (`LaneHead`, `HeadGrid`, `HeadIcon`, `HeadState`, `scale`),
-    `src/widget/head.rs`, `src/ruler.rs` (`paint_clock_head`); the gallery's page "Every kind in every state".
+    `src/widget/head.rs`, `src/ruler/mod.rs` (`paint_clock_head`); the gallery's page "Every kind in every state".
   - Tested: `eventfull_timeline/tests/ui/head_grid.rs`, `head_tools.rs`; `eventfull_gallery/tests/it/cut.rs`.
 - ✅ **TL-313 lanes-fold**
   - A click on the arrow in the kind icon's place folds a lane to one line, 22 points by default
@@ -3542,7 +3542,7 @@ that model; the new viewer starts here.
 - 🚧 **IX-14 follow-mode**
   - `ViewState::follow_to` holds live time at a place (`Follow::Place`) or turns pages (`Follow::Page`); a pan detaches
     (TL-140). `ViewState::set_following` and `toggle_following` take the view back with the playhead in view at once.
-  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/window/follow.rs`, `ruler.rs`.
+  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/window/follow.rs`, `ruler/mod.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`
     (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`,
     `the_follow_button_brings_a_paused_playhead_back_into_view`).
