@@ -9,7 +9,8 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKi
 use eventfull_time::TickSpan;
 use eventfull_view::Orientation;
 use eventfull_view::ruler::{
-    ClockComb, FLAG_LOOP, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind, THIN_SPACE, split_prefix,
+    BESIDE_GAP, ClockComb, ClockTag, FLAG_LOOP, FLAG_PAD, FoldMark, LabelFit, LandmarkKind, PointerTag, Reference, RulerLayout, RulerStyle,
+    Scale, SpineKind, THIN_SPACE, split_prefix,
 };
 use ve_theme::segments::{Segment, SegmentSize, Segments, picture};
 
@@ -24,6 +25,8 @@ mod follow;
 const SPINE_PX: f32 = 4.0;
 /// The cursor flag's thickness, in points.
 const FLAG_PX: f32 = 15.0;
+/// How opaque the pointer's distance from the cursor is beside its time.
+const BESIDE_FADE: f32 = 0.7;
 /// The style switch's height, in points.
 const SWITCH_PX: f32 = 16.0;
 /// A clock's relation keeps this far from its head's edge and from its name.
@@ -210,6 +213,9 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
         pill(painter, &f, theme, skip_at(&f, s.along0, s.along1), &s.text, c.ink2, 1.0);
     }
     paint_cursor(painter, &f, theme, ruler, &g);
+    if let Some(tag) = &ruler.pointer {
+        paint_pointer(painter, &f, theme, tag);
+    }
     let edge = match f.o {
         Orientation::Horizontal => [body.left_bottom() - vec2(0.0, 0.5), body.right_bottom() - vec2(0.0, 0.5)],
         Orientation::Vertical => [body.right_top() - vec2(0.5, 0.0), body.right_bottom() - vec2(0.5, 0.0)],
@@ -439,6 +445,55 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
         loop_mark(painter, mark_at, f.u(LOOP_MARK_R_PX), Stroke::new(f.u(1.2), c.on_accent));
     }
     painter.galley(text_at - galley.size() / 2.0, galley, c.on_accent);
+}
+
+/// The pointer's time (TL-350): its tag at the ruler's start edge with the distance from the cursor dimmer, the second
+/// clock's under it, and the hover line from there to the lanes.
+fn paint_pointer(painter: &Painter, f: &Frame, theme: &Theme, tag: &PointerTag) {
+    let c = &theme.colors;
+    let text = |text: &str, font: FontId, colour: Color32| painter.layout_no_wrap(text.to_owned(), font, colour);
+    let time = text(&tag.text, theme.tick_bold_font(), c.bg);
+    let dim = c.bg.gamma_multiply(BESIDE_FADE);
+    let beside = tag.beside.as_ref().map(|b| text(b, theme.tick_font(), dim));
+    let second = tag.second.as_ref().map(|s| (s, text(&s.text, theme.tick_font(), c.bg)));
+    let pad = f.u(FLAG_PAD as f32);
+    let (first_rect, second_rect) = match f.o {
+        Orientation::Horizontal => {
+            let (top, thick) = (2.0, f.u(FLAG_PX));
+            let under = top + thick + 1.0;
+            let below = |s: &ClockTag| f.rect(s.along0, s.along1, under, under + thick);
+            (f.rect(tag.along0, tag.along1, top, top + thick), second.as_ref().map(|(s, _)| below(s)))
+        }
+        Orientation::Vertical => {
+            let wide = time.size().x.max(beside.as_ref().map_or(0.0, |b| b.size().x)) + pad;
+            let after = |(s, g): &(&ClockTag, std::sync::Arc<egui::Galley>)| f.rect(s.along0, s.along1, 2.0, 2.0 + g.size().x + pad);
+            (f.rect(tag.along0, tag.along1, 2.0, 2.0 + wide), second.as_ref().map(after))
+        }
+    };
+    let line = Stroke::new(f.pixels.width(theme.sizes.hover_line_px), c.hover_line);
+    painter.line_segment([f.sharp(tag.along, 2.0), f.sharp(tag.along, f.thick())], line);
+    painter.rect_filled(first_rect, 2.0, c.ink);
+    let left = first_rect.left() + pad / 2.0;
+    let (time_at, beside_at) = match f.o {
+        Orientation::Horizontal => {
+            let y = |height: f32| first_rect.center().y - height / 2.0;
+            let after = left + time.size().x + f.u(BESIDE_GAP as f32);
+            (pos2(left, y(time.size().y)), beside.as_ref().map(|b| pos2(after, y(b.size().y))))
+        }
+        Orientation::Vertical => {
+            let height = time.size().y + beside.as_ref().map_or(0.0, |b| b.size().y);
+            let top = first_rect.center().y - height / 2.0;
+            (pos2(left, top), beside.as_ref().map(|_| pos2(left, top + time.size().y)))
+        }
+    };
+    painter.galley(time_at, time, c.bg);
+    if let Some((at, galley)) = beside_at.zip(beside) {
+        painter.galley(at, galley, dim);
+    }
+    if let Some((rect, (_, galley))) = second_rect.zip(second) {
+        painter.rect_filled(rect, 2.0, c.ink);
+        painter.galley(rect.center() - galley.size() / 2.0, galley, c.bg);
+    }
 }
 
 /// The loop mark (TL-212): a circle open at its top right, an arrow head at the open end, around `center`.

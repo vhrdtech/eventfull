@@ -2392,6 +2392,10 @@ impl LaneContent for Content<'_, '_> {
         Self::folded_state(self, slot, light)
     }
 
+    fn clock_axis(&self, key: ClockKey, main: &TimeAxis) -> Option<(&eventfull_time::Clock, TimeAxis)> {
+        self.own_axis(key, main)
+    }
+
     fn overview(&mut self, painter: &Painter, rect: Rect, o: Orientation) {
         self.views.overview(painter, (rect, o));
     }

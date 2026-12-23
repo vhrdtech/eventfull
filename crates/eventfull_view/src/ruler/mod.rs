@@ -18,6 +18,7 @@ mod clock;
 mod ladder;
 mod landmarks;
 mod offsets;
+mod pointer;
 mod text;
 
 use landmarks::{Lm, marker_landmarks, selection_landmarks, span_landmark, spine};
@@ -28,6 +29,7 @@ pub use clock::{ClockComb, DEVICE_TICK_SCALE, Jump, MapRate, mapped_comb, own_co
 pub use ladder::{
     APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, chain, ladder, levels, nests, tick_len,
 };
+pub use pointer::{BESIDE_GAP, ClockTag, Pointed, PointerTag};
 pub(crate) use text::scaled_round;
 pub use text::{
     APPROX, DateStyle, EXACT_DIGITS_MAX, GROUP_FROM_DIGITS, MINUS, RulerSize, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, YEAR_GROUP,
@@ -332,6 +334,8 @@ pub struct RulerLayout {
     pub landmarks: Vec<Landmark>,
     /// The cursor's flag, when the cursor is on the axis.
     pub cursor: Option<CursorFlag>,
+    /// The pointer's time, once [RulerLayout::point_at] put it there.
+    pub pointer: Option<PointerTag>,
     /// The selection, when it overlaps the axis.
     pub selection: Option<SelectionMark>,
     /// Folded idle stretches.
@@ -1023,6 +1027,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         spine: Vec::new(),
         landmarks: Vec::new(),
         cursor: None,
+        pointer: None,
         selection: sel.map(|s| SelectionMark { along0: s.along0, along1: s.along1, looping: input.looping }),
         folds: Vec::new(),
         skips: Vec::new(),

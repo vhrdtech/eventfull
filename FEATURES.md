@@ -3694,10 +3694,13 @@ checked against the code on 3 Dec 2026.
   - A line of bits: its level and from when to when it holds, period and duty where it repeats, the other lines' levels.
   - Heat map: the level, the cell's time and coordinate and its size; zoomed out how many cells share the point.
   - Histogram over time: the items of the bin, their share of the window's, and how many that has.
-  - Where: `eventfull_view/src/lane_card.rs` (`LaneCard`), `series/card.rs`, `series/edges.rs`, `heatmap/card.rs`;
-    `eventfull_timeline/src/card/lane.rs`, `widget/lane_card.rs`.
-  - Tested: `eventfull_view/tests/it/` `series_bits.rs`, `series_steady.rs`, `heatmap.rs`, `heatmap_counts.rs`;
-    `eventfull_timeline/tests/ui/hover.rs`, `heatmap.rs`, `widget.rs`.
+  - The ruler says the pointer's time at once, over the hover line: the digits the zoom tells apart, the distance from the
+    cursor, and under it the time on the clock of the lane pointed at. Labels under it are left out.
+  - Where: `eventfull_view/src/lane_card.rs` (`LaneCard`), `series/card.rs`, `series/edges.rs`, `heatmap/card.rs`,
+    `ruler/pointer.rs` (`RulerLayout::point_at`);
+    `eventfull_timeline/src/card/lane.rs`, `widget/lane_card.rs`, `ruler/mod.rs` (`paint_pointer`).
+  - Tested: `eventfull_view/tests/it/` `series_bits.rs`, `series_steady.rs`, `heatmap.rs`, `heatmap_counts.rs`,
+    `ruler.rs`; `eventfull_timeline/tests/ui/hover.rs`, `heatmap.rs`, `widget.rs`.
 
 ## Interaction (`IX`)
 
