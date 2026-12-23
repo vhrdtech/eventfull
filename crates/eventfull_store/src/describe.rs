@@ -838,6 +838,21 @@ impl Passed {
     }
 }
 
+/// The tracks a run's describe item says lie in stream files of their own, with the run; None for a definition
+/// `record` that is no such item.
+pub(crate) fn stream_chains(record: &[u8]) -> Option<(RunId, Vec<TrackId>)> {
+    let Ok(DescribeOwned::Item(item)) = DescribeOwned::from_ww_bytes_owned(record) else {
+        return None;
+    };
+    let run = is_eventfull(&item, RUN_DESCRIBE_PATH).then(|| RunDescribeOwned::from_ww_bytes_owned(&item.value).ok())??;
+    let streams = run.manifest.iter().filter_map(|e| match e.chain {
+        ChainRef::Stream(track) => Some(track),
+        // a kind of chain this build doesn't know is refused by the read of its track, as in a file
+        ChainRef::Shared | ChainRef::Unknown(_) => None,
+    });
+    Some((run.id, streams.collect()))
+}
+
 /// A track a definition defines, as [tracks_defined] finds it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Defined {

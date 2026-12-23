@@ -24,6 +24,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Space and the first play button play to the end of a recorded stretch, Shift+Space and the second all the way (TL-359).
 - `ViewState::play_stretch`, `toggle_play`, `toggle_through`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
 - `Timeline::moved(ctx)`: a timeline taken to a window on another thread keeps its view, selection, folds and undo (TL-362).
+- `Store::write_file_bytes` and `Store::from_file_bytes`: a memory store saved as and opened from a project file's bytes (CORE-224).
+- `eventfull_store`, `eventfull_view` and `eventfull_timeline` run in a browser page: its clock, no threads, `write_queued` once per frame (TL-360).
 
 ### Changed
 

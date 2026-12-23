@@ -26,6 +26,8 @@ pub enum StoreError {
     Journal(ww_tape::WriteError<ww_tape_fs::FsError>),
     /// Reading a tape piece failed.
     Read(Box<dyn std::error::Error + Send + Sync>),
+    /// The writer a store's bytes were given to ([Store::write_file_bytes](crate::Store::write_file_bytes)) failed.
+    Output(std::io::Error),
     /// Piece `piece` of a run kept in memory was dropped by its bound
     /// ([MemoryBound](crate::MemoryBound)): what a reader held of it is no longer held.
     NoLongerHeld { piece: u64 },
@@ -228,6 +230,12 @@ pub enum Refused {
     GapOverItems { track: u32, end: i64 },
     /// A run kept in memory bounded below [MEMORY_BYTES_MIN](crate::MEMORY_BYTES_MIN).
     MemoryBoundTooSmall { bytes_max: u64 },
+    /// A project file of `bytes` bytes given to open in memory
+    /// ([Store::from_file_bytes](crate::Store::from_file_bytes)), above the bound.
+    AboveMemoryBound { bytes: u64, bytes_max: u64 },
+    /// The bytes of a project file hold a piece `seq` that doesn't follow the one before it, or a seq no project
+    /// reaches.
+    PieceSeq { seq: u64 },
     /// A project kept in memory doesn't take `what`: its ring frees its oldest bytes by its bound.
     InMemory { what: &'static str },
     /// A project kept in memory whole ([WhenFull::Keep](crate::WhenFull::Keep)) holds its bound, `bytes_max`: it takes
@@ -239,7 +247,8 @@ pub enum Refused {
     /// A call made only through its own API, `what`, which does more than write its entry.
     OwnApi { what: &'static str },
     /// A piece to join into one file ([Store::join_pieces](crate::Store::join_pieces)), `seq`, does not end closed:
-    /// its length is no multiple of [ww_tape::PIECE_ALIGN].
+    /// its length is no multiple of [ww_tape::PIECE_ALIGN]. Or one before the last in the bytes of a project file
+    /// ([Store::from_file_bytes](crate::Store::from_file_bytes)).
     PieceUnclosed { seq: u64 },
     /// A folder of pieces joined into one file ([Store::join_pieces](crate::Store::join_pieces)) whose file reads
     /// another project state than the folder.
@@ -396,6 +405,9 @@ pub enum RunRefused {
     /// The track has no stream file of its own (a track in the project file, or a memory project): only a stream
     /// file's track is pruned ([Store::prune_track](crate::Store::prune_track)).
     NoStreamFile { run: RunId, track: TrackId },
+    /// The samples or items of the run's track lie in a stream file beside the project file, which the file's bytes
+    /// alone ([Store::from_file_bytes](crate::Store::from_file_bytes)) don't hold.
+    StreamFile { run: RunId, track: TrackId },
     /// The track's stream file without its payloads would take `bytes`, above [HEAD_BYTES_MAX](crate::head::HEAD_BYTES_MAX):
     /// its head is not kept, and the track is not pruned.
     HeadAboveMax { run: RunId, track: TrackId, bytes: u64, max: u64 },
@@ -465,6 +477,7 @@ impl core::fmt::Display for StoreError {
             Self::Unplaced(e) => write!(f, "a chunk was not placed: {e:?}"),
             Self::Journal(e) => write!(f, "writing the journal: {e}"),
             Self::Read(e) => write!(f, "reading a tape piece: {e}"),
+            Self::Output(e) => write!(f, "writing out the bytes of a project: {e}"),
             Self::Block(e) => write!(f, "reading a block: {e:?}"),
             Self::Describe(e) => write!(f, "describe set: {e}"),
             Self::Encode(e) => write!(f, "encoding or decoding a record: {e:?}"),
@@ -512,6 +525,7 @@ impl std::error::Error for StoreError {
             Self::Journal(e) => Some(e),
             Self::Read(e) => Some(e.as_ref()),
             Self::Clock(e) => Some(e),
+            Self::Output(e) => Some(e),
             Self::State(r) => Some(r.as_ref()),
             _ => None,
         }

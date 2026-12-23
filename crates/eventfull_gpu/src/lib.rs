@@ -242,6 +242,8 @@ fn both(lanes: Option<Shape>, pictures: Option<Shape>) -> Option<Shape> {
 
 /// They go with the timeline they draw for to a window on another thread; there they serve the renderer they were made
 /// with alone, so a window with a renderer of its own takes new ones (TL-362).
+// not in a browser page: its one thread owns the handles of WebGPU and WebGL2
+#[cfg(not(target_arch = "wasm32"))]
 const _: () = {
     const fn sendable<T: Send>() {}
     sendable::<GpuLanes>();

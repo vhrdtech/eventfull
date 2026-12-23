@@ -474,21 +474,9 @@ impl ProjectFile {
     ) -> Result<Self, StoreError> {
         let inner = Arc::new(ProjectInner::open(path, options, base, resolver)?);
         // the runs of other projects are theirs: none of them is recovered or swept here
-        let foreign: std::collections::BTreeSet<RunId> =
-            inner.with_model(|m| m.state.runs.keys().copied().filter(|r| m.is_foreign(*r)).collect());
+        let foreign = inner.foreign_runs();
         let own = |run: &RunId| !foreign.contains(run);
-        let mut holes = Vec::new();
-        for run in inner.unclosed().into_iter().filter(own) {
-            match resume::recover(&inner, run) {
-                Ok(lost) => holes.extend(lost.into_iter().map(|why| RunHole { run, why })),
-                Err(why) => {
-                    holes.push(RunHole { run, why });
-                    if let Err(why) = resume::end_by_entries(&inner, run) {
-                        holes.push(RunHole { run, why });
-                    }
-                }
-            }
-        }
+        let mut holes = resume::recover_unclosed(&inner, &foreign);
         // a compact killed before its rename left its part file, the project as it was
         compact::remove_part(path)?;
         if let Some(files) = inner.files_dir() {
@@ -553,6 +541,20 @@ impl ProjectFile {
     /// [ProjectFile::memory] with the id `id`.
     pub(crate) fn memory_as(options: ProjectOptions, bound: MemoryBound, id: ProjectId) -> Result<Self, StoreError> {
         Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound, id)?) })
+    }
+
+    /// A memory project made from the bytes of a project file, its unclosed runs recovered as [ProjectFile::open] does,
+    /// the projects it names found by `resolver`; see [Store::from_file_bytes](crate::Store::from_file_bytes).
+    pub(crate) fn from_file_bytes(
+        bytes: &[u8],
+        options: ProjectOptions,
+        bound: MemoryBound,
+        resolver: Arc<dyn Resolve>,
+    ) -> Result<Self, StoreError> {
+        let inner = Arc::new(ProjectInner::from_file_bytes(bytes, options, bound, resolver)?);
+        let holes = resume::recover_unclosed(&inner, &inner.foreign_runs());
+        inner.holes.set(holes).expect("the holes of an open are set once, by the open");
+        Ok(Self { inner })
     }
 
     /// What the read of the file passed over: blocks that didn't read, and entries not applied after them. As of the
@@ -846,14 +848,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: bound.bytes_max }));
         }
         let tapes = MemTapes::default();
-        let most = bound.piece_bytes_max();
-        let mut cut = options.cut;
-        // 0 asks for no cut by size; a memory project still cuts where its bound's piece ends, and at most at
-        // PROJECT_CUT_BYTES_DEFAULT: its sink reserves a whole piece up front
-        let unset = most.min(PROJECT_CUT_BYTES_DEFAULT.get());
-        cut.bytes = exact_units::Bytes::new(if cut.bytes.get() == 0 { unset } else { cut.bytes.get().min(most) });
-        let mut chain = chain_options(PieceTapes::Each, cut, options.index);
-        chain.writer.near = crate::chain::memory_near_policy();
+        let chain = memory_chain_options(&options, bound);
         let mux = TapeMux::create(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, &[], chain, options.mux).map_err(StoreError::Mux)?;
         let ring = memory::Ring::new(tapes, bound);
         let home = Home::Memory { bound, full: ring.full_flag(), ring: Mutex::new(ring) };
@@ -877,7 +872,7 @@ impl ProjectInner {
         };
         let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
         let read = read_model(path, base, resolver.as_deref(), ReadFor::Writing)?;
-        let Some(ModelRead { project: read, model, lost, known, newest, hole }) = read else {
+        let Some(read) = read else {
             // torn before its first entry was whole: the project was never made, its create is made now
             let mut project = Self::start(home_at(path), id, options, mux, (ProjectModel::new(id), state::Known::default()))?;
             project.resolver = resolver;
@@ -888,6 +883,20 @@ impl ProjectInner {
             }))?;
             return Ok(project);
         };
+        Self::opened(home_at(path), id, options, mux, read, (base, resolver))
+    }
+
+    /// The project at `home` written on by `mux` from what an open to write `read` of it, on `base` when given, the
+    /// projects it names found by `resolver`.
+    fn opened(
+        home: Home,
+        id: ProjectId,
+        options: ProjectOptions,
+        mux: TapeMux<RunTapes>,
+        read: ModelRead,
+        (base, resolver): (Option<ProjectId>, Option<Arc<dyn Resolve>>),
+    ) -> Result<Self, StoreError> {
+        let ModelRead { project: read, model, lost, known, newest, hole } = read;
         if read != id {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
@@ -895,7 +904,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::Hole { offset }));
         }
         check_offered(&model, base, resolver.is_some())?;
-        let mut project = Self::start(home_at(path), id, options, mux, (model, known.unwrap_or_default()))?;
+        let mut project = Self::start(home, id, options, mux, (model, known.unwrap_or_default()))?;
         project.lost = Mutex::new(Arc::new(lost));
         project.newest = newest;
         project.resolver = resolver;
@@ -1078,6 +1087,11 @@ impl ProjectInner {
             resolve_failed: Mutex::default(),
             shared_bound: std::sync::RwLock::new(None),
         })
+    }
+
+    /// The runs of other projects the view holds: theirs to recover and to sweep.
+    fn foreign_runs(&self) -> BTreeSet<RunId> {
+        self.with_model(|m| m.state.runs.keys().copied().filter(|r| m.is_foreign(*r)).collect())
     }
 
     /// The runs whose last session (began or reopened) was not closed: their writer stopped, or writes them still.
@@ -1577,6 +1591,19 @@ fn chain_options(tapes: PieceTapes, cut: ww_tape::CutPolicy, index: ww_tape::Ind
     ChainOptions { writer, tapes, cut }
 }
 
+/// The chain options of a memory project of `options` bounded by `bound`.
+fn memory_chain_options(options: &ProjectOptions, bound: MemoryBound) -> ChainOptions {
+    let most = bound.piece_bytes_max();
+    let mut cut = options.cut;
+    // 0 asks for no cut by size; a memory project still cuts where its bound's piece ends, and at most at
+    // PROJECT_CUT_BYTES_DEFAULT: its sink reserves a whole piece up front
+    let unset = most.min(PROJECT_CUT_BYTES_DEFAULT.get());
+    cut.bytes = exact_units::Bytes::new(if cut.bytes.get() == 0 { unset } else { cut.bytes.get().min(most) });
+    let mut chain = chain_options(PieceTapes::Each, cut, options.index);
+    chain.writer.near = crate::chain::memory_near_policy();
+    chain
+}
+
 /// Whether `key` is a clock the store keeps for itself: that of the project's entries, of its state or of a run's
 /// lineage. No track of a producer counts it, and no map leads to it.
 pub fn is_store_clock(key: ClockKey) -> bool {
@@ -1711,7 +1738,12 @@ pub(crate) fn read_model(
     resolver: Option<&dyn Resolve>,
     read_for: ReadFor,
 ) -> Result<Option<ModelRead>, StoreError> {
-    let Some((read, failed)) = read_entries(path, given, resolver, read_for)? else {
+    whole(read_entries(path, given, resolver, read_for)?)
+}
+
+/// What a read of the entries read, or the first resolution of it that failed.
+fn whole(read: Option<(ModelRead, Failed)>) -> Result<Option<ModelRead>, StoreError> {
+    let Some((read, failed)) = read else {
         return Ok(None);
     };
     match failed.into_values().next() {
@@ -1729,6 +1761,18 @@ fn read_entries(
 ) -> Result<Option<(ModelRead, Failed)>, StoreError> {
     let (r, newest) = entries_reader(path)?;
     let newest_piece = if path.is_dir() { pieces::newest_start(&r) } else { None };
+    let read = read_chain(&r, newest, given, resolver, read_for)?;
+    Ok(read.map(|(read, failed)| (ModelRead { newest: newest_piece, ..read }, failed)))
+}
+
+/// [read_entries] of the pieces `r` reads, from `newest` where it is known where an open starts in them.
+fn read_chain(
+    r: &ChainReader<crate::sources::ProjectPieces>,
+    newest: Option<state::Start>,
+    given: Option<ProjectId>,
+    resolver: Option<&dyn Resolve>,
+    read_for: ReadFor,
+) -> Result<Option<(ModelRead, Failed)>, StoreError> {
     let hole = r.pieces().end().checked_sub(1).and_then(|k| r.piece_info(k)).and_then(|p| p.cut);
     let owner = r
         .piece_info(r.pieces().first())
@@ -1745,7 +1789,7 @@ fn read_entries(
     // from the slots before the newest piece holding entries, or every entry from the project's first
     let start = match newest {
         Some(s) => Some(s),
-        None => state::start(&r, id)?,
+        None => state::start(r, id)?,
     };
     let start = match start {
         Some(s) => s,
@@ -1757,8 +1801,8 @@ fn read_entries(
         },
         None => return Err(StoreError::Refused(Refused::StateNotHeld)),
     };
-    let mut read = replay(&r, start, given, resolver)?;
-    read.missed(state::applied_at_end(&r)?);
+    let mut read = replay(r, start, given, resolver)?;
+    read.missed(state::applied_at_end(r)?);
     let mut lost = EntriesLost {
         damage: r.damage(),
         missing: read.missing,
@@ -1768,9 +1812,9 @@ fn read_entries(
     // entries lost: the slots at the chain's end hold what they did, put by the writer that made them. Without these
     // slots a write would put the poorer model's in their place, and the calls would be gone from the state for good
     if (!lost.missing.is_empty() || !lost.refused.is_empty())
-        && let Some(end) = state::end(&r, id)?
+        && let Some(end) = state::end(r, id)?
     {
-        let again = replay(&r, end, given, resolver)?;
+        let again = replay(r, end, given, resolver)?;
         if again.missing.is_empty() && again.refused.is_empty() {
             (read.model, read.failed) = (again.model, again.failed);
             lost.from_slots = true;
@@ -1778,19 +1822,9 @@ fn read_entries(
     }
     let known = match read_for {
         ReadFor::State => None,
-        ReadFor::Writing => Some(state::known_at_end(&r, read.model.next_place())?),
+        ReadFor::Writing => Some(state::known_at_end(r, read.model.next_place())?),
     };
-    Ok(Some((
-        ModelRead {
-            project: id,
-            model: read.model,
-            lost,
-            known,
-            newest: newest_piece,
-            hole,
-        },
-        read.failed,
-    )))
+    Ok(Some((ModelRead { project: id, model: read.model, lost, known, newest: None, hole }, read.failed)))
 }
 
 /// What [replay] made of a project's entries.
@@ -2100,6 +2134,7 @@ fn random_id() -> [u8; 16] {
     b
 }
 
+mod bytes;
 pub(crate) mod compact;
 mod held;
 pub mod hook;

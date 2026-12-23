@@ -26,6 +26,8 @@ eventfull_view = { workspace = true }
 eventfull_time = { workspace = true }
 # The runs opened and the reads kept over them, owned together across frames (widget/list.rs)
 self_cell = { workspace = true }
+# The time a frame's reads take, in a browser too (widget/list.rs, xy)
+web-time = { workspace = true }
 rayon = { workspace = true }
 # The lane info window with the compact header of every vhrd_egui window (widget/info.rs)
 ve_theme = { workspace = true }
