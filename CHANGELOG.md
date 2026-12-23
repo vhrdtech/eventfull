@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- vhrd_egui 0.80.0: the consumers follow it.
+
 ## [0.129.1] - 2026-12-23
 
 ### Added
