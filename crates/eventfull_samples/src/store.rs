@@ -1237,15 +1237,60 @@ impl SampleStore {
     ///
     /// No item, no chunk `k`, its file, or the store refused.
     pub fn damaged(&self, label: &str, ticks: &[i64], (chunk_items, k): (u32, usize)) -> Result<TrackId, SampleError> {
+        self.damaged_chunks(label, ticks, (chunk_items, &[k]))
+    }
+
+    /// [Self::damaged] with a byte flipped in each of `chunks`.
+    ///
+    /// # Errors
+    ///
+    /// No item, a chunk the track does not have, its file, or the store refused.
+    pub fn damaged_chunks(&self, label: &str, ticks: &[i64], (chunk_items, chunks): (u32, &[usize])) -> Result<TrackId, SampleError> {
         let (Some(&first), Some(&last)) = (ticks.first(), ticks.last()) else {
             return Err(SampleError::Empty);
         };
+        let (w, d) = self.own_chunks(label, ticks, (chunk_items, &ns_clock()?))?;
+        let run = w.id();
+        let id = self.put_over(w, &d, (first, last + 1))?;
+        self.flip_chunks((run, id), chunks)?;
+        Ok(id)
+    }
+
+    /// Writes events track `label` as [Self::placed_events] does, the file's run with instants at `ticks` of its own
+    /// clock, `chunk_items` a chunk, and a byte flipped in its chunk `k` (TL-346).
+    ///
+    /// # Errors
+    ///
+    /// No chunk `k`, its file, or the store refused.
+    pub fn damaged_placed(&self, label: &str, ticks: &[i64], (chunk_items, k): (u32, usize)) -> Result<TrackId, SampleError> {
+        crate::place_file(&self.store, PLACED_AT, Ratio64::new(2, 1).ok_or(SampleError::Empty)?)?;
+        // a put without a range hides the layers below it: the file's run goes first
+        let (mut w, d) = self.own_chunks(label, ticks, (chunk_items, &crate::file_clock()?))?;
+        let file = w.id();
+        w.close(CloseAs::Closed)?;
+        self.store.put(file, &[track_def_id(&d)], None, Aborted::Refuse)?;
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        let d = def(label, number);
+        push_steps(&mut w.add_events_track(&d)?)?;
+        let id = self.put_over(w, &d, (0, PLACED_ITEMS * PLACED_STEP.0))?;
+        self.flip_chunks((file, id), &[k])?;
+        Ok(id)
+    }
+
+    /// A run of events track `label` in a file of its own, instants at `ticks` of `clock`, `chunk_items` a chunk; not
+    /// closed.
+    fn own_chunks(
+        &self,
+        label: &str,
+        ticks: &[i64],
+        (chunk_items, clock): (u32, &Clock),
+    ) -> Result<(StoreWriter, ww_tape::TrackDefOwned), SampleError> {
         let mut r = record();
         r.producer.git_sha = format!("{label} damaged");
         let mut o = eventfull_store::RunOptions::deterministic();
         o.chunk_items = chunk_items;
         let mut w = self.store.begin_run(&r, o)?;
-        let number = w.add_clock(&ns_clock()?)?;
+        let number = w.add_clock(clock)?;
         let d = def(label, number);
         let own = eventfull_store::EventsOptions { window: Some(0), chain: eventfull_store::EventsChain::Own };
         let mut e = w.add_events_track_with(&d, own)?;
@@ -1253,20 +1298,25 @@ impl SampleStore {
             e.push(Tick(t), Tick(t), 0, b"item")?;
         }
         drop(e);
-        let run = w.id();
-        let id = self.put_over(w, &d, (first, last + 1))?;
-        let reader = self.store.read_run(run)?;
-        let chain = reader.chain_of(id);
-        let c = *chain.chunks(id)?.get(k).ok_or(SampleError::NoChunk { k })?;
-        let source = chain.pieces().get(c.piece).map(|p| p.source);
-        let path = source.and_then(|s| chain.sources().paths().get(s)).ok_or(SampleError::NoChunk { k })?.clone();
-        drop(reader);
-        let mut bytes = std::fs::read(&path)?;
-        let at = usize::try_from(c.offset + u64::from(c.len)).ok().and_then(|end| end.checked_sub(8));
-        let byte = at.and_then(|at| bytes.get_mut(at)).ok_or(SampleError::NoChunk { k })?;
-        *byte ^= 0x20;
-        std::fs::write(&path, bytes)?;
-        Ok(id)
+        Ok((w, d))
+    }
+
+    /// Flips a byte in each of `chunks` of track `track` of closed run `run`, in its file.
+    fn flip_chunks(&self, (run, track): (RunId, TrackId), chunks: &[usize]) -> Result<(), SampleError> {
+        for &k in chunks {
+            let reader = self.store.read_run(run)?;
+            let chain = reader.chain_of(track);
+            let c = *chain.chunks(track)?.get(k).ok_or(SampleError::NoChunk { k })?;
+            let source = chain.pieces().get(c.piece).map(|p| p.source);
+            let path = source.and_then(|s| chain.sources().paths().get(s)).ok_or(SampleError::NoChunk { k })?.clone();
+            drop(reader);
+            let mut bytes = std::fs::read(&path)?;
+            let at = usize::try_from(c.offset + u64::from(c.len)).ok().and_then(|end| end.checked_sub(8));
+            let byte = at.and_then(|at| bytes.get_mut(at)).ok_or(SampleError::NoChunk { k })?;
+            *byte ^= 0x20;
+            std::fs::write(&path, bytes)?;
+        }
+        Ok(())
     }
 
     /// A run for chunk `k` of track `label`, and its clock's number.

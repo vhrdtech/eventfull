@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eventfull_core::TrackId;
 use eventfull_samples::hosts;
 use eventfull_samples::references::AttachedPair;
-use eventfull_samples::store::{PHASE_END, SampleStore};
+use eventfull_samples::store::{PHASE_END, PLACED_AT, SampleStore};
 use eventfull_store::{Catalogue, LaneTrack, Store, Tracks};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::LayoutOwned;
@@ -188,4 +188,48 @@ fn a_pinned_lane_has_the_layers_of_its_track() {
     let pinned = LaneTrack { run: Some(s.run), ..LaneTrack::of(track) };
     let t = TimeFacts::read(&s.store, (&tracks(&s.store), pinned)).expect("its time");
     assert_eq!(t.strips.iter().map(|s| s.run).collect::<Vec<_>>(), [rerun, s.run], "both layers, the newest first");
+}
+
+/// Reads every item of `track`, around what does not read, so the store knows its damage.
+fn read_all(store: &Store, track: TrackId) {
+    let timeline = store.timeline().expect("the timeline");
+    timeline.track(track).expect("the track").items(None).expect("read around the damage");
+}
+
+#[test]
+fn damage_of_a_layer_on_another_clock_lies_where_its_data_does() {
+    let s = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..80).map(|k| k * 10 * MS).collect();
+    // from 320 ms of the file's clock: twice as far from host tick PLACED_AT
+    let track = s.damaged_placed("probe.placed", &ticks, (16, 2)).expect("a placed track");
+    read_all(&s.store, track);
+    let t = time(&s.store, track);
+    let [hole] = t.holes.as_slice() else {
+        panic!("one hole: {:?}", t.holes)
+    };
+    assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Tick(PLACED_AT.0 + 640 * MS)));
+}
+
+#[test]
+fn damage_under_a_newer_layer_is_no_hole() {
+    let s = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..80).map(|k| k * 20 * MS).collect();
+    let track = s.damaged("probe.damaged", &ticks, (16, 1)).expect("a damaged chunk");
+    read_all(&s.store, track);
+    assert_eq!(time(&s.store, track).counts.len(), 1, "the chunk from 320 ms shows");
+    let newer = s.chunk_events("probe.damaged", 1, 10).expect("a run over the first second");
+    assert_eq!(newer, track, "the same track");
+    assert_eq!(time(&s.store, track).counts, [], "a newer run gives what the damaged chunk held");
+}
+
+#[test]
+fn each_of_many_damaged_chunks_is_a_hole_of_its_own() {
+    let s = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..160 * 8).map(|k| k * MS).collect();
+    let bad: Vec<usize> = (0..80).map(|k| k * 2).collect();
+    let track = s.damaged_chunks("probe.damaged", &ticks, (8, &bad)).expect("damaged chunks");
+    read_all(&s.store, track);
+    let t = time(&s.store, track);
+    assert_eq!(t.counts.iter().map(|c| (c.kind, c.count)).collect::<Vec<_>>(), [(HoleKind::Damaged, 80)]);
+    assert!(t.holes.iter().all(|h| !h.why.starts_with("0 bytes")), "each says its bytes: {:?}", t.holes);
 }

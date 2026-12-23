@@ -5,6 +5,7 @@
 //! however many layers, clocks or holes the track has ([STRIPS_MAX], [MAPS_MAX], [STRIP_MARKS_MAX], [HOLE_ROWS_MAX]):
 //! what a bound leaves out is said, with its count.
 
+mod damage;
 mod maps;
 mod strips;
 
@@ -89,6 +90,8 @@ pub struct TimeFacts {
     pub holes: Vec<HoleRow>,
     /// The stretches between the layers that no run covers, in a sentence; None where there are none.
     pub bare: Option<String>,
+    /// Whether a layer has more damage than was looked at: the first of it is listed.
+    pub damage_left: bool,
     /// Ticks to write under the strips, each with its text.
     pub axis: Vec<(Tick, String)>,
 }
@@ -127,6 +130,7 @@ impl TimeFacts {
             strips_left: layers.left,
             counts: layers.counts,
             holes: layers.holes,
+            damage_left: layers.damage_left,
             bare: match layers.bare {
                 (0, _) => None,
                 (1, ticks) => Some(format!("No run covers a stretch of {}.", duration_on(clock, ticks))),
@@ -171,7 +175,15 @@ impl TimeFacts {
             foot.push(format!("The table lists the {} longest gaps of {}.", self.holes.len(), group_digits(all as u64)));
         }
         if self.strips_left > 0 {
-            foot.push(format!("{} older layers are not drawn.", group_digits(self.strips_left as u64)));
+            let (n, are, their) = match self.strips_left {
+                1 => ("1 older layer".to_owned(), "is", "its"),
+                n => (format!("{} older layers", group_digits(n as u64)), "are", "their"),
+            };
+            foot.push(format!("{n} {are} not drawn, and {their} damage is not listed."));
+        }
+        if self.damage_left {
+            let most = group_digits(damage::DAMAGE_MAX as u64);
+            foot.push(format!("Of a layer with more than {most} damaged chunks, the first {most} are listed."));
         }
         foot.join(" ")
     }
