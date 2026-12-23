@@ -395,7 +395,7 @@ fn settings_ui(ui: &mut Ui, theme: &Theme, made: &MadeFrom, table: &mut Table) {
     parts::heading(ui, theme, &format!("{} was set to", made.maker.name), "");
     match &made.settings {
         Settings::None => parts::say(ui, theme, "Its run saves no settings."),
-        Settings::Unknown { name, why } => {
+        Settings::Unknown { name, why, .. } => {
             parts::say(ui, theme, &format!("Its run saves settings of type {name} that do not read: {why}."));
         }
         Settings::Read { rows, .. } if rows.is_empty() => parts::say(ui, theme, "It has nothing to set."),

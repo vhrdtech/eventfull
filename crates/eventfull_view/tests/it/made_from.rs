@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use eventfull_core::{ClockSpan, InputReadOwned, RunId, TrackId, TrackIdentityOwned, TrackReadOwned};
+use eventfull_core::{ClockSpan, InputReadOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned};
 use eventfull_samples::references::AttachedPair;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{
@@ -52,7 +52,13 @@ fn read_of(store: &Store, (run, track): (RunId, TrackId), parts: &[Option<TickSp
 /// events track of run `like`; shown whole.
 fn run_reading(store: &Store, like: RunId, inputs: Vec<InputReadOwned>, label: &str) -> (RunId, TrackId) {
     let mut record = store.run_record(like).expect("a record");
-    (record.inputs, record.settings, record.producer.git_sha) = (inputs, None, label.to_owned());
+    (record.inputs, record.settings) = (inputs, None);
+    run_of(store, like, record, label)
+}
+
+/// [run_reading] of a run with `record`, its producer's commit `label`.
+fn run_of(store: &Store, like: RunId, mut record: RunRecordOwned, label: &str) -> (RunId, TrackId) {
+    label.clone_into(&mut record.producer.git_sha);
     let described = store.described(like).expect("its definitions");
     let events = |d: &&ww_tape::TrackDefOwned| matches!(d.kind, ww_tape::TrackKindOwned::Events(_));
     let mut def = described.tracks.values().find(events).expect("an events track").clone();
@@ -216,7 +222,7 @@ fn an_older_file_without_a_settings_type_or_its_input_says_so() {
     let track = show(&store, run)[0];
 
     let made = made_from(&store, track);
-    let Settings::Unknown { name, why } = &made.settings else {
+    let Settings::Unknown { name, why, typed: false } = &made.settings else {
         panic!("no type to read them by: {:?}", made.settings)
     };
     assert_eq!(name, "eventfull_bursts::Settings");
@@ -365,4 +371,21 @@ fn a_live_run_counts_its_open_samples() {
     s.store.put(live.run(), &[live.track], None, Aborted::Refuse).expect("shown");
     let made = made_from(&s.store, live.track);
     assert_eq!(made.wrote.amount.map(|a| a.to_string()).as_deref(), Some("1\u{2009}500 samples"));
+}
+
+/// Settings whose value does not read by their type show no bytes as if they were fields, and the file has the type.
+#[test]
+fn settings_that_do_not_decode_are_no_rows() {
+    let root = tempfile::tempdir().expect("scratch");
+    let three = chain_of_three(&root.path().join("p.wwt"));
+    let bursts = three.runs[2];
+    let mut record = three.store.run_record(bursts).expect("its record");
+    record.settings.as_mut().expect("its settings").value = vec![1];
+    let (_, track) = run_of(&three.store, bursts, record, "cut short");
+    let made = made_from(&three.store, track);
+    let Settings::Unknown { why, typed, .. } = &made.settings else {
+        panic!("one byte is no settings: {:?}", made.settings)
+    };
+    assert_eq!((why.as_str(), *typed), ("the value is not one of the type", true));
+    assert!(!made.foot().contains("a type its settings read by"), "{}", made.foot());
 }

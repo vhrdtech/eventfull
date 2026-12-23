@@ -223,10 +223,11 @@ impl MadeFrom {
         }
         match self.settings {
             Settings::None => lacks.push("any settings"),
-            Settings::Unknown { .. } => lacks.push("a type its settings read by"),
-            Settings::Read { .. } => {}
+            Settings::Unknown { typed: false, .. } => lacks.push("a type its settings read by"),
+            Settings::Unknown { typed: true, .. } | Settings::Read { .. } => {}
         }
-        if self.inputs.iter().any(|i| i.from.lost.is_some()) {
+        let missing = |i: &Input| matches!(i.from.lost, Some(Lost::Run(Missing::Gone | Missing::NoTrack)));
+        if self.inputs.iter().any(missing) {
             lacks.push("every track it read");
         }
         let when = "when it ran";
