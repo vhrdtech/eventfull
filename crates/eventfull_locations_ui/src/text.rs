@@ -1,20 +1,17 @@
 //! Sizes and ages in words.
 
+use eventfull_view::amount::{Size, SizeText};
 use exact_units::Bytes;
-use exact_units::Unit as _;
-use exact_units::format::{Digits, Format};
 use exact_units::origins::UnixSecs;
-use exact_units::units::Byte;
 
-/// `bytes` with an SI prefix and three digits: `12.4 GB`, as drives state their size; below a kilobyte the whole
-/// number: `999 B`.
-pub(crate) fn bytes(bytes: Bytes<u64>) -> String {
-    if bytes.get() < 1000 {
-        return format!("{} B", bytes.get());
-    }
-    #[expect(clippy::cast_precision_loss, reason = "three digits are written")]
-    let value = bytes.get() as f64;
-    Format::new().digits(Digits::significant(3)).value(value, &Byte::EXPR).to_string()
+/// `bytes` to three digits, as drives state their size: "12.4 GB".
+pub(crate) fn size(bytes: Bytes<u64>) -> SizeText {
+    Size(bytes.get()).label(3)
+}
+
+/// `bytes` that change up to `full`, at one unit and width: free of a drive's size, copied of a project's.
+pub(crate) fn size_of(bytes: Bytes<u64>, full: Bytes<u64>) -> SizeText {
+    Size(bytes.get()).within(Size(full.get()))
 }
 
 /// How long before `now` the time `then` was: `just now`, `5 min ago`, `3 h ago`, `12 d ago`; `in the future` for a
@@ -33,14 +30,6 @@ pub(crate) fn ago(then: UnixSecs<i64>, now: UnixSecs<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sizes_take_a_prefix_and_three_digits() {
-        assert_eq!(bytes(Bytes::new(0)), "0 B");
-        assert_eq!(bytes(Bytes::new(999)), "999 B");
-        assert_eq!(bytes(Bytes::new(12_400_000_000)), "12.4 GB");
-        assert_eq!(bytes(Bytes::new(2_000_398_934_016)), "2.00 TB");
-    }
 
     #[test]
     fn ages_read_in_the_largest_whole_unit() {

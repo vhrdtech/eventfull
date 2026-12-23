@@ -25,7 +25,7 @@ eventfull_picture = { workspace = true }
 # The event row reads through EventReads (segments, node, payload, lower_bound), Segment and StoreError
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
-exact_units = { workspace = true, features = ["shrink_wrap", "levels"] }
+exact_units = { workspace = true, features = ["shrink_wrap", "levels", "information"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 # source_bundle!: the saved layout's bundle made from the source when the crate compiles, with its ApiHash
 ww_api = { workspace = true, features = ["std"] }

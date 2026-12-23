@@ -13,10 +13,11 @@
 
 use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use eventfull_view::Orientation;
+use eventfull_view::amount::Size;
 use eventfull_view::events::group_digits;
 use eventfull_view::overlay::{
     Answered, BandKind, ChunkBand, LaneBands, LaneOverlay, LineKind, MemoryArea, OverlayBand, OverlayLine, OverlaySettings, OverlayStyle,
-    Residency, StretchKind, bytes,
+    Residency, StretchKind,
 };
 
 use crate::frame::{Frame, PixelGrid};
@@ -413,7 +414,7 @@ pub fn paint_lane_head(painter: &Painter, head: Rect, o: Orientation, theme: &Th
     if let (Some(slot), Some(band)) = (sl.chunks, &bands.chunks) {
         let mid = f32::midpoint(slot.0, slot.1);
         cell.text((slot.0, mid), 0.0, &format!("chunks {}", group_digits(band.total as u64)), c.ink2);
-        cell.text((mid, slot.1), 0.0, &format!("full {}", bytes(band.scale)), c.ink3);
+        cell.text((mid, slot.1), 0.0, &format!("full {}", Size(band.scale).label(3)), c.ink3);
     }
     if let Some(slot) = sl.pyramid {
         for (l, lane) in bands.pyramid.iter().zip(level_lanes(slot, &lane_weights(bands))) {
@@ -423,8 +424,8 @@ pub fn paint_lane_head(painter: &Painter, head: Rect, o: Orientation, theme: &Th
     }
     if let (Some(slot), Some(m)) = (sl.memory, &bands.memory) {
         let mid = f32::midpoint(slot.0, slot.1);
-        cell.text((slot.0, mid), 0.0, &format!("memory {}", bytes(m.total)), c.ink2);
-        cell.text((mid, slot.1), 0.0, &format!("full {}", bytes(m.scale)), c.ink3);
+        cell.text((slot.0, mid), 0.0, &format!("memory {}", m.held(m.total)), c.ink2);
+        cell.text((mid, slot.1), 0.0, &format!("full {}", Size(m.scale).label(3)), c.ink3);
     }
 }
 

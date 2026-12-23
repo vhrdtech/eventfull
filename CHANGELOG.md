@@ -37,6 +37,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Durations from a minute up read "3 min 20 s", no longer "3:20 min" (TL-201).
 - **Breaking:** `ruler::{fmt_dur, fmt_dur_exact, fmt_off, fmt_hz, delta}` are gone: `time_text::duration_of` writes them (TL-201).
 - **Breaking:** `RulerInput::extent` takes what the view holds of its Δ: `ViewState::held_extent()` (TL-201).
+- Sizes round to three digits, a card's with "~": "~12.3 kB", never "1000.0 kB" or rounded down (TL-324).
+- A drive's free space and a move's copied bytes keep the unit and width of the whole (TL-324).
+- **Breaking:** `card::Size`, `SizeValue` and `overlay::bytes` are gone: `amount::Size` writes sizes (TL-324).
+- `decode`'s `RowMut::unit` takes any `Display`; `Sheet`'s `measure` any `Into<String>` for the unit (TL-324).
 
 ## [0.129.1] - 2026-12-23
 

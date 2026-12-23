@@ -1617,8 +1617,7 @@ fn a_hovered_packet_shows_its_card() {
     for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "kB", "decoded"] {
         assert!(h.query_by_label(label).is_some(), "{label} on the card");
     }
-    let size = (0..10).map(|d| format!("24.0{d}")).find(|s| h.query_by_label(s).is_some());
-    assert!(size.is_some(), "its size to the readout's four digits (TL-45)");
+    assert!(h.query_by_label("24").is_some(), "its size, a whole number of kB, without decimals (TL-324)");
 }
 
 /// The sample video's sheet: its kind and items, its size in memory and on disk with bars (TL-169), its producer and

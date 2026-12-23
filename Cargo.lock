@@ -1780,6 +1780,7 @@ dependencies = [
  "egui_kittest",
  "eventfull_headless",
  "eventfull_locations",
+ "eventfull_view",
  "exact_units",
  "ve_theme",
 ]

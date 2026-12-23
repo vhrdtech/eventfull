@@ -2496,6 +2496,14 @@ checked against the code on 3 Dec 2026.
     `HeldExtent`), `series/scale.rs`, `decode/fields.rs`, `eventfull_timeline/src/card.rs`.
   - Tested: `time_text/mod.rs`, `time_text/length.rs`; `eventfull_view/tests/it/arrange.rs`
     (`a_drag_and_a_zoom_move_nothing_beside_their_numbers`); `eventfull_timeline/tests/ui/hover.rs` (`cards_over_spans_and_points_show_clock_times`).
+- ✅ **TL-324 one-size-writer**
+  - Sizes in bytes and sample rates have one writer over exact_units' `Field`. A card's size has at most three digits, or
+    its lane's, and a `~` where rounded (`~12.3 kB`); a label or a list has no `~`.
+  - A size that changes up to a bound (free of a drive's size, copied of a project's, the overlay's memory band) keeps
+    the bound's unit, decimals and width; one without a bound keeps one width from kB up.
+  - Where: `eventfull_view/src/amount.rs` (`Size`, `SizeText`, `sample_rate`); used by `sheet.rs`, `decode/media.rs`,
+    `holes.rs`, `overlay/`, `eventfull_timeline/src/overlay.rs`, `eventfull_locations_ui/src/text.rs`.
+  - Tested: `amount.rs`; `eventfull_view/tests/it/media.rs`, `holes.rs`; `eventfull_locations_ui/tests/it/widget.rs`.
 - ✅ **TL-182 steady-hover-card**
   - One card at the pointer over the lanes: it stays up from one lane or item to the next, its content changed in
     place, and follows the pointer. It goes when the pointer leaves the timeline or presses, or after
