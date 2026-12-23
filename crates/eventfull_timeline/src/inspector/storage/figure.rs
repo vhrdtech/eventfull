@@ -264,17 +264,17 @@ impl TimeScale {
 const STEPS: [Duration; 13] = [
     Duration::from_secs(15),
     Duration::from_secs(30),
-    Duration::from_secs(60),
-    Duration::from_secs(120),
-    Duration::from_secs(300),
-    Duration::from_secs(600),
-    Duration::from_secs(1_800),
-    Duration::from_secs(3_600),
-    Duration::from_secs(7_200),
-    Duration::from_secs(10_800),
-    Duration::from_secs(21_600),
-    Duration::from_secs(43_200),
-    Duration::from_secs(86_400),
+    Duration::from_mins(1),
+    Duration::from_mins(2),
+    Duration::from_mins(5),
+    Duration::from_mins(10),
+    Duration::from_mins(30),
+    Duration::from_hours(1),
+    Duration::from_hours(2),
+    Duration::from_hours(3),
+    Duration::from_hours(6),
+    Duration::from_hours(12),
+    Duration::from_hours(24),
 ];
 
 /// The least round step of at least `least` ticks, a tick or more.

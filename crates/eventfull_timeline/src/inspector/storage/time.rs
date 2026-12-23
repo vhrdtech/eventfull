@@ -484,7 +484,7 @@ pub(super) fn tiles(ui: &mut Ui, pen: &Pen<'_>, (map, shades): (&TileMap, Shades
 
 fn tile_mesh(pen: &Pen<'_>, (map, shades): (&TileMap, Shades), area: Rect, cell: egui::Vec2) -> Mesh {
     let mut mesh = Mesh::default();
-    for (row, cells) in map.bytes_a_cell.chunks_exact(TILE_MAP_COLUMNS).enumerate() {
+    for (row, cells) in map.bytes_a_cell.as_chunks::<TILE_MAP_COLUMNS>().0.iter().enumerate() {
         let y = area.max.y - row as f32 * cell.y;
         let mut at = 0;
         // neighbours of one chunk are one rectangle
