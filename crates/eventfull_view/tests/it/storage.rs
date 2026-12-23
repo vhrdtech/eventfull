@@ -1,7 +1,10 @@
 //! Where a track's bytes are, as the inspector's Storage section shows it (TL-349): each kind of track, and each state
 //! a chunk can be in.
 
+use std::sync::atomic::AtomicBool;
+
 use eventfull_core::{RunId, TrackId};
+use eventfull_samples::status::GrowingGrid;
 use eventfull_samples::store::{FRAMES, PHASE_SAMPLES, PLACED_AT, PLACED_ITEMS, SampleStore};
 use eventfull_store::{Catalogue, MEMORY_BYTES_MIN, MemoryBound, SeriesChain, Store};
 use eventfull_view::inspect::storage::{
@@ -14,7 +17,8 @@ fn read_on(reader: &mut StorageReader, store: &Store, (track, run): (TrackId, Ru
     let mut catalogue = Catalogue::new();
     catalogue.refresh(store, &[]).expect("the catalogue");
     let ask = StorageAsk { lane: track.into(), run, every_run };
-    reader.read(store, catalogue.tracks(), ask).expect("the storage reads")
+    let read = reader.read(store, catalogue.tracks(), ask, &AtomicBool::new(false));
+    read.expect("the storage reads").expect("nothing stops it")
 }
 
 fn read(store: &Store, track: TrackId, run: RunId) -> Storage {
@@ -77,6 +81,9 @@ fn an_events_track_in_the_projects_file() {
     assert_eq!(plain, Some(8 * FRAMES as u64));
     assert!(starts > 0 && starts < 8 * FRAMES as u64);
     assert!(s.tiles.is_none() && s.older.is_empty() && s.damage.is_empty());
+    let strip = shown(&s);
+    let last = strip.boxes.last().expect("a box").ticks.1;
+    assert!(strip.until.is_some_and(|end| end >= last), "the latest end of any item is read");
 }
 
 #[test]
@@ -106,8 +113,23 @@ fn a_grid_has_a_chunk_a_tile() {
     assert_eq!((map.axis.as_str(), map.chunks as u64), ("frequency", blocks));
     assert_eq!(map.bytes_a_cell.len(), map.rows * TILE_MAP_COLUMNS);
     assert!(map.bytes_a_cell.iter().all(|b| *b > 0.0), "no hole in a whole grid");
+    assert_eq!(s.item, "time step");
     assert!(stored(&s, ColumnKind::Samples).1.is_some_and(|plain| plain > 0));
     assert!(s.levels.iter().any(|l| matches!(l.level, SummaryLevel::Overview(_))), "levels over the axis");
+}
+
+/// Between a chunk's last step and the next chunk's first one there is no hole, however few steps a grid has.
+#[test]
+fn chunks_of_few_steps_leave_no_hole_between_them() {
+    let mut grid = GrowingGrid::new().expect("a grid");
+    grid.seal().expect("a first chunk");
+    grid.grow().expect("more steps");
+    grid.seal().expect("a second chunk");
+    let s = read(&grid.store, grid.track, top_run(&grid.store, grid.track));
+    let steps = s.file.chunks.last().expect("chunks").items.end;
+    assert!(s.file.chunk_count > 1 && steps < TILE_MAP_COLUMNS as u64, "{steps} steps in {}", s.file.chunk_count);
+    let map = s.tiles.as_ref().expect("a map over the axis");
+    assert!(map.bytes_a_cell.iter().all(|b| *b > 0.0));
 }
 
 /// A run being written reads on where the last read stopped, to what a new reader finds.

@@ -1,6 +1,7 @@
 //! What one walk of a file keeps for the Storage section: the file as cells of equal bytes, the track's own chunks
 //! with their numbers and times, its summary levels, the bytes of its columns, and what everything takes.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -76,13 +77,12 @@ impl Cell {
         }
     }
 
-    /// Damage wherever there is some, else what most of the bytes are for; the first use of those with as many.
+    /// Damage wherever there is some, then the track's own chunks, however few bytes they take of a large cell: they
+    /// are what is looked for. Else what most of the bytes are for; the first use of those with as many.
     fn main_use(&self) -> FileUse {
-        let held = || FileUse::ALL.into_iter().zip(self.0);
-        if held().any(|(u, n)| u == FileUse::Damaged && n > 0) {
-            return FileUse::Damaged;
-        }
-        held().rev().max_by_key(|(_, n)| *n).map_or(FileUse::Unused, |(u, _)| u)
+        let held = || FileUse::ALL.into_iter().zip(self.0).filter(|(_, n)| *n > 0);
+        let first = [FileUse::Damaged, FileUse::Chunks].into_iter().find(|f| held().any(|(u, _)| u == *f));
+        first.or_else(|| held().rev().max_by_key(|(_, n)| *n).map(|(u, _)| u)).unwrap_or(FileUse::Unused)
     }
 }
 
@@ -203,6 +203,8 @@ impl Join for LevelBlock {
 struct Level {
     blocks: u64,
     bytes: u64,
+    /// The first tick of the block taken last
+    start: Option<i64>,
     list: Joined<LevelBlock>,
 }
 
@@ -260,6 +262,16 @@ pub(super) enum SampleBytes {
     Unknown,
 }
 
+/// Where the source being walked lies in the picture.
+#[derive(Debug, Clone, Copy)]
+struct SourceAt {
+    source: usize,
+    /// The offset in the source of its first span: a pruned track's or a memory run's may start past 0
+    offset: u64,
+    /// Where that span lies in the picture
+    at: u64,
+}
+
 /// What a walk over a file's spans has kept so far for one track of one run. Bounded, whatever the file's size.
 #[derive(Debug, Clone)]
 pub(super) struct FileFold {
@@ -267,8 +279,7 @@ pub(super) struct FileFold {
     /// The track's numbers in the run read
     numbers: BTreeSet<u32>,
     samples: SampleBytes,
-    /// Where each source starts in the picture, and the source being walked
-    source: (usize, u64),
+    source: Option<SourceAt>,
     /// Bytes walked
     end: u64,
     cells: Cells,
@@ -287,7 +298,7 @@ impl FileFold {
             track,
             numbers,
             samples,
-            source: (0, 0),
+            source: None,
             end: 0,
             cells: Cells { per: CELL_BYTES_MIN, cells: Vec::new() },
             chunks: Joined::new(FILE_CHUNKS_MAX),
@@ -322,10 +333,10 @@ impl FileFold {
 
     /// Takes `span`, the one after the last taken.
     pub(super) fn add(&mut self, span: &LayoutSpan) {
-        if span.at.source != self.source.0 {
-            self.source = (span.at.source, self.end.saturating_sub(span.at.offset));
-        }
-        let start = self.source.1 + span.at.offset;
+        let here = SourceAt { source: span.at.source, offset: span.at.offset, at: self.end };
+        let source = self.source.filter(|s| s.source == here.source).unwrap_or(here);
+        self.source = Some(source);
+        let start = source.at + span.at.offset.saturating_sub(source.offset);
         let place = start..start + span.len;
         self.end = place.end;
         let owner = self.owner(span);
@@ -399,16 +410,19 @@ impl FileFold {
             SpanKind::Summary(l) => SummaryLevel::Along(l),
             _ => return,
         };
-        let level = self
-            .levels
-            .entry(level)
-            .or_insert_with(|| Level { blocks: 0, bytes: 0, list: Joined::new(LEVEL_BLOCKS_MAX) });
+        let level = self.levels.entry(level).or_insert_with(|| Level {
+            blocks: 0,
+            bytes: 0,
+            start: None,
+            list: Joined::new(LEVEL_BLOCKS_MAX),
+        });
         level.blocks += 1;
         level.bytes += span.len;
         let Some(t) = span.ticks else { return };
         let one = LevelBlock { ticks: (t.first, t.last.max(t.latest_end)), bytes: span.len };
-        // a grid's tiles have a block each over the same time
-        match level.list.last_mut().filter(|b| b.ticks.0 == one.ticks.0) {
+        // a grid's tiles have a block each over the same time; an entry may start before it, once blocks are joined
+        let same = level.start.replace(t.first) == Some(t.first);
+        match level.list.last_mut().filter(|_| same) {
             Some(last) => last.join(&one),
             None => level.list.push(one),
         }
@@ -437,22 +451,27 @@ impl FileFold {
         self.levels.iter().map(strip).collect()
     }
 
-    /// The file as walked so far, with `tail` after it: the bytes that are no block yet.
-    pub(super) fn picture(&self, tail: &[LayoutSpan]) -> FilePicture {
-        // the tail is looked at again by the next walk, so it is never counted into this one
-        let mut whole = (!tail.is_empty()).then(|| self.clone());
-        if let Some(whole) = &mut whole {
-            for s in tail {
-                whole.add(s);
-            }
+    /// What was walked so far with `tail` after it: the bytes that are no block yet. The next walk looks at them again,
+    /// so they are never counted into this one.
+    pub(super) fn with_tail(&self, tail: &[LayoutSpan]) -> Cow<'_, Self> {
+        if tail.is_empty() {
+            return Cow::Borrowed(self);
         }
-        let of = whole.as_ref().unwrap_or(self);
+        let mut whole = self.clone();
+        for s in tail {
+            whole.add(s);
+        }
+        Cow::Owned(whole)
+    }
+
+    /// The file as walked so far.
+    pub(super) fn picture(&self) -> FilePicture {
         FilePicture {
-            bytes: of.end,
-            cell_bytes: of.cells.per,
-            cells: of.cells.uses(),
-            chunks: of.chunks.iter().cloned().collect(),
-            chunk_count: of.counted,
+            bytes: self.end,
+            cell_bytes: self.cells.per,
+            cells: self.cells.uses(),
+            chunks: self.chunks.iter().cloned().collect(),
+            chunk_count: self.counted,
         }
     }
 }
@@ -482,17 +501,29 @@ impl FilePicture {
     /// Marks the chunks a read of `boxes` found bad: a chunk's head reads on where its payload does not, so the walk of
     /// the file alone does not see it.
     pub(super) fn mark_damaged(&mut self, boxes: &[TimeBox]) {
+        let mut found: BTreeMap<usize, u64> = BTreeMap::new();
         for b in boxes.iter().filter(|b| b.states.damaged > 0) {
-            if let Some(c) = b.chunk.and_then(|i| self.chunks.get_mut(i)) {
-                c.damaged = c.damaged.max(u64::from(b.states.damaged));
+            if let Some(i) = b.chunk {
+                *found.entry(i).or_default() += u64::from(b.states.damaged);
+            }
+        }
+        for (i, n) in found {
+            if let Some(c) = self.chunks.get_mut(i) {
+                // the walk may have seen some of the same
+                c.damaged = c.damaged.max(n);
             }
         }
     }
 
-    /// The place in [`Self::chunks`] of the one whose blocks lie at byte `at`.
-    pub fn index_at(&self, at: u64) -> Option<usize> {
-        let i = self.chunks.partition_point(|c| c.place.end <= at);
-        self.chunks.get(i).filter(|c| c.place.start <= at).map(|_| i)
+    /// The place in [`Self::chunks`] of the first one with blocks in `bytes`.
+    pub fn index_in(&self, bytes: &Range<u64>) -> Option<usize> {
+        let i = self.chunks.partition_point(|c| c.place.end <= bytes.start);
+        self.chunks.get(i).filter(|c| c.place.start < bytes.end).map(|_| i)
+    }
+
+    /// The place in [`Self::chunks`] of the last one that starts at or before `tick` of the lane's clock.
+    pub fn index_when(&self, tick: i64) -> Option<usize> {
+        self.chunks.partition_point(|c| c.ticks.0 <= tick).checked_sub(1)
     }
 }
 
@@ -588,7 +619,7 @@ mod tests {
     #[test]
     fn a_million_chunks_stay_bounded() {
         let f = long_fold();
-        let p = f.picture(&[]);
+        let p = f.picture();
         assert_eq!((p.bytes, p.chunk_count), (2 * CHUNKS * LEN, CHUNKS));
         assert!(p.cells.len() <= FILE_CELLS_MAX && p.cells.len() * 4 > FILE_CELLS_MAX, "{} cells", p.cells.len());
         assert_eq!(p.cells.len() as u64, p.bytes.div_ceil(p.cell_bytes));
@@ -608,7 +639,7 @@ mod tests {
     /// Joined chunks keep their numbers, and each item and byte finds its chunk.
     #[test]
     fn a_chunk_of_a_million_is_found() {
-        let p = long_fold().picture(&[]);
+        let p = long_fold().picture();
         let mut number = 1;
         for c in &p.chunks {
             assert_eq!(c.number, number, "each says the number of its first chunk");
@@ -619,7 +650,7 @@ mod tests {
             let i = p.index_of(item).expect("a chunk holds it");
             let c = p.chunks.get(i).expect("its index is in the list");
             assert!(c.items.contains(&item));
-            assert_eq!(p.index_at(c.place.start), Some(i));
+            assert_eq!(p.index_in(&(c.place.start..c.place.start + 1)), Some(i));
         }
         assert_eq!(p.index_of(ITEMS * CHUNKS), None);
     }
@@ -638,7 +669,8 @@ mod tests {
         f.add(&span(4, SpanOwner::Unknown, SpanKind::Damaged));
         f.add(&chunk(5, 1, 1));
         f.add(&span(6, SpanOwner::Definitions, SpanKind::Records));
-        let p = f.picture(&[span(7, SpanOwner::Unknown, SpanKind::Blank)]);
+        let whole = f.with_tail(&[span(7, SpanOwner::Unknown, SpanKind::Blank)]);
+        let p = whole.picture();
         assert_eq!(p.bytes, 8 * LEN, "with the bytes that are no block yet");
         let at = |n: u64| *p.cells.get(usize::try_from((n * LEN + LEN / 2) / p.cell_bytes).expect("small")).expect("a cell");
         assert_eq!(
@@ -656,13 +688,96 @@ mod tests {
         );
         let chunks: Vec<_> = p.chunks.iter().map(|c| (c.number, c.place.clone())).collect();
         assert_eq!(chunks, [(1, LEN..2 * LEN), (2, 5 * LEN..6 * LEN)], "this run's alone, counted from 1");
-        assert_eq!(p.index_at(3 * LEN), None, "between them");
+        assert_eq!(p.index_in(&(3 * LEN..4 * LEN)), None, "between them");
         let one = Taken { blocks: 1, bytes: LEN };
         assert_eq!(f.taken()[&Owner::Chunks], Taken { blocks: 2, bytes: 2 * LEN });
         assert_eq!(f.taken()[&Owner::OtherRuns], one);
         assert_eq!(f.taken()[&Owner::Track(other)], one);
         assert_eq!(f.taken()[&Owner::Damaged], one);
+        assert_eq!(whole.taken().get(&Owner::Unused), Some(&one));
+        assert_eq!(whole.taken().values().map(|t| t.bytes).sum::<u64>(), p.bytes, "every byte has an owner");
         assert_eq!(f.taken().get(&Owner::Unused), None, "a tail is not counted until a block follows");
+    }
+
+    /// The chunks of a track that takes little of a large file still have their cells.
+    #[test]
+    fn small_chunks_between_large_blocks_keep_their_cells() {
+        const FOREIGN: u64 = 1 << 20;
+        const OWN: u64 = 200;
+        let mut f = fold();
+        for c in 0..OWN {
+            let at = c * (FOREIGN + LEN);
+            f.add(&LayoutSpan {
+                at: BytePlace { source: 0, offset: at },
+                len: FOREIGN,
+                ..chunk(0, c, 2)
+            });
+            f.add(&LayoutSpan {
+                at: BytePlace { source: 0, offset: at + FOREIGN },
+                ..chunk(0, c, 1)
+            });
+        }
+        let p = f.picture();
+        assert!(p.cell_bytes > LEN, "a cell of {} bytes holds more than a chunk", p.cell_bytes);
+        for c in &p.chunks {
+            let cell = usize::try_from(c.place.start / p.cell_bytes).expect("small");
+            assert_eq!(p.cells.get(cell), Some(&FileUse::Chunks), "chunk {}", c.number);
+            assert_eq!(p.index_in(&(c.place.start..c.place.end)).and_then(|i| p.chunks.get(i)), Some(c));
+        }
+    }
+
+    /// A source whose first block lies past its start, as a memory run's does once pieces were dropped, leaves no hole.
+    #[test]
+    fn a_source_starting_past_its_first_byte_leaves_no_hole() {
+        const FROM: u64 = 1 << 20;
+        let mut f = fold();
+        for (source, n) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            f.add(&LayoutSpan {
+                at: BytePlace { source, offset: FROM + n * LEN },
+                ..span(0, SpanOwner::Definitions, SpanKind::Records)
+            });
+        }
+        let p = f.picture();
+        assert_eq!(p.bytes, 4 * LEN);
+        assert!(p.cells.iter().all(|c| *c == FileUse::Records));
+        assert_eq!(Cell::default().main_use(), FileUse::Unused, "nothing is no chunk");
+    }
+
+    /// Two damaged chunks in one entry count twice, and one the walk saw as well counts once.
+    #[test]
+    fn damaged_chunks_are_added_up() {
+        let mut f = fold();
+        for c in 0..3 {
+            f.add(&LayoutSpan { damaged: c == 2, ..chunk(c, c, 1) });
+        }
+        let mut p = f.picture();
+        let bad = |chunk| TimeBox {
+            items: (0, 1),
+            ticks: (0, 1),
+            blocks: 1,
+            bytes: LEN,
+            states: eventfull_store::ResidencyColumn { damaged: 1, ..Default::default() },
+            chunk: Some(chunk),
+        };
+        p.mark_damaged(&[bad(0), bad(0), bad(2)]);
+        assert_eq!(p.chunks.iter().map(|c| c.damaged).collect::<Vec<_>>(), [2, 0, 1]);
+    }
+
+    /// The blocks of a grid's tiles over the same time stay in one entry, also once entries are joined.
+    #[test]
+    fn a_level_of_many_tiles_joins_whole_steps() {
+        const TILES: u64 = 129;
+        const STEPS: u64 = 3 * LEVEL_BLOCKS_MAX as u64;
+        let mut f = fold();
+        for n in 0..STEPS * TILES {
+            f.add(&LayoutSpan { kind: SpanKind::Summary(0), ..chunk(n, n / TILES, 1) });
+        }
+        let levels = f.levels();
+        let list = &levels.first().expect("a level").list;
+        assert!(list.len() > LEVEL_BLOCKS_MAX / 2, "{} entries of {STEPS} steps", list.len());
+        assert_eq!(list.iter().map(|b| b.bytes).sum::<u64>(), STEPS * TILES * LEN);
+        let next = list.iter().skip(1);
+        assert!(list.iter().zip(next).all(|(a, b)| a.ticks.1 < b.ticks.0), "no two over the same time");
     }
 
     /// The tiles of a grid over the same time steps are one chunk of the picture: a column of the grid.
@@ -673,7 +788,7 @@ mod tests {
         for n in 0..3 * TILES {
             f.add(&chunk(n, n / TILES, 1));
         }
-        let p = f.picture(&[]);
+        let p = f.picture();
         assert_eq!(p.chunk_count, 3);
         for (c, number) in p.chunks.iter().zip(1..) {
             assert_eq!((c.number, c.chunks, c.blocks, c.bytes), (number, 1, TILES, TILES * LEN));

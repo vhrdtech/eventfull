@@ -42,6 +42,9 @@ pub(crate) trait InspectorSection: fmt::Debug {
         false
     }
 
+    /// Lets go of a read on its way that nobody looks at. Runs each frame while another section is open.
+    fn rest(&mut self) {}
+
     /// Draws its page, from the top of `ui` down as far as it needs: the window scrolls it.
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk>;
 }

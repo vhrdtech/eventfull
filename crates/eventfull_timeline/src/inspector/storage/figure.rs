@@ -20,6 +20,8 @@ pub(super) const LEFT_PX: f32 = 96.0;
 const DASH_PX: f32 = 3.0;
 /// The side of a legend's sign, and of the mark of a line that folds.
 const SIGN_PX: f32 = 10.0;
+/// A line at the pointer longer than this breaks: an error with a path in it.
+const TIP_CHARS: usize = 90;
 /// The digits of a size.
 const SIZE_DIGITS: u8 = 3;
 
@@ -31,9 +33,16 @@ pub(super) struct Pen<'a> {
     pub(super) colour: Color32,
     /// The clock the figures' ticks count on.
     pub(super) clock: Option<&'a Clock>,
+    /// What one item of the track is called.
+    pub(super) item: &'a str,
 }
 
 impl Pen<'_> {
+    /// "1 sample", "2 samples", as the track calls what it holds.
+    pub(super) fn items(&self, (from, end): (u64, u64)) -> String {
+        counted(end.saturating_sub(from), self.item)
+    }
+
     /// A tick as its clock writes it, as fine as `point`, the time one point of the figure covers; None writes it whole.
     pub(super) fn time(&self, tick: i64, point: Option<FloatSecs>) -> String {
         match self.clock {
@@ -317,7 +326,9 @@ pub(super) fn tip(resp: Response, theme: &Theme, lines: &[String]) {
             } else {
                 text.font(theme.ui_font()).color(theme.colors.ink2)
             };
-            ui.add(egui::Label::new(text).extend());
+            let label = egui::Label::new(text);
+            let long = line.chars().count() > TIP_CHARS;
+            ui.add(if long { label.wrap() } else { label.extend() });
         }
     });
 }

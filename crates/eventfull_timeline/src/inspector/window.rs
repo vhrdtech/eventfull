@@ -215,6 +215,9 @@ impl Window {
         ui.painter().hline(all.x_range(), head.max.y, line);
         ui.painter().vline(rail.max.x, rail.y_range(), line);
         self.on = to.unwrap_or(self.on);
+        for closed in self.sections.iter_mut().filter(|s| s.section() != self.on) {
+            closed.rest();
+        }
 
         let mut ask = None;
         if let Some(open) = self.sections.iter_mut().find(|s| s.section() == self.on) {

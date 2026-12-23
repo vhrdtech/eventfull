@@ -338,7 +338,7 @@ fn the_state_of_the_chunks_is_said() {
 
     let (sample, track) = damaged();
     let h = storage_page(sample, track);
-    assert!(says(&h, "damaged"));
+    assert_eq!(h.query_all_by_label("damaged").count(), 2, "under the file and along time");
     assert!(!says(&h, "open") && !says(&h, "pruned"));
     assert!(!has(&h, "Nothing found damaged"));
 

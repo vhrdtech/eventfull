@@ -4,13 +4,13 @@
 use egui::{
     Align2, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use eventfull_core::RunId;
 use eventfull_store::{Residency, ResidencyColumn};
+use eventfull_time::FloatSecs;
 use eventfull_view::group_digits;
 use eventfull_view::inspect::contents::TimeSpan;
 use eventfull_view::inspect::made_from::run_short;
 use eventfull_view::inspect::storage::{
-    FilePicture, LevelBlock, LevelStrip, Storage, SummaryLevel, TILE_MAP_COLUMNS, TileMap, TimeBox, TimeStrip,
+    FilePicture, LevelBlock, LevelStrip, STRIPS_SHOWN, Storage, SummaryLevel, TILE_MAP_COLUMNS, TileMap, TimeBox, TimeStrip,
 };
 
 use super::super::parts;
@@ -122,20 +122,32 @@ pub(super) fn level_name(level: SummaryLevel) -> String {
     }
 }
 
-/// Draws the chunks along time, those of `run` with their numbers, and the chunk `lit` brought out.
-pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (run, lit): (RunId, Option<usize>)) -> Pointed {
+/// The axis of the strips and what their signs mean.
+fn axis_and_legend(ui: &mut Ui, pen: &Pen<'_>, page: &Page, scale: &TimeScale) {
+    scale.axis(ui, pen, page.time.as_ref());
+    figure::legend(ui, pen.theme, page.states.iter().map(|s| (s.sign(pen), s.word().to_owned())));
+}
+
+/// Draws the chunks along time, those of the run whose file is shown with their numbers, and the chunk `lit` brought
+/// out.
+pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, lit: Option<usize>) -> Pointed {
     let s = &page.storage;
-    let Some(extent) = s.extent() else { return Pointed::default() };
-    parts::heading(ui, pen.theme, "Along time", &beside(s, run));
+    let Some(extent) = page.extent else { return Pointed::default() };
+    parts::heading(ui, pen.theme, "Along time", &beside(pen, s));
+    let across = ui.available_rect_before_wrap().x_range();
+    let scale = TimeScale::new(extent, (across.min + LEFT_PX, across.max));
+    // under more strips than a page holds nobody would see it
+    let above = s.strips.len() > STRIPS_SHOWN;
+    if above {
+        axis_and_legend(ui, pen, page, &scale);
+        ui.add_space(STRIP_GAP_PX);
+    }
     let strip_px = if s.strips.len() == 1 { LONE_STRIP_PX } else { STRIP_PX };
     let levels_px = s.levels.len() as f32 * LEVEL_STEP_PX;
     let strips_px = (s.strips.len() as f32 * (strip_px + STRIP_GAP_PX) - STRIP_GAP_PX).max(0.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), levels_px + strips_px), Sense::CLICK);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, "The chunks along time"));
-    let scale = TimeScale::new(extent, (rect.min.x + LEFT_PX, rect.max.x));
     let row = |top: f32, high: f32| Rect::from_min_size(pos2(rect.min.x, rect.min.y + top), vec2(rect.width(), high));
-    let boxes = s.strips.iter().flat_map(|s| &s.boxes);
-    let most = boxes.map(|b| b.bytes).max().unwrap_or(1).max(1);
     let mut pointed = Pointed::default();
     let mut lines = Vec::new();
     // the finest level lies next to the chunks
@@ -151,9 +163,9 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (run, lit): (RunId, 
     for (i, strip) in s.strips.iter().enumerate() {
         let r = row(levels_px + i as f32 * (strip_px + STRIP_GAP_PX), strip_px);
         let name = (s.strips.len() > 1).then(|| format!("run {}", run_short(strip.run)));
-        let file = (strip.run == run).then_some(&s.file);
+        let file = (strip.run == s.run).then_some(&s.file);
         if ui.is_rect_visible(r) {
-            run_strip(ui.painter(), pen, &scale, (strip, r), &Drawn { name, file, most, lit });
+            run_strip(ui.painter(), pen, &scale, (strip, r), &Drawn { name, file, most: page.most, lit });
         }
         if let Some(at) = over(&resp, r) {
             (pointed, lines) = over_strip(pen, &scale, (strip, file), at);
@@ -161,17 +173,23 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (run, lit): (RunId, 
     }
     let clicked = resp.clicked();
     if !lines.is_empty() {
-        figure::tip(resp.on_hover_cursor(CursorIcon::PointingHand), pen.theme, &lines);
+        let resp = if pointed.cursor.is_some() {
+            resp.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            resp
+        };
+        figure::tip(resp, pen.theme, &lines);
     }
     pointed.cursor = pointed.cursor.filter(|_| clicked);
-    scale.axis(ui, pen, page.time.as_ref());
-    figure::legend(ui, pen.theme, page.states.iter().map(|s| (s.sign(pen), s.word().to_owned())));
+    if !above {
+        axis_and_legend(ui, pen, page, &scale);
+    }
     pointed
 }
 
 /// What the figure shows, in words.
-fn beside(s: &Storage, run: RunId) -> String {
-    let Some(strip) = s.strips.iter().find(|s| s.run == run) else {
+fn beside(pen: &Pen<'_>, s: &Storage) -> String {
+    let Some(strip) = s.strips.iter().find(|strip| strip.run == s.run) else {
         return String::new();
     };
     let blocks: usize = strip.boxes.iter().map(|b| b.blocks).sum();
@@ -180,7 +198,7 @@ fn beside(s: &Storage, run: RunId) -> String {
     }
     match (strip.boxes.as_slice(), blocks) {
         ([], _) => String::new(),
-        ([one], 1) => format!("{} in one chunk", counted(one.items.1.saturating_sub(one.items.0), "item")),
+        ([one], 1) => format!("{} in one chunk", pen.items(one.items)),
         (boxes, n) if boxes.len() == n => format!("{}, each as high as its bytes", counted(n as u64, "chunk")),
         (boxes, n) => format!(
             "{} of {}, each column as high as its bytes",
@@ -353,6 +371,10 @@ fn box_at<'s>(strip: &'s TimeStrip, scale: &TimeScale, x: f32) -> Option<&'s Tim
 }
 
 fn over_strip(pen: &Pen<'_>, scale: &TimeScale, (strip, file): (&TimeStrip, Option<&FilePicture>), at: Pos2) -> (Pointed, Vec<String>) {
+    if let Some(why) = &strip.failed {
+        // its strip has room for the start of it alone
+        return (Pointed::default(), vec!["Does not read".to_owned(), why.clone()]);
+    }
     let tick = scale.tick(at.x);
     let holds = |(from, to): (i64, i64)| scale.x(from) - NEAR_PX <= at.x && at.x <= scale.x(to) + NEAR_PX;
     let to = |tick, chunk| Pointed { chunk, cursor: Some(tick) };
@@ -360,7 +382,7 @@ fn over_strip(pen: &Pen<'_>, scale: &TimeScale, (strip, file): (&TimeStrip, Opti
         let lines = vec![
             "Open".to_owned(),
             pen.span(open.ticks),
-            format!("{}, in no chunk yet", counted(open.items, "item")),
+            format!("{}, in no chunk yet", pen.items((0, open.items))),
         ];
         return (to(open.ticks.0, None), lines);
     }
@@ -383,7 +405,7 @@ fn over_strip(pen: &Pen<'_>, scale: &TimeScale, (strip, file): (&TimeStrip, Opti
         None => vec![
             counted(b.blocks as u64, "chunk"),
             pen.span(b.ticks),
-            format!("{}, {}", counted(b.items.1.saturating_sub(b.items.0), "item"), size(b.bytes)),
+            format!("{}, {}", pen.items(b.items), size(b.bytes)),
         ],
     };
     lines.push(where_words(&b.states, strip.pruned));
@@ -447,8 +469,25 @@ impl Shades {
     }
 }
 
-/// Draws a grid's chunks over its axis and along `time`, a stronger colour for more bytes a cell.
-pub(super) fn tiles(ui: &mut Ui, pen: &Pen<'_>, (map, shades): (&TileMap, Shades), time: Option<&TimeSpan>) -> Pointed {
+/// What the pointer finds in a grid's chunks at `tick`, where they take `bytes` a cell: the chunk that holds it, whose
+/// start a click goes to.
+fn over_tiles(pen: &Pen<'_>, file: &FilePicture, (tick, point): (i64, Option<FloatSecs>), bytes: f32) -> (Pointed, [String; 2]) {
+    let time = pen.time(tick, point);
+    if bytes <= 0.0 {
+        return (Pointed { chunk: None, cursor: Some(tick) }, [time, "no chunk".to_owned()]);
+    }
+    let chunk = file.index_when(tick);
+    let start = chunk.and_then(|i| file.chunks.get(i)).map_or(tick, |c| c.ticks.0);
+    (Pointed { chunk, cursor: Some(start) }, [time, format!("{bytes:.2} bytes a cell")])
+}
+
+/// Draws a grid's chunks over its axis and along `time`, a stronger colour for more bytes a cell; `file` holds them.
+pub(super) fn tiles(
+    ui: &mut Ui,
+    pen: &Pen<'_>,
+    (map, shades): (&TileMap, Shades),
+    (file, time): (&FilePicture, Option<&TimeSpan>),
+) -> Pointed {
     let beside = format!("the {}, a stronger colour for more bytes a cell", counted(map.chunks as u64, "chunk"));
     parts::heading(ui, pen.theme, &format!("Along {}", map.axis), &beside);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), TILES_PX), Sense::CLICK);
@@ -469,15 +508,13 @@ pub(super) fn tiles(ui: &mut Ui, pen: &Pen<'_>, (map, shades): (&TileMap, Shades
         let column = (((at.x - area.min.x) / cell.x) as usize).min(TILE_MAP_COLUMNS - 1);
         let row = (((area.max.y - at.y) / cell.y) as usize).min(map.rows.saturating_sub(1));
         let bytes = map.bytes_a_cell.get(row * TILE_MAP_COLUMNS + column).copied().unwrap_or(0.0);
-        let tick = scale.tick(area.min.x + column as f32 * cell.x);
-        out.cursor = resp.clicked().then_some(tick);
-        let held = if bytes > 0.0 {
-            format!("{bytes:.2} bytes a cell")
-        } else {
-            "no chunk".to_owned()
-        };
-        let lines = [pen.time(tick, scale.point(pen)), held];
+        let (found, lines) = over_tiles(pen, file, (scale.tick(at.x), scale.point(pen)), bytes);
+        out = Pointed { cursor: found.cursor.filter(|_| resp.clicked()), ..found };
         figure::tip(resp.on_hover_cursor(CursorIcon::PointingHand), pen.theme, &lines);
+    } else if resp.hover_pos().is_some() {
+        // the ends of the axis are cut where they are long
+        let [first, last] = &map.ends;
+        figure::tip(resp, pen.theme, &[map.axis.clone(), format!("{first} to {last}")]);
     }
     scale.axis(ui, pen, time);
     out
@@ -505,7 +542,59 @@ fn tile_mesh(pen: &Pen<'_>, (map, shades): (&TileMap, Shades), area: Rect, cell:
 
 #[cfg(test)]
 mod tests {
+    use eventfull_core::RunId;
+    use eventfull_view::inspect::storage::FileChunk;
+
     use super::*;
+    use crate::theme::{Mode, Theme};
+
+    /// The pointer in a grid's chunks finds the one that holds its tick; a click goes to that one's start.
+    #[test]
+    fn the_pointer_over_the_axis_finds_the_chunk_of_its_tick() {
+        let chunk = |number: u64, ticks| FileChunk {
+            number,
+            chunks: 1,
+            blocks: 4,
+            place: number * 100..number * 100 + 100,
+            bytes: 100,
+            items: 0..8,
+            ticks,
+            damaged: 0,
+        };
+        let file = FilePicture {
+            bytes: 300,
+            cell_bytes: 1,
+            cells: Vec::new(),
+            chunks: vec![chunk(1, (0, 99)), chunk(2, (100, 199))],
+            chunk_count: 2,
+        };
+        let theme = Theme::of(Mode::Dark);
+        let pen = Pen {
+            theme: &theme,
+            colour: Color32::WHITE,
+            clock: None,
+            item: "time step",
+        };
+        let at = |tick, bytes| over_tiles(&pen, &file, (tick, None), bytes).0;
+        assert_eq!(at(150, 1.0), Pointed { chunk: Some(1), cursor: Some(100) });
+        assert_eq!(at(99, 1.0), Pointed { chunk: Some(0), cursor: Some(0) });
+        assert_eq!(at(150, 0.0), Pointed { chunk: None, cursor: Some(150) }, "no chunk lies there");
+    }
+
+    /// The whole error of a run that does not read stands at the pointer: its strip cuts it.
+    #[test]
+    fn a_failed_strip_says_the_whole_error_at_the_pointer() {
+        let theme = Theme::of(Mode::Dark);
+        let pen = Pen { theme: &theme, colour: Color32::WHITE, clock: None, item: "item" };
+        let why = "a file of the run is gone";
+        let s = TimeStrip {
+            failed: Some(why.to_owned()),
+            ..strip(0, ResidencyColumn::default())
+        };
+        let (pointed, lines) = over_strip(&pen, &TimeScale::new((0, 9), (0.0, 100.0)), (&s, None), pos2(5.0, 5.0));
+        assert_eq!(pointed, Pointed::default());
+        assert_eq!(lines.last().map(String::as_str), Some(why));
+    }
 
     fn strip(boxes: i64, states: ResidencyColumn) -> TimeStrip {
         let boxes = (0..boxes).map(|i| TimeBox {
@@ -520,6 +609,7 @@ mod tests {
             run: RunId { record: [0; 16], nonce: 0 },
             boxes: boxes.collect(),
             open: None,
+            until: None,
             dropped: Vec::new(),
             pruned: false,
             failed: None,
