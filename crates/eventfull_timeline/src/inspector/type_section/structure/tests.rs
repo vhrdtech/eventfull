@@ -111,7 +111,7 @@ fn a_type_without_fields_is_one_row() {
 
 #[test]
 fn docs_are_joined_into_paragraphs() {
-    let docs = ["One", " two.", "", "Three."].map(ToOwned::to_owned);
+    let docs = ["One", " [two](a::b).", "", "`Three`."].map(ToOwned::to_owned);
     assert_eq!(paragraph(&docs), "One two.\nThree.");
 }
 

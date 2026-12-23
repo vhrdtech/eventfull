@@ -8,6 +8,7 @@ use ww_version::WireVersion;
 
 use crate::decode::{DecoderKind, Decoders, Tooltip};
 use crate::inspect::type_tree::{SavedType, Shape, TreeField, TypeNode};
+use crate::inspect::words::plain_words;
 
 /// What a producer was set to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +96,7 @@ fn holders(root: &TypeNode, path: &str, rows: &mut Vec<SettingRow>) {
     }
 }
 
-/// The first paragraph of the docs of the field at `path` in `root`; empty where it has none.
+/// The first paragraph of the docs of the field at `path` in `root`, in plain words; empty where it has none.
 fn doc_of(root: &TypeNode, path: &str) -> String {
     let mut node = root;
     let mut docs: &[String] = &[];
@@ -104,7 +105,7 @@ fn doc_of(root: &TypeNode, path: &str) -> String {
         (node, docs) = (&field.ty, &field.docs);
     }
     let first: Vec<&str> = docs.iter().map(|l| l.trim()).take_while(|l| !l.is_empty()).collect();
-    first.join(" ")
+    plain_words(&first.join(" "))
 }
 
 /// Field `name` of a value of `node`: of a struct, of any variant of an enum, or of the one value it holds.

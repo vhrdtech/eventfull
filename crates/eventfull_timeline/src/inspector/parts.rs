@@ -73,13 +73,17 @@ pub(crate) fn say(ui: &mut Ui, theme: &Theme, text: &str) {
     ui.label(egui::RichText::new(text).font(theme.ui_font()).color(theme.colors.ink2));
 }
 
-/// Draws `left` and `right` side by side, one under the other in a narrow page.
+/// Draws `left` and `right`, each from its heading on, side by side, one under the other in a narrow page.
 pub(crate) fn halves(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
     let room = ui.available_width() - HALVES_GAP_PX;
     if room < HALVES_MIN_PX {
         left(ui);
         right(ui);
         return;
+    }
+    // each half is a page of its own to its first heading, which so leaves no space above it
+    if ui.min_rect().height() > 0.0 {
+        ui.add_space(HEADING_ABOVE_PX);
     }
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = HALVES_GAP_PX;
