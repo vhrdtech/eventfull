@@ -9,8 +9,8 @@ use eventfull_store::{Catalogue, Damage, Described, GridCells, GridValues, Hole,
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::events::LayerReads;
 use eventfull_view::inspect::overview::{
-    GridMean, MEAN_ITEMS_MAX, MeanLength, Measured, Overview, OverviewInput, PICTURE_TICKS_MAX, Picture, RunFigures, TrackState, UNKNOWN,
-    grid_mean, overview,
+    GridMean, MEAN_ITEMS_MAX, MeanLength, Measured, NAMES_MAX, Overview, OverviewInput, PICTURE_TICKS_MAX, Picture, RunFigures, TrackState,
+    UNKNOWN, grid_mean, overview,
 };
 use eventfull_view::inspect::section::Section;
 use eventfull_view::inspect::type_tree::{SavedType, TypeTree};
@@ -357,4 +357,70 @@ fn a_mean_length_is_read_in_steps() {
     let mut much = MeanLength::default();
     much.step(&[(layer, 0..MEAN_ITEMS_MAX + 1)]).expect("reads nothing");
     assert!(much.done() && much.mean(t.clock()).is_none(), "too many items are not read");
+}
+
+/// A quiet signal at full scale 1 keeps its digits: three decimals would call it silence.
+#[test]
+fn a_quiet_series_is_not_called_silent() {
+    let s = SampleStore::with_offset_channel(2).expect("a store");
+    let mut t = Track::new(&s, "mic1.capsules", 5_000, 10);
+    let mut largest = |v: f64| {
+        t.measured.extents = Some((-v, v / 2.0));
+        let o = t.overview();
+        assert_eq!(o.numbers[1].caption, "largest magnitude, of 1");
+        o.numbers[1].value.clone()
+    };
+    assert_eq!(largest(0.5), "0.500");
+    assert_eq!(largest(0.0), "0.000");
+    let quiet = largest(0.000_3);
+    assert!(quiet.contains('3'), "{quiet}");
+}
+
+/// A mean over a cell that is no number is not known.
+#[test]
+fn a_mean_that_is_no_number_is_a_dash() {
+    let s = SampleStore::with_spectrogram(2).expect("a store");
+    let mut t = Track::new(&s, "mic0 spectrogram", 375, 1);
+    for value in [f64::NAN, f64::INFINITY] {
+        t.measured.mean = Some(GridMean { value, whole: true });
+        assert_eq!(t.overview().numbers[2].value, UNKNOWN);
+    }
+}
+
+/// A track of 1100 inputs and readers names the first ones and says how many more its section lists.
+#[test]
+fn a_line_names_only_so_many_tracks() {
+    let mut t = bursts();
+    t.sources = (0..1_100).map(|i| format!("input {i}")).collect();
+    t.readers = t.sources.iter().take(NAMES_MAX).cloned().collect();
+    let o = t.overview();
+    let made = &o.named("Made from").expect("a line").value;
+    assert!(made.starts_with("input 0, input 1, "), "{made}");
+    assert!(made.ends_with(&format!("input {} and 1\u{2009}088 more", NAMES_MAX - 1)), "{made}");
+    let by = &o.named("Read by").expect("a line").value;
+    assert!(by.ends_with(&format!("input {}", NAMES_MAX - 1)), "all are named: {by}");
+    assert_eq!(o.fact(Section::MadeFrom), "1\u{2009}100 inputs, 12 readers");
+}
+
+/// The rail's fact names damage as the line does, not as a gap.
+#[test]
+fn the_time_fact_tells_damage_from_gaps() {
+    let mut t = bursts();
+    assert!(t.overview().fact(Section::Time).ends_with(", no gaps"));
+    t.hole(HoleWhy::Damaged(Damage::new(0, 0, 640)));
+    let o = t.overview();
+    assert!(o.fact(Section::Time).ends_with(", damaged in 1 place"), "{}", o.fact(Section::Time));
+}
+
+/// Beside runs in files, a run kept in memory is told apart: the size counts the files alone.
+#[test]
+fn a_run_in_memory_beside_one_on_disk_is_said() {
+    let mut t = bursts();
+    let kept = RunFigures {
+        bytes: TrackBytes { data_ram: 500, ..TrackBytes::default() },
+        ..t.run().clone()
+    };
+    t.runs.push(kept);
+    let note = t.overview().named("Storage").expect("a line").note.clone();
+    assert!(note.starts_with("1 run in memory only, "), "{note}");
 }

@@ -37,6 +37,8 @@ pub const MEAN_ITEMS_MAX: u64 = 1 << 16;
 pub const MEAN_STEP_ITEMS: u64 = 1 << 12;
 /// The most ticks of a [Picture]'s axis between its ends.
 pub const PICTURE_TICKS_MAX: usize = 4;
+/// The most tracks a line names, and the most parts of an item type; the section it opens lists every one.
+pub const NAMES_MAX: usize = 12;
 /// The significant digits of a number.
 const NUMBER_DIGITS: u8 = 3;
 /// How near its end a [Picture]'s axis has no tick, as a share of its length: the end's own text stands there.
@@ -266,7 +268,7 @@ pub fn overview(input: &OverviewInput<'_>) -> Overview {
         lines.push(Line {
             section: Section::MadeFrom,
             name: "Read by",
-            value: input.readers.join(", "),
+            value: names_text(input.readers),
             ..Line::default()
         });
     }
@@ -304,6 +306,21 @@ fn state_of(input: &OverviewInput<'_>, totals: &Totals) -> TrackState {
 /// `n` of `one`, `many` of them otherwise: `1 chunk`, `17 chunks`.
 fn count(n: u64, one: &str, many: &str) -> String {
     format!("{} {}", group_digits(n), if n == 1 { one } else { many })
+}
+
+/// The first [NAMES_MAX] of `names`, and how many more there are.
+fn names_text(names: &[String]) -> String {
+    let named = names.get(..NAMES_MAX).unwrap_or(names).join(", ");
+    match more_text(names.len()) {
+        Some(more) => format!("{named} {more}"),
+        None => named,
+    }
+}
+
+/// How many of `n` names a line leaves to its section: `and 1 088 more`; None where it names them all.
+fn more_text(n: usize) -> Option<String> {
+    let more = n.saturating_sub(NAMES_MAX);
+    (more > 0).then(|| format!("and {} more", group_digits(more as u64)))
 }
 
 /// The last name of type path `path`.
@@ -431,7 +448,8 @@ fn magnitude_number(input: &OverviewInput<'_>, scale: f64) -> Number {
         return Number::new(UNKNOWN, unit, caption);
     };
     let v = if lo.abs() > hi.abs() { lo.abs() } else { hi.abs() };
-    if one {
+    // three decimals show a level under 0.1 as less than it is, and one under 0.0005 as none
+    if one && (v == 0.0 || v >= 0.1) {
         return Number::new(format!("{v:.3}"), "", caption);
     }
     number_of(v, &unit, caption)
@@ -491,7 +509,8 @@ fn worth_or(v: f64, unit: &str) -> String {
 }
 
 fn mean_number(mean: Option<GridMean>, unit: &str) -> Number {
-    match mean {
+    // a grid may hold cells that are no number
+    match mean.filter(|m| m.value.is_finite()) {
         Some(m) if m.whole => number_of(m.value, unit, "mean of all cells"),
         Some(m) => number_of(m.value, unit, "mean of the cells in summaries"),
         None => Number::new(UNKNOWN, unit, "mean of all cells"),
@@ -518,7 +537,11 @@ fn type_line(input: &OverviewInput<'_>, absent: &mut Vec<String>) -> Line {
                 return Line { value: last_name(&t.path).to_owned(), ..line };
             };
             match parts_of(tree) {
-                Some((names, ..)) if !names.is_empty() => Line { badges: names.into_iter().map(str::to_owned).collect(), ..line },
+                Some((names, ..)) if !names.is_empty() => Line {
+                    note: more_text(names.len()).unwrap_or_default(),
+                    badges: names.into_iter().take(NAMES_MAX).map(str::to_owned).collect(),
+                    ..line
+                },
                 _ => Line { value: tree.root.name.clone(), ..line },
             }
         }
@@ -531,6 +554,10 @@ fn storage_line(input: &OverviewInput<'_>, totals: &Totals) -> Line {
     let mut note: Vec<String> = Vec::new();
     if totals.bytes.disk.is_none() {
         note.push("in memory only".to_owned());
+    } else {
+        // the size counts the files alone
+        let n = input.runs.iter().filter(|r| r.items > 0 && r.bytes.disk.is_none()).count() as u64;
+        note.extend((n > 0).then(|| format!("{} in memory only", count(n, "run", "runs"))));
     }
     note.extend(totals.chunks.map(|n| count(n, "chunk", "chunks")));
     if input.runs.len() > 1 {
@@ -576,7 +603,7 @@ fn made_from_line(input: &OverviewInput<'_>, absent: &mut Vec<String>) -> Line {
         value: if input.record.is_none() && input.sources.is_empty() {
             UNKNOWN.to_owned()
         } else {
-            input.sources.join(", ")
+            names_text(input.sources)
         },
         note,
         trouble,
@@ -657,14 +684,7 @@ fn fact(section: Section, input: &OverviewInput<'_>, totals: &Totals) -> String 
                 n => format!("{inputs}, {}", count(n, "reader", "readers")),
             }
         }
-        Section::Time => format!(
-            "{long}, {}",
-            if input.holes.is_empty() {
-                "no gaps".to_owned()
-            } else {
-                count(input.holes.len() as u64, "gap", "gaps")
-            }
-        ),
+        Section::Time => format!("{long}, {}", gaps_text(input.holes)),
     }
 }
 
