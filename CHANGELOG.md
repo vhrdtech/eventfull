@@ -24,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
 - `card::CardClock` words a card's time line and its distances; `Row::decimal_mark` says where a number aligns (TL-55).
 - `card::quick` and `card::no_data` draw a card in one order of lines, 320 points wide at most (TL-55).
+- `Store::follow_definitions`: how many definitions the followed runs of a store open to read took (CORE-212).
 
 ### Changed
 
@@ -81,6 +82,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The settings of the producers are on wire `w1.0`, their snapshots checked by `just lint` (CORE-216).
 - `ChainReader::layout_spans` and `fold_layout`: each block's owner, kind, place, bytes per column and codec, no payload read (CORE-217).
 - A compact keeps only the newest put of each state slot a piece: smaller file, faster opens (CORE-212).
+- Opening a project to read, and its first catalogue, no longer copy every shared definition per closed run (CORE-212).
 - A track's layers and coverage grow near linearly with its puts: 1 ms at 400, from 527 ms (CORE-213).
 
 ## [0.130.0] - 2026-12-23

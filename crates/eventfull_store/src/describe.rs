@@ -1096,6 +1096,14 @@ impl Described {
         Ok(())
     }
 
+    /// [Self::take] of the API bundle of hash `hash` read once for many readers: its bytes are shared, not copied.
+    pub(crate) fn take_bundle(&mut self, hash: &[u8], bytes: &Arc<[u8]>) {
+        if !self.bundles.contains_key(hash) {
+            self.bundles.insert(hash.to_vec(), Arc::clone(bytes));
+            self.changes.0 += 1;
+        }
+    }
+
     /// Nothing described yet, taking the tracks of `owner`.
     pub fn of(owner: TrackOwner) -> Self {
         Self { owner, ..Self::default() }

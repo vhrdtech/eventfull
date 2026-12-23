@@ -456,6 +456,13 @@ impl Store {
         follower.held("a follower that panicked leaves its runs in no state to trust").start()
     }
 
+    /// In a store open to read, the definitions the followed runs took so far, one taken by two runs counted twice: the
+    /// count a test or a bench reads to show that closed runs take none. 0 for a store not open to read.
+    pub fn follow_definitions(&self) -> u64 {
+        let follower = self.inner.follower.as_ref();
+        follower.map_or(0, |f| f.held("a follower that panicked leaves its runs in no state to trust").settled())
+    }
+
     /// In a store open to read, where the follow of run `run`'s stream file of track `track` started: right after
     /// the newest checkpoint of its newest piece that has one, the blocks before it taken from the file's index. None for a walk from
     /// the first block, a file not followed (its run closed, or not known yet), or a store not open to read.

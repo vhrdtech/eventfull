@@ -328,7 +328,14 @@ impl StreamFollow {
 /// One run of the project file as the follower reads it.
 struct RunFollow {
     run: RunId,
+    /// What its definitions say, as far as they were taken: the rest by [Self::settle], before anything reads it
     described: Described,
+    /// How many of the follower's common definitions [Self::described] took
+    common_taken: usize,
+    /// Its own definitions not taken yet, in file order, each with the count of common definitions before it
+    pending: Vec<(usize, DescribeOwned)>,
+    /// The changes of [Self::described] a refresh told last
+    told: u64,
     /// [Self::described] with its stream files' tracks as last shared, and the counts of changes then: of
     /// [Self::described], of [Self::stream_defs]; None when not made since the run's close
     shared: Option<((u64, u64), Arc<Described>)>,
@@ -347,9 +354,6 @@ struct RunFollow {
     stream_defs: u64,
     /// A [Closed](CallOwned::Closed) entry of it was read, and no [Reopened](CallOwned::Reopened) after
     closed: bool,
-    /// How many of the follower's common definitions it had taken when it was closed: it takes the rest when it is
-    /// reopened
-    closed_at: usize,
 }
 
 impl RunFollow {
@@ -357,6 +361,9 @@ impl RunFollow {
         Self {
             run,
             described: Self::described_new(run, project),
+            common_taken: 0,
+            pending: Vec::new(),
+            told: 0,
             shared: Some(((0, 0), Arc::default())),
             records: TrackRecords::new(),
             log: LogReader::default(),
@@ -367,7 +374,6 @@ impl RunFollow {
             streams: BTreeMap::new(),
             stream_defs: 0,
             closed: false,
-            closed_at: 0,
         }
     }
 
@@ -381,8 +387,42 @@ impl RunFollow {
     /// Let go of the run's definitions: it is closed, read from its files, and a reopen takes them again from the
     /// project file's index ([ProjectFollower::take_unread]).
     fn forget_described(&mut self, project: OwnerId) {
-        self.described = Self::described_new(self.run, project);
+        self.replace_described(Self::described_new(self.run, project), 0);
         self.shared = None;
+    }
+
+    /// Say `described` from now on, which took the first `common_taken` common definitions and all of its own.
+    fn replace_described(&mut self, described: Described, common_taken: usize) {
+        self.described = described;
+        self.common_taken = common_taken;
+        self.pending = Vec::new();
+        self.told = 0;
+    }
+
+    /// Take the definitions that came since the last call, its own and those of `common`, in file order; how many. A
+    /// run takes them when its data is read or a refresh ends with it open: one closed before that takes none, so a
+    /// project's closed runs don't each take every common definition. One that doesn't take leaves those before it.
+    fn settle(&mut self, common: &[DescribeOwned]) -> u64 {
+        // read from its files: a reopen takes them
+        if self.closed {
+            return 0;
+        }
+        let from = self.common_taken;
+        let own = self.pending.len();
+        for (before, d) in std::mem::take(&mut self.pending) {
+            self.take_common(common, before);
+            _ = self.described.take_decoded(&d);
+        }
+        self.take_common(common, common.len());
+        (own + self.common_taken - from) as u64
+    }
+
+    /// Take the definitions of `common` up to `to`.
+    fn take_common(&mut self, common: &[DescribeOwned], to: usize) {
+        for d in common.get(self.common_taken..to).unwrap_or_default() {
+            _ = self.described.take_decoded(d);
+        }
+        self.common_taken = self.common_taken.max(to);
     }
 
     /// Let go of the run's chunks, logged items, state records and shared definitions: it is closed, and read from its
@@ -540,16 +580,14 @@ pub(crate) struct ProjectFollower {
     verdicts: Arc<VerdictTable>,
     /// The entry tracks' definitions: of the project track and of every run's facts track
     entries: Described,
-    /// Definitions every run decodes (clocks, maps, bundles, declared items), in file order, each once: given to a
-    /// run's follow when it starts, and to a run reopened those that came while it was closed. A run's own items
-    /// ([Passed::Run]) are decoded by that run's follow alone.
+    /// Definitions every run takes (clocks, maps, bundles, declared items), in file order, one that says again what
+    /// holds left out: a run's follow takes them when its data is read ([RunFollow::settle]). A run's own items
+    /// ([Passed::Run]) are taken by that run's follow alone.
     common: Vec<DescribeOwned>,
     /// The bytes of each of [Self::common]
     common_seen: BTreeSet<Vec<u8>>,
     /// Own items of runs not followed yet, given to each run's follow when it starts
     early: BTreeMap<OwnerId, Vec<DescribeOwned>>,
-    /// Runs with a describe item, at most two: to every other run, the file is a store's ([Passed::Run])
-    described_by: Vec<RunId>,
     /// Whose each track is, by number
     owners: BTreeMap<u32, OwnerId>,
     runs: BTreeMap<OwnerId, RunFollow>,
@@ -572,6 +610,8 @@ pub(crate) struct ProjectFollower {
     start: Option<u64>,
     /// Where the block taken now starts
     block: u64,
+    /// Definitions its runs took so far, one taken by two runs counted twice
+    settled: u64,
     /// Closed runs whose chunks, logged items and state records the follow does not hold: taken from the project
     /// file's index when the run is reopened
     unread: BTreeSet<[u8; 32]>,
@@ -667,7 +707,6 @@ impl ProjectFollower {
             common: Vec::new(),
             common_seen: BTreeSet::new(),
             early: BTreeMap::new(),
-            described_by: Vec::new(),
             owners: BTreeMap::new(),
             runs: BTreeMap::new(),
             piece: 0,
@@ -688,6 +727,7 @@ impl ProjectFollower {
             looked_passed: 0,
             slots: None,
             slots_at: None,
+            settled: 0,
         })
     }
 
@@ -737,7 +777,12 @@ impl ProjectFollower {
         self.look |= out.damage;
         self.look_for_lost(&mut out)?;
         self.let_trimmed_go(&mut out)?;
-        for run in self.runs.values_mut() {
+        for run in self.runs.values_mut().filter(|r| !r.closed) {
+            self.settled += run.settle(&self.common);
+            if run.told != run.described.changes() {
+                run.told = run.described.changes();
+                out.runs.insert(run.run);
+            }
             if run.refresh_streams(&self.files, self.poll, &self.verdicts, &mut self.passed)? {
                 out.runs.insert(run.run);
             }
@@ -810,6 +855,11 @@ impl ProjectFollower {
         self.runs.values().find(|f| f.run == run)?.streams.get(&track)?.start
     }
 
+    /// Definitions its runs took so far, one taken by two runs counted twice.
+    pub(crate) fn settled(&self) -> u64 {
+        self.settled
+    }
+
     /// Entries passed over so far: not whole, or a call the model refused (one about a run whose start was lost).
     pub(crate) fn passed(&self) -> u64 {
         self.passed
@@ -818,6 +868,7 @@ impl ProjectFollower {
     /// Run `run` as read so far; None for a run no entry named yet.
     pub(crate) fn snapshot(&mut self, run: RunId) -> Option<(Arc<RunSnapshot>, Arc<Described>)> {
         let f = self.runs.get_mut(&run.to_tape())?;
+        self.settled += f.settle(&self.common);
         let (snap, described) = f.snapshot(&self.verdicts, &self.damage);
         Some((Arc::new(snap), described))
     }
@@ -849,6 +900,7 @@ impl ProjectFollower {
                 let Some(run) = self.owners.get(&e.number).and_then(|o| self.runs.get_mut(o)) else {
                     return;
                 };
+                self.settled += run.settle(&self.common);
                 if run.chunk((&self.home, self.piece), f.offset, &e, &self.verdicts) {
                     out.runs.insert(run.run);
                 }
@@ -898,6 +950,7 @@ impl ProjectFollower {
                     let Some(run) = self.owners.get(&e.number).and_then(|o| self.runs.get_mut(o)) else {
                         continue;
                     };
+                    self.settled += run.settle(&self.common);
                     if run.chunk((&self.home, self.piece), offset, e, &self.verdicts) {
                         out.runs.insert(run.run);
                     }
@@ -924,7 +977,6 @@ impl ProjectFollower {
         }
         // the walk goes on in the piece it reads
         let piece = self.piece;
-        let mut described = false;
         let taken = (|| {
             // the project file before the block taken now; in a folder, each piece file held up to the one read now
             let files: Vec<(PathBuf, u64)> = match &self.home {
@@ -948,9 +1000,8 @@ impl ProjectFollower {
                 for (_, index, _) in &indexed {
                     index.describe(&mut d);
                 }
-                f.described = d;
+                f.replace_described(d, self.common.len());
                 out.runs.insert(f.run);
-                described = true;
             }
             let one = BTreeSet::from([owner.0]);
             for (files, index, before) in &indexed {
@@ -964,9 +1015,6 @@ impl ProjectFollower {
         if !matches!(taken, Ok(true)) {
             // a read that failed leaves the run as the walk found it, with the definitions every run takes
             self.passed += 1;
-            if !described && let Some(f) = self.runs.get_mut(&owner) {
-                Self::catch_up(f, &self.common, 0, &self.described_by);
-            }
         }
     }
 
@@ -987,7 +1035,7 @@ impl ProjectFollower {
             match (r.track, r.at) {
                 (RecordTrack::Definitions, _) => {
                     if shared {
-                        self.definition(r.item, out);
+                        self.definition(r.item, matches!(part, Part::All), out);
                     }
                 }
                 (RecordTrack::Data(track), Some(at)) => {
@@ -1008,6 +1056,7 @@ impl ProjectFollower {
                         }
                         && let Some(run) = self.runs.get_mut(owner)
                     {
+                        self.settled += run.settle(&self.common);
                         run.record(number, at.ticks, r.item, state_block);
                         out.runs.insert(run.run);
                     }
@@ -1018,13 +1067,14 @@ impl ProjectFollower {
     }
 
     /// Take one definition or typed item: a track's to its owner, any other to every run.
-    fn definition(&mut self, item: &[u8], out: &mut Refreshed) {
+    fn definition(&mut self, item: &[u8], walked: bool, out: &mut Refreshed) {
         // decoded once: every follow it goes to takes it decoded
         let Ok(d) = DescribeOwned::from_ww_bytes_owned(item) else {
             self.passed += 1;
             return;
         };
-        // the entry tracks' own definitions, and the clock they are on
+        // the entry tracks' own definitions, the clock they are on, and what every run takes
+        let before = self.entries.changes();
         if self.entries.take_decoded(&d).is_err() {
             self.passed += 1;
         }
@@ -1034,59 +1084,32 @@ impl ProjectFollower {
             if track_def_id(t) == crate::project::state_id() {
                 self.slots = Some(t.number.get());
             }
-            if let Some(run) = self.runs.get_mut(&owner) {
-                let before = run.described.changes();
-                // a definition that doesn't take leaves the run's before it
-                _ = run.described.take_decoded(&d);
-                if run.described.changes() != before {
-                    out.runs.insert(run.run);
-                }
-            }
+            self.own_definition(owner, d, walked, out);
             return;
         }
-        if let Some(Passed::Run { run, describe }) = Passed::of_decoded(&d) {
+        if let Some(Passed::Run { run, .. }) = Passed::of_decoded(&d) {
             let owner = run.to_tape();
-            match self.runs.get_mut(&owner) {
-                Some(f) => {
-                    let before = f.described.changes();
-                    _ = f.described.take_decoded(&d);
-                    if f.described.changes() != before {
-                        out.runs.insert(f.run);
-                    }
-                }
-                None => self.early.entry(owner).or_default().push(d),
-            }
-            if describe && !self.described_by.contains(&run) && self.described_by.len() < 2 {
-                self.described_by.push(run);
-            }
-            if describe {
-                for f in self.runs.values_mut().filter(|f| !f.closed && f.run != run) {
-                    f.described.pass(&Passed::Run { run, describe });
-                }
+            if self.runs.contains_key(&owner) {
+                self.own_definition(owner, d, walked, out);
+            } else {
+                self.early.entry(owner).or_default().push(d);
             }
             return;
         }
-        // a closed run is read from its files: it takes what it missed when it is reopened
-        for f in self.runs.values_mut().filter(|f| !f.closed) {
-            let before = f.described.changes();
-            _ = f.described.take_decoded(&d);
-            if f.described.changes() != before {
-                out.runs.insert(f.run);
-            }
-        }
-        if self.common_seen.insert(item.to_vec()) {
+        if self.common_seen.insert(item.to_vec()) || self.entries.changes() != before {
             self.common.push(d);
         }
     }
 
-    /// Give run follow `f` the definitions every run decodes from `from` on in [Self::common], and whether another
-    /// run's describe item came.
-    fn catch_up(f: &mut RunFollow, common: &[DescribeOwned], from: usize, described_by: &[RunId]) {
-        for d in common.get(from..).unwrap_or_default() {
-            _ = f.described.take_decoded(d);
+    /// Keep definition `d` of run `owner` for its follow to take, when one follows it. A run closed in the walk drops
+    /// it: a reopen takes the run's definitions from the index.
+    fn own_definition(&mut self, owner: OwnerId, d: DescribeOwned, walked: bool, out: &mut Refreshed) {
+        let Some(f) = self.runs.get_mut(&owner) else { return };
+        if f.closed {
+            out.runs.insert(f.run);
         }
-        if let Some(other) = described_by.iter().find(|r| **r != f.run) {
-            f.described.pass(&Passed::Run { run: *other, describe: true });
+        if !(f.closed && walked) {
+            f.pending.push((self.common.len(), d));
         }
     }
 
@@ -1133,8 +1156,10 @@ impl ProjectFollower {
             match entry.call {
                 // a closed run is read from its files: its stream files are followed again when it is reopened
                 CallOwned::Closed(_) => {
+                    if !f.pending.is_empty() {
+                        out.runs.insert(f.run);
+                    }
                     f.closed = true;
-                    f.closed_at = self.common.len();
                     f.streams.clear();
                     f.stream_defs += 1;
                     f.forget();
@@ -1151,7 +1176,6 @@ impl ProjectFollower {
                     if walked && self.unread.contains(&owner.0) {
                         self.take_unread(owner, out);
                     } else {
-                        Self::catch_up(f, &self.common, f.closed_at, &self.described_by);
                         self.unread.remove(&owner.0);
                     }
                 }
@@ -1160,12 +1184,16 @@ impl ProjectFollower {
             return;
         }
         let mut f = RunFollow::new(fact.run, self.owner);
-        Self::catch_up(&mut f, &self.common, 0, &self.described_by);
-        for d in self.early.remove(&owner).unwrap_or_default() {
-            _ = f.described.take_decoded(&d);
-        }
+        f.pending = self.early_of(owner);
         self.runs.insert(owner, f);
         out.runs.insert(fact.run);
+    }
+
+    /// The own definitions of run `owner` met before its follow starts, for its follow to take after the common ones
+    /// so far.
+    fn early_of(&mut self, owner: OwnerId) -> Vec<(usize, DescribeOwned)> {
+        let common = self.common.len();
+        self.early.remove(&owner).unwrap_or_default().into_iter().map(|d| (common, d)).collect()
     }
 
     /// Start the project's model from `model`, made of slots, and follow each of its runs: a run whose began is not
@@ -1178,17 +1206,11 @@ impl ProjectFollower {
         for (run, closed) in runs {
             let owner = run.to_tape();
             let known = self.runs.contains_key(&owner);
-            let f = self.runs.entry(owner).or_insert_with(|| {
-                let mut f = RunFollow::new(run, self.owner);
-                Self::catch_up(&mut f, &self.common, 0, &self.described_by);
-                for d in self.early.remove(&owner).unwrap_or_default() {
-                    _ = f.described.take_decoded(&d);
-                }
-                f
-            });
+            let early = self.early_of(owner);
+            let f = self.runs.entry(owner).or_insert_with(|| RunFollow::new(run, self.owner));
+            f.pending.extend(early);
             if closed && !f.closed {
                 f.closed = true;
-                f.closed_at = self.common.len();
                 f.streams.clear();
                 f.stream_defs += 1;
                 f.forget();

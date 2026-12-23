@@ -472,6 +472,9 @@ pub(crate) struct PieceFound {
     /// What each of [Self::definitions] is to a reader of another owner's tracks, read once for all the readers of a
     /// project file ([project_index]); empty where each reader decodes them all
     pub(crate) passed: Arc<[Option<Passed>]>,
+    /// The API bundles among [Self::definitions], read once for all the readers of a project file
+    /// ([project_index]); empty where each reader decodes them
+    pub(crate) bundles: Arc<project_index::Bundles>,
     /// Blocks of definitions that didn't read, offsets in the piece: an older record of their slots was taken
     pub(crate) lost: Arc<[u64]>,
     /// Whether the index leaves part of the piece uncovered, or ran out of its read budget: state records may lie there
@@ -1972,6 +1975,7 @@ where
                 definitions: definitions.into(),
                 hashes: hashes.into(),
                 passed: Arc::from([]),
+                bundles: Arc::default(),
                 lost: at.lost.into(),
                 partial: at.partial,
                 check: at.check.into(),
@@ -2016,6 +2020,21 @@ pub(crate) struct Taken<'a> {
     pub known: &'a [ItemHash],
 }
 
+impl PieceFound {
+    /// Give `d` the definition `item` of hash `hash`, number `n` of [Self::definitions]; false for another owner's track
+    /// or run item, which passes: read once for every reader of the file, nothing of it is decoded.
+    fn give(&self, (n, item, hash): (usize, &[u8], &ItemHash), d: &mut Described) -> Result<bool, StoreError> {
+        if self.passed.get(n).and_then(Option::as_ref).is_some_and(|p| d.pass(p)) {
+            return Ok(false);
+        }
+        match self.bundles.get(hash) {
+            Some((name, bytes)) => d.take_bundle(name, bytes),
+            None => d.take(item)?,
+        }
+        Ok(true)
+    }
+}
+
 /// The chunk and record blocks a piece's index lists: its definitions as looked up by the index first, then each
 /// block in file order. A block of state records is not read: each of its puts is taken from its entry
 /// ([state_puts]), a block the index lists as lost is damage. A record block of data that doesn't read is damage: its
@@ -2041,12 +2060,9 @@ where
             taken.push(*hash);
             continue;
         }
-        // another owner's track or run item, read once for every reader of the file: nothing of it to decode
-        if found.passed.get(n).and_then(Option::as_ref).is_some_and(|p| into.described.pass(p)) {
-            continue;
+        if found.give((n, item, hash), into.described)? {
+            taken.push(*hash);
         }
-        into.described.take(item)?;
-        taken.push(*hash);
     }
     taken.sort_unstable();
     taken.dedup();
