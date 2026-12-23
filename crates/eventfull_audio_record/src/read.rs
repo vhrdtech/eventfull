@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use eventfull_audio_in::{BlockMark, CRATE, ChannelMask, EventOwned, Format, SourceOwned, VERSION};
-use eventfull_core::{ItemsOwned, RunId, TrackId, TypeRefOwned, TypedItemOwned};
+use eventfull_core::{ItemsOwned, RunId, TrackId, TypeRefOwned, TypedItemOwned, reads_wire};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Described, EventItem, HeldRun, Store, StoreError};
 use eventfull_time::{At as TickAt, ClockMap, Mapped, Rounding, Tick, TickSpan};
@@ -53,9 +53,9 @@ pub struct Recording {
     host_map: Option<ClockMap>,
 }
 
-/// Whether `ty` is `eventfull_audio_in`'s type at `path` of a wire version this crate reads.
+/// Whether `ty` is `eventfull_audio_in`'s type at `path` of a wire version this crate reads ([reads_wire]).
 fn is_type(ty: &TypeRefOwned, path: &str) -> bool {
-    ty.krate.crate_id == CRATE.crate_id && ty.path == path && ty.wire.is_some_and(|w| w.same_line(&VERSION) && w <= VERSION)
+    ty.krate.crate_id == CRATE.crate_id && ty.path == path && reads_wire(VERSION, ty.wire)
 }
 
 /// The recording's source, from the run's settings.
@@ -333,5 +333,25 @@ impl Recording {
             })
         };
         read.items.into_iter().map(at).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_core::WireVersion;
+
+    use super::*;
+    use crate::layout::type_ref;
+
+    #[test]
+    fn a_type_reads_at_its_own_and_older_revisions_of_the_line() {
+        let reads = |wire| is_type(&TypeRefOwned { bundle: b"another1".to_vec(), wire, ..type_ref(SOURCE_PATH) }, SOURCE_PATH);
+        let (line, revision) = (VERSION.line.0, VERSION.revision.0);
+        assert!(reads(Some(VERSION)));
+        assert!(reads(Some(WireVersion::new(line, 0))), "the line's first revision");
+        assert!(!reads(Some(WireVersion::new(line, revision + 1))), "a newer revision");
+        assert!(!reads(Some(WireVersion::new(line + 1, 0))), "another line");
+        assert!(!reads(Some(WireVersion::new(0, 1))), "the design line");
+        assert!(!reads(None), "no wire stated");
     }
 }

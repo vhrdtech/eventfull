@@ -859,15 +859,11 @@ pub(crate) fn own_wire(d: &DescribeOwned) -> Result<Option<WireVersion>, Refused
     }
 }
 
-/// Why this build refuses values of `eventfull_core`'s types stored on wire `file`: ww_tape's check of the line
-/// ([StoredType::check_read](ww_tape::StoredType::check_read)), which refuses another line, the design line and a type
-/// that states none, and a newer revision of this build's line, whose calls and fields this build does not know.
+/// Why this build refuses values of `eventfull_core`'s types stored on wire `file`, by [eventfull_core::reads_wire].
 /// None for a wire this build reads.
 fn wire_refusal(file: Option<WireVersion>) -> Option<Refused> {
     let reads = eventfull_core::VERSION;
-    let ty = ww_tape::StoredType { krate: eventfull_core::crate_version(), path: "", wire: file };
-    let newer = file.is_some_and(|w| w > reads);
-    (ty.check_read(reads).is_err() || newer).then_some(Refused::WireLine { krate: eventfull_core::crate_version().crate_id, file, reads })
+    (!eventfull_core::reads_wire(reads, file)).then_some(Refused::WireLine { krate: eventfull_core::crate_version().crate_id, file, reads })
 }
 
 /// Why this build refuses a tape whose producer states ww_tape wire `file`: a newer major line than ww_tape's
