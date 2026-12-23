@@ -63,6 +63,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `card::Size`, `SizeValue` and `overlay::bytes` are gone: `amount::Size` writes sizes (TL-324).
 - `decode`'s `RowMut::unit` takes any `Display`; `Sheet`'s `measure` any `Into<String>` for the unit (TL-324).
 - Buttons that stand together have one size: the corner's, and those of the lane menu's rows (TL-333).
+- The follow button stands below the three ruler styles, as large as the settings button (TL-334).
 
 ## [0.129.1] - 2026-12-23
 

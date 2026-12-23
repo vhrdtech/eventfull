@@ -3452,6 +3452,11 @@ checked against the code on 3 Dec 2026.
     lane menu's rows, which fill the row in equal parts.
   - Where: `eventfull_timeline/src/window/chrome.rs`; the equal parts are vhrd_egui's `Segments::fill_width`.
   - Tested: `eventfull_timeline/tests/ui/heatmap.rs`, `transport.rs`.
+- ✅ **TL-334 follow-below-styles**
+  - The follow button is a button of its own below the three ruler styles, as large as the settings button. In a head
+    too low for that it stands beside them; only the narrowest head draws it smaller. The head's texts keep off it.
+  - Where: `eventfull_timeline/src/ruler/follow.rs`, `mod.rs` (`HeadPlan`).
+  - Tested: `eventfull_timeline/tests/ui/transport.rs`.
 
 ## Interaction (`IX`)
 
