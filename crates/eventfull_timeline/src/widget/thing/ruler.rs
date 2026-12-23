@@ -33,7 +33,7 @@ impl Timeline {
         } else if markers.contains(p) {
             markers_thing(ui, theme, p, drawn).or_else(|| self.end_thing((p, markers), drawn))
         } else {
-            let lanes = rect(drawn.origin, drawn.a.lanes);
+            let lanes = rect(drawn.origin, drawn.a.body);
             lanes.contains(p).then(|| self.end_thing((p, lanes), drawn)).flatten()
         }
     }

@@ -48,6 +48,7 @@ mod live_steady;
 mod media;
 mod organize;
 mod pair;
+mod pinned;
 mod project_colours;
 mod resize;
 mod rows;

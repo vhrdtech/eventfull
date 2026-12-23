@@ -8,6 +8,7 @@ use eventfull_core::ItemRef;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, MapError, Rounding, Tick, TickSpan};
 
 use crate::axis::{IdleMode, TimeAxis};
+use crate::command::{CARD_ACTS_MAX, CardAct};
 use crate::context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 use crate::exact::Grid;
 use crate::glide::Glide;
@@ -111,6 +112,8 @@ pub struct ViewState {
     /// Where the sweep's page started, while follow sweeps ([Follow::Sweep]).
     sweep_page: Option<Tick>,
     viewer_fullscreen: bool,
+    /// What commands asked of the cards, for the timeline to take (TL-352).
+    card_acts: Vec<CardAct>,
     /// A copy is another view with a number of its own; a view that unlinks or goes away takes its hover and skim
     /// with it.
     link: Option<ViewLink>,
@@ -152,6 +155,7 @@ impl ViewState {
             transport: Transport::new(),
             sweep_page: None,
             viewer_fullscreen: false,
+            card_acts: Vec::new(),
             link: None,
             through: None,
             off: OffMap::default(),
@@ -194,6 +198,20 @@ impl ViewState {
     /// Shows the viewer fullscreen, or back in its place (IX-24). The view's own: linked views keep theirs.
     pub fn set_viewer_fullscreen(&mut self, on: bool) {
         self.viewer_fullscreen = on;
+    }
+
+    /// Asks the view's timeline for `act` on its cards, done in its next frame (TL-352). The view's own: linked views
+    /// keep their cards. Past [CARD_ACTS_MAX] kept the oldest goes.
+    pub fn ask_card(&mut self, act: CardAct) {
+        if self.card_acts.len() == CARD_ACTS_MAX {
+            self.card_acts.remove(0);
+        }
+        self.card_acts.push(act);
+    }
+
+    /// Takes what was asked of the cards since the last call, in order: a timeline's, once a frame.
+    pub fn take_card_acts(&mut self) -> Vec<CardAct> {
+        core::mem::take(&mut self.card_acts)
     }
 
     /// The visible window.

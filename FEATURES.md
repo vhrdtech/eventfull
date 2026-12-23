@@ -2648,6 +2648,18 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/amount.rs` (`Size`, `SizeText`, `sample_rate`); used by `inspect/`, `decode/media.rs`,
     `holes.rs`, `overlay/`, `eventfull_timeline/src/overlay.rs`, `eventfull_locations_ui/src/text.rs`.
   - Tested: `amount.rs`; `eventfull_view/tests/it/media.rs`, `holes.rs`; `eventfull_locations_ui/tests/it/widget.rs`.
+- ✅ **TL-352 pinned-cards**
+  - P pins the card of the items under the pointer, else of the selected item, with every field. It stays where it is in
+    the window while the lanes scroll and zoom, until Esc (the last one first) or its cross.
+  - A thin dashed line leads to its item. Out of view, the line ends at the lane's edge with an arrow, the item's title
+    and how far past the edge it lies. Go to brings the item back, Copy takes the card's text, the title moves the card.
+  - A group's card lists the items read; a click on one goes to it. A card whose items a memory bound dropped stays and
+    says `dropped`.
+  - At most `PINNED_CARDS_MAX` (8): one more closes the oldest. The foot of an item's card names P.
+  - Commands: `card.pin`, `card.close`, `card.go_to`. Series values, holes and other cards are not pinned.
+  - Where: `eventfull_timeline/src/widget/pinned.rs` (`Timeline::pinned_cards`), `card.rs` (the foot),
+    `eventfull_view/src/command.rs` (`CardAct`), `state.rs` (`take_card_acts`).
+  - Tested: `eventfull_timeline/tests/ui/pinned.rs`, `widget/pinned.rs`, `eventfull_view/tests/it/commands.rs`.
 - ✅ **TL-182 steady-hover-card**
   - One card over the lanes: it stays up from one lane or item to the next, its content changed in place, under its
     lane beside the pointer's column (`eventfull_view/src/card_place.rs`, TL-55).

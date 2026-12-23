@@ -40,7 +40,7 @@ pub(crate) const VALUE_GAP_PX: f32 = 4.0;
 /// A category's swatch: its side, in points.
 pub(crate) const SWATCH_PX: f32 = 9.0;
 /// A size bar: its length and thickness, in points.
-const BAR_PX: (f32, f32) = (60.0, 6.0);
+pub(crate) const BAR_PX: (f32, f32) = (60.0, 6.0);
 /// The corner of a swatch or a bar, in points.
 pub(crate) const GLYPH_CORNER_PX: f32 = 2.0;
 /// A quick card's width at most, its frame included, in points.
@@ -55,6 +55,10 @@ const PARTS_GAP_PX: f32 = 14.0;
 const FOOT_GAP_PX: f32 = 4.0;
 /// Beside a foot's key in its box, in points.
 const KEY_MARGIN: Margin = Margin { left: 3, right: 3, top: 0, bottom: 0 };
+/// The widget key that pins a card (TL-352).
+pub(crate) const PIN_KEY: &str = "card.pin";
+/// What a foot says its key does where the card has no more to name.
+const PINS: &str = "pin";
 /// Between two lines of a quick card, in points.
 pub(crate) const LINE_GAP_PX: f32 = 2.0;
 
@@ -156,7 +160,7 @@ pub(crate) fn width(ui: &Ui, text: &str, font: &FontId) -> f32 {
 }
 
 /// The value of a number split at its decimal mark: its whole part, then the mark and its decimals; None for a text.
-fn number<'r>(r: &Row<'r>) -> Option<(&'r str, &'r str)> {
+pub(crate) fn number<'r>(r: &Row<'r>) -> Option<(&'r str, &'r str)> {
     r.value.split_at_checked(r.decimal_mark()?)
 }
 
@@ -354,11 +358,7 @@ impl Quick<'_> {
             let c = &theme.colors;
             let end = ui.cursor().min.x + room;
             if let Some(key) = foot.key {
-                Frame::new()
-                    .stroke(Stroke::new(theme.sizes.hairline_px, c.ink4))
-                    .corner_radius(theme.sizes.corner_px)
-                    .inner_margin(KEY_MARGIN)
-                    .show(ui, |ui| ui.label(RichText::new(key).font(theme.tick_font()).color(c.ink2)));
+                boxed_key(ui, theme, key);
                 ui.add_space(VALUE_GAP_PX);
             }
             let font = small_font(theme);
@@ -366,6 +366,16 @@ impl Quick<'_> {
             ui.label(RichText::new(shows).font(font).color(c.ink3));
         });
     }
+}
+
+/// `key` in its box, as a card's foot names it.
+fn boxed_key(ui: &mut Ui, theme: &Theme, key: &str) {
+    let c = &theme.colors;
+    Frame::new()
+        .stroke(Stroke::new(theme.sizes.hairline_px, c.ink4))
+        .corner_radius(theme.sizes.corner_px)
+        .inner_margin(KEY_MARGIN)
+        .show(ui, |ui| ui.label(RichText::new(key).font(theme.tick_font()).color(c.ink2)));
 }
 
 /// Small words beside numbers: sans at a label's size.
@@ -544,12 +554,37 @@ pub struct ItemsCard<'a> {
 }
 
 /// The card of the items under the pointer: a lone item's [quick] card, or what a group holds of each kind and the item
-/// nearest the pointer.
+/// nearest the pointer. The foot of both names the key that pins the card (TL-352), where one is bound.
 pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
     match (card.items, card.group) {
-        (_, Some(group)) if card.count > 1 => group_card::group(ui, theme, group, card),
+        (_, Some(group)) if card.count > 1 => {
+            group_card::group(ui, theme, group, card);
+            pin_foot(ui, theme);
+        }
         ([it], _) => item(ui, theme, card, it),
         _ => {}
+    }
+}
+
+/// The foot of a group's card: the key that pins it, where one is bound.
+fn pin_foot(ui: &mut Ui, theme: &Theme) {
+    if let Some(key) = crate::input::key_label(ui.ctx(), PIN_KEY) {
+        ui.add_space(FOOT_GAP_PX);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = VALUE_GAP_PX;
+            boxed_key(ui, theme, &key);
+            ui.label(RichText::new(PINS).font(small_font(theme)).color(theme.colors.ink3));
+        });
+    }
+}
+
+/// The line for a group's items not listed: `before` the listed ones and `after` them.
+// spirit-level: allow(ui-more-count) expires=2027-06-30 a hover tooltip cannot be opened, and the layout reads at most TOOLTIP_ITEMS_MAX items per hover
+pub(crate) fn rest_text(before: u64, after: u64) -> String {
+    match (before, after) {
+        (0, n) => format!("and {n} more after"),
+        (n, 0) => format!("and {n} more before"),
+        (b, a) => format!("and {b} more before, {a} after"),
     }
 }
 
@@ -565,12 +600,17 @@ fn item(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>, it: &ItemTimes) {
         .filter_map(|(has, name)| has.then_some(*name))
         .chain(decoded.iter().flat_map(|d| d.left_out().map(|r| r.name)))
         .collect();
-    let shows = format!("also {}", more.join(", "));
+    let key = crate::input::key_label(ui.ctx(), PIN_KEY);
+    let shows = if more.is_empty() {
+        PINS.to_owned()
+    } else {
+        format!("also {}", more.join(", "))
+    };
     let given = decoded.map_or(QuickCard { title: "item", ..QuickCard::default() }, |d| d.quick());
     let says = QuickCard {
         time: TickSpan::new(Tick(start), Tick(end)),
         cursor: card.cursor,
-        foot: (!more.is_empty()).then_some(Foot { key: None, shows: &shows }),
+        foot: (key.is_some() || !more.is_empty()).then_some(Foot { key: key.as_deref(), shows: &shows }),
         ..given
     };
     quick(ui, theme, &says, CardClock { clock: card.clock, point: card.point });

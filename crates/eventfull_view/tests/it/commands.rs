@@ -10,8 +10,8 @@ use eventfull_view::lanes::TrackInfo;
 use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
-    ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned, LaneDef, LayoutOwned,
-    Selection, apply,
+    ArgKind, CARD_ACTS_MAX, COMMANDS, CardAct, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned,
+    LaneDef, LayoutOwned, Selection, apply,
 };
 
 use crate::{close, item, span, view};
@@ -87,6 +87,9 @@ fn ids_are_unique_and_parse_back() {
         Command::GoTo(Tick(-3)),
         Command::PinView(true),
         Command::ViewerFullscreen,
+        Command::PinCard,
+        Command::CloseCard,
+        Command::GoToCard,
         Command::NextItem,
         Command::PreviousItem,
         Command::NextError,
@@ -501,6 +504,28 @@ fn the_fullscreen_command_shows_the_viewer_and_puts_it_back() {
         assert_eq!(v.viewer_fullscreen(), on);
     }
     assert!(!history.can_undo(), "no layout change");
+}
+
+/// TL-352: a card command waits on the view for its timeline, in order and no more than the limit, and is no layout
+/// change.
+#[test]
+fn the_card_commands_wait_for_the_timeline_in_order() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut history = CommandHistory::new();
+    for id in ["card.pin", "card.go_to", "card.close"] {
+        let cmd = Command::from_id(id, Vec::new()).expect("listed");
+        apply(&cmd, &mut v, &mut layout, &mut history, &env).expect("runs");
+    }
+    assert_eq!(v.take_card_acts(), [CardAct::Pin, CardAct::GoToLast, CardAct::CloseLast]);
+    assert!(v.take_card_acts().is_empty(), "taken once");
+    assert!(!history.can_undo(), "no layout change");
+    v.ask_card(CardAct::Pin);
+    for _ in 0..CARD_ACTS_MAX {
+        v.ask_card(CardAct::CloseLast);
+    }
+    assert_eq!(v.take_card_acts(), [CardAct::CloseLast; CARD_ACTS_MAX], "the oldest went");
 }
 
 /// `lanes.sync_lock` turns a lane's sync lock off and on (TL-165); undo takes it back.

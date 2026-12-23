@@ -42,6 +42,7 @@ mod organize;
 mod overview;
 mod pair;
 mod pictures;
+mod pinned;
 mod quiet;
 mod ranges;
 mod reads;
@@ -108,6 +109,7 @@ pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
 use list::{DrawList, HoverAsk, JumpAsk, LaneAsk, LaneBody, ListLayout, Request};
 pub use pair::PairOver;
+pub use pinned::{COPY_LABEL, GO_TO_LABEL, PINNED_CARDS_MAX, PINNED_WIDTH_PX_MAX, PastEdge, PinLine, PinnedAt, UNPIN_LABEL};
 use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
@@ -272,6 +274,8 @@ pub struct Timeline {
     /// The card under the pointer (TL-182).
     popup: hover::HoverPopup,
     things: thing::ThingPopup,
+    /// The cards pinned (TL-352).
+    pinned: pinned::Pinned,
     /// How long an item alone must be drawn for the pointer to pick it alone, in points, as the layout said this frame
     /// (TL-206).
     pick_min_px: f64,
@@ -409,6 +413,7 @@ impl Timeline {
             kept: Kept::default(),
             popup: hover::HoverPopup::default(),
             things: thing::ThingPopup::default(),
+            pinned: pinned::Pinned::default(),
             pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
@@ -1056,6 +1061,7 @@ impl Timeline {
         let blocked = self.transport.blocked(view, frame.run);
         let keyed = transport::keys(ui, view, self.takes_transport_keys(), blocked.as_deref())?;
         self.unlock_lanes(layout);
+        self.pinned_keys(ui, view);
         let mut edit = self.keys(ui, view);
         let cleared = self.clear_keys(ui, view, layout);
         follow_layout(view, layout);
@@ -1448,6 +1454,7 @@ impl Timeline {
             layout,
         };
         self.thing_card(ui, theme, drawn);
+        self.pinned_frame(ui, (theme, rect.min), (&a, &axis), view);
         self.mark_active(ui, rect, theme);
         Ok(TimelineResponse {
             window: w,
@@ -1596,14 +1603,14 @@ impl Timeline {
         (point, (over_view, over_zero, over_hole), heat): (FloatSecs, Over<'_>, Option<HeatPointed>),
     ) {
         let reached = self.pair.as_ref().and_then(|p| self.lane_rect(p.reaches?));
-        let Self { id, shown, request, popup, pair, .. } = self;
+        let Self { id, shown, request, popup, pair, pinned, .. } = self;
         let pair_of = |lane, item| pair.as_ref().filter(|p| p.is_over(lane, item));
         let h = &shown.hovered;
         let clock = view.clock();
         let time: String;
         let mut values;
         let mut heat_lines;
-        let read = h.read_for(request.hover.as_ref()).filter(|_| !h.items.is_empty());
+        let read = h.read_for(request.hover.as_ref()).filter(|_| !h.items.is_empty() && !pinned.waits());
         let under = if let Some((id, hit)) = over_view.filter(|(_, h)| !h.title.is_empty()) {
             hover::Under::View(id, hit)
         } else if let Some(p) = read.and_then(|a| pair_of(a.track, Some(a.lone()?))) {
@@ -1895,7 +1902,7 @@ impl Timeline {
         (theme, dt): (&Theme, Duration),
         pointer: Option<&Hit>,
     ) {
-        let hover = pointer.and_then(|p| self.under(a, p));
+        let hover = pointer.and_then(|p| self.under(a, p)).or_else(|| self.pin_ask(view));
         let pointed = pointer.and_then(|p| self.pointed(a, (view, axis), p));
         let r = &mut self.request;
         r.pointed = pointed;
