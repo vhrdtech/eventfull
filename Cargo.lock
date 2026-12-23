@@ -5235,17 +5235,18 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "ve_alloc_count"
 version = "0.81.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#55a73ed0b4793da28abaaa0b5a3363a6ca651529"
+source = "git+https://github.com/vhrdtech/vhrd_egui#16495016e78f5901cbc8d31573f8972cee6825eb"
 
 [[package]]
 name = "ve_basics"
 version = "0.81.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#55a73ed0b4793da28abaaa0b5a3363a6ca651529"
+source = "git+https://github.com/vhrdtech/vhrd_egui#16495016e78f5901cbc8d31573f8972cee6825eb"
 dependencies = [
  "egui",
  "im_promise",
  "image",
  "inventory",
+ "log",
  "toml",
  "ve_alloc_count",
  "ve_i18n",
@@ -5255,10 +5256,11 @@ dependencies = [
 [[package]]
 name = "ve_dash"
 version = "0.81.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#55a73ed0b4793da28abaaa0b5a3363a6ca651529"
+source = "git+https://github.com/vhrdtech/vhrd_egui#16495016e78f5901cbc8d31573f8972cee6825eb"
 dependencies = [
  "egui",
  "exact_units",
+ "ve_basics",
  "ve_theme",
  "web-time",
 ]
@@ -5266,7 +5268,7 @@ dependencies = [
 [[package]]
 name = "ve_gpu"
 version = "0.81.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#55a73ed0b4793da28abaaa0b5a3363a6ca651529"
+source = "git+https://github.com/vhrdtech/vhrd_egui#16495016e78f5901cbc8d31573f8972cee6825eb"
 dependencies = [
  "bytemuck",
  "egui",
@@ -5278,7 +5280,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n"
 version = "0.81.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#55a73ed0b4793da28abaaa0b5a3363a6ca651529"
+source = "git+https://github.com/vhrdtech/vhrd_egui#16495016e78f5901cbc8d31573f8972cee6825eb"
 dependencies = [
  "fluent-bundle",
  "intl_pluralrules",
@@ -5291,7 +5293,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_ftl"
 version = "0.81.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#55a73ed0b4793da28abaaa0b5a3363a6ca651529"
+source = "git+https://github.com/vhrdtech/vhrd_egui#16495016e78f5901cbc8d31573f8972cee6825eb"
 dependencies = [
  "fluent-syntax",
 ]
@@ -5299,7 +5301,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_macros"
 version = "0.81.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#55a73ed0b4793da28abaaa0b5a3363a6ca651529"
+source = "git+https://github.com/vhrdtech/vhrd_egui#16495016e78f5901cbc8d31573f8972cee6825eb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5310,7 +5312,7 @@ dependencies = [
 [[package]]
 name = "ve_theme"
 version = "0.81.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#55a73ed0b4793da28abaaa0b5a3363a6ca651529"
+source = "git+https://github.com/vhrdtech/vhrd_egui#16495016e78f5901cbc8d31573f8972cee6825eb"
 dependencies = [
  "egui",
  "log",
