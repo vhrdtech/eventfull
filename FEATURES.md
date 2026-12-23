@@ -1470,7 +1470,8 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-337 one-word-per-absence**
   - `absence::Absence` names each reason a lane shows no data, one word a case: "not recording", "no events", "no data
     yet", and a hole's: "missing", "incomplete", "damaged", "pruned", "gap", "dropped". Marks, heads and lanes take it from there.
-  - An events track armed without an event says "no events" in its head, with a cursor and without. Inside a
+  - An events track armed without an event says "no events" in its head, with a cursor and without. One that holds
+    events says nothing at a cursor between them; its chip keeps the value's room (`HeadChip::keeps_room`). Inside a
     not-recording band the band alone says it: no value labels, no dash, nothing in an events head.
   - The cursor's values are left out in rows thinner than a text; a band's name and an event's label never overlap.
   - Where: `eventfull_view/src/absence.rs`; `eventfull_timeline/src/unrecorded.rs` (`names`), `surface.rs` (`Beside`),

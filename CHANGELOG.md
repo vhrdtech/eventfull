@@ -29,6 +29,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An events track without events says "no events" in its head, not "none" (TL-337).
 - Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).
 - **Breaking:** `EventLane` has a field `empty` (TL-337).
+- A lane's head says "no events" only for a track that holds none, not at a cursor between events (TL-337).
+- **Breaking:** `HeadChip` has a field `keeps_room`: the chips hold still where the cursor finds no event (TL-337).
 - **Breaking:** `Stale` has a variant `Grew`: the input took more items after the result ended (CORE-104).
 - **Breaking:** `StoreNote` has a variant `ReadUpTo`: how much of an input a result read (CORE-104).
 - Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
