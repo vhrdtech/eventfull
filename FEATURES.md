@@ -2269,6 +2269,7 @@ checked against the code on 3 Dec 2026.
   - `GpuLanes` adds the segments into a half float texture and shows it through a tone curve in `Colors::beam` and
     `beam_hot`, green. A still view draws no segment, a live one its new ones; a new epoch, view or cursor going back
     draws them all. Without a wgpu renderer the switch is disabled and says why.
+  - The switch, its persistence and Fit are one segmented control (`xy.rs` `controls`): on is neutral, not blue.
   - `phosphor::BeamProvider` takes any `Beam`: series lanes can use it (TL-37). Ghosts and the selection stay lines.
   - Where: `eventfull_view/src/xy/beam/`, `xy/look.rs`; `eventfull_timeline/src/phosphor.rs`, `xy.rs`;
     `eventfull_gpu/src/beams/`; bench `xy-view`, light lines.

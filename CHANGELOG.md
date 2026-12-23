@@ -33,13 +33,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `HeadChip` has a field `keeps_room`: the chips hold still where the cursor finds no event (TL-337).
 - **Breaking:** `Stale` has a variant `Grew`: the input took more items after the result ended (CORE-104).
 - **Breaking:** `StoreNote` has a variant `ReadUpTo`: how much of an input a result read (CORE-104).
+- **Breaking:** `RunOptions` and `RunSnapshot` have a field `kept_back`: a run being written stays off the timeline until put (CORE-111).
 - Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
 - **Breaking:** `LaneState::Stale` holds `causes`, `StoreFacts::stale` the `StaleCause`s; `LaneAction` has a field `recompute` (TL-338).
-- **Breaking:** `RunOptions` and `RunSnapshot` have a field `kept_back`: a run being written stays off the timeline until put (CORE-111).
 - **Breaking:** `arrange::Input` has a field `hidden` and `Arrangement` one for its place (TL-339).
 - A series of plain numbers no longer offers Icons, saying why, until an icon is registered for it (TL-341).
 - A lane's automatic value range eases to a new one; a live peak stays inside throughout (TL-340).
 - **Breaking:** `theme::Motion` has a field `range` (TL-340).
+- The XY view's Phosphor, persistence and Fit are one segmented control; a switch that is on is not blue (TL-329).
 - Buttons that stand together have one size: the corner's, and those of the lane menu's rows (TL-333).
 - The follow button stands below the three ruler styles, as large as the settings button (TL-334).
 - A slider of fixed steps moves by its handle only; its number opens the list of steps (TL-335).

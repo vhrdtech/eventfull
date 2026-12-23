@@ -321,6 +321,38 @@ fn the_phosphor_switch_and_its_persistence_change_the_look() {
     assert!(h.state().xy.beam().is_none(), "and no light");
 }
 
+/// The switch, the persistence and Fit are one piece: one height, side by side, and a switch that is on has no fill of
+/// the selection's blue, which means "under way" (TL-329).
+#[test]
+fn the_controls_share_one_look_and_the_switch_on_is_not_blue() {
+    let mut h = harness_with(Some(eight(0, SAMPLES)), Some(Beams::default()));
+    h.get_by_label("Phosphor").click();
+    h.run_steps(3);
+    // the pointer away, so no segment draws hovered
+    h.hover_at(pos2(SIZE[0] / 2.0, SIZE[1] - 20.0));
+    h.run_steps(3);
+    let [switch, glow, fit] = ["Phosphor", "For ever", "Fit"].map(|name| h.get_by_label(name).rect());
+    for (left, right) in [(switch, glow), (glow, fit)] {
+        assert_eq!((left.top(), left.bottom()), (right.top(), right.bottom()), "one height: {left:?} {right:?}");
+        assert!((right.left() - left.right()).abs() < 2.0, "side by side: {left:?} {right:?}");
+    }
+    let node = h.get_by_label("Phosphor");
+    assert_eq!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "it is on");
+    let img = h.render().expect("render");
+    let ppp = h.ctx.pixels_per_point();
+    let blue = |rect: Rect| {
+        let inner = rect.shrink(3.0);
+        let (from, to) = (inner.min * ppp, inner.max * ppp);
+        let all = (from.x as u32..to.x as u32).flat_map(|x| (from.y as u32..to.y as u32).map(move |y| (x, y)));
+        let is_blue = |(x, y): &(u32, u32)| {
+            let c = img.get_pixel(*x, *y).0;
+            i32::from(c[2]) - i32::from(c[0]) > 40
+        };
+        all.filter(is_blue).count()
+    };
+    assert_eq!(blue(switch), 0, "no blue in the switch");
+}
+
 /// Without a GPU the switch is disabled and says why, and a saved phosphor look draws as lines (TL-329).
 #[test]
 fn without_a_gpu_the_phosphor_switch_says_why() {
