@@ -954,20 +954,14 @@ fn take_flag((t, x): (Instant, f64), fc: &FlagCtx, prefix: &str, (wall_slots, of
 }
 
 /// Vertical compact, two lines per label: under each wall time of `placed`, that tick's offset from the reference,
-/// as opaque as the wall label. Whether any found room.
-fn compact_offsets(
-    placed: Vec<(Instant, f64)>,
-    off: &impl Fn(Instant) -> Option<String>,
-    fit: &LabelFit,
-    style: RulerStyle,
-    labels: &mut Vec<RulerLabel>,
-) -> bool {
-    let before = labels.len();
-    let walls: Vec<f64> = labels.iter().map(|l| l.alpha).collect();
-    for ((t, along), alpha) in placed.into_iter().zip(walls) {
-        let Some(text) = off(t) else { continue };
-        if fit.fits_across(&text, false, fit.px(style.label_room_v(Scale::Offset))) {
-            labels.push(RulerLabel {
+/// as opaque as the wall label. Where any found room, the part they leave out is the head's.
+fn compact_offsets(placed: impl Iterator<Item = (Instant, f64)>, offsets: &Offsets, fit: &LabelFit, out: &mut RulerLayout) {
+    let before = out.labels.len();
+    let walls: Vec<f64> = out.labels.iter().map(|l| l.alpha).collect();
+    for ((t, along), alpha) in placed.zip(walls) {
+        let Some(text) = offsets.past(t, out.wall_level) else { continue };
+        if fit.fits_across(&text, false, fit.px(out.style.label_room_v(Scale::Offset))) {
+            out.labels.push(RulerLabel {
                 along,
                 text,
                 bold: false,
@@ -977,7 +971,9 @@ fn compact_offsets(
             });
         }
     }
-    labels.len() > before
+    if out.labels.len() > before {
+        out.offset_shared = out.wall_level.map(|r| offsets.shared_text(r)).unwrap_or_default();
+    }
 }
 
 /// The ruler over `axis`, its labels fitted by `fit`.
@@ -1121,18 +1117,11 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     if let Some((t, _)) = placed.iter().min_by(|a, b| a.1.total_cmp(&b.1)) {
         out.prefix_full = full(*t);
     }
-    if let Some((unit, whole)) = fraction_unit(&out, dmy) {
-        (out.wall_unit, out.prefix_full) = (Some(unit), whole);
-    }
-    if compact_v && let Some(o) = offsets {
-        let placed = placed.into_iter().map(|(t, along)| (g.sub(t, zero), along)).collect();
-        let level = out.wall_level;
-        if compact_offsets(placed, &|t| o.past(t, level), fit, style, &mut out.labels) {
-            out.offset_shared = level.map(|r| o.shared_text(r)).unwrap_or_default();
-        }
-    }
-
+    name_fraction(&mut out, dmy);
     if let Some(o) = offsets {
+        if compact_v {
+            compact_offsets(placed.into_iter().map(|(t, along)| (g.sub(t, zero), along)), &o, fit, &mut out);
+        }
         offset_side(axis, input, sel, &o, &runs, &off_steps, fit, &mut off_slots, &mut out);
     }
 
@@ -1144,6 +1133,14 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     }
     fade_landmarks(fit, len, &mut out.landmarks);
     out
+}
+
+/// Names in `out`'s head the unit of its wall labels' last digits, and writes the head's time to those digits, where the
+/// labels hold no decimal point.
+fn name_fraction(out: &mut RulerLayout, dmy: bool) {
+    if let Some((unit, whole)) = fraction_unit(out, dmy) {
+        (out.wall_unit, out.prefix_full) = (Some(unit), whole);
+    }
 }
 
 /// The unit of the last digits of `out`'s wall labels where they hold no decimal point, and the first label in full to

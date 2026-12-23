@@ -26,8 +26,8 @@ use crate::lane_view::COMMENTS_VIEW;
 use crate::theme::Theme;
 use crate::window;
 
-/// How long the notice of a hidden lane stays, in seconds; the pointer or the keyboard's focus on it keeps it.
-pub(super) const NOTICE_S: f64 = 6.0;
+/// How long the notice of a hidden lane stays; the pointer or the keyboard's focus on it keeps it.
+const NOTICE: Duration = Duration::from_secs(6);
 /// The line's length with time down, in points: "2 hidden tracks" with its arrow.
 const DOWN_PX: f32 = 128.0;
 /// The menu's width, in points.
@@ -328,7 +328,7 @@ impl HiddenLanes {
     fn tell(&mut self, ui: &Ui, theme: &Theme, body: Rect, layout: &mut LayoutOwned) {
         let Some(notice) = &mut self.notice else { return };
         let now = ui.input(|i| i.time);
-        let until = *notice.until.get_or_insert(now + NOTICE_S);
+        let until = *notice.until.get_or_insert(now + NOTICE.as_secs_f64());
         if now >= until {
             self.notice = None;
             return;
@@ -361,7 +361,7 @@ impl HiddenLanes {
             self.notice = None;
             ui.ctx().request_repaint();
         } else if undo.has_focus() || shown.response.contains_pointer() {
-            notice.until = Some(now + NOTICE_S);
+            notice.until = Some(now + NOTICE.as_secs_f64());
         } else {
             ui.ctx().request_repaint_after(Duration::try_from_secs_f64(until - now).unwrap_or_default());
         }

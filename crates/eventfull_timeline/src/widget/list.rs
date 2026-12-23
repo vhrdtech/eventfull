@@ -866,26 +866,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     }
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
-        if !list.words.contains_key(&ask.track)
-            && let Ok(d) = readers.described(store, facts.run)
-            && let Some(def) = d.track_by_id(facts.id)
-        {
-            let kind = format!("{} · {}", eventfull_view::sheet::kind_name(def), eventfull_view::sheet::item_type_name(def));
-            let clock = d.clocks.values().find(|k| k.key() == facts.clock);
-            let words = TrackWords {
-                kind,
-                facts: eventfull_view::sheet::facts_line(def, clock),
-                states: def.repeat.state().is_some(),
-                no_icon: !icons_fit(&r.decoders.0, facts, IconTrack::of_def(def)),
-            };
-            list.words.insert(ask.track, words);
-            let items = match def.repeat.state() {
-                _ if eventfull_view::clips::is_clip_track(def) => LaneKind::Clips,
-                Some(_) => LaneKind::States,
-                None => LaneKind::Events,
-            };
-            list.lane_kinds.insert(ask.track, LaneKind::of(facts, items));
-        }
+        name_lane(store, readers, facts, &r.decoders.0, list);
         let started = Instant::now();
         let body = list.lanes.entry(ask.track).or_default();
         let value = ask.range.and_then(|k| ranges.iter().find(|(r, _)| *r == k)).map(|(_, v)| v);
@@ -913,29 +894,21 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         let map = routes.get(tracks.clock_graph(), facts.clock, to).map_err(LaneError::Route);
         let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on, map), (lane, ask), (body, &mut *bins, &mut budget)));
         list.lane_times.push((ask.track, started.elapsed()));
-        match laid {
-            Err(e) => *body = LaneBody::Failed(Arc::new(e)),
-            Ok(()) => {
-                if let LaneBody::Series(lane) = body {
-                    // a range a person holds follows their hand
-                    let held = matches!(ask.follow, RangeRule::Bounds(_));
-                    let ease = if held { (ease.0, Duration::ZERO) } else { ease };
-                    lane.ease_range(value.and_then(|v| v.fitted.as_ref()), ease);
-                    list.easing |= lane.easing();
-                }
-                list.pending |= match body {
-                    LaneBody::Events(l) => l.bins_pending || l.rows_pending,
-                    LaneBody::Packets(l) => l.events().bins_pending,
-                    LaneBody::Heatmap(l) => l.pending,
-                    LaneBody::Series(_)
-                    | LaneBody::Icons(_)
-                    | LaneBody::Pictures(_)
-                    | LaneBody::Clips(_)
-                    | LaneBody::Empty
-                    | LaneBody::Failed(_) => false,
-                }
-            }
+        if let Err(e) = laid {
+            *body = LaneBody::Failed(Arc::new(e));
         }
+        list.easing |= ease_range(body, (ask, value), ease);
+        list.pending |= match body {
+            LaneBody::Events(l) => l.bins_pending || l.rows_pending,
+            LaneBody::Packets(l) => l.events().bins_pending,
+            LaneBody::Heatmap(l) => l.pending,
+            LaneBody::Series(_)
+            | LaneBody::Icons(_)
+            | LaneBody::Pictures(_)
+            | LaneBody::Clips(_)
+            | LaneBody::Empty
+            | LaneBody::Failed(_) => false,
+        };
     }
     statuses(store, (readers, tracks), r, &mut list.statuses);
     let found = tape.find(store, (readers, tracks), routes, r.clock.key());
@@ -952,6 +925,40 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.info.push((t, sheet(store, readers, facts).map_err(|e| e.to_string())));
     }
     readers.sheets_done();
+}
+
+/// Says in `list` what the track of `facts` is, once for each track and set of `decoders`.
+fn name_lane(store: &Store, readers: &mut Readers, facts: &TrackFacts, decoders: &Decoders, list: &mut DrawList) {
+    let lane = facts.lane();
+    if !list.words.contains_key(&lane)
+        && let Ok(d) = readers.described(store, facts.run)
+        && let Some(def) = d.track_by_id(facts.id)
+    {
+        let clock = d.clocks.values().find(|k| k.key() == facts.clock);
+        let words = TrackWords {
+            kind: format!("{} · {}", eventfull_view::sheet::kind_name(def), eventfull_view::sheet::item_type_name(def)),
+            facts: eventfull_view::sheet::facts_line(def, clock),
+            states: def.repeat.state().is_some(),
+            no_icon: !icons_fit(decoders, facts, IconTrack::of_def(def)),
+        };
+        list.words.insert(lane, words);
+        let items = match def.repeat.state() {
+            _ if eventfull_view::clips::is_clip_track(def) => LaneKind::Clips,
+            Some(_) => LaneKind::States,
+            None => LaneKind::Events,
+        };
+        list.lane_kinds.insert(lane, LaneKind::of(facts, items));
+    }
+}
+
+/// Moves the value range of `ask`'s lane, if it draws a series, on to the one laid out, the shared `value` where it has
+/// one (TL-340); whether it is still on its way.
+fn ease_range(body: &mut LaneBody, (ask, value): (&LaneAsk, Option<&ValueAxisState>), (dt, length): (Duration, Duration)) -> bool {
+    let LaneBody::Series(lane) = body else { return false };
+    // a range a person holds follows their hand
+    let held = matches!(ask.follow, RangeRule::Bounds(_));
+    lane.ease_range(value.and_then(|v| v.fitted.as_ref()), (dt, if held { Duration::ZERO } else { length }));
+    lane.easing()
 }
 
 /// Fills `out` with what `store` says of the track of each lane `r` asks for and of those in its folded groups (TL-243,

@@ -124,7 +124,7 @@ impl<'a> Offsets<'a> {
     /// does too.
     pub(super) fn longest(&self, rung: Rung) -> Option<String> {
         let nine = |step: i128| self.step_text(9 * step, rung);
-        let Some(step) = rung.step_units(self.g) else { return None };
+        let step = rung.step_units(self.g)?;
         let shared = self.shared(rung);
         let far = (self.ends.0 - shared).saturating_abs().max((self.ends.1 - shared).saturating_abs()) - step / 2;
         // the first power of ten steps past the far end, or the next unit of time where that is nearer

@@ -193,9 +193,11 @@ fn a_range_that_follows_the_window_moves_there_over_some_frames() {
     }
     let small = bounds(h.state(), load);
     assert!(small.1 < large.1 / 2.0, "a smaller range: {small:?} after {large:?}");
-    let moves = places.windows(2).skip(1).filter(|w| (w[0] - w[1]).abs() > 0.01).count();
+    // the first frame may still draw the window before
+    let steps: Vec<f64> = places.iter().skip(1).zip(places.iter().skip(2)).map(|(a, b)| b - a).collect();
+    let moves = steps.iter().filter(|s| s.abs() > 0.01).count();
     assert!(moves > 5, "in several frames: {places:?}");
-    assert!(places.windows(2).skip(1).all(|w| w[1] <= w[0] + 1e-9), "one way, up: {places:?}");
+    assert!(steps.iter().all(|s| *s <= 1e-9), "one way, up: {places:?}");
 
     let given = ValueBounds::new(-2.0, 2.0).expect("bounds in order");
     let lane = h.state_mut().layout.lane_mut(load);

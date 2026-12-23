@@ -1721,7 +1721,7 @@ fn offset_labels_never_flip_back_while_panning() {
             let a = axis(k * frame_ns, span_s, 1000.0);
             let l = ruler::layout(&a, &input(&c, RulerStyle::Instrument, Some(Tick(BASE)), None, &[]), &fit(Orientation::Horizontal));
             let read = offsets_read(&l);
-            let step = read.windows(2).map(|w| w[1].0 - w[0].0).min().expect("two labels");
+            let step = read.iter().zip(read.iter().skip(1)).map(|(a, b)| b.0 - a.0).min().expect("two labels");
             if shares.last() != Some(&l.offset_shared) {
                 assert!(!shares.contains(&l.offset_shared), "{span_s} s, frame {k}: back to {:?}", l.offset_shared);
                 shares.push(l.offset_shared.clone());

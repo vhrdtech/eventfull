@@ -87,8 +87,10 @@ impl LaneNote {
     }
 }
 
-/// A host's entries in the menu of a track's lane (TL-176), above the lane's own settings; empty: none. Called while
-/// the menu is open or a stale lane's light is hovered (TL-338), for an expected lane's track too, before it is in the store.
+/// A host's entries in the menu of a track's lane (TL-176), above the lane's own settings; empty: none.
+///
+/// Called while the menu is open or a stale lane's light is hovered (TL-338), for an expected lane's track too, before
+/// it is in the store.
 pub type LaneActions = Box<dyn Fn(LaneTrack) -> Vec<LaneAction>>;
 
 /// A host's entry in a lane's menu (TL-176): a command of the host on the lane's track, in a submenu of its own or
