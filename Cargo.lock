@@ -1384,7 +1384,9 @@ dependencies = [
  "eventfull_store",
  "eventfull_time",
  "exact_units",
+ "futures-lite",
  "shrink_wrap",
+ "wire_weaver",
 ]
 
 [[package]]

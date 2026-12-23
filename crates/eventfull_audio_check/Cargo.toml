@@ -17,8 +17,12 @@ eventfull_audio_record = { workspace = true }
 eventfull_core = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
+# listen: the server's readings waited for on this thread
+futures-lite = { workspace = true }
 exact_units = { workspace = true, features = ["std"] }
 shrink_wrap = { workspace = true, features = ["std"] }
+# listen: the format set as a client sets it, by its path
+wire_weaver = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 eventfull_audio_in = { workspace = true, features = ["fakes", "serve"] }

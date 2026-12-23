@@ -9,6 +9,7 @@ Checks of an audio input backend over the `eventfull_audio_in` contract, for any
 - `WavWriter`, `parse`: WAV (`WAVE_FORMAT_EXTENSIBLE` with valid bits and channel mask) written and read back.
 - `Stats`: an FNV-1a hash of the sample bytes, peaks per channel and samples whose padding bits are not zero. The report hashes the bytes the device delivered; `eventfull-audio-check wav` hashes the file's data, so equal hashes mean the file holds the device's samples unchanged.
 - `ClockEstimate`: the device rate, a line fitted by least squares to every block's position and host time, with its residual, how far it can be off and the run length that makes it good to 10 ppm (at least 150 s, since USB host times step by 1 ms).
+- `listen`: levels before a recording, a recording that joins them without the device opening again, the listener after it, and how listening ends, each checked.
 - `show`: all of it as text.
 
 ## The first device position
@@ -102,6 +103,18 @@ Built as in 1 A; the disk needs 270 MB free.
 ### 5. Send back
 
 The full output of every step, the exit codes and the two file sizes. Keep the WAV files on that PC unless asked.
+
+## Hardware checks (AUD-15, listening)
+
+On the PC with the card, Windows or Linux; `check` is `eventfull-audio-check`. No sound is kept, no gain or mute changed.
+Have some signal on an input to see the levels move.
+
+| # | Command | Expected |
+|---|---------|----------|
+| 1 | `check listen --endpoint UMC --rate 48000 --seconds 5` | `in use by no other program`, the `stream` line, a level line a second under `-- listening`, `-- recording` and `-- the recording stopped`; five `pass` lines: levels come with nothing recorded; the recording joins the running stream (its first block's position is past the listener's, so the device never reopened); no gap in it; the listener hears on; the stream closes 2 s or a little more after the last listener. `result every check passed`, exit code 0 |
+| 2 | as 1 with `--unplug`; pull the USB plug at `UNPLUG THE DEVICE NOW` | the first four `pass` lines, then `the unplugged device ends listening: stopped: Some(DeviceGone)` and `the stream is closed`; exit code 0 |
+| 3 | plug the card in again, then step 1 | as step 1 |
+| 4 | with another program recording from the card: step 1, then with `--take-over` | `in use` names the program (on Linux through PipeWire: `Another program (through pipewire)`); step 1 is refused with the holder, or already at the probe on Linux; `--take-over` listens where the holder lets go |
 
 ## Hardware checks (AUD-10, ALSA)
 

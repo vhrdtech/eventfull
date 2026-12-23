@@ -9,6 +9,7 @@ eventfull-audio-check list
 eventfull-audio-check probe --endpoint UMC
 eventfull-audio-check record --endpoint UMC --rate 96000 --seconds 10 --out r96.wav
 eventfull-audio-check wav r96.wav
+eventfull-audio-check listen --endpoint UMC --rate 48000 --seconds 5
 eventfull-audio-check record --endpoint UMC --rate 96000 --out takes.wwt --note "gain at 12 o'clock"
 eventfull-audio-check run takes.wwt
 ```
