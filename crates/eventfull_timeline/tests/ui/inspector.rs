@@ -904,3 +904,15 @@ fn time_in_the_light_theme() {
 fn time_in_the_dark_theme() {
     time_picture(egui::Theme::Dark, "time_dark");
 }
+
+/// Where the desktop gives an app windows of its own, the inspector still opens inside the app's (TL-345): a group of
+/// tabs would hide the lanes behind it.
+#[test]
+fn the_inspector_asks_the_system_for_no_window() {
+    egui::Context::set_immediate_viewport_renderer(|_, _| panic!("a window of the system"));
+    let (mut h, [a, _]) = sample();
+    h.ctx.set_embed_viewports(false);
+    inspect(&mut h, a, Section::Overview);
+    let window = rect(h.state(), a).expect("open");
+    assert!(h.ctx.content_rect().contains_rect(window), "{window:?}");
+}

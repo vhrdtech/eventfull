@@ -3669,9 +3669,10 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/inspect/made_from/`, `eventfull_timeline/src/inspector/made_from.rs`. Tested:
     `tests/it/made_from.rs`, on files real producers wrote, and `tests/ui/inspector.rs`.
 - 🚧 **TL-345 inspector-window**
-  - The window of TL-328: one per track, several open, a window of the system where the host has them, else one inside
-    egui's. Its head has the track's name, kind and state, and scrolls the lanes to it; its rail has the six sections,
-    each with one fact, and takes the arrow keys. Escape closes it.
+  - The window of TL-328: one per track, several open, always inside the app: a window of the system hides the lanes
+    where the desktop keeps an app's windows in one group of tabs. Its head has the track's name, kind and state, and
+    scrolls the lanes to it; its rail has the six sections, each with one fact, and takes the arrow keys. Escape closes
+    it.
   - One read of the track as the window opens fills the rail's six facts, the same words whatever page is open. A live
     track's are read again while it grows, a closed one's with the catalogue or on a page that says the same.
   - A section is an `InspectorSection`, whose page reads the store off the UI's thread and only while open.

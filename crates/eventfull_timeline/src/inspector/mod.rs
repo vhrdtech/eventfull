@@ -1,4 +1,4 @@
-//! The inspector (TL-328): a window of its own per track, with six sections in a rail at its left.
+//! The inspector (TL-328): a window inside the app per track, with six sections in a rail at its left.
 //!
 //! - [`Inspector`] holds the open windows. An app that lets egui open windows of the system gets one of those for each;
 //!   in any other host, a test or the gallery, each is a window inside egui's.
