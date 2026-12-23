@@ -136,6 +136,20 @@ struct TileRef {
 /// The blocks of one kind and level of a grid, by tile number, each tile's in order of first item.
 type ByTile = BTreeMap<u128, Segmented<TileRef>>;
 
+/// Bytes of the blocks a [GridIndex] lists, counted as they are taken and let go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct GridBytes {
+    /// Chunks of the cells as written
+    pub cells: u64,
+    /// Summary levels: the space overviews' chunks and the tiles' summary blocks
+    pub summaries: u64,
+}
+
+/// The bytes of blocks `blocks`.
+fn bytes_of<'a>(blocks: impl IntoIterator<Item = &'a TileRef>) -> u64 {
+    blocks.into_iter().map(|b| u64::from(b.chunk.len)).sum()
+}
+
 /// Blocks of one kind and level listed of some pieces, by tile number, before a [GridIndex] takes them.
 type Listing = BTreeMap<u128, Vec<TileRef>>;
 
@@ -204,6 +218,8 @@ pub struct GridIndex {
     chunks: Vec<ByTile>,
     /// Summary blocks by level
     summaries: BTreeMap<u8, ByTile>,
+    /// Bytes of the blocks listed
+    bytes: GridBytes,
     /// The time steps by the chunks of the first tile as written, in order, each with its chunk's piece
     stretches: Segmented<(GridStretch, usize)>,
     /// The time grids of its steps as each piece states them, by first item
@@ -217,6 +233,11 @@ pub struct GridIndex {
 }
 
 impl GridIndex {
+    /// Bytes of the blocks it lists.
+    pub(super) fn bytes(&self) -> GridBytes {
+        self.bytes
+    }
+
     /// The grid's shape.
     pub fn shape(&self) -> &GridShape {
         &self.shape
@@ -504,6 +525,7 @@ impl<P: PieceSources> ChainReader<P> {
             number: def.number.get(),
             chunks: vec![ByTile::new(); usize::from(shape.layout.overview_levels()) + 1],
             summaries: BTreeMap::new(),
+            bytes: GridBytes::default(),
             stretches: Segmented::default(),
             grids: Segmented::default(),
             unlisted: Arc::default(),
@@ -811,6 +833,7 @@ impl GridIndex {
             shape: self.shape.clone(),
             chunks: self.chunks.clone(),
             summaries: self.summaries.clone(),
+            bytes: self.bytes,
             stretches: self.stretches.clone(),
             grids: self.grids.clone(),
             unlisted: Arc::clone(&self.unlisted),
@@ -829,12 +852,19 @@ impl GridIndex {
 
     /// Let go of the blocks and time grids of the pieces before number `first`.
     fn unlist(&mut self, first: usize) {
-        for blocks in self.chunks.iter_mut().chain(self.summaries.values_mut()) {
+        let drop_first = |blocks: &mut ByTile| -> u64 {
+            let mut dropped = 0;
             for list in blocks.values_mut() {
-                list.drop_front(list.partition_point(|b| b.chunk.piece < first));
+                let n = list.partition_point(|b| b.chunk.piece < first);
+                dropped += bytes_of(list.iter_from(0).take(n));
+                list.drop_front(n);
             }
             blocks.retain(|_, list| list.len() > 0);
-        }
+            dropped
+        };
+        let mut levels = self.chunks.iter_mut();
+        self.bytes.cells -= levels.next().map_or(0, drop_first);
+        self.bytes.summaries -= levels.chain(self.summaries.values_mut()).map(drop_first).sum::<u64>();
         self.summaries.retain(|_, blocks| !blocks.is_empty());
         if let Some(on) = &mut self.on {
             while let Some((_, n)) = on.rows.front().filter(|(p, _)| *p < first) {
@@ -851,6 +881,9 @@ impl GridIndex {
     fn take(&mut self, listed: Listed) -> bool {
         let mut on = self.on.take().unwrap_or_default();
         let first_tile = self.chunks.first().and_then(|c| c.first_key_value()).map(|(k, list)| (*k, list.len()));
+        let mut levels = listed.chunks.iter().map(|l| bytes_of(l.values().flatten()));
+        self.bytes.cells += levels.next().unwrap_or(0);
+        self.bytes.summaries += levels.sum::<u64>() + bytes_of(listed.summaries.values().flat_map(BTreeMap::values).flatten());
         let mut ordered = true;
         let mut put = |blocks: &mut ByTile, listing: Listing| {
             for (tile, mut new) in listing {

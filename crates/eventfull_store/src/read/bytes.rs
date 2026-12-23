@@ -1,12 +1,17 @@
 //! What a track or a run takes: bytes held in memory, by what holds them, and bytes in its files (TL-169).
 //!
 //! Every figure is a counter kept as bytes come and go, an O(1) look at a directory, a track's summary blocks summed
-//! once per refresh, or a sum over the chain's pieces, a few: no scan of chunks, so a view may ask each frame.
+//! once per refresh, a grid's blocks counted as its index lists them, or a sum over the chain's pieces, a few:
+//! no scan of chunks, so a view may ask each frame.
+
+use std::collections::BTreeSet;
 
 use eventfull_core::TrackId;
 
+use super::grid::GridBytes;
 use super::{ChainReader, RunReader};
-use crate::error::StoreError;
+use crate::describe::{is_grid, track_def_id};
+use crate::error::{Refused, StoreError};
 use crate::live::OpenChunk;
 use crate::read::pyramid::Block;
 use crate::sources::PieceSources;
@@ -19,7 +24,7 @@ pub struct TrackBytes {
     /// samples not sealed yet, and a run in memory's chunk blocks, the only copy.
     pub data_ram: u64,
     /// Bytes of its summaries in memory: an events track's item tree and its reads' sums, a series' summary blocks
-    /// kept decoded, and a run in memory's summary blocks.
+    /// kept decoded, and a run in memory's summary blocks; a grid's space overviews count as summaries.
     pub summaries_ram: u64,
     /// Bytes of its blocks in its file: chunks and summaries, or a stream file of its own whole, its index and
     /// definitions too; None for a run kept in memory, which has no file.
@@ -66,7 +71,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// blocks kept decoded; an events track's item tree. Its reads' own sums are not the chain's
     /// ([EventReads::bytes](crate::EventReads::bytes)). O(log) once the track's directory is made and its summary blocks
     /// summed; its first ask after a refresh sums them, O(summary blocks of the track), and makes the directory once,
-    /// O(chunks of the track).
+    /// O(chunks of the track). A grid's index is listed instead, on its first ask and on after a refresh.
     pub fn track_bytes(&self, track: TrackId) -> Result<TrackBytes, StoreError> {
         let (chunks, tree_blocks) = self.chunk_bytes_of(track)?;
         let summary_blocks = self.summary_block_bytes(track)?;
@@ -83,8 +88,24 @@ impl<P: PieceSources> ChainReader<P> {
         })
     }
 
-    /// Bytes of track `track`'s summary blocks in the chain, every level: summed once after each refresh, then kept.
+    /// Bytes of grid track `track`'s blocks, from its index; None for a track that is not a grid the reader reads.
+    fn grid_bytes_of(&self, track: TrackId) -> Result<Option<GridBytes>, StoreError> {
+        if !self.described.track_by_id(track).is_some_and(is_grid) {
+            return Ok(None);
+        }
+        match self.grid_index(track) {
+            Ok(index) => Ok(Some(index.bytes())),
+            Err(StoreError::Refused(Refused::WrongKind { .. })) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Bytes of track `track`'s summary blocks in the chain, every level, a grid's space overviews too: summed once
+    /// after each refresh, then kept.
     pub fn summary_block_bytes(&self, track: TrackId) -> Result<u64, StoreError> {
+        if let Some(grid) = self.grid_bytes_of(track)? {
+            return Ok(grid.summaries);
+        }
         if let Some(b) = self.summary_bytes.held("no panic holds the summary bytes").get(&track) {
             return Ok(*b);
         }
@@ -105,15 +126,19 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(self.chunk_bytes_of(track)?.0 + self.summary_block_bytes(track)?)
     }
 
-    /// Block bytes of track `track`'s chunks, from its directory, and the blocks over the leaf nodes kept of an events
-    /// track's item tree.
+    /// Block bytes of track `track`'s chunks, from its directory or a grid's index, and the blocks over the leaf nodes
+    /// kept of an events track's item tree.
     fn chunk_bytes_of(&self, track: TrackId) -> Result<(u64, usize), StoreError> {
+        if let Some(grid) = self.grid_bytes_of(track)? {
+            return Ok((grid.cells, 0));
+        }
         Ok((self.paged_dir(track)?.bytes(), self.node_blocks_kept(track)))
     }
 
-    /// The tracks of this chain with chunks, by id.
+    /// The tracks of this chain with chunks and its grids, by id.
     fn track_ids(&self) -> impl Iterator<Item = TrackId> + '_ {
-        self.listed_track_ids().into_iter().map(TrackId)
+        let grids = self.described.tracks.values().filter(|t| is_grid(t)).map(track_def_id);
+        self.listed_track_ids().into_iter().map(TrackId).chain(grids).collect::<BTreeSet<_>>().into_iter()
     }
 }
 

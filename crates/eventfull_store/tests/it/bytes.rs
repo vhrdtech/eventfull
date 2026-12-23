@@ -172,3 +172,159 @@ fn a_live_run_s_bytes_grow_as_it_is_written() {
         w.close(CloseAs::Closed).expect("close");
     }
 }
+
+/// A grid of f32 over time, a `frequency` axis and an `antenna` axis of three cells.
+fn grid_of_two_axes() -> ww_tape::TrackDefOwned {
+    let mut axes = crate::grid_tracks::frequency();
+    axes.push(ww_tape::FixedAxisOwned {
+        name: "antenna".to_owned(),
+        extent: shrink_wrap::UNib32(3),
+        tile_extent: shrink_wrap::UNib32(2),
+        unit: None,
+        scale: exact_units::Magnitude::ONE,
+        coords: ww_tape::AxisCoordsOwned::Regular { origin: 0, step: 1 },
+        downsample: false,
+    });
+    crate::grid_tracks::grid(1, axes)
+}
+
+/// Pushes `steps` time steps to grid track 1 of `w`, sealed after each 64, and returns the bytes of a step's cells.
+fn push_steps(w: &mut common::W<StoreWriter>, steps: usize) -> u64 {
+    let mut g = w.grid::<f32>(1).expect("the grid's handle");
+    let len = g.step_len();
+    for from in (0..steps).step_by(64) {
+        let cells: Vec<f32> = (from * len..steps.min(from + 64) * len).map(|i| i as f32).collect();
+        g.push(&cells).expect("steps");
+        g.seal().expect("sealed");
+    }
+    (len * size_of::<f32>()) as u64
+}
+
+/// The lengths of the blocks of track `id` the project file under `root` lists: its cells' chunks, and its summary
+/// levels, the space overviews and the tiles' nodes over time.
+fn listed_blocks(root: &std::path::Path, id: TrackId) -> (Vec<u64>, Vec<u64>) {
+    let (mut cells, mut summaries) = (Vec::new(), Vec::new());
+    for piece in common::project_pieces(root) {
+        let t = ww_tape::TapeReader::open(&piece[..]).expect("a piece");
+        for e in t.track_entries(0, ww_tape::TrackId::new(id.0)).expect("its index") {
+            match (e.kind, e.level) {
+                (ww_tape::BlockKind::Series, 0) => cells.push(u64::from(e.len)),
+                (ww_tape::BlockKind::Series | ww_tape::BlockKind::TileSummary, _) => summaries.push(u64::from(e.len)),
+                _ => {}
+            }
+        }
+    }
+    (cells, summaries)
+}
+
+/// A closed grid counts its blocks' lengths, its cells apart from its summary levels, whatever its axes: on disk in a
+/// file, in memory in a store kept there; the run's total holds them once (CORE-214).
+#[test]
+fn a_grids_bytes_are_its_blocks_lengths() {
+    let one = crate::grid_tracks::grid(1, crate::grid_tracks::frequency());
+    for def in [one, grid_of_two_axes()] {
+        let id = eventfull_store::describe::track_def_id(&def);
+        let mut stored = (0, 0);
+        // the file first: its index gives the lengths both hold
+        for b in [Backing::File, Backing::Memory] {
+            let root = common::At::new(b);
+            let store = root.store(StoreOptions::deterministic());
+            let mut o = eventfull_store::RunOptions::deterministic();
+            // several pieces: a piece ends its summaries
+            o.cut.chunks = exact_units::Count::new(40);
+            let mut w = common::W::new(store.begin_run(&common::run_record(94), o).expect("begin"));
+            w.add_clock(&common::clock(HOST, "host")).expect("clock");
+            drop(w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid"));
+            push_steps(&mut w, 900);
+            let run = w.id();
+            w.close(CloseAs::Closed).expect("close");
+            if b == Backing::File {
+                let (cells, summaries) = listed_blocks(root.path(), id);
+                assert!(cells.len() > 3 && summaries.len() > 3, "chunks and summary levels: {cells:?} {summaries:?}");
+                stored = (cells.iter().sum::<u64>(), summaries.iter().sum::<u64>());
+            }
+
+            let r = store.read_run(run).expect("open");
+            let bytes = r.track_bytes(id).expect("the grid's bytes");
+            let expected = match b {
+                Backing::File => TrackBytes { data_ram: 0, summaries_ram: 0, disk: Some(stored.0 + stored.1) },
+                Backing::Memory => TrackBytes { data_ram: stored.0, summaries_ram: stored.1, disk: None },
+            };
+            assert_eq!(bytes, expected, "{b:?}: the blocks' lengths");
+            assert_eq!(
+                r.chain_of(id).summary_block_bytes(id).expect("its levels"),
+                stored.1,
+                "{b:?}: the summary levels alone"
+            );
+            let total = r.bytes().expect("the run's bytes");
+            assert_eq!(total.summaries_ram, bytes.summaries_ram, "{b:?}: the run's only summaries");
+            assert_eq!(total.ram() + total.disk.unwrap_or(0), r.events.file_bytes(), "{b:?}: every block of the run once");
+        }
+    }
+}
+
+/// Two runs of one grid track in one project file count their own blocks alone.
+#[test]
+fn a_rerun_grid_counts_its_own_blocks() {
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let def = crate::grid_tracks::grid(1, crate::grid_tracks::frequency());
+    let id = eventfull_store::describe::track_def_id(&def);
+    let mut runs = Vec::new();
+    for (nonce, steps) in [(0, 300), (1, 900)] {
+        let o = eventfull_store::RunOptions { nonce, ..eventfull_store::RunOptions::deterministic() };
+        let mut w = common::W::new(store.begin_run(&common::run_record(95), o).expect("begin"));
+        w.add_clock(&common::clock(HOST, "host")).expect("clock");
+        drop(w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid"));
+        push_steps(&mut w, steps);
+        runs.push(w.id());
+        w.close(CloseAs::Closed).expect("close");
+    }
+    let disk: Vec<u64> = runs
+        .iter()
+        .map(|run| store.read_run(*run).expect("open").track_bytes(id).expect("bytes").disk.expect("a file"))
+        .collect();
+    let (cells, summaries) = listed_blocks(root.path(), id);
+    assert!(disk[0] > 0 && disk[1] > disk[0], "the longer run holds more: {disk:?}");
+    assert_eq!(disk.iter().sum::<u64>(), cells.iter().chain(&summaries).sum::<u64>(), "each block in one run");
+}
+
+/// A grid being written: a reader following it counts what each refresh finds as a fresh one does, and its open time
+/// steps in memory until they are sealed.
+#[test]
+fn a_live_grids_bytes_grow_as_it_is_written() {
+    for b in [Backing::File, Backing::Memory] {
+        let root = common::At::new(b);
+        let store = root.store(StoreOptions::deterministic());
+        let def = crate::grid_tracks::grid(1, crate::grid_tracks::frequency());
+        let id = eventfull_store::describe::track_def_id(&def);
+        let mut o = eventfull_store::RunOptions::deterministic();
+        o.cut.chunks = exact_units::Count::new(40);
+        let mut w = common::W::new(store.begin_run(&common::run_record(96), o).expect("begin"));
+        w.add_clock(&common::clock(HOST, "host")).expect("clock");
+        drop(w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid"));
+        let mut held = store.read_run(w.id()).expect("follow");
+        let blocks = |t: TrackBytes| t.disk.unwrap_or_else(|| t.ram());
+        let mut before = 0;
+        for batch in 0..12 {
+            let step = push_steps(&mut w, 64);
+            assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+            let sealed = held.track_bytes(id).expect("bytes");
+            let fresh = store.read_run(w.id()).expect("a fresh reader").track_bytes(id).expect("bytes");
+            assert_eq!(sealed, fresh, "{b:?} batch {batch}: followed or opened again, the same blocks");
+            assert!(blocks(sealed) > before, "{b:?} batch {batch}: {before} then {sealed:?}");
+            before = blocks(sealed);
+
+            let mut g = w.grid::<f32>(1).expect("the grid's handle");
+            let cells = vec![1.0; 5 * g.step_len()];
+            g.push(&cells).expect("steps");
+            drop(g);
+            assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+            let open = held.track_bytes(id).expect("bytes");
+            assert_eq!(open.data_ram, sealed.data_ram + 5 * step, "{b:?} batch {batch}: five open steps in memory");
+            assert_eq!(open.disk, sealed.disk, "{b:?} batch {batch}: open steps are in no file");
+            assert_eq!(open.summaries_ram, sealed.summaries_ram, "{b:?} batch {batch}: nor in a summary");
+        }
+        w.close(CloseAs::Closed).expect("close");
+    }
+}

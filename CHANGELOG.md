@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
+
 ## [0.130.0] - 2026-12-23
 
 ### Added
