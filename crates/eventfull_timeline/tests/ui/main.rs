@@ -62,6 +62,7 @@ mod sources;
 mod status;
 mod tape;
 mod theme;
+mod things;
 mod transport;
 mod unsaved;
 mod value_scale;
