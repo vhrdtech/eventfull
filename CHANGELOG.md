@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.131.0] - 2026-12-23
+
 ### Added
 
 - A type a file only names is shown as the program knows it; the inspector says where from (TL-358).

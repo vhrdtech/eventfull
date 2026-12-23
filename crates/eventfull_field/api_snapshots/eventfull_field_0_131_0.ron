@@ -1,0 +1,34 @@
+// eventfull_field 0.131.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: 67b5987e8a2b2712fba945cd730c4e2c350781ecab9fe6afbb39b6f251cddf44
+(magic: 2837124336, ww_self_version: (major: 0, minor: 17, patch: 0), root: (docs: [
+    "A numeric field of a track\'s items read by its path, through the API bundle of their type, and a filter on it:",
+    "what the producers over events tracks share (AX-23).",
+    "",
+    "- [FilterOwned]: the field\'s path and the range it passes in, part of a producer\'s settings.",
+    "- [Field]: a field of one track\'s items by its path through structs and enum variants, their type decoded from the",
+    "  bundle the run holds, else from a known one that reads its wire version; [Reading] what an item holds there.",
+    "- [numbers_of]: every field of a track\'s items that reads as a number, with its unit ([FieldUnit]).",
+    "- [known_type]: that second choice, for any reader of stored types; [StoredAt] tells the fields the file may lack.",
+    "- [stream_item], [known_stream]: the same two choices for a stream whose track names no item type, by its path.",
+], crate_idx: 0, trait_name: "eventfull_field", items: [], compact_id: None, meta: None), types: [
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A numeric field of a track\'s items and the range it passes in: a burst\'s peak above a level.",
+    ], ident: "Filter", generics: [], fields: Named([
+        (ident: Some("field"), default: None, since: None, ty: String, docs: [
+            "The field\'s path from the item\'s type, its names joined by dots: `peak`, `header.length`, `frame.id.Standard`",
+            "(a variant of an enum, see [Field::new](crate::Field::new)). A field of a quantity type (`exact_units::Fixed`) is",
+            "read in its unit without a prefix, a peak at full scale as a ratio.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("above"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(F64))), docs: [
+            "An item passes only when its field is over this; None: no lower bound.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("below"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(F64))), docs: [
+            "An item passes only when its field is under this; None: no upper bound.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_field", version: (major: 0, minor: 131, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)
