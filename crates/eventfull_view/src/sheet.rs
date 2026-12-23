@@ -6,23 +6,18 @@
 
 use eventfull_core::{RunId, RunRecordOwned};
 use eventfull_store::{TrackBytes, TrackFacts};
-use eventfull_time::{Clock, Period, Tick};
-use ww_tape::{Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
+use eventfull_time::{Clock, Tick};
+use ww_tape::{Ends, ItemsOwned, TrackDefOwned, TrackKindOwned};
 
-use crate::amount::{Size, sample_rate};
+use crate::amount::Size;
 use crate::card::{Mark, Row, size_fill_permille};
 use crate::digits::group_digits;
+use crate::inspect::overview::RunFigures;
+use crate::inspect::words::{item_type_name, kind_name, type_name};
 use crate::time_text::clock_time;
 
 /// The heading of a track's sheet over where its items come from ([TrackFacts::origin]).
 pub const ORIGIN_GROUP: &str = "Origin";
-
-/// Where a track's items come from in one line, its producer's rows in order (`serial: 0042 · firmware: 0.5.0`); none
-/// when it gave none.
-pub fn origin_line(facts: &TrackFacts) -> Option<String> {
-    let rows: Vec<String> = facts.origin.iter().map(|(name, value)| format!("{name}: {value}")).collect();
-    (!rows.is_empty()).then(|| rows.join(" · "))
-}
 
 /// A titled block of grouped rows, name and value.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -114,27 +109,6 @@ impl SheetGroup {
     }
 }
 
-/// What one run holds of a track, as its lane reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunFigures {
-    /// The run.
-    pub run: RunId,
-    /// Whether it is being written.
-    pub live: bool,
-    /// Items or samples it shows of the track.
-    pub items: u64,
-    /// The first item's start or sample's tick shown; None when it shows none.
-    pub first: Option<Tick>,
-    /// The last one's.
-    pub last: Option<Tick>,
-    /// Its chunks of the track; None where the reads do not say.
-    pub chunks: Option<u64>,
-    /// What the track takes of the run: in memory, by what holds it, and in the run's file (TL-169).
-    pub bytes: TrackBytes,
-    /// What the whole run takes, every track of it; None where the run is not read.
-    pub run_bytes: Option<TrackBytes>,
-}
-
 /// What [track_sheet] writes a track's sheet from.
 #[derive(Debug, Clone, Copy)]
 pub struct TrackSheetInput<'a> {
@@ -148,69 +122,6 @@ pub struct TrackSheetInput<'a> {
     pub record: Option<&'a RunRecordOwned>,
     /// What each of its runs holds, in the order its lane shows them.
     pub runs: &'a [RunFigures],
-}
-
-/// What a track carries in a few words, from its definition: `packets`, `keys`, `events`, `series`, `bytes`.
-pub fn kind_name(def: &TrackDefOwned) -> &'static str {
-    let core = |path: &str| matches!(&def.items, ItemsOwned::ShrinkWrap(t) if is_core(t) && t.path == path);
-    match &def.kind {
-        TrackKindOwned::Events(_) if core(eventfull_core::PACKET_PATH) => "packets",
-        TrackKindOwned::Events(_) if core(eventfull_core::KEY_PATH) => "keys",
-        TrackKindOwned::Events(_) => "events",
-        // a series with axes beside time: a spectrogram, an image stream
-        TrackKindOwned::Series(g) if !g.axes.is_empty() => "grid",
-        TrackKindOwned::Series(_) => "series",
-        TrackKindOwned::Bytes => "bytes",
-        // a kind of a later version of the contract
-        TrackKindOwned::Unknown(_) => "track",
-    }
-}
-
-/// The type of a track's items in a few words: `eventfull_core Packet`, `i16 in samples 1.0.0 at [3]`, `raw bytes`.
-pub fn item_type_name(def: &TrackDefOwned) -> String {
-    match &def.items {
-        ItemsOwned::WireWeaver { api, path, item, .. } => {
-            let at: Vec<String> = path.iter().map(|p| p.0.to_string()).collect();
-            let v = &api.version;
-            let stream = format!("{} {}.{}.{} at [{}]", api.crate_id, v.major.0, v.minor.0, v.patch.0, at.join(", "));
-            match item {
-                Some(t) => format!("{} in {stream}", type_name(t)),
-                None => format!("the stream of {stream}"),
-            }
-        }
-        ItemsOwned::ShrinkWrap(t) => type_name(t),
-        ItemsOwned::RawBytes => "raw bytes".to_owned(),
-        ItemsOwned::Numbers { element, unit } => match unit {
-            Some(u) => format!("{element} as {}", type_name(u)),
-            None => element.to_string(),
-        },
-        ItemsOwned::Foreign(f) => format!("foreign {f:?}"),
-        // a kind of a later version of the contract
-        ItemsOwned::Unknown(_) => "unknown".to_owned(),
-    }
-}
-
-/// What a track's data is, for its lane's head.
-///
-/// A series' rate, channels and element, `48 kS/s · 2 ch · i16`; a grid's rate and cells, `100 S/s · 128 frequency`; the type of an events track's items, `Packet`. The rate is left out
-/// without the track's `clock`.
-pub fn facts_line(def: &TrackDefOwned, clock: Option<&Clock>) -> String {
-    let mut facts = Vec::new();
-    if let TrackKindOwned::Series(g) = &def.kind {
-        facts.extend(clock.map(|c| sample_rate(c, Period::new(g.period))));
-        facts.extend(g.axes.iter().map(|a| format!("{} {}", group_digits(u64::from(a.extent.0)), a.name)));
-        if g.axes.is_empty() {
-            facts.push(format!("{} ch", g.channels.0));
-        }
-    }
-    let last = |path: &str| path.rsplit("::").next().unwrap_or(path).to_owned();
-    match &def.items {
-        ItemsOwned::Numbers { element, .. } => facts.push(element.to_string()),
-        ItemsOwned::ShrinkWrap(t) | ItemsOwned::WireWeaver { item: Some(t), .. } => facts.push(last(&t.path)),
-        ItemsOwned::RawBytes => facts.push("raw bytes".to_owned()),
-        _ => {}
-    }
-    facts.join(" · ")
 }
 
 /// The sheet of a track: its kind and item type, its clock and units, its items, their span and size, its runs and
@@ -337,16 +248,6 @@ fn kind_text(def: &TrackDefOwned) -> String {
         TrackKindOwned::Bytes => "values written in parts".to_owned(),
         TrackKindOwned::Unknown(_) => "a kind this build does not know".to_owned(),
     }
-}
-
-/// Whether `t` is a type of `eventfull_core`, any version.
-fn is_core(t: &TypeRefOwned) -> bool {
-    t.krate.crate_id == eventfull_core::crate_version().crate_id
-}
-
-/// A type as `crate path`.
-fn type_name(t: &TypeRefOwned) -> String {
-    format!("{} {}", t.krate.crate_id, t.path)
 }
 
 /// A run's short name: the first bytes of its record's id in hex, and its nonce where it has one.

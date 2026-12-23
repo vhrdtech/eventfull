@@ -22,9 +22,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).
 - `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
+- `inspect::overview`: a track's state, three numbers, a line per section and its picture's axis, as data (TL-328).
 
 ### Changed
 
+- **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
 - An events track without events says "no events" in its head, not "none" (TL-337).
 - Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).

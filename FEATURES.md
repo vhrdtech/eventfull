@@ -1106,7 +1106,7 @@ checked against the code on 3 Dec 2026.
     later one replaces it: each carries a `revision` (wire `w4.14`, view `w5.24`) and the highest counts, as a tape lists typed
     items by hash, not in the order given. A reader finds it in `Described::track_origins` and `TrackFacts::origin`.
   - Shown in a lane's info window as an "Origin" group and in its head's tooltip in one line.
-  - Where: `eventfull_store/src/describe.rs` (`add_track_origin`), `eventfull_view/src/sheet.rs` (`origin_line`),
+  - Where: `eventfull_store/src/describe.rs` (`add_track_origin`), `eventfull_view/src/inspect/words.rs` (`origin_line`),
     `eventfull_timeline/src/widget/heads.rs` (`note`); P2482#21dec-1910.
   - Tested: `eventfull_store/tests/it/catalogue.rs`, `eventfull_timeline/tests/ui/widget.rs`.
 - 🐛 **CORE-202 memory-close-last-summaries**
@@ -3492,7 +3492,7 @@ checked against the code on 3 Dec 2026.
   - Every lane's head, a group's and a clock's too, is one grid: rail, the kind's icon, name, gear, i button, light, and
     the scale at the edge toward the lane. Nothing a lane has or lacks moves a part; a part without room hides.
   - Under the name: channel chips in their colours, the source badge, the state in words with the lane's facts
-    (`eventfull_view::sheet::facts_line`), a heat map's colours. A cut text shows whole on hover.
+    (`eventfull_view::inspect::words::facts_line`), a heat map's colours. A cut text shows whole on hover.
   - The light's colour is the lane's state. Something computing fills a pie; a sector turns while the share is unknown,
     still under reduced motion (vhrd_egui DASH-5).
   - Where: `eventfull_timeline/src/head/` (`LaneHead`, `HeadGrid`, `HeadIcon`, `HeadState`, `scale`),
@@ -3567,10 +3567,12 @@ checked against the code on 3 Dec 2026.
   - Open: the widget fills `Pointed` and paints the card; `holes::card` serves its hover card until then. Why a
     recording stopped, a job's time left and where a source was come from the host.
   - Design: `docs/design/mockups/tooltips/README.md`.
-- 📋 **TL-328 track-inspector**
+- 🚧 **TL-328 track-inspector**
   - The i button opens an overview of the track: picture, three numbers, a line per section. A line opens the inspector
     window: contents, type, storage, provenance, time, all derived from the track, its type and the store.
   - Replaces the sheet of TL-143. Needs CORE-214, CORE-216.
+  - Overview as data: `eventfull_view/src/inspect/overview.rs` (state, numbers, lines, picture axis, means read in steps).
+    Tested: `eventfull_view/tests/it/inspect_overview.rs`.
   - Design and steps: `docs/design/mockups/inspector/README.md`.
 - ✅ **TL-333 one-size-of-buttons**
   - Buttons that stand together have one size: the direction and settings buttons in the corner, and the buttons of the

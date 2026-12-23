@@ -936,8 +936,12 @@ fn name_lane(store: &Store, readers: &mut Readers, facts: &TrackFacts, decoders:
     {
         let clock = d.clocks.values().find(|k| k.key() == facts.clock);
         let words = TrackWords {
-            kind: format!("{} · {}", eventfull_view::sheet::kind_name(def), eventfull_view::sheet::item_type_name(def)),
-            facts: eventfull_view::sheet::facts_line(def, clock),
+            kind: format!(
+                "{} · {}",
+                eventfull_view::inspect::words::kind_name(def),
+                eventfull_view::inspect::words::item_type_name(def)
+            ),
+            facts: eventfull_view::inspect::words::facts_line(def, clock),
             states: def.repeat.state().is_some(),
             no_icon: !icons_fit(decoders, facts, IconTrack::of_def(def)),
         };

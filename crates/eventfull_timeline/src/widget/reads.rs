@@ -40,9 +40,9 @@ use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
 use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, LayerClock, grid_nearest};
 use eventfull_view::icons::{IconLane, IconLaneInput};
+use eventfull_view::inspect::overview::RunFigures;
 use eventfull_view::jump::{GridPart, Neighbours, Step, event_neighbours, grid_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
-use eventfull_view::sheet::RunFigures;
 use eventfull_view::status::{StaleCause, StaleWhy, StoreFacts};
 use eventfull_view::unrecorded::Recorded;
 
@@ -1465,7 +1465,7 @@ mod tests {
     use eventfull_samples::status::GrowingGrid;
     use eventfull_store::{Catalogue, Store};
     use eventfull_time::Tick;
-    use eventfull_view::sheet::RunFigures;
+    use eventfull_view::inspect::overview::RunFigures;
 
     use super::{Readers, Runs};
 
