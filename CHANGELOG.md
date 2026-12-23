@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.129.1] - 2026-12-23
+
 ### Added
 
 - `ReaderWork::indexed`: the definitions, index entries and pages a reader walked to take its pieces (CORE-209).
