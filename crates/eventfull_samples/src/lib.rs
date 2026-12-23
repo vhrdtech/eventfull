@@ -8,10 +8,12 @@
 //! - [store]: a store holding a closed run and runs being written, for the timeline over a store.
 //! - [pieces]: overlapping spans, a piece of a screen each, for lanes in rows (TL-199).
 //! - [references]: a project that shows runs of other projects, one of them missing (CORE-160, TL-204).
+//!   A lane written in pieces, one run each (TL-327).
 //! - [callsites]: two runs whose marks name callsites by ids each run defines, for decoders per run (TL-90).
 //! - [xy]: runs of a robot's pose driving figure-eights, for the XY view (TL-150).
 //! - [bundled]: items of a type only an API bundle describes, an enum among its fields (AX-33).
 //! - [revised]: the same crate at a later revision of its wire line (CORE-211).
+//! - [streams]: tracks of an API's streams that name no item type (TL-93).
 //! - [frames]: an events track of such items, CAN-like frames, for the producers over decoded frames.
 //!
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
@@ -48,6 +50,7 @@ pub mod series;
 pub mod sound;
 pub mod status;
 pub mod store;
+pub mod streams;
 pub mod unsaved;
 pub mod xy;
 

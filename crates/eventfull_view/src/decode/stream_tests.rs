@@ -1,0 +1,124 @@
+//! Items of a WireWeaver stream whose track names no item type, decoded by its path in a bundle.
+
+use std::sync::Arc;
+
+use eventfull_samples::store::SampleStore;
+use eventfull_samples::streams::{LEVEL, LEVELS, MSGS, bundle, items, write_run};
+use eventfull_samples::{bundled, revised};
+use shrink_wrap::prelude::*;
+use ww_self::signature::api_hash;
+use ww_tape::{ItemsOwned, WireVersion};
+
+use super::{DecoderKind, Decoders, ItemType, RunAt, TrackDecoder};
+use crate::Texts;
+
+const WIRE: Option<WireVersion> = Some(bundled::WIRE);
+
+fn given(bytes: &[u8]) -> Decoders {
+    let mut decoders = Decoders::default();
+    decoders.add_bundle(bytes).expect("a bundle");
+    decoders
+}
+
+fn label(d: &TrackDecoder, payload: &[u8]) -> String {
+    let mut texts = Texts::default();
+    d.labels(payload, 0, &mut texts);
+    texts.list(texts.list_since(0)).next().expect("a label").to_owned()
+}
+
+fn level() -> Vec<u8> {
+    LEVELS[0].to_ww_bytes_owned().expect("encodes")
+}
+
+fn msg() -> Vec<u8> {
+    let msg = bundled::Msg { id: bundled::Id::Standard(5), level: 0.25 };
+    msg.to_ww_bytes_owned().expect("encodes")
+}
+
+#[test]
+fn a_primitive_stream_decodes_by_its_path() {
+    let bytes = bundle(WIRE);
+    let d = given(&bytes).for_track(&items(&api_hash(&bytes), &LEVEL, WIRE));
+    assert_eq!(d.kind(), DecoderKind::Fields);
+    assert_eq!(label(&d, &level()), "level 300");
+    assert_eq!(d.number(&level(), 0, ""), Some(300.0));
+}
+
+/// The index of the array on the path is stepped over, and the stream's struct decodes by its fields.
+#[test]
+fn a_stream_in_an_array_decodes_by_its_path() {
+    let bytes = bundle(WIRE);
+    let d = given(&bytes).for_track(&items(&api_hash(&bytes), &MSGS, WIRE));
+    assert_eq!(label(&d, &msg()), "Msg id=Standard(5) level=0.25");
+}
+
+#[test]
+fn a_path_to_no_stream_stays_hex() {
+    let bytes = bundle(WIRE);
+    let decoders = given(&bytes);
+    for path in [&[][..], &[9], &[4], &[4, 7], &[4, 7, 2], &[3, 0]] {
+        let d = decoders.for_track(&items(&api_hash(&bytes), path, WIRE));
+        assert_eq!(d.kind(), DecoderKind::Bytes, "{path:?}");
+    }
+}
+
+/// A bundle given that the track does not name reads its stream only where its wire version reads the track's.
+#[test]
+fn another_bundle_reads_a_stream_by_wire_version() {
+    let decoders = given(&bundle(WIRE));
+    let kind = |wire| decoders.for_track(&items(b"", &LEVEL, wire)).kind();
+    assert_eq!(kind(WIRE), DecoderKind::Fields);
+    assert_eq!(kind(None), DecoderKind::Bytes, "no wire stated");
+    assert_eq!(kind(Some(revised::WIRE)), DecoderKind::Bytes, "a newer revision");
+    assert_eq!(kind(Some(WireVersion::new(2, 0))), DecoderKind::Bytes, "another line");
+    let ItemsOwned::WireWeaver { mut api, path, keys, .. } = items(b"", &LEVEL, WIRE) else {
+        unreachable!("a stream")
+    };
+    "other".clone_into(&mut api.crate_id);
+    let other = ItemsOwned::WireWeaver { api, bundle: vec![], path, keys, item: None, wire: WIRE };
+    assert_eq!(decoders.for_track(&other).kind(), DecoderKind::Bytes, "another crate's API");
+}
+
+#[test]
+fn a_streams_named_type_takes_its_registered_decoder() {
+    let bytes = bundle(WIRE);
+    let mut decoders = given(&bytes);
+    let packets = Arc::new(super::media::PacketDecoder);
+    decoders.register(ItemType::new("msgs", "Msg"), packets);
+    let kind = |path: &[u32]| decoders.for_track(&items(&api_hash(&bytes), path, WIRE)).kind();
+    assert_eq!(kind(&MSGS), DecoderKind::Registered);
+    assert_eq!(kind(&LEVEL), DecoderKind::Fields);
+}
+
+/// TL-93: the run carries the bundle, no host gives one.
+#[test]
+fn a_recorded_stream_decodes_by_its_runs_bundle() {
+    let s = SampleStore::new(1).expect("a store");
+    let (run, track) = write_run(&s.store).expect("the run");
+    let held = s.store.read_run(run).expect("opens");
+    let described = s.store.described(run).expect("described");
+    let items = &described.track_by_id(track).expect("the track").items;
+    let decoders = Decoders::default();
+    assert_eq!(decoders.for_track(items).kind(), DecoderKind::Bytes, "without the run");
+    assert_eq!(label(&decoders.for_described_track(items, &described), &level()), "level 300");
+    let d = decoders.for_run_track(items, RunAt::new(run, &held));
+    let reads = held.chain_of(track).event_reads(track).expect("events");
+    let labels: Vec<String> = reads.iter_items(0..3).map(|i| label(&d, &i.expect("an item").payload)).collect();
+    assert_eq!(labels, ["level 300", "level 301", "level 65535"]);
+}
+
+/// Two runs may give other bytes under one hash: each decodes by its own.
+#[test]
+fn two_runs_bundles_of_one_hash_stay_apart() {
+    let hash = b"samehash";
+    let described = |bytes: Vec<u8>| {
+        let mut d = eventfull_store::describe::Described::default();
+        d.bundles.insert(hash.to_vec(), Arc::from(bytes));
+        d
+    };
+    let decoders = Decoders::default();
+    let kind = |bytes| decoders.for_described_track(&items(hash, &LEVEL, WIRE), &described(bytes)).kind();
+    assert_eq!(kind(bundle(WIRE)), DecoderKind::Fields);
+    assert_eq!(kind(bundled::bundle()), DecoderKind::Bytes, "no streams in this one");
+    assert_eq!(kind(b"no bundle".to_vec()), DecoderKind::Bytes);
+}

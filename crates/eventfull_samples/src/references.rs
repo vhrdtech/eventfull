@@ -237,3 +237,71 @@ impl AttachedPair {
         })
     }
 }
+
+/// The file of [ChunkedLane::model]'s project.
+pub const MODEL_FILE: &str = "speech-model.wwt";
+/// The file of [ChunkedLane::person]'s project.
+pub const PERSON_FILE: &str = "corrections.wwt";
+/// Runs of [ChunkedLane::model], one per second of the lane.
+pub const CHUNK_RUNS: usize = 40;
+/// The host ticks [ChunkedLane::person]'s two runs are put over.
+pub const CORRECTED: [(Tick, Tick); 2] = [(Tick(5 * SECOND), Tick(8 * SECOND)), (Tick(20 * SECOND), Tick(22 * SECOND))];
+/// Host ticks in a second.
+const SECOND: i64 = 1_000_000_000;
+/// Host ticks from one word to the next.
+const WORD_STEP: usize = 250_000_000;
+
+/// A lane written in pieces (TL-327): [CHUNK_RUNS] runs of one project, a second each, and two runs of another over
+/// parts of them, each put from its project. In one scratch folder, deleted with it.
+pub struct ChunkedLane {
+    /// The project that shows both, open, shared with what reads it.
+    pub store: Arc<Store>,
+    /// The track of every run, `speech.words`.
+    pub words: TrackId,
+    /// The project of the runs written a second each.
+    pub model: ProjectId,
+    /// The project of the two runs over [CORRECTED], on top.
+    pub person: ProjectId,
+    _dir: tempfile::TempDir,
+}
+
+impl ChunkedLane {
+    /// Writes both projects and the one that shows them.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or a store refused.
+    pub fn new() -> Result<Self, SampleError> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path();
+        let mut words = None;
+        // words every quarter of a second over `from..to`
+        let mut write = |w: &mut eventfull_store::StoreWriter, number: u32, (from, to): (Tick, Tick)| {
+            let d = numbered(def("speech.words", number), 1);
+            let mut e = w.add_events_track(&d)?;
+            for at in (from.0..to.0).step_by(WORD_STEP) {
+                e.push(Tick(at), Tick(at), 0, b"word")?;
+            }
+            words = Some(track_def_id(&d));
+            Ok(track_def_id(&d))
+        };
+        let second = |nonce: u64| (Tick(nonce.cast_signed() * SECOND), Tick((nonce.cast_signed() + 1) * SECOND));
+        let nonces: [u64; CHUNK_RUNS] = std::array::from_fn(|k| k as u64);
+        let (model, runs) = runs_project(&folder.join(MODEL_FILE), nonces, |w, number, nonce| write(w, number, second(nonce)))?;
+        let (person, corrected) = runs_project(&folder.join(PERSON_FILE), [100, 101], |w, number, nonce| {
+            let span = CORRECTED.get((nonce - 100) as usize).copied().ok_or(SampleError::Empty)?;
+            write(w, number, span)
+        })?;
+        let words = words.ok_or(SampleError::Empty)?;
+        let store = Store::open(&folder.join(TOP_FILE), own_id())?;
+        store.refer(model, MODEL_FILE, false)?;
+        store.refer(person, PERSON_FILE, false)?;
+        for (run, nonce) in runs.into_iter().zip(nonces) {
+            store.put_from(model, run, &[words], Some(host_span(second(nonce))?), Aborted::Refuse)?;
+        }
+        for (run, span) in corrected.into_iter().zip(CORRECTED) {
+            store.put_from(person, run, &[words], Some(host_span(span)?), Aborted::Refuse)?;
+        }
+        Ok(Self { store: Arc::new(store), words, model, person, _dir: dir })
+    }
+}

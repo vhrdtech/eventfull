@@ -1189,8 +1189,9 @@ checked against the code on 3 Dec 2026.
     variant would shift the fields after it.
   - A field an older file may lack is absent (`StoredAt::holds`), never its default: a filter, rate or histogram does not
     count it, a lane does not show it. A default without `#[since]`, or in another crate's type, can't be told: absent too.
+  - A stream track that names no item type follows the same rule by its path: `known_stream` (TL-93).
   - Registered decoders still match by crate and path alone.
-  - Where: `eventfull_core/src/wire.rs`; `eventfull_field/src/known.rs`, `field/mod.rs`; `eventfull_view/src/decode/lacking/mod.rs`;
+  - Where: `eventfull_core/src/wire.rs`; `eventfull_field/src/known.rs`, `stream.rs`, `field/mod.rs`; `eventfull_view/src/decode/lacking/mod.rs`;
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
     two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
@@ -1661,7 +1662,6 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs` (`registered_decoders_get_the_lanes_digits`);
     `eventfull_sample_decoders` `signals_follow_the_lanes_digits`, `callsites.rs` (two runs, the same ids named
     apart); `eventfull_timeline` `tests/ui/run_decoders.rs`.
-  - Open: the host passes the bundles it knows (TL-93).
 - ✅ **TL-91 view-bin-cache**
   - `events::BinCache` keeps sparse tiles of exact event bins per level, so dense lanes draw from bins.
   - Where: `eventfull_view/src/events/bins.rs`, `events/labels.rs`; design `time-storage.md`; first build TL-94.
@@ -1670,9 +1670,17 @@ checked against the code on 3 Dec 2026.
   - `widget::Timeline` draws a store in the window (TL-85), laying out lanes in the frame (TL-181).
   - Where: `eventfull_timeline/src/widget/` (`mod.rs`, `list.rs`, `reads.rs`, `glyphs.rs`).
   - Tested: `eventfull_timeline` `tests/ui/widget.rs`; bench `widget`.
-- 📋 **TL-93 bundles-from-the-run**
-  - `ChainReader` will give a run's bundle bytes by hash, so `Decoders` reads any run's types (TL-90).
-  - Open: `Described::bundles` keeps only hashes; nothing hands bytes to `Decoders::for_track_in`.
+- ✅ **TL-93 bundles-from-the-run**
+  - A lane decodes by the bundle its run carries, so the host passes none: `Decoders::for_described_track` for a run's
+    `Described`. The host's bundles serve a run that carries none, by hash, then by wire version (CORE-211).
+  - A stream track that names no item type decodes too: its path finds the stream in the bundle, array indices stepped
+    over. A bare value reads by the stream's name, "level 300"; a named type takes its registered decoder.
+  - A run's bundle is decoded once and shared by the `Decoders`' clones, told apart by its bytes, not its hash alone.
+  - Where: `eventfull_field/src/stream.rs` (`stream_item`, `known_stream`); `eventfull_view/src/decode/mod.rs`,
+    `run_bundles.rs`; `eventfull_timeline/src/widget/reads.rs`; sample `eventfull_samples/src/streams.rs`.
+  - Tested: `eventfull_view/src/decode/stream_tests.rs`; `eventfull_timeline/tests/ui/run_decoders.rs`
+    (`a_recorded_streams_values_show_by_its_runs_bundle`).
+  - Open: a filter, rate or histogram over a field (`eventfull_field::Field`) still refuses a track without an item type.
 - ✅ **TL-94 bins-first-build**
   - `BinCache::set_budget` limits a first build; lanes with tiles pending draw store segments
     (`EventLane::bins_pending`).
@@ -2845,8 +2853,8 @@ checked against the code on 3 Dec 2026.
     the hidden and the missing ones counted; red for missing, amber for hidden, neutral for referenced. Its text folds
     from the names to a count to one fact to its icon, on a second line where the lane is tall enough. A head of one line
     has the icon alone before the gear, for hidden layers and for missing ones its light does not tell of; the name is cut.
-  - A click opens the track's layers top first (`Store::stack`): each project, its state, its span, the project that
-    put it; each opens alone, read only (`Store::referenced`, `TimelineResponse::opened`), or shows why not. Every
+  - A click opens the track's layers top first (`Store::stack`), a row per project (TL-327): its state, the time it
+    covers, the project that put it; each opens alone, read only (`Store::referenced`, `TimelineResponse::opened`), or shows why not. Every
     project referenced is folded below. The host names projects (`Timeline::set_project_names`).
   - Why: a referenced layer is never hidden without being shown.
   - Where: `eventfull_view/src/sources.rs`, `eventfull_timeline/src/widget/sources.rs`,
@@ -2854,6 +2862,18 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/sources.rs`, `eventfull_timeline/tests/ui/sources.rs` (snapshots
     `layer_badges.png`, `layer_opener.png`), `head_grid.rs` (`a_head_of_one_line_keeps_the_icon_of_a_pressing_badge`),
     `head_tools.rs` (`a_hidden_layers_badge_stays_on_a_head_of_one_line_beside_a_hosts_mark`).
+- ✅ **TL-327 layers-by-project**
+  - The layers list has one row for each project whose data the lane shows, where its topmost layer lies: its state,
+    "38 shown · 2 hidden by bench" where its layers differ, and the time they cover, overlaps counted once.
+  - Several layers of a project are in a closed fold, "40 runs of speech-model": each run's name or short id, state,
+    times and peek buttons. A project with one layer keeps its peek buttons in its row and has no fold.
+  - A list higher than the window scrolls inside it.
+  - Why: a track written in pieces, one run each, repeated its project's row 40 times and hid the other project.
+  - Where: `eventfull_view/src/sources.rs` (`LaneSources::groups`, `SourceGroup`),
+    `eventfull_timeline/src/widget/sources.rs` (`group_row`, `run_row`); sample `ChunkedLane` in
+    `eventfull_samples/src/references.rs`; gallery page "Layers by project".
+  - Tested: `eventfull_view/src/sources.rs`; `eventfull_timeline/tests/ui/layers_list.rs` (snapshot
+    `layers_by_project.png`), `sources.rs`, `layer_clocks.rs`.
 - 📋 **TL-205 missing-only-lane**
   - A track whose every layer is missing has no lane: the catalogue takes a track's facts from a layer whose run
     reads, so its badge never draws and its missing project shows only in another lane's opener (TL-204).

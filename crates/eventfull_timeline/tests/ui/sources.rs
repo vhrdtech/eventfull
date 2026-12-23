@@ -310,6 +310,21 @@ fn open_badge_of(h: &mut Harness<'_, Rerun>, track: TrackId) {
     h.run_steps(3);
 }
 
+/// The badge of `track` clicked and the fold of its project's two runs opened (TL-327).
+fn open_runs_of(h: &mut Harness<'_, Rerun>, track: TrackId) {
+    open_badge_of(h, track);
+    h.get_by_label("2 runs of this project").click();
+    for _ in 0..60 {
+        h.step();
+        // the fold's rows are placed once it is open whole
+        if h.query_by_label(PEEK_INSTEAD_LABEL).is_some() {
+            h.run_steps(20);
+            return;
+        }
+    }
+    panic!("the fold did not open");
+}
+
 /// A hidden layer of an own rerun, shown instead of the lane's top layer from the opener, then dropped back to it
 /// (TRK-23). The popup stays open across the clicks, so its buttons are read live each time.
 #[test]
@@ -322,7 +337,7 @@ fn a_hidden_layer_shows_instead_of_the_top_one() {
         top.marks.len()
     };
     assert!(top_marks > 0, "the merged layer draws its items");
-    open_badge_of(&mut h, frames);
+    open_runs_of(&mut h, frames);
     assert!(h.query_by_label(PEEK_TOP_LABEL).is_none(), "no layer peeked yet");
     h.get_by_label(PEEK_INSTEAD_LABEL).click();
     h.run_steps(3);
@@ -353,7 +368,7 @@ fn a_hidden_layer_shows_as_a_lane_of_its_own() {
     let (mut h, frames, run) = rerun_harness();
     let pinned = LaneTrack::of(frames).pinned(run);
     assert!(h.state().timeline().body(pinned).is_none(), "no extra lane yet");
-    open_badge_of(&mut h, frames);
+    open_runs_of(&mut h, frames);
     h.get_by_label(PEEK_EXTRA_LABEL).click();
     h.run_steps(5);
     let t = h.state().timeline();
@@ -384,7 +399,7 @@ fn a_lane_of_runs_the_host_names_names_them() {
     settle_rerun(&mut h);
     let badge = h.state().timeline().lane_sources(frames).and_then(|l| l.badge.clone()).expect("a badge");
     assert_eq!(badge.forms.first().map(String::as_str), Some("take-2.wav, take-1.wav · 1 hidden"));
-    open_badge_of(&mut h, frames);
+    open_runs_of(&mut h, frames);
     assert!(h.query_by_label("take-1.wav").is_some(), "the hidden run's row named by its run");
     assert!(h.query_by_label("hidden by take-2.wav").is_some(), "hidden by the run that hides it");
 }

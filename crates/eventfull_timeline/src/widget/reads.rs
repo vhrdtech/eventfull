@@ -1062,8 +1062,8 @@ impl<'r> Readers<'r> {
         let Some(def) = described.track_by_id(track) else {
             return Ok(decoders.for_type(None));
         };
-        if !decoders.per_run(&def.items) {
-            return Ok(decoders.for_track(&def.items));
+        if !decoders.per_run(&def.items, &described) {
+            return Ok(decoders.for_described_track(&def.items, &described));
         }
         if let Some(reader) = self.run_reader(run) {
             return Ok(decoders.for_run_track(&def.items, RunAt::new(run, reader)));
