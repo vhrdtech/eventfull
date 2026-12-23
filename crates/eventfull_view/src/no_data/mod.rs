@@ -282,12 +282,12 @@ pub struct NoDataRow {
     /// Its value.
     pub value: String,
     /// The value's unit; empty for none.
-    pub unit: &'static str,
+    pub unit: String,
 }
 
 impl NoDataRow {
     fn text(name: &'static str, value: impl Into<String>) -> Self {
-        Self { name, value: value.into(), unit: "" }
+        Self { name, value: value.into(), unit: String::new() }
     }
 }
 
@@ -451,9 +451,9 @@ fn hole<'a>(mark: &HoleMark, states: bool) -> NoDataCard<'a> {
     };
     let mut rows = Vec::new();
     if let HoleWhy::Evicted(e) = why {
-        let limit = Size(e.bytes_max.get());
+        let limit = Size(e.bytes_max.get()).to(3);
         rows.push(NoDataRow {
-            unit: limit.unit(),
+            unit: limit.unit().to_string(),
             ..NoDataRow::text("limit", limit.value().to_string())
         });
     }
