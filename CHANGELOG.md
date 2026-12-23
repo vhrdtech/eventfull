@@ -85,6 +85,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `AudioInputApi::clear` starts one listener's held peaks and clipped samples anew (AUD-15).
 - `eventfull-audio-check listen` checks listening, a recording joined without a reopen, its stop and an unplug (AUD-15).
 - `FakePace`, `FakeInput::release`, `unplug`, `plug` and `set_sessions`: a fake sound card driven step by step (AUD-15).
+- `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
 
 ### Changed
 

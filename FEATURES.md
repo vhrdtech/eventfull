@@ -3784,6 +3784,10 @@ checked against the code on 3 Dec 2026.
   - A unit that a file written before AX-41 names by its symbol is found by it, for `exact_units` only.
   - Where: `eventfull_view/src/known_types.rs`, `inspect/type_tree/`, `eventfull_timeline/src/inspector/type_section/`.
     Tested: `eventfull_view/tests/it/known_types.rs`, `eventfull_timeline/tests/ui/inspector.rs`.
+- 🚧 **TL-360 lanes-in-a-browser**
+  - `eventfull_gpu` builds for wasm32; `webgl` puts WebGL2 beside WebGPU in one bundle, picked at start by `ve_gpu::web`.
+  - Where: `eventfull_gpu/Cargo.toml`; `wasm = true` in `spirit_level.toml`, so `spl check` builds it.
+  - Open: a picture test of the lanes in a browser under each backend.
 - ✅ **TL-344 made-from**
   - How a track came to be, for the inspector (TL-328): the producers and tracks before and after it as a chain, its
     producer's settings by name, text and unit from the type the run saves (CORE-216), version and commit, what it read,
