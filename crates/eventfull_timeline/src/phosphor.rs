@@ -14,6 +14,8 @@ pub struct BeamFrame<'a> {
     pub colour: Color32,
     /// The colour where it is brightest.
     pub hot: Color32,
+    /// How bright to show it: 1 as the beam's own exposure says, more for a brighter phosphor.
+    pub exposure: f32,
 }
 
 /// Draws beams: a provider keeps the light of each between frames and adds only the segments that are new.

@@ -13,7 +13,7 @@ use eventfull_time::Tick;
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::xy::{XyLayer, XyView};
 use eventfull_view::ViewContext;
-use eventfull_view::xy::{XyLook, XyPath, XyStyle, XyTransform, YAxis};
+use eventfull_view::xy::{XyLook, XyPath, XyStyle, XyTransform, XyTube, YAxis};
 use exact_units::Nanos;
 
 use crate::gpu_harness;
@@ -43,14 +43,19 @@ fn path(samples: impl IntoIterator<Item = (i64, f64, f64)>) -> XyPath {
 }
 
 /// `path` as phosphor, a world unit a point about the middle, at `ppp` pixels a point.
-fn harness(path: XyPath, (mode, ppp): (Mode, f32), persistence: Option<Nanos<u64>>) -> Harness<'static, State> {
+fn harness(path: XyPath, on: (Mode, f32), persistence: Option<Nanos<u64>>) -> Harness<'static, State> {
+    harness_of(path, on, XyLook { style: XyStyle::Phosphor, persistence, ..XyLook::default() })
+}
+
+/// `path` as `look` draws it.
+fn harness_of(path: XyPath, (mode, ppp): (Mode, f32), look: XyLook) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let ctx = ViewContext::new(clock.key());
     let mut xy = XyView::new(&ctx, &clock);
     xy.set_y_axis(YAxis::Down);
     xy.set_path(Some(XyLayer { name: "run".to_owned(), path: Arc::new(path) }));
     xy.set_transform(XyTransform::new([0.0, 0.0], 1.0, YAxis::Down).expect("finite"));
-    xy.set_look(XyLook { style: XyStyle::Phosphor, persistence });
+    xy.set_look(look);
     let (builder, render_state) = gpu_harness();
     let state = State { xy, theme: Theme::of(mode), ctx, lanes: Rc::default() };
     let mut h = builder.with_size(vec2(SIZE[0], SIZE[1])).with_pixels_per_point(ppp).build_ui_state(
@@ -199,7 +204,9 @@ fn the_light_goes_with_the_phosphor_look() {
     h.state_mut().xy.set_look(XyLook::default());
     h.run_steps(3);
     // lanes learn of a pass when they draw: the next beam shown is the only one left
-    h.state_mut().xy.set_look(XyLook { style: XyStyle::Phosphor, persistence: None });
+    h.state_mut()
+        .xy
+        .set_look(XyLook { style: XyStyle::Phosphor, persistence: None, ..XyLook::default() });
     h.run_steps(3);
     assert_eq!(kept(&h), 1);
 }
@@ -227,4 +234,34 @@ fn the_ripple_glows_where_the_beam_turns_on_dark() {
 #[test]
 fn the_ripple_glows_where_the_beam_turns_on_light() {
     ripple_picture(Mode::Light, "xy_phosphor_ripple_light");
+}
+
+/// P7's light is blue where the beam has just been and yellow-green behind it, the same on both themes (TL-355).
+#[test]
+fn a_p7_trace_turns_from_blue_to_yellow_green_as_it_ages() {
+    let p = || path((-150..=150).map(|k| ((i64::from(k) + 150) * 1000, f64::from(k), 40.0)));
+    let look = XyLook {
+        persistence: Some(Nanos::new(200_000)),
+        ..XyLook::default().with_tube(XyTube::P7)
+    };
+    let mut pixels = Vec::new();
+    for mode in [Mode::Dark, Mode::Light] {
+        let mut h = harness_of(p(), (mode, 1.0), look);
+        let img = image(&mut h);
+        let screen = Theme::of(Mode::Dark);
+        // how much more blue than green the light is, just behind the beam and half way back
+        let blue = |x: f32| {
+            let c = img[((x + SIZE[0] / 2.0) as usize, (40.0 + SIZE[1] / 2.0) as usize)];
+            assert!(light(&img, &screen, (x, 40.0)) > 30, "{c:?} still shows at {x} ({mode:?})");
+            i32::from(c.b()) - i32::from(c.g())
+        };
+        let (new, old) = (blue(146.0), blue(20.0));
+        assert!(old < -20, "yellow-green: {old} ({mode:?})");
+        assert!(new > old + 40, "bluer by the beam: {new} over {old} ({mode:?})");
+        assert_eq!(light(&img, &screen, (0.0, -60.0)), 0, "a dark screen ({mode:?})");
+        pixels.push(img.pixels);
+    }
+    let differ = pixels[0].iter().zip(&pixels[1]).filter(|(a, b)| a != b).count();
+    // the buttons and menus follow the theme, along the top
+    assert!(differ < 40 * SIZE[0] as usize, "{differ} pixels differ between the themes");
 }
