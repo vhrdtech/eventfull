@@ -42,7 +42,6 @@ ww_quantity = { workspace = true }
 ww_numeric = { workspace = true }
 # the definitions a program embeds, for the types a file only names (TL-358)
 ww_snapshots = { workspace = true }
-anyhow = { workspace = true }
 # the play clock, in a browser too (transport.rs)
 web-time = { workspace = true }
 

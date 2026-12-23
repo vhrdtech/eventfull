@@ -1,6 +1,8 @@
 //! A stored type read by a definition at hand, where the bundle it names is not: the rule of
 //! [reads_wire](eventfull_core::reads_wire) over API bundles, and the fields such a file may not hold.
 
+use std::error::Error;
+
 use eventfull_core::reads_wire;
 use shrink_wrap::UNib32;
 use ww_self::{ApiBundleOwned, FieldOwned, TypeLocationOwned, TypeOwned};
@@ -29,6 +31,20 @@ pub fn find_stored(bundle: &ApiBundleOwned, krate: &FullVersionOwned, path: &str
     });
     let (_, index) = named.next()?;
     named.next().is_none().then_some(index)
+}
+
+/// Instantiates every use of a generic type in `bundle`, from a file or a device, so its values decode.
+///
+/// A bundle that holds instances already is taken too: a device's client instantiates the API it is given, and a program
+/// may store it so. The whole bundle is checked before and after, also what each instance says it is made of.
+///
+/// # Errors
+///
+/// The bundle breaks a rule of [validate](ww_self::generics::validate), or its instances are too many.
+pub fn instantiate(bundle: &mut ApiBundleOwned) -> Result<(), Box<dyn Error + Send + Sync>> {
+    ww_self::generics::validate(bundle)?;
+    ww_self::generics::instantiate(bundle)?;
+    Ok(ww_self::generics::validate(bundle)?)
 }
 
 /// The definition of `ty` in `known`, a bundle of the crate defining it but not the one `ty` names: its index in

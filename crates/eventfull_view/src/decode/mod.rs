@@ -461,8 +461,8 @@ impl Decoders {
     }
 
     /// The API bundle `bytes` decoded, for [Self::for_track_in]: a run's own bundle, decoded once and kept by the
-    /// caller for the tracks that name it. Every use of a generic type in it is instantiated
-    /// (`ww_self::generics::prepare`), so a field of a generic type (`Fixed<Ratio, Milli, u16>`) decodes.
+    /// caller for the tracks that name it. Every use of a generic type in it is instantiated, by the program that wrote
+    /// it or here, so a field of a generic type (`Fixed<Ratio, Milli, u16>`) decodes.
     pub fn decode_bundle(bytes: &[u8]) -> Result<ApiBundleOwned, DecodeError> {
         Self::decode_with(bytes, &KnownTypes::default())
     }
@@ -470,7 +470,7 @@ impl Decoders {
     /// [Self::decode_bundle], the types the bundle leaves out taken from `known`.
     fn decode_with(bytes: &[u8], known: &KnownTypes) -> Result<ApiBundleOwned, DecodeError> {
         let bundle = ww_self::snapshot::decode(bytes).map_err(|e| DecodeError::Bundle(e.into()))?;
-        known_types::ready(bundle, known).map_err(|e| DecodeError::Bundle(e.into()))
+        known_types::ready(bundle, known).map_err(DecodeError::Bundle)
     }
 
     /// The decoder of a track whose items are `items` (its [TrackDefOwned::items](ww_tape::TrackDefOwned::items)),

@@ -63,6 +63,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- An API bundle stored with its generic types already instantiated decodes, instead of showing bytes (TL-90).
+- An item that is a quantity itself keeps its scale and unit in table cells: 100 mA reads 0.1 A (TL-160).
 - A result stays current when a later recording brings a clock of its own to the track it read (CORE-104).
 - Timelines in windows with their own egui contexts no longer take the lead from each other every frame (TL-362).
 

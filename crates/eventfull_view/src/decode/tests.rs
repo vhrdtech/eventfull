@@ -552,11 +552,12 @@ fn quantity_bundle() -> Vec<u8> {
     std::fs::write(dir.path().join("Cargo.lock"), locked).expect("writes the lock");
     std::fs::create_dir(dir.path().join("src")).expect("makes src");
     let source = "use ww_api::prelude::*;\nuse exact_units::Fixed;\nuse exact_units::prefix::One;\n\
-        use exact_units::prefix::Milli;\nuse exact_units::units::{Acceleration, Gram, Meter};\n\
+        use exact_units::prefix::Milli;\nuse exact_units::units::{Acceleration, Ampere, Gram, Meter};\n\
         #[derive_shrink_wrap(owned)]\npub struct Weighing { pub mass: Fixed<Gram, One, f32>, pub push: Fixed<Acceleration, One, f32>, pub ok: bool }\n\
         #[derive_shrink_wrap(owned)]\npub struct ComOffset { pub x: Fixed<Meter, One, f64>, pub y: Fixed<Meter, One, f64>, pub z: Fixed<Meter, One, f64> }\n\
         #[derive_shrink_wrap(owned)]\npub struct Single { pub y: Fixed<Meter, One, f32> }\n\
-        #[derive_shrink_wrap(owned)]\npub struct Stepped { pub zero: Fixed<Meter, Milli, i32>, pub whole: Fixed<Meter, Milli, i32>, pub long: Fixed<Meter, Milli, i32> }\n";
+        #[derive_shrink_wrap(owned)]\npub struct Stepped { pub zero: Fixed<Meter, Milli, i32>, pub whole: Fixed<Meter, Milli, i32>, pub long: Fixed<Meter, Milli, i32> }\n\
+        #[derive_shrink_wrap(owned)]\npub struct Supply { pub current: Fixed<Ampere, Milli, u16> }\n";
     std::fs::write(dir.path().join("src/lib.rs"), source).expect("writes the source");
     let (_, walked) = wire_weaver_core::load_crate_with_notes(dir.path()).expect("walks the crate");
     ww_self::snapshot::encode(&walked.definitions).expect("encodes")
@@ -622,6 +623,43 @@ fn fields_write_quantities_with_their_unit() {
     decoder.packet(&payload, 0, &mut p);
     let fields: Vec<(String, String, String)> = p.fields().map(|f| (f.name.to_owned(), f.value.to_owned(), f.unit.to_owned())).collect();
     assert_eq!(fields.first(), Some(&("mass".to_owned(), "12.53".to_owned(), "mg".to_owned())), "{fields:?}");
+}
+
+/// `bundle` as a device's client holds it and a program stores it: its generic types instantiated.
+fn prepared(bundle: &[u8]) -> ApiBundleOwned {
+    let mut bundle = ww_self::snapshot::decode(bundle).expect("a bundle");
+    ww_self::generics::prepare(&mut bundle).expect("its generic types resolve");
+    bundle
+}
+
+#[test]
+fn a_bundle_stored_with_its_generic_types_instantiated_decodes() {
+    let bytes = quantity_bundle();
+    let payload = weighing(&bytes, ("0.01253 g", "9.80665 m/s\u{b2}"));
+    let stored = prepared(&bytes).to_ww_bytes_owned().expect("encodes");
+    assert_ne!(stored, bytes, "it holds the instances");
+    let got = labels(&quantity_decoder(&stored, "Weighing"), &payload);
+    assert_eq!(got, labels(&quantity_decoder(&bytes, "Weighing"), &payload));
+    assert_eq!(got.first().map(String::as_str), Some("Weighing mass=12.5 mg push=9.81 m/s\u{b2} ok=true"));
+}
+
+/// What an instance says it is made of is checked as every use of a type.
+#[test]
+fn a_bundle_with_a_wrong_instance_is_refused() {
+    use ww_self::{InstanceOfOwned, TypeLocationOwned, TypeOwned};
+    let good = prepared(&quantity_bundle());
+    let broken = |change: &dyn Fn(&mut InstanceOfOwned)| {
+        let mut bundle = good.clone();
+        let made = bundle.types.iter_mut().find_map(|kept| match kept {
+            TypeLocationOwned::InLine { ty: TypeOwned::Struct(def), .. } => def.instance_of.as_mut(),
+            _ => None,
+        });
+        change(made.expect("an instance"));
+        Decoders::decode_bundle(&bundle.to_ww_bytes_owned().expect("encodes"))
+    };
+    assert!(broken(&|_| {}).is_ok());
+    assert!(matches!(broken(&|made| made.type_idx = shrink_wrap::UNib32(9999)), Err(DecodeError::Bundle(_))));
+    assert!(matches!(broken(&|made| made.args.clear()), Err(DecodeError::Bundle(_))));
 }
 
 /// The decoder of the type `name` of [quantity_bundle].
@@ -704,6 +742,26 @@ fn cells(d: &TrackDecoder, payload: &[u8]) -> Vec<(String, String, String)> {
             (c.name.to_owned(), v, c.unit.to_owned())
         })
         .collect()
+}
+
+/// An item that is a quantity itself, as a stream of currents sends, keeps its unit.
+#[test]
+fn a_bare_quantity_is_a_cell_in_its_unit() {
+    let bundle = Decoders::decode_bundle(&quantity_bundle()).expect("the crate's bundle");
+    let own = bundle.ext_crates.first().expect("the crate's own version");
+    let supply = ww_self::inline::find_type(&bundle, own, "Supply").expect("defines Supply");
+    let Ok((ww_self::TypeOwned::Struct(supply), _)) = bundle.get_ty(supply) else {
+        panic!("a struct")
+    };
+    let ww_self::FieldsOwned::Named(defs) = &supply.fields else {
+        panic!("named fields")
+    };
+    let current = defs.first().expect("one field").ty.clone();
+    let payload = ww_quantity::parse_quantity("100 mA", None).expect("a quantity").to_value(&current, &bundle);
+    let payload = payload.expect("fits").ser_shrink_wrap_dyn(&current, &bundle).expect("encodes");
+    let fields = fields::Fields::new(Arc::new(bundle), current, "Fixed", None);
+    let d = TrackDecoder::of(Chosen::Fields(Arc::new(fields)));
+    assert_eq!(cells(&d, &payload), [("value".to_owned(), "number 0.1".to_owned(), "A".to_owned())]);
 }
 
 /// The fields fallback gives each top-level field as a cell of its kind; a decoder without cells, its longest label.
