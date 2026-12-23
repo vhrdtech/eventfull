@@ -289,7 +289,10 @@ impl Catalogue {
                 facts.insert(lane, f);
             }
         }
-        for run in snap.runs.keys() {
+        for (run, written) in &snap.runs {
+            if written.kept_back {
+                continue;
+            }
             let Some(d) = self.runs.get(run) else { continue };
             for def in d.tracks.values() {
                 let id = track_def_id(def);

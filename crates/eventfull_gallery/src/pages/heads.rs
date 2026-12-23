@@ -129,6 +129,7 @@ fn paint(
         HeadChip {
             name: "current",
             value: "6.2",
+            keeps_room: true,
             colour: c.hue(0),
             active: true,
             drawn: true,
@@ -136,6 +137,7 @@ fn paint(
         HeadChip {
             name: "limit",
             value: "8.0",
+            keeps_room: true,
             colour: c.hue(3),
             active: false,
             drawn: true,

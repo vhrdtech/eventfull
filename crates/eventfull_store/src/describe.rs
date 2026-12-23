@@ -424,6 +424,17 @@ impl DescribeState {
         Ok(())
     }
 
+    /// Add those of `notes` the run has not; whether there was one.
+    pub(crate) fn add_notes(&mut self, notes: &[StoreNote]) -> bool {
+        let had = self.notes.len();
+        for note in notes {
+            if !self.notes.contains(note) {
+                self.push_note(*note);
+            }
+        }
+        self.notes.len() > had
+    }
+
     fn push_note(&mut self, note: StoreNote) {
         self.notes.push(note);
         self.added.push(Added::Note(self.notes.len() - 1));

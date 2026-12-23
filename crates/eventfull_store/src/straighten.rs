@@ -126,6 +126,9 @@ impl Store {
             return Ok(None);
         }
         let end = end_of(&self.inner, &checked)?;
+        // the copy read what its run read, not what the inputs hold now
+        let is_read = |n: &&StoreNote| matches!(n, StoreNote::ReadUpTo { .. });
+        let read: Vec<StoreNote> = described.notes.iter().filter(is_read).copied().collect();
         // origin tracks take numbers past every number of the run, series tracks' too
         let numbers = std::iter::once(&index.reader.events).chain(index.reader.streams.values());
         let past = numbers.filter_map(|c| c.described().tracks.keys().max().copied()).max().unwrap_or(0);
@@ -206,7 +209,7 @@ impl Store {
         let removed = scratch.as_deref().map_or(Ok(()), remove_scratch);
         match copied {
             Ok(()) => {
-                w.end_as(end.ending())?;
+                w.end_noting(end.ending(), &read)?;
                 removed?;
                 Ok(Some(Straightened {
                     run: id,

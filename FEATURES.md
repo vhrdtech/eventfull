@@ -434,9 +434,14 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-104 run-facts**
   - What is said about a run after its record goes as `Entry` records (CORE-117) on its `FACTS_TRACK`.
   - Where: `eventfull_core/src/entry.rs`; `eventfull_store/src/project/mod.rs`, `write.rs`.
-  - A result that read all of its input is stale once the input is written on after the result ended (`Stale::Grew`):
-    never while the result is still written, nor for a range nothing was recorded in yet. Runs of one project are
-    ordered by its entries, others by this process (`store.rs` `Inner::read_whole`, `Session`).
+  - A result that read all of its input is stale once the input keeps more items than when the result closed
+    (`Stale::Grew`): never while the result is still written, nor because the input is still open or closes later.
+  - A run being written shows itself, put or not, so a result over it is not `Stale::NoPointer`.
+  - The result's close notes the count per input track (`StoreNote::ReadUpTo`; `store.rs` `StoreWriter::end_as`,
+    `lineage.rs` `reads_now`). A run without the note (an older file, a recovered run) is judged by the order of the
+    closes: in one project by its entries, else by this process (`store.rs` `Inner::read_whole`, `Session`).
+  - Limit: items sealed between a producer's last read and its close count as read.
+  - Tested: `tests/it/stale_reads.rs`, `timeline.rs`, `unsaved.rs`.
   - Open: `InputRead::last_close` is never written, so runs of two projects do not compare across opens.
 - ✅ **CORE-105 no-finished-state**
   - A run is only closed (`RunWriter::close(CloseAs)`), never finished; `Store::reopen` and `reopen_in` write on.
@@ -468,6 +473,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/read/mod.rs` (`is_lone`).
   - Tested: `tests/it/lone.rs`.
 - ✅ **CORE-111 track-catalogue**
+  - A run being written shows its tracks without a put; one begun with `RunOptions::kept_back` shows none until a put.
   - `Catalogue` gives `TrackFacts` per track a view shows (label, path, dimensions, clock, kind, relations, hints), from
     the newest defining layer.
   - Where: `eventfull_store/src/catalogue.rs`.
@@ -1511,7 +1517,8 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-337 one-word-per-absence**
   - `absence::Absence` names each reason a lane shows no data, one word a case: "not recording", "no events", "no data
     yet", and a hole's: "missing", "incomplete", "damaged", "pruned", "gap", "dropped". Marks, heads and lanes take it from there.
-  - An events track armed without an event says "no events" in its head, with a cursor and without. Inside a
+  - An events track armed without an event says "no events" in its head, with a cursor and without. One that holds
+    events says nothing at a cursor between them; its chip keeps the value's room (`HeadChip::keeps_room`). Inside a
     not-recording band the band alone says it: no value labels, no dash, nothing in an events head.
   - The cursor's values are left out in rows thinner than a text; a band's name and an event's label never overlap.
   - Where: `eventfull_view/src/absence.rs`; `eventfull_timeline/src/unrecorded.rs` (`names`), `surface.rs` (`Beside`),
@@ -2313,6 +2320,7 @@ checked against the code on 3 Dec 2026.
   - `GpuLanes` adds the segments into a half float texture and shows it through a tone curve in `Colors::beam` and
     `beam_hot`, green. A still view draws no segment, a live one its new ones; a new epoch, view or cursor going back
     draws them all. Without a wgpu renderer the switch is disabled and says why.
+  - The switch, its persistence and Fit are one segmented control (`xy.rs` `controls`): on is neutral, not blue.
   - `phosphor::BeamProvider` takes any `Beam`: series lanes can use it (TL-37). Ghosts and the selection stay lines.
   - Where: `eventfull_view/src/xy/beam/`, `xy/look.rs`; `eventfull_timeline/src/phosphor.rs`, `xy.rs`;
     `eventfull_gpu/src/beams/`; bench `xy-view`, light lines.
