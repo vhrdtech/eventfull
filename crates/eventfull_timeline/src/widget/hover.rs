@@ -106,6 +106,11 @@ impl Input {
             key: i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
         })
     }
+
+    /// Whether a person put the card away: a press, the wheel, or a key in a frame whose view `moved`.
+    fn puts_away(&self, moved: bool) -> bool {
+        self.pressed || self.wheeled || (moved && self.key)
+    }
 }
 
 /// What the card is about: its size is kept only while this stays the same.
@@ -192,8 +197,7 @@ impl HoverPopup {
         let motion = &scene.theme.motion;
         let moved = self.stand.replace(scene.stand).is_some_and(|s| s != scene.stand);
         // before the hover: a widget pressed takes it from the timeline
-        let moves = input.wheeled || scene.gliding || (moved && input.key);
-        if input.pressed || moves || egui::Popup::is_any_open(ctx) {
+        if input.puts_away(moved) || scene.gliding || egui::Popup::is_any_open(ctx) {
             self.close();
             self.away = input.now;
             if input.pointer.is_some() {
@@ -275,10 +279,10 @@ impl HoverPopup {
     fn take(&mut self, under: Under<'_, '_>, pointer: Pos2) -> bool {
         let subject = under.subject();
         let follows = matches!(under, Under::Values(..));
-        if let Some(subject) = subject {
-            if self.take_subject(subject) || follows {
-                self.at = pointer;
-            }
+        if let Some(subject) = subject
+            && (self.take_subject(subject) || follows)
+        {
+            self.at = pointer;
         }
         match under {
             Under::Nothing => return false,

@@ -143,16 +143,15 @@ pub fn place(ask: &CardAsk) -> CardPlace {
     let (a, b) = match near {
         Near::Lane(lane) => {
             let (_, lane) = Extent::of(lane, o);
-            match lanes.beside((lane.from - CARD_GAP_PX, lane.to + CARD_GAP_PX), across) {
-                Some(held) => (time.beside_column(at, CARD_COLUMN_GAP_PX, along), held),
-                None => {
-                    let far = if pointed - lanes.from < lanes.to - pointed {
-                        lanes.to - across
-                    } else {
-                        lanes.from
-                    };
-                    (time.beside_column(at, CARD_IN_LANE_GAP_PX, along), lanes.hold(far, across))
-                }
+            if let Some(held) = lanes.beside((lane.from - CARD_GAP_PX, lane.to + CARD_GAP_PX), across) {
+                (time.beside_column(at, CARD_COLUMN_GAP_PX, along), held)
+            } else {
+                let far = if pointed - lanes.from < lanes.to - pointed {
+                    lanes.to - across
+                } else {
+                    lanes.from
+                };
+                (time.beside_column(at, CARD_IN_LANE_GAP_PX, along), lanes.hold(far, across))
             }
         }
         Near::Head(head) => {
