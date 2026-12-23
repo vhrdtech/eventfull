@@ -116,6 +116,24 @@ fn a_whole_count_is_kept_while_another_section_is_open() {
     assert!(has(&h, "Items along time"), "nothing is counted again");
 }
 
+/// The Type section says beside each field what it holds in this track, from the one count Contents draws too.
+#[test]
+fn the_type_section_shows_each_fields_values() {
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let track = *sample.more.last().expect("a track added");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    inspect(&mut h, track, Section::Type);
+    step_until(&mut h, "the whole track counted", |h| h.state().timeline.as_ref().is_some_and(|t| t.settled()));
+    h.run_steps(3);
+    for text in ["in this track", "centroid: least", "cut: "] {
+        assert!(has(&h, text), "{text:?} stands in the window");
+    }
+    h.state_mut().timeline.as_mut().expect("timeline").inspect(LaneTrack::of(track), Section::Contents);
+    h.step();
+    assert!(has(&h, "Items along time"), "nothing is counted again");
+}
+
 /// The page of the last track of each of `of`, in `theme`.
 fn pictures(theme: egui::Theme, name: &str) {
     let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);

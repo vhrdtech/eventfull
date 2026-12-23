@@ -10,7 +10,9 @@ use eventfull_samples::frames;
 use eventfull_spread::{Job, Report, State, Target};
 use eventfull_store::{CloseAs, MemoryBound, RunOptions, SeriesChain, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
-use eventfull_view::inspect::contents::{BarsScale, EventsFigure, FieldShown, Figure, Figures, GridFigure, SeriesFigure, Step, Subject};
+use eventfull_view::inspect::contents::{
+    BarsScale, EventsFigure, FieldRow, FieldShown, Figure, Figures, GridFigure, SeriesFigure, Step, Subject,
+};
 use exact_units::{Fixed, Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
 use ww_self::signature::no_resolve;
@@ -134,7 +136,7 @@ fn bursts(store: &Store, items: &[(i64, i64, f32)]) -> (RunId, TrackId) {
 }
 
 fn said(figure: &EventsFigure, name: &str) -> String {
-    let row = figure.rows.iter().find(|r| r.name == name).expect("a row");
+    let row = figure.times.iter().chain(&figure.fields).find(|r| r.name == name).expect("a row");
     match &row.shown {
         FieldShown::Said(text) => text.clone(),
         FieldShown::Spread { texts, unit, .. } => format!("{} {unit}", texts.join(" ")),
@@ -153,8 +155,11 @@ fn a_types_fields_name_themselves_with_their_units() {
     let of = bursts(&store, &items);
     let figures = laid_out(&store, of);
     let figure = events(&figures);
-    let names: Vec<&str> = figure.rows.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["length", "quiet between", "peak", "rise", "energy", "centroid", "ratio", "cut"]);
+    let names = |rows: &[FieldRow]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&figure.times), ["length", "quiet between"]);
+    assert_eq!(names(&figure.fields), ["peak", "rise", "energy", "centroid", "ratio", "cut"]);
+    assert_eq!(figure.field("cut").map(|r| r.name.as_str()), Some("cut"));
+    assert_eq!(figure.field("length"), None, "the time of the items is no field of them");
     assert_eq!(said(figure, "length"), "2.00 4.00 9.00 9.00 ms");
     // two lie below or at the middle one, and a plain number keeps its own decimals
     assert_eq!(said(figure, "peak"), "0.00100 0.0100 1.00 1.00 ");
@@ -186,7 +191,7 @@ fn a_field_that_not_every_item_holds_says_how_many_do() {
     w.close(CloseAs::Closed).expect("closed");
     let figures = laid_out(&store, (input.id, input.track));
     let figure = events(&figures);
-    let row = figure.rows.iter().find(|r| r.name == "id.Standard").expect("a variant's number");
+    let row = figure.field("id.Standard").expect("a variant's number");
     assert!(
         row.held_by.as_deref().is_some_and(|t| t.starts_with("in ") && t.ends_with(" items")),
         "{:?}",
