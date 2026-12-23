@@ -1,0 +1,81 @@
+// eventfull_filter 0.131.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: 073d7e5f2a9de4841fc9ac5f67aa31aaa33eca23372e4a8a2d4ab085c6b2b538
+(magic: 2837124336, ww_self_version: (major: 0, minor: 17, patch: 0), root: (docs: [
+    "The filter producer: the items of an events track whose field passes a filter, copied into an events track of a",
+    "run of its own (AX-33).",
+    "",
+    "Any events track whose items have a numeric field is an input: decoded protocol frames (`frame.id.Standard` of a",
+    "CAN frame), bursts (`peak`), log lines.",
+    "",
+    "- [SettingsOwned]: the [FilterOwned] on a numeric field of the items, an optional span of the input, the result\'s",
+    "  instance. A rerun with other settings is a new run.",
+    "- [Producer]: reads the input\'s sealed items through the reader its caller refreshes, live or after the recording,",
+    "  and writes those that pass through the store.",
+    "",
+    "An item passes when its field holds a number in the filter\'s range. An item of an enum variant the path does not",
+    "name holds no such field and does not pass; one whose payload does not decode is counted ([Producer::unread]). The",
+    "result\'s items keep the input\'s start, end, flags and payload, so its track has the input\'s item type and kind.",
+], crate_idx: 0, trait_name: "eventfull_filter", items: [], compact_id: None, meta: None), types: [
+    SkippedFullVersion(crate_idx: 1, type_name: "Filter", signature: [
+        105,
+        247,
+        224,
+        10,
+        226,
+        165,
+        27,
+        185,
+        214,
+        63,
+        105,
+        97,
+        241,
+        239,
+        240,
+        180,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The settings of one filter result: a rerun with other settings is another run.",
+    ], ident: "Settings", generics: [], fields: Named([
+        (ident: Some("filter"), default: None, since: None, ty: OutOfLine(type_idx: 0), docs: [
+            "The items whose field passes are kept.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("span"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 2)), docs: [
+            "The stretch of the input read, on its clock: items starting outside it are not kept. None: the whole input.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("instance"), default: Some(Bool(false)), since: None, ty: NumericAny(Base(U32)), docs: [
+            "Which of several filter results of one input this is: 0 the first, any other number an events track of its own",
+            "beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("label"), default: Some(Bool(false)), since: None, ty: Option(some_ty: String), docs: [
+            "The result track\'s label, its lane\'s title: \"IDs 0x100-0x10F\". None: the input\'s label and \"filtered\".",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 2, type_name: "TickSpan", signature: [
+        195,
+        70,
+        21,
+        105,
+        205,
+        14,
+        81,
+        71,
+        44,
+        237,
+        164,
+        61,
+        15,
+        210,
+        65,
+        231,
+    ]),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_filter", version: (major: 0, minor: 131, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_field", version: (major: 0, minor: 131, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_time", version: (major: 0, minor: 131, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+    Some((line: 1, revision: 0)),
+    Some((line: 1, revision: 1)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)
