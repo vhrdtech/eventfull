@@ -139,6 +139,11 @@ impl InfoReader {
         })
     }
 
+    /// Drops the time of the last ask: the reader is drawn in another egui context, whose time starts elsewhere.
+    pub(crate) fn moved(&mut self) {
+        self.asked = self.asked.map(|(at, _)| (at, f64::NEG_INFINITY));
+    }
+
     /// Whether a read is on its way.
     pub(crate) fn is_reading(&self) -> bool {
         self.reader.is_reading()

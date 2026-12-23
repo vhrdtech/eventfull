@@ -1,9 +1,8 @@
 //! A lane's menu as one panel (TL-317): what it holds on each kind of lane in a window 700 points high, and a host's
 //! entries as the control each asks for.
 
-use std::cell::RefCell;
 use std::num::NonZeroU64;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use egui::accesskit::Toggled;
 use egui::{Key, Modifiers};
@@ -187,16 +186,16 @@ fn a_computed_lane_s_settings_stay_open() {
     let (sample, mic) = every_kind("mic0");
     let mut h = harness_of(state_of(sample));
     settle(&mut h, 8);
-    let overlap = Rc::new(RefCell::new("50 %".to_owned()));
-    let held = Rc::clone(&overlap);
+    let overlap = Arc::new(Mutex::new("50 %".to_owned()));
+    let held = Arc::clone(&overlap);
     let t = h.state_mut().timeline.as_mut().expect("timeline");
-    t.set_lane_actions(Some(Box::new(move |_| computed("2048", &held.borrow()))));
+    t.set_lane_actions(Some(Box::new(move |_| computed("2048", &held.lock().expect("not poisoned")))));
     open_menu(&mut h, mic);
     let on = |h: &Harness<'_, State>, label: &str| h.get_by_label(label).accesskit_node().toggled() == Some(Toggled::True);
     assert!(on(&h, "50 %") && !on(&h, "75 %"), "the value that holds");
     click(&mut h, "75 %");
     assert_eq!(chosen(&h), ["75 %"]);
-    "75 %".clone_into(&mut overlap.borrow_mut());
+    "75 %".clone_into(&mut overlap.lock().expect("not poisoned"));
     h.run_steps(2);
     assert!(on(&h, "75 %") && !on(&h, "50 %"), "the menu follows the host");
     h.get_by_role_and_label(egui::accesskit::Role::Slider, "FFT size").focus();

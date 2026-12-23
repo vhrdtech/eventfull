@@ -2,8 +2,8 @@
 //! lanes, with what a track lane has: its place, its size dragged on its edge, the card under the pointer, the click's
 //! selection, the wheel.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Ui, pos2, vec2};
 use egui_kittest::Harness;
@@ -30,7 +30,7 @@ struct Stretch {
     /// It is one of time's strips: the plain wheel over it zooms while it is pinned (IX-26).
     strip: bool,
     /// Frames it painted.
-    painted: Rc<Cell<u32>>,
+    painted: Arc<AtomicU32>,
 }
 
 impl Stretch {
@@ -61,7 +61,7 @@ impl LaneView for Stretch {
     }
 
     fn paint(&mut self, ui: &mut Ui, cx: &ViewCx<'_>, view: &mut ViewState) {
-        self.painted.set(self.painted.get() + 1);
+        self.painted.fetch_add(1, Ordering::Relaxed);
         let along = |t: i64| cx.axis.offset_of(view.clock(), Tick(t)).and_then(|s| cx.axis.along_at(s)).map(|x| x as f32);
         if let (Some(a), Some(b)) = (along(STRETCH.0), along(STRETCH.1)) {
             let r = match cx.orientation {
@@ -88,7 +88,7 @@ fn timeline<'h>(h: &'h Harness<'_, State>) -> &'h Timeline {
 }
 
 /// The harness with the test view registered, placed as `place` says, time running `o`; its paint count.
-fn with_view(seed: u64, o: Orientation, place: impl FnOnce([TrackId; 2]) -> ViewPlace) -> (Harness<'static, State>, Rc<Cell<u32>>) {
+fn with_view(seed: u64, o: Orientation, place: impl FnOnce([TrackId; 2]) -> ViewPlace) -> (Harness<'static, State>, Arc<AtomicU32>) {
     with_view_in(harness(seed), o, place, false)
 }
 
@@ -98,17 +98,17 @@ fn with_view_in(
     o: Orientation,
     place: impl FnOnce([TrackId; 2]) -> ViewPlace,
     strip: bool,
-) -> (Harness<'static, State>, Rc<Cell<u32>>) {
+) -> (Harness<'static, State>, Arc<AtomicU32>) {
     h.state_mut().layout.arrangement.orientation = o;
     settle(&mut h, 8);
     let t = &h.state().sample.tracks;
     let sources = [t[0], t[1]];
-    let painted = Rc::new(Cell::new(0));
+    let painted = Arc::new(AtomicU32::new(0));
     let view = Stretch {
         sources: sources.map(LaneTrack::of),
         place: place(sources),
         strip,
-        painted: Rc::clone(&painted),
+        painted: Arc::clone(&painted),
     };
     h.state_mut().timeline.as_mut().expect("timeline").set_view(ID, Some(Box::new(view)));
     settle(&mut h, 8);
@@ -137,7 +137,7 @@ fn at(h: &Harness<'_, State>, t: i64) -> Pos2 {
 fn a_view_lane_stands_pinned_or_after_its_track() {
     for o in [Orientation::Horizontal, Orientation::Vertical] {
         let (mut h, painted) = with_view(61, o, |s| ViewPlace { pinned: true, after: Some(s[1]), clock: None });
-        assert!(painted.get() > 0, "the view painted");
+        assert!(painted.load(Ordering::Relaxed) > 0, "the view painted");
         let lanes = timeline(&h).bodies_rect().expect("track lanes on screen");
         let v = body(&h);
         match o {

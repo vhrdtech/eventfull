@@ -93,6 +93,11 @@ impl Inspector {
         }
     }
 
+    /// Lets go of what belongs to the egui context the windows were drawn in; they stay open.
+    pub(crate) fn moved(&mut self) {
+        self.windows.iter_mut().for_each(Window::moved);
+    }
+
     /// The tracks whose windows are open and the section each shows, in the order opened.
     pub(crate) fn opened(&self) -> impl Iterator<Item = (LaneTrack, Section)> + '_ {
         self.windows.iter().map(|w| (w.lane, w.on))

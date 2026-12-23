@@ -240,6 +240,14 @@ fn both(lanes: Option<Shape>, pictures: Option<Shape>) -> Option<Shape> {
     }
 }
 
+/// They go with the timeline they draw for to a window on another thread; there they serve the renderer they were made
+/// with alone, so a window with a renderer of its own takes new ones (TL-362).
+const _: () = {
+    const fn sendable<T: Send>() {}
+    sendable::<GpuLanes>();
+    sendable::<GpuPictures>();
+};
+
 #[cfg(test)]
 mod tests {
     use egui::{Rect, pos2};

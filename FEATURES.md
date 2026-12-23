@@ -3692,6 +3692,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/active.rs`, `kept.rs`, `widget/mod.rs` (`lane_scroll`, `set_lane_scroll`),
     `widget/settings.rs`; `eventfull_view/src/state/mod.rs`, `context.rs`.
   - Tested: `eventfull_gpu/tests/it/two_timelines.rs`.
+- ✅ **TL-362 window-threads**
+  - A timeline goes to a window on another thread, with an egui context of its own: `Timeline`, `XyView`,
+    `HistogramView`, `GpuLanes` and `GpuPictures` are `Send`, checked as they compile. So are the views, writers and
+    closures a host gives (`LaneView`, `CommentWriter`, `ClipWriter`, `LaneNotes`, `LaneActions`, `SelectionActions`).
+  - `Timeline::moved(ctx)`, called after the move, makes textures and glyphs again and drops times of the old clock.
+    View, selection, folds, undo, pinned cards and open windows stay; a read on its way wakes the new window.
+  - The host brings what else a context holds: fonts, input presets, and `GpuLanes` made for the new renderer.
+  - Timelines in windows of their own contexts share a `ViewContext`: the lead goes to the one with the focus and stays.
+  - Limit: `active::last_active` and the settings' tick for linked windows know the timelines of one context only.
+  - Where: `eventfull_timeline/src/widget/moved.rs`, `wake.rs`, `active.rs`.
+  - Tested: `eventfull_timeline/tests/ui/moved.rs`, `inspector/read.rs`.
 - ✅ **TL-317 lane-menu-panel**
   - A lane's menu is one panel on vhrd_egui's `ve_theme::menu` blocks, every setting in sight and a click away. It fits
     a window 700 points high for every lane kind (design: `docs/design/mockups/lane-menu`).

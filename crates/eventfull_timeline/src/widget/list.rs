@@ -53,6 +53,7 @@ use super::routes::Routes;
 use super::settings::SnapAsk;
 use super::tape::{self, TapeFinder};
 use super::unrecorded::{UnrecordedScratch, unrecorded};
+use crate::wake::Waker;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94), and what each
@@ -569,6 +570,8 @@ fn open(store: &Store, tracks: &Tracks, pinned: &BTreeSet<RunId>) -> Epoch {
 /// The layout of a timeline's draw lists, kept across frames.
 pub(crate) struct ListLayout {
     ctx: Context,
+    /// Asks the window drawn in for a repaint when the store changes.
+    waker: Waker,
     sub: Subscription,
     /// The store raised a change since [Self::follow] last looked.
     changed: Arc<AtomicBool>,
@@ -618,16 +621,19 @@ impl ListLayout {
     pub(crate) fn new(store: &Store, ctx: &Context, options: super::TimelineOptions) -> Self {
         let sub = store.subscribe();
         let changed = Arc::new(AtomicBool::new(true));
-        let (raised, woken) = (Arc::clone(&changed), ctx.clone());
+        let waker = Waker::default();
+        waker.aim(ctx);
+        let (raised, woken) = (Arc::clone(&changed), waker.clone());
         sub.on_change(move || {
             raised.store(true, Ordering::Release);
-            woken.request_repaint();
+            woken.wake();
         });
         let catalogue = Catalogue::new();
         let pinned = BTreeSet::new();
         let epoch = open(store, catalogue.tracks(), &pinned);
         Self {
             ctx: ctx.clone(),
+            waker,
             sub,
             changed,
             changes: 0,
@@ -651,6 +657,20 @@ impl ListLayout {
             lists: 0,
             started: Instant::now(),
         }
+    }
+
+    /// Lays out in `ctx` from the next frame on, its glyphs measured again; a change in the store asks it for a repaint.
+    pub(crate) fn moved(&mut self, ctx: &Context) {
+        self.drawn_in(ctx);
+        self.ctx = ctx.clone();
+        self.glyphs = Glyphs::new();
+        self.laid = None;
+        self.stale = true;
+    }
+
+    /// Says the frame drawn now is in the window of `ctx`, the one a change in the store wakes.
+    pub(crate) fn drawn_in(&self, ctx: &Context) {
+        self.waker.aim(ctx);
     }
 
     /// Keeps the layers of each project in `apart` apart from the next look on: each such project's tracks get lanes of

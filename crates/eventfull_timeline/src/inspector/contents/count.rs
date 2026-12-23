@@ -74,6 +74,11 @@ impl Count {
         self.job.is_some()
     }
 
+    /// Drops when the figures were laid out last: the window's time starts elsewhere now.
+    pub(super) fn moved(&mut self) {
+        self.laid_at = f64::NEG_INFINITY;
+    }
+
     /// Lays out a new report where there is one, at time `now`. A live track's figures hold still for `hold`: then this
     /// answers how long is left until the next may be taken.
     pub(super) fn look(&mut self, now: f64, hold: Duration) -> Option<Duration> {

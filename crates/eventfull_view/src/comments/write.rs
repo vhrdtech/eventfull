@@ -102,7 +102,7 @@ impl Written {
 }
 
 /// Takes the changes of the comments: the composer's posts, resolves, deletes, attaches and detaches, and their undo.
-pub trait CommentWriter {
+pub trait CommentWriter: Send {
     /// The actor the changes are made as.
     fn actor(&self) -> ActorId;
 

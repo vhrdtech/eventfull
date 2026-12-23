@@ -132,6 +132,14 @@ pub(super) struct HiddenLanes {
 }
 
 impl HiddenLanes {
+    /// Drops what flies in the window drawn before and lets the notice have its whole time in the new one.
+    pub(super) fn moved(&mut self) {
+        self.flights.clear();
+        if let Some(n) = &mut self.notice {
+            n.until = None;
+        }
+    }
+
     /// The hidden lanes, as last followed.
     pub(super) fn list(&self) -> &[Hidden] {
         &self.hidden

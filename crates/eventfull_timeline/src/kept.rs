@@ -74,6 +74,11 @@ impl Kept {
         self.0.lock().rasters.retain(|(t, _)| shown(*t));
     }
 
+    /// Lets go of every texture: the next frames upload them again, in the context that draws them.
+    pub(crate) fn clear(&self) {
+        self.0.lock().rasters.clear();
+    }
+
     /// Which side the cursor's values go on along `axis`, after the cursor or before it: `side` answers it from the one
     /// kept, after at first.
     pub(crate) fn cursor_after(&self, axis: Along, side: impl FnOnce(bool) -> bool) -> bool {

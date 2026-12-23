@@ -90,7 +90,7 @@ impl<F: FnMut(LaneTrack, &mut Ui)> HeadExtras for F {
 
 /// What a host says of a track's lane (TL-134); none: no note. Called while the pointer rests on the lane's name and
 /// while its info window is open.
-pub type LaneNotes = Box<dyn Fn(&TrackFacts) -> Option<LaneNote>>;
+pub type LaneNotes = Box<dyn Fn(&TrackFacts) -> Option<LaneNote> + Send>;
 
 /// What a host says of a track: what it carries, and what wrote the run its lane shows (TL-143); what it is in the
 /// host's words, with rows of its own (TL-250).
@@ -120,7 +120,7 @@ impl LaneNote {
 ///
 /// Called while the menu is open or a stale lane's light shows (TL-338), for an expected lane's track too, before
 /// it is in the store.
-pub type LaneActions = Box<dyn Fn(LaneTrack) -> Vec<LaneAction>>;
+pub type LaneActions = Box<dyn Fn(LaneTrack) -> Vec<LaneAction> + Send>;
 
 /// A host's entry in a lane's menu (TL-176): a command of the host on the lane's track, in a submenu of its own or
 /// not, or a choice that holds or not (TL-226).
@@ -293,6 +293,11 @@ pub(super) struct ViewActionChosen {
 type Gears<'a> = (&'a [(LaneId, Rect)], &'a [HeadRow]);
 
 impl Heads {
+    /// Lets go of a drag of the window the heads were drawn in.
+    pub(super) fn moved(&mut self) {
+        (self.drag, self.edge_held) = (None, None);
+    }
+
     /// The lanes whose heads show their buttons without the pointer on them: one is focused, or the menu is open.
     pub(super) fn held(&self) -> &[LaneId] {
         &self.held
