@@ -1089,7 +1089,11 @@ impl Timeline {
         let expected = &self.expected;
         let shape = |t: LaneTrack| expected.shape(&tracks, t);
         let lane_kinds = &self.shown.lane_kinds;
-        let pair = |t: LaneTrack| pair_icons_px(theme, layout.lane(t), LaneKind::shown(t, lane_kinds, pictures));
+        let words = &self.shown.words;
+        let pair = |t: LaneTrack| {
+            let kind = LaneKind::shown(t, lane_kinds, pictures);
+            pair_icons_px(theme, layout.lane(t), (kind, words.get(&t)))
+        };
         let lane = |t: LaneTrack, px: Option<u16>| {
             if layout.lane_folded(t) {
                 fold::size(layout.folded_px(), o)
@@ -1290,6 +1294,7 @@ impl Timeline {
             },
             kind: LaneKind::shown(t, &self.shown.lane_kinds, &self.pictures),
             packets: matches!(lanes.get(&t), Some(LaneBody::Packets(_))),
+            no_icon: self.shown.words.get(&t).is_some_and(|w| w.no_icon),
             colour: colours.get(&t).map(|h| h.colour),
             thick: thick(t),
             icons: icons(t),
@@ -1903,7 +1908,7 @@ impl Timeline {
             };
             let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
             let kind = LaneKind::shown(host, &self.shown.lane_kinds, &self.pictures);
-            let icons = icon_row_px(pair_icons_px(theme, layout.lane(host), kind), thick);
+            let icons = icon_row_px(pair_icons_px(theme, layout.lane(host), (kind, self.shown.words.get(&host))), thick);
             layers::plan((&self.shown.tracks, &self.colours), host, over, (icons, thick), &mut self.parts);
             let shared = self.parts.len() > 1;
             let clock = self.lanes.groups.get(s.lane_group).filter(|g| !g.main).map(|g| g.clock);
@@ -2093,9 +2098,10 @@ enum Laid {
 }
 
 /// The icon row's size a lane drawn as `def` says wants, in points (TL-186): its setting, else the theme's medium
-/// lane; none for a lane that draws no icon row over its data, one of a `kind` without icons among them.
-fn pair_icons_px(theme: &Theme, def: Option<&LaneDef>, kind: Option<LaneKind>) -> Option<f32> {
-    let def = def.filter(|d| d.form == LaneForm::IconsAndData && kind.is_some_and(LaneKind::iconable))?;
+/// lane; none for a lane that draws no icon row over its data, one of a `kind` or of `words` without icons among them.
+fn pair_icons_px(theme: &Theme, def: Option<&LaneDef>, (kind, words): (Option<LaneKind>, Option<&list::TrackWords>)) -> Option<f32> {
+    let icons = kind.is_some_and(LaneKind::iconable) && !words.is_some_and(|w| w.no_icon);
+    let def = def.filter(|d| icons && d.form == LaneForm::IconsAndData)?;
     Some(def.icons_px.map_or(theme.sizes.lane_medium_px, f32::from))
 }
 

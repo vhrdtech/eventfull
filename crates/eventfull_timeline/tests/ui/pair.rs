@@ -11,7 +11,7 @@ use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::Timeline;
 use eventfull_view::icons::LaneForm;
 
-use crate::widget::{State, bodies_of, harness, open_menu, settle, until};
+use crate::widget::{State, bodies_of, harness, open_menu, settle, until, with_gauges};
 
 /// The window the harness shows, from tick 0.
 const WINDOW_NS: f64 = 2e9;
@@ -38,6 +38,7 @@ fn draw_as(h: &mut Harness<'_, State>, track: TrackId, name: &str) {
 fn paired() -> (Harness<'static, State>, TrackId) {
     let mut h = harness(3);
     settle(&mut h, 8);
+    with_gauges(&mut h, &["motor.phase"]);
     let phase = h.state().sample.tracks[2];
     draw_as(&mut h, phase, "Both");
     assert_eq!(form(&h, phase), LaneForm::IconsAndData, "kept in the layout");

@@ -1965,6 +1965,17 @@ fn a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it() {
     assert_eq!(colour(&h, errors), Some(own));
 }
 
+/// Registers the gauge as the icon of each series of `labels`: a plain number has none of its own (TL-341).
+pub(crate) fn with_gauges(h: &mut Harness<'_, State>, labels: &[&str]) {
+    use eventfull_view::icons::{GaugeIcon, IconKey};
+    let mut decoders = eventfull_view::decode::Decoders::default();
+    for label in labels {
+        decoders.register_icons(IconKey::Label((*label).to_owned()), std::sync::Arc::new(GaugeIcon));
+    }
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
+    settle(h, 8);
+}
+
 /// A lane's menu draws a series track as icons and back (TL-162), kept in the layout: the lane then holds icons at
 /// regular times, the one nearest the cursor marked.
 #[test]
@@ -1973,6 +1984,7 @@ fn the_lane_menu_draws_a_series_as_icons_and_back() {
     use eventfull_view::icons::LaneForm;
     let mut h = harness(3);
     settle(&mut h, 8);
+    with_gauges(&mut h, &["motor.phase"]);
     let [_, errors, phase] = h.state().sample.tracks;
     let form = |h: &Harness<'_, State>| h.state().layout.lane(phase).map_or(LaneForm::Auto, |d| d.form);
     open_menu(&mut h, phase);

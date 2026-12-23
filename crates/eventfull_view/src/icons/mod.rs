@@ -339,16 +339,26 @@ impl IconRenderers {
         };
     }
 
+    /// The renderer registered for `track`: for its label, else for its type.
+    fn registered(&self, track: &IconTrack) -> Option<&Arc<dyn IconRenderer>> {
+        let typed = || track.item.as_ref().and_then(|t| self.by_type.get(t));
+        self.by_label.get(track.label.as_str()).or_else(typed)
+    }
+
+    /// Whether an icon says something of `track`'s values: a renderer is registered for it, or its default reads what
+    /// they are. A plain number has only the gauge, whose needle hardly moves over the range of the number's type, so a
+    /// lane of such icons looks empty.
+    pub fn fit(&self, track: &IconTrack) -> bool {
+        self.registered(track).is_some() || DefaultIcon::of(track) != DefaultIcon::Gauge
+    }
+
     /// The renderer of `track`: registered for its label, else for its type, else its default ([DefaultIcon::of]).
     ///
     /// # Panics
     ///
     /// Never: [DefaultIcon::index] is below the count of defaults.
     pub fn for_track(&self, track: &IconTrack) -> &Arc<dyn IconRenderer> {
-        let typed = || track.item.as_ref().and_then(|t| self.by_type.get(t));
-        self.by_label
-            .get(track.label.as_str())
-            .or_else(typed)
+        self.registered(track)
             .unwrap_or_else(|| self.defaults.get(DefaultIcon::of(track).index()).expect("a default for each DefaultIcon"))
     }
 }

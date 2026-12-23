@@ -2723,7 +2723,7 @@ checked against the code on 3 Dec 2026.
   - A renderer (`IconRenderer`) paints a value into a rect through an `IconPainter`, in the lane's colour and the
     theme's. `Decoders::register_icons` registers one by track label or item type; else `DefaultIcon` picks by what
     the track holds: a needle for an angle (the unit through exact_units, or the look's wrap), a dot in a box for x
-    and y, a pose's heading as a tick, bits as dots, a state as its colour and name, a gauge or bars otherwise.
+    and y, a pose's heading as a tick, bits as dots, a state as its colour and name. A plain number has none (TL-341).
   - Where: `eventfull_view/src/icons/` (`lane.rs` sampling, `defaults.rs`, `paint.rs`), `series/units.rs`
     (`radians_per`); `eventfull_timeline/src/icons.rs` (egui painter), `widget/list.rs`, `widget/lane_menu/look.rs`;
     gallery page "Icons along a lane".
@@ -2753,6 +2753,13 @@ checked against the code on 3 Dec 2026.
     `the_lane_menu_switches_a_pair_and_back`).
   - Both rows end where the track's run does: past a stopped run's end or a live run's edge no icon shows a value and
     no band or line is drawn (TRK-2, `tests/ui/run_end.rs`).
+- ✅ **TL-341 icons-only-where-they-fit**
+  - A series of plain numbers has no icon that says anything of it: "Icons" and "Both" are off in its menu, with the
+    reason. A layout saved with either draws the lane as lines, and its head says "no icon fits".
+  - A renderer registered for its label or type turns both on (`IconRenderers::fit`, `Decoders::icons_fit`).
+  - Where: `eventfull_view/src/icons/mod.rs`; `eventfull_timeline/src/widget/list.rs` (`icons_fit`), `applies.rs`,
+    `head.rs`, `lane_menu/mod.rs`.
+  - Tested: `eventfull_view/tests/it/icons.rs`; `eventfull_timeline/tests/ui/applies.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

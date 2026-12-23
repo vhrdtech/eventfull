@@ -394,6 +394,11 @@ impl Decoders {
         self.icons.for_track(track)
     }
 
+    /// Whether an icon says something of the values of `track` ([IconRenderers::fit]).
+    pub fn icons_fit(&self, track: &IconTrack) -> bool {
+        self.icons.fit(track)
+    }
+
     /// Draws the lane of each series track as `looks` says for its label, in place of the looks it had (TL-128). The
     /// host reads its own labels: which part names the track and which its dimensions or key.
     pub fn set_series_looks(&mut self, looks: SeriesLooks) {

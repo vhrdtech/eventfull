@@ -30,7 +30,7 @@ use ve_theme::menu::{Header, IconButton, LinkButton, NotFor, PANEL_WIDTH, footer
 use ve_theme::paint::Gradient;
 use ve_theme::props::Segmented;
 
-use super::applies::{LaneKind, Setting};
+use super::applies::{LaneKind, NO_ICON_WHY, Setting};
 use super::heads::LaneAction;
 use super::hidden::Hidden;
 use super::lane_id::LaneId;
@@ -58,6 +58,8 @@ pub(super) struct Laid {
     pub kind: Option<LaneKind>,
     /// Whether it draws packets as rows, time running down (TL-99).
     pub packets: bool,
+    /// Whether no icon says anything of its values: it has no form but its kind's.
+    pub no_icon: bool,
     /// The colour the view gave it (TL-161); None before its first layout.
     pub colour: Option<LaneColour>,
     /// Its size across in points as last drawn, its icon row's included.
@@ -287,17 +289,24 @@ impl TrackMenu<'_> {
         let Some(kind) = self.laid.kind else {
             return Some(NOT_LAID_OUT);
         };
-        let form = layout.lane(self.track).map_or(LaneForm::Auto, |d| d.form);
+        let form = self.form_drawn(layout);
         setting
             .why_never(kind)
             .or_else(|| setting.off_as_icons(form))
             .or_else(|| self.off_by_state(setting, layout))
     }
 
+    /// The form the lane draws in: the one `layout` holds, or its kind's where no icon fits its values.
+    fn form_drawn(&self, layout: &LayoutOwned) -> LaneForm {
+        let kept = layout.lane(self.track).map_or(LaneForm::Auto, |d| d.form);
+        if self.laid.no_icon { LaneForm::Auto } else { kept }
+    }
+
     /// Why the lane as laid out rules `setting` out.
     fn off_by_state(&self, setting: Setting, layout: &LayoutOwned) -> Option<&'static str> {
         let laid = &self.laid;
         match setting {
+            Setting::DrawAs | Setting::IconRows if laid.no_icon => Some(NO_ICON_WHY),
             Setting::IconRows if laid.thick.is_none() => Some(NOT_LAID_OUT),
             Setting::IconRows => laid
                 .icons

@@ -397,6 +397,8 @@ pub(crate) struct TrackWords {
     pub facts: String,
     /// Its items hold until the next: its lane draws states.
     pub states: bool,
+    /// No icon says anything of its values: its lane draws them as its kind does, whatever its form.
+    pub no_icon: bool,
 }
 
 /// The lanes of one request, laid out.
@@ -425,6 +427,8 @@ pub(crate) struct DrawList {
     pub info: Vec<super::info::TrackSheet>,
     /// What each laid out track is in words, kept until the catalogue drops it.
     pub words: BTreeMap<LaneTrack, TrackWords>,
+    /// The decoders the words were written with, whose icons they name.
+    words_of: DecodersRef,
     /// What each laid out track's lane draws, which its menu's settings follow (TL-298); kept like [Self::words].
     pub lane_kinds: BTreeMap<LaneTrack, LaneKind>,
     /// Where the jumps of the lane the request named go (TL-27).
@@ -510,6 +514,7 @@ impl DrawList {
             lane_times: Vec::new(),
             info: Vec::new(),
             words: BTreeMap::new(),
+            words_of: DecodersRef::default(),
             lane_kinds: BTreeMap::new(),
             jump: None,
             converted: None,
@@ -846,6 +851,10 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             shown.merge(lane.shown());
         }
     });
+    if list.words_of != r.decoders {
+        list.words.clear();
+        list.words_of = r.decoders.clone();
+    }
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
         if !list.words.contains_key(&ask.track)
@@ -858,6 +867,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 kind,
                 facts: eventfull_view::sheet::facts_line(def, clock),
                 states: def.repeat.state().is_some(),
+                no_icon: !icons_fit(&r.decoders.0, facts, IconTrack::of_def(def)),
             };
             list.words.insert(ask.track, words);
             let items = match def.repeat.state() {
@@ -1107,7 +1117,8 @@ fn lay_out_lane(
         return Ok(());
     }
     let states = def.is_some_and(|d| d.repeat.state().is_some());
-    if ask.form == LaneForm::Icons && def.is_some_and(IconTrack::drawable) {
+    if ask.form == LaneForm::Icons && def.is_some_and(|d| IconTrack::drawable(d) && icons_fit(&c.r.decoders.0, facts, IconTrack::of_def(d)))
+    {
         return lay_out_icons(store, readers, (c, axis, clock), (facts, across_px, value), body);
     }
     match facts.kind {
@@ -1335,6 +1346,12 @@ fn lay_out_icons(
         lane.renderer = Some(renderer);
     }
     Ok(())
+}
+
+/// Whether an icon says something of the values of `facts`' track, `base` from its definition. Only a series can have
+/// none.
+fn icons_fit(decoders: &Decoders, facts: &TrackFacts, base: IconTrack) -> bool {
+    !matches!(facts.kind, TrackShape::Series { .. }) || decoders.icons_fit(&icon_track(decoders, facts, base))
 }
 
 /// What renderers know of `facts`' track: `base`, from its definition, with its label and its look's names, unit

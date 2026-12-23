@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).
 - A line under the last lane lists the hidden tracks and shows them again; hiding one offers Undo (TL-339).
+- `IconRenderers::fit` and `Decoders::icons_fit`: whether an icon says anything of a track's values (TL-341).
 
 ### Changed
 
@@ -26,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Stale` has a variant `Grew`: the input was written on after the result ended (CORE-104).
 - **Breaking:** `LaneState::Stale` holds `causes`, `StoreFacts::stale` the `StaleCause`s; `LaneAction` has a field `recompute` (TL-338).
 - **Breaking:** `arrange::Input` has a field `hidden` and `Arrangement` one for its place (TL-339).
+- A series of plain numbers no longer offers Icons, saying why, until an icon is registered for it (TL-341).
 
 ### Fixed
 
@@ -39,6 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The cursor's values no longer show beside "not recording", nor in rows too thin for them (TL-337).
 - A result kept in RAM, or computed while its input is recorded, is no longer shown stale (CORE-104).
 - A result over a range not recorded yet is no longer stale for the part to come (CORE-104).
+- A lane of plain numbers saved with icons draws its lines and says so, no longer blank (TL-341).
 
 ## [0.130.0] - 2026-12-23
 
