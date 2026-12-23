@@ -3447,6 +3447,11 @@ checked against the code on 3 Dec 2026.
   - Open: the widget fills `Pointed` and paints the card; `holes::card` serves its hover card until then. Why a
     recording stopped, a job's time left and where a source was come from the host.
   - Design: `docs/design/mockups/tooltips/README.md`.
+- ✅ **TL-333 one-size-of-buttons**
+  - Buttons that stand together have one size: the direction and settings buttons in the corner, and the buttons of the
+    lane menu's rows, which fill the row in equal parts.
+  - Where: `eventfull_timeline/src/window/chrome.rs`; the equal parts are vhrd_egui's `Segments::fill_width`.
+  - Tested: `eventfull_timeline/tests/ui/heatmap.rs`, `transport.rs`.
 
 ## Interaction (`IX`)
 

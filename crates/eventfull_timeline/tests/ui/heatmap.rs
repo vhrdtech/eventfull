@@ -352,6 +352,19 @@ fn a_heat_map_lane_s_menu_sets_the_levels_it_shows() {
     assert_eq!((own(&h), range(&h)), (None, quietest), "back to the host's");
 }
 
+/// "Start at" and "Low end", one under the other in a spectrogram's menu, have buttons of one width (TL-333).
+#[test]
+fn the_buttons_of_start_at_and_low_end_are_equally_wide() {
+    let mut h = harness_of(state_of(SampleStore::with_spectrogram(3).expect("sample store")));
+    settle(&mut h, 8);
+    let mic = spectrogram(&h);
+    crate::widget::open_menu(&mut h, mic);
+    let rect = |label: &str| h.get_by_role_and_label(egui::accesskit::Role::RadioButton, label).rect();
+    let (start, low) = (rect("Below top"), rect("Bottom"));
+    assert!((start.width() - low.width()).abs() <= 1.0, "{start:?} {low:?}");
+    assert!((start.right() - low.right()).abs() <= 1.0, "{start:?} {low:?}");
+}
+
 /// A heat map slides under a view that moves by parts of a pixel, as while playing (TL-299): each frame is the last
 /// one moved by whole pixels, no column changing its colours on the way.
 #[test]

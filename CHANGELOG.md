@@ -62,6 +62,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A drive's free space and a move's copied bytes keep the unit and width of the whole (TL-324).
 - **Breaking:** `card::Size`, `SizeValue` and `overlay::bytes` are gone: `amount::Size` writes sizes (TL-324).
 - `decode`'s `RowMut::unit` takes any `Display`; `Sheet`'s `measure` any `Into<String>` for the unit (TL-324).
+- Buttons that stand together have one size: the corner's, and those of the lane menu's rows (TL-333).
 
 ## [0.129.1] - 2026-12-23
 
