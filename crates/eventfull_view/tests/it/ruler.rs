@@ -1274,29 +1274,60 @@ fn only_a_real_jump_is_one() {
 
 /// TL-64: the labelled level depends on the scale and the room, never on where the window sits. Rulers of 140 to
 /// 420 points over spans from a millisecond to 40 days, each panned over 40 spans in 3000 steps: one wall level.
-#[test]
-fn the_labelled_level_holds_while_panning() {
+/// A test per style and orientation, so they run at the same time.
+fn assert_level_holds_while_panning(o: Orientation, style: RulerStyle) {
     let clock = utc();
-    for o in [Orientation::Horizontal, Orientation::Vertical] {
-        for style in RulerStyle::ALL {
-            for len in [140.0, 180.0, 230.0, 300.0, 420.0] {
-                for span_s in [0.0013, 0.18, 1.3, 2.7, 4.1, 9.0, 21.0, 400.0, 7_200.0, 40.0 * 86_400.0] {
-                    let mut seen: Vec<(Option<Rung>, f64)> = Vec::new();
-                    for k in 0..3000 {
-                        let start = k as f64 * span_s * 0.0137;
-                        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(start), FloatSecs::of(span_s))
-                            .expect("valid");
-                        let a = TimeAxis::new(&clock, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
-                        let l = ruler::layout(&a, &input(&clock, style, None, None, &[]), &fit(o));
-                        if !seen.iter().any(|(r, _)| *r == l.wall_level) {
-                            seen.push((l.wall_level, start));
-                        }
-                    }
-                    assert!(seen.len() <= 1, "{o:?} {style:?} {len} pt, {span_s} s: levels (level, first at start s) {seen:?}");
+    for len in [140.0, 180.0, 230.0, 300.0, 420.0] {
+        for span_s in [0.0013, 0.18, 1.3, 2.7, 4.1, 9.0, 21.0, 400.0, 7_200.0, 40.0 * 86_400.0] {
+            let mut seen: Vec<(Option<Rung>, f64)> = Vec::new();
+            for k in 0..3000 {
+                let start = k as f64 * span_s * 0.0137;
+                let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(start), FloatSecs::of(span_s)).expect("valid");
+                let a = TimeAxis::new(&clock, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+                let l = ruler::layout(&a, &input(&clock, style, None, None, &[]), &fit(o));
+                if !seen.iter().any(|(r, _)| *r == l.wall_level) {
+                    seen.push((l.wall_level, start));
                 }
             }
+            assert!(seen.len() <= 1, "{o:?} {style:?} {len} pt, {span_s} s: levels (level, first at start s) {seen:?}");
         }
     }
+}
+
+#[test]
+fn the_labelled_level_holds_while_panning_horizontal_instrument() {
+    assert_level_holds_while_panning(Orientation::Horizontal, RulerStyle::Instrument);
+}
+
+#[test]
+fn the_labelled_level_holds_while_panning_horizontal_vernier() {
+    assert_level_holds_while_panning(Orientation::Horizontal, RulerStyle::Vernier);
+}
+
+#[test]
+fn the_labelled_level_holds_while_panning_horizontal_compact() {
+    assert_level_holds_while_panning(Orientation::Horizontal, RulerStyle::Compact);
+}
+
+#[test]
+fn the_labelled_level_holds_while_panning_vertical_instrument() {
+    assert_level_holds_while_panning(Orientation::Vertical, RulerStyle::Instrument);
+}
+
+#[test]
+fn the_labelled_level_holds_while_panning_vertical_vernier() {
+    assert_level_holds_while_panning(Orientation::Vertical, RulerStyle::Vernier);
+}
+
+#[test]
+fn the_labelled_level_holds_while_panning_vertical_compact() {
+    assert_level_holds_while_panning(Orientation::Vertical, RulerStyle::Compact);
+}
+
+/// The tests above name every style.
+#[test]
+fn the_panning_tests_cover_every_style() {
+    assert_eq!(RulerStyle::ALL, [RulerStyle::Instrument, RulerStyle::Vernier, RulerStyle::Compact]);
 }
 
 /// TL-64 over random scales, rooms and clocks (a free origin at 1 GHz and 32 768 Hz, a 48 kHz Unix clock, UTC):
