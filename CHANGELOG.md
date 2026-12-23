@@ -49,6 +49,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `inspect::words::plain_words`: a doc comment without its marks; the inspector's Type and Made from show docs so (TL-344).
 - The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
+- `ChunkRef::end_item` in `eventfull_store` is public: past a chunk's last item (TL-349).
 
 ### Changed
 
@@ -94,6 +95,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
 - The XY view's Phosphor, persistence and Fit are one segmented control; a switch that is on is not blue (TL-329).
 - `EventsProducer::track` replaces the producers' own `track`: a rate's and a histogram's is a `TrackId`, no `Option` (AX-33).
+- A lane's head counts the first event of a run at the cursor, where the stretch not recorded ends (TL-337).
 
 ### Fixed
 
@@ -130,6 +132,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A track's overview names damage in a grid, and damage that only its mean length finds (TL-328).
 - An overview's quiet level is no longer "0.000"; it names at most 12 inputs, readers or fields (TL-328).
 - An overview's wide numbers stay in their columns; its state, picture and storage bar have tooltips (TL-328).
+- A track's count no longer takes the items after a lost chunk twice, and says the lost ones (AX-37).
+- The Contents section says damaged items of a track without number fields; items lost no longer count as quiet (TL-348).
+- A live track's count makes a new report only once the last one was taken, not at every write (AX-37).
+- The Contents section's time axis holds the last sample, one start time has no rate, infinite samples are gaps (TL-348).
+- The Contents section redraws a new count's heat maps, finds tracks a live run adds, cuts wide numbers with hover (TL-348).
+- The Type section no longer calls a track of damaged items empty (TL-345).
 
 ## [0.130.0] - 2026-12-23
 

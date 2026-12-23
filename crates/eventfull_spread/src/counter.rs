@@ -177,6 +177,12 @@ impl Tally<'_> {
             s.add_unread(times);
         }
     }
+
+    /// Pass the next `items` items, one value of each spread, as not read.
+    pub fn pass_unread(&mut self, items: u64) {
+        self.unread(items);
+        *self.at += items;
+    }
 }
 
 /// The lanes counted of `held` values a sample holds.

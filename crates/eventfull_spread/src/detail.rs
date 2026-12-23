@@ -30,6 +30,10 @@ pub struct Items {
     pub(crate) fields: Columns<Stat>,
     /// The latest end so far
     pub(crate) end: Option<i64>,
+    /// Items passed without their times
+    unread: u64,
+    /// Whether items were passed since the last one taken in
+    broken: bool,
 }
 
 impl Items {
@@ -40,16 +44,27 @@ impl Items {
             starts: Columns::new(1, 1),
             fields: Columns::new(fields, 1),
             end: None,
+            unread: 0,
+            broken: false,
         }
+    }
+
+    /// Pass `unread` items that do not read, or with 0 items the run dropped: the quiet across them is not known.
+    pub(crate) fn pass(&mut self, unread: u64) {
+        self.unread += unread;
+        self.broken = true;
     }
 
     /// Take in an item from tick `start` to `end`; the column of each of its fields.
     #[expect(clippy::cast_precision_loss, reason = "a length past 2^53 ticks, rounded")]
     pub(crate) fn add(&mut self, start: i64, end: i64) -> &mut [Stat] {
         self.lengths.add((i128::from(end) - i128::from(start)) as f64);
-        if let Some(last) = self.end {
+        if let Some(last) = self.end
+            && !self.broken
+        {
             self.quiet.add((i128::from(start) - i128::from(last)).max(0) as f64);
         }
+        self.broken = false;
         self.end = Some(self.end.map_or(end, |last| last.max(end)));
         if let Some(column) = self.starts.at(start).first_mut() {
             column.add(end);
@@ -63,7 +78,7 @@ impl Items {
     }
 
     /// How long it is quiet before each item but the first, in ticks: from the latest end before it to its start, 0
-    /// where they overlap.
+    /// where they overlap. An item after some that were not read has none.
     pub fn quiet(&self) -> &Spread {
         &self.quiet
     }
@@ -81,6 +96,11 @@ impl Items {
     /// The latest end of an item; None without one.
     pub fn end(&self) -> Option<i64> {
         self.end
+    }
+
+    /// Items that did not read, so nothing here counts them.
+    pub fn unread(&self) -> u64 {
+        self.unread
     }
 }
 

@@ -8,7 +8,7 @@ use crate::inspector::parts;
 use crate::theme::Theme;
 
 /// The height of an axis under a figure, with its texts.
-pub(super) const AXIS_PX: f32 = 20.0;
+pub(crate) const AXIS_PX: f32 = 20.0;
 /// The room at a figure's right for the texts of its values.
 pub(super) const GUTTER_PX: f32 = 64.0;
 /// A tick of an axis.
@@ -72,7 +72,7 @@ pub(super) fn bars(painter: &Painter, r: Rect, colour: Color32, bars: impl Itera
 }
 
 /// An axis along `x` with its line at `y`: `marks` and, at its end, `end`. A text that would touch another is left out.
-pub(super) fn axis(painter: &Painter, theme: &Theme, (x, y): (Rangef, f32), marks: &[AxisTick], end: Option<&str>) {
+pub(crate) fn axis(painter: &Painter, theme: &Theme, (x, y): (Rangef, f32), marks: &[AxisTick], end: Option<&str>) {
     let c = &theme.colors;
     let line = Stroke::new(theme.sizes.hairline_px, c.ink4);
     let font = theme.tick_font();
@@ -97,7 +97,7 @@ pub(super) fn axis(painter: &Painter, theme: &Theme, (x, y): (Rangef, f32), mark
 }
 
 /// The axis of `time` along `x`.
-pub(super) fn time_axis(painter: &Painter, theme: &Theme, at: (Rangef, f32), time: &TimeSpan) {
+pub(crate) fn time_axis(painter: &Painter, theme: &Theme, at: (Rangef, f32), time: &TimeSpan) {
     axis(painter, theme, at, &time.marks, Some(&time.end));
 }
 

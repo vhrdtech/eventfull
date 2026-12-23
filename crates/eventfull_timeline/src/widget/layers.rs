@@ -132,8 +132,8 @@ fn plan_rows((tracks, colours): (&Tracks, &Colours), host: LaneTrack, layers: &[
 }
 
 /// The value of `body` at the cursor `along` the axis, for its chip: a series' first `channels`, an event track's items
-/// under the cursor, or the kind of the hole there; empty without a cursor or a body, between two items, and where the
-/// cursor lies in one of the lane's `bands`, which says so itself. Only an events track that holds no item at all says
+/// under the cursor, or the kind of the hole there; empty without a cursor or a body, between two items, and with no
+/// item there in one of the lane's `bands`, which says so itself. Only an events track that holds no item at all says
 /// "no events" ([Absence::NoEvents]), with a cursor and without.
 pub(crate) fn readout(body: Option<&LaneBody>, (along, bands): (Option<f64>, &[UnrecordedMark]), channels: usize, out: &mut String) {
     use core::fmt::Write as _;
@@ -147,11 +147,10 @@ pub(crate) fn readout(body: Option<&LaneBody>, (along, bands): (Option<f64>, &[U
                 }
                 return;
             };
-            if bands.iter().any(|b| b.along.0 <= x && x <= b.along.1) {
-                return;
-            }
-            let n = items_at(lane, x);
-            match n {
+            // a band ends on the first tick recorded, which may hold an item
+            let banded = || bands.iter().any(|b| b.along.0 <= x && x <= b.along.1);
+            match items_at(lane, x) {
+                0 if banded() => {}
                 0 => {
                     let none = lane.empty.then_some(Absence::NoEvents);
                     let why = hole_at(&lane.holes, x, 0.0).map(|h| Absence::Hole(h.kind())).or(none);

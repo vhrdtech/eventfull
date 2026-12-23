@@ -27,6 +27,8 @@ const NAME_PX: f32 = 170.0;
 const SPREAD_WIDTH_MAX_PX: f32 = 300.0;
 const SPREAD_WIDTH_MIN_PX: f32 = 120.0;
 const NUMBER_PX: f32 = 84.0;
+/// Between a number and the one before it, at least.
+const NUMBER_GAP_PX: f32 = 6.0;
 const UNIT_PX: f32 = 60.0;
 /// Between two of them.
 const COLUMN_GAP_PX: f32 = 14.0;
@@ -47,7 +49,11 @@ pub(super) fn page(ui: &mut Ui, ink: Ink<'_>, f: &EventsFigure) {
         Some((field, BarsScale::Linear)) => format!("Above: every item, as high as its {field}."),
         None => "Above: every item.".to_owned(),
     };
-    draw::caption(ui, theme, format!("{above} Below: items a second, most {}.", f.rate.most));
+    let below = match &f.rate.most {
+        Some(most) => format!("Below: items a second, most {most}."),
+        None => "Below: items a second, not known from one start time.".to_owned(),
+    };
+    draw::caption(ui, theme, format!("{above} {below}"));
 
     parts::heading(ui, theme, "Every field", "line: the middle value; dashed: 95 % are below");
     let columns = Columns::of(ui.available_width());
@@ -59,7 +65,8 @@ pub(super) fn page(ui: &mut Ui, ink: Ink<'_>, f: &EventsFigure) {
 
 fn along_time(ui: &mut Ui, ink: Ink<'_>, f: &EventsFigure) {
     let size = vec2(ui.available_width(), ITEMS_PX + RATE_ABOVE_PX + RATE_PX + AXIS_PX);
-    let says = format!("Items along time, 0 s to {}, most {} a second", f.time.end, f.rate.most);
+    let most = f.rate.most.as_ref().map(|most| format!(", most {most} a second")).unwrap_or_default();
+    let says = format!("Items along time, 0 s to {}{most}", f.time.end);
     let Some((painter, r)) = draw::figure(ui, size, &says) else {
         return;
     };
@@ -157,8 +164,9 @@ fn row_ui(ui: &mut Ui, ink: Ink<'_>, columns: Columns, row: &FieldRow) {
                 Rect::from_center_size(spread.center(), vec2(spread.width(), SPREAD_PX)).with_max_x(spread.min.x + columns.spread);
             spread_bars(&painter, ink, bars_at, (bars, *middle, *high));
             for (i, text) in texts.iter().enumerate() {
-                let at = pos2(r.min.x + columns.number_x(i), r.center().y);
-                painter.text(at, Align2::RIGHT_CENTER, text, ink.theme.label_font(), c.ink);
+                let right = r.min.x + columns.number_x(i);
+                let at = Rect::from_x_y_ranges(right - NUMBER_PX + NUMBER_GAP_PX..=right, r.y_range());
+                fitted_at(&painter, (at, Align2::RIGHT_CENTER), text, (ink.theme.label_font(), c.ink), &mut cuts);
             }
             let unit_at = r.with_min_x(r.min.x + columns.unit_x());
             fitted(&painter, unit_at, unit, (ink.theme.label_font(), c.ink3), &mut cuts);
@@ -199,9 +207,14 @@ pub(crate) fn values_ui(ui: &Ui, ink: Ink<'_>, (r, id): (Rect, Id), row: &FieldR
 }
 
 /// `text` in `r`, cut where it does not fit; a cut one shows whole on hover.
-fn fitted(painter: &Painter, r: Rect, text: &str, (font, ink): (egui::FontId, egui::Color32), cuts: &mut Vec<Cut>) {
+fn fitted(painter: &Painter, r: Rect, text: &str, style: (egui::FontId, egui::Color32), cuts: &mut Vec<Cut>) {
+    fitted_at(painter, (r, Align2::LEFT_CENTER), text, style, cuts);
+}
+
+/// [fitted] at the side of `r` that `align` names.
+fn fitted_at(painter: &Painter, (r, align): (Rect, Align2), text: &str, (font, ink): (egui::FontId, egui::Color32), cuts: &mut Vec<Cut>) {
     let (shown, was_cut) = cut::fit(painter, text, &font, r.width());
-    draw::text(painter, r, &shown, (font, ink));
+    painter.text(align.pos_in_rect(&r), align, &shown, font, ink);
     if was_cut {
         cuts.push(Cut { rect: r, shown, full: text.to_owned() });
     }

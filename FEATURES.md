@@ -3704,6 +3704,8 @@ checked against the code on 3 Dec 2026.
     and for their length, the quiet between them and each field how the values spread. Series: each channel's envelope
     and rms, the quiet part drawn higher, the largest sample close up, the samples by value, and the numbers over all.
     Grid: per axis a heat map and the mean and the most along it, and the cells by value.
+  - The time runs to the end of the last item, sample or step. Items that all start at one time give no rate; an
+    infinite or NaN sample is a gap. Unread and dropped data is said at the foot, never taken for quiet.
   - Names, texts and units come from the track's definition and its type's bundle, so a new item type needs no code.
   - A window has one count for its sections: Type shows from it, beside each field, the values it takes in this track.
   - The count runs off the UI's thread while one of them is open: a blue bar, what is counted so far, Cancel. Both

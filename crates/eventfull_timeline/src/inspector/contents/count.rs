@@ -19,8 +19,6 @@ pub(crate) struct Count {
     /// The report laid out.
     report: Option<Arc<Report>>,
     figures: Figures,
-    /// How many times the figures were laid out.
-    laid: u64,
     /// When they last were, in seconds of the window's time.
     laid_at: f64,
 }
@@ -43,7 +41,6 @@ impl Count {
                 progress: ProgressShown { step, share: 0.0, text: String::new() },
                 quiet: Vec::new(),
             },
-            laid: 0,
             laid_at: 0.0,
         }
     }
@@ -60,9 +57,9 @@ impl Count {
         &self.figures
     }
 
-    /// Tells one layout of its figures from the next.
-    pub(super) fn laid(&self) -> u64 {
-        self.laid
+    /// The report its figures are laid out from; None before the first.
+    pub(super) fn report(&self) -> Option<&Arc<Report>> {
+        self.report.as_ref()
     }
 
     /// Whether everything counted so far is on its way to more: neither ended nor waiting for a writer.
@@ -95,7 +92,6 @@ impl Count {
             return None;
         }
         self.figures = self.subject.figures(&report);
-        self.laid += 1;
         self.laid_at = now;
         if report.state.is_end() {
             self.job = None;

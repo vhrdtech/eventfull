@@ -9,15 +9,19 @@ use super::read::Reading;
 use super::section::{InspectorAsk, InspectorSection, SectionCx};
 use crate::kept::Kept;
 use crate::widget::info_card::{self, Of, Place};
-use crate::widget::info_read::{InfoReader, PICTURE_PX};
+use crate::widget::info_read::PICTURE_PX;
 
 /// The picture's height on the page, in points.
 const PICTURE_HIGH_PX: f32 = 120.0;
 
+/// The size of the picture on a page with `room` for it, in points. A page narrower than the info window scrolls.
+pub(super) fn picture_px(room: f32) -> (f32, f32) {
+    (room.floor().max(PICTURE_PX.0), PICTURE_HIGH_PX)
+}
+
 /// The track in short.
 #[derive(Debug, Default)]
 pub(super) struct OverviewSection {
-    reader: InfoReader,
     /// A heat map's texture.
     kept: Kept,
 }
@@ -27,18 +31,13 @@ impl InspectorSection for OverviewSection {
         Section::Overview
     }
 
-    fn fact(&self, _cx: &SectionCx<'_>) -> Option<String> {
-        self.reader.info().map(|i| i.overview.fact(Section::Overview).to_owned())
-    }
-
-    fn is_reading(&self) -> bool {
-        self.reader.is_reading()
+    fn fact(&self, cx: &SectionCx<'_>) -> Option<String> {
+        Some(cx.info.ready()?.overview.fact(Section::Overview).to_owned())
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
-        // a page narrower than the info window scrolls
-        let wide = ui.available_width().floor().max(PICTURE_PX.0);
-        let info = match self.reader.get(ui.ctx(), cx.lane, &cx.from, (wide, PICTURE_HIGH_PX)) {
+        let (wide, _) = picture_px(ui.available_width());
+        let info = match cx.info {
             Reading::Ready(info) => info,
             Reading::Failed(why) => {
                 parts::heading(ui, cx.theme, Section::Overview.name(), "");
