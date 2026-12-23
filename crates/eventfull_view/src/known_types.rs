@@ -9,10 +9,11 @@
 //! says both versions. Nothing is decoded before it is asked for.
 
 use std::collections::HashMap;
+use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use eventfull_field::{StoredAt, find_stored, known_type};
+use eventfull_field::{StoredAt, find_stored, instantiate, known_type};
 use ww_self::{ApiBundleOwned, MarkerDefOwned, TypeLocationOwned, TypeOwned};
 use ww_snapshots::Set;
 use ww_tape::{TypeRefOwned, WireVersion};
@@ -194,10 +195,10 @@ impl KnownTypes {
 
 /// `bundle` ready to decode values by: the types it leaves out put back where `known` has them, and every use of a
 /// generic type instantiated. The entries keep their numbers.
-pub(crate) fn ready(mut bundle: ApiBundleOwned, known: &KnownTypes) -> anyhow::Result<ApiBundleOwned> {
+pub(crate) fn ready(mut bundle: ApiBundleOwned, known: &KnownTypes) -> Result<ApiBundleOwned, Box<dyn Error + Send + Sync>> {
     // one left out is refused by the values that need it
     let _left = ww_self::inline::inline_skipped(&mut bundle, &|version| known.resolve(version));
-    ww_self::generics::prepare(&mut bundle)?;
+    instantiate(&mut bundle)?;
     Ok(bundle)
 }
 

@@ -197,13 +197,17 @@ impl Fields {
 
     /// Fills `out` with the top-level fields of `payload` as table cells (AX-1): a quantity's number in its unit, an
     /// integer exact, a float, a flag, else the value on one line as text, floats in it to `digits` significant digits;
-    /// an enum's variant first as the text cell `variant`. An absent option leaves its cell out. False when it does not
-    /// decode.
+    /// an enum's variant first as the text cell `variant`. An item that is a quantity itself is the cell `value`. An
+    /// absent option leaves its cell out. False when it does not decode.
     pub(super) fn cells(&self, payload: &[u8], digits: u8, out: &mut Cells) -> bool {
         let Some(v) = self.decode(payload) else {
             return false;
         };
         let cx = Cx::new(&self.bundle, digits);
+        if let Some(q) = quantity(&v, Some(&self.ty), cx.bundle) {
+            out.number("value", q.x, &q.symbol);
+            return true;
+        }
         let fields = match &v {
             ValueOwned::Struct { fields } => Some(fields),
             ValueOwned::Enum { variant, fields } => {

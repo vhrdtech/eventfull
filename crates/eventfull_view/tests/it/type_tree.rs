@@ -454,19 +454,29 @@ fn a_generic_type_is_shown_with_its_arguments() {
             GenericArgOwned::Const(ValueOwned::Numeric(NumericValue::U32(3))),
         ],
     };
-    let saved = saved(
-        "Item",
+    let bytes = bundle(
         vec![
             TypeOwned::Struct(structure("Item", vec![field("timed", instance)])),
             TypeOwned::Struct(timed),
         ],
         &[],
     );
+    let saved = SavedType::read(&type_ref("Item"), &in_project(bytes.clone()), &KnownTypes::default()).expect("reads");
     let tree = tree(&saved);
     let timed = &fields(&tree.root).first().expect("one field").ty;
     assert_eq!((timed.name.as_str(), timed.size), ("Timed<u16, 3>", bits(5 * 8)));
     let inside: Vec<_> = fields(timed).iter().map(|f| (f.ty.name.as_str(), f.place)).collect();
     assert_eq!(inside, [("u16", Some(place(0, 16))), ("[u8; 3]", Some(place(16, 24)))]);
+
+    let mut stored = ww_self::snapshot::decode(&bytes).expect("a bundle");
+    ww_self::generics::prepare(&mut stored).expect("its generic type resolves");
+    let stored = in_project(ww_self::snapshot::encode(&stored).expect("encodes"));
+    let stored = SavedType::read(&type_ref("Item"), &stored, &KnownTypes::default()).expect("reads");
+    assert_eq!(
+        format!("{:?}", self::tree(&stored).root),
+        format!("{:?}", tree.root),
+        "stored with its instances, it is the same"
+    );
 
     let entry = saved.record(EntryNo(1)).expect("the generic definition");
     let RecordKind::Struct { generics, .. } = &entry.kind else {

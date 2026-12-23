@@ -142,7 +142,7 @@ impl Typed {
         let _left = ww_self::inline::inline_skipped(&mut bundle, resolve);
         define_by_name(&mut bundle);
         // a field of a generic type (Fixed<Ratio, One, f32>) decodes once its uses are instantiated
-        ww_self::generics::prepare(&mut bundle).map_err(|e| FieldError::Bundle(e.into()))?;
+        crate::known::instantiate(&mut bundle).map_err(FieldError::Bundle)?;
         let (index, stored_at) = if own {
             (find_stored(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?, None)
         } else {

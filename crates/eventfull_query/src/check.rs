@@ -75,7 +75,7 @@ pub(crate) fn answer(source: &Source) -> Result<CheckAnswer, QueryError> {
         return Err(QueryError::NeedsProject { question });
     }
     let path = source.path().ok_or(QueryError::NeedsFile { question })?;
-    Ok(CheckAnswer::from(&eventfull_store::check::check(path, &read_options("eventfull_query"))?))
+    Ok(CheckAnswer::from(&eventfull_store::check::check(&path, &read_options("eventfull_query"))?))
 }
 
 impl From<&Check> for CheckAnswer {

@@ -14,6 +14,7 @@ use crate::page::{Rows, page};
 use crate::range::Span;
 use crate::source::{Chosen, Holds, Makers, Project, View, holds};
 use crate::text;
+use crate::times::Times;
 
 /// The most runs of one track looked into for its figures.
 const RUNS_READ_MAX: usize = 100;
@@ -62,7 +63,7 @@ pub struct TrackRow {
     pub unit: String,
     /// Its sample rate; empty for a track without one.
     pub rate: String,
-    /// The name of its clock.
+    /// The name of the clock its times are told on.
     pub clock: String,
     /// Items, samples or time steps its runs hold; none where a run does not read, or there are too many runs.
     pub count: Option<u64>,
@@ -91,7 +92,7 @@ pub struct TrackAnswer {
     pub origin: Vec<(String, String)>,
     /// Its axes beside time, with the number of cells along each.
     pub axes: Vec<(String, u64)>,
-    /// Its clock.
+    /// The clock it counts.
     pub clock: Option<ClockRow>,
     /// What each run holds of it, the newest first.
     pub runs: Vec<RunFigures>,
@@ -138,7 +139,7 @@ fn runs_of(project: &Project<'_>, chosen: &Chosen) -> Vec<eventfull_core::RunId>
     runs
 }
 
-fn project_row(project: &Project<'_>, chosen: &Chosen) -> TrackRow {
+fn project_row(view: &View<'_>, project: &Project<'_>, chosen: &Chosen) -> TrackRow {
     let runs = runs_of(project, chosen);
     let writing = runs.iter().any(|r| project.is_live(*r));
     let held: Option<Vec<Holds>> = if runs.len() > RUNS_READ_MAX {
@@ -154,19 +155,19 @@ fn project_row(project: &Project<'_>, chosen: &Chosen) -> TrackRow {
         let track = project.timeline.track(chosen.id).ok();
         track.and_then(|t| t.layers.iter().filter_map(|l| l.reach).reduce(TickSpan::hull))
     };
-    row(chosen, (count, span), (runs.len() as u64, writing))
+    row(view, chosen, (count, span), (runs.len() as u64, writing))
 }
 
-fn row(chosen: &Chosen, (count, span): (Option<u64>, Option<TickSpan>), (runs, writing): (u64, bool)) -> TrackRow {
-    let clock = chosen.clock.as_ref();
+fn row(view: &View<'_>, chosen: &Chosen, (count, span): (Option<u64>, Option<TickSpan>), (runs, writing): (u64, bool)) -> TrackRow {
+    let times = Times::of(view, chosen.clock.clone());
     TrackRow {
         kind: words::kind_name(&chosen.def),
         item: text::name(&words::item_type_name(&chosen.def)),
         unit: unit(&chosen.def),
-        rate: rate(&chosen.def, clock),
-        clock: clock.map_or_else(String::new, |c| text::name(c.label())),
+        rate: rate(&chosen.def, chosen.clock.as_ref()),
+        clock: times.name(),
         count,
-        span: span.map(|s| Span::of(clock, s)),
+        span: span.map(|s| times.span(s)),
         runs,
         writing,
         track: chosen.name.clone(),
@@ -187,9 +188,9 @@ fn rate(def: &TrackDefOwned, clock: Option<&Clock>) -> String {
     }
 }
 
-fn tape_row(tape: &crate::source::Tape<'_>, chosen: &Chosen) -> TrackRow {
+fn tape_row(view: &View<'_>, tape: &crate::source::Tape<'_>, chosen: &Chosen) -> TrackRow {
     let held = holds(&tape.chain, chosen.id, &chosen.def);
-    row(chosen, (held.map(|h| h.items), held.and_then(|h| span_of(h.ticks))), (1, false))
+    row(view, chosen, (held.map(|h| h.items), held.and_then(|h| span_of(h.ticks))), (1, false))
 }
 
 pub(crate) fn list(view: &View<'_>, args: &TracksArgs) -> Result<TracksAnswer, QueryError> {
@@ -203,12 +204,12 @@ pub(crate) fn list(view: &View<'_>, args: &TracksArgs) -> Result<TracksAnswer, Q
                 None => p.tracks.facts().map(|f| (f.id, f.display.clone())).collect(),
             };
             all.retain(|(_, name)| name.to_lowercase().contains(&wanted));
-            page(&all, at, |(id, _)| Ok(project_row(p, &p.chosen(*id, run)?)))?
+            page(&all, at, |(id, _)| Ok(project_row(view, p, &p.chosen(*id, run)?)))?
         }
         View::Tape(t) => {
             let chosen = t.chosen(run)?;
             let all: Vec<Chosen> = Some(chosen).filter(|c| c.name.name.to_lowercase().contains(&wanted)).into_iter().collect();
-            page(&all, at, |c| Ok(tape_row(t, c)))?
+            page(&all, at, |c| Ok(tape_row(view, t, c)))?
         }
     };
     Ok(TracksAnswer { tracks })
@@ -224,8 +225,8 @@ pub(crate) fn one(view: &View<'_>, args: &TrackArgs) -> Result<TrackAnswer, Quer
     };
     let mut out = TrackAnswer {
         track: match view {
-            View::Project(p) => project_row(p, &chosen),
-            View::Tape(t) => tape_row(t, &chosen),
+            View::Project(p) => project_row(view, p, &chosen),
+            View::Tape(t) => tape_row(view, t, &chosen),
         },
         label: text::name(&def.label),
         facts: text::line(&words::facts_line(def, chosen.clock.as_ref())),
@@ -263,7 +264,7 @@ pub(crate) fn one(view: &View<'_>, args: &TrackArgs) -> Result<TrackAnswer, Quer
                     run: p.runs.of(run),
                     maker: makers.of(p, run),
                     count: held.map(|h| h.items),
-                    span: held.and_then(|h| span_of(h.ticks)).map(|s| Span::of(own.as_ref(), s)),
+                    span: held.and_then(|h| span_of(h.ticks)).map(|s| Times::of(view, own).span(s)),
                     writing: p.is_live(run),
                 });
             }

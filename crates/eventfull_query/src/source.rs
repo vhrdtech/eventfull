@@ -12,7 +12,7 @@ use eventfull_store::{
     Catalogue, ChainReader, Described, Follow, OpenFiles, PieceFiles, PieceSources, ProjectOptions, ReadMode, Refused, Store, StoreError,
     StoreOptions, StoreSnapshot, Timeline, TrackFacts, Tracks,
 };
-use eventfull_time::Clock;
+use eventfull_time::{Clock, ClockMap};
 use eventfull_view::decode::Decoders;
 use eventfull_view::inspect::time::Clocks;
 use ww_tape::{TrackDefOwned, TrackKindOwned};
@@ -21,6 +21,7 @@ use crate::budget::Budget;
 use crate::error::QueryError;
 use crate::names::{RunNames, TrackName, find_track, track_name};
 use crate::question::{Answer, Question};
+use crate::times::OnClock;
 use crate::{
     buckets, check, clocks, compare, histogram, items, layers, made_from, runs, search, spectrum, stats, storage, summary, track, type_of,
 };
@@ -35,6 +36,7 @@ const TAPE_FILES_OPEN: NonZeroUsize = NonZeroUsize::new(2).expect("two is not ze
 pub struct Source {
     kind: Kind,
     decoders: Decoders,
+    on: Option<OnClock>,
     catalogue: Mutex<Catalogue>,
 }
 
@@ -85,6 +87,7 @@ impl Source {
         Self {
             kind,
             decoders: Decoders::default(),
+            on: None,
             catalogue: Mutex::new(Catalogue::new()),
         }
     }
@@ -96,11 +99,20 @@ impl Source {
         self
     }
 
-    /// The file asked; none for a project in memory.
-    pub fn path(&self) -> Option<&Path> {
+    /// The same with times read and told on `clock`, the program's own, where a question names no clock: no run needs
+    /// to define it. `maps` lead to it from clocks of the project; they go before the project's own maps. The times of
+    /// a track that no map leads from stay on the track's clock, and `made-from` keeps the clocks its answer names.
+    #[must_use]
+    pub fn on_clock(mut self, clock: Clock, maps: Vec<ClockMap>) -> Self {
+        self.on = Some(OnClock { clock, maps });
+        self
+    }
+
+    /// The file asked, also one that a project in memory was saved to; none for a project only in memory.
+    pub fn path(&self) -> Option<PathBuf> {
         match &self.kind {
-            Kind::Project(store) => store.path(),
-            Kind::Tape(file) => Some(&file.path),
+            Kind::Project(store) => store.path().map(Path::to_path_buf).or_else(|| store.spilled_to()),
+            Kind::Tape(file) => Some(file.path.clone()),
         }
     }
 
@@ -161,6 +173,7 @@ impl Source {
                 Ok(View::Project(Box::new(Project {
                     budget,
                     decoders: &self.decoders,
+                    on: self.on.as_ref(),
                     timeline: store.timeline()?,
                     snapshot: store.snapshot()?,
                     runs: RunNames::new(store.project().state().runs.keys().copied().collect()),
@@ -175,6 +188,7 @@ impl Source {
                 Ok(View::Tape(Box::new(Tape {
                     budget,
                     decoders: &self.decoders,
+                    on: self.on.as_ref(),
                     path: &file.path,
                     run: file.run,
                     track: file.track,
@@ -214,6 +228,8 @@ pub(crate) struct Project<'a> {
     pub budget: &'a Budget,
     pub store: &'a Store,
     pub decoders: &'a Decoders,
+    /// The clock times are told on where a question names none
+    pub on: Option<&'a OnClock>,
     pub tracks: Arc<Tracks>,
     pub timeline: Timeline,
     /// The runs being written here, whose last items are not in the file yet
@@ -225,6 +241,8 @@ pub(crate) struct Project<'a> {
 pub(crate) struct Tape<'a> {
     pub budget: &'a Budget,
     pub decoders: &'a Decoders,
+    /// The clock times are told on where a question names none
+    pub on: Option<&'a OnClock>,
     pub path: &'a Path,
     pub run: RunId,
     pub track: TrackId,
@@ -275,6 +293,14 @@ impl<'a> View<'a> {
         match self {
             Self::Project(p) => p.decoders,
             Self::Tape(t) => t.decoders,
+        }
+    }
+
+    /// The clock of the program asking.
+    pub(crate) fn on(&self) -> Option<&'a OnClock> {
+        match self {
+            Self::Project(p) => p.on,
+            Self::Tape(t) => t.on,
         }
     }
 

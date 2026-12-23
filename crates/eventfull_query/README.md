@@ -10,6 +10,8 @@ let answer = source.ask(&Question::MadeFrom(MadeFromArgs { track: Some("rx.spect
 
 - `Source::open` opens a project file or one stream file to read: no lock, no byte changed, also while
   another program writes it. `Source::of` takes a store a program has open.
+- `Source::on_clock` gives the program's own clock and the maps to it: times are read and told on it where a question
+  names no clock.
 - `Source::ask_within` takes a `Budget`: how much is read, and a flag that stops the question.
 - `questions()` lists the questions with their arguments. Runs and tracks are named by the first digits of their id,
   tracks also by name.

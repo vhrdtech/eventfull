@@ -32,6 +32,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull-project compare` puts two tracks, runs or ranges side by side (QRY-2).
 - `--clock` reads and shows times on another clock; `stats` adds rate, RMS and deviation (QRY-2).
 - `Source::ask_within` takes a `Budget` with read limits and a cancel flag; `eventfull_query_mcp::answer` cuts replies (QRY-2).
+- `Source::on_clock` reads and tells times on the asking program's own clock where a question names none (QRY-2).
 - `eventfull_view`: run settings, hole reasons, clock map rows and storage names are public, no longer the widget's own (QRY-1).
 - Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
 - Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
@@ -63,6 +64,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- The question `check` works on a memory project saved to a file; `Source::path` returns a `PathBuf` (QRY-1).
+- An API bundle stored with its generic types already instantiated decodes, instead of showing bytes (TL-90).
+- An item that is a quantity itself keeps its scale and unit in table cells: 100 mA reads 0.1 A (TL-160).
 - A result stays current when a later recording brings a clock of its own to the track it read (CORE-104).
 - Timelines in windows with their own egui contexts no longer take the lead from each other every frame (TL-362).
 

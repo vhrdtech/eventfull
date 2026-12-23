@@ -10,7 +10,8 @@ use eventfull_query::{Budget, QueryError, Source};
 use eventfull_samples::hosts;
 use eventfull_samples::status::Shown;
 use eventfull_samples::store::SampleStore;
-use eventfull_store::{Store, StoreOptions};
+use eventfull_store::{MemoryBound, Store, StoreOptions};
+use eventfull_time::{ClockKey, ClockMap, Tick};
 use exact_units::Fixed;
 use serde_json::Value;
 
@@ -278,6 +279,64 @@ fn times_are_read_and_told_on_the_clock_asked_for() {
     assert_eq!(compared["difference"]["largest_at"]["start"], hosts::STEPS_A[0].0);
     let no = refused(&source, r#"{"question": "items", "track": "pc-a.job", "clock": "moon"}"#);
     assert!(no.contains("moon"), "{no}");
+}
+
+#[test]
+fn times_are_told_on_the_clock_of_the_program_where_none_is_named() {
+    const SESSION: ClockKey = ClockKey(0x5E55);
+    const SESSION_AT: i64 = 7_000_000_000;
+    let dir = tempfile::tempdir().expect("a folder");
+    let store = Store::open(&dir.path().join("hosts.wwt"), StoreOptions::deterministic()).expect("a project");
+    hosts::write_runs(&store).expect("the runs are written");
+    let store = Arc::new(store);
+    let clock = |key| eventfull_samples::clock(key, exact_units::Magnitude::pow10(9), "session").expect("a clock");
+    let placed = vec![ClockMap::offset(hosts::HOST_A, SESSION, Tick(0), Tick(SESSION_AT))];
+    let source = Source::of(Arc::clone(&store)).on_clock(clock(SESSION), placed);
+    let items = |source: &Source, more: &str| {
+        let answer = ask(source, &format!(r#"{{"question": "items", {more}}}"#));
+        let starts = rows(&answer, "items").iter().map(|r| r["at"]["start"].as_i64().expect("a tick"));
+        (answer["clock"].as_str().expect("a clock").to_owned(), starts.collect::<Vec<_>>())
+    };
+    let on = |name: &str, starts: &[i64]| (name.to_owned(), starts.to_vec());
+    let own = hosts::STEPS_A.map(|s| s.0 - hosts::HOST_A_AT);
+    let told = own.map(|t| t + SESSION_AT);
+    assert_eq!(items(&source, r#""track": "pc-a.job""#), on("session", &told));
+    assert_eq!(items(&source, r#""track": "pc-a.job", "clock": "session""#), on("session", &told));
+    assert_eq!(items(&source, r#""track": "pc-a.job", "from": "8s""#), on("session", &told[1..]), "typed on it too");
+    assert_eq!(items(&source, r#""track": "pc-a.job", "clock": "pc-a""#), on("pc-a", &own));
+    assert_eq!(items(&source, r#""track": "pc-b.job""#).0, "pc-b", "no map leads from its clock");
+
+    let listed = ask(&source, r#"{"question": "tracks", "name": "pc-a"}"#);
+    let row = &rows(&listed, "tracks")[0];
+    assert_eq!((&row["clock"], &row["span"]["start"]), (&"session".into(), &told[0].into()), "{listed}");
+    let one = ask(&source, r#"{"question": "track", "track": "pc-a.job"}"#);
+    assert_eq!(one["runs"][0]["span"]["start"], told[0], "{one}");
+    let layers = ask(&source, r#"{"question": "layers", "track": "pc-a.job"}"#);
+    assert_eq!(
+        (&layers["clock"], &layers["layers"][0]["reach"]["start"]),
+        (&"session".into(), &told[0].into()),
+        "{layers}"
+    );
+
+    // the track counts the program's own clock, which the file calls by another name
+    let same = Source::of(store).on_clock(clock(hosts::HOST_A), Vec::new());
+    assert_eq!(items(&same, r#""track": "pc-a.job""#), on("session", &own));
+}
+
+#[test]
+fn a_project_in_memory_is_checked_once_it_is_saved() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let bound = MemoryBound::keeping(1 << 24, 1 << 23);
+    let store = Arc::new(Store::memory(StoreOptions::deterministic(), bound).expect("a project in memory"));
+    hosts::write_runs(&store).expect("the runs are written");
+    let source = Source::of(Arc::clone(&store));
+    let no = refused(&source, r#"{"question": "check"}"#);
+    assert!(no.contains("only in memory"), "{no}");
+    let file = dir.path().join("saved.wwt");
+    store.spill(&file).expect("saved");
+    assert_eq!(source.path(), Some(file));
+    let checked = ask(&source, r#"{"question": "check"}"#);
+    assert_eq!(checked["verdict"], "whole", "{checked}");
 }
 
 #[test]

@@ -2357,7 +2357,6 @@ dependencies = [
 name = "eventfull_view"
 version = "0.131.0"
 dependencies = [
- "anyhow",
  "eventfull_bursts",
  "eventfull_core",
  "eventfull_datagen",

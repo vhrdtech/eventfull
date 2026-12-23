@@ -14,7 +14,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use eventfull_field::{StoredAt, find_stored, known_type};
+use eventfull_field::{StoredAt, find_stored, instantiate, known_type};
 use exact_units::Bytes;
 use ww_self::signature::Resolve;
 use ww_self::{ApiBundleOwned, TypeLocationOwned};
@@ -158,7 +158,7 @@ impl SavedType {
             .collect();
         // a type left out is a node by name alone, not an error
         let _left = ww_self::inline::inline_skipped(&mut bundle, resolve);
-        ww_self::generics::prepare(&mut bundle).map_err(|e| TypeError::Bundle(e.into()))?;
+        instantiate(&mut bundle).map_err(TypeError::Bundle)?;
         let stored = match self.found {
             FoundIn::Known(at) => at,
             FoundIn::Project(_) => None,
