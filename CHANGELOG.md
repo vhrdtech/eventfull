@@ -54,7 +54,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Heads, groups, the cursor, playhead, selection, markers and project's ends have the lanes' card (TL-55).
 - `Timeline::thing_popup` says where the card over a head, group or marker lies (TL-55).
 - The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
-- P pins the card under the pointer with every field; a line leads to its item (TL-352).
+- P pins the card under the pointer with every field, a line to its item, plain-text Copy (TL-352).
 - Cards over series, bits, heat maps and histograms: value, time, distances, and the spread of samples zoomed out (TL-350).
 - The ruler shows the pointer's time, its distance from the cursor and the time on a second clock (TL-350).
 

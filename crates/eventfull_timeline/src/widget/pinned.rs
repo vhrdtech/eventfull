@@ -24,6 +24,7 @@ use eventfull_view::card_place::{CardAsk, Held, Near, place};
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
 use eventfull_view::holes::HoleKind;
+use eventfull_view::ruler::{MINUS, THIN_SPACE, YEAR_GROUP};
 use eventfull_view::time_text::{clock_time, duration, duration_on};
 use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 
@@ -239,7 +240,7 @@ impl Pin {
         (before, more - before)
     }
 
-    /// The card as text, a line per row, tabs between a row's parts.
+    /// The card as text, a line per row, tabs between a row's parts, its numbers [plain].
     fn text(&self, cursor: Option<Tick>) -> String {
         let mut lines = vec![self.title().0];
         if self.lone() {
@@ -256,8 +257,24 @@ impl Pin {
                 lines.push(card::rest_text(before, after));
             }
         }
-        lines.join("\n")
+        plain(&lines.join("\n"))
     }
+}
+
+/// `text` with its numbers as a script or a sheet reads them: no space between groups of digits, and `-` for a minus.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let before_digit = chars.peek().is_some_and(char::is_ascii_digit);
+        let after_digit = out.ends_with(|c: char| c.is_ascii_digit());
+        match c {
+            THIN_SPACE | YEAR_GROUP if before_digit && after_digit => {}
+            MINUS if before_digit => out.push('-'),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// What was clicked in a pinned card.
@@ -978,7 +995,15 @@ fn paint_line(ui: &Ui, theme: &Theme, (line, p, past): (&PinLine, &Pin, Option<(
 mod tests {
     use egui::{Rect, pos2, vec2};
 
-    use super::{PastEdge, arrow, arrow_text, pin_line};
+    use eventfull_core::TrackId;
+    use eventfull_store::{ItemTimes, LaneTrack};
+    use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
+    use eventfull_view::card::Mark;
+    use eventfull_view::decode::Tooltip;
+    use eventfull_view::events::Checked;
+    use eventfull_view::group_digits;
+
+    use super::{PastEdge, Pin, arrow, arrow_text, pin_line, plain};
 
     fn lane() -> Rect {
         Rect::from_min_max(pos2(100.0, 50.0), pos2(900.0, 80.0))
@@ -986,6 +1011,48 @@ mod tests {
 
     fn card() -> Rect {
         Rect::from_min_size(pos2(300.0, 120.0), vec2(200.0, 150.0))
+    }
+
+    /// Copy gives a number without the spaces between its groups of digits, with its unit; the card shows them.
+    #[test]
+    fn copied_numbers_are_plain() {
+        let mut tooltip = Tooltip::default();
+        tooltip.item(0);
+        tooltip.title(format_args!("config"), Mark::None);
+        tooltip.row("rate", format_args!("{}", group_digits(4_096_000))).unit("Hz");
+        tooltip.row("offset", format_args!("\u{2212}12\u{2009}340.5e\u{2212}9"));
+        assert_eq!(
+            tooltip.items().flat_map(|d| d.rows()).next().map(|r| r.value),
+            Some("4\u{2009}096\u{2009}000"),
+            "as shown"
+        );
+        let rate = Rate::new(exact_units::Magnitude::ratio(1_000_000, 1));
+        let pin = Pin {
+            number: 0,
+            track: LaneTrack::from(TrackId(1)),
+            run: None,
+            clock: Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, rate, "t".to_owned()).expect("a clock"),
+            count: 1,
+            before: 0,
+            items: vec![ItemTimes { ordinal: 0, start: 3_400_120, end: 3_400_120, flags: 0 }],
+            shown: vec![None],
+            tooltip,
+            checked: Checked::Read,
+            unread: 0,
+            sought: None,
+            at: None,
+            rect: None,
+            line: None,
+            gone: None,
+        };
+        assert_eq!(pin.text(None), "config\nat\t0:00:03.400120\nrate\t4096000 Hz\noffset\t-12340.5e-9");
+    }
+
+    /// Only a space inside a number goes: words, a unit after a thin space and a lone minus stay.
+    #[test]
+    fn plain_leaves_what_is_no_number() {
+        let text = "3 min 20 s, 5\u{2009}ms, a \u{2212} b, 4 5";
+        assert_eq!(plain(text), text);
     }
 
     /// The line runs from the card's nearest edge onto an item in view.
