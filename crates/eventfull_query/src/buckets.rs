@@ -26,7 +26,8 @@ pub struct BucketsArgs {
     pub track: String,
     /// Only this run of it.
     pub run: Option<String>,
-    /// The clock of the range and of the answer's times; the track's own unless given.
+    /// The clock of the range and of the answer's times. Without it that of the source
+    /// ([Source::on_clock](crate::Source::on_clock)), else the track's own.
     pub clock: Option<String>,
     /// The field or channel. Items are only counted without one; samples give their first channel.
     pub field: Option<String>,

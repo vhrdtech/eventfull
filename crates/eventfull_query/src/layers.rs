@@ -23,7 +23,8 @@ const HOLES_MAX: usize = 200;
 pub struct LayersArgs {
     /// The track.
     pub track: String,
-    /// The clock of the range and of the answer's times; the track's own unless given.
+    /// The clock of the range and of the answer's times. Without it that of the source
+    /// ([Source::on_clock](crate::Source::on_clock)), else the track's own.
     pub clock: Option<String>,
     /// Where the range starts.
     pub from: Option<String>,
@@ -106,14 +107,15 @@ pub(crate) fn state_text(state: TrackState) -> String {
     }
 }
 
-/// `layer` of a track of `project`: its part on the clock it was put on, its reach as `times` tells it.
-fn row(project: &Project<'_>, makers: &mut Makers, (times, clocks): (&Times, &Clocks), layer: &LayerView) -> LayerRow {
+/// `layer` of a track of `project`: its part on the source's clock, else the one it was put on, its reach as `times`
+/// tells it.
+fn row(view: &View<'_>, project: &Project<'_>, makers: &mut Makers, (times, clocks): (&Times, &Clocks), layer: &LayerView) -> LayerRow {
     LayerRow {
         run: project.runs.of(layer.run),
         maker: makers.of(project, layer.run),
         writing: project.is_live(layer.run),
         state: state_text(layer.state),
-        part: layer.range.map(|r| Span::of(clocks.get(r.clock), r.span)),
+        part: layer.range.map(|r| Times::of(view, clocks.get(r.clock).cloned()).span(r.span)),
         reach: layer.reach.map(|r| times.span(r)),
         concurrent: layer.concurrent,
     }
@@ -134,7 +136,7 @@ pub(crate) fn answer(view: &View<'_>, args: &LayersArgs) -> Result<LayersAnswer,
         .iter()
         .rev()
         .take(LAYERS_MAX)
-        .map(|l| row(project, &mut makers, (&times, &clocks), l))
+        .map(|l| row(view, project, &mut makers, (&times, &clocks), l))
         .collect();
     let mut covered = track.coverage(asked);
     // before the first layer and after the last one there is nothing to tell

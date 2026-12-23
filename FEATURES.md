@@ -4879,8 +4879,9 @@ the same name was dropped (see below).
 - ✅ **QRY-2 range-analysis**
   - Questions over a range: `buckets` (count, least, most, mean, RMS), `histogram` (also of lengths and intervals),
     `spectrum` with its peaks, floor and bands, `search` by level, value or text, `compare` of two tracks, runs or ranges.
-  - Times are read and told on any clock of the project. Reads and replies are bounded; a cut answer says where, and a
-    caller sets lower limits or stops a question (`Budget`). Live and unsaved data of an open store is included.
+  - Times are read and told on any clock of the project, or on the asking program's own (`Source::on_clock`).
+    Reads and replies are bounded; a cut answer says where, and a caller sets lower limits or stops a question
+    (`Budget`). Live and unsaved data of an open store is included.
   - Where: `eventfull_query/src/` (`buckets.rs`, `histogram.rs`, `spectrum.rs`, `search.rs`, `compare.rs`, `times.rs`,
     `budget.rs`), `eventfull_project_cli/src/render/figures.rs`.
   - Tested: `eventfull_query/tests/it/analysis.rs`, `eventfull_project_cli/tests/it/asks.rs`.

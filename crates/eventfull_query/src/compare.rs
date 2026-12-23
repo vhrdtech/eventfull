@@ -33,7 +33,8 @@ pub struct CompareArgs {
     pub track: String,
     /// Only this run of it.
     pub run: Option<String>,
-    /// The clock of the range and of the answer's times; the track's own unless given.
+    /// The clock of the range and of the answer's times. Without it that of the source
+    /// ([Source::on_clock](crate::Source::on_clock)), else the track's own.
     pub clock: Option<String>,
     /// The field or channel. Whole items without one; samples give their first channel.
     pub field: Option<String>,
@@ -47,7 +48,7 @@ pub struct CompareArgs {
     pub other_run: Option<String>,
     /// The field or channel of the other; the same name unless given.
     pub other_field: Option<String>,
-    /// The time of the other, on its own clock, that is put on the start of the range.
+    /// The time of the other that is put on the start of the range: on the source's clock, else the other's own.
     pub other_from: Option<String>,
     /// Puts the start of the other on the start of the range.
     pub align: bool,

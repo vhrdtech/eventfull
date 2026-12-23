@@ -176,7 +176,7 @@ const RUN: Arg = arg(
 const CLOCK: Arg = arg(
     "clock",
     ArgKind::Clock,
-    "The clock \"from\", \"to\" and the answer's times are on: its name, or the first digits of its key; the track's own unless given",
+    "The clock \"from\", \"to\" and the answer's times are on: its name, or the first digits of its key; the answer names the one used",
 );
 const FIELD: Arg = arg(
     "field",
@@ -344,11 +344,7 @@ pub const fn questions() -> &'static [QuestionInfo] {
                 arg("other", ArgKind::Track, "The other track; the same one unless given"),
                 arg("other_run", ArgKind::Run, "Only this run of the other"),
                 arg("other_field", ArgKind::Text, "The field or channel of the other; the same name unless given"),
-                arg(
-                    "other_from",
-                    ArgKind::Time,
-                    "The time of the other, on its own clock, that is put on the start of the range",
-                ),
+                arg("other_from", ArgKind::Time, "The time of the other that is put on the start of the range"),
                 arg("align", ArgKind::Flag, "Put the start of the other on the start of the range"),
                 arg("shift", ArgKind::Text, "Added to the times of the other: -20ms"),
                 arg(
