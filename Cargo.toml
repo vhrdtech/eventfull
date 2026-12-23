@@ -30,10 +30,14 @@ eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_dsp = { path = "crates/eventfull_dsp" }
 eventfull_export = { path = "crates/eventfull_export" }
+eventfull_export_core = { path = "crates/eventfull_export_core" }
 eventfull_field = { path = "crates/eventfull_field" }
 eventfull_filter = { path = "crates/eventfull_filter" }
 eventfull_follow = { path = "crates/eventfull_follow" }
 eventfull_histogram = { path = "crates/eventfull_histogram" }
+eventfull_query = { path = "crates/eventfull_query" }
+eventfull_project_args = { path = "crates/eventfull_project_args" }
+eventfull_query_mcp = { path = "crates/eventfull_query_mcp" }
 eventfull_rate = { path = "crates/eventfull_rate" }
 eventfull_spectrogram = { path = "crates/eventfull_spectrogram" }
 eventfull_ffmpeg = { path = "crates/eventfull_ffmpeg" }
@@ -83,6 +87,11 @@ wire_weaver = { git = "https://github.com/vhrdtech/wire_weaver", default-feature
 ww_json = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 # The CSV export and import of comment threads (MRK-4), pure Rust
 csv = { version = "1.3", default-features = false }
+# The archive an XLSX file is (eventfull_export_xlsx): deflate in pure Rust (flate2 over miniz_oxide), nothing encrypted
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# Reads the XLSX export back in its tests, as another implementation
+calamine = { version = "0.36", default-features = false }
 # BLAKE3, as ww_tape takes it (pure Rust, nothing compiled): a prune hashes its head before the hook is asked
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 sha2 = { version = "0.11", default-features = false }
@@ -167,6 +176,8 @@ libc = { version = "0.2", default-features = false }
 futures-core = { version = "0.3", default-features = false, features = ["std"] }
 futures-lite = { version = "2", default-features = false, features = ["std"] }
 # eventfull_async's tests: one real runtime beside the hand-polled tests
+# Agents' protocol, in eventfull_query_mcp only: the server over any byte stream, and the client its tests ask with
+rmcp = { version = "3.11", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
 # The spectrogram's fast engine (eventfull_spectrogram): pure Rust, SIMD on x86_64 (SSE, AVX) and aarch64 (NEON);

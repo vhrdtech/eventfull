@@ -37,80 +37,85 @@ pub struct MapFacts {
 }
 
 /// The maps of a clock.
-pub(super) struct Maps {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Maps {
+    /// Those to other clocks, at most [MAPS_MAX].
     pub maps: Vec<MapFacts>,
-    /// The clocks not listed, in a sentence, or that there is no other; empty when all are listed
+    /// The clocks not listed, in a sentence, or that there is no other; empty when all are listed.
     pub left: String,
+    /// What is wrong with them, a sentence each.
     pub trouble: Vec<String>,
 }
 
-/// The maps of `clock` in `graph`, its data over `span`.
-pub(super) fn read(graph: &ClockGraph, clocks: &Clocks, clock: &Clock, span: Option<TickSpan>) -> Maps {
-    let from = clock.key();
-    let mut maps = Vec::new();
-    let mut trouble = faults(graph, clocks, from);
-    let (mut apart, mut past) = (0_usize, 0_usize);
-    // a run's file defines the store's own clocks too
-    let other = |k: &ClockKey| *k != from && !is_store_clock(*k);
-    let mut others: Vec<ClockKey> = graph.clocks().chain(clocks.0.keys().copied()).filter(other).collect();
-    others.sort_unstable();
-    others.dedup();
-    for to in others {
-        let route = match graph.route(from, to) {
-            Ok(route) => route,
-            Err(RouteRefused::NoPath { .. }) => {
-                apart += 1;
+impl Maps {
+    /// The maps of `clock` in `graph`, its data over `span`.
+    pub fn read(graph: &ClockGraph, clocks: &Clocks, clock: &Clock, span: Option<TickSpan>) -> Self {
+        let from = clock.key();
+        let mut maps = Vec::new();
+        let mut trouble = faults(graph, clocks, from);
+        let (mut apart, mut past) = (0_usize, 0_usize);
+        // a run's file defines the store's own clocks too
+        let other = |k: &ClockKey| *k != from && !is_store_clock(*k);
+        let mut others: Vec<ClockKey> = graph.clocks().chain(clocks.0.keys().copied()).filter(other).collect();
+        others.sort_unstable();
+        others.dedup();
+        for to in others {
+            let route = match graph.route(from, to) {
+                Ok(route) => route,
+                Err(RouteRefused::NoPath { .. }) => {
+                    apart += 1;
+                    continue;
+                }
+                Err(RouteRefused::OneWay { from: a, to: b }) => {
+                    let (to, a, b) = (clocks.name(to), clocks.name(a), clocks.name(b));
+                    trouble.push(format!("No way to {to}: the map from {a} to {b} goes one way."));
+                    continue;
+                }
+                Err(e @ (RouteRefused::Inverse { .. } | RouteRefused::Compose(_) | RouteRefused::Convert(_))) => {
+                    trouble.push(format!("No way to {}: {e}.", clocks.name(to)));
+                    continue;
+                }
+            };
+            if maps.len() == MAPS_MAX {
+                past += 1;
                 continue;
             }
-            Err(RouteRefused::OneWay { from: a, to: b }) => {
-                let (to, a, b) = (clocks.name(to), clocks.name(a), clocks.name(b));
-                trouble.push(format!("No way to {to}: the map from {a} to {b} goes one way."));
-                continue;
-            }
-            Err(e @ (RouteRefused::Inverse { .. } | RouteRefused::Compose(_) | RouteRefused::Convert(_))) => {
-                trouble.push(format!("No way to {}: {e}.", clocks.name(to)));
-                continue;
-            }
-        };
-        if maps.len() == MAPS_MAX {
-            past += 1;
-            continue;
+            let target = clocks.get(to);
+            let segments = route.map.segments();
+            let error = segments.iter().map(eventfull_time::MapSegment::error).max().unwrap_or(0);
+            let start = span.and_then(|s| {
+                let segment = route.map.segment_at(s.start())?;
+                segment.map(s.start(), eventfull_time::Rounding::NearestEven)
+            });
+            maps.push(MapFacts {
+                to: clocks.name(to),
+                key: to,
+                start_at: start.map(|t| time_text(target, t)),
+                error: match (error, target) {
+                    (0, _) => "exact".to_owned(),
+                    (e, Some(c)) => format!("± {}", duration_on(c, i128::from(e))),
+                    (e, None) => format!("± {} ticks", group_digits(e)),
+                },
+                drift: target.map_or_else(|| "–".to_owned(), |t| drift_text(clock, t, segments)),
+                source: source_text(clocks, &route.used),
+                unmapped: span.and_then(|s| unmapped_text(clock, &route.map.image(s).unmapped)),
+            });
         }
-        let target = clocks.get(to);
-        let segments = route.map.segments();
-        let error = segments.iter().map(eventfull_time::MapSegment::error).max().unwrap_or(0);
-        let start = span.and_then(|s| {
-            let segment = route.map.segment_at(s.start())?;
-            segment.map(s.start(), eventfull_time::Rounding::NearestEven)
-        });
-        maps.push(MapFacts {
-            to: clocks.name(to),
-            key: to,
-            start_at: start.map(|t| time_text(target, t)),
-            error: match (error, target) {
-                (0, _) => "exact".to_owned(),
-                (e, Some(c)) => format!("± {}", duration_on(c, i128::from(e))),
-                (e, None) => format!("± {} ticks", group_digits(e)),
-            },
-            drift: target.map_or_else(|| "–".to_owned(), |t| drift_text(clock, t, segments)),
-            source: source_text(clocks, &route.used),
-            unmapped: span.and_then(|s| unmapped_text(clock, &route.map.image(s).unmapped)),
-        });
+        let count = |n: usize, what: &str, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {what}clock {one}.")),
+            n => Some(format!("{} {what}clocks {many}.", group_digits(n as u64))),
+        };
+        let left = [
+            count(past, "more mapped ", "is not listed", "are not listed"),
+            count(apart, "other ", "of the project has no map to this one", "of the project have no map to this one"),
+        ];
+        let mut left = left.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        if maps.is_empty() && left.is_empty() && trouble.is_empty() {
+            "The project has no other clock.".clone_into(&mut left);
+        }
+        Self { maps, left, trouble: cut_trouble(trouble) }
     }
-    let count = |n: usize, what: &str, one: &str, many: &str| match n {
-        0 => None,
-        1 => Some(format!("1 {what}clock {one}.")),
-        n => Some(format!("{} {what}clocks {many}.", group_digits(n as u64))),
-    };
-    let left = [
-        count(past, "more mapped ", "is not listed", "are not listed"),
-        count(apart, "other ", "of the project has no map to this one", "of the project have no map to this one"),
-    ];
-    let mut left = left.into_iter().flatten().collect::<Vec<_>>().join(" ");
-    if maps.is_empty() && left.is_empty() && trouble.is_empty() {
-        "The project has no other clock.".clone_into(&mut left);
-    }
-    Maps { maps, left, trouble: cut_trouble(trouble) }
 }
 
 fn time_text(clock: Option<&Clock>, t: Tick) -> String {

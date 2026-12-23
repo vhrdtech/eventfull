@@ -1,0 +1,8 @@
+Time;Frame;Voltage;Step;Level;Mean;Ack;Note;Data
+UTC;;V;Hz;dBFS;;;;
+2025-11-15T09:46:41Z;1;3,300;11,719;-60,100;0,100;true;plain;0aff
+2025-11-15T09:46:41.250001Z;18446744073709551615;-12345678901234,568;0,333;-inf;0,000;false;"'=SUM(A1;""B, C"")
+next";
+2025-11-15T09:46:42Z;n/a;n/a;n/a;n/a;n/a;n/a;n/a;n/a
+;;;;NaN;-0,000;;"n/a";
+;;;;;;;"";

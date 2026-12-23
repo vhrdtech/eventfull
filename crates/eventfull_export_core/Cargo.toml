@@ -1,0 +1,26 @@
+[package]
+name = "eventfull_export_core"
+description = "The base of every export of eventfull: typed columns with exact values read in pieces, formats, the losses told before, the job that writes the file, CSV"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_time = { workspace = true, features = ["std"] }
+# the civil date of an absolute time
+eventfull_view = { workspace = true }
+exact_units = { workspace = true }
+
+[dev-dependencies]
+# reads the CSV back, so the round trip is checked by another implementation
+csv = { workspace = true }
+proptest = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -115,7 +115,7 @@ pub fn hole_at(marks: &[HoleMark], along: f64, reach: f64) -> Option<&HoleMark> 
 }
 
 /// Why a hole has no data, in a sentence.
-pub(crate) fn why_text(why: &HoleWhy) -> String {
+pub fn why_text(why: &HoleWhy) -> String {
     match why {
         HoleWhy::Missing(m) => format!("The run {}.", missing_text(*m)),
         HoleWhy::Backfill(m) => format!("Its backfill run {}.", missing_text(*m)),
@@ -129,7 +129,7 @@ pub(crate) fn why_text(why: &HoleWhy) -> String {
 }
 
 /// What a run that gives nothing lacks, after "the run".
-pub(crate) fn missing_text(m: Missing) -> &'static str {
+pub fn missing_text(m: Missing) -> &'static str {
     match m {
         Missing::Gone => "is gone",
         Missing::NoTrack => "holds no such track",

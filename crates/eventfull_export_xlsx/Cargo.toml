@@ -1,0 +1,26 @@
+[package]
+name = "eventfull_export_xlsx"
+description = "XLSX for the exports of eventfull: a table as a sheet of numbers, its facts on a sheet of their own, streamed"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_core = { workspace = true }
+flate2 = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+# reads the file back, so the round trip is checked by another implementation
+calamine = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

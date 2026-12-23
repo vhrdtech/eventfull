@@ -1,0 +1,36 @@
+[package]
+name = "eventfull_query"
+description = "Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+# the spectrum of a range
+eventfull_dsp = { workspace = true }
+# times as text and back
+eventfull_export = { workspace = true }
+# the numbers of a range counted: quantiles, mean
+eventfull_spread = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+# what the inspector's pages say, and the item decoders
+eventfull_view = { workspace = true }
+exact_units = { workspace = true }
+# questions come and answers go as JSON
+serde = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_samples = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

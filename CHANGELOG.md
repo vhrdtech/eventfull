@@ -15,11 +15,24 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Timeline::under_area` tells the time, tracks, items and values under an area or a shape of the screen (TL-364).
+- `eventfull_export_core`: tables exported in pieces with exact values, progress, stop and no half file; CSV (CORE-222).
+- `eventfull_export_xlsx`: the same tables as Excel workbooks, numbers as numbers, parameters on a second sheet (CORE-222).
 - XY view: a Screen menu draws the path on black, the theme's ground or a real tube's face (TL-361).
 - XY view: Glass rounds the screen's corners, darkens it towards them and spreads the beam's light (TL-361).
 - XY view: a Selection switch hides the outline of the selected stretch; the selection stays (TL-361).
 - `xy::XyScreen`, and `screen`, `glass` and `selection` in `XyLook` and `XyDef`; layouts are `w5.33` (TL-361).
 - `phosphor::GlassFrame`, `BeamFrame::spread` and `BeamProvider::glass`, which every provider now implements (TL-361).
+- `eventfull-project` answers questions about a project or tape: `summary`, `tracks`, `track`, `type`, `runs`, `run` and more (QRY-1).
+- `eventfull-project made-from` says which results are stale, which input changed, where and why (QRY-1).
+- `eventfull-project items` and `stats` print a range's items and figures; `--json` writes any answer as JSON (QRY-1).
+- `eventfull-project mcp PATH...` answers agents over MCP, only for the projects and folders named (QRY-1).
+- `eventfull_query`: the questions and answers as types, over a file or an open store; `eventfull_query_mcp` serves them (QRY-1).
+- `eventfull-project buckets`, `histogram` and `spectrum` show a range's shape, values, and strongest frequencies (QRY-2).
+- `eventfull-project search` finds items or stretches of samples by level, value or text (QRY-2).
+- `eventfull-project compare` puts two tracks, runs or ranges side by side (QRY-2).
+- `--clock` reads and shows times on another clock; `stats` adds rate, RMS and deviation (QRY-2).
+- `Source::ask_within` takes a `Budget` with read limits and a cancel flag; `eventfull_query_mcp::answer` cuts replies (QRY-2).
+- `eventfull_view`: run settings, hole reasons, clock map rows and storage names are public, no longer the widget's own (QRY-1).
 - Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
 - Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
 - `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
