@@ -3618,16 +3618,19 @@ checked against the code on 3 Dec 2026.
   - Type is built, on TL-343. Structure: fields that open level by level with units and texts, one item byte by byte,
     what is kept around the type; for a series or a grid its numbers and axes. `ww_self`: the record as kept, its numbers
     lead to their entries and back, any field as text to copy.
+  - Storage is built: TL-349.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
     the gallery's Inspector page.
-  - Open: the pages of the other five sections; each says in one line what is to come.
-- 🚧 **TL-349 inspector-storage**
+  - Open: the pages of the other four sections; each says in one line what is to come.
+- ✅ **TL-349 inspector-storage**
   - The Storage page of TL-345: where a track's bytes are, from CORE-217's walk of its file and the store's explain.
   - `StorageReader` reads it, on while the run is written, bounded at any length: the file as cells of equal bytes, the
     track's chunks numbered with their times, a strip of chunks a run along time, summary levels, a grid's chunks over
     its axis, bytes by column and codec, bytes by owner. Damage counts once a read has found it.
-  - Where: `eventfull_view/src/inspect/storage/`. Tested: `tests/it/storage.rs`, `file.rs` over a million chunks.
-  - Open: the figures.
+  - Figures: the file line after line, the runs' strips along time with each chunk's state, a grid's chunks over its
+    axis, two tables. A chunk under the pointer lights up in both pictures; a click moves the cursor to its start.
+  - Where: `eventfull_view/src/inspect/storage/`, `eventfull_timeline/src/inspector/storage/`. Tested:
+    `tests/it/storage.rs`, `file.rs` over a million chunks, `tests/ui/inspector.rs`.
 
 ## Interaction (`IX`)
 

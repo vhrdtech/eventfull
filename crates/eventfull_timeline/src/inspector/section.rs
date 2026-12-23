@@ -6,6 +6,7 @@ use std::sync::Arc;
 use egui::{Color32, Ui};
 use eventfull_core::RunId;
 use eventfull_store::{Described, LaneTrack, Store, TrackFacts, Tracks};
+use eventfull_time::{ClockKey, Tick};
 use eventfull_view::inspect::section::Section;
 use ww_tape::TrackDefOwned;
 
@@ -40,10 +41,8 @@ pub(crate) struct SectionCx<'a> {
     /// The colours, fonts and sizes.
     pub(crate) theme: &'a Theme,
     /// The store the track is in.
-    #[expect(dead_code, reason = "a section to come reads it")]
     pub(crate) store: &'a Arc<Store>,
     /// Every track, for the names of others.
-    #[expect(dead_code, reason = "a section to come reads it")]
     pub(crate) tracks: &'a Arc<Tracks>,
     /// The track shown.
     pub(crate) lane: LaneTrack,
@@ -72,4 +71,11 @@ pub(crate) enum InspectorAsk {
     Open(LaneTrack, Section),
     /// The track's lane in the timeline.
     Lane(LaneTrack),
+    /// The timeline's cursor at a tick of a clock.
+    Cursor {
+        /// The clock the tick counts on.
+        clock: ClockKey,
+        /// Where the cursor goes.
+        tick: Tick,
+    },
 }

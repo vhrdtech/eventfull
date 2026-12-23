@@ -1,9 +1,13 @@
 //! The inspector windows a timeline opens on its tracks (TL-328).
 
+use std::sync::Arc;
+
 use egui::{Context, Rect};
-use eventfull_store::LaneTrack;
+use eventfull_store::{LaneTrack, LayerPlace};
+use eventfull_time::{ClockKey, Tick};
 use eventfull_view::arrange::{Arrangement, Slot};
 use eventfull_view::inspect::section::Section;
+use eventfull_view::state::ViewState;
 use eventfull_view::status::{LaneState, LaneStatus};
 
 use super::Timeline;
@@ -28,8 +32,9 @@ impl Timeline {
         self.inspector.rect(track)
     }
 
-    /// Draws the inspector windows, and scrolls the lanes `a` places to the track asked for in one.
-    pub(super) fn inspector_frame(&mut self, ctx: &Context, theme: &Theme, a: &Arrangement) {
+    /// Draws the inspector windows, scrolls the lanes `a` places to the track asked for in one, and moves the cursor of
+    /// `view` where one asks. Whether it moved the cursor.
+    pub(super) fn inspector_frame(&mut self, ctx: &Context, theme: &Theme, (a, view): (&Arrangement, &mut ViewState)) -> bool {
         let slot = |t: LaneTrack| a.slots.iter().find(|s| s.tracks().contains(&t));
         let shown = inspector::Shown {
             theme,
@@ -48,9 +53,24 @@ impl Timeline {
         };
         let asked = self.inspector.show(ctx, &shown);
         // a pinned lane is always in sight
-        if let Some(at) = asked.and_then(slot).filter(|s: &&Slot| !s.pinned).map(|s| s.across0) {
+        if let Some(at) = asked.lane.and_then(slot).filter(|s: &&Slot| !s.pinned).map(|s| s.across0) {
             self.set_lane_scroll(at);
             ctx.request_repaint();
         }
+        let to = asked.cursor.and_then(|at| self.on_clock(at, view.clock().key()));
+        if to.is_some() {
+            view.set_cursor(to);
+            ctx.request_repaint();
+        }
+        to.is_some()
+    }
+
+    /// `tick` of the clock `from` on the clock `to`; None where no map leads there or none holds the tick.
+    fn on_clock(&self, (from, tick): (ClockKey, Tick), to: ClockKey) -> Option<Tick> {
+        if from == to {
+            return Some(tick);
+        }
+        let route = self.shown.tracks.clock_graph().route(from, to).ok()?;
+        LayerPlace::new(Arc::new(route.map)).start(tick.0).map(Tick)
     }
 }

@@ -17,8 +17,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::inspect` opens a track's inspector in a window of its own, with a rail of six sections (TL-345).
 - `inspect::storage::StorageReader` in `eventfull_view`: a track's file, chunks, summaries and compression, bounded at any length (TL-349).
 - The inspector's Type section: an item's fields with units and texts, and its `ww_self` record (TL-345).
+- The inspector's Storage section: a track's file, chunks along time and compression; a click moves the cursor (TL-349).
 - Gallery page "Inspector": a track's window opened on events, a series and spans (TL-345).
-- `amount::sample_rate`, `group_digits` and `type_tree::no_resolve` in `eventfull_view` are public (TL-345).
+- `amount::sample_rate`, `group_digits`, `type_tree::no_resolve`, `sheet::run_name` and `heatmap::round_step` in `eventfull_view` are public (TL-345, TL-349).
 - A double click on the overview strip fits all the data; a right click opens the width button's menu (TL-21).
 - `arrange::OverviewScale`: where the run and the window lie on an overview strip (TL-21).
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).

@@ -9,6 +9,7 @@ mod later;
 mod parts;
 mod read;
 mod section;
+mod storage;
 mod type_section;
 mod window;
 
@@ -16,10 +17,12 @@ use std::sync::Arc;
 
 use egui::{Color32, Context, Rect};
 use eventfull_store::{LaneTrack, Store, Tracks};
+use eventfull_time::{ClockKey, Tick};
 use eventfull_view::inspect::section::Section;
 
 use self::later::Later;
 use self::section::{InspectorAsk, InspectorSection};
+use self::storage::StorageSection;
 use self::type_section::TypeSection;
 use self::window::Window;
 use crate::head::HeadState;
@@ -31,7 +34,7 @@ fn sections() -> [Box<dyn InspectorSection>; 6] {
         Box::new(Later(Section::Overview)),
         Box::new(Later(Section::Contents)),
         Box::new(TypeSection::default()),
-        Box::new(Later(Section::Storage)),
+        Box::new(StorageSection::default()),
         Box::new(Later(Section::MadeFrom)),
         Box::new(Later(Section::Time)),
     ]
@@ -49,6 +52,15 @@ pub(crate) struct Shown<'a> {
     pub(crate) state: &'a dyn Fn(LaneTrack) -> Option<(HeadState, String)>,
     /// Whether the timeline shows a lane of a track.
     pub(crate) in_lanes: &'a dyn Fn(LaneTrack) -> bool,
+}
+
+/// What the windows ask of the timeline in a frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    /// The track whose lane is to be in sight.
+    pub(crate) lane: Option<LaneTrack>,
+    /// Where the cursor is to go, on the clock its tick counts on.
+    pub(crate) cursor: Option<(ClockKey, Tick)>,
 }
 
 /// The inspector windows open, in the order opened, one per track.
@@ -81,12 +93,12 @@ impl Inspector {
         self.windows.iter().find(|w| w.lane == lane)?.rect
     }
 
-    /// Draws every window, and closes those a person closed or whose track is gone. Gives the track whose lane was
-    /// asked for.
-    pub(crate) fn show(&mut self, ctx: &Context, shown: &Shown<'_>) -> Option<LaneTrack> {
+    /// Draws every window, and closes those a person closed or whose track is gone. Gives what was
+    /// asked for in them.
+    pub(crate) fn show(&mut self, ctx: &Context, shown: &Shown<'_>) -> Asked {
         // before the first catalogue every track is unknown
         if shown.tracks.version() == 0 {
-            return None;
+            return Asked::default();
         }
         let mut asks = Vec::new();
         let mut at = 0;
@@ -97,16 +109,17 @@ impl Inspector {
             asks.extend(ask);
             keep
         });
-        let mut lane = None;
+        let mut asked = Asked::default();
         for ask in asks {
             match ask {
                 InspectorAsk::Open(track, section) => {
                     self.open(track, section);
                     ctx.request_repaint();
                 }
-                InspectorAsk::Lane(track) => lane = Some(track),
+                InspectorAsk::Lane(track) => asked.lane = Some(track),
+                InspectorAsk::Cursor { clock, tick } => asked.cursor = Some((clock, tick)),
             }
         }
-        lane
+        asked
     }
 }
