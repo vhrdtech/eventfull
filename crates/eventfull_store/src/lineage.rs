@@ -17,9 +17,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use eventfull_core::{RunId, StoreNote, TrackId};
-use eventfull_time::{ClockKey, ClockSpan, Tick, TickSpan, Ticks};
+use eventfull_time::{ClockKey, ClockMap, ClockSpan, Tick, TickSpan, Ticks};
 
 use crate::error::{RunRefused, StoreError};
 use crate::item_name::ItemName;
@@ -49,7 +50,8 @@ pub enum Stale {
     Replaced(Vec<Covered>),
     /// The track read has no current pointer now, and the input is not being written.
     NoPointer,
-    /// The range read counts another clock than the track's timeline: not comparable here.
+    /// The range read counts another clock than the track's timeline, and no two-way route of the clock graph joins
+    /// the two: not comparable here. With a route the range is compared where it lies on the track's clock.
     OtherClock { clock: ClockKey },
     /// The record names no range, all of the input, and the input took more items after the run ended. An input that
     /// is still open, or closed later, with the items the run read is not stale.
@@ -147,7 +149,37 @@ impl core::fmt::Debug for JoinCursor {
     }
 }
 
+/// A range read, placed on the clock its track counts now.
+struct PlacedRead {
+    /// The range as the run's record names it.
+    read: TickSpan,
+    /// Where it lies on the track's clock.
+    on: TickSpan,
+    /// From the track's clock to the range's.
+    back: Arc<ClockMap>,
+}
+
+impl PlacedRead {
+    /// `part` of [Self::on] in the ticks of the range read. None for a single tick at an end of it: the ends round
+    /// outwards, so a neighbour that only touches the range shares that tick.
+    fn back(&self, part: Covered) -> Option<Covered> {
+        let at_end = part.span.start() == self.on.start() || part.span.end() == self.on.end();
+        let is_rounding = at_end && part.span != self.on && part.span.end().0.saturating_sub(part.span.start().0) <= 1;
+        let span = crate::placed::span_on(&self.back, part.span)?.intersect(self.read)?;
+        (!is_rounding).then_some(Covered { span, ..part })
+    }
+}
+
 impl Timeline {
+    /// The range `read` where it lies on clock `clock`, by the two-way route between the two; None without a route,
+    /// or where the route places nothing of it.
+    fn placed_read(&self, read: ClockSpan, clock: ClockKey) -> Result<Option<PlacedRead>, StoreError> {
+        let (Some(to), Some(back)) = (self.route(read.clock, clock)?, self.route(clock, read.clock)?) else {
+            return Ok(None);
+        };
+        Ok(crate::placed::span_on(&to, read.span).map(|on| PlacedRead { read: read.span, on, back }))
+    }
+
     /// How much each track run `run` read whole holds now, as notes for its close ([StoreNote::ReadUpTo]). An input
     /// that can't be read gets none: a close doesn't fail for it.
     pub(crate) fn reads_now(&self, run: RunId) -> Vec<StoreNote> {
@@ -201,14 +233,20 @@ impl Timeline {
                         continue;
                     }
                     let tj = self.track(j)?;
+                    let mut placed = None;
                     let range = if let Some(r) = read.range {
                         if shows_itself {
                             continue;
                         }
                         match tj.clock.filter(|c| *c != r.clock) {
                             Some(clock) => {
-                                out.push(stale(Stale::OtherClock { clock }));
-                                continue;
+                                let Some(place) = self.placed_read(r, clock)? else {
+                                    out.push(stale(Stale::OtherClock { clock }));
+                                    continue;
+                                };
+                                let on = place.on;
+                                placed = Some(place);
+                                on
                             }
                             None => r.span,
                         }
@@ -247,6 +285,7 @@ impl Timeline {
                     let replaced: Vec<Covered> = tj
                         .coverage(range)
                         .into_iter()
+                        .filter_map(|c| placed.as_ref().map_or(Some(c), |p| p.back(c)))
                         .filter(|c| match c.owner {
                             Some(o) => o.run != input.run || !o.state.gives(),
                             None => read(c.span),

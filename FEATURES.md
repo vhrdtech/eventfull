@@ -437,6 +437,8 @@ checked against the code on 3 Dec 2026.
   - A result that read all of its input is stale once the input keeps more items than when the result closed
     (`Stale::Grew`): never while the result is still written, nor because the input is still open or closes later.
   - A run being written shows itself, put or not, so a result over it is not `Stale::NoPointer`.
+  - A range read on another clock than the track counts now is compared where the clock graph's route places it
+    (`lineage.rs` `placed_read`): a later take with a clock of its own leaves older results current.
   - The result's close notes the count per input track (`StoreNote::ReadUpTo`; `store.rs` `StoreWriter::end_as`,
     `lineage.rs` `reads_now`). A run without the note (an older file, a recovered run) is judged by the order of the
     closes: in one project by its entries, else by this process (`store.rs` `Inner::read_whole`, `Session`).

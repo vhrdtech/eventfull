@@ -754,7 +754,7 @@ impl Timeline {
 
     /// The two-way map from clock `from` to clock `to` along the clock graph; None without one, or for a timeline that
     /// routes none.
-    fn route(&self, from: ClockKey, to: ClockKey) -> Result<Option<Arc<ClockMap>>, StoreError> {
+    pub(crate) fn route(&self, from: ClockKey, to: ClockKey) -> Result<Option<Arc<ClockMap>>, StoreError> {
         let Some(cell) = &self.graph else { return Ok(None) };
         let graph = if let Some(g) = cell.get() {
             g
