@@ -27,8 +27,6 @@ pub(crate) struct Tally {
     /// Read again when the run comes to hold more definitions.
     subject: Reader<(RunId, [usize; 3]), Counted>,
     pub(super) count: Option<Count>,
-    /// The track's one fact and the run it is of, kept when the count stops.
-    fact: Option<(RunId, String)>,
     /// Whether a section asked for the count in the frame being drawn, and in the last one drawn.
     pub(super) asked: bool,
     pub(super) shown: bool,
@@ -89,11 +87,6 @@ impl Tally {
         ctx.request_repaint();
     }
 
-    /// The fact of `run`'s track, as far as it was counted.
-    pub(crate) fn fact(&self, run: RunId) -> Option<String> {
-        self.fact.as_ref().filter(|(of, _)| *of == run).map(|(_, text)| text.clone())
-    }
-
     /// Whether a page drawn waits for more of it.
     pub(crate) fn is_reading(&self) -> bool {
         self.shown && (self.subject.is_reading() || self.count.as_ref().is_some_and(Count::is_counting))
@@ -101,11 +94,6 @@ impl Tally {
 
     /// Runs after each frame's page: a count no section asked for stops, unless it is whole.
     pub(crate) fn frame_end(&mut self) {
-        if let Some(count) = &self.count
-            && let Some(fact) = count.fact()
-        {
-            self.fact = Some((count.run(), fact));
-        }
         self.shown = std::mem::take(&mut self.asked);
         if !self.shown {
             // dropped, its thread stops

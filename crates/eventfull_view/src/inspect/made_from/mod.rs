@@ -218,20 +218,6 @@ impl MadeFrom {
         })
     }
 
-    /// The section's fact in the inspector's rail: `1 input`, `no input, 2 readers`.
-    pub fn fact(&self) -> String {
-        let count = |n: usize, one: &str| match n {
-            0 => format!("no {one}"),
-            1 => format!("1 {one}"),
-            n => format!("{} {one}s", group_digits(n as u64)),
-        };
-        if self.inputs.is_empty() && self.readers > 0 {
-            format!("{}, {}", count(0, "input"), count(self.readers, "reader"))
-        } else {
-            count(self.inputs.len(), "input")
-        }
-    }
-
     /// The line at the page's foot: what the file does not hold.
     pub fn foot(&self) -> String {
         let mut lacks = Vec::new();

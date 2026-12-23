@@ -64,10 +64,6 @@ impl InspectorSection for TimeSection {
         Section::Time
     }
 
-    fn fact(&self, _cx: &SectionCx<'_>) -> Option<String> {
-        self.read.reading().ready().map(|time| time.fact())
-    }
-
     fn is_reading(&self) -> bool {
         self.read.is_reading()
     }

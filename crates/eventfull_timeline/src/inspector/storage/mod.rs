@@ -196,10 +196,6 @@ impl InspectorSection for StorageSection {
         Section::Storage
     }
 
-    fn fact(&self, cx: &SectionCx<'_>) -> Option<String> {
-        Some(cx.info.ready()?.overview.fact(Section::Storage).to_owned())
-    }
-
     fn is_reading(&self) -> bool {
         self.read.is_reading()
     }

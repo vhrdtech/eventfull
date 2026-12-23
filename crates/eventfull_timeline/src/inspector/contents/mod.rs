@@ -65,10 +65,6 @@ impl InspectorSection for ContentsSection {
         Section::Contents
     }
 
-    fn fact(&self, cx: &SectionCx<'_>) -> Option<String> {
-        cx.tally.borrow().fact(cx.run)
-    }
-
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
         let mut tally = cx.tally.borrow_mut();
         let ink = Ink { theme: cx.theme, colour: cx.colour };

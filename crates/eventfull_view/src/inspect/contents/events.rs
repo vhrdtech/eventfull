@@ -25,8 +25,6 @@ pub(super) struct Fields {
     spans: bool,
     /// Why the fields are not all here
     left_out: Option<String>,
-    /// How many fields are numbers, those left out too; None where the fields are not known.
-    in_all: Option<usize>,
 }
 
 impl Fields {
@@ -35,21 +33,15 @@ impl Fields {
             Ok(numbers) => (numbers, None),
             Err(e) => (Vec::new(), Some(format!("The fields of an item are not known: {e}."))),
         };
-        let in_all = left_out.is_none().then_some(numbers.len());
         if numbers.len() > SPREADS_MAX {
             left_out = Some(format!("Only the first {SPREADS_MAX} of {} fields are counted.", numbers.len()));
             numbers.truncate(SPREADS_MAX);
         }
-        Self { numbers, spans: ends != Ends::Instants, left_out, in_all }
+        Self { numbers, spans: ends != Ends::Instants, left_out }
     }
 
     pub(super) fn paths(&self) -> Vec<String> {
         self.numbers.iter().map(|n| n.path.clone()).collect()
-    }
-
-    /// How many fields are numbers; None where the fields are not known.
-    pub(super) fn count(&self) -> Option<usize> {
-        self.in_all
     }
 
     pub(super) fn left_out(&self) -> Option<String> {

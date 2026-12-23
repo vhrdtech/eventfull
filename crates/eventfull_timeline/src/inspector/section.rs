@@ -33,8 +33,11 @@ pub(crate) trait InspectorSection: fmt::Debug {
     /// Which section it is.
     fn section(&self) -> Section;
 
-    /// Its one fact in the rail, from what is held already; None shows a dash. Runs each frame, open or not.
-    fn fact(&self, cx: &SectionCx<'_>) -> Option<String>;
+    /// Its one fact in the rail, from what is held already; None shows a dash. Runs each frame, open or not. The same
+    /// words whichever section is open: they come from the window's read of the track, not from the section's own.
+    fn fact(&self, cx: &SectionCx<'_>) -> Option<String> {
+        Some(cx.info.ready()?.fact(self.section()).to_owned())
+    }
 
     /// Whether a read its page waits for is on its way: a [`Reader`](super::read::Reader)'s `is_reading`. A picture of
     /// the window waits until none is.
@@ -68,7 +71,7 @@ pub(crate) struct SectionCx<'a> {
     pub(crate) colour: Color32,
     /// Any track's colour.
     pub(crate) colour_of: &'a dyn Fn(LaneTrack) -> Color32,
-    /// The track in short, which the window reads while a page that tells of it is open.
+    /// The track in short, which the window reads as it opens.
     pub(crate) info: Reading<'a, TrackInfo>,
     /// The track's colour as the view gives it; None where no lane shows it.
     pub(crate) hue: Option<LaneHue>,
