@@ -71,6 +71,10 @@ impl InspectorSection for MadeFromSection {
         self.read.reading().ready().map(|made| made.fact())
     }
 
+    fn is_reading(&self) -> bool {
+        self.read.is_reading()
+    }
+
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
         let theme = cx.theme;
         let (store, tracks, lane) = (Arc::clone(cx.store), Arc::clone(cx.tracks), cx.lane);

@@ -738,10 +738,14 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built and no lane slides in, slides out or changes place. The next frame lays nothing out
-    /// unless the store, the view or the layout moves.
+    /// lane's bins were built, no lane slides in, slides out or changes place, and no inspector window waits for a
+    /// read. The next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
-        self.still && !self.lane_motion.moving() && !self.hidden.moving(self.lane_motion.length()) && !self.organize.moving()
+        self.still
+            && !self.lane_motion.moving()
+            && !self.hidden.moving(self.lane_motion.length())
+            && !self.organize.moving()
+            && !self.inspector.is_reading()
     }
 
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.

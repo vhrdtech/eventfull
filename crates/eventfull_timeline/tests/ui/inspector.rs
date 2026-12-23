@@ -12,7 +12,7 @@ use eventfull_timeline::widget::TimelineOptions;
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::section::Section;
 
-use crate::widget::{State, drag, harness_of, harness_themed, settle, state_of, until};
+use crate::widget::{State, drag, harness_of, harness_sized, harness_themed, settle, state_of, until};
 
 /// The harness over the video sample, its lanes read; two of its tracks.
 fn sample() -> (Harness<'static, State>, [TrackId; 2]) {
@@ -92,6 +92,25 @@ fn the_keyboard_walks_the_rail_and_closes() {
     assert_eq!(press(&mut h, Key::Escape), None);
 }
 
+/// Show in lanes scrolls the lanes to the window's track.
+#[test]
+fn show_in_lanes_scrolls_to_the_track() {
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let mut h = harness_sized(state_of(sample), TimelineOptions::default(), [900.0, 380.0]);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(t.lane_scroll().abs() < f32::EPSILON, "the lanes stand at their start");
+    let entries = t.lanes().groups.iter().rev().flat_map(|g| g.entries.iter().rev());
+    let mut from_the_last = entries.filter_map(|e| match e {
+        eventfull_view::lanes::Entry::Track { track, .. } => Some(track.track),
+        _ => None,
+    });
+    let last = from_the_last.next().expect("a lane");
+    inspect(&mut h, last, Section::Overview);
+    click(&mut h, "Show in lanes");
+    until(&mut h, "the lanes scrolled", |s| s.timeline.as_ref().is_some_and(|t| t.lane_scroll() > 0.0));
+}
+
 /// Steps until a widget's label contains `text`.
 fn until_label(h: &mut Harness<'_, State>, text: &str) {
     for _ in 0..200 {
@@ -135,6 +154,22 @@ fn the_type_of_the_items_is_read_from_the_file() {
     ] {
         assert!(has(&h, text), "{text:?} stands in the window");
     }
+}
+
+/// A section left closed reads nothing: its page begins to read in the frame it opens.
+#[test]
+fn a_section_reads_once_it_opens() {
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let track = *sample.more.last().expect("bursts");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    inspect(&mut h, track, Section::Storage);
+    until_label(&mut h, "Burst, wire w4.");
+    h.state_mut().timeline.as_mut().expect("timeline").inspect(LaneTrack::of(track), Section::Type);
+    h.step();
+    assert!(has(&h, "Reading the definition of the type."));
+    assert!(!h.state().timeline.as_ref().expect("timeline").settled(), "a picture waits for the read");
+    until_label(&mut h, "The largest magnitude of a sample");
 }
 
 /// The `ww_self` tab shows the type's own record; a number in it leads to that entry, and Back returns.

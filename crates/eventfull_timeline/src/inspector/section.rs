@@ -14,10 +14,10 @@ use ww_tape::TrackDefOwned;
 use super::read::Reading;
 use crate::theme::Theme;
 
-/// How often a section reads again a track being written, in seconds.
-const STAMP_LIVE_S: f64 = 1.0;
-/// How long a value read stands while its window is drawn, in seconds: reads of the lanes may find damage meanwhile.
-const STAMP_S: f64 = 5.0;
+/// How often a section reads again a track being written; whole seconds.
+const STAMP_LIVE: Duration = Duration::from_secs(1);
+/// How long a value read stands while its window is drawn, whole seconds: reads of the lanes may find damage meanwhile.
+const STAMP: Duration = Duration::from_secs(5);
 
 /// One section of an inspector window: its line in the rail and its page.
 ///
@@ -30,6 +30,12 @@ pub(crate) trait InspectorSection: fmt::Debug {
 
     /// Its one fact in the rail, from what is held already; None shows a dash. Runs each frame, open or not.
     fn fact(&self, cx: &SectionCx<'_>) -> Option<String>;
+
+    /// Whether a read its page waits for is on its way: a [`Reader`](super::read::Reader)'s `is_reading`. A picture of
+    /// the window waits until none is.
+    fn is_reading(&self) -> bool {
+        false
+    }
 
     /// Draws its page, from the top of `ui` down as far as it needs: the window scrolls it.
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk>;
@@ -60,14 +66,14 @@ pub(crate) struct SectionCx<'a> {
 
 impl<'a> SectionCx<'a> {
     /// What a value read over several runs is read for: the run shown, the catalogue, and how late it is. It changes
-    /// with the store, once a second while the run is written, and on a frame drawn later than [STAMP_S] seconds.
+    /// with the store, once a second while the run is written, and on a frame drawn later than [STAMP].
     pub(crate) fn stamp(&self, ctx: &Context) -> Stamp {
-        let every = if self.facts.live { STAMP_LIVE_S } else { STAMP_S };
+        let every = if self.facts.live { STAMP_LIVE } else { STAMP };
         if self.facts.live {
-            ctx.request_repaint_after(Duration::from_secs_f64(STAMP_LIVE_S));
+            ctx.request_repaint_after(every);
         }
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "seconds since the app started")]
-        let late = (ctx.input(|i| i.time) / every) as u64;
+        let since_start = Duration::try_from_secs_f64(ctx.input(|i| i.time)).unwrap_or_default();
+        let late = since_start.as_secs() / every.as_secs();
         Stamp { run: self.run, tracks: self.tracks.version(), late }
     }
 

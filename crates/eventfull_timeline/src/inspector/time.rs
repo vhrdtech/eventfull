@@ -67,6 +67,10 @@ impl InspectorSection for TimeSection {
         self.read.reading().ready().map(|time| time.fact())
     }
 
+    fn is_reading(&self) -> bool {
+        self.read.is_reading()
+    }
+
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
         const TITLE: &str = "What it covers";
         let theme = cx.theme;

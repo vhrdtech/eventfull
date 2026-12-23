@@ -3616,7 +3616,8 @@ checked against the code on 3 Dec 2026.
   - Type is built, on TL-343. Structure: fields that open level by level with units and texts, one item byte by byte,
     what is kept around the type; for a series or a grid its numbers and axes. `ww_self`: the record as kept, its numbers
     lead to their entries and back, any field as text to copy.
-  - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`.
+  - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
+    the gallery's Inspector page.
   - Open: the pages of Overview, Contents and Storage; each says in one line what is to come. A box of Made from
     opens its track in a window of its own; the design has it in the same window, with a way back.
 - ✅ **TL-346 track-time**

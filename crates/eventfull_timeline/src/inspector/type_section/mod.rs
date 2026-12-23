@@ -74,6 +74,10 @@ impl InspectorSection for TypeSection {
         cx.def().map(fact_of)
     }
 
+    fn is_reading(&self) -> bool {
+        self.read.is_reading()
+    }
+
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
         let theme = cx.theme;
         let tabs = [
