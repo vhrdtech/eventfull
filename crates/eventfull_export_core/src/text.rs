@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use eventfull_time::Tick;
 use eventfull_view::civil_from_days;
 
-use crate::{Column, DecimalMark, Head, Kind, LossKind, Options, TimeBase, TimeForm, Units, Value};
+use crate::{Column, DecimalMark, Fact, Head, Kind, LossKind, Options, TimeBase, TimeForm, Units, Value};
 
 /// Digits a ratio is written with when its decimals never end: enough to name any double-precision number.
 pub const RATIO_DIGITS: usize = 17;

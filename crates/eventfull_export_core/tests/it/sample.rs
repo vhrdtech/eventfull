@@ -69,6 +69,7 @@ pub(crate) fn every_kind() -> Table {
         fact("Rate", Value::Ratio { num: 48_000, den: 1 }, "Hz"),
         fact("Averaged", Value::Bool(true), ""),
         fact("Date", Value::NotRecorded, ""),
+        fact("Span from", Value::Time(Tick(1_500_000)), ""),
     ];
     let time = TimeBase {
         rate: Ratio64::int(1_000_000).unwrap(),
