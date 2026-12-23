@@ -12,7 +12,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{ClockNum, DimensionOwned, ItemsOwned, TrackDefOwned, TrackKey, TrackKindOwned, TrackNum, TrackRepeat};
 
 use crate::SampleError;
-use crate::bundled::{self, HASH, Id, Msg};
+use eventfull_datagen::bundled::{self, HASH, Id, Msg};
 
 /// Frames [frames] makes.
 pub const FRAMES: usize = 300;

@@ -4,8 +4,8 @@
 use eventfull_core::reads_wire;
 use shrink_wrap::UNib32;
 use ww_self::{ApiBundleOwned, FieldOwned, TypeLocationOwned, TypeOwned};
-use ww_version::FullVersionOwned;
 use ww_tape::{TypeRefOwned, WireVersion};
+use ww_version::FullVersionOwned;
 
 /// The index in `bundle` of the type a file names as `path` of crate `krate`.
 ///

@@ -1573,6 +1573,11 @@ version = "0.130.0"
 dependencies = [
  "eventfull_time",
  "libm",
+ "shrink_wrap",
+ "ww_numeric",
+ "ww_self",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
@@ -1627,7 +1632,7 @@ name = "eventfull_field"
 version = "0.130.0"
 dependencies = [
  "eventfull_core",
- "eventfull_samples",
+ "eventfull_datagen",
  "exact_units",
  "shrink_wrap",
  "ww_quantity",
@@ -1641,6 +1646,7 @@ name = "eventfull_filter"
 version = "0.130.0"
 dependencies = [
  "eventfull_core",
+ "eventfull_datagen",
  "eventfull_field",
  "eventfull_follow",
  "eventfull_samples",
@@ -1743,6 +1749,7 @@ name = "eventfull_histogram"
 version = "0.130.0"
 dependencies = [
  "eventfull_core",
+ "eventfull_datagen",
  "eventfull_field",
  "eventfull_follow",
  "eventfull_rate",
@@ -2065,6 +2072,7 @@ name = "eventfull_spread"
 version = "0.130.0"
 dependencies = [
  "eventfull_core",
+ "eventfull_datagen",
  "eventfull_field",
  "eventfull_follow",
  "eventfull_samples",

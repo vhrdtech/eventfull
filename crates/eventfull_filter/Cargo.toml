@@ -33,6 +33,7 @@ ww_api = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
 tempfile = { workspace = true }
 

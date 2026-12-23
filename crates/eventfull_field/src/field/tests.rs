@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use eventfull_core::EventsDef;
-use eventfull_samples::{bundled, revised};
+use eventfull_datagen::{bundled, revised};
 use shrink_wrap::prelude::*;
 use ww_self::ItemStructOwned;
 use ww_self::signature::no_resolve;

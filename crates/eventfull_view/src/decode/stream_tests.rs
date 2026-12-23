@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
+use eventfull_datagen::{bundled, revised};
 use eventfull_samples::store::SampleStore;
 use eventfull_samples::streams::{LEVEL, LEVELS, MSGS, bundle, items, write_run};
-use eventfull_samples::{bundled, revised};
 use shrink_wrap::prelude::*;
 use ww_self::signature::api_hash;
 use ww_tape::{ItemsOwned, WireVersion};

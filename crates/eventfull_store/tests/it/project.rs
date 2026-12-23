@@ -219,7 +219,10 @@ fn a_bundle_added_to_an_open_run_is_read_from_it_and_from_its_file() {
     let (hash, bytes) = (vec![7; 32], eventfull_core::SNAPSHOT_BUNDLE);
     w.add_bundle(&hash, bytes).expect("added");
     w.add_bundle(&hash, bytes).expect("held already");
-    assert!(w.live().described().expect("read live").bundles.contains_key(&hash), "read while the run is written");
+    assert!(
+        w.live().described().expect("read live").bundles.contains_key(&hash),
+        "read while the run is written"
+    );
 
     let mut def = crate::common::track(3, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
     let ww_tape::ItemsOwned::WireWeaver { bundle, .. } = &mut def.items else {

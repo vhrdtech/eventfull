@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
+use eventfull_field::find_stored;
 use eventfull_store::RunOptions;
 use eventfull_store::describe::Described;
 use exact_units::Fixed;
@@ -11,7 +12,6 @@ use exact_units::prefix::One;
 use exact_units::units::{Decibel, Hertz};
 use shrink_wrap::prelude::*;
 use ww_self::ApiBundleOwned;
-use eventfull_field::find_stored;
 use ww_tape::{ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 

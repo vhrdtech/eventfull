@@ -1,8 +1,8 @@
 //! A histogram's grid of counts (AX-34): each column of its heat map draws one window's counts per bin, in order, on a
 //! linear range from none to the most.
 
+use eventfull_datagen::bundled::{Id, Msg};
 use eventfull_histogram::{EventsProducer, Producer, SettingsOwned};
-use eventfull_samples::bundled::{Id, Msg};
 use eventfull_samples::frames::{Frame, closed};
 use eventfull_samples::ns_clock;
 use eventfull_store::{ReadMode, RunOptions, RunReader};

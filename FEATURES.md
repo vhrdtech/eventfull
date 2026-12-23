@@ -1203,7 +1203,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/wire.rs`; `eventfull_field/src/known.rs`, `stream.rs`, `field/mod.rs`; `eventfull_view/src/decode/lacking/mod.rs`;
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
-    two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
+    two revisions of one crate in `eventfull_datagen/src/bundled.rs`, `revised.rs`.
 - ✅ **CORE-212 open-past-history**
   - A compact keeps, of the puts of a slot of the project's state, each piece's newest: a run removed cost an open some 18
     puts for good. A file compacted by an earlier version gets this at its next compact.
