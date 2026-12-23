@@ -227,6 +227,30 @@ fn the_cursor_reads_fractional_counts_in_the_lanes_digits() {
     }
 }
 
+/// The ends of a scale are the lower and the upper bound of the row pointed at, whichever way it is drawn; on a log
+/// scale the outermost decades with a text (TL-55).
+#[test]
+fn a_scale_s_ends_are_those_of_the_row_pointed_at() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let r = lane(&How { o, across_px: 400.0, unit: "V", ..How::auto(AutoRange::MinMax) });
+        let ends = |k: usize| {
+            let l = row(&r, k);
+            r.scale_ends(f64::midpoint(l.across0, l.across1)).expect("ticks")
+        };
+        assert_ne!(ends(0), ends(1), "{o:?}: a range each");
+        for k in 0..3 {
+            let texts: Vec<&str> = r.ticks_of(row(&r, k)).iter().map(|t| r.text(t.text)).collect();
+            let bounds = texts.last().copied().zip(texts.first().copied());
+            assert_eq!(Some(ends(k)), bounds, "{o:?}, row {k}: lower, then upper");
+        }
+        let round = How::auto(AutoRange::Round);
+        let value = ValueAxisState { scale: ValueScale::Log, ..round.value.clone() };
+        let log = lane(&How { value, o, across_px: 400.0, ..round });
+        let (lo, hi) = log.scale_ends(0.0).expect("ticks");
+        assert!(lo.starts_with('\u{2212}') && !hi.is_empty() && !hi.starts_with('\u{2212}'), "{o:?}: {lo} to {hi}");
+    }
+}
+
 /// A value whose distance from the cursor's shows no digit but zeros has no sign; another has its own (TL-350).
 #[test]
 fn a_distance_that_shows_zero_has_no_sign() {

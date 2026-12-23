@@ -118,6 +118,27 @@ fn the_cursors_flag_is_the_playhead_while_it_plays() {
     assert!(!says(&texts, "Cursor"), "one card: {texts:?}");
 }
 
+/// The scale beside a lane's head says its lower end first, then its upper one with the unit.
+#[test]
+fn a_scales_card_goes_from_its_lower_end_to_its_upper() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    at_once(&mut h);
+    let phase = h.state().sample.tracks[2];
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("the lane");
+    let found = (1..60_u8).find_map(|left| {
+        let at = pos2(lane.left() - f32::from(left), lane.center().y);
+        rest(&mut h, at).filter(|(_, texts)| says(texts, "Scale"))
+    });
+    let (_, texts) = found.expect("the scale's card");
+    let after = |name: &str| {
+        let at = texts.iter().position(|t| t == name).expect("the row");
+        texts.get(at + 1).expect("its value").clone()
+    };
+    assert!(after("from").starts_with('\u{2212}'), "{texts:?}");
+    assert!(!after("to").starts_with('\u{2212}'), "{texts:?}");
+}
+
 /// The selection's stretch on the ruler says its length; beside it the ruler has no card.
 #[test]
 fn a_selections_stretch_says_its_length() {

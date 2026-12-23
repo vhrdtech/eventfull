@@ -301,10 +301,29 @@ impl SeriesLane {
         })
     }
 
+    /// The lowest and the highest value ticked on the row `across` points across, or nearest to it, as written there:
+    /// "\u{2212}250", "250 mm". None where that row is too thin for ticks.
+    pub fn scale_ends(&self, across: f64) -> Option<(&str, &str)> {
+        let row = self.row_at(across)?;
+        let map = self.scratch.maps.get(row)?;
+        let end = |at: f64| {
+            let ticks = self.ticks_of(self.lanes.get(row)?).iter().map(|t| (t.across, self.text(t.text)));
+            let named = ticks.filter(|(_, text)| !text.is_empty());
+            named.min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs())).map(|(_, text)| text)
+        };
+        Some((end(map.across_lo())?, end(map.across_hi())?))
+    }
+
     /// The channel whose lane lies `across` points across, or nearest to it; None where the channels share one lane.
     fn channel_at(&self, across: f64) -> Option<usize> {
-        let gap = |l: &super::Lane| (l.across0 - across).max(across - l.across1).max(0.0);
-        let nearest = self.lanes.iter().min_by(|a, b| gap(a).total_cmp(&gap(b)))?;
+        let nearest = self.lanes.get(self.row_at(across)?)?;
         (self.lanes.len() > 1).then_some(nearest.channels.start)
+    }
+
+    /// The index of the row `across` points across, or nearest to it.
+    fn row_at(&self, across: f64) -> Option<usize> {
+        let gap = |l: &super::Lane| (l.across0 - across).max(across - l.across1).max(0.0);
+        let rows = self.lanes.iter().enumerate();
+        rows.min_by(|(_, a), (_, b)| gap(a).total_cmp(&gap(b))).map(|(i, _)| i)
     }
 }
