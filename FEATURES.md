@@ -2440,6 +2440,9 @@ checked against the code on 3 Dec 2026.
     lanes, moved by whole samples, stood still. A series lane leaves its dots out while a followed frame of the last
     8 moved its samples more than half their spacing, by pan, zoom or both (`SeriesLane::hide_moving_dots`): the
     farthest any time on the axis moved counts. The line stays; the dots come back once the view stops or is let go.
+  - Scroll that takes the window over while playing moves it to follow's place over the theme's glide, never in one
+    frame (`glide::TakeOver`); the playhead plays on meanwhile. A zoom or a new place then shows at once.
+    Tested: `eventfull_timeline/tests/ui/transport.rs` `follow_eases_to_its_place_when_play_starts`.
   - Page: the data stays still and the window turns a page when the followed time reaches its far edge
     (`Follow::Page`).
   - Sweep, as a patient monitor (`Follow::Sweep`): the data stands still and the write point runs along, wrapping to
@@ -3324,7 +3327,8 @@ checked against the code on 3 Dec 2026.
     (`a_lane_of_runs_the_host_names_names_them`).
 
 - ✅ **TL-237 transport-bar**
-  - The readout bar starts with the transport: play or pause (Space), Stop, loop play of the selection (Ctrl+L), the
+  - The readout bar starts with the transport: play or pause (Space), play to the end of a recorded stretch and jumps
+    between their ends (TL-359), Stop, loop play of the selection (Ctrl+L), the
     play speed with a menu of speeds forward and backward, and the playhead's place in the run ("0:01.250 / 0:10.000").
     It is vhrd_egui's transport widget (TL-310).
     A control's card on hover (ve_theme's `Tip`) has its name, its keys, what a click does now ("Goes back to 0:01.000,
@@ -3345,6 +3349,23 @@ checked against the code on 3 Dec 2026.
     `the_transport_bar_snapshot`), `tests/ui/host_bar.rs`
     (`the_host_s_play_button_plays_and_pauses`); `eventfull_view/tests/it/transport.rs` (`stop_*`),
     `tests/it/arrange.rs` (`run_place_counts_from_the_start_of_the_run`).
+
+- ✅ **TL-359 stretch-transport**
+  - A recorded stretch is a time in which a lane holds data: of the lanes selected, else of all lanes shown. Stretches that
+    overlap or touch count as one (`stretches::Spans`). The widget sets them each frame (`ViewState::set_stretches`).
+  - Play with a double tip (Shift+Space, `transport.play_stretch`, `ViewState::play_stretch`) plays to the end of the
+    stretch under the playhead, or of the next one, and pauses there; backward to its start. A gap passes in real time.
+    After the last stretch it starts at the first. A press while it runs pauses; during a plain play it sets the end.
+  - Two jumps in place of the bar's rewind (Shift+[ and Shift+], `transport.previous_edge` and `transport.next_edge`,
+    `ViewState::jump_stretch`) put the playhead at the nearest start or end and glide the window there. The jump back
+    ends at the run's start; a click with Shift goes there at once. While playing, it passes over an edge crossed less
+    than half a second ago.
+  - A host's player stops at the same tick: `Player::set_until`, which `Player::drive` sets from the view.
+  - Where: `eventfull_view/src/stretches.rs`, `state/stretches.rs`; `eventfull_player/src/player.rs`;
+    `eventfull_timeline/src/widget/quiet.rs`, `widget/transport.rs`, `window/transport.rs`.
+  - Tested: `eventfull_view/tests/it/transport.rs`, the unit tests of `stretches.rs`; `eventfull_player/tests/it/play.rs`
+    (`the_player_stops_at_the_end_of_a_views_stretch`); `eventfull_timeline/tests/ui/transport.rs`
+    (`the_jumps_go_to_the_recordings_ends`, `shift_space_plays_to_the_recordings_end`).
 
 - ✅ **TL-240 derived-source-lines**
   - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an
@@ -3578,7 +3599,7 @@ checked against the code on 3 Dec 2026.
     there.
   - Where: `eventfull_timeline/src/theme/controls.rs`, `window/bar.rs`, `chrome.rs`, `tools.rs`, `transport.rs`,
     `width.rs`, `ruler/mod.rs`, `histogram.rs`; `eventfull_view/src/arrange/readout.rs` (`RunPlace`).
-  - Tested: `eventfull_timeline/tests/ui/transport.rs` `rewind_goes_to_the_runs_start`, `settings.rs`, `ruler.rs`,
+  - Tested: `eventfull_timeline/tests/ui/transport.rs` `the_jumps_go_to_the_recordings_ends`, `settings.rs`, `ruler.rs`,
     `host_bar.rs`; `eventfull_view/tests/it/transport.rs` (`a_rewind_*`), `arrange.rs`.
 - ✅ **TL-321 neutral-picks**
   - What is picked or on stands on the neutral `Colors::wash`. These are the tools, the gear, scroll and follow,

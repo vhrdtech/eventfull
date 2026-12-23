@@ -680,3 +680,32 @@ fn playing_on_follows_the_index_as_it_grows() {
     }
     assert_eq!(player.speed(), Some(Speed::FORWARD), "play goes on into the grown part");
 }
+
+/// TL-359: driven by a view that plays to a recorded stretch's end, the player pauses there with no sound past it and
+/// goes on to the next one when asked again; backward it pauses at the start.
+#[test]
+fn the_player_stops_at_the_end_of_a_views_stretch() {
+    let mut r = rig(false);
+    let mut v = view_of_media();
+    let spans = [(1, 2), (3, 4)].map(|(a, b)| TickSpan::new(Tick(a * S), Tick(b * S)).expect("ordered"));
+    v.set_stretches(&Arc::new(spans.into_iter().collect()));
+    let mut play = |v: &mut ViewState| {
+        assert!(v.play_stretch().expect("a view with a cursor"), "there are stretches");
+        for _ in 0..400 {
+            r.step();
+            r.player.drive(v).expect("drive");
+            if v.transport().playing().is_none() {
+                break;
+            }
+        }
+        v.cursor()
+    };
+    v.set_cursor(Some(Tick(S + S / 2)));
+    assert_eq!(play(&mut v), Some(Tick(2 * S)), "the end of the one under the playhead");
+    assert_eq!(play(&mut v), Some(Tick(4 * S)), "then of the next one");
+    v.transport_mut().play(Speed::REVERSE);
+    assert_eq!(play(&mut v), Some(Tick(3 * S)), "backward, its start");
+    let past = |t: &Tick| (2 * S..2 * S + S / 10).contains(&t.0);
+    let heard = r.out.played().into_iter().map(value_tick).filter(past).count();
+    assert!(heard > 0, "the second play goes over the gap: the recording under it is one sound");
+}

@@ -68,6 +68,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SampleStore::damaged_chunks` and `damaged_placed`: tracks with several damaged chunks, or on another clock (TL-346).
 - A card says why a lane is empty: not recording, a gap, no events, or the nearest events' distance (TL-325).
 - A pinned group lists every item, scrolling in a bounded height; Copy takes up to 10 000 of them (TL-352).
+- Play to the end of a recorded stretch: a button beside play, Shift+Space and `transport.play_stretch` (TL-359).
+- Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
+- `ViewState::play_stretch`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
 
 ### Changed
 
@@ -126,6 +129,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `XyLook` has `tube` and `grid` and is no longer `Eq`; `BeamFrame` has `exposure` (TL-355).
 - A lane's head counts the first event of a run at the cursor, where the stretch not recorded ends (TL-337).
 - **Breaking:** `series::Cut` has the gap's `span`, `Pointed` a field `no_events`, `NoData` a variant `NoEvents` (TL-325).
+- Breaking: the bar's rewind is the jump back; `REWIND_LABEL` is `BACK_LABEL`. Shift-click rewinds at once (TL-359).
+- Follow eases the window to its place when it takes over during play, not in one frame (TL-197).
 
 ### Fixed
 
