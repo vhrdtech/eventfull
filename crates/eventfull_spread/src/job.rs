@@ -66,7 +66,7 @@ struct Mailbox {
 
 struct Shared {
     mailbox: Mutex<Mailbox>,
-    /// Notified on a change of the store and on cancel
+    /// Notified on a change of the store, on cancel and when a report is taken
     woken: Condvar,
     wake: Wake,
 }
@@ -109,9 +109,9 @@ impl Shared {
         (self.wake)();
     }
 
-    /// Wait until the store changes or the job is cancelled.
-    fn wait(&self) {
-        let waiting = self.woken.wait_while(self.mailbox(), |m| !m.changed && !m.cancelled);
+    /// Wait until the store changes or the job is cancelled; with a report `owed`, also until the last one is taken.
+    fn wait(&self, owed: bool) {
+        let waiting = self.woken.wait_while(self.mailbox(), |m| !m.changed && !m.cancelled && !(owed && m.taken));
         drop(waiting.unwrap_or_else(PoisonError::into_inner));
     }
 }
@@ -198,7 +198,9 @@ impl Job {
     /// The last report. Taking it asks for the next.
     pub fn report(&self) -> Arc<Report> {
         let mut m = self.shared.mailbox();
-        m.taken = true;
+        if !core::mem::replace(&mut m.taken, true) {
+            self.shared.woken.notify_all();
+        }
         Arc::clone(&m.report)
     }
 
@@ -234,7 +236,8 @@ fn count(
     changes.on_change(move || woken.change(|m| m.changed = true));
     let mut held = store.read_run(run)?;
     let counter = counter.insert(Counter::new(held.chain_of(track), track, what, resolve)?);
-    let mut followed = None;
+    // how far the last report of a track being written was
+    let mut told = None;
     loop {
         // looked at before the refresh: once the writer is gone, the refresh sees all it wrote. A change after the
         // take raises the flag again
@@ -259,10 +262,12 @@ fn count(
         if !written {
             return Ok(State::Done);
         }
-        // a change elsewhere in the store is none to report
-        if followed.replace(counter.progress()) != Some(counter.progress()) {
+        // a change elsewhere in the store is none to report; one not looked at yet waits for the last to be taken
+        let progress = counter.progress();
+        if told != Some(progress) && shared.is_awaited() {
             shared.report(State::Following, Some(counter));
+            told = Some(progress);
         }
-        shared.wait();
+        shared.wait(told != Some(progress));
     }
 }

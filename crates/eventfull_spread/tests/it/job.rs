@@ -99,6 +99,40 @@ fn a_live_events_track_is_followed_to_its_close() {
 }
 
 #[test]
+fn a_live_track_reports_as_fast_as_its_reports_are_taken() {
+    let store = Arc::new(memory());
+    let (mut w, mut e, input) = frames::begin(&store).expect("begun");
+    let mut parts = input.frames.chunks(50);
+    let mut write = || {
+        frames::push(&mut e, parts.next().expect("a part")).expect("pushed");
+        e.seal().expect("sealed");
+    };
+    write();
+    let (woken, reports) = channel();
+    let target = Target { run: input.id, track: input.track, what: fields() };
+    let job = Job::start(Arc::clone(&store), target, no_resolve, wake(woken)).expect("started");
+    let follows = |passed: u64| move |r: &Report| matches!(r.state, State::Following) && r.progress.passed == passed;
+    until(&job, &reports, follows(50));
+
+    // two parts more, and the report of the first of them is not taken before the second is there
+    write();
+    reports.recv().expect("a report");
+    write();
+    until(&job, &reports, follows(150));
+
+    write();
+    reports.recv().expect("a report");
+    write();
+    write();
+    drop(e);
+    w.close(CloseAs::Closed).expect("closed");
+    reports.recv().expect("a report");
+    let last = job.report();
+    assert!(matches!(last.state, State::Done), "nothing between the one not taken and the end: {:?}", last.state);
+    assert_eq!(last.progress.passed, 300);
+}
+
+#[test]
 fn open_samples_of_a_live_series_count_once() {
     let store = Arc::new(memory());
     let mut w = begin(&store);
