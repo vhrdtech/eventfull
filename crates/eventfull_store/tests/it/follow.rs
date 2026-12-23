@@ -792,3 +792,46 @@ fn a_run_whose_first_entry_is_lost_is_followed_with_every_item() {
     on(&[&bytes[..began.start], &bytes[began.end..]].concat());
     same(&in_file(root.path(), run), "closed");
 }
+
+/// The definitions the runs of a project of `closed` closed runs and one open took as it opened to read, past a
+/// checkpoint: every run brought a bundle of its own.
+fn definitions_taken(closed: u64) -> u64 {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut n = 0i64;
+    let mut open = None;
+    for seed in 0..=closed {
+        let mut o = options(16, 0);
+        o.index.bytes = exact_units::Bytes::new(2048);
+        o.embed_bundles = true;
+        o.bundles.push((seed.to_le_bytes().to_vec(), vec![7; 64]));
+        let mut w = writer(root.path(), 100 + seed, o);
+        // a file holds the bundles its tracks name
+        let mut typed = common::track(2, 1, "typed", "a", ww_tape::EventsDef::INSTANTS);
+        if let ww_tape::ItemsOwned::WireWeaver { bundle, .. } = &mut typed.items {
+            *bundle = seed.to_le_bytes().to_vec();
+        }
+        w.add_events_track(&typed).expect("a track of the run's own bundle");
+        pushed(&mut w, &mut n, 100);
+        if seed < closed {
+            w.close(CloseAs::Closed).expect("close");
+        } else {
+            open = Some(w);
+        }
+    }
+    let run = open.as_ref().expect("a run left open").id();
+    let reader = reading(root.path());
+    assert!(reader.follow_start().is_some(), "the walk starts after a checkpoint");
+    let taken = reader.follow_definitions();
+    let bundles = reader.described(run).expect("described").bundles.len() as u64;
+    assert!(bundles > closed, "the open run took every run's bundle: {bundles} of {closed} closed runs");
+    taken
+}
+
+/// Only a run not closed takes the definitions all runs share: four times the closed runs bring four times as many, not
+/// sixteen times, which each closed run taking them too would cost.
+#[test]
+fn closed_runs_take_no_shared_definitions_as_a_project_opens_to_read() {
+    let (few, many) = (definitions_taken(8), definitions_taken(32));
+    assert!(few > 8, "the open run took each closed run's bundle: {few}");
+    assert!(many < 5 * few, "{few} definitions taken with 8 closed runs, {many} with 32");
+}

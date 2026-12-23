@@ -232,13 +232,27 @@ impl Inner {
 
     /// The layers of every track some put shows, oldest first, the unsaved runs' over the project's.
     pub(crate) fn layers(&self) -> BTreeMap<TrackId, Vec<Layer>> {
-        self.layers_apart(&crate::Apart::new()).into_iter().map(|(lane, l)| (lane.track, l)).collect()
+        self.layers_apart(&crate::Apart::new()).iter().map(|(lane, l)| (lane.track, l.clone())).collect()
     }
 
     /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
     /// `apart` kept apart ([LaneTrack](crate::LaneTrack)): the unsaved runs' over the project's, each run's a band
-    /// ordered by where it starts on the timeline, then by the order the runs were begun.
-    pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
+    /// ordered by where it starts on the timeline, then by the order the runs were begun. Kept until one of them
+    /// changes ([Inner::kept_layers]).
+    pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> Arc<crate::kept_timeline::LaneLayers> {
+        self.kept_layers(apart).0
+    }
+
+    /// What [Self::layers_apart] rests on as of now.
+    pub(crate) fn layers_stamp(&self) -> crate::kept_timeline::LayersStamp {
+        crate::kept_timeline::LayersStamp {
+            project: self.project.inner().layers_stamp(),
+            unsaved: self.unsaved.unsaved().iter().map(|u| (u.run(), u.store.project().inner().layers_stamp())).collect(),
+        }
+    }
+
+    /// [Self::layers_apart] taken anew.
+    pub(crate) fn make_layers_apart(&self, apart: &crate::Apart) -> crate::kept_timeline::LaneLayers {
         let mut bands: BTreeMap<crate::LaneTrack, Vec<Vec<Layer>>> = BTreeMap::new();
         for unsaved in self.unsaved_layers(apart) {
             for (lane, l) in unsaved {

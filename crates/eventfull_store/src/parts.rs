@@ -241,6 +241,8 @@ pub(crate) struct Readers {
     runs: BTreeMap<RunId, (Arc<RunIndex>, u64, Stamp)>,
     order: BTreeMap<u64, RunId>,
     uses: u64,
+    /// The timeline's layers and tracks kept between questions: a run let go here is let go of there
+    pub(crate) timelines: crate::kept_timeline::KeptTimelines,
 }
 
 impl Readers {
@@ -271,12 +273,14 @@ impl Readers {
     pub(crate) fn clear(&mut self) {
         self.runs.clear();
         self.order.clear();
+        self.timelines.clear();
     }
 
     pub(crate) fn remove(&mut self, id: RunId) {
         if let Some((_, used, _)) = self.runs.remove(&id) {
             self.order.remove(&used);
         }
+        self.timelines.let_go(id);
     }
 
     #[cfg(test)]

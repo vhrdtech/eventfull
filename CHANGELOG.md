@@ -28,6 +28,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Type section: an item's fields with units and texts, and its `ww_self` record (TL-345).
 - Gallery page "Inspector": a track's window opened on events, a series and spans (TL-345).
 - `amount::sample_rate`, `group_digits` and `type_tree::no_resolve` in `eventfull_view` are public (TL-345).
+- `Store::follow_definitions`: how many definitions the followed runs of a store open to read took (CORE-212).
 
 ### Changed
 
@@ -61,6 +62,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A drop's card names its limit, no longer the wall time it happened (TL-230).
 - **Breaking:** `ItemsCard` has a field `cursor`, which a lone item's distance is measured from (TL-55).
 - **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
+- `Store::timeline` keeps its layers and closed runs' tracks until the project changes; asking again is near free (CORE-215).
 
 ### Fixed
 
@@ -84,6 +86,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProducerCrate` and `COMMIT` in `eventfull_follow`: a producer's crate as its runs name it (CORE-216).
 - The settings of the producers are on wire `w1.0`, their snapshots checked by `just lint` (CORE-216).
 - `ChainReader::layout_spans` and `fold_layout`: each block's owner, kind, place, bytes per column and codec, no payload read (CORE-217).
+- A compact keeps only the newest put of each state slot a piece: smaller file, faster opens (CORE-212).
+- Opening a project to read, and its first catalogue, no longer copy every shared definition per closed run (CORE-212).
+- A track's layers and coverage grow near linearly with its puts: 1 ms at 400, from 527 ms (CORE-213).
 
 ## [0.130.0] - 2026-12-23
 

@@ -44,7 +44,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use eventfull_core::{ClockSpan, Eviction, FactRef, ItemRef, Layer, ProjectId, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{ClockKey, ClockMap, Tick, TickSpan};
@@ -54,6 +54,7 @@ use crate::apart::LaneTrack;
 use crate::clock_graph::ClockGraph;
 use crate::error::{Refused, StoreError};
 use crate::item_name::{ItemName, ProvisionalItem};
+use crate::kept_timeline::KeptTracks;
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
 use crate::parts::{RunIndex, Source, Stamp};
 use crate::read::{Damage, EventItem};
@@ -297,6 +298,11 @@ impl RunAt {
         self.run == run || self.sources.iter().any(|s| s.run() == run)
     }
 
+    /// Whether the run reads the same while it is closed: whole, with no map from another clock and no items dropped.
+    fn is_settled(&self) -> bool {
+        matches!(self.state, TrackState::Present | TrackState::Pruned) && self.routes.is_empty() && self.evicted.is_empty()
+    }
+
     /// Whether the run gives the track's items from chunks or a snapshot: an events track.
     pub(crate) fn has_sources(&self) -> bool {
         !self.sources.is_empty()
@@ -416,6 +422,11 @@ impl core::fmt::Debug for TimelineTrack {
 }
 
 impl TimelineTrack {
+    /// The runs it reads: its layers' and their backfill runs, a run once per source.
+    pub(crate) fn reads(&self) -> impl Iterator<Item = RunId> + '_ {
+        self.runs.iter().flat_map(|r| core::iter::once(r.run).chain(r.sources.iter().map(Source::run)))
+    }
+
     /// The sub-ranges of `range` and the run owning each, in order, gaps where no layer reaches: the spans cover
     /// all of `range`. An instant `range` gives the owner of its tick.
     ///
@@ -707,6 +718,8 @@ pub struct Timeline {
     /// The clock graph routing layers on another clock to their track's, made when a track first needs it; None for
     /// a timeline that routes none
     graph: Option<OnceLock<Arc<ClockGraph>>>,
+    /// The tracks the store keeps of this state of the project; not held, so a run they alone read can be let go of
+    kept: Weak<KeptTracks>,
 }
 
 impl core::fmt::Debug for Timeline {
@@ -723,7 +736,14 @@ impl Timeline {
             built: Mutex::default(),
             opened: Mutex::default(),
             graph: Some(OnceLock::new()),
+            kept: Weak::new(),
         }
+    }
+
+    /// This timeline taking its settled tracks from `kept`, and leaving there those it builds.
+    pub(crate) fn keeping(mut self, kept: &Arc<KeptTracks>) -> Self {
+        self.kept = Arc::downgrade(kept);
+        self
     }
 
     /// A timeline whose layers on another clock than their track's are [Missing::OtherClock], routes or not: what the
@@ -749,8 +769,16 @@ impl Timeline {
     /// its layers in `layers` (by slot `slots`), and what a missing run covered when nothing on `clock`.
     fn add_routes(&self, runs: &mut [RunAt], layers: &[Layer], slots: &[usize], clock: ClockKey) -> Result<(), StoreError> {
         let mut found: BTreeMap<ClockKey, Option<Arc<ClockMap>>> = BTreeMap::new();
-        for (i, r) in runs.iter_mut().enumerate() {
-            let ranges = layers.iter().zip(slots).filter(|(_, s)| **s == i).filter_map(|(l, _)| l.range.map(|c| c.clock));
+        // the other clocks of each run's ranges, gathered in one pass over the layers
+        let mut ranges: Vec<Vec<ClockKey>> = vec![Vec::new(); runs.len()];
+        for (l, slot) in layers.iter().zip(slots) {
+            if let Some(c) = l.range.map(|c| c.clock).filter(|c| *c != clock)
+                && let Some(of) = ranges.get_mut(*slot)
+            {
+                of.push(c);
+            }
+        }
+        for (r, ranges) in runs.iter_mut().zip(ranges) {
             let covers = r.record.as_ref().and_then(|rec| rec.covers).map(|c| c.clock);
             let recorded = if r.recorded.iter().any(|s| s.clock == clock) {
                 Vec::new()
@@ -822,7 +850,16 @@ impl Timeline {
         if let Some(t) = self.built.held("no panic holds the built tracks").get(&lane) {
             return Ok(Arc::clone(t));
         }
-        let t = Arc::new(self.build(lane, self.lane_layers(lane))?);
+        let kept = self.kept.upgrade();
+        let t = if let Some(t) = kept.as_ref().and_then(|k| k.get(lane)) {
+            t
+        } else {
+            let t = Arc::new(self.build(lane, self.lane_layers(lane))?);
+            if let Some(k) = kept.filter(|_| self.is_settled(&t)) {
+                k.put(lane, &t);
+            }
+            t
+        };
         let mut built = self.built.held("no panic holds the built tracks");
         Ok(Arc::clone(built.entry(lane).or_insert(t)))
     }
@@ -852,15 +889,34 @@ impl Timeline {
         Ok(self.track(track)?.coverage(range))
     }
 
+    /// Whether `track` reads the same until the project's next entry: each run it reads is closed in the project's
+    /// file, whole, and on the track's clock. A map track another clock is routed through may grow with no entry.
+    fn is_settled(&self, track: &TimelineTrack) -> bool {
+        let project = self.inner.project.inner();
+        let closed = |id: RunId| {
+            self.inner.live_of(id).is_none()
+                && self.inner.followed_of(id).is_none()
+                && self.inner.unsaved_store(id).is_none()
+                && self.inner.with_run_state(id, eventfull_core::RunState::is_closed).unwrap_or(false)
+        };
+        project.path().is_some()
+            && !project.memory_tracks().runs_by_track().contains_key(&track.id)
+            && track.runs.iter().all(RunAt::is_settled)
+            && track.layers.iter().all(|l| l.range.is_none_or(|r| Some(r.clock) == track.clock))
+            && track.reads().all(closed)
+    }
+
     fn build(&self, lane: LaneTrack, layers: &[Layer]) -> Result<TimelineTrack, StoreError> {
         let track = lane.track;
         let mut runs: Vec<RunAt> = Vec::new();
+        let mut slot_of: BTreeMap<RunId, usize> = BTreeMap::new();
         let mut slots = Vec::with_capacity(layers.len());
         for l in layers {
-            let slot = if let Some(i) = runs.iter().position(|r| r.run == l.run) {
-                i
+            let slot = if let Some(i) = slot_of.get(&l.run) {
+                *i
             } else {
                 runs.push(self.run_at(l.run, track)?);
+                slot_of.insert(l.run, runs.len() - 1);
                 runs.len() - 1
             };
             slots.push(slot);

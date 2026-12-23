@@ -29,8 +29,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use shrink_wrap::prelude::*;
 use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
-use ww_tape::{Block, BlockKind, ByteSource, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
+use ww_tape::{Block, BlockKind, ByteSource, DescribeOwned, ItemHash, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
 use ww_tape_fs::follow::FollowFrom;
 
 use super::{Damage, KeptPiece, PieceFound, SourceFound, kept_pieces, piece_found, piece_owner, read_err, source_err};
@@ -109,6 +110,27 @@ impl ByOwner {
         let own = self.of.get(&owner.0).map_or(&[][..], Vec::as_slice);
         merged(own, &self.every).filter_map(|n| list.get(n as usize).cloned()).collect()
     }
+}
+
+/// API bundles by the hash of the definition holding each: the bundle's own hash and its bytes. Every run's reader takes
+/// every bundle of the file, so the bytes are shared: a project keeps a set per release of each of its apps.
+pub(crate) type Bundles = BTreeMap<ItemHash, (Vec<u8>, Arc<[u8]>)>;
+
+/// The bundles among the definitions `found` lists.
+fn bundles_of(found: &PieceFound) -> Bundles {
+    // a bundle is nobody's own: what another owner's reader passes is none
+    let commons = found
+        .definitions
+        .iter()
+        .zip(found.hashes.iter())
+        .zip(found.passed.iter())
+        .filter(|(_, p)| p.is_none());
+    commons
+        .filter_map(|((item, hash), _)| match DescribeOwned::from_ww_bytes_owned(item).ok()? {
+            DescribeOwned::Bundle { hash: name, bytes } => Some((*hash, (name, Arc::from(bytes.as_slice())))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whose each track number of a file is by all its pieces' definitions: every reader's where they name several owners.
@@ -245,11 +267,8 @@ impl ProjectIndex {
     /// other owners pass, as [index_piece](super::index_piece) passes them. One that doesn't take leaves `d` as it was.
     pub(crate) fn describe(&self, d: &mut Described) {
         for f in self.pieces.iter().flatten() {
-            for (n, item) in f.found.definitions.iter().enumerate() {
-                if f.found.passed.get(n).and_then(Option::as_ref).is_some_and(|p| d.pass(p)) {
-                    continue;
-                }
-                _ = d.take(item);
+            for (n, (item, hash)) in f.found.definitions.iter().zip(f.found.hashes.iter()).enumerate() {
+                _ = f.found.give((n, item, hash), d);
             }
         }
     }
@@ -278,6 +297,7 @@ impl ProjectIndex {
                         definitions: f.definitions.taken(owner, &f.found.definitions).into(),
                         hashes: f.definitions.taken(owner, &f.found.hashes).into(),
                         passed: f.definitions.taken(owner, &f.found.passed).into(),
+                        bundles: Arc::clone(&f.found.bundles),
                         lost: Arc::clone(&f.found.lost),
                         partial: f.found.partial,
                         check: Arc::clone(&f.found.check),
@@ -369,6 +389,7 @@ where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
     found.passed = found.definitions.iter().map(|d| Passed::of(d)).collect();
+    found.bundles = Arc::new(bundles_of(&found));
     let piece = piece_owner(info);
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them
     let mut tracks: BTreeMap<u32, Whose> = BTreeMap::new();
@@ -557,8 +578,6 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
 
 #[cfg(test)]
 mod tests {
-    use shrink_wrap::prelude::*;
-
     use super::*;
     use crate::sources::PieceFiles;
     use crate::sources::PieceSources as _;
@@ -571,15 +590,9 @@ mod tests {
         id
     }
 
-    /// A reader that doesn't write the file it reads keeps one index of it as it grows: the newest.
-    #[test]
-    fn the_index_of_a_grown_file_takes_the_place_of_the_older() {
-        let dir = tempfile::tempdir().expect("scratch");
-        let path = dir.path().join("p.wwt");
-        let project = crate::ProjectFile::create(&path, crate::ProjectOptions::deterministic()).expect("created");
-        project.flush().expect("flush");
-        let first = index_now(&path);
-        let record = eventfull_core::RunRecordOwned {
+    /// The record of a run of these tests.
+    fn record() -> eventfull_core::RunRecordOwned {
+        eventfull_core::RunRecordOwned {
             producer: eventfull_core::ProducerOwned {
                 id: "grow".into(),
                 version: ww_version::FullVersionOwned::new("eventfull_store".into(), ww_version::VersionOwned::new(0, 1, 0)),
@@ -591,8 +604,18 @@ mod tests {
             application: None,
             aliases: Vec::new(),
             covers_parts: Vec::new(),
-        };
-        let mut w = crate::RunWriter::begin_in(&project, &record, crate::RunOptions::deterministic()).expect("run");
+        }
+    }
+
+    /// A reader that doesn't write the file it reads keeps one index of it as it grows: the newest.
+    #[test]
+    fn the_index_of_a_grown_file_takes_the_place_of_the_older() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        let project = crate::ProjectFile::create(&path, crate::ProjectOptions::deterministic()).expect("created");
+        project.flush().expect("flush");
+        let first = index_now(&path);
+        let mut w = crate::RunWriter::begin_in(&project, &record(), crate::RunOptions::deterministic()).expect("run");
         w.close(crate::CloseAs::Closed).expect("closed");
         project.flush().expect("flush");
         let second = index_now(&path);
@@ -624,6 +647,7 @@ mod tests {
             hashes: definitions.iter().map(|d| ww_tape::ItemHash::of(d)).collect(),
             definitions: definitions.into(),
             passed: Arc::from([]),
+            bundles: Arc::default(),
             lost: Arc::from([]),
             partial: false,
             check: Arc::from([]),
@@ -695,5 +719,44 @@ mod tests {
         let (_, _, given) = index.of(B);
         let first = given.into_iter().flatten().next().expect("the first piece");
         assert_eq!(first.definitions.len(), 2, "not the track that is only the other run's");
+    }
+
+    /// A bundle of the file is read once: every run's reader holds the same bytes, however many runs there are.
+    #[test]
+    fn the_readers_of_a_file_share_its_bundles() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        let project = crate::ProjectFile::create(&path, crate::ProjectOptions::deterministic()).expect("created");
+        let mut w = crate::RunWriter::begin_in(&project, &record(), crate::RunOptions::deterministic()).expect("run");
+        w.close(crate::CloseAs::Closed).expect("closed");
+        project.close().expect("closed");
+        let index = ProjectIndex::read(&std::fs::read(&path).expect("the file")[..]).expect("the index");
+        let bundles = |owner| {
+            let mut d = Described::of(crate::TrackOwner::Of(OwnerId([owner; 32])));
+            index.describe(&mut d);
+            let info = index.infos.first().expect("a piece");
+            let mut opened = Described::of(crate::TrackOwner::Of(OwnerId([owner; 32])));
+            let (mut records, mut entries, mut damage) = (BTreeMap::new(), Vec::new(), Vec::new());
+            let (mut log, mut puts) = (crate::livelog::LogReader::default(), crate::read::state_puts::StatePuts::default());
+            let known: Arc<[ItemHash]> = Arc::from([]);
+            let found = index.of(OwnerId([owner; 32])).2.into_iter().flatten().next().expect("a piece");
+            let into = crate::read::Taken {
+                described: &mut opened,
+                records: &mut records,
+                entries: &mut entries,
+                log: &mut log,
+                damage: &mut damage,
+                puts: (&mut puts, 0),
+                known: &known,
+            };
+            crate::read::index_piece(&[][..], 0, info, &found, into, |_| {}).expect("taken");
+            (d.bundles, opened.bundles)
+        };
+        let ((a, b), (c, _)) = (bundles(1), bundles(2));
+        assert!(!a.is_empty(), "the project's own types");
+        for of in [&b, &c] {
+            assert_eq!(&a, of);
+            assert!(a.iter().all(|(hash, bytes)| Arc::ptr_eq(bytes, &of[hash])), "the same bytes, not a copy");
+        }
     }
 }

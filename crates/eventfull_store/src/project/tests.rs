@@ -368,3 +368,81 @@ fn ended_runs_items_make_room_for_new_ones_and_live_ones_stay() {
         "{refused:?}"
     );
 }
+
+/// The puts of the project's slots in the file at `path`, those a cut carries too.
+fn slot_puts(path: &Path) -> usize {
+    let bytes = std::fs::read(path).expect("the file");
+    let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("pieces");
+    let of_piece = |i| t.entries(i).expect("entries").iter().filter(|e| e.kind == ww_tape::BlockKind::KeyedPuts).count();
+    (0..t.pieces().len()).map(of_piece).sum()
+}
+
+/// A project at `path`, compacted, of a removed run, a mirror set and one set and ended `times` times each, in two
+/// pieces.
+fn compacted(path: &Path, times: usize) -> ProjectFile {
+    use eventfull_core::{EndMirrorOwned, RunId, RunOnly, TracksOwned};
+    let a = RunId { record: [0xa; 16], nonce: 1 };
+    let p = ProjectFile::create(path, options()).expect("created");
+    p.call(CallOwned::Began(TracksOwned { run: a, tracks: Vec::new() })).expect("began");
+    p.call(CallOwned::Closed(RunOnly { run: a })).expect("closed");
+    for piece in 0..2 {
+        for _ in 0..times {
+            p.call(marker("kept")).expect("set");
+            p.call(marker("ended")).expect("set");
+            p.call(CallOwned::EndMirror(EndMirrorOwned { path: "ended".to_owned() })).expect("ended");
+        }
+        if piece == 0 {
+            p.cut().expect("cut");
+        }
+    }
+    p.call(CallOwned::DeleteRun(RunOnly { run: a })).expect("hidden");
+    p.inner.compact(crate::check::UnsureState::Refuse, |_| Ok(())).expect("compacted");
+    p
+}
+
+/// The slots of the project at `path` alone are `state`, after every entry.
+fn assert_slots_are(path: &Path, state: &eventfull_core::ProjectState) {
+    let r = ChainReader::open_as(entry_pieces(path).expect("pieces"), ReadMode::Prefix, TrackOwner::Entries).expect("reads");
+    let end = state::end(&r, file_project(path).expect("id")).expect("slots read").expect("whole slots");
+    assert_eq!(end.model.state, *state, "the slots alone are the state");
+    assert_eq!(end.applied, r.entry_order().len() as u64, "after every entry");
+}
+
+/// A compacted file holds each slot of the project's state once a piece, whatever the number of changes behind it
+/// (CORE-212), and the slots are the state still: an open starts from them, and a call goes on.
+#[test]
+fn a_compact_keeps_the_newest_put_of_each_slot() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let few = dir.path().join("few.wwt");
+    // an unchanged value is written again only once a copy is due, so both files are long enough to hold one
+    compacted(&few, 40).close().expect("closed");
+    let path = dir.path().join("many.wwt");
+    let p = compacted(&path, 160);
+    let state = p.state();
+    p.close().expect("closed");
+    assert_eq!(slot_puts(&path), slot_puts(&few), "as many puts after 960 changes as after 240");
+
+    let short = dir.path().join("short.wwt");
+    let p = compacted(&short, 2);
+    let state_of_short = p.state();
+    p.close().expect("closed");
+    assert_slots_are(&short, &state_of_short);
+    assert_slots_are(&path, &state);
+    let r = ChainReader::open_as(entry_pieces(&path).expect("pieces"), ReadMode::Prefix, TrackOwner::Entries).expect("reads");
+    let start = state::start(&r, file_project(&path).expect("id"))
+        .expect("slots read")
+        .expect("whole slots at the cut");
+    assert!(start.order > 0, "the second piece starts from the slots before it");
+    drop(r);
+
+    let before = std::fs::read(&path).expect("the file");
+    let p = ProjectFile::open(&path, options()).expect("opened");
+    assert_eq!(p.state(), state);
+    assert!(p.lost().is_empty(), "{:?}", p.lost());
+    p.close().expect("closed");
+    assert_eq!(std::fs::read(&path).expect("the file"), before, "no slot was behind");
+    let p = ProjectFile::open(&path, options()).expect("opened");
+    p.call(marker("after")).expect("a call goes on");
+    p.close().expect("closed");
+    assert_eq!(mirrors(&ProjectFile::open(&path, options()).expect("opened")), ["after", "kept"]);
+}
