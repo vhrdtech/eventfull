@@ -3,8 +3,10 @@
 //!
 //! The light of each [Beam](eventfull_view::xy::Beam) stays on the GPU between frames. While the beam only adds
 //! segments, a frame draws the new ones; a beam begun again, or a view of another size, scale or place within its
-//! pixels, draws them all. A still view draws none, only shows the texture again.
+//! pixels, draws them all. A still view draws none, only shows the texture again. The light spread in a screen's glass
+//! (TL-361) is blurred once more from the halo, again only when the light changed.
 
+mod glass;
 mod gpu;
 
 use std::collections::HashMap;
@@ -13,9 +15,10 @@ use std::sync::Arc;
 use egui::Shape;
 use egui::mutex::Mutex;
 use egui_wgpu::RenderState;
-use eventfull_timeline::phosphor::BeamFrame;
+use eventfull_timeline::phosphor::{BeamFrame, GlassFrame};
 use ve_gpu::RetainedCallback;
 
+use glass::{GlassCallback, GlassRenderer, GlassSlot};
 use gpu::{BeamsRenderer, Slot, SlotCallback};
 
 /// What the beams drew since they began.
@@ -40,11 +43,15 @@ pub(crate) struct Beams {
     kept: HashMap<u64, Kept>,
     pass: u64,
     stats: Arc<Mutex<BeamStats>>,
+    /// The glass of each screen of a pass, in the order they are drawn, and how many this pass drew.
+    glasses: Vec<(Arc<GlassSlot>, RetainedCallback)>,
+    glasses_used: usize,
 }
 
 impl Beams {
     pub(crate) fn new(render_state: &RenderState) -> Self {
         BeamsRenderer::install(render_state);
+        GlassRenderer::install(render_state);
         Self::default()
     }
 
@@ -54,6 +61,8 @@ impl Beams {
             let before = self.pass;
             self.kept.retain(|_, k| k.pass == before);
             self.pass = pass;
+            self.glasses.truncate(self.glasses_used);
+            self.glasses_used = 0;
         }
     }
 
@@ -72,6 +81,22 @@ impl Beams {
         kept.pass = pass;
         kept.slot.take(frame);
         Some(kept.callback.shape(frame.rect))
+    }
+
+    /// The shape that lays `frame`'s glass; none for a screen without size.
+    pub(crate) fn glass(&mut self, frame: &GlassFrame) -> Option<Shape> {
+        if !frame.rect.is_positive() {
+            return None;
+        }
+        if self.glasses_used == self.glasses.len() {
+            let slot = Arc::new(GlassSlot::default());
+            let callback = RetainedCallback::new(GlassCallback(Arc::clone(&slot)));
+            self.glasses.push((slot, callback));
+        }
+        let (slot, callback) = self.glasses.get(self.glasses_used)?;
+        self.glasses_used += 1;
+        slot.take(frame);
+        Some(callback.shape(frame.rect))
     }
 
     pub(crate) fn stats(&self) -> BeamStats {

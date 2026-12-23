@@ -21,11 +21,16 @@ struct Beam {
     // the colours of the light, gamma, not premultiplied
     colour: vec4<f32>,
     hot: vec4<f32>,
+    // the part of the light that spreads far in the glass, and the spread of that, texels of the halo
+    spread: f32,
+    spread_sigma: f32,
+    unused: vec2<f32>,
 };
 @group(1) @binding(0) var<uniform> beam: Beam;
 @group(2) @binding(0) var light: texture_2d<f32>;
 @group(2) @binding(1) var halo: texture_2d<f32>;
 @group(2) @binding(2) var bilinear: sampler;
+@group(2) @binding(3) var wide: texture_2d<f32>;
 
 // The most a texel of a half float texture counts for: an overflow stays a number.
 const LIGHT_MAX: f32 = 6e4;
@@ -38,6 +43,10 @@ const HALO_SHARE: f32 = 0.3;
 const EXPOSURE: f32 = 3.5;
 // The tone curve's slope: below 1, faint light shows beside bright.
 const TONE: f32 = 0.7;
+// Texels of the halo under one of the wide blur's each way; gpu.rs has the same.
+const SPREAD_STEP: f32 = 4.0;
+// How bright light spread in a full glass shows beside the same light in the trace.
+const SPREAD_SHARE: f32 = 0.35;
 
 struct Segment {
     // from x, y, to x, y: points from the view's centre
@@ -139,6 +148,19 @@ fn fs_halo_y(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(v, 0.0, 0.0, 1.0);
 }
 
+// The light spread in the glass, blurred from the halo as the halo is from the light: along x, then along y.
+@fragment
+fn fs_spread_x(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let v = blurred(pos.x * SPREAD_STEP, i32(pos.y), vec2<i32>(1, 0), beam.spread_sigma);
+    return vec4<f32>(v, 0.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_spread_y(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let v = blurred(pos.y * SPREAD_STEP, i32(pos.x), vec2<i32>(0, 1), beam.spread_sigma);
+    return vec4<f32>(v, 0.0, 0.0, 1.0);
+}
+
 struct Shown {
     @builtin(position) pos: vec4<f32>,
     // pixels from the view's corner
@@ -157,7 +179,12 @@ fn vs_show(@builtin(vertex_index) i: u32) -> Shown {
 fn fs_show(in: Shown) -> @location(0) vec4<f32> {
     let core = min(textureLoad(light, vec2<i32>(floor(in.at)), 0).r, LIGHT_MAX);
     let around = textureSampleLevel(halo, bilinear, in.at / (vec2<f32>(textureDimensions(halo)) * beam.halo_step_px), 0.0).r;
-    let x = pow(mix(core, around, HALO_SHARE) * beam.gain * EXPOSURE, TONE);
+    var x = pow(mix(core, around, HALO_SHARE) * beam.gain * EXPOSURE, TONE);
+    if beam.spread > 0.0 {
+        let size = vec2<f32>(textureDimensions(wide)) * beam.halo_step_px * SPREAD_STEP;
+        let far = textureSampleLevel(wide, bilinear, in.at / size, 0.0).r;
+        x += beam.spread * SPREAD_SHARE * pow(far * beam.gain * EXPOSURE, TONE);
+    }
     let bright = x / (1.0 + x);
     let rgb = mix(beam.colour.rgb, beam.hot.rgb, smoothstep(0.6, 0.95, bright));
     return output(vec4<f32>(rgb * bright, bright));

@@ -30,7 +30,7 @@ use std::fmt;
 use egui::{Rect, Shape, Vec2};
 use egui_wgpu::RenderState;
 use eventfull_timeline::frame::{Frame, PixelGrid};
-use eventfull_timeline::phosphor::{BeamFrame, BeamProvider};
+use eventfull_timeline::phosphor::{BeamFrame, BeamProvider, GlassFrame};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use ve_gpu::Batch;
@@ -229,6 +229,11 @@ impl BeamProvider for GpuLanes {
     fn beam(&mut self, frame: &BeamFrame<'_>) -> Option<Shape> {
         self.beams.start_pass(self.ctx.cumulative_pass_nr());
         self.beams.shape(frame)
+    }
+
+    fn glass(&mut self, frame: &GlassFrame) -> Option<Shape> {
+        self.beams.start_pass(self.ctx.cumulative_pass_nr());
+        self.beams.glass(frame)
     }
 }
 

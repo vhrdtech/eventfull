@@ -1,16 +1,21 @@
-//! The XY view's controls, one row at its upper right: the tube and the grid (TL-355), each choice a picture of itself,
-//! the Phosphor switch with its persistence (TL-329), and Fit.
+//! The XY view's controls, one row at its upper right: the tube, the screen with its glass (TL-361) and the grid (TL-355),
+//! each choice a picture of itself, the Phosphor switch with its persistence (TL-329), the Selection switch, and Fit.
 
 use egui::{Align2, Color32, FontId, Mesh, Painter, Popup, PopupCloseBehavior, Rect, Shape, Stroke, Ui, pos2, vec2};
-use eventfull_view::xy::{PERSISTENCE_CHOICES, XyGrid, XyGridLook, XyLook, XyModulation, XyStyle, XyTube, persistence_text};
+use eventfull_view::xy::{PERSISTENCE_CHOICES, XyGrid, XyGridLook, XyLook, XyModulation, XyScreen, XyStyle, XyTube, persistence_text};
 use ve_theme::menu::{Group, LinkButton, Picture, Row, StopSlider, Tile, Tiles};
 use ve_theme::segments::{Segment, SegmentLook, SegmentSize, Segments, SegmentsResponse, picture};
 
-use super::PAD_PX;
+use super::{PAD_PX, screen};
 use crate::theme::{Mode, Theme};
 
 /// The strengths a grid is offered in, percent, and how the menu writes them.
 const STRENGTHS: [(u8, &str); 5] = [(0, "Off"), (25, "25 %"), (50, "50 %"), (75, "75 %"), (100, "Full")];
+/// The strengths of the glass, percent, and how the menu writes them.
+const GLASS: [(u8, &str); 5] = [(0, "Off"), (25, "25 %"), (50, "50 %"), (75, "75 %"), (100, "100 %")];
+/// Why light and glass are off without a GPU.
+const NO_GPU: &str = "Phosphor is drawn on the GPU: it needs the app to run on eframe's wgpu renderer";
+const NO_GPU_GLASS: &str = "Glass is drawn on the GPU: it needs the app to run on eframe's wgpu renderer";
 /// The width of a menu and the tiles in a line of it.
 const MENU_PX: f32 = 300.0;
 const TILES: usize = 4;
@@ -19,6 +24,8 @@ const TILE_PICTURE_PX: [f32; 2] = [44.0, 20.0];
 const BAR_PICTURE_PX: [f32; 2] = [14.0, 14.0];
 /// Columns a swatch blends its colours over.
 const SWATCH_COLUMNS: u32 = 16;
+/// The corners of a small screen.
+const SCREEN_CORNER_PX: f32 = 3.0;
 /// How far the lines between the controls keep from the row's top and bottom.
 const LINE_INSET_PX: f32 = 3.0;
 /// Room for a strength beside its slider.
@@ -29,18 +36,35 @@ const STRENGTH_PX: f32 = 36.0;
 enum Control {
     /// The phosphor the path is drawn on.
     Tube,
+    /// The ground the path is drawn on, and its glass.
+    Screen,
     /// The grid under the path.
     Grid,
     /// The path as light, or as lines.
     Phosphor,
     /// How long that light stays.
     Persistence,
+    /// The selected stretch outlined on the path.
+    Selection,
     /// The paths fitted in the view.
     Fit,
 }
 
-/// The height of the row, a medium row of segments, with its distance from the view's edge.
-pub(super) const ROOM_PX: f32 = 20.0 + PAD_PX;
+/// The height of the row, a medium row of segments.
+const ROW_PX: f32 = 20.0;
+/// The height of the row with its distance from the view's edge.
+pub(super) const ROOM_PX: f32 = ROW_PX + PAD_PX;
+
+/// How much the row gives up for a narrow view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// Words.
+    Whole,
+    /// Pictures in place of the words that have one.
+    Short,
+    /// The pictures closer together too.
+    Tight,
+}
 
 /// What the controls stand at.
 #[derive(Clone, Copy)]
@@ -57,21 +81,28 @@ pub(super) struct Now {
 pub(super) fn show(ui: &Ui, theme: &Theme, rect: Rect, now: Now) -> (XyLook, bool) {
     let painter = ui.painter_at(rect);
     let room = rect.width() - 2.0 * PAD_PX;
-    let whole = row(ui, theme, now, false);
-    let whole_px = whole.measure(&painter).x;
-    let (row, width) = if whole_px <= room {
-        (whole, whole_px)
-    } else {
-        let short = row(ui, theme, now, true).room(room);
-        let width = short.measure(&painter).x;
-        (short, width)
+    let measured = |form| {
+        let row = row(ui, theme, now, form);
+        let row = if form == Form::Whole { row } else { row.room(room) };
+        let width = row.measure(&painter).x;
+        (row, width)
     };
+    let mut fitted = measured(Form::Whole);
+    for form in [Form::Short, Form::Tight] {
+        if fitted.1 > room {
+            fitted = measured(form);
+        }
+    }
+    let (row, width) = fitted;
     let out = row.show_at(ui, &painter, pos2(rect.right() - PAD_PX - width, rect.top() + PAD_PX));
     part(&painter, theme, &out);
     let mut look = now.look;
     menus(theme, &out, now, &mut look);
     if out.picked == Some(Control::Phosphor) {
         look.style = if glows(look) { XyStyle::Lines } else { XyStyle::Phosphor };
+    }
+    if out.picked == Some(Control::Selection) {
+        look.selection = !look.selection;
     }
     (look, out.picked == Some(Control::Fit))
 }
@@ -92,25 +123,31 @@ fn neutral(theme: &Theme) -> SegmentLook {
     SegmentLook { well, edge: well, accent: c.ink2, ..theme.segment_look() }
 }
 
-/// The row; `short` shows pictures in place of the words that have one.
-fn row(ui: &Ui, theme: &Theme, Now { look, can_glow, has_path }: Now, short: bool) -> Segments<Control> {
+/// The row in `form`.
+fn row(ui: &Ui, theme: &Theme, Now { look, can_glow, has_path }: Now, form: Form) -> Segments<Control> {
     let size = vec2(BAR_PICTURE_PX[0], BAR_PICTURE_PX[1]);
     let (tube, grid) = (look.tube.known(), look.grid.kind.known());
     let own = [theme.colors.beam, theme.colors.beam_hot];
-    let no_gpu = (!can_glow).then_some("Phosphor is drawn on the GPU: it needs the app to run on eframe's wgpu renderer");
+    let no_gpu = (!can_glow).then_some(NO_GPU);
     let no_light = no_gpu.or((!glows(look)).then_some("Switch Phosphor on to set how long it glows"));
     let no_path = (!has_path).then_some("No path to fit: the view shows no samples");
     let word = |name: &str, lines: picture::Picture, tip: &str| {
-        if short {
-            Segment::picture(lines, name, tip)
-        } else {
+        if form == Form::Whole {
             Segment::text(name, tip)
+        } else {
+            Segment::picture(lines, name, tip)
         }
     };
     let tubes = Segment::picture(
         swatch(size, tube, theme.colors.bg, own),
         "Tube",
         format!("The phosphor the path is drawn on. Now {}: {}", tube.name(), tube.used_in()),
+    );
+    let ground = look.screen.known();
+    let screens = Segment::picture(
+        screen_picture(size, look, theme, can_glow),
+        "Screen",
+        format!("The ground the path is drawn on, and its glass. Now {}: {}", ground.name(), ground.used_in()),
     );
     let grids = Segment::picture(
         bar_picture_of(size, grid),
@@ -128,19 +165,34 @@ fn row(ui: &Ui, theme: &Theme, Now { look, can_glow, has_path }: Now, short: boo
     );
     // the widest choice has its room, so the row holds still
     let glow = PERSISTENCE_CHOICES.into_iter().fold(glow, |s, p| s.holding(persistence_text(p)));
+    let selection = word(
+        "Selection",
+        picture::RANGE,
+        "Outline the stretch selected on the timeline. Off, the selection stays, and so do the cursor's dot and the skim's ring",
+    );
     let fit = word("Fit", picture::RECT, "Fit the paths in the view (double-click off the path)");
     Segments::new(ui.id().with("eventfull-xy-controls"))
-        .menus([(Control::Tube, tubes.off_because(no_gpu)), (Control::Grid, grids)])
+        .menus([
+            (Control::Tube, tubes.off_because(no_gpu)),
+            (Control::Screen, screens),
+            (Control::Grid, grids),
+        ])
         .toggles([(Control::Phosphor, phosphor.off_because(no_gpu), glows(look))])
         .menus([(Control::Persistence, glow.off_because(no_light))])
+        .toggles([(Control::Selection, selection, look.selection)])
         .actions([(Control::Fit, fit.off_because(no_path))])
-        .size(SegmentSize::Medium)
+        .size(if form == Form::Tight {
+            SegmentSize::Small
+        } else {
+            SegmentSize::Medium
+        })
+        .height(ROW_PX)
         .look(neutral(theme))
 }
 
 /// Parts the row's sections by the short line that parts the segments of one.
 fn part(painter: &Painter, theme: &Theme, out: &SegmentsResponse<Control>) {
-    for first in [Control::Phosphor, Control::Persistence, Control::Fit] {
+    for first in [Control::Phosphor, Control::Persistence, Control::Selection, Control::Fit] {
         if let Some(r) = out.segment(&first) {
             let x = painter.round_to_pixel_center(r.rect.left() - 0.5);
             painter.vline(x, r.rect.shrink(LINE_INSET_PX).y_range(), Stroke::new(1.0, theme.colors.line));
@@ -156,6 +208,9 @@ fn menus(theme: &Theme, out: &SegmentsResponse<Control>, now: Now, look: &mut Xy
     };
     if let Some(m) = pictures(Control::Tube).filter(|_| now.can_glow) {
         m.show(|ui| tube_menu(ui, theme, look));
+    }
+    if let Some(m) = pictures(Control::Screen) {
+        m.show(|ui| screen_menu(ui, theme, now.can_glow, look));
     }
     if let Some(m) = pictures(Control::Grid) {
         m.show(|ui| grid_menu(ui, look));
@@ -192,6 +247,43 @@ fn tube_menu(ui: &mut Ui, theme: &Theme, look: &mut XyLook) {
     });
 }
 
+/// Every screen with the path's light on it, and the strength of its glass.
+fn screen_menu(ui: &mut Ui, theme: &Theme, can_glow: bool, look: &mut XyLook) {
+    let size = vec2(TILE_PICTURE_PX[0], TILE_PICTURE_PX[1]);
+    Group::new("Screen").show(ui, |ui| {
+        let picked = look.screen.known();
+        let tiles = XyScreen::ALL.into_iter().fold(Tiles::new(TILES), |tiles, screen| {
+            let picture = screen_picture(size, XyLook { screen, ..*look }, theme, can_glow);
+            tiles.tile(Tile::new(marked(picture, screen == picked), screen.name()).tooltip(screen.used_in()))
+        });
+        if let Some(screen) = tiles.show(ui).and_then(|i| XyScreen::ALL.get(i)) {
+            look.screen = *screen;
+        }
+        glass(ui, can_glow, &mut look.glass);
+    });
+}
+
+/// How much the screen looks like glass.
+fn glass(ui: &mut Ui, can_glow: bool, glass: &mut u8) {
+    Row::new("Glass").disabled_because((!can_glow).then_some(NO_GPU_GLASS)).show(ui, |ui| {
+        let mut stop = nearest(&GLASS, *glass);
+        let slider = StopSlider::new("Glass strength", &mut stop, GLASS.map(|(_, name)| name))
+            .value_width(STRENGTH_PX)
+            .tooltip("A tube's glass: rounded corners, darker towards them, the beam's light spread faintly around bright parts");
+        if ui.add(slider).changed()
+            && let Some((s, _)) = GLASS.get(stop)
+        {
+            *glass = *s;
+        }
+    });
+}
+
+/// The stop of `stops` nearest to `value` percent.
+fn nearest(stops: &[(u8, &str)], value: u8) -> usize {
+    let near = |(_, (s, _)): &(usize, &(u8, &str))| s.abs_diff(value);
+    stops.iter().enumerate().min_by_key(near).map_or(0, |(i, _)| i)
+}
+
 /// Every grid as a small one, its strength, and for a constellation the modulation and its fit.
 fn grid_menu(ui: &mut Ui, look: &mut XyLook) {
     let size = vec2(TILE_PICTURE_PX[0], TILE_PICTURE_PX[1]);
@@ -216,8 +308,7 @@ fn strength(ui: &mut Ui, grid: &mut XyGridLook) {
     Row::new("Strength")
         .disabled_because(none.then_some("There is no grid to draw stronger. Choose one above."))
         .show(ui, |ui| {
-            let near = |(_, (s, _)): &(usize, (u8, &str))| s.abs_diff(grid.strength);
-            let mut stop = STRENGTHS.into_iter().enumerate().min_by_key(near).map_or(0, |(i, _)| i);
+            let mut stop = nearest(&STRENGTHS, grid.strength);
             let slider = StopSlider::new("Grid strength", &mut stop, STRENGTHS.map(|(_, name)| name))
                 .value_width(STRENGTH_PX)
                 .tooltip("How strong the grid is drawn under the path");
@@ -258,7 +349,7 @@ fn marked(picture: Picture, on: bool) -> Picture {
         let tokens = ve_theme::Tokens::of(painter.ctx(), painter.ctx().theme());
         picture.paint(painter, &tokens, drawn, ink);
         if on {
-            painter.hline(under.x_range(), under.center().y + 0.5, Stroke::new(2.0, tokens.colors.primary));
+            painter.hline(under.x_range(), under.center().y + 0.5, Stroke::new(2.0, ink));
         }
     })
 }
@@ -297,6 +388,25 @@ fn swatch(size: egui::Vec2, tube: XyTube, bg: Color32, own: [Color32; 2]) -> Pic
             }
         }
         painter.add(Shape::mesh(mesh));
+    })
+}
+
+/// The screen of `look` with one wave of its path on it.
+fn screen_picture(size: egui::Vec2, look: XyLook, theme: &Theme, can_glow: bool) -> Picture {
+    let c = screen::theme_of(&look, theme, can_glow).colors;
+    let path = if can_glow && glows(look) { c.beam } else { c.ink2 };
+    let edge = theme.colors.ink4;
+    Picture::painted(size, move |painter, rect, _| {
+        painter.rect(rect, SCREEN_CORNER_PX, c.bg, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        let inner = rect.shrink2(vec2(rect.width() * 0.15, rect.height() * 0.28));
+        let wave = (0..=SWATCH_COLUMNS).map(|i| {
+            let k = i as f32 / SWATCH_COLUMNS as f32;
+            pos2(
+                egui::lerp(inner.x_range(), k),
+                inner.center().y - (k * core::f32::consts::TAU).sin() * inner.height() / 2.0,
+            )
+        });
+        painter.add(Shape::line(wave.collect(), Stroke::new(1.2, path)));
     })
 }
 

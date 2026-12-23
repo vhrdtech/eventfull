@@ -13,7 +13,7 @@ use eventfull_time::Tick;
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::xy::{XyLayer, XyView};
 use eventfull_view::ViewContext;
-use eventfull_view::xy::{XyLook, XyPath, XyStyle, XyTransform, XyTube, YAxis};
+use eventfull_view::xy::{XyGrid, XyGridLook, XyLook, XyPath, XyScreen, XyStyle, XyTransform, XyTube, YAxis};
 use exact_units::Nanos;
 
 use crate::gpu_harness;
@@ -234,6 +234,55 @@ fn the_ripple_glows_where_the_beam_turns_on_dark() {
 #[test]
 fn the_ripple_glows_where_the_beam_turns_on_light() {
     ripple_picture(Mode::Light, "xy_phosphor_ripple_light");
+}
+
+/// Glass rounds the screen's corners, darkens it towards them, leaves its middle, and spreads the beam's light where the
+/// flat screen is dark; the same state draws the same pixels, and a still view draws no light again (TL-361).
+#[test]
+fn glass_rounds_shades_and_spreads_and_costs_nothing_while_still() {
+    let look = |glass| XyLook {
+        screen: XyScreen::Clear,
+        glass,
+        ..XyLook::default().with_tube(XyTube::P31)
+    };
+    let look = |glass| XyLook { persistence: None, ..look(glass) };
+    for ppp in [1.0, 2.0] {
+        let mut h = harness_of(strokes(), (Mode::Dark, ppp), look(0));
+        let flat = image(&mut h);
+        let before = h.state().stats();
+        h.state_mut().xy.set_look(look(100));
+        h.run_steps(3);
+        let glass = image(&mut h);
+        assert_eq!(h.state().stats(), before, "the light is kept, only its spread is new");
+        h.run_steps(5);
+        assert_eq!(image(&mut h).pixels, glass.pixels, "no flicker");
+        assert_eq!(h.state().stats(), before, "a still view");
+        let screen = h.state().xy.screen_theme(&Theme::of(Mode::Dark), true);
+        let at = |img: &ColorImage, x: f32, y: f32| img[((x * ppp) as usize, (y * ppp) as usize)];
+        let bottom = SIZE[1] - 1.0;
+        assert_eq!(at(&flat, 0.5, bottom), screen.colors.bg, "square and flat");
+        assert_eq!(at(&glass, 0.5, bottom), Theme::of(Mode::Dark).colors.surface, "round");
+        let ground = |x, y| at(&glass, x, y).g();
+        assert!(ground(20.0, 280.0) + 8 < screen.colors.bg.g(), "darker by the corner: {}", ground(20.0, 280.0));
+        let [near, far] = [(20.0, 80.0), (-150.0, 100.0)].map(|p| (light(&flat, &screen, p), light(&glass, &screen, p)));
+        assert_eq!((near.0, far.0), (0, 0), "dark on a flat screen");
+        assert!(near.1 > 8, "light spreads around the stroke: {near:?}");
+        assert!(at(&glass, 220.0, 230.0).g() > screen.colors.bg.g(), "and is light, not shade");
+    }
+}
+
+/// A scope's picture: P31 behind clear glass, the graticule at a low strength.
+#[test]
+fn a_ripple_on_a_real_screen() {
+    let look = XyLook {
+        screen: XyScreen::Clear,
+        glass: 50,
+        persistence: None,
+        grid: XyGridLook { kind: XyGrid::Scope, strength: 25, ..XyGridLook::default() },
+        ..XyLook::default().with_tube(XyTube::P31)
+    };
+    let mut h = harness_of(ripple(), (Mode::Dark, 2.0), look);
+    h.snapshot_options("xy_screen_glass", &SnapshotOptions::new().threshold(1.0));
 }
 
 /// P7's light is blue where the beam has just been and yellow-green behind it, the same on both themes (TL-355).

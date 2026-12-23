@@ -1,4 +1,5 @@
-//! Every tube and every grid of the XY view on both themes (TL-355), each a small view of its own.
+//! Every tube and every grid of the XY view (TL-355) and every screen it draws on (TL-361) on both themes, each a small
+//! view of its own.
 
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use eventfull_timeline::phosphor::BeamProvider;
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::xy::{XyLayer, XyView};
 use eventfull_view::ViewContext;
-use eventfull_view::xy::{XyGrid, XyGridLook, XyLook, XyModulation, XyPath, XyStyle, XyTube};
+use eventfull_view::xy::{XyGrid, XyGridLook, XyLook, XyModulation, XyPath, XyScreen, XyStyle, XyTube};
 use exact_units::Nanos;
 
 use crate::{Globals, Page, PageEntry, Story};
@@ -21,25 +22,28 @@ inventory::submit! {
         order: 981,
         story: Story {
             problem: "One green light on an empty ground suits few signals. A radar's slow sweep wants an afterglow, a \
-                      photograph a short blue flash, and IQ data a grid that shows amplitude and phase.",
-            setup: "Every tube draws the same spiral, a lap in the time it glows, so its tail is a lap long. Below, \
-                    every grid lies under a path it suits. The left half is the dark theme, the right half the light one.",
+                      photograph a short blue flash, and IQ data a grid that shows amplitude and phase. And a real screen is \
+                      neither black nor flat.",
+            setup: "Every tube draws the same spiral, a lap in the time it glows, so its tail is a lap long. Then \
+                    every screen has a tube seen on it, at half its glass, and every grid a path it suits. The left half \
+                    is the dark theme, the right half the light one.",
             try_it: "Wheel to zoom and drag to pan in any of them: grid lines stay sharp and labels move with their \
-                     lines. Compare P7's blue head with its yellow-green tail. On the page before, the two menus at \
-                     the view's upper right choose among them.",
+                     lines. Compare P7's blue head with its yellow-green tail. On the page before, the menus at the \
+                     view's upper right choose among them.",
             solution: "A tube's light needs a dark ground, so a tube brings its dark screen on the light theme too; the \
-                       path's own colour stays ink on the theme's ground. A grid is laid out for the frame, each line on \
-                       whole pixels, and its cost follows the view's size alone.",
+                       path's own colour stays ink on the theme's ground. On a chosen screen light and inks move \
+                       towards white or black until they are readable. A grid is laid out for the frame, each line on \
+                       whole pixels.",
         },
         make: || Box::new(TubesPage::new()),
     }
 }
 
-/// Views in a row of one theme's half.
-const COLUMNS: usize = 3;
+/// Views in a row of one theme's half: as many as leave each tall enough for its grid.
+const COLUMNS: usize = 5;
 /// A caption's height, and the gap between two views.
-const CAPTION_PX: f32 = 18.0;
-const GAP_PX: f32 = 8.0;
+const CAPTION_PX: f32 = 16.0;
+const GAP_PX: f32 = 4.0;
 /// Laps of the spiral and samples a lap.
 const LAPS: u32 = 4;
 const LAP_SAMPLES: u32 = 720;
@@ -72,7 +76,7 @@ impl TubesPage {
     }
 }
 
-/// A view of every tube, then of every grid.
+/// A view of every tube, of every screen, then of every grid.
 fn cells(clock: &Clock) -> Result<Vec<Cell>, Box<dyn core::error::Error>> {
     let ctx = ViewContext::new(clock.key());
     let cell = |name: &str, about, path, look| {
@@ -93,6 +97,17 @@ fn cells(clock: &Clock) -> Result<Vec<Cell>, Box<dyn core::error::Error>> {
         };
         out.push(cell(tube.name(), tube.used_in(), spiral(glow)?, look));
     }
+    for screen in XyScreen::ALL.into_iter().filter(|s| *s != XyScreen::AsTube) {
+        let tube = tube_of(screen);
+        let look = XyLook {
+            style: XyStyle::Phosphor,
+            persistence: None,
+            screen,
+            glass: 50,
+            ..XyLook::default().with_tube(tube).with_grid(XyGrid::Scope)
+        };
+        out.push(cell(screen.name(), screen.used_in(), spiral(OWN_GLOW)?, look));
+    }
     for grid in XyGrid::ALL.into_iter().filter(|g| *g != XyGrid::None) {
         let look = XyLook::default().with_grid(grid);
         let look = XyLook {
@@ -107,6 +122,16 @@ fn cells(clock: &Clock) -> Result<Vec<Cell>, Box<dyn core::error::Error>> {
         out.push(cell(grid.name(), grid.about(), path, look));
     }
     Ok(out)
+}
+
+/// A tube that was seen on `screen`.
+fn tube_of(screen: XyScreen) -> XyTube {
+    match screen {
+        XyScreen::Amber | XyScreen::P7 => XyTube::P7,
+        XyScreen::P11 => XyTube::P11,
+        XyScreen::P4 => XyTube::P4,
+        _ => XyTube::P31,
+    }
 }
 
 /// A spiral about the origin, a lap in `lap`, its radius rippled.
