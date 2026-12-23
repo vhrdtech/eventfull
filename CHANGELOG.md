@@ -58,6 +58,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Cards over series, bits, heat maps and histograms: value, time, distances, and the spread of samples zoomed out (TL-350).
 - The ruler shows the pointer's time, its distance from the cursor and the time on a second clock (TL-350).
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
+- P pins the card under the pointer with every field, a line to its item, plain-text Copy (TL-352).
 
 ### Changed
 
