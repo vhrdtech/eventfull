@@ -1,4 +1,4 @@
-//! Sizes in bytes and sample rates over exact_units' [Field]: [Size] and [sample_rate], the one writer of each (TL-324).
+//! Sizes in bytes and sample rates over exact_units' [Field]: [Size] and `sample_rate`, the one writer of each (TL-324).
 
 use std::fmt;
 

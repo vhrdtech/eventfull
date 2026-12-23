@@ -1,6 +1,6 @@
 //! Tracks of a WireWeaver API's streams that name no item type: the run's bundle and the track's path tell it.
 //!
-//! The API is the crate of [bundled](crate::bundled) with streams at its root: `level` ([LEVEL]), plain `u16`s, and
+//! The API is the crate of [bundled] with streams at its root: `level` ([LEVEL]), plain `u16`s, and
 //! `ports`, an array of ports with a stream `msgs` ([MSGS]) of [Msg](crate::bundled::Msg) each.
 
 use eventfull_core::{ClockSpan, RunId, TickSpan, TrackId};
