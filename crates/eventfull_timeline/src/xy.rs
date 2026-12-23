@@ -406,6 +406,17 @@ impl XyView {
         &self.shared
     }
 
+    /// The height of a view in `rect` that a fit fills: the controls' row stays free, and as much below, so the path
+    /// keeps the middle of the grid. A view too low for that is filled whole.
+    fn fit_height_px(&self, rect: Rect) -> f32 {
+        let free = 2.0 * controls::ROOM_PX;
+        if self.controls && rect.height() > 2.0 * free {
+            rect.height() - free
+        } else {
+            rect.height()
+        }
+    }
+
     /// The rectangle holding every path.
     fn bounds(&self) -> Option<Bounds> {
         self.path.iter().chain(&self.ghosts).filter_map(|l| l.path.bounds()).reduce(Bounds::union)
@@ -425,7 +436,7 @@ impl XyView {
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "XY view"));
-        let size = [f64::from(rect.width()), f64::from(rect.height())];
+        let size = [f64::from(rect.width()), f64::from(self.fit_height_px(rect))];
         let fitted = self.bounds().and_then(|b| XyTransform::fit(b, size, self.y_axis));
         let transform = self.transform.or(fitted).unwrap_or_else(|| default_transform(self.y_axis));
         let mut frame = XyFrame { rect, transform };

@@ -2357,6 +2357,7 @@ checked against the code on 3 Dec 2026.
     are one pixel wide on whole pixels; a layout's cost follows the view's size alone.
   - A constellation fits the path's power until its handle is dragged; a double-click fits it again. Both axes always have
     one scale, and the tips of polar and constellation say why.
+  - A fit keeps the controls' row free, and as much below it, so no part of the path lies under a control.
   - Tube, Grid, Phosphor, persistence and Fit are one neutral row at the view's upper right, with no outer edge. A narrow
     view shows Phosphor and Fit as pictures, so every control stays. A view under 120 points has a grid without labels.
   - Kept with the layout per view (`XyDef`, `w5.32`); a tube, grid or modulation a build does not know reads as the default.

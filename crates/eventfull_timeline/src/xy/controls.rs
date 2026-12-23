@@ -39,6 +39,9 @@ enum Control {
     Fit,
 }
 
+/// The height of the row, a medium row of segments, with its distance from the view's edge.
+pub(super) const ROOM_PX: f32 = 20.0 + PAD_PX;
+
 /// What the controls stand at.
 #[derive(Clone, Copy)]
 pub(super) struct Now {

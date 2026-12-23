@@ -412,6 +412,17 @@ fn circle() -> Arc<XyPath> {
     Arc::new(p)
 }
 
+/// A fit leaves the controls' row free: the path's top is in sight below it, and a click there takes its sample (TL-355).
+#[test]
+fn a_fitted_path_stays_clear_of_the_controls() {
+    let mut h = harness(Some(circle()));
+    let top = at(&h, 90);
+    let row = h.get_by_label("Fit").rect();
+    assert!(top.y > row.bottom(), "the path's top at {top:?}, the row at {row:?}");
+    click(&mut h, top);
+    assert_eq!(h.state().ctx.get().1.cursor, Some(tick(90)));
+}
+
 /// The colour drawn at `p`.
 fn color_at(h: &mut Harness<'_, State>, p: Pos2) -> Color32 {
     let ppp = h.ctx.pixels_per_point();
