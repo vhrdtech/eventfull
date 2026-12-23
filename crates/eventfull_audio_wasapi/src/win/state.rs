@@ -2,8 +2,10 @@
 
 use eventfull_audio_in::{Consent, Direction, RefusalOwned, SameDeviceOwned, SessionOwned, SessionState, StateOwned};
 use exact_units::Fixed;
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-use windows_core::{HSTRING, w};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows_core::{HSTRING, PWSTR, w};
 
 use super::com::win_refused;
 use super::device::{self, Described};
@@ -42,6 +44,28 @@ fn consent() -> Consent {
     devnode::consent(machine.as_deref(), user.as_deref(), desktop.as_deref())
 }
 
+/// UTF-16 units of a program's path read; a longer one gives no name.
+const PROGRAM_PATH_MAX: usize = 1024;
+
+/// The file name of the program `process` runs, without `.exe`; `None` for the system's own and for one not readable.
+fn program(process: u32) -> Option<String> {
+    if process == 0 {
+        return None;
+    }
+    let mut path = [0u16; PROGRAM_PATH_MAX];
+    let mut units = u32::try_from(path.len()).expect("the buffer is short");
+    // SAFETY: takes plain values; the handle it gives is closed below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) }.ok()?;
+    // SAFETY: the handle is open, and `units` is the length of `path`, which the call writes at most.
+    let read = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &raw mut units) };
+    // SAFETY: the handle came from OpenProcess above and is used no more. A failed close leaves nothing to do.
+    unsafe { CloseHandle(handle) }.ok();
+    read.ok()?;
+    let path = String::from_utf16(path.get(..units as usize)?).ok()?;
+    let file = path.rsplit('\\').next()?;
+    Some(file.strip_suffix(".exe").unwrap_or(file).to_owned())
+}
+
 fn sessions(device: &wasapi::Device) -> Vec<SessionOwned> {
     let Ok(manager) = device.get_iaudiosessionmanager() else {
         return Vec::new();
@@ -54,9 +78,12 @@ fn sessions(device: &wasapi::Device) -> Vec<SessionOwned> {
         .take(SESSIONS_MAX)
         .filter_map(|index| {
             let session = sessions.get_session(index).ok()?;
+            let process = session.get_process_id().unwrap_or(0);
+            // most programs give their session no name
+            let named = session.get_display_name().ok().filter(|name| !name.is_empty());
             Some(SessionOwned {
-                process: session.get_process_id().unwrap_or(0),
-                name: session.get_display_name().unwrap_or_default(),
+                process,
+                name: named.or_else(|| program(process)).unwrap_or_default(),
                 state: match session.get_state().ok()? {
                     wasapi::SessionState::Active => SessionState::Active,
                     wasapi::SessionState::Inactive => SessionState::Inactive,

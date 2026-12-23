@@ -4881,6 +4881,16 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - The blocks track's lane starts hidden (`ShownHint::Hidden`); the timeline's lane menu shows it (TRK-25).
   - Where: `eventfull_audio_record/src/` (`route.rs`, `layout.rs`, `record.rs`, `read.rs`); P2482#22dec-0002b, #22dec-0129, #22dec-0129c.
   - Tested: `eventfull_audio_record/tests/it/routes.rs`.
+- 🚧 **AUD-15 listen-before-recording**
+  - `AudioInputServer::listen` (API `listen`, wire `w2.6`) runs an endpoint's stream for its levels alone. Each `Listener` reads the newest `Live` when it asks, with its own held peaks and clipped samples (`clear`); nobody waits for one that does not. The stream closes `LISTEN_LINGER` (2 s) after the last one left. A stream that ends by itself gives each listener its last readings, which name the cause.
+  - `activity` and `activity_changes` tell closed, listening or recording. `in_use` names the other programs with the device (`users`); without `take_over` a device in use is refused as `Held` with their names. A sound server that holds a card without running it leaves it free.
+  - `open` at the format listened to joins the running stream as the recording starts, at its next block: `Started`, `StartOffset` with its position, then the blocks. Counters start from zero and the clock fit goes on. The recording reads the backend's stream itself, so no listener stands before it. A stop hands the stream back to those who listen. At another format the device opens again; refused, the listeners' stream comes back.
+  - Gain, mute and a probe that a backend refuses while a stream runs close the listeners' stream, run, and open it again; while recording they stay refused.
+  - Where: `eventfull_audio_in/src/` (`listen.rs`, `metering.rs`, `serve/`: `keeper.rs` the thread that has the stream, `recording.rs`, `listener.rs`); `eventfull_audio_check/src/listen.rs`; P2482#23dec-2153.
+  - Tested: `eventfull_audio_in/tests/it/listen.rs` on the fake (every end, the hand-over both ways, a refused format, a device in use, 500 blocks with 18 listeners and one stuck equal to those without); `eventfull_audio_check/tests/it/listen.rs`.
+  - Open: `eventfull-audio-check listen` on a real card (UMC202HD), listening, recording, stop and unplug.
+- 📋 **AUD-16 pipewire-client-names**
+  - The program that records through PipeWire, named from PipeWire's own list of clients; until then `in_use` says "Another program (through pipewire)".
 
 ## Survey of other timelines (13 Oct 2026)
 

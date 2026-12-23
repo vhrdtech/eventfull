@@ -13,6 +13,7 @@ use eventfull_time::ClockMap;
 use exact_units::Nanos;
 
 use crate::follow::Followed;
+use crate::listen::{Listened, Part};
 use crate::live::Watched;
 use crate::record::Report;
 use crate::stats::Stats;
@@ -504,6 +505,37 @@ pub fn followed(followed: &Followed, paint: Paint<'_>) -> String {
                 ProbeCause::Unknown(_) => "for a reason this build does not know".to_owned(),
             };
             format!("probed     {} {why}\n", paint(Tone::Id, &format!("#{}", probed.count.get())))
+        }
+    }
+}
+
+/// One step of a check of listening: who has the device, the readings, what to do and what was checked.
+pub fn listened(step: &Listened, paint: Paint<'_>) -> String {
+    match step {
+        Listened::Users(users) if users.is_empty() => "in use     by no other program\n".to_owned(),
+        Listened::Users(users) => {
+            let names: Vec<String> = users.iter().map(|user| format!("{user} (process {})", user.process)).collect();
+            format!("in use     {}\n", paint(Tone::Warn, &names.join(", ")))
+        }
+        Listened::Opened(info) => format!("stream     {}, period {:.2} ms\n", info.format, info.period.get() as f64 / 1e6),
+        Listened::Part(part) => {
+            let text = match part {
+                Part::Listening => "listening, nothing recorded",
+                Part::Recording => "recording from the same stream",
+                Part::ListeningOn => "the recording stopped, listening on",
+                Part::Unplug => "UNPLUG THE DEVICE NOW; this waits until it is gone",
+                Part::Leaving => "the listener left",
+            };
+            format!("{}\n", paint(Tone::Id, &format!("-- {text}")))
+        }
+        Listened::Live(live) => live_line(live, paint),
+        Listened::Checked(checked) => {
+            let mark = if checked.passed {
+                paint(Tone::Good, "pass")
+            } else {
+                paint(Tone::Bad, "FAIL")
+            };
+            format!("{mark}       {}: {}\n", checked.what, checked.found)
         }
     }
 }

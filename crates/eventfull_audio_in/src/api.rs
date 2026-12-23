@@ -8,10 +8,11 @@
 use ww_api::prelude::*;
 
 use exact_units::Index;
-use exact_units::units::Channel;
+use exact_units::units::{Channel, Item};
 
 use crate::endpoint::{Endpoint, Gain, Probe, State};
 use crate::format::Format;
+use crate::listen::{Activity, Listening, User};
 use crate::meter::{ClockReading, Counters, Levels, Live};
 use crate::notice::{NOTICES_MAX, Notice};
 use crate::refusal::Refusal;
@@ -78,6 +79,30 @@ pub trait AudioInputApi {
     /// `None` before the host recorded one.
     #[since = "w2.2"]
     fn take() -> Result<Option<Take<'i>>, Refusal<'i>>;
+    /// Listens to the endpoint, with nothing recorded: opens its stream, or joins the one that runs, and sends the
+    /// readings of each window with the listener's own held peaks and clipped samples. Ends when the client closes it
+    /// or the stream ends by itself, whose cause the last reading's counters name.
+    ///
+    /// A stream that listens already is opened again at another `format`; a recording keeps its own, which the answer
+    /// tells. The device is taken from another program only with `take_over`; without it the open is refused and the
+    /// refusal names the programs.
+    #[effect(actuate)]
+    #[since = "w2.6"]
+    #[stream(Live<'i>)]
+    fn listen(format: Format, period: Period, take_over: bool) -> Result<Listening<'i>, Refusal<'i>>;
+    /// Starts the held peaks and clipped samples of one listener anew; everyone else's and the recording's stay.
+    #[effect(edit)]
+    #[since = "w2.6"]
+    fn clear(listener: Index<Item, u32>) -> Result<(), Refusal<'i>>;
+    /// Whether the endpoint's stream is closed, runs for listeners alone or is recorded.
+    #[since = "w2.6"]
+    fn activity() -> Result<Activity, Refusal<'i>>;
+    /// What the stream is open for: as it is now, then at each change.
+    #[since = "w2.6"]
+    stream!(activity_changes: Activity);
+    /// The other programs that use the device now; empty when it is free.
+    #[since = "w2.6"]
+    fn in_use() -> Result<RefVec<'i, User<'i>>, Refusal<'i>>;
 }
 
 ww_api::api_error!(Refusal<'i>);

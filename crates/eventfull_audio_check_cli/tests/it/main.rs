@@ -145,6 +145,16 @@ fn live_prints_levels_and_the_clock_and_puts_the_gain_back() {
 }
 
 #[test]
+fn listen_prints_a_line_for_each_check() {
+    let o = check(&["listen", "--rate", "48000", "--seconds", "1"]);
+    assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
+    let text = stdout(&o);
+    assert!(text.contains("in use     by no other program"), "{text}");
+    assert_eq!(text.matches("pass  ").count(), 5, "{text}");
+    assert!(text.contains("result     every check passed"), "{text}");
+}
+
+#[test]
 fn follow_prints_the_first_probe_and_changes_nothing() {
     let o = check(&["follow", "--seconds", "0"]);
     assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));

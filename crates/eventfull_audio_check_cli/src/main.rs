@@ -12,9 +12,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser};
 use eventfull_audio_check::show::{self, Tone};
-use eventfull_audio_check::{Report, Stats, Take, Watch, choose_endpoint, choose_format, follow, parse, record, record_run, replay, watch};
-use eventfull_audio_check_args::{BackendArg, Cmd, DeviceCmd, EXAMPLES, FileCmd, FollowArgs, GainArgs, LiveArgs, MuteArgs, RecordArgs};
-use eventfull_audio_in::{AudioInput, FakeInput, Format, Gain};
+use eventfull_audio_check::{
+    Listen, ListenEnd, Report, Stats, Take, Watch, choose_endpoint, choose_format, follow, listen, parse, record, record_run, replay, watch,
+};
+use eventfull_audio_check_args::{
+    BackendArg, Cmd, DeviceCmd, EXAMPLES, FileCmd, FollowArgs, GainArgs, ListenArgs, LiveArgs, MuteArgs, RecordArgs,
+};
+use eventfull_audio_in::{AudioInput, FakeInput, FakePace, Format, Gain};
 use eventfull_audio_record::Recording;
 use eventfull_core::{Actor, ActorId};
 use eventfull_store::{Follow, ProjectOptions, Store, StoreOptions};
@@ -64,7 +68,12 @@ fn command(cli: &Cli) -> anyhow::Result<bool> {
 /// Runs the command on the backend named.
 fn on_backend(backend: &str, command: &DeviceCmd) -> anyhow::Result<bool> {
     match backend {
-        "fake" => run(&FakeInput::new(eventfull_audio_in::FakeEndpoint::umc202hd()), command),
+        "fake" => {
+            let card = eventfull_audio_in::FakeEndpoint::umc202hd();
+            // listening goes on until told, so its blocks come as a card's do
+            let listens = matches!(command, DeviceCmd::Listen(_));
+            run(&FakeInput::new(if listens { card.paced(FakePace::Real) } else { card }), command)
+        }
         #[cfg(windows)]
         "wasapi" => run(&eventfull_audio_wasapi::WasapiInput::new(), command),
         #[cfg(not(windows))]
@@ -88,33 +97,57 @@ fn paint(tone: Tone, text: &str) -> String {
     vc_ui::Paint::stdout().paint(style, text)
 }
 
-#[expect(clippy::print_stdout, reason = "the binary's output")]
 fn run<I>(input: &I, command: &DeviceCmd) -> anyhow::Result<bool>
 where
     I: AudioInput + Clone + Send + Sync + 'static,
     I::Stream: Send + 'static,
 {
-    let endpoint = |asked: Option<&str>| -> anyhow::Result<String> {
-        let endpoints = input.endpoints().context("listing the capture endpoints")?;
-        Ok(choose_endpoint(&endpoints, asked)?.id)
+    let asked = match command {
+        DeviceCmd::List => return show_endpoints(input).map(|()| true),
+        DeviceCmd::Probe(e) | DeviceCmd::State(e) => e,
+        DeviceCmd::Record(args) => &args.stream.endpoint,
+        DeviceCmd::Live(args) => &args.stream.endpoint,
+        DeviceCmd::Listen(args) => &args.stream.endpoint,
+        DeviceCmd::Gain(args) => &args.endpoint,
+        DeviceCmd::Mute(args) => &args.endpoint,
+        DeviceCmd::Follow(args) => &args.endpoint,
     };
-    match command {
-        DeviceCmd::List => print!("{}", show::endpoints(&input.endpoints().context("listing the capture endpoints")?, &paint)),
-        DeviceCmd::Probe(e) => {
-            let id = endpoint(e.endpoint.as_deref())?;
-            print!("{}", show::probe(&input.probe(&id).with_context(|| format!("probing {id}"))?, &paint));
-        }
-        DeviceCmd::State(e) => {
-            let id = endpoint(e.endpoint.as_deref())?;
-            print!("{}", show::state(&input.state(&id).with_context(|| format!("reading the state of {id}"))?, &paint));
-        }
-        DeviceCmd::Record(args) => return record_to(input, &endpoint(args.stream.endpoint.endpoint.as_deref())?, args),
-        DeviceCmd::Live(args) => return live(input, &endpoint(args.stream.endpoint.endpoint.as_deref())?, args),
-        DeviceCmd::Gain(args) => set_gain(input, &endpoint(args.endpoint.endpoint.as_deref())?, args)?,
-        DeviceCmd::Mute(args) => set_mute(input, &endpoint(args.endpoint.endpoint.as_deref())?, args)?,
-        DeviceCmd::Follow(args) => follow_endpoint(input, &endpoint(args.endpoint.endpoint.as_deref())?, args)?,
-    }
-    Ok(true)
+    let endpoints = input.endpoints().context("listing the capture endpoints")?;
+    let id = choose_endpoint(&endpoints, asked.endpoint.as_deref())?.id;
+    let done = match command {
+        // listed above, before an endpoint was chosen
+        DeviceCmd::List => Ok(()),
+        DeviceCmd::Probe(_) => show_probe(input, &id),
+        DeviceCmd::State(_) => show_state(input, &id),
+        DeviceCmd::Record(args) => return record_to(input, &id, args),
+        DeviceCmd::Live(args) => return live(input, &id, args),
+        DeviceCmd::Listen(args) => return listen_to(input, &id, args),
+        DeviceCmd::Gain(args) => set_gain(input, &id, args),
+        DeviceCmd::Mute(args) => set_mute(input, &id, args),
+        DeviceCmd::Follow(args) => follow_endpoint(input, &id, args),
+    };
+    done.map(|()| true)
+}
+
+/// Prints the capture endpoints.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn show_endpoints<I: AudioInput>(input: &I) -> anyhow::Result<()> {
+    print!("{}", show::endpoints(&input.endpoints().context("listing the capture endpoints")?, &paint));
+    Ok(())
+}
+
+/// Prints the formats the device takes and what the endpoint offers.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn show_probe<I: AudioInput>(input: &I, id: &str) -> anyhow::Result<()> {
+    print!("{}", show::probe(&input.probe(id).with_context(|| format!("probing {id}"))?, &paint));
+    Ok(())
+}
+
+/// Prints the device's state.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn show_state<I: AudioInput>(input: &I, id: &str) -> anyhow::Result<()> {
+    print!("{}", show::state(&input.state(id).with_context(|| format!("reading the state of {id}"))?, &paint));
+    Ok(())
 }
 
 #[expect(clippy::print_stdout, reason = "the binary's output")]
@@ -169,6 +202,35 @@ fn live<I: AudioInput>(input: &I, id: &str, args: &LiveArgs) -> anyhow::Result<b
         c.gaps.get() == 0 && c.overruns.get() == 0 && c.events_lost.get() == 0
     });
     Ok(clean && watched.restored() && watched.changes.iter().all(|change| change.refused.is_none()))
+}
+
+/// Checks listening and prints each step; false when a check failed.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn listen_to<I>(input: &I, id: &str, args: &ListenArgs) -> anyhow::Result<bool>
+where
+    I: AudioInput<Stream: Send> + Clone + Send + Sync + 'static,
+{
+    let probe = input.probe(id).with_context(|| format!("probing {id}"))?;
+    let format = choose_format(&probe, args.stream.ask())?;
+    println!("listening  to {} of {id}, {format}, {} s a part", probe.endpoint.name, args.stream.seconds);
+    let end = if args.unplug { ListenEnd::Unplug } else { ListenEnd::Leave };
+    let asked = Listen {
+        id,
+        format,
+        period: args.stream.period,
+        frames: Count::new(args.stream.frames()),
+        take_over: args.take_over,
+        end,
+    };
+    let passed = listen(&Arc::new(input.clone()), &asked, |step| print!("{}", show::listened(step, &paint)))
+        .with_context(|| format!("listening to {id}"))?;
+    let result = if passed {
+        paint(Tone::Good, "every check passed")
+    } else {
+        paint(Tone::Bad, "a check FAILED")
+    };
+    println!("result     {result}");
+    Ok(passed)
 }
 
 /// Follows the endpoint and prints each change told and each probe taken.
