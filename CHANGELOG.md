@@ -19,6 +19,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull-project items` and `stats` print a range's items and figures; `--json` writes any answer as JSON (QRY-1).
 - `eventfull-project mcp PATH...` answers agents over MCP, only for the projects and folders named (QRY-1).
 - `eventfull_query`: the questions and answers as types, over a file or an open store; `eventfull_query_mcp` serves them (QRY-1).
+- `eventfull-project buckets`, `histogram` and `spectrum` show a range's shape, values, and strongest frequencies (QRY-2).
+- `eventfull-project search` finds items or stretches of samples by level, value or text (QRY-2).
+- `eventfull-project compare` puts two tracks, runs or ranges side by side (QRY-2).
+- `--clock` reads and shows times on another clock; `stats` adds rate, RMS and deviation (QRY-2).
+- `Source::ask_within` takes a `Budget` with read limits and a cancel flag; `eventfull_query_mcp::answer` cuts replies (QRY-2).
 - `eventfull_view`: run settings, hole reasons, clock map rows and storage names are public, no longer the widget's own (QRY-1).
 - Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
 - Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).

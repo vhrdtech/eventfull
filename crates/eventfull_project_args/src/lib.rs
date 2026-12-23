@@ -69,6 +69,17 @@ pub struct RangeArgs {
     /// Where to end, not in the range; written as --from
     #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
     pub to: Option<String>,
+    /// The clock of --from, --to and the times shown: its name, or the first digits of its key [default: the track's own]
+    #[arg(long, value_name = "CLOCK", add = ArgValueCompleter::new(complete::clock))]
+    pub clock: Option<String>,
+}
+
+/// A field of the items, or a channel of the samples.
+#[derive(clap::Args, Debug, Clone)]
+pub struct FieldPick {
+    /// The field or channel, as `items` names it; also "(length)" and "(interval)" of items
+    #[arg(long, value_name = "FIELD")]
+    pub field: Option<String>,
 }
 
 macro_rules! command {
@@ -160,10 +171,87 @@ command! {
     }
 }
 command! {
-    /// Count, least, most, mean and percentiles of each field or channel over a range.
+    /// Count, rate, least, most, mean, RMS, deviation and percentiles of each field or channel over a range.
     StatsCommand {
         #[command(flatten)] pick: TrackPick,
         #[command(flatten)] range: RangeArgs,
+    }
+}
+command! {
+    /// The shape of a range: count, least, most, mean and RMS in equal buckets of time.
+    BucketsCommand {
+        #[command(flatten)] pick: TrackPick,
+        #[command(flatten)] field: FieldPick,
+        #[command(flatten)] range: RangeArgs,
+        /// How many buckets, 1000 at most
+        #[arg(long, value_name = "N", default_value_t = 50)] buckets: u32,
+    }
+}
+command! {
+    /// How often each value comes: bins of numbers, and the most common values.
+    HistogramCommand {
+        #[command(flatten)] pick: TrackPick,
+        #[command(flatten)] field: FieldPick,
+        #[command(flatten)] range: RangeArgs,
+        /// The most bins, 512 at most
+        #[arg(long, value_name = "N", default_value_t = 20)] bins: u32,
+        /// Bins of one ratio instead of one width
+        #[arg(long)] log: bool,
+    }
+}
+command! {
+    /// The spectrum of a range of samples: its strongest peaks, its noise floor, its level by band.
+    SpectrumCommand {
+        #[command(flatten)] pick: TrackPick,
+        #[command(flatten)] field: FieldPick,
+        #[command(flatten)] range: RangeArgs,
+        /// Samples of a frame, a power of two [default: as fits the range]
+        #[arg(long, value_name = "N")] fft: Option<u32>,
+        /// The most peaks, 100 at most
+        #[arg(long, value_name = "N", default_value_t = 10)] peaks: u32,
+        /// The most bands, 1000 at most
+        #[arg(long, value_name = "N", default_value_t = 20)] bands: u32,
+    }
+}
+command! {
+    /// The items, or stretches of samples, above or below a level, equal to a value or with a text.
+    SearchCommand {
+        #[command(flatten)] pick: TrackPick,
+        #[command(flatten)] field: FieldPick,
+        #[command(flatten)] range: RangeArgs,
+        /// Values above this
+        #[arg(long, value_name = "NUMBER", allow_hyphen_values = true)] above: Option<f64>,
+        /// Values below this
+        #[arg(long, value_name = "NUMBER", allow_hyphen_values = true)] below: Option<f64>,
+        /// This value: a number, 0x1f, true, or a whole text
+        #[arg(long, value_name = "VALUE", allow_hyphen_values = true)] equals: Option<String>,
+        /// Texts with this in them, in either case
+        #[arg(long, value_name = "TEXT")] contains: Option<String>,
+        /// Only the first of the items that match one after another
+        #[arg(long)] edges: bool,
+        #[command(flatten)] page: PageArgs,
+    }
+}
+command! {
+    /// Two tracks, takes or ranges side by side: what is equal, what one lacks, how far they are apart.
+    CompareCommand {
+        #[command(flatten)] pick: TrackPick,
+        /// The other track [default: the same one]
+        #[arg(add = ArgValueCompleter::new(complete::track))] other: Option<String>,
+        /// Only this run of the other
+        #[arg(long, value_name = "RUN", add = ArgValueCompleter::new(complete::run))] other_run: Option<String>,
+        #[command(flatten)] field: FieldPick,
+        /// The field or channel of the other [default: the same name]
+        #[arg(long, value_name = "FIELD")] other_field: Option<String>,
+        #[command(flatten)] range: RangeArgs,
+        /// The time of the other, on its own clock, that is put on the start of the range
+        #[arg(long, value_name = "TIME", allow_hyphen_values = true)] other_from: Option<String>,
+        /// Put the start of the other on the start of the range
+        #[arg(long)] align: bool,
+        /// Added to the times of the other: -20ms
+        #[arg(long, value_name = "LENGTH", allow_hyphen_values = true)] shift: Option<String>,
+        /// How far apart two that belong together may be: 50us [default: 1ms for items, half a step for samples]
+        #[arg(long, value_name = "LENGTH")] tolerance: Option<String>,
     }
 }
 

@@ -2,13 +2,18 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::buckets::{BucketsAnswer, BucketsArgs};
 use crate::check::CheckAnswer;
 use crate::clocks::{ClocksAnswer, ClocksArgs};
+use crate::compare::{CompareAnswer, CompareArgs};
+use crate::histogram::{HistogramAnswer, HistogramArgs};
 use crate::items::{ItemsAnswer, ItemsArgs};
 use crate::layers::{LayersAnswer, LayersArgs};
 use crate::made_from::{MadeFromAnswer, MadeFromArgs, StaleAnswer};
 use crate::page::Rows;
 use crate::runs::{RunAnswer, RunArgs, RunsAnswer, RunsArgs};
+use crate::search::{SearchAnswer, SearchArgs};
+use crate::spectrum::{SpectrumAnswer, SpectrumArgs};
 use crate::stats::{StatsAnswer, StatsArgs};
 use crate::storage::{StorageAnswer, StorageArgs};
 use crate::summary::SummaryAnswer;
@@ -16,7 +21,7 @@ use crate::track::{TrackAnswer, TrackArgs, TracksAnswer, TracksArgs};
 use crate::type_of::{TypeAnswer, TypeArgs};
 
 /// A question with its arguments: `{"question": "tracks", "limit": 10}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "question", rename_all = "kebab-case")]
 pub enum Question {
     /// What the project or tape is.
@@ -43,6 +48,16 @@ pub enum Question {
     Items(ItemsArgs),
     /// Statistics of a range.
     Stats(StatsArgs),
+    /// The shape of a range, in equal buckets of time.
+    Buckets(BucketsArgs),
+    /// How often each value comes.
+    Histogram(HistogramArgs),
+    /// The strongest frequencies of a range.
+    Spectrum(SpectrumArgs),
+    /// Items or samples found by what they hold.
+    Search(SearchArgs),
+    /// Two ranges, takes or tracks side by side.
+    Compare(CompareArgs),
     /// Whether the project's state holds every call.
     Check(NoArgs),
 }
@@ -82,6 +97,16 @@ pub enum Answer {
     Items(ItemsAnswer),
     /// To [Question::Stats].
     Stats(StatsAnswer),
+    /// To [Question::Buckets].
+    Buckets(BucketsAnswer),
+    /// To [Question::Histogram].
+    Histogram(HistogramAnswer),
+    /// To [Question::Spectrum].
+    Spectrum(SpectrumAnswer),
+    /// To [Question::Search].
+    Search(SearchAnswer),
+    /// To [Question::Compare].
+    Compare(Box<CompareAnswer>),
     /// To [Question::Check].
     Check(CheckAnswer),
 }
@@ -94,10 +119,14 @@ pub enum ArgKind {
     Track,
     /// A run: the first digits of its id.
     Run,
+    /// A clock: its name, or the first digits of its key.
+    Clock,
     /// A time or a tick.
     Time,
     /// A whole number.
     Number,
+    /// Any number.
+    Real,
     /// A text.
     Text,
     /// True or false.
@@ -143,6 +172,16 @@ const RUN: Arg = arg(
     "run",
     ArgKind::Run,
     "Only this run of it, by the first digits of its id; without it the track as it is shown",
+);
+const CLOCK: Arg = arg(
+    "clock",
+    ArgKind::Clock,
+    "The clock \"from\", \"to\" and the answer's times are on: its name, or the first digits of its key; the track's own unless given",
+);
+const FIELD: Arg = arg(
+    "field",
+    ArgKind::Text,
+    "The field of the items or the channel of the samples, by its name in \"items\"; also (length) and (interval) of items",
 );
 const FROM: Arg = arg(
     "from",
@@ -209,7 +248,7 @@ pub const fn questions() -> &'static [QuestionInfo] {
             name: "layers",
             about: "The runs a track is shown from, which one owns each stretch, and its holes",
             project_only: true,
-            args: &[TRACK, FROM, TO, LIMIT, CURSOR],
+            args: &[TRACK, FROM, TO, CLOCK, LIMIT, CURSOR],
         },
         info("clocks", "The clocks, and the maps between them with their error", &[LIMIT, CURSOR]),
         info(
@@ -224,12 +263,100 @@ pub const fn questions() -> &'static [QuestionInfo] {
         info(
             "items",
             "The items or samples that start in a range, decoded",
-            &[TRACK, RUN, FROM, TO, LIMIT, CURSOR],
+            &[TRACK, RUN, FROM, TO, CLOCK, LIMIT, CURSOR],
         ),
         info(
             "stats",
-            "Count, least, most, mean and percentiles of each field or channel over a range",
-            &[TRACK, RUN, FROM, TO],
+            "Count, rate, least, most, mean, RMS, deviation and percentiles of each field or channel over a range",
+            &[TRACK, RUN, FROM, TO, CLOCK],
+        ),
+        info(
+            "buckets",
+            "The shape of a range: count, least, most, mean and RMS in equal buckets of time",
+            &[
+                TRACK,
+                RUN,
+                FIELD,
+                FROM,
+                TO,
+                CLOCK,
+                arg("buckets", ArgKind::Number, "How many buckets, 50 unless given, 1000 at most"),
+            ],
+        ),
+        info(
+            "histogram",
+            "How often each value comes: bins of numbers, and the most common values",
+            &[
+                TRACK,
+                RUN,
+                FIELD,
+                FROM,
+                TO,
+                CLOCK,
+                arg("bins", ArgKind::Number, "The most bins, 20 unless given, 512 at most"),
+                arg("log", ArgKind::Flag, "Bins of one ratio instead of one width"),
+            ],
+        ),
+        info(
+            "spectrum",
+            "The spectrum of a range of samples: its strongest peaks, its noise floor and its level by band",
+            &[
+                TRACK,
+                RUN,
+                FIELD,
+                FROM,
+                TO,
+                CLOCK,
+                arg("fft", ArgKind::Number, "Samples of a frame, a power of two; as fits the range unless given"),
+                arg("peaks", ArgKind::Number, "The most peaks, 10 unless given, 100 at most"),
+                arg("bands", ArgKind::Number, "The most bands, 50 unless given, 1000 at most"),
+            ],
+        ),
+        info(
+            "search",
+            "The items, or the stretches of samples, above or below a level, equal to a value or with a text",
+            &[
+                TRACK,
+                RUN,
+                FIELD,
+                FROM,
+                TO,
+                CLOCK,
+                arg("above", ArgKind::Real, "Values above this"),
+                arg("below", ArgKind::Real, "Values below this"),
+                arg("equals", ArgKind::Text, "This value: a number, 0x1f, true, or a whole text"),
+                arg("contains", ArgKind::Text, "Texts with this in them, in either case"),
+                arg("edges", ArgKind::Flag, "Only the first of the items that match one after another"),
+                LIMIT,
+                CURSOR,
+            ],
+        ),
+        info(
+            "compare",
+            "Two tracks, takes or ranges side by side: what is equal, what one lacks, how far they are apart",
+            &[
+                TRACK,
+                RUN,
+                FIELD,
+                FROM,
+                TO,
+                CLOCK,
+                arg("other", ArgKind::Track, "The other track; the same one unless given"),
+                arg("other_run", ArgKind::Run, "Only this run of the other"),
+                arg("other_field", ArgKind::Text, "The field or channel of the other; the same name unless given"),
+                arg(
+                    "other_from",
+                    ArgKind::Time,
+                    "The time of the other, on its own clock, that is put on the start of the range",
+                ),
+                arg("align", ArgKind::Flag, "Put the start of the other on the start of the range"),
+                arg("shift", ArgKind::Text, "Added to the times of the other: -20ms"),
+                arg(
+                    "tolerance",
+                    ArgKind::Text,
+                    "How far apart two that belong together may be: 50us; 1ms for items, half a step for samples unless given",
+                ),
+            ],
         ),
         QuestionInfo {
             name: "check",
@@ -270,7 +397,18 @@ impl Answer {
             Self::Layers(a) => of(&a.coverage),
             Self::Clocks(a) => of(&a.clocks),
             Self::Items(a) => of(&a.items),
-            Self::Summary(_) | Self::Track(_) | Self::Type(_) | Self::Run(_) | Self::Storage(_) | Self::Stats(_) | Self::Check(_) => {
+            Self::Search(a) => of(&a.found),
+            Self::Summary(_)
+            | Self::Track(_)
+            | Self::Type(_)
+            | Self::Run(_)
+            | Self::Storage(_)
+            | Self::Stats(_)
+            | Self::Buckets(_)
+            | Self::Histogram(_)
+            | Self::Spectrum(_)
+            | Self::Compare(_)
+            | Self::Check(_) => {
                 return None;
             }
         })

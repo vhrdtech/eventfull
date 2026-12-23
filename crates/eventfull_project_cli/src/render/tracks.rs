@@ -1,6 +1,8 @@
 //! Tracks, their types, bytes, items and figures.
 
-use eventfull_query::{Field, FieldValue, ItemsAnswer, StatsAnswer, StorageAnswer, TrackAnswer, TrackRow, TracksAnswer, TypeAnswer};
+use eventfull_query::{
+    Field, FieldStats, FieldValue, ItemsAnswer, StatsAnswer, StorageAnswer, TrackAnswer, TrackRow, TracksAnswer, TypeAnswer,
+};
 
 use super::table::Table;
 use super::{Page, length, number, or_dash, run, size, span};
@@ -192,49 +194,56 @@ impl Page {
     pub(super) fn stats(&mut self, a: &StatsAnswer) {
         self.fact("track", &a.track.name);
         self.fact("range", &a.range.text);
+        self.fact("clock", &a.clock);
         self.fact(a.of, a.count);
+        self.fact("a second", a.rate.map(short).unwrap_or_default());
         if !a.fields.is_empty() {
             self.line("");
-            let mut t = Table::new("field >count >least >most >mean");
-            let shares = a.fields.iter().map(|f| &f.percentiles).max_by_key(|p| p.len());
-            let shares: Vec<f64> = shares.into_iter().flatten().map(|p| p.percent).collect();
-            for p in &shares {
-                t.column(&format!(">{p} %"));
-            }
-            for f in &a.fields {
-                let name = if f.unit.is_empty() {
-                    f.name.clone()
-                } else {
-                    format!("{} {}", f.name, f.unit)
-                };
-                let mut cells = vec![name, f.count.to_string(), real(f.least), real(f.most), real(f.mean)];
-                cells.extend(shares.iter().map(|s| {
-                    let found = f.percentiles.iter().find(|p| p.percent.total_cmp(s).is_eq());
-                    found.map_or_else(|| "-".to_owned(), |p| format!("{}{}", if p.exact { "" } else { "~" }, short(p.value)))
-                }));
-                t.row(cells);
-                if f.nan > 0 {
-                    self.trouble(&[format!("{}: {} values are no number and are left out", f.name, f.nan)]);
-                }
-            }
-            self.table(&t);
+            self.field_stats(a.fields.iter().map(|f| (f.name.as_str(), f)));
         }
-        if let Some(at) = a.cut_at {
-            self.trouble(&[format!("counted up to tick {at}, the most read at a time: --from {at} goes on")]);
-        }
+        self.cut(a.cut_at);
         self.trouble(&a.trouble);
     }
-}
 
-fn head(f: &Field) -> String {
-    if f.unit.is_empty() {
-        f.name.clone()
-    } else {
-        format!("{} {}", f.name, f.unit)
+    /// A row for each of `all`, by its name.
+    pub(super) fn field_stats<'f>(&mut self, all: impl Iterator<Item = (&'f str, &'f FieldStats)>) {
+        let all: Vec<_> = all.collect();
+        let mut t = Table::new("field >count >least >most >mean >rms >deviation");
+        let shares = all.iter().map(|(_, f)| &f.percentiles).max_by_key(|p| p.len());
+        let shares: Vec<f64> = shares.into_iter().flatten().map(|p| p.percent).collect();
+        for p in &shares {
+            t.column(&format!(">{p} %"));
+        }
+        for (name, f) in &all {
+            let figures = [f.least, f.most, f.mean, f.rms, f.deviation];
+            let mut cells = vec![with_unit(name, &f.unit), f.count.to_string()];
+            cells.extend(figures.map(real));
+            cells.extend(shares.iter().map(|s| {
+                let found = f.percentiles.iter().find(|p| p.percent.total_cmp(s).is_eq());
+                found.map_or_else(|| "-".to_owned(), |p| format!("{}{}", if p.exact { "" } else { "~" }, short(p.value)))
+            }));
+            t.row(cells);
+        }
+        self.table(&t);
+        for (name, f) in all.iter().filter(|(_, f)| f.nan > 0) {
+            self.trouble(&[format!("{name}: {} values are no number and are left out", f.nan)]);
+        }
     }
 }
 
-fn value(v: &FieldValue) -> String {
+pub(super) fn head(f: &Field) -> String {
+    with_unit(&f.name, &f.unit)
+}
+
+pub(super) fn with_unit(name: &str, unit: &str) -> String {
+    if unit.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name} {unit}")
+    }
+}
+
+pub(super) fn value(v: &FieldValue) -> String {
     match v {
         FieldValue::Int(n) => n.to_string(),
         FieldValue::Number(n) => short(*n),
@@ -243,12 +252,12 @@ fn value(v: &FieldValue) -> String {
     }
 }
 
-fn real(n: Option<f64>) -> String {
+pub(super) fn real(n: Option<f64>) -> String {
     n.map_or_else(|| "-".to_owned(), short)
 }
 
 /// `n` with about six digits; `--json` has all of them.
-fn short(n: f64) -> String {
+pub(super) fn short(n: f64) -> String {
     let size = n.abs();
     if n.fract().abs() < f64::EPSILON && size < 1e15 {
         format!("{n:.0}")

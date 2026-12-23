@@ -111,6 +111,20 @@ async fn a_long_list_fits_a_reply_and_goes_on_with_its_cursor() {
 }
 
 #[tokio::test]
+async fn a_range_is_looked_into_by_numbers() {
+    let sample = sample(Shown::Done);
+    let agent = agent(&[path(&sample)]).await;
+    let ask = json!({ "question": "search", "track": "rx.level", "above": 0.5, "limit": 2 });
+    let (found, failed) = call(&agent, "ask", ask).await;
+    assert!(!failed, "{found}");
+    assert_eq!(data(&found)["found"]["rows"][0]["count"], 49);
+    let tools = agent.peer().list_all_tools().await.expect("the tools are listed");
+    let ask = serde_json::to_value(tools.iter().find(|t| t.name == "ask")).expect("a tool serialises");
+    let args = &ask["inputSchema"]["properties"];
+    assert_eq!((&args["above"]["type"], &args["clock"]["type"]), (&json!("number"), &json!("string")));
+}
+
+#[tokio::test]
 async fn a_wrong_question_is_answered_in_words() {
     let sample = sample(Shown::Done);
     let agent = agent(&[path(&sample)]).await;

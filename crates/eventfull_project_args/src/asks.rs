@@ -3,13 +3,13 @@
 use std::path::Path;
 
 use eventfull_query::{
-    ClocksArgs, ItemsArgs, LayersArgs, MadeFromArgs, NoArgs, Question, RunArgs, RunsArgs, StatsArgs, StorageArgs, TrackArgs, TracksArgs,
-    TypeArgs,
+    BucketsArgs, ClocksArgs, CompareArgs, HistogramArgs, ItemsArgs, LayersArgs, MadeFromArgs, NoArgs, Question, RunArgs, RunsArgs,
+    SearchArgs, SpectrumArgs, StatsArgs, StorageArgs, TrackArgs, TracksArgs, TypeArgs,
 };
 
 use crate::{
-    ClocksCommand, ItemsCommand, LayersCommand, MadeFromCommand, PageArgs, RunCommand, RunsCommand, StatsCommand, StorageCommand,
-    SummaryCommand, TrackCommand, TracksCommand, TypeCommand,
+    BucketsCommand, ClocksCommand, CompareCommand, HistogramCommand, ItemsCommand, LayersCommand, MadeFromCommand, PageArgs, RunCommand,
+    RunsCommand, SearchCommand, SpectrumCommand, StatsCommand, StorageCommand, SummaryCommand, TrackCommand, TracksCommand, TypeCommand,
 };
 
 /// A command that asks a question of one file.
@@ -85,6 +85,7 @@ asks!(LayersCommand, "layers", page, |c, limit, cursor| Question::Layers(LayersA
     track: c.track,
     from: c.range.from,
     to: c.range.to,
+    clock: c.range.clock,
     limit,
     cursor
 }));
@@ -99,6 +100,7 @@ asks!(ItemsCommand, "items", page, |c, limit, cursor| Question::Items(ItemsArgs 
     run: c.pick.run.run,
     from: c.range.from,
     to: c.range.to,
+    clock: c.range.clock,
     limit,
     cursor
 }));
@@ -106,5 +108,66 @@ asks!(StatsCommand, "stats", |c, _limit, _cursor| Question::Stats(StatsArgs {
     track: c.pick.track,
     run: c.pick.run.run,
     from: c.range.from,
-    to: c.range.to
+    to: c.range.to,
+    clock: c.range.clock
+}));
+asks!(BucketsCommand, "buckets", |c, _limit, _cursor| Question::Buckets(BucketsArgs {
+    track: c.pick.track,
+    run: c.pick.run.run,
+    clock: c.range.clock,
+    field: c.field.field,
+    from: c.range.from,
+    to: c.range.to,
+    buckets: Some(c.buckets)
+}));
+asks!(HistogramCommand, "histogram", |c, _limit, _cursor| Question::Histogram(HistogramArgs {
+    track: c.pick.track,
+    run: c.pick.run.run,
+    clock: c.range.clock,
+    field: c.field.field,
+    from: c.range.from,
+    to: c.range.to,
+    bins: Some(c.bins),
+    log: c.log
+}));
+asks!(SpectrumCommand, "spectrum", |c, _limit, _cursor| Question::Spectrum(SpectrumArgs {
+    track: c.pick.track,
+    run: c.pick.run.run,
+    clock: c.range.clock,
+    field: c.field.field,
+    from: c.range.from,
+    to: c.range.to,
+    fft: c.fft,
+    peaks: Some(c.peaks),
+    bands: Some(c.bands)
+}));
+asks!(SearchCommand, "search", page, |c, limit, cursor| Question::Search(SearchArgs {
+    track: c.pick.track,
+    run: c.pick.run.run,
+    clock: c.range.clock,
+    field: c.field.field,
+    from: c.range.from,
+    to: c.range.to,
+    above: c.above,
+    below: c.below,
+    equals: c.equals,
+    contains: c.contains,
+    edges: c.edges,
+    limit,
+    cursor
+}));
+asks!(CompareCommand, "compare", |c, _limit, _cursor| Question::Compare(CompareArgs {
+    track: c.pick.track,
+    run: c.pick.run.run,
+    clock: c.range.clock,
+    field: c.field.field,
+    from: c.range.from,
+    to: c.range.to,
+    other: c.other,
+    other_run: c.other_run,
+    other_field: c.other_field,
+    other_from: c.other_from,
+    align: c.align,
+    shift: c.shift,
+    tolerance: c.tolerance
 }));

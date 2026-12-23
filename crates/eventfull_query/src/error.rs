@@ -19,7 +19,7 @@ pub enum QueryError {
     Store(Box<StoreError>),
     /// Nothing has the name or id given.
     NotFound {
-        /// What was looked for: a run or a track.
+        /// What was looked for: a run, a track, a clock, a field or a channel.
         what: &'static str,
         /// What was typed.
         typed: String,
@@ -28,7 +28,7 @@ pub enum QueryError {
     },
     /// Several have the name or id given.
     Ambiguous {
-        /// What was looked for: a run or a track.
+        /// What was looked for: a run, a track or a clock.
         what: &'static str,
         /// What was typed.
         typed: String,
@@ -54,6 +54,8 @@ pub enum QueryError {
         /// The question.
         question: &'static str,
     },
+    /// The question was stopped by its [Budget](crate::Budget)'s flag.
+    Cancelled,
     /// What was asked for can not be given, in a sentence.
     Nothing(String),
 }
@@ -83,6 +85,7 @@ impl fmt::Display for QueryError {
                 )
             }
             Self::NeedsFile { question } => write!(f, "\"{question}\" reads a file: this project is only in memory"),
+            Self::Cancelled => f.write_str("the question was stopped"),
             Self::Nothing(why) => f.write_str(why),
         }
     }

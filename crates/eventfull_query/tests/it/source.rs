@@ -37,6 +37,11 @@ fn ask_all(source: &Source, track: &str) {
         if info.name == "run" {
             typed.push_str(r#", "run": "0""#);
         }
+        typed.push_str(match info.name {
+            "search" => r#", "above": 0"#,
+            "compare" => r#", "shift": "1ms""#,
+            _ => "",
+        });
         typed.push('}');
         let _answered = source.ask(&question(&typed));
     }

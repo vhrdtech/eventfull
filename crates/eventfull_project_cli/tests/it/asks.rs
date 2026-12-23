@@ -61,9 +61,16 @@ fn every_question_prints_a_text_and_the_same_answer_as_json() {
         "storage",
         "items",
         "stats",
+        "buckets",
+        "histogram",
+        "spectrum",
+        "search",
+        "compare",
     ] {
         let track: &[&str] = match command {
             "summary" | "tracks" | "runs" | "made-from" | "clocks" => &[],
+            "search" => &["rx.level", "--below", "-0.9"],
+            "compare" => &["rx.level", "rx.derived", "--shift", "-1ms"],
             _ => &["rx.level"],
         };
         assert!(!shown(&path, command, track).trim().is_empty(), "{command}");
@@ -71,6 +78,17 @@ fn every_question_prints_a_text_and_the_same_answer_as_json() {
         let answer: Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{command}: {e}: {json}"));
         assert!(answer["answer"].is_string(), "{command}: {json}");
     }
+}
+
+#[test]
+fn a_search_goes_on_and_its_hint_says_how() {
+    let (_sample, path) = sample(Shown::Done);
+    let out = shown(&path, "search", &["rx.level", "--above", "0.5", "--limit", "2"]);
+    assert_eq!(out.lines().count(), 4, "a head, two stretches and the hint: {out}");
+    let all = shown(&path, "search", &["rx.level", "--above", "0.5", "--all"]);
+    assert_eq!(all.lines().count(), 1 + 20, "{all}");
+    let none = shown(&path, "search", &["rx.level", "--above", "5"]);
+    assert_eq!(none, "nothing matches in this range\n");
 }
 
 #[test]

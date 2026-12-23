@@ -14,7 +14,7 @@ An agent's program starts it, for example: claude mcp add eventfull -- eventfull
 
 inventory::submit! {
     Registered {
-        order: 13,
+        order: 18,
         command: || <McpCommand as clap::Args>::augment_args(clap::Command::new("mcp").after_help(HELP)),
         run,
     }

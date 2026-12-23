@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use clap::ArgMatches;
 use eventfull_project_args::{
-    Asks, ClocksCommand, ItemsCommand, LayersCommand, MadeFromCommand, RunCommand, RunsCommand, StatsCommand, StorageCommand,
-    SummaryCommand, TrackCommand, TracksCommand, TypeCommand,
+    Asks, BucketsCommand, ClocksCommand, CompareCommand, HistogramCommand, ItemsCommand, LayersCommand, MadeFromCommand, RunCommand,
+    RunsCommand, SearchCommand, SpectrumCommand, StatsCommand, StorageCommand, SummaryCommand, TrackCommand, TracksCommand, TypeCommand,
 };
 use eventfull_query::{Answer, ROWS_MAX, Source};
 use vc_ui::Paint;
@@ -47,6 +47,11 @@ asking! {
     9 StorageCommand: "  eventfull-project storage capture.wwt rx.level --every-run",
     10 ItemsCommand: "  eventfull-project items capture.wwt rx.level --from 1.5s --limit 10\n  eventfull-project items capture.wwt rx.level --all --json",
     11 StatsCommand: "  eventfull-project stats capture.wwt rx.level --from 1s --to 2s",
+    12 BucketsCommand: "  eventfull-project buckets capture.wwt rx.level --buckets 20\n  eventfull-project buckets capture.wwt can.frames    items in each bucket",
+    13 HistogramCommand: "  eventfull-project histogram capture.wwt rx.level\n  eventfull-project histogram capture.wwt can.frames --field \"(interval)\" --log",
+    14 SpectrumCommand: "  eventfull-project spectrum capture.wwt mic --from 1s --to 2s --peaks 5",
+    15 SearchCommand: "  eventfull-project search capture.wwt rx.level --above 2000    each stretch above the level\n  eventfull-project search capture.wwt can.frames --field id --equals 0x1f --limit 1",
+    16 CompareCommand: "  eventfull-project compare capture.wwt mic.left mic.right\n  eventfull-project compare capture.wwt mic --run 1f0a22c4 --other-run 77b0c1d2 --align    two takes",
 }
 
 fn run<C: Asks>(matches: &ArgMatches) -> Result<u8, Failed> {

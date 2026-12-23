@@ -93,7 +93,7 @@ mod tests {
     #[test]
     fn registered_commands_are_the_expected_ones() {
         let names: Vec<String> = super::commands().iter().map(|(c, _)| c.get_name().to_owned()).collect();
-        let expected = "summary tracks track type runs run made-from layers clocks storage items stats check mcp";
+        let expected = "summary tracks track type runs run made-from layers clocks storage items stats buckets histogram spectrum search compare check mcp";
         assert_eq!(names.join(" "), expected);
     }
 

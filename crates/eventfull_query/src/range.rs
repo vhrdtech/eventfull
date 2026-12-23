@@ -96,7 +96,7 @@ fn at(clock: Option<&Clock>, first: Option<Tick>, text: &str) -> Result<Tick, St
 }
 
 /// `text` as a decimal number with its unit: `1.5s`, `-20ms`.
-fn length(clock: &Clock, text: &str) -> Option<Tick> {
+pub(crate) fn length(clock: &Clock, text: &str) -> Option<Tick> {
     let units = [("ms", 3), ("us", 6), ("µs", 6), ("ns", 9), ("s", 0)];
     let (number, places) = units.iter().find_map(|(u, places)| Some((text.strip_suffix(u)?.trim_end(), *places)))?;
     parse_seconds(clock, &point_moved(number, places))
