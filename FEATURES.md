@@ -1482,8 +1482,8 @@ checked against the code on 3 Dec 2026.
     A decoder places its rows with `RowMut::key`, `outcome`, `in_title` and `text`.
   - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card.rs` (`QuickCard`), `decode/tooltip.rs`
     (`TooltipItem::quick`); TL-35, TL-14.
-  - Its place is a pure function: under the lane 4 px, 12 px beside the pointer's column, else over the lane, else in it;
-    beside a head; over a button; turned with time down (`card_place.rs`; the lanes' card uses it, TL-182).
+  - Its place is a pure function (`card_place.rs`; the lanes' card uses it, TL-182), turned with time down. On a lane:
+    under it 4 px, 12 px beside the pointer's column, else over it, else in it. On a head: beside it. On a button: over it.
   - Open: the painter draws the older card (TL-144) until it takes up `QuickCard`; heads and buttons still place egui's
     own tooltips; pinning and copying.
   - Design: `docs/design/mockups/tooltips/README.md`.
@@ -2484,12 +2484,13 @@ checked against the code on 3 Dec 2026.
   - Tested: `time_text.rs`; `eventfull_timeline/tests/ui/hover.rs` (`cards_over_spans_and_points_show_clock_times`).
 - ✅ **TL-182 steady-hover-card**
   - One card over the lanes: it stays up from one lane or item to the next, its content changed in place, under its
-    lane beside the pointer's column (`eventfull_view/src/card_place.rs`, TL-55). It goes when the pointer leaves the timeline, or after
+    lane beside the pointer's column (`eventfull_view/src/card_place.rs`, TL-55).
+    It goes when the pointer leaves the timeline, or after
     `Motion::hover_grace` (150 ms of wall time) over nothing, with one repaint for its end.
-  - A press, the wheel, a key that moves the view, a glide or an open menu puts it away at once; it comes back after a
+  - A press, the wheel, a key that moves the view, a glide or an open menu puts it away at once. It comes back after a
     new rest (`Motion::card_rest`). It shows at once, with no fade.
   - It stands still inside one item and follows the column over a series or a heat map. Under a resting pointer it
-    changes at most every `Motion::card_update` (0.25 s), and keeps its item while the lanes scroll on until that
+    changes at most every `Motion::card_update` (0.25 s). It keeps its item while the lanes scroll on, until that
     leaves the window.
   - An `egui::Area` on the tooltip layer in the theme's raised colour. Its size only grows while one subject (a series
     lane's values, or one range of a lane's items) stays under the pointer; another subject starts at its own size.
@@ -3384,8 +3385,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/widget/head_facts.rs`, `src/head/lines.rs` (`PaintedHead::facts`).
   - Tested: `eventfull_timeline/tests/ui/head_facts.rs`.
 - 🚧 **TL-323 ruler-hover-values**
-  - Where a lane's value stands while the pointer rests on the ruler, as a pure function: in the lane beside the
-    pointer's column where it draws nothing, a heat map's at its foot, else at the end of the lane's head. Half a lane
+  - Where a lane's value stands while the pointer rests on the ruler, as a pure function. It stands in the lane, beside
+    the pointer's column where nothing is drawn; a heat map's at the lane's foot. Else at the end of the lane's head. Half a lane
     in view counts as that half; a folded group and a lane out of view have none.
   - Where: `eventfull_view/src/value_place.rs` (`value_place`). Tested: its unit tests.
   - Open: reading each lane's value under the ruler's pointer, and painting it.
