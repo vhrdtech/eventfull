@@ -1,11 +1,12 @@
 //! What each layer of a track covers, and its holes.
 
-use eventfull_core::RunId;
+use eventfull_core::{Ends, RunId, TrackId, TrackKindOwned};
 use eventfull_store::{Covered, Hole, HoleWhy, Store, StoreError, Timeline, TimelineTrack, TrackState};
 use eventfull_time::{Clock, Tick, TickSpan};
 
 use super::{damage, length_text, span_text};
 use crate::holes::{HoleKind, missing_text, why_text};
+use crate::inspect::end_after;
 use crate::inspect::made_from::run_short;
 
 /// The most layers [TimeFacts](super::TimeFacts) keeps a strip of, the newest.
@@ -102,17 +103,58 @@ fn ticks(span: TickSpan) -> i128 {
     i128::from(span.end().0) - i128::from(span.start().0)
 }
 
-/// The layers of `track`, whose ticks count `clock`.
-pub(super) fn read(store: &Store, (timeline, track): (&Timeline, &TimelineTrack), clock: &Clock) -> Result<Layers, StoreError> {
-    let mut span: Option<TickSpan> = None;
+/// `span` of run `run`'s layer, to where the data ends where it ends as the run's items do, which the store counts to one
+/// tick past the last start at least; else as it is, and where the kind is not known.
+fn ended(
+    (store, timeline): (&Store, &Timeline),
+    (track, run): (&TimelineTrack, RunId),
+    kind: Option<&TrackKindOwned>,
+    span: TickSpan,
+) -> Result<TickSpan, StoreError> {
+    let Some(kind) = kind.filter(|_| !span.is_instant()) else {
+        return Ok(span);
+    };
+    let extent = timeline.run_extent(run, track.id)?.filter(|e| Some(e.clock) == track.clock);
+    if extent.is_none_or(|e| e.span.end() != span.end()) {
+        return Ok(span);
+    }
+    let last = Tick(span.end().0.saturating_sub(1));
+    let end = match kind {
+        TrackKindOwned::Events(e) if e.ends == Ends::Spans && latest_end(store, (run, track.id)) != Some(last) => span.end(),
+        _ => end_after(kind, last),
+    };
+    Ok(TickSpan::new(span.start(), end.max(span.start())).unwrap_or(span))
+}
+
+/// The latest end of the items `run` holds of an events track, an instant's its start; None where it does not read.
+fn latest_end(store: &Store, (run, track): (RunId, TrackId)) -> Option<Tick> {
+    let run = store.read_run(run).ok()?;
+    run.chain_of(track).event_reads(track).ok()?.latest_end().map(Tick)
+}
+
+/// The layers of `track`, of `kind`, whose ticks count `clock`.
+pub(super) fn read(
+    store: &Store,
+    (timeline, track): (&Timeline, &TimelineTrack),
+    (clock, kind): (&Clock, Option<&TrackKindOwned>),
+) -> Result<Layers, StoreError> {
+    let mut held = Vec::with_capacity(track.layers.len());
     for layer in &track.layers {
         if let Some(reach) = layer.reach
-            && let Some(held) = held_reach(timeline, (track, layer.run), reach)?
+            && let Some(span) = held_reach(timeline, (track, layer.run), reach)?
         {
-            span = Some(span.map_or(held, |s| s.hull(held)));
+            held.push((layer.run, span));
         }
     }
-    let covered = span.map(|s| track.coverage(s)).unwrap_or_default();
+    // as the store counts it; and to where the data of the layers that reach furthest ends
+    let counted = held.iter().map(|(_, s)| *s).reduce(TickSpan::hull);
+    let mut span: Option<TickSpan> = None;
+    for (run, last) in held.iter().filter(|(_, s)| counted.is_some_and(|c| c.end() == s.end())) {
+        let last = ended((store, timeline), (track, *run), kind, *last)?;
+        span = Some(span.map_or(last, |s| s.hull(last)));
+    }
+    let span = span.zip(counted).and_then(|(s, c)| TickSpan::new(c.start(), s.end()));
+    let covered = counted.map(|s| track.coverage(s)).unwrap_or_default();
     let mut holes = track.holes(None);
     let mut damage_left = false;
     for layer in track.layers.iter().rev().take(STRIPS_MAX).filter(|l| l.state.gives()) {
@@ -124,16 +166,31 @@ pub(super) fn read(store: &Store, (timeline, track): (&Timeline, &TimelineTrack)
     let live = store.snapshot()?.runs;
     let mut strips = Vec::new();
     for layer in track.layers.iter().rev().take(STRIPS_MAX) {
-        let reach = layer.reach.zip(span).and_then(|(r, s)| r.intersect(s));
+        let to_end = match layer.reach {
+            Some(r) => Some(ended((store, timeline), (track, layer.run), kind, r)?),
+            None => None,
+        };
+        let reach = to_end.zip(span).and_then(|(r, s)| r.intersect(s));
+        // what ends with the layer's last sample lasts as long as that
+        let lasting = |s: TickSpan| {
+            let end = match (layer.reach, to_end) {
+                (Some(r), Some(e)) if s.end() == r.end() => e.end(),
+                // an open end, held to the data
+                _ if counted.is_some_and(|c| c.end() == s.end()) => span.map_or(s.end(), |all| all.end()),
+                _ => s.end(),
+            };
+            TickSpan::new(s.start(), end.max(s.end())).unwrap_or(s)
+        };
         let owned = covered.iter().filter(|c| c.owner.is_some_and(|o| o.run == layer.run));
-        let owned = owned.filter_map(|c| c.span.intersect(reach?)).filter(|s| !s.is_instant() || reach == Some(*s));
+        let owned = owned.filter_map(|c| Some((c.span, lasting(c.span).intersect(reach?)?)));
+        let owned = owned.filter(|(whole, s)| !whole.is_instant() || reach == Some(*s)).map(|(_, s)| s);
         let mut marks = Vec::new();
         if layer.state.gives() {
             joined(owned.map(|s| (s, None)), span, &mut marks);
         }
         for kind in HoleKind::ALL {
             let of_kind = holes.iter().filter(|h| h.layer == layer.run && HoleKind::of(&h.why) == kind);
-            joined(of_kind.filter_map(|h| Some((h.span.intersect(reach?)?, Some(kind)))), span, &mut marks);
+            joined(of_kind.filter_map(|h| Some((lasting(h.span).intersect(reach?)?, Some(kind)))), span, &mut marks);
         }
         strips.push(Strip {
             run: layer.run,
@@ -145,7 +202,7 @@ pub(super) fn read(store: &Store, (timeline, track): (&Timeline, &TimelineTrack)
                 TrackState::Missing(m) => Some(format!("The run {}.", missing_text(m))),
                 TrackState::Pruned => Some(why_text(&HoleWhy::Pruned)),
             },
-            covers: layer.reach.map_or_else(|| "nothing".to_owned(), |r| span_text(clock, r)),
+            covers: to_end.map_or_else(|| "nothing".to_owned(), |r| span_text(clock, r)),
             reach,
             marks,
         });

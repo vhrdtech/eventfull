@@ -68,7 +68,8 @@ impl ClockFacts {
 pub struct TimeFacts {
     /// The clock it counts.
     pub clock: ClockFacts,
-    /// From the first tick a layer covers to the last, open ends held to the data; None for a track without any.
+    /// From the first tick a layer covers to the last, open ends held to the data: to its latest end, a series' last
+    /// sample lasting one period. None for a track without any.
     pub span: Option<TickSpan>,
     /// [Self::span] in words: `0:00:00.000 to 0:00:45.270`.
     pub covers: String,
@@ -115,7 +116,10 @@ impl TimeFacts {
         let Some(clock) = clocks.get(track.clock.unwrap_or(facts.clock)) else {
             return Err(unknown);
         };
-        let layers = strips::read(store, (&timeline, &track), clock)?;
+        // a run that does not read has layers to tell of all the same
+        let described = store.described(facts.run).ok();
+        let kind = described.as_ref().and_then(|d| Some(&d.track_by_id(lane.track)?.kind));
+        let layers = strips::read(store, (&timeline, &track), (clock, kind))?;
         let maps = maps::read(tracks.clock_graph(), &clocks, clock, layers.span);
         Ok(Self {
             clock: ClockFacts::of(clock),
@@ -266,7 +270,7 @@ pub(in crate::inspect) fn span_text(clock: &Clock, span: TickSpan) -> String {
 }
 
 /// How long `span` is on `clock`; empty for one with an open end.
-fn length_text(clock: &Clock, span: TickSpan) -> String {
+pub(in crate::inspect) fn length_text(clock: &Clock, span: TickSpan) -> String {
     if span.start().0 == i64::MIN || span.end().0 == i64::MAX {
         return String::new();
     }

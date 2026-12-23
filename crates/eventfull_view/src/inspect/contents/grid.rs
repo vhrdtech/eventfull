@@ -5,9 +5,10 @@ use eventfull_store::GridShape;
 use ww_tape::FixedAxisOwned;
 
 use super::Count;
-use super::numbers::{Bars, BarsScale, TimeSpan, ticks_of, value_text};
+use super::numbers::{Bars, BarsScale, TimeSpan, value_text};
 use super::series::unit_name;
 use crate::heatmap::{AxisTick, Coords, LevelRange, LevelScale, holds_counts, holds_levels, round_step};
+use crate::inspect::ticks_of;
 use crate::series::DisplayUnit;
 
 /// The most bars of the cells' values.

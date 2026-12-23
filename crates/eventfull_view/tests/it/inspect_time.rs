@@ -60,6 +60,32 @@ fn a_track_without_holes_says_its_clock_and_length() {
     assert!(ticks.is_sorted() && ticks.iter().all(|at| (0..=PHASE_END.0).contains(&at.0)), "{:?}", t.axis);
 }
 
+/// A track lasts to the end of its data: the last sample or time step one period, an instant no time.
+#[test]
+fn a_track_lasts_to_the_end_of_its_last_item() {
+    let s = SampleStore::with_spectrogram(3).expect("samples");
+    let grid = *s.more.last().expect("the grid");
+    let run = s.store.read_run(s.run).expect("the run");
+    let index = run.chain_of(grid).grid_index(grid).expect("its index");
+    let (whole, parts) = index.shape().period.parts();
+    let steps = index.items();
+    let (first, last) = (index.tick_of(steps.start), index.tick_of(steps.end - 1));
+    let (first, last) = (first.expect("a step"), last.expect("a step"));
+    let period = i64::try_from(whole.div_ceil(parts)).expect("a period");
+    let t = time(&s.store, grid);
+    assert_eq!(t.span, Some(span(first, last + period)));
+    let [strip] = t.strips.as_slice() else { panic!("{:?}", t.strips) };
+    assert_eq!(strip.reach, t.span);
+    assert_eq!(strip.covers, t.covers);
+    assert_eq!(strip.marks.last().map(|m| m.span.end()), Some(Tick(last + period)), "its data is drawn to the end");
+
+    let s = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..100).map(|k| k * 10 * MS).collect();
+    let instants = s.gapped("probe.instants", &ticks, (2_000 * MS, 2_100 * MS)).expect("instants");
+    let t = time(&s.store, instants);
+    assert_eq!((t.span, t.length.as_str()), (Some(span(0, 990 * MS)), "990 ms"));
+}
+
 #[test]
 fn mapped_clocks_say_their_error_drift_and_source() {
     let s = SampleStore::with_hosts(1).expect("samples");

@@ -192,12 +192,16 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
     let status = readers.store_facts(store, tracks, facts, unsaved);
     let tree = tree(def, |ty| SavedType::read(ty, &described.bundles).ok());
     let names = |ids: Vec<TrackId>| -> Vec<String> { ids.into_iter().map(|t| name(tracks, t)).collect() };
+    // after the reads above, which find the damage it counts
+    let time = TimeFacts::read(store, (tracks, facts.lane())).ok();
     let overview = overview(&OverviewInput {
         facts,
         def,
         clock,
         record: described.run.as_ref(),
         runs: &figures,
+        // the Time section is of the whole track, also where the lane shows one run
+        covers: time.as_ref().filter(|_| facts.lane().run.is_none()).and_then(|t| t.span),
         status: &status,
         holes: &holes,
         tree: tree.as_ref(),
@@ -205,9 +209,7 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
         readers: &names(lineage.derived(facts.id)),
         measured,
     });
-    // after the reads above, which find the damage it counts
-    let time = TimeFacts::read(store, (tracks, facts.lane()));
-    Ok(TrackInfo { overview, picture, size, time: time.ok().map(|t| t.fact()) })
+    Ok(TrackInfo { overview, picture, size, time: time.map(|t| t.fact()) })
 }
 
 /// Lays the lane of `facts` out over the axis of `picture`.

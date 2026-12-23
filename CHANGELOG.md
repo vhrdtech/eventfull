@@ -133,6 +133,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A rate and a histogram add their track at begin, so results over them can follow at once (AX-23, AX-34).
 - A track's overview lasts to its items' latest end, also where an end chunk is damaged (TL-328).
 - A track's overview names damage in a grid, and damage that only its mean length finds (TL-328).
+- The inspector's Overview and Time say one length: a last sample lasts one period, an instant none (TL-328, TL-346).
 - An overview's quiet level is no longer "0.000"; it names at most 12 inputs, readers or fields (TL-328).
 - An overview's wide numbers stay in their columns; its state, picture and storage bar have tooltips (TL-328).
 - A track's count no longer takes the items after a lost chunk twice, and says the lost ones (AX-37).
