@@ -17,11 +17,14 @@
 //! A type with no decoder falls back, in this order:
 //!
 //! 1. its fields by name, decoded by wire_weaver's dynamic decoder (`ww_self`, W1) from the bundle the track names:
-//!    the one its run carries ([Decoders::for_track_in]), exact for an item of any age, else one given to
-//!    [Decoders::add_bundle] with that hash, else the newest given of the type's crate
+//!    the one its run carries ([Decoders::for_described_track], [Decoders::for_run_track]), exact for an item of any
+//!    age, else one given to [Decoders::add_bundle] with that hash, else the newest given of the type's crate
 //!    whose wire version reads the type's ([eventfull_core::reads_wire]), without the fields an older item may lack;
 //! 2. the payload as text, when it is UTF-8 with no control characters;
 //! 3. the payload's bytes in hex.
+//!
+//! A WireWeaver track that names no item type takes the type of the stream at its path, from the same bundles in the
+//! same order: a struct or an enum decodes as if the track named it, a bare number by the stream's name.
 //!
 //! [Decoders::for_track] picks one per track, once; [LaneDecoder] reads payloads by ordinal from a track's
 //! [EventReads](eventfull_store::EventReads) and gives `look` and tooltips, a group's listing up to [TOOLTIP_ITEMS_MAX] items. Everything is
@@ -90,6 +93,7 @@ mod number;
 mod packet;
 mod resolution;
 mod run;
+mod run_bundles;
 mod tooltip;
 
 use std::collections::BTreeMap;
@@ -97,7 +101,8 @@ use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
-use eventfull_field::known_type;
+use eventfull_field::{known_stream, known_type, stream_item};
+use eventfull_store::describe::Described;
 use eventfull_time::Tick;
 use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned};
@@ -116,6 +121,7 @@ pub use media::{key_type, packet_type};
 pub use number::NumberField;
 pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
 pub use run::{DecoderFactory, LayerDecoders, RunAt};
+use run_bundles::RunBundles;
 pub use tooltip::{RowMut, Tooltip, TooltipItem};
 
 /// An item type's identity: the crate defining it and its path in that crate, whatever bundle a track names it by.
@@ -301,6 +307,8 @@ pub struct Decoders {
     by_type: BTreeMap<ItemType, Registered>,
     /// The bundles given, by ApiHash.
     bundles: BTreeMap<Vec<u8>, Arc<ApiBundleOwned>>,
+    /// The runs' own bundles decoded so far, shared by every clone.
+    of_runs: Arc<RunBundles>,
     /// The host's look of a series track, by its label.
     series: Option<SeriesLooks>,
     /// The renderers of icon lanes, by track label and type (TL-162).
@@ -314,7 +322,7 @@ impl fmt::Debug for Decoders {
             .field("bundles", &self.bundles.len())
             .field("series", &self.series.is_some())
             .field("icons", &self.icons)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -323,6 +331,7 @@ impl Default for Decoders {
         let mut d = Self {
             by_type: BTreeMap::new(),
             bundles: BTreeMap::new(),
+            of_runs: Arc::default(),
             series: None,
             icons: IconRenderers::default(),
         };
@@ -355,10 +364,17 @@ impl Decoders {
         self.by_type.insert(ty, Registered::PerRun(factory));
     }
 
-    /// Whether the items of a track whose items are `items` decode by a decoder made for their run: the caller gives
-    /// [Self::for_run_track] the run.
-    pub fn per_run(&self, items: &ItemsOwned) -> bool {
-        item_type(items).is_some_and(|ty| matches!(self.by_type.get(&ItemType::from(ty)), Some(Registered::PerRun(_))))
+    /// Whether the items of a track whose items are `items`, of a run whose definitions are `described`, decode by a
+    /// decoder made for their run: the caller gives [Self::for_run_track] the run.
+    pub fn per_run(&self, items: &ItemsOwned, described: &Described) -> bool {
+        let is_per_run = |ty: &ItemType| matches!(self.by_type.get(ty), Some(Registered::PerRun(_)));
+        match item_type(items) {
+            Some(ty) => is_per_run(&ItemType::from(ty)),
+            None => self
+                .stream_fields(items, &|hash| self.of_runs.get(described, hash))
+                .and_then(|f| f.item_type())
+                .is_some_and(|ty| is_per_run(&ty)),
+        }
     }
 
     /// Draws the icons of the tracks `key` names by `renderer`, in place of any it had (TL-162): a track's label wins
@@ -408,8 +424,8 @@ impl Decoders {
     }
 
     /// The decoder of a track whose items are `items` (its [TrackDefOwned::items](ww_tape::TrackDefOwned::items)),
-    /// chosen once for the track. A typed item (a ShrinkWrap value, a WireWeaver stream naming its item type) gets
-    /// a registered decoder, or its fields from a bundle given that defines it; anything else text or hex.
+    /// chosen once for the track. A typed item (a ShrinkWrap value, an item of a WireWeaver stream) gets a registered
+    /// decoder, or its fields from a bundle given that defines it; anything else text or hex.
     pub fn for_track(&self, items: &ItemsOwned) -> TrackDecoder {
         self.for_track_in(items, None)
     }
@@ -417,21 +433,26 @@ impl Decoders {
     /// [Self::for_track] of a track whose run carries `run_bundle`, the bundle its type names: its fields decode by
     /// that bundle, exact for an item of any age, before any bundle given.
     pub fn for_track_in(&self, items: &ItemsOwned, run_bundle: Option<&Arc<ApiBundleOwned>>) -> TrackDecoder {
-        self.choose(items, run_bundle, None)
+        self.choose(items, &|_| run_bundle.cloned(), None)
     }
 
-    /// [Self::for_track] of a track of `run`: a type registered per run ([Self::register_per_run]) decodes by the
-    /// decoder its factory makes for `run`. Called once per run and track.
+    /// [Self::for_track] of a track of a run whose definitions are `described`: its fields decode by the bundle the
+    /// run carries, before any bundle given. A type registered per run needs [Self::for_run_track] ([Self::per_run]).
+    pub fn for_described_track(&self, items: &ItemsOwned, described: &Described) -> TrackDecoder {
+        self.choose(items, &|hash| self.of_runs.get(described, hash), None)
+    }
+
+    /// [Self::for_described_track] of a track of `run`: a type registered per run ([Self::register_per_run]) decodes
+    /// by the decoder its factory makes for `run`. Called once per run and track.
     pub fn for_run_track(&self, items: &ItemsOwned, run: RunAt<'_>) -> TrackDecoder {
-        self.choose(items, None, Some(run))
+        self.choose(items, &|hash| self.of_runs.get(run.reader().events.described(), hash), Some(run))
     }
 
-    /// The decoder of a track whose items are `items`, of `run` where known, its run's bundle `run_bundle`.
-    fn choose(&self, items: &ItemsOwned, run_bundle: Option<&Arc<ApiBundleOwned>>, run: Option<RunAt<'_>>) -> TrackDecoder {
-        let Some(ty) = item_type(items) else {
-            return TrackDecoder::of(Chosen::Bytes);
-        };
-        let made = match self.by_type.get(&ItemType::from(ty)) {
+    /// The decoder of a track whose items are `items`, of `run` where known, `of_run` giving its run's bundle.
+    fn choose(&self, items: &ItemsOwned, of_run: OfRun<'_>, run: Option<RunAt<'_>>) -> TrackDecoder {
+        let stream = self.stream_fields(items, of_run);
+        let ty = item_type(items).map(ItemType::from).or_else(|| stream.as_ref()?.item_type());
+        let made = match ty.and_then(|ty| self.by_type.get(&ty)) {
             Some(Registered::Payload(d)) => Some(Arc::clone(d)),
             Some(Registered::PerRun(f)) => run.and_then(|r| f.for_run(r)),
             None => None,
@@ -439,8 +460,8 @@ impl Decoders {
         if let Some(d) = made {
             return TrackDecoder::of(Chosen::Registered(d));
         }
-        match self.fields_of(ty, run_bundle) {
-            Some(f) => TrackDecoder::of(Chosen::Fields(f)),
+        match stream.or_else(|| self.type_fields(item_type(items)?, of_run)) {
+            Some(f) => TrackDecoder::of(Chosen::Fields(Arc::new(f))),
             None => TrackDecoder::of(Chosen::Bytes),
         }
     }
@@ -456,17 +477,44 @@ impl Decoders {
 
     /// The fields of type `t`: from the run's bundle or the bundle given with its hash, else from the one given of
     /// its crate on the newest wire version that reads `t`'s.
-    fn fields_of(&self, t: &TypeRefOwned, run_bundle: Option<&Arc<ApiBundleOwned>>) -> Option<Arc<fields::Fields>> {
-        let exact = run_bundle.or_else(|| self.bundles.get(&t.bundle));
-        let found = exact.and_then(|b| Some((b, ww_self::inline::find_type(b, &t.krate, &t.path)?, None)));
+    fn type_fields(&self, t: &TypeRefOwned, of_run: OfRun<'_>) -> Option<fields::Fields> {
+        let found = self.exact(&t.bundle, of_run).and_then(|b| {
+            let idx = ww_self::inline::find_type(&b, &t.krate, &t.path)?;
+            Some((b, idx, None))
+        });
         let (bundle, idx, stored_at) = found.or_else(|| {
             let known = self.bundles.values().filter_map(|b| known_type(b, t).map(|(i, at)| (b, i, Some(at))));
-            known.max_by_key(|(b, ..)| b.crate_wire(0))
+            known.max_by_key(|(b, ..)| b.crate_wire(0)).map(|(b, i, at)| (Arc::clone(b), i, at))
         })?;
         let ty = TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
-        Some(Arc::new(fields::Fields::new(Arc::clone(bundle), ty, &t.path, stored_at)))
+        Some(fields::Fields::new(bundle, ty, &t.path, stored_at))
+    }
+
+    /// The fields of the items of a WireWeaver stream whose track names no item type, by its path in the bundles
+    /// [Self::type_fields] reads, in the same order; None for any other `items`.
+    fn stream_fields(&self, items: &ItemsOwned, of_run: OfRun<'_>) -> Option<fields::Fields> {
+        let ItemsOwned::WireWeaver { api, bundle, path, item: None, wire, .. } = items else {
+            return None;
+        };
+        let exact = self.exact(bundle, of_run);
+        if let Some(b) = &exact
+            && let Some(s) = stream_item(b, path)
+        {
+            return Some(fields::Fields::of_stream(Arc::clone(b), s, None));
+        }
+        let known = self.bundles.values().filter_map(|b| Some((b, known_stream(b, (api, *wire), path)?)));
+        let (b, (s, stored_at)) = known.max_by_key(|(b, _)| b.crate_wire(0))?;
+        Some(fields::Fields::of_stream(Arc::clone(b), s, Some(stored_at)))
+    }
+
+    /// The bundle of ApiHash `hash`: its run's, else the one given.
+    fn exact(&self, hash: &[u8], of_run: OfRun<'_>) -> Option<Arc<ApiBundleOwned>> {
+        of_run(hash).or_else(|| self.bundles.get(hash).cloned())
     }
 }
+
+/// Gives the bundle a track's run carries, by the ApiHash the track names; None where the run has none.
+type OfRun<'a> = &'a dyn Fn(&[u8]) -> Option<Arc<ApiBundleOwned>>;
 
 /// The item type a track's `items` name: a ShrinkWrap value's, or a WireWeaver stream's that names one.
 fn item_type(items: &ItemsOwned) -> Option<&TypeRefOwned> {
@@ -670,5 +718,7 @@ impl TrackDecoder {
     }
 }
 
+#[cfg(test)]
+mod stream_tests;
 #[cfg(test)]
 mod tests;

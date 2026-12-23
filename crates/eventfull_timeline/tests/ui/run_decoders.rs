@@ -1,5 +1,6 @@
 //! Decoders made per run in the widget (TL-90): one marks track in two runs, ids 1 and 2 naming other callsites in
-//! each; the lane names each mark from its own run, and the factory runs once per run, not per frame.
+//! each; the lane names each mark from its own run, and the factory runs once per run, not per frame. A stream's
+//! items decode by the bundle their run carries (TL-93).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,4 +55,24 @@ fn a_lane_of_two_runs_names_each_mark_from_its_run() {
     assert_eq!(counted.0.load(Ordering::Relaxed), 2, "the factory ran once for each run");
     h.run_steps(20);
     assert_eq!(counted.0.load(Ordering::Relaxed), 2, "not again on the frames after");
+}
+
+/// The host gives no bundle and the track names no item type: the run's bundle and the track's path tell it.
+#[test]
+fn a_recorded_streams_values_show_by_its_runs_bundle() {
+    let sample = SampleStore::new(2).expect("sample store");
+    let (_, level) = eventfull_samples::streams::write_run(&sample.store).expect("the run");
+    let mut state = state_of(sample);
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-5e-9), FloatSecs::of(130e-9)).expect("window");
+    state.view = ViewState::new(clock, window).expect("view");
+    let mut h = harness_of(state);
+    settle(&mut h, 8);
+
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(level) else {
+        panic!("laid out: {:?}", t.lane_error(level))
+    };
+    let texts: Vec<&str> = lane.labels.iter().map(|l| lane.text(l)).collect();
+    assert_eq!(texts, ["level 300", "level 301", "level 65535"]);
 }

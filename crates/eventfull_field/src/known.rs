@@ -15,7 +15,7 @@ pub fn known_type(known: &ApiBundleOwned, ty: &TypeRefOwned) -> Option<(u32, Sto
     let krate = known.crate_version(0).ok().filter(|k| k.crate_id == ty.krate.crate_id)?;
     let reads = known.crate_wire(0).filter(|&w| reads_wire(w, ty.wire))?;
     let index = ww_self::inline::find_type(known, krate, &ty.path)?;
-    Some((index, StoredAt { file: ty.wire?, reads }))
+    Some((index, StoredAt::new(ty.wire?, reads)))
 }
 
 /// The revision of a crate a file's values are of, where they are read by the crate's own later definition.
@@ -28,6 +28,11 @@ pub struct StoredAt {
 }
 
 impl StoredAt {
+    /// Values of revision `file` read by the definition of revision `reads`.
+    pub(crate) fn new(file: WireVersion, reads: WireVersion) -> Self {
+        Self { file, reads }
+    }
+
     /// Whether the file surely holds the field `def` of a type of crate `owner` of the bundle [known_type] took.
     ///
     /// A field with neither `#[since]` nor a default was there from the start. Another one of the crate is held at or

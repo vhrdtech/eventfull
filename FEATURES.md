@@ -1189,8 +1189,9 @@ checked against the code on 3 Dec 2026.
     variant would shift the fields after it.
   - A field an older file may lack is absent (`StoredAt::holds`), never its default: a filter, rate or histogram does not
     count it, a lane does not show it. A default without `#[since]`, or in another crate's type, can't be told: absent too.
+  - A stream track that names no item type follows the same rule by its path: `known_stream` (TL-93).
   - Registered decoders still match by crate and path alone.
-  - Where: `eventfull_core/src/wire.rs`; `eventfull_field/src/known.rs`, `field/mod.rs`; `eventfull_view/src/decode/lacking/mod.rs`;
+  - Where: `eventfull_core/src/wire.rs`; `eventfull_field/src/known.rs`, `stream.rs`, `field/mod.rs`; `eventfull_view/src/decode/lacking/mod.rs`;
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
     two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
@@ -1652,7 +1653,6 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs` (`registered_decoders_get_the_lanes_digits`);
     `eventfull_sample_decoders` `signals_follow_the_lanes_digits`, `callsites.rs` (two runs, the same ids named
     apart); `eventfull_timeline` `tests/ui/run_decoders.rs`.
-  - Open: the host passes the bundles it knows (TL-93).
 - ✅ **TL-91 view-bin-cache**
   - `events::BinCache` keeps sparse tiles of exact event bins per level, so dense lanes draw from bins.
   - Where: `eventfull_view/src/events/bins.rs`, `events/labels.rs`; design `time-storage.md`; first build TL-94.
@@ -1661,9 +1661,17 @@ checked against the code on 3 Dec 2026.
   - `widget::Timeline` draws a store in the window (TL-85), laying out lanes in the frame (TL-181).
   - Where: `eventfull_timeline/src/widget/` (`mod.rs`, `list.rs`, `reads.rs`, `glyphs.rs`).
   - Tested: `eventfull_timeline` `tests/ui/widget.rs`; bench `widget`.
-- 📋 **TL-93 bundles-from-the-run**
-  - `ChainReader` will give a run's bundle bytes by hash, so `Decoders` reads any run's types (TL-90).
-  - Open: `Described::bundles` keeps only hashes; nothing hands bytes to `Decoders::for_track_in`.
+- ✅ **TL-93 bundles-from-the-run**
+  - A lane decodes by the bundle its run carries, so the host passes none: `Decoders::for_described_track` for a run's
+    `Described`. The host's bundles serve a run that carries none, by hash, then by wire version (CORE-211).
+  - A stream track that names no item type decodes too: its path finds the stream in the bundle, array indices stepped
+    over. A bare value reads by the stream's name, "level 300"; a named type takes its registered decoder.
+  - A run's bundle is decoded once and shared by the `Decoders`' clones, told apart by its bytes, not its hash alone.
+  - Where: `eventfull_field/src/stream.rs` (`stream_item`, `known_stream`); `eventfull_view/src/decode/mod.rs`,
+    `run_bundles.rs`; `eventfull_timeline/src/widget/reads.rs`; sample `eventfull_samples/src/streams.rs`.
+  - Tested: `eventfull_view/src/decode/stream_tests.rs`; `eventfull_timeline/tests/ui/run_decoders.rs`
+    (`a_recorded_streams_values_show_by_its_runs_bundle`).
+  - Open: a filter, rate or histogram over a field (`eventfull_field::Field`) still refuses a track without an item type.
 - ✅ **TL-94 bins-first-build**
   - `BinCache::set_budget` limits a first build; lanes with tiles pending draw store segments
     (`EventLane::bins_pending`).

@@ -70,6 +70,7 @@ mod tests {
     use eventfull_samples::callsites::{MARKS, NAMES, SECOND_FROM};
     use eventfull_samples::store::SampleStore;
     use eventfull_store::HeldRun;
+    use eventfull_store::describe::Described;
     use eventfull_view::Texts;
     use eventfull_view::decode::{DecoderKind, Decoders, LaneDecoder, LayerDecoders, RunAt, Tooltip, TrackDecoder};
     use eventfull_view::events::{EventLayer, EventLayers};
@@ -80,7 +81,7 @@ mod tests {
     fn marks(run: &HeldRun, id: RunId, decoders: &Decoders) -> (TrackId, TrackDecoder) {
         let (track, def) = run.events.tracks().find(|(_, d)| d.is_some_and(|d| d.label == MARKS)).expect("the marks");
         let items = &def.expect("defined").items;
-        assert!(decoders.per_run(items), "a mark's decoder is made per run");
+        assert!(decoders.per_run(items, run.events.described()), "a mark's decoder is made per run");
         (track, decoders.for_run_track(items, RunAt::new(id, run)))
     }
 
@@ -139,7 +140,7 @@ mod tests {
         assert_eq!(decoders.for_type(Some(&mark_type())).kind(), DecoderKind::Bytes);
         let mut plain = Decoders::default();
         plain.register(mark_type(), Arc::new(Marks { names: BTreeMap::new() }));
-        assert!(!plain.per_run(&items), "a payload decoder needs no run");
+        assert!(!plain.per_run(&items, &Described::default()), "a payload decoder needs no run");
         assert_eq!(plain.for_track(&items).kind(), DecoderKind::Registered);
     }
 }
