@@ -1279,7 +1279,7 @@ impl RunWriter {
         let mut describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), note)?;
         let log = options.live_log.is_some().then(|| describe.add_live_log()).transpose()?;
         let items = describe.whole_items(Scope::Shared)?;
-        let live = LiveRun::new(id, verdicts, project.memory_bound().is_some(), options.kept_back);
+        let live = LiveRun::new(id, verdicts, project.memory_bound().is_some(), crate::live::Shows::of(options.kept_back));
         let mut p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, (describe.bundle_defs(), &items), &live)?;
         if let Some((clock, track)) = &log {
             p.add_live_log((clock, track))?;

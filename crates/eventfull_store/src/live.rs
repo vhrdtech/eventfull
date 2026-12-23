@@ -1613,8 +1613,8 @@ pub struct LiveRun {
     first_piece: Arc<AtomicU64>,
     /// Its pieces are in memory, the only copy: a memory project's run, with no file
     memory: bool,
-    /// [RunOptions::kept_back](crate::RunOptions::kept_back)
-    kept_back: bool,
+    /// When it is on the timeline
+    shows: Shows,
     /// The writer whose describe records [Self::described] reads, set once it is made
     writer: OnceLock<Weak<crate::write::Shared>>,
     /// The definitions read so far and the writer's additions they hold
@@ -1623,14 +1623,30 @@ pub struct LiveRun {
     covered: Mutex<BTreeMap<ClockKey, i64>>,
 }
 
+/// When a run being written is on the timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shows {
+    /// From its first track.
+    AsWritten,
+    /// Once a put shows it.
+    KeptBack,
+}
+
+impl Shows {
+    /// As [RunOptions::kept_back](crate::RunOptions::kept_back) says.
+    pub(crate) const fn of(kept_back: bool) -> Self {
+        if kept_back { Self::KeptBack } else { Self::AsWritten }
+    }
+}
+
 impl LiveRun {
-    /// Run `run`, its chunks' verdicts kept in `verdicts`, its pieces only in memory with `memory`, off the timeline
-    /// until a put shows it with `kept_back`.
-    pub(crate) fn new(run: RunId, verdicts: Arc<VerdictTable>, memory: bool, kept_back: bool) -> Arc<Self> {
+    /// Run `run`, its chunks' verdicts kept in `verdicts`, its pieces only in memory with `memory`, on the timeline as
+    /// `shows` says.
+    pub(crate) fn new(run: RunId, verdicts: Arc<VerdictTable>, memory: bool, shows: Shows) -> Arc<Self> {
         Arc::new(Self {
             run,
             memory,
-            kept_back,
+            shows,
             verdicts,
             tracks: Mutex::default(),
             series: Mutex::default(),
@@ -1648,7 +1664,7 @@ impl LiveRun {
 
     /// Its writer keeps it off the timeline until a put shows it.
     pub(crate) fn is_kept_back(&self) -> bool {
-        self.kept_back
+        self.shows == Shows::KeptBack
     }
 
     /// The tick of `clock` up to which the writer has written every track of the run, as it last said
@@ -1919,7 +1935,7 @@ impl LiveRun {
             tracks,
             series: self.series_snapshot(),
             backfill: backfill.map(|b| Box::new(b.snapshot())),
-            kept_back: self.kept_back,
+            kept_back: self.is_kept_back(),
         };
         (snap, busy)
     }
@@ -2308,7 +2324,7 @@ mod tests {
             relations: Vec::new(),
             defined_twice: false,
         };
-        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new(), false, false);
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new(), false, Shows::AsWritten);
         let t = run.add_track(
             def,
             EventsDef::INSTANTS,
@@ -2431,7 +2447,7 @@ mod tests {
     fn a_track_logged_while_it_seals_logs_only_the_items_left_open() {
         use shrink_wrap::prelude::*;
         let def = stream_def();
-        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new(), false, false);
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new(), false, Shows::AsWritten);
         let t = run.add_track(
             def,
             EventsDef::INSTANTS,
@@ -2466,7 +2482,7 @@ mod tests {
     /// the seal, and the switch waits while durable items lie past the items sealed.
     #[test]
     fn durable_items_never_fall_when_the_log_is_switched_off_for_a_seal() {
-        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new(), false, false);
+        let run = LiveRun::new(RunId { record: [1; 16], nonce: 0 }, VerdictTable::new(), false, Shows::AsWritten);
         let t = run.add_track(
             stream_def(),
             EventsDef::INSTANTS,
