@@ -3401,6 +3401,14 @@ checked against the code on 3 Dec 2026.
     (`the_host_s_play_button_plays_and_pauses`); `eventfull_view/tests/it/transport.rs` (`stop_*`),
     `tests/it/arrange.rs` (`run_place_counts_from_the_start_of_the_run`).
 
+- ✅ **TL-364 under-area**
+  - `Timeline::under_area` tells what lies under a rectangle of the screen as last drawn, or under a shape in it: the time it
+    spans, the tracks touched, and per track its items (ordinals, ticks, text), each channel's lowest, highest, first and
+    last value, and the values at the area's edges. At most `UNDER_ITEMS_MAX` items a track, the rest counted.
+  - It reads nothing from the store, so it answers for the frame drawn; a sweep (TL-197) and folds are mapped as drawn.
+  - Where: `eventfull_timeline/src/widget/under.rs`. Tested: `eventfull_timeline/tests/ui/under.rs`.
+  - Open: heat maps, picture lanes and clips are named without their contents.
+
 - ✅ **TL-359 stretch-transport**
   - A recorded stretch is a time in which a lane holds data: of the lanes selected, else of all lanes shown. Stretches that
     overlap or touch count as one (`stretches::Spans`). The widget sets them each frame (`ViewState::set_stretches`).

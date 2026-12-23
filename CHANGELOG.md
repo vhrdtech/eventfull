@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline::under_area` tells the time, tracks, items and values under an area or a shape of the screen (TL-364).
 - Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
 - Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
 - `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
