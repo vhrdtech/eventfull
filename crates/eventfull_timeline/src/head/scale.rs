@@ -19,6 +19,10 @@ pub const SCALE_FROM_PX: f32 = 34.0;
 /// A text wider than its room is drawn this small before it is cut.
 const SMALL_TEXT_PX: f32 = 8.0;
 
+/// A value wider than the column runs on over the blank beside the light, this far, and over the tick's room: a head's
+/// value has no tick.
+const VALUE_PAST_PX: f32 = 3.0;
+
 /// How far the blank above and below two rows' names may lap, so rows as thick as a line all have theirs.
 const ROWS_LAP_PX: f32 = 2.0;
 
@@ -110,7 +114,13 @@ pub fn paint_value(painter: &Painter, grid: &HeadGrid, o: Orientation, theme: &T
         text,
         kind: ScaleMarkKind::Row { px: grid.head.height(), ink },
     };
-    let (cut, font, ink) = place(painter, (grid.head, o), theme, &mark)?;
+    let (mut cut, font, ink) = place(painter, (grid.head, o), theme, &mark)?;
+    if cut.shown != cut.full {
+        let room = (SCALE_PX + VALUE_PAST_PX).min(grid.head.width()) - TEXT_GAP_PX;
+        cut.shown = cut::fit(painter, text, &font, room).0;
+        let size = painter.layout_no_wrap(cut.shown.clone(), font.clone(), ink).size();
+        cut.rect = Rect::from_min_size(pos2(grid.head.right() - TEXT_GAP_PX - size.x, cut.rect.top()), size);
+    }
     painter.text(cut.rect.min, egui::Align2::LEFT_TOP, &cut.shown, font, ink);
     Some(cut)
 }

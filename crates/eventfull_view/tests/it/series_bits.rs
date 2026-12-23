@@ -176,7 +176,7 @@ fn the_last_bits_draw_as_far_as_the_cursor_holds_them() {
     assert!((reach - along(last + MS)).abs() < 1e-3, "one period past it: {reach}");
     assert_eq!(at(last + MS - 1, None).0, CursorSample::Past(3999), "held while drawn");
     let (gone, text, ..) = at(last + MS, None);
-    assert_eq!((gone, text.as_deref()), (CursorSample::NoData, Some("on no data")), "where the bar ends");
+    assert_eq!((gone, text.as_deref()), (CursorSample::NoData, Some("on \u{2013}")), "where the bar ends");
     let edge = last + 250 * MS;
     let (held, text, reach) = at(edge, Some(edge));
     assert_eq!((held, text.as_deref()), (CursorSample::Past(3999), Some("on true")), "on the live edge");

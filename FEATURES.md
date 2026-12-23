@@ -1444,8 +1444,8 @@ checked against the code on 3 Dec 2026.
   - A run being written records on, except past the end of a bounded put on its track: a source stopped while its
     run goes on. A layer whose file is missing counts as recorded and keeps its hole's word. A track computed from
     others, a pinned run's lane and a lane on a clock with no map to the view's mark nothing. The band lies on the lane's background; the lane's glyphs and
-    texts, the cursor and the live edge draw over it. Its word sits at the top of the data row, clear of the icon row
-    and of the labels centred on the glyphs. A band under one point is left out.
+    texts, the cursor and the live edge draw over it. Its word is drawn after them, at the band's top or else its
+    foot, clear of the icon row and of the lane's texts, whole or not at all (TL-337). A band under one point is left out.
   - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/widget/reads.rs`
     (`Runs::recorded`), `widget/list.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
     `widget/unrecorded.rs` (`set_now`, `unrecorded`).
@@ -1454,6 +1454,15 @@ checked against the code on 3 Dec 2026.
     `a_stopped_run_is_not_recording_up_to_the_projects_end`, `a_track_stopped_inside_a_live_run_is_not_recording_from_its_stop`,
     `a_live_run_is_never_marked_not_recording`, `a_live_track_without_a_put_is_never_marked_not_recording`,
     `a_moving_now_lays_nothing_out_again`); gallery `page_project_colours`, `page_distribution_of_a_field`.
+- ✅ **TL-337 one-word-per-absence**
+  - `absence::Absence` names each reason a lane shows no data, one word a case: "not recording", "no events", "no data
+    yet", and a hole's: "missing", "incomplete", "damaged", "pruned", "gap", "dropped". Marks, heads and lanes take it from there.
+  - An events track armed without an event says "no events" in its head, with a cursor and without. Inside a
+    not-recording band the band alone says it: no value labels, no dash, nothing in an events head.
+  - The cursor's values are left out in rows thinner than a text; a band's name and an event's label never overlap.
+  - Where: `eventfull_view/src/absence.rs`; `eventfull_timeline/src/unrecorded.rs` (`names`), `surface.rs` (`Beside`),
+    `series.rs` (`cursor_value`), `widget/layers.rs` (`readout`).
+  - Tested: timeline `tests/ui/absence.rs`; view `absence::tests`.
 - 🚧 **TL-47 ruler-design**
   - `eventfull_view::ruler` lays out exact wall time and offsets on one ladder along a `TimeAxis`: styles A B C (S2),
     UTC dates, fades, size (S30).
@@ -3083,12 +3092,12 @@ checked against the code on 3 Dec 2026.
   - Found by AX-23, whose filter takes a resolver (`eventfull_field/src/field/mod.rs`); `Decoders::decode_bundle` could too.
 - ✅ **TL-230 hole-looks**
   - A lane draws each hole of its track with its kind's look, never as empty data: missing run, backfill missing,
-    damaged, pruned, gap, evicted (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
+    damaged, pruned, gap, dropped (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
     the bound and when it happened.
   - `TimelineTrack::holes` gives a track's holes known without reading a chunk; `EventLane::holes` and
     `SeriesLane::holes` mark them, neighbours of one kind within a point joined (`HoleMark`), `holes::card` words
     them.
-  - Looks: a hatch leaning back for missing, incomplete and damaged data, leaning forward for evicted, edges alone for
+  - Looks: a hatch leaning back for missing, incomplete and damaged data, leaning forward for dropped data, edges alone for
     a gap, a plain stripe for pruned items; the kind's word over it where it fits. The widget's hover card shows the
     hole's card. Damaged holes come from the chunks a lane's layers read around (TL-232).
   - A state track's gap is titled "Value unknown" (`EventLane::mark_state_holes`), of a run no put shows too.

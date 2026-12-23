@@ -15,6 +15,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
+- An events track without events says "no events" in its head, not "none" (TL-337).
+- Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).
+- **Breaking:** `EventLane` has a field `empty` (TL-337).
 
 ### Fixed
 
@@ -24,6 +27,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A selection's length on the ruler keeps its fraction above a minute: "1 min 03.450 s" (TL-332).
 - The compact ruler writes offsets of minutes as "+1:05", so none is left out (TL-332).
 - At a live edge, an event lane's head drops its count and labels no longer flicker (TL-330).
+- "Not recording" is written once per lane, never cut or under another text (TL-337).
+- The cursor's values no longer show beside "not recording", nor in rows too thin for them (TL-337).
 
 ## [0.130.0] - 2026-12-23
 

@@ -10,9 +10,12 @@ use egui::{Align2, Painter, Pos2, Rect, Stroke};
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackShape, Tracks};
 use eventfull_view::Orientation;
+use eventfull_view::absence::Absence;
 use eventfull_view::colour::LaneHue;
 use eventfull_view::events::EventLane;
+use eventfull_view::holes::hole_at;
 use eventfull_view::series::SeriesLane;
+use eventfull_view::unrecorded::UnrecordedMark;
 
 use super::list::LaneBody;
 use crate::scale_texts::texts_with_room;
@@ -129,17 +132,26 @@ fn plan_rows((tracks, colours): (&Tracks, &Colours), host: LaneTrack, layers: &[
 }
 
 /// The value of `body` at the cursor `along` the axis, for its chip: a series' first `channels`, an event track's items
-/// under the cursor; empty without a cursor or a body.
-pub(crate) fn readout(body: Option<&LaneBody>, along: Option<f64>, channels: usize, out: &mut String) {
+/// under the cursor, or why there are none ([Absence]); empty without a cursor or a body, and where the cursor lies in
+/// one of the lane's `bands`, which says so itself. An events track without an item says so without a cursor too.
+pub(crate) fn readout(body: Option<&LaneBody>, (along, bands): (Option<f64>, &[UnrecordedMark]), channels: usize, out: &mut String) {
     use core::fmt::Write as _;
     out.clear();
     match body {
         Some(LaneBody::Series(lane)) => series_readout(lane, channels, out),
         Some(LaneBody::Events(lane)) => {
-            let Some(x) = along else { return };
+            let Some(x) = along else {
+                if lane.empty {
+                    out.push_str(Absence::NoEvents.word());
+                }
+                return;
+            };
+            if bands.iter().any(|b| b.along.0 <= x && x <= b.along.1) {
+                return;
+            }
             let n = items_at(lane, x);
             match n {
-                0 => out.push_str("none"),
+                0 => out.push_str(hole_at(&lane.holes, x, 0.0).map_or(Absence::NoEvents, |h| Absence::Hole(h.kind())).word()),
                 1 => out.push_str("1 item"),
                 // a String takes every write
                 n => write!(out, "{n} items").ok().unwrap_or_default(),

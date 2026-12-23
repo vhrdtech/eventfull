@@ -69,7 +69,7 @@ use eventfull_view::arrange::{self, Arrangement, HeadStep, Hit, Input, LaneSize,
 use eventfull_view::lanes::Lanes;
 use eventfull_view::tape::TapeEnds;
 use eventfull_view::time_text::clock_time;
-use eventfull_view::unrecorded::along;
+use eventfull_view::unrecorded::{UnrecordedMark, along};
 use eventfull_view::{
     CursorBy, Highlight, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, SelectionError, SystemPlayClock, TimeAxis, ViewState,
     Viewport, WindowError,
@@ -115,7 +115,7 @@ use crate::card::ItemsCard;
 use crate::head::{HeadIcon, HeadState};
 use crate::kept::Kept;
 use crate::lane_view::{COMMENTS_VIEW, ViewHit};
-use crate::surface::{Body, Layer, Surface, SurfaceProvider};
+use crate::surface::{Beside, Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::sweep::{Copied, Swept};
 use crate::window::{self, HeadsAsk, LaneContent, LaneDrag, Marker, WindowInput};
@@ -2389,15 +2389,9 @@ impl LaneContent for Content<'_, '_> {
 
     fn background(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
         // across the whole lane, its icon row too, under its marks and texts: no run of its track recorded there (TL-277)
-        if let SlotKind::Track(host) = slot.kind
-            && self.expected.waiting(&self.list.tracks, host).is_none()
-            && let Some(marks) = self.list.unrecorded.get(&host)
-        {
-            let marks = eventfull_view::unrecorded::up_to(marks, self.marks_to);
-            let icons = self.icons_px(host);
-            let data = if icons > 0.0 { split_across(rect, icons, o).1 } else { rect };
+        if let SlotKind::Track(host) = slot.kind {
             let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-            crate::unrecorded::paint(&clipped, (rect, data, o), self.theme, self.tape.as_ref(), marks);
+            crate::unrecorded::paint(&clipped, (rect, o), self.theme, self.tape.as_ref(), &self.bands(host));
         }
         if let Some(ends) = self.tape.as_ref().filter(|_| slot.lane_group == 0) {
             crate::tape::paint(painter, (rect, o), self.theme, ends);
@@ -2434,13 +2428,17 @@ impl LaneContent for Content<'_, '_> {
             Orientation::Vertical => rect.width(),
         };
         self.plan(host, thick);
+        let bands = self.bands(host);
+        let mut beside = Beside { bands: &bands, taken: Vec::new() };
         for k in 0..self.parts.len() {
             let Some(part) = self.parts.get(k).copied().filter(|p| p.drawn) else {
                 continue;
             };
-            self.part(painter, &part, part.rect(rect, o), (o, axis));
+            self.part(painter, &part, part.rect(rect, o), (o, axis, &mut beside));
         }
         let data = self.icon_row(painter, host, (rect, o));
+        let clipped = painter.with_clip_rect(data.intersect(painter.clip_rect()));
+        crate::unrecorded::names(&clipped, (data, o), self.theme, &bands, &beside.taken);
         // what a derived run being written has still to compute, over its data row (TL-243)
         let status = self.lights.status(host, self.list.statuses.get(&host));
         status::paint_pending(painter, self.theme, (data, o), (axis, self.tiling.view), &status);
@@ -2454,6 +2452,15 @@ impl LaneContent for Content<'_, '_> {
 }
 
 impl Content<'_, '_> {
+    /// The stretches of `host`'s lane no run recorded, held to the host's now (TL-277); none of an expected lane.
+    fn bands(&self, host: LaneTrack) -> Vec<UnrecordedMark> {
+        if self.expected.waiting(&self.list.tracks, host).is_some() {
+            return Vec::new();
+        }
+        let marks = self.list.unrecorded.get(&host).map_or(&[][..], Vec::as_slice);
+        eventfull_view::unrecorded::up_to(marks, self.marks_to).collect()
+    }
+
     /// The axis of the lane group on clock `key`, as long as `main`: its own time from its own origin (TL-23).
     fn own_axis(&self, key: ClockKey, main: &TimeAxis) -> Option<(&eventfull_time::Clock, TimeAxis)> {
         let own = self.list.clocks.iter().find(|c| c.clock.key() == key)?;
@@ -2473,7 +2480,7 @@ impl Content<'_, '_> {
 
     /// Draws one part of a lane in `rect`, its row: its body through the provider, its texts over it. A picture lane is
     /// tiled here, along `axis` or its group's own (TL-38).
-    fn part(&mut self, painter: &Painter, part: &Part, rect: Rect, (o, axis): (Orientation, &TimeAxis)) {
+    fn part(&mut self, painter: &Painter, part: &Part, rect: Rect, (o, axis, beside): (Orientation, &TimeAxis, &mut Beside<'_>)) {
         let track = part.track;
         let list = self.list;
         let body = match list.lanes.get(&track) {
@@ -2527,7 +2534,7 @@ impl Content<'_, '_> {
             p.surface(self.theme, &surface);
             surface.clip = clip;
         }
-        crate::surface::paint_texts_in(painter, self.theme, &surface, self.tape.as_ref());
+        crate::surface::paint_texts_in(painter, self.theme, &surface, (self.tape.as_ref(), beside));
     }
 }
 

@@ -272,6 +272,39 @@ impl SampleStore {
     }
 }
 
+impl SampleStore {
+    /// Writes a closed run as a recorder leaves one ([LiveRecording]): a series track `label` of `values`, bits of
+    /// `channels` channels, the first at tick `from` and one every `period`, put over every tick from `from` on.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn bits_recording(
+        &self,
+        label: &str,
+        (from, period): (Tick, Ticks),
+        channels: usize,
+        values: &[bool],
+    ) -> Result<TrackId, SampleError> {
+        let mut r = record();
+        r.producer.git_sha = format!("{label} bits from {}", from.0);
+        let mut writer = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
+        let number = writer.add_clock(&ns_clock()?)?;
+        let period = Ratio64::new(period.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
+        let d = crate::series::def(label, number, (channels, Element::Bool), period, Magnitude::ONE)?;
+        let mut series = writer.add_series_track(&d, from, None, SeriesChain::Own)?;
+        let track = track_def_id(&d);
+        let span = eventfull_time::TickSpan::new(from, Tick(i64::MAX)).ok_or(SampleError::Empty)?;
+        let clock_span = eventfull_core::ClockSpan { clock: crate::HOST, span };
+        self.store.put(writer.id(), &[track], Some(clock_span), Aborted::Refuse)?;
+        series.push_samples(values)?;
+        series.seal()?;
+        drop(series);
+        writer.close(CloseAs::Closed)?;
+        Ok(track)
+    }
+}
+
 /// What a sample store holds besides its three tracks.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Extras {

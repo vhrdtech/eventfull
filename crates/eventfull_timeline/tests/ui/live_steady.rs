@@ -88,16 +88,16 @@ impl Live {
     }
 }
 
-/// A text painted: its place, its size and what it says.
+/// A text painted: its place, its size, both in tenths of a point, and what it says.
 #[derive(Debug, Clone, PartialEq)]
-struct Said {
-    at: [i32; 2],
-    size: [i32; 2],
-    text: String,
+pub(crate) struct Said {
+    pub(crate) at: [i32; 2],
+    pub(crate) size: [i32; 2],
+    pub(crate) text: String,
 }
 
 /// The texts the last frame painted in `within`, in order.
-fn said(h: &Harness<'_, State>, within: Rect) -> Vec<Said> {
+pub(crate) fn said(h: &Harness<'_, State>, within: Rect) -> Vec<Said> {
     fn walk(s: &Shape, within: Rect, out: &mut Vec<Said>) {
         match s {
             Shape::Vec(v) => v.iter().for_each(|s| walk(s, within, out)),
@@ -117,7 +117,7 @@ fn said(h: &Harness<'_, State>, within: Rect) -> Vec<Said> {
     out
 }
 
-fn head(h: &Harness<'_, State>, track: TrackId) -> Vec<Said> {
+pub(crate) fn head(h: &Harness<'_, State>, track: TrackId) -> Vec<Said> {
     let rect = h.state().timeline.as_ref().and_then(|t| t.head_rect(track)).expect("the lane's head on screen");
     said(h, rect)
 }

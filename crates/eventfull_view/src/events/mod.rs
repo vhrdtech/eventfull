@@ -568,6 +568,9 @@ pub struct EventLane {
     /// The lane's bins were not all built within their cache's budget ([BinCache::set_budget]): it drew the store's
     /// segments this time, and a later layout builds on (TL-94).
     pub bins_pending: bool,
+    /// The track holds no item at all: its head says so ([crate::absence::Absence::NoEvents]). Laid out false; set by
+    /// the caller that holds the track's reads.
+    pub empty: bool,
     /// Its items may show elsewhere than their start, a packet at its presentation tick: its lane's [ItemTime]
     /// matters (TL-142). Laid out false; set by the caller that knows the track's decoder.
     pub moves: bool,

@@ -1543,6 +1543,7 @@ fn lay_out_events(
             lane.settle_labels(edge, &input)?;
         }
         lane.moves = lane_decoder.moves();
+        lane.empty = EventLayers::from(reads).is_empty();
         if LayerDecoders::Each(&decoders).registered() {
             // a lone item's category from its payload where its flags give none (TL-40)
             for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {

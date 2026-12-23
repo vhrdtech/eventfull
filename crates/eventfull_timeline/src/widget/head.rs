@@ -196,7 +196,8 @@ impl Content<'_, '_> {
         let value = if let Some(said) = state.and_then(|s| Some((s.short()?, s.ink(self.theme)))) {
             said
         } else {
-            layers::readout(self.list.lanes.get(&active), self.cursor, 1, self.readout);
+            let bands = self.bands(active);
+            layers::readout(self.list.lanes.get(&active), (self.cursor, &bands), 1, self.readout);
             (self.readout.clone(), self.theme.colors.ink)
         };
         let tracks = &self.list.tracks;
@@ -288,7 +289,8 @@ impl Content<'_, '_> {
         let mut out = Vec::with_capacity(self.parts.len());
         for part in self.parts.iter() {
             let body = part.drawn.then(|| self.list.lanes.get(&part.track)).flatten();
-            layers::readout(body, self.cursor, layers::READOUT_CHANNELS_MAX, self.readout);
+            let bands = self.bands(part.track);
+            layers::readout(body, (self.cursor, &bands), layers::READOUT_CHANNELS_MAX, self.readout);
             out.push(ChipRead {
                 track: part.track,
                 value: self.readout.clone(),
