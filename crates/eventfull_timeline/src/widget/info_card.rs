@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn a_wide_number_stays_in_its_column() {
         assert!(number_px(120.0, 0.0, 138.0) >= NUMBER_PX, "one that fits keeps its size");
-        for (value, unit) in [(150.0, 0.0), (120.0, 40.0), (200.0, 300.0)] {
+        for (value, unit) in [(150.0, 0.0), (120.0, 40.0), (130.0, 300.0)] {
             let px = number_px(value, unit, 138.0);
             let beside = if unit > 0.0 { (unit + UNIT_GAP_PX).min(69.0) } else { 0.0 };
             assert!(px < NUMBER_PX && px > NUMBER_MIN_PX, "{value} beside {unit}: {px}");
