@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.131.0] - 2026-12-23
+
 ### Added
 
 - `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
