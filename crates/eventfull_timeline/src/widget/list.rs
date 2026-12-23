@@ -200,6 +200,8 @@ pub(crate) struct Request {
     pub selected: Option<(LaneTrack, u64)>,
     /// The step along the lane under the pointer, for where its jump buttons go (TL-27).
     pub jump: Option<JumpAsk>,
+    /// The point of an event lane under the pointer where no item is, for the items on both sides of it (TL-325).
+    pub empty: Option<JumpAsk>,
     /// A selection to turn into another form (IX-2).
     pub convert: Option<ConvertAsk>,
     /// Items whose spans on their tracks' clocks a comment's anchors need, sorted (MRK-5).
@@ -353,6 +355,7 @@ impl Request {
         }
         self.selected = other.selected;
         self.jump = other.jump;
+        self.empty = other.empty;
         self.convert.clone_from(&other.convert);
         if self.spans != other.spans {
             self.spans.clone_from(&other.spans);
@@ -440,6 +443,8 @@ pub(crate) struct DrawList {
     pub lane_kinds: BTreeMap<LaneTrack, LaneKind>,
     /// Where the jumps of the lane the request named go (TL-27).
     pub jump: Option<Jump>,
+    /// The items on both sides of the empty point the request named (TL-325).
+    pub empty: Option<Jump>,
     /// The selection the request asked to convert, converted (IX-2).
     pub converted: Option<Converted>,
     /// The spans of the items the request named, in its order: none for an item that did not read (MRK-5).
@@ -524,6 +529,7 @@ impl DrawList {
             words_of: DecodersRef::default(),
             lane_kinds: BTreeMap::new(),
             jump: None,
+            empty: None,
             converted: None,
             spans: Vec::new(),
             snapped: None,
@@ -747,21 +753,25 @@ impl ListLayout {
         true
     }
 
-    /// Whether `r` asks for what was laid out last but for the items under the pointer. It leaves the request laid
-    /// out last asking for those of `r`.
+    /// Whether `r` asks for what was laid out last but for the items under the pointer, or beside it where none is. It
+    /// leaves the request laid out last asking for those of `r`.
     fn only_hover_moved(&mut self, r: &Request) -> bool {
         let Some(laid) = &mut self.laid else { return false };
         laid.hover.clone_from(&r.hover);
+        laid.empty = r.empty;
         laid == r
     }
 
-    /// Reads the items under the pointer that `r` names into `list`, whose lanes stay as they are (TL-219).
+    /// Reads the items under or beside the pointer that `r` names into `list`, whose lanes stay as they are (TL-219).
     fn read_hovered(&mut self, store: &Store, r: &Request, list: &mut DrawList) {
-        let Self { epoch, axis, own, .. } = self;
+        let Self { epoch, axis, own, routes, .. } = self;
         let Some(axis) = axis.as_ref() else { return };
         let tracks = &Arc::clone(&list.tracks);
         let at = hover_tick(r, (axis, own), &list.clocks);
-        epoch.with_dependent_mut(|_, readers| hover(store, (readers, tracks), (r, at), &mut list.hovered));
+        epoch.with_dependent_mut(|_, readers| {
+            hover(store, (readers, tracks), (r, at), &mut list.hovered);
+            list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
+        });
     }
 }
 
@@ -930,7 +940,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     unrecorded((readers, tracks, &list.statuses), (r, axis, found), routes, (&mut list.unrecorded, scratch));
     let at = hover_tick(r, (axis, own), &list.clocks);
     hover(store, (readers, tracks), (r, at), &mut list.hovered);
-    list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes);
+    list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes, r.jump);
+    list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
     list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
 }
 
@@ -1055,9 +1066,15 @@ fn snap(store: &Store, (readers, tracks): (&mut Readers, &Tracks), clock: &Clock
     readers.nearest(store, facts, t.0).ok().flatten()
 }
 
-/// Where the jumps of the lane `r` names go; none when it names none.
-fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, own): (&Request, &[OwnClock]), routes: &mut Routes) -> Option<Jump> {
-    let ask = r.jump?;
+/// Where the steps `ask` names, one of `r`, go; none when it names none.
+fn jump(
+    store: &Store,
+    (readers, tracks): (&mut Readers, &Tracks),
+    (r, own): (&Request, &[OwnClock]),
+    routes: &mut Routes,
+    ask: Option<JumpAsk>,
+) -> Option<Jump> {
+    let ask = ask?;
     let facts = tracks.get(ask.track)?;
     let ends = step(store, (readers, tracks), (r, own), routes, (facts, ask.from));
     Some(Jump { ask, ends })

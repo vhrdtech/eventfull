@@ -85,14 +85,19 @@ impl Timeline {
         self.shown.tape.map(|(t, _)| t)
     }
 
-    /// The tape's ends on `axis` in this frame. Its live edge is the host's now, else the frame's run end, or the
-    /// live edge of a lane's run where that has come further.
+    /// The tape's ends on `axis` in this frame, its live edge [Self::live_edge].
     pub(super) fn tape_ends(&self, axis: &TimeAxis) -> Option<TapeEnds> {
         let (tape, _) = self.shown.tape?;
         let aff = axis.anchor().same_clock(&self.request.clock)?;
+        Some(tape.ends(axis, &aff, self.live_edge()))
+    }
+
+    /// How far the project has come in this frame, on the view's clock: the host's now, else the frame's run end, or
+    /// the live edge of a lane's run where that has come further.
+    pub(super) fn live_edge(&self) -> Option<Tick> {
         let clock = self.request.clock.key();
         let edges = self.request.edges.iter().filter(|e| e.clock == clock).map(|e| e.at);
-        Some(tape.ends(axis, &aff, self.now.or(self.request.end).into_iter().chain(edges).max()))
+        self.now.or(self.request.end).into_iter().chain(edges).max()
     }
 
     /// The tick the not recording marks are held to and where it lies along the axis: the host's now while a run is

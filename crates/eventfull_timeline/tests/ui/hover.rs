@@ -20,7 +20,7 @@ use eventfull_view::colour::LaneColour;
 use eventfull_view::group_digits;
 use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
-use crate::widget::{State, assert_card_shows, harness_of, harness_sized, overlay_harness, settle, state_of, until};
+use crate::widget::{State, assert_card_shows, harness_of, harness_sized, over_seconds, overlay_harness, settle, state_of, until};
 
 /// The harness's step, in seconds: its frames run on this clock, not the wall's.
 const STEP_S: f64 = 1.0 / 60.0;
@@ -53,7 +53,7 @@ fn in_lane(h: &Harness<'_, State>, track: TrackId, share: f32) -> Pos2 {
     pos2(body.min.x + body.width() * share, lane.center().y)
 }
 
-fn popup(h: &Harness<'_, State>) -> Option<Rect> {
+pub(crate) fn popup(h: &Harness<'_, State>) -> Option<Rect> {
     h.state().timeline.as_ref().and_then(Timeline::hover_popup)
 }
 
@@ -70,13 +70,13 @@ fn values_on(h: &mut Harness<'_, State>, track: TrackId) -> Vec<String> {
 }
 
 /// Rests the pointer at `at` until the card is up.
-fn open_at(h: &mut Harness<'_, State>, at: Pos2) {
+pub(crate) fn open_at(h: &mut Harness<'_, State>, at: Pos2) {
     h.hover_at(at);
     until(h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
 }
 
 /// The middle of the widest stretch of the sparse errors lane with no item, at least a few points from either.
-fn empty_spot(h: &Harness<'_, State>) -> Pos2 {
+pub(crate) fn empty_spot(h: &Harness<'_, State>) -> Pos2 {
     let errors = h.state().sample.tracks[1];
     let t = h.state().timeline.as_ref().expect("timeline");
     let Some(Body::Events(lane)) = t.body(errors) else {
@@ -173,13 +173,17 @@ fn the_card_stays_up_from_one_lane_to_the_next() {
 /// Over nothing the card stays up for the theme's grace time, the last values in it, then goes.
 #[test]
 fn the_card_goes_after_the_grace_time_over_nothing() {
-    let (mut h, phase, _) = neighbours();
+    let mut h = harness_of(over_seconds(state_of(SampleStore::short(5).expect("sample store")), 2.4));
+    settle(&mut h, 8);
+    let [_, errors, phase, ..] = h.state().sample.tracks;
     let at = in_lane(&h, phase, 0.4);
     open_at(&mut h, at);
-    let empty = empty_spot(&h);
-    h.hover_at(empty);
+    // past the project's end no lane has a card
+    let past = in_lane(&h, errors, 0.95);
+    h.hover_at(past);
     h.step();
     let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(t.tape().is_some_and(|t| t.to < Tick(2_200_000_000)), "the project ends before: {:?}", t.tape());
     assert!(t.pointed_values().is_none() && t.hovered().is_none(), "nothing under the pointer");
     let grace_s = Motion::DEFAULT.hover_grace.as_secs_f64();
     // the move's own frame counts as the first over nothing
@@ -505,7 +509,7 @@ fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<((f64, f64), Range<u64>)
 }
 
 /// The point of `track`'s lane `along` it.
-fn at_along(h: &Harness<'_, State>, track: TrackId, along: f64) -> Pos2 {
+pub(crate) fn at_along(h: &Harness<'_, State>, track: TrackId, along: f64) -> Pos2 {
     let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("on screen");
     #[expect(clippy::cast_possible_truncation, reason = "a point on screen")]
     let x = lane.min.x + along as f32;

@@ -2,11 +2,11 @@
 //! next.
 //!
 //! It lies under its lane beside the pointer's column ([eventfull_view::card_place]). It stays still while the pointer
-//! moves inside one item, and follows the column over a series or a heat map.
+//! moves inside one item, and follows the column over a series, a heat map or a stretch where nothing happened.
 //!
 //! - It opens once the pointer rests over something for [Motion::card_rest](crate::theme::Motion::card_rest).
 //! - It never hides and shows again between neighbours: over nothing it keeps what it showed last for
-//!   [Motion::hover_grace](crate::theme::Motion::hover_grace), then goes.
+//!   [Motion::hover_grace](crate::theme::Motion::hover_grace), then goes, or says that nothing happened there.
 //! - A press, the wheel, a key that moves the view and an open menu put it away at once, till the pointer rests anew.
 //! - Under a resting pointer it changes at most every [Motion::card_update](crate::theme::Motion::card_update), and while
 //!   the lanes scroll on it keeps its item until that leaves the window.
@@ -39,7 +39,7 @@ use crate::widget::pair::PairOver;
 
 /// What is under the pointer this frame.
 pub(crate) enum Under<'a> {
-    /// Nothing: a gap, an empty stretch of a lane, a lane without a card.
+    /// Nothing: time outside the project, a lane without a card.
     Nothing,
     /// Something whose card the layout has not read yet: the card shows what it showed while it is up.
     Pending,
@@ -49,21 +49,26 @@ pub(crate) enum Under<'a> {
     Lane(LaneTrack, &'a LaneCard),
     /// What a view lane's hit names (TL-202): the view's id, then the card's title and lines.
     View(&'a str, &'a crate::lane_view::ViewHit),
-    /// A hole of a lane (TL-230).
-    Hole(&'a HoleHit),
+    /// A stretch of a lane without data (TL-325).
+    NoData(&'a NoDataHit),
     /// What the host holds the item or the values against.
     Pair(&'a PairOver),
 }
 
-/// A hole under the pointer: what its card says, its ticks on its track's clock.
+/// A stretch without data under the pointer: what its card says, its ticks on `clock`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct HoleHit {
+pub(crate) struct NoDataHit {
     /// The lane.
     pub track: LaneTrack,
     /// What the card says.
     pub card: NoDataCard<'static>,
-    /// The track's clock.
+    /// The clock of the card's ticks: the track's, or the view's.
     pub clock: Clock,
+    /// The stretch, by the ticks it lies between: the card is about one stretch wherever the pointer is on it.
+    pub stretch: (Option<Tick>, Option<Tick>),
+    /// No event is there: the card is about the point, so it follows the pointer, and an item's card outlasts it for the
+    /// grace time.
+    pub quiet: bool,
     /// The lane's colour; none for a lane without one.
     pub colour: Option<LaneColour>,
 }
@@ -76,7 +81,7 @@ impl Under<'_> {
             Self::Items(mark, _) => Some(Subject::Items(*mark)),
             Self::Lane(track, _) => Some(Subject::Lane(*track)),
             Self::View(id, hit) => Some(Subject::View((*id).to_owned(), hit.title.clone())),
-            Self::Hole(hit) => Some(Subject::Hole(hit.track, hit.card.title, hit.card.time)),
+            Self::NoData(hit) => Some(Subject::NoData(hit.track, hit.card.title, hit.stretch)),
             Self::Pair(p) => Some(Subject::Pair(p.lane, p.item)),
         }
     }
@@ -144,8 +149,8 @@ enum Subject {
     /// A lane of values, wherever the pointer is on it.
     Lane(LaneTrack),
     View(String, String),
-    /// A lane's hole: its title and its ticks.
-    Hole(LaneTrack, &'static str, Option<TickSpan>),
+    /// A lane's stretch without data: its title and the ticks it lies between.
+    NoData(LaneTrack, &'static str, (Option<Tick>, Option<Tick>)),
     /// An item of a lane, or the lane's values, held against another.
     Pair(LaneTrack, Option<u64>),
 }
@@ -175,7 +180,7 @@ enum Content {
         title: String,
         lines: Vec<String>,
     },
-    Hole(Box<HoleHit>),
+    NoData(Box<NoDataHit>),
     Pair(Box<PairCard>),
 }
 
@@ -250,6 +255,11 @@ impl HoverPopup {
             }
             self.open = true;
         }
+        let under = if self.passes(&under, input.now, motion.hover_grace) {
+            Under::Nothing
+        } else {
+            under
+        };
         let read = under.subject().is_some();
         if let Some(wait) = self.held(&under, (&input, pointer), scene) {
             self.over = input.now;
@@ -278,6 +288,15 @@ impl HoverPopup {
     fn rested(&self, input: &Input) -> FloatSecs {
         let away = input.now - self.away;
         if away.get() < input.rested.get() { away } else { input.rested }
+    }
+
+    /// Whether the pointer only passes a quiet stretch on its way to the next item: what the card shows then stays for
+    /// the `grace` time.
+    fn passes(&self, under: &Under<'_>, now: FloatSecs, grace: core::time::Duration) -> bool {
+        matches!(under, Under::NoData(hit) if hit.quiet)
+            && self.subject.is_some()
+            && under.subject() != self.subject
+            && (now - self.over).get() < secs(grace).get()
     }
 
     /// Whether the card keeps its content under a pointer at rest, whatever is `under` it now, and for how long at most;
@@ -315,7 +334,11 @@ impl HoverPopup {
     /// content as it is.
     fn take(&mut self, under: Under<'_>, pointer: Pos2) -> bool {
         let subject = under.subject();
-        let follows = matches!(under, Under::Lane(..) | Under::Pair(PairOver { item: None, .. }));
+        let follows = match under {
+            Under::Lane(..) | Under::Pair(PairOver { item: None, .. }) => true,
+            Under::NoData(hit) => hit.quiet,
+            _ => false,
+        };
         if let Some(subject) = subject
             && (self.take_subject(subject) || follows)
         {
@@ -335,9 +358,9 @@ impl HoverPopup {
                     self.content = Content::View { title: hit.title.clone(), lines: hit.lines.clone() };
                 }
             }
-            Under::Hole(hit) => {
-                if !matches!(&self.content, Content::Hole(kept) if **kept == *hit) {
-                    self.content = Content::Hole(Box::new(hit.clone()));
+            Under::NoData(hit) => {
+                if !matches!(&self.content, Content::NoData(kept) if **kept == *hit) {
+                    self.content = Content::NoData(Box::new(hit.clone()));
                 }
             }
             Under::Pair(p) => {
@@ -496,7 +519,7 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
                 c.line(l);
             }
         }
-        Content::Hole(hit) => {
+        Content::NoData(hit) => {
             let on = CardClock { clock: &hit.clock, point };
             let colour = hit.colour.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
             card::no_data(ui, theme, &hit.card, (on, colour));

@@ -34,6 +34,7 @@ impl Request {
             decoders: DecodersRef::default(),
             selected: None,
             jump: None,
+            empty: None,
             convert: None,
             spans: Vec::new(),
             snap: None,

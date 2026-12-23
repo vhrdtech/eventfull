@@ -38,6 +38,7 @@ mod layers;
 mod lineage;
 mod list;
 mod motion;
+mod no_data;
 mod organize;
 mod overview;
 mod pair;
@@ -75,7 +76,6 @@ use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::LaneMotion;
 use eventfull_view::arrange::{self, Arrangement, HeadStep, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::Lanes;
-use eventfull_view::no_data::NoDataCard;
 use eventfull_view::tape::TapeEnds;
 use eventfull_view::unrecorded::{UnrecordedMark, along};
 use eventfull_view::{
@@ -1438,9 +1438,9 @@ impl Timeline {
         };
         let over_view = w.hover.as_ref().and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
         let values = w.hover.as_ref().and_then(|h| self.lane_pointed(&a, (view, &axis), h));
-        let over_hole = w.hover.as_ref().and_then(|h| self.hole_hit(&a, h));
+        let over_blank = w.hover.as_ref().and_then(|h| self.no_data_hit(&a, (view, &axis), h));
         let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
-        let over = (over_view.as_ref(), over_zero.as_ref(), over_hole.as_ref());
+        let over = (over_view.as_ref(), over_zero.as_ref(), over_blank.as_ref());
         let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
         self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, values));
         let drawn = thing::Drawn {
@@ -1592,14 +1592,14 @@ impl Timeline {
     }
 
     /// The card under the pointer (TL-182): a view lane's hit, else the hovered items once the layout read them, else
-    /// a row's mark of zero past its range (TL-308) or the hole under the pointer (TL-230), else what a lane of `values`
-    /// holds there (TL-350).
+    /// a row's mark of zero past its range (TL-308) or a stretch without data (TL-325), else what a lane of `values` holds
+    /// there (TL-350).
     fn hover_card(
         &mut self,
         (area, lane, scroll): (&egui::Response, Option<(Rect, Orientation)>, f32),
         theme: &Theme,
         view: &ViewState,
-        (point, (over_view, over_zero, over_hole), values): (FloatSecs, Over<'_>, Option<LanePointed>),
+        (point, (over_view, over_zero, over_blank), values): (FloatSecs, Over<'_>, Option<LanePointed>),
     ) {
         let reached = self.pair.as_ref().and_then(|p| self.lane_rect(p.reaches?));
         let Self { id, shown, request, popup, pair, pinned, .. } = self;
@@ -1632,8 +1632,8 @@ impl Timeline {
             hover::Under::Items(a.subject(), card)
         } else if let Some((id, hit)) = over_zero {
             hover::Under::View(id, hit)
-        } else if let Some(hit) = over_hole {
-            hover::Under::Hole(hit)
+        } else if let Some(hit) = over_blank {
+            hover::Under::NoData(hit)
         } else if let Some(p) = request.pointed.and_then(|(track, _)| pair_of(track, None)) {
             hover::Under::Pair(p)
         } else if let Some((track, card)) = &values {
@@ -1892,7 +1892,9 @@ impl Timeline {
         (theme, dt): (&Theme, Duration),
         pointer: Option<&Hit>,
     ) {
-        let hover = pointer.and_then(|p| self.under(a, p)).or_else(|| self.pin_ask(view));
+        let under = pointer.and_then(|p| self.under(a, p));
+        let empty = pointer.filter(|_| under.is_none()).and_then(|p| self.empty_ask(a, (view, axis), p));
+        let hover = under.or_else(|| self.pin_ask(view));
         let pointed = pointer.and_then(|p| self.pointed(a, (view, axis), p));
         let r = &mut self.request;
         r.pointed = pointed;
@@ -1906,6 +1908,7 @@ impl Timeline {
             r.clock.clone_from(view.clock());
         }
         r.hover = hover;
+        r.empty = empty;
         r.window = view.window();
         if !Arc::ptr_eq(&r.idle.0.0, view.folding()) {
             r.idle.0 = list::FoldingRef(Arc::clone(view.folding()));
@@ -1993,28 +1996,6 @@ impl Timeline {
         Some(HoverAsk::new(track, (f.ordinals(), f.alone), along))
     }
 
-    /// The hole under `hit` in an event or series lane as its card (TL-230), its ticks on its track's clock.
-    fn hole_hit(&self, a: &Arrangement, hit: &Hit) -> Option<hover::HoleHit> {
-        let Hit::Lane { slot, along, .. } = *hit else { return None };
-        let track = self.active_layer(a.slots.get(slot)?.track()?);
-        let holes = match self.shown.lanes.get(&track) {
-            Some(LaneBody::Events(lane)) => &lane.holes,
-            Some(LaneBody::Series(lane)) => &lane.holes,
-            _ => return None,
-        };
-        let mark = eventfull_view::holes::hole_at(holes, f64::from(along), crate::holes::HOLE_MIN_PX)?;
-        let facts = self.shown.tracks.get(track)?;
-        let described = self.store.described(facts.run).ok()?;
-        let clock = described.clocks.values().find(|k| k.key() == facts.clock)?;
-        let states = self.shown.words.get(&track).is_some_and(|w| w.states);
-        Some(hover::HoleHit {
-            track,
-            card: NoDataCard::hole(mark, states),
-            clock: clock.clone(),
-            colour: self.colours.get(&track).map(|h| h.colour),
-        })
-    }
-
     /// The lane under `hit` as its jump buttons need it (TL-27), its body placed from `min`.
     fn jump_lane(&self, a: &Arrangement, min: Pos2, hit: &Hit) -> Option<jump::JumpLane> {
         let Hit::Lane { slot, .. } = *hit else { return None };
@@ -2061,8 +2042,8 @@ impl Timeline {
 }
 
 /// What a card under the pointer may be about besides items and values: a view lane's hit, a row's mark
-/// of zero past its range (TL-308), then a hole (TL-230).
-type Over<'a> = (Option<&'a (String, ViewHit)>, Option<&'a (String, ViewHit)>, Option<&'a hover::HoleHit>);
+/// of zero past its range (TL-308), then a stretch without data (TL-325).
+type Over<'a> = (Option<&'a (String, ViewHit)>, Option<&'a (String, ViewHit)>, Option<&'a hover::NoDataHit>);
 
 /// The first track's lane at or past `offset` across, and how far into it `offset` lies: what keeps the lanes in place
 /// while the list changes.

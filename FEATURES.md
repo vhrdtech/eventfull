@@ -2699,7 +2699,8 @@ checked against the code on 3 Dec 2026.
     `Motion::hover_grace` (150 ms of wall time) over nothing, with one repaint for its end.
   - A press, the wheel, a key that moves the view, a glide or an open menu puts it away at once. It comes back after a
     new rest (`Motion::card_rest`). It shows at once, with no fade.
-  - It stands still inside one item and follows the column over a series or a heat map. Under a resting pointer it
+  - It stands still inside one item and follows the column over a series, a heat map or a stretch where nothing happened.
+    Such a stretch takes the card of an item over only after `Motion::hover_grace`. Under a resting pointer it
     changes at most every `Motion::card_update` (0.25 s). It keeps its item while the lanes scroll on, until that
     leaves the window.
   - An `egui::Area` on the tooltip layer in the theme's raised colour. Its size only grows while one subject (a series
@@ -3668,9 +3669,13 @@ checked against the code on 3 Dec 2026.
   - Of a computed track: failed, computing. `NoDataCard::stale` is the card of a stale value.
   - A value from elsewhere is named as such. Data is promised after now only for a track being recorded.
   - Where: `eventfull_view/src/no_data/mod.rs`. Tested: its unit tests, one per state and one for the order of reasons.
-  - `eventfull_timeline::card::no_data` draws it. The widget shows it over a hole (`NoDataCard::hole`).
-  - Open: the widget fills `Pointed` for the other empty stretches. Why a recording stopped, a job's time left and where
-    a source was come from the host.
+  - `eventfull_timeline::card::no_data` draws it. The widget shows it over a hole (`NoDataCard::hole`), a gap between a
+    series' samples and a band not recorded, titled with the lane's own word, and over an event lane where no item is:
+    `No events` of a track without any, else `Nothing here` with the distance to the events on both sides.
+  - In a lane that shares its place with others the card of their values stays while one of them has data there.
+  - Where: `eventfull_timeline/src/widget/no_data.rs`. Tested: `eventfull_timeline/tests/ui/no_data.rs`.
+  - Open: a card outside the project, and over an empty stretch of a lane on a clock of its own. Why a recording stopped
+    (`Unrecorded::why`), a job's time left and where a source was come from the host.
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 🚧 **TL-328 track-inspector**
   - The i button opens an overview of the track: picture, three numbers, a line per section. A line opens the inspector

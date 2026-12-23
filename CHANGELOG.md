@@ -55,6 +55,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::thing_popup` says where the card over a head, group or marker lies (TL-55).
 - The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
 - P pins the card under the pointer with every field; a line leads to its item (TL-352).
+- A card says why a lane is empty: not recording, a gap, no events, or how far the nearest events are (TL-325).
 - Cards over series, bits, heat maps and histograms: value, time, distances, and the spread of samples zoomed out (TL-350).
 - The ruler shows the pointer's time, its distance from the cursor and the time on a second clock (TL-350).
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
@@ -96,6 +97,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lone item's card shows its key value, distances and three fields; its foot names what it leaves out (TL-55).
 - A card's numbers align on their decimal mark, units in a column of their own (TL-144).
 - The card over a hole has its state's light, the stretch with its length, and why (TL-325, TL-230).
+- **Breaking:** `series::Cut` has the gap's `span`, `Pointed` a field `no_events`, `NoData` a variant `NoEvents` (TL-325).
 - A drop's card names its limit, no longer the wall time it happened (TL-230).
 - **Breaking:** `ItemsCard` has a field `cursor`, which a lone item's distance is measured from (TL-55).
 - **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
