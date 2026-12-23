@@ -217,6 +217,11 @@ impl Window {
                 Frame::new().inner_margin(PAGE_PAD_PX).show(ui, |ui| ask = open.ui(ui, &cx));
             });
         }
+        // a click that no field takes puts the keyboard back on the rail: Escape closes the window clicked last
+        if !own_keys && is_clicked(ui) && ui.memory(|m| m.focused().is_none()) {
+            let open = rail_id(ui, self.on);
+            ui.memory_mut(|m| m.request_focus(open));
+        }
         let escaped = (own_keys || in_rail) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let ask = match pick {
             Some(HeadPick::Lane) => Some(InspectorAsk::Lane(self.lane)),
@@ -224,6 +229,17 @@ impl Window {
         };
         (pick != Some(HeadPick::Close) && !escaped, ask)
     }
+}
+
+/// Whether this frame has a click on the layer of `ui`, where no other lies over it.
+fn is_clicked(ui: &Ui) -> bool {
+    let at = ui.input(|i| i.pointer.any_click().then(|| i.pointer.interact_pos()).flatten());
+    at.is_some_and(|at| ui.ctx().layer_id_at(at) == Some(ui.layer_id()))
+}
+
+/// The line of `s` in the rail of the window drawn in `ui`.
+fn rail_id(ui: &Ui, s: Section) -> Id {
+    ui.id().with(("inspector-rail", s))
 }
 
 /// Where the `at`th window opens on `screen`: each a step further than the one before, inside the screen where the least
@@ -321,7 +337,7 @@ fn rail_ui(
     let c = &theme.colors;
     let round = CornerRadius { nw: 0, ne: 0, se: 0, ..CornerRadius::from(theme.sizes.corner_px) };
     ui.painter().rect_filled(r, round, c.surface);
-    let id = |s: Section| ui.id().with(("inspector-rail", s));
+    let id = |s: Section| rail_id(ui, s);
     let mut to = None;
     let mut focused = None;
     let mut y = r.min.y + RAIL_TOP_PX;

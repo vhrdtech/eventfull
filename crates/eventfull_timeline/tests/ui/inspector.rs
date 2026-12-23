@@ -97,6 +97,21 @@ fn the_keyboard_walks_the_rail_and_closes() {
     assert_eq!(press(&mut h, Key::Escape), None);
 }
 
+/// A click in the page takes the keyboard off the rail's line, and Escape still closes the window.
+#[test]
+fn escape_closes_after_a_click_in_the_page() {
+    let (mut h, track) = type_page(SampleStore::with_bursts(5).expect("sample store"), "The largest magnitude of a sample");
+    let window = rect(h.state(), track).expect("open");
+    let text = h.query_all_by_label_contains("The largest magnitude of a sample").next().expect("a text");
+    let at = text.rect().center();
+    assert!(window.contains(at));
+    click_at(&mut h, at);
+    assert_eq!(open(&h), [(track, Section::Type)]);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(open(&h), []);
+}
+
 /// On a screen too low for the window every section still stands in its rail.
 #[test]
 fn a_low_window_shows_every_section() {
