@@ -9,6 +9,7 @@ use eventfull_time::Tick;
 use crate::events::EventLayers;
 
 use super::LayerDecoders;
+use super::group::{GROUP_BYTES_MAX, GROUP_ITEMS_MAX, Group};
 use super::looks::{ItemLooks, Look};
 use super::tooltip::Tooltip;
 use crate::texts::Texts;
@@ -199,6 +200,53 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
         let Some(t) = self.reads.times(ordinal)? else { return Ok(None) };
         self.reads
             .with_layer_payload(ordinal, |layer, p| (self.decoders.of(layer).item_kind(p, t.flags, out), p.len()))
+    }
+
+    /// Fills `out` with what the items `ordinals` are in all (TL-55): their count, span and rate from the stored
+    /// summaries, their kinds, gaps and levels from the first [GROUP_ITEMS_MAX] of them or [GROUP_BYTES_MAX] bytes
+    /// ([Group::complete]). It counts from the group's start, so nothing changes while the pointer moves over it.
+    pub fn group(&self, ordinals: &Range<u64>, out: &mut Group) {
+        out.begin(ordinals.end.saturating_sub(ordinals.start));
+        // a summary that does not read leaves the time and the rate out; the lane's reads report the damage
+        if let Ok(Some(s)) = self.reads.node(ordinals) {
+            out.summed(&s);
+        }
+        let (moves, mut bytes_left) = (self.moves(), GROUP_BYTES_MAX);
+        for o in ordinals.start..ordinals.end.min(ordinals.start.saturating_add(GROUP_ITEMS_MAX)) {
+            // an item that does not read is one not counted
+            let Ok(Some(t)) = self.reads.times(o) else { continue };
+            let at = if moves { self.shown_at(o) } else { None };
+            let read = self.reads.with_layer_payload(o, |layer, p| {
+                let d = self.decoders.of(layer);
+                let named = d.item_kind(p, t.flags, out.kind_buffer());
+                out.count(named, (d.severity(p, t.flags), d.category(p, t.flags)));
+                if let Some(level) = d.level(p, t.flags) {
+                    out.level(o, level);
+                }
+                p.len()
+            });
+            let Ok(Some(bytes)) = read else { continue };
+            out.placed(at.map_or(t.start, |at| at.0), t.end.saturating_sub(t.start));
+            bytes_left = bytes_left.saturating_sub(bytes);
+            if bytes_left == 0 {
+                break;
+            }
+        }
+        out.finish(moves);
+        let mut tip = Tooltip::default();
+        for level in out.levels.iter_mut().flatten() {
+            // a level whose item does not read again has no text: its row is left out
+            let Ok(Some(t)) = self.reads.times(level.ordinal) else { continue };
+            tip.clear();
+            tip.item(level.ordinal);
+            let written = self
+                .reads
+                .with_layer_payload(level.ordinal, |layer, p| self.decoders.of(layer).tooltip(p, t.flags, &mut tip));
+            if let (Ok(Some(())), Some(key)) = (written, tip.items().next().and_then(|i| i.quick().key)) {
+                level.value.push_str(key.value);
+                level.unit.push_str(key.unit);
+            }
+        }
     }
 
     /// Where item `ordinal` shows: its own place, else its start.

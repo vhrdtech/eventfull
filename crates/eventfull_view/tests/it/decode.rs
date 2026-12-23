@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, frame2_zooms, name, write_labels};
 use eventfull_samples::{Item, events_run, ns_clock};
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use eventfull_view::decode::{
-    Decoder, DecoderKind, Decoders, ItemLooks, ItemType, LAST_OF_KIND_BYTES_MAX, LAST_OF_KIND_ITEMS_MAX, LaneDecoder, TOOLTIP_ITEMS_MAX,
-    Tooltip,
+    Decoder, DecoderKind, Decoders, GROUP_BYTES_MAX, GROUP_ITEMS_MAX, Gaps, Group, ItemLooks, ItemType, LAST_OF_KIND_BYTES_MAX,
+    LAST_OF_KIND_ITEMS_MAX, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip,
 };
-use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, Glyph, GroupGlyph, LabelKind};
+use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, Glyph, GroupGlyph, LabelKind, Severity};
 use eventfull_view::{Orientation, Texts};
 
 use crate::events::{LANE_PX, LINE_PX, PANEL_PX, axis, can, frame2, width};
@@ -334,4 +334,107 @@ fn the_look_for_the_last_of_a_kind_is_bounded() {
     assert_eq!(last_of(one, &[2]), [Some(("a".to_owned(), Tick(0)))], "past half the bytes");
     let two = [b"a".to_vec(), half(), half(), b"a".to_vec()];
     assert_eq!(last_of(two, &[3]), [None], "past all of them");
+}
+
+/// Items of a kind, a severity and a level: their payload's first three bytes; any more are ballast.
+struct Graded;
+
+impl Decoder for Graded {
+    fn labels(&self, _payload: &[u8], _flags: u32, _digits: u8, _out: &mut Texts) {}
+
+    fn tooltip(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Tooltip) {
+        if let Some(level) = payload.get(2) {
+            out.row("level", format_args!("{level}")).unit("dB").key();
+        }
+    }
+
+    fn category(&self, payload: &[u8], _flags: u32) -> Option<u8> {
+        payload.first().map(|b| b - b'a')
+    }
+
+    fn severity(&self, payload: &[u8], _flags: u32) -> Severity {
+        if payload.get(1) == Some(&1) {
+            Severity::Error
+        } else {
+            Severity::Normal
+        }
+    }
+
+    fn level(&self, payload: &[u8], _flags: u32) -> Option<f64> {
+        payload.get(2).map(|&b| f64::from(b))
+    }
+
+    fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        out.extend(payload.first().map(|&b| char::from(b)));
+        !out.is_empty()
+    }
+}
+
+/// What the items `ordinals` of a run of `items`, each a start, an end and a payload, are in all.
+fn group_of(items: impl IntoIterator<Item = (i64, i64, Vec<u8>)>, ordinals: Range<u64>) -> Group {
+    let mut decoders = Decoders::default();
+    decoders.register(can_type(), Arc::new(Graded));
+    let track = decoders.for_type(Some(&can_type()));
+    let items = items
+        .into_iter()
+        .map(|(start, end, payload)| Item { start: Tick(start), end: Tick(end), flags: 0, payload });
+    let run = events_run(ns_clock().expect("a clock"), "graded", items).expect("a run");
+    let reads = run.reads().expect("reads");
+    let mut group = Group::default();
+    LaneDecoder::new(&track, &reads).group(&ordinals, &mut group);
+    group
+}
+
+/// Q265: a group's items are counted by kind and severity, the most first, with their gaps and their span.
+#[test]
+fn a_group_is_counted_by_kind() {
+    let items = [
+        (0, 4, b"b\0"),
+        (10, 14, b"a\0"),
+        (40, 90, b"a\0"),
+        (41, 45, b"a\x01"),
+        (60, 64, b"c\0"),
+    ];
+    let g = group_of(items.map(|(a, b, p)| (a, b, p.to_vec())), 0..4);
+    let kinds: Vec<_> = g.kinds.iter().map(|k| (k.name.as_str(), k.severity, k.count, k.category)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("a", Severity::Normal, 2, Some(0)),
+            ("a", Severity::Error, 1, Some(0)),
+            ("b", Severity::Normal, 1, Some(1)),
+        ],
+        "the item past the group is none of its"
+    );
+    assert!(g.complete());
+    assert_eq!(g.gaps, Some(Gaps { least: 1, most: 30 }));
+    assert_eq!(g.starts, Some((Tick(0), Tick(41))));
+    assert_eq!(g.span, TickSpan::new(Tick(0), Tick(90)), "to the latest end, not the last item's");
+    assert_eq!(g.levels, [None, None], "no item has a level");
+}
+
+/// Q265: a group's strongest and weakest item, each as its own card writes it.
+#[test]
+fn a_group_tells_its_strongest_and_weakest_item() {
+    let items = [7, 3, 9, 3].into_iter().zip(0..).map(|(level, t)| (t, t, vec![b'a', 0, level]));
+    let g = group_of(items, 0..4);
+    let said = g.levels.map(|l| l.map(|l| (l.ordinal, l.value, l.unit)));
+    let level = |ordinal, value: &str| Some((ordinal, value.to_owned(), "dB".to_owned()));
+    assert_eq!(said, [level(2, "9"), level(1, "3")], "the first of equal ones");
+}
+
+/// Q265: the kinds are counted from so many items, or bytes of them; the count, the starts and the span are the
+/// summaries', of the whole group.
+#[test]
+fn a_large_group_is_counted_in_part() {
+    let n = GROUP_ITEMS_MAX + 10;
+    let last = i64::try_from(n).expect("small") - 1;
+    let g = group_of((0..=last).map(|t| (t, t, b"a\0".to_vec())), 0..n);
+    assert_eq!((g.count, g.read, g.complete()), (n, GROUP_ITEMS_MAX, false));
+    assert_eq!(g.kinds.first().map(|k| k.count), Some(GROUP_ITEMS_MAX));
+    assert_eq!(g.starts, Some((Tick(0), Tick(last))), "the whole group's");
+
+    let half = || [b"a\0\x05".to_vec(), vec![0; GROUP_BYTES_MAX / 2]].concat();
+    let g = group_of((0..4).map(|t| (t, t, half())), 0..4);
+    assert_eq!((g.count, g.read), (4, 2), "past all the bytes");
 }

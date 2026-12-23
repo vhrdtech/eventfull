@@ -28,6 +28,7 @@ use eventfull_store::{EventReads, StoreError};
 use eventfull_view::Texts;
 use eventfull_view::card::Mark;
 use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder};
+use eventfull_view::events::Severity;
 use eventfull_view::events::{EventLayers, KeyOf, RowIndex};
 use eventfull_view::series::LaneDigits;
 
@@ -140,6 +141,14 @@ impl Decoder for CanFrames {
         out.heading("Signals");
         for s in m.signals.iter().filter(|s| s.raw(f.data).is_some()) {
             out.row(s.name, format_args!("{}", Value(s, f.data, digits))).unit(s.unit).main();
+        }
+    }
+
+    fn severity(&self, payload: &[u8], _flags: u32) -> Severity {
+        match frame_of(payload).map(|f| f.fault) {
+            Some(Fault::Crc { .. } | Fault::Form) => Severity::Error,
+            Some(Fault::Warning) => Severity::Warning,
+            Some(Fault::None) | None => Severity::Normal,
         }
     }
 

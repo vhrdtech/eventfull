@@ -24,7 +24,7 @@
 
 use std::ops::Range;
 
-use eventfull_store::{DamagedChunk, Dropped, EventReads, ItemTimes, LayerPlace, StoreError};
+use eventfull_store::{DamagedChunk, Dropped, EventReads, EventSummary, ItemTimes, LayerPlace, StoreError};
 
 use super::layer_reads::LayerReads;
 
@@ -337,6 +337,35 @@ impl<'a, 'r> EventLayers<'a, 'r> {
     pub fn start(self, o: u64) -> Result<Option<i64>, StoreError> {
         let Some((reads, at)) = self.locate(o) else { return Ok(None) };
         reads.start(at)
+    }
+
+    /// The summary of the items at the lane's `ordinals`, from the stored item tree and without reading them: an item
+    /// ends where its stretch ends at the latest. None where no layer holds one of them.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn node(self, ordinals: &Range<u64>) -> Result<Option<EventSummary>, StoreError> {
+        let mut all: Option<EventSummary> = None;
+        for p in self
+            .parts()
+            .skip_while(|p| p.ordinals().end <= ordinals.start)
+            .take_while(|p| p.base < ordinals.end)
+        {
+            let Some(s) = p.reads.node(p.run_range(ordinals))? else { continue };
+            let latest_end = p.to.map_or(s.latest_end, |to| s.latest_end.min(to)).max(s.last_start);
+            all = Some(match all {
+                Some(a) => EventSummary {
+                    first_start: a.first_start.min(s.first_start),
+                    last_start: a.last_start.max(s.last_start),
+                    flags: a.flags | s.flags,
+                    latest_end: a.latest_end.max(latest_end),
+                    unread: a.unread.saturating_add(s.unread),
+                },
+                None => EventSummary { latest_end, ..s },
+            });
+        }
+        Ok(all)
     }
 
     /// `f` of the payload of the item at the lane's ordinal `o`; None for one no layer holds.

@@ -109,6 +109,10 @@ impl Decoder for BurstDecoder {
         true
     }
 
+    fn level(&self, payload: &[u8], _flags: u32) -> Option<f64> {
+        Burst::from_ww_bytes(payload).ok().map(|b| f64::from(b.peak.get()))
+    }
+
     fn cells(&self, payload: &[u8], _flags: u32, out: &mut Cells) -> bool {
         let Ok(b) = Burst::from_ww_bytes(payload) else { return false };
         for (name, x, unit) in fields(&b) {

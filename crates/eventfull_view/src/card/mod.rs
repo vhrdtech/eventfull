@@ -7,11 +7,14 @@
 //!
 //! A [QuickCard] is what a tooltip over one item says at a glance (TL-55): at most [CARD_LINES_MAX] short lines in one
 //! order, a line without content left out. [QuickCard::lines] reads them out, a [CardClock] writes their times.
+//! A [GroupCard] is what one over a group of items says: how many of each kind, or how far apart and how strong.
 
+mod group;
 mod text;
 
 use eventfull_time::{Tick, TickSpan};
 
+pub use group::{GROUP_KINDS_MAX, GroupCard, GroupField, KindRow};
 pub use text::{CardClock, Distance, WhenText};
 
 /// What a row shows beside its value.
