@@ -40,7 +40,7 @@ use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
 use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, LayerClock, grid_nearest};
 use eventfull_view::icons::{IconLane, IconLaneInput};
-use eventfull_view::inspect::overview::{GridMean, RunFigures, grid_mean};
+use eventfull_view::inspect::overview::{GridMeanRead, RunFigures, grid_mean};
 use eventfull_view::jump::{GridPart, Neighbours, Step, event_neighbours, grid_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::status::{StaleCause, StaleWhy, StoreFacts};
@@ -1141,11 +1141,11 @@ impl<'r> Readers<'r> {
         }
     }
 
-    /// The mean of the cells of `facts`' grid track from its summaries; None for a grid of several layers, whose cells
-    /// cover each other.
-    pub(crate) fn grid_mean(&mut self, store: &Store, facts: &TrackFacts) -> Result<Option<GridMean>, LaneError> {
+    /// The mean of the cells of `facts`' grid track from its summaries; nothing for a grid of several layers, whose
+    /// cells cover each other.
+    pub(crate) fn grid_mean(&mut self, store: &Store, facts: &TrackFacts) -> Result<GridMeanRead, LaneError> {
         if self.runs.grids.contains_key(&facts.lane()) {
-            return Ok(None);
+            return Ok(GridMeanRead::default());
         }
         let index = self.grid(store, facts)?;
         let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;

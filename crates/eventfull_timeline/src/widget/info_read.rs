@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use egui::{Context, FontId};
 use eventfull_core::TrackId;
-use eventfull_store::{LaneTrack, Store, TrackFacts, TrackShape, Tracks};
-use eventfull_time::Clock;
-use eventfull_view::inspect::overview::{MeanLength, Measured, Overview, OverviewInput, Picture, overview};
+use eventfull_store::{Damage, Hole, HoleWhy, LaneTrack, Store, StoreError, TrackFacts, TrackShape, Tracks};
+use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_view::events::EventLayer;
+use eventfull_view::inspect::overview::{MeanLength, Measured, Overview, OverviewInput, Picture, RunFigures, overview};
 use eventfull_view::inspect::type_tree::{SavedType, TypeTree, no_resolve};
 use eventfull_view::lineage::Lineage;
 use eventfull_view::{IdleMode, Spans};
@@ -136,11 +137,17 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
         let body = lay_out(store, &mut readers, tracks, (facts, clock), (&p, edges, look));
         (p, body.unwrap_or_else(|e| LaneBody::Failed(Arc::new(e))))
     });
-    // the layout found the damaged chunks, which the holes name
-    let holes = readers.holes_of(store, facts)?;
+    let (measured, damage) = measure(store, &mut readers, facts, clock)?;
+    // the layout and the measuring found the damaged chunks, which the holes name; a grid's reads name none
+    let mut holes = readers.holes_of(store, facts)?;
+    let unread = match &picture {
+        // how many blocks did not read is known, not which
+        Some((_, LaneBody::Heatmap(lane))) if lane.unread > 0 => Some(Damage::new(0, 0, 0)),
+        _ => None,
+    };
+    holes.extend(damage.or(unread).and_then(|d| grid_hole(facts, &figures, d)));
     let unsaved = store.has_unsaved() && store.unsaved_tracks().contains_key(&facts.id);
     let status = readers.store_facts(store, tracks, facts, unsaved);
-    let measured = measure(store, &mut readers, facts, clock)?;
     let tree = tree(def, |ty| SavedType::read(ty, &described.bundles).ok());
     let names = |ids: Vec<TrackId>| -> Vec<String> { ids.into_iter().map(|t| name(tracks, t)).collect() };
     let overview = overview(&OverviewInput {
@@ -183,26 +190,52 @@ fn lay_out(
     lay_out_alone(store, readers, (&request, &picture.axis, tracks), (facts, PICTURE_PX.1), &width)
 }
 
-/// The numbers of `facts`' track that its summaries and its items' times give.
-fn measure(store: &Store, readers: &mut Readers<'_>, facts: &TrackFacts, clock: &Clock) -> Result<Measured, LaneError> {
+/// The numbers of `facts`' track that its summaries and its items' times give, and what of a grid does not read. Damage
+/// leaves a number out, not the overview.
+fn measure(store: &Store, readers: &mut Readers<'_>, facts: &TrackFacts, clock: &Clock) -> Result<(Measured, Option<Damage>), LaneError> {
     let mut m = Measured::default();
+    let mut damage = None;
     match facts.kind {
         TrackShape::Events { .. } => {
-            let layers = readers.reads(store, facts)?;
-            let layers: Vec<_> = layers.iter().map(|l| (l.reads(), l.own.clone())).collect();
-            let mut mean = MeanLength::default();
-            while !mean.done() {
-                // a damaged chunk leaves no mean, not no overview
-                if mean.step(&layers).is_err() {
-                    return Ok(m);
+            let mean = mean_length(readers.reads(store, facts)?, clock);
+            match mean {
+                Ok(mean) => m.mean_length = mean,
+                Err(StoreError::Damaged(d)) => {
+                    // taken again, the layers name the chunk as a hole
+                    readers.forget_damaged(facts.lane(), &d);
                 }
+                Err(_) => {}
             }
-            m.mean_length = mean.mean(clock);
         }
         TrackShape::Series { .. } => m.extents = readers.series_extents(store, facts)?.whole(),
-        TrackShape::Grid { .. } => m.mean = readers.grid_mean(store, facts)?,
+        TrackShape::Grid { .. } => {
+            let read = readers.grid_mean(store, facts)?;
+            (m.mean, damage) = (read.mean, read.damage);
+        }
     }
-    Ok(m)
+    Ok((m, damage))
+}
+
+/// The mean length of the items `layers` show; None where they are too many to read.
+fn mean_length(layers: &[EventLayer<'_>], clock: &Clock) -> Result<Option<FloatSecs>, StoreError> {
+    let layers: Vec<_> = layers.iter().map(|l| (l.reads(), l.own.clone())).collect();
+    let mut mean = MeanLength::default();
+    while !mean.done() {
+        mean.step(&layers)?;
+    }
+    Ok(mean.mean(clock))
+}
+
+/// The hole that `damage` leaves in the grid track of `facts`, over all of it: which time steps it held is not known.
+fn grid_hole(facts: &TrackFacts, figures: &[RunFigures], damage: Damage) -> Option<Hole> {
+    let first = figures.iter().filter_map(|f| f.first).min()?;
+    let end = figures.iter().filter_map(|f| f.end).max()?;
+    Some(Hole {
+        layer: facts.run,
+        run: facts.run,
+        span: TickSpan::new(first, Tick(end.0.saturating_add(1)))?,
+        why: HoleWhy::Damaged(damage),
+    })
 }
 
 /// The item type of `def` as a tree, `saved` finding its bundle; None for items without one.

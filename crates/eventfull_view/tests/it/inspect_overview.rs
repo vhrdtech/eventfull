@@ -195,7 +195,7 @@ fn a_grid_shows_steps_cells_and_mean() {
 fn a_grid_mean_is_the_mean_of_its_cells() {
     let run = eventfull_samples::grid::chirp_run(2).expect("a run");
     let index = run.chain().grid_index(run.track()).expect("its index");
-    let mean = grid_mean(run.chain(), &index).expect("reads").expect("summaries");
+    let mean = grid_mean(run.chain(), &index).expect("reads").mean.expect("summaries");
     let range = index.items();
     let last = index.tick_of(range.end - 1).expect("the last step");
     let extent = index.shape().axes.first().expect("an axis").extent.0;
@@ -230,6 +230,11 @@ fn each_state_is_named_worst_first() {
     let o = t.overview();
     assert_eq!(o.state, TrackState::Damaged);
     assert_eq!(o.named("Storage").expect("a line").trouble, "640 bytes of its data do not read.");
+    t.holes.clear();
+    t.hole(HoleWhy::Damaged(Damage::new(0, 0, 0)));
+    let o = t.overview();
+    let trouble = &o.named("Storage").expect("a line").trouble;
+    assert_eq!(trouble, "Some of its data does not read.", "bytes not known are not called 0");
 }
 
 #[test]

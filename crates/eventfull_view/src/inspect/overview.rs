@@ -9,7 +9,7 @@
 use core::ops::Range;
 
 use eventfull_core::{RunId, RunRecordOwned};
-use eventfull_store::{ChainReader, GridBlocks, GridIndex, Hole, PieceSources, StoreError, TrackBytes, TrackFacts};
+use eventfull_store::{ChainReader, Damage, GridBlocks, GridIndex, Hole, PieceSources, StoreError, TrackBytes, TrackFacts};
 use eventfull_time::{AxisAnchor, Clock, ClockOrigin, FloatSecs, Period, Tick, TickSpan};
 
 use ww_quantity::DynUnit;
@@ -820,13 +820,22 @@ pub struct GridMean {
     pub whole: bool,
 }
 
-/// The mean of the cells of grid `index` of `chain`, from its summaries alone, the coarsest that hold each time step;
-/// None where they hold none, or the cells are not single numbers.
-pub fn grid_mean<P: PieceSources>(chain: &ChainReader<P>, index: &GridIndex) -> Result<Option<GridMean>, StoreError> {
+/// What [grid_mean] read.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GridMeanRead {
+    /// The mean; None where the summaries hold no cell, or the cells are not single numbers.
+    pub mean: Option<GridMean>,
+    /// The first summary block that does not read.
+    pub damage: Option<Damage>,
+}
+
+/// The mean of the cells of grid `index` of `chain`, from its summaries alone, the coarsest that hold each time step.
+pub fn grid_mean<P: PieceSources>(chain: &ChainReader<P>, index: &GridIndex) -> Result<GridMeanRead, StoreError> {
     let shape = index.shape();
     if shape.lanes != 1 {
-        return Ok(None);
+        return Ok(GridMeanRead::default());
     }
+    let mut damage = None;
     let cells: Vec<Range<u32>> = shape.axes.iter().map(|a| 0..a.extent.0).collect();
     let steps = index.items();
     let mut levels: Vec<u8> = index.summary_levels().map(|(level, _)| level).collect();
@@ -840,7 +849,7 @@ pub fn grid_mean<P: PieceSources>(chain: &ChainReader<P>, index: &GridIndex) -> 
         if end <= from {
             continue;
         }
-        chain.grid_nodes(index, a..b.saturating_add(1), &cells, level, |n| {
+        let visit = chain.grid_nodes(index, a..b.saturating_add(1), &cells, level, |n| {
             if n.first_item < from || n.first_item >= end {
                 return;
             }
@@ -849,8 +858,12 @@ pub fn grid_mean<P: PieceSources>(chain: &ChainReader<P>, index: &GridIndex) -> 
             sum += c.sum[0] * n.stats.scale.to_f64();
             read += of_tile * n.items as f64;
         })?;
+        if let Some(StoreError::Damaged(d)) = visit.first_unread {
+            damage.get_or_insert(d);
+        }
         from = end;
     }
     let all = cells.iter().map(|r| f64::from(r.end)).product::<f64>() * (steps.end - steps.start) as f64;
-    Ok((read > 0.0).then(|| GridMean { value: sum / read, whole: read >= all }))
+    let mean = (read > 0.0).then(|| GridMean { value: sum / read, whole: read >= all });
+    Ok(GridMeanRead { mean, damage })
 }

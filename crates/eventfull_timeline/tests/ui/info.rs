@@ -376,3 +376,30 @@ fn a_track_damaged_at_an_end_keeps_its_time() {
         h.get_by_label(PICTURE);
     }
 }
+
+/// A damaged chunk that only the mean length reads is named too: the picture is drawn from the summaries.
+#[test]
+fn a_chunk_only_the_mean_length_reads_is_named() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ticks: Vec<i64> = (0..20_000).map(|i| i * 1_000_000).collect();
+    let track = sample.damaged("can0.broken", &ticks, (256, 30)).expect("a damaged run");
+    let h = opened_in(sample, track, egui::Theme::Light);
+    let o = overview(&h, track);
+    assert_eq!(o.state, TrackState::Damaged);
+    assert!(!o.named("Storage").expect("a line").trouble.is_empty(), "its bytes are named");
+}
+
+/// A grid whose summaries or whose cells do not read is damaged, not closed: its mean or its picture lacks them.
+#[test]
+fn a_damaged_grid_is_not_called_closed() {
+    for summaries in [true, false] {
+        let sample = SampleStore::with_spectrogram(3).expect("sample store");
+        let track = *sample.more.last().expect("the grid");
+        sample.damage_grid(track, summaries).expect("damaged");
+        let h = opened_in(sample, track, egui::Theme::Light);
+        let o = overview(&h, track);
+        assert_eq!(o.state, TrackState::Damaged, "summaries {summaries}");
+        assert!(!o.named("Storage").expect("a line").trouble.is_empty(), "summaries {summaries}");
+        assert!(o.named("Time").expect("a line").note.contains("damaged"), "summaries {summaries}");
+    }
+}
