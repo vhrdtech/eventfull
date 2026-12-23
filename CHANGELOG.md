@@ -46,6 +46,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Storage section: a track's file, chunks along time and compression; a click moves the cursor (TL-349).
 - `amount::sample_rate`, `group_digits`, `type_tree::no_resolve` and `heatmap::round_step` in `eventfull_view` are public (TL-345, TL-349).
 - `inspect::words::plain_words`: a doc comment without its marks; the inspector's Type and Made from show docs so (TL-344).
+- `Decoder::severity` and `level`: how bad and how strong an item is; `LaneDecoder::group` counts a group by them (TL-55).
+- `card::GroupCard`: what a dense group's card says of its kinds, gaps or levels (TL-55).
+- `amount::item_rate`: how often items come, in hertz (TL-55).
+- `card::PairCard`: a value against the expected one, two runs compared, an item and its answer (TL-55).
+- `Timeline::set_pair_card` shows a host's card in place of an item's or a lane's own (TL-55).
 
 ### Changed
 
@@ -86,6 +91,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Table columns write their numbers in one prefix, aligned on the decimal mark; decoded integers group their thousands (AX-1).
 - The width button and the selection's chip keep their width while a zoom or a count changes them (TL-139).
 - Transport and bottom bar cards: name, key, what a click does now, or why it is off (TL-237).
+- Breaking: `card::Mark` has a variant `Lane`, a swatch in a lane's colour (TL-55).
+- A dense group's card counts its items by kind and names the nearest one, not the first items (TL-55).
+- **Breaking:** `card::ItemsCard` has `group` and `near` in place of `before` (TL-55).
 
 ### Fixed
 

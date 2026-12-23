@@ -19,7 +19,8 @@ use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{Apart, Catalogue, ItemTimes, LayerPlace, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
-use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders, Tooltip, listed_near};
+use eventfull_view::card::GroupCard;
+use eventfull_view::decode::{Decoders, Group, ItemLooks, LaneDecoder, LayerDecoders, Tooltip, listed_near};
 use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
     KeyOf, LaneRows, RowIndex, StateLaneInput,
@@ -259,6 +260,11 @@ impl HoverAsk {
         Self { track, ordinals, alone, along: if group { along } else { 0.0 } }
     }
 
+    /// Its item where the mark holds one alone.
+    pub fn lone(&self) -> Option<u64> {
+        (self.ordinals.end.checked_sub(self.ordinals.start) == Some(1)).then_some(self.ordinals.start)
+    }
+
     /// What its lane draws in focus.
     pub fn focus(&self) -> Focus {
         Focus { alone: self.alone, ..Focus::beam(&self.ordinals) }
@@ -299,6 +305,8 @@ pub(crate) struct Hovered {
     pub shown: Vec<Option<Tick>>,
     /// Their decoded lines.
     pub tooltip: Tooltip,
+    /// What a group holds of each kind; none for a lone item.
+    pub group: Option<GroupCard>,
 }
 
 impl Hovered {
@@ -1011,6 +1019,7 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, at): (&R
     out.items.clear();
     out.shown.clear();
     out.tooltip.clear();
+    out.group = None;
     out.ask.clone_from(&r.hover);
     let Some(ask) = &r.hover else { return };
     let Some(facts) = tracks.get(ask.track) else { return };
@@ -1029,6 +1038,11 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, at): (&R
     }
     // lines that do not read are left out; the items' times still show
     lane.tooltip(ask.ordinals.clone(), out.near, &mut out.tooltip).ok();
+    if ask.ordinals.end - ask.ordinals.start > 1 {
+        let mut group = Group::default();
+        lane.group(&ask.ordinals, &mut group);
+        out.group = Some(GroupCard::of(&group, &r.clock));
+    }
 }
 
 /// The sample or item start of `track` nearest `t` of `clock`, the view's; none when the track counts another clock,

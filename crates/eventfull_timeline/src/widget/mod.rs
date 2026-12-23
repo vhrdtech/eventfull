@@ -40,6 +40,7 @@ mod list;
 mod motion;
 mod organize;
 mod overview;
+mod pair;
 mod pictures;
 mod quiet;
 mod ranges;
@@ -105,6 +106,7 @@ use layers::{Colours, Drawn, Part};
 pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
 use list::{DrawList, HoverAsk, JumpAsk, LaneAsk, LaneBody, ListLayout, Request};
+pub use pair::PairOver;
 use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
@@ -253,6 +255,8 @@ pub struct Timeline {
     built_views: (u64, bool),
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: expected::Expected,
+    /// The card the host gives for what is under the pointer.
+    pair: Option<PairOver>,
     /// This frame's request, kept for its room.
     request: Request,
     /// Points scrolled across, and the lane at the top of the lanes' area with how far into it the scroll is.
@@ -394,6 +398,7 @@ impl Timeline {
             built: None,
             built_views: (0, false),
             expected: expected::Expected::default(),
+            pair: None,
             request: Request::new(view.clock().clone(), view.window(), (Arc::clone(view.folding()), view.idle())),
             scroll: 0.0,
             anchor: None,
@@ -642,6 +647,13 @@ impl Timeline {
     /// The lanes the host expects, as last set.
     pub fn expected_lanes(&self) -> &[ExpectedLane] {
         self.expected.lanes()
+    }
+
+    /// Shows `pair`'s card in place of the own card of the item or the values it is over (TL-55); None shows the
+    /// lanes' own. It shows only while the pointer is over them, so a host sets it from [Self::hovered] and
+    /// [Self::pointed_values] each frame, or once for an item.
+    pub fn set_pair_card(&mut self, pair: Option<PairOver>) {
+        self.pair = pair;
     }
 
     /// Whether `track`'s lane is an expected one whose track the list drawn does not hold yet: it has no data.
@@ -1571,7 +1583,9 @@ impl Timeline {
         view: &ViewState,
         (point, (over_view, over_zero, over_hole), heat): (FloatSecs, Over<'_>, Option<HeatPointed>),
     ) {
-        let Self { id, shown, request, popup, .. } = self;
+        let reached = self.pair.as_ref().and_then(|p| self.lane_rect(p.reaches?));
+        let Self { id, shown, request, popup, pair, .. } = self;
+        let pair_of = |lane, item| pair.as_ref().filter(|p| p.is_over(lane, item));
         let h = &shown.hovered;
         let clock = view.clock();
         let time: String;
@@ -1580,6 +1594,8 @@ impl Timeline {
         let read = h.read_for(request.hover.as_ref()).filter(|_| !h.items.is_empty());
         let under = if let Some((id, hit)) = over_view.filter(|(_, h)| !h.title.is_empty()) {
             hover::Under::View(id, hit)
+        } else if let Some(p) = read.and_then(|a| pair_of(a.track, Some(a.lone()?))) {
+            hover::Under::Pair(p)
         } else if let Some(a) = read {
             let mark = match shown.lanes.get(&a.track) {
                 Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals.start == a.ordinals.start),
@@ -1590,7 +1606,8 @@ impl Timeline {
                 cursor: view.cursor(),
                 point: Some(point),
                 count: a.ordinals.end - a.ordinals.start,
-                before: h.items.first().map_or(0, |i| i.ordinal.saturating_sub(a.ordinals.start)),
+                group: h.group.as_ref(),
+                near: h.near,
                 items: &h.items,
                 shown: &h.shown,
                 tooltip: &h.tooltip,
@@ -1602,6 +1619,8 @@ impl Timeline {
             hover::Under::View(id, hit)
         } else if let Some(hit) = over_hole {
             hover::Under::Hole(hit)
+        } else if let Some(p) = request.pointed.and_then(|(track, _)| pair_of(track, None)) {
+            hover::Under::Pair(p)
         } else if let Some((track, tick, v)) = pointed_values(shown, request) {
             time = clock_time(clock, tick, Some(point)).to_string();
             values = v;
@@ -1621,6 +1640,11 @@ impl Timeline {
             point: Some(point),
             stand: hover::Stand { visible: view.window().visible(clock).ok(), scroll },
             gliding: view.gliding(),
+        };
+        // a card of two linked items lies outside the lanes of both
+        let lane = match (&under, reached) {
+            (hover::Under::Pair(_), Some(to)) => lane.map(|(rect, o)| (rect.union(to), o)),
+            _ => lane,
         };
         popup.frame((area, id.key("hover-card")), scene, (lane, under));
     }
