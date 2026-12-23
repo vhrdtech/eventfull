@@ -3378,6 +3378,13 @@ checked against the code on 3 Dec 2026.
     (`Timeline::set_head_facts`, `HeadFacts`). A head without a line for them says them on its name's tooltip.
   - Where: `eventfull_timeline/src/widget/head_facts.rs`, `src/head/lines.rs` (`PaintedHead::facts`).
   - Tested: `eventfull_timeline/tests/ui/head_facts.rs`.
+- 🚧 **TL-323 ruler-hover-values**
+  - Where a lane's value stands while the pointer rests on the ruler, as a pure function: in the lane beside the
+    pointer's column where it draws nothing, a heat map's at its foot, else at the end of the lane's head. Half a lane
+    in view counts as that half; a folded group and a lane out of view have none.
+  - Where: `eventfull_view/src/value_place.rs` (`value_place`). Tested: its unit tests.
+  - Open: reading each lane's value under the ruler's pointer, and painting it.
+  - Design: `docs/design/mockups/tooltips/README.md`.
 
 ## Interaction (`IX`)
 
