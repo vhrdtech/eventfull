@@ -20,6 +20,7 @@
 //!    the one its run carries ([Decoders::for_described_track], [Decoders::for_run_track]), exact for an item of any
 //!    age, else one given to [Decoders::add_bundle] with that hash, else the newest given of the type's crate
 //!    whose wire version reads the type's ([eventfull_core::reads_wire]), without the fields an older item may lack;
+//!    A type found in none of them is read as the program knows it ([Decoders::set_known_types], TL-358);
 //! 2. the payload as text, when it is UTF-8 with no control characters;
 //! 3. the payload's bytes in hex.
 //!
@@ -103,7 +104,7 @@ use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
-use eventfull_field::{known_stream, known_type, stream_item};
+use eventfull_field::{find_stored, known_stream, known_type, stream_item};
 use eventfull_store::describe::Described;
 use eventfull_time::Tick;
 use ww_self::{ApiBundleOwned, TypeOwned};
@@ -112,6 +113,7 @@ use ww_tape::{ItemsOwned, TypeRefOwned};
 use crate::digits::StackText;
 use crate::events::Severity;
 use crate::icons::{IconKey, IconRenderer, IconRenderers, IconTrack};
+use crate::known_types::{self, KnownTypes};
 use crate::series::{Digits, LaneDigits, SeriesLook};
 use crate::texts::Texts;
 
@@ -335,6 +337,8 @@ pub struct Decoders {
     series: Option<SeriesLooks>,
     /// The renderers of icon lanes, by track label and type (TL-162).
     icons: IconRenderers,
+    /// The definitions the program holds, for the types a run only names.
+    known: KnownTypes,
 }
 
 impl fmt::Debug for Decoders {
@@ -344,6 +348,7 @@ impl fmt::Debug for Decoders {
             .field("bundles", &self.bundles.len())
             .field("series", &self.series.is_some())
             .field("icons", &self.icons)
+            .field("known", &self.known)
             .finish_non_exhaustive()
     }
 }
@@ -356,6 +361,7 @@ impl Default for Decoders {
             of_runs: Arc::default(),
             series: None,
             icons: IconRenderers::default(),
+            known: KnownTypes::default(),
         };
         d.register(packet_type(), Arc::new(PacketDecoder));
         d.register(burst_type(), Arc::new(burst::BurstDecoder));
@@ -393,7 +399,7 @@ impl Decoders {
         match item_type(items) {
             Some(ty) => is_per_run(&ItemType::from(ty)),
             None => self
-                .stream_fields(items, &|hash| self.of_runs.get(described, hash))
+                .stream_fields(items, &|hash| self.of_runs.get(described, hash, &self.known))
                 .and_then(|f| f.item_type())
                 .is_some_and(|ty| is_per_run(&ty)),
         }
@@ -421,6 +427,19 @@ impl Decoders {
         self.series = Some(looks);
     }
 
+    /// Reads the types a run names without a definition as `known` has them, and says so where a definition is shown
+    /// (TL-358). None are known by default.
+    pub fn set_known_types(&mut self, known: KnownTypes) {
+        self.known = known;
+        // those decoded so far had their left out types filled in from the set before
+        self.of_runs = Arc::default();
+    }
+
+    /// The definitions the program holds.
+    pub fn known_types(&self) -> &KnownTypes {
+        &self.known
+    }
+
     /// The look of the series track labelled `label`; none where the host gives none.
     pub fn series_look(&self, label: &str) -> Option<Arc<SeriesLook>> {
         self.series.as_ref().and_then(|looks| looks(label))
@@ -445,9 +464,13 @@ impl Decoders {
     /// caller for the tracks that name it. Every use of a generic type in it is instantiated
     /// (`ww_self::generics::prepare`), so a field of a generic type (`Fixed<Ratio, Milli, u16>`) decodes.
     pub fn decode_bundle(bytes: &[u8]) -> Result<ApiBundleOwned, DecodeError> {
-        let mut bundle = ww_self::snapshot::decode(bytes).map_err(|e| DecodeError::Bundle(e.into()))?;
-        ww_self::generics::prepare(&mut bundle).map_err(|e| DecodeError::Bundle(e.into()))?;
-        Ok(bundle)
+        Self::decode_with(bytes, &KnownTypes::default())
+    }
+
+    /// [Self::decode_bundle], the types the bundle leaves out taken from `known`.
+    fn decode_with(bytes: &[u8], known: &KnownTypes) -> Result<ApiBundleOwned, DecodeError> {
+        let bundle = ww_self::snapshot::decode(bytes).map_err(|e| DecodeError::Bundle(e.into()))?;
+        known_types::ready(bundle, known).map_err(|e| DecodeError::Bundle(e.into()))
     }
 
     /// The decoder of a track whose items are `items` (its [TrackDefOwned::items](ww_tape::TrackDefOwned::items)),
@@ -466,13 +489,13 @@ impl Decoders {
     /// [Self::for_track] of a track of a run whose definitions are `described`: its fields decode by the bundle the
     /// run carries, before any bundle given. A type registered per run needs [Self::for_run_track] ([Self::per_run]).
     pub fn for_described_track(&self, items: &ItemsOwned, described: &Described) -> TrackDecoder {
-        self.choose(items, &|hash| self.of_runs.get(described, hash), None)
+        self.choose(items, &|hash| self.of_runs.get(described, hash, &self.known), None)
     }
 
     /// [Self::for_described_track] of a track of `run`: a type registered per run ([Self::register_per_run]) decodes
     /// by the decoder its factory makes for `run`. Called once per run and track.
     pub fn for_run_track(&self, items: &ItemsOwned, run: RunAt<'_>) -> TrackDecoder {
-        self.choose(items, &|hash| self.of_runs.get(run.reader().events.described(), hash), Some(run))
+        self.choose(items, &|hash| self.of_runs.get(run.reader().events.described(), hash, &self.known), Some(run))
     }
 
     /// The decoder of a track whose items are `items`, of `run` where known, `of_run` giving its run's bundle.
@@ -503,16 +526,17 @@ impl Decoders {
     }
 
     /// The fields of type `t`: from the run's bundle or the bundle given with its hash, else from the one given of
-    /// its crate on the newest wire version that reads `t`'s.
+    /// its crate on the newest wire version that reads `t`'s, else as the program knows it.
     fn type_fields(&self, t: &TypeRefOwned, of_run: OfRun<'_>) -> Option<fields::Fields> {
         let found = self.exact(&t.bundle, of_run).and_then(|b| {
-            let idx = ww_self::inline::find_type(&b, &t.krate, &t.path)?;
+            let idx = find_stored(&b, &t.krate, &t.path)?;
             Some((b, idx, None))
         });
-        let (bundle, idx, stored_at) = found.or_else(|| {
+        let found = found.or_else(|| {
             let known = self.bundles.values().filter_map(|b| known_type(b, t).map(|(i, at)| (b, i, Some(at))));
             known.max_by_key(|(b, ..)| b.crate_wire(0)).map(|(b, i, at)| (Arc::clone(b), i, at))
-        })?;
+        });
+        let (bundle, idx, stored_at) = found.or_else(|| self.known.find_ready(t))?;
         let ty = TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
         Some(fields::Fields::new(bundle, ty, &t.path, stored_at))
     }

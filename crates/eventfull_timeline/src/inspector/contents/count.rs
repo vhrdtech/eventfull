@@ -7,7 +7,7 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_spread::{Job, Report, Target, Wake};
 use eventfull_store::Store;
 use eventfull_view::inspect::contents::{Figures, ProgressShown, Step, Subject};
-use eventfull_view::inspect::type_tree::no_resolve;
+use eventfull_view::known_types::KnownTypes;
 
 /// One track counted, from its start or to its end.
 #[derive(Debug)]
@@ -24,10 +24,12 @@ pub(crate) struct Count {
 }
 
 impl Count {
-    /// Starts to count `subject` of `track`; `wake` is called when there is more to show.
-    pub(super) fn start(store: &Arc<Store>, (run, track): (RunId, TrackId), subject: Subject, wake: Wake) -> Self {
+    /// Starts to count `subject` of `track`, a type the run only names as `known` has it; `wake` is called when there
+    /// is more to show.
+    pub(super) fn start(store: &Arc<Store>, (run, track): (RunId, TrackId), (subject, known): (Subject, &KnownTypes), wake: Wake) -> Self {
         let target = Target { run, track, what: subject.what().clone() };
-        let (job, step) = match Job::start(Arc::clone(store), target, no_resolve, wake) {
+        let known = known.clone();
+        let (job, step) = match Job::start(Arc::clone(store), target, move |version| known.resolve(version), wake) {
             Ok(job) => (Some(job), Step::Counting),
             Err(e) => (None, Step::Failed(e.to_string())),
         };

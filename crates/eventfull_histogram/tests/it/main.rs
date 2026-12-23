@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use eventfull_core::{RunId, TrackId};
+use eventfull_datagen::bundled::{Id, Msg};
 use eventfull_histogram::{BINS_MAX, Cause, Error, EventsProducer, FieldError, InputError, Producer, SettingsError, SettingsOwned};
-use eventfull_samples::bundled::{Id, Msg};
 use eventfull_samples::frames::{FRAMES, Frame, FramesInput, closed, frames_def, push};
 use eventfull_store::{CloseAs, GridValues, ReadMode, RunOptions, RunReader, Store, StoreOptions};
 use eventfull_time::{Tick, TickSpan};

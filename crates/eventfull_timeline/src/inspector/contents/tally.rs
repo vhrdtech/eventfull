@@ -7,7 +7,7 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_spread::Wake;
 use eventfull_store::Described;
 use eventfull_view::inspect::contents::Subject;
-use eventfull_view::inspect::type_tree::no_resolve;
+use eventfull_view::known_types::KnownTypes;
 
 use super::count::Count;
 use crate::inspector::parts;
@@ -66,8 +66,8 @@ impl Tally {
             }
             Reading::Ready(d) => d,
         };
-        let (track, of) = (cx.lane.track, Arc::clone(described));
-        self.subject.get(ctx, (cx.run, defined(described)), move || Ok(subject_of(&of, track)));
+        let (track, of, known) = (cx.lane.track, Arc::clone(described), cx.known.clone());
+        self.subject.get(ctx, (cx.run, defined(described)), move || Ok(subject_of(&of, track, &known)));
         let of_this_run = self.count.as_ref().is_some_and(|c| c.run() == cx.run);
         let subject = match self.subject.reading() {
             Reading::Failed(why) => return Err(Missing::Trouble(format!("The definition of the track could not be read: {why}"))),
@@ -77,7 +77,7 @@ impl Tally {
             Reading::Waiting | Reading::Ready(_) => return Err(Missing::Waiting("Reading the definition of the track.")),
         };
         let held = self.count.take_if(|c| c.run() == cx.run && c.subject() == subject);
-        let count = held.unwrap_or_else(|| Count::start(cx.store, (cx.run, track), subject.clone(), wake(ctx)));
+        let count = held.unwrap_or_else(|| Count::start(cx.store, (cx.run, track), (subject.clone(), cx.known), wake(ctx)));
         Ok(self.count.insert(count))
     }
 
@@ -108,10 +108,12 @@ pub(super) fn defined(described: &Described) -> [usize; 3] {
 }
 
 /// What to count of `track`; decodes the bundle of its type, so it runs off the UI's thread.
-pub(super) fn subject_of(described: &Described, track: TrackId) -> Counted {
+///
+/// A type the run only names is counted as `known` has it.
+pub(super) fn subject_of(described: &Described, track: TrackId, known: &KnownTypes) -> Counted {
     let def = described.track_by_id(track).ok_or("The run shown does not define this track.")?;
     let clock = described.clocks.get(&def.clock.0.0).ok_or("The run does not define the clock of this track.")?;
-    Subject::of(def, clock, &described.bundles, &no_resolve)
+    Subject::of(def, clock, &described.bundles, &|version| known.resolve(version))
 }
 
 /// Draws the window of `ctx` again.

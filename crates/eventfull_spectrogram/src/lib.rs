@@ -29,10 +29,12 @@ mod track;
 // bundle, so the file alone reads the settings back.
 ww_api::source_bundle!();
 
+pub use eventfull_follow::{carry_units, db_unit, hz_unit};
+
 pub use engine::{Engine, ExactEngine, RustFftEngine, Samples, Stepper, ThreadSource, Threads, ThreadsError, bins, engine_of};
 pub use producer::{PRODUCER, Producer, Progress};
 pub use settings::{EngineKind, FFT_MAX, Precision, Settings, SettingsError, TILES_ACROSS_DEFAULT, WindowKind};
-pub use track::{AXIS, FrequencyAxis, TRACK_KEY, db_unit, grid_def, hz_unit, level_of};
+pub use track::{AXIS, FrequencyAxis, TRACK_KEY, grid_def, level_of};
 
 /// Why a spectrogram is refused or stopped.
 #[derive(Debug)]

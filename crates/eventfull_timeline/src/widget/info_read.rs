@@ -13,7 +13,8 @@ use eventfull_view::events::EventLayer;
 use eventfull_view::inspect::overview::{MeanLength, Measured, Overview, OverviewInput, Picture, RunFigures, overview};
 use eventfull_view::inspect::section::Section;
 use eventfull_view::inspect::time::TimeFacts;
-use eventfull_view::inspect::type_tree::{SavedType, TypeTree, no_resolve};
+use eventfull_view::inspect::type_tree::{SavedType, TypeTree};
+use eventfull_view::known_types::KnownTypes;
 use eventfull_view::lineage::Lineage;
 use eventfull_view::{IdleMode, Spans};
 use ww_tape::{ItemsOwned, TrackDefOwned};
@@ -173,6 +174,7 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
     let figures = readers.figures(store, facts)?;
     let size = look.size;
+    let decoders = look.decoders.clone();
     let picture = Picture::of(def, clock, &figures, f64::from(size.0)).map(|p| {
         let body = lay_out(store, &mut readers, tracks, (facts, clock), (&p, edges, look));
         (p, body.unwrap_or_else(|e| LaneBody::Failed(Arc::new(e))))
@@ -190,7 +192,7 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
     }
     let unsaved = store.has_unsaved() && store.unsaved_tracks().contains_key(&facts.id);
     let status = readers.store_facts(store, tracks, facts, unsaved);
-    let tree = tree(def, |ty| SavedType::read(ty, &described.bundles).ok());
+    let tree = tree(def, &described, decoders.0.known_types());
     let names = |ids: Vec<TrackId>| -> Vec<String> { ids.into_iter().map(|t| name(tracks, t)).collect() };
     // after the reads above, which find the damage it counts
     let time = TimeFacts::read(store, (tracks, facts.lane())).ok();
@@ -284,12 +286,13 @@ fn grid_hole(facts: &TrackFacts, figures: &[RunFigures], damage: Damage) -> Opti
     })
 }
 
-/// The item type of `def` as a tree, `saved` finding its bundle; None for items without one.
-fn tree(def: &TrackDefOwned, saved: impl Fn(&ww_tape::TypeRefOwned) -> Option<SavedType>) -> Option<TypeTree> {
+/// The item type of `def` as a tree, from the run's definitions, else from `known`; None for items without one.
+fn tree(def: &TrackDefOwned, described: &eventfull_store::describe::Described, known: &KnownTypes) -> Option<TypeTree> {
     let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = &def.items else {
         return None;
     };
-    saved(ty)?.structure(&no_resolve).ok()
+    let saved = SavedType::read(ty, &described.bundles, known).ok()?;
+    saved.structure(&|version| known.resolve(version)).ok()
 }
 
 /// The name of `track`.

@@ -1,5 +1,6 @@
 //! What a track is in a few words, from its definition and its facts: for its lane's head and its overview.
 
+pub use eventfull_field::unit_symbol;
 use eventfull_store::TrackFacts;
 use eventfull_time::{Clock, Period};
 use ww_tape::{ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
@@ -45,7 +46,7 @@ pub fn item_type_name(def: &TrackDefOwned) -> String {
         ItemsOwned::ShrinkWrap(t) => type_name(t),
         ItemsOwned::RawBytes => "raw bytes".to_owned(),
         ItemsOwned::Numbers { element, unit } => match unit {
-            Some(u) => format!("{element} as {}", type_name(u)),
+            Some(u) => format!("{element} as {} {}", u.krate.crate_id, unit_symbol(u)),
             None => element.to_string(),
         },
         ItemsOwned::Foreign(f) => format!("foreign {f:?}"),

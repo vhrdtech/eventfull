@@ -1,5 +1,6 @@
 //! A track's inspector (TL-328): a window of its own per track, its rail, its keys and what it reads.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::accesskit::Role;
@@ -11,11 +12,14 @@ use eventfull_samples::store::SampleStore;
 use eventfull_store::{Aborted, Catalogue, CloseAs, LaneTrack, SeriesChain};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::widget::{Timeline, TimelineOptions};
+use eventfull_view::decode::Decoders;
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::section::Section;
+use eventfull_view::known_types::KnownTypes;
 use exact_units::Fixed;
 use shrink_wrap::SerializeShrinkWrapOwned as _;
-use ww_tape::{ItemsOwned, TrackDefOwned};
+use ww_tape::{ItemsOwned, TrackDefOwned, TypeRefOwned};
+use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::widget::{State, drag, harness_of, harness_sized, harness_themed, settle, state_of, until};
 
@@ -230,7 +234,7 @@ fn a_number_of_the_record_leads_to_its_entry_and_back() {
     assert!(!has(&h, "Back to"), "nothing stands before the first entry");
 }
 
-/// Shows track `label` from one more run on top, its `k`th, with one item of the type `path`.
+/// Shows track `label` from one more run on top, its `k`th, with one item of `eventfull_core`'s type `path`.
 fn on_top(sample: &SampleStore, (label, k): (&str, u32), (path, item): (&str, &[u8])) -> TrackId {
     let (mut w, d) = sample.begin_states(label, k).expect("a run");
     let d = TrackDefOwned {
@@ -286,6 +290,82 @@ fn a_run_with_another_type_replaces_the_page() {
     assert!(!has(&h, OF_A_KEY), "the type before is gone");
     click(&mut h, "ww_self");
     assert!(has(&h, "Struct Burst") && !has(&h, "Struct Key"));
+}
+
+static SNAPSHOTS: ww_snapshots::Set = ww_api::snapshot_set!();
+
+/// A series of eight levels in `unit`, which its run names and does not define.
+fn levels(sample: &SampleStore, unit: TypeRefOwned) -> TrackId {
+    let (mut w, d) = sample.begin_states("level", 0).expect("a run");
+    let d = TrackDefOwned {
+        items: ItemsOwned::Numbers {
+            element: ww_tape::ElementDesc::of(ww_tape::Element::I16),
+            unit: Some(unit),
+        },
+        repeat: ww_tape::TrackRepeat::Stream,
+        kind: ww_tape::TrackKindOwned::Series(ww_tape::GridDefOwned {
+            channels: shrink_wrap::UNib32(1),
+            period: ww_tape::Ratio64::int(1_000).expect("positive"),
+            scale: exact_units::Magnitude::ONE,
+            summaries: None,
+            media: None,
+            axes: Vec::new(),
+        }),
+        ..d
+    };
+    let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Shared).expect("a series");
+    s.push_samples(&[-3_i16; 8]).expect("samples");
+    drop(s);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("a close");
+    let track = eventfull_store::describe::track_def_id(&d);
+    sample.store.put(run, &[track], None, Aborted::Refuse).expect("a put");
+    track
+}
+
+/// The page of a track whose run only names decibels of exact_units `version`, in a program called Bench that knows
+/// the crate; opened once `ready` stands in it.
+fn named_only(version: (u32, u32, u32), ready: &str) -> Harness<'static, State> {
+    let sample = SampleStore::short(1).expect("samples");
+    let ty = TypeRefOwned {
+        bundle: b"no such!".to_vec(),
+        krate: FullVersionOwned::new("exact_units".into(), VersionOwned::new(version.0, version.1, version.2)),
+        path: "units::Decibel".into(),
+        wire: None,
+    };
+    let track = levels(&sample, ty);
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    let mut decoders = Decoders::default();
+    decoders.set_known_types(KnownTypes::new("Bench", &SNAPSHOTS));
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(Arc::new(decoders));
+    inspect(&mut h, track, Section::Type);
+    click(&mut h, "ww_self");
+    until_label(&mut h, ready);
+    h
+}
+
+/// A type the file only names shows as the program knows it, and the page says so (TL-358).
+#[test]
+fn a_type_the_file_only_names_is_shown_from_the_program() {
+    let known = "Known to Bench, not in this file.";
+    let h = named_only((0, 2, 0), known);
+    assert!(has(&h, "Struct units::Decibel"));
+}
+
+/// A version the program does not know is said, with the one it knows (TL-358).
+#[test]
+fn a_version_the_program_does_not_know_is_said() {
+    let h = named_only((9, 1, 0), "It names exact_units 9.1.0; Bench knows exact_units 0.2.0");
+    assert!(!has(&h, "Known to Bench"));
+}
+
+/// The definition a file holds is said to be from it (TL-358).
+#[test]
+fn a_definition_in_the_file_is_said_to_be_from_it() {
+    let (mut h, _) = type_page(SampleStore::with_bursts(5).expect("sample store"), OF_A_BURST);
+    click(&mut h, "ww_self");
+    assert!(has(&h, "From this file."));
 }
 
 /// The same for items that name no type: the page of the run before goes with its run.

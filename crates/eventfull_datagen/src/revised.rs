@@ -85,7 +85,11 @@ pub fn bundle(wire: Option<WireVersion>) -> Vec<u8> {
 }
 
 /// The bundle of [bundled](crate::bundled) after `edit`, encoded.
-pub(crate) fn encoded(edit: impl FnOnce(&mut ApiBundleOwned)) -> Vec<u8> {
+///
+/// # Panics
+///
+/// If the bundle, as `edit` leaves it, does not encode.
+pub fn encoded(edit: impl FnOnce(&mut ApiBundleOwned)) -> Vec<u8> {
     let mut bundle = ww_self::snapshot::decode(&crate::bundled::bundle()).expect("the samples' bundle decodes");
     edit(&mut bundle);
     ww_self::snapshot::encode(&bundle).expect("a bundle encodes")

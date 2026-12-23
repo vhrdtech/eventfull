@@ -352,6 +352,17 @@ pub(crate) struct Extras {
     pub(crate) kinds: bool,
 }
 
+impl Extras {
+    /// The options of the run, with the definitions of a spectrogram's units where it has one.
+    fn run_options(&self) -> eventfull_store::RunOptions {
+        let mut options = eventfull_store::RunOptions::deterministic();
+        if self.spectrogram || self.noted_grid {
+            eventfull_spectrogram::carry_units(&mut options);
+        }
+        options
+    }
+}
+
 /// What the producer of `frames` and `phase` says of them on `w` beside their items, as `extras` asks: their colour
 /// hints, where the frames come from.
 fn producer_says(w: &StoreWriter, extras: &Extras, frames: &TrackDefOwned, phase: &TrackDefOwned) -> Result<(), SampleError> {
@@ -653,7 +664,7 @@ impl SampleStore {
         };
         let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), StoreOptions::deterministic())?;
         let clock = ns_clock()?;
-        let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
+        let mut w = store.begin_run(&record(), extras.run_options())?;
         let number = w.add_clock(&clock)?;
         let frames = numbered(def("can0.frames", number), 1);
         let mut errors = numbered(def("can0.errors", number), 2);

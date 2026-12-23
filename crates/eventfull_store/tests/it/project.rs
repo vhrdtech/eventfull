@@ -206,6 +206,44 @@ fn late_items_go_to_a_backfill_run_in_the_same_project() {
     project.close().expect("closed");
 }
 
+/// A device found while a run is written brings its API: the run's readers have it at once, its file and the file of
+/// its late items hold it (CORE-221).
+#[test]
+fn a_bundle_added_to_an_open_run_is_read_from_it_and_from_its_file() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
+    let options = RunOptions { lineage: None, live_log: None, ..RunOptions::deterministic() };
+    let mut w = RunWriter::begin_in(&project, &run_record(1), options).expect("begun");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    let (hash, bytes) = (vec![7; 32], eventfull_core::SNAPSHOT_BUNDLE);
+    w.add_bundle(&hash, bytes).expect("added");
+    w.add_bundle(&hash, bytes).expect("held already");
+    assert!(
+        w.live().described().expect("read live").bundles.contains_key(&hash),
+        "read while the run is written"
+    );
+
+    let mut def = crate::common::track(3, 1, "rx", "r", ww_tape::EventsDef::INSTANTS);
+    let ww_tape::ItemsOwned::WireWeaver { bundle, .. } = &mut def.items else {
+        unreachable!("track() gives wire_weaver items")
+    };
+    bundle.clone_from(&hash);
+    let options = eventfull_store::EventsOptions { window: Some(0), ..Default::default() };
+    let mut h = w.add_events_track_with(&def, options).expect("track");
+    for t in [10, 20, 5] {
+        h.push(Tick(t), Tick(t), 0, &[1]).expect("push");
+    }
+    drop(h);
+    let run = w.id();
+    let backfill = w.close(CloseAs::Closed).expect("closed").backfill.expect("a late item made a backfill run");
+    drop(w);
+    project.close().expect("project closed");
+    for id in [run, backfill.id] {
+        assert_eq!(read(&path, id).described().bundles.get(&hash).map(|held| &**held), Some(bytes));
+    }
+}
+
 #[test]
 fn a_project_runs_slow_items_are_in_the_file_before_their_chunk() {
     use std::sync::Arc;

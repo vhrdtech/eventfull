@@ -36,6 +36,7 @@ mod inspect_overview;
 mod inspect_time;
 mod intents;
 mod jump;
+mod known_types;
 mod lanes;
 mod layout;
 mod link_maps;

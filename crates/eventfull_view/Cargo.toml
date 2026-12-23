@@ -40,6 +40,9 @@ ww_self = { workspace = true }
 ww_quantity = { workspace = true }
 # the numbers of a type's definition, which ww_self names and does not export (TL-328)
 ww_numeric = { workspace = true }
+# the definitions a program embeds, for the types a file only names (TL-358)
+ww_snapshots = { workspace = true }
+anyhow = { workspace = true }
 
 [dev-dependencies]
 # the test binary's allocator, counting allocations per thread

@@ -14,6 +14,12 @@ publish = false
 # Ticks and FloatSecs in the generators' arguments
 eventfull_time = { workspace = true }
 libm = { workspace = true }
+# the type of `bundled` and `revised`, its reference and its API bundle
+shrink_wrap = { workspace = true }
+ww_numeric = { workspace = true }
+ww_self = { workspace = true }
+ww_tape = { workspace = true }
+ww_version = { workspace = true }
 
 [lints]
 workspace = true

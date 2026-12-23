@@ -188,6 +188,7 @@ impl Window {
             info: self.info.reading(),
             hue: (shown.hue)(self.lane),
             notes: shown.notes,
+            known: shown.from.decoders.0.known_types(),
             described: self.described.reading(),
             tally: &self.tally,
         };

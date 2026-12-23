@@ -44,7 +44,7 @@ impl Track {
         let tree = match &def.items {
             ItemsOwned::ShrinkWrap(t) | ItemsOwned::WireWeaver { item: Some(t), .. } => {
                 // the CAN samples name a type no bundle defines
-                let saved = SavedType::read(t, &described.bundles).ok();
+                let saved = SavedType::read(t, &described.bundles, &eventfull_view::known_types::KnownTypes::default()).ok();
                 saved.map(|s| s.structure(&ww_self::signature::no_resolve).expect("a tree"))
             }
             _ => None,

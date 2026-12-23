@@ -1,6 +1,6 @@
 //! Whole tracks of each kind equal a naive count.
 
-use eventfull_samples::bundled::{Id, Msg};
+use eventfull_datagen::bundled::{Id, Msg};
 use eventfull_samples::frames::{self, Frame};
 use eventfull_spread::{Error, Lanes, SPREADS_MAX, What};
 use eventfull_store::CloseAs;

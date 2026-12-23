@@ -1,5 +1,6 @@
 //! A series: each channel along time, how its samples spread, and the largest of them close up.
 
+use eventfull_field::unit_symbol;
 use eventfull_spread::{Samples, Spread, Stat};
 use exact_units::Ratio64;
 use ww_tape::{ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
@@ -56,9 +57,9 @@ impl Values {
     }
 }
 
-/// The symbol of an `exact_units` unit by its path: "Hz"; empty without one.
+/// The symbol of an `exact_units` unit: "Hz"; empty without one.
 pub(super) fn unit_name(unit: Option<&TypeRefOwned>) -> String {
-    unit.map_or_else(String::new, |u| u.path.rsplit("::").next().unwrap_or_default().to_owned())
+    unit.map_or_else(String::new, unit_symbol)
 }
 
 /// A series' figures.

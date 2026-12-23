@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eventfull_core::EventsDef;
+use eventfull_datagen::bundled::{HASH, Id, Msg, bundle, type_ref};
 use eventfull_field::{Field, FieldError, FilterOwned, NumberAt, Reading, numbers_of};
-use eventfull_samples::bundled::{HASH, Id, Msg, bundle, type_ref};
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
 use ww_self::signature::no_resolve;

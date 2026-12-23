@@ -1,5 +1,6 @@
 //! Seeded synthetic event workloads for tests, UI demos and benches; sampled signals in [series], power spectra in
-//! [spectrum], video frames in [video], a robot's pose driving a figure-eight in [pose].
+//! [spectrum], video frames in [video], a robot's pose driving a figure-eight in [pose]. A type and its API bundle in
+//! [bundled], a later revision of it in [revised].
 //!
 //! Each generator returns a [Workload]: non-decreasing start ticks and, for spans, end ticks. The same arguments
 //! always give the same ticks. Ticks are on a 1 ns clock unless a generator says otherwise.
@@ -14,8 +15,10 @@ use core::time::Duration;
 
 use eventfull_time::Ticks;
 
+pub mod bundled;
 pub mod can;
 pub mod pose;
+pub mod revised;
 pub mod series;
 pub mod spectrum;
 pub mod video;

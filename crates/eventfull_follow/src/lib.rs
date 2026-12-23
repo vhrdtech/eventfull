@@ -1,11 +1,14 @@
 //! What the producers over a series track share: the input's facts ([SeriesInput]), its sealed samples followed at
 //! full scale ([Follower] into a [Sink]) and the record of the result's run ([record]). A producer over an events track
 //! takes its input's facts ([EventsInput]) and the record too, and a host runs each through [EventsProducer].
+//! A run carries the definition of every type its tracks name: [carry] passes on an input's, [carry_units] gives those
+//! of the units a producer names itself.
 //!
 //! A producer reads only sealed chunks, through the reader its caller refreshes, at its own pace: a recording never
 //! waits on it. Live, it lags by what [Progress::lag] says; after the recording it reads on to the end. Each stretch of
 //! the input (a time grid, contiguous samples) restarts the sink, and so do samples lost inside a stretch.
 
+mod definitions;
 mod follower;
 mod grid;
 mod input;
@@ -13,6 +16,7 @@ mod producer;
 mod record;
 mod values;
 
+pub use definitions::{Units, carry, carry_units, db_unit, hz_unit, named_types, undefined_types};
 pub use follower::{Follower, Progress, Sink, within};
 pub use grid::leaf_shift;
 pub use input::{EventsInput, InputError, SeriesInput};

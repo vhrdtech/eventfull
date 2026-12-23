@@ -1,7 +1,7 @@
 //! Fields of a type named by a hash no bundle given has, read by a definition given of its crate.
 
+use eventfull_datagen::{bundled, revised};
 use eventfull_field::known_type;
-use eventfull_samples::{bundled, revised};
 use shrink_wrap::prelude::*;
 use ww_self::{FieldsOwned, FieldsValueOwned, TypeLocationOwned, TypeOwned, ValueOwned};
 use ww_tape::{ItemsOwned, TypeRefOwned, WireVersion};
