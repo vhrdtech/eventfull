@@ -292,12 +292,14 @@ impl SeriesLane {
     /// The card's part for a lane it shares with other tracks, this one's called `name`.
     pub fn card_part(&self, name: &str, across: f64) -> Option<LanePart> {
         let p = self.pointed.as_ref()?;
-        let gap = p.lines.iter().flatten().map(|a| (a - across).abs()).fold(f64::INFINITY, f64::min);
+        let gaps = p.lines.iter().enumerate().filter_map(|(i, l)| Some((i, (l.as_ref()? - across).abs())));
+        let nearest = gaps.min_by(|a, b| a.1.total_cmp(&b.1));
+        let row = |(i, r): (usize, &LaneRow)| LaneRow { pointed: nearest.is_some_and(|(n, _)| n == i), ..r.clone() };
         Some(LanePart {
             name: name.to_owned(),
             card: self.card(across)?,
-            rows: p.rows.clone(),
-            gap,
+            rows: p.rows.iter().enumerate().map(row).collect(),
+            gap: nearest.map_or(f64::INFINITY, |(_, gap)| gap),
         })
     }
 

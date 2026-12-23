@@ -20,7 +20,7 @@ use eventfull_view::colour::LaneColour;
 use eventfull_view::group_digits;
 use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
-use crate::widget::{State, assert_card_shows, harness_of, harness_sized, settle, state_of, until};
+use crate::widget::{State, assert_card_shows, harness_of, harness_sized, overlay_harness, settle, state_of, until};
 
 /// The harness's step, in seconds: its frames run on this clock, not the wall's.
 const STEP_S: f64 = 1.0 / 60.0;
@@ -779,6 +779,32 @@ fn a_damaged_chunk_is_a_hole_and_the_lane_goes_on() {
     open_at(&mut h, at);
     assert!(h.query_by_label("Damaged").is_some(), "the hole's title");
     assert_eq!(h.query_all_by_label_contains("of its data do not read.").count(), 1, "why");
+}
+
+/// The card of tracks drawn together keeps their rows in the lanes' own order wherever the pointer is; only the mark
+/// goes to the nearest (TL-350).
+#[test]
+fn a_shared_card_s_rows_keep_their_order() {
+    let mut h = overlay_harness(13, |s| (s.tracks[2], s.more.clone()));
+    let host = h.state().sample.tracks[2];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let names: Vec<String> = std::iter::once(host)
+        .chain(h.state().sample.more.iter().copied())
+        .map(|k| t.tracks().get(LaneTrack::of(k)).expect("listed").display.clone())
+        .collect();
+    let (lane, x) = (t.lane_rect(host).expect("on screen"), in_lane(&h, host, 0.4).x);
+    let mut rows_at = |share: f32| {
+        // off the lanes the card goes down
+        h.hover_at(pos2(1.0, 1.0));
+        until(&mut h, "the card down", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_none());
+        open_at(&mut h, pos2(x, lane.min.y + lane.height() * share));
+        size_at(&mut h, pos2(x, lane.min.y + lane.height() * share));
+        crate::texts_at(&h, popup(&h).expect("the card up"))
+    };
+    let (top, bottom) = (rows_at(0.08), rows_at(0.92));
+    assert_eq!(top, bottom, "the same rows in the same order");
+    let shown: Vec<&String> = top.iter().filter(|t| names.contains(t)).collect();
+    assert_eq!(shown, names.iter().collect::<Vec<_>>(), "in the order the lanes are drawn");
 }
 
 /// T25: the card a host gives for a lane's values shows in place of the lane's own, and only over that lane.
