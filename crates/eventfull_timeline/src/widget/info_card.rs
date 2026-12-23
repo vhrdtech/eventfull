@@ -18,7 +18,7 @@ use ve_theme::shows_focus;
 
 use super::head::shape_icon;
 use super::heads::LaneNote;
-use super::info_read::{PICTURE_PX, TrackInfo};
+use super::info_read::TrackInfo;
 use super::list::LaneBody;
 use crate::card::Card;
 use crate::frame::{Frame, PixelGrid};
@@ -83,7 +83,7 @@ pub(crate) fn show(ui: &mut Ui, theme: &Theme, of: &Of<'_>, info: &TrackInfo, no
     ui.add_space(GAP_PX);
     let mut to = None;
     if let Some((picture, body)) = &info.picture
-        && picture_ui(ui, theme, of, (picture, body)).clicked()
+        && picture_ui(ui, theme, of, (picture, body, info.size)).clicked()
     {
         to = Some(PICTURE_OPENS);
     }
@@ -134,19 +134,21 @@ fn layer(of: &Of<'_>) -> Layer {
     Layer { index: 1, count: 2, colour: of.hue, ..Layer::default() }
 }
 
-/// The track over all of its time, with the times under it.
-fn picture_ui(ui: &mut Ui, theme: &Theme, of: &Of<'_>, (picture, body): (&Picture, &LaneBody)) -> Response {
+/// The track over all of its time, laid out `wide` and `high`, with the times under it, over the width there is: while
+/// that changes, what is laid out is cut at its edge.
+fn picture_ui(ui: &mut Ui, theme: &Theme, of: &Of<'_>, (picture, body, (wide, high)): (&Picture, &LaneBody, (f32, f32))) -> Response {
     let c = &theme.colors;
-    let size = vec2(PICTURE_PX.0, PICTURE_PX.1 + TIMES_PX);
+    let size = vec2(ui.available_width(), high + TIMES_PX);
     let (all, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "The track over all of its time"));
-    let r = Rect::from_min_size(all.min, vec2(PICTURE_PX.0, PICTURE_PX.1));
-    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
+    let r = Rect::from_min_size(all.min, vec2(wide, high));
+    let around = ui.painter().with_clip_rect(ui.clip_rect().intersect(all.expand(theme.sizes.hairline_px)));
+    let painter = around.with_clip_rect(around.clip_rect().intersect(r));
     painter.rect_filled(r, 0.0, c.bg);
     lane(&painter, theme, of, r, body);
     let edge = if resp.hovered() || shows_focus(&resp) { c.ink3 } else { c.grid };
-    ui.painter().rect_stroke(r, 0.0, Stroke::new(theme.sizes.hairline_px, edge), StrokeKind::Outside);
+    around.rect_stroke(r, 0.0, Stroke::new(theme.sizes.hairline_px, edge), StrokeKind::Outside);
     let last = picture.ticks.len().saturating_sub(1);
     for (i, t) in picture.ticks.iter().enumerate() {
         let align = match i {
@@ -156,7 +158,7 @@ fn picture_ui(ui: &mut Ui, theme: &Theme, of: &Of<'_>, (picture, body): (&Pictur
             _ => Align2::CENTER_TOP,
         };
         let at = pos2(r.min.x + t.along as f32, r.max.y + 3.0);
-        ui.painter().text(at, align, &t.text, theme.tick_font(), c.ink3);
+        around.text(at, align, &t.text, theme.tick_font(), c.ink3);
     }
     resp
 }

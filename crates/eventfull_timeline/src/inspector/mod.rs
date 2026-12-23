@@ -116,7 +116,7 @@ impl Inspector {
             return Asked::default();
         }
         let mut asks = Vec::new();
-        let mut at = 0;
+        let mut at = 0_usize;
         self.windows.retain_mut(|w| {
             let Some(facts) = shown.tracks.get(w.lane) else { return false };
             let (keep, ask) = w.show(ctx, (shown, facts), at);

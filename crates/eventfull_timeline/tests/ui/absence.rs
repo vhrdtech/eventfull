@@ -7,7 +7,7 @@ use eventfull_time::{Tick, Ticks};
 use eventfull_view::Orientation;
 
 use crate::live_steady::{Said, head, said};
-use crate::widget::{State, harness_of, over_seconds, settle, state_of};
+use crate::widget::{State, harness_of, over_seconds, overlay_harness, settle, state_of};
 
 const MS: i64 = 1_000_000;
 /// Channels of the lane of bits: an I/O expander's port.
@@ -122,4 +122,48 @@ fn an_armed_track_without_events_says_no_events() {
     settle(&mut h, 8);
     assert!(!words(&h).contains(&"no events".to_owned()), "in the band: {:?}", words(&h));
     assert_eq!(texts(&h), ["not recording"]);
+}
+
+/// An events track that holds events says nothing in its head at a cursor between them: "no events" is for a track
+/// that holds none.
+#[test]
+fn a_cursor_beside_the_events_leaves_the_head_without_a_word() {
+    let sample = SampleStore::short(9).expect("sample store");
+    let mut live = sample.live_put_over("bus", (0, 1_500 * MS)).expect("a live run");
+    live.push(3).expect("events");
+    let track = live.track;
+    live.cover_to(Tick(1_500 * MS));
+    let mut state = over_seconds(state_of(sample), 2.0);
+    state.view.set_cursor(Some(Tick(1_400 * MS)));
+    let mut h = harness_of(state);
+    settle(&mut h, 8);
+    let words = |h: &Harness<'_, State>| head(h, track).into_iter().map(|s| s.text).collect::<Vec<_>>();
+    let beside = words(&h);
+    assert!(!beside.is_empty(), "the head is on screen");
+    assert!(!beside.contains(&"no events".to_owned()), "past the events: {beside:?}");
+    h.state_mut().view.set_cursor(Some(Tick(0)));
+    settle(&mut h, 8);
+    assert!(words(&h).iter().any(|w| w.contains("item")), "at the first event: {:?}", words(&h));
+}
+
+/// The names of a lane's event layers stay where they are while the cursor goes from an event to a stretch between two.
+#[test]
+fn the_chips_of_event_layers_hold_still_as_the_cursor_leaves_an_event() {
+    const STEPS: i64 = 40;
+    let mut h = overlay_harness(11, |s| (s.tracks[0], vec![s.tracks[1]]));
+    let track = h.state().sample.tracks[0];
+    let window = h.state().view.visible().expect("a window");
+    let (from, wide) = (window.start().0, window.end().0 - window.start().0);
+    let is_value = |text: &str| text.ends_with("item") || text.ends_with("items");
+    let (mut names, mut seen) = (None, [false; 2]);
+    for k in 1..STEPS {
+        h.state_mut().view.set_cursor(Some(Tick(from + wide / STEPS * k)));
+        settle(&mut h, 2);
+        let (values, others): (Vec<Said>, Vec<Said>) = head(&h, track).into_iter().partition(|s| is_value(&s.text));
+        seen[usize::from(values.is_empty())] = true;
+        let places: Vec<_> = others.into_iter().filter(|s| !s.text.is_empty()).map(|s| (s.text, s.at)).collect();
+        let first = names.get_or_insert_with(|| places.clone());
+        assert_eq!(*first, places, "step {k} of {STEPS}");
+    }
+    assert_eq!(seen, [true, true], "the cursor stood on an event and beside all of them");
 }

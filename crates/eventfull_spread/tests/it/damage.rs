@@ -92,7 +92,9 @@ fn a_damaged_chunk_of_events_is_unread_and_the_rest_counts() {
     assert_counts(&c.spreads()[0], &levels);
     assert_eq!(c.spreads()[0].unread(), undecoded + lost.len() as u64);
 
-    let Detail::Items(items) = c.detail() else { panic!("an events track") };
+    let Detail::Items(items) = c.detail() else {
+        panic!("an events track")
+    };
     assert_eq!(items.unread(), lost.len() as u64);
     // the items lost are no quiet time: the first one after them has none
     let quiet = (1..input.frames.len()).filter(|i| !lost.contains(i) && *i != lost.end).map(|i| {

@@ -46,6 +46,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Storage section: a track's file, chunks along time and compression; a click moves the cursor (TL-349).
 - `amount::sample_rate`, `group_digits`, `type_tree::no_resolve` and `heatmap::round_step` in `eventfull_view` are public (TL-345, TL-349).
 - `inspect::words::plain_words`: a doc comment without its marks; the inspector's Type and Made from show docs so (TL-344).
+- The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
+- The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
 
 ### Changed
 
@@ -83,6 +85,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run carries API bundles longer than 65,535 bytes; `eventfull_core`'s own may grow past that too (CORE-63).
 - **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
 - **Breaking:** `eventfull_view::sheet`, `card::sheet` and `Timeline::sheet` are gone; `Timeline::overview` takes their place (TL-328).
+- A lane's head says "no events" only for a track that holds none, not at a cursor between events (TL-337).
+- **Breaking:** `HeadChip` has a field `keeps_room`: the chips hold still where the cursor finds no event (TL-337).
+- **Breaking:** `Stale` has a variant `Grew`: the input took more items after the result ended (CORE-104).
+- **Breaking:** `StoreNote` has a variant `ReadUpTo`: how much of an input a result read (CORE-104).
+- **Breaking:** `RunOptions` and `RunSnapshot` have a field `kept_back`: a run being written stays off the timeline until put (CORE-111).
+- Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
+- The XY view's Phosphor, persistence and Fit are one segmented control; a switch that is on is not blue (TL-329).
+- `EventsProducer::track` replaces the producers' own `track`: a rate's and a histogram's is a `TrackId`, no `Option` (AX-33).
 
 ### Fixed
 
@@ -117,6 +127,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A live track's count makes a new report only once the last one was taken, not at every write (AX-37).
 - The Contents section's time axis holds the last sample, one start time has no rate, infinite samples are gaps (TL-348).
 - The Contents section redraws a new count's heat maps, finds tracks a live run adds, cuts wide numbers with hover (TL-348).
+- The Type section no longer calls a track of damaged items empty (TL-345).
+- A result is no longer stale because its input is still open or closed later with nothing more (CORE-104).
+- A result over a capture still being recorded no longer says its input is no longer shown (CORE-104).
+- A rate and a histogram add their track at begin, so results over them can follow at once (AX-23, AX-34).
 
 ## [0.130.0] - 2026-12-23
 

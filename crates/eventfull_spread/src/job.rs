@@ -111,7 +111,7 @@ impl Shared {
 
     /// Wait until the store changes or the job is cancelled; with a report `owed`, also until the last one is taken.
     fn wait(&self, owed: bool) {
-        let waiting = self.woken.wait_while(self.mailbox(), |m| !m.changed && !m.cancelled && !(owed && m.taken));
+        let waiting = self.woken.wait_while(self.mailbox(), |m| !(m.changed || m.cancelled || (owed && m.taken)));
         drop(waiting.unwrap_or_else(PoisonError::into_inner));
     }
 }

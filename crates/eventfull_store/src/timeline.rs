@@ -1016,6 +1016,26 @@ impl Timeline {
         Ok(at.clock.zip(at.extent()).map(|(clock, span)| ClockSpan { clock, span }))
     }
 
+    /// The items of `track` run `run` and its backfill runs hold for good: the sealed ones, of a state track its puts.
+    /// None when not all of them can be read.
+    pub(crate) fn kept_items(&self, run: RunId, track: TrackId) -> Result<Option<u64>, StoreError> {
+        let at = self.run_at(run, track)?;
+        match at.state {
+            TrackState::Missing(Missing::NoTrack) => return Ok(Some(0)),
+            TrackState::Missing(_) | TrackState::Partial { .. } => return Ok(None),
+            _ => {}
+        }
+        // a series or grid is read from the run's chain, and has no backfill run
+        if at.sources.is_empty() {
+            return self.run_index(run)?.sealed_items(track).map(Some);
+        }
+        let mut items = 0u64;
+        for s in &at.sources {
+            items = items.saturating_add(s.kept_items()?);
+        }
+        Ok(Some(items))
+    }
+
     /// Run `run` as a layer of `track` reads it, with its backfill runs.
     pub(crate) fn run_at(&self, run: RunId, track: TrackId) -> Result<RunAt, StoreError> {
         if !self.inner.holds(run) || self.inner.run_state(run).is_some_and(|r| r.hidden || r.removed) {

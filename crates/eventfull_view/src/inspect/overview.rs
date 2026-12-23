@@ -35,12 +35,12 @@ pub const UNKNOWN: &str = "–";
 pub const MEAN_ITEMS_MAX: u64 = 1 << 16;
 /// The items one [MeanLength::step] reads at most.
 pub const MEAN_STEP_ITEMS: u64 = 1 << 12;
-/// The most ticks of a [Picture]'s axis between its ends.
-pub const PICTURE_TICKS_MAX: usize = 4;
+/// The least room a tick of a [Picture]'s axis between its ends takes, in points: a wider picture has a finer axis.
+pub const PICTURE_TICK_PX: f64 = 90.0;
 /// The significant digits of a number.
 const NUMBER_DIGITS: u8 = 3;
-/// How near its end a [Picture]'s axis has no tick, as a share of its length: the end's own text stands there.
-const END_CLEAR: f64 = 0.15;
+/// How near its end a [Picture]'s axis has no tick, in points: the end's own text stands there.
+const END_CLEAR_PX: f64 = 64.0;
 
 /// What one run holds of a track, as its lane reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -733,8 +733,11 @@ impl Picture {
 /// The times under a picture of a track as long as `length`.
 fn times_under(length: FloatSecs, len_px: f64) -> Vec<PictureTick> {
     let mut out = vec![PictureTick { along: 0.0, text: "0 s".to_owned() }];
-    let (secs, step) = (length.get(), round_step(length).get());
-    let inner = (1..=PICTURE_TICKS_MAX).map(|k| k as f64 * step).take_while(|t| *t <= secs * (1.0 - END_CLEAR));
+    let most = (len_px / PICTURE_TICK_PX).floor().max(1.0);
+    let (secs, step) = (length.get(), round_step(length, most).get());
+    let inner = (1..=most as usize)
+        .map(|k| k as f64 * step)
+        .take_while(|t| *t <= secs * (1.0 - END_CLEAR_PX / len_px));
     out.extend(inner.map(|t| PictureTick {
         along: t / secs * len_px,
         text: duration(FloatSecs::of(t)).to_string(),
@@ -743,13 +746,13 @@ fn times_under(length: FloatSecs, len_px: f64) -> Vec<PictureTick> {
     out
 }
 
-/// The smallest round step that gives at most [PICTURE_TICKS_MAX] ticks within `length`.
-fn round_step(length: FloatSecs) -> FloatSecs {
+/// The smallest round step that gives at most `most` ticks within `length`.
+fn round_step(length: FloatSecs, most: f64) -> FloatSecs {
     /// Round steps from a minute to a day, in seconds.
     const CLOCK_STEPS: [f64; 13] = [
         60.0, 120.0, 300.0, 600.0, 900.0, 1_800.0, 3_600.0, 7_200.0, 10_800.0, 21_600.0, 43_200.0, 86_400.0, 172_800.0,
     ];
-    let least = length.get() / (PICTURE_TICKS_MAX as f64 + 1.0);
+    let least = length.get() / (most + 1.0);
     if least > 30.0
         && let Some(s) = CLOCK_STEPS.into_iter().find(|s| *s > least)
     {

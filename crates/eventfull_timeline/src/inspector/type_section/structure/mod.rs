@@ -6,21 +6,25 @@ use std::collections::BTreeSet;
 use egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use eventfull_view::amount;
 use eventfull_view::group_digits;
+use eventfull_view::inspect::contents::{EventsFigure, Figure, ProgressShown, Step};
 use eventfull_view::inspect::type_tree::{
-    FoundIn, PartRole, Place, Shape, Size, TREE_DEPTH_MAX, TREE_NODES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
+    FoundIn, PartRole, Place, Shape, Size, TREE_DEPTH_MAX, TREE_NODES_MAX, TREE_TEXT_BYTES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
 };
 use eventfull_view::inspect::words::plain_words;
 use ww_tape::{Ends, TrackDefOwned, TrackKindOwned};
 
 use super::DASH;
 use crate::cut::{self, Cut};
+use crate::inspector::contents::{self, Count, CountAsk, Ink, Missing, values_ui};
 use crate::inspector::parts::{self, Cell, Look, Row, RowRole, Table, TableClick};
 use crate::theme::{FAMILY_MONO, Theme};
 
 /// The most points a byte of the strip is wide.
 const BYTE_MAX_PX: f32 = 42.0;
-/// The least points between two byte numbers of the strip.
+/// The least points from one byte number of the strip to the next.
 const NUMBER_GAP_PX: f32 = 18.0;
+/// The least points between the end of a byte number and the next one.
+const NUMBER_SPACE_PX: f32 = 4.0;
 /// The room of the byte numbers.
 const NUMBERS_PX: f32 = 16.0;
 /// The height of the fields in the strip.
@@ -29,11 +33,29 @@ const FIELDS_PX: f32 = 26.0;
 const NAME_MIN_PX: f32 = 12.0;
 /// How much of the track's colour fills a field of the strip.
 const FILL: f32 = 0.16;
+/// A field's values in this track, across and down.
+const VALUES_PX: egui::Vec2 = vec2(150.0, 24.0);
 /// Bits in a byte.
 const BYTE_BITS: u64 = 8;
 
 /// Where a row stands in the tree: the place among its siblings, level by level.
 type Path = Vec<u32>;
+
+/// Which part of the type a row is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct At {
+    path: Path,
+    /// The path its values are counted by, the names of fields and variants joined by dots; None under a list, whose
+    /// elements are not counted.
+    counted: Option<String>,
+}
+
+/// The fields shown, and which part each row of them is.
+#[derive(Debug)]
+struct Fields {
+    table: Table,
+    at: Vec<At>,
+}
 
 /// The page over one type.
 #[derive(Debug)]
@@ -41,8 +63,8 @@ pub(super) struct StructurePage {
     tree: TypeTree,
     /// The rows that show what is in them.
     open: BTreeSet<Path>,
-    /// The fields shown, and where each row of it stands; None once a row opened or closed.
-    fields: Option<(Table, Vec<Path>)>,
+    /// None once a row opened or closed.
+    fields: Option<Fields>,
     around: Table,
     /// What the track keeps apart from an item's fields, in words.
     apart: &'static str,
@@ -63,8 +85,12 @@ impl StructurePage {
         }
     }
 
-    /// Draws the page; `ink` is the track's colour.
-    pub(super) fn ui(&mut self, ui: &mut Ui, theme: &Theme, ink: Color32) {
+    /// Draws the page with the values `counted` of each field, and answers what was clicked of the count.
+    pub(super) fn ui(&mut self, ui: &mut Ui, ink: Ink<'_>, mut counted: Result<&mut Count, Missing>) -> Option<CountAsk> {
+        let theme = ink.theme;
+        if let Ok(count) = &mut counted {
+            contents::take(ui, theme, count);
+        }
         let root = &self.tree.root;
         let owner = root.owner.as_ref().map_or_else(String::new, |o| match &o.wire {
             Some(wire) => format!("{}, wire {wire}", o.krate.crate_id),
@@ -75,15 +101,26 @@ impl StructurePage {
             ui.label(egui::RichText::new(paragraph(&root.docs)).font(theme.ui_font()).color(theme.colors.ink2));
             ui.add_space(theme.sizes.text_ui_px);
         }
-        let (table, paths) = self.fields.get_or_insert_with(|| {
-            let (rows, paths) = rows_of(root, &self.open);
-            (Table::new(["field", "type", "unit", "what it is"], Some(3), rows), paths)
+        let Fields { table, at } = self.fields.get_or_insert_with(|| {
+            let (rows, at) = rows_of(root, &self.open);
+            let titles = ["field", "type", "unit", "what it is", "in this track"];
+            Fields {
+                table: Table::new(titles, Some(3), rows).with_drawn(VALUES_PX),
+                at,
+            }
         });
         if table.rows().is_empty() {
             parts::quiet(ui, theme, "The type has no fields: an item is only its time.");
         }
-        if let Some(TableClick::Row(i)) = table.show(ui, theme, "type-fields")
-            && let Some(path) = paths.get(i)
+        let values = counted.as_ref().ok().and_then(|count| values_in(count));
+        let click = table.show_with(ui, theme, "type-fields", |ui, i, cell| {
+            let path = at.get(i).and_then(|at| at.counted.as_deref());
+            if let Some(row) = values.zip(path).and_then(|(values, path)| values.field(path)) {
+                values_ui(ui, ink, cell, row);
+            }
+        });
+        if let Some(TableClick::Row(i)) = click
+            && let Some(At { path, .. }) = at.get(i)
         {
             if !self.open.remove(path) {
                 self.open.insert(path.clone());
@@ -91,19 +128,72 @@ impl StructurePage {
             self.fields = None;
             ui.ctx().request_repaint();
         }
+        let asked = count_ui(ui, theme, &counted);
         parts::heading(ui, theme, "One item in the file", &item_text(self.tree.item, self.apart));
-        strip_ui(ui, theme, (&self.tree, ink));
+        strip_ui(ui, theme, (&self.tree, ink.colour));
         parts::heading(ui, theme, "Around the type", "");
         self.around.show(ui, theme, "type-around");
         if self.tree.cut {
-            let line = format!(
-                "The type is larger than this page: it shows {} parts, {TREE_DEPTH_MAX} deep, and leaves the others out.",
-                group_digits(TREE_NODES_MAX.into())
-            );
-            parts::quiet(ui, theme, &line);
+            parts::quiet(ui, theme, &cut_text());
         } else if !self.has_since {
             parts::quiet(ui, theme, "No field says since which version it exists: all came with the type.");
         }
+        asked
+    }
+}
+
+/// That the page leaves parts of its type out, by which limits: any one of them may have cut it.
+fn cut_text() -> String {
+    format!(
+        "The type is larger than this page, which shows at most {} parts, {TREE_DEPTH_MAX} deep, with {} bytes of text.",
+        group_digits(TREE_NODES_MAX.into()),
+        group_digits(TREE_TEXT_BYTES_MAX as u64)
+    )
+}
+
+/// The fields' values as far as `count` has them.
+fn values_in(count: &Count) -> Option<&EventsFigure> {
+    match &count.figures().figure {
+        Some(Figure::Events(values)) => Some(values),
+        _ => None,
+    }
+}
+
+/// How far the count of the values is, and what they lack. Answers what was clicked.
+fn count_ui(ui: &mut Ui, theme: &Theme, counted: &Result<&mut Count, Missing>) -> Option<CountAsk> {
+    let count = match counted {
+        Ok(count) => count,
+        // the column fills once it is read
+        Err(Missing::Waiting(_)) => return None,
+        Err(missing) => {
+            missing.show(ui, theme);
+            return None;
+        }
+    };
+    let asked = contents::progress(ui, theme, count);
+    let figures = count.figures();
+    let empty = if figures.figure.is_none() {
+        nothing(&figures.progress)
+    } else {
+        None
+    };
+    let says: Vec<&str> = figures.quiet.iter().map(String::as_str).chain(empty).collect();
+    if !says.is_empty() {
+        parts::quiet(ui, theme, &says.join(" "));
+    }
+    asked
+}
+
+/// What is said of the values of a count that found none.
+fn nothing(progress: &ProgressShown) -> Option<&'static str> {
+    if !progress.text.is_empty() {
+        // it holds items: what became of them is said beside this
+        return None;
+    }
+    match progress.step {
+        Step::Done => Some("The track is empty: no field has a value in it."),
+        Step::Following => Some("Nothing is written yet; the values come with the first items."),
+        Step::Counting | Step::Cancelled | Step::Failed(_) => None,
     }
 }
 
@@ -214,6 +304,24 @@ impl<'t> Part<'t> {
         }
     }
 
+    /// The path its values are counted by, in the part whose values are counted by `outer`; `in_variant`: that part is a
+    /// variant. The one unnamed field of a variant and the value of an option go by the path of what they are in.
+    fn counted(self, outer: Option<&str>, in_variant: bool) -> Option<String> {
+        let outer = outer?;
+        let name = match self {
+            Self::Field(f) if in_variant && f.name == "0" => return Some(outer.to_owned()),
+            Self::Held(PartRole::Some, _) => return Some(outer.to_owned()),
+            Self::Held(..) => return None,
+            Self::Field(f) => &f.name,
+            Self::Variant(v) => &v.name,
+        };
+        Some(if outer.is_empty() {
+            name.clone()
+        } else {
+            format!("{outer}.{name}")
+        })
+    }
+
     fn since(self) -> Option<String> {
         match self {
             Self::Field(f) => f.since.as_ref(),
@@ -254,12 +362,7 @@ impl<'t> Part<'t> {
                 added.push("The items of this file may lack it.".to_owned());
             }
         }
-        added.extend(match ty.map(|ty| &ty.shape) {
-            Some(Shape::Recursive) => Some("The type it lies in: its parts are shown there.".to_owned()),
-            Some(Shape::NameOnly) => Some("The file keeps its name alone, not its parts.".to_owned()),
-            Some(Shape::Cut) => Some("Its parts are left out here.".to_owned()),
-            _ => None,
-        });
+        added.extend(ty.and_then(why_closed).map(ToOwned::to_owned));
         let docs = paragraph(docs);
         let added = added.join(" ");
         let joint = if docs.is_empty() || added.is_empty() { "" } else { " " };
@@ -273,6 +376,18 @@ fn says_more(ty: &TypeNode) -> bool {
         Shape::Struct { .. } | Shape::Enum { .. } => true,
         Shape::Holds(parts) => parts.iter().any(|(_, ty)| says_more(ty)),
         Shape::Plain | Shape::Quantity { .. } | Shape::Recursive | Shape::NameOnly | Shape::Cut => false,
+    }
+}
+
+/// Why a row of `ty` opens to nothing where its name does not say it all: the type itself, or one it holds, has no parts
+/// here.
+fn why_closed(ty: &TypeNode) -> Option<&'static str> {
+    match &ty.shape {
+        Shape::Recursive => Some("The type it lies in: its parts are shown there."),
+        Shape::NameOnly => Some("The file keeps its name alone, not its parts."),
+        Shape::Cut => Some("Its parts are left out here."),
+        Shape::Holds(parts) if !says_more(ty) => parts.iter().find_map(|(_, ty)| why_closed(ty)),
+        Shape::Holds(_) | Shape::Struct { .. } | Shape::Enum { .. } | Shape::Plain | Shape::Quantity { .. } => None,
     }
 }
 
@@ -296,15 +411,16 @@ fn type_text(ty: &TypeNode) -> &str {
     }
 }
 
-/// The rows of `root` with those of `open` opened, and where each stands. A type without parts is one row.
-fn rows_of(root: &TypeNode, open: &BTreeSet<Path>) -> (Vec<Row>, Vec<Path>) {
+/// The rows of `root` with those of `open` opened, and which part each is. A type without parts is one row.
+fn rows_of(root: &TypeNode, open: &BTreeSet<Path>) -> (Vec<Row>, Vec<At>) {
     let mut rows = Vec::new();
-    let mut paths = Vec::new();
+    let mut ats = Vec::new();
+    let whole_at = At { path: Path::new(), counted: Some(String::new()) };
     // the deepest first: the parts yet to write, the next one last
-    let mut left: Vec<(Path, Part<'_>)> = under(&Path::new(), parts_of(root));
-    while let Some((path, part)) = left.pop() {
+    let mut left: Vec<(At, Part<'_>)> = under(&whole_at, false, parts_of(root));
+    while let Some((at, part)) = left.pop() {
         let inside = part.parts();
-        let is_open = open.contains(&path);
+        let is_open = open.contains(&at.path);
         let (ty, unit) = match part {
             Part::Variant(v) => (format!("= {}", v.discriminant), DASH.to_owned()),
             Part::Field(TreeField { ty, .. }) | Part::Held(_, ty) => (type_text(ty).to_owned(), unit_of(ty).unwrap_or(DASH).to_owned()),
@@ -316,7 +432,7 @@ fn rows_of(root: &TypeNode, open: &BTreeSet<Path>) -> (Vec<Row>, Vec<Path>) {
                 Cell::new(unit, Look::Dim),
                 part.about(),
             ],
-            depth: u16::try_from(path.len().saturating_sub(1)).unwrap_or(u16::MAX),
+            depth: u16::try_from(at.path.len().saturating_sub(1)).unwrap_or(u16::MAX),
             role: if inside.is_empty() {
                 RowRole::Plain
             } else {
@@ -324,9 +440,9 @@ fn rows_of(root: &TypeNode, open: &BTreeSet<Path>) -> (Vec<Row>, Vec<Path>) {
             },
         });
         if is_open {
-            left.extend(under(&path, inside));
+            left.extend(under(&at, matches!(part, Part::Variant(_)), inside));
         }
-        paths.push(path);
+        ats.push(at);
     }
     if rows.is_empty() && !matches!(root.shape, Shape::Struct { .. } | Shape::Enum { .. }) {
         let whole = Part::Held(PartRole::Some, root);
@@ -336,15 +452,18 @@ fn rows_of(root: &TypeNode, open: &BTreeSet<Path>) -> (Vec<Row>, Vec<Path>) {
             Cell::new(unit_of(root).unwrap_or(DASH), Look::Dim),
             whole.about(),
         ]));
-        paths.push(Path::new());
+        ats.push(whole_at);
     }
-    (rows, paths)
+    (rows, ats)
 }
 
-/// `parts` with their places under `path`, the first one last.
-fn under<'t>(path: &Path, parts: Vec<Part<'t>>) -> Vec<(Path, Part<'t>)> {
-    let place = |i: u32| path.iter().copied().chain([i]).collect();
-    let mut under: Vec<_> = (0..).zip(parts).map(|(i, part)| (place(i), part)).collect();
+/// `parts` with where they are in the part at `outer`, a variant or not, the first one last.
+fn under<'t>(outer: &At, in_variant: bool, parts: Vec<Part<'t>>) -> Vec<(At, Part<'t>)> {
+    let at = |i: u32, part: Part<'_>| At {
+        path: outer.path.iter().copied().chain([i]).collect(),
+        counted: part.counted(outer.counted.as_deref(), in_variant),
+    };
+    let mut under: Vec<_> = (0..).zip(parts).map(|(i, part)| (at(i, part), part)).collect();
     under.reverse();
     under
 }
@@ -382,12 +501,9 @@ fn strip_ui(ui: &mut Ui, theme: &Theme, (tree, ink): (&TypeTree, Color32)) {
     }
     let c = &theme.colors;
     let label = theme.label_font();
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a small whole number of bytes, at least 1"
-    )]
-    let step = ((NUMBER_GAP_PX / byte_px).ceil().max(1.0) as u64).next_power_of_two();
+    // the last number is the widest
+    let widest = ui.painter().layout_no_wrap(group_digits(bytes - 1), label.clone(), c.ink4).size().x;
+    let step = number_step(byte_px, widest);
     let mut n = 0;
     while n < bytes {
         let middle = r.min.x + points(n * BYTE_BITS, byte_px) + byte_px / 2.0;
@@ -416,6 +532,19 @@ fn strip_ui(ui: &mut Ui, theme: &Theme, (tree, ink): (&TypeTree, Color32)) {
         });
     }
     cut::show(ui, &cuts);
+}
+
+/// How many bytes from one number over the strip to the next, a power of two: none touches its neighbour where a byte is
+/// `byte_px` wide and the widest number `widest`.
+fn number_step(byte_px: f32, widest: f32) -> u64 {
+    let apart = NUMBER_GAP_PX.max(widest + NUMBER_SPACE_PX);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a whole number of bytes from 1 to one a power of two still fits after"
+    )]
+    let bytes = (apart / byte_px).ceil().clamp(1.0, 1e15) as u64;
+    bytes.next_power_of_two()
 }
 
 /// Where a field lies, in words: "bytes 4 to 7", "bit 3 of byte 20".

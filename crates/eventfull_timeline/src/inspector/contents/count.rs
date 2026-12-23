@@ -11,7 +11,7 @@ use eventfull_view::inspect::type_tree::no_resolve;
 
 /// One track counted, from its start or to its end.
 #[derive(Debug)]
-pub(super) struct Count {
+pub(crate) struct Count {
     run: RunId,
     subject: Subject,
     /// None once it ended.
@@ -53,7 +53,7 @@ impl Count {
         &self.subject
     }
 
-    pub(super) fn figures(&self) -> &Figures {
+    pub(crate) fn figures(&self) -> &Figures {
         &self.figures
     }
 

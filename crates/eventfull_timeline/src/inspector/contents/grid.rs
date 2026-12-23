@@ -59,12 +59,11 @@ impl Pictures {
             self.textures.truncate(axes.len());
             for (i, axis) in axes.iter().enumerate() {
                 let image = image(&axis.picture, map);
-                match self.textures.get_mut(i) {
-                    Some(texture) => texture.set(image, TextureOptions::NEAREST),
-                    None => {
-                        let name = format!("eventfull inspector heat map {i}");
-                        self.textures.push(ctx.load_texture(name, image, TextureOptions::NEAREST));
-                    }
+                if let Some(texture) = self.textures.get_mut(i) {
+                    texture.set(image, TextureOptions::NEAREST);
+                } else {
+                    let name = format!("eventfull inspector heat map {i}");
+                    self.textures.push(ctx.load_texture(name, image, TextureOptions::NEAREST));
                 }
             }
         }

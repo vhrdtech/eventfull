@@ -72,6 +72,8 @@ pub struct HeadChip<'a> {
     pub name: &'a str,
     /// Its value at the cursor; empty without one.
     pub value: &'a str,
+    /// It keeps room for a value while it has none, as with the cursor between two events: the chips hold still.
+    pub keeps_room: bool,
     /// Its colour in the lane; faint for a layer not drawn.
     pub colour: Color32,
     /// The lane's pointer reads this layer.
