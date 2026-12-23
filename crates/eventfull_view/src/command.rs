@@ -235,8 +235,9 @@ commands! {
     UndoLayout => "layout.undo", "Undo layout change", "Takes back the last change a layout command made: pinned, hidden and folded lanes, lane digits and the overlay.", Some("Ctrl+Z");
     /// Does again a layout command that was undone.
     RedoLayout => "layout.redo", "Redo layout change", "Does again the layout change that was taken back.", Some("Ctrl+Shift+Z");
-    /// Pauses while playing, else plays forward in real time (IX-15).
-    PlayPause => "transport.play_pause", "Play or pause", "Pauses while playing, else plays forward in real time from the cursor.", WIDGET;
+    /// Plays from the cursor on over the gaps to the end of the run, or pauses while it does (IX-15): the second play button
+    /// and Shift+Space.
+    PlayPause => "transport.play_pause", "Play to the end of the run", "Plays from the cursor on through the gaps to the end of the run, past the end of a recording too; pauses while it does.", WIDGET;
     /// Pauses (IX-15).
     Pause => "transport.pause", "Pause", "Stops the playhead where it is.", WIDGET;
     /// Pauses and puts the playhead back where the last play began (TL-237).
@@ -247,8 +248,9 @@ commands! {
     PlayReverse => "transport.reverse", "Play backward", "Plays backward in real time, or one rung faster (2, 4, 8 times) when already playing backward.", WIDGET;
     /// Plays the selection's range again and again, or stops a loop play (TL-212).
     LoopSelection => "transport.loop", "Loop the selection", "Plays the selected range from its start to its end again and again, or stops the loop.", WIDGET;
-    /// Plays to the end of the recorded stretch under the playhead, or of the next one (TL-359).
-    PlayStretch => "transport.play_stretch", "Play to the end of a recording", "Plays to the end of the recorded stretch under the playhead, or of the next one, and pauses there; pauses while it does.", WIDGET;
+    /// Plays to the end of the recorded stretch under the playhead, or of the next one, or pauses what plays (TL-359): the
+    /// first play button and Space.
+    PlayStretch => "transport.play_stretch", "Play to the end of a recording", "Plays to the end of the recorded stretch under the playhead, or of the next one, and pauses there; pauses while anything plays.", WIDGET;
     /// Puts the playhead at the nearest start or end of a recorded stretch before it (TL-359).
     PreviousEdge => "transport.previous_edge", "Back to a recording's start or end", "Puts the playhead at the nearest start or end of a recorded stretch before it; before the first one, at the start.", WIDGET;
     /// Puts the playhead at the nearest start or end of a recorded stretch after it (TL-359).
@@ -507,7 +509,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::SetLaneAutoRange(t, r) => layout.lane_mut(*t).auto_range = *r,
         Command::SetLaneSymmetric(t, on) => layout.lane_mut(*t).symmetric = *on,
         Command::SetLaneSyncLock(t, on) => layout.lane_mut(*t).sync_off = !*on,
-        Command::PlayPause => view.transport_mut().play_pause(),
+        Command::PlayPause => view.toggle_through(),
         Command::Pause => view.transport_mut().pause(),
         Command::Stop => {
             view.stop()?;
@@ -518,7 +520,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
             view.toggle_loop();
         }
         Command::PlayStretch => {
-            view.play_stretch()?;
+            view.toggle_play()?;
         }
         Command::PreviousEdge => {
             view.jump_stretch(false, env.extent())?;

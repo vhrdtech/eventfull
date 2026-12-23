@@ -55,6 +55,30 @@ impl ViewState {
         Ok(true)
     }
 
+    /// What the first play button and Space do (TL-359): pauses whatever plays, else plays to the end of a recorded stretch
+    /// ([Self::play_stretch]). False where nothing changed.
+    ///
+    /// # Errors
+    ///
+    /// The window holds no time of the clock to play from.
+    pub fn toggle_play(&mut self) -> Result<bool, WindowError> {
+        if self.transport.playing().is_none() {
+            return self.play_stretch();
+        }
+        self.transport.pause();
+        Ok(true)
+    }
+
+    /// What the second play button and Shift+Space do (TL-359): plays on over the gaps to the end of the run
+    /// ([Transport::play_through](crate::Transport::play_through)), or pauses while it does.
+    pub fn toggle_through(&mut self) {
+        if self.transport.plays_through() {
+            self.transport.pause();
+        } else {
+            self.transport.play_through();
+        }
+    }
+
     /// Where the play under way pauses: the end of the recorded stretch it plays to (TL-359). None while it plays on, and
     /// while paused. A host's player asks each frame.
     pub fn play_until(&mut self) -> Option<Tick> {

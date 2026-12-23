@@ -77,15 +77,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectFile::sync` waits until the disk holds what was written (CORE-219).
 - `ProjectFile::piece_written` tells of the newest piece and reads none before it (CORE-220).
 - `ProjectFile::runs_len` counts a project's runs; `StoreError::is_damaged_end` tells an end that takes no more (CORE-220).
-- Play to the end of a recorded stretch: a button beside play, Shift+Space and `transport.play_stretch` (TL-359).
+- Space and the first play button play to the end of a recorded stretch, Shift+Space and the second all the way (TL-359).
 - Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
-- `ViewState::play_stretch`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
+- `ViewState::play_stretch`, `toggle_play`, `toggle_through`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
 
 ### Changed
 
 - `SavedType::read` takes the program's `KnownTypes`; `FoundIn::Known` replaces `Build` and `LaterBuild` (TL-358).
 - Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
 - The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
+- **Breaking:** the transport bar's `TransportAsk` has `Stretch`, `Through` and `Pause` in place of `PlayPause`; `transport.play_pause` is Shift+Space (TL-359).
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
 - An events track without events says "no events" in its head, not "none" (TL-337).
 - Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).

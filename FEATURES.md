@@ -3355,8 +3355,8 @@ checked against the code on 3 Dec 2026.
     (`a_lane_of_runs_the_host_names_names_them`).
 
 - ✅ **TL-237 transport-bar**
-  - The readout bar starts with the transport: play or pause (Space), play to the end of a recorded stretch and jumps
-    between their ends (TL-359), Stop, loop play of the selection (Ctrl+L), the
+  - The readout bar starts with the transport: play to the end of a recorded stretch or pause (Space), play all the way
+    (Shift+Space) and jumps between the stretches' ends (TL-359), Stop, loop play of the selection (Ctrl+L), the
     play speed with a menu of speeds forward and backward, and the playhead's place in the run ("0:01.250 / 0:10.000").
     It is vhrd_egui's transport widget (TL-310).
     A control's card on hover (ve_theme's `Tip`) has its name, its keys, what a click does now ("Goes back to 0:01.000,
@@ -3381,9 +3381,12 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-359 stretch-transport**
   - A recorded stretch is a time in which a lane holds data: of the lanes selected, else of all lanes shown. Stretches that
     overlap or touch count as one (`stretches::Spans`). The widget sets them each frame (`ViewState::set_stretches`).
-  - Play with a double tip (Shift+Space, `transport.play_stretch`, `ViewState::play_stretch`) plays to the end of the
-    stretch under the playhead, or of the next one, and pauses there; backward to its start. A gap passes in real time.
-    After the last stretch it starts at the first. A press while it runs pauses; during a plain play it sets the end.
+  - The first play button, a plain triangle (Space, `transport.play_stretch`, `ViewState::toggle_play`), plays to the end of
+    the stretch under the playhead, or of the next one, and pauses there; backward to its start. A gap passes in real time.
+    After the last stretch it starts at the first. While anything plays it pauses.
+  - The second, a triangle with a double tip (Shift+Space, `transport.play_pause`, `ViewState::toggle_through`), plays on
+    through the gaps to the end of the run; also from a play of the first kind or a loop, without a stop. It is lit while it
+    does, and a press then pauses. L and J play this way too.
   - Two jumps in place of the bar's rewind (Shift+[ and Shift+], `transport.previous_edge` and `transport.next_edge`,
     `ViewState::jump_stretch`) put the playhead at the nearest start or end and glide the window there. The jump back
     ends at the run's start; a click with Shift goes there at once. While playing, it passes over an edge crossed less
@@ -3393,7 +3396,8 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/src/widget/quiet.rs`, `widget/transport.rs`, `window/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, the unit tests of `stretches.rs`; `eventfull_player/tests/it/play.rs`
     (`the_player_stops_at_the_end_of_a_views_stretch`); `eventfull_timeline/tests/ui/transport.rs`
-    (`the_jumps_go_to_the_recordings_ends`, `shift_space_plays_to_the_recordings_end`).
+    (`the_jumps_go_to_the_recordings_ends`,
+    `space_plays_to_the_recordings_end_and_shift_space_all_the_way`).
 
 - ✅ **TL-240 derived-source-lines**
   - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an
@@ -3939,7 +3943,7 @@ that model; the new viewer starts here.
     (`KeyBindings`) binds them by hand, refusing a chord another key of the same context holds and naming it; the
     widgets read their chords from the map each frame, and a jump button's tooltip names the bound key.
   - Tooltips name every chord of every key doing their action, from the map (`keys_label`): pause is Space or K,
-    play is Space or L. `WIDGET_KEYS` alone writes a widget key's default chord; a command table writes `WIDGET` there.
+    play to the end of the run is Shift+Space or L. `WIDGET_KEYS` alone writes a widget key's default chord; a command table writes `WIDGET` there.
   - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs` (`pressed`, `key_label`, `keys_label`).
   - Tested: `eventfull_view/tests/it/input.rs`; `eventfull_timeline/tests/ui/jump.rs`
     (`a_jump_key_the_host_rebinds_*`), `tests/ui/window.rs` (`wheel_keys_bound_by_hand_*`), `tests/ui/transport.rs`
@@ -3965,7 +3969,7 @@ that model; the new viewer starts here.
     `the_follow_button_brings_a_paused_playhead_back_into_view`).
   - Open: a fit state, End to re-attach, freezing while typing, a trigger driving the view (CORE-43).
 - 🚧 **IX-15 replay-transport**
-  - `Transport` in `ViewState` plays the cursor by a `PlayClock` times the speed; Space, J, K, L as `transport.*`
+  - `Transport` in `ViewState` plays the cursor by a `PlayClock` times the speed; Space, Shift+Space, J, K, L as `transport.*`
     (speed steps: IX-22).
   - Where: `eventfull_view/src/transport.rs`, `state/mod.rs`; `eventfull_timeline/src/widget/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`; gallery page Transport.
