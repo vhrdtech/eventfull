@@ -21,7 +21,9 @@ use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
 use eventfull_timeline::{events, series};
-use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, ReadoutField, Slot, SlotKind, WindowSettings};
+use eventfull_view::arrange::{
+    self, Arrangement, HiddenRoom, Hit, Input, LaneSize, NarrowRuler, ReadoutField, Slot, SlotKind, WindowSettings,
+};
 use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::lanes::{Lanes, TrackInfo, build};
 use eventfull_view::ruler::RulerStyle;
@@ -132,6 +134,7 @@ fn arranged(o: Orientation, size: [f32; 2], theme: &Theme, scroll: f32) -> Arran
         markers: true,
         // no view lanes among these lanes
         view: &|_, _| LaneSize { across: 0.0, tall_head: false, grows: false, default_across: 0.0 },
+        hidden: HiddenRoom::default(),
     })
 }
 

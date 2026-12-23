@@ -32,6 +32,7 @@ use ve_theme::props::Segmented;
 
 use super::applies::{LaneKind, Setting};
 use super::heads::LaneAction;
+use super::hidden::Hidden;
 use super::lane_id::LaneId;
 use super::status::state_mark;
 use crate::theme::Theme;
@@ -115,7 +116,7 @@ pub(super) fn show(
     ui: &mut Ui,
     theme: &Theme,
     (lane, head, of, entries): (&LaneId, &Head<'_>, Of<'_>, &[LaneAction]),
-    hidden: &[(LaneId, String)],
+    hidden: &[Hidden],
     o: Orientation,
     layout: &mut LayoutOwned,
 ) -> Chosen {
@@ -208,7 +209,7 @@ fn bottom(
     ui: &mut Ui,
     theme: &Theme,
     (lane, o, sync): (&LaneId, Orientation, Result<bool, &'static str>),
-    hidden: &[(LaneId, String)],
+    hidden: &[Hidden],
     layout: &mut LayoutOwned,
 ) -> Option<bool> {
     let cursor = theme.colors.accent;

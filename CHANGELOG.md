@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).
+- A line under the last lane lists the hidden tracks and shows them again; hiding one offers Undo (TL-339).
 
 ### Changed
 
@@ -24,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `EventLane` has a field `empty` (TL-337).
 - **Breaking:** `Stale` has a variant `Grew`: the input was written on after the result ended (CORE-104).
 - **Breaking:** `LaneState::Stale` holds `causes`, `StoreFacts::stale` the `StaleCause`s; `LaneAction` has a field `recompute` (TL-338).
+- **Breaking:** `arrange::Input` has a field `hidden` and `Arrangement` one for its place (TL-339).
 
 ### Fixed
 

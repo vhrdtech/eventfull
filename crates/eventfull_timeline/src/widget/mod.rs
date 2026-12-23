@@ -25,6 +25,7 @@ mod head_extras;
 mod head_facts;
 mod heads;
 mod heat;
+mod hidden;
 mod hover;
 mod info;
 mod jump;
@@ -237,6 +238,8 @@ pub struct Timeline {
     lanes: Lanes,
     /// The lanes growing in and shrinking out since the lanes were last built (TL-269).
     lane_motion: LaneMotion,
+    /// The lanes left out and their line under the last head (TL-339).
+    hidden: hidden::HiddenLanes,
     /// The lanes selected by their heads, and the drag that moves them (TL-18).
     organize: organize::Organize,
     built: Option<(u64, u64, LayoutOwned)>,
@@ -378,6 +381,7 @@ impl Timeline {
             still: false,
             lanes: Lanes::default(),
             lane_motion: LaneMotion::default(),
+            hidden: hidden::HiddenLanes::default(),
             organize: organize::Organize::default(),
             built: None,
             built_views: (0, false),
@@ -722,7 +726,8 @@ impl Timeline {
 
     /// Moves the lanes sliding in and out `dt` further, and asks for the next frame while any moves.
     fn step_lanes(&mut self, ctx: &egui::Context, dt: Duration) {
-        if self.lane_motion.step(dt) {
+        let line = self.hidden.step(dt, self.lane_motion.length());
+        if self.lane_motion.step(dt) || line {
             ctx.request_repaint();
         }
     }
@@ -731,7 +736,7 @@ impl Timeline {
     /// lane's bins were built and no lane slides in, slides out or changes place. The next frame lays nothing out
     /// unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
-        self.still && !self.lane_motion.moving() && !self.organize.moving()
+        self.still && !self.lane_motion.moving() && !self.hidden.moving(self.lane_motion.length()) && !self.organize.moving()
     }
 
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
@@ -1068,6 +1073,7 @@ impl Timeline {
         self.measure_views(layout, (theme, o));
         let mut sizes = window::sizes(theme, o);
         sizes.readout = self.bar.thickness(sizes.readout);
+        let hidden = self.hidden.room(theme, layout);
         let tracks = Arc::clone(&self.shown.tracks);
         let overlays = core::mem::take(&mut self.layers);
         let shown = &self.shown.lanes;
@@ -1093,18 +1099,18 @@ impl Timeline {
         };
         // the lanes stand still under a drag, whichever lane leaves the near edge
         self.anchor = self.anchor.filter(|_| !self.organize.dragging());
-        let mut a = self.arrange(layout, frame, (rect, &sizes), &lane);
+        let mut a = self.arrange(layout, frame, (rect, &sizes, hidden), &lane);
         if let Some((track, into)) = self.anchor
             && let Some(s) = a.slots.iter().find(|s| s.track() == Some(track))
             && (s.across0 + into - a.scroll.offset).abs() > f32::EPSILON
         {
             self.scroll = s.across0 + into;
-            a = self.arrange(layout, frame, (rect, &sizes), &lane);
+            a = self.arrange(layout, frame, (rect, &sizes, hidden), &lane);
         }
         let by = std::mem::take(&mut self.scroll_by);
         if by != 0.0 {
             self.scroll = a.scroll.offset + by;
-            a = self.arrange(layout, frame, (rect, &sizes), &lane);
+            a = self.arrange(layout, frame, (rect, &sizes, hidden), &lane);
         }
         self.layers = overlays;
         self.scroll = a.scroll.offset;
@@ -1307,6 +1313,7 @@ impl Timeline {
             lights: &self.lights,
             statuses: &self.shown.statuses,
             writes_lock: self.editing.as_ref().is_some_and(|e| e.writer.is_some()),
+            hidden: self.hidden.list(),
         };
         let on_selection = |p| shape::over_selection(view, (rect.min, &a, &axis), p);
         let body = heads::body_click(ui, (w.hover.as_ref(), &a), on_selection);
@@ -1365,6 +1372,7 @@ impl Timeline {
         let resized = self.heads.edges(ui, (rect.min, &a, &mut self.scroll), layout);
         let (resized, view_resized) = heads::Resized::split(resized);
         self.keep_scroll(&a);
+        self.scroll_by += self.hidden.frame(ui, (theme, &self.colours), (rect.min, &a), layout);
         let opened = match picked {
             Some(sources::SourcesPick::Project(p)) => Some(p),
             Some(sources::SourcesPick::Peek(host, run, mode)) => {
@@ -1762,6 +1770,8 @@ impl Timeline {
         self.lanes = lanes;
         self.built_views = views;
         self.colours = eventfull_view::colour::lane_colours(&infos, &self.lanes, layout);
+        let hidden = hidden::list(tracks, &self.shown.lane_kinds, self.views.names(views.1), layout);
+        self.hidden.follow(hidden, layout);
         self.heat_maps = layout.lanes.iter().filter_map(|d| Some((d.lane(), d.heat_map?))).collect();
         self.layers.clear();
         let entries = self.lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries));
@@ -1810,7 +1820,7 @@ impl Timeline {
         &self,
         layout: &LayoutOwned,
         frame: &Frame<'_>,
-        (rect, sizes): (Rect, &arrange::Sizes),
+        (rect, sizes, hidden): (Rect, &arrange::Sizes, arrange::HiddenRoom),
         lane: &dyn Fn(LaneTrack, Option<u16>) -> LaneSize,
     ) -> Arrangement {
         let view = |id: &str, px: Option<u16>| {
@@ -1832,6 +1842,7 @@ impl Timeline {
             scroll: self.scroll,
             markers: !frame.markers.is_empty(),
             view: &view,
+            hidden,
         })
     }
 

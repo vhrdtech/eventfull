@@ -14,11 +14,11 @@ use eventfull_view::{LayoutOwned, Orientation};
 use super::comments::Commenting;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::head_facts::HeadFacts;
+use super::hidden::Hidden;
 use super::lane_id::LaneId;
 use super::lane_menu::{self, LaneActionControl, LaneActionGroup, LanePicture};
 use super::list::TrackWords;
 use super::status::Lights;
-use super::unhide;
 use super::views::Views;
 use crate::cut::{self, Cut};
 use crate::head::HeadIcon;
@@ -204,6 +204,8 @@ pub(super) struct Host<'a> {
     pub(super) statuses: &'a BTreeMap<LaneTrack, StoreFacts>,
     /// A clip writer takes an edit track's sync lock (TL-192): the menu reports it and leaves the layout.
     pub(super) writes_lock: bool,
+    /// The lanes left out, for the menu's list of them.
+    pub(super) hidden: &'a [Hidden],
 }
 
 /// An edit track's sync lock asked for in its lane's menu, where a clip writer takes it (TL-165).
@@ -299,7 +301,15 @@ impl Heads {
         layout: &mut LayoutOwned,
     ) -> (Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
         let (gears, rows) = gears;
-        let Host { notes, facts: host_facts, actions, lights, statuses, writes_lock } = host;
+        let Host {
+            notes,
+            facts: host_facts,
+            actions,
+            lights,
+            statuses,
+            writes_lock,
+            hidden,
+        } = host;
         let (views, comments) = views;
         let mut chosen = None;
         let mut asked = None;
@@ -365,7 +375,6 @@ impl Heads {
                         .max_height(room)
                         .min_scrolled_height(room)
                         .show(ui, |ui| {
-                            let hidden = unhide::hidden(tracks, views.names(comments.is_some()), layout);
                             let status = lane.track().map(|t| lights.status(t, statuses.get(&t))).unwrap_or_default();
                             let line = match &of {
                                 lane_menu::Of::Track { facts: Some(facts), .. } => notes.and_then(|f| f(facts)?.line),
@@ -376,7 +385,7 @@ impl Heads {
                                 line: line.as_deref().or(kind).unwrap_or_default(),
                                 status: &status,
                             };
-                            lane_menu::show(ui, theme, (&lane, &head, of, &entries), &hidden, a.orientation, layout)
+                            lane_menu::show(ui, theme, (&lane, &head, of, &entries), hidden, a.orientation, layout)
                         })
                         .inner
                 });

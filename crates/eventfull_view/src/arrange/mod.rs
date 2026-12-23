@@ -187,6 +187,17 @@ pub struct Input<'a> {
     pub markers: bool,
     /// A view lane's size from its id and its layout size ([crate::lanes::Entry::View]'s `across_px`, TL-202).
     pub view: &'a dyn Fn(&str, Option<u16>) -> LaneSize,
+    /// The room of the hidden lanes' list after the last lane (TL-339); none by default.
+    pub hidden: HiddenRoom,
+}
+
+/// The room across that the list of the hidden lanes takes after the last lane (TL-339).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct HiddenRoom {
+    /// Points across of its one line. The lanes leave it free as they grow to fill the window.
+    pub line: f32,
+    /// Points across the list takes under its line while it is open. The lanes keep their sizes and scroll for it.
+    pub list: f32,
 }
 
 /// A rectangle in screen points from the window's top left corner; empty when a side is not above zero.
@@ -337,7 +348,7 @@ pub struct Scroll {
     pub offset: f32,
     /// The furthest it scrolls; 0 when every lane fits.
     pub max: f32,
-    /// Points across of every slot together.
+    /// Points across of every slot together, and of the hidden lanes' list after them.
     pub content: f32,
     /// Points across the lanes' area shows.
     pub view: f32,
@@ -438,6 +449,9 @@ pub struct Arrangement {
     pub slots: Vec<Slot>,
     /// Every group head in order.
     pub groups: Vec<GroupHead>,
+    /// The hidden lanes' list after the last lane's head (TL-339), scrolled with the lanes: with time across under it in the
+    /// header column, with time down beside it in the head band. Clipped to [Self::heads]; empty without [Input::hidden].
+    pub hidden: Area,
     /// How far the lanes scroll; the pinned ones count nowhere in it.
     pub scroll: Scroll,
     /// Slots wholly before the lanes' area, scrolled past.
@@ -818,6 +832,7 @@ pub fn arrange(input: &Input) -> Arrangement {
         body: fixed.body,
         slots: Vec::new(),
         groups: Vec::new(),
+        hidden: Area::default(),
         scroll: Scroll::default(),
         before: 0,
         after: 0,

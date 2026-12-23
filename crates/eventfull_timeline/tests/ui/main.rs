@@ -24,6 +24,7 @@ mod head_strip;
 mod head_tools;
 mod heatmap;
 mod held_ring;
+mod hidden;
 mod histogram;
 mod host_bar;
 mod host_lanes;

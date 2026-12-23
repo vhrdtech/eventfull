@@ -3256,6 +3256,13 @@ checked against the code on 3 Dec 2026.
     `TimelineResponse::lane_action`; off, it says why. A host that offers none shows the causes alone.
   - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `reads.rs`, `heads.rs`.
   - Tested: `eventfull_view/tests/it/status.rs`; `eventfull_timeline/tests/ui/status.rs`.
+- ✅ **TL-339 hidden-lanes-line**
+  - While a lane is hidden, a line under the last head says how many: "2 hidden tracks". Opened, it lists each with its
+    icon, colour and name; a click shows one where it stood, "Show all" all. A producer's hidden track says so.
+  - A lane being hidden eases towards the line, and a notice offers Undo for 6 s. With time down or a strip of
+    heads the list opens as a menu.
+  - Where: `eventfull_timeline/src/widget/hidden.rs`; `eventfull_view/src/arrange/place.rs` (`HiddenRoom`).
+  - Tested: `eventfull_timeline/tests/ui/hidden.rs`; `eventfull_view/tests/it/arrange.rs`.
 - 🐛 **TL-247 chip-over-head-button**
   - The near "+N lanes" chip (TL-138) is drawn over the top of a head scrolled part way under the ruler, its i button
     included: the button is hidden but still takes the pointer.
@@ -3849,7 +3856,7 @@ that model; the new viewer starts here.
     shows one. Disabled with the reason when none is hidden.
   - Where: `eventfull_timeline/src/widget/unhide.rs`, `lane_menu/mod.rs`; `eventfull_view/src/layout.rs` (`hides`).
   - Tested: `eventfull_timeline/tests/ui/head_tools.rs` (`a_lanes_menu_shows_a_hidden_lane_again`).
-  - Limit: with every lane hidden there is no head to open the menu from.
+  - The line under the last head shows them as well, also with every lane hidden (TL-339).
 
 ## Markers and annotations (`MRK`)
 
