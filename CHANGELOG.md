@@ -22,6 +22,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).
 - `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
+- `card::CardClock` words a card's time line and its distances; `Row::decimal_mark` says where a number aligns (TL-55).
+- `card::quick` and `card::no_data` draw a card in one order of lines, 320 points wide at most (TL-55).
 
 ### Changed
 
@@ -49,6 +51,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ChainReader::explain_grid`: a grid's chunks, bytes and summary levels over a range of time steps (CORE-214).
 - `GridIndex::chunk_count`: the chunks of a grid's cells (CORE-214).
 - `GridPart::shown`: the time steps and ticks a part of a grid shows (CORE-214).
+- A lone item's card shows its key value, distances and three fields; its foot names what it leaves out (TL-55).
+- A card's numbers align on their decimal mark, units in a column of their own (TL-144).
+- The card over a hole has its state's light, the stretch with its length, and why (TL-325, TL-230).
+- A drop's card names its limit, no longer the wall time it happened (TL-230).
+- **Breaking:** `ItemsCard` has a field `cursor`, which a lone item's distance is measured from (TL-55).
+- **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
 
 ### Fixed
 

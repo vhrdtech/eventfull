@@ -2,7 +2,7 @@
 //! opened, the other after a read of every item's times as a zoom in takes them; each lane's widest group's card
 //! beside. A group counted from chunks no read has checked is drawn as any group; its card says so.
 
-use egui::{Frame, RichText, Ui, UiBuilder};
+use egui::{RichText, Ui, UiBuilder};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, Ticks};
 use eventfull_timeline::card::{self, ItemsCard};
@@ -159,6 +159,7 @@ impl UncheckedPage {
                     ui.label(RichText::new(p.caption).font(theme.ui_font()).color(theme.colors.ink3));
                     let input = ItemsCard {
                         clock: p.view.clock(),
+                        cursor: None,
                         point: None,
                         count: m.count,
                         before: 0,
@@ -168,7 +169,7 @@ impl UncheckedPage {
                         checked: m.checked(),
                         unread: m.unread,
                     };
-                    Frame::popup(ui.style()).show(ui, |ui| card::items(ui, theme, &input));
+                    card::frame(theme).show(ui, |ui| card::items(ui, theme, &input));
                 });
             }
         });

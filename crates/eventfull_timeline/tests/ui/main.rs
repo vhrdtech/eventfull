@@ -8,6 +8,7 @@
 mod absence;
 mod apart;
 mod applies;
+mod card;
 mod clips;
 mod comment_panel;
 mod comments;
