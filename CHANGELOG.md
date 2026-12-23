@@ -34,6 +34,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A Windows program using a sound card is named by its file when its session has no name (AUD-15).
 - **Breaking:** the transport bar's `TransportAsk` has `Stretch`, `Through` and `Pause` in place of `PlayPause`; `transport.play_pause` is Shift+Space (TL-359).
 
+### Fixed
+
+- A result stays current when a later recording brings a clock of its own to the track it read (CORE-104).
+
 ## [0.131.0] - 2026-12-23
 
 ### Added
