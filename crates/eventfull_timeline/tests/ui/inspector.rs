@@ -923,6 +923,22 @@ fn each_layer_has_its_strip() {
     assert!(has(&h, "No gaps."));
 }
 
+/// Covers what a release changes of a page: the version of what the workspace's own crates wrote, and the id of their run,
+/// which comes from it.
+fn mask_version(h: &mut Harness<'_, State>) {
+    let labels = |h: &Harness<'_, State>, text: &str| -> Vec<(Rect, String)> {
+        let all = h.query_all_by_label_contains(text);
+        // a label's text is its value
+        let says = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().or_else(|| n.accesskit_node().value());
+        all.map(|n| (n.rect(), says(&n).unwrap_or_default())).collect()
+    };
+    let own = labels(h, env!("CARGO_PKG_VERSION"));
+    let runs = own.iter().filter_map(|(_, says)| says.split_once(" wrote run ").map(|(_, run)| run.to_owned()));
+    let of_runs: Vec<_> = runs.flat_map(|run| labels(h, &run)).collect();
+    assert!(own.is_empty() || !of_runs.is_empty(), "the run of an own crate is found");
+    own.into_iter().chain(of_runs).for_each(|(rect, _)| h.mask(rect));
+}
+
 /// The picture `picture` of `section` of `track` in `theme`, once `ready` stands in it.
 fn origin_picture(sample: SampleStore, (track, section): (TrackId, Section), (ready, picture): (&str, &str), theme: egui::Theme) {
     let mut h = harness_themed(state_of(sample), (TimelineOptions::default(), [1180.0, 800.0]), Some(theme));
@@ -931,6 +947,7 @@ fn origin_picture(sample: SampleStore, (track, section): (TrackId, Section), (re
     until_label(&mut h, ready);
     until_read(&mut h);
     h.run_steps(3);
+    mask_version(&mut h);
     let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
     h.snapshot_options(format!("inspector_{picture}"), &options);
 }
