@@ -405,3 +405,40 @@ fn unsaved_runs_placed_together_lie_in_the_order_they_were_begun_whatever_their_
         store.close().expect("close the store");
     }
 }
+
+/// A result kept in RAM has a project of its own, whose places do not compare with the store's: it is stale only once its
+/// input goes on after it ended. Saved, it is known in the next open as well; taken to another store, there too.
+#[test]
+fn an_unsaved_result_is_stale_only_once_its_input_goes_on_without_it() {
+    use crate::timeline::{begin_derived, derived_record, whys};
+    let root = tempfile::tempdir().expect("scratch");
+    let store = file_store(root.path());
+    let mut input = begin(&store, 1, Storage::default());
+    push(&mut input, 0..4, 8);
+    let (from, rec) = (input.id(), |seed| derived_record(seed, input.id(), &[None], "rx"));
+    let follows = begin_derived(&store, (&rec(2), Storage::unsaved()), "follows");
+    let early = begin_derived(&store, (&rec(3), Storage::unsaved()), "early");
+    let (follows_id, early_id) = (follows.id(), early.id());
+    store.set_current(follows_id).expect("current");
+    store.set_current(early_id).expect("current");
+    assert_eq!((whys(&store, "follows"), whys(&store, "early")), (vec![], vec![]), "both read on");
+    early.close(CloseAs::Closed).expect("close");
+    assert_eq!(whys(&store, "early"), [eventfull_store::Stale::Grew], "its input goes on");
+    push(&mut input, 10..14, 8);
+    input.close(CloseAs::Closed).expect("close");
+    follows.close(CloseAs::Closed).expect("close");
+    let after = begin_derived(&store, (&derived_record(4, from, &[None], "rx"), Storage::unsaved()), "after");
+    store.set_current(after.id()).expect("current");
+    after.close(CloseAs::Closed).expect("close");
+    let all = |store: &Store| [whys(store, "follows"), whys(store, "early"), whys(store, "after")];
+    assert_eq!(all(&store), [vec![], vec![eventfull_store::Stale::Grew], vec![]]);
+
+    store.save_run(follows_id).expect("save");
+    assert_eq!(whys(&store, "follows"), [], "saved");
+    let taken = store.take_unsaved();
+    store.close().expect("close the store");
+    let again = file_store(root.path());
+    again.adopt_unsaved(taken).expect("adopt");
+    assert_eq!(all(&again), [vec![], vec![eventfull_store::Stale::Grew], vec![]], "in the next open");
+    again.close().expect("close");
+}

@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An events track without events says "no events" in its head, not "none" (TL-337).
 - Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).
 - **Breaking:** `EventLane` has a field `empty` (TL-337).
+- **Breaking:** `Stale` has a variant `Grew`: the input was written on after the result ended (CORE-104).
 
 ### Fixed
 
@@ -29,6 +30,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - At a live edge, an event lane's head drops its count and labels no longer flicker (TL-330).
 - "Not recording" is written once per lane, never cut or under another text (TL-337).
 - The cursor's values no longer show beside "not recording", nor in rows too thin for them (TL-337).
+- A result kept in RAM, or computed while its input is recorded, is no longer shown stale (CORE-104).
+- A result over a range not recorded yet is no longer stale for the part to come (CORE-104).
 
 ## [0.130.0] - 2026-12-23
 

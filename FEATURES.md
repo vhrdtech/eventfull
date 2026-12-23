@@ -434,7 +434,10 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-104 run-facts**
   - What is said about a run after its record goes as `Entry` records (CORE-117) on its `FACTS_TRACK`.
   - Where: `eventfull_core/src/entry.rs`; `eventfull_store/src/project/mod.rs`, `write.rs`.
-  - Open: `InputRead::last_close` is never written (`store.rs` `finished_before`).
+  - A result that read all of its input is stale once the input is written on after the result ended (`Stale::Grew`):
+    never while the result is still written, nor for a range nothing was recorded in yet. Runs of one project are
+    ordered by its entries, others by this process (`store.rs` `Inner::read_whole`, `Session`).
+  - Open: `InputRead::last_close` is never written, so runs of two projects do not compare across opens.
 - ✅ **CORE-105 no-finished-state**
   - A run is only closed (`RunWriter::close(CloseAs)`), never finished; `Store::reopen` and `reopen_in` write on.
   - A run being reopened or pruned is shown closed until its writer registers, and kept from a second reopen, a prune,

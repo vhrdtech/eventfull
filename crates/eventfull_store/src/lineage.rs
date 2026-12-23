@@ -5,7 +5,7 @@
 //! The input is stale where the timeline of that track no longer gives that run over that range: a newer layer owns
 //! some of it, or nothing does. The check is exact to the track and the range read, never to the whole run, and it
 //! covers direct inputs only: a run whose input is current but itself read a stale input is not flagged; ask
-//! [Timeline::stale] of that input's track.
+//! [Timeline::stale] of that input's track. A run still written is not stale because its input grows: it reads on.
 //!
 //! [Timeline::progress] says how far a run being written has come through what it reads: its live edge
 //! ([RunWriter::cover_to](crate::RunWriter::cover_to)) against the ticks its input track holds.
@@ -23,6 +23,7 @@ use eventfull_time::{ClockKey, ClockSpan, Tick, TickSpan, Ticks};
 
 use crate::error::{RunRefused, StoreError};
 use crate::item_name::ItemName;
+use crate::store::ReadWhole;
 use crate::timeline::{Covered, Cursor, Hole, Missing, Timeline, TimelineItem, TrackState};
 
 /// Items a join takes from either cursor at a time.
@@ -50,8 +51,10 @@ pub enum Stale {
     NoPointer,
     /// The range read counts another clock than the track's timeline: not comparable here.
     OtherClock { clock: ClockKey },
-    /// The record names no range, and the journal doesn't say that the input was finished before the run started:
-    /// what was read is not known.
+    /// The record names no range, all of the input, and the input was written on after the run ended.
+    Grew,
+    /// The record names no range and the project doesn't say whether the run read all the input holds now: it was
+    /// aborted, or its input was reopened in another open of the project.
     RangeUnknown,
 }
 
@@ -172,10 +175,16 @@ impl Timeline {
                             None => r.span,
                         }
                     } else {
-                        // what was read is what the input holds now only when it was finished first
-                        if !self.inner().finished_before(input.run, run) {
-                            out.push(stale(Stale::RangeUnknown));
-                            continue;
+                        match self.inner().read_whole(input.run, run) {
+                            ReadWhole::All => {}
+                            ReadWhole::Grew => {
+                                out.push(stale(Stale::Grew));
+                                continue;
+                            }
+                            ReadWhole::Unknown => {
+                                out.push(stale(Stale::RangeUnknown));
+                                continue;
+                            }
                         }
                         let extent = match tj.run_at(input.run) {
                             Some(a) => a.extent(),
@@ -186,10 +195,17 @@ impl Timeline {
                             None => continue,
                         }
                     };
+                    // where nothing owns ticks the input run does not reach, there was nothing to read: it may still come
+                    let gone = self.inner().run_state(input.run).is_none_or(|r| r.hidden || r.removed);
+                    let reach = self.run_extent(input.run, j)?.map(|r| r.span);
+                    let read = |span: TickSpan| gone || reach.is_some_and(|r| span.start() < r.end() && r.start() < span.end());
                     let replaced: Vec<Covered> = tj
                         .coverage(range)
                         .into_iter()
-                        .filter(|c| c.owner.is_none_or(|o| o.run != input.run || !o.state.gives()))
+                        .filter(|c| match c.owner {
+                            Some(o) => o.run != input.run || !o.state.gives(),
+                            None => read(c.span),
+                        })
                         .collect();
                     if !replaced.is_empty() {
                         out.push(stale(Stale::Replaced(replaced)));
