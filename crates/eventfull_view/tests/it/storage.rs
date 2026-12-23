@@ -25,7 +25,7 @@ fn read(store: &Store, track: TrackId, run: RunId) -> Storage {
 fn top_run(store: &Store, track: TrackId) -> RunId {
     let mut catalogue = Catalogue::new();
     catalogue.refresh(store, &[]).expect("the catalogue");
-    catalogue.tracks().get(track.into()).expect("the track is shown").run
+    catalogue.tracks().get(track).expect("the track is shown").run
 }
 
 fn stored(s: &Storage, kind: ColumnKind) -> (u64, Option<u64>) {
