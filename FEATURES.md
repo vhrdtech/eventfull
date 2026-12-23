@@ -3606,6 +3606,13 @@ checked against the code on 3 Dec 2026.
   - A file without a settings type says so; the chain is cut at 64 boxes and says so.
   - Where: `eventfull_view/src/inspect/made_from/`. Tested: `tests/it/made_from.rs`, on files real producers wrote.
   - Open: its page in the window.
+- 🚧 **TL-345 inspector-window**
+  - The window of TL-328: one per track, several open, a window of the system where the host has them, else one inside
+    egui's. Its head has the track's name, kind and state, and scrolls the lanes to it; its rail has the six sections,
+    each with one fact, and takes the arrow keys. Escape closes it.
+  - A section is an `InspectorSection`, which reads the store off the UI's thread and only while open.
+  - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`.
+  - Open: the pages of the sections; each says in one line what is to come.
 - 🚧 **TL-346 track-time**
   - When a track's data is and by which clock, for the inspector (TL-328): the clock's origin and rate, its maps to
     other clocks with error, drift and source, a strip per layer with the newest on top, and every hole by its kind.
