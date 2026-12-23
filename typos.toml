@@ -8,3 +8,7 @@ numer = "numer"
 [default.extend-words]
 # Intel's High Definition Audio, the kernel's snd-hda-intel driver
 hda = "hda"
+
+[files]
+# generated data: heat map cells packed as letters, no words
+extend-exclude = ["docs/design/mockups/inspector/data.js"]
