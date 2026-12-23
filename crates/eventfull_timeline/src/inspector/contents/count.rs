@@ -72,11 +72,6 @@ impl Count {
         self.job.is_some()
     }
 
-    /// The track's one fact, from what is counted.
-    pub(super) fn fact(&self) -> Option<String> {
-        self.subject.fact(self.report.as_deref()?)
-    }
-
     /// Lays out a new report where there is one, at time `now`. A live track's figures hold still for `hold`: then this
     /// answers how long is left until the next may be taken.
     pub(super) fn look(&mut self, now: f64, hold: Duration) -> Option<Duration> {

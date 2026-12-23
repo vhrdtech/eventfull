@@ -3732,7 +3732,9 @@ checked against the code on 3 Dec 2026.
   - The window of TL-328: one per track, several open, a window of the system where the host has them, else one inside
     egui's. Its head has the track's name, kind and state, and scrolls the lanes to it; its rail has the six sections,
     each with one fact, and takes the arrow keys. Escape closes it.
-  - A section is an `InspectorSection`, which reads the store off the UI's thread and only while open.
+  - One read of the track as the window opens fills the rail's six facts, the same words whatever page is open. A live
+    track's are read again while it grows, a closed one's with the catalogue or on a page that says the same.
+  - A section is an `InspectorSection`, whose page reads the store off the UI's thread and only while open.
   - Type is built, on TL-343. Structure: fields that open level by level with units and texts, one item byte by byte,
     what is kept around the type; for a series or a grid its numbers and axes. `ww_self`: the record as kept, its numbers
     lead to their entries and back, any field as text to copy.
