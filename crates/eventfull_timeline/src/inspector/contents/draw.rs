@@ -24,9 +24,9 @@ pub(super) const DATA_LINE_PX: f32 = 1.4;
 
 /// The colours of a page: the theme's, and the track's own for its data.
 #[derive(Clone, Copy)]
-pub(super) struct Ink<'a> {
-    pub(super) theme: &'a Theme,
-    pub(super) colour: Color32,
+pub(crate) struct Ink<'a> {
+    pub(crate) theme: &'a Theme,
+    pub(crate) colour: Color32,
 }
 
 impl Ink<'_> {

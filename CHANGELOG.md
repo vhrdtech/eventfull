@@ -40,6 +40,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::overview`: what a track's open info window says (TL-328).
 - The inspector's Contents section: a whole track counted in the background and drawn, with Cancel (TL-348).
 - `eventfull_view::inspect::contents` lays out what a whole track holds: fields, samples or cells as figures (TL-348).
+- The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
 - `eventfull_field` reads quantities of any stored type without a resolver; `numbers_of` lists a type's numeric fields (AX-37).
 - `inspect::storage::StorageReader` in `eventfull_view`: a track's file, chunks, summaries and compression, bounded at any length (TL-349).
 - The inspector's Overview section: the info window's picture, numbers and lines; a line opens its section (TL-345).
