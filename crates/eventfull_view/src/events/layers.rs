@@ -258,6 +258,11 @@ impl<'a, 'r> EventLayers<'a, 'r> {
         Parts { layers: self, next: 0, piece: 0, base: None }
     }
 
+    /// Whether no layer holds an item.
+    pub fn is_empty(self) -> bool {
+        self.parts().next().is_none()
+    }
+
     /// The layer holding the lane's ordinal `o`.
     fn part_of(self, o: u64) -> Option<Part<'a, 'r>> {
         self.parts().take_while(|p| p.base <= o).find(|p| p.ordinals().contains(&o))

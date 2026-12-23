@@ -17,7 +17,7 @@ use eventfull_view::series::CursorSample;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use eventfull_timeline::widget::{AroundLayout, TimelineOptions};
 
-use crate::widget::{SIZE, State, harness_of, harness_sized, over_seconds, settle, state_of, until};
+use crate::widget::{SIZE, State, harness_of, harness_sized, over_seconds, settle, state_of, until, with_gauges};
 
 const MS: i64 = 1_000_000;
 /// Samples a recording pushes: half a second.
@@ -46,6 +46,8 @@ fn shown(sample: SampleStore, tracks: [TrackId; 2], cursor: Tick) -> Harness<'st
     }
     state.view.set_cursor(Some(cursor));
     let mut h = harness_of(state);
+    h.step();
+    with_gauges(&mut h, &["rec.level"]);
     until(&mut h, "both lanes and their icon rows", |s| {
         s.timeline
             .as_ref()

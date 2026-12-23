@@ -7,8 +7,9 @@ use eventfull_core::TrackId;
 use eventfull_store::LaneTrack;
 use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_view::arrange::{
-    self, Area, Arrangement, HeadStep, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, Slot, SlotKind,
-    StripAction, StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, run_place, strip_wheel, view_width, wheel,
+    self, Area, Arrangement, HeadStep, HiddenRoom, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes,
+    Slot, SlotKind, StripAction, StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, run_place, strip_wheel, view_width,
+    wheel,
 };
 use eventfull_view::lanes::{Lanes, TrackInfo, ViewInfo, build};
 use eventfull_view::ruler::RulerStyle;
@@ -116,6 +117,7 @@ fn arranged_markers(o: Orientation, size: [f32; 2], scroll: f32, settings: Windo
         scroll,
         markers,
         view: &no_view,
+        hidden: HiddenRoom::default(),
     })
 }
 
@@ -265,6 +267,7 @@ fn narrow_windows_take_the_narrow_header_and_compact_ruler_when_set() {
         scroll: 0.0,
         markers: true,
         view: &no_view,
+        hidden: HiddenRoom::default(),
     };
     let a = arrange(&input(720.0, NarrowRuler::AsSet));
     assert_eq!((a.ruler_style, a.ruler.height(), a.heads.width()), (RulerStyle::Vernier, 48.0, 170.0));
@@ -341,6 +344,7 @@ fn lanes_of_default_size_grow_to_fill_the_window_across() {
             scroll: 0.0,
             markers: true,
             view: &no_view,
+            hidden: HiddenRoom::default(),
         })
     };
     let fixed = input(false, 2400.0, None);
@@ -627,6 +631,7 @@ fn arranged_view(o: Orientation, size: [f32; 2], lanes: &Lanes, scroll: f32) -> 
         scroll,
         markers: false,
         view: &view_40,
+        hidden: HiddenRoom::default(),
     })
 }
 
@@ -778,4 +783,46 @@ fn a_drag_and_a_zoom_move_nothing_beside_their_numbers() {
     assert_eq!(units, ["ms", "ms", "ms", "s", "s", "ms"], "{widths:?}");
     let first = widths[0].chars().count();
     assert!(widths.iter().all(|t| t.chars().count() == first), "one width: {widths:?}");
+}
+
+/// The hidden lanes' list takes its line after the last lane, the lanes growing to what is left, and scrolls with them
+/// once it is open; without a hidden lane it takes nothing (TL-339).
+#[test]
+fn the_hidden_lanes_line_follows_the_last_lane() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let sizes = sizes(o);
+        let lanes = lanes(true);
+        let lane = lane_size(o);
+        let at = |hidden, scroll| {
+            arrange(&Input {
+                motion: None,
+                settings: WindowSettings { orientation: o, ..WindowSettings::default() },
+                ruler_style: RulerStyle::Instrument,
+                narrow_ruler: NarrowRuler::AsSet,
+                size: [1600.0, 900.0],
+                sizes: &sizes,
+                lanes: &lanes,
+                lane: &lane,
+                scroll,
+                markers: true,
+                view: &no_view,
+                hidden,
+            })
+        };
+        let none = at(HiddenRoom::default(), 0.0);
+        assert!(none.hidden.is_empty(), "no line: {:?}", none.hidden);
+        let across = |a: Area| if o == Orientation::Vertical { (a.x0, a.x1) } else { (a.y0, a.y1) };
+        let open = HiddenRoom { line: 20.0, list: 60.0 };
+        let a = at(open, 1e6);
+        let last = a.slots.last().expect("lanes");
+        let (from, to) = across(a.hidden);
+        assert!(
+            (from - across(last.head).1).abs() < 0.01,
+            "right after the last lane: {:?} {:?}",
+            a.hidden,
+            last.head
+        );
+        assert!((to - from - 80.0).abs() < 0.01, "its line and its list: {:?}", a.hidden);
+        assert!(to <= across(a.heads).1 + 0.01, "scrolled to its end: {:?} in {:?}", a.hidden, a.heads);
+    }
 }

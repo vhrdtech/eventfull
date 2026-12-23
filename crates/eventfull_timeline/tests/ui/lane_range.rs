@@ -156,3 +156,54 @@ fn a_shared_range_follows_the_window_of_all_its_lanes() {
     assert!(p.0.abs() < 0.01 && (p.1 - 0.2).abs() < 0.01, "around both in the window: {p:?}");
     assert_eq!(bounds(h.state(), speed), own, "another range as it was");
 }
+
+/// Where `track`'s lane draws the value `v`, in points across its body.
+fn across(s: &State, track: TrackId, v: f64) -> f64 {
+    let Some(Body::Series(lane)) = s.timeline.as_ref().and_then(|t| t.body(track)) else {
+        panic!("a series lane drawn")
+    };
+    lane.across_of((v, v)).expect("on its axis").0
+}
+
+/// The values of `track`'s lane move to a new range over some frames (TL-340): its bounds are written at once, what it
+/// shows stays inside the lane, and it comes to rest. Bounds a person holds are there at once.
+#[test]
+fn a_range_that_follows_the_window_moves_there_over_some_frames() {
+    let mut h = harness_of(state_of(SampleStore::with_swell(5).expect("sample store")));
+    settle(&mut h, 8);
+    let load = h.state().sample.more[0];
+    h.state_mut().layout.lane_mut(load).auto_range = AutoRange::MinMax;
+    // the end's large wave, then the start's small one
+    show(&mut h, 1.9, 0.1);
+    let (large, from) = (bounds(h.state(), load), across(h.state(), load, 0.2));
+    let w = h.state().view.window();
+    let to = eventfull_view::Window::new(
+        AxisAnchor::new(w.clock(), Tick(0)),
+        eventfull_time::FloatSecs::of(0.0),
+        eventfull_time::FloatSecs::of(0.1),
+    );
+    h.state_mut().view.set_window(to.expect("a window")).expect("shown");
+    let mut places = vec![from];
+    for _ in 0..60 {
+        h.step();
+        places.push(across(h.state(), load, 0.31));
+        if h.state().timeline.as_ref().is_some_and(eventfull_timeline::widget::Timeline::settled) {
+            break;
+        }
+    }
+    let small = bounds(h.state(), load);
+    assert!(small.1 < large.1 / 2.0, "a smaller range: {small:?} after {large:?}");
+    // the first frame may still draw the window before
+    let steps: Vec<f64> = places.iter().skip(1).zip(places.iter().skip(2)).map(|(a, b)| b - a).collect();
+    let moves = steps.iter().filter(|s| s.abs() > 0.01).count();
+    assert!(moves > 5, "in several frames: {places:?}");
+    assert!(steps.iter().all(|s| *s <= 1e-9), "one way, up: {places:?}");
+
+    let given = ValueBounds::new(-2.0, 2.0).expect("bounds in order");
+    let lane = h.state_mut().layout.lane_mut(load);
+    (lane.auto_range, lane.range) = (AutoRange::Off, RangeRule::Bounds(given));
+    until(&mut h, "the bounds given", |s| bounds(s, load) == (-2.0, 2.0));
+    let at = across(h.state(), load, 0.2);
+    settle(&mut h, 8);
+    assert_eq!(across(h.state(), load, 0.2), at, "at once");
+}

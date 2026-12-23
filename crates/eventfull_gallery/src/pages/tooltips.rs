@@ -17,7 +17,7 @@ use eventfull_view::decode::{Decoders, Tooltip, TrackDecoder, packet_type};
 use eventfull_view::events::Checked;
 use eventfull_view::holes::HoleMark;
 use eventfull_view::no_data::{Expected, MissingSource, Near, NoData, NoDataCard, NoDataKey, Unrecorded};
-use eventfull_view::status::Progress;
+use eventfull_view::status::{Progress, StaleCause, StaleWhy};
 
 use crate::{Globals, Page, PageEntry, Story};
 
@@ -241,7 +241,10 @@ fn no_data_examples(clock: &Clock) -> Vec<Example> {
         ("A run missing", HoleWhy::Missing(Missing::Gone), gap, 0),
     ];
     let key = NoDataKey { value: "3.2".to_owned(), unit: "N·m".to_owned() };
-    let stale = ("A stale value", NoDataCard::stale("torque", key, at, &["current".to_owned()]));
+    let stale = (
+        "A stale value",
+        NoDataCard::stale("torque", key, at, &[StaleCause { name: "current".to_owned(), why: StaleWhy::Grew }]),
+    );
     said.into_iter()
         .map(|(name, why)| (name, why.card(clock, Some(POINT))))
         .chain(holes.map(|(name, why, span, joined)| (name, NoDataCard::hole(&hole(why, span, joined), false))))

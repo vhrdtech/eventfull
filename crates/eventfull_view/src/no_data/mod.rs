@@ -13,7 +13,7 @@ use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use crate::amount::Size;
 use crate::card::{CARD_FIELDS_MAX, CARD_LINES_MAX, CARD_TEXT_LINES_MAX};
 use crate::holes::{HoleKind, HoleMark, why_text};
-use crate::status::{LaneState, LaneStatus, Progress, StateKind, stale_text};
+use crate::status::{LaneState, LaneStatus, Progress, StaleCause, StateKind, stale_text};
 use crate::tape::Tape;
 use crate::time_text::{clock_time, duration, duration_on};
 
@@ -333,9 +333,9 @@ impl<'a> NoDataCard<'a> {
     }
 
     /// The card over a value of the lane `name` whose inputs moved on: the value with its unit, when it holds, and
-    /// which of `inputs` changed.
-    pub fn stale(name: &'a str, key: NoDataKey, at: Tick, inputs: &[String]) -> Self {
-        let text = format!("Stale: {}.", stale_text(inputs));
+    /// what changed by `causes`.
+    pub fn stale(name: &'a str, key: NoDataKey, at: Tick, causes: &[StaleCause]) -> Self {
+        let text = format!("Stale: {}.", stale_text(causes));
         Self {
             key: Some(key),
             ..Self::new(Lead::State(StateKind::Stale), name, text)

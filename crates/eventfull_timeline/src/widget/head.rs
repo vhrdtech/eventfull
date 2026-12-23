@@ -6,10 +6,13 @@ use eventfull_core::ClockKey;
 use eventfull_store::{LaneTrack, TrackFacts, TrackShape};
 use eventfull_view::Orientation;
 use eventfull_view::arrange::{Slot, SlotKind};
+use eventfull_view::icons::LaneForm;
 use eventfull_view::sources::{Badge, Tone};
 use eventfull_view::status::LaneStatus;
 
+use super::applies::NO_ICON_WHY;
 use super::expected::ExpectedLane;
+use super::head_facts::HeadFacts;
 use super::heads::HeadRow;
 use super::layers;
 use super::list::{LaneBody, TrackWords};
@@ -21,6 +24,9 @@ use crate::{events, heatmap, series};
 
 /// What the light of a lane says when a layer's data is missing.
 pub(super) const MISSING_TIP: &str = "a layer's data is missing: see the source badge";
+
+/// What a head says first of a lane whose saved form is icons, where none fits its track.
+pub(super) const NO_ICON: &str = "no icon fits";
 
 /// A chip as painted: its lane's track, its layer's, and its value at the cursor.
 pub(super) struct ChipAt {
@@ -196,7 +202,8 @@ impl Content<'_, '_> {
         let value = if let Some(said) = state.and_then(|s| Some((s.short()?, s.ink(self.theme)))) {
             said
         } else {
-            layers::readout(self.list.lanes.get(&active), self.cursor, 1, self.readout);
+            let bands = self.bands(active);
+            layers::readout(self.list.lanes.get(&active), (self.cursor, &bands), 1, self.readout);
             (self.readout.clone(), self.theme.colors.ink)
         };
         let tracks = &self.list.tracks;
@@ -220,6 +227,17 @@ impl Content<'_, '_> {
         };
         let words = self.list.words.get(&t);
         let host_facts = self.head_facts.get(&t);
+        let facts_said = host_facts.map(|f| f.text.as_str()).or(words.map(|w| w.facts.as_str())).unwrap_or_default();
+        // a saved layout may ask for icons that say nothing of this track
+        let icons_asked = || self.asks.iter().any(|a| a.track == t && a.form != LaneForm::Auto);
+        let without = (words.is_some_and(|w| w.no_icon) && icons_asked()).then(|| {
+            let hover = host_facts.map_or("", |f| f.hover.as_str());
+            HeadFacts {
+                text: format!("{NO_ICON} \u{b7} {facts_said}"),
+                hover: format!("{NO_ICON_WHY}\n{hover}").trim_end().to_owned(),
+            }
+        });
+        let host_facts = without.as_ref().or(host_facts);
         let head = LaneHead {
             colour: self.colours.get(&t).map(|h| self.theme.colors.lane(h.colour)),
             depth: slot.depth,
@@ -230,7 +248,7 @@ impl Content<'_, '_> {
             extras: extras.map(|(_, at)| at),
             chips: &chips,
             badge: badge.as_ref().map(|badge: &Badge| HeadBadge { badge, project: band.as_ref().map(|(c, _)| *c) }),
-            facts: host_facts.map(|f| f.text.as_str()).or(words.map(|w| w.facts.as_str())).unwrap_or_default(),
+            facts: host_facts.map_or(facts_said, |f| f.text.as_str()),
             legend: levels.as_ref().map(|((lo, hi), map)| (lo.as_str(), hi.as_str(), *map)),
             value: Some((&value.0, value.1)),
             ..LaneHead::new(arrow.unwrap_or_else(|| icon(self.pictures.has(t), chips.len(), body, (facts, words))), leaf(facts))
@@ -288,7 +306,8 @@ impl Content<'_, '_> {
         let mut out = Vec::with_capacity(self.parts.len());
         for part in self.parts.iter() {
             let body = part.drawn.then(|| self.list.lanes.get(&part.track)).flatten();
-            layers::readout(body, self.cursor, layers::READOUT_CHANNELS_MAX, self.readout);
+            let bands = self.bands(part.track);
+            layers::readout(body, (self.cursor, &bands), layers::READOUT_CHANNELS_MAX, self.readout);
             out.push(ChipRead {
                 track: part.track,
                 value: self.readout.clone(),

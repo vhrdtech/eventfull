@@ -32,6 +32,7 @@
 mod axis_state;
 mod bits;
 mod cursor;
+mod ease;
 mod lane_digits;
 mod range;
 pub(crate) mod read;
@@ -1207,6 +1208,8 @@ struct Scratch {
     summary: SummaryRead,
     /// The samples at the cursor.
     values: Vec<f64>,
+    /// The value range each lane draws on its way to the one laid out ([SeriesLane::ease_range]).
+    eased: Vec<ease::Eased>,
     /// What the numbers written hold from the frame before.
     steady: Steady,
 }

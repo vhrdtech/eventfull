@@ -17,7 +17,8 @@ pub enum Zero {
 impl Zero {
     /// Where zero lies on `map`.
     pub(super) fn on(map: &ValueMap) -> Self {
-        let (lo, hi) = map.bounds();
+        // zero lies at 0 as either scale spaces values
+        let (lo, hi) = map.spaced_bounds();
         if lo > 0.0 {
             Self::Under
         } else if hi < 0.0 {

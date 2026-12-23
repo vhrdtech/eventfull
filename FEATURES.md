@@ -434,7 +434,10 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-104 run-facts**
   - What is said about a run after its record goes as `Entry` records (CORE-117) on its `FACTS_TRACK`.
   - Where: `eventfull_core/src/entry.rs`; `eventfull_store/src/project/mod.rs`, `write.rs`.
-  - Open: `InputRead::last_close` is never written (`store.rs` `finished_before`).
+  - A result that read all of its input is stale once the input is written on after the result ended (`Stale::Grew`):
+    never while the result is still written, nor for a range nothing was recorded in yet. Runs of one project are
+    ordered by its entries, others by this process (`store.rs` `Inner::read_whole`, `Session`).
+  - Open: `InputRead::last_close` is never written, so runs of two projects do not compare across opens.
 - ✅ **CORE-105 no-finished-state**
   - A run is only closed (`RunWriter::close(CloseAs)`), never finished; `Store::reopen` and `reopen_in` write on.
   - A run being reopened or pruned is shown closed until its writer registers, and kept from a second reopen, a prune,
@@ -1258,9 +1261,13 @@ checked against the code on 3 Dec 2026.
     exact_units unit (TL-45 units); a quick-graph button on any value; a separate canvas; styling.
 - ✅ **TL-21 overview-track**
   - The overview strip shows the run with the window as a box: a drag pans, an end drag zooms, a click beside centres.
-  - Where: `eventfull_timeline/src/window/overview.rs` (`OVERVIEW_LABEL`), `eventfull_view::arrange`; TL-146.
-  - Tested: `eventfull_timeline/tests/ui/window.rs`
-    (`the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end`).
+  - It spans the run and the window together, so a window past the run's ends lies to it as in time; the run is then a
+    lighter part of the strip. Either draws at least 3 points long.
+  - A double click fits all the data; a right click opens the width button's menu (TL-139).
+  - Where: `eventfull_timeline/src/window/overview.rs` (`OVERVIEW_LABEL`), `eventfull_view/src/arrange/overview.rs`
+    (`OverviewScale`); TL-146.
+  - Tested: `eventfull_view/tests/it/overview.rs`; `eventfull_timeline/tests/ui/window.rs`
+    (`the_overview_*`, `a_double_click_on_the_overview_*`, `a_right_click_on_the_overview_*`).
   - Open: the strip's content is TL-51.
 - 🚧 **TL-22 time-modes-indicator**
   - The ruler shows wall time and offsets from the cursor, window start or a pinned tick (`ruler::OffsetReference`, S26;
@@ -1444,8 +1451,8 @@ checked against the code on 3 Dec 2026.
   - A run being written records on, except past the end of a bounded put on its track: a source stopped while its
     run goes on. A layer whose file is missing counts as recorded and keeps its hole's word. A track computed from
     others, a pinned run's lane and a lane on a clock with no map to the view's mark nothing. The band lies on the lane's background; the lane's glyphs and
-    texts, the cursor and the live edge draw over it. Its word sits at the top of the data row, clear of the icon row
-    and of the labels centred on the glyphs. A band under one point is left out.
+    texts, the cursor and the live edge draw over it. Its word is drawn after them, at the band's top or else its
+    foot, clear of the icon row and of the lane's texts, whole or not at all (TL-337). A band under one point is left out.
   - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/widget/reads.rs`
     (`Runs::recorded`), `widget/list.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
     `widget/unrecorded.rs` (`set_now`, `unrecorded`).
@@ -1454,6 +1461,15 @@ checked against the code on 3 Dec 2026.
     `a_stopped_run_is_not_recording_up_to_the_projects_end`, `a_track_stopped_inside_a_live_run_is_not_recording_from_its_stop`,
     `a_live_run_is_never_marked_not_recording`, `a_live_track_without_a_put_is_never_marked_not_recording`,
     `a_moving_now_lays_nothing_out_again`); gallery `page_project_colours`, `page_distribution_of_a_field`.
+- ✅ **TL-337 one-word-per-absence**
+  - `absence::Absence` names each reason a lane shows no data, one word a case: "not recording", "no events", "no data
+    yet", and a hole's: "missing", "incomplete", "damaged", "pruned", "gap", "dropped". Marks, heads and lanes take it from there.
+  - An events track armed without an event says "no events" in its head, with a cursor and without. Inside a
+    not-recording band the band alone says it: no value labels, no dash, nothing in an events head.
+  - The cursor's values are left out in rows thinner than a text; a band's name and an event's label never overlap.
+  - Where: `eventfull_view/src/absence.rs`; `eventfull_timeline/src/unrecorded.rs` (`names`), `surface.rs` (`Beside`),
+    `series.rs` (`cursor_value`), `widget/layers.rs` (`readout`).
+  - Tested: timeline `tests/ui/absence.rs`; view `absence::tests`.
 - 🚧 **TL-47 ruler-design**
   - `eventfull_view::ruler` lays out exact wall time and offsets on one ladder along a `TimeAxis`: styles A B C (S2),
     UTC dates, fades, size (S30).
@@ -1488,7 +1504,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/window/overview.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs` `the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end`,
     `time_running_down_the_overview_box_drags_along_its_height`.
-  - Open: no content drawn and no host fills it (density, envelope, flags, markers, hits, gaps); double-click fit; peak
+  - Open: no content drawn and no host fills it (density, envelope, flags, markers, hits, gaps); peak
     labels; hover card; layers.
 - 💡 **TL-52 event-link-arrows**
   - Arrows between linked events (CORE-52) for the hovered or selected event; links followed by key; "show chain"
@@ -1556,6 +1572,27 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/ruler/mod.rs`.
   - Tested: `eventfull_view` `tests/it/ruler.rs` `the_labelled_level_holds_while_panning`,
     `the_labelled_level_holds_anywhere_on_the_clock`.
+- ✅ **TL-330 live-edge-holds-still**
+  - While the window follows a live edge, the ruler's label step and the lane heads keep still from frame to frame.
+  - The labelled level reads the window's length to six digits, so rounding to ticks moves it across no rung.
+  - An event lane's head and chips count the items at the cursor while it stands, not under a playhead that moves.
+  - An item's label shows once the live edge has passed its end: it appears once and stays.
+  - Where: `eventfull_view/src/ruler/mod.rs` (`steady_span`), `EventLane::settle_labels`; `eventfull_timeline/src/widget/`
+    (`list.rs` `lay_out_events`, `Content::cursor`).
+  - Tested: `eventfull_view` `tests/it/ruler.rs` `a_round_window_following_an_edge_keeps_its_label_step`;
+    `eventfull_timeline` `tests/ui/live_steady.rs`.
+- ✅ **TL-332 far-offset-labels**
+  - Far from the cursor the offset labels count from whole periods (1 ms, 1 s, ... that hold 100 steps); the head says
+    that shared part once, "offset from cursor +8.750 s". Label and shared part add up to the exact offset.
+  - A step's shared part changes once a period, never back; the labelled step holds past the first one.
+  - The compact style writes offsets of minutes short, "+1:05", so every label of a row keeps its offset.
+  - A selection's length keeps three decimals of a second up to an hour: "1 min 03.450 s".
+  - The head's time ends in the unit of the wall labels' last digits where they hold no decimal point.
+  - Where: `eventfull_view/src/ruler/offsets.rs`, `RulerLayout::{offset_shared, wall_unit}`; `eventfull_timeline/src/ruler.rs`
+    (`offsets_line`, `head_time`).
+  - Tested: `eventfull_view` `tests/it/ruler.rs` `offset_labels_differ_and_are_exact_at_any_distance`,
+    `offset_labels_never_flip_back_while_panning`; `eventfull_timeline` `tests/ui/ruler.rs`
+    `the_head_says_what_far_labels_leave_out`.
 - 🐛 **TL-65 event-lane-cost**
   - An event lane's cold first frame misses its 2 ms budget between about 100 and 2000 items a point.
   - Where: store segments read; `Mark::flags_known`, `Mark::checked` in the event lane.
@@ -2710,7 +2747,7 @@ checked against the code on 3 Dec 2026.
   - A renderer (`IconRenderer`) paints a value into a rect through an `IconPainter`, in the lane's colour and the
     theme's. `Decoders::register_icons` registers one by track label or item type; else `DefaultIcon` picks by what
     the track holds: a needle for an angle (the unit through exact_units, or the look's wrap), a dot in a box for x
-    and y, a pose's heading as a tick, bits as dots, a state as its colour and name, a gauge or bars otherwise.
+    and y, a pose's heading as a tick, bits as dots, a state as its colour and name. A plain number has none (TL-341).
   - Where: `eventfull_view/src/icons/` (`lane.rs` sampling, `defaults.rs`, `paint.rs`), `series/units.rs`
     (`radians_per`); `eventfull_timeline/src/icons.rs` (egui painter), `widget/list.rs`, `widget/lane_menu/look.rs`;
     gallery page "Icons along a lane".
@@ -2740,6 +2777,13 @@ checked against the code on 3 Dec 2026.
     `the_lane_menu_switches_a_pair_and_back`).
   - Both rows end where the track's run does: past a stopped run's end or a live run's edge no icon shows a value and
     no band or line is drawn (TRK-2, `tests/ui/run_end.rs`).
+- ✅ **TL-341 icons-only-where-they-fit**
+  - A series of plain numbers has no icon that says anything of it: "Icons" and "Both" are off in its menu, with the
+    reason. A layout saved with either draws the lane as lines, and its head says "no icon fits".
+  - A renderer registered for its label or type turns both on (`IconRenderers::fit`, `Decoders::icons_fit`).
+  - Where: `eventfull_view/src/icons/mod.rs`; `eventfull_timeline/src/widget/list.rs` (`icons_fit`), `applies.rs`,
+    `head.rs`, `lane_menu/mod.rs`.
+  - Tested: `eventfull_view/tests/it/icons.rs`; `eventfull_timeline/tests/ui/applies.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.
@@ -3082,12 +3126,12 @@ checked against the code on 3 Dec 2026.
   - Found by AX-23, whose filter takes a resolver (`eventfull_field/src/field/mod.rs`); `Decoders::decode_bundle` could too.
 - ✅ **TL-230 hole-looks**
   - A lane draws each hole of its track with its kind's look, never as empty data: missing run, backfill missing,
-    damaged, pruned, gap, evicted (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
+    damaged, pruned, gap, dropped (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
     the bound.
   - `TimelineTrack::holes` gives a track's holes known without reading a chunk; `EventLane::holes` and
     `SeriesLane::holes` mark them, neighbours of one kind within a point joined (`HoleMark`), `NoDataCard::hole`
     words them (TL-325).
-  - Looks: a hatch leaning back for missing, incomplete and damaged data, leaning forward for evicted, edges alone for
+  - Looks: a hatch leaning back for missing, incomplete and damaged data, leaning forward for dropped data, edges alone for
     a gap, a plain stripe for pruned items; the kind's word over it where it fits. The widget's hover card shows the
     hole's card. Damaged holes come from the chunks a lane's layers read around (TL-232).
   - A state track's gap is titled "Value unknown" (`EventLane::mark_state_holes`), of a run no put shows too.
@@ -3223,6 +3267,7 @@ checked against the code on 3 Dec 2026.
     failure and its reason: `Timeline::set_lane_status`, replacing the store's state of its kind.
   - A derived run being written draws the stretch still to compute over its lane, its edge marked, "computing N %"
     where it fits. The spectrogram producer moves its run's edge on each `seal`.
+  - A stale mark says which input or setting changed, and offers to compute again (TL-338).
   - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `widget/list.rs` (`statuses`),
     `widget/reads.rs` (`store_facts`); `eventfull_store/src/lineage.rs` (`progress`); `eventfull_spectrogram/src/producer.rs`.
   - Tested: `eventfull_timeline/tests/ui/status.rs` (snapshots `status_*.png`), `eventfull_view/tests/it/status.rs`,
@@ -3235,6 +3280,20 @@ checked against the code on 3 Dec 2026.
     head's hover.
   - Tested: `eventfull_timeline/tests/ui/sources.rs`
     `a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot`.
+- ✅ **TL-338 stale-says-why**
+  - The tooltip of a stale lane's light names each cause: the input or setting that changed, and how
+    (`StaleCause`, `StaleWhy`). A result that only waits for its next live piece is not stale (CORE-104).
+  - "Compute again" stands under it where the host offers it: the `LaneAction` marked `recompute`, reported as
+    `TimelineResponse::lane_action`; off, it says why. A host that offers none shows the causes alone.
+  - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `reads.rs`, `heads.rs`.
+  - Tested: `eventfull_view/tests/it/status.rs`; `eventfull_timeline/tests/ui/status.rs`.
+- ✅ **TL-339 hidden-lanes-line**
+  - While a lane is hidden, a line under the last head says how many: "2 hidden tracks". Opened, it lists each with its
+    icon, colour and name; a click shows one where it stood, "Show all" all. A producer's hidden track says so.
+  - A lane being hidden eases towards the line, and a notice offers Undo for 6 s. With time down or a strip of
+    heads the list opens as a menu.
+  - Where: `eventfull_timeline/src/widget/hidden.rs`; `eventfull_view/src/arrange/place.rs` (`HiddenRoom`).
+  - Tested: `eventfull_timeline/tests/ui/hidden.rs`; `eventfull_view/tests/it/arrange.rs`.
 - 🐛 **TL-247 chip-over-head-button**
   - The near "+N lanes" chip (TL-138) is drawn over the top of a head scrolled part way under the ruler, its i button
     included: the button is hidden but still takes the pointer.
@@ -3388,6 +3447,13 @@ checked against the code on 3 Dec 2026.
     `widget/zero_tip.rs`; `eventfull_gpu/src/series.rs`; the gallery's page "Value range of the window".
   - Tested: `eventfull_view/tests/it/series.rs`, `series_rows.rs`, `series_allocs.rs`;
     `eventfull_timeline/tests/ui/lane_range.rs`, `value_scale.rs`; `eventfull_gpu/tests/it/zero_line.rs`.
+- ✅ **TL-340 value-range-eases**
+  - A series lane's value range moves to a new one over `Motion::range` (0.25 s; 0 at once), slowing down to its end. What
+    the lane shows stays inside from the first frame, so a live peak is never cut off.
+  - The bounds written are those it moves to, from the first frame. Lanes on one range move alike. Bounds a person
+    holds, a change between linear and log and a lane's first range are there at once.
+  - Where: `eventfull_view/src/series/ease.rs` (`SeriesLane::ease_range`); `eventfull_timeline/src/widget/list.rs`.
+  - Tested: `ease::tests`; `eventfull_timeline/tests/ui/lane_range.rs`.
 - ✅ **TL-310 segmented-controls**
   - Every group of buttons is vhrd_egui's segmented control (`ve_theme::segments`): time across, down and the gear; the ruler
     styles, each by a small picture, and follow; the tools; the view's width; the histogram's toolbar; the comments'
@@ -3848,7 +3914,7 @@ that model; the new viewer starts here.
     shows one. Disabled with the reason when none is hidden.
   - Where: `eventfull_timeline/src/widget/unhide.rs`, `lane_menu/mod.rs`; `eventfull_view/src/layout.rs` (`hides`).
   - Tested: `eventfull_timeline/tests/ui/head_tools.rs` (`a_lanes_menu_shows_a_hidden_lane_again`).
-  - Limit: with every lane hidden there is no head to open the menu from.
+  - The line under the last head shows them as well, also with every lane hidden (TL-339).
 
 ## Markers and annotations (`MRK`)
 

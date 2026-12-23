@@ -9,7 +9,7 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{Mode, Theme};
-use eventfull_timeline::widget::{Frame, Timeline};
+use eventfull_timeline::widget::{Frame, LaneAction, LaneActionChosen, LaneActions, Timeline};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::status::{LaneState, StateKind};
 use eventfull_view::{LayoutOwned, ViewState, Window};
@@ -28,6 +28,8 @@ struct S {
     layout: LayoutOwned,
     /// A state the host sets on the lane's light before the next frame.
     host: Option<LaneState>,
+    /// The host's entry chosen last.
+    chosen: Option<LaneActionChosen>,
 }
 
 impl S {
@@ -52,6 +54,7 @@ fn harness(shown: Shown, mode: Mode) -> Harness<'static, S> {
         view: ViewState::new(clock, window).expect("view"),
         layout: LayoutOwned::new("status"),
         host,
+        chosen: None,
     };
     let theme = Theme::of(mode);
     cpu_harness().with_size(vec2(WIDTH, HIGH)).with_step_dt(1.0 / 60.0).build_ui_state(
@@ -79,7 +82,8 @@ fn harness(shown: Shown, mode: Mode) -> Harness<'static, S> {
                 run: TickSpan::new(Tick(0), Tick(400_000_000)),
                 narrow_ruler: NarrowRuler::AsSet,
             };
-            timeline.show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+            let shown = timeline.show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+            s.chosen = shown.lane_action.or(s.chosen.take());
         },
         s,
     )
@@ -135,7 +139,11 @@ fn each_state_has_its_light_and_its_snapshot() {
     let cases = [
         (Shown::Live, StateKind::Live, "live: being recorded".to_owned()),
         (Shown::Computing, StateKind::Computing, "computing: 24 %".to_owned()),
-        (Shown::Stale, StateKind::Stale, "stale: rx.level changed since it was computed".to_owned()),
+        (
+            Shown::Stale,
+            StateKind::Stale,
+            "stale: rx.level was replaced in part since it was computed".to_owned(),
+        ),
         (Shown::Unsaved, StateKind::Unsaved, "unsaved: kept in RAM, lost on close".to_owned()),
         (Shown::Failed, StateKind::Failed, format!("failed: {REASON}")),
     ];
@@ -233,4 +241,53 @@ fn a_hosts_state_comes_and_goes() {
     h.run_steps(2);
     let s = h.state();
     assert!(s.timeline().lane_light(s.lane()).is_none(), "the store's state again");
+}
+
+/// TL-338: a stale lane's card says what changed and computes the lane again where the host offers it; a lane that is not
+/// stale offers nothing there.
+#[test]
+fn a_stale_lanes_card_offers_to_compute_it_again() {
+    const LABEL: &str = "Compute again";
+    let offer = |off: Option<&str>| {
+        let entry = LaneAction {
+            id: "again".to_owned(),
+            label: LABEL.to_owned(),
+            off: off.map(str::to_owned),
+            recompute: true,
+            ..LaneAction::default()
+        };
+        let other = LaneAction {
+            id: "other".to_owned(),
+            label: "Other".to_owned(),
+            ..LaneAction::default()
+        };
+        let actions: LaneActions = Box::new(move |_| vec![other.clone(), entry.clone()]);
+        actions
+    };
+    let hovered = |shown, off| {
+        let mut h = harness(shown, Mode::Light);
+        settle(&mut h);
+        h.state_mut().timeline.as_mut().expect("shown").set_lane_actions(Some(offer(off)));
+        let at = light(&h).0.center();
+        hover(&mut h, at);
+        h
+    };
+    let mut h = hovered(Shown::Stale, None);
+    assert!(h.query_by_label("Other").is_none(), "only what computes it again");
+    let button = h.get_by_label(LABEL).rect().center();
+    // the card stays as the pointer goes to its button
+    h.hover_at(button);
+    h.run_steps(2);
+    h.get_by_label(LABEL).click();
+    h.step();
+    let chosen = h.state().chosen.clone().expect("the entry");
+    assert_eq!((chosen.track, chosen.id.as_str()), (LaneTrack::of(h.state().sample.lane), "again"));
+
+    let mut h = hovered(Shown::Stale, Some("It is being computed."));
+    h.get_by_label(LABEL).click();
+    h.step();
+    assert_eq!(h.state().chosen, None, "off: does nothing");
+
+    let h = hovered(Shown::Unsaved, None);
+    assert!(h.query_by_label(LABEL).is_none(), "nothing changed: nothing to compute again");
 }

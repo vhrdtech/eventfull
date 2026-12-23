@@ -712,7 +712,7 @@ impl ValueMap {
         }
     }
 
-    /// The range drawn.
+    /// The range drawn, or on its way there ([super::SeriesLane::ease_range]).
     pub fn range(&self) -> ValueRange {
         self.axis.range
     }
@@ -739,9 +739,30 @@ impl ValueMap {
 
     /// The point across of `v`.
     pub fn across(&self, v: f64) -> f64 {
-        let t = self.floor.map_or(v, |c| symlog(v, c));
+        let t = self.spaced(v);
         self.across_lo + (t - self.t_lo) / (self.t_hi - self.t_lo) * (self.across_hi - self.across_lo)
     }
+
+    /// A log axis' floor as a value.
+    pub(super) fn floor(&self) -> Option<f64> {
+        self.floor
+    }
+
+    /// `v` as the axis spaces it: itself on a linear axis, [symlog] on a log one.
+    pub(super) fn spaced(&self, v: f64) -> f64 {
+        self.floor.map_or(v, |c| symlog(v, c))
+    }
+
+    /// The bounds drawn, as spaced ([Self::spaced]).
+    pub(super) fn spaced_bounds(&self) -> (f64, f64) {
+        (self.t_lo, self.t_hi)
+    }
+
+    /// The map drawn over `lo` to `hi`, as spaced ([Self::spaced]), on its way to [Self::range] (TL-340).
+    pub(super) fn spaced_over(self, (t_lo, t_hi): (f64, f64)) -> Self {
+        Self { t_lo, t_hi, ..self }
+    }
+
     /// The value at the point across `across`: [Self::across]'s inverse, past the range's bounds too (TL-207).
     pub fn value(&self, across: f64) -> f64 {
         let span = self.across_hi - self.across_lo;

@@ -263,6 +263,29 @@ fn a_registered_renderer_wins_by_label_then_by_type() {
     assert_eq!(d.icon_renderer(&other).name(), "mode by type");
 }
 
+/// Plain numbers have no icon that says anything of them (TL-341) until one is registered, by label or by type.
+#[test]
+fn plain_numbers_fit_an_icon_only_once_one_is_registered() {
+    let ty = ItemType::new("robot", "Level");
+    let level = IconTrack {
+        item: Some(ty.clone()),
+        ..IconTrack::series("tank.level", Element::I16, 1)
+    };
+    let heading = IconTrack {
+        unit: "rad".to_owned(),
+        ..IconTrack::series("physics.heading", Element::F32, 1)
+    };
+    let mut d = Decoders::default();
+    assert!(!d.icons_fit(&level), "a gauge alone");
+    let bits = IconTrack::series("t", Element::Bool, 4);
+    assert!(d.icons_fit(&heading) && d.icons_fit(&bits) && d.icons_fit(&IconTrack::states("drive.mode")));
+    d.register_icons(IconKey::Label("tank.level".to_owned()), Arc::new(Named("by label")));
+    assert!(d.icons_fit(&level));
+    let mut d = Decoders::default();
+    d.register_icons(IconKey::Type(ty), Arc::new(Named("by type")));
+    assert!(d.icons_fit(&level));
+}
+
 /// The defaults by what a track holds: states, bits, an angle by its unit or wrap, a pose and a point by their
 /// channels' names, anything else a gauge.
 #[test]

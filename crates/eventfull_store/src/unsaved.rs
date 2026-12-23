@@ -33,7 +33,7 @@ use crate::error::{Refused, RunRefused, StoreError};
 use crate::live::ItemCounts;
 use crate::project::memory::DroppedOf;
 use crate::project::shared_bound::SharedBound;
-use crate::store::{Aborted, Entry, Inner, Store, StoreWriter};
+use crate::store::{Aborted, Entry, Inner, Session, Store, StoreWriter};
 use crate::sync::Guarded as _;
 use crate::write::{RunOptions, RunWriter};
 use crate::{Attached, MemoryBound, ProjectFile};
@@ -171,6 +171,8 @@ fn project_of(run: RunId) -> ProjectId {
 pub struct UnsavedRuns {
     /// In the order they were begun
     runs: Vec<TakenRun>,
+    /// When the store taken from wrote its runs
+    sessions: BTreeMap<RunId, Session>,
 }
 
 impl UnsavedRuns {
@@ -219,6 +221,7 @@ impl Inner {
             self.lock_readers().remove(*id);
             self.lock_runs().remove(id);
             self.lock_closed().remove(id);
+            self.lock_sessions().remove(id);
             self.lock_records().remove(id);
             self.lock_inputs().remove(id);
             self.lock_pending().remove(id);
@@ -361,6 +364,10 @@ impl Inner {
                 taken.runs.push(run);
             }
         }
+        if !taken.runs.is_empty() {
+            // a saved run stays, and reads the same inputs: it is ordered by them in the next open too
+            taken.sessions = self.lock_sessions().clone();
+        }
         for run in &taken.runs {
             self.unsaved.forget(run.unsaved.run());
             run.unsaved.store.project().inner().leave_bound();
@@ -408,6 +415,10 @@ impl Inner {
         }
         if taken.is_empty() {
             return Ok(ids);
+        }
+        for (id, session) in taken.sessions {
+            // a run this store wrote itself keeps what it knows
+            self.lock_sessions().entry(id).or_insert(session);
         }
         for run in taken.runs {
             self.adopt(run);

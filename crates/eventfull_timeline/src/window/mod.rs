@@ -42,6 +42,8 @@
 //! | Drag on the overview's window box | pans time | same |
 //! | Drag on either end of the overview's box | moves that end of the window: a zoom about the other | same |
 //! | Click on the overview beside its box | centres the window there | same |
+//! | Double-click on the overview | fits the data's whole span | same |
+//! | Right-click on the overview | the width button's menu | same |
 //! | The heads switch, at the corner's start | steps the lanes' heads: full, names, icons (TL-314) | same |
 //! | Drag on the header column's edge | sets its width; under the narrowest, a strip (TL-314) | - |
 //! | The pointer on a strip's head or corner | opens it whole beside the strip (TL-314) | same |
@@ -311,7 +313,7 @@ pub fn show(
     };
     let stepped = strip::switch(ui, &painter, (origin, theme), a);
     chrome::overview(&painter, origin, theme, input, view, content);
-    overview::drag(ui, origin, view, input)?;
+    overview::pointer(ui, (origin, theme), view, input)?;
     chrome::overview_head(&painter, (origin, theme), a);
     let hover = hover_pos(ui).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let picks = ruler::picks(&painter, r(a.ruler), theme, &ruler_layout);

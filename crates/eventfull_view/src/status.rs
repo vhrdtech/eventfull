@@ -1,14 +1,14 @@
 //! A lane's status light (TL-243): the states of its track as the store and the host say them, most pressing first.
 //!
 //! The store says whether a track's run is recorded or computed while it is written ([StoreFacts::live] and
-//! [StoreFacts::derived]), how far a derived run has come ([RunProgress]), which of its inputs are no longer current
+//! [StoreFacts::derived]), how far a derived run has come ([RunProgress]), which of its inputs changed since, and how ([StaleCause]),
 //! and whether it is kept in RAM only. A host says what the store cannot: that its job failed and why, or how far a job
 //! that writes nothing yet has come ([LaneState::Computing] with [Progress::Steps]). A host's state replaces the
 //! store's of its kind ([LaneStatus::merge]); the light draws the first, its tooltip names each.
 
 use core::num::NonZeroU64;
 
-use eventfull_store::RunProgress;
+use eventfull_store::{RunProgress, Stale};
 
 /// How far a computation has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,10 +56,10 @@ pub enum LaneState {
     },
     /// A run of the track is being recorded.
     Live,
-    /// The track's run read inputs that are no longer current.
+    /// What the track was computed from is no longer what it is now.
     Stale {
-        /// Each one's name.
-        inputs: Vec<String>,
+        /// Each input or setting that changed, and how.
+        causes: Vec<StaleCause>,
     },
     /// The track's run is kept in RAM only and is lost on close unless saved (CORE-188).
     Unsaved,
@@ -122,7 +122,7 @@ impl LaneState {
             Self::Computing { progress: Some(p) } => format!("{word}: {} %", p.percent()),
             Self::Computing { progress: None } => format!("{word}: how far is not known"),
             Self::Live => format!("{word}: being recorded"),
-            Self::Stale { inputs } => format!("{word}: {}", stale_text(inputs)),
+            Self::Stale { causes } => format!("{word}: {}", stale_text(causes)),
             Self::Unsaved => format!("{word}: kept in RAM, lost on close"),
             Self::Done => format!("{word}: computed, its inputs current"),
         }
@@ -137,14 +137,64 @@ impl LaneState {
     }
 }
 
-/// Which of a stale track's `inputs` changed, as a clause without its full stop.
-pub(crate) fn stale_text(inputs: &[String]) -> String {
-    let changed = if inputs.is_empty() {
-        "an input".to_owned()
-    } else {
-        inputs.join(", ")
-    };
-    format!("{changed} changed since it was computed")
+/// An input or a setting of a computed track that changed since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleCause {
+    /// Its name.
+    pub name: String,
+    /// How it changed.
+    pub why: StaleWhy,
+}
+
+/// How an input or a setting of a computed track changed since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaleWhy {
+    /// Newer data lies over some of what was read of the input.
+    Replaced,
+    /// The input is no longer shown.
+    Removed,
+    /// The input was written on after the computation ended.
+    Grew,
+    /// The input counts its time on another clock now.
+    OtherClock,
+    /// Whether the input changed is not known: the computation was stopped, or the input was opened again later.
+    Unknown,
+    /// A setting, not an input, has another value now. A host's: the store knows no settings.
+    Setting,
+}
+
+impl From<&Stale> for StaleWhy {
+    fn from(why: &Stale) -> Self {
+        match why {
+            Stale::Replaced(_) => Self::Replaced,
+            Stale::NoPointer => Self::Removed,
+            Stale::OtherClock { .. } => Self::OtherClock,
+            Stale::Grew => Self::Grew,
+            Stale::RangeUnknown => Self::Unknown,
+        }
+    }
+}
+
+impl core::fmt::Display for StaleCause {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let name = self.name.as_str();
+        match self.why {
+            StaleWhy::Replaced => write!(f, "{name} was replaced in part since it was computed"),
+            StaleWhy::Removed => write!(f, "{name} is no longer shown"),
+            StaleWhy::Grew => write!(f, "{name} went on after it was computed"),
+            StaleWhy::OtherClock => write!(f, "{name} is on another clock now"),
+            StaleWhy::Unknown => write!(f, "{name} may hold more than was read"),
+            StaleWhy::Setting => write!(f, "the setting {name} changed since it was computed"),
+        }
+    }
+}
+
+/// What changed, by `causes`, as a clause without its full stop.
+pub(crate) fn stale_text(causes: &[StaleCause]) -> String {
+    if causes.is_empty() {
+        return "an input changed since it was computed".to_owned();
+    }
+    causes.iter().map(StaleCause::to_string).collect::<Vec<_>>().join("; ")
 }
 
 /// What the store says of a track for its light.
@@ -157,8 +207,8 @@ pub struct StoreFacts {
     /// How far its run has come through what it reads, while it is written. One whose writer said no edge yet shows as
     /// not known.
     pub progress: Option<RunProgress>,
-    /// The inputs of its run that are no longer current, named.
-    pub stale: Vec<String>,
+    /// The inputs of its run that are no longer current, and how each changed.
+    pub stale: Vec<StaleCause>,
     /// Its run is kept in RAM only (CORE-188).
     pub unsaved: bool,
 }
@@ -179,7 +229,7 @@ impl StoreFacts {
             (false, _) => {}
         }
         if !self.stale.is_empty() {
-            out.push(LaneState::Stale { inputs: self.stale.clone() });
+            out.push(LaneState::Stale { causes: self.stale.clone() });
         }
         if self.unsaved {
             out.push(LaneState::Unsaved);

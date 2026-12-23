@@ -409,9 +409,12 @@ fn slide(slots: &mut [Pending]) {
 pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
     let vertical = out.orientation == Orientation::Vertical;
     let view = if vertical { out.body.width() } else { out.body.height() };
-    placed.grow(view);
+    let line = input.hidden.line.max(0.0);
+    placed.grow(view - line);
     slide(&mut placed.pinned);
     slide(&mut placed.slots);
+    let lanes_end = placed.content;
+    placed.content += line + input.hidden.list.max(0.0);
     let max = (placed.content - view).max(0.0);
     let offset = if input.scroll.is_finite() {
         input.scroll.clamp(0.0, max)
@@ -422,6 +425,14 @@ pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
     let (heads, body) = (out.heads, out.body);
     let strip = out.is_strip();
     let tier = if strip { 0.0 } else { input.sizes.group_tier };
+    if line > 0.0 {
+        let (from, to) = (lanes_end - offset, placed.content - offset);
+        out.hidden = if vertical {
+            Area::new(body.x0 + from, (heads.y0 + tier).min(heads.y1), body.x0 + to, heads.y1)
+        } else {
+            Area::new(heads.x0, body.y0 + from, heads.x1, body.y0 + to)
+        };
+    }
     let pinned_n = placed.pinned.len();
     let pinned = placed.pinned.into_iter().map(|p| pinned_slot(out, p, tier));
     let scrolled = placed.slots.into_iter().map(|p| {

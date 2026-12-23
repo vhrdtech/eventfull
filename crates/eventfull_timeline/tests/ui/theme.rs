@@ -7,7 +7,7 @@
 use crate::cpu_harness;
 use egui::{Color32, FontFamily, LayerId, Pos2, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
-use eventfull_timeline::theme::board::{self, BOARD_PX, COLUMN_PX, SWATCH_ROW_PX};
+use eventfull_timeline::theme::board::{self, BOARD_PX, COLUMN_PX, SWATCH_ROW_PX, TOKENS};
 use eventfull_timeline::theme::{self, Colors, Mode, Theme};
 
 use eventfull_timeline::theme::{LANE_CONTRAST_MIN, PALETTE, contrast};
@@ -165,7 +165,7 @@ fn axes_are_red_green_blue() {
 fn every_token_differs_between_light_and_dark() {
     let light = Colors::LIGHT.named();
     let dark = Colors::DARK.named();
-    assert_eq!(light.len(), 33, "21 tokens and 2 x 6 categories");
+    assert_eq!(light.len(), usize::from(TOKENS), "the swatch board has a row for each token");
     for ((name, l), (_, d)) in light.iter().zip(&dark) {
         assert_ne!(l, d, "{name} is the same in both themes");
     }

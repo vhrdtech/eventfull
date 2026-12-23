@@ -2,6 +2,7 @@
 //! Something computing fills a pie in place of the dot; a sector turns there while how far is not known.
 
 use egui::{Color32, Painter, Pos2};
+use eventfull_view::absence::Absence;
 use eventfull_view::status::{LaneState, LaneStatus, Progress};
 use ve_dash::{Status, StatusLight};
 
@@ -60,7 +61,7 @@ impl HeadState {
             Self::Missing | Self::Live => None,
             Self::Stale => Some("stale".to_owned()),
             Self::Unsaved => Some("unsaved".to_owned()),
-            Self::NoData => Some("no data yet".to_owned()),
+            Self::NoData => Some(Absence::NotYet.word().to_owned()),
         }
     }
 
@@ -80,7 +81,6 @@ impl HeadState {
             Self::Computing(Some(p)) => Some(format!("{} %", percent(p))),
             Self::Computing(None) => None,
             Self::Missing => Some("missing".to_owned()),
-            Self::NoData => Some("no data".to_owned()),
             s => s.words(),
         }
     }

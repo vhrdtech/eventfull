@@ -69,3 +69,21 @@ function fileMap(w, rows, rh, kind) { // the file as lines of text: 1.05 MB a ro
   }
   return s;
 }
+
+function pieces(kind) { // this track's chunks in the file: [first byte, bytes, start in s]
+  if (kind === 'series') return D.series.map(b => [b[0], b[1], b[2] / S]);
+  if (kind === 'events') return [[18224382, 31771, .50377]];
+  const cell = D.file / D.map.length, own = [...D.map].flatMap((c, i) => c === '2' ? [i] : []), all = D.tiles.reduce((a, t) => a + t[3], 0); let n = 0;
+  return D.tiles.map(t => { const a = own[Math.floor(n / all * own.length)] * cell; n += t[3]; return [a, own[Math.min(own.length - 1, Math.floor(n / all * own.length) - 1)] * cell + cell - a, t[0] / S]; }); // a column's 129 chunks lie together
+}
+function fileTimes(w, rows, rh, kind, hot) { // the chunks' numbers and times written into fileMap
+  const row = D.file / rows, X = b => 60 + (b % row) / row * w, Y = b => Math.floor(b / row) * (rh + 3);
+  return pieces(kind).map(([a, n, t], i) => {
+    const x = X(a), y = Y(a), tight = 60 + w - x < 62; let s = '';
+    if (kind === 'events') return T(x - 6, y + rh - 5, '0.5 to 45.2 s', 'ink', END);
+    if (i === hot) for (let b = a; b < a + n;) { const e = Math.min(a + n, (Math.floor(b / row) + 1) * row); s += `<rect x="${X(b).toFixed(1)}" y="${Y(b) + .5}" width="${((e - b) / row * w).toFixed(1)}" height="${rh - 1}" fill="var(--ink)" fill-opacity=".45" stroke="var(--ink)" stroke-width="1.5"/>`; b = e; }
+    if (n / row * w < 70) return s + R(x, y, 1.5, rh, 'bg'); // no room for its label: the line alone, the rest on hover
+    const lx = tight ? 65 : x + 6, ly = y + rh - 5 + (tight ? rh + 3 : 0);
+    return s + R(x, y, 1.5, rh, 'bg') + T(lx, ly, i + 1, 'bg', 'style="font-weight:700"') + T(lx + (i > 8 ? 20 : 14), ly, `${fx(t, 1)} s`, 'bg');
+  }).join('');
+}

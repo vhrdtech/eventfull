@@ -8,6 +8,9 @@ use eventfull_view::icons::LaneForm;
 
 use super::pictures::Pictures;
 
+/// Why a lane whose values no icon fits draws them as its kind does.
+pub(super) const NO_ICON_WHY: &str = "Its values are plain numbers: no icon says anything of them, so the lane draws them as lines.";
+
 /// What a track's lane draws, as its menu's settings tell lanes apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaneKind {

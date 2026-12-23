@@ -16,6 +16,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `card::CardClock` words a card's time line and its distances; `Row::decimal_mark` says where a number aligns (TL-55).
 - `card::quick` and `card::no_data` draw a card in one order of lines, 320 points wide at most (TL-55).
+- A double click on the overview strip fits all the data; a right click opens the width button's menu (TL-21).
+- `arrange::OverviewScale`: where the run and the window lie on an overview strip (TL-21).
+- A stale lane's light says which input or setting changed and offers to compute again (TL-338).
+- A line under the last lane lists the hidden tracks and shows them again; hiding one offers Undo (TL-339).
+- `IconRenderers::fit` and `Decoders::icons_fit`: whether an icon says anything of a track's values (TL-341).
 - Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).
 - `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
@@ -28,12 +33,37 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A drop's card names its limit, no longer the wall time it happened (TL-230).
 - **Breaking:** `ItemsCard` has a field `cursor`, which a lone item's distance is measured from (TL-55).
 - **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
+- **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
+- An events track without events says "no events" in its head, not "none" (TL-337).
+- Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).
+- **Breaking:** `EventLane` has a field `empty` (TL-337).
+- **Breaking:** `Stale` has a variant `Grew`: the input was written on after the result ended (CORE-104).
+- **Breaking:** `LaneState::Stale` holds `causes`, `StoreFacts::stale` the `StaleCause`s; `LaneAction` has a field `recompute` (TL-338).
+- **Breaking:** `arrange::Input` has a field `hidden` and `Arrangement` one for its place (TL-339).
+- A series of plain numbers no longer offers Icons, saying why, until an icon is registered for it (TL-341).
+- A lane's automatic value range eases to a new one; a live peak stays inside throughout (TL-340).
+- **Breaking:** `theme::Motion` has a field `range` (TL-340).
 - Buttons that stand together have one size: the corner's, and those of the lane menu's rows (TL-333).
 - The follow button stands below the three ruler styles, as large as the settings button (TL-334).
 - A slider of fixed steps moves by its handle only; its number opens the list of steps (TL-335).
 - The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
 - **Breaking:** `XyView::new` takes the paths' `Clock`; `show` takes `(theme, beams)`, `None` for lines alone (TL-329).
 - **Breaking:** `XyResponse` has `look_changed`, `theme::Colors` has `beam` and `beam_hot` (TL-329).
+
+### Fixed
+
+- The overview strip shows how a window past the project's ends and the project lie to each other (TL-21).
+- The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).
+- Offset labels far from the cursor differ and are exact; the head says the part they share (TL-332).
+- The ruler's head names the unit of the wall labels' last digits: "12:03:14.750 094 500 ns" (TL-332).
+- A selection's length on the ruler keeps its fraction above a minute: "1 min 03.450 s" (TL-332).
+- The compact ruler writes offsets of minutes as "+1:05", so none is left out (TL-332).
+- At a live edge, an event lane's head drops its count and labels no longer flicker (TL-330).
+- "Not recording" is written once per lane, never cut or under another text (TL-337).
+- The cursor's values no longer show beside "not recording", nor in rows too thin for them (TL-337).
+- A result kept in RAM, or computed while its input is recorded, is no longer shown stale (CORE-104).
+- A result over a range not recorded yet is no longer stale for the part to come (CORE-104).
+- A lane of plain numbers saved with icons draws its lines and says so, no longer blank (TL-341).
 
 ## [0.130.0] - 2026-12-23
 

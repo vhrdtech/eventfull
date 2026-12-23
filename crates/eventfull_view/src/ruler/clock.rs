@@ -72,6 +72,7 @@ fn comb_on(runs: &[Run], g: &Grid, s_per_px: f64, len: f64, fit: &LabelFit, slot
     let spec = LabelSpec {
         text: &text,
         wall: None,
+        longest: None,
         lines: 1,
         room_v: fit.px(DEVICE_LABEL_ROOM_V),
     };

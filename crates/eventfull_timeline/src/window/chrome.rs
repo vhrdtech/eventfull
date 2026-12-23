@@ -1,16 +1,15 @@
 //! The window's parts, each painted from the arrangement.
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use eventfull_view::arrange::{Arrangement, GroupHead, HeadStep, Slot, SlotKind};
+use eventfull_view::arrange::{Arrangement, GroupHead, HeadStep, OverviewScale, Slot, SlotKind};
 use eventfull_view::ruler::RulerLayout;
 use eventfull_view::{GroupKeyOwned, Orientation, Selection, ViewState};
 use ve_theme::segments::{Segment, Segments, picture};
 
-use super::{LaneContent, WindowInput, rect};
+use super::{LaneContent, WindowInput, along_of, rect};
 use crate::cut;
 use crate::head::{self, HeadGrid, HeadIcon, HeadState, LaneHead};
 use crate::theme::Theme;
-use eventfull_time::FloatSecs;
 
 /// Room inside a cell before its text, in points.
 pub(super) const PAD_PX: f32 = 8.0;
@@ -330,7 +329,7 @@ fn group_head(
     cut
 }
 
-/// The overview strip: its ground, the host's content, the window's box over the run, and its name.
+/// The overview strip: its ground, a darker one outside the run, the host's content over the run, and the window's box.
 pub(super) fn overview(
     painter: &Painter,
     origin: Pos2,
@@ -345,17 +344,22 @@ pub(super) fn overview(
     painter.rect_filled(strip, 0.0, c.surface);
     // down the right edge, it runs along its height
     let down = a.overview_down;
-    let clip = painter.with_clip_rect(strip);
-    content.overview(&clip, strip, if down { Orientation::Vertical } else { Orientation::Horizontal });
-    if let Some(run) = input.run
-        && let Some(b) = window_box(strip, down, view, run)
-    {
-        let b = if down {
-            b.shrink2(vec2(2.0, 0.0))
-        } else {
-            b.shrink2(vec2(0.0, 2.0))
-        };
-        painter.rect_stroke(b, 1.0, Stroke::new(theme.sizes.emphasis_px, c.accent), egui::StrokeKind::Inside);
+    let o = if down { Orientation::Vertical } else { Orientation::Horizontal };
+    let scale = input.run.and_then(|run| OverviewScale::new(view, run, along_of(o, strip.size())));
+    if let Some(scale) = scale {
+        let mut run = strip;
+        if !scale.run_fills() {
+            run = part(strip, o, scale.run());
+            painter.rect_filled(strip, 0.0, c.outside);
+            painter.rect_filled(run, 0.0, c.surface);
+            painter.rect_stroke(run, 0.0, Stroke::new(theme.sizes.hairline_px, c.ink4), egui::StrokeKind::Inside);
+        }
+        content.overview(&painter.with_clip_rect(run), run, o);
+        let across = if down { vec2(2.0, 0.0) } else { vec2(0.0, 2.0) };
+        let window = part(strip, o, scale.window()).shrink2(across);
+        painter.rect_stroke(window, 1.0, Stroke::new(theme.sizes.emphasis_px, c.accent), egui::StrokeKind::Inside);
+    } else {
+        content.overview(&painter.with_clip_rect(strip), strip, o);
     }
     let edge = Stroke::new(theme.sizes.hairline_px, c.line);
     if down {
@@ -365,22 +369,12 @@ pub(super) fn overview(
     }
 }
 
-/// The view's window as a box over `strip`, which shows `run`; at least 3 points long.
-pub(super) fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfull_time::TickSpan) -> Option<Rect> {
-    let w = view.window();
-    let (r0, r1) = (w.offset_of(view.clock(), run.start()).ok()?, w.offset_of(view.clock(), run.end()).ok()?);
-    if r1.get() <= r0.get() {
-        return None;
+/// The part of `strip` between two points `along` it, from its start, time running `o`.
+fn part(strip: Rect, o: Orientation, along: (f32, f32)) -> Rect {
+    match o {
+        Orientation::Horizontal => Rect::from_x_y_ranges(strip.left() + along.0..=strip.left() + along.1, strip.y_range()),
+        Orientation::Vertical => Rect::from_x_y_ranges(strip.x_range(), strip.top() + along.0..=strip.top() + along.1),
     }
-    let len = f64::from(if down { strip.height() } else { strip.width() });
-    let at = |s: FloatSecs| ((s - r0).get() / (r1 - r0).get()).clamp(0.0, 1.0) * len;
-    let (a0, a1) = (at(w.start()) as f32, at(w.end()) as f32);
-    let a1 = a1.max(a0 + 3.0);
-    Some(if down {
-        Rect::from_x_y_ranges(strip.x_range(), strip.top() + a0..=strip.top() + a1)
-    } else {
-        Rect::from_x_y_ranges(strip.left() + a0..=strip.left() + a1, strip.y_range())
-    })
 }
 
 /// The head cell of an overview down the side, blank.
