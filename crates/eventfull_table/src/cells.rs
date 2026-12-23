@@ -1,6 +1,6 @@
 //! The cells of an [EventRows]: the table's own texts.
 
-use egui::Label;
+use egui::{Align, Label, RichText};
 use egui_tabular::{CellUi, RowCells, RowUid};
 
 use crate::rows::EventRows;
@@ -18,8 +18,13 @@ impl CellUi<EventRows> for EventCells {
         for &col in cells.columns() {
             let Some(column) = model.column_of(col) else { continue };
             model.table().cell(r, column, &mut self.text);
-            let text = self.text.as_str();
-            cells.cell(col, |ui| ui.add(Label::new(text)));
+            let text = RichText::new(self.text.as_str());
+            if model.numeric(col) {
+                // laid out from the left: a text aligned to the right loses the spaces that line up its decimal mark
+                cells.cell(col, |ui| ui.add(Label::new(text.monospace()).halign(Align::LEFT)));
+            } else {
+                cells.cell(col, |ui| ui.add(Label::new(text)));
+            }
         }
     }
 }

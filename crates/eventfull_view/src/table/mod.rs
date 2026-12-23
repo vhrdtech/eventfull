@@ -10,6 +10,7 @@
 //! frame shows any stretch of 100 000 rows by index ([EventTable::row]) and writes the texts of those alone
 //! ([EventTable::cell]). [EventTable::sorted] gives the rows' order by any column.
 
+mod form;
 mod read;
 
 use std::cmp::Ordering;
@@ -20,9 +21,10 @@ use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 
 use crate::decode::{CellValue, Cells};
-use crate::series::{Digits, LaneDigits};
+use crate::series::Digits;
 use crate::time_text::{clock_time, duration_on};
 use crate::{FIT_MARGIN_DEFAULT, Window};
+use form::Form;
 
 pub use read::{TableError, read_table};
 
@@ -78,6 +80,8 @@ struct Field {
     values: Vec<Value>,
     texts: Vec<Box<str>>,
     known: BTreeMap<Box<str>, u32>,
+    /// How its numbers are written, set once every row is in.
+    form: Form,
 }
 
 impl Field {
@@ -89,6 +93,7 @@ impl Field {
             values: vec![Value::Missing; rows],
             texts: Vec::new(),
             known: BTreeMap::new(),
+            form: Form::EMPTY,
         }
     }
 
@@ -233,7 +238,12 @@ impl EventTableBuilder {
 
     /// The table.
     pub fn finish(self) -> EventTable {
-        self.table
+        let mut table = self.table;
+        let digits = table.digits.readout();
+        for f in &mut table.fields {
+            f.form = Form::of(&f.values, &f.unit, digits);
+        }
+        table
     }
 }
 
@@ -423,7 +433,9 @@ impl EventTable {
     }
 
     /// Writes the cell in `column` of row `r` into `out`, cleared: a start as a clock time, a duration and a gap as
-    /// durations, a number to the table's digits with its unit; empty for a missing cell.
+    /// durations, a number to the table's digits with its unit; empty for a missing cell. The numbers of a field share a
+    /// prefix and a width, spaces filling it, so their decimal marks stand under each other in a font of one width; a
+    /// `~` stands before a rounded one.
     pub fn cell(&self, r: usize, column: Column, out: &mut String) {
         out.clear();
         // a String takes every write
@@ -445,14 +457,10 @@ impl EventTable {
 
     fn write_field(&self, k: usize, r: usize, out: &mut String) -> fmt::Result {
         let Some(f) = self.fields.get(k) else { return Ok(()) };
-        let digits = self.digits.readout();
         match f.values.get(r) {
             None | Some(Value::Missing) => Ok(()),
-            Some(Value::Int(x)) => write!(out, "{x}"),
-            Some(Value::Number(x)) => {
-                let unit = f.unit.as_str();
-                write!(out, "{}", LaneDigits::of_value(*x, digits, unit).value_shown(*x, unit))
-            }
+            Some(Value::Int(x)) => f.form.write_int(*x, out),
+            Some(Value::Number(x)) => f.form.write_number(*x, &f.unit, out),
             Some(Value::Flag(b)) => write!(out, "{}", if *b { "yes" } else { "no" }),
             Some(Value::Text(t)) => out.write_str(f.texts.get(*t as usize).map_or("", |s| s)),
         }

@@ -104,7 +104,7 @@ fn a_recorded_stream_decodes_by_its_runs_bundle() {
     let d = decoders.for_run_track(items, RunAt::new(run, &held));
     let reads = held.chain_of(track).event_reads(track).expect("events");
     let labels: Vec<String> = reads.iter_items(0..3).map(|i| label(&d, &i.expect("an item").payload)).collect();
-    assert_eq!(labels, ["level 300", "level 301", "level 65535"]);
+    assert_eq!(labels, ["level 300", "level 301", "level 65\u{2009}535"]);
 }
 
 /// Two runs may give other bytes under one hash: each decodes by its own.

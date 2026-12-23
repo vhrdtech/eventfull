@@ -74,5 +74,5 @@ fn a_recorded_streams_values_show_by_its_runs_bundle() {
         panic!("laid out: {:?}", t.lane_error(level))
     };
     let texts: Vec<&str> = lane.labels.iter().map(|l| lane.text(l)).collect();
-    assert_eq!(texts, ["level 300", "level 301", "level 65535"]);
+    assert_eq!(texts, ["level 300", "level 301", "level 65\u{2009}535"]);
 }
