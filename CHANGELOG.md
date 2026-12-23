@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).
+
 ## [0.130.0] - 2026-12-23
 
 ### Added

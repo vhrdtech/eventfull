@@ -1552,6 +1552,11 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/ruler/mod.rs`.
   - Tested: `eventfull_view` `tests/it/ruler.rs` `the_labelled_level_holds_while_panning`,
     `the_labelled_level_holds_anywhere_on_the_clock`.
+- 🚧 **TL-330 live-edge-holds-still**
+  - While the window follows a live edge, the ruler's label step and the lane heads keep still from frame to frame.
+  - The labelled level reads the window's length to six digits, so rounding to ticks moves it across no rung.
+  - Where: `eventfull_view/src/ruler/mod.rs` (`steady_span`).
+  - Tested: `eventfull_view` `tests/it/ruler.rs` `a_round_window_following_an_edge_keeps_its_label_step`.
 - 🐛 **TL-65 event-lane-cost**
   - An event lane's cold first frame misses its 2 ms budget between about 100 and 2000 items a point.
   - Where: store segments read; `Mark::flags_known`, `Mark::checked` in the event lane.

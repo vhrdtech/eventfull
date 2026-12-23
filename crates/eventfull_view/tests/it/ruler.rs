@@ -10,7 +10,8 @@ use eventfull_view::ruler::{
     label_alpha, ladder, levels, nests, tick_len,
 };
 use eventfull_view::{
-    FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_STRETCH_MAX, FoldOptions, IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window,
+    FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_STRETCH_MAX, FoldOptions, IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, ViewState, Viewport,
+    Window,
 };
 use exact_units::Magnitude;
 
@@ -1519,4 +1520,34 @@ fn a_32768_hz_boot_clock_with_its_utc_reads_dates() {
         let lu = ruler::layout(&axis_on(&host, k * 128 + centre, span_s, 1000.0), &u, &f);
         assert_reads_alike(&lb, &lu, &format!("{span_s} s"));
     }
+}
+
+/// A round window following a live edge a frame at a time keeps its label step, on rulers of every length: 20 spans of
+/// 3 s are exactly a minute, so a nanosecond of rounding in the span must not change what the fit measures (TL-330).
+#[test]
+fn a_round_window_following_an_edge_keeps_its_label_step() {
+    let c = clock(ClockOrigin::Boot, 1_000_000_000, 1);
+    let f = fit(Orientation::Horizontal);
+    let mut flips = Vec::new();
+    for span_s in [0.5, 1.0, 1.5, 3.0, 5.0, 15.0, 30.0, 180.0] {
+        for len in (300..=1800).step_by(30).map(f64::from) {
+            let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(span_s)).expect("valid");
+            let mut v = ViewState::new(c.clone(), w).expect("a view");
+            v.transport_mut().set_follow_place(0.8).expect("a place");
+            let mut seen: Vec<(Option<Rung>, i64)> = Vec::new();
+            for frame in 0..120 {
+                let edge = Tick(203_033_678_000 + frame * 16_671_000);
+                v.follow_to(edge).expect("follow");
+                let a = TimeAxis::new(&c, v.window(), Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+                let l = ruler::layout(&a, &RulerInput { cursor: Some(edge), ..plain(&c) }, &f);
+                if !seen.iter().any(|(r, _)| *r == l.wall_level) {
+                    seen.push((l.wall_level, frame));
+                }
+            }
+            if seen.len() > 1 {
+                flips.push((span_s, len, seen));
+            }
+        }
+    }
+    assert!(flips.is_empty(), "{} rulers change their step, first {:?}", flips.len(), flips.first());
 }

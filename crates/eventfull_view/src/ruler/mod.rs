@@ -658,6 +658,25 @@ fn own_split(full: &str) -> (String, String) {
     (prefix, full.chars().skip(cut).collect())
 }
 
+/// `span` to six significant digits: as a window follows an edge, rounding to the clock's ticks moves its length by a
+/// tick from one frame to the next, and a round length (20 spans of 3 s are a minute) must not cross a rung by it.
+fn steady_span(span: FloatSecs) -> FloatSecs {
+    let s = span.get();
+    if !(s.is_finite() && s > 0.0) {
+        return span;
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "the decimal exponent of an f64")]
+    let digits = 5 - s.log10().floor() as i32;
+    // a power of ten of a positive exponent is exact up to 10^22, so round lengths come out as they are written
+    FloatSecs::of(if digits >= 0 {
+        let ten = 10f64.powi(digits);
+        (s * ten).round() / ten
+    } else {
+        let ten = 10f64.powi(-digits);
+        (s / ten).round() * ten
+    })
+}
+
 /// Chooses the finest level whose labels fit and writes them: a wall label's sample is the window start past the
 /// prefix it shares with the window end; an offset's is nine steps. A wall scale also gets an edge label naming the
 /// clock tick the window starts in, in full, for when no labelled tick is placed: below the finest level, where no
@@ -669,7 +688,7 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     // CROSSING_SPANS_MAX spans, near both ends of the clock's ticks, where counts that grow (hours since a free
     // origin, years) are widest; the longest label of their steps past the prefix they share. What the fit measures
     // depends on the scale, the room and the clock, never on where the window sits (TL-64)
-    let span = g.between(last, first);
+    let span = steady_span(g.between(last, first));
     let zero = Instant { sec: 0, sub: 0 };
     let half = g.offset(zero, span / 2.0, false);
     let whole = g.offset(zero, span, false);
