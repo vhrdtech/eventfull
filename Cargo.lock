@@ -1482,6 +1482,7 @@ version = "0.130.0"
 dependencies = [
  "dhat",
  "egui",
+ "egui-wgpu",
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_ffmpeg",

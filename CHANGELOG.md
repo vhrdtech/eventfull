@@ -12,12 +12,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).
+- `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
+- `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
+
 ### Changed
 
 - Buttons that stand together have one size: the corner's, and those of the lane menu's rows (TL-333).
 - The follow button stands below the three ruler styles, as large as the settings button (TL-334).
 - A slider of fixed steps moves by its handle only; its number opens the list of steps (TL-335).
 - The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
+- **Breaking:** `XyView::new` takes the paths' `Clock`; `show` takes `(theme, beams)`, `None` for lines alone (TL-329).
+- **Breaking:** `XyResponse` has `look_changed`, `theme::Colors` has `beam` and `beam_hot` (TL-329).
 
 ## [0.130.0] - 2026-12-23
 

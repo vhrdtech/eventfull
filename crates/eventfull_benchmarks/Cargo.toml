@@ -13,6 +13,8 @@ publish = false
 
 [dependencies]
 egui = { workspace = true }
+# gpu-lanes, xy-view: wgpu's own backends (Vulkan, GL, Metal), which no other dependency of this binary turns on
+egui-wgpu = { workspace = true, features = ["default"] }
 eventfull_timeline = { workspace = true }
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_gpu = { workspace = true }
@@ -46,6 +48,10 @@ ww_tape = { workspace = true, features = ["std"] }
 ww_tape_fs = { workspace = true }
 ww_tape_summary = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
+
+# egui-wgpu is there for its features alone
+[package.metadata.cargo-machete]
+ignored = ["egui-wgpu"]
 
 [features]
 # dhat's heap profiler as the global allocator in place of the counting one: alloc-survey writes each path's allocation
