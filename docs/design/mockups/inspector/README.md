@@ -107,7 +107,7 @@ and units, the settings, the inputs' names, the storage layout, and the holes.
 
 ## Choices
 
-Q282 and Q283 are answered with A, Q284 with a third form (23 December 2026). Q285 and Q286 are open.
+Q282, Q283, Q285, and Q286 are answered with A, Q284 with a third form (23 December 2026).
 
 | | Question | Recommended | Other |
 |---|---|---|---|
