@@ -30,6 +30,9 @@ pub(crate) trait InspectorSection: fmt::Debug {
         false
     }
 
+    /// Runs each frame another section is open: a section that still works on its page stops.
+    fn rest(&mut self) {}
+
     /// Draws its page, from the top of `ui` down as far as it needs: the window scrolls it.
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk>;
 }
@@ -40,7 +43,6 @@ pub(crate) struct SectionCx<'a> {
     /// The colours, fonts and sizes.
     pub(crate) theme: &'a Theme,
     /// The store the track is in.
-    #[expect(dead_code, reason = "a section to come reads it")]
     pub(crate) store: &'a Arc<Store>,
     /// Every track, for the names of others.
     #[expect(dead_code, reason = "a section to come reads it")]

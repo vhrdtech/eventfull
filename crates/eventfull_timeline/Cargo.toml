@@ -19,6 +19,8 @@ eventfull_core = { workspace = true }
 ww_tape = { workspace = true, features = ["std"] }
 # The store the widget follows and reads its lanes from (widget)
 eventfull_store = { workspace = true }
+# The count of a whole track an inspector window shows (inspector/contents/)
+eventfull_spread = { workspace = true }
 eventfull_view = { workspace = true }
 # Ticks and tick spans of the window's markers, cursor and run (window)
 eventfull_time = { workspace = true }

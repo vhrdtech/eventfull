@@ -25,7 +25,7 @@ fn sample() -> (Harness<'static, State>, [TrackId; 2]) {
     (h, two)
 }
 
-fn inspect(h: &mut Harness<'_, State>, track: TrackId, section: Section) {
+pub(crate) fn inspect(h: &mut Harness<'_, State>, track: TrackId, section: Section) {
     h.state_mut().timeline.as_mut().expect("timeline").inspect(LaneTrack::of(track), section);
     until(h, "the window", |s| rect(s, track).is_some());
     h.run_steps(2);
@@ -119,7 +119,7 @@ fn until_label(h: &mut Harness<'_, State>, text: &str) {
     panic!("no label contains {text:?} after 200 frames");
 }
 
-fn has(h: &Harness<'_, State>, text: &str) -> bool {
+pub(crate) fn has(h: &Harness<'_, State>, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
 }
 
@@ -133,7 +133,7 @@ fn type_page(sample: SampleStore, ready: &str) -> (Harness<'static, State>, Trac
     (h, track)
 }
 
-fn click(h: &mut Harness<'_, State>, label: &str) {
+pub(crate) fn click(h: &mut Harness<'_, State>, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(3);
 }

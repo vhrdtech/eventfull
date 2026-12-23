@@ -3609,15 +3609,19 @@ checked against the code on 3 Dec 2026.
     lead to their entries and back, any field as text to copy.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
     the gallery's Inspector page.
-  - Open: the pages of the other five sections; each says in one line what is to come.
-- 🚧 **TL-348 inspector-contents**
+  - Open: the pages of the other four sections; each says in one line what is to come.
+- ✅ **TL-348 inspector-contents**
   - What a whole track holds, as figures. Events: the items along time as high as their first number, items a second,
     and for their length, the quiet between them and each field how the values spread. Series: each channel's envelope
     and rms, the quiet part drawn higher, the largest sample close up, the samples by value, and the numbers over all.
     Grid: per axis a heat map and the mean and the most along it, and the cells by value.
   - Names, texts and units come from the track's definition and its type's bundle, so a new item type needs no code.
-  - Where: `eventfull_view/src/inspect/contents/` (`Subject`, `Figures`: laid out, no egui).
-  - Tested: `eventfull_view/tests/it/contents.rs`.
+  - The count runs off the UI's thread while the section is open: a blue bar, what is counted so far, Cancel. Closed, an
+    unfinished count stops and a whole one keeps its figures. A live track counts on, laid out four times a second.
+  - Where: `eventfull_view/src/inspect/contents/` (`Subject`, `Figures`: laid out, no egui),
+    `eventfull_timeline/src/inspector/contents/` (`count.rs` the job, a painter per kind of track).
+  - Tested: `eventfull_view/tests/it/contents.rs`, `eventfull_timeline/src/inspector/contents/tests.rs`,
+    `eventfull_timeline/tests/ui/inspector_contents.rs`.
 
 ## Interaction (`IX`)
 

@@ -33,6 +33,7 @@ mod hosts;
 mod hover;
 mod info;
 mod inspector;
+mod inspector_contents;
 mod jump;
 mod lane_fold;
 mod lane_glyph;

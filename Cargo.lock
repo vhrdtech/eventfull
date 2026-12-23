@@ -2176,6 +2176,7 @@ dependencies = [
  "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
+ "eventfull_spread",
  "eventfull_store",
  "eventfull_testalloc",
  "eventfull_time",
