@@ -47,6 +47,11 @@ eventfull_samples = { workspace = true }
 eventfull_spectrogram = { workspace = true }
 # a histogram's grid of counts (AX-34)
 eventfull_histogram = { workspace = true }
+# the other producers: the settings of each read back from its run (CORE-216)
+eventfull_bursts = { workspace = true }
+eventfull_filter = { workspace = true }
+eventfull_rate = { workspace = true }
+eventfull_series_op = { workspace = true }
 libm = { workspace = true }
 tempfile = { workspace = true }
 example_capture = { workspace = true }

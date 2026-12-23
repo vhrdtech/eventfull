@@ -17,7 +17,7 @@ pub use follower::{Follower, Progress, Sink, within};
 pub use grid::leaf_shift;
 pub use input::{EventsInput, InputError, SeriesInput};
 pub use producer::{Cause, EventsProducer};
-pub use record::{RecordError, producer_crate, record};
+pub use record::{COMMIT, ProducerCrate, RecordError, crate_version, record};
 pub use values::{ValueBufs, pairs};
 
 /// Bytes a result track's label given in a producer's settings holds at most.

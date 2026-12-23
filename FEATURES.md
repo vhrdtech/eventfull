@@ -1200,10 +1200,16 @@ checked against the code on 3 Dec 2026.
     button's sheet shows it; a 45 s spectrogram takes 11.65 MB.
   - Where: `eventfull_store/src/read/bytes.rs`. No ignored test.
   - Open: `explain` for grids. Plan: step A1 of `docs/design/mockups/inspector/README.md`.
-- 📋 **CORE-216 settings-type**
-  - A derived run saves its settings' type and wire version, so a file alone gives their names, texts and units. Now
-    `record` leaves the bundle, the wire and the producer's commit empty.
-  - Where: `eventfull_follow/src/record.rs`. Plan: step B1 of `docs/design/mockups/inspector/README.md`.
+- ✅ **CORE-216 settings-type**
+  - A derived run saves its settings' type: their bundle, with every definition in it, and the wire version. A file alone
+    gives their names, texts and units. A file without them opens as before.
+  - The settings are a typed item of the run too: a chain writes a bundle only with what names it.
+  - The run names the producer's commit in a build that takes the crates by git, as a consumer's. A working tree's build
+    names none: its files may be no commit's.
+  - Where: `eventfull_follow/src/record.rs` (`record`, `ProducerCrate`, `COMMIT`), `eventfull_follow/build/commit.rs`;
+    `eventfull_store/src/describe.rs` (`DescribeState::new`); `ww_api::source_bundle!()` in each producer crate.
+  - Tested: `eventfull_view/tests/it/settings.rs` (every producer; a file without the type);
+    `eventfull_follow/tests/it/record.rs`; `eventfull_store/src/describe.rs`.
 
 ## Timeline widget (`TL`)
 

@@ -1,18 +1,14 @@
 //! The producer over the store: a series track read as its caller's reader holds it, its spectrogram written as a grid track of
 //! a run of its own.
 
-use eventfull_core::{
-    ClockKey, ClockSpan, InputReadOwned, ProducerOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned,
-};
-use eventfull_follow::{SeriesInput, ValueBufs, pairs};
+use eventfull_core::{ClockSpan, RunId, RunRecordOwned, TrackId};
+use eventfull_follow::{RecordError, SeriesInput, ValueBufs, pairs};
 use eventfull_store::{
     ChainReader, CloseAs, GridWriter, PieceSources, ProjectFile, RunClosed, RunOptions, RunWriter, Store, StoreError, StoreWriter,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Ratio64;
-use shrink_wrap::prelude::*;
 use ww_tape::{ItemNum, TrackDefOwned};
-use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::Error;
 use crate::engine::{Stepper, Threads};
@@ -235,41 +231,14 @@ fn batch_of(settings: &Settings, complex: bool, threads: usize) -> u64 {
     a_thread.saturating_mul(threads.max(1) as u64).min(BATCH_POWERS_MAX / bins).max(1)
 }
 
-/// The record of the spectrogram run of track `def` on `clock` of run `input_run` with `settings`, over their span.
-fn record(input_run: RunId, (def, clock): (&TrackDefOwned, ClockKey), settings: &Settings) -> Result<RunRecordOwned, Error> {
-    let version = |s: &str| s.parse::<u32>().expect("cargo's version numbers");
-    let krate = FullVersionOwned::new(
-        PRODUCER.into(),
-        VersionOwned::new(
-            version(env!("CARGO_PKG_VERSION_MAJOR")),
-            version(env!("CARGO_PKG_VERSION_MINOR")),
-            version(env!("CARGO_PKG_VERSION_PATCH")),
-        ),
-    );
-    let settings_type = ww_tape::TypeRefOwned {
-        bundle: Vec::new(),
-        krate: krate.clone(),
-        path: "Settings".into(),
-        wire: None,
-    };
-    let value = settings.to_ww_bytes_owned().map_err(|e| Error::Store(StoreError::Encode(e)))?;
-    let dims = def.dimensions.iter().map(|d| (d.name.clone(), d.value.clone()));
-    let identity = TrackIdentityOwned::new(def.key.0, dims).ok_or(Error::Input("the input's dimensions are not unique"))?;
-    Ok(RunRecordOwned {
-        producer: ProducerOwned { id: PRODUCER.into(), version: krate, git_sha: String::new() },
-        settings: Some(ww_tape::TypedItemOwned { ty: settings_type, value }),
-        inputs: vec![InputReadOwned {
-            run: input_run,
-            tracks: vec![TrackReadOwned {
-                identity,
-                range: settings.span.map(|span| ClockSpan { clock, span }),
-            }],
-            last_close: None,
-        }],
-        covers: None,
-        application: None,
-        aliases: Vec::new(),
-        covers_parts: Vec::new(),
+/// The record of the spectrogram run of the series `facts` says of run `input_run` with `settings`, over their span;
+/// the settings' bundle joins those of `options`.
+fn record(input_run: RunId, facts: &SeriesInput, settings: &Settings, options: &mut RunOptions) -> Result<RunRecordOwned, Error> {
+    let krate = eventfull_follow::producer_crate!(crate, eventfull_follow::COMMIT);
+    let range = settings.span.map(|span| ClockSpan { clock: facts.clock.key(), span });
+    eventfull_follow::record(PRODUCER, &krate, settings, (input_run, &facts.def), range, options).map_err(|e| match e {
+        RecordError::Settings(e) => Error::Store(StoreError::Encode(e)),
+        RecordError::Dimensions => Error::Input("the input's dimensions are not unique"),
     })
 }
 
@@ -286,11 +255,12 @@ impl Producer {
         reader: &ChainReader<P>,
         input: TrackId,
         settings: Settings,
-        options: RunOptions,
+        mut options: RunOptions,
         threads: Threads,
     ) -> Result<Self, Error> {
         let planned = Planned::of(reader, input, settings, threads)?;
-        let run = RunWriter::begin_in(project, &record(input_run, (&planned.facts.def, planned.facts.clock.key()), &settings)?, options)?;
+        let record = record(input_run, &planned.facts, &settings, &mut options)?;
+        let run = RunWriter::begin_in(project, &record, options)?;
         planned.begin(Writer::File(run))
     }
 
@@ -302,11 +272,12 @@ impl Producer {
         reader: &ChainReader<P>,
         input: TrackId,
         settings: Settings,
-        options: RunOptions,
+        mut options: RunOptions,
         threads: Threads,
     ) -> Result<Self, Error> {
         let planned = Planned::of(reader, input, settings, threads)?;
-        let run = store.begin_run(&record(input_run, (&planned.facts.def, planned.facts.clock.key()), &settings)?, options)?;
+        let record = record(input_run, &planned.facts, &settings, &mut options)?;
+        let run = store.begin_run(&record, options)?;
         planned.begin(Writer::Store(run))
     }
 
