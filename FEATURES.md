@@ -1258,9 +1258,13 @@ checked against the code on 3 Dec 2026.
     exact_units unit (TL-45 units); a quick-graph button on any value; a separate canvas; styling.
 - ✅ **TL-21 overview-track**
   - The overview strip shows the run with the window as a box: a drag pans, an end drag zooms, a click beside centres.
-  - Where: `eventfull_timeline/src/window/overview.rs` (`OVERVIEW_LABEL`), `eventfull_view::arrange`; TL-146.
-  - Tested: `eventfull_timeline/tests/ui/window.rs`
-    (`the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end`).
+  - It spans the run and the window together, so a window past the run's ends lies to it as in time; the run is then a
+    lighter part of the strip. Either draws at least 3 points long.
+  - A double click fits all the data; a right click opens the width button's menu (TL-139).
+  - Where: `eventfull_timeline/src/window/overview.rs` (`OVERVIEW_LABEL`), `eventfull_view/src/arrange/overview.rs`
+    (`OverviewScale`); TL-146.
+  - Tested: `eventfull_view/tests/it/overview.rs`; `eventfull_timeline/tests/ui/window.rs`
+    (`the_overview_*`, `a_double_click_on_the_overview_*`, `a_right_click_on_the_overview_*`).
   - Open: the strip's content is TL-51.
 - 🚧 **TL-22 time-modes-indicator**
   - The ruler shows wall time and offsets from the cursor, window start or a pinned tick (`ruler::OffsetReference`, S26;
@@ -1488,7 +1492,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/window/overview.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs` `the_overview_box_pans_on_a_drag_and_zooms_on_a_drag_of_either_end`,
     `time_running_down_the_overview_box_drags_along_its_height`.
-  - Open: no content drawn and no host fills it (density, envelope, flags, markers, hits, gaps); double-click fit; peak
+  - Open: no content drawn and no host fills it (density, envelope, flags, markers, hits, gaps); peak
     labels; hover card; layers.
 - 💡 **TL-52 event-link-arrows**
   - Arrows between linked events (CORE-52) for the hovered or selected event; links followed by key; "show chain"

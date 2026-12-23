@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A double click on the overview strip fits all the data; a right click opens the width button's menu (TL-21).
 - `arrange::OverviewScale`: where the run and the window lie on an overview strip (TL-21).
 - Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).
 - `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
@@ -27,6 +28,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
 - **Breaking:** `XyView::new` takes the paths' `Clock`; `show` takes `(theme, beams)`, `None` for lines alone (TL-329).
 - **Breaking:** `XyResponse` has `look_changed`, `theme::Colors` has `beam` and `beam_hot` (TL-329).
+
+### Fixed
+
+- The overview strip shows how a window past the project's ends and the project lie to each other (TL-21).
 
 ## [0.130.0] - 2026-12-23
 
