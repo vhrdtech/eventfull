@@ -1281,6 +1281,7 @@ impl LiveTrack {
             tail_damage: Vec::new(),
             tail_damage_places: 0,
             memory: self.memory,
+            state: self.def.repeat.state().is_some(),
         }
     }
 
@@ -1373,17 +1374,19 @@ pub struct TrackSnapshot {
     tail_damage_places: u64,
     /// Its run's pieces are in memory, the only copy: it has no file
     memory: bool,
+    /// A state track: its items are puts, in no chunk
+    state: bool,
 }
 
 impl TrackSnapshot {
     /// A track of a run another process writes, as a follower reads it ([crate::follow]): no item of it is stable
-    /// past the sealed ones, none came late here.
+    /// past the sealed ones, none came late here. `open` comes with whether it is a state track's.
     pub(crate) fn followed(
         id: TrackId,
         number: u32,
         clock: Option<ClockKey>,
         sealed: ChunkList,
-        open: Arc<OpenChunk>,
+        (open, state): (Arc<OpenChunk>, bool),
         version: u64,
         (tail_damage, tail_damage_places): (Vec<Damage>, u64),
     ) -> Self {
@@ -1401,6 +1404,7 @@ impl TrackSnapshot {
             tail_damage_places,
             // another process writes it: to a file, the only home two processes share
             memory: false,
+            state,
         }
     }
 
@@ -1420,6 +1424,11 @@ impl TrackSnapshot {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// The items the files hold for good: the sealed ones, of a state track its puts.
+    pub(crate) fn kept_items(&self) -> u64 {
+        if self.state { self.len() } else { self.sealed.items() }
     }
 
     /// Items in sealed chunks, held or dropped: their ordinals are final.

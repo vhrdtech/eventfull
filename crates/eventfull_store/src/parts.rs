@@ -58,6 +58,15 @@ impl RunIndex {
         Ok(Arc::clone(self.described.get_or_init(|| d)))
     }
 
+    /// The sealed items of `track`, an events track, a series or a grid: held or dropped.
+    pub(crate) fn sealed_items(&self, track: TrackId) -> Result<u64, StoreError> {
+        let chain = self.reader.chain_of(track);
+        if chain.described().track_by_id(track).is_some_and(crate::describe::is_grid) {
+            return Ok(chain.grid_index(track)?.sealed_end());
+        }
+        Ok(chain.last_chunk(track)?.map_or(0, |c| c.end_item()))
+    }
+
     pub(crate) fn order(&self, track: TrackId) -> Result<Arc<ChunkOrder<ChunkRef>>, StoreError> {
         if let Some(o) = self.orders.held("no panic holds the chunk orders").get(&track) {
             return Ok(Arc::clone(o));
@@ -329,6 +338,15 @@ fn part_span(first: i64, last: i64, end: i64) -> TickSpan {
 }
 
 impl Source {
+    /// The items the source's files hold for good: the sealed ones, of a state track its puts.
+    pub(crate) fn kept_items(&self) -> Result<u64, StoreError> {
+        match self {
+            Self::Snap { track, .. } => Ok(track.kept_items()),
+            Self::Chain { state: Some(part), .. } => Ok(part.len() as u64),
+            Self::Chain { index, track, .. } => index.sealed_items(*track),
+        }
+    }
+
     pub(crate) fn run(&self) -> RunId {
         match self {
             Self::Snap { run, .. } | Self::Chain { run, .. } => *run,

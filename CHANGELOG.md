@@ -29,7 +29,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An events track without events says "no events" in its head, not "none" (TL-337).
 - Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).
 - **Breaking:** `EventLane` has a field `empty` (TL-337).
-- **Breaking:** `Stale` has a variant `Grew`: the input was written on after the result ended (CORE-104).
+- **Breaking:** `Stale` has a variant `Grew`: the input took more items after the result ended (CORE-104).
+- **Breaking:** `StoreNote` has a variant `ReadUpTo`: how much of an input a result read (CORE-104).
+- Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
 - **Breaking:** `LaneState::Stale` holds `causes`, `StoreFacts::stale` the `StaleCause`s; `LaneAction` has a field `recompute` (TL-338).
 - **Breaking:** `arrange::Input` has a field `hidden` and `Arrangement` one for its place (TL-339).
 - A series of plain numbers no longer offers Icons, saying why, until an icon is registered for it (TL-341).
@@ -54,6 +56,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - "Not recording" is written once per lane, never cut or under another text (TL-337).
 - The cursor's values no longer show beside "not recording", nor in rows too thin for them (TL-337).
 - A result kept in RAM, or computed while its input is recorded, is no longer shown stale (CORE-104).
+- A result is no longer stale because its input is still open or closed later with nothing more (CORE-104).
+- A result over a capture still being recorded no longer says its input is no longer shown (CORE-104).
 - A result over a range not recorded yet is no longer stale for the part to come (CORE-104).
 - A lane of plain numbers saved with icons draws its lines and says so, no longer blank (TL-341).
 

@@ -262,6 +262,11 @@ impl GridIndex {
         first..end
     }
 
+    /// Past the last sealed time step; 0 with none sealed.
+    pub(crate) fn sealed_end(&self) -> u64 {
+        self.stretches.last().map_or(0, |(s, _)| s.first_item.saturating_add(s.count))
+    }
+
     /// The ticks the grid's time steps start at, from the first to the last; None for a grid without one.
     pub fn ticks(&self) -> Option<(i64, i64)> {
         Some((self.first_stretch()?.first_tick, self.last_stretch()?.last_tick))

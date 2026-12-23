@@ -150,7 +150,7 @@ pub struct ChunkRef {
 }
 
 impl ChunkRef {
-    fn end_item(&self) -> u64 {
+    pub(crate) fn end_item(&self) -> u64 {
         self.first_item.saturating_add(self.count)
     }
 

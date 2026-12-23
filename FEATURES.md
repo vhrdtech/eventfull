@@ -434,9 +434,14 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-104 run-facts**
   - What is said about a run after its record goes as `Entry` records (CORE-117) on its `FACTS_TRACK`.
   - Where: `eventfull_core/src/entry.rs`; `eventfull_store/src/project/mod.rs`, `write.rs`.
-  - A result that read all of its input is stale once the input is written on after the result ended (`Stale::Grew`):
-    never while the result is still written, nor for a range nothing was recorded in yet. Runs of one project are
-    ordered by its entries, others by this process (`store.rs` `Inner::read_whole`, `Session`).
+  - A result that read all of its input is stale once the input keeps more items than when the result closed
+    (`Stale::Grew`): never while the result is still written, nor because the input is still open or closes later.
+  - A run being written shows itself, put or not, so a result over it is not `Stale::NoPointer`.
+  - The result's close notes the count per input track (`StoreNote::ReadUpTo`; `store.rs` `StoreWriter::end_as`,
+    `lineage.rs` `reads_now`). A run without the note (an older file, a recovered run) is judged by the order of the
+    closes: in one project by its entries, else by this process (`store.rs` `Inner::read_whole`, `Session`).
+  - Limit: items sealed between a producer's last read and its close count as read.
+  - Tested: `tests/it/stale_reads.rs`, `timeline.rs`, `unsaved.rs`.
   - Open: `InputRead::last_close` is never written, so runs of two projects do not compare across opens.
 - ✅ **CORE-105 no-finished-state**
   - A run is only closed (`RunWriter::close(CloseAs)`), never finished; `Store::reopen` and `reopen_in` write on.

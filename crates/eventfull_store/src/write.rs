@@ -1035,6 +1035,17 @@ impl Shared {
         Ok(())
     }
 
+    /// Add the store's `notes` on the run, those it has not yet.
+    fn store_notes(&self, notes: &[StoreNote]) -> Result<(), StoreError> {
+        self.check_open()?;
+        let mut core = self.core();
+        if core.describe.add_notes(notes) {
+            core.flush_describe()?;
+            self.describe_len.store(core.describe.len(), Ordering::Release);
+        }
+        Ok(())
+    }
+
     /// Add where the items of track `track` come from, as [RunWriter::origin].
     pub fn origin(&self, track: TrackId, rows: &[(String, String)]) -> Result<(), StoreError> {
         self.check_open()?;
@@ -1499,6 +1510,10 @@ impl RunWriter {
     /// [Described::track_notes](crate::describe::Described::track_notes).
     pub fn note(&self, track: TrackId, span: TickSpan, text: &str) -> Result<(), StoreError> {
         self.shared.note(track, span, text)
+    }
+
+    pub(crate) fn store_notes(&self, notes: &[StoreNote]) -> Result<(), StoreError> {
+        self.shared.store_notes(notes)
     }
 
     /// Say where the items of track `track` come from, as name and value `rows` beside its identity: the device a

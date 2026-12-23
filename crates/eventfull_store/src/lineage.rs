@@ -15,10 +15,10 @@
 //! none is added. It is a sweep over two cursors and hands out its results in batches. What a match means is the
 //! application's.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroUsize;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{RunId, StoreNote, TrackId};
 use eventfull_time::{ClockKey, ClockSpan, Tick, TickSpan, Ticks};
 
 use crate::error::{RunRefused, StoreError};
@@ -47,11 +47,12 @@ pub enum Stale {
     /// Over these sub-ranges of the range read, another run owns the track, the input run gives nothing, or no
     /// layer reaches.
     Replaced(Vec<Covered>),
-    /// The track read has no current pointer now.
+    /// The track read has no current pointer now, and the input is not being written.
     NoPointer,
     /// The range read counts another clock than the track's timeline: not comparable here.
     OtherClock { clock: ClockKey },
-    /// The record names no range, all of the input, and the input was written on after the run ended.
+    /// The record names no range, all of the input, and the input took more items after the run ended. An input that
+    /// is still open, or closed later, with the items the run read is not stale.
     Grew,
     /// The record names no range and the project doesn't say whether the run read all the input holds now: it was
     /// aborted, or its input was reopened in another open of the project.
@@ -147,6 +148,37 @@ impl core::fmt::Debug for JoinCursor {
 }
 
 impl Timeline {
+    /// How much each track run `run` read whole holds now, as notes for its close ([StoreNote::ReadUpTo]). An input
+    /// that can't be read gets none: a close doesn't fail for it.
+    pub(crate) fn reads_now(&self, run: RunId) -> Vec<StoreNote> {
+        let Some(record) = self.inner().record_of(run) else {
+            return Vec::new();
+        };
+        let mut notes = Vec::new();
+        for input in &record.inputs {
+            for read in input.tracks.iter().filter(|t| t.range.is_none()) {
+                let track = read.identity.id();
+                if let Ok(Some(items)) = self.kept_items(input.run, track) {
+                    notes.push(StoreNote::ReadUpTo { run: input.run, track, items });
+                }
+            }
+        }
+        notes
+    }
+
+    /// The items run `run` noted at its close of each track it read whole; empty for a run without such notes.
+    fn noted_reads(&self, run: RunId) -> BTreeMap<(RunId, TrackId), u64> {
+        let mut noted = BTreeMap::new();
+        let described = self.inner().described(run).ok();
+        for note in described.iter().flat_map(|d| &d.notes) {
+            if let StoreNote::ReadUpTo { run, track, items } = note {
+                let most = noted.entry((*run, *track)).or_insert(0);
+                *most = (*items).max(*most);
+            }
+        }
+        noted
+    }
+
     /// The inputs of the current runs of `track` that are not current any more, exact to each track and range read
     /// (R7); direct inputs only, see the [module docs](crate::lineage). Inputs naming no track (a backfill run's
     /// mark of its run) are not inputs here.
@@ -157,16 +189,22 @@ impl Timeline {
             let Some(record) = t.run_at(run).and_then(|r| r.record.clone()) else {
                 continue;
             };
+            let noted = self.noted_reads(run);
             for input in &record.inputs {
                 for read in &input.tracks {
                     let j = read.identity.id();
                     let stale = |why| StaleInput { run, input: input.run, track: j, why };
-                    if self.layers(j).is_empty() {
+                    // a run being written shows itself, put or not: nothing lies over what was read of it
+                    let shows_itself = self.inner().is_written(input.run) && !self.layers(j).iter().any(|l| l.run == input.run);
+                    if self.layers(j).is_empty() && !shows_itself {
                         out.push(stale(Stale::NoPointer));
                         continue;
                     }
                     let tj = self.track(j)?;
                     let range = if let Some(r) = read.range {
+                        if shows_itself {
+                            continue;
+                        }
                         match tj.clock.filter(|c| *c != r.clock) {
                             Some(clock) => {
                                 out.push(stale(Stale::OtherClock { clock }));
@@ -175,7 +213,11 @@ impl Timeline {
                             None => r.span,
                         }
                     } else {
-                        match self.inner().read_whole(input.run, run) {
+                        let grew = match noted.get(&(input.run, j)) {
+                            Some(read) => self.kept_items(input.run, j)?.map(|now| now > *read),
+                            None => None,
+                        };
+                        match self.inner().read_whole(input.run, run, grew) {
                             ReadWhole::All => {}
                             ReadWhole::Grew => {
                                 out.push(stale(Stale::Grew));
@@ -185,6 +227,9 @@ impl Timeline {
                                 out.push(stale(Stale::RangeUnknown));
                                 continue;
                             }
+                        }
+                        if shows_itself {
+                            continue;
                         }
                         let extent = match tj.run_at(input.run) {
                             Some(a) => a.extent(),
