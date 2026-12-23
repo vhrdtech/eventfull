@@ -28,6 +28,11 @@
 //! ground, and the controls keep the app's theme. A host that draws its own background takes that screen's colours from
 //! [XyView::screen_theme]. P7 is two lights, a blue flash that fades soon over a yellow-green one that stays, so its colour
 //! ages. A constellation's grid is fitted to the path until its handle is dragged; a double-click fits it again.
+//!
+//! The screen under the path is a choice of its own (TL-361): the theme's ground, black, or a real tube's face with the beam
+//! off. Inks and light move towards white or black until they are readable on it, so a pale face shows dark traces. Glass
+//! darkens it towards rounded corners and spreads the beam's light faintly; the marks, the legend and the controls lie over
+//! it. The Selection switch draws the selected stretch over the path or leaves it out; the selection itself is the context's.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,16 +43,19 @@ use egui::{Align2, Color32, Painter, PointerButton, Pos2, Rect, Response, Sense,
 use eventfull_time::{Clock, Tick};
 use eventfull_view::xy::{
     Beam, BeamInput, Bounds, Decay, GridInput, GridLayout, Trace, TraceChange, TraceView, XyGrid, XyLook, XyPath, XyStyle, XyTransform,
-    XyTube, YAxis,
+    YAxis,
 };
 use eventfull_view::{Shared, ViewContext, ViewLink};
 
 use crate::input;
-use crate::phosphor::{BeamFrame, BeamProvider};
-use crate::theme::{Mode, Theme};
+use crate::phosphor::{BeamFrame, BeamProvider, GlassFrame};
+use crate::theme::Theme;
 
 mod controls;
 mod grid;
+mod screen;
+
+use screen::{is_dark, light_on};
 
 /// How near the path the pointer marks, clicks or drags a sample, in points.
 pub const REACH_PX: f32 = 8.0;
@@ -73,6 +81,10 @@ const LEGEND_LIFT_PX: f32 = 16.0;
 /// The handle that scales a constellation's grid, and the room around it that takes the pointer.
 const HANDLE_PX: f32 = 7.0;
 const HANDLE_REACH_PX: f32 = 18.0;
+/// Full glass: the radius of the corners, at most this share of the view's shorter side, and what the corners lose.
+const CORNER_PX: f32 = 20.0;
+const CORNER_SHARE: f32 = 0.1;
+const CORNER_SHADE: f32 = 0.45;
 
 /// The host's drawing under the paths: it paints the world through the frame's transform.
 pub type Background<'a> = &'a mut dyn FnMut(&Painter, &XyFrame);
@@ -325,17 +337,11 @@ impl XyView {
         self.controls = shown;
     }
 
-    /// What the screen draws with in a host of `theme`: a tube's own dark screen and light, or `theme` as it is while the
-    /// path is in its own colour, draws as lines, or has no GPU to glow on (`can_glow`). For a host's background.
+    /// What the screen draws with in a host of `theme`, for a host's background. As the tube, it is a dark screen under a
+    /// tube's light, or `theme` as it is while the path is in its own colour, draws as lines, or has no GPU to glow on
+    /// (`can_glow`). A screen chosen by itself has its own ground, with inks and light readable on it.
     pub fn screen_theme(&self, theme: &Theme, can_glow: bool) -> Theme {
-        let glows = can_glow && self.look.style.known() == XyStyle::Phosphor;
-        let Some(light) = self.look.tube.known().light().filter(|_| glows) else {
-            return *theme;
-        };
-        let mut colors = Theme::of(Mode::Dark).colors;
-        colors.beam = rgb(light.glow);
-        colors.beam_hot = rgb(light.hot);
-        Theme { mode: Mode::Dark, colors, ..*theme }
+        screen::theme_of(&self.look, theme, can_glow)
     }
 
     /// Shows `path` as the current run's, or none; a view that showed none fits it at its next frame. The next frame
@@ -453,7 +459,7 @@ impl XyView {
         }
         self.lay_out_grid(&frame);
         grid::paint(&painter, &screen, rect.center(), &self.grid, self.look.grid.strength);
-        self.paint(&painter, (&screen, beams), &frame);
+        self.paint(&painter, (&screen, beams), &frame, theme.colors.surface);
         let look_changed = self
             .controls
             .then(|| self.show_controls(ui, &painter, (theme, &screen), &frame, can_glow))
@@ -626,8 +632,9 @@ impl XyView {
         ui.ctx().request_repaint();
     }
 
-    /// The ghosts, the path, the selected stretch and the marks: the cursor's pose, the ghosts' at its tick, the skim.
-    fn paint(&mut self, painter: &Painter, (theme, beams): (&Theme, Option<&mut dyn BeamProvider>), frame: &XyFrame) {
+    /// The ghosts, the path, the selected stretch, the glass with `edge` outside its corners, and the marks: the cursor's
+    /// pose, the ghosts' at its tick, the skim.
+    fn paint(&mut self, painter: &Painter, (theme, mut beams): (&Theme, Option<&mut dyn BeamProvider>), frame: &XyFrame, edge: Color32) {
         let start = Instant::now();
         let c = &theme.colors;
         let view = TraceView {
@@ -656,14 +663,14 @@ impl XyView {
             trace(t, &g.path, 0..g.path.len());
             lines(t, Stroke::new(GHOST_PX, c.ink4));
         }
-        let beams = beams.filter(|_| self.path.is_some() && self.look.style.known() == XyStyle::Phosphor);
-        if beams.is_none() {
+        let glows = beams.is_some() && self.path.is_some() && self.look.style.known() == XyStyle::Phosphor;
+        if !glows {
             (self.beam, self.flash) = (None, None);
         }
         if let Some(l) = &self.path {
             let [path_trace, selection_trace] = mine else { return };
             let made = trace(path_trace, &l.path, 0..l.path.len());
-            if let Some(beams) = beams {
+            if let Some(beams) = beams.as_deref_mut().filter(|_| glows) {
                 let input = BeamInput {
                     path: &l.path,
                     trace: &path_trace.trace,
@@ -679,25 +686,34 @@ impl XyView {
                     }
                 }
                 let tube = self.look.tube.known();
-                let light = (c.beam, c.beam_hot);
-                painter.extend(glow(beams, &mut self.beam, &input, (frame.rect, light, tube)));
+                let shown = Shown {
+                    rect: frame.rect,
+                    light: [c.beam, c.beam_hot],
+                    exposure: tube.brightness(),
+                    // a pale screen shows the trace as ink, which does not spread
+                    spread: if is_dark(c.bg) { glass_share(self.look) } else { 0.0 },
+                };
+                painter.extend(glow(beams, &mut self.beam, &input, shown));
                 if let (Some(flash), Some(time)) = (tube.flash(), tube.flash_persistence(self.look.persistence)) {
                     let input = BeamInput { decay: Decay::new(Some(time), self.ticks_per_s), ..input };
-                    let light = (rgb(flash.glow), rgb(flash.hot));
-                    painter.extend(glow(beams, &mut self.flash, &input, (frame.rect, light, tube)));
+                    let shown = Shown { light: light_on(flash, c.bg), ..shown };
+                    painter.extend(glow(beams, &mut self.flash, &input, shown));
                 } else {
                     self.flash = None;
                 }
             } else {
                 lines(path_trace, Stroke::new(PATH_PX, c.ink2));
             }
-            if let Some(span) = self.shared.selection.range() {
+            if let Some(span) = self.shared.selection.range().filter(|_| self.look.selection) {
                 let r = l.path.samples_in(span);
                 if !r.is_empty() {
                     trace(selection_trace, &l.path, r);
                     lines(selection_trace, Stroke::new(SELECTION_PX, c.accent));
                 }
             }
+        }
+        if let Some(glass) = glass(self.look, frame.rect, edge) {
+            painter.extend(beams.and_then(|b| b.glass(&glass)));
         }
         cost.took = start.elapsed();
         self.cost = cost;
@@ -747,23 +763,43 @@ impl XyView {
     }
 }
 
-/// An opaque colour from its sRGB bytes.
-fn rgb(c: [u8; 3]) -> Color32 {
-    Color32::from_rgb(c[0], c[1], c[2])
+/// The part of a full glass `look` has.
+fn glass_share(look: XyLook) -> f32 {
+    f32::from(look.glass.min(100)) / 100.0
 }
 
-/// Lights `beam` with `input`, whole when it was not lit before, and draws it in `rect` in the colours of its glow and its
-/// core, as bright as `tube` is.
+/// The glass of `look` over the view in `rect`, `edge` outside its corners; none for a flat screen.
+fn glass(look: XyLook, rect: Rect, edge: Color32) -> Option<GlassFrame> {
+    let share = glass_share(look);
+    (share > 0.0).then(|| GlassFrame {
+        rect,
+        corner_px: share * CORNER_PX.min(rect.size().min_elem() * CORNER_SHARE),
+        shade: share * CORNER_SHADE,
+        edge,
+    })
+}
+
+/// How a beam's light is shown.
+#[derive(Clone, Copy)]
+struct Shown {
+    rect: Rect,
+    /// The colours of its glow and its core.
+    light: [Color32; 2],
+    exposure: f32,
+    spread: f32,
+}
+
+/// Lights `beam` with `input`, whole when it was not lit before, and draws it as `shown`.
 fn glow(
     beams: &mut dyn BeamProvider,
     beam: &mut Option<Beam>,
     input: &BeamInput<'_>,
-    (rect, (colour, hot), tube): (Rect, (Color32, Color32), XyTube),
+    Shown { rect, light: [colour, hot], exposure, spread }: Shown,
 ) -> Option<Shape> {
     let change = if beam.is_some() { input.change } else { TraceChange::Whole };
     let beam = beam.get_or_insert_default();
     beam.update(&BeamInput { change, ..*input });
-    beams.beam(&BeamFrame { beam, rect, colour, hot, exposure: tube.brightness() })
+    beams.beam(&BeamFrame { beam, rect, colour, hot, exposure, spread })
 }
 
 /// The wheel and a pinch zoom about the pointer at `p`.

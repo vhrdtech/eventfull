@@ -1,10 +1,10 @@
 //! How an XY view draws its path (TL-329): lines or phosphor, and how long the phosphor glows, with its tube and the
-//! grid under it (TL-355), as the layout saves them.
+//! grid under it (TL-355), and the screen it is drawn on (TL-361), as the layout saves them.
 
 use exact_units::Nanos;
 use shrink_wrap::prelude::*;
 
-use super::{XyGrid, XyModulation, XyTube};
+use super::{XyGrid, XyModulation, XyScreen, XyTube};
 use crate::time_text::duration_of;
 
 /// The persistences a view offers, in which light falls to a tenth; the last, none, keeps it for ever.
@@ -70,6 +70,18 @@ pub struct XyDef<'i> {
     #[default = None]
     #[since = "w5.32"]
     pub constellation_level: Option<f64>,
+    /// The ground the path is drawn on (TL-361).
+    #[default = XyScreen::AsTube]
+    #[since = "w5.33"]
+    pub screen: XyScreen,
+    /// How much the screen looks like glass in percent (TL-361), 0 for a flat one. More than 100 reads as 100.
+    #[default = 0]
+    #[since = "w5.33"]
+    pub glass: u8,
+    /// Whether the stretch selected on the timeline is outlined on the path (TL-361).
+    #[default = true]
+    #[since = "w5.33"]
+    pub selection: bool,
 }
 
 impl XyDefOwned {
@@ -84,6 +96,9 @@ impl XyDefOwned {
             grid_strength: look.grid.strength,
             modulation: look.grid.modulation,
             constellation_level: look.grid.level,
+            screen: look.screen,
+            glass: look.glass,
+            selection: look.selection,
         }
     }
 
@@ -99,13 +114,18 @@ impl XyDefOwned {
                 modulation: self.modulation.known(),
                 level: self.constellation_level.filter(|l| l.is_finite() && *l > 0.0),
             },
+            screen: self.screen.known(),
+            glass: self.glass.min(100),
+            selection: self.selection,
         }
     }
 }
 
-/// How an XY view draws its path: by default lines without a grid, and phosphor in the path's own colour that keeps its
-/// light once it is chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// How an XY view draws its path.
+///
+/// By default lines without a grid, and phosphor in the path's own colour that keeps its light once it is chosen, on a
+/// flat screen that suits it, the selected stretch outlined.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct XyLook {
     /// Lines or phosphor.
     pub style: XyStyle,
@@ -115,6 +135,27 @@ pub struct XyLook {
     pub tube: XyTube,
     /// The grid under the path.
     pub grid: XyGridLook,
+    /// The ground the path is drawn on, lines too.
+    pub screen: XyScreen,
+    /// How much the screen looks like a tube's glass, 0 to 100 percent: darker towards rounded corners, with the beam's
+    /// light spread faintly around bright parts.
+    pub glass: u8,
+    /// Whether the stretch selected on the timeline is outlined on the path.
+    pub selection: bool,
+}
+
+impl Default for XyLook {
+    fn default() -> Self {
+        Self {
+            style: XyStyle::default(),
+            persistence: None,
+            tube: XyTube::default(),
+            grid: XyGridLook::default(),
+            screen: XyScreen::default(),
+            glass: 0,
+            selection: true,
+        }
+    }
 }
 
 impl XyLook {

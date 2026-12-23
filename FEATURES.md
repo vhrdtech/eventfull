@@ -2407,6 +2407,25 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/xy_grid.rs`, `tests/it/layout.rs` `an_xy_view_s_tube_and_grid_read_back`; kittests in
     `eventfull_timeline/tests/ui/xy.rs`; `eventfull_gpu/tests/it/beams.rs`
     `a_p7_trace_turns_from_blue_to_yellow_green_as_it_ages`.
+- ✅ **TL-361 xy-screens**
+  - A menu "Screen" chooses the ground an XY view's path is drawn on, apart from the tube and for lines too. The default
+    "As the tube" keeps TL-355's ground. The others are the theme's ground, black, P31 behind clear glass, a green, a blue
+    and an amber filter, P11 behind clear glass, and P4 and P7 bare. Each says where it was used. The faces' colours are
+    chosen by eye: the sources name the filters, not the colours.
+  - Inks and light follow the ground: a pale screen takes the light theme's inks and draws the tube's light as a dark
+    trace of its hue. Every tube on every screen keeps a named least contrast for path, grid, labels, legend and cursor.
+  - "Glass", 0 to 100 % in the same menu, 0 at first: rounded corners, a fall-off to them, and the beam's light spread
+    faintly around bright parts. A pale screen has no spread. The same state gives the same pixels; a still view computes
+    none of it again. Without a GPU the slider is off and says why.
+  - A switch "Selection": off, the path has no thick outline over the stretch selected on the timeline. The selection, the
+    runs shown, the cursor's dot and the skim's ring stay.
+  - Kept with the layout per view (`XyDef`, `w5.33`); a screen a build does not know reads as the default.
+  - Where: `eventfull_view/src/xy/screen.rs`, `xy/look.rs`; `eventfull_timeline/src/xy/screen.rs`, `xy/controls.rs`;
+    `GlassFrame` and `BeamFrame::spread` in `phosphor.rs`; `eventfull_gpu/src/beams/glass.rs`, `glass.wgsl`,
+    `beams.wgsl`; gallery page "Tubes and grids".
+  - Tested: `eventfull_view/tests/it/layout.rs` `an_xy_view_s_screen_reads_back`; kittests in
+    `eventfull_timeline/tests/ui/xy.rs`, `every_tube_on_every_screen_is_readable` over all pairs;
+    `eventfull_gpu/tests/it/beams.rs` `glass_rounds_shades_and_spreads_and_costs_nothing_while_still`.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.

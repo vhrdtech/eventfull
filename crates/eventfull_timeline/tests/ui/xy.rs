@@ -7,10 +7,10 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
 use eventfull_datagen::pose::figure_eight;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
-use eventfull_timeline::phosphor::{BeamFrame, BeamProvider};
-use eventfull_timeline::theme::{Mode, Theme};
+use eventfull_timeline::phosphor::{BeamFrame, BeamProvider, GlassFrame};
+use eventfull_timeline::theme::{Mode, Theme, contrast};
 use eventfull_timeline::xy::{POINTS_MAX, XyFrame, XyLayer, XyView};
-use eventfull_view::xy::{XyGrid, XyGridLook, XyLook, XyModulation, XyPath, XyStyle, XyTransform, XyTube, YAxis};
+use eventfull_view::xy::{XyGrid, XyGridLook, XyLook, XyModulation, XyPath, XyScreen, XyStyle, XyTransform, XyTube, YAxis};
 use eventfull_view::{Selection, Skim, ViewContext, ViewState, Window};
 
 use exact_units::Nanos;
@@ -37,14 +37,21 @@ struct State {
     size: [f32; 2],
 }
 
-/// A provider that notes the beam of each frame it is given, its version and its segments, then its glow and exposure.
+/// A provider that notes the beam of each frame it is given, its version and its segments, then its glow and exposure, and
+/// the glasses with the light spread in them.
 #[derive(Default)]
-struct Beams(Vec<(u64, usize)>, Vec<(Color32, f32)>);
+struct Beams(Vec<(u64, usize)>, Vec<(Color32, f32)>, Vec<(GlassFrame, f32)>, f32);
 
 impl BeamProvider for Beams {
     fn beam(&mut self, frame: &BeamFrame<'_>) -> Option<egui::Shape> {
         self.0.push((frame.beam.version(), frame.beam.segments().len()));
         self.1.push((frame.colour, frame.exposure));
+        self.3 = frame.spread;
+        None
+    }
+
+    fn glass(&mut self, frame: &GlassFrame) -> Option<egui::Shape> {
+        self.2.push((*frame, self.3));
         None
     }
 }
@@ -338,13 +345,17 @@ fn the_controls_share_one_look_and_the_switch_on_is_not_blue() {
     // the pointer away, so no segment draws hovered
     h.hover_at(pos2(SIZE[0] / 2.0, SIZE[1] - 20.0));
     h.run_steps(3);
-    let [switch, glow, fit] = ["Phosphor", "For ever", "Fit"].map(|name| h.get_by_label(name).rect());
-    for (left, right) in [(switch, glow), (glow, fit)] {
+    let names = ["Tube", "Screen", "Grid", "Phosphor", "For ever", "Selection", "Fit"];
+    let row = names.map(|name| h.get_by_label(name).rect());
+    for (left, right) in row.into_iter().zip(row.into_iter().skip(1)) {
         assert_eq!((left.top(), left.bottom()), (right.top(), right.bottom()), "one height: {left:?} {right:?}");
         assert!((right.left() - left.right()).abs() < 2.0, "side by side: {left:?} {right:?}");
     }
-    let node = h.get_by_label("Phosphor");
-    assert_eq!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "it is on");
+    let switches = ["Phosphor", "Selection"].map(|name| h.get_by_label(name));
+    for node in &switches {
+        assert_eq!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "it is on");
+    }
+    let switches = switches.map(|node| node.rect());
     let img = h.render().expect("render");
     let ppp = h.ctx.pixels_per_point();
     let blue = |rect: Rect| {
@@ -357,7 +368,7 @@ fn the_controls_share_one_look_and_the_switch_on_is_not_blue() {
         };
         all.filter(is_blue).count()
     };
-    assert_eq!(blue(switch), 0, "no blue in the switch");
+    assert_eq!(switches.map(blue), [0, 0], "no blue in a switch");
 }
 
 /// Without a GPU the switch is disabled and says why, and a saved phosphor look draws as lines (TL-329).
@@ -479,6 +490,127 @@ fn a_tube_brings_its_dark_screen_to_the_light_theme() {
     );
 }
 
+/// Switched off, the outline of the selected stretch goes; the selection and the cursor's dot stay (TL-361).
+#[test]
+fn the_selection_switch_takes_the_outline_away_alone() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    h.state_mut().xy.set_look(XyLook { screen: XyScreen::Black, ..XyLook::default() });
+    let span = TickSpan::new(tick(2000), tick(3000)).expect("ordered");
+    h.state_mut().view.select(Selection::range_only(span));
+    let cursor = at(&h, 1000);
+    click(&mut h, cursor);
+    h.hover_at(pos2(20.0, 20.0));
+    h.run_steps(2);
+    let ground = color_at(&mut h, pos2(14.0, SIZE[1] - 14.0));
+    assert_eq!(ground, Color32::BLACK);
+    // one point beside the path: the thick outline covers it, the thin path does not
+    let accent_pixels = |h: &mut Harness<'_, State>| {
+        let accent = h.state().xy.screen_theme(&Theme::of(Mode::Light), false).colors.accent;
+        let img = h.render().expect("render");
+        img.pixels().filter(|p| p.0[..3] == accent.to_array()[..3]).count()
+    };
+    let with = accent_pixels(&mut h);
+    let points = h.state().xy.cost().points;
+    h.get_by_label("Selection").click();
+    h.run_steps(3);
+    h.hover_at(pos2(20.0, 20.0));
+    h.run_steps(3);
+    let without = accent_pixels(&mut h);
+    assert!(without > 10 && without * 4 < with, "the dot alone is left: {without} of {with}");
+    assert!(h.state().xy.cost().points < points, "the stretch is not traced");
+    let state = h.state();
+    assert_eq!(state.looks.iter().map(|l| l.selection).collect::<Vec<_>>(), [false]);
+    assert_eq!(state.xy.shared().selection.range(), Some(span), "the selection stays");
+}
+
+/// A screen from the menu is the ground of lines and of light, on either theme, and Glass lays over it (TL-361).
+#[test]
+fn a_screen_from_the_menu_is_the_ground_of_lines_too() {
+    let mut h = harness_with(Some(eight(0, SAMPLES)), Some(Beams::default()));
+    h.get_by_label("Screen").click();
+    h.run_steps(5);
+    h.get_by_label("Blue filter").click();
+    h.run_steps(3);
+    let blue = XyLook { screen: XyScreen::Blue, ..XyLook::default() };
+    assert_eq!(h.state().looks, [blue]);
+    let ground = XyScreen::Blue.ground().map(|[r, g, b]| Color32::from_rgb(r, g, b)).expect("a face");
+    assert_eq!(color_at(&mut h, pos2(14.0, SIZE[1] - 14.0)), ground);
+    assert!(h.state().beams.as_ref().expect("beams").2.is_empty(), "a flat screen has no glass");
+    h.get_by_label("Glass strength").focus();
+    h.run_steps(2);
+    for _ in 0..2 {
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(3);
+    }
+    assert_eq!(h.state().looks.last(), Some(&XyLook { glass: 50, ..blue }));
+    let last = |h: &Harness<'_, State>| *h.state().beams.as_ref().expect("beams").2.last().expect("a glass");
+    let (glass, _) = last(&h);
+    assert!(
+        glass.corner_px == 10.0 && glass.shade > 0.1 && glass.edge == Theme::of(Mode::Light).colors.surface,
+        "{glass:?}"
+    );
+    let look = |screen| XyLook { screen, glass: 50, ..XyLook::default().with_tube(XyTube::P7) };
+    for (screen, spread) in [(XyScreen::Blue, 0.5), (XyScreen::P4, 0.0)] {
+        h.state_mut().xy.set_look(look(screen));
+        h.run_steps(2);
+        assert_eq!(last(&h).1, spread, "a dark trace on a pale screen does not spread: {screen:?}");
+    }
+}
+
+/// Every tube on every screen, as light and as lines, on both themes: path, light, inks and cursor stand out from the
+/// ground (TL-361).
+#[test]
+fn every_tube_on_every_screen_is_readable() {
+    let ctx = ViewContext::new(eventfull_samples::ns_clock().expect("clock").key());
+    let mut xy = XyView::new(&ctx, &eventfull_samples::ns_clock().expect("clock"));
+    let mut faint = Vec::new();
+    for mode in [Mode::Light, Mode::Dark] {
+        for screen in XyScreen::ALL {
+            for tube in XyTube::ALL {
+                for style in [XyStyle::Lines, XyStyle::Phosphor] {
+                    xy.set_look(XyLook { screen, tube, style, ..XyLook::default() });
+                    let theme = Theme::of(mode);
+                    let c = xy.screen_theme(&theme, true).colors;
+                    let least = [
+                        ("path", c.ink2, 4.5),
+                        ("grid", c.ink2, 4.5),
+                        ("labels", c.ink3, 3.0),
+                        ("legend", c.ink2, 4.5),
+                        ("ghosts", c.ink4, 1.8),
+                        ("skim", c.ink, 6.0),
+                        ("cursor", c.accent, 3.0),
+                        ("glow", c.beam, 3.0),
+                        ("core", c.beam_hot, 4.5),
+                    ];
+                    faint.extend(least.into_iter().filter(|(_, ink, least)| contrast(*ink, c.bg) < *least).map(|(name, ink, least)| {
+                        format!("{name} {:.2} < {least}: {tube:?} on {screen:?}, {style:?}, {mode:?}", contrast(ink, c.bg))
+                    }));
+                }
+            }
+        }
+    }
+    assert!(faint.is_empty(), "{} faint:\n{}", faint.len(), faint.join("\n"));
+}
+
+/// As the tube, a look draws in the theme's own colours or in the tube's on the dark theme's, no shade changed (TL-361).
+#[test]
+fn as_the_tube_every_colour_is_the_tube_s_own() {
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let mut xy = XyView::new(&ViewContext::new(clock.key()), &clock);
+    let light = Theme::of(Mode::Light);
+    for tube in XyTube::ALL {
+        xy.set_look(XyLook { style: XyStyle::Phosphor, tube, ..XyLook::default() });
+        let mut want = light;
+        if let Some(l) = tube.light() {
+            let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+            want = Theme { mode: Mode::Dark, colors: Theme::of(Mode::Dark).colors, ..light };
+            (want.colors.beam, want.colors.beam_hot) = (rgb(l.glow), rgb(l.hot));
+        }
+        assert_eq!(xy.screen_theme(&light, true), want, "{tube:?}");
+        assert_eq!(xy.screen_theme(&light, false), light, "{tube:?} without a GPU");
+    }
+}
+
 /// Without a GPU the tubes are off and say why; the grids need none (TL-355).
 #[test]
 fn without_a_gpu_the_tubes_say_why_and_the_grids_work() {
@@ -501,6 +633,23 @@ fn without_a_gpu_the_tubes_say_why_and_the_grids_work() {
     h.hover_at(at);
     h.run_steps(90);
     assert!(h.query_by_label_contains("wgpu renderer").is_some(), "the tooltip says what it needs");
+}
+
+/// Without a GPU a screen still is the ground of the lines; its glass is off and says why (TL-361).
+#[test]
+fn without_a_gpu_a_screen_works_and_its_glass_says_why() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    h.get_by_label("Screen").click();
+    h.run_steps(5);
+    h.get_by_label("P4 bare").click();
+    h.run_steps(3);
+    assert_eq!(h.state().looks, [XyLook { screen: XyScreen::P4, ..XyLook::default() }]);
+    let glass = h.get_by_label("Glass strength");
+    assert!(glass.accesskit_node().is_disabled());
+    let at = glass.rect().center();
+    h.hover_at(at);
+    h.run_steps(90);
+    assert!(h.query_by_label_contains("Glass is drawn on the GPU").is_some(), "the tooltip says what it needs");
 }
 
 /// The strength slider draws the grid stronger, and at Off not at all (TL-355).
@@ -624,12 +773,12 @@ fn every_grid_under_a_path() {
     }
 }
 
-/// The menus of tubes and of grids open, in both themes (TL-355).
+/// The menus of tubes, of screens and of grids open, in both themes (TL-355, TL-361).
 #[test]
 fn the_menus_show_a_picture_of_each_choice() {
     let mut all = SnapshotResults::new();
     for (mode, theme) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
-        for menu in ["Tube", "Grid"] {
+        for menu in ["Tube", "Screen", "Grid"] {
             let mut h = harness_in(mode, Some(circle()), Some(Beams::default()));
             h.ctx.set_theme(if mode == Mode::Dark {
                 egui::Theme::Dark
@@ -655,7 +804,7 @@ fn the_menus_show_a_picture_of_each_choice() {
 #[test]
 fn a_narrow_view_keeps_every_control_in_its_row() {
     let mut h = harness_with(Some(circle()), Some(Beams::default()));
-    let controls = ["Tube", "Grid", "Phosphor", "For ever", "Fit"];
+    let controls = ["Tube", "Screen", "Grid", "Phosphor", "For ever", "Selection", "Fit"];
     let widths = |h: &Harness<'_, State>| controls.map(|name| h.get_by_label(name).rect());
     let wide = widths(&h);
     h.state_mut().size = [200.0, 160.0];
@@ -665,8 +814,8 @@ fn a_narrow_view_keeps_every_control_in_its_row() {
         assert!(n.left() >= 0.0 && n.right() <= 200.0, "in the view: {n:?}");
         assert_eq!(n.y_range(), w.y_range(), "one row");
     }
-    assert!(narrow[2].width() < wide[2].width() / 2.0, "a picture for the word: {:?}", narrow[2]);
-    let fit = narrow[4].center();
+    assert!(narrow[3].width() < wide[3].width() / 2.0, "a picture for the word: {:?}", narrow[3]);
+    let fit = narrow[6].center();
     h.state_mut().xy.set_transform(XyTransform::new([9.0, 9.0], 3.0, YAxis::Up).expect("finite"));
     h.run_steps(1);
     click(&mut h, fit);
