@@ -3423,6 +3423,13 @@ checked against the code on 3 Dec 2026.
     `widget/zero_tip.rs`; `eventfull_gpu/src/series.rs`; the gallery's page "Value range of the window".
   - Tested: `eventfull_view/tests/it/series.rs`, `series_rows.rs`, `series_allocs.rs`;
     `eventfull_timeline/tests/ui/lane_range.rs`, `value_scale.rs`; `eventfull_gpu/tests/it/zero_line.rs`.
+- ✅ **TL-340 value-range-eases**
+  - A series lane's value range moves to a new one over `Motion::range` (0.25 s; 0 at once), slowing down to its end. What
+    the lane shows stays inside from the first frame, so a live peak is never cut off.
+  - The bounds written are those it moves to, from the first frame. Lanes on one range move alike. Bounds a person
+    holds, a change between linear and log and a lane's first range are there at once.
+  - Where: `eventfull_view/src/series/ease.rs` (`SeriesLane::ease_range`); `eventfull_timeline/src/widget/list.rs`.
+  - Tested: `ease::tests`; `eventfull_timeline/tests/ui/lane_range.rs`.
 - ✅ **TL-310 segmented-controls**
   - Every group of buttons is vhrd_egui's segmented control (`ve_theme::segments`): time across, down and the gear; the ruler
     styles, each by a small picture, and follow; the tools; the view's width; the histogram's toolbar; the comments'

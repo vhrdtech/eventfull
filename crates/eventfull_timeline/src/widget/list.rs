@@ -417,6 +417,8 @@ pub(crate) struct DrawList {
     pub clocks: Vec<OwnClock>,
     /// A lane's bins were not all built within the list's budget: the next frame lays the request out again (TL-94).
     pub pending: bool,
+    /// A lane's value range is on its way to a new one: the next frame lays the request out again (TL-340).
+    pub easing: bool,
     /// How long it took to lay out.
     pub took: Duration,
     /// Of it, how long the lanes' bins took to build on the pool's threads.
@@ -509,6 +511,7 @@ impl DrawList {
             hovered: Hovered::default(),
             clocks: Vec::new(),
             pending: false,
+            easing: false,
             took: Duration::ZERO,
             bins_took: Duration::ZERO,
             lane_times: Vec::new(),
@@ -685,15 +688,16 @@ impl ListLayout {
     }
 
     /// Lays `r` out into `list`, as of the store now; false when `list` already answers it: the request is the one
-    /// laid out last, the store has not changed since and no bins are left to build.
-    pub(crate) fn lay_out(&mut self, store: &Store, r: &Request, list: &mut DrawList) -> bool {
+    /// laid out last, the store has not changed since, no bins are left to build and no value range is on its way.
+    /// `ease` is the wall time gone since the last frame and how long a value range moves (TL-340).
+    pub(crate) fn lay_out(&mut self, store: &Store, r: &Request, ease: (Duration, Duration), list: &mut DrawList) -> bool {
         // the frame read its edges after the last look: a writer on another thread may have moved the store since
         self.follow(store, list);
-        if !self.stale && !list.pending && self.laid.as_ref() == Some(r) {
+        if !self.stale && !list.pending && !list.easing && self.laid.as_ref() == Some(r) {
             return false;
         }
         let started = Instant::now();
-        if !self.stale && !list.pending && self.only_hover_moved(r) {
+        if !self.stale && !list.pending && !list.easing && self.only_hover_moved(r) {
             self.read_hovered(store, r, list);
             list.took = started.elapsed();
             return true;
@@ -715,6 +719,7 @@ impl ListLayout {
             budget: self.bin_build_cost,
             series: self.series_budget,
             now: self.started.elapsed(),
+            ease,
         };
         epoch.with_dependent_mut(|_, readers| lay_out(store, ctx, readers, lanes, r, list));
         list.took = started.elapsed();
@@ -778,6 +783,8 @@ struct Lanes<'a> {
     series: SeriesBudget,
     /// Time since the layout began.
     now: Duration,
+    /// The wall time gone since the last frame, and how long a value range moves.
+    ease: (Duration, Duration),
 }
 
 /// Lays out every lane `r` asks for into `list`.
@@ -794,9 +801,11 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         budget,
         series,
         now,
+        ease,
     } = lanes;
     let tracks = &Arc::clone(&list.tracks);
     list.pending = false;
+    list.easing = false;
     list.jump = None;
     readers.pin(&r.edges, r.end, r.clock.key());
     readers.follow(r.lanes.iter().map(|a| (a.track, a.follow)));
@@ -907,6 +916,13 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         match laid {
             Err(e) => *body = LaneBody::Failed(Arc::new(e)),
             Ok(()) => {
+                if let LaneBody::Series(lane) = body {
+                    // a range a person holds follows their hand
+                    let held = matches!(ask.follow, RangeRule::Bounds(_));
+                    let ease = if held { (ease.0, Duration::ZERO) } else { ease };
+                    lane.ease_range(value.and_then(|v| v.fitted.as_ref()), ease);
+                    list.easing |= lane.easing();
+                }
                 list.pending |= match body {
                     LaneBody::Events(l) => l.bins_pending || l.rows_pending,
                     LaneBody::Packets(l) => l.events().bins_pending,

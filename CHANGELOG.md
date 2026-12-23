@@ -28,6 +28,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `LaneState::Stale` holds `causes`, `StoreFacts::stale` the `StaleCause`s; `LaneAction` has a field `recompute` (TL-338).
 - **Breaking:** `arrange::Input` has a field `hidden` and `Arrangement` one for its place (TL-339).
 - A series of plain numbers no longer offers Icons, saying why, until an icon is registered for it (TL-341).
+- A lane's automatic value range eases to a new one; a live peak stays inside throughout (TL-340).
+- **Breaking:** `theme::Motion` has a field `range` (TL-340).
 
 ### Fixed
 

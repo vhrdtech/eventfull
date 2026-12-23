@@ -228,7 +228,8 @@ pub(crate) fn harness_themed(
 
 /// Frames of 1/60 s a lane takes to grow in or shrink out, and one more.
 pub(crate) fn lane_frames() -> usize {
-    let lanes = Theme::of(eventfull_timeline::theme::Mode::Light).motion.lanes;
+    let motion = Theme::of(eventfull_timeline::theme::Mode::Light).motion;
+    let lanes = motion.lanes.max(motion.range);
     usize::try_from(lanes.as_millis() * 60 / 1000).expect("a short motion") + 2
 }
 

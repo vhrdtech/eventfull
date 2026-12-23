@@ -1146,7 +1146,7 @@ impl Timeline {
             ui.ctx().request_repaint();
         }
         self.request.pixels_per_point = ui.ctx().pixels_per_point();
-        self.ask((&a, &axis), (view, frame.run, layout), theme, pointer.as_ref());
+        self.ask((&a, &axis), (view, frame.run, layout), (theme, dt), pointer.as_ref());
         if !self.still {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
             ui.ctx().request_repaint();
@@ -1859,12 +1859,12 @@ impl Timeline {
         }
     }
 
-    /// Lays out the visible lanes of `a` into the list drawn, as of the store now.
+    /// Lays out the visible lanes of `a` into the list drawn, as of the store now, `dt` of wall time after the last frame.
     fn ask(
         &mut self,
         (a, axis): (&Arrangement, &TimeAxis),
         (view, run, layout): (&ViewState, Option<TickSpan>, &LayoutOwned),
-        theme: &Theme,
+        (theme, dt): (&Theme, Duration),
         pointer: Option<&Hit>,
     ) {
         let hover = pointer.and_then(|p| self.under(a, p));
@@ -1944,7 +1944,8 @@ impl Timeline {
             r.waveforms.clone_from(&self.waveforms);
         }
         edges(&self.store, &self.shown.tracks, r);
-        self.still = !self.list_layout.lay_out(&self.store, &self.request, &mut self.shown);
+        let ease = (dt, theme.motion.range);
+        self.still = !self.list_layout.lay_out(&self.store, &self.request, ease, &mut self.shown);
     }
 
     /// What the pointer at `hit` points at in an event lane ([EventLane::pointed]): an item wide enough picked alone,

@@ -535,6 +535,11 @@ pub struct Motion {
     ///
     /// 0.15 s by default: the lanes keep up with the pointer and still show which way they went.
     pub reorder: Duration,
+    /// A value range that follows its data moves to a new one over this long (TL-340); 0 takes it at once. A peak is
+    /// inside from its first frame whatever this says.
+    ///
+    /// 0.25 s by default: long enough to see that the scale changed, not the signal.
+    pub range: Duration,
 }
 
 impl Motion {
@@ -546,6 +551,7 @@ impl Motion {
         glide: Duration::from_millis(300),
         lanes: Duration::from_millis(250),
         reorder: Duration::from_millis(150),
+        range: Duration::from_millis(250),
     };
 }
 
