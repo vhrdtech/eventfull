@@ -10,7 +10,7 @@ use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::{LIVE_FRAME, LiveSample, SampleStore};
 use eventfull_store::LaneTrack;
-use eventfull_time::{AxisAnchor, FloatSecs, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Motion;
 use eventfull_timeline::widget::{AroundLayout, Timeline, TimelineOptions};
@@ -194,6 +194,174 @@ fn the_card_goes_after_the_grace_time_over_nothing() {
         h.step();
         assert!(popup(&h).is_none(), "stays down");
     }
+}
+
+/// Steps until the card is up again, the pointer left alone; the seconds that took.
+fn back_after(h: &mut Harness<'_, State>) -> f64 {
+    let mut waited = 0.0;
+    while popup(h).is_none() {
+        assert!(waited < 3.0, "the card did not come back");
+        h.step();
+        waited += STEP_S;
+    }
+    waited
+}
+
+/// Asserts that `away`, the frame's input, puts the card away in its frame, and that it comes back once the pointer
+/// rested again.
+fn assert_put_away(what: &str, away: impl FnOnce(&mut Harness<'_, State>)) {
+    let (mut h, phase, _) = neighbours();
+    let at = in_lane(&h, phase, 0.4);
+    open_at(&mut h, at);
+    away(&mut h);
+    h.step();
+    assert!(popup(&h).is_none(), "{what}: down in its frame");
+    let waited = back_after(&mut h);
+    let rest = Motion::DEFAULT.card_rest.as_secs_f64();
+    assert!(waited >= rest - 2.0 * STEP_S, "{what}: back after {waited} s, before a new rest of {rest} s");
+}
+
+/// The wheel puts the card away at once (TL-55).
+#[test]
+fn the_wheel_puts_the_card_away() {
+    assert_put_away("the wheel", |h| {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 40.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::CTRL,
+        });
+    });
+}
+
+/// A key that moves the view puts the card away at once, and one that does not leaves it (TL-55).
+#[test]
+fn a_key_that_moves_the_view_puts_the_card_away() {
+    let key = |h: &mut Harness<'_, State>| h.key_down(egui::Key::F7);
+    assert_put_away("a key that pans", |h| {
+        key(h);
+        h.state_mut().view.pan(FloatSecs::of(0.01)).expect("panned");
+    });
+    let (mut h, phase, _) = neighbours();
+    let at = in_lane(&h, phase, 0.4);
+    open_at(&mut h, at);
+    key(&mut h);
+    h.step();
+    assert!(popup(&h).is_some(), "the view stands: the card stays");
+}
+
+/// A jump that glides keeps the card away till the window stands (TL-55, TL-60).
+#[test]
+fn a_glide_puts_the_card_away() {
+    assert_put_away("a glide", |h| {
+        let t = |ms: i64| Tick(ms * 1_000_000);
+        let span = TickSpan::new(t(200), t(900)).expect("ordered");
+        h.state_mut().view.fit(span).expect("fitted");
+        assert!(h.state().view.gliding(), "it glides");
+    });
+}
+
+/// A press puts the card away at once, and it comes back after a new rest, the pointer where it was (TL-55).
+#[test]
+fn a_press_puts_the_card_away() {
+    let (mut h, phase, _) = neighbours();
+    let at = in_lane(&h, phase, 0.4);
+    open_at(&mut h, at);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(button(true));
+    for _ in 0..30 {
+        h.step();
+        assert!(popup(&h).is_none(), "down while the button is");
+    }
+    h.event(button(false));
+    let waited = back_after(&mut h);
+    let rest = Motion::DEFAULT.card_rest.as_secs_f64();
+    assert!(waited >= rest - 2.0 * STEP_S, "back {waited} s after the button went up");
+}
+
+/// On a lane the card shows after its own rest time, sooner than a button's tooltip (TL-55).
+#[test]
+fn the_card_shows_after_its_rest_on_a_lane() {
+    let (mut h, phase, _) = neighbours();
+    let at = in_lane(&h, phase, 0.4);
+    h.hover_at(at);
+    let waited = back_after(&mut h);
+    let rest = Motion::DEFAULT.card_rest.as_secs_f64();
+    assert!((waited - rest).abs() <= 3.0 * STEP_S, "shown after {waited} s, its rest is {rest} s");
+}
+
+/// Inside one item the card stays still; over a series it follows the pointer's column (TL-55).
+#[test]
+fn the_card_stands_still_inside_an_item_and_follows_the_column_over_a_series() {
+    let (mut h, phase, _) = neighbours();
+    let frames = h.state().sample.tracks[0];
+    let item = on_item(&h, frames);
+    let body = h.state().timeline.as_ref().and_then(Timeline::bodies_rect).expect("bodies on screen");
+    let vp = Viewport::new(f64::from(body.width())).expect("viewport");
+    h.state_mut().view.zoom_about_px(f64::from(item.x - body.min.x), ZOOM_STEP, vp).expect("zoom");
+    settle(&mut h, 100);
+    let ((a, b), _) = marks(&h, frames)
+        .into_iter()
+        .filter(|((a, b), _)| *a > 0.0 && *b < f64::from(body.width()))
+        .max_by(|((a, b), _), ((c, d), _)| (b - a).total_cmp(&(d - c)))
+        .expect("a mark");
+    assert!(b - a > 12.0, "room to move in: {a} to {b}");
+    let at = |h: &Harness<'_, State>, share: f64| at_along(h, frames, a + (b - a) * share);
+    let first = at(&h, 0.2);
+    size_at(&mut h, first);
+    let r = popup(&h).expect("the card up");
+    for share in [0.4, 0.6, 0.8] {
+        let to = at(&h, share);
+        h.hover_at(to);
+        h.step();
+        let now = popup(&h).expect("the card up");
+        assert_eq!(now.min.x, r.min.x, "at {share} of the item");
+    }
+    for share in [0.3, 0.35, 0.4] {
+        let to = in_lane(&h, phase, share);
+        size_at(&mut h, to);
+        let now = popup(&h).expect("the card up");
+        assert!((now.min.x - to.x - CARD_COLUMN_GAP_PX).abs() <= 1.0, "at {share}: {now:?} by {}", to.x);
+    }
+}
+
+/// The lanes scroll on under a resting pointer: the card keeps its item where it is, till the item leaves the window
+/// (TL-55).
+#[test]
+fn the_card_keeps_its_item_while_the_lanes_scroll_on() {
+    let (mut h, ..) = neighbours();
+    let errors = h.state().sample.tracks[1];
+    let at = on_item(&h, errors);
+    size_at(&mut h, at);
+    let read = |h: &Harness<'_, State>| {
+        let (_, _, items) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
+        items.first().expect("an item").end
+    };
+    let end = Tick(read(&h));
+    let r = popup(&h).expect("the card up");
+    let mut kept = 0;
+    loop {
+        h.state_mut().view.pan(FloatSecs::of(0.02)).expect("panned");
+        h.step();
+        let clock = h.state().view.clock().clone();
+        let visible = h.state().view.window().visible(&clock).expect("a window");
+        if end < visible.start() {
+            break;
+        }
+        assert_eq!(popup(&h), Some(r), "the same card after {kept} frames, its item in the window");
+        kept += 1;
+    }
+    assert!(kept > 5, "it scrolled some frames: {kept}");
+    let moved = |h: &Harness<'_, State>| popup(h).is_none_or(|now| now != r);
+    for _ in 0..30 {
+        h.step();
+    }
+    assert!(moved(&h), "its item out of the window, the card goes or is about what is there now");
 }
 
 /// Off the timeline the card goes at once.
@@ -380,29 +548,51 @@ fn a_group_s_card_lists_the_items_at_the_pointer() {
     assert!(lists.windows(2).all(|w| w[0] == w[1]), "the lanes stay as they were laid out: {lists:?}");
 }
 
-/// While the group under the pointer grows, its card says the count drawn each frame and never shrinks (TL-219).
+/// The count of items the card's title says, of the counts `drawn` so far.
+fn count_shown(h: &Harness<'_, State>, drawn: &[u64]) -> u64 {
+    let shown = |n: &&u64| h.query_by_label(&format!("{n} items")).is_some();
+    *drawn.iter().rev().find(shown).unwrap_or_else(|| panic!("the card shows one of {drawn:?}"))
+}
+
+/// While the group under a resting pointer grows, its card changes at most four times a second, never shrinks, and says
+/// the count drawn last once the group stands (TL-55, TL-219).
 #[test]
-fn the_card_follows_a_group_that_grows() {
+fn the_card_follows_a_group_that_grows_four_times_a_second() {
     let (mut h, mut live) = live_frames();
     let ((a, _), _) = marks(&h, live.track).pop().expect("a mark");
     let at = at_along(&h, live.track, a + 4.0);
     let mut size = size_at(&mut h, at);
-    let mut counts = Vec::new();
-    for frame in 0..30 {
+    let hovered = |h: &Harness<'_, State>| {
+        let (_, group, _) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
+        group.end - group.start
+    };
+    let mut drawn = vec![hovered(&h)];
+    let mut changes = Vec::new();
+    let mut shown = count_shown(&h, &drawn);
+    for frame in 0..60_u8 {
         live.push_frames(FRAMES.1).expect("push");
         h.step();
-        let (_, group, _) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
-        let n = group.end - group.start;
-        assert!(
-            h.query_by_label(&format!("{n} items")).is_some(),
-            "frame {frame}: the card shows the {n} items read"
-        );
+        drawn.push(hovered(&h));
         let now = popup(&h).expect("the card up").size();
         assert!(now.x >= size.x - 0.5 && now.y >= size.y - 0.5, "frame {frame}: shrank from {size:?} to {now:?}");
         size = now;
-        counts.push(n);
+        let n = count_shown(&h, &drawn);
+        if n != shown {
+            changes.push(frame);
+            shown = n;
+        }
     }
-    assert!(counts.last() > counts.first(), "the group grew: {counts:?}");
+    assert!(drawn.last() > drawn.first(), "the group grew: {drawn:?}");
+    assert!((3..=4).contains(&changes.len()), "four changes in a second at most: at frames {changes:?}");
+    let apart = f64::from(changes.windows(2).map(|w| w[1] - w[0]).min().expect("two changes")) * STEP_S;
+    let update = Motion::DEFAULT.card_update.as_secs_f64();
+    assert!(apart >= update - STEP_S, "{apart} s between two changes at frames {changes:?}");
+    settle(&mut h, 100);
+    for _ in 0..20 {
+        h.step();
+    }
+    let last = hovered(&h);
+    assert_eq!(count_shown(&h, &[last]), last, "the last growth shows with no more data coming");
 }
 
 /// The width and height of one card's cell in the board of cards.

@@ -22,9 +22,9 @@ use egui::{Color32, FontFamily, FontId};
 use eventfull_view::colour::{LaneColour, PALETTE as PALETTE_COUNT};
 use eventfull_view::heatmap::ColourMap;
 
-/// Seconds the pointer rests before a tooltip shows: shorter than egui's 0.5 s, as the timeline's item and lane
-/// tooltips are read while moving along a lane.
-pub const TOOLTIP_DELAY: Duration = Duration::from_millis(200);
+/// How long the pointer rests on a head or a button before its tooltip shows: longer than on a lane
+/// ([Motion::card_rest]), as a head is passed on the way to its buttons.
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 
 /// Makes every tooltip of `ctx` show after [TOOLTIP_DELAY]; egui keeps the delay per context, not per widget. Cheap
 /// once set, so a host may call it every frame.
@@ -504,10 +504,19 @@ pub struct Theme {
 /// How things move, in seconds of wall time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Motion {
+    /// The pointer rests this long on a lane before the card under it shows (TL-182), and again after a press, a wheel or a
+    /// key that moves the view put it away.
+    ///
+    /// 0.2 s by default: cards are read while moving along a lane, so sooner than a button's tooltip ([TOOLTIP_DELAY]).
+    pub card_rest: Duration,
+    /// The card under a resting pointer changes at most this often as its data grows (TL-182).
+    ///
+    /// 0.25 s by default: four times a second, which a number can still be read at.
+    pub card_update: Duration,
     /// The card under the pointer stays up this long over nothing before it goes (TL-182); 0 takes it down at once.
     ///
     /// 0.15 s by default: longer than a swipe takes to cross the gap between two lanes or a sparse lane's empty
-    /// stretch, so the card goes from one to the next without blinking, and shorter than the tooltip delay, so it is
+    /// stretch, so the card goes from one to the next without blinking, and shorter than [Self::card_rest], so it is
     /// gone before a pointer at rest over nothing would read it as stale.
     pub hover_grace: Duration,
     /// Every jump of the window glides this long (TL-60,
@@ -531,6 +540,8 @@ pub struct Motion {
 impl Motion {
     /// The design's motion.
     pub const DEFAULT: Self = Self {
+        card_rest: Duration::from_millis(200),
+        card_update: Duration::from_millis(250),
         hover_grace: Duration::from_millis(150),
         glide: Duration::from_millis(300),
         lanes: Duration::from_millis(250),

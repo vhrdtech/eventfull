@@ -556,9 +556,7 @@ fn hovering_a_series_shows_each_channel_s_value() {
     assert!((v.along - f64::from(along)).abs() < 1.0, "at the pointer: {} vs {along}", v.along);
     assert_eq!(values, lane.list(v.texts).collect::<Vec<_>>(), "the lane's values at the pointer");
     assert!(!values.is_empty() && values.iter().all(|v| v.chars().any(|c| c.is_ascii_digit())), "{values:?}");
-    // no tooltip delay: the tooltip shows the values from the next frames on
-    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-    h.run_steps(2);
+    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
     for v in &values {
         h.get_by_label(v);
     }
@@ -1107,9 +1105,7 @@ fn decoders_give_categories_and_tooltip_lines() {
     let t = h.state().timeline.as_ref().expect("timeline");
     let first = t.hovered_lines().items().next().expect("an item");
     assert_eq!(first.lines().collect::<Vec<_>>(), [("kind", "crc")]);
-    // no tooltip delay: the tooltip shows the line from the next frames on
-    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-    h.run_steps(2);
+    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
     h.get_by_label("kind");
     assert_eq!(h.query_all_by_label("crc").count(), 2, "its first value titles the card, and its row");
 }
@@ -1579,12 +1575,11 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
 
     let t = h.state().timeline.as_ref().expect("timeline");
     let rect = t.lane_rect(video).expect("the video on screen");
-    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     h.hover_at(egui::pos2(rect.min.x + f64::midpoint(idr.along0, idr.along1) as f32, rect.center().y));
     until(&mut h, "the hovered packet", |s| {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
-    h.run_steps(2);
+    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
     assert!(h.query_by_label_contains("decoded").is_some(), "the tooltip gives the decode time");
 
     let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(video)).expect("the video's head");
@@ -1607,12 +1602,11 @@ fn a_hovered_packet_shows_its_card() {
     let video = *h.state().sample.more.first().expect("the video");
     let idr = mark_of(&h, video, 30);
     let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(video)).expect("the video on screen");
-    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     h.hover_at(egui::pos2(rect.min.x + f64::midpoint(idr.along0, idr.along1) as f32, rect.center().y));
     until(&mut h, "the hovered packet", |s| {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
-    h.run_steps(2);
+    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
     for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "kB", "decoded"] {
         assert!(h.query_by_label(label).is_some(), "{label} on the card");
     }

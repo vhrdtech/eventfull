@@ -22,6 +22,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - The card over the lanes lies under its lane beside the pointer's column, off the lane's data (TL-55, TL-182).
+- That card goes at once on the wheel, a press or a key that moves the view (TL-182).
+- Under a resting pointer the card changes four times a second at most and keeps its item while lanes scroll (TL-182).
+- `TOOLTIP_DELAY` is 0.5 s, for heads and buttons; the lanes' card rests for `Motion::card_rest`, 0.2 s (TL-55).
+- **Breaking:** `Motion` has fields `card_rest` and `card_update` (TL-182).
 
 ## [0.129.1] - 2026-12-23
 

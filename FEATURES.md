@@ -1476,8 +1476,8 @@ checked against the code on 3 Dec 2026.
 - 💡 **TL-54 semantic-zoom**
   - Zoomed out, a group shows rate, throughput or error ratio and marks "more here than drawn" (TL-42).
 - 🚧 **TL-55 tooltip-rules**
-  - Tooltips show after `TOOLTIP_DELAY_S` (`theme::install_tooltip_delay`) as cards (`eventfull_timeline::card`,
-    TL-144).
+  - Tooltips show as cards (`eventfull_timeline::card`, TL-144): on a head or a button after `TOOLTIP_DELAY`, 0.5 s
+    (`theme::install_tooltip_delay`); on a lane after `Motion::card_rest`, 0.2 s (TL-182).
   - The card's order as data: title with a key value, time, distance, a text or three fields, foot; eight lines at most.
     A decoder places its rows with `RowMut::key`, `outcome`, `in_title` and `text`.
   - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card.rs` (`QuickCard`), `decode/tooltip.rs`
@@ -2484,12 +2484,17 @@ checked against the code on 3 Dec 2026.
   - Tested: `time_text.rs`; `eventfull_timeline/tests/ui/hover.rs` (`cards_over_spans_and_points_show_clock_times`).
 - ✅ **TL-182 steady-hover-card**
   - One card over the lanes: it stays up from one lane or item to the next, its content changed in place, under its
-    lane beside the pointer's column (`eventfull_view/src/card_place.rs`, TL-55). It goes when the pointer leaves the timeline or presses, or after
-    `Motion::hover_grace_s` (150 ms of wall time) over nothing, with one repaint for its end.
+    lane beside the pointer's column (`eventfull_view/src/card_place.rs`, TL-55). It goes when the pointer leaves the timeline, or after
+    `Motion::hover_grace` (150 ms of wall time) over nothing, with one repaint for its end.
+  - A press, the wheel, a key that moves the view, a glide or an open menu puts it away at once; it comes back after a
+    new rest (`Motion::card_rest`). It shows at once, with no fade.
+  - It stands still inside one item and follows the column over a series or a heat map. Under a resting pointer it
+    changes at most every `Motion::card_update` (0.25 s), and keeps its item while the lanes scroll on until that
+    leaves the window.
   - An `egui::Area` on the tooltip layer in the theme's raised colour. Its size only grows while one subject (a series
     lane's values, or one range of a lane's items) stays under the pointer; another subject starts at its own size.
   - Where: `eventfull_timeline/src/widget/hover.rs` (`HoverPopup`), `widget/mod.rs` (`hover_card`,
-    `Timeline::hover_popup`), `theme/mod.rs` (`Motion::hover_grace_s`).
+    `Timeline::hover_popup`), `theme/mod.rs` (`Motion`).
   - Tested: `eventfull_timeline/tests/ui/hover.rs`.
 - ✅ **TL-181 frame-layout**
   - The widget lays its draw list out in the frame that draws it, on the UI thread: each lane holds the store's

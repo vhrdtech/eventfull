@@ -1411,7 +1411,7 @@ impl Timeline {
         let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
         let over = (over_view.as_ref(), over_zero.as_ref().or(over_hole.as_ref()));
         let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
-        self.hover_card((&area, lane), theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
+        self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
         self.mark_active(ui, rect, theme);
         Ok(TimelineResponse {
             window: w,
@@ -1554,7 +1554,7 @@ impl Timeline {
     /// read on a heat-map lane (TL-223).
     fn hover_card(
         &mut self,
-        (area, lane): (&egui::Response, Option<(Rect, Orientation)>),
+        (area, lane, scroll): (&egui::Response, Option<(Rect, Orientation)>, f32),
         theme: &Theme,
         view: &ViewState,
         (point, (over_view, over_hole), heat): (FloatSecs, Over<'_>, Option<HeatPointed>),
@@ -1600,7 +1600,14 @@ impl Timeline {
         } else {
             hover::Under::Nothing
         };
-        popup.frame((area, id.key("hover-card")), (theme, clock, Some(point)), (lane, under));
+        let scene = hover::Scene {
+            theme,
+            clock,
+            point: Some(point),
+            stand: hover::Stand { visible: view.window().visible(clock).ok(), scroll },
+            gliding: view.gliding(),
+        };
+        popup.frame((area, id.key("hover-card")), scene, (lane, under));
     }
 
     fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
