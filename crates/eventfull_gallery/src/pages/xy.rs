@@ -7,6 +7,7 @@ use std::time::Duration;
 use egui::{Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use eventfull_samples::xy::{POSE_LABELS, PoseStore};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
+use eventfull_timeline::phosphor::BeamProvider;
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
@@ -36,10 +37,12 @@ inventory::submit! {
             try_it: "Hover the path: the timeline shows that time as a dashed line. Click or drag along the path: the \
                      cursor follows, through the crossing on the branch you came along. Move the cursor on the timeline \
                      and the arrow moves. Select two seconds from the cursor to light up their stretch of path. \
-                     Wheel to zoom, drag off the path to pan, Fit to see it all.",
+                     Wheel to zoom, drag off the path to pan, Fit to see it all. Switch Phosphor on: slow turns and \
+                     crossings glow, and a persistence of 1 s leaves a tail behind the cursor.",
             solution: "The view and the timeline share cursor, skim and selection through a ViewContext. The path \
                        keeps a hierarchy of boxes over its samples: a frame draws one point per point of screen it \
-                       covers, at most 16 384 a path, and finds the sample under the pointer without a scan.",
+                       covers, at most 16 384 a path, and finds the sample under the pointer without a scan. \
+                       Phosphor adds the light of each stretch on the GPU, by the time the robot spent there.",
         },
         make: || Box::new(XyPage::new()),
     }
@@ -62,6 +65,8 @@ const CELL_M: f64 = 0.18;
 const GRID_LINES_MAX: f64 = 400.0;
 /// The most posts the background draws; past them it draws the lines alone.
 const POSTS_MAX: i64 = 10_000;
+/// The XY view's name in the layout: its look is kept under it.
+const XY_VIEW: &str = "path";
 /// The XY view's share of the page's width.
 const XY_SHARE: f32 = 0.42;
 
@@ -144,7 +149,7 @@ impl Data {
             layers.push(XyLayer { name, path: Arc::new(path) });
         }
         let current = layers.pop();
-        let mut xy = XyView::new(&ctx);
+        let mut xy = XyView::new(&ctx, &clock);
         xy.set_path(current);
         xy.set_ghosts(layers.clone());
         Ok(Self {
@@ -211,7 +216,13 @@ impl Page for XyPage {
         let theme = g.theme;
         let mut grid = |p: &Painter, f: &XyFrame| maze_grid(p, f, &theme);
         let mut child = ui.new_child(UiBuilder::new().max_rect(right));
-        d.xy.show(&mut child, right, &g.theme, Some(&mut grid));
+        let mut beams = g.lanes.as_ref().map(|l| l.borrow_mut());
+        let beams = beams.as_deref_mut().map(|l| l as &mut dyn BeamProvider);
+        d.xy.set_look(d.layout.xy_look(XY_VIEW));
+        let shown = d.xy.show(&mut child, right, (&g.theme, beams), Some(&mut grid));
+        if let Some(look) = shown.look_changed {
+            d.layout.set_xy_look(XY_VIEW, look);
+        }
         ui.painter()
             .rect_stroke(right, 0.0, Stroke::new(g.theme.sizes.hairline_px, g.theme.colors.line), egui::StrokeKind::Inside);
     }
