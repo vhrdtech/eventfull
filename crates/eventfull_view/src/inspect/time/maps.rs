@@ -1,7 +1,7 @@
 //! A clock's maps to the others, in words.
 
 use eventfull_core::RunId;
-use eventfull_store::{ClockGraph, MapFault, MapSource, MapUse, RouteRefused};
+use eventfull_store::{ClockGraph, MapFault, MapSource, MapUse, RouteRefused, is_store_clock};
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 
 use super::{Clocks, group_digits};
@@ -50,7 +50,9 @@ pub(super) fn read(graph: &ClockGraph, clocks: &Clocks, clock: &Clock, span: Opt
     let mut maps = Vec::new();
     let mut trouble = faults(graph, clocks, from);
     let (mut apart, mut past) = (0_usize, 0_usize);
-    let mut others: Vec<ClockKey> = graph.clocks().chain(clocks.0.keys().copied()).filter(|k| *k != from).collect();
+    // a run's file defines the store's own clocks too
+    let other = |k: &ClockKey| *k != from && !is_store_clock(*k);
+    let mut others: Vec<ClockKey> = graph.clocks().chain(clocks.0.keys().copied()).filter(other).collect();
     others.sort_unstable();
     others.dedup();
     for to in others {

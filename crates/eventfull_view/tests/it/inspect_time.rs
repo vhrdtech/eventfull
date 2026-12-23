@@ -84,7 +84,7 @@ fn a_clock_nothing_maps_is_counted_not_listed() {
     let s = SampleStore::with_device_clock(1).expect("samples");
     let t = time(&s.store, named(&s.store, "dev0.events"));
     assert_eq!(t.maps, []);
-    assert_eq!(t.maps_left, "3 other clocks of the project have no map to this one.");
+    assert_eq!(t.maps_left, "1 other clock of the project has no map to this one.");
     assert_eq!(t.trouble, Vec::<String>::new());
 }
 
