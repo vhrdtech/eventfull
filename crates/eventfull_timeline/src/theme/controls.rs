@@ -26,6 +26,7 @@ impl Theme {
             ink_rest: c.ink3,
             ink_off: c.ink4,
             accent: c.accent,
+            focus: c.ink2,
             wash: c.wash,
             text: FontFamily::Name(FAMILY_SANS.into()),
             digits: FontFamily::Name(FAMILY_MONO.into()),

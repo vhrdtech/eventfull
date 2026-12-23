@@ -3462,6 +3462,10 @@ checked against the code on 3 Dec 2026.
     each with its reason where it is off; a pick there applies at once.
   - Where: `eventfull_timeline/src/widget/lane_menu/host.rs`; the widget is vhrd_egui's `StopSlider`.
   - Tested: `eventfull_timeline/tests/ui/lane_menu.rs`.
+- ✅ **TL-336 neutral-focus-ring**
+  - The ring of the keyboard focus on the timeline's buttons is thin and neutral, and shows for the keyboard only.
+  - Where: `eventfull_timeline/src/theme/controls.rs`; the ring is that of vhrd_egui's `ve_theme`.
+  - Tested: in vhrd_egui.
 
 ## Interaction (`IX`)
 

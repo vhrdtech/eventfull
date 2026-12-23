@@ -65,6 +65,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Buttons that stand together have one size: the corner's, and those of the lane menu's rows (TL-333).
 - The follow button stands below the three ruler styles, as large as the settings button (TL-334).
 - A slider of fixed steps moves by its handle only; its number opens the list of steps (TL-335).
+- The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
 
 ## [0.129.1] - 2026-12-23
 
