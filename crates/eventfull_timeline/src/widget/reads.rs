@@ -30,8 +30,8 @@ use std::sync::Arc;
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
     Apart, ChainReader, Change, Damage, DamagedChunk, Described, EventReads, EventSummary, GridIndex, HeldRun, Hole, HoleWhy, LaneTrack,
-    LayerPlace, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
-    TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
+    LayerPlace, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, StretchKind,
+    Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
 use eventfull_view::LaneMap;
@@ -511,6 +511,16 @@ fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>, unread: &mut Vec<Tic
         last.to = None;
     }
     out
+}
+
+/// The hole a damaged stretch `s` of a grid of run `run` is, by its run's clock; None for one of another kind.
+fn damaged_hole(run: RunId, s: &eventfull_store::Stretch) -> Option<Hole> {
+    if s.kind != StretchKind::Damaged {
+        return None;
+    }
+    let span = TickSpan::new(Tick(s.ticks.0), Tick(s.ticks.1.saturating_add(1)))?;
+    let place = s.place.unwrap_or_else(|| Damage::new(0, 0, 0).with_ordinals(s.ordinals.start, s.ordinals.end));
+    Some(Hole { layer: run, run, span, why: HoleWhy::Damaged(place) })
 }
 
 /// The layers of grid track `track` that own ticks, each with the ticks it owns, in order of its first. A grid's
@@ -1136,12 +1146,18 @@ impl<'r> Readers<'r> {
         Ok(self.series_of(store, facts)?.track.extents())
     }
 
-    /// Every hole of `facts`' track its reads know of, in order of start; none for a grid, whose reads name none.
+    /// Every hole of `facts`' track its reads know of, in order of start; none for a grid of several layers.
     pub(crate) fn holes_of(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<Hole>, LaneError> {
         match facts.kind {
             TrackShape::Events { .. } => Ok(self.reads_with_holes(store, facts)?.1.to_vec()),
             TrackShape::Series { .. } => Ok(self.series_of(store, facts)?.merge.holes.clone()),
-            TrackShape::Grid { .. } => Ok(Vec::new()),
+            TrackShape::Grid { .. } if self.runs.grids.contains_key(&facts.lane()) => Ok(Vec::new()),
+            TrackShape::Grid { .. } => {
+                let index = self.grid(store, facts)?;
+                let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
+                let stretches = chain.explain_grid(facts.id, index.items(), 1)?.stretches;
+                Ok(stretches.iter().filter_map(|s| damaged_hole(facts.run, s)).collect())
+            }
         }
     }
 
@@ -1541,7 +1557,7 @@ mod tests {
     use eventfull_time::Tick;
     use eventfull_view::inspect::overview::RunFigures;
 
-    use super::{Readers, Runs};
+    use super::{Hole, HoleWhy, Readers, Runs};
 
     /// A run being written is followed from its files for its bytes (TL-169).
     #[test]
@@ -1563,6 +1579,34 @@ mod tests {
         drop(readers);
         drop(runs);
         live.close().expect("close");
+    }
+
+    /// The holes of a damaged grid are its blocks', each over its own time at its own place, once a read found them
+    /// (CORE-214).
+    #[test]
+    fn a_damaged_grid_has_its_blocks_holes() {
+        let s = SampleStore::with_spectrogram(3).expect("a sample store");
+        let track = *s.more.last().expect("the grid");
+        s.damage_grid(track, false).expect("damaged");
+        let mut catalogue = Catalogue::new();
+        catalogue.refresh(&s.store, &[]).expect("the catalogue");
+        let facts = catalogue.tracks().get(track).expect("its facts").clone();
+        let runs = Runs::open(&s.store, catalogue.tracks(), &BTreeSet::new());
+        let mut readers = Readers::new(&runs);
+        assert_eq!(readers.holes_of(&s.store, &facts).expect("holes"), [], "nothing read it yet");
+
+        let run = s.store.read_run(s.run).expect("the run");
+        let chain = run.chain_of(track);
+        let index = chain.grid_index(track).expect("its index");
+        let cells: Vec<_> = index.shape().axes.iter().map(|a| 0..a.extent.0).collect();
+        let read = chain.grid_cells::<f32>(&index, i64::MIN..i64::MAX, &cells, 0, |_| ());
+        assert!(read.expect("read around it").unread > 0);
+        let holes = readers.holes_of(&s.store, &facts).expect("holes");
+        let starts: BTreeSet<u64> = index.cell_chunks().map(|(_, c)| c.first_item).collect();
+        assert_eq!(holes.len(), starts.len(), "one for the blocks of all tiles over the same steps");
+        assert!(holes.array_windows().all(|[a, b]| a.span.end() <= b.span.start()), "{holes:?}");
+        let placed = |h: &Hole| matches!(h.why, HoleWhy::Damaged(d) if d.len > 0);
+        assert!(holes.iter().all(placed), "each at its place: {holes:?}");
     }
 
     /// The figures of grid track `track` of `store`.

@@ -178,14 +178,16 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
         (p, body.unwrap_or_else(|e| LaneBody::Failed(Arc::new(e))))
     });
     let (measured, damage) = measure(store, &mut readers, facts, clock)?;
-    // the layout and the measuring found the damaged chunks, which the holes name; a grid's reads name none
+    // the layout and the measuring found the damaged chunks, which the holes name, save a grid's of several layers
     let mut holes = readers.holes_of(store, facts)?;
     let unread = match &picture {
         // how many blocks did not read is known, not which
         Some((_, LaneBody::Heatmap(lane))) if lane.unread > 0 => Some(Damage::new(0, 0, 0)),
         _ => None,
     };
-    holes.extend(damage.or(unread).and_then(|d| grid_hole(facts, &figures, d)));
+    if holes.is_empty() {
+        holes.extend(damage.or(unread).and_then(|d| grid_hole(facts, &figures, d)));
+    }
     let unsaved = store.has_unsaved() && store.unsaved_tracks().contains_key(&facts.id);
     let status = readers.store_facts(store, tracks, facts, unsaved);
     let tree = tree(def, |ty| SavedType::read(ty, &described.bundles).ok());
