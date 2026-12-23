@@ -14,12 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `card::QuickCard` and `TooltipItem::quick`: a tooltip's lines in one order, as data; the painter follows (TL-55).
+- `card::QuickCard` and `TooltipItem::quick`: a tooltip's lines in one order, as data (TL-55).
 - `RowMut::key`, `outcome`, `in_title` and `text`: a decoder says where a row stands on the card (TL-55).
 - `card_place::place`: where a card lies by its lane, head or button, for either orientation (TL-55).
 - `Decoder::item_kind`: an item's kind; a lone item's `QuickCard` has the last one of that kind before it (TL-55).
 - `RowMut::main`: a decoder's main fields come first on the card; CAN signals, a burst's and a packet's do (TL-55).
 - `card::CardClock` words a card's time line and its distances; `Row::decimal_mark` says where a number aligns (TL-55).
+- `card::quick` and `card::no_data` draw a card in one order of lines, 320 points wide at most (TL-55).
 - `value_place::value_place`: where a lane's value stands while the pointer is on the ruler (TL-323).
 - `no_data`: the reason a point of a lane shows no data, and its card, as data (TL-325).
 - `reads_wire` in `eventfull_core`: whether a definition reads a value stored on a wire version (CORE-211).
@@ -27,6 +28,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- A lone item's card shows its key value, distances and three fields; its foot names what it leaves out (TL-55).
+- A card's numbers align on their decimal mark, units in a column of their own (TL-144).
+- The card over a hole has its state's light, the stretch with its length, and why (TL-325, TL-230).
+- A drop's card names its limit, no longer the wall time it happened (TL-230).
+- **Breaking:** `ItemsCard` has a field `cursor`, which a lone item's distance is measured from (TL-55).
+- **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
 - The card over the lanes lies under its lane beside the pointer's column, off the lane's data (TL-55, TL-182).
 - That card goes at once on the wheel, a press or a key that moves the view (TL-182).
 - Under a resting pointer that card changes at most four times a second and keeps its item during scrolling (TL-182).

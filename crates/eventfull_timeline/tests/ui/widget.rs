@@ -1107,8 +1107,8 @@ fn decoders_give_categories_and_tooltip_lines() {
     let first = t.hovered_lines().items().next().expect("an item");
     assert_eq!(first.lines().collect::<Vec<_>>(), [("kind", "crc")]);
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
-    h.get_by_label("kind");
-    assert_eq!(h.query_all_by_label("crc").count(), 2, "its first value titles the card, and its row");
+    h.get_by_label("crc");
+    assert!(h.query_by_label("kind").is_none(), "its first value titles the card, and no row says it again");
 }
 
 #[test]
@@ -1557,7 +1557,7 @@ fn mark_of(h: &Harness<'_, State>, track: TrackId, ordinal: u64) -> eventfull_vi
 }
 
 /// A packet lane draws each packet at its presentation tick, so an IDR picture sits on its key in the keys lane; the
-/// tooltip gives its decode time; the lane's menu switches it to decode order (TL-142).
+/// card's foot names its decode time; the lane's menu switches it to decode order (TL-142).
 #[test]
 fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     use eventfull_samples::media::VIDEO_FRAME;
@@ -1581,7 +1581,7 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
-    assert!(h.query_by_label_contains("decoded").is_some(), "the tooltip gives the decode time");
+    assert!(h.query_by_label_contains("decode time").is_some(), "its foot names the decode time");
 
     let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(video)).expect("the video's head");
     drag(&mut h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
@@ -1594,8 +1594,8 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     assert_eq!(mark_of(&h, video, 30).start, Tick(30 * VIDEO_FRAME.0), "in decode order, at its decode tick");
 }
 
-/// Hovering a packet shows its card: titled by its frame type, its rows grouped under headings, its size in kB with
-/// its unit apart (TL-144), to the lane's readout digits (TL-45).
+/// Hovering a packet shows its card: titled by its frame type, its size in kB as the key value (TL-55), to the lane's
+/// readout digits (TL-45), its main fields, and a foot that names the rest.
 #[test]
 fn a_hovered_packet_shows_its_card() {
     let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")));
@@ -1608,10 +1608,14 @@ fn a_hovered_packet_shows_its_card() {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
-    for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "kB", "decoded"] {
+    for label in ["IDR frame", "pts", "duration", "keyframe"] {
         assert!(h.query_by_label(label).is_some(), "{label} on the card");
     }
-    assert!(h.query_by_label("24").is_some(), "its size, a whole number of kB, without decimals (TL-324)");
+    assert!(
+        h.query_by_label("24 kB").is_some(),
+        "its size at the right, a whole number of kB, without decimals (TL-324)"
+    );
+    assert!(h.query_by_label_contains("also decode time").is_some(), "its foot names what it has more");
 }
 
 /// The sample video's sheet: its kind and items, its size in memory and on disk with bars (TL-169), its producer and

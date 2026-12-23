@@ -1,17 +1,23 @@
-//! The tooltips page (TL-144): an item's tooltip as a card, beside the plain lines it replaced. Packets of the sample
-//! video, a CAN frame and a group of packets, each decoded by the decoders a timeline uses.
+//! The tooltips page (TL-144, TL-55, TL-325): every card over a lane, in both themes. Packets of the sample video, a CAN
+//! frame, a log line, an outcome and a group of packets; then each reason a stretch of a lane shows no data.
+
+use core::time::Duration;
 
 use egui::{Frame, RichText, ScrollArea, Ui};
-use eventfull_core::FrameType;
+use eventfull_core::{Eviction, FrameType, RunId};
 use eventfull_datagen::can::{Fault, Frame as CanFrame};
-use eventfull_samples::media::{VideoPacket, video_packets};
-use eventfull_store::ItemTimes;
-use eventfull_time::{Clock, Tick};
-use eventfull_timeline::card::{self, ItemsCard};
-use eventfull_timeline::theme::Theme;
+use eventfull_samples::media::{VIDEO_FRAME, VideoPacket, video_packets};
+use eventfull_store::{Hole, HoleWhy, ItemTimes, Missing};
+use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_timeline::card::{self, ItemsCard, QUICK_WIDTH_PX_MAX};
+use eventfull_timeline::theme::{Mode, Theme};
+use eventfull_view::card::{CARD_FIELDS_MAX, CardClock, KeyValue, LastOfKind, Mark, QuickCard, Row, Tone};
+use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::{Decoders, Tooltip, TrackDecoder, packet_type};
 use eventfull_view::events::Checked;
-use eventfull_view::time_text::clock_time;
+use eventfull_view::holes::HoleMark;
+use eventfull_view::no_data::{Expected, MissingSource, Near, NoData, NoDataCard, NoDataKey, Unrecorded};
+use eventfull_view::status::Progress;
 
 use crate::{Globals, Page, PageEntry, Story};
 
@@ -22,36 +28,55 @@ inventory::submit! {
         element: "Tooltips",
         order: 971,
         story: Story {
-            problem: "A tooltip was a column of small plain lines: an item's number and time, then every decoded name \
-                      and value in the same grey. A frame's type, its size and its stamps read alike, and a group of \
-                      items was a long list of numbers.",
-            setup: "Packets of the sample video, an IDR and a B picture, a CAN frame and a group of 40 packets, each \
-                    decoded by the decoders a timeline uses. Left of each: the plain lines; right: the card.",
-            try_it: "Compare a pair: the card's title names the item in its colour, groups gather its rows, the size \
-                     reads in kB with a bar, units and names step back. Rest the pointer on an item of a timeline to see \
-                     the same card.",
-            solution: "A decoder gives a title, headings, units and marks (a colour category, a size bar) beside its \
-                       rows, into the same kept buffer as before: a warm hover allocates nothing more. One card painter \
-                       draws every tooltip and the info window.",
+            problem: "A card over a lane listed every row a decoder knows, and an empty stretch of a lane had no card \
+                      of its own look: what matters was hard to find at a glance.",
+            setup: "Every card a lane can show, each in the dark and the light theme. First the items: two packets, a \
+                    CAN frame, a log line, an outcome and a group. Then each reason a stretch shows no data.",
+            try_it: "Look for the same thing on several cards: the key value is at the top right, the duration under \
+                     it, distances have their sign. Numbers align on their decimal mark.",
+            solution: "Every card has its lines in one order, at most eight: title, time, distance, a text or three \
+                       fields, foot. A line without content is left out, and a number is never cut.",
         },
         make: || Box::new(TooltipsPage::new()),
     }
 }
 
-/// Between two examples, in points.
-const PAIR_GAP_PX: f32 = 16.0;
+/// Between two examples and between the two themes, in points.
+const GAP_PX: f32 = 12.0;
 /// Items in the group shown.
 const GROUP_ITEMS: u64 = 40;
 /// Frames of video decoded for the page: one group of pictures and some.
 const VIDEO_FRAMES: u64 = 45;
+/// How finely the pointer tells a time on the page: a millisecond a point.
+const POINT: FloatSecs = FloatSecs::of(1e-3);
 
-/// One example: what it is, and the item card's inputs.
-struct Example {
-    name: &'static str,
+/// Millisecond `n` on the page's clock, whose tick is a nanosecond.
+const fn ms(n: i64) -> Tick {
+    Tick(n * 1_000_000)
+}
+
+/// The inputs of an item card.
+struct Items {
     count: u64,
     items: Vec<ItemTimes>,
     shown: Vec<Option<Tick>>,
     tooltip: Tooltip,
+}
+
+/// A card shown.
+enum Shown {
+    /// The items a decoder read.
+    Items(Items),
+    /// An item's card as data.
+    Quick(QuickCard<'static>),
+    /// A stretch without data.
+    NoData(NoDataCard<'static>),
+}
+
+/// One example: what it is, and its card.
+struct Example {
+    name: &'static str,
+    card: Shown,
 }
 
 struct TooltipsPage {
@@ -61,18 +86,37 @@ struct TooltipsPage {
 
 impl TooltipsPage {
     fn new() -> Self {
-        Self { clock: eventfull_samples::ns_clock().ok(), examples: examples() }
+        let clock = eventfull_samples::ns_clock().ok();
+        let mut examples = item_examples();
+        if let (Ok(all), Some(clock)) = (&mut examples, &clock) {
+            all.extend(no_data_examples(clock));
+        }
+        Self { clock, examples }
     }
 }
 
-/// The page's examples: an IDR and a B packet, a CAN frame, a group of packets.
-fn examples() -> Result<Vec<Example>, String> {
+/// The cards over items: an IDR and a B packet, a CAN frame, a log line, an outcome, a group of packets.
+fn item_examples() -> Result<Vec<Example>, String> {
     let packets = video_packets(VIDEO_FRAMES).map_err(|e| e.to_string())?;
     let video = Decoders::default().for_type(Some(&packet_type()));
     let first_of = |t: FrameType| packets.iter().position(|p| p.frame_type == t).ok_or("no such frame");
     let idr = first_of(FrameType::Idr)?;
     let b = first_of(FrameType::B)?;
-    let mut out = vec![packet_example("An IDR packet", &video, &packets, idr..idr + 1)];
+    let of = |name, items| Example { name, card: Shown::Items(items) };
+    let mut group = packet_items(&video, &packets, 0..eventfull_view::decode::TOOLTIP_ITEMS_MAX);
+    group.count = GROUP_ITEMS;
+    Ok(vec![
+        of("An IDR packet", packet_items(&video, &packets, idr..idr + 1)),
+        of("A B packet", packet_items(&video, &packets, b..b + 1)),
+        of("A CAN frame", can_items()),
+        Example { name: "A log line", card: Shown::Quick(log_line()) },
+        Example { name: "An outcome", card: Shown::Quick(outcome()) },
+        of("A group of packets", group),
+    ])
+}
+
+/// A CAN frame, the last one of its id 10 ms before it.
+fn can_items() -> Items {
     let frame = CanFrame {
         start: 1_250_000,
         end: 1_480_000,
@@ -84,28 +128,130 @@ fn examples() -> Result<Vec<Example>, String> {
     let mut tooltip = Tooltip::default();
     tooltip.item(0);
     eventfull_sample_decoders::can().tooltip(&item.payload, item.flags, &mut tooltip);
-    out.push(Example {
-        name: "A CAN frame",
-        count: 1,
-        items: vec![ItemTimes {
-            ordinal: 0,
-            start: item.start.0,
-            end: item.end.0,
-            flags: item.flags,
-        }],
-        shown: Vec::new(),
-        tooltip,
+    tooltip.set_last("0x123", Tick(item.start.0 - ms(10).0));
+    let times = ItemTimes {
+        ordinal: 0,
+        start: item.start.0,
+        end: item.end.0,
+        flags: item.flags,
+    };
+    Items { count: 1, items: vec![times], shown: Vec::new(), tooltip }
+}
+
+/// A line of a log, long enough to wrap.
+fn log_line() -> QuickCard<'static> {
+    QuickCard {
+        mark: Mark::Category(2),
+        title: "motor",
+        key: Some(KeyValue { value: "warning", unit: "", tone: Tone::Warn }),
+        time: Some(TickSpan::instant(ms(3_400))),
+        cursor: Some(ms(3_520)),
+        text: Some("Current limit reached on phase B, torque held at 3.2 N·m until the winding is under 90 °C again."),
+        ..QuickCard::default()
+    }
+}
+
+/// A transfer that failed: its outcome a word in its colour, a path cut in its middle.
+fn outcome() -> QuickCard<'static> {
+    let row = |name, value, unit| Some(Row { heading: None, name, value, unit, mark: Mark::None });
+    let fields: [_; CARD_FIELDS_MAX] = [
+        row("sent", "11.75", "MB"),
+        row("rate", "0.482", "MB/s"),
+        row("file", "/var/lib/recorder/2026-12-04/bench-3/axis-two/position.tape", ""),
+    ];
+    QuickCard {
+        mark: Mark::Category(4),
+        title: "upload",
+        key: Some(KeyValue { value: "timed out", unit: "", tone: Tone::Error }),
+        time: TickSpan::new(ms(1_000), ms(25_400)),
+        cursor: Some(ms(900)),
+        last: Some(LastOfKind { kind: "upload", at: ms(-61_000) }),
+        fields,
+        ..QuickCard::default()
+    }
+}
+
+/// A mark over `span` for a hole `why`, `joined` holes in it after the first.
+fn hole(why: HoleWhy, span: TickSpan, joined: u32) -> HoleMark {
+    let run = RunId { record: [1; 16], nonce: 0 };
+    HoleMark {
+        along: (0.0, 1.0),
+        span,
+        hole: Hole { layer: run, run, span, why },
+        joined,
+    }
+}
+
+/// A card for each reason a stretch shows no data, times on `clock`.
+fn no_data_examples(clock: &Clock) -> Vec<Example> {
+    let at = ms(3_400);
+    let until = TickSpan::new(Tick(i64::MIN), at).unwrap_or(TickSpan::instant(at));
+    let gap = TickSpan::new(ms(3_100), ms(3_700)).unwrap_or(TickSpan::instant(at));
+    let near = |name, at: i64| Some(Near { name, at: ms(at) });
+    let source = MissingSource {
+        project: "bench 3",
+        was_on: Some("drive LAB-3, not connected"),
+        returns: Some("Its items show again when the drive is back."),
+    };
+    let expected = Expected {
+        waits_for: "Starts when the device sends its first sample.",
+        from: Some("power meter, port 2"),
+    };
+    let unrecorded = Unrecorded {
+        span: gap,
+        why: Some("Recording was stopped by hand."),
+        before: Some("21.4 °C"),
+    };
+    let computing = NoData::Computing {
+        progress: Some(Progress::Steps {
+            done: 62,
+            of: core::num::NonZeroU64::new(100).unwrap_or(core::num::NonZeroU64::MIN),
+        }),
+        reached: None,
+        reaches_in: Some(Duration::from_secs(40)),
+    };
+    let said = [
+        ("Before the project", NoData::Before { at: ms(-200), start: Tick(0) }),
+        ("After the project", NoData::After { at, end: ms(3_000) }),
+        ("After now", NoData::NotYet { at, now: ms(3_000), records: true }),
+        ("A source missing", NoData::SourceMissing(source)),
+        ("A computation failed", NoData::Failed { reason: "Its input holds samples of another shape." }),
+        ("Being computed", computing),
+        ("Expected", NoData::Expected(expected)),
+        ("Not recorded", NoData::NotRecorded(unrecorded)),
+        ("Being read", NoData::Reading { at }),
+        (
+            "Nothing happened",
+            NoData::Nothing {
+                at,
+                around: (near("READY", 3_398), near("T=21.4", 3_412)),
+                computed: false,
+            },
+        ),
+    ];
+    let evicted = HoleWhy::Evicted(Eviction {
+        span: until,
+        bytes_max: exact_units::Bytes::new(512_000_000),
+        first: Tick(0),
+        last: Tick(0),
     });
-    out.push(packet_example("A B packet", &video, &packets, b..b + 1));
-    let group = 0..eventfull_view::decode::TOOLTIP_ITEMS_MAX;
-    let mut g = packet_example("A group of packets", &video, &packets, group);
-    g.count = GROUP_ITEMS;
-    out.push(g);
-    Ok(out)
+    let holes = [
+        ("Dropped", evicted, until, 0),
+        ("Pruned", HoleWhy::Pruned, gap, 2),
+        ("A run missing", HoleWhy::Missing(Missing::Gone), gap, 0),
+    ];
+    let key = NoDataKey { value: "3.2".to_owned(), unit: "N·m".to_owned() };
+    let stale = ("A stale value", NoDataCard::stale("torque", key, at, &["current".to_owned()]));
+    said.into_iter()
+        .map(|(name, why)| (name, why.card(clock, Some(POINT))))
+        .chain(holes.map(|(name, why, span, joined)| (name, NoDataCard::hole(&hole(why, span, joined), false))))
+        .chain([stale])
+        .map(|(name, card)| Example { name, card: Shown::NoData(card) })
+        .collect()
 }
 
 /// Packets `range` of `packets`, decoded by `decoder`.
-fn packet_example(name: &'static str, decoder: &TrackDecoder, packets: &[VideoPacket], range: std::ops::Range<usize>) -> Example {
+fn packet_items(decoder: &TrackDecoder, packets: &[VideoPacket], range: std::ops::Range<usize>) -> Items {
     let mut tooltip = Tooltip::default();
     let mut items = Vec::new();
     let mut shown = Vec::new();
@@ -113,59 +259,53 @@ fn packet_example(name: &'static str, decoder: &TrackDecoder, packets: &[VideoPa
         let ordinal = i as u64;
         tooltip.item(ordinal);
         decoder.tooltip(&p.payload, 0, &mut tooltip);
-        let end = p.start.0 + eventfull_samples::media::VIDEO_FRAME.0;
+        let end = p.start.0 + VIDEO_FRAME.0;
         items.push(ItemTimes { ordinal, start: p.start.0, end, flags: 0 });
         shown.push(Some(p.shown));
     }
-    Example { name, count: range.len() as u64, items, shown, tooltip }
+    Items { count: range.len() as u64, items, shown, tooltip }
 }
 
-/// The plain lines a tooltip was before TL-144: the count, each item's number and time, then each row as name and
-/// value in one grey.
-fn plain(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
-    let line = |ui: &mut Ui, text: String, ink| {
-        ui.label(RichText::new(text).font(theme.tick_font()).color(ink));
-    };
-    let at = |t: i64| clock_time(clock, Tick(t), None).to_string();
-    if e.count > 1 {
-        ui.label(RichText::new(format!("{} items", e.count)).font(theme.label_font()).strong());
-    }
-    for (i, it) in e.items.iter().enumerate() {
-        let from = e.shown.get(i).copied().flatten().map_or(it.start, |s| s.0);
-        line(ui, format!("#{}  {} .. {}", it.ordinal, at(from), at(from + it.end - it.start)), theme.colors.ink);
-        for d in e.tooltip.items().filter(|d| d.ordinal() == it.ordinal) {
-            for r in d.rows() {
-                let unit = if r.unit.is_empty() { String::new() } else { format!(" {}", r.unit) };
-                line(ui, format!("    {}  {}{unit}", r.name, r.value), theme.colors.ink2);
-            }
+/// Draws `e`'s card in `theme`.
+fn draw(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
+    let on = CardClock { clock, point: Some(POINT) };
+    card::frame(theme).show(ui, |ui| match &e.card {
+        Shown::Items(e) => {
+            let input = ItemsCard {
+                clock,
+                cursor: Some(Tick(0)),
+                point: on.point,
+                count: e.count,
+                before: 0,
+                items: &e.items,
+                shown: &e.shown,
+                tooltip: &e.tooltip,
+                checked: Checked::Read,
+                unread: 0,
+            };
+            card::items(ui, theme, &input);
         }
-    }
-    if e.count > e.items.len() as u64 {
-        // spirit-level: allow(ui-more-count) expires=2027-06-30 the old tooltip's last line, shown as it was for comparison
-        line(ui, format!("and {} more", e.count - e.items.len() as u64), theme.colors.ink3);
-    }
+        Shown::Quick(q) => card::quick(ui, theme, q, on),
+        Shown::NoData(n) => card::no_data(ui, theme, n, (on, theme.colors.lane(LaneColour::palette(2)))),
+    });
 }
 
-/// `e` before, as plain lines, and after, as a card.
+/// `e` on the ground of each theme, side by side.
 fn example(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
     ui.vertical(|ui| {
-        ui.label(RichText::new("before: plain lines").font(theme.ui_font()).color(theme.colors.ink3));
-        Frame::popup(ui.style()).show(ui, |ui| plain(ui, theme, clock, e));
-    });
-    ui.vertical(|ui| {
-        ui.label(RichText::new("after: a card").font(theme.ui_font()).color(theme.colors.ink3));
-        let input = ItemsCard {
-            clock,
-            point: None,
-            count: e.count,
-            before: 0,
-            items: &e.items,
-            shown: &e.shown,
-            tooltip: &e.tooltip,
-            checked: Checked::Read,
-            unread: 0,
-        };
-        Frame::popup(ui.style()).show(ui, |ui| card::items(ui, theme, &input));
+        ui.label(RichText::new(e.name).font(theme.ui_font()).color(theme.colors.ink2));
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for mode in [Mode::Dark, Mode::Light] {
+                let theme = Theme { mode, colors: Theme::of(mode).colors, ..*theme };
+                Frame::new().fill(theme.colors.bg).inner_margin(GAP_PX / 2.0).show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(QUICK_WIDTH_PX_MAX);
+                        draw(ui, &theme, clock, e);
+                    });
+                });
+            }
+        });
     });
 }
 
@@ -180,15 +320,12 @@ impl Page for TooltipsPage {
         ScrollArea::both().show(ui, |ui| {
             for pair in examples.chunks(2) {
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP_PX;
                     for e in pair {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(e.name).font(theme.caption_font()).color(theme.colors.ink));
-                            ui.horizontal_top(|ui| example(ui, theme, clock, e));
-                        });
-                        ui.add_space(PAIR_GAP_PX);
+                        example(ui, theme, clock, e);
                     }
                 });
-                ui.add_space(PAIR_GAP_PX);
+                ui.add_space(GAP_PX);
             }
         });
     }

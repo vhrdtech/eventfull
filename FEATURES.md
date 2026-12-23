@@ -1501,8 +1501,10 @@ checked against the code on 3 Dec 2026.
     (`TooltipItem::quick`); TL-35, TL-14.
   - Its place is a pure function (`card_place.rs`; the lanes' card uses it, TL-182), turned with time down. On a lane:
     under it 4 px, 12 px beside the pointer's column, else over it, else in it. On a head: beside it. On a button: over it.
-  - Open: the painter draws the older card (TL-144) until it takes up `QuickCard`; heads and buttons still place egui's
-    own tooltips; pinning and copying.
+  - `eventfull_timeline::card::quick` draws it, 320 points wide at most. Its numbers align on their decimal mark and are
+    never cut; a path is cut in its middle and a text wraps to four lines. A lone item's foot names what the card leaves out.
+  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes. The gallery's "Item tooltips" page shows every card.
+  - Open: heads and buttons still place egui's own tooltips; a group's card keeps its older form; pinning and copying.
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule
@@ -3036,10 +3038,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-230 hole-looks**
   - A lane draws each hole of its track with its kind's look, never as empty data: missing run, backfill missing,
     damaged, pruned, gap, evicted (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
-    the bound and when it happened.
+    the bound.
   - `TimelineTrack::holes` gives a track's holes known without reading a chunk; `EventLane::holes` and
-    `SeriesLane::holes` mark them, neighbours of one kind within a point joined (`HoleMark`), `holes::card` words
-    them.
+    `SeriesLane::holes` mark them, neighbours of one kind within a point joined (`HoleMark`), `NoDataCard::hole`
+    words them (TL-325).
   - Looks: a hatch leaning back for missing, incomplete and damaged data, leaning forward for evicted, edges alone for
     a gap, a plain stripe for pruned items; the kind's word over it where it fits. The widget's hover card shows the
     hole's card. Damaged holes come from the chunks a lane's layers read around (TL-232).
@@ -3435,8 +3437,9 @@ checked against the code on 3 Dec 2026.
   - Of a computed track: failed, computing. `NoDataCard::stale` is the card of a stale value.
   - A value from elsewhere is named as such. Data is promised after now only for a track being recorded.
   - Where: `eventfull_view/src/no_data/mod.rs`. Tested: its unit tests, one per state and one for the order of reasons.
-  - Open: the widget fills `Pointed` and paints the card; `holes::card` serves its hover card until then. Why a
-    recording stopped, a job's time left and where a source was come from the host.
+  - `eventfull_timeline::card::no_data` draws it. The widget shows it over a hole (`NoDataCard::hole`).
+  - Open: the widget fills `Pointed` for the other empty stretches. Why a recording stopped, a job's time left and where
+    a source was come from the host.
   - Design: `docs/design/mockups/tooltips/README.md`.
 
 ## Interaction (`IX`)

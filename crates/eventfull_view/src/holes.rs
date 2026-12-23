@@ -1,17 +1,15 @@
 //! The holes of a lane (TL-230), each drawn with its kind's look.
 //!
 //! A hole is ticks a layer owns that give no items or samples, as the store's reads name them ([Hole]). Each is drawn
-//! across the whole lane with the look of its [HoleKind], never as empty data, and its card says why and since when.
+//! across the whole lane with the look of its [HoleKind], never as empty data; its card
+//! ([NoDataCard::hole](crate::no_data::NoDataCard::hole)) says why and since when.
 //! Holes of one kind closer than [HOLE_JOIN_PX] are one mark: a lane draws a bounded number of them however many the
 //! track holds.
 
 use eventfull_store::{Hole, HoleWhy, Missing};
-use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_time::{FloatSecs, Tick, TickSpan};
 
-use crate::amount::Size;
 use crate::axis::TimeAxis;
-use crate::exact::Grid;
-use crate::ruler::fmt_wall_exact;
 
 /// Holes of one kind nearer than this, in points, are drawn as one mark.
 pub const HOLE_JOIN_PX: f64 = 1.0;
@@ -46,18 +44,6 @@ impl HoleKind {
             HoleWhy::Pruned => Self::Pruned,
             HoleWhy::Gap => Self::Gap,
             HoleWhy::Evicted(_) => Self::Evicted,
-        }
-    }
-
-    /// The card's title for a hole of this kind.
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Missing => "Run missing",
-            Self::Backfill => "Late items may be missing",
-            Self::Damaged => "Damaged data",
-            Self::Pruned => "Items pruned",
-            Self::Gap => "Nothing recorded",
-            Self::Evicted => "Dropped by the memory bound",
         }
     }
 }
@@ -116,49 +102,6 @@ pub fn hole_at(marks: &[HoleMark], along: f64, reach: f64) -> Option<&HoleMark> 
     marks.iter().rev().find(|m| along >= m.along.0 - reach && along <= m.along.1 + reach)
 }
 
-/// What a hole's card says: why it has no data, since when on the track's clock, and for a drop when it happened.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HoleCard {
-    /// Why, in a few words: its kind's [HoleKind::title], a state track's gap its own.
-    pub title: &'static str,
-    /// The card's lines, in order.
-    pub lines: Vec<String>,
-}
-
-/// The card of `mark`, its ticks on `clock`; `states` for a state track's, whose value a gap leaves unknown.
-pub fn card(mark: &HoleMark, clock: &Clock, states: bool) -> HoleCard {
-    let (h, span) = (&mark.hole, mark.span);
-    let unknown = states && h.why == HoleWhy::Gap;
-    let mut lines = vec![if unknown {
-        "Its last value may no longer hold.".to_owned()
-    } else {
-        why_text(&h.why)
-    }];
-    if let HoleWhy::Evicted(e) = h.why {
-        lines.push(format!("Bound: {}", Size(e.bytes_max.get())));
-        match (crate::comments::wall_text(e.first), crate::comments::wall_text(e.last)) {
-            (Some(a), Some(b)) if a != b => lines.push(format!("Dropped from {a} to {b} UTC")),
-            (Some(a), _) => lines.push(format!("Dropped at {a} UTC")),
-            (None, _) => {}
-        }
-    }
-    let at = |t: Tick| tick_text(t, clock);
-    lines.push(match (span.start().0, span.end().0) {
-        (i64::MIN, i64::MAX) => "Over the whole track".to_owned(),
-        (i64::MIN, _) => format!("Until {}", at(span.end())),
-        (_, i64::MAX) => format!("Since {}", at(span.start())),
-        _ => format!("Since {} until {}", at(span.start()), at(span.end())),
-    });
-    if mark.joined > 0 {
-        lines.push(format!(
-            "{} holes of this kind drawn as one: zoom in to tell them apart",
-            u64::from(mark.joined) + 1
-        ));
-    }
-    let title = if unknown { "Value unknown" } else { mark.kind().title() };
-    HoleCard { title, lines }
-}
-
 /// Why a hole has no data, in a sentence.
 pub(crate) fn why_text(why: &HoleWhy) -> String {
     match why {
@@ -182,12 +125,4 @@ fn missing_text(m: Missing) -> &'static str {
         Missing::OtherShape => "holds samples of another shape",
         Missing::Pruned => "was pruned",
     }
-}
-
-/// Tick `t` on `clock`, exact on its grid; the tick number for a clock without a grid.
-fn tick_text(t: Tick, clock: &Clock) -> String {
-    Grid::of(clock).map_or_else(
-        || format!("tick {}", t.0),
-        |g| fmt_wall_exact(g.tick(t), &g, clock.origin() == eventfull_time::ClockOrigin::UnixEpoch),
-    )
 }

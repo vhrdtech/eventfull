@@ -351,6 +351,42 @@ impl<'a> NoDataCard<'a> {
     }
 }
 
+impl NoDataCard<'static> {
+    /// The card of the hole `mark`: the case in its first word, the stretch, why, and the limit that caused a drop. `states`
+    /// for a state track's, whose value a gap leaves unknown.
+    pub fn hole(mark: &HoleMark, states: bool) -> Self {
+        let why = &mark.hole.why;
+        let unknown = states && *why == HoleWhy::Gap;
+        let (lead, title) = match mark.kind() {
+            HoleKind::Missing => (Lead::Missing, "Run missing"),
+            HoleKind::Backfill => (Lead::Missing, "Late items may be missing"),
+            HoleKind::Damaged => (Lead::Lost, "Damaged"),
+            HoleKind::Pruned => (Lead::Lost, "Pruned"),
+            HoleKind::Evicted => (Lead::Lost, "Dropped"),
+            HoleKind::Gap if unknown => (Lead::NoData, "Value unknown"),
+            HoleKind::Gap => (Lead::NoData, "Not recorded"),
+        };
+        let text = if unknown {
+            "Its last value may no longer hold.".to_owned()
+        } else {
+            why_text(why)
+        };
+        let mut rows = Vec::new();
+        if let HoleWhy::Evicted(e) = why {
+            let limit = Size(e.bytes_max.get()).to(3);
+            rows.push(NoDataRow {
+                unit: limit.unit().to_string(),
+                ..NoDataRow::text("limit", limit.value().to_string())
+            });
+        }
+        if mark.joined > 0 {
+            rows.push(NoDataRow::text("holes", format!("{}, drawn as one", u64::from(mark.joined) + 1)));
+        }
+        debug_assert!(rows.len() <= CARD_FIELDS_MAX, "a hole has two rows at most");
+        Self { time: Some(mark.span), rows, ..Self::new(lead, title, text) }
+    }
+}
+
 impl<'a> NoData<'a> {
     /// The card that says it, the times in its sentence on `clock`, as finely as `point`, the time one point of the
     /// screen covers, tells apart ([clock_time]).
@@ -387,7 +423,7 @@ impl<'a> NoData<'a> {
                     ..NoDataCard::new(Lead::Missing, "Source missing", text.to_owned())
                 }
             }
-            Self::Hole { mark, states } => hole(mark, states),
+            Self::Hole { mark, states } => NoDataCard::hole(mark, states),
             Self::Failed { reason } => NoDataCard::new(Lead::State(StateKind::Failed), "Failed", reason.to_owned()),
             Self::Computing { progress, reached, reaches_in } => {
                 let mut said = Vec::new();
@@ -437,43 +473,6 @@ impl<'a> NoData<'a> {
                 .at(at)
             }
         }
-    }
-}
-
-/// The card of the hole `mark`: the case in its first word, the stretch, why, and the limit that caused a drop.
-fn hole<'a>(mark: &HoleMark, states: bool) -> NoDataCard<'a> {
-    let why = &mark.hole.why;
-    let unknown = states && *why == HoleWhy::Gap;
-    let (lead, title) = match mark.kind() {
-        HoleKind::Missing => (Lead::Missing, "Run missing"),
-        HoleKind::Backfill => (Lead::Missing, "Late items may be missing"),
-        HoleKind::Damaged => (Lead::Lost, "Damaged"),
-        HoleKind::Pruned => (Lead::Lost, "Pruned"),
-        HoleKind::Evicted => (Lead::Lost, "Dropped"),
-        HoleKind::Gap if unknown => (Lead::NoData, "Value unknown"),
-        HoleKind::Gap => (Lead::NoData, "Not recorded"),
-    };
-    let text = if unknown {
-        "Its last value may no longer hold.".to_owned()
-    } else {
-        why_text(why)
-    };
-    let mut rows = Vec::new();
-    if let HoleWhy::Evicted(e) = why {
-        let limit = Size(e.bytes_max.get()).to(3);
-        rows.push(NoDataRow {
-            unit: limit.unit().to_string(),
-            ..NoDataRow::text("limit", limit.value().to_string())
-        });
-    }
-    if mark.joined > 0 {
-        rows.push(NoDataRow::text("holes", format!("{}, drawn as one", u64::from(mark.joined) + 1)));
-    }
-    debug_assert!(rows.len() <= CARD_FIELDS_MAX, "a hole has two rows at most");
-    NoDataCard {
-        time: Some(mark.span),
-        rows,
-        ..NoDataCard::new(lead, title, text)
     }
 }
 
