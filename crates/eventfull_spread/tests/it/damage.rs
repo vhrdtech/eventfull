@@ -1,0 +1,135 @@
+//! What does not read, and what a run in memory dropped: counted as such, the rest as ever.
+
+use std::path::Path;
+
+use eventfull_core::{RunId, TrackId};
+use eventfull_samples::frames;
+use eventfull_spread::{Lanes, What};
+use eventfull_store::{CloseAs, MEMORY_BYTES_MIN, MemoryBound, Store, StoreOptions};
+use eventfull_time::Tick;
+use ww_tape::{Element, ElementDesc};
+
+use crate::counts::{fields, naive};
+use crate::tracks::{CELLS, assert_counts, axes, begin, counted, numbers, series};
+
+/// Flip a bit of the byte of `file` that `at` picks by its length.
+fn flip(file: &Path, at: impl Fn(usize) -> usize) {
+    let mut bytes = std::fs::read(file).expect("read");
+    let at = at(bytes.len());
+    bytes[at] ^= 0x20;
+    std::fs::write(file, bytes).expect("written");
+}
+
+/// Flip a bit in chunk `k` of a track; the items the chunk holds.
+fn damage(path: &Path, (run, track): (RunId, TrackId), k: usize) -> std::ops::Range<usize> {
+    let store = Store::open(path, StoreOptions::deterministic()).expect("store");
+    let held = store.read_run(run).expect("read");
+    let chain = held.chain_of(track);
+    let c = *chain.chunks(track).expect("chunks").get(k).expect("the chunk");
+    let source = chain.pieces().get(c.piece).expect("its piece").source;
+    let file = chain.sources().paths().get(source).expect("its file").clone();
+    drop(held);
+    store.close().expect("closed");
+    flip(&file, |_| usize::try_from(c.offset + u64::from(c.len) - 8).expect("in the file"));
+    let first = usize::try_from(c.first_item).expect("fits");
+    first..first + usize::try_from(c.count).expect("fits")
+}
+
+#[test]
+fn a_damaged_chunk_of_samples_is_unread_and_the_rest_counts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let mut w = begin(&store);
+    let (mut s, track) = series(&mut w, Element::I16, 1);
+    let values: Vec<i16> = (0..100_000).map(|i| i16::try_from((i * 7919) % 20_011).expect("in range")).collect();
+    s.push_samples(&values).expect("pushed");
+    drop(s);
+    let at = (w.id(), track);
+    w.close(CloseAs::Closed).expect("closed");
+    store.close().expect("closed");
+    let lost = damage(&path, at, 2);
+    assert!(lost.start > 0 && lost.end < values.len(), "a chunk in the middle: {lost:?}");
+
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let c = counted(&store, at, What::Numbers(Lanes::All));
+    let kept: Vec<f64> = [&values[..lost.start], &values[lost.end..]].concat().into_iter().map(f64::from).collect();
+    assert_counts(&c.spreads()[0], &kept);
+    assert_eq!(c.spreads()[0].unread(), lost.len() as u64);
+}
+
+#[test]
+fn a_damaged_chunk_of_events_is_unread_and_the_rest_counts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = frames::begin(&store).expect("begun");
+    for part in input.frames.chunks(100) {
+        frames::push(&mut e, part).expect("pushed");
+        e.seal().expect("sealed");
+    }
+    drop(e);
+    w.close(CloseAs::Closed).expect("closed");
+    store.close().expect("closed");
+    let at = (input.id, input.track);
+    let lost = damage(&path, at, 1);
+    assert!(lost.start > 0 && lost.end < input.frames.len(), "a chunk in the middle: {lost:?}");
+
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let c = counted(&store, at, fields());
+    let (levels, _, undecoded) = naive(&[&input.frames[..lost.start], &input.frames[lost.end..]].concat());
+    assert_counts(&c.spreads()[0], &levels);
+    assert_eq!(c.spreads()[0].unread(), undecoded + lost.len() as u64);
+}
+
+#[test]
+fn a_damaged_chunk_of_a_grid_is_unread_and_the_rest_counts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let mut w = begin(&store);
+    let def = numbers(ElementDesc::of(Element::F32), 1, axes());
+    let mut g = w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid");
+    let of_step = (CELLS[0] * CELLS[1]) as usize;
+    let values: Vec<f32> = noise().take(1_000 * of_step).map(|x| x as f32).collect();
+    g.push(&values).expect("pushed");
+    drop(g);
+    let at = (w.id(), eventfull_store::describe::track_def_id(&def));
+    w.close(CloseAs::Closed).expect("closed");
+    store.close().expect("closed");
+    // the grid's chunks and their summaries fill the file's second half; this byte is a chunk's
+    flip(&path, |len| len / 8 * 5);
+
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let c = counted(&store, at, What::Numbers(Lanes::All));
+    let s = &c.spreads()[0];
+    assert_eq!(s.count() + s.unread(), values.len() as u64);
+    // 192 time steps a chunk, and tiles of 4 or 1 rows by 4 or 2 columns
+    assert!([16, 8, 4, 2].map(|tile| tile * 192).contains(&s.unread()), "one chunk of one tile: {}", s.unread());
+}
+
+/// Numbers that do not compress: xorshift.
+fn noise() -> impl Iterator<Item = u64> {
+    std::iter::successors(Some(1u64), |x| {
+        let x = x ^ (x << 13);
+        let x = x ^ (x >> 7);
+        Some(x ^ (x << 17))
+    })
+}
+
+#[test]
+fn what_a_run_in_memory_dropped_is_said() {
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("a memory store");
+    let mut w = begin(&store);
+    let (mut s, track) = series(&mut w, Element::F64, 1);
+    let values: Vec<f64> = noise().take(600_000).map(|x| x as f64).collect();
+    s.push_samples(&values).expect("pushed");
+    let run = w.id();
+    let c = counted(&store, (run, track), What::Numbers(Lanes::All));
+    let dropped = usize::try_from(c.dropped()).expect("fits");
+    assert!(dropped > 0, "the bound dropped the oldest");
+    assert_counts(&c.spreads()[0], &values[dropped..]);
+    assert_eq!(c.spreads()[0].unread(), 0);
+    drop(s);
+    w.close(CloseAs::Closed).expect("closed");
+}

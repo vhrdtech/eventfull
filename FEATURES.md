@@ -4297,6 +4297,22 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_store/src/read/numbers.rs`; `eventfull_follow/src/values.rs`, `input.rs` (`SeriesInput`).
   - Tested: `eventfull_follow/tests/it/` (every element, bits refused), `eventfull_spectrogram` and `eventfull_bursts`,
     `eventfull_view/tests/it/xy.rs`.
+- ✅ **AX-37 track-spread**
+  - The numbers of a whole track counted: fields of an events track by path, the values of a series' samples, or a
+    grid's cells. `Spread` gives least, most, mean, any quantile (the middle, 95 %), and bins on a linear or a log
+    scale. NaN, infinities, absent fields and unread items are counted apart.
+  - The bins find their own range: a power of two wide, at most `BINS_MAX` (512), the same in whatever order the
+    values come. A quantile is known within a 512th of itself, and exactly for whole numbers under 1024.
+  - `Counter` reads a bounded piece a call; a stretch of a series whose summaries say it is one number is counted
+    without its samples. `Job` runs it on a thread: a report whenever the last one was taken, cancel after a piece, a
+    run this process writes followed until it closes. At most `SPREADS_MAX` (64) fields or values at once.
+  - Its own crate beside AX-34: a histogram is a run written with bins fixed beforehand, over windows of time.
+  - Where: `eventfull_spread/src/spread.rs`, `bins.rs`, `quantiles.rs`, `counter.rs` (`fields.rs`, `samples.rs`,
+    `cells.rs`), `job.rs`.
+  - Tested: `eventfull_spread/tests/it/` (each kind against a naive count, a scale change, NaN, empty, damage, dropped
+    items, cancel midway, a live run followed); unit tests of bins, quantiles and `Spread`.
+  - Open: state tracks; a run another process writes is counted as far as it was held, not followed; an events
+    track's open items count once sealed.
 
 ## Widget API (`API`)
 
