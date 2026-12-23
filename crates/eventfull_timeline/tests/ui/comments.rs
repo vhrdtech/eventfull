@@ -342,6 +342,8 @@ fn keys_jump_between_threads_and_anchors() {
     h.step();
     let edge = "1 anchors before the window";
     assert!(h.query_by_label(edge).is_some(), "the anchor out of the window counted");
+    let accent = Theme::of(eventfull_timeline::theme::Mode::Light).colors.accent;
+    assert!(!crate::texts_in(&h, accent).iter().any(|t| t == "1"), "its count in the ink (TL-321)");
     h.get_by_label(edge).click();
     h.step();
     h.step();

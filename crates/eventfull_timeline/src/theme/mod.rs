@@ -77,9 +77,9 @@ pub struct Colors {
     pub ink4: Color32,
     /// The cursor, selection edges, focus ring, Live and search hits.
     pub accent: Color32,
-    /// The time selection's fill and a hovered menu row. Translucent: egui keeps colours premultiplied, so its
-    /// colour channels read back rounded.
-    pub accent_wash: Color32,
+    /// The neutral ground of what is picked: the time selection, a selected lane's head, a tool that is on. The accent
+    /// is its thin edge alone. Translucent.
+    pub wash: Color32,
     /// The hover line (TL-188): the line at the pointer's time across the lanes, fainter than the cursor's accent.
     pub hover_line: Color32,
     /// Text on accent fills.
@@ -168,7 +168,7 @@ impl Colors {
         ink3: rgb(0x6e6e72),
         ink4: rgb(0xb4b4b8),
         accent: rgb(0xc8141c),
-        accent_wash: rgba(0xc8141c14),
+        wash: rgba(0x00000012),
         hover_line: rgba(0xc8141c66),
         on_accent: rgb(0xffffff),
         error: rgb(0xc8141c),
@@ -231,7 +231,7 @@ impl Colors {
         ink3: rgb(0x8e8e92),
         ink4: rgb(0x505054),
         accent: rgb(0xf24c44),
-        accent_wash: rgba(0xf24c4412),
+        wash: rgba(0xffffff14),
         hover_line: rgba(0xf24c4466),
         on_accent: rgb(0x0f0f10),
         error: rgb(0xf24c44),
@@ -316,7 +316,7 @@ impl Colors {
             ("ink3", self.ink3),
             ("ink4", self.ink4),
             ("accent", self.accent),
-            ("accent_wash", self.accent_wash),
+            ("wash", self.wash),
             ("hover_line", self.hover_line),
             ("on_accent", self.on_accent),
             ("error", self.error),

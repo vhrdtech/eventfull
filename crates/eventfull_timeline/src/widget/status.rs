@@ -122,7 +122,7 @@ pub(super) fn paint_pending(
         return;
     }
     let c = &theme.colors;
-    painter.rect_filled(r, 0.0, c.accent_wash);
+    painter.rect_filled(r, 0.0, c.wash);
     let edge = f.rect(a, a, 0.0, f.thick());
     painter.line_segment([edge.min, edge.max], Stroke::new(theme.sizes.hairline_px.max(1.0), c.accent));
     let galley = painter.layout_no_wrap(format!("computing {} %", p.percent()), theme.tick_font(), c.ink3);

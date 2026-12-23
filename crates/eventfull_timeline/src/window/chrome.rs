@@ -100,7 +100,7 @@ pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (a, selectio
             let (a0, a1) = (sel.along0 as f32, sel.along1 as f32);
             let stroke = Stroke::new(theme.sizes.hairline_px, c.accent);
             washed(origin, (a, selection), (part == a.markers, body), |across| {
-                clip.rect_filled(along_span(o, across, a0, a1), 0.0, c.accent_wash);
+                clip.rect_filled(along_span(o, across, a0, a1), 0.0, c.wash);
                 for edge in [a0, a1] {
                     let line = across_line(o, across, edge.round() + 0.5);
                     clip.extend(egui::Shape::dashed_line(&line, stroke, DASH_PX.0, DASH_PX.1));

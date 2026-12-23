@@ -139,6 +139,24 @@ fn dragging_across_bars_highlights_their_items_in_the_timeline() {
 }
 
 #[test]
+fn picked_bars_are_marked_by_a_thin_red_edge_only() {
+    let mut h = harness(Settings::default());
+    let (from, to) = (bar(&h, 1), bar(&h, 3));
+    drag(&mut h, from, to);
+    assert!(h.state().histogram.selected().is_some(), "bars are picked");
+
+    let accent = Theme::of(Mode::Light).colors.accent;
+    assert_eq!(crate::texts_in(&h, accent), Vec::<String>::new(), "the range picked reads in the ink");
+    let plot = h.state().last.as_ref().expect("drawn").plot_rect;
+    let mut red = crate::fills_in(&h, accent);
+    red.retain(|r| plot.contains_rect(*r));
+    assert_eq!(red.len(), 1, "one edge under the picked bars, no bar filled: {red:?}");
+    let edge = red[0];
+    assert!(edge.height() <= Theme::of(Mode::Light).sizes.selected_bar_px, "thin: {edge:?}");
+    assert!(edge.left() < from.x && to.x < edge.right(), "it spans the bars picked: {edge:?}");
+}
+
+#[test]
 fn a_click_selects_one_bin_and_a_click_off_the_bars_ends_it() {
     let mut h = harness(Settings::default());
     let p = bar(&h, 2);

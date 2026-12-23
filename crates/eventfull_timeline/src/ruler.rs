@@ -173,7 +173,7 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
     painter.rect_filled(body, 0.0, c.surface);
     if let Some(s) = ruler.selection {
-        painter.rect_filled(f.rect(s.along0, s.along1, 0.0, f.thick()), 0.0, c.accent_wash);
+        painter.rect_filled(f.rect(s.along0, s.along1, 0.0, f.thick()), 0.0, c.wash);
     }
     paint_ticks(painter, &f, theme, ruler, &g);
     if let Some(y) = g.spine {
@@ -283,9 +283,8 @@ fn paint_spine(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout,
 fn paint_landmarks(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout, g: &Geometry) {
     let c = &theme.colors;
     for m in &ruler.landmarks {
-        let (font, colour) = match (m.kind, ruler.style.known()) {
-            (LandmarkKind::Span, RulerStyle::Vernier) => (theme.tick_bold_font(), c.accent),
-            (LandmarkKind::Span, _) => (theme.tick_bold_font(), c.ink),
+        let (font, colour) = match m.kind {
+            LandmarkKind::Span => (theme.tick_bold_font(), c.ink),
             _ => (theme.tick_font(), c.ink2),
         };
         if m.alpha <= 0.0 {

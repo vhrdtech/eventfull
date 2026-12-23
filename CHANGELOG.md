@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `theme::Colors::accent_wash` is `wash`, a neutral ground under what is picked or on (TL-321).
+- Toolbar toggles, tools and the time selection stand on a neutral ground with a thin red edge (TL-321).
+- An open comment thread, tags, the histogram's picked range and the ruler's span are no longer red (TL-321).
 - vhrd_egui 0.80.0: the consumers follow it.
 
 ## [0.129.1] - 2026-12-23

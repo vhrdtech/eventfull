@@ -26,6 +26,24 @@ fn text_inks_reach_4_5_to_1_on_bg_and_surface() {
     }
 }
 
+/// What is picked or on stands on a neutral ground; the accent is its thin edge alone, 3 to 1 on that ground (TL-321).
+#[test]
+fn what_is_picked_stands_on_a_neutral_ground() {
+    for theme in [Theme::LIGHT, Theme::DARK] {
+        let (c, look) = (theme.colors, theme.segment_look());
+        for (name, wash) in [("wash", c.wash), ("a control's wash", look.wash)] {
+            assert!(wash.r() == wash.g() && wash.g() == wash.b() && wash.a() > 0, "{:?}: {name} is {wash:?}", theme.mode);
+        }
+        assert_eq!(look.accent, c.accent, "its underline keeps the accent");
+        for (name, ground) in [("raised", c.raised), ("surface", c.surface), ("bg", c.bg)] {
+            let under = ground.blend(c.wash);
+            let (edge, ink) = (contrast(c.accent, under), contrast(c.ink, under));
+            assert!(edge >= 3.0, "{:?}: the edge on the wash over {name} is {edge:.2}:1", theme.mode);
+            assert!(ink >= 4.5, "{:?}: the ink on the wash over {name} is {ink:.2}:1", theme.mode);
+        }
+    }
+}
+
 #[test]
 fn contrast_matches_known_pairs() {
     assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 1e-4);
