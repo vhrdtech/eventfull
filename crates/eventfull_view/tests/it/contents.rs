@@ -190,6 +190,21 @@ fn a_types_fields_name_themselves_with_their_units() {
 }
 
 #[test]
+fn one_item_has_no_rate() {
+    let store = memory();
+    let of = bursts(&store, &[(SECOND, SECOND + 2_000, 1.0)]);
+    let figures = laid_out(&store, of);
+    let figure = events(&figures);
+    assert_eq!((&figure.rate.most, figure.rate.bars.len()), (&None, 0), "one start is no rate");
+    assert_eq!(said(figure, "length"), "always 2 ms");
+    assert_eq!(said(figure, "peak"), "1.00 in the one item");
+
+    let of = bursts(&store, &[(0, 2_000, 1.0), (SECOND / 2, SECOND, 1.0)]);
+    let figures = laid_out(&store, of);
+    assert!(events(&figures).rate.most.is_some(), "{figures:?}");
+}
+
+#[test]
 fn a_field_that_not_every_item_holds_says_how_many_do() {
     let store = memory();
     let (mut w, mut e, input) = frames::begin(&store).expect("begun");
@@ -293,6 +308,44 @@ fn a_series_shows_its_quiet_part_its_largest_sample_and_its_limit() {
     assert_eq!(rows[1], ("least", "−32\u{2009}768", "−1.00"), "{rows:?}");
     assert_eq!(rows.last(), Some(&("at the limit", "", "1 sample")));
     assert_eq!(lane.bar_texts.as_ref().map(|t| t.2.is_some()), Some(true), "zero lies between the ends");
+}
+
+/// A closed run with a series of the numbers `values`.
+fn floats_of(store: &Store, values: &[f32]) -> (RunId, TrackId) {
+    let mut w = begin(store);
+    let d = series_def(Element::F32, 1, Magnitude::ONE, Vec::new());
+    let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Shared).expect("a series");
+    s.push_samples(values).expect("samples");
+    drop(s);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    (run, id_of(&d))
+}
+
+#[test]
+fn an_infinite_sample_is_a_gap_beside_the_largest() {
+    let store = memory();
+    let mut values = [1.0_f32; 1_000];
+    values[500] = 8.0;
+    values[501] = f32::INFINITY;
+    let of = floats_of(&store, &values);
+    let figures = laid_out(&store, of);
+    let largest = series(&figures).lanes[0].largest.as_ref().expect("a largest sample");
+    assert_eq!(largest.range, (1.0, 8.0));
+    assert_eq!(largest.points.iter().filter(|p| p.1.is_nan()).count(), 1, "{largest:?}");
+    assert_eq!(figures.quiet, ["1 is infinite and is left out."]);
+}
+
+#[test]
+fn the_last_sample_and_the_last_step_have_their_length() {
+    let store = memory();
+    let of = series_of(&store, &[5], 1, Magnitude::ONE);
+    let figures = laid_out(&store, of);
+    assert_eq!(series(&figures).time.end, "1 ms");
+
+    let of = grid_of(&store, vec![axis("row", 3, 1)], |_, _| 4.0);
+    let figures = laid_out(&store, of);
+    assert_eq!(grid(&figures).time.end, "40 ms");
 }
 
 #[test]

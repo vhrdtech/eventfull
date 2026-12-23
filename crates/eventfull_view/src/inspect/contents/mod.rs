@@ -146,22 +146,35 @@ impl Subject {
     /// What the figures lack, a sentence each.
     fn quiet(&self, report: &Report) -> Vec<String> {
         let mut out = Vec::new();
-        let mut say = |n: u64, what: &str| {
-            if n > 0 {
-                out.push(format!("{} {what}", group_digits(n)));
-            }
+        let mut say = |n: u64, one: &str, more: &str| match n {
+            0 => {}
+            1 => out.push(format!("1 {one}")),
+            n => out.push(format!("{} {more}", group_digits(n))),
         };
-        say(report.dropped, "were dropped from memory before they were counted.");
+        say(
+            report.dropped,
+            "was dropped from memory before it was counted.",
+            "were dropped from memory before they were counted.",
+        );
         let most = |f: fn(&eventfull_spread::Spread) -> u64| report.spreads.iter().map(f).max().unwrap_or(0);
         // an events track without a number field has no spread to say it
         let items = match &report.detail {
             Some(Detail::Items(items)) => items.unread(),
             _ => 0,
         };
-        say(most(eventfull_spread::Spread::unread).max(items), "did not read and are left out.");
-        say(most(eventfull_spread::Spread::nan), "are not a number (NaN) and are left out.");
+        say(
+            most(eventfull_spread::Spread::unread).max(items),
+            "did not read and is left out.",
+            "did not read and are left out.",
+        );
+        say(
+            most(eventfull_spread::Spread::nan),
+            "is not a number (NaN) and is left out.",
+            "are not a number (NaN) and are left out.",
+        );
         say(
             report.spreads.iter().map(|s| s.below().saturating_add(s.above())).max().unwrap_or(0),
+            "is infinite and is left out.",
             "are infinite and are left out.",
         );
         match &self.kind {

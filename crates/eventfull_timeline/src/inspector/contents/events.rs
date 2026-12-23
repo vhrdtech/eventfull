@@ -45,7 +45,11 @@ pub(super) fn page(ui: &mut Ui, ink: Ink<'_>, f: &EventsFigure) {
         Some((field, BarsScale::Linear)) => format!("Above: every item, as high as its {field}."),
         None => "Above: every item.".to_owned(),
     };
-    draw::caption(ui, theme, format!("{above} Below: items a second, most {}.", f.rate.most));
+    let below = match &f.rate.most {
+        Some(most) => format!("Below: items a second, most {most}."),
+        None => "Below: items a second, not known from one start time.".to_owned(),
+    };
+    draw::caption(ui, theme, format!("{above} {below}"));
 
     parts::heading(ui, theme, "Every field", "line: the middle value; dashed: 95 % are below");
     let columns = Columns::of(ui.available_width());
@@ -57,7 +61,8 @@ pub(super) fn page(ui: &mut Ui, ink: Ink<'_>, f: &EventsFigure) {
 
 fn along_time(ui: &mut Ui, ink: Ink<'_>, f: &EventsFigure) {
     let size = vec2(ui.available_width(), ITEMS_PX + RATE_ABOVE_PX + RATE_PX + AXIS_PX);
-    let says = format!("Items along time, 0 s to {}, most {} a second", f.time.end, f.rate.most);
+    let most = f.rate.most.as_ref().map(|most| format!(", most {most} a second")).unwrap_or_default();
+    let says = format!("Items along time, 0 s to {}{most}", f.time.end);
     let Some((painter, r)) = draw::figure(ui, size, &says) else {
         return;
     };
