@@ -1,7 +1,6 @@
 //! How the track's parts pack, and what everything in the file takes: two tables with bars.
 
 use egui::{Align, Color32, Label, Layout, Rect, RichText, Ui, UiBuilder, pos2, vec2};
-use eventfull_view::group_digits;
 use eventfull_view::inspect::storage::{Owner, OwnerRow, PackRow, Part, Storage};
 use ww_tape::Codec;
 use ww_tape::chunk::ColumnKind;

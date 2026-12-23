@@ -5,9 +5,9 @@ use std::sync::Arc;
 use egui::{Context, Rect};
 use eventfull_store::{LaneTrack, LayerPlace};
 use eventfull_time::{ClockKey, Tick};
+use eventfull_view::ViewState;
 use eventfull_view::arrange::{Arrangement, Slot};
 use eventfull_view::inspect::section::Section;
-use eventfull_view::state::ViewState;
 use eventfull_view::status::{LaneState, LaneStatus};
 
 use super::{Timeline, info_read};

@@ -22,6 +22,7 @@ use eventfull_store::{
 use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{ItemNum, ItemsOwned, Ratio64, SampleShape, TrackDefOwned, TrackKindOwned};
 
+use file::FileFold;
 pub use file::{
     FILE_CELLS_MAX, FILE_CHUNKS_MAX, FileChunk, FilePicture, FileUse, LEVEL_BLOCKS_MAX, LevelBlock, LevelStrip, Owner, SummaryLevel, Taken,
 };
