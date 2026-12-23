@@ -17,6 +17,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `card::QuickCard` and `TooltipItem::quick`: a tooltip's lines in one order, as data; the painter follows (TL-55).
 - `RowMut::key`, `outcome`, `in_title` and `text`: a decoder says where a row stands on the card (TL-55).
 - `card_place::place`: where a card lies by its lane, head or button, for either orientation (TL-55).
+- `Decoder::item_kind`: an item's kind; a lone item's `QuickCard` has the last one of that kind before it (TL-55).
+- `RowMut::main`: a decoder's main fields come first on the card; CAN signals, a burst's and a packet's do (TL-55).
 - `value_place::value_place`: where a lane's value stands while the pointer is on the ruler (TL-323).
 
 ### Changed

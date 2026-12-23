@@ -77,6 +77,13 @@ impl Decoder for PacketDecoder {
         Packet::from_ww_bytes(payload).ok().and_then(|p| frame_category(p.frame_type))
     }
 
+    fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        let Ok(p) = Packet::from_ww_bytes(payload) else { return false };
+        out.push_str(frame_name(p.frame_type));
+        out.push_str(" frame");
+        true
+    }
+
     fn moves(&self) -> bool {
         true
     }
@@ -104,9 +111,9 @@ impl Decoder for PacketDecoder {
             .key();
         out.line("keyframe", format_args!("{}", if p.keyframe { "yes" } else { "no" }));
         out.heading("Stamps");
-        out.row("pts", format_args!("{}", Stamp(p.pts))).unit("ticks");
+        out.row("pts", format_args!("{}", Stamp(p.pts))).unit("ticks").main();
         out.row("dts", format_args!("{}", Stamp(p.dts))).unit("ticks");
-        out.row("duration", format_args!("{}", p.duration)).unit("ticks");
+        out.row("duration", format_args!("{}", p.duration)).unit("ticks").main();
         out.heading("Stream");
         match &p.setup {
             Some(setup) => {
@@ -168,6 +175,13 @@ impl Decoder for KeyDecoder {
 
     fn category(&self, payload: &[u8], _flags: u32) -> Option<u8> {
         Key::from_ww_bytes(payload).ok().and_then(|k| frame_category(k.frame_type))
+    }
+
+    fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        let Ok(k) = Key::from_ww_bytes(payload) else { return false };
+        out.push_str(frame_name(k.frame_type));
+        out.push_str(" key");
+        true
     }
 
     fn tooltip(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Tooltip) {

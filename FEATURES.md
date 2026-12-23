@@ -1479,7 +1479,9 @@ checked against the code on 3 Dec 2026.
   - Tooltips show as cards (`eventfull_timeline::card`, TL-144): on a head or a button after `TOOLTIP_DELAY`, 0.5 s
     (`theme::install_tooltip_delay`); on a lane after `Motion::card_rest`, 0.2 s (TL-182).
   - The card's order as data: title with a key value, time, distance, a text or three fields, foot; eight lines at most.
-    A decoder places its rows with `RowMut::key`, `outcome`, `in_title` and `text`.
+    A decoder places its rows with `RowMut::key`, `main`, `outcome`, `in_title` and `text`.
+  - The last item of the same kind (`Decoder::item_kind`) is the nearest before it that also shows before it. The look
+    back ends after `LAST_OF_KIND_ITEMS_MAX` items or `LAST_OF_KIND_BYTES_MAX` bytes (`LaneDecoder::tooltip`).
   - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card.rs` (`QuickCard`), `decode/tooltip.rs`
     (`TooltipItem::quick`); TL-35, TL-14.
   - Its place is a pure function (`card_place.rs`; the lanes' card uses it, TL-182), turned with time down. On a lane:

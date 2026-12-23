@@ -155,7 +155,8 @@ fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     let card = item.quick();
     assert_eq!(card.key.map(|k| (k.value, k.unit)), Some(("12.34", "kB")), "its size at the title's right");
     let fields: Vec<&str> = card.fields.iter().flatten().map(|r| r.name).collect();
-    assert!(!fields.contains(&"type") && !fields.contains(&"size"), "the title says them: {fields:?}");
+    assert_eq!(fields, ["pts", "duration", "keyframe"], "the main fields first, none the title says");
+    assert_eq!(card.last, None, "the first of its kind");
     let rows: Vec<Row<'_>> = item.rows().collect();
     let headings: Vec<&str> = rows.iter().filter_map(|r| r.heading).collect();
     assert_eq!(headings, ["Frame", "Stamps", "Stream"]);
@@ -163,6 +164,14 @@ fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     assert_eq!(size.unit, "kB");
     assert!(matches!(size.mark, Mark::Bar { fill_permille: 500..=700 }), "a 12 kB bar: {size:?}");
     assert_eq!(rows.iter().find(|r| r.name == "type").map(|r| r.mark), Some(Mark::Category(0)));
+    let last = |ordinal: u64, tip: &mut Tooltip| {
+        lane.tooltip(ordinal..ordinal + 1, ordinal, tip).expect("reads");
+        let last = tip.items().next().and_then(|i| i.last());
+        last.map(|l| (l.kind.to_owned(), l.at))
+    };
+    let shown = |i: i64| Tick(i * FRAME_NS);
+    assert_eq!(last(20, &mut tip), Some(("IDR frame".to_owned(), shown(10))), "a group of pictures back");
+    assert_eq!(last(11, &mut tip), Some(("P frame".to_owned(), shown(9))), "over the IDR picture between");
     lane.tooltip(13..14, 13, &mut tip).expect("reads");
     let lines: Vec<(&str, &str)> = tip.items().next().expect("the packet").lines().collect();
     assert!(lines.contains(&("group", "from item 10")) && lines.contains(&("setup", "item 0")), "{lines:?}");
@@ -237,6 +246,27 @@ fn reordered_items() -> Vec<Item> {
             Item { start, end: Tick(start.0 + FRAME_NS), flags: 0, payload }
         })
         .collect()
+}
+
+/// TL-55: among pictures stored out of their order, the last of a kind is the last one stored before that also shows
+/// before, at its presentation tick.
+#[test]
+fn the_last_picture_of_a_kind_shows_before() {
+    let track = Decoders::default().for_type(Some(&packet_type()));
+    let run = events_run(ns_clock().expect("a clock"), "src.video", reordered_items()).expect("a run");
+    let reads = run.reads().expect("reads");
+    let lane = LaneDecoder::new(&track, &reads);
+    let mut tip = Tooltip::default();
+    let mut last = |ordinal: u64| {
+        lane.tooltip(ordinal..ordinal + 1, ordinal, &mut tip).expect("reads");
+        tip.items().next().and_then(|i| i.last()).map(|l| (l.kind.to_owned(), l.at))
+    };
+    let shown = |number: i64| Tick((number + 1) * FRAME_NS);
+    // stored 0 3 1 2 6 4 5 9 7 8 10 ..., shown by number
+    assert_eq!(last(2), None, "picture 1, the first B");
+    assert_eq!(last(5), Some(("B frame".to_owned(), shown(2))), "picture 4, over the P picture stored between");
+    assert_eq!(last(4), Some(("P frame".to_owned(), shown(3))), "picture 6");
+    assert_eq!(last(10), Some(("IDR frame".to_owned(), shown(0))), "picture 10");
 }
 
 /// A packet lane draws each packet alone at its presentation tick, so a keyframe's key, at that tick too, sits on its
