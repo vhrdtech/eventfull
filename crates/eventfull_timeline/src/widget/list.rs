@@ -1130,14 +1130,19 @@ pub(super) fn lay_out_alone(
         series: SeriesBudget::default(),
     };
     let (mut body, mut bins, mut budget) = (LaneBody::Empty, BTreeMap::new(), u64::MAX);
-    lay_out_lane(
-        store,
-        readers,
-        (&common, main, Ok(None)),
-        ((facts, f64::from(across_px), None), &ask),
-        (&mut body, &mut bins, &mut budget),
-    )?;
-    Ok(body)
+    loop {
+        lay_out_lane(
+            store,
+            readers,
+            (&common, main, Ok(None)),
+            ((facts, f64::from(across_px), None), &ask),
+            (&mut body, &mut bins, &mut budget),
+        )?;
+        // a heat map reads a frame's budget of blocks a layout: no frame waits here, so it goes on until it is whole
+        if !matches!(&body, LaneBody::Heatmap(l) if l.pending && l.blocks > 0) {
+            return Ok(body);
+        }
+    }
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its
