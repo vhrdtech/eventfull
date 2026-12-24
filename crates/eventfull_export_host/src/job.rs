@@ -4,7 +4,7 @@
 use core::cell::Cell;
 use core::ops::ControlFlow;
 use std::io::SeekFrom;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eventfull_export_api::{
     BLOCK_BYTES_MAX, BlockOwned, DataOwned, ExportErrorOwned, ExportModuleDyn, FactOwned, JobId, LossOwned, NextOwned, Place, RequestOwned,
@@ -18,6 +18,7 @@ use crate::blocks::split_gap;
 use crate::disk::Disk;
 use crate::file::Part;
 use crate::keep::{keep, refuse_others};
+use crate::mark::mark_outside;
 use crate::{ExportError, Output, Source, answer, held, split_off};
 
 /// The bytes a module may write for no row at all: heads, facts, tables of contents.
@@ -72,6 +73,7 @@ pub struct Exporter<'a> {
     cx: &'a CallContext,
     replace: &'a [PathBuf],
     is_origin_kept_back: bool,
+    is_from_outside: bool,
 }
 
 impl Order {
@@ -90,7 +92,13 @@ impl Order {
 impl<'a> Exporter<'a> {
     /// Exports through `module`, called with `cx`.
     pub const fn new(module: &'a dyn ExportModuleDyn, cx: &'a CallContext) -> Self {
-        Self { module, cx, replace: &[], is_origin_kept_back: false }
+        Self {
+            module,
+            cx,
+            replace: &[],
+            is_origin_kept_back: false,
+            is_from_outside: false,
+        }
     }
 
     /// The same, writing over the files `replace` where they are targets. Any other file that is there ends the export.
@@ -104,6 +112,13 @@ impl<'a> Exporter<'a> {
     #[must_use]
     pub const fn keeping_origin_back(self) -> Self {
         Self { is_origin_kept_back: true, ..self }
+    }
+
+    /// The same, marking the files on Windows as ones from outside, so that programs open them with care: for a module that is
+    /// no part of the app. Other systems have no such mark.
+    #[must_use]
+    pub const fn from_outside(self) -> Self {
+        Self { is_from_outside: true, ..self }
     }
 
     /// Whether `sources` can be exported as `order` says, what the files would not keep and which files there are; see
@@ -150,7 +165,7 @@ impl<'a> Exporter<'a> {
         refuse_others(targets, self.replace)?;
         let told = Told::new(total(sources), pace);
         let running = self.begin(order, sources, &told).await?;
-        let written = match targets.iter().map(|target| Part::create(target)).collect::<Result<Vec<_>, _>>() {
+        let written = match targets.iter().map(|target| self.part(target)).collect::<Result<Vec<_>, _>>() {
             Ok(parts) => {
                 let outputs = parts.iter().map(|part| -> Box<dyn Output + '_> { Box::new(part.file()) });
                 // the targets are in one folder, so on one disk
@@ -184,6 +199,15 @@ impl<'a> Exporter<'a> {
         let running = self.begin(order, sources, &told).await?;
         let written = self.carry(&running, sources, &mut Files::new(outputs.into_iter(), None), &told).await;
         self.ended(&running, written).await
+    }
+
+    /// A new file beside `target`, with the mark the files get.
+    fn part(&self, target: &Path) -> Result<Part, ExportError> {
+        let part = Part::create(target)?;
+        if self.is_from_outside {
+            mark_outside(part.path());
+        }
+        Ok(part)
     }
 
     async fn begin(&self, order: &Order, sources: &[Box<dyn Source + '_>], told: &Told<'_>) -> Result<Running, ExportError> {
