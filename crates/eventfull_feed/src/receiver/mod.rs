@@ -1,7 +1,7 @@
 //! The receiving end.
 
 mod assemble;
-mod check;
+pub(crate) mod check;
 
 use std::collections::BTreeMap;
 

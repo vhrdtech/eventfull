@@ -2088,11 +2088,15 @@ dependencies = [
 name = "eventfull_feed_store"
 version = "0.132.0"
 dependencies = [
+ "eventfull_core",
+ "eventfull_feed",
  "eventfull_feed_api",
+ "eventfull_store",
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
  "ww_tape",
+ "ww_version",
 ]
 
 [[package]]

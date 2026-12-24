@@ -44,7 +44,7 @@ impl Limits {
     /// The limits of a side that sets none of its own.
     ///
     /// - `frame` 64 KiB: the rate stops growing there, and a call waits for at most one frame.
-    /// - `block` 16 MiB and `unpacked` 64 MiB: a sealed chunk goes as it is, and the largest of a store are 8 MiB.
+    /// - `block` 16 MiB and `unpacked` 64 MiB: a sealed chunk goes as it is, and a store seals one at 1 MiB unless told otherwise.
     /// - `unfinished` 64 MiB: a block of 1 MiB for each of 64 tracks at once.
     /// - `definition` 1 MiB and `definitions` 16 MiB: a bundle of a large protocol is some 100 KiB.
     /// - `tracks` 1024: a bus with a track for each of its signals.

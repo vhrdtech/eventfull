@@ -28,6 +28,15 @@ pub struct Sender<S> {
     finish: Finish,
     /// What the other side has once it took a frame, by the number of frames up to it
     on_the_way: VecDeque<Reached>,
+    room: Room,
+}
+
+/// Whether the carrier took a frame when asked last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Room {
+    Free,
+    /// The carrier wakes the task, and no time does
+    Full,
 }
 
 /// Whether [FrameOwned::Finish] was sent.
@@ -94,6 +103,7 @@ impl<S: Source> Sender<S> {
             sent: 0,
             finish: Finish::Ahead,
             on_the_way: VecDeque::new(),
+            room: Room::Free,
         }
     }
 
@@ -109,12 +119,13 @@ impl<S: Source> Sender<S> {
         self.sent = 0;
         self.finish = Finish::Ahead;
         self.on_the_way.clear();
+        self.room = Room::Free;
         self.source.begin(begin).map_err(SendError::Source)
     }
 
-    /// When to poll again though no task is woken.
+    /// When to poll again though no task is woken. None while the carrier is full, which wakes the task itself.
     pub fn wake_at(&self) -> Option<Duration> {
-        self.source.wake_at()
+        (self.room == Room::Free).then(|| self.source.wake_at()).flatten()
     }
 
     /// Sends into `carrier` until it takes no more or there is no more to send. Ready once every track has ended and is
@@ -122,7 +133,9 @@ impl<S: Source> Sender<S> {
     pub fn poll_send(&mut self, cx: &mut Context<'_>, now: Duration, carrier: &mut impl Carrier) -> Poll<Result<(), SendError<S::Error>>> {
         loop {
             self.taken(carrier.taken());
-            ready!(carrier.poll_ready(cx)).map_err(SendError::Broken)?;
+            let room = carrier.poll_ready(cx);
+            self.room = if room.is_pending() { Room::Full } else { Room::Free };
+            ready!(room).map_err(SendError::Broken)?;
             let Some(frame) = ready!(self.poll_frame(cx, now))? else {
                 return Poll::Ready(Ok(()));
             };

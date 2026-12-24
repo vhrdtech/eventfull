@@ -30,7 +30,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `start` asks the allow list itself; `StartError::NotAllowed` and `TooLittle` are new (MOD-9).
 - A module can't listen for connections, see the screens' serial numbers or keep the rights of root (MOD-8, MOD-9).
 - `clear_work`: removes the module folders a killed app left, called at the app's start (MOD-4).
-- A module's contract may have credit sinks, each with the buffer of `Contract::credit`; its link holds no message back (MOD-12).
+- A module's contract may have credit sinks, buffered as `Contract::credit` says; its link holds no message back (MOD-12).
+- `eventfull_feed_api`: the contract of a block feed, tracks of a run from one program to another as tape blocks (FEED-1).
+- `eventfull_feed`: both ends of a block feed; every frame is checked, a broken feed resumes (FEED-2, FEED-3).
+- `eventfull_feed_store`: tracks of a store's runs as the source of a feed, a run as its sink (FEED-5, FEED-6).
+- `RunCursor` reads tracks of a run by item number and goes on as the run grows (FEED-4).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).

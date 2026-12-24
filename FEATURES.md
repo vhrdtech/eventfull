@@ -56,6 +56,9 @@ checked against the code on 3 Dec 2026.
 | `eventfull_module_trial_api`, `eventfull_module_trial` | Tests only: a small contract, an honest and a hostile module of it. |
 | `eventfull_export_api` | The contract of the export modules: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back. no_std, builds for WASM. |
 | `eventfull_export_module` | The kit of an export format: `Format`, `Writer`, `Files`, the shared settings, exact values as text; checks every request and block. |
+| `eventfull_feed_api` | The contract of a block feed: attach with positions and limits, frames of definitions, blocks, gaps, marks and ends. no_std, builds for WASM. |
+| `eventfull_feed` | Both ends of a block feed without I/O or clock: sender, checking receiver, readers and writers for authors, a carrier in memory for tests. Builds for WASM. |
+| `eventfull_feed_store` | Joins a block feed to a store: tracks of a run as a source, a run as a sink. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
@@ -5223,6 +5226,68 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - A module's link holds no message back to gather more. Credit comes back at once, which more than doubled the rate into a module.
   - Where: `eventfull_module/src/{serve,run}.rs`, `eventfull_module_api/src/contract.rs`.
   - Tested: `eventfull_module_trial/tests/it/kit.rs`.
+
+## Block feed (`FEED`)
+
+Tracks of a run, live or recorded, go from one program to another as tape blocks. A position is an item's number in its
+track of one run. The receiver believes nothing it is sent, and a recording never waits for a feed.
+
+- ✅ **FEED-1 feed-contract**
+  - `FeedApi`: `attach` with positions, limits and `delay_max`, a credit sink of frames in, a reliable stream of frames out, `detach`.
+  - `Frame`: part of a definition or a block, gap with count and cause, mark, end of a track, finish of the feed.
+  - Frames are 64 KiB, the credit into a module 4 MiB, the window out of it 1 MiB.
+  - `MemoryLink` (feature `fakes`) delays, cuts and breaks by a seed on a clock the test moves.
+  - Where: `eventfull_feed_api/src/`, `eventfull_feed/src/{carrier,memory}.rs`; P2555#24dec-1140b.
+  - Tested: `eventfull_feed_api/tests/it/`.
+- 🚧 **FEED-2 feed-sender**
+  - `Sender` cuts what a `Source` supplies into frames; it holds one block at most and goes on from the receiver's positions.
+  - It names a time to be polled again only while the carrier has room.
+  - `Cutter` encodes items as blocks within the receiver's limits; a sealed chunk goes as it is where it fits.
+  - Where: `eventfull_feed/src/{sender,source,cut}.rs`.
+  - Tested: `eventfull_feed/tests/it/feed.rs`.
+  - Open: property tests over any order of news, acknowledgements, breaks and resumes; the skip to the newest with a gap (`RealTime`).
+- 🚧 **FEED-3 feed-receiver**
+  - `Receiver` checks frames, puts blocks together within the limits, checks blocks against their definitions, and keeps the next item per track.
+  - A frame out of place, a block that lies about its items, times or size, and an unknown track are refused by name.
+  - Another run starts from its beginning.
+  - Where: `eventfull_feed/src/receiver/`, `eventfull_feed/src/{form,error}.rs`.
+  - Tested: `eventfull_feed/tests/it/refuse.rs`.
+  - Open: a test per check that breaks it.
+- 🚧 **FEED-4 store-cursor**
+  - `RunCursor` reads tracks of a run by item number, sealed chunks and open items whose numbers are final, and goes on as the run grows.
+  - It looks when the store says that something changed, never by a timer, and keeps nothing in the store.
+  - Items the memory limit dropped, items the files lack and the end of a track are given as such.
+  - Where: `eventfull_store/src/run_cursor.rs`.
+  - Tested: `eventfull_feed_store/tests/it/feed.rs` (through the source).
+  - Open: `RealTime` with `behind_max` beside reading everything; `Store::readers` with the lag of each; tests of its own, the memory limit among
+    them; the cost of a stuck cursor to the writer, measured.
+- 🚧 **FEED-5 store-source**
+  - `StoreSource` sends tracks of runs with the definitions they need, clocks and tracks renumbered for the feed.
+  - Open items go in blocks of their own once the oldest has waited `delay_max`.
+  - A run that was aborted or cut ends its tracks as failed, with the reason. Late items, which are in the backfill run, are not sent.
+  - Where: `eventfull_feed_store/src/{source,define}.rs`.
+  - Tested: `eventfull_feed_store/tests/it/feed.rs`.
+  - Open: marks from the store's covered time; tests with typed items, relations, clock maps and several runs.
+- 🚧 **FEED-6 store-sink**
+  - `StoreSink` writes what a feed brings into a run of its own; a feed that ends halfway leaves the run aborted, with the reason.
+  - The store numbers what it holds, so numbers after a gap differ from the feed's.
+  - Where: `eventfull_feed_store/src/sink.rs`.
+  - Tested: `eventfull_feed_store/tests/it/feed.rs`.
+  - Open: origin of the tracks (module, version, hash, settings, inputs); tests of gaps, marks, typed items and clock maps.
+- 🚧 **FEED-7 feed-author**
+  - `ReadItems` and `WriteItems` are what an author reads and writes items with; `FeedReader` reads a carrier, `Pump` joins the two.
+  - Where: `eventfull_feed/src/{read,write,pump,batch,values}.rs`.
+  - Tested: `eventfull_feed/tests/it/feed.rs`, `eventfull_feed_store/tests/it/feed.rs`.
+  - Open: `FeedWriter` over a carrier, which keeps what is on the way until it is taken; a reader over a store in the same program, without blocks.
+- 📋 **FEED-8 link-carrier**
+  - A `Carrier` over a wire_weaver link: the credit sink in, the reliable stream out, over the pipes of a confined module.
+  - A call beside a full feed answers within 5 ms in 99 of 100. Needs wire_weaver 0.21.0 (P2401#24dec-1955, P2401#24dec-2004).
+- 📋 **FEED-9 hostile-feed**
+  - A module that lies in every field and one that ignores the stream's window are refused or ended, with the reason.
+  - Fuzz targets for frames and for blocks, their corpus replayed as tests.
+- 📋 **FEED-10 feed-whole-path**
+  - A trial module takes raw IQ and CAN frames, live and recorded, and gives items back; killed in the middle, it resumes.
+  - Benches: IQ into a module at 500 MB/s, a live item within `delay_max` and 5 ms, a recording with a stuck reader as fast as without a feed.
 
 ## Survey of other timelines (13 Oct 2026)
 
