@@ -17,6 +17,13 @@ use wire_weaver::call::CallError;
 use crate::file::{Part, keep};
 use crate::{ExportError, Output, Source, answer, held, split_off};
 
+/// The bytes a module may write for no row at all: heads, facts, tables of contents.
+const ROOM_BYTES: u64 = 64 << 20;
+/// The bytes it may write more for each value of a row. The longest honest one is a double without its exponent, 1.1 KB.
+const ROOM_VALUE_BYTES: u64 = 2 << 10;
+/// The bytes it may write more for each byte of a block, for text and bytes written escaped.
+const ROOM_BYTE_BYTES: u64 = 64;
+
 /// What to export, but for the tracks.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Order {
@@ -189,8 +196,10 @@ impl<'a> Exporter<'a> {
                     } else {
                         0
                     };
+                    let rows = missing.saturating_add(rows as u64);
+                    files.grant(rows.saturating_mul(shape.parts().max(1) as u64), data.size() as u64);
                     self.block(running, BlockOwned { track: n, data }, files, told).await?;
-                    told.add(missing.saturating_add(rows as u64));
+                    told.add(rows);
                 }
             }
         }
@@ -284,7 +293,11 @@ fn total(sources: &[Box<dyn Source + '_>]) -> Option<u64> {
 }
 
 /// The files being written.
-struct Files<'a>(Vec<OutFile<'a>>);
+struct Files<'a> {
+    files: Vec<OutFile<'a>>,
+    /// The bytes the module may still write. A faulty one that never ends would fill the disk.
+    room: u64,
+}
 
 struct OutFile<'a> {
     out: Box<dyn Output + 'a>,
@@ -295,17 +308,28 @@ struct OutFile<'a> {
 
 impl<'a> Files<'a> {
     fn new(outputs: impl Iterator<Item = Box<dyn Output + 'a>>) -> Self {
-        Self(outputs.map(|out| OutFile { out, at: 0, len: 0 }).collect())
+        Self {
+            files: outputs.map(|out| OutFile { out, at: 0, len: 0 }).collect(),
+            room: ROOM_BYTES,
+        }
+    }
+
+    /// Makes room for what `values` in a block of `bytes` can become.
+    fn grant(&mut self, values: u64, bytes: u64) {
+        let more = values.saturating_mul(ROOM_VALUE_BYTES).saturating_add(bytes.saturating_mul(ROOM_BYTE_BYTES));
+        self.room = self.room.saturating_add(more);
     }
 
     fn write(&mut self, pieces: Vec<eventfull_export_api::PieceOwned>) -> Result<(), ExportError> {
         for piece in pieces {
-            let Some(file) = self.0.get_mut(usize::from(piece.file)) else {
+            let Some(file) = self.files.get_mut(usize::from(piece.file)) else {
                 return Err(ExportError::Answer(format!("it writes to file {}, which it did not name", piece.file)));
             };
             if piece.at > file.len {
                 return Err(ExportError::Answer(format!("it leaves a hole in file {}", piece.file)));
             }
+            let room = self.room.checked_sub(piece.bytes.len() as u64);
+            self.room = room.ok_or_else(|| ExportError::Answer("it writes far more than its rows can need".into()))?;
             if piece.at != file.at {
                 file.out.seek(SeekFrom::Start(piece.at))?;
             }
@@ -317,7 +341,7 @@ impl<'a> Files<'a> {
     }
 
     fn flush(&mut self) -> Result<(), ExportError> {
-        self.0.iter_mut().try_for_each(|file| Ok(file.out.flush()?))
+        self.files.iter_mut().try_for_each(|file| Ok(file.out.flush()?))
     }
 }
 

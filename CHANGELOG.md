@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_export_host`: exports go through a module of the contract, whose answers are checked; a preview of the first rows (CORE-222).
 - The shared settings groups of exports carry their model, so an app can build their form (CORE-230).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
+- An export ends when its module writes far more bytes than its rows can need (CORE-222).
 
 ### Changed
 

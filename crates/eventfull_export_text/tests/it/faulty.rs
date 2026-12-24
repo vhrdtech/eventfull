@@ -19,6 +19,7 @@ struct Twisted {
     verdict: fn(&mut VerdictOwned),
     written: fn(&mut StepOwned),
     finished: fn(&mut StepOwned),
+    taken: Option<fn() -> StepOwned>,
 }
 
 type Answer<T> = Result<T, CallError<ExportErrorOwned>>;
@@ -48,7 +49,10 @@ impl ExportModule for Twisted {
         Ok(step)
     }
     async fn take(&self, cx: &CallContext, job: JobId) -> Answer<StepOwned> {
-        self.honest.take(cx, job).await
+        match self.taken {
+            Some(taken) => Ok(taken()),
+            None => self.honest.take(cx, job).await,
+        }
     }
     async fn cancel(&self, cx: &CallContext, job: JobId) -> Result<(), wire_weaver::call::Error> {
         self.honest.cancel(cx, job).await
@@ -61,6 +65,7 @@ fn twisted() -> Twisted {
         verdict: |_| {},
         written: |_| {},
         finished: |_| {},
+        taken: None,
     }
 }
 
@@ -103,6 +108,27 @@ fn an_export_ends_when_its_blocks_do() {
     assert_eq!(fault(&early), "it ends before its last block");
     let late = Twisted { finished: |step| step.next = NextOwned::Block, ..twisted() };
     assert_eq!(fault(&late), "it asks for a block after the last one");
+}
+
+#[test]
+fn a_module_that_never_ends_does_not_fill_the_disk() {
+    let more = || StepOwned {
+        pieces: piece(0, 0, STEP_BYTES_MAX),
+        next: NextOwned::Take { done_permille: None },
+    };
+    let endless = "it writes far more than its rows can need";
+    let in_a_block = Twisted {
+        written: |step| step.next = NextOwned::Take { done_permille: None },
+        taken: Some(more),
+        ..twisted()
+    };
+    assert_eq!(fault(&in_a_block), endless);
+    let at_the_end = Twisted {
+        finished: |step| step.next = NextOwned::Take { done_permille: None },
+        taken: Some(more),
+        ..twisted()
+    };
+    assert_eq!(fault(&at_the_end), endless);
 }
 
 /// The verdict of `module` as the host gives it on.
