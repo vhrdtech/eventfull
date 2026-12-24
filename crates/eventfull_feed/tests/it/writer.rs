@@ -620,7 +620,9 @@ fn inputs_go_with_any_label_and_as_many_tracks_as_were_asked_for() {
     let mut came = Vec::new();
     // each round takes a full link
     for _ in 0..100 {
-        assert!(!matches!(writer.poll_room(&mut cx), Poll::Ready(Err(_))), "the link holds");
+        if let Poll::Ready(room) = writer.poll_room(&mut cx) {
+            room.expect("the link holds");
+        }
         while let Poll::Ready(news) = reader.poll_next(&mut cx) {
             match news.expect("the other side takes them") {
                 Some(News::Define(definition)) => came.push(*definition),

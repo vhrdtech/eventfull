@@ -309,7 +309,6 @@ fn the_source_is_asked_once_the_block_before_is_in_frames() {
 #[test]
 fn what_the_other_side_does_not_take_is_refused() {
     let d = Limits::DEFAULT;
-    let two_tracks = || made().definitions.iter().map(|d| Supply::Define(Arc::from(record(d)))).collect::<Vec<_>>();
     let too_large = |part, len, at_most| Bad::TooLarge { part, len, at_most };
     let reason = u64::try_from(REASON_MAX).expect("small");
     let cases = [
@@ -332,7 +331,6 @@ fn what_the_other_side_does_not_take_is_refused() {
             vec![nonsense(12), nonsense(12)],
             too_large(Part::Definition, 24, 20),
         ),
-        ("tracks", Limits { tracks: Count::new(1), ..d }, two_tracks(), too_large(Part::Tracks, 2, 1)),
         (
             "a block of several parts",
             Limits { unfinished: Fixed::new(20), ..with_frame(10) },

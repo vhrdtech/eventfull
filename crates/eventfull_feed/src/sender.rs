@@ -1,6 +1,6 @@
 //! The sending end.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
@@ -9,8 +9,7 @@ use std::time::Duration;
 
 use eventfull_feed_api::{Bad, BlockPartOwned, DefinePartOwned, FrameOwned, Limits, Part};
 use exact_units::Fixed;
-use shrink_wrap::prelude::*;
-use ww_tape::{Describe, ItemNum, TrackNum};
+use ww_tape::{ItemNum, TrackNum};
 
 use crate::carrier::{Broken, Carrier};
 use crate::source::{Begin, Source, Supply, SupplyBlock};
@@ -32,8 +31,6 @@ pub struct Sender<S> {
     room: Room,
     /// The bytes of the definitions since [Self::begin]
     defined: usize,
-    /// The tracks defined since [Self::begin]
-    tracks: BTreeSet<TrackNum>,
 }
 
 /// Whether the carrier took a frame when asked last.
@@ -127,7 +124,6 @@ impl<S: Source> Sender<S> {
             on_the_way: VecDeque::new(),
             room: Room::Free,
             defined: 0,
-            tracks: BTreeSet::new(),
         }
     }
 
@@ -151,7 +147,6 @@ impl<S: Source> Sender<S> {
         self.on_the_way.clear();
         self.room = Room::Free;
         self.defined = 0;
-        self.tracks.clear();
         self.source.begin(begin).map_err(SendError::Source)?;
         self.stage = Stage::Sending;
         Ok(())
@@ -289,16 +284,10 @@ impl<S: Source> Sender<S> {
         Ok(())
     }
 
-    /// Counts the definition `record` against the most of all definitions, and of tracks.
+    /// Counts the definition `record` against the most of all definitions.
     fn defines(&mut self, record: &[u8]) -> Result<(), Bad> {
         self.defined = self.defined.saturating_add(record.len());
-        within(Part::Definition, self.defined, self.limits.definitions.get())?;
-        // a record that does not read is the other side's to name, with what is wrong in it
-        if let Ok(Describe::Track(def)) = Describe::from_ww_bytes(record) {
-            self.tracks.insert(def.number);
-            within(Part::Tracks, self.tracks.len(), self.limits.tracks.get())?;
-        }
-        Ok(())
+        within(Part::Definition, self.defined, self.limits.definitions.get())
     }
 
     /// The next part of `c`, which holds bytes not sent yet.

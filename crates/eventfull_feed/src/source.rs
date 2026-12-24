@@ -13,6 +13,9 @@ pub struct Begin {
     /// Where each track goes on. A track not named starts at its first item.
     pub go_on: Vec<Next>,
     /// The most the other side takes.
+    ///
+    /// Its `tracks` are those an output may define. The source keeps them: a sender cannot tell an output from inputs,
+    /// which the attach named.
     pub limits: Limits,
     /// How long a live item may wait for others before it is supplied.
     pub delay_max: Duration,

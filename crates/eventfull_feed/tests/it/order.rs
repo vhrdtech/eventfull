@@ -615,9 +615,6 @@ impl Feed {
             self.sender.begin(&self.begin).expect("the source begins again");
         }
         self.got.defined = 0;
-        for came in &mut self.got.tracks {
-            came.how = None;
-        }
         self.wake_both();
     }
 

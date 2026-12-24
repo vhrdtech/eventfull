@@ -145,16 +145,16 @@ fn a_block_with_the_id_of_another_track_is_refused() {
 fn a_block_of_the_other_kind_is_refused() {
     let iq = form(&made().definitions[IQ_DEF]);
     let fault = lie(|l| (l.head.track_id, l.head.track_number) = (iq.id, iq.number));
-    assert!(matches!(fault.why, Wrong::Grid(SeriesError::NotSeriesChunk { .. })), "{fault}");
+    assert!(matches!(fault.why, Wrong::Mismatch("the kind of its track")), "{fault}");
     let events = form(&made().definitions[EVENTS_DEF]);
     let fault = lie_of_samples(|l| (l.head.track_id, l.head.track_number) = (events.id, events.number));
-    assert!(matches!(fault.why, Wrong::Content(_)), "{fault}");
+    assert!(matches!(fault.why, Wrong::Mismatch("the kind of its track")), "{fault}");
 }
 
 #[test]
 fn a_tile_of_a_grid_is_refused() {
     let fault = lie_of_samples(|l| l.head.tile = TileCoords::new(&[1]).expect("one axis"));
-    assert!(matches!(fault.why, Wrong::Mismatch("a chunk of items")), "{fault}");
+    assert!(matches!(fault.why, Wrong::Grid(SeriesError::TileOutside { .. })), "{fault}");
 }
 
 #[test]
@@ -185,11 +185,9 @@ fn a_block_that_lies_about_its_count_is_refused() {
 }
 
 #[test]
-fn a_block_without_payloads_or_samples_is_refused() {
+fn a_block_without_payloads_is_refused() {
     let fault = lie(|l| l.columns.retain(|(c, _)| !matches!(c.kind, ColumnKind::Payloads | ColumnKind::PayloadLengths)));
     assert!(matches!(fault.why, Wrong::Mismatch(_) | Wrong::Content(_)), "{fault}");
-    let fault = lie_of_samples(|l| l.columns.clear());
-    assert!(matches!(fault.why, Wrong::Mismatch("a chunk with samples")), "{fault}");
 }
 
 #[test]

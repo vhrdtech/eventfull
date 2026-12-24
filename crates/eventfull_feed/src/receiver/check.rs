@@ -6,7 +6,7 @@ use eventfull_feed_api::{Limits, Part};
 use ww_tape::payloads::Payloads;
 use ww_tape::times::{EventTimes, RelationColumn, StoredRelations};
 use ww_tape::{
-    Block, Checked, Chunk, ChunkHead, Codec, ColumnKind, Definitions, EndMode, ItemNum, Ratio64, SampleShape, Samples, SeriesError,
+    Block, Checked, Chunk, ChunkHead, Codec, ColumnKind, Definitions, DescribeError, EndMode, ItemNum, Ratio64, SampleShape, Samples, SeriesError,
     SeriesGrid, TileCoords,
 };
 
@@ -39,7 +39,7 @@ pub(super) fn block(bytes: &[u8], form: &TrackForm, definitions: &Definitions, f
     let block = whole(bytes)?;
     let chunk = block.chunk().ok_or(Wrong::Mismatch("a chunk of items"))?;
     let head = chunk.head();
-    definitions.check_chunk_head(&head).map_err(|e| Wrong::Definition(Box::new(e)))?;
+    definitions.check_chunk_head(&head).map_err(contradiction)?;
     if head.track_number != form.number {
         return Err(Wrong::Mismatch("the track of its frame"));
     }
@@ -48,6 +48,15 @@ pub(super) fn block(bytes: &[u8], form: &TrackForm, definitions: &Definitions, f
     }
     in_order(&head, form, follows)?;
     items(&chunk, form, limits)
+}
+
+/// What a head that the definitions refuse gets wrong: the definition itself is good.
+fn contradiction(error: DescribeError) -> Wrong {
+    match error {
+        DescribeError::Kind { error, .. } => Wrong::Grid(error),
+        DescribeError::WrongKind { .. } | DescribeError::StateChunk { .. } => Wrong::Mismatch("the kind of its track"),
+        other => Wrong::Definition(Box::new(other)),
+    }
 }
 
 /// Whether the times of `head` follow on: not before the last item or the mark, and samples on the grid of those before

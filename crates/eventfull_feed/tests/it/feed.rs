@@ -109,7 +109,6 @@ fn run(seed: u64) -> u32 {
             let positions = reader.resume_inputs(b, &inputs);
             begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect();
             sender.begin(&begin).expect("the source begins again");
-            got.ends = 0;
         } else if let Some(at) = link.next_arrival() {
             link.advance_to(at);
         }
