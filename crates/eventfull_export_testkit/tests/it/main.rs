@@ -1,4 +1,11 @@
-//! [check_module] takes a format of every shape, and finds those that break the contract.
+//! The kit: a format of a few lines through the contract, blocks and requests that are wrong, and the files' steps.
+//! Then [check_module]: it takes a format of every shape, and finds those that break the contract.
+#![expect(clippy::unwrap_used, reason = "a helper of a test fails the test")]
+#![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
+
+mod blocks;
+mod levels;
+mod module;
 
 use std::io::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -236,7 +236,7 @@ checked against the code on 3 Dec 2026.
     A track is a table, samples, CAN frames or levels, with exact numbers. `Formats::read` takes untrusted bytes.
     An author writes `Format` and `Writer`; the kit checks each request and block before they see it.
   - Where: `eventfull_export_api/src/`, its limits in `limits.rs`; the kit in `eventfull_export_module/src/`.
-  - Tested: `eventfull_export_api/tests/it/`, `eventfull_export_module/tests/it/`; `check_module` of the testkit, which
+  - Tested: `eventfull_export_api/tests/it/`, `eventfull_export_testkit/tests/it/`; `check_module` of the testkit, which
     every format passes: all kinds and bounds, wrong blocks, a stop at each step.
   - Open: the kit as a program, and the host that starts it.
 - 📋 **CORE-231 export-can**

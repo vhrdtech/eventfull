@@ -21,9 +21,5 @@ shrink_wrap = { workspace = true, features = ["std"] }
 wire_weaver = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
-[dev-dependencies]
-eventfull_export_testkit = { workspace = true }
-futures-lite = { workspace = true }
-
 [lints]
 workspace = true

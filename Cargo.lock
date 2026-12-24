@@ -1767,10 +1767,8 @@ name = "eventfull_export_module"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
- "eventfull_export_testkit",
  "eventfull_module_api",
  "eventfull_time",
- "futures-lite",
  "shrink_wrap",
  "wire_weaver",
  "ww_version",
@@ -1822,6 +1820,7 @@ dependencies = [
  "eventfull_export_host",
  "eventfull_export_module",
  "futures-lite",
+ "shrink_wrap",
  "wire_weaver",
 ]
 
