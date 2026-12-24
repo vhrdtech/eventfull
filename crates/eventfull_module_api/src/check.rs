@@ -156,9 +156,42 @@ fn once<'a>(part: Part, mut before: impl Iterator<Item = Result<&'a str, ShapeEr
     }
 }
 
-/// Whether a character could make a text in a dialog read as something it is not: controls, line and paragraph
-/// separators, marks and overrides of direction, and characters without a width.
+/// Whether a character could make a text in a dialog read as something it is not.
+///
+/// These are controls, line and paragraph separators, marks and overrides of direction, characters without a width or that
+/// draw nothing, tags and variation selectors. Every text of a module that a person sees goes through this one list.
+///
+/// Letters that look like others are not among them: a label may be in any script. So a dialog shows the module's id beside
+/// its label. An id is ASCII, see [is_id].
 pub fn misleads(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                // letters of Hangul and vowels of Khmer that draw nothing
+                | '\u{115f}'..='\u{1160}'
+                | '\u{3164}'
+                | '\u{ffa0}'
+                | '\u{17b4}'..='\u{17b5}'
+                // variation selectors, the first ones of Mongolian
+                | '\u{180b}'..='\u{180f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                // the braille pattern without a dot
+                | '\u{2800}'
+                | '\u{feff}'
+                // annotations between lines, and the place of an object that is not there
+                | '\u{fff0}'..='\u{fffc}'
+                // controls of Egyptian writing, shorthand and music
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d159}'
+                | '\u{1d173}'..='\u{1d17a}'
+                // tags, more variation selectors, and what is kept free for their like
+                | '\u{e0000}'..='\u{e0fff}'
+        )
 }
