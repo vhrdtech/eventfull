@@ -20,6 +20,8 @@ const RETRY_MAX: Duration = Duration::from_secs(1);
 const TRY_AGAIN: Duration = Duration::from_millis(5);
 /// How long one folder is emptied. A program that still writes in it could go on for ever.
 const EMPTY_MAX: Duration = Duration::from_secs(60);
+/// How many entries of the work folder may be unreadable before the rest is left: a broken disk could give errors for ever.
+const UNREAD_MAX: usize = 16;
 
 /// Removes the private folders in `work` ([Starter::work](crate::Starter::work)) whose app ended without a word, and
 /// gives how many are gone. An app calls it once at its start, before its first module.
@@ -29,22 +31,40 @@ const EMPTY_MAX: Duration = Duration::from_secs(60);
 ///
 /// # Errors
 ///
-/// `work` can't be read, or a folder in it can't be removed. The others are removed all the same, and the first error
-/// is given.
+/// `work` can't be read, or a folder in it can't be read or removed. The others are removed all the same, and the first
+/// error is given. After many unreadable entries the rest is left.
 pub fn clear_work(work: &Path) -> io::Result<usize> {
-    let (mut cleared, mut failed) = (0, None);
-    for entry in fs::read_dir(work)? {
-        let entry = entry?;
-        if !entry.file_name().as_encoded_bytes().starts_with(PREFIX.as_bytes()) || !entry.file_type()?.is_dir() {
-            continue;
-        }
-        match clear(&entry.path()) {
-            Ok(true) => cleared += 1,
-            Ok(false) => {}
-            Err(error) => failed = failed.or(Some(error)),
+    clear_all(fs::read_dir(work)?)
+}
+
+/// Removes the private folders among `entries` that no app holds.
+fn clear_all(entries: impl Iterator<Item = io::Result<fs::DirEntry>>) -> io::Result<usize> {
+    let (mut cleared, mut unread, mut failed) = (0, 0, None);
+    for entry in entries {
+        let error = match entry.map(|entry| clear_entry(&entry)) {
+            Ok(Ok(true)) => {
+                cleared += 1;
+                continue;
+            }
+            Ok(Ok(false)) => continue,
+            Ok(Err(error)) => error,
+            Err(error) => {
+                unread += 1;
+                error
+            }
+        };
+        failed = failed.or(Some(error));
+        if unread >= UNREAD_MAX {
+            break;
         }
     }
     failed.map_or(Ok(cleared), Err)
+}
+
+/// Removes `entry` of a work folder if it is a private folder that no app holds. Whether it did.
+fn clear_entry(entry: &fs::DirEntry) -> io::Result<bool> {
+    let ours = entry.file_name().as_encoded_bytes().starts_with(PREFIX.as_bytes()) && entry.file_type()?.is_dir();
+    if ours { clear(&entry.path()) } else { Ok(false) }
 }
 
 /// Removes the private folder at `path` if no app holds it. Whether it did.
@@ -129,9 +149,19 @@ fn hold(path: &Path, lock: File) -> io::Result<Option<File>> {
 
 /// Removes the private folder at `path`, held through `lock`. The lock file goes last: whatever stops the removal, the
 /// next [clear_work] finds it.
-fn remove(path: &Path, lock: File) -> io::Result<()> {
+fn remove(path: &Path, mut lock: File) -> io::Result<()> {
     let start = Instant::now();
-    while let Err(error) = empty(path, start + EMPTY_MAX) {
+    loop {
+        let error = match empty(path, start + EMPTY_MAX) {
+            Ok(()) => match remove_emptied(path, lock)? {
+                Removal::Done => return Ok(()),
+                Removal::Refused { error, lock: again } => {
+                    lock = again;
+                    error
+                }
+            },
+            Err(error) => error,
+        };
         if error.kind() == io::ErrorKind::NotFound && !path.exists() {
             return Ok(());
         }
@@ -140,11 +170,32 @@ fn remove(path: &Path, lock: File) -> io::Result<()> {
         }
         thread::sleep(TRY_AGAIN);
     }
+}
+
+/// How the removal of an emptied private folder came out.
+#[derive(Debug)]
+enum Removal {
+    /// The folder is gone, or another [clear_work] took it.
+    Done,
+    /// The folder stays, held again through the new `lock`.
+    Refused { error: io::Error, lock: File },
+}
+
+/// Removes the emptied private folder at `path` with its lock file, held through `lock`.
+fn remove_emptied(path: &Path, lock: File) -> io::Result<Removal> {
     fs::remove_file(path.join(LOCK))?;
     let removed = fs::remove_dir(path);
     drop(lock);
     // where a file goes only once it is closed, the folder was not empty before
-    removed.or_else(|_| fs::remove_dir(path))
+    let Err(error) = removed.or_else(|_| fs::remove_dir(path)) else {
+        return Ok(Removal::Done);
+    };
+    // a program that lives on put something in it meanwhile. Without a lock file no clear_work would take it for ours.
+    let again = match make_lock(path)? {
+        Some(lock) => hold(path, lock)?,
+        None => None,
+    };
+    Ok(again.map_or(Removal::Done, |lock| Removal::Refused { error, lock }))
 }
 
 /// Removes everything but the lock file from the folder at `path`. The standard library's removal keeps a list of the
@@ -361,6 +412,37 @@ mod tests {
         assert!(!left.exists());
         assert!(held.path().join(LOCK).exists());
         assert_eq!(clear_work(work.path()).expect("cleared"), 0);
+    }
+
+    #[test]
+    fn an_unreadable_entry_does_not_keep_the_others() {
+        let work = work();
+        let left = leftover(work.path());
+        let unreadable = || Err(io::Error::other("a broken entry"));
+        let entries = fs::read_dir(work.path()).expect("the work folder");
+        let error = clear_all([unreadable()].into_iter().chain(entries)).expect_err("the first error");
+        assert_eq!(error.to_string(), "a broken entry");
+        assert!(!left.exists());
+        // and errors without end do not keep it for ever
+        clear_all(std::iter::repeat_with(unreadable)).expect_err("it gives up");
+    }
+
+    #[test]
+    fn a_file_added_during_the_removal_leaves_a_folder_that_is_cleared_later() {
+        let work = work();
+        let path = make_empty(work.path()).expect("a folder");
+        let lock = make_lock(&path).expect("a lock file").expect("nobody clears");
+        let lock = hold(&path, lock).expect("no error").expect("nobody clears");
+        // as if a program added it after the folder was emptied
+        fs::write(path.join("late"), "added").expect("a file in it");
+        let Removal::Refused { lock, .. } = remove_emptied(&path, lock).expect("no error") else {
+            panic!("the folder is not empty")
+        };
+        assert!(path.join(LOCK).exists());
+        assert_eq!(clear_work(work.path()).expect("cleared"), 0, "it is still held");
+        drop(lock);
+        assert_eq!(clear_work(work.path()).expect("cleared"), 1);
+        assert!(!path.exists());
     }
 
     #[test]

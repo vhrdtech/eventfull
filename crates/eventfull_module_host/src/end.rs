@@ -30,6 +30,9 @@ const SAID_WAIT: Duration = Duration::from_millis(500);
 /// How long an exit may take to show after the module closed its output.
 const LEAVE_MAX: Duration = Duration::from_secs(1);
 
+/// How long the answer to a call may take to be read after the module's exit was seen: it is in the pipe already.
+const ANSWER_MAX: Duration = Duration::from_secs(1);
+
 /// How long a killed module may take to be gone, its folders included. The system may hold a process that waits for a
 /// broken disk for any time.
 const GONE_MAX: Duration = Duration::from_secs(5);
@@ -44,6 +47,9 @@ const LOOK_AGAIN: Duration = Duration::from_millis(5);
 
 /// A started module. Dropped without [end](Self::end), it is killed with the programs it started, as [end](Self::end)
 /// tells. The drop does not wait: the folders of the module go a moment later.
+///
+/// The tokio runtime it was started on reads its pipes, so the module is killed when that runtime ends, whichever of the
+/// two is dropped first.
 pub struct Running {
     /// The program's name.
     name: String,
@@ -94,6 +100,7 @@ impl Running {
             }
         };
         let link = Link::new(input);
+        kill_with_runtime(&process, stage.clone());
         let running = Self {
             name,
             process,
@@ -108,31 +115,64 @@ impl Running {
 
     /// Waits for `call`, named `name` in messages, at most `limit`.
     ///
-    /// Dropped before it is done, it leaves the module running, and the module may still work on the call.
+    /// Dropped before it is done, it leaves the module running, and the module may still work on the call. A good answer
+    /// is given also when the module ended right after it.
+    ///
+    /// An error of the client may be its last: it lets go of the link after a message it can't read, or when the module
+    /// closed its side. Then the module is killed, this still gives the client's error, and the next call gives
+    /// [EndReason::LinkLost].
     ///
     /// # Errors
     ///
     /// The module took longer or ended meanwhile. Then it is killed, and this gives how. Nothing can be called after:
     /// every later call gives the same end.
-    pub async fn call<T>(&mut self, name: &'static str, limit: Duration, call: impl Future<Output = T>) -> Result<T, Box<Ended>> {
+    pub async fn call<T, E>(
+        &mut self,
+        name: &'static str,
+        limit: Duration,
+        call: impl Future<Output = Result<T, E>>,
+    ) -> Result<Result<T, E>, Box<Ended>> {
+        let answer = self.wait(name, limit, call).await?;
+        if answer.is_err() && (self.link.was_asked() || self.link.has_left()) {
+            self.over = Some(EndReason::LinkLost);
+            self.process.0.kill();
+        }
+        Ok(answer)
+    }
+
+    /// [Self::call], but a client that let go of the link does not end the module.
+    pub(crate) async fn wait<T, E>(
+        &mut self,
+        name: &'static str,
+        limit: Duration,
+        call: impl Future<Output = Result<T, E>>,
+    ) -> Result<Result<T, E>, Box<Ended>> {
         if let Some(reason) = self.over.clone() {
             return Err(Box::new(self.finish(reason).await));
         }
         let raced = {
             let mut call = pin!(timeout(limit, call));
             let mut exit = pin!(exited(&mut self.stage));
-            poll_fn(|cx| {
+            let first = poll_fn(|cx| {
                 if let Poll::Ready(answer) = call.as_mut().poll(cx) {
                     return Poll::Ready(answer.map_or(Raced::OutOfTime, Raced::Answer));
                 }
                 exit.as_mut().poll(cx).map(|()| Raced::Exited)
             })
-            .await
+            .await;
+            match first {
+                // it may have answered before it ended, and the client did not come to read that yet
+                Raced::Exited => match timeout(ANSWER_MAX, call).await {
+                    Ok(Ok(answer)) => Raced::Answer(answer),
+                    Ok(Err(_)) | Err(_) => Raced::Exited,
+                },
+                first => first,
+            }
         };
         let reason = match raced {
             Raced::Answer(answer) => {
-                // the client may see the closed link before the system tells the exit: then the answer is only its error
-                let broken = self.link.has_left() && !self.link.was_asked();
+                // the client may see the closed link before the system tells the exit: then its error says only that
+                let broken = answer.is_err() && self.has_left();
                 if !broken || timeout(LEAVE_MAX, exited(&mut self.stage)).await.is_err() {
                     return Ok(answer);
                 }
@@ -150,10 +190,14 @@ impl Running {
     ///
     /// Drop the client first: the input is closed here even when it is kept, and its calls fail from then on.
     ///
-    /// On Unix this reaches the module's process group. A program that left the group with `setsid` or `setpgid` may
-    /// live on, in the module's confinement: [OpenPart::Detached](crate::OpenPart::Detached). On Windows the job holds
-    /// every program the module started, but for one started in the moment before the module itself is put into the
-    /// job: that one may live on, without the limit of memory.
+    /// A module that ended before this was called gives [EndReason::ByItself], unless its client was dropped before that:
+    /// the closed input asked it to end.
+    ///
+    /// On Unix this reaches the module itself and its process group. A program that left the group with `setsid` or
+    /// `setpgid`, or that a module started after it left the group itself, may live on, in the module's confinement:
+    /// [OpenPart::Detached](crate::OpenPart::Detached). On Windows the job holds every program the module started, but for
+    /// one started in the moment before the module itself is put into the job: that one may live on, without the limit of
+    /// memory.
     ///
     /// It takes the contract's time and at most a few seconds more. A process the system can't end by then, or a folder
     /// it can't remove, stays, and [Ended::status] may be `None`.
@@ -161,18 +205,32 @@ impl Running {
         if let Some(reason) = self.over.clone() {
             return self.finish(reason).await;
         }
-        let runs = matches!(*self.stage.borrow(), Stage::Runs);
-        let reason = if runs || self.link.was_asked() {
+        let reason = if self.ended_unasked().await {
+            EndReason::ByItself
+        } else {
             self.link.close();
             if timeout(self.exit_max, exited(&mut self.stage)).await.is_ok() {
                 EndReason::Asked
             } else {
                 EndReason::Killed
             }
-        } else {
-            EndReason::ByItself
         };
         self.finish(reason).await
+    }
+
+    /// Whether the module closed its side of the link while nobody asked it to end.
+    fn has_left(&self) -> bool {
+        self.link.has_left() && !self.link.was_asked()
+    }
+
+    /// Whether the module ended while nobody asked it to. The watching thread may not have told yet, so the system and
+    /// the link are asked too.
+    async fn ended_unasked(&mut self) -> bool {
+        if self.link.was_asked() {
+            return false;
+        }
+        let ended = !matches!(*self.stage.borrow(), Stage::Runs) || lock(&self.process.0.group).has_ended();
+        ended || (self.has_left() && timeout(LEAVE_MAX, exited(&mut self.stage)).await.is_ok())
     }
 
     /// What the module wrote to standard error so far, at most the last [SAID_MAX] bytes, without control characters
@@ -190,6 +248,19 @@ impl Running {
         self.said.drain().await;
         Ended { reason, status, said: self.said.text() }
     }
+}
+
+/// Kills `process` once the runtime of the caller ends, if the module still runs then.
+///
+/// Tokio reads the pipes of a process on Windows with calls that wait in its threads, and a dropped runtime waits for
+/// those threads without a limit. Only the end of the module ends such a call. A runtime drops its tasks before it waits.
+fn kill_with_runtime(process: &Handle, mut stage: watch::Receiver<Stage>) {
+    let process = Handle(Arc::clone(&process.0));
+    // nobody waits for it: it ends with the module or with the runtime
+    drop(tokio::spawn(async move {
+        exited(&mut stage).await;
+        drop(process);
+    }));
 }
 
 /// Waits until the module's process ended, by itself or killed.
@@ -259,14 +330,26 @@ impl Group {
         Ok((child, Self { leader }))
     }
 
-    /// Kills every process of the group.
+    /// Kills every process of the group, and the first one wherever it is: it may have moved to another group itself.
     fn kill(&mut self) {
+        use rustix::process::{Signal, kill_process, kill_process_group};
+
         if let Some(leader) = self.leader {
-            match rustix::process::kill_process_group(leader, rustix::process::Signal::KILL) {
-                // an error says that there is nothing left to kill
-                Ok(()) | Err(_) => {}
+            for killed in [kill_process_group(leader, Signal::KILL), kill_process(leader, Signal::KILL)] {
+                match killed {
+                    // an error says that there is nothing left to kill
+                    Ok(()) | Err(_) => {}
+                }
             }
         }
+    }
+
+    /// Whether the first process ended, as far as the system tells at once.
+    fn has_ended(&self) -> bool {
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        self.leader.is_none_or(|leader| matches!(waitid(WaitId::Pid(leader), options), Ok(Some(_))))
     }
 
     /// Waits for the end of `child`, kills what it leaves in its group, and only then lets the system reuse its id.
@@ -321,6 +404,11 @@ impl Group {
     /// Closes the job, which ends every process in it.
     fn kill(&mut self) {
         drop(self.job.take());
+    }
+
+    /// Whether the job is closed. A process that ended a moment ago is only seen by the watching thread and the link.
+    fn has_ended(&self) -> bool {
+        self.job.is_none()
     }
 
     /// Waits for the end of `child` and ends what it left in its job.
@@ -516,6 +604,9 @@ pub enum EndReason {
     },
     /// It ended while the host still needed it: a crash, or a limit of the system.
     ByItself,
+    /// The link broke while the module ran: it closed its side, sent what is no message or said that it leaves, or the
+    /// client was dropped before the call. The error of the call before tells more.
+    LinkLost,
     /// It answered with another shape than the person allowed.
     OtherShape,
 }
@@ -532,6 +623,7 @@ impl fmt::Display for Ended {
                 Some(status) => write!(f, "the module ended by itself: {status}"),
                 None => f.write_str("the module ended by itself"),
             },
+            EndReason::LinkLost => f.write_str("the link to the module broke, and it was ended"),
             EndReason::OtherShape => f.write_str("the module says something else about itself than its shape file, and was ended"),
         }
     }
@@ -592,5 +684,158 @@ mod tests {
     fn replaced_bytes_do_not_make_the_text_longer() {
         let text = text_of(&[&vec![0; SAID_MAX]]);
         assert!(text.len() <= SAID_MAX && text.chars().all(|c| c == char::REPLACEMENT_CHARACTER));
+    }
+
+    /// Longer than any test waits when all is well: only a hang reaches it.
+    #[cfg(unix)]
+    const HANG_MAX: Duration = Duration::from_secs(20);
+    /// Set for this test program when it plays a module that leaves its group.
+    #[cfg(unix)]
+    const LEAVES_GROUP: &str = "EVENTFULL_TEST_LEAVES_GROUP";
+
+    /// `command` started as a module, but without a relay: nothing keeps it from starting programs or changing its group.
+    #[cfg(unix)]
+    fn unconfined(mut command: Command, work: &std::path::Path) -> (Launched, Watched) {
+        use std::process::Stdio;
+
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let folders = PrivateFolder::make(work).expect("a folder");
+        launch(command, "plain".into(), None, folders).expect("it starts")
+    }
+
+    /// `sh` with `script`.
+    #[cfg(unix)]
+    fn sh(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    /// The lines of `errors`. They end once no process has it open any more, also where nobody clears up a dead one.
+    #[cfg(unix)]
+    fn lines(errors: ChildStderr) -> std::sync::mpsc::Receiver<String> {
+        use std::io::BufRead;
+
+        let (line, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for read in io::BufReader::new(errors).lines() {
+                if line.send(read.expect("a line")).is_err() {
+                    return;
+                }
+            }
+        });
+        lines
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_kill_reaches_the_child_of_a_module() {
+        use std::sync::mpsc::RecvTimeoutError::Disconnected;
+
+        let work = tempfile::tempdir().expect("a work folder");
+        // the shell waits for its child, so both hold standard error open
+        let (launched, watched) = unconfined(sh("sleep 60 & echo started >&2; wait"), work.path());
+        let Launched { process, errors, input: _input, output: _output, .. } = launched;
+        let watching = std::thread::spawn(|| watched.run());
+        let lines = lines(errors);
+        assert_eq!(lines.recv_timeout(HANG_MAX).as_deref(), Ok("started"));
+        drop(process);
+        assert_eq!(lines.recv_timeout(HANG_MAX), Err(Disconnected), "both are gone");
+        watching.join().expect("it was waited for");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_left_by_a_module_that_ended_is_killed() {
+        use std::sync::mpsc::RecvTimeoutError::Disconnected;
+
+        let work = tempfile::tempdir().expect("a work folder");
+        let (launched, watched) = unconfined(sh("sleep 60 & echo started >&2"), work.path());
+        // held to the end, so only the watching thread kills
+        let Launched { process: _process, errors, input: _input, output: _output, .. } = launched;
+        let watching = std::thread::spawn(|| watched.run());
+        let lines = lines(errors);
+        assert_eq!(lines.recv_timeout(HANG_MAX).as_deref(), Ok("started"));
+        assert_eq!(lines.recv_timeout(HANG_MAX), Err(Disconnected), "the child is gone");
+        watching.join().expect("it was waited for");
+    }
+
+    /// The test starts itself again as the module, which moves to the group of its parent.
+    #[cfg(unix)]
+    #[test]
+    fn a_module_that_left_its_own_group_is_killed() {
+        use std::io::Write;
+        use std::sync::mpsc::RecvTimeoutError::Disconnected;
+
+        use rustix::process::{getpgid, getppid, setpgid};
+
+        if std::env::var_os(LEAVES_GROUP).is_some() {
+            let group = getpgid(getppid()).expect("the group of the parent");
+            setpgid(None, Some(group)).expect("another group");
+            io::stderr().write_all(b"left\n").expect("standard error");
+            std::thread::sleep(HANG_MAX * 3);
+            return;
+        }
+        let mut command = Command::new(std::env::current_exe().expect("this program"));
+        command
+            .args(["--exact", "end::tests::a_module_that_left_its_own_group_is_killed", "--nocapture"])
+            .env(LEAVES_GROUP, "1");
+        let work = tempfile::tempdir().expect("a work folder");
+        let (launched, watched) = unconfined(command, work.path());
+        let Launched { process, errors, input: _input, output: _output, .. } = launched;
+        let watching = std::thread::spawn(|| watched.run());
+        let lines = lines(errors);
+        assert_eq!(lines.recv_timeout(HANG_MAX).as_deref(), Ok("left"));
+        drop(process);
+        assert_eq!(lines.recv_timeout(HANG_MAX), Err(Disconnected), "it is gone");
+        watching.join().expect("it was waited for");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_the_watching_thread_did_not_tell_yet_is_no_answer_to_the_end() {
+        let work = tempfile::tempdir().expect("a work folder");
+        let (launched, watched) = unconfined(sh("exit 3"), work.path());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let ended = runtime.block_on(async {
+            // the client's ends are held: neither side closes the link
+            let (running, _output, _input) = Running::of(launched, HANG_MAX).await.expect("its pipes");
+            let start = std::time::Instant::now();
+            while !lock(&running.process.0.group).has_ended() {
+                assert!(start.elapsed() < HANG_MAX, "it ends");
+                std::thread::sleep(LOOK_AGAIN);
+            }
+            let mut end = pin!(running.end());
+            // the end is asked for while nobody has waited for the process
+            let asked = poll_fn(|cx| Poll::Ready(end.as_mut().poll(cx).is_pending())).await;
+            assert!(asked, "it waits until the folders are gone");
+            let watching = std::thread::spawn(|| watched.run());
+            let ended = end.await;
+            watching.join().expect("it was waited for");
+            ended
+        });
+        assert_eq!(ended.reason, EndReason::ByItself);
+        assert_eq!(ended.status.and_then(|status| status.code()), Some(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_module_that_closes_its_output_and_stays_is_ended() {
+        let work = tempfile::tempdir().expect("a work folder");
+        let (launched, watched) = unconfined(sh("exec >&-; sleep 60"), work.path());
+        let watching = std::thread::spawn(|| watched.run());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let ended = runtime.block_on(async {
+            let (mut running, mut output, _input) = Running::of(launched, HANG_MAX).await.expect("its pipes");
+            // what the client does all the time
+            let read = timeout(HANG_MAX, output.read(&mut [0])).await.expect("it closes its output");
+            assert_eq!(read.expect("no error"), 0);
+            let answer = running.call("ping", HANG_MAX, async { Err::<(), _>("no link") }).await;
+            assert_eq!(answer.expect("the client's error comes first"), Err("no link"));
+            let again = running.call("ping", HANG_MAX, async { Err::<(), _>("no link") }).await;
+            again.expect_err("it was ended")
+        });
+        assert_eq!(ended.reason, EndReason::LinkLost);
+        watching.join().expect("it was waited for");
     }
 }

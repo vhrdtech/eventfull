@@ -1,5 +1,6 @@
 //! Time limits and the end of a module (MOD-4).
 
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -132,7 +133,7 @@ async fn a_call_out_of_time_ends_the_module_and_names_the_call() {
         assert_eq!(ended.to_string(), "the module did not answer act within 200 ms and was ended");
         assert_eq!(bench.left(), Vec::<PathBuf>::new(), "{order}");
         // nothing can be called any more, and the end stays the same
-        let again = running.call("ping", HANG_MAX, async {}).await.expect_err("it is gone");
+        let again = running.call("ping", HANG_MAX, async { Ok::<_, Infallible>(()) }).await.expect_err("it is gone");
         assert_eq!(again.reason, reason);
         assert_eq!(end(running).await.reason, reason);
     }
@@ -147,6 +148,52 @@ async fn an_exit_during_a_call_ends_the_wait() {
     let ended = exit.await.expect_err("it ended");
     assert_eq!(ended.reason, EndReason::ByItself);
     assert_eq!(ended.status.and_then(|status| status.code()), Some(3));
+}
+
+/// A module may answer its last call and end at once, as after the safe stop of a contract.
+#[tokio::test]
+async fn a_good_answer_is_kept_when_the_module_ends_right_after_it() {
+    let bench = Bench::new(HOSTILE, None, &shape());
+    let Started { client, mut running, .. } = bench.start().await.expect("it starts");
+    assert!(act(&client, "pid").await);
+    let module = id_after(&running, "module").await;
+    let answer = running.call("stop", HANG_MAX, async {
+        let exit = Trialled::act(&client, &CallContext::local(), "exit".into()).await;
+        assert!(exit.is_err(), "{exit:?}");
+        until("the module is gone", || !is_there(module)).await;
+        Ok::<_, Infallible>(7)
+    });
+    assert_eq!(answer.await.expect("it answered first"), Ok(7));
+    // and the end is told by what comes after
+    let ended = running.call("ping", HANG_MAX, Trialled::ping(&client, &CallContext::local(), 1)).await;
+    assert_eq!(ended.expect_err("it is gone").reason, EndReason::ByItself);
+}
+
+/// The client lets go of the link by itself after a message it can't read. Dropped here, it does the same.
+#[tokio::test]
+async fn a_client_that_let_go_of_the_link_ends_the_module() {
+    let bench = Bench::new(HOSTILE, None, &shape());
+    let Started { client, mut running, .. } = bench.start().await.expect("it starts");
+    assert!(act(&client, "ignore-close").await);
+    drop(client);
+    // the client's own task lets go a moment after the drop
+    let mut told = false;
+    let ended = tokio::time::timeout(HANG_MAX, async {
+        loop {
+            match running.call("ping", HANG_MAX, async { Err::<(), _>("no link") }).await {
+                Ok(answer) => {
+                    assert_eq!(answer, Err("no link"));
+                    told = true;
+                }
+                Err(ended) => break ended,
+            }
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+    });
+    assert_eq!(ended.await.expect("the calls do not fail for ever").reason, EndReason::LinkLost);
+    assert!(told, "the client's error came first");
+    assert_eq!(end(running).await.reason, EndReason::LinkLost);
+    assert_eq!(bench.left(), Vec::<PathBuf>::new());
 }
 
 #[tokio::test]
@@ -254,8 +301,36 @@ fn a_drop_outside_a_runtime_kills_too() {
         let module = id_after(&running, "module").await;
         (running, module)
     });
-    drop(runtime);
     drop(running);
+    wait_until_gone(&bench, module);
+    drop(runtime);
+}
+
+/// On Windows the runtime waits for the reads of the pipes, which end only with the module.
+#[test]
+fn a_dropped_runtime_kills_its_modules() {
+    let bench = Bench::new(HOSTILE, None, &shape());
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+    let (running, module) = runtime.block_on(async {
+        let Started { client, running, .. } = bench.start().await.expect("it starts");
+        assert!(act(&client, "ignore-close").await);
+        assert!(act(&client, "pid").await);
+        let module = id_after(&running, "module").await;
+        (running, module)
+    });
+    let (dropped, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(runtime);
+        dropped.send(()).expect("the test waits");
+    });
+    seen.recv_timeout(HANG_MAX).expect("the runtime does not wait for ever");
+    // `running` is still held: only the end of the runtime killed the module
+    wait_until_gone(&bench, module);
+    drop(running);
+}
+
+/// Waits without a runtime until `module` and its folders are gone.
+fn wait_until_gone(bench: &Bench, module: u32) {
     let start = std::time::Instant::now();
     while is_there(module) || !bench.left().is_empty() {
         assert!(start.elapsed() < HANG_MAX, "the module is gone");
