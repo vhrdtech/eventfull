@@ -84,7 +84,7 @@ pub(super) fn type_ref(krate: &str, path: &str) -> TypeRefOwned {
         path,
         wire: None,
     };
-    let mut buf = [0; 256];
+    let mut buf = [0; 4096];
     let bytes = ty.to_ww_bytes(&mut buf).expect("it encodes");
     TypeRefOwned::from_ww_bytes_owned(bytes).expect("it reads")
 }
@@ -104,23 +104,27 @@ fn in_unit(ty: TypeRefOwned) -> DescribeOwned {
     })
 }
 
-/// Definitions with a text that reads from right to left, and which text it is.
-fn misleading() -> Vec<(DescribeOwned, &'static str)> {
-    let bad = "a\u{202e}b";
-    let dimension = |name: &str, value: &str| DimensionOwned { name: name.into(), value: value.into() };
-    let relation = RelationDefOwned {
-        name: bad.into(),
+/// A relation called `name`.
+fn relation(name: &str) -> RelationDefOwned {
+    RelationDefOwned {
+        name: name.into(),
         target: None,
         values: RelationValues::Stored,
         monotone: false,
         index: RelationIndex::None,
-    };
+    }
+}
+
+/// Definitions with a text that reads from right to left, and which text it is.
+fn misleading() -> Vec<(DescribeOwned, &'static str)> {
+    let bad = "a\u{202e}b";
+    let dimension = |name: &str, value: &str| DimensionOwned { name: name.into(), value: value.into() };
     vec![
         (labelled(bad), "the label of a clock"),
         (changed(|def| def.label = bad.into()), "the label of the track"),
         (changed(|def| def.dimensions = vec![dimension(bad, "cam")]), "the name of a dimension"),
         (changed(|def| def.dimensions = vec![dimension("input", bad)]), "the value of a dimension"),
-        (changed(|def| def.relations = vec![relation]), "the name of a relation"),
+        (changed(|def| def.relations = vec![relation(bad)]), "the name of a relation"),
         (typed(type_ref("units", bad)), "the type of the items"),
         (typed(type_ref(bad, "Volt")), "the type of the items"),
         (in_unit(type_ref("units", bad)), "the unit"),
@@ -140,6 +144,62 @@ fn a_text_of_an_output_that_misleads_is_refused() {
         assert_eq!(why, format!("{text} has a character that misleads: U+202E"), "the text is named");
         let number = matches!(definition, DescribeOwned::Track(_)).then(|| track(EVENTS));
         assert_eq!(fault.track, number, "{text}: the track is named");
+    }
+}
+
+/// Definitions with each text `more` bytes over the most it may have, which text it is, and that most.
+fn at_the_limit(more: usize) -> Vec<(DescribeOwned, &'static str, usize)> {
+    // two bytes each: the limit counts bytes, not characters
+    let text = |at_most: usize| format!("{}{}", "ж".repeat(at_most / 2), "a".repeat(more));
+    let dimension = |name: &str, value: &str| DimensionOwned { name: name.into(), value: value.into() };
+    let api = |krate: &str| ItemsOwned::WireWeaver {
+        api: type_ref(krate, "").krate,
+        bundle: vec![1, 2],
+        path: vec![],
+        keys: vec![],
+        item: None,
+        wire: None,
+    };
+    vec![
+        (labelled(&text(1024)), "the label of a clock", 1024),
+        (changed(|def| def.label = text(1024)), "the label of the track", 1024),
+        (changed(|def| def.dimensions = vec![dimension(&text(256), "cam")]), "the name of a dimension", 256),
+        (
+            changed(|def| def.dimensions = vec![dimension("input", &text(1024))]),
+            "the value of a dimension",
+            1024,
+        ),
+        (changed(|def| def.relations = vec![relation(&text(64))]), "the name of a relation", 64),
+        (typed(type_ref("units", &text(1024))), "the type of the items", 1024),
+        (typed(type_ref(&text(256), "Volt")), "the type of the items", 256),
+        (changed(|def| def.items = api(&text(256))), "the API of the items", 256),
+        (in_unit(type_ref("units", &text(1024))), "the unit", 1024),
+    ]
+}
+
+#[test]
+fn a_text_of_an_output_has_a_most_that_it_may_have() {
+    let with_clock = |definition: &DescribeOwned, mut r: Receiver| -> Receiver {
+        if matches!(definition, DescribeOwned::Track(_)) {
+            r.take(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
+        }
+        r
+    };
+    for (definition, text, at_most) in at_the_limit(0) {
+        let mut r = with_clock(&definition, output(Limits::DEFAULT));
+        assert!(r.take(define(record(&definition))).expect(text).is_some(), "{text} of {at_most} bytes is taken");
+    }
+    for (definition, text, at_most) in at_the_limit(1) {
+        let fault = refused(&mut with_clock(&definition, output(Limits::DEFAULT)), define(record(&definition)));
+        assert!(matches!(fault.why, Wrong::Content(_)), "{text}: {fault}");
+        let why = fault.source().expect("a cause").to_string();
+        let len = at_most + 1;
+        assert_eq!(why, format!("{text} has {len} bytes, at most {at_most} are taken"), "the text is named");
+    }
+    let label = "a".repeat(5000);
+    let mut r = defined(Limits::DEFAULT, &[]);
+    for definition in [labelled(&label), changed(|def| def.label = label.clone())] {
+        assert!(r.take(define(record(&definition))).expect("a recording may hold any text").is_some(), "it is taken");
     }
 }
 

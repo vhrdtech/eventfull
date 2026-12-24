@@ -7,45 +7,69 @@ use std::fmt;
 
 use eventfull_feed_api::{HowOwned, REASON_MAX};
 use eventfull_module_api::{misleads, one_line};
-use ww_tape::{DescribeOwned, FullVersionOwned, ItemsOwned, TrackDefOwned, TypeRefOwned};
+use ww_tape::{DescribeOwned, FullVersionOwned, ItemsOwned, RELATION_NAME_MAX, TrackDefOwned, TypeRefOwned};
 
-/// A text of a definition that could read as something it is not.
+/// The label of a clock or a track and the value of a dimension, in bytes: a few lines of a window, far over any name.
+const LABEL_MAX: usize = 1024;
+/// The name of a dimension, in bytes: a word or a few.
+const DIMENSION_NAME_MAX: usize = 256;
+/// The path of a type in its crate, in bytes: modules many deep, with long names.
+const PATH_MAX: usize = 1024;
+/// The name of a crate and the further parts of its version, in bytes each: a registry takes names of up to 64.
+const CRATE_MAX: usize = 256;
+
+/// A text of a definition that is not fit to be shown.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Misleading {
-    /// Which text.
-    text: &'static str,
-    /// The first character in it that misleads.
-    found: char,
+pub(crate) enum Unfit {
+    /// It could read as something it is not.
+    Misleads {
+        /// Which text.
+        text: &'static str,
+        /// The first character in it that misleads.
+        found: char,
+    },
+    /// It would fill what shows it, or take long to lay out.
+    TooLong {
+        /// Which text.
+        text: &'static str,
+        /// Its length in bytes.
+        len: usize,
+        /// The most it may have.
+        at_most: usize,
+    },
 }
 
-impl fmt::Display for Misleading {
+impl fmt::Display for Unfit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} has a character that misleads: U+{:04X}", self.text, u32::from(self.found))
+        match self {
+            Self::Misleads { text, found } => write!(f, "{text} has a character that misleads: U+{:04X}", u32::from(*found)),
+            Self::TooLong { text, len, at_most } => write!(f, "{text} has {len} bytes, at most {at_most} are taken"),
+        }
     }
 }
 
-impl Error for Misleading {}
+impl Error for Unfit {}
 
-/// Refuses `definition` for a text that misleads. It is not cleaned: its bytes are what it is known by.
+/// Refuses `definition` for a text that misleads or is too long. It is not cleaned: its bytes are what it is known by.
 ///
-/// The name of a foreign format and a media type are not looked at here: a tape takes them in plain ASCII only. The bytes
-/// of a bundle or a schema are not either: who decodes them checks the names in them.
-pub(crate) fn check(definition: &DescribeOwned) -> Result<(), Misleading> {
+/// The name of a foreign format and a media type are not looked at here: a tape takes them short and in plain ASCII only.
+/// The bytes of a bundle or a schema are not either: who decodes them checks the names in them.
+pub(crate) fn check(definition: &DescribeOwned) -> Result<(), Unfit> {
     match definition {
-        DescribeOwned::Clock(clock) => plain("the label of a clock", &clock.label),
+        DescribeOwned::Clock(clock) => plain("the label of a clock", &clock.label, LABEL_MAX),
         DescribeOwned::Track(def) => track(def),
         _ => Ok(()),
     }
 }
 
-fn track(def: &TrackDefOwned) -> Result<(), Misleading> {
-    plain("the label of the track", &def.label)?;
+fn track(def: &TrackDefOwned) -> Result<(), Unfit> {
+    plain("the label of the track", &def.label, LABEL_MAX)?;
     for d in &def.dimensions {
-        plain("the name of a dimension", &d.name)?;
-        plain("the value of a dimension", &d.value)?;
+        plain("the name of a dimension", &d.name, DIMENSION_NAME_MAX)?;
+        plain("the value of a dimension", &d.value, LABEL_MAX)?;
     }
     for r in &def.relations {
-        plain("the name of a relation", &r.name)?;
+        plain("the name of a relation", &r.name, RELATION_NAME_MAX)?;
     }
     match &def.items {
         ItemsOwned::WireWeaver { api, item, .. } => {
@@ -58,18 +82,22 @@ fn track(def: &TrackDefOwned) -> Result<(), Misleading> {
     }
 }
 
-fn type_ref(text: &'static str, ty: &TypeRefOwned) -> Result<(), Misleading> {
-    plain(text, &ty.path)?;
+fn type_ref(text: &'static str, ty: &TypeRefOwned) -> Result<(), Unfit> {
+    plain(text, &ty.path, PATH_MAX)?;
     version(text, &ty.krate)
 }
 
-fn version(text: &'static str, of: &FullVersionOwned) -> Result<(), Misleading> {
+fn version(text: &'static str, of: &FullVersionOwned) -> Result<(), Unfit> {
     let parts = [Some(&of.crate_id), of.version.pre.as_ref(), of.version.build.as_ref()];
-    parts.into_iter().flatten().try_for_each(|part| plain(text, part))
+    parts.into_iter().flatten().try_for_each(|part| plain(text, part, CRATE_MAX))
 }
 
-fn plain(text: &'static str, said: &str) -> Result<(), Misleading> {
-    said.chars().find(|c| misleads(*c)).map_or(Ok(()), |found| Err(Misleading { text, found }))
+/// Refuses `said`, which is `text`, over `at_most` bytes or with a character that misleads.
+fn plain(text: &'static str, said: &str, at_most: usize) -> Result<(), Unfit> {
+    if said.len() > at_most {
+        return Err(Unfit::TooLong { text, len: said.len(), at_most });
+    }
+    said.chars().find(|c| misleads(*c)).map_or(Ok(()), |found| Err(Unfit::Misleads { text, found }))
 }
 
 /// `how` with a reason fit to be shown.
