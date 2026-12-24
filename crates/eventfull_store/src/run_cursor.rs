@@ -327,20 +327,19 @@ impl RunCursor {
 
     /// Whether items lie open that a call with [OpenItems::Take] would give.
     pub fn has_open(&self) -> bool {
-        self.tracks.iter().any(|p| p.open.items().is_some_and(|i| i.end > p.next))
+        self.tracks.iter().any(|p| p.to_take().is_some())
     }
 
     /// Whether the items that lie open use up half of what [Pressure::RealTime] lets the reader be behind, on any track
     /// as of the last look: it is to take them now ([OpenItems::Take]), however long it meant to wait for their chunk.
-    /// Never under [Pressure::Everything].
+    /// Never under [Pressure::Everything], and never once a call with [OpenItems::Take] gave nothing. A call that gave
+    /// nothing wakes the task when it may have turned true.
     pub fn open_items_due(&self) -> bool {
         let Pressure::RealTime { behind_max } = self.pressure else {
             return false;
         };
         self.tracks.iter().any(|place| {
-            let Some(end) = place.open.items().map(|i| i.end).filter(|end| *end > place.next) else {
-                return false;
-            };
+            let Some(end) = place.to_take() else { return false };
             match behind_max {
                 Behind::Items(max) => end - place.next >= max.div_ceil(2),
                 Behind::Ticks(max) => {
@@ -794,6 +793,12 @@ impl Place {
             self.late = self.late.saturating_add(now.as_ref().map_or(0, |t| t.late_items()));
             self.writing = now;
         }
+    }
+
+    /// The end of the open items a call with [OpenItems::Take] would give; None while there are none, or while a chunk
+    /// before them is not listed yet.
+    fn to_take(&self) -> Option<u64> {
+        self.open.items().filter(|i| i.start <= self.next && self.next < i.end).map(|i| i.end)
     }
 
     /// The start of open item `item`; None when it is not open.

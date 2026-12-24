@@ -501,6 +501,25 @@ fn open_items_are_due_at_half_of_what_the_reader_may_be_behind() {
     assert!(!cursor.open_items_due(), "it may wait for ever");
 }
 
+#[test]
+fn a_reader_that_waits_is_woken_when_open_items_fall_due() {
+    let mut run = Run::of(&[HOST]);
+    let mut cursor = run.cursor(behind_items(4));
+    run.tracks[0].step(1);
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut cx = Context::from_waker(&waker);
+    assert!(cursor.poll_next(&mut cx, OpenItems::Leave).is_pending());
+    assert!(cursor.has_open() && !cursor.open_items_due());
+    woken.0.store(false, Ordering::Release);
+    run.tracks[0].step(1);
+    assert!(woken.0.load(Ordering::Acquire), "the item that makes them due wakes it");
+    assert!(cursor.poll_next(&mut cx, OpenItems::Leave).is_pending());
+    assert!(cursor.open_items_due());
+    assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 0..2, OPEN)]);
+    assert!(!cursor.has_open() && !cursor.open_items_due(), "nothing is left to take");
+}
+
 /// The three were left open on purpose; what came after them is what it is too slow for.
 #[test]
 fn items_left_open_are_given_before_a_skip() {
