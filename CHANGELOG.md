@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
