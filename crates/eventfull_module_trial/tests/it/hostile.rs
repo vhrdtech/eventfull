@@ -121,8 +121,7 @@ fn allowed(folder: &Path, grants: Grants) -> AllowedModule {
 }
 
 /// What Linux closes to a module that asks for no more than files of its own: all but file details, room on the disk and running on
-/// after the app. It takes the filter of system
-/// calls, which only these processors have, and Landlock 6.
+/// after the app. It takes the filter of system calls, which only these processors have, and Landlock 6.
 ///
 /// GitHub's runners have Linux 7.0 with Landlock 8, on x86_64 only. They can't prove Landlock's own rules on sockets with a
 /// name (version 9) and on UDP (version 10), which stand behind the filter, nor the filter on aarch64.
