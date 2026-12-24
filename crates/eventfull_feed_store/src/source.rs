@@ -50,6 +50,8 @@ pub enum SourceError {
     Store(StoreError),
     /// The run does not define the track, or the store made it for itself, as an origin map.
     NoTrack(StoreTrack),
+    /// The track holds states, each in force until the next. A feed does not carry them yet.
+    StateTrack(StoreTrack),
     /// The other side asks for an item past those there are.
     Ahead {
         /// The track.
@@ -74,6 +76,7 @@ impl fmt::Display for SourceError {
         match self {
             Self::Store(_) => f.write_str("the store does not read"),
             Self::NoTrack(t) => write!(f, "track {}: its run has no such track to send", t.number.get()),
+            Self::StateTrack(t) => write!(f, "track {}: a feed does not carry state tracks yet", t.number.get()),
             Self::Ahead { track, asked } => write!(f, "track {}: item {} is not there yet", track.number.get(), asked.get()),
             Self::Form(_) => f.write_str("a feed does not carry the track"),
             Self::Map(run) => write!(f, "run {run:?}: a clock map has no form in a feed"),
@@ -92,7 +95,7 @@ impl Error for SourceError {
             Self::Record(e) => Some(e),
             Self::Definition(e) => Some(e),
             Self::Cut(e) => Some(e),
-            Self::NoTrack(_) | Self::Ahead { .. } | Self::Map(_) => None,
+            Self::NoTrack(_) | Self::StateTrack(_) | Self::Ahead { .. } | Self::Map(_) => None,
         }
     }
 }

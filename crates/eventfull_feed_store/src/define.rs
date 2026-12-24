@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::describe::{Described, clock_to_tape, segment_to_tape, track_def_id};
 use shrink_wrap::prelude::*;
-use ww_tape::{ClockMapOwned, ClockNum, Definitions, Describe, DescribeOwned, Slot};
+use ww_tape::{ClockMapOwned, ClockNum, Definitions, Describe, DescribeOwned, Slot, TrackRepeat};
 
 use crate::source::{SourceError, StoreTrack};
 
@@ -69,6 +69,9 @@ impl Definer {
         let by_id: BTreeMap<TrackId, _> = described.tracks.values().map(|d| (track_def_id(d), d)).collect();
         for track in tracks {
             let mut def = (*by_id.get(&track.id).ok_or(SourceError::NoTrack(*track))?).clone();
+            if def.repeat != TrackRepeat::Stream {
+                return Err(SourceError::StateTrack(*track));
+            }
             def.number = track.number;
             // tracks of two runs may have one id
             def.owner = run.to_tape().0;
@@ -133,7 +136,7 @@ fn in_order(definitions: &Definitions, needed: Vec<Slot>) -> Result<Vec<Slot>, S
 mod tests {
     use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, Rate, Tick};
     use ww_tape::samples::Scalar;
-    use ww_tape::{ElementDesc, EventsDef, ItemNum, ItemsOwned, Magnitude, Segment, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat};
+    use ww_tape::{ElementDesc, EventsDef, ItemNum, ItemsOwned, Magnitude, Segment, TrackDefOwned, TrackKindOwned, TrackNum};
 
     use super::*;
 

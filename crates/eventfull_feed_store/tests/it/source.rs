@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use eventfull_feed::{Begin, FormError, News, Receiver, Sender, Source as _};
+use eventfull_feed::{Begin, News, Receiver, Sender, Source as _};
 use eventfull_feed_api::{GapCause, HowOwned, Input, Limits, Next};
 use eventfull_feed_store::{SourceError, StoreSource, StoreTrack};
 use eventfull_store::describe::track_def_id;
@@ -536,9 +536,12 @@ fn a_state_track_is_refused_by_its_number() {
         let def = TrackDefOwned { repeat, ..instants(number, &format!("state {number}")) };
         let _track = writer.add_events_track(&def).expect("a track");
         let mut source = StoreSource::new(Arc::clone(&store), vec![sent(&writer, 10 + number, &def)], Pressure::Everything);
-        let refused = source.begin(&Begin { go_on: vec![], limits: Limits::DEFAULT, delay_max: DELAY_MAX });
-        let named = matches!(refused, Err(SourceError::Form(FormError::Kind(track))) if track.get() == 10 + number);
-        assert!(named, "its items have no numbers to follow: {refused:?}");
+        let begin = Begin { go_on: vec![], limits: Limits::DEFAULT, delay_max: DELAY_MAX };
+        let refused = source.begin(&begin).expect_err("a state track");
+        assert!(matches!(refused, SourceError::StateTrack(t) if t.id == track_def_id(&def)), "by name: {refused:?}");
+        let said = format!("track {}: a feed does not carry state tracks yet", 10 + number);
+        assert_eq!(refused.to_string(), said, "with its number in the feed");
+        assert_eq!(store.readers(), vec![], "no cursor is left behind");
     }
 }
 
