@@ -1,12 +1,15 @@
 //! Definitions that a feed does not carry, or not then.
 
+use std::error::Error;
+
 use eventfull_feed::{News, Place, Receiver, Wrong};
 use eventfull_feed_api::{Bad, DefinePartOwned, FrameOwned, Limits, Part};
 use exact_units::{Count, Fixed};
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, Describe, DescribeError, DescribeOwned, FullVersion, ItemsOwned, Layout,
-    MapSegment, Ratio64, Slot, TrackDefOwned, TrackKindOwned, TrackRepeat, TypeRef, TypedItem, Version,
+    ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, Describe, DescribeError, DescribeOwned, DimensionOwned, FullVersion,
+    ItemsOwned, Layout, MapSegment, Ratio64, RelationDefOwned, RelationIndex, RelationValues, Slot, TrackDefOwned, TrackKindOwned,
+    TrackRepeat, TypeRef, TypeRefOwned, TypedItem, Version,
 };
 
 use super::{CLOCK_DEF, EVENTS_DEF, IQ_DEF, RUN, define, defined, end, events, receiver, refused};
@@ -62,6 +65,100 @@ fn parts(record: &[u8], size: usize) -> Vec<FrameOwned> {
         })
     };
     record.chunks(size).enumerate().map(part).collect()
+}
+
+/// The clock with `label`.
+fn labelled(label: &str) -> DescribeOwned {
+    let mut clock = clock(1, ClockOrigin::Boot);
+    if let DescribeOwned::Clock(def) = &mut clock {
+        def.label = label.into();
+    }
+    clock
+}
+
+/// The type `path` of the crate `krate`.
+fn type_ref(krate: &str, path: &str) -> TypeRefOwned {
+    let ty = TypeRef {
+        bundle: RefVec::Slice { slice: &[1, 2] },
+        krate: FullVersion::new(krate, Version::new(0, 1, 0)),
+        path,
+        wire: None,
+    };
+    let mut buf = [0; 256];
+    let bytes = ty.to_ww_bytes(&mut buf).expect("it encodes");
+    TypeRefOwned::from_ww_bytes_owned(bytes).expect("it reads")
+}
+
+/// The events track with items of `ty`.
+fn typed(ty: TypeRefOwned) -> DescribeOwned {
+    changed(|def| def.items = ItemsOwned::ShrinkWrap(ty))
+}
+
+/// The events track with items in the unit `ty`.
+fn in_unit(ty: TypeRefOwned) -> DescribeOwned {
+    changed(|def| {
+        let ItemsOwned::Numbers { unit, .. } = &mut def.items else {
+            panic!("numbers")
+        };
+        *unit = Some(ty);
+    })
+}
+
+/// Definitions with a text that reads from right to left, and which text it is.
+fn misleading() -> Vec<(DescribeOwned, &'static str)> {
+    let bad = "a\u{202e}b";
+    let dimension = |name: &str, value: &str| DimensionOwned { name: name.into(), value: value.into() };
+    let relation = RelationDefOwned {
+        name: bad.into(),
+        target: None,
+        values: RelationValues::Stored,
+        monotone: false,
+        index: RelationIndex::None,
+    };
+    vec![
+        (labelled(bad), "the label of a clock"),
+        (changed(|def| def.label = bad.into()), "the label of the track"),
+        (changed(|def| def.dimensions = vec![dimension(bad, "cam")]), "the name of a dimension"),
+        (changed(|def| def.dimensions = vec![dimension("input", bad)]), "the value of a dimension"),
+        (changed(|def| def.relations = vec![relation]), "the name of a relation"),
+        (typed(type_ref("units", bad)), "the type of the items"),
+        (typed(type_ref(bad, "Volt")), "the type of the items"),
+        (in_unit(type_ref("units", bad)), "the unit"),
+    ]
+}
+
+#[test]
+fn a_text_of_an_output_that_misleads_is_refused() {
+    for (definition, text) in misleading() {
+        let mut r = output(Limits::DEFAULT);
+        if matches!(definition, DescribeOwned::Track(_)) {
+            r.take(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
+        }
+        let fault = refused(&mut r, define(record(&definition)));
+        assert!(matches!(fault.why, Wrong::Content(_)), "{text}: {fault}");
+        let why = fault.source().expect("a cause").to_string();
+        assert_eq!(why, format!("{text} has a character that misleads: U+202E"), "the text is named");
+        let number = matches!(definition, DescribeOwned::Track(_)).then(|| track(EVENTS));
+        assert_eq!(fault.track, number, "{text}: the track is named");
+    }
+}
+
+#[test]
+fn a_text_of_an_output_in_any_script_is_taken() {
+    let mut r = output(Limits::DEFAULT);
+    r.take(define(record(&labelled("часы 時計")))).expect("a clock");
+    let ohms = changed(|def| def.label = "Widerstand (kΩ)".into());
+    r.take(define(record(&ohms))).expect("a track");
+}
+
+#[test]
+fn a_text_of_an_input_is_taken_as_it_is() {
+    let bad = "a\u{202e}b";
+    let mut r = defined(Limits::DEFAULT, &[]);
+    for definition in [labelled(bad), changed(|def| def.label = bad.into())] {
+        let news = r.take(define(record(&definition))).expect("a recording may hold any text");
+        assert_eq!(news, Some(News::Define(Box::new(definition))), "unchanged");
+    }
 }
 
 #[test]

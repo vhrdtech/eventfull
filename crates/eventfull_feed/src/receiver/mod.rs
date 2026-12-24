@@ -2,6 +2,7 @@
 
 mod assemble;
 pub(crate) mod check;
+mod texts;
 
 use std::collections::BTreeMap;
 
@@ -247,6 +248,9 @@ impl Receiver {
             DescribeOwned::Track(t) => Some(t.number),
             _ => None,
         };
+        if matches!(self.side, Side::Output(_)) {
+            texts::check(&definition).map_err(|e| Fault { track, item: None, why: Wrong::Content(Box::new(e)) })?;
+        }
         let new = self.hold(&definition, record).map_err(|why| Fault { track, item: None, why })?;
         Ok(new.then(|| News::Define(Box::new(definition))))
     }
@@ -405,7 +409,10 @@ impl Receiver {
     }
 
     /// None for an end that was given before a resume: how the track ended stays as it was said first.
-    fn end(&mut self, end: EndOwned) -> Result<Option<News>, Fault> {
+    fn end(&mut self, mut end: EndOwned) -> Result<Option<News>, Fault> {
+        if matches!(self.side, Side::Output(_)) {
+            end.how = texts::shown(end.how);
+        }
         let t = going_on(&mut self.tracks, end.track, Some(end.items))?;
         if t.part.is_some() {
             return Err(Fault::at(end.track, end.items, Wrong::Mismatch("the block that had begun")));

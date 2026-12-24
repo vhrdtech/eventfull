@@ -46,7 +46,7 @@ pub enum Wrong {
     Redefined,
     /// The block does not read, or its checksum is wrong.
     Block(BlockError),
-    /// What the block or the definition holds does not read, or a feed does not carry it.
+    /// What the block or the definition holds does not read, a feed does not carry it, or a text in it misleads.
     Content(Box<dyn Error + Send + Sync>),
     /// The time grid of the samples does not work out.
     Grid(SeriesError),
@@ -115,7 +115,7 @@ impl fmt::Display for Wrong {
             Self::Definition(_) => f.write_str("a bad definition"),
             Self::Redefined => f.write_str("defined again, and otherwise"),
             Self::Block(_) => f.write_str("a bad block"),
-            Self::Content(_) => f.write_str("its content does not read"),
+            Self::Content(_) => f.write_str("its content is refused"),
             Self::Grid(e) => write!(f, "the time grid of the samples: {e}"),
             Self::Mismatch(what) => write!(f, "it contradicts {what}"),
             Self::Order => f.write_str("times go back"),

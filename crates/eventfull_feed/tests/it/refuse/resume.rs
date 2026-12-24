@@ -1,7 +1,7 @@
 //! How a feed begins, ends and goes on after a break.
 
 use eventfull_feed::{News, Place, Receiver, Wrong};
-use eventfull_feed_api::{FrameOwned, Gap, GapCause, Input, Late, Limits, Mark, Next, Position, RunId};
+use eventfull_feed_api::{EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Next, Position, RunId};
 use eventfull_time::Tick;
 use ww_tape::{DescribeOwned, ItemNum, Magnitude, SeriesGrid};
 
@@ -137,6 +137,29 @@ fn an_end_is_news_once_over_a_resume() {
     };
     let fault = refused(&mut ended(), FrameOwned::Gap(gap));
     assert!(matches!(fault.why, Wrong::Ended), "no gap after the end: {fault}");
+}
+
+/// The end of the events after `items`, failed for `why`.
+fn failed(items: u64, why: &str) -> EndOwned {
+    EndOwned {
+        track: track(EVENTS),
+        items: ItemNum::new(items),
+        how: HowOwned::Failed(why.into()),
+    }
+}
+
+#[test]
+fn the_reason_of_an_output_is_fit_to_be_shown() {
+    let said = failed(40, " no\r\n\tdisk\u{202e} left\u{200b}\n");
+    let news = output().take(FrameOwned::End(said)).expect("an end");
+    assert_eq!(news, Some(News::End(failed(40, "no disk left"))), "one line, nothing that misleads");
+}
+
+#[test]
+fn the_reason_of_an_input_is_given_as_it_is() {
+    let said = failed(0, " no\ndisk\u{202e}");
+    let news = receiver(Limits::DEFAULT).take(FrameOwned::End(said.clone())).expect("an end");
+    assert_eq!(news, Some(News::End(said)), "unchanged");
 }
 
 #[test]

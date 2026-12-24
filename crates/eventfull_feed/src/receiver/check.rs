@@ -53,9 +53,9 @@ pub(super) fn block(bytes: &[u8], form: &TrackForm, definitions: &Definitions, f
 /// Whether the times of `head` follow on: not before the last item or the mark, and samples on the grid of those before
 /// or on a new one after a gap in time.
 ///
-/// A relation that never decreases is checked within each block only. A tape may hold a break of it, marked in one of
-/// its chunks, and a chunk that is cut or lost takes the mark with it: a check over blocks would refuse a run that the
-/// store took.
+/// A relation that never decreases is checked within each block only: it can start again in a later one. A tape may hold
+/// a break of it, marked in one of its chunks, and a chunk that is cut or lost takes the mark with it: a check over blocks
+/// would refuse a run that the store took.
 fn in_order(head: &ChunkHead, form: &TrackForm, follows: &Follows) -> Result<(), Wrong> {
     let early = |t: i64| head.first_tick < t;
     if follows.mark.is_some_and(early) || follows.last_tick.is_some_and(early) {
