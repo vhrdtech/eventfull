@@ -9,11 +9,13 @@ use eventfull_module_trial::group;
 use eventfull_module_trial_api::bundle::SOURCE_BUNDLE;
 use eventfull_module_trial_api::{Ending, TrialSettingsOwned};
 use proptest::prelude::*;
-use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned, UNib32};
+use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrap, SerializeShrinkWrapOwned, UNib32};
 use toml_edit::{DocumentMut, Table};
-#[cfg(target_os = "linux")]
-use ww_self::Length;
-use ww_self::{ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, TypeLocationOwned, TypeOwned, ValueOwned};
+use ww_self::{
+    ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, ItemStructOwned, Length, NumericAnyType, NumericBaseType, TypeLocationOwned,
+    TypeOwned, ValueOwned,
+};
+use ww_version::{FullVersion, Version};
 
 /// The trial module's group.
 fn trial() -> GroupModel {
@@ -51,6 +53,28 @@ fn from(entries: &[(&str, Source)]) -> BTreeMap<String, Source> {
 /// The dropped fields with their layers.
 fn dropped(merged: &Merged) -> Vec<(Source, &str)> {
     merged.dropped.iter().map(|dropped| (dropped.source, dropped.field.as_str())).collect()
+}
+
+/// A struct of `fields`.
+fn named(fields: Vec<(&str, ValueOwned)>) -> ValueOwned {
+    ValueOwned::Struct {
+        fields: FieldsValueOwned::Named(fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()),
+    }
+}
+
+/// The value of a `Limits` in [nested_group].
+fn limits_value((header, digits): (bool, Option<u8>)) -> ValueOwned {
+    let digits = digits.map(|digits| Box::new(ValueOwned::Numeric(digits.into())));
+    named(vec![("header", ValueOwned::Bool(header)), ("digits", ValueOwned::Option(digits))])
+}
+
+/// The value of [nested_group].
+fn nested_value(separator: &str, limits: (bool, Option<u8>), extra: Option<(bool, Option<u8>)>) -> ValueOwned {
+    named(vec![
+        ("separator", ValueOwned::String(separator.into())),
+        ("limits", limits_value(limits)),
+        ("extra", ValueOwned::Option(extra.map(|extra| Box::new(limits_value(extra))))),
+    ])
 }
 
 /// A group with a struct in it, `limits`, and an optional one, `extra`: made of the fields of the trial settings.
@@ -97,14 +121,7 @@ fn nested_group() -> SettingsGroupOwned {
     bundle.root.trait_name = "Nested".into();
     bundle.root.items.clear();
 
-    let named = |fields: Vec<(&str, ValueOwned)>| ValueOwned::Struct {
-        fields: FieldsValueOwned::Named(fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()),
-    };
-    let initial = named(vec![
-        ("separator", ValueOwned::String(",".into())),
-        ("limits", named(vec![("header", ValueOwned::Bool(true)), ("digits", ValueOwned::Option(None))])),
-        ("extra", ValueOwned::Option(None)),
-    ]);
+    let initial = nested_value(",", (true, None), None);
     SettingsGroupOwned {
         id: "tech.vhrd.nested".into(),
         label: "Nested".into(),
@@ -203,9 +220,11 @@ fn a_wrong_field_is_dropped_by_name_and_the_others_count() {
 
 #[test]
 fn a_dropped_name_can_not_steer_the_terminal() {
-    let merged = trial().merge(&[json_layer(Source::Project, r#"{"\u001b[2J\u202e": 1}"#)]).expect("an object");
+    let merged = trial()
+        .merge(&[json_layer(Source::Project, r#"{"\u001b[2J\u202e\u200e\u200f\u061c": 1}"#)])
+        .expect("an object");
     let names: Vec<_> = merged.dropped.iter().map(|dropped| dropped.field.as_str()).collect();
-    assert_eq!(names, [" [2J "]);
+    assert_eq!(names, [" [2J    "]);
 }
 
 #[test]
@@ -266,6 +285,50 @@ fn an_optional_struct_is_set_whole_then_key_by_key_then_unset() {
     let merged = model.merge(&[project, json_layer(Source::Use, r#"{"extra": null}"#)]).expect("two good layers");
     assert_eq!(&merged.value, model.defaults());
     assert_eq!(merged.from, from(&[("extra", Source::Use)]), "nothing is left of what was below it");
+}
+
+#[test]
+fn an_optional_struct_with_an_unknown_field_counts_and_is_not_lost() {
+    let model = nested();
+    let mut file = toml("[extra]\nheader = true\nrows = 1\n");
+    let merged = model.merge(&[toml_layer(Source::Program, &file)]).expect("a good file");
+    assert_eq!(merged.value, nested_value(",", (true, None), Some((true, None))));
+    assert_eq!(dropped(&merged), [(Source::Program, "extra.rows")]);
+    let sources = ["extra", "extra.header", "extra.digits"].map(|path| (path, Source::Program));
+    assert_eq!(merged.from, from(&sources));
+
+    // the person changes something else
+    let wanted = nested_value("|", (true, None), Some((true, None)));
+    model.write_toml(&mut file, model.defaults(), &wanted).expect("the value is of the group");
+    let read = model.merge(&[toml_layer(Source::Program, &file)]).expect("what was written");
+    assert_eq!(read.value, wanted, "{file}");
+    let text = model.write_json(model.defaults(), &wanted).expect("the value is of the group").expect("it differs");
+    assert_eq!(over_defaults(&model, &text), wanted, "{text}");
+}
+
+#[test]
+fn an_optional_struct_that_did_not_count_stays_in_the_file() {
+    let model = nested();
+    for extra in ["digits = 1", "header = \"maybe\" # or not\ndigits = 1", "digits = 1\nrows = 5"] {
+        let text = format!("separator = \",\"\n\n# how far\n[extra]\n{extra}\n\n[limits]\ndigits = 2\n");
+        let mut file = toml(&text);
+        let merged = model.merge(&[toml_layer(Source::Program, &file)]).expect("a good file");
+        assert_eq!(merged.value, nested_value(",", (true, Some(2)), None));
+        assert!(dropped(&merged).contains(&(Source::Program, "extra")), "{extra}: {:?}", merged.dropped);
+
+        let wanted = nested_value("|", (true, Some(2)), None);
+        model.write_toml(&mut file, model.defaults(), &wanted).expect("the value is of the group");
+        assert_eq!(file.to_string(), text.replace("\",\"", "\"|\""));
+    }
+}
+
+#[test]
+fn an_error_does_not_repeat_a_long_value_or_steer_the_terminal() {
+    let model = trial();
+    let wrong = named(vec![("\u{1b}[2J\u{202e}", ValueOwned::String("\u{202e}x".repeat(100_000)))]);
+    let refused = model.write_json(model.defaults(), &wrong).expect_err("no settings").to_string();
+    assert!(refused.len() < 4096, "{} bytes", refused.len());
+    assert!(!refused.contains(['\u{1b}', '\u{202e}']), "{refused:?}");
 }
 
 #[test]
@@ -428,6 +491,41 @@ proptest! {
         prop_assert_eq!(&merged.value, &above);
     }
 
+    /// [what_is_written_merges_back] with structs in the group, one of them optional, and with line ends in a text.
+    #[test]
+    fn what_is_written_into_nested_fields_merges_back(
+        below in ("(?s).*", any::<(bool, Option<u8>)>(), any::<Option<(bool, Option<u8>)>>()),
+        above in ("(?s).*", any::<(bool, Option<u8>)>(), any::<Option<(bool, Option<u8>)>>()),
+    ) {
+        let model = nested();
+        let (below, above) = (nested_value(&below.0, below.1, below.2), nested_value(&above.0, above.1, above.2));
+        let base = model.write_json(model.defaults(), &below).expect("of the group").unwrap_or_else(|| "{}".into());
+        let base = json_layer(Source::Program, &base);
+
+        let text = model.write_json(&below, &above).expect("of the group");
+        prop_assert_eq!(text.is_none(), below == above);
+        let text = text.unwrap_or_else(|| "{}".into());
+        let merged = model.merge(&[base, json_layer(Source::Use, &text)]).expect("two objects");
+        prop_assert_eq!(&merged.value, &above);
+        prop_assert!(merged.dropped.is_empty());
+
+        // a new file over the one below, then one that already has other values
+        let mut over = DocumentMut::new();
+        model.write_toml(&mut over, &below, &above).expect("of the group");
+        let read = toml(&over.to_string());
+        let merged = model.merge(&[base, toml_layer(Source::Project, &read)]).expect("an object and a table");
+        prop_assert_eq!(&merged.value, &above);
+        prop_assert!(merged.dropped.is_empty());
+
+        let mut file = DocumentMut::new();
+        model.write_toml(&mut file, model.defaults(), &below).expect("of the group");
+        model.write_toml(&mut file, model.defaults(), &above).expect("of the group");
+        let read = toml(&file.to_string());
+        let merged = model.merge(&[toml_layer(Source::Program, &read)]).expect("a table");
+        prop_assert_eq!(&merged.value, &above);
+        prop_assert!(merged.dropped.is_empty());
+    }
+
     /// Bytes nobody vouches for are an error or a model, never a panic.
     #[test]
     fn a_model_of_random_bytes_does_no_harm(model in prop::collection::vec(any::<u8>(), 0..512)) {
@@ -492,21 +590,127 @@ fn changed_types(change: impl FnOnce(&mut ApiBundleOwned)) -> ModelError {
     GroupModel::read(&group).expect_err("the model is wrong")
 }
 
-/// The fields of the last struct of `bundle`, the group's own.
-fn last_fields(bundle: &mut ApiBundleOwned) -> &mut Vec<FieldOwned> {
-    match bundle.types.last_mut() {
-        Some(TypeLocationOwned::InLine { ty: TypeOwned::Struct(item), .. }) => match &mut item.fields {
-            FieldsOwned::Named(fields) => fields,
-            other => panic!("no named fields: {other:?}"),
-        },
-        other => panic!("no struct: {other:?}"),
+/// The struct `name` of `bundle`.
+fn struct_mut<'b>(bundle: &'b mut ApiBundleOwned, name: &str) -> &'b mut ItemStructOwned {
+    bundle
+        .types
+        .iter_mut()
+        .find_map(|location| match location {
+            TypeLocationOwned::InLine { ty: TypeOwned::Struct(item), .. } if item.ident == name => Some(item),
+            _ => None,
+        })
+        .expect("the bundle has the struct")
+}
+
+/// The named fields of `item`.
+fn fields_mut(item: &mut ItemStructOwned) -> &mut Vec<FieldOwned> {
+    match &mut item.fields {
+        FieldsOwned::Named(fields) => fields,
+        other => panic!("no named fields: {other:?}"),
     }
+}
+
+/// The fields of the group's own struct.
+fn own_fields(bundle: &mut ApiBundleOwned) -> &mut Vec<FieldOwned> {
+    fields_mut(struct_mut(bundle, "Nested"))
+}
+
+/// [nested_group] with another type and default for its first field, `separator`.
+fn first_field(change: impl FnOnce(&mut ApiBundleOwned) -> (TypeOwned, ValueOwned)) -> SettingsGroupOwned {
+    let mut group = nested_group();
+    let mut bundle = ApiBundleOwned::from_ww_bytes_owned(&group.model).expect("the nested model is a bundle");
+    let (ty, default) = change(&mut bundle);
+    own_fields(&mut bundle).first_mut().expect("the group has fields").ty = ty;
+    let initial = named(vec![
+        ("separator", default),
+        ("limits", limits_value((true, None))),
+        ("extra", ValueOwned::Option(None)),
+    ]);
+    let group_ty = TypeOwned::Struct(struct_mut(&mut bundle, "Nested").clone());
+    group.initial = initial.ser_shrink_wrap_dyn(&group_ty, &bundle).expect("the defaults are of the struct");
+    group.model = bundle.to_ww_bytes_owned().expect("a bundle is written");
+    group
+}
+
+#[test]
+fn a_value_equal_to_the_one_below_is_written_though_its_bytes_differ() {
+    let group = first_field(|bundle| {
+        let mut bytes = [0; 16];
+        let bytes = NumericAnyType::Base(NumericBaseType::F32).to_ww_bytes(&mut bytes).expect("a small type");
+        let ty = TypeOwned::NumericAny(DeserializeShrinkWrapOwned::from_ww_bytes_owned(bytes).expect("the type is read back"));
+        let zero = ValueOwned::default(&ty, bundle).expect("a float has a default");
+        (ty, zero)
+    });
+    let model = GroupModel::read(&group).expect("a good model");
+    let below = over_defaults(&model, r#"{"separator": -0.0}"#);
+    let mut file = DocumentMut::new();
+    model.write_toml(&mut file, &below, model.defaults()).expect("minus zero is zero");
+    assert_eq!(file.to_string(), "");
+}
+
+#[test]
+fn an_option_in_a_box_can_be_unset() {
+    let group = first_field(|bundle| {
+        let option = TypeOwned::Option { some_ty: group_byte(bundle) };
+        (TypeOwned::Box(Box::new(option)), ValueOwned::Option(None))
+    });
+    let model = GroupModel::read(&group).expect("a good model");
+    let program = toml("separator = 3\n");
+    let below = model.merge(&[toml_layer(Source::Program, &program)]).expect("a good file");
+    assert_eq!(below.dropped, []);
+    assert_ne!(&below.value, model.defaults());
+
+    let mut above = DocumentMut::new();
+    model.write_toml(&mut above, &below.value, model.defaults()).expect("the value is of the group");
+    assert_eq!(above.to_string(), "separator = { unset_to_none = true }\n");
+    let merged = model
+        .merge(&[toml_layer(Source::Program, &program), toml_layer(Source::Project, &above)])
+        .expect("two tables");
+    assert_eq!(&merged.value, model.defaults());
+    assert_eq!(merged.dropped, []);
+    assert_eq!(merged.from, from(&[("separator", Source::Project)]));
+}
+
+#[test]
+fn defaults_without_a_text_are_refused_with_their_cause() {
+    let group = first_field(|bundle| {
+        // what is called a quantity but has no number
+        let crate_idx = UNib32(u32::try_from(bundle.ext_crates.len()).expect("a bundle has few crates"));
+        bundle.ext_crates.push(FullVersion::new("ww_si", Version::new(0, 2, 0)).make_owned());
+        let mut quantity = struct_mut(bundle, "Limits").clone();
+        quantity.ident = "AnyQuantity".into();
+        quantity.crate_idx = crate_idx;
+        fields_mut(&mut quantity).truncate(1);
+        let type_idx = UNib32(u32::try_from(bundle.types.len()).expect("a bundle has few types"));
+        bundle.types.push(TypeLocationOwned::InLine { ty: TypeOwned::Struct(quantity), crate_idx });
+        (TypeOwned::OutOfLine { type_idx }, named(vec![("header", ValueOwned::Bool(true))]))
+    });
+    let refused = GroupModel::read(&group).expect_err("the default has no text");
+    assert!(matches!(refused, ModelError::Defaults(_)), "{refused:?}");
+    assert!(refused.source().is_some());
+}
+
+/// A field left out of the defaults is filled in: a few bytes can ask for a lot of memory.
+#[test]
+fn defaults_that_take_too_much_memory_are_refused() {
+    let refused = changed_types(|bundle| {
+        let byte = group_byte(bundle);
+        let fields = own_fields(bundle);
+        let pad = FieldOwned {
+            ident: Some("pad".into()),
+            default: Some(ValueOwned::Bool(false)),
+            ty: TypeOwned::Array { len: Length::Fixed(UNib32(64 << 10)), ty: byte },
+            ..fields.first().expect("the group has fields").clone()
+        };
+        fields.push(pad);
+    });
+    assert!(matches!(refused, ModelError::DefaultsTooLarge), "{refused:?}");
 }
 
 #[test]
 fn a_model_that_refers_to_no_type_is_refused() {
     let refused = changed_types(|bundle| {
-        for field in last_fields(bundle) {
+        for field in own_fields(bundle) {
             field.ty = TypeOwned::OutOfLine { type_idx: UNib32(9999) };
         }
     });
@@ -517,7 +721,7 @@ fn a_model_that_refers_to_no_type_is_refused() {
 fn a_field_name_that_makes_paths_ambiguous_is_refused() {
     for name in ["", "limits.header", "unset_to_none", "use_parent", "separator", "a\u{1b}b"] {
         let refused = changed_types(|bundle| {
-            if let Some(field) = last_fields(bundle).last_mut() {
+            if let Some(field) = own_fields(bundle).last_mut() {
                 field.ident = Some(name.to_owned());
             }
         });
@@ -525,8 +729,23 @@ fn a_field_name_that_makes_paths_ambiguous_is_refused() {
     }
 }
 
+#[test]
+fn a_wrong_field_name_in_the_type_of_a_field_is_refused() {
+    for name in ["limits.header", "unset_to_none", "header"] {
+        let refused = changed_types(|bundle| {
+            let mut limits = struct_mut(bundle, "Limits").clone();
+            if let Some(field) = fields_mut(&mut limits).last_mut() {
+                field.ident = Some(name.to_owned());
+            }
+            if let Some(field) = own_fields(bundle).first_mut() {
+                field.ty = TypeOwned::Struct(limits);
+            }
+        });
+        assert!(matches!(refused, ModelError::FieldName(_)), "{name:?}: {refused:?}");
+    }
+}
+
 /// The type `u8`, as the field `digits` is an option of it.
-#[cfg(target_os = "linux")]
 fn group_byte(bundle: &ApiBundleOwned) -> Box<TypeOwned> {
     let structs = bundle.types.iter().filter_map(|location| match location {
         TypeLocationOwned::InLine { ty: TypeOwned::Struct(item), .. } => Some(&item.fields),
@@ -557,7 +776,7 @@ fn padded_group(pad_bytes: u32) -> SettingsGroupOwned {
     let Some(TypeLocationOwned::InLine { ty: TypeOwned::Struct(nested), crate_idx }) = bundle.types.last().cloned() else {
         panic!("the group's struct is the last type")
     };
-    let flag = last_fields(&mut bundle).first().expect("the group has fields").clone();
+    let flag = own_fields(&mut bundle).first().expect("the group has fields").clone();
     let byte = group_byte(&bundle);
     let pad = FieldOwned {
         ident: Some("pad".into()),
@@ -566,7 +785,7 @@ fn padded_group(pad_bytes: u32) -> SettingsGroupOwned {
         ..flag.clone()
     };
     let rows = TypeOwned::Vec(Box::new(TypeOwned::OutOfLine { type_idx: at }));
-    last_fields(&mut bundle).push(FieldOwned { ident: Some("rows".into()), ty: rows, ..flag });
+    own_fields(&mut bundle).push(FieldOwned { ident: Some("rows".into()), ty: rows, ..flag });
     let Some(TypeLocationOwned::InLine { ty: group_ty, .. }) = bundle.types.last().cloned() else {
         panic!("the group's struct is still the last type")
     };
@@ -673,4 +892,17 @@ fn a_text_that_would_break_the_other_groups_is_not_set() {
         groups.set("tech.vhrd.trial", Some(text.into())).expect_err(text);
     }
     assert_eq!(groups.to_text(), GROUPS);
+}
+
+#[test]
+fn a_group_that_makes_the_text_of_all_too_long_is_not_set() {
+    let mut groups = GroupTexts::default();
+    let long = format!(r#"{{"a": "{}"}}"#, "x".repeat((256 << 10) - 64));
+    for at in 0..16 {
+        groups.set(&format!("g{at}"), Some(long.clone())).expect("4 MiB are taken");
+    }
+    let before = groups.clone();
+    groups.set("g16", Some(long)).expect_err("more than 4 MiB");
+    assert_eq!(groups, before);
+    assert_eq!(GroupTexts::parse(&groups.to_text()), Ok(groups));
 }
