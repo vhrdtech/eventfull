@@ -29,6 +29,10 @@ pub(super) struct MotionWatch {
     recent: [f64; FRAMES],
     /// Where the next movement goes in [Self::recent].
     at: usize,
+    /// The points the last frame moved the samples by, followed or not.
+    step: f64,
+    /// Seconds a point covered in the last frame, and whether that changed in it.
+    scale: (f64, bool),
 }
 
 impl MotionWatch {
@@ -37,7 +41,9 @@ impl MotionWatch {
     pub(super) fn frame(&mut self, view: &ViewState, style: FollowStyle, axis: &TimeAxis) -> f64 {
         let t = view.transport();
         let watched = style.hides_fast_dots() && t.is_following() && !t.is_detached();
-        let moved = if watched { self.moved(view, axis) } else { 0.0 };
+        self.step = self.moved(view, axis);
+        let moved = if watched { self.step } else { 0.0 };
+        self.scale = (axis.s_per_px(), self.scale.0.to_bits() != axis.s_per_px().to_bits());
         self.anchor = Some(axis.anchor());
         self.pieces.clear();
         self.pieces.extend_from_slice(axis.pieces());
@@ -50,6 +56,12 @@ impl MotionWatch {
         }
         self.at = (self.at + 1) % FRAMES;
         self.recent.iter().copied().fold(0.0, f64::max)
+    }
+
+    /// Whether the last frame moved the samples on screen, followed or not. A sweep draws them where they stand
+    /// (TL-197), so under one, `swept`, only another scale moves them.
+    pub(super) fn stepped(&self, swept: bool) -> bool {
+        if swept { self.scale.1 } else { self.step > 0.0 }
     }
 
     /// The farthest a time on `axis` stands from where the last frame drew it, in points.

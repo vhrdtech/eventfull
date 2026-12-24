@@ -13,6 +13,7 @@
 
 mod applies;
 mod bar;
+mod calm;
 mod clips;
 mod comments;
 mod convert;
@@ -58,12 +59,14 @@ mod status;
 mod strip;
 mod tape;
 mod thing;
+mod time_pin;
 mod transport;
 mod under;
 mod unhide;
 mod unrecorded;
 mod unsaved;
 mod views;
+mod window_path;
 mod zero_tip;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,7 +92,7 @@ use crate::inspector::Inspector;
 use applies::LaneKind;
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
-use eventfull_view::events::{Checked, Focus, Mark, row_px};
+use eventfull_view::events::{Checked, Mark, row_px};
 use eventfull_view::frames::FrameSource;
 use eventfull_view::heatmap::{ColourMap, LevelScale, LevelsShown};
 use eventfull_view::icons::{IconLane, LaneForm};
@@ -124,6 +127,7 @@ pub use transport::{Click, CursorMove};
 pub use under::{UNDER_ITEMS_MAX, Under, UnderItem, UnderTrack, UnderValues};
 pub use unrecorded::ComputedOver;
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
+pub use window_path::PathOver;
 
 use crate::active::{Standing, TimelineId};
 use crate::card::ItemsCard;
@@ -227,6 +231,9 @@ pub struct TimelineResponse {
     /// A host's entry chosen in the selection's menu this frame (TL-207), with [Timeline::set_selection_actions]: the
     /// host runs it on the view's selection.
     pub selection_action: Option<String>,
+    /// The time a click on the ruler or a lane picked this frame, on the view's clock (TL-365), after
+    /// [Timeline::pick_time].
+    pub time_picked: Option<Tick>,
     /// Save or Discard chosen on a lane's unsaved mark this frame (CORE-188): the host saves or discards the run.
     pub unsaved: Option<UnsavedChosen>,
 }
@@ -329,6 +336,10 @@ pub struct Timeline {
     shapes: shape::Shapes,
     /// The readout bar's parts as a host shows them (TL-233).
     bar: bar::HostBar,
+    /// The ghost pin, and whether the next click picks a time (TL-365).
+    pin: window::TimePin,
+    /// Where the last frame drew the lanes; None before the first (TL-365).
+    drawn_lanes: Option<window_path::DrawnLanes>,
     /// The item a Shift-click selects on from: the last one clicked alone or with Ctrl.
     anchor_item: Option<ItemRef>,
     /// The seconds the playhead moves by on the view's own clock.
@@ -362,6 +373,8 @@ pub struct Timeline {
     snapping: settings::Snapping,
     /// The followed pan of the last frames, which leaves fast dots out (TL-197).
     motion: motion::MotionWatch,
+    /// The dimming around the marks under the pointer (TL-206).
+    calm: calm::Calm<LaneTrack>,
     /// The commentary lane, while comments are on (MRK-5).
     comments: Option<comments::Commenting>,
     /// The view lanes the host registered (TL-202).
@@ -447,6 +460,8 @@ impl Timeline {
             lane_drag: LaneDrag::default(),
             shapes: shape::Shapes::default(),
             bar: bar::HostBar::default(),
+            pin: window::TimePin::default(),
+            drawn_lanes: None,
             anchor_item: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
@@ -469,6 +484,7 @@ impl Timeline {
             skimmed: None,
             snapping: settings::Snapping::default(),
             motion: motion::MotionWatch::default(),
+            calm: calm::Calm::default(),
             comments: None,
             views: views::Views::default(),
             strips: Vec::new(),
@@ -1061,9 +1077,11 @@ impl Timeline {
         self.list_layout.keep_apart(&layout.apart());
         self.list_layout.set_pinned(&self.pinned_runs());
         self.list_layout.follow(&self.store, &mut self.shown);
-        view.set_quiet(self.list_layout.quiet(&self.store, view.clock().key()));
+        view.set_quiet(self.list_layout.quiet(view.clock().key()));
         let picked = self.picked_tracks();
-        view.set_stretches(self.list_layout.stretches(layout, &picked, frame.run));
+        let (stretches, edges) = self.list_layout.stretches(layout, &picked, frame.run);
+        view.set_stretches(stretches);
+        view.set_lane_edges(edges);
         // every jump of the window this frame glides by the theme's length (TL-60)
         view.set_glide_length(theme.motion.glide);
         let ui = &mut self.stand(ui, rect, view);
@@ -1146,6 +1164,7 @@ impl Timeline {
         let views_take = self.views.take_pointer(a.visible_slots().filter_map(|(_, s)| s.view()));
         let unrolled = gesture || views_take || self.edit_takes_drags(ui) || self.shapes_unroll(view);
         a.sweep = view.sweep(vp).filter(|_| !unrolled);
+        let swept = self.sweep.is_some() && a.sweep.is_some();
         self.sweep = a.sweep;
         self.lay_out_comments(&a, &axis, (view, theme));
         self.bodies.clear();
@@ -1168,6 +1187,8 @@ impl Timeline {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
             ui.ctx().request_repaint();
         }
+        let pace = self.pace(ui.ctx(), view, swept);
+        self.calm_focus(ui.ctx(), pace, theme);
         self.find_strips(&a);
         let folding = Arc::clone(view.folding());
         let transport_bar = self.transport.bar(view, frame.run);
@@ -1186,6 +1207,8 @@ impl Timeline {
             readout: &[],
             lane_drag: (!self.edit_takes_drags(ui)).then_some(self.lane_drag),
             tool: self.shapes.tool,
+            tool_buttons: self.own_tools(),
+            pin: self.pin,
             outlines: &outlines,
             settings: true,
             strips: &self.strips,
@@ -1246,7 +1269,8 @@ impl Timeline {
             held: self.heads.held(),
             readout: &mut self.readout,
             cursor: cursor.filter(|_| view.transport().playing().is_none()),
-            focus: self.request.hover.as_ref().map(|h| (h.track, h.focus())),
+            calm: &self.calm,
+            pace,
             highlight: view.highlight().cloned(),
             expected: &self.expected,
             pictures: &mut self.pictures,
@@ -1257,9 +1281,10 @@ impl Timeline {
                 cursor: view.cursor(),
             },
         };
-        let before = view.cursor();
+        let (before, seen) = (view.cursor(), view.window());
         let mut w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         self.hover_line = w.hover_line;
+        self.pin.picking &= w.time_picked.is_none();
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
@@ -1469,7 +1494,9 @@ impl Timeline {
         self.thing_card(ui, theme, drawn);
         self.pinned_frame(ui, (theme, rect.min), (&a, &axis), view);
         self.mark_active(ui, rect, theme);
+        self.drawn_lanes = Some(window_path::DrawnLanes { origin: rect.min, a, axis, window: seen });
         Ok(TimelineResponse {
+            time_picked: w.time_picked,
             window: w,
             hovered,
             click,
@@ -1514,10 +1541,13 @@ impl Timeline {
         self.transport_keys && self.standing.keys
     }
 
-    /// The Escape of the lanes selected, then the tool and clear keys, while the timeline takes keys; whether they
-    /// cleared the selection.
+    /// The Escape of a time being picked, else of the lanes selected, then the tool and clear keys, while the timeline
+    /// takes keys; whether they cleared the selection.
     fn clear_keys(&mut self, ui: &Ui, view: &mut ViewState, layout: &mut LayoutOwned) -> bool {
         if !self.standing.keys {
+            return false;
+        }
+        if self.pick_escape(ui) {
             return false;
         }
         self.organize.escape(ui, view, layout);
@@ -1664,6 +1694,7 @@ impl Timeline {
             point: Some(point),
             stand: hover::Stand { visible: view.window().visible(clock).ok(), scroll },
             gliding: view.gliding(),
+            moving: self.calm.moving(),
         };
         // a card of two linked items lies outside the lanes of both
         let lane = match (&under, reached) {
@@ -2025,6 +2056,29 @@ impl Timeline {
         })
     }
 
+    /// This frame's time and how it moved the lanes' content on screen; `swept` while a sweep draws it standing.
+    fn pace(&self, ctx: &egui::Context, view: &ViewState, swept: bool) -> calm::Pace {
+        let moved = match (self.motion.stepped(swept), view.transport().moves()) {
+            (false, _) => calm::Moved::Not,
+            (true, true) => calm::Moved::Live,
+            (true, false) => calm::Moved::Window,
+        };
+        // a time egui cannot tell (not finite, below zero) stands
+        let now = Duration::try_from_secs_f64(ctx.input(|i| i.time)).unwrap_or(Duration::ZERO);
+        calm::Pace { now, moved }
+    }
+
+    /// Calms the dimming around the marks under the pointer (TL-206), and asks for the frame of its next change.
+    fn calm_focus(&mut self, ctx: &egui::Context, pace: calm::Pace, theme: &Theme) {
+        let pick = self.request.hover.as_ref().and_then(|h| {
+            let (_, body) = self.bodies.iter().find(|(t, _)| *t == h.track)?;
+            Some(calm::Pick { lane: h.track, focus: h.focus(), body: *body })
+        });
+        if let Some(wait) = self.calm.frame(pace, pick, &theme.motion) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
     /// Gives the view the time under the pointer over the main lanes, the ruler or the marker column, None elsewhere
     /// (IX-1). A change asks for another frame, so a linked view drawn before this one in the frame shows it.
     fn skim(&mut self, ui: &Ui, view: &mut ViewState, (a, axis): (&Arrangement, &TimeAxis), hit: Option<&Hit>) {
@@ -2245,8 +2299,10 @@ struct Content<'a, 'p> {
     /// The cursor along the axis, when it lies on it and stands: under a playhead that moves, the items there change with
     /// every frame, and a head would flicker (TL-330).
     cursor: Option<f64>,
-    /// The items under the pointer and its track: what the focus does not light in its lane is drawn dimmed.
-    focus: Option<(LaneTrack, Focus)>,
+    /// What each lane lights: the rest of the lane is drawn dimmed.
+    calm: &'a calm::Calm<LaneTrack>,
+    /// What a host's lane takes to calm its own.
+    pace: calm::Pace,
     /// The items another view marked (AX-2): their track's lane outlines their marks.
     highlight: Option<Highlight>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
@@ -2419,7 +2475,7 @@ impl LaneContent for Content<'_, '_> {
         if let Some(id) = slot.view() {
             self.views.body(ui, view, views::Placed { id, rect, clip }, axis);
             let provider = self.provider.as_deref_mut().map(|p| p as &mut dyn SurfaceProvider);
-            self.views.events(ui.painter(), (provider, self.kept), views::Placed { id, rect, clip });
+            self.views.events(ui.painter(), (provider, self.kept), views::Placed { id, rect, clip }, self.pace);
         }
     }
 
@@ -2558,7 +2614,6 @@ impl Content<'_, '_> {
             Some(LaneBody::Empty) | None => return,
         };
         let clip = rect.intersect(painter.clip_rect());
-        let focus = self.focus.filter(|(t, _)| *t == track).map(|(_, f)| f);
         let highlight = self
             .highlight
             .as_ref()
@@ -2570,7 +2625,7 @@ impl Content<'_, '_> {
             orientation: o,
             body,
             layer: Layer { heat_map: self.heat_maps.get(&track).copied(), ..part.layer },
-            focus,
+            focus: self.calm.spotlight(track),
             highlight,
             kept: self.kept,
         };

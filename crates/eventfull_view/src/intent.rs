@@ -307,6 +307,7 @@ impl EditIntent {
                 parent: None,
                 payload,
                 based_on: None,
+                attachments: Vec::new(),
             };
             (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
         };
@@ -327,6 +328,7 @@ impl EditIntent {
                     parent: None,
                     payload: payload.clone(),
                     based_on: Some(*based_on),
+                    attachments: Vec::new(),
                 };
                 (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
             }
@@ -337,6 +339,7 @@ impl EditIntent {
                     parent: *parent,
                     payload: typed("Comment", comment)?,
                     based_on: None,
+                    attachments: Vec::new(),
                 };
                 (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
             }
@@ -383,6 +386,7 @@ impl EditIntent {
                     parent: None,
                     payload: typed(CLIP_PATH, clip)?,
                     based_on: None,
+                    attachments: Vec::new(),
                 };
                 (CallOwned::PutItem(item), vec![CallOwned::DeleteItem(DeleteItem { id })])
             }

@@ -164,7 +164,14 @@ fn posted_with(
     drawings: Vec<(AnchorOwned, DrawingOwned)>,
 ) -> Result<EditIntent, EditError> {
     let root = ItemChange::placeholder(0);
-    let item = |id, anchors, parent, payload| UserItemOwned { id, anchors, parent, payload, based_on: None };
+    let item = |id, anchors, parent, payload| UserItemOwned {
+        id,
+        anchors,
+        parent,
+        payload,
+        based_on: None,
+        attachments: Vec::new(),
+    };
     let mut changes = vec![ItemChange::New(item(
         root,
         anchors,

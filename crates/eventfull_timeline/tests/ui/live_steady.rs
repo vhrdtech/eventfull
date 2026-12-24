@@ -16,7 +16,7 @@ use eventfull_view::{PlaySource, Speed};
 use crate::widget::{State, harness, settle};
 
 /// Frames a live run takes until follow holds its window: the theme's glide and a little.
-const SETTLE_FRAMES: usize = 24;
+pub(crate) const SETTLE_FRAMES: usize = 24;
 /// A 60 Hz frame, in ticks of the host clock.
 const FRAME_NS: i64 = 16_666_667;
 /// Ticks between two items, over and over: messages of several periods on one bus.
@@ -29,8 +29,8 @@ const SPAN_S: f64 = 0.4;
 const LOW_PX: u16 = 26;
 
 /// A bus and a series being recorded, the playhead on their live edge.
-struct Live {
-    bus: LiveSample,
+pub(crate) struct Live {
+    pub(crate) bus: LiveSample,
     series: LiveSeries,
     samples: usize,
     items: usize,
@@ -41,7 +41,12 @@ struct Live {
 }
 
 impl Live {
-    fn new(h: &mut Harness<'_, State>) -> Self {
+    pub(crate) fn new(h: &mut Harness<'_, State>) -> Self {
+        Self::over(h, SPAN_S)
+    }
+
+    /// The live run followed in a window of `span_s` seconds.
+    pub(crate) fn over(h: &mut Harness<'_, State>, span_s: f64) -> Self {
         let sample = &h.state().sample;
         let bus = sample.live("live.bus").expect("live run");
         let series = sample.live_series_every("live.level", SeriesChain::Shared, Ticks(PERIOD_NS)).expect("live run");
@@ -62,7 +67,7 @@ impl Live {
         let s = h.state_mut();
         let anchor = AxisAnchor::new(s.view.clock().key(), Tick(0));
         s.view
-            .set_window(Window::new(anchor, FloatSecs::of(0.6), FloatSecs::of(SPAN_S)).expect("a window"))
+            .set_window(Window::new(anchor, FloatSecs::of(1.0 - span_s), FloatSecs::of(span_s)).expect("a window"))
             .expect("shown");
         let t = s.view.transport_mut();
         t.set_source(PlaySource::Host);
@@ -89,13 +94,13 @@ impl Live {
     }
 
     /// One frame of the live run: written on, the playhead at its edge, drawn once.
-    fn frame(&mut self, h: &mut Harness<'_, State>) {
+    pub(crate) fn frame(&mut self, h: &mut Harness<'_, State>) {
         self.write(FRAME_NS);
         h.state_mut().view.drive(self.edge).expect("the playhead at the edge");
         h.step();
     }
 
-    fn close(self) {
+    pub(crate) fn close(self) {
         self.bus.close().expect("close");
         self.series.close().expect("close");
     }

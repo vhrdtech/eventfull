@@ -435,6 +435,12 @@ impl Resolve for Resolver {
         s.stores.insert(project, store);
         Ok(Some(model))
     }
+
+    fn attachment(&self, blob: &eventfull_core::BlobRef) -> Option<Vec<u8>> {
+        // let go before reading: a store asks its own references
+        let stores: Vec<Arc<Store>> = self.registry.lock().stores.values().cloned().collect();
+        stores.iter().find_map(|s| s.attachment(blob).ok())
+    }
 }
 
 impl Resolver {

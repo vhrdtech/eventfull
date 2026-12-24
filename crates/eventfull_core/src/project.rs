@@ -97,6 +97,15 @@ pub enum Limit {
     /// [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX) edits of one [EditItems](crate::EditItems).
     #[since = "w4.2"]
     EditItems,
+    /// [ATTACHMENTS_MAX](crate::ATTACHMENTS_MAX) blobs one item names.
+    #[since = "w4.17"]
+    Attachments,
+    /// [BLOB_BYTES_MAX](crate::BLOB_BYTES_MAX) bytes of one blob.
+    #[since = "w4.17"]
+    BlobBytes,
+    /// [BLOBS_MAX](crate::BLOBS_MAX) blobs of one project.
+    #[since = "w4.17"]
+    Blobs,
 }
 
 /// What a refused call names that the project doesn't hold.
@@ -116,4 +125,7 @@ pub enum Missing {
     /// neither undone, redone nor reverted.
     #[since = "w4.6"]
     BeforeSnapshot(EntryRef),
+    /// Bytes an item names that the project was not given ([PutBlob](crate::Call::PutBlob)).
+    #[since = "w4.17"]
+    Blob(crate::BlobRef),
 }

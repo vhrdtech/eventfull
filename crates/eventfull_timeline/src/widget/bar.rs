@@ -15,6 +15,8 @@ use crate::window::transport::TransportBar;
 pub(super) struct HostBar {
     /// The window's own bar is hidden: a host shows its parts.
     hidden: bool,
+    /// The tool buttons are the host's: left out of the bar and its parts, their keys off.
+    no_tools: bool,
     /// The parts as of the last frame.
     parts: Option<BarParts>,
     /// What the host's copy asked since the last frame.
@@ -34,6 +36,22 @@ impl Timeline {
     /// Whether the window shows its own readout bar (TL-233).
     pub fn own_bar(&self) -> bool {
         !self.bar.hidden
+    }
+
+    /// Keeps or gives away the tool buttons and their keys from the next frame on (TL-365); the timeline's own by
+    /// default.
+    ///
+    /// A host with one set of [ToolButtons](crate::window::tools::ToolButtons) for its window turns them off: the
+    /// readout bar and [Self::bar_parts] leave the buttons out and keep the chip, the readout and the width, the keys
+    /// `select.range` to `select.stroke` do nothing here, and the host sets the tool by [Self::set_select_tool].
+    /// Clearing the selection by its key stays.
+    pub fn set_own_tools(&mut self, own: bool) {
+        self.bar.no_tools = !own;
+    }
+
+    /// Whether the timeline has its tool buttons and their keys (TL-365).
+    pub fn own_tools(&self) -> bool {
+        !self.bar.no_tools
     }
 
     /// The readout bar's parts as of the last frame shown; none before the first (TL-233). While the window's own bar
@@ -81,7 +99,10 @@ impl HostBar {
         tool: SelectTool,
         transport: Option<TransportBar>,
     ) {
-        let parts = BarParts::of(view, &[], tool).with_all(all).with_transport(transport);
+        let mut parts = BarParts::of(view, &[], tool).with_all(all).with_transport(transport);
+        if self.no_tools {
+            parts = parts.without_tool_buttons();
+        }
         if self.hidden && self.parts.as_ref() != Some(&parts) {
             ui.ctx().request_repaint();
         }

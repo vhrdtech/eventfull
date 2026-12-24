@@ -47,7 +47,14 @@ fn time_at(t: i64) -> AnchorOwned {
 fn post(store: &Store, actor: Actor, anchors: Vec<AnchorOwned>, parent: Option<EntryRef>, payload: TypedItemOwned) -> EntryRef {
     store
         .call_made_as(actor, |_, id| {
-            Ok::<_, Infallible>(CallOwned::PutItem(UserItemOwned { id, anchors, parent, payload, based_on: None }))
+            Ok::<_, Infallible>(CallOwned::PutItem(UserItemOwned {
+                id,
+                anchors,
+                parent,
+                payload,
+                based_on: None,
+                attachments: Vec::new(),
+            }))
         })
         .expect("put")
 }

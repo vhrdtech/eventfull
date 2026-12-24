@@ -340,6 +340,7 @@ fn call(threads: &[CsvThread], clock: &Clock, next: EntryRef) -> Result<CallOwne
                 parent: root,
                 payload: typed("Comment", &c.comment)?,
                 based_on: None,
+                attachments: Vec::new(),
             };
             items.push(NewItemOwned { item, credit: c.author.clone() });
             root = root.or(Some(id));

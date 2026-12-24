@@ -278,6 +278,8 @@ fn board(ui: &mut Ui, theme: &Theme, o: Orientation, size: [f32; 2], out: &mut O
         readout: &extra,
         lane_drag: Some(eventfull_timeline::window::LaneDrag::default()),
         tool: eventfull_view::shape::SelectTool::default(),
+        tool_buttons: true,
+        pin: eventfull_timeline::window::TimePin::default(),
         outlines: &[],
         settings: false,
         strips: &[],

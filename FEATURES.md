@@ -1618,19 +1618,22 @@ checked against the code on 3 Dec 2026.
     (TL-311). While any run is written the last band goes up to the host's now (`Timeline::set_now`), else the frame's run
     end. A stretch without data thus reads apart from one where nothing
     recorded. The band reaches now as each frame paints, so a moving now lays nothing out again.
+  - A layer that says where it ends was recorded up to there, however early its last item lies; one that does not, as
+    after a crash, ends with its run. Values, folds (TL-50), the project's end (TL-311) and the jumps (TL-359) go by it too.
   - A run being written records on, except past the end of a bounded put on its track: a source stopped while its
     run goes on. A layer whose file is missing counts as recorded and keeps its hole's word. A track computed from
     others, a pinned run's lane and a lane on a clock with no map to the view's mark nothing. The band lies on the lane's background; the lane's glyphs and
     texts, the cursor and the live edge draw over it. Its word is drawn after them, at the band's top or else its
     foot, clear of the icon row and of the lane's texts, whole or not at all (TL-337). A band under one point is left out.
   - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/widget/reads.rs`
-    (`Runs::recorded`), `widget/list.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
+    (`Runs::held_to`, `Runs::recorded`), `widget/list.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
     `widget/unrecorded.rs` (`set_now`, `unrecorded`).
   - Tested: view `tests/it/unrecorded.rs`; timeline `tests/ui/run_end.rs`
     (`the_gap_between_two_runs_is_marked_not_recording` with snapshot `not_recording`,
     `a_stopped_run_is_not_recording_up_to_the_projects_end`, `a_track_stopped_inside_a_live_run_is_not_recording_from_its_stop`,
     `a_live_run_is_never_marked_not_recording`, `a_live_track_without_a_put_is_never_marked_not_recording`,
-    `a_moving_now_lays_nothing_out_again`); gallery `page_project_colours`, `page_distribution_of_a_field`.
+    `a_moving_now_lays_nothing_out_again`, `quiet_lanes_were_recorded_until_the_stop`,
+    `an_open_put_ends_where_its_run_does`); gallery `page_project_colours`, `page_distribution_of_a_field`.
 - ✅ **TL-363 not-computed-band**
   - A lane computed over a span of its input alone (`Timeline::set_computed_over`) marks the rest of the project as
     TL-277 marks what was not recorded, with the word "not computed". A computed lane that names no span marks nothing.
@@ -3222,14 +3225,21 @@ checked against the code on 3 Dec 2026.
     its own. Groups and shorter items show the beam: every mark holding one of their items lights, the card lists them.
   - The choice is per mark, so one lane picks a wide item alone beside a cluster under the beam. Of marks as near,
     the topmost drawn is picked; in a lane of rows, only the row under the pointer (TL-199).
+  - The rest of the lane dims once the same items stayed under the pointer and the lanes' content stood for 0.2 s
+    (`Motion::dim_settle`), eased (`dim_ease`). From mark to mark only the light moves; off the marks the dimming holds
+    0.4 s (`dim_hold`), then eases out.
+  - Content that moves (follow, playback, pan, zoom, glide, scroll) dims nothing. A live edge counts as moving for 2 s
+    after each step (`dim_live`). The pick and `Timeline::hovered` answer at once all the same.
+  - The card keeps its item while marks slide past a moving pointer, until that rests or leaves the lane (TL-182).
   - Why: a group in one row spans items of the rows around it, so lighting what an item overlaps lit a whole region.
+    Dimming at once made a lane blink as often as marks slid under the pointer.
   - Where: `eventfull_view/src/events/pointed.rs` (`EventLane::pointed`, `Focus`); `eventfull_timeline/src/surface.rs`
-    (`Surface::focus`), `widget/mod.rs` (`under`), `widget/settings.rs`; `eventfull_gpu/src/events.rs` (`veil`);
-    gallery page Pointing at items in rows.
+    (`Surface::focus`, `Spotlight`), `widget/calm.rs` (when it dims), `widget/mod.rs` (`under`), `widget/settings.rs`;
+    `eventfull_gpu/src/events.rs` (`veil`); gallery page Pointing at items in rows.
   - Tested: view unit tests in `events/pointed.rs`; gpu `an_item_picked_alone_veils_the_group_beside_it`; timeline
     kittests `each_of_two_adjacent_items_is_picked_alone`, `zoomed_out_a_cluster_shows_the_beam`,
-    `the_pick_length_is_the_layout_s`, `the_popover_sets_the_pick_length`; gallery snapshot
-    `page_pointing_at_items_in_rows.png`.
+    `the_pick_length_is_the_layout_s`, `the_popover_sets_the_pick_length`; unit tests in `widget/calm.rs`, kittests
+    in `tests/ui/calm_focus.rs`; gallery snapshot `page_pointing_at_items_in_rows.png`.
 - ✅ **TL-207 shape-selection**
   - A selection may be drawn as a shape over the lanes: a rectangle, a lasso or a free stroke, beside the time range
     (`SelectTool`). A shape is kept in timeline terms, one piece per lane it crosses: the lane's track, a span of
@@ -3243,7 +3253,7 @@ checked against the code on 3 Dec 2026.
     draws (each tool says on hover what it selects, and its key), and the sweep stays unrolled while a shape tool or shape is on. Escape, a click on an empty place or the
     chip's cross clears; Escape goes to the editor only while it has something to cancel.
   - A right click on the selection opens its menu: the host's entries (`set_selection_actions`, answered in
-    `TimelineResponse::selection_action`), then comment on it, play it, zoom to it, copy its times, clear it. A
+    `TimelineResponse::selection_action`), then comment on it (or the host's own entries, TL-365), play it, zoom to it, copy its times, clear it. A
     disabled entry says why. `select_shape` selects a host's shape as if drawn.
   - A thread whose root carries drawings shows them over their lanes while it is open (`widget/edit.rs`).
   - Where: `eventfull_view/src/shape.rs`, `selection.rs`, `input.rs`, `series/scale.rs` (`ValueMap::value`),
@@ -3437,6 +3447,7 @@ checked against the code on 3 Dec 2026.
   - The readout bar's parts are pieces a host places in a bar of its own: `BarParts` holds the readout's fields, the
     tool in use, the selection's chip and the width menu of one frame. `readout_ui` draws the fields cut to the room
     and `tools_ui` the chip, the tool buttons and the width button; the window draws its own bar with the same two.
+    A host with tool buttons of its own leaves them out (TL-365).
   - `Timeline::set_own_bar(false)` hides the window's bar and gives its room to the lanes. `bar_parts` gives the parts
     of the last frame, and `ask_bar` takes what a click on the host's copy asked: a tool, a clear, the selection's
     menu or a width.
@@ -3505,6 +3516,23 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/widget/under.rs`. Tested: `eventfull_timeline/tests/ui/under.rs`.
   - Open: heat maps, picture lanes and clips are named without their contents.
 
+- ✅ **TL-365 window-tools**
+  - For a host whose selection tools draw over its whole window, with any number of timelines or none.
+  - `Timeline::path_shape` takes a tool's kind and the pointer's path in window points. It answers with the shape the
+    timeline's own tool draws for that drag (`PathOver::Lanes`), with the part on the lanes where the path leaves them
+    (`Partly`), or with nothing. It answers for the frame last drawn.
+  - `ToolButtons` are the tool buttons on their own. The host keeps the tool, gives it to each timeline
+    (`set_select_tool`, at any frame; a drag goes on with the tool it began with) and turns the time range off with a
+    reason. `set_own_tools(false)` takes the buttons out of the timeline's bar and `BarParts` and stops their keys.
+  - `set_comment_entries` puts the host's entries where the selection's menu has Comment; `selection_action` reports the
+    one chosen, and `comment_on_selection` opens the timeline's composer.
+  - `set_ghost_pin` shows a hollow pin on the ruler and a dashed line across the lanes. After `pick_time(true)` the next
+    click on the ruler or a lane comes back as `TimelineResponse::time_picked` and moves nothing; Escape ends it.
+    Wheel, middle-drag and right-drag still move the window.
+  - Where: `eventfull_timeline/src/widget/window_path.rs`, `widget/time_pin.rs`, `widget/shape.rs`, `window/pin.rs`,
+    `window/tools.rs`, `window/select.rs` (`Ground`); `eventfull_view/src/shape.rs` (`clip_to_rect`).
+  - Tested: `eventfull_timeline/tests/ui/window_path.rs` (snapshot `ghost_pin.png`); `eventfull_view/tests/it/shape.rs`.
+
 - ✅ **TL-359 stretch-transport**
   - A recorded stretch is a time in which a lane holds data: of the lanes selected, else of all lanes shown. Stretches that
     overlap or touch count as one (`stretches::Spans`). The widget sets them each frame (`ViewState::set_stretches`).
@@ -3516,15 +3544,19 @@ checked against the code on 3 Dec 2026.
     does, and a press then pauses. L and J play this way too.
   - Two jumps in place of the bar's rewind (Shift+[ and Shift+], `transport.previous_edge` and `transport.next_edge`,
     `ViewState::jump_stretch`) put the playhead at the nearest start or end and glide the window there. The jump back
-    ends at the run's start; a click with Shift goes there at once. While playing, it passes over an edge crossed less
-    than half a second ago.
+    ends at the run's start; a click with Ctrl (Cmd on macOS) goes there at once. While playing, it passes over an edge
+    crossed less than half a second ago.
+  - A click with Shift, or Ctrl+Shift+[ and Ctrl+Shift+] (`transport.previous_lane_edge`, `transport.next_lane_edge`), goes
+    to the nearest start or end of any one of those lanes, the others recording on or not (`EdgesOf::AnyLane`,
+    `ViewState::set_lane_edges`). A button is off only while no click on it goes anywhere. Past
+    `LaneEdges::STRETCHES_MAX` stretches it goes by all lanes together.
   - A host's player stops at the same tick: `Player::set_until`, which `Player::drive` sets from the view.
   - Where: `eventfull_view/src/stretches.rs`, `state/stretches.rs`; `eventfull_player/src/player.rs`;
     `eventfull_timeline/src/widget/quiet.rs`, `widget/transport.rs`, `window/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, the unit tests of `stretches.rs`; `eventfull_player/tests/it/play.rs`
     (`the_player_stops_at_the_end_of_a_views_stretch`); `eventfull_timeline/tests/ui/transport.rs`
-    (`the_jumps_go_to_the_recordings_ends`,
-    `space_plays_to_the_recordings_end_and_shift_space_all_the_way`).
+    (`the_jumps_go_to_the_recordings_ends`), `tests/ui/run_end.rs` (`a_jump_with_shift_stops_where_one_lane_does`),
+    `tests/ui/transport.rs` (`space_plays_to_the_recordings_end_and_shift_space_all_the_way`).
 
 - ✅ **TL-240 derived-source-lines**
   - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an
@@ -4432,7 +4464,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_view/tests/it/edit.rs` (`flags_notes_labels_and_grades_land_on_the_target`),
     `eventfull_core/tests/it/thread.rs` (`new_types_round_trip`),
     `eventfull_store/tests/it/threads.rs` (`anchors_resolve_exact_then_older_result_gone_and_without_a_map`).
-  - Open: an anchor on a value, a pin when zoomed out, attachments, the capture's own notes.
+  - Open: an anchor on a value, a pin when zoomed out, the capture's own notes. Attachments are MRK-14.
 - 💡 **MRK-8 tagging-panel**
   - Hotkey tag buttons with lead and lag put user events (TL-25) on a track per tag; feeds CORE-44.
 - 💡 **MRK-9 saved-views**
@@ -4446,6 +4478,29 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Fixed trigger-hit lines with a jump key; the trigger as t = 0; widget side of CORE-43.
 - 💡 **MRK-13 saved-searches**
   - A named saved search is a live collection shown as a track (CORE-47).
+- ✅ **MRK-14 item-attachments**
+  - Bytes kept in the project file beside the items that name them, first a comment's pictures. `Store::put_attachment`
+    stores them and gives a `BlobRef` (BLAKE3 hash and length); `Store::attachment` reads them, both checked.
+  - Equal bytes are stored once. An open reads none; a damaged one fails its own read alone and a put heals it.
+  - `UserItem::attachments` names them, at most `ATTACHMENTS_MAX`; an item naming bytes the project lacks is refused.
+  - They stay while an item names them or an undo can bring such an item back; the first compact or trim after that
+    drops them. Undo ends at a cut, so a one-file project gives a deleted picture's bytes back at a cut and a compact.
+  - An older version of a comment, once it can't be undone to, may name bytes that are gone.
+  - Bytes put in this open and not named yet stay until it ends; those of a crash go at the next compact.
+  - `ProjectOptions::attachments` limits each (256 KiB) and all of a project (64 MiB), refused with a typed error;
+    `BLOB_BYTES_MAX` bounds every host.
+  - A save as, a self-contained copy and a spill take them along. An overlay reads its base's and stores its own.
+    A memory project that drops its oldest pieces refuses them until it is spilled.
+  - A call that changes a base's comment copies the pictures it or its undo names into the overlay, so the base may
+    drop them. The limit of all refuses such a call, the limit of one does not; a picture that is lost stops no edit.
+  - A trim is refused while a needed picture in its pieces doesn't read, until the same bytes are put again. A read
+    opens every piece of a folder project.
+  - Core wire `w4.17`, stated by a project file from its first attachment on: an older build reads files without one
+    and refuses the others (`Refused::WireLine`).
+  - Where: `eventfull_core/src/blobs.rs`, `eventfull_store/src/attachments.rs`,
+    `eventfull_store/src/project/attachments.rs`.
+  - Tested: `eventfull_store/tests/it/attachments.rs` (cut at every block of a put, damage, limits, undo over a
+    compact, trim, spill, copy, overlay, a w4.8 file), `eventfull_core/tests/it/blobs.rs`.
 
 ## Analysis (`AX`)
 
@@ -4935,6 +4990,11 @@ the same name was dropped (see below).
   - A byte stream as text in time order across sources, no row cap, each character jumping to its event.
 - 💡 **TBL-6 field-drag**
   - Drag a decoded field onto a table, a plot, the track list or the filter box; a path names it. Needs CORE-59.
+- ✅ **TBL-7 rows-under-path**
+  - `EventTableView::under_path` takes a tool's kind and a path in window points and names the columns and rows whose
+    cells it touches as last drawn: each row's event, time and texts as shown. At most `PATH_ROWS_MAX` rows, the rest
+    in view counted. The heads are no cells.
+  - Where: `eventfull_table/src/path.rs`, `cells.rs`. Tested: `eventfull_table/tests/it/table.rs`.
 
 ## Questions (`QRY`)
 

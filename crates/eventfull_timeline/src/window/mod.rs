@@ -28,6 +28,7 @@
 //! | Drag from inside the selection | moves it along time, its length kept | same |
 //! | Drag from an end of the selected range | moves that end | same |
 //! | Drag on the lanes with a shape tool ([WindowInput::tool]) | draws a rectangle, a lasso or a free stroke ([WindowResponse::drawn]) | same |
+//! | Click, or a drag let go, on the lanes or the ruler while [TimePin::picking] | picks that time and moves nothing ([WindowResponse::time_picked]) | same |
 //! | Ctrl+drag (Cmd on a Mac) on the lanes | drags the cursor (a scrub); selects with [LaneDrag::Scrub] | same |
 //! | Drag on the ruler, or from the cursor's line | drags the cursor (a scrub) | same |
 //! | Middle-drag | pans time | same |
@@ -53,6 +54,7 @@ pub mod bar;
 mod chrome;
 mod follow;
 mod overview;
+mod pin;
 mod select;
 mod strip;
 pub mod sweep;
@@ -63,6 +65,8 @@ mod width;
 pub(crate) use chrome::{MARKER_NAME_GAP_PX, SCROLL_GRAB_PX, clear_of_scroll_bar, group_shown, marker_box};
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
 pub use overview::OVERVIEW_LABEL;
+pub use pin::TimePin;
+pub(crate) use select::Ground;
 pub use select::{LaneDrag, Outline};
 pub(crate) use strip::{HEADS_KEY, lift};
 pub use strip::{HEADS_LABEL, HeadsAsk, RaisedShown};
@@ -171,6 +175,10 @@ pub struct WindowInput<'a> {
     /// What a selecting drag draws: the time range, or a shape the window hands back in [WindowResponse::drawn] for
     /// the host to select by (TL-207).
     pub tool: SelectTool,
+    /// Whether the readout bar has the tool buttons; a host that draws its own set leaves them out (TL-365).
+    pub tool_buttons: bool,
+    /// The ghost pin, and whether the next click picks a time (TL-365).
+    pub pin: TimePin,
     /// The selected shape's outlines on screen, which a drag moves the shape by (TL-295); empty without one.
     pub outlines: &'a [Outline],
     /// Whether the brand cell shows the settings gear beside the orientation switch; its click comes back in
@@ -199,6 +207,12 @@ pub struct WindowResponse {
     pub hover: Option<Hit>,
     /// What a click on the lanes hit this frame; the cursor moved there too.
     pub clicked: Option<Hit>,
+    /// The time a click on the lanes or the ruler picked this frame, while [TimePin::picking]; it moved nothing
+    /// (TL-365).
+    pub time_picked: Option<Tick>,
+    /// Where the ghost pin was drawn this frame, in points along time from the lanes' start (TL-365); none without
+    /// one or while its time is not on screen.
+    pub ghost: Option<f64>,
     /// A drag on the lanes, the ruler or the cursor's line, or a click on the ruler, moved the cursor this frame.
     pub scrubbed: bool,
     /// A drag on the lanes changed the view's selection this frame (IX-2).
@@ -299,6 +313,7 @@ pub fn show(
         }
     };
     let mut hover_line = None;
+    let ghost = input.pin.along(view, input);
     // the window's own responses before the lanes paint: a view lane's widgets, made after, take the pointer over them
     let over = Over::new(ui, origin, a);
     let copied = along_time(&mut || {
@@ -306,6 +321,9 @@ pub fn show(
         chrome::markers(&painter, origin, theme, input, view);
         chrome::marks(&painter, origin, theme, (a, view.selection()), &ruler_layout);
         chrome::skim(&painter, origin, theme, input, view);
+        if let Some(along) = ghost {
+            chrome::dashed(&painter, (origin, a), along, theme.colors.accent, theme);
+        }
         hover_line = hover_pos(ui).and_then(|p| chrome::hover_line(&painter, origin, theme, a, p));
     });
     if let Some((along, at)) = hover_line.zip(hover_pos(ui)) {
@@ -313,7 +331,12 @@ pub fn show(
         point_ruler(&painter, theme, (view, input), (along, second), &mut ruler_layout);
     }
     let toggled = chrome::heads(ui, (&painter, origin, theme), a, content);
-    along_time(&mut || ruler::paint(&painter, r(a.ruler), theme, &ruler_layout));
+    along_time(&mut || {
+        ruler::paint(&painter, r(a.ruler), theme, &ruler_layout);
+        if let Some(along) = ghost {
+            ruler::paint_ghost(&painter, r(a.ruler), theme, &ruler_layout, along);
+        }
+    });
     let cells = a.corner_cells();
     let mut corner = if a.is_strip() {
         strip::blank(&painter, (origin, theme), &cells);
@@ -336,9 +359,12 @@ pub fn show(
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
     // a host that places the bar's parts in its own bar gives it no room (TL-233)
     let tools = if a.readout.y1 > a.readout.y0 {
-        let parts = bar::BarParts::of(view, input.readout, input.tool)
+        let mut parts = bar::BarParts::of(view, input.readout, input.tool)
             .with_all(input.fits)
             .with_transport(input.transport.cloned());
+        if !input.tool_buttons {
+            parts = parts.without_tool_buttons();
+        }
         bar::show(ui, &painter, theme, (r(a.readout), &parts), (view, input.fits))?
     } else {
         bar::BarAsk::default()
@@ -372,6 +398,8 @@ pub fn show(
         toggled,
         hover,
         clicked,
+        time_picked: nav.time_picked,
+        ghost,
         scrubbed: nav.scrubbed,
         selected: nav.selected,
         drawn: nav.drawn,
@@ -492,6 +520,8 @@ pub(crate) fn edge_pan(ui: &Ui, origin: Pos2, view: &mut ViewState, a: &Arrangem
 struct Nav {
     /// Where a click on the lanes was.
     clicked: Option<Pos2>,
+    /// The time a click picked.
+    time_picked: Option<Tick>,
     /// The cursor was dragged.
     scrubbed: bool,
     /// A drag on the lanes changed the selection.
@@ -534,20 +564,27 @@ fn navigate(
     let r = |x: Area| rect(origin, x);
     let timed = r(a.lanes_area()).union(r(a.ruler)).union(r(a.markers));
     let Over { lanes, ruler, marks } = over;
-    let clicked = lane_buttons(ui, origin, view, input, lanes)?;
     for resp in [lanes, ruler] {
         let d = along_of(a.orientation, resp.drag_delta());
         if resp.dragged_by(PointerButton::Middle) && d != 0.0 {
             view.pan_px(-f64::from(d), vp)?;
         }
     }
+    zoom_drag(ui, origin, view, (input, vp), lanes)?;
+    if input.pin.picking {
+        // the pointer picks a time: it neither selects nor moves the cursor
+        let time_picked = pin::picked(ui, origin, view, input, [lanes, ruler])?;
+        wheel(ui, (origin, timed), view, input, scroll)?;
+        return Ok(Nav { time_picked, ..Nav::default() });
+    }
+    let clicked = lane_clicks(origin, view, input, lanes)?;
     let does = select::does(ui, origin, view, input, lanes);
-    let (selected, drawn) = match (does, input.tool.kind()) {
-        (d @ (select::Does::Move | select::Does::MoveStart | select::Does::MoveEnd), _) => {
+    let (selected, drawn) = match does {
+        d @ (select::Does::Move | select::Does::MoveStart | select::Does::MoveEnd) => {
             select::move_drag(ui, origin, view, input, (lanes, d))?
         }
-        (select::Does::Select, None) => (select::drag(ui, origin, view, input, lanes)?, None),
-        (select::Does::Select, Some(kind)) => (false, select::shape_drag(ui, origin, view, input, (lanes, kind))?),
+        select::Does::Select => (select::drag(ui, origin, view, input, lanes)?, None),
+        select::Does::Draw(kind) => (false, select::shape_drag(ui, origin, view, input, (lanes, kind))?),
         _ => (false, None),
     };
     let picked = ruler_pick(ui, view, ruler, picks)?;
@@ -559,7 +596,7 @@ fn navigate(
         edge_pan(ui, origin, view, a);
     }
     wheel(ui, (origin, timed), view, input, scroll)?;
-    Ok(Nav { clicked, scrubbed, selected, drawn })
+    Ok(Nav { clicked, time_picked: None, scrubbed, selected, drawn })
 }
 
 /// A click on the ruler over a fold's band opens its idle stretch; over a skip pill, it moves the view past the
@@ -584,25 +621,13 @@ fn ruler_pick(ui: &Ui, view: &mut ViewState, ruler: &egui::Response, picks: &[(R
     Ok(true)
 }
 
-/// A click on the lanes puts the cursor, a double-click fits all the data, a right-drag zooms; where a click was.
-fn lane_buttons(
-    ui: &Ui,
-    origin: Pos2,
-    view: &mut ViewState,
-    input: &WindowInput,
-    lanes: &egui::Response,
-) -> Result<Option<Pos2>, WindowError> {
-    let a = input.arrangement;
-    let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
-        return Ok(None);
-    };
-    let along = |p: Pos2| f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
+/// A click on the lanes puts the cursor, a double-click fits all the data; where a click was.
+fn lane_clicks(origin: Pos2, view: &mut ViewState, input: &WindowInput, lanes: &egui::Response) -> Result<Option<Pos2>, WindowError> {
     let mut clicked = None;
     if lanes.clicked()
         && let Some(p) = lanes.interact_pointer_pos()
     {
-        let s = input.axis.offset_at(along(p));
-        let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
+        let t = select::tick_at(origin, view, input, p)?;
         view.set_cursor(Some(t));
         clicked = Some(p);
     }
@@ -611,17 +636,28 @@ fn lane_buttons(
     {
         view.fit(all)?;
     }
+    Ok(clicked)
+}
+
+/// A right-drag on the lanes zooms about where it started: towards later time zooms in.
+fn zoom_drag(
+    ui: &Ui,
+    origin: Pos2,
+    view: &mut ViewState,
+    (input, vp): (&WindowInput, Viewport),
+    lanes: &egui::Response,
+) -> Result<(), WindowError> {
+    let a = input.arrangement;
     if lanes.dragged_by(PointerButton::Secondary)
         && let Some(p) = lanes.interact_pointer_pos()
     {
-        // right-drag zooms about where it started: towards later time zooms in
         let d = along_of(a.orientation, lanes.drag_delta());
         let at = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
         if d != 0.0 {
-            view.zoom_about_px(along(at), (f64::from(d) / DRAG_ZOOM_PX).exp(), vp)?;
+            view.zoom_about_px(f64::from(a.along_at(at.x - origin.x, at.y - origin.y)), (f64::from(d) / DRAG_ZOOM_PX).exp(), vp)?;
         }
     }
-    Ok(clicked)
+    Ok(())
 }
 
 /// Where the pointer is while it is over `ui`'s layer: None while a window, popup or other area above that layer

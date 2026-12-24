@@ -3,6 +3,7 @@
 //! short.
 #![cfg_attr(not(feature = "std"), no_std)]
 
+mod blobs;
 mod burst;
 #[cfg(feature = "std")]
 mod carry;
@@ -24,6 +25,7 @@ mod slots;
 mod user;
 mod wire;
 
+pub use blobs::{ATTACHMENTS_MAX, BLOB_BYTES_MAX, BLOBS_MAX, DropBlobs, StoredBlob};
 pub use burst::{BURST_PATH, Burst};
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
@@ -69,6 +71,8 @@ pub use user::{
     PUT_ITEMS_MAX, Place, Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem, ValueSpan,
 };
 
+#[cfg(feature = "std")]
+pub use blobs::DropBlobsOwned;
 #[cfg(feature = "std")]
 pub use entry::{
     AbortOwned, AbsorbOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned,
@@ -125,6 +129,12 @@ pub use ww_version::{FullVersion, Version, WireVersion};
 /// Wire version of this crate's types, read from `[package.metadata.wire_weaver]` in its `Cargo.toml` when it compiles.
 pub const VERSION: WireVersion = ww_api::wire_version!();
 
+/// The wire version a [type_ref] states: the oldest that reads whatever these types hold but a blob.
+///
+/// A project that holds blobs ([Call::PutBlob]) states [VERSION] on its project track. One that never did stays readable
+/// by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
+pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
+
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
 // `TypeRef` name it
@@ -155,7 +165,7 @@ pub fn type_ref(path: &str) -> TypeRef<'_> {
         bundle: RefVec::new_bytes(&SNAPSHOT_API_HASH),
         krate: crate_version(),
         path,
-        wire: Some(VERSION),
+        wire: Some(WIRE_WITHOUT_BLOBS),
     }
 }
 
@@ -166,7 +176,7 @@ pub fn type_ref_owned(path: &str) -> TypeRefOwned {
         bundle: SNAPSHOT_API_HASH.to_vec(),
         krate: crate_version().make_owned(),
         path: path.to_owned(),
-        wire: Some(VERSION),
+        wire: Some(WIRE_WITHOUT_BLOBS),
     }
 }
 
@@ -290,4 +300,10 @@ pub trait Project {
     /// removed.
     #[since = "w4.15"]
     fn gap_from(gap: GapFrom) -> Result<EntryRef, Refusal>;
+    /// Bytes stored in the project file. Refused above [BLOB_BYTES_MAX] and [BLOBS_MAX]. Only the store writes it.
+    #[since = "w4.17"]
+    fn put_blob(put: StoredBlob) -> Result<EntryRef, Refusal>;
+    /// Bytes gone from the project file. Only the store writes it.
+    #[since = "w4.17"]
+    fn drop_blobs(drop: DropBlobs<'i>) -> Result<EntryRef, Refusal>;
 }

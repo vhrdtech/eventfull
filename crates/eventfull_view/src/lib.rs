@@ -158,6 +158,7 @@ pub use layout::{
 pub use selection::{SELECTION_ITEMS_MAX, Selection, SelectionError, items_in, span_of};
 pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, ViewState, ZOOM_HOLD_PX};
+pub use stretches::{EdgesOf, LaneEdges};
 pub use sweep::{SWEEP_GAP, Sweep, SweepPart};
 pub use texts::{Text, TextList, Texts};
 pub use through::OffMap;

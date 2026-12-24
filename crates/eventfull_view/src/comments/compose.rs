@@ -482,6 +482,7 @@ impl CommentView {
                 parent: (!root).then_some(thread.root.id),
                 payload,
                 based_on: None,
+                attachments: Vec::new(),
             };
             let version = ItemVersion(post.edited.as_ref().map_or(post.made, |e| e.version));
             return Ok((ReadPost { item, version }, post.comment.clone()));

@@ -178,6 +178,10 @@ pub struct LiveRecording {
     /// Its state track.
     pub state_track: TrackId,
     written: usize,
+    /// Where it starts.
+    from: Tick,
+    /// The put that shows it while it is written.
+    put: eventfull_core::FactRef,
 }
 
 /// Ticks between two samples of a [LiveRecording]'s series: 10 kHz.
@@ -233,6 +237,23 @@ impl LiveRecording {
 }
 
 impl SampleStore {
+    /// Stops `rec` at tick `at`, as a recorder told to stop does: its tracks put over the ticks from its start to `at`,
+    /// excluded, whatever they hold by then, the put that showed them while they were written withdrawn, its run closed.
+    ///
+    /// # Errors
+    ///
+    /// `at` before its start, or the store refused.
+    pub fn stop_recording(&self, rec: LiveRecording, at: Tick) -> Result<(), SampleError> {
+        let tracks = [rec.series_track, rec.state_track];
+        let span = eventfull_time::TickSpan::new(rec.from, at).ok_or(SampleError::Empty)?;
+        let recorded = eventfull_core::ClockSpan { clock: crate::HOST, span };
+        self.store.put(rec.run(), &tracks, Some(recorded), Aborted::Refuse)?;
+        self.store.withdraw(rec.put, &tracks)?;
+        rec.close()
+    }
+}
+
+impl SampleStore {
     /// Starts a run as a recorder does ([LiveRecording]): its tracks `{name}.level` and `{name}.mode` from tick
     /// `from`, put over every tick from `from` on while it is written and after it stops. Pushes nothing yet.
     ///
@@ -261,7 +282,7 @@ impl SampleStore {
         let (series_track, state_track) = (track_def_id(&level), track_def_id(&mode));
         let span = eventfull_time::TickSpan::new(Tick(from), Tick(i64::MAX)).ok_or(SampleError::Empty)?;
         let clock_span = eventfull_core::ClockSpan { clock: crate::HOST, span };
-        self.store.put(writer.id(), &[series_track, state_track], Some(clock_span), Aborted::Refuse)?;
+        let put = self.store.put(writer.id(), &[series_track, state_track], Some(clock_span), Aborted::Refuse)?;
         Ok(LiveRecording {
             series,
             states,
@@ -270,6 +291,8 @@ impl SampleStore {
             series_track,
             state_track,
             written: 0,
+            from: Tick(from),
+            put,
         })
     }
 }

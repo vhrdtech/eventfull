@@ -3,7 +3,7 @@
 use eventfull_core::TrackId;
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::Selection;
-use eventfull_view::shape::{Across, Band, PATH_POINTS_MAX, SelectTool, ShapeKind, ShapePath, contains, meets_rect};
+use eventfull_view::shape::{Across, Band, PATH_POINTS_MAX, SelectTool, ShapeKind, ShapePath, clip_to_rect, contains, meets_rect};
 
 /// Two lanes: track 1 from 0 to 40 points across, track 2 from 50 to 90.
 fn bands() -> [Band; 2] {
@@ -37,6 +37,24 @@ fn a_rectangle_over_two_lanes_is_a_piece_on_each_with_its_part_across() {
     assert_eq!(a.outline.len(), 4);
     assert_eq!(shape.span(), span(100, 200));
     assert_eq!(shape.tracks(), [TrackId(1), TrackId(2)]);
+}
+
+#[test]
+fn an_open_line_is_cut_into_a_run_each_time_it_enters_the_rectangle() {
+    let line = [[-10.0, 5.0], [5.0, 5.0], [20.0, 5.0], [20.0, 8.0], [5.0, 8.0]];
+    let runs = clip_to_rect(&line, false, [0.0, 0.0], [10.0, 10.0]);
+    assert_eq!(runs, [vec![[0.0, 5.0], [5.0, 5.0], [10.0, 5.0]], vec![[10.0, 8.0], [5.0, 8.0]]]);
+    assert!(clip_to_rect(&line, false, [30.0, 0.0], [40.0, 10.0]).is_empty(), "outside it: nothing");
+}
+
+#[test]
+fn a_closed_outline_keeps_the_part_inside_the_rectangle() {
+    let square = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+    let parts = clip_to_rect(&square, true, [0.0, 0.0], [10.0, 10.0]);
+    let [part] = parts.as_slice() else { panic!("one part: {parts:?}") };
+    assert!(part.iter().flatten().all(|v| (0.0..=5.0).contains(v)), "{part:?}");
+    assert!(contains(part, [2.5, 2.5]) && !contains(part, [6.0, 6.0]));
+    assert!(clip_to_rect(&square, true, [6.0, 6.0], [10.0, 10.0]).is_empty(), "beside it: nothing");
 }
 
 #[test]

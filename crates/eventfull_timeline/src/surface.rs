@@ -81,9 +81,9 @@ pub struct Surface<'a> {
     pub body: Body<'a>,
     /// How it draws among an overlay lane's layers.
     pub layer: Layer,
-    /// The items under the pointer: an event lane draws the marks and labels it does not light dimmed (TL-206). None
-    /// draws them all alike.
-    pub focus: Option<Focus>,
+    /// The items pointed at: an event lane draws the marks and labels it does not light dimmed, as strongly as it says
+    /// (TL-206). None draws them all alike.
+    pub focus: Option<Spotlight>,
     /// Items of its track marked in every linked view, such as a histogram's selected bins (AX-2): an event lane
     /// outlines the marks holding any of them. The widget passes it only to the lane of the highlight's track.
     pub highlight: Option<&'a Highlight>,
@@ -91,12 +91,34 @@ pub struct Surface<'a> {
     pub kept: &'a Kept,
 }
 
-/// Opacity of the veil over an event lane outside its focused mark, and of the labels of its other marks.
+/// What an event lane lights, and how strongly it dims the rest (TL-206).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spotlight {
+    /// The items lit.
+    pub on: Focus,
+    /// How far the rest is dimmed: 0 not at all, 1 by [FOCUS_DIM_ALPHA]. Between them while the dimming comes or goes.
+    pub strength: f32,
+}
+
+impl Spotlight {
+    /// `on` lit and the rest dimmed in full.
+    pub const fn full(on: Focus) -> Self {
+        Self { on, strength: 1.0 }
+    }
+
+    /// Opacity of the veil over what it does not light.
+    pub fn dim_alpha(self) -> f32 {
+        FOCUS_DIM_ALPHA * self.strength
+    }
+}
+
+/// Opacity of the veil over an event lane outside its focused mark at full strength; the labels of its other marks
+/// lose as much.
 pub const FOCUS_DIM_ALPHA: f32 = 0.6;
 
 /// Whether `focus` leaves the mark of `ordinals` unlit: it is drawn dimmed. Nothing is dimmed without a focus.
-pub fn dimmed(focus: Option<Focus>, ordinals: &core::ops::Range<u64>) -> bool {
-    focus.is_some_and(|f| !f.lights(ordinals))
+pub fn dimmed(focus: Option<Spotlight>, ordinals: &core::ops::Range<u64>) -> bool {
+    focus.is_some_and(|f| !f.on.lights(ordinals))
 }
 
 /// Whether `highlight` marks any of the items `ordinals`: their mark is outlined.

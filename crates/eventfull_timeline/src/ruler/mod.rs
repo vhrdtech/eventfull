@@ -52,6 +52,13 @@ const LOOP_BAR_PX: f32 = 3.0;
 /// The loop mark's radius, in points.
 const LOOP_MARK_R_PX: f32 = 3.5;
 
+/// The radius of a ghost pin's head, in points (TL-365).
+const GHOST_HEAD_R_PX: f32 = 4.0;
+/// The outline of a ghost pin's head, and its distance from the ruler's start edge, in points.
+const GHOST_LINE_PX: f32 = 1.5;
+/// The dashes of a ghost pin's stem and the gaps between them, in points.
+const GHOST_DASH_PX: (f32, f32) = (3.0, 2.0);
+
 /// Where a comb's ticks start across the ruler and which way they grow.
 #[derive(Clone, Copy)]
 struct CombAt {
@@ -445,6 +452,22 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
         loop_mark(painter, mark_at, f.u(LOOP_MARK_R_PX), Stroke::new(f.u(1.2), c.on_accent));
     }
     painter.galley(text_at - galley.size() / 2.0, galley, c.on_accent);
+}
+
+/// Paints a ghost pin over the ruler `ruler` in `body`, `along` points along time (TL-365): a hollow head at the start
+/// edge and a dashed stem to the lanes, over whatever the ruler shows there.
+pub(crate) fn paint_ghost(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout, along: f64) {
+    let theme = &theme.ruler_sized(ruler.scale);
+    let c = &theme.colors;
+    let pixels = PixelGrid { ppp: painter.pixels_per_point(), anchor: ruler.pan_anchor };
+    let f = Frame { rect: body, o: ruler.orientation, k: ruler.scale as f32, pixels };
+    let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
+    let r = f.u(GHOST_HEAD_R_PX);
+    let head = f.u(GHOST_LINE_PX) + r;
+    let stem = [f.sharp(along, head + r), f.sharp(along, f.thick())];
+    let line = Stroke::new(f.pixels.width(theme.sizes.hairline_px), c.accent);
+    painter.extend(egui::Shape::dashed_line(&stem, line, f.u(GHOST_DASH_PX.0), f.u(GHOST_DASH_PX.1)));
+    painter.circle(f.sharp(along, head), r, c.surface, Stroke::new(f.u(GHOST_LINE_PX), c.accent));
 }
 
 /// The pointer's time (TL-350): its tag at the ruler's start edge with the distance from the cursor dimmer, the second

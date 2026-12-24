@@ -47,6 +47,7 @@ fn item_of(n: u64, anchors: Vec<AnchorOwned>, clip: &ClipOwned) -> UserItemOwned
         parent: None,
         payload: typed(CLIP_PATH, clip.to_ww_bytes_owned().expect("encodes")),
         based_on: None,
+        attachments: Vec::new(),
     }
 }
 

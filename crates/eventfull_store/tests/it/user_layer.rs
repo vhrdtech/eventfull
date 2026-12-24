@@ -44,6 +44,7 @@ fn marker(project: &ProjectFile, n: u64, at: i64) -> UserItemOwned {
         parent: None,
         payload: TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
         based_on: None,
+        attachments: Vec::new(),
     }
 }
 

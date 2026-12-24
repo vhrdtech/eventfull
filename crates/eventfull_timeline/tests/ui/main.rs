@@ -8,6 +8,7 @@
 mod absence;
 mod apart;
 mod applies;
+mod calm_focus;
 mod card;
 mod clips;
 mod comment_panel;
@@ -73,6 +74,7 @@ mod value_scale;
 mod view_lanes;
 mod widget;
 mod window;
+mod window_path;
 mod xy;
 
 pub use eventfull_headless::cpu_harness;

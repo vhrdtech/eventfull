@@ -173,9 +173,9 @@ fn pointed_at(h: &mut Harness<'_, State>, track: TrackId, p: Pos2) -> (core::ops
             .as_ref()
             .and_then(|t| t.hovered())
             .is_some_and(|(t, o, _)| t == LaneTrack::of(track) && o == ordinals)
+            && last_focus(s, track).is_some_and(|f| f.ordinals() == ordinals)
     });
-    h.step();
-    let focus = last_focus(h, track).expect("the lane drawn in focus");
+    let focus = last_focus(h.state(), track).expect("the lane drawn in focus");
     (ordinals, focus)
 }
 

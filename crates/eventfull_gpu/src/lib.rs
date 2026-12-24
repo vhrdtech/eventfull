@@ -261,6 +261,7 @@ mod tests {
     use eventfull_core::TrackId;
     use eventfull_time::Tick;
     use eventfull_timeline::frame::{Frame, PixelGrid};
+    use eventfull_timeline::surface::Spotlight;
     use eventfull_timeline::surface::{Body, Layer, Surface};
     use eventfull_timeline::theme::Theme;
     use eventfull_view::Orientation;
@@ -341,8 +342,8 @@ mod tests {
             let s = Surface { focus, ..surface(Body::Events(&lane), Layer::default(), &kept) };
             instances(&Theme::LIGHT, &s, 1.0)
         };
-        assert_eq!(focused(Some(Focus::beam(&(1..2)))), plain + 4, "a veil each side");
-        assert_eq!(focused(Some(Focus::beam(&(7..9)))), plain, "nothing in focus, no veil");
+        assert_eq!(focused(Some(Spotlight::full(Focus::beam(&(1..2))))), plain + 4, "a veil each side");
+        assert_eq!(focused(Some(Spotlight::full(Focus::beam(&(7..9))))), plain, "nothing in focus, no veil");
     }
 
     /// A highlight outlines each mark holding one of its items, one rect a mark, and nothing in a lane without them
@@ -405,7 +406,7 @@ mod tests {
             k: 1.0,
             pixels: PixelGrid::POINTS,
         };
-        let lit = |focus| crate::events::lit(&f, &Theme::LIGHT, &lane, Some(focus)).expect("a mark lit");
+        let lit = |focus| crate::events::lit(&f, &Theme::LIGHT, &lane, Some(Spotlight::full(focus))).expect("a mark lit");
         let beam = lit(Focus::beam(&(5..6)));
         assert_eq!((beam.along, beam.across), ((10.0, 160.0), (5.0, 55.0)), "the beam lights both rows");
         let alone = lit(Focus { alone: true, ..Focus::beam(&(5..6)) });

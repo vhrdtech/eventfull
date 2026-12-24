@@ -421,6 +421,7 @@ fn an_agents_op_shows_in_a_running_view() {
                 parent: None,
                 payload,
                 based_on: None,
+                attachments: Vec::new(),
             }))
         })
         .expect("the agent's marker");

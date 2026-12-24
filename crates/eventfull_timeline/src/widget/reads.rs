@@ -153,10 +153,10 @@ pub(crate) struct Runs {
     apart: Apart,
     /// Each grid track of more than one layer: its layers' runs and the ticks each owns (TL-255).
     grids: BTreeMap<LaneTrack, Vec<GridLayer>>,
-    /// A grid track was listed: a put may give it a layer, and ends the epoch.
-    has_grid: bool,
-    /// An events track of a run being written alone was listed: an entry may give it a gap, and ends the epoch.
-    alone_live: bool,
+    /// The tracks a put shows; each other one is its run alone.
+    put: BTreeSet<LaneTrack>,
+    /// The tracks a layer of a run being written shows and owns no tick of yet: its first item ends the epoch.
+    waits: BTreeSet<(RunId, TrackId)>,
     /// Where each run an events lane peeks at lies on the track's clock, when it counts another (TRK-23, TL-263): by
     /// the host lane, not pinned to a run.
     pinned: BTreeMap<(LaneTrack, RunId), LayerPlace>,
@@ -241,6 +241,9 @@ struct Stretch {
     to: Option<i64>,
     /// Where a put ends the last stretch of a run being written: its track stopped before the run (TL-277).
     put_to: Option<i64>,
+    /// Its layer says where it ends, as a recorder told to stop does: recorded up to there, however early its last item
+    /// lies. Else, as for one that crashed, its run's end says.
+    ended: bool,
     /// Where the run lies on the track's clock when it counts another (TL-263).
     place: Option<LayerPlace>,
 }
@@ -303,7 +306,6 @@ impl Runs {
             } else {
                 track.holes(None)
             };
-            self.alone_live |= alone && f.live;
             if !holes.is_empty() {
                 self.holes.insert(f.lane(), holes);
             }
@@ -326,15 +328,19 @@ impl Runs {
         if !unread.is_empty() {
             self.unread.insert(f.lane(), unread);
         }
-        if let TrackShape::Grid { .. } = &f.kind {
-            self.has_grid = true;
-            if let Some(track) = &track
-                && let layers = grid_layers(track)
-                && layers.len() > 1
-            {
-                want.extend(layers.iter().map(|l| l.run).filter(|r| !self.live.contains(r)));
-                self.grids.insert(f.lane(), layers);
-            }
+        if let Some(track) = track.as_ref().filter(|t| !t.layers.is_empty()) {
+            self.put.insert(f.lane());
+            let current = track.current();
+            let waits = track.layers.iter().map(|l| l.run).filter(|r| self.live.contains(r) && !current.contains(r));
+            self.waits.extend(waits.map(|r| (r, f.id)));
+        }
+        if let TrackShape::Grid { .. } = &f.kind
+            && let Some(track) = &track
+            && let layers = grid_layers(track)
+            && layers.len() > 1
+        {
+            want.extend(layers.iter().map(|l| l.run).filter(|r| !self.live.contains(r)));
+            self.grids.insert(f.lane(), layers);
         }
         want
     }
@@ -375,9 +381,37 @@ impl Runs {
         self.ends.get(&run)?.get(&clock).copied()
     }
 
-    /// Where stretch `st` of a track on `clock` holds no more, excluded: its own end, else past its run's end where
-    /// the run is closed; None where neither is known.
+    /// Where closed run `facts` names holds the values of its track, its last tick: its end, or the end a layer of it
+    /// says where that lies later ([Self::held_to]).
+    pub(crate) fn holds_to(&self, facts: &TrackFacts) -> Option<Tick> {
+        let owned = self.stretches_of(facts.lane()).iter().filter(|st| st.run == facts.run && st.ended);
+        let said = owned.filter_map(|st| st.to).map(|to| Tick(to.saturating_sub(1))).max();
+        self.end(facts.run, facts.clock).max(said)
+    }
+
+    /// The stretches of `lane` its layers' runs own, in order; none for a track no put shows.
+    fn stretches_of(&self, lane: LaneTrack) -> &[Stretch] {
+        self.stretches.get(&lane).or_else(|| self.owned.get(&lane)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a put shows `lane`; else it is its run alone.
+    pub(crate) fn is_put(&self, lane: LaneTrack) -> bool {
+        self.put.contains(&lane)
+    }
+
+    /// Whether a layer of `lane` owns a tick, what it holds readable or not.
+    pub(crate) fn is_owned(&self, lane: LaneTrack) -> bool {
+        !self.stretches_of(lane).is_empty() || self.unread.contains_key(&lane)
+    }
+
+    /// Where stretch `st` of a track on `clock` holds no more, excluded: the end its layer says, else past its run's end
+    /// where the run is closed, no later than a newer layer's start; None where neither is known. The one answer to where
+    /// a lane was recorded: its values, the marks not recording, the folds, the tape, the jumps and a play to a
+    /// recording's end go by it.
     fn held_to(&self, st: &Stretch, clock: ClockKey) -> Option<i64> {
+        if st.ended {
+            return st.to;
+        }
         let past = |e: Tick| {
             let past = e.0.saturating_add(1);
             st.place.as_ref().map_or(past, |p| p.bound(past))
@@ -395,7 +429,7 @@ impl Runs {
     pub(crate) fn recorded(&self, facts: &TrackFacts, out: &mut Vec<Recorded>) {
         out.clear();
         let lane = facts.lane();
-        let stretches = self.stretches.get(&lane).or_else(|| self.owned.get(&lane)).map_or(&[][..], Vec::as_slice);
+        let stretches = self.stretches_of(lane);
         if stretches.is_empty() {
             let to = if facts.live {
                 None
@@ -420,7 +454,7 @@ impl Runs {
         let lane = facts.lane();
         let known = |t: i64| (t != i64::MAX).then_some(Tick(t));
         let from = |t: i64| (t != i64::MIN).then_some(Tick(t));
-        let stretches = self.stretches.get(&lane).or_else(|| self.owned.get(&lane)).map_or(&[][..], Vec::as_slice);
+        let stretches = self.stretches_of(lane);
         let unread = self.unread.get(&lane).map_or(&[][..], Vec::as_slice);
         if stretches.is_empty() && unread.is_empty() {
             let end = self.end(facts.run, facts.clock).filter(|_| !facts.live);
@@ -440,14 +474,13 @@ impl Runs {
         out.extend(unread.iter().map(|s| Reach { from: from(s.start().0), to: known(s.end().0), live: false }));
     }
 
-    /// Whether `changes` touch a run opened here, its files moved, or the project took a put: the epoch ends.
+    /// Whether `changes` touch a run opened here, its files moved, give a layer its first item, or the project took a
+    /// call: the epoch ends.
     pub(crate) fn touched(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match c {
-            Change::Track { run, .. } | Change::Run { run, .. } => self.open.contains_key(run),
-            Change::Project { .. } => {
-                let shown = !self.stretches.is_empty() || !self.owned.is_empty() || !self.unread.is_empty();
-                shown || self.has_grid || self.alone_live
-            }
+            Change::Track { run, track, .. } => self.open.contains_key(run) || self.waits.contains(&(*run, *track)),
+            Change::Run { run, .. } => self.open.contains_key(run),
+            Change::Project { .. } => true,
         })
     }
 }
@@ -494,13 +527,15 @@ fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>, unread: &mut Vec<Tic
             continue;
         }
         let (from, to) = (c.span.start().0, c.span.end().0);
+        let ended = says_its_end(track, owner.run, c.span.start());
         match out.last_mut() {
-            Some(s) if s.run == owner.run && s.to == Some(from) => s.to = Some(to),
+            Some(s) if s.run == owner.run && s.to == Some(from) => (s.to, s.ended) = (Some(to), ended),
             _ => out.push(Stretch {
                 run: owner.run,
                 from,
                 to: Some(to),
                 put_to: None,
+                ended,
                 place: track.place(owner.run),
             }),
         }
@@ -508,9 +543,17 @@ fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>, unread: &mut Vec<Tic
     if let Some(last) = out.last_mut().filter(|s| live.contains(&s.run)) {
         let put = track.layers.iter().any(|l| l.run == last.run && l.range.is_some());
         last.put_to = last.to.filter(|_| put);
-        last.to = None;
+        (last.to, last.ended) = (None, false);
     }
     out
+}
+
+/// Whether the layer of `run` that shows tick `at` of `track` says where it ends: a put over a range that ends, or the
+/// ticks the run's record covers.
+fn says_its_end(track: &TimelineTrack, run: RunId, at: Tick) -> bool {
+    let layer = track.layers.iter().rev().find(|l| l.run == run && l.reach.is_some_and(|r| r.contains(at)));
+    let end = |s: TickSpan| s.end() != Tick(i64::MAX);
+    layer.is_some_and(|l| l.range.is_none_or(|r| end(r.span)) && l.reach.is_some_and(end))
 }
 
 /// The hole a damaged stretch `s` of a grid of run `run` is, by its run's clock; None for one of another kind.
@@ -787,9 +830,9 @@ impl<'r> Readers<'r> {
         self.runs.reach(facts, out);
     }
 
-    /// Where closed run `run` ends on `clock`, its last tick ([Runs::end]).
-    pub(crate) fn run_end(&self, run: RunId, clock: ClockKey) -> Option<Tick> {
-        self.runs.end(run, clock)
+    /// Where the closed run of `facts` holds its track's values, its last tick ([Runs::holds_to]).
+    pub(crate) fn holds_to(&self, facts: &TrackFacts) -> Option<Tick> {
+        self.runs.holds_to(facts)
     }
 
     /// The definitions of `run`.
@@ -818,6 +861,7 @@ impl<'r> Readers<'r> {
             from: i64::MIN,
             to: None,
             put_to: None,
+            ended: false,
             place: None,
         }];
         let stretches = if stretches.is_empty() { &alone[..] } else { stretches };
