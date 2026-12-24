@@ -29,6 +29,13 @@ pub enum RecordError {
         /// The stream's format.
         format: Format,
     },
+    /// A stream of another endpoint does not go on a take's tracks: it delivers another format.
+    OtherFormat {
+        /// The format of the take.
+        had: Format,
+        /// The stream's format.
+        has: Format,
+    },
     /// A block's samples are not its frames in the stream's format.
     BlockLength {
         /// Frames the block says it holds.
@@ -59,6 +66,9 @@ impl fmt::Display for RecordError {
             Self::Decode(e) => write!(f, "an item of the recording does not decode: {e:?}"),
             Self::Format { format } => write!(f, "no track holds samples of {format} as delivered"),
             Self::NoChannel { format } => write!(f, "every channel of {format} is left out: record at least one"),
+            Self::OtherFormat { had, has } => {
+                write!(f, "the take's tracks hold {had}, another endpoint's {has} does not go on them")
+            }
             Self::BlockLength { frames, bytes } => {
                 write!(f, "a block of {frames} frames holds {bytes} bytes, not its frames in the stream's format")
             }

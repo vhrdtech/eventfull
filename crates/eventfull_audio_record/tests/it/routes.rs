@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use eventfull_audio_in::{CaptureStream, Captured};
-use eventfull_audio_record::{RecordError, Recorder, RecorderOptions, Recording, Route, Spread, begun_by, is_samples};
+use eventfull_audio_in::{CaptureStream, Captured, Container, Format, SourceOwned};
+use eventfull_audio_record::{RecordError, Recorder, RecorderOptions, Recording, Route, Spread, begun_by, endpoint_of_tracks, is_samples};
 use eventfull_core::{RunId, ShownHint};
 use eventfull_store::{Aborted, Catalogue, RunOptions, Store};
 use exact_units::{Count, Index};
@@ -22,8 +22,20 @@ fn options(route: Route, number: u32) -> RecorderOptions {
 
 /// Records twenty blocks with `options`; the take's run and what the device delivered.
 fn take(store: &Store, options: RecorderOptions) -> (RunId, Vec<u8>) {
-    let (mut stream, source) = open(device(20, &[]), FORMAT);
-    let mut recorder = Recorder::begin(store, &source, options).expect("begins");
+    let (stream, source) = open(device(20, &[]), FORMAT);
+    record(store, (stream, &source), options)
+}
+
+/// The device's stream and its source, as from another port: another endpoint of the system.
+fn on_another_port() -> (impl CaptureStream, SourceOwned) {
+    let (stream, mut source) = open(device(20, &[]), FORMAT);
+    source.endpoint.id = "another port".to_owned();
+    (stream, source)
+}
+
+/// Records `stream` until its device goes; the take's run and what the device delivered.
+fn record(store: &Store, (mut stream, source): (impl CaptureStream, &SourceOwned), options: RecorderOptions) -> (RunId, Vec<u8>) {
+    let mut recorder = Recorder::begin(store, source, options).expect("begins");
     let mut delivered = Vec::new();
     stream.start().expect("starts");
     while !recorder.stopped() {
@@ -135,6 +147,62 @@ fn takes_share_tracks_until_one_begins_its_own() {
     assert_eq!(labels(&store, second), ["Sound take 2", "Sound take 2.blocks", "Sound take 2.events"]);
     let begun = [first, second, third].map(|run| begun_by(&store, run).expect("reads"));
     assert_eq!(begun, [None, Some(Count::new(2)), Some(Count::new(2))]);
+}
+
+#[test]
+fn a_device_on_another_port_goes_on_its_tracks_when_told() {
+    let store = memory();
+    let tracks = |run| Recording::open(&store, run).expect("opens").tracks().all();
+    let (first, _) = take(&store, options(Route::default(), 1));
+
+    let (stream, source) = on_another_port();
+    let (apart, _) = record(&store, (stream, &source), options(Route::default(), 2));
+    assert!(
+        tracks(apart).iter().all(|track| !tracks(first).contains(track)),
+        "another endpoint has tracks of its own"
+    );
+
+    // the third goes on the first's, the fourth on the third's: they are still the first port's
+    let mut before = first;
+    for number in [3, 4] {
+        let (stream, source) = on_another_port();
+        let mut options = options(Route::default(), number);
+        options.tracks_of = Some(endpoint_of_tracks(&store, before, &source).expect("one format"));
+        let (run, delivered) = record(&store, (stream, &source), options);
+        let recording = Recording::open(&store, run).expect("opens");
+        assert_eq!(recording.tracks().all(), tracks(first), "take {number}");
+        assert_eq!(recording.source().endpoint.id, "another port", "the source tells where it was");
+        let mut kept = Vec::new();
+        recording.samples(None, |_, bytes| kept.extend_from_slice(bytes)).expect("reads");
+        assert!(kept == delivered, "its own sound, take {number}");
+        before = run;
+    }
+}
+
+#[test]
+fn another_endpoint_goes_on_no_tracks_of_another_format() {
+    let store = memory();
+    let (first, _) = take(&store, options(Route::default(), 1));
+    let own = open(device(1, &[]), FORMAT).1;
+    let other = on_another_port().1;
+    let at_another_rate = |source: &SourceOwned| {
+        let mut source = source.clone();
+        source.stream.format = Format::int(48_000, 2, Container::bounded(32), 24).with_mask(0x3);
+        source
+    };
+    let mut mono = other.clone();
+    mono.stream.format.channels = Count::new(1);
+
+    for source in [at_another_rate(&other), mono] {
+        let refused = endpoint_of_tracks(&store, first, &source);
+        let has = source.stream.format;
+        assert!(
+            matches!(&refused, Err(RecordError::OtherFormat { had, has: told }) if (*had, *told) == (FORMAT, has)),
+            "{refused:?}"
+        );
+    }
+    let same = endpoint_of_tracks(&store, first, &at_another_rate(&own)).expect("its own tracks take any rate");
+    assert_eq!(same, own.endpoint.id);
 }
 
 #[test]
