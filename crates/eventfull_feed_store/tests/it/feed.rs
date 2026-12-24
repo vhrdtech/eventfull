@@ -15,10 +15,10 @@ use ww_tape::{ItemNum, TrackNum};
 use crate::made::{Writing, begin, held, memory};
 
 const STEPS: u32 = 30;
-const DELAY_MAX: Duration = Duration::from_millis(20);
+pub const DELAY_MAX: Duration = Duration::from_millis(20);
 
 /// The two tracks, numbered otherwise than in their run.
-fn tracks(w: &Writing) -> Vec<StoreTrack> {
+pub fn tracks(w: &Writing) -> Vec<StoreTrack> {
     let track = |number, id| StoreTrack {
         number: TrackNum::new(number),
         run: w.run,
@@ -28,7 +28,8 @@ fn tracks(w: &Writing) -> Vec<StoreTrack> {
     vec![track(7, w.events), track(3, w.iq)]
 }
 
-fn inputs(tracks: &[StoreTrack]) -> Vec<Input> {
+/// What the other side asks for to get `tracks`.
+pub fn inputs(tracks: &[StoreTrack]) -> Vec<Input> {
     let run = |r: RunId| eventfull_feed_api::RunId { record: r.record, nonce: r.nonce };
     tracks
         .iter()
@@ -145,12 +146,12 @@ fn a_live_run_arrives_whole_in_another_store() {
     assert!(breaks > 30, "the links broke {breaks} times: too few to show anything");
 }
 
-/// The next supply that is no definition.
+/// The next items, gap or end supplied.
 fn next(source: &mut StoreSource, now: Duration) -> Poll<Option<Supply>> {
     let mut cx = Context::from_waker(Waker::noop());
     loop {
         match source.poll_next(&mut cx, now).map(|r| r.expect("the source supplies")) {
-            Poll::Ready(Some(Supply::Define(_))) => {}
+            Poll::Ready(Some(Supply::Define(_) | Supply::Mark(_) | Supply::Late(_))) => {}
             other => return other,
         }
     }

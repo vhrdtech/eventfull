@@ -1,5 +1,6 @@
 //! Items into blocks.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::ops::Range;
@@ -69,6 +70,15 @@ pub enum CutError {
         /// Its number.
         item: ItemNum,
     },
+    /// A chunk that has to be cut is larger unpacked than any side takes at once.
+    ChunkTooLarge {
+        /// Its track.
+        track: TrackNum,
+        /// Its first item.
+        item: ItemNum,
+        /// Its columns unpacked, in bytes.
+        unpacked: usize,
+    },
     /// The numbers of the items go past the last one.
     ItemsOverflow(TrackNum),
     /// The times or relations are not in order.
@@ -91,6 +101,10 @@ impl fmt::Display for CutError {
             Self::Kind(track) => write!(f, "track {}: items of another kind", track.get()),
             Self::Uneven(track) => write!(f, "track {}: the columns do not hold the same number of items", track.get()),
             Self::TooLarge { track, item } => write!(f, "track {} item {}: larger than a block may be", track.get(), item.get()),
+            Self::ChunkTooLarge { track, item, unpacked } => {
+                let (track, item) = (track.get(), item.get());
+                write!(f, "track {track} item {item}: its chunk of {unpacked} bytes unpacked is too large to cut")
+            }
             Self::ItemsOverflow(track) => write!(f, "track {}: item numbers past the last one", track.get()),
             Self::Times(_) => f.write_str("the times do not encode"),
             Self::Payloads(_) => f.write_str("the payloads do not encode"),
@@ -105,7 +119,12 @@ impl fmt::Display for CutError {
 impl Error for CutError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Kind(_) | Self::Uneven(_) | Self::TooLarge { .. } | Self::ItemsOverflow(_) | Self::Grid(_) => None,
+            Self::Kind(_)
+            | Self::Uneven(_)
+            | Self::TooLarge { .. }
+            | Self::ChunkTooLarge { .. }
+            | Self::ItemsOverflow(_)
+            | Self::Grid(_) => None,
             Self::Times(e) => Some(e),
             Self::Payloads(e) => Some(e),
             Self::Samples(e) => Some(e),
@@ -122,6 +141,9 @@ impl Cutter {
     }
 
     /// `items` of the track of `form`, the first numbered `first_item`, as blocks.
+    ///
+    /// A relation that never decreases may start again, as in a recording of another program that did: a new block
+    /// starts there, as within a block its values must be in order.
     pub fn events(&mut self, form: &TrackForm, first_item: ItemNum, items: &EventItems) -> Result<Cut, CutError> {
         let TrackShape::Events { spans, flags, stored, monotone } = &form.shape else {
             return Err(CutError::Kind(form.number));
@@ -152,8 +174,12 @@ impl Cutter {
             relations: (*stored, *monotone),
             out: Vec::new(),
         };
-        for from in (0..count).step_by(BLOCK_ITEMS_MAX) {
-            cutting.range(from..from.saturating_add(BLOCK_ITEMS_MAX).min(count))?;
+        let mut start = 0;
+        for end in restarts(items, *stored, *monotone).into_iter().chain([count]) {
+            for from in (start..end).step_by(BLOCK_ITEMS_MAX) {
+                cutting.range(from..from.saturating_add(BLOCK_ITEMS_MAX).min(end))?;
+            }
+            start = end;
         }
         Ok(cutting.out)
     }
@@ -237,6 +263,9 @@ impl Cutter {
                 bytes: Arc::from(bytes),
             };
             return Ok(vec![block]);
+        }
+        if unpacked > CutLimits::of(&Limits::DEFAULT).unpacked_max {
+            return Err(CutError::ChunkTooLarge { track: form.number, item: head.first_item, unpacked });
         }
         // below the count of the chunk, 32 bits
         let skip = usize::try_from(from.get() - head.first_item.get()).unwrap_or(usize::MAX);
@@ -354,7 +383,144 @@ impl EventCut<'_> {
     }
 }
 
+/// The items at which a relation of `monotone` is below its value of the item before, ascending.
+fn restarts(items: &EventItems, stored: RelationSet, monotone: RelationSet) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    for (_, values) in stored.iter().zip(&items.relations).filter(|(relation, _)| monotone.contains(*relation)) {
+        let pairs = values.iter().zip(values.iter().skip(1));
+        out.extend((1..).zip(pairs).filter(|(_, (before, value))| value < before).map(|(item, _)| item));
+    }
+    out
+}
+
 /// `range` of a column whose length was checked.
 fn part<'a, T>(column: &'a [T], range: &Range<usize>) -> &'a [T] {
     column.get(range.clone()).expect("the columns are as long as the items")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::convert::Infallible;
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    use eventfull_feed_api::{EndOwned, HowOwned, Input, RunId};
+    use exact_units::MagnitudeOf;
+    use shrink_wrap::prelude::*;
+    use ww_tape::samples::Scalar;
+    use ww_tape::{
+        ClockDefOwned, ClockKey, ClockNum, ClockOrigin, DescribeOwned, ElementDesc, EventsDef, ItemsOwned, Magnitude, RelationDefOwned,
+        RelationIndex, RelationValues, Segment, TrackDefOwned, TrackKindOwned, TrackRepeat,
+    };
+
+    use super::*;
+    use crate::{Begin, Receiver, Sender, Source, Supply};
+
+    /// Supplies what it holds.
+    struct Listed(VecDeque<Supply>);
+
+    impl Source for Listed {
+        type Error = Infallible;
+
+        fn begin(&mut self, _: &Begin) -> Result<(), Infallible> {
+            Ok(())
+        }
+
+        fn poll_next(&mut self, _: &mut Context<'_>, _: Duration) -> Poll<Result<Option<Supply>, Infallible>> {
+            Poll::Ready(Ok(self.0.pop_front()))
+        }
+
+        fn wake_at(&self) -> Option<Duration> {
+            None
+        }
+
+        fn taken(&mut self, _: TrackNum, _: ItemNum) {}
+    }
+
+    /// Track 1 of instants, with two relations that never decrease and between them one that may.
+    fn definitions() -> [DescribeOwned; 2] {
+        let clock = ClockDefOwned {
+            number: ClockNum::new(1),
+            key: ClockKey::new(1),
+            rate: eventfull_time::Rate::new(Magnitude::pow10(9)),
+            resolution: MagnitudeOf::new(Magnitude::pow10(-9)),
+            origin: ClockOrigin::Boot,
+            label: "host".into(),
+        };
+        let relation = |name: &str, monotone| RelationDefOwned {
+            name: name.into(),
+            target: None,
+            values: RelationValues::Stored,
+            monotone,
+            index: RelationIndex::None,
+        };
+        let track = TrackDefOwned {
+            number: TrackNum::new(1),
+            key: ww_tape::track_key(0xfeed, &[Segment::Name("events")]),
+            clock: ClockNum::new(1),
+            dimensions: vec![],
+            items: ItemsOwned::Numbers { element: ElementDesc::of_scalar(Scalar::U8, 1), unit: None },
+            label: "events".into(),
+            repeat: TrackRepeat::Stream,
+            kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: vec![relation("frame", true), relation("key", false), relation("packet", true)],
+            defined_twice: false,
+        };
+        [DescribeOwned::Clock(clock), DescribeOwned::Track(track)]
+    }
+
+    #[test]
+    fn a_track_whose_rising_relations_start_again_arrives_whole() {
+        let records = definitions().map(|d| d.to_ww_bytes_owned().expect("a definition encodes"));
+        let form = TrackForm::read(&records[1]).expect("a track that a feed carries");
+        let starts: Vec<i64> = (0..100).map(|i| i * 10).collect();
+        let items = EventItems {
+            ends: starts.clone(),
+            starts,
+            flags: vec![0; 100],
+            payload: (0..100).collect(),
+            lengths: vec![1; 100],
+            // "frame" starts again at items 40 and 80, "packet" at 65; "key" falls all the time and may
+            relations: vec![
+                (0..100).map(|i| i % 40).collect(),
+                (0..100).rev().collect(),
+                (0..100).map(|i| if i < 65 { 1000 + i } else { i }).collect(),
+            ],
+        };
+        let mut cutter = Cutter::new(CutLimits::of(&Limits::DEFAULT));
+        let cut = cutter.events(&form, ItemNum::ZERO, &items).expect("items that cut");
+        let firsts: Vec<u64> = cut.iter().map(|b| b.first_item.get()).collect();
+        assert_eq!(firsts, [0, 40, 65, 80], "a block starts where a relation does, and nowhere else");
+
+        let track = TrackNum::new(1);
+        let mut supplies: VecDeque<Supply> = records.into_iter().map(|r| Supply::Define(Arc::from(r))).collect();
+        supplies.extend(cut.into_iter().map(Supply::Block));
+        supplies.push_back(Supply::End(EndOwned { track, items: ItemNum::new(100), how: HowOwned::Finished }));
+        let mut sender = Sender::new(Listed(supplies));
+        let begin = Begin {
+            go_on: vec![],
+            limits: Limits::DEFAULT,
+            delay_max: Duration::ZERO,
+        };
+        sender.begin(&begin).expect("the source begins");
+        let mut receiver = Receiver::new(Limits::DEFAULT);
+        let run = RunId { record: [1; 16], nonce: 0 };
+        receiver.begin_inputs(&[Input { track, run, first_item: ItemNum::ZERO }]);
+        let mut arrived = EventItems { relations: vec![vec![]; 3], ..EventItems::default() };
+        let mut cx = Context::from_waker(Waker::noop());
+        while let Poll::Ready(Ok(Some(frame))) = sender.poll_frame(&mut cx, Duration::ZERO) {
+            if let Some(News::Events(batch)) = receiver.take(frame).expect("a frame that a receiver takes") {
+                arrived.starts.extend(batch.items.starts);
+                arrived.ends.extend(batch.items.ends);
+                arrived.flags.extend(batch.items.flags);
+                arrived.payload.extend(batch.items.payload);
+                arrived.lengths.extend(batch.items.lengths);
+                arrived.relations.iter_mut().zip(batch.items.relations).for_each(|(all, part)| all.extend(part));
+            }
+        }
+        assert!(receiver.is_finished(), "to the end");
+        assert_eq!(arrived, items, "each item with its values");
+    }
 }
