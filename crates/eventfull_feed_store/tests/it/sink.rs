@@ -826,6 +826,48 @@ fn a_map_that_comes_again_replaces_the_one_before() {
     }
 }
 
+/// Two runs of one PC and one device: equal clocks, measured against each other anew in each run.
+#[test]
+fn another_map_between_equal_clocks_of_another_run_is_refused() {
+    const FIRST: [ClockNum; 2] = [ClockNum::new(2), HOST];
+    const SECOND: [ClockNum; 2] = [ClockNum::new(3), ClockNum::new(6)];
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    for (number, clock) in [
+        (FIRST[0], clock(2, "device")),
+        (SECOND[0], clock(2, "device")),
+        (SECOND[1], clock(1, "host")),
+    ] {
+        sink.define(&DescribeOwned::Clock(clock_to_tape(number.get(), &clock))).expect("a clock");
+    }
+    let segment = |b0| MapSegment::new(Tick(0), None, Tick(b0), Ratio64::new(1, 1).expect("a slope"), 0).expect("a segment");
+    let mut map = |[from, to]: [ClockNum; 2], b0| {
+        let segments = vec![segment_to_tape(&segment(b0)).expect("a segment")];
+        sink.define(&DescribeOwned::Map(ClockMapOwned { from, to, segments }))
+    };
+    let holds = |b0| {
+        let want = ClockMap::new(ClockKey(2), ClockKey(1), vec![segment(b0)]).expect("a map");
+        let described = store.described(run).expect("described");
+        assert_eq!(described.maps.values().collect::<Vec<_>>(), [&want], "the map of the run");
+    };
+    map(FIRST, 50).expect("the map of the first run");
+    let other = map(SECOND, 70);
+    assert!(
+        matches!(other, Err(SinkError::Clock { clock, why: ClockRefused::OtherMap }) if clock == SECOND[0]),
+        "items of the first run would move: {other:?}"
+    );
+    holds(50);
+    map(FIRST, 60).expect("a run replaces its own");
+    holds(60);
+    map(SECOND, 60).expect("both runs have the same");
+    let shared = map(FIRST, 80);
+    assert!(
+        matches!(shared, Err(SinkError::Clock { clock, why: ClockRefused::OtherMap }) if clock == FIRST[0]),
+        "now items of the second would move: {shared:?}"
+    );
+    holds(60);
+}
+
 #[test]
 fn equal_clocks_are_one_clock_of_the_run() {
     const AGAIN: ClockNum = ClockNum::new(6);
