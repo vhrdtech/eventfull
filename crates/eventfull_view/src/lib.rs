@@ -100,6 +100,7 @@ pub mod overlay;
 pub mod packets;
 pub mod reorder;
 pub mod ruler;
+mod running;
 mod selection;
 pub mod series;
 pub mod shape;
@@ -155,6 +156,7 @@ pub use layout::{
     GroupKeyOwned, LaneDef, LanePlace, LanePlaceOwned, LayerRef, Layout, LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef,
     OverlayDefOwned, PathGroup, PathGroupOwned, ROWS_SHOWN_DEFAULT, SavedWindow, ViewDef, ViewDefOwned,
 };
+pub use running::{Playhead, RunningPlay};
 pub use selection::{SELECTION_ITEMS_MAX, Selection, SelectionError, items_in, span_of};
 pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, ViewState, ZOOM_HOLD_PX};

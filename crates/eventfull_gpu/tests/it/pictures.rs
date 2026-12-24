@@ -468,19 +468,20 @@ fn counter(img: &egui::ColorImage) -> u64 {
 #[test]
 fn the_frame_view_plays_with_the_transport() {
     let play = eventfull_view::ManualPlayClock::new();
+    let clocked: std::sync::Arc<dyn eventfull_view::PlayClock> = std::sync::Arc::new(play.clone());
     let w = Window::new(AxisAnchor::new(clock().key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(4.0)).expect("a window");
     let mut view = eventfull_view::ViewState::new(clock(), w).expect("a view");
     view.set_cursor(Some(Tick(0)));
     view.transport_mut().forward();
-    view.advance(&play, None).expect("play starts");
+    view.advance(&clocked, None).expect("play starts");
     let mut shown = Vec::new();
     for k in 0..4 {
         if k == 2 {
             view.transport_mut().forward();
-            view.advance(&play, None).expect("2x from here");
+            view.advance(&clocked, None).expect("2x from here");
         }
         play.step(FloatSecs::of(0.5));
-        view.advance(&play, None).expect("played");
+        view.advance(&clocked, None).expect("played");
         let (img, _) = frame_view(&Theme::DARK, [400.0, 260.0], view.cursor());
         shown.push(counter(&img));
     }

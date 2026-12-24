@@ -44,6 +44,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventTableView::under_path` names the rows and columns a path touches (TBL-7).
 - `Timeline::set_spotlight(false)` keeps lanes from dimming around the item under the pointer (TL-206).
 - `Sizes::torch_px` sets the torch's width, 8 to 200 points; `Motion::eased` eases the light over a time (TL-55, TL-206).
+- `RunningPlay` in the shared `ViewContext`: a linked view moves the playhead at its own frames, whoever plays (API-1).
+- The XY view plays on at its window's rate while the timeline is hidden; `XyView::cursor` says where it drew it (TL-150).
+- `ViewState::pause`, `watches_play` and `drive_by`, for hosts that play a view themselves (IX-15).
 - Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
 
 ### Changed
@@ -71,6 +74,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Density bars keep their shape while zooming; `GroupMark::bin_px` and packets' `Group::bar_px` are their width (TL-30).
 - `eventfull_export_base` is `eventfull_export_host`; `Format`, options, losses and text moved to `eventfull_export_module` (CORE-222).
 - CSV and tab-separated text live in `eventfull_export_text`; `Csv`, `Tsv` and `Xlsx` are formats of an export module (CORE-222).
+- **Breaking:** `ViewState::advance` takes an `Arc<dyn PlayClock>`, and a `PlayClock` is `Debug` (IX-15).
+- A loop keeps the time that passed its end before a frame, so it stays in step with the clock (TL-212).
 - **Breaking:** `ViewState::stretch_edge` and `jump_stretch` take `EdgesOf`: all lanes together or any one (TL-359).
 
 ### Removed

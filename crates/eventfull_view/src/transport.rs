@@ -21,6 +21,8 @@ use web_time::Instant;
 use eventfull_time::FloatSecs;
 use shrink_wrap::prelude::*;
 
+use crate::running::Course;
+
 /// The top speed a transport starts with, in times real time: J and L step up to it each way.
 pub const SPEED_TOP_DEFAULT: u8 = 8;
 
@@ -165,7 +167,7 @@ impl FollowStyle {
 }
 
 /// Time that only goes forward, as the transport's own clock reads it.
-pub trait PlayClock: Send + Sync {
+pub trait PlayClock: core::fmt::Debug + Send + Sync {
     /// The time since some fixed instant; never less than an earlier reading.
     fn now(&self) -> FloatSecs;
 }
@@ -259,9 +261,9 @@ pub struct Transport {
     /// Whether a host's follow time ([ViewState::follow_to](crate::ViewState::follow_to)) moved the window since
     /// follow last took it.
     pub(crate) hosted: bool,
-    /// On the own clock: the playhead and the clock's seconds when play last started or changed; none until the next
-    /// advance takes them.
-    pub(crate) origin: Option<(eventfull_time::Tick, FloatSecs)>,
+    /// The play under way from where it last started or changed; none until the next advance takes it, and while the
+    /// host puts the playhead without a clock.
+    pub(crate) course: Option<Course>,
     /// While playing: where the playhead stood when play began or the person last put the cursor; none until the next
     /// playhead move takes it, and while paused.
     pub(crate) from: Option<eventfull_time::Tick>,
@@ -275,7 +277,6 @@ pub struct Transport {
 }
 
 impl PartialEq for Transport {
-    /// Equal fields, the origin's time as `f64` compares it.
     fn eq(&self, o: &Self) -> bool {
         let Self {
             source,
@@ -287,13 +288,12 @@ impl PartialEq for Transport {
             detached,
             looping,
             hosted,
-            origin,
+            course,
             from,
             started,
             stretch,
             until,
         } = *self;
-        let origin_of = |x: Option<(eventfull_time::Tick, FloatSecs)>| x.map(|(t, s)| (t, s.get()));
         (
             source,
             playing,
@@ -320,7 +320,7 @@ impl PartialEq for Transport {
             o.from,
             o.started,
             (o.stretch, o.until),
-        ) && origin_of(origin) == origin_of(o.origin)
+        ) && course == o.course
     }
 }
 
@@ -337,7 +337,7 @@ impl Transport {
             detached: false,
             looping: false,
             hosted: false,
-            origin: None,
+            course: None,
             from: None,
             started: None,
             stretch: false,
@@ -353,7 +353,7 @@ impl Transport {
     /// Sets where the playhead's time comes from; playing goes on from where the playhead is.
     pub fn set_source(&mut self, source: PlaySource) {
         self.source = source;
-        self.origin = None;
+        self.course = None;
     }
 
     /// The speed while playing; none while paused.
@@ -365,7 +365,7 @@ impl Transport {
     pub fn play(&mut self, speed: Speed) {
         self.playing = Some(speed);
         self.until = None;
-        self.origin = None;
+        self.course = None;
         self.detached = false;
     }
 
@@ -374,7 +374,7 @@ impl Transport {
     pub fn pause(&mut self) {
         self.playing = None;
         self.looping = false;
-        self.origin = None;
+        self.course = None;
         self.from = None;
         self.stretch = false;
         self.until = None;

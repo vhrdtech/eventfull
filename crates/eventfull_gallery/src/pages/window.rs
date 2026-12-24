@@ -4,6 +4,7 @@
 //! as far; Ctrl+wheel: zoom; a click puts the cursor; a group's head folds it.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use egui::{Painter, Rect, RichText, Sense, Ui};
 use eventfull_core::TrackId;
@@ -151,7 +152,7 @@ const FOLLOW_PLACE: f64 = 0.7;
 const PLAY_RATE: f64 = 0.05;
 
 /// The system's clock slowed to [PLAY_RATE].
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct SlowClock(SystemPlayClock);
 
 impl PlayClock for SlowClock {
@@ -224,7 +225,7 @@ struct WindowPage {
     /// Open the width menu at the next frame.
     open_width_menu: bool,
     /// The page plays the cursor (Following); its clock.
-    play: Option<SlowClock>,
+    play: Option<Arc<dyn PlayClock>>,
     /// Whether the page has markers.
     markers: bool,
     /// The gallery's orientation last frame: when it turns, the window follows.
@@ -272,7 +273,7 @@ impl WindowPage {
             scroll: if variant == Variant::Scrolled { SCROLLED_PX } else { 0.0 },
             narrow_ruler: NarrowRuler::AsSet,
             open_width_menu: variant == Variant::WidthMenu,
-            play: (variant == Variant::Following).then(SlowClock::default),
+            play: (variant == Variant::Following).then(|| Arc::new(SlowClock::default()) as Arc<dyn PlayClock>),
             markers: variant != Variant::NoMarkers,
             global: None,
             error: None,

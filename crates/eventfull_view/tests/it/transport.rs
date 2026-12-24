@@ -1,15 +1,22 @@
 //! The replay transport (IX-15, IX-22) and the host's playhead (IX-21): the speed steps, the own clock, stops, follow, detach,
 //! loop play of the selection (TL-212), Stop back to where play began (TL-237).
 
+use std::sync::Arc;
+
 use eventfull_time::{FloatSecs, Tick};
 use eventfull_view::{
-    COMMANDS, Command, CommandHistory, EdgesOf, Follow, LaneEdges, LayoutOwned, ManualPlayClock, PlaySource, SPEED_LIMIT,
+    COMMANDS, Command, CommandHistory, EdgesOf, Follow, LaneEdges, LayoutOwned, ManualPlayClock, PlayClock, PlaySource, SPEED_LIMIT,
     SPEED_TOP_DEFAULT, Selection, Spans, Speed, TopSpeedError, ViewContext, Viewport, apply,
 };
 
 use crate::{close, span, view};
 
 const S: i64 = 1_000_000_000;
+
+/// `clock` as the transport takes it.
+fn on(clock: &ManualPlayClock) -> Arc<dyn PlayClock> {
+    Arc::new(clock.clone())
+}
 
 fn speed(v: &eventfull_view::ViewState) -> Option<i8> {
     v.transport().playing().map(Speed::times)
@@ -76,26 +83,26 @@ fn the_own_clock_moves_the_playhead_by_its_seconds_times_the_speed() {
     let mut v = view(0.0, 10.0);
     let clock = ManualPlayClock::new();
     v.set_cursor(Some(Tick(S)));
-    assert!(!v.advance(&clock, None).expect("advance"), "paused: nothing moves");
+    assert!(!v.advance(&on(&clock), None).expect("advance"), "paused: nothing moves");
     v.transport_mut().forward();
     clock.step(FloatSecs::of(5.0));
     assert!(
-        !v.advance(&clock, None).expect("advance"),
+        !v.advance(&on(&clock), None).expect("advance"),
         "the first advance takes its origin: time before play does not count"
     );
     clock.step(FloatSecs::of(0.5));
-    assert!(v.advance(&clock, None).expect("advance"));
+    assert!(v.advance(&on(&clock), None).expect("advance"));
     assert_eq!(v.cursor(), Some(Tick(S + S / 2)));
     v.transport_mut().forward();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(0.25));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(2 * S)), "twice real time from where the speed changed");
     v.transport_mut().reverse();
     v.transport_mut().reverse();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(1.0));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(S)), "back in real time");
 }
 
@@ -105,18 +112,18 @@ fn a_seek_while_playing_goes_on_from_there() {
     let clock = ManualPlayClock::new();
     v.set_cursor(Some(Tick(0)));
     v.transport_mut().play(Speed::FORWARD);
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(1.0));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     v.set_cursor(Some(Tick(5 * S)));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(1.0));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(6 * S)), "a click plays on from the click");
     v.drive(Tick(2 * S)).expect("drive");
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(0.5));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(2 * S + S / 2)), "a drive on the own clock is a seek");
 }
 
@@ -127,22 +134,22 @@ fn play_stops_at_the_runs_end_and_starts_again_from_its_start() {
     let run = span(0, 2 * S);
     v.set_cursor(Some(Tick(S)));
     v.transport_mut().play(Speed::new(2).expect("a speed"));
-    v.advance(&clock, Some(run)).expect("advance");
+    v.advance(&on(&clock), Some(run)).expect("advance");
     clock.step(FloatSecs::of(1.0));
-    v.advance(&clock, Some(run)).expect("advance");
+    v.advance(&on(&clock), Some(run)).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(2 * S)), "held at the end");
     assert_eq!(speed(&v), None, "and paused");
     v.transport_mut().play_pause();
-    v.advance(&clock, Some(run)).expect("advance");
+    v.advance(&on(&clock), Some(run)).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(0)), "a play from the end starts at the start");
     v.transport_mut().reverse();
-    v.advance(&clock, Some(run)).expect("advance");
+    v.advance(&on(&clock), Some(run)).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(2 * S)), "a play back from the start starts at the end");
     clock.step(FloatSecs::of(0.5));
-    v.advance(&clock, Some(run)).expect("advance");
+    v.advance(&on(&clock), Some(run)).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(2 * S - S / 2)));
     clock.step(FloatSecs::of(2.0));
-    v.advance(&clock, Some(run)).expect("advance");
+    v.advance(&on(&clock), Some(run)).expect("advance");
     assert_eq!((v.cursor(), speed(&v)), (Some(Tick(0)), None), "a play back stops at the start");
 }
 
@@ -151,11 +158,11 @@ fn without_a_cursor_play_starts_at_the_windows_edge() {
     let mut v = view(3.0, 2.0);
     let clock = ManualPlayClock::new();
     v.transport_mut().forward();
-    assert!(v.advance(&clock, None).expect("advance"));
+    assert!(v.advance(&on(&clock), None).expect("advance"));
     assert_eq!(v.cursor(), Some(Tick(3 * S)));
     let mut v = view(3.0, 2.0);
     v.transport_mut().reverse();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(5 * S)));
 }
 
@@ -192,10 +199,10 @@ fn follow_turns_pages_or_holds_the_playhead_at_its_place() {
     v.transport_mut().set_follow(Follow::Page);
     v.set_cursor(Some(Tick(1_900_000_000)));
     v.transport_mut().forward();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert!(close(v.window().start().get(), 0.0), "in view: the page stays");
     clock.step(FloatSecs::of(0.2));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     let lead = eventfull_view::FOLLOW_PAGE_LEAD * 2.0;
     assert!(
         close(v.window().start().get(), 2.1 - lead),
@@ -204,17 +211,17 @@ fn follow_turns_pages_or_holds_the_playhead_at_its_place() {
     );
     assert!(close(v.window().span().get(), 2.0), "the zoom stays");
     v.transport_mut().reverse();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(0.3));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert!(close(v.window().end().get(), 1.8 + lead), "playing back, near the end edge: {:?}", v.window());
     v.transport_mut().set_follow(Follow::Place);
     clock.step(FloatSecs::of(0.1));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert!(close(v.window().center().get(), 1.7), "at the default place, the middle: {:?}", v.window());
     v.transport_mut().set_follow_place(0.25).expect("a finite place");
     clock.step(FloatSecs::of(0.1));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert!(close(v.window().start().get(), 1.6 - 0.5), "a quarter in from the start edge: {:?}", v.window());
 }
 
@@ -267,20 +274,20 @@ fn a_pan_leaves_follow_until_play_starts_again() {
     let vp = Viewport::new(1000.0).expect("viewport");
     v.set_cursor(Some(Tick(0)));
     v.transport_mut().forward();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     v.pan_px(500.0, vp).expect("pan");
     assert!(v.transport().is_detached());
     let w = v.window();
     clock.step(FloatSecs::of(0.5));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.window(), w, "detached: the window stays where the person put it");
     v.zoom(2.0).expect("zoom");
     assert!(v.transport().is_detached(), "a zoom keeps it let go");
     v.transport_mut().play(Speed::FORWARD);
     assert!(!v.transport().is_detached(), "play takes the view again");
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(0.5));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert!(close(v.window().center().get(), 1.0), "following again: {:?}", v.window());
     v.transport_mut().pause();
     v.pan_px(100.0, vp).expect("pan");
@@ -298,7 +305,7 @@ fn the_host_drives_the_playhead_and_follow_keeps_it_in_view() {
     v.transport_mut().forward();
     v.drive(Tick(S)).expect("drive");
     clock.step(FloatSecs::of(1.0));
-    assert!(!v.advance(&clock, None).expect("advance"), "the host owns time");
+    assert!(!v.advance(&on(&clock), None).expect("advance"), "the host owns time");
     assert_eq!(v.cursor(), Some(Tick(S)));
     v.drive(Tick(3 * S)).expect("drive");
     assert!(
@@ -326,17 +333,17 @@ fn a_linked_view_sees_the_playhead() {
     let clock = ManualPlayClock::new();
     a.set_cursor(Some(Tick(0)));
     a.transport_mut().forward();
-    a.advance(&clock, None).expect("advance");
+    a.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(0.5));
-    a.advance(&clock, None).expect("advance");
+    a.advance(&on(&clock), None).expect("advance");
     assert!(b.sync());
     assert_eq!(b.cursor(), Some(Tick(S / 2)), "tables and gauges of other views animate");
     b.set_cursor(Some(Tick(S)));
     assert!(a.sync());
     clock.step(FloatSecs::of(0.5));
-    a.advance(&clock, None).expect("advance");
+    a.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(0.5));
-    a.advance(&clock, None).expect("advance");
+    a.advance(&on(&clock), None).expect("advance");
     assert_eq!(a.cursor(), Some(Tick(S + S / 2)), "a seek in another view plays on from there");
 }
 
@@ -416,18 +423,18 @@ fn the_view_keeps_where_play_began() {
     v.set_cursor(Some(Tick(S)));
     assert_eq!(v.played_from(), None, "paused");
     v.transport_mut().forward();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(0.5));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!((v.cursor(), v.played_from()), (Some(Tick(S + S / 2)), Some(Tick(S))));
     v.transport_mut().forward();
     clock.step(FloatSecs::of(0.5));
-    v.advance(&clock, None).expect("advance");
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.played_from(), Some(Tick(S)), "a faster speed keeps it");
     v.set_cursor(Some(Tick(4 * S)));
     clock.step(FloatSecs::of(0.25));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.played_from(), Some(Tick(4 * S)), "a seek while playing starts it again");
     v.transport_mut().pause();
     assert_eq!(v.played_from(), None, "paused");
@@ -484,17 +491,17 @@ fn a_loop_play_wraps_within_the_selection_until_paused() {
     assert!(v.transport().is_looping());
     assert_eq!(v.cursor(), Some(Tick(2 * S)), "a loop starts at the range's start");
     assert_eq!(v.loop_span(), Some(span(2 * S, 3 * S)));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(0.75));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(2 * S + 3 * S / 4)));
     clock.step(FloatSecs::of(0.5));
-    v.advance(&clock, None).expect("advance");
-    assert_eq!(v.cursor(), Some(Tick(2 * S)), "at the end it goes back to the start");
+    v.advance(&on(&clock), None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S + S / 4)), "past the end it goes on from the start");
     assert_eq!(speed(&v), Some(1), "and plays on");
     clock.step(FloatSecs::of(0.5));
-    v.advance(&clock, None).expect("advance");
-    assert_eq!(v.cursor(), Some(Tick(2 * S + S / 2)), "the wrap is the new origin");
+    v.advance(&on(&clock), None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S + 3 * S / 4)), "and no time is lost at the wrap");
     v.transport_mut().forward();
     assert!(v.transport().is_looping(), "a speed step keeps the loop");
     v.transport_mut().play_pause();
@@ -508,24 +515,24 @@ fn a_selection_changed_while_looping_loops_the_new_range() {
     let clock = ManualPlayClock::new();
     v.select(Selection::range_only(span(2 * S, 3 * S)));
     v.play_loop();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(0.25));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     v.select(Selection::range_only(span(6 * S, 8 * S)));
     clock.step(FloatSecs::of(0.25));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(6 * S)), "outside the new range: its start");
     clock.step(FloatSecs::of(2.5));
-    v.advance(&clock, None).expect("advance");
-    assert_eq!(v.cursor(), Some(Tick(6 * S)), "wraps at the new end");
+    v.advance(&on(&clock), None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(6 * S + S / 2)), "wraps at the new end");
     v.select(Selection::default());
     clock.step(FloatSecs::of(0.5));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert!(!v.transport().is_looping(), "a selection without a range ends the loop");
     assert_eq!(speed(&v), Some(1), "play goes on");
     clock.step(FloatSecs::of(3.0));
-    v.advance(&clock, None).expect("advance");
-    assert_eq!(v.cursor(), Some(Tick(9 * S + S / 2)), "past the old end");
+    v.advance(&on(&clock), None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(10 * S)), "past the old end");
 }
 
 #[test]
@@ -558,9 +565,9 @@ fn stop_puts_the_playhead_back_where_play_began() {
     assert_eq!(v.stop_to(), None, "nothing played yet");
     assert!(!v.stop().expect("stop"), "Stop before any play changes nothing");
     v.transport_mut().play_pause();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(1.5));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert_eq!(v.cursor(), Some(Tick(3 * S + S / 2)));
     v.transport_mut().pause();
     assert_eq!(v.stop_to(), Some(Tick(2 * S)), "a pause keeps where play began");
@@ -569,11 +576,11 @@ fn stop_puts_the_playhead_back_where_play_began() {
     assert!(!v.stop().expect("stop"), "a second Stop changes nothing");
 
     v.transport_mut().play_pause();
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     v.set_cursor(Some(Tick(5 * S)));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     clock.step(FloatSecs::of(1.0));
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     assert!(v.stop().expect("stop"), "Stop while playing");
     assert_eq!(
         (v.cursor(), speed(&v)),
@@ -614,7 +621,7 @@ fn stretched() -> eventfull_view::ViewState {
 fn play_out(v: &mut eventfull_view::ViewState) -> Option<Tick> {
     let clock = ManualPlayClock::new();
     for _ in 0..100 {
-        v.advance(&clock, Some(span(0, 9 * S))).expect("advance");
+        v.advance(&on(&clock), Some(span(0, 9 * S))).expect("advance");
         if speed(v).is_none() {
             break;
         }
@@ -774,14 +781,14 @@ fn follow_eases_as_it_takes_the_window() {
     v.set_glide_length(std::time::Duration::from_millis(200));
     v.set_cursor(Some(Tick(8 * S)));
     v.transport_mut().play(Speed::FORWARD);
-    v.advance(&clock, None).expect("advance");
+    v.advance(&on(&clock), None).expect("advance");
     v.set_following(true).expect("follow on");
     let mut last = v.window().start().get();
     assert!(last < 0.5, "it stands where it stood: {last}");
     for _ in 0..40 {
         clock.step(FloatSecs::of(0.01));
         v.glide(std::time::Duration::from_millis(10)).expect("glide");
-        v.advance(&clock, None).expect("advance");
+        v.advance(&on(&clock), None).expect("advance");
         let now = v.window().start().get();
         assert!((-1e-9..0.6).contains(&(now - last)), "from {last} to {now} in one frame");
         last = now;
