@@ -233,21 +233,20 @@ async fn refuses_unknown(module: &Module, old: &AttachOwned) {
 }
 
 /// Gives the rest of a feed whose module is gone to a new one: it refuses to go on, takes the run anew, and all comes back.
-///
-/// Whether something had come back before, so that the new module was asked to go on.
 async fn again_from_the_start(
     (from, into): (&Arc<Store>, &Store),
     recording: &mut Recording,
     mut feed: Feed<HostCarrier>,
     seed: u64,
-) -> bool {
+) {
     let module = Module::start().await;
     let old = feed.again();
-    let asked = !old.go_on.is_empty();
-    if asked {
+    let (partly, back) = (feed.copy(), feed.back());
+    assert!(back == Back::default() || !old.go_on.is_empty(), "seed {seed}: the app says what it has: {back:?}");
+    // with nothing of a track there is nothing to go on with
+    if !old.go_on.is_empty() {
         refuses_unknown(&module, &old).await;
     }
-    let (partly, back) = (feed.copy(), feed.back());
     if recording.is_open() {
         // a step is recorded once the one before is back
         let least = back_of(recording.steps().saturating_sub(1));
@@ -267,12 +266,10 @@ async fn again_from_the_start(
     );
     assert!(starts(&written, &part), "seed {seed}: what came back before the kill is wrong");
     same_as_recorded(from, recording, into, copy, seed);
-    asked
 }
 
-/// Lets a module die after exactly the frame that `seed` picks, then feeds the run to a new one. Whether something had come
-/// back before.
-async fn dies(way: Way, seed: u64) -> bool {
+/// Lets a module die after exactly the frame that `seed` picks, then feeds the run to a new one.
+async fn dies(way: Way, seed: u64) {
     let mut random = Random::new(seed);
     let (from, into) = (memory(), memory());
     let mut recording = way.begin(&from, seed);
@@ -286,30 +283,25 @@ async fn dies(way: Way, seed: u64) -> bool {
     let mut feed = module.feed((&from, &recording), &into, output(seed, 1), u64::MAX).await;
     assert_eq!(feed_on(&mut recording, &mut feed).await, Stopped::Broken, "seed {seed}: the module dies at {place}");
     module.died().await;
-    again_from_the_start((&from, &into), &mut recording, feed, seed).await
-}
-
-/// Lets a module die for each seed. A new one was asked to go on at least once, else its refusal is not tested.
-async fn dies_for_each_seed(way: Way) {
-    let mut asked = 0;
-    for seed in 1..=SEEDS {
-        asked += u32::from(dies(way, seed).await);
-    }
-    assert!(asked > 0, "no module died after something came back");
+    again_from_the_start((&from, &into), &mut recording, feed, seed).await;
 }
 
 #[tokio::test]
 async fn a_recorded_run_comes_back_whole_after_the_module_dies_at_any_frame() {
-    dies_for_each_seed(Way::Recorded).await;
+    for seed in 1..=SEEDS {
+        dies(Way::Recorded, seed).await;
+    }
 }
 
 #[tokio::test]
 async fn a_live_run_comes_back_whole_after_the_module_dies_at_any_frame() {
-    dies_for_each_seed(Way::Live).await;
+    for seed in 1..=SEEDS {
+        dies(Way::Live, seed).await;
+    }
 }
 
-/// Kills a module from outside after the frame that `seed` picks. Whether something had come back before.
-async fn killed(way: Way, seed: u64) -> bool {
+/// Kills a module from outside after the frame that `seed` picks.
+async fn killed(way: Way, seed: u64) {
     let mut random = Random::new(seed);
     let (from, into) = (memory(), memory());
     let mut recording = way.begin(&from, seed);
@@ -328,18 +320,32 @@ async fn killed(way: Way, seed: u64) -> bool {
             "seed {seed}: the feed hears that the module is gone: {after:?}"
         );
     }
-    again_from_the_start((&from, &into), &mut recording, feed, seed).await
+    again_from_the_start((&from, &into), &mut recording, feed, seed).await;
 }
 
 /// The kill may meet a feed that is over already: what comes back afterwards is whole all the same.
 #[tokio::test]
 async fn a_module_killed_from_outside_at_any_time_is_replaced_by_a_new_one() {
     for way in [Way::Recorded, Way::Live] {
-        let mut asked = 0;
         for seed in 1..=SEEDS {
-            asked += u32::from(killed(way, seed).await);
+            killed(way, seed).await;
         }
-        assert!(asked > 0, "{way:?}: no module was killed after something came back");
+    }
+}
+
+/// The frame that a seed picks may lie before all that comes back. Here the app surely has items and asks for the rest.
+#[tokio::test]
+async fn a_module_killed_after_a_block_came_back_is_replaced_by_a_new_one() {
+    for way in [Way::Recorded, Way::Live] {
+        let (from, into) = (memory(), memory());
+        let mut recording = way.begin(&from, 10);
+        let module = Module::start().await;
+        let mut feed = module.feed((&from, &recording), &into, output(10, 1), u64::MAX).await;
+        feed.halt_at_block();
+        assert_eq!(feed_on(&mut recording, &mut feed).await, Stopped::Halted, "{way:?}: one block is not all");
+        module.kill().await;
+        assert_ne!(feed.back(), Back::default(), "{way:?}: the block has items");
+        again_from_the_start((&from, &into), &mut recording, feed, 10).await;
     }
 }
 
