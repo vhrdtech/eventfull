@@ -1,11 +1,13 @@
 //! A module that takes a feed and gives it back, as an author writes one (FEED-10).
 //!
-//! Every item comes back as it went in: its number, its time and its bytes, live and recorded. To a caller that takes no
-//! track ([Limits::tracks](eventfull_feed_api::Limits::tracks) is 0) nothing comes back but the end, once every block that
-//! went in was read and checked. A bench measures the way in alone so.
+//! Every item comes back as it went in: its time and its bytes, live and recorded. The output counts its own items from 0,
+//! so a track attached from item 30 on comes back with that one as item 0, and its gaps lie between the same items. To a
+//! caller that takes no track ([Limits::tracks](eventfull_feed_api::Limits::tracks) is 0) nothing comes back but the
+//! end, once every block that went in was read and checked. A bench measures the way in alone so.
 //!
-//! What a module holds of a feed is in its memory. Attached again, it goes on where each side is. Started anew it holds
-//! nothing, and a caller that asks it to go on hears so.
+//! What a module holds of a feed is in its memory. Attached again with the same output and the same inputs, it goes on
+//! where each side is, though nothing came back yet; other inputs are refused. Started anew it holds nothing, and a caller
+//! that asks it to go on hears so. A feed that cannot go on is let go: its link ends, and the module's log says why.
 //!
 //! With `MODULE_FEED_DIES` set to `taken:N` or `sent:N` the program aborts, with no clean-up, as soon as it took or sent N
 //! frames of a feed. A test kills it at an exact place so.
@@ -13,6 +15,7 @@
 use std::convert::Infallible;
 use std::error::Error;
 use std::future::poll_fn;
+use std::mem;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -23,18 +26,17 @@ use eventfull_feed::{
     Begin, Broken, Carrier, CarrierHalf, EventRef, FeedReader, FeedSample, FeedWriter, Pump, PumpError, ReadError, Receiver, WriteError,
     WriteItems, halves,
 };
-use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Gap, HowOwned, Late, Limits, RunId};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Gap, HowOwned, Input, Late, Limits, Position, RunId};
 use eventfull_module::Described;
 use eventfull_module::feed::{FeedModule, Feeds, ModuleCarrier};
-use eventfull_module_api::{NeedsOwned, ServedOwned, ShapeOwned};
-use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled, VERSION};
+use eventfull_module_trial::feed_shape;
+use eventfull_module_trial_api::FeedTrialled;
 use eventfull_time::Tick;
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 use wire_weaver::CallContext;
 use wire_weaver::call::Error as CallError;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
-use ww_version::{FullVersionOwned, VersionOwned};
 
 /// The variable of the environment that says after which frame to die.
 const DIES: &str = "MODULE_FEED_DIES";
@@ -64,7 +66,8 @@ impl FromStr for Dies {
 
 /// A carrier that ends the program after the frame it is told.
 struct Mortal<C> {
-    carrier: C,
+    /// None for one that only takes the place of another, and is broken
+    carrier: Option<C>,
     dies: Option<Dies>,
     taken: u64,
     sent: u64,
@@ -72,7 +75,12 @@ struct Mortal<C> {
 
 impl<C> Mortal<C> {
     fn new(carrier: C, dies: Option<Dies>) -> Self {
-        Self { carrier, dies, taken: 0, sent: 0 }
+        Self { carrier: Some(carrier), dies, taken: 0, sent: 0 }
+    }
+
+    /// One without a link, where a carrier is taken back.
+    fn broken() -> Self {
+        Self { carrier: None, dies: None, taken: 0, sent: 0 }
     }
 
     /// Ends the program if its frame has come.
@@ -90,25 +98,31 @@ impl<C> Mortal<C> {
 
 impl<C: Carrier> Carrier for Mortal<C> {
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>> {
-        self.carrier.poll_ready(cx)
+        let Some(carrier) = &mut self.carrier else {
+            return Poll::Ready(Err(Broken::default()));
+        };
+        carrier.poll_ready(cx)
     }
 
     fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
-        self.carrier.send(frame)?;
+        self.carrier.as_mut().ok_or_else(Broken::default)?.send(frame)?;
         self.sent += 1;
         self.live_on();
         Ok(())
     }
 
     fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
-        let frame = ready!(self.carrier.poll_receive(cx))?;
+        let Some(carrier) = &mut self.carrier else {
+            return Poll::Ready(Err(Broken::default()));
+        };
+        let frame = ready!(carrier.poll_receive(cx))?;
         self.taken += 1;
         self.live_on();
         Poll::Ready(Ok(frame))
     }
 
     fn taken(&self) -> u64 {
-        self.carrier.taken()
+        self.carrier.as_ref().map_or(0, Carrier::taken)
     }
 }
 
@@ -163,69 +177,71 @@ impl From<Infallible> for Stop {
     }
 }
 
+/// One of the two handles on the link of a feed.
+type Half = CarrierHalf<Mortal<ModuleCarrier>>;
+
 /// A feed on its way through: what is read goes into a writer.
-struct Through<C: Carrier> {
-    output: RunId,
-    reader: FeedReader<CarrierHalf<C>>,
+struct Through {
+    reader: FeedReader<Half>,
     pump: Pump,
-    writer: Writer<C>,
+    writer: Writer,
     /// Every track that goes in has ended
     read: bool,
 }
 
 /// Where the items go.
-enum Writer<C: Carrier> {
+enum Writer {
     /// Back to the caller.
-    Back(FeedWriter<CarrierHalf<C>>),
+    Back(FeedWriter<Half>),
     /// Nowhere: only the end goes back.
-    Nowhere(FeedWriter<CarrierHalf<C>>),
+    Nowhere(FeedWriter<Half>),
 }
 
-impl<C: Carrier> Writer<C> {
-    fn feed(&mut self) -> &mut FeedWriter<CarrierHalf<C>> {
+impl Writer {
+    fn feed(&mut self) -> &mut FeedWriter<Half> {
         match self {
             Self::Back(writer) | Self::Nowhere(writer) => writer,
         }
     }
 }
 
-impl<C: Carrier> Through<C> {
-    /// Starts a feed that the module holds nothing of.
-    fn begin(request: &AttachOwned, carrier: C) -> Self {
-        let (near, far) = halves(carrier);
+impl Through {
+    /// Starts a feed that the module holds nothing of, over the two halves of its link.
+    fn begin(request: &AttachOwned, (near, far): (Half, Half)) -> Self {
         let mut receiver = Receiver::new(Limits::DEFAULT);
         receiver.begin_inputs(&request.inputs);
         let writer = FeedWriter::new(far, &request.limits);
         Self {
-            output: request.output,
             reader: FeedReader::new(near, receiver),
             pump: Pump::default(),
-            writer: if request.limits.tracks.get() == 0 {
-                Writer::Nowhere(writer)
-            } else {
-                Writer::Back(writer)
-            },
+            writer: if gives_back(request) { Writer::Back(writer) } else { Writer::Nowhere(writer) },
             read: false,
         }
     }
 
-    /// Goes on over a new carrier, from the positions each side has.
-    fn go_on(&mut self, request: &AttachOwned, carrier: C) -> Result<AttachedOwned, FeedErrorOwned> {
-        let (near, far) = halves(carrier);
+    /// Goes on over a new link from the positions each side has: the feed, and what it holds of the inputs. It begins anew
+    /// for a caller that has nothing of an output whose first items are let go here.
+    fn go_on(mut self, request: &AttachOwned, (near, far): (Half, Half)) -> Result<(Self, Vec<Position>), FeedErrorOwned> {
         let begin = Begin {
             go_on: request.go_on.clone(),
             limits: request.limits,
             delay_max: Duration::from_millis(request.delay_max.get().into()),
         };
-        self.writer.feed().resume(far, &begin).map_err(|e| match e {
-            WriteError::Ahead { track, .. } => FeedErrorOwned::Ahead(track),
-            other => FeedErrorOwned::Refused(other.to_string()),
-        })?;
-        self.read = false;
-        Ok(AttachedOwned {
-            go_on: self.reader.resume_inputs(near, &request.inputs),
-            limits: Limits::DEFAULT,
-        })
+        match self.writer.feed().resume(far, &begin) {
+            Ok(()) => {
+                self.read = false;
+                let positions = self.reader.resume_inputs(near, &request.inputs);
+                Ok((self, positions))
+            }
+            Err(WriteError::Gone { .. }) if request.go_on.is_empty() => {
+                // the writer took the link's half before it refused
+                let (_, none) = halves(Mortal::broken());
+                let far = mem::replace(self.writer.feed().carrier_mut(), none);
+                Ok((Self::begin(request, (near, far)), vec![]))
+            }
+            Err(WriteError::Ahead { track, .. }) => Err(FeedErrorOwned::Ahead(track)),
+            Err(other) => Err(FeedErrorOwned::Refused(other.to_string())),
+        }
     }
 
     /// Moves what there is; ready once the caller took the end of the output.
@@ -239,6 +255,11 @@ impl<C: Carrier> Through<C> {
         }
         self.writer.feed().poll_finish(cx).map_err(Stop::from)
     }
+}
+
+/// Whether the caller takes any track.
+fn gives_back(request: &AttachOwned) -> bool {
+    request.limits.tracks.get() > 0
 }
 
 /// Which side it was is in the text of its error.
@@ -299,45 +320,54 @@ impl WriteItems for Nowhere {
 /// A feed in a task of its own.
 struct Running {
     output: RunId,
-    /// Ends the task once it drops
-    halt: oneshot::Sender<()>,
-    /// Gives the feed back, over or not
-    task: JoinHandle<Through<Mortal<ModuleCarrier>>>,
+    /// Those of its first attach
+    inputs: Vec<Input>,
+    /// Ends the task once it drops; None once it did
+    halt: Option<oneshot::Sender<()>>,
+    /// Gives the feed back, over or not; None of one that failed
+    task: JoinHandle<Option<Through>>,
 }
 
 impl Running {
-    fn start(through: Through<Mortal<ModuleCarrier>>) -> Self {
+    fn start(request: AttachOwned, through: Through) -> Self {
         let (halt, halted) = oneshot::channel();
         Self {
-            output: through.output,
-            halt,
+            output: request.output,
+            inputs: request.inputs,
+            halt: Some(halt),
             task: tokio::spawn(run(through, halted)),
         }
     }
 
-    /// The feed, once its task no longer moves it. None where the task panicked.
-    async fn stop(self) -> Option<Through<Mortal<ModuleCarrier>>> {
-        drop(self.halt);
-        self.task.await.ok()
+    /// The feed, once its task no longer moves it. None where it failed or the task panicked.
+    ///
+    /// Given up before it is ready, it can be called again. Once it is ready nothing is left here.
+    async fn stop(&mut self) -> Option<Through> {
+        self.halt = None;
+        (&mut self.task).await.ok().flatten()
     }
 }
 
-/// Moves `through` until it is over, its link breaks or it is `halted`.
-async fn run(mut through: Through<Mortal<ModuleCarrier>>, mut halted: oneshot::Receiver<()>) -> Through<Mortal<ModuleCarrier>> {
+/// Moves `through` until it is over, its link breaks or it is `halted`. One that fails is dropped, and its link with it, so
+/// the caller hears of it.
+async fn run(mut through: Through, mut halted: oneshot::Receiver<()>) -> Option<Through> {
     let stopped = poll_fn(|cx| {
         if Pin::new(&mut halted).poll(cx).is_ready() {
             return Poll::Ready(Ok(()));
         }
         through.poll(cx)
-    });
-    match stopped.await {
-        Ok(()) | Err(Stop::Broken) => {}
-        Err(Stop::Failed(error)) => log(&format!("module_feed: the feed stopped: {error}")),
+    })
+    .await;
+    match stopped {
+        Ok(()) | Err(Stop::Broken) => Some(through),
+        Err(Stop::Failed(error)) => {
+            log(&format!("module_feed: the feed stopped: {error}"));
+            None
+        }
     }
-    through
 }
 
-/// The module's work: one feed at a time, kept until another begins.
+/// The module's work: one feed at a time, kept until another begins or it fails.
 pub struct GiveBack {
     running: Mutex<Option<Running>>,
     dies: Option<Dies>,
@@ -345,31 +375,40 @@ pub struct GiveBack {
 
 impl FeedModule for GiveBack {
     async fn attach(&self, request: AttachOwned, carrier: ModuleCarrier) -> Result<AttachedOwned, FeedErrorOwned> {
-        let carrier = Mortal::new(carrier, self.dies);
+        let link = halves(Mortal::new(carrier, self.dies));
         let mut held = self.running.lock().await;
-        if request.go_on.is_empty() {
-            // the caller has nothing of the output, so it begins with its first item, whatever is held here
-            if let Some(old) = held.take() {
-                drop(old.stop().await);
-            }
-            *held = Some(Running::start(Through::begin(&request, carrier)));
-            return Ok(AttachedOwned { go_on: vec![], limits: Limits::DEFAULT });
+        let same = held.as_ref().is_some_and(|r| r.output == request.output);
+        if same && held.as_ref().is_some_and(|r| r.inputs != request.inputs) {
+            let why = "the inputs are not those that this output was begun with";
+            return Err(FeedErrorOwned::Refused(why.into()));
         }
-        let Some(old) = held.take_if(|r| r.output == request.output) else {
+        if !same && !request.go_on.is_empty() {
             return Err(FeedErrorOwned::UnknownRun);
+        }
+        // it stays here until its task gave it back, so an attach that is given up meanwhile loses nothing
+        let old = match held.as_mut() {
+            Some(running) => running.stop().await,
+            None => None,
         };
-        let mut through = old.stop().await.ok_or(FeedErrorOwned::UnknownRun)?;
-        // a caller that is refused here can only begin anew, so the feed is let go
-        let answer = through.go_on(&request, carrier)?;
-        *held = Some(Running::start(through));
-        Ok(answer)
+        *held = None;
+        // one that gave nothing back has nothing for a caller that now takes tracks
+        let old = old.filter(|t| same && matches!(t.writer, Writer::Back(_)) == gives_back(&request));
+        // a caller that is refused from here on can only begin anew, so the feed is let go
+        let (through, go_on) = match old {
+            Some(through) => through.go_on(&request, link)?,
+            None if request.go_on.is_empty() => (Through::begin(&request, link), vec![]),
+            None => return Err(FeedErrorOwned::UnknownRun),
+        };
+        *held = Some(Running::start(request, through));
+        Ok(AttachedOwned { go_on, limits: Limits::DEFAULT })
     }
 
     async fn detach(&self) {
-        let running = self.running.lock().await.take();
-        if let Some(old) = running {
-            drop(old.stop().await);
+        let mut held = self.running.lock().await;
+        if let Some(running) = held.as_mut() {
+            drop(running.stop().await);
         }
+        *held = None;
     }
 }
 
@@ -409,26 +448,6 @@ eventfull_module::serve! {
     module: crate::FeedTrialModule,
 }
 
-/// What the module says about itself.
-fn shape() -> ShapeOwned {
-    ShapeOwned {
-        module: "tech.vhrd.trial.feed".into(),
-        label: "Feed trial".into(),
-        version: "1.0.0".into(),
-        licence: "MIT OR Apache-2.0".into(),
-        serves: vec![ServedOwned {
-            contract: FullVersionOwned {
-                crate_id: FEED_CONTRACT.id.into(),
-                version: VersionOwned::new(0, 0, 0),
-            },
-            wire: VERSION,
-            about: vec![],
-        }],
-        groups: vec![],
-        needs: NeedsOwned::default(),
-    }
-}
-
 fn main() -> ExitCode {
     let dies = match std::env::var(DIES).ok().map(|text| text.parse()).transpose() {
         Ok(dies) => dies,
@@ -437,7 +456,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let shape = shape();
+    let shape = feed_shape();
     served::run(
         FeedTrialModule {
             module: Described::new(shape.clone()),

@@ -83,7 +83,15 @@ pub fn begin(store: &Store, name: &str) -> StoreWriter {
     store.begin_run(&record, options).expect("a run begins")
 }
 
-fn def(number: u32, name: &str, scalar: Scalar, kind: TrackKindOwned) -> TrackDefOwned {
+/// The clock of a recording, which its tracks name by the number 1.
+pub fn add_host_clock(writer: &mut StoreWriter) {
+    let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
+    let number = writer.add_clock(&clock.expect("a clock")).expect("the first clock");
+    assert_eq!(number, 1, "the number the tracks name");
+}
+
+/// Track `number`, of numbers of type `scalar`, on that clock.
+pub fn def(number: u32, name: &str, scalar: Scalar, kind: TrackKindOwned) -> TrackDefOwned {
     TrackDefOwned {
         number: TrackNum::new(number),
         key: ww_tape::track_key(0xfeed, &[Segment::Name(name)]),
@@ -114,9 +122,7 @@ pub struct Recording {
 impl Recording {
     pub fn begin(store: &Store, seed: u64) -> Self {
         let mut writer = begin(store, "recorder");
-        let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
-        let number = writer.add_clock(&clock.expect("a clock")).expect("the first clock");
-        assert_eq!(number, 1, "the number the tracks name");
+        add_host_clock(&mut writer);
         let can = def(1, "can", Scalar::U8, TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }));
         // the frames come in order: each is final, and so in the feed, at once
         let in_order = EventsOptions { window: Some(0), ..EventsOptions::default() };
@@ -210,6 +216,21 @@ pub fn chunks(store: &Store, recording: &Recording) -> usize {
     of(recording.can) + of(recording.iq)
 }
 
+/// How run `run` of `store` defines `track`, and its clock. The numbers and the owner, which every run gives anew, are left
+/// out.
+pub fn defined(store: &Store, run: RunId, track: TrackId) -> (Clock, TrackDefOwned) {
+    let described = store.described(run).expect("the definitions of the run");
+    let def = described.track_by_id(track).expect("the track is defined").clone();
+    let clock = described.clocks.get(&def.clock.get()).expect("its clock is defined").clone();
+    let def = TrackDefOwned {
+        number: TrackNum::new(1),
+        clock: ClockNum::new(1),
+        owner: [0; 32],
+        ..def
+    };
+    (clock, def)
+}
+
 /// Everything a run holds of the two tracks: each frame, each sample, the timeline of the samples.
 #[derive(Debug, Default, PartialEq)]
 pub struct Held {
@@ -234,8 +255,15 @@ pub fn held(store: &Store, run: RunId, recording: &Recording) -> Held {
     let reader = store.read_run(run).expect("a run to read");
     let read = there(reader.chain_of(can).items(can, None));
     assert!(read.iter().all(|r| r.stopped.is_none()), "every frame reads");
+    let numbers = read.iter().flat_map(|r| &r.items).map(|i| i.ordinal);
+    assert!(numbers.zip(0..).all(|(ordinal, at)| ordinal == at), "the frames are numbered from 0");
     let samples = there(reader.chain_of(iq).samples::<i16>(iq, None));
     assert!(samples.iter().all(|s| s.stopped.is_none()), "every sample reads");
+    let mut next = 0;
+    for run in samples.iter().flat_map(|s| &s.runs) {
+        assert_eq!(run.first_index, next, "the samples are numbered from 0");
+        next += u64::try_from(run.values.len() / 2).expect("small");
+    }
     let mut stretches: Vec<(i64, i64)> = Vec::new();
     for chunk in there(reader.chain_of(iq).chunks(iq)).into_iter().flatten() {
         match stretches.last_mut() {

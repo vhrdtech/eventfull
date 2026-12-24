@@ -65,6 +65,8 @@ const LIVE_PAUSE: Duration = Duration::from_millis(7);
 const PAYLOAD_BYTES: usize = 12;
 /// The longest a start, a call or a live item may take before the bench gives up.
 const HANG_MAX: Duration = Duration::from_secs(30);
+/// The longest [BYTES] may take to go in: at a tenth of the rate wanted a round still ends.
+const ROUND_MAX: Duration = Duration::from_secs(60);
 
 /// Wanted: samples into the module, in MB/s.
 const IN_MIN: f64 = 500.0;
@@ -335,10 +337,12 @@ async fn feed_in(scratch: &str, program: &Path) -> Result<(), Failed> {
     let over = Arc::new(AtomicBool::new(false));
     let calls = tokio::spawn(calls(Arc::clone(&module.client), Arc::clone(&over)));
     let mut rates = Vec::with_capacity(ROUNDS);
-    for _ in 0..ROUNDS {
+    for round in 1..=ROUNDS {
         let mut feed = module.feed(&store, recorded, 0).await?;
         let start = Instant::now();
-        feed.go(usize::MAX).await?;
+        tokio::time::timeout(ROUND_MAX, feed.go(usize::MAX))
+            .await
+            .map_err(|e| format!("round {round} of feed-in did not end: {e}"))??;
         rates.push(rate(start.elapsed()));
     }
     over.store(true, Ordering::Relaxed);
@@ -355,15 +359,16 @@ async fn feed_in(scratch: &str, program: &Path) -> Result<(), Failed> {
     Ok(())
 }
 
-/// How long each call took, one every [CALL_EVERY] until it is `over`.
+/// How long each call took from the time it was due, one every [CALL_EVERY] until it is `over`.
+///
+/// A slow call makes the ones after it late, and their wait counts: else one long stop would be a single number.
 async fn calls(client: Arc<FeedTrialClient>, over: Arc<AtomicBool>) -> Result<Vec<Duration>, wire_weaver::call::Error> {
     let mut every = tokio::time::interval(CALL_EVERY);
     let mut took = Vec::new();
     while !over.load(Ordering::Relaxed) {
-        every.tick().await;
-        let start = Instant::now();
+        let due = every.tick().await;
         FeedTrialled::ping(&*client, &CallContext::local(), 1).await?;
-        took.push(start.elapsed());
+        took.push(due.elapsed());
     }
     Ok(took)
 }

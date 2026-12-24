@@ -10,12 +10,12 @@ use eventfull_feed::{
     Begin, Broken, Carrier, EventRef, FeedReader, FeedSample, Pump, PumpError, ReadError, Receiver, SendError, Sender, WriteItems, go_on,
 };
 use eventfull_feed_api::{AttachOwned, AttachedOwned, FrameOwned, Gap, HowOwned, Input, Late, Limits, RunId};
-use eventfull_feed_store::{FeedEnd, SinkError, StoreSink, StoreSource};
-use eventfull_store::{Pressure, Store};
+use eventfull_feed_store::{FeedEnd, SinkError, StoreSink, StoreSource, StoreTrack};
+use eventfull_store::{Pressure, RunClosed, Store};
 use eventfull_time::Tick;
 use exact_units::Fixed;
 use tokio::time::{Instant, Sleep};
-use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
+use ww_tape::{CloseReason, DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
 use super::made::{Recording, begin};
 
@@ -25,28 +25,68 @@ const DELAY_MAX_MS: u32 = 2;
 /// The largest block the app takes back: small, so the samples of a run come back in many.
 pub const BLOCK_BYTES: u32 = 4096;
 
-/// A carrier that counts its frames, both ways together, and stands still after so many.
+/// What a [Halting] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counts {
+    /// Every frame, both ways.
+    All,
+    /// The same, from the first one that arrives on.
+    FromArrival,
+    /// Those that the module's program took. No more than wanted are sent.
+    Taken,
+}
+
+/// A carrier that counts its frames and stands still after so many.
 pub struct Halting<C> {
     /// None between a feed that stopped and its next link
     carrier: Option<C>,
-    /// The first frame that arrives begins the count
-    awaits_first: bool,
+    counts: Counts,
     frames: u64,
     halt_at: u64,
+    /// The next part of a block is sent with a wrong byte
+    damages: bool,
 }
 
-impl<C> Halting<C> {
+impl<C: Carrier> Halting<C> {
     pub fn new(carrier: C, halt_at: u64) -> Self {
-        Self { carrier: Some(carrier), awaits_first: false, frames: 0, halt_at }
+        Self {
+            carrier: Some(carrier),
+            counts: Counts::All,
+            frames: 0,
+            halt_at,
+            damages: false,
+        }
+    }
+
+    /// One without a link.
+    fn none() -> Self {
+        Self {
+            carrier: None,
+            counts: Counts::All,
+            frames: 0,
+            halt_at: 0,
+            damages: false,
+        }
     }
 
     /// Counts only from the first frame that arrives on.
     pub fn counting_arrivals(self) -> Self {
-        Self { awaits_first: true, ..self }
+        Self { counts: Counts::FromArrival, ..self }
+    }
+
+    /// Stands still once the module's program took that many frames, and sends it no more.
+    pub fn counting_taken(self) -> Self {
+        Self { counts: Counts::Taken, ..self }
+    }
+
+    /// Sends the first part of a block with a wrong byte.
+    pub fn damaging(self) -> Self {
+        Self { damages: true, ..self }
     }
 
     fn halted(&self) -> bool {
-        self.frames >= self.halt_at
+        let count = if self.counts == Counts::Taken { self.taken() } else { self.frames };
+        count >= self.halt_at
     }
 
     /// The carrier, unless this stands still.
@@ -57,18 +97,32 @@ impl<C> Halting<C> {
 
 impl<C: Carrier> Carrier for Halting<C> {
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>> {
-        self.going().map_or(Poll::Pending, |c| c.poll_ready(cx))
+        let enough = self.counts == Counts::Taken && self.frames >= self.halt_at;
+        // asked all the same: it wakes the task when more are taken
+        match self.going().map_or(Poll::Pending, |c| c.poll_ready(cx)) {
+            Poll::Ready(Ok(())) if enough => Poll::Pending,
+            ready => ready,
+        }
     }
 
-    fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
-        self.frames += u64::from(!self.awaits_first);
+    fn send(&mut self, mut frame: FrameOwned) -> Result<(), Broken> {
+        self.frames += u64::from(self.counts != Counts::FromArrival);
+        if self.damages
+            && let FrameOwned::Block(part) = &mut frame
+            && let Some(last) = part.bytes.last_mut()
+        {
+            *last ^= 0x10;
+            self.damages = false;
+        }
         self.carrier.as_mut().ok_or_else(Broken::default)?.send(frame)
     }
 
     fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
         let frame = ready!(self.going().map_or(Poll::Pending, |c| c.poll_receive(cx)));
-        self.awaits_first = false;
-        self.frames += 1;
+        if self.counts == Counts::FromArrival {
+            self.counts = Counts::All;
+        }
+        self.frames += u64::from(self.counts == Counts::All);
         Poll::Ready(frame)
     }
 
@@ -167,7 +221,12 @@ pub struct Feed<C> {
 
 /// What asks for a feed of `recording` from its start, with `output` as the run that comes out.
 pub fn request(recording: &Recording, output: RunId) -> AttachOwned {
-    let inputs = recording.tracks().into_iter().map(|t| Input {
+    request_of(&recording.tracks(), output)
+}
+
+/// What asks for a feed of `tracks`, each from its first item on.
+pub fn request_of(tracks: &[StoreTrack], output: RunId) -> AttachOwned {
+    let inputs = tracks.iter().map(|t| Input {
         track: t.number,
         run: RunId { record: t.run.record, nonce: t.run.nonce },
         first_item: t.first_item,
@@ -193,7 +252,8 @@ fn begin_at(request: &AttachOwned, answer: &AttachedOwned) -> Begin {
 }
 
 impl<C: Carrier> Feed<C> {
-    /// A feed that the module attached with `answer` to `request`, over `carrier`.
+    /// A feed of all of `recording` that the module attached with `answer` to `request`, over `carrier`. The module holds
+    /// nothing of it yet.
     pub fn new(
         (from, recording): (&Arc<Store>, &Recording),
         into: &Store,
@@ -202,11 +262,17 @@ impl<C: Carrier> Feed<C> {
         carrier: Halting<C>,
     ) -> Self {
         assert_eq!(answer.go_on, vec![], "a module holds nothing of a new feed");
+        let source = StoreSource::new(Arc::clone(from), recording.tracks(), Pressure::Everything);
+        Self::of(source, into, request, answer, carrier)
+    }
+
+    /// The same of what `source` supplies. The module may hold some of it, as `answer` says; the app holds nothing.
+    pub fn of(source: StoreSource, into: &Store, request: AttachOwned, answer: &AttachedOwned, carrier: Halting<C>) -> Self {
         let mut receiver = Receiver::new(request.limits);
         assert_eq!(receiver.begin_output(request.output), vec![], "nothing came back yet");
         // each copy is a run of its own
         let copy = format!("copy {}", request.output.nonce);
-        let mut sender = Sender::new(StoreSource::new(Arc::clone(from), recording.tracks(), Pressure::Everything));
+        let mut sender = Sender::new(source);
         sender.begin(&begin_at(&request, answer)).expect("the source begins");
         Self {
             request,
@@ -231,9 +297,21 @@ impl<C: Carrier> Feed<C> {
         self.into.back
     }
 
-    /// Closes that run.
-    pub fn close(self) {
-        self.into.sink.close(FeedEnd::Finished).expect("the copy closes");
+    /// How many items of `track` the module says came too late.
+    pub fn late_items(&self, track: TrackNum) -> Option<u64> {
+        self.into.sink.late_items(track)
+    }
+
+    /// Closes that run: aborted when a track of it did not end.
+    pub fn close(self) -> RunClosed {
+        self.into.sink.close(FeedEnd::Finished).expect("the copy closes")
+    }
+
+    /// Closes that run, which every track has to have ended for.
+    pub fn close_whole(self) {
+        let closed = self.close();
+        assert_eq!(closed.close, CloseReason::Closed, "each track of the copy ended");
+        assert!(closed.backfill.is_none(), "no item came to the copy too late");
     }
 
     /// Lets the carrier go on without an end.
@@ -243,8 +321,7 @@ impl<C: Carrier> Feed<C> {
 
     /// Leaves the carrier, and what asks to go on with this feed: from the positions of what came back.
     pub fn again(&mut self) -> AttachOwned {
-        let none = Halting { carrier: None, awaits_first: false, frames: 0, halt_at: 0 };
-        self.request.go_on = self.reader.resume_output(none, self.request.output);
+        self.request.go_on = self.reader.resume_output(Halting::none(), self.request.output);
         self.request.clone()
     }
 
