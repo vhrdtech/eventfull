@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use eventfull_module_api::{Contract, DeviceKind, DeviceOwned, ShapeOwned};
+use eventfull_module_api::{Contract, DeviceKind, DeviceOwned, ShapeOwned, Unfit};
 use eventfull_module_host::{
     AllowList, AllowedModule, EndReason, Ended, Relay, Running, Standing, StartError, Started, Starter, clear_work, read_module, start,
 };
@@ -173,7 +173,10 @@ async fn a_contract_the_module_does_not_serve_starts_nothing() {
     let bench = Bench::new(TRIAL, None, &shape());
     let other = Contract::new("eventfull_other_api", VERSION, CONTRACT.answer_max);
     let error = bench.refused(&bench.allowed(), &other).await;
-    assert!(matches!(error, StartError::NotServed { contract: "eventfull_other_api" }), "{error:?}");
+    assert!(
+        matches!(error, StartError::Unfit(Unfit::NotServed { contract: "eventfull_other_api" })),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]
@@ -188,7 +191,7 @@ async fn another_wire_line_names_the_side_to_update() {
     let bench = Bench::new(TRIAL, None, &said);
     let error = bench.refused(&bench.allowed(), &CONTRACT).await;
     assert!(
-        matches!(error, StartError::WireLine { module, app } if module == newer && app == VERSION),
+        matches!(error, StartError::Unfit(Unfit::WireLine { module, app }) if module == newer && app == VERSION),
         "{error:?}"
     );
     assert!(error.to_string().ends_with("update the app"), "{error}");
@@ -197,7 +200,7 @@ async fn another_wire_line_names_the_side_to_update() {
     let contract = Contract::new(CONTRACT.id, newer, CONTRACT.answer_max);
     let error = bench.refused(&bench.allowed(), &contract).await;
     assert!(
-        matches!(error, StartError::WireLine { module, app } if module == VERSION && app == newer),
+        matches!(error, StartError::Unfit(Unfit::WireLine { module, app }) if module == VERSION && app == newer),
         "{error:?}"
     );
     assert!(error.to_string().ends_with("update the module"), "{error}");
@@ -213,7 +216,10 @@ async fn devices_need_a_contract_that_gives_them() {
     }];
     let bench = Bench::new(TRIAL, None, &asks);
     let error = bench.refused(&bench.allowed(), &CONTRACT).await;
-    assert!(matches!(error, StartError::Devices { contract } if contract == CONTRACT.id), "{error:?}");
+    assert!(
+        matches!(error, StartError::Unfit(Unfit::Devices { contract }) if contract == CONTRACT.id),
+        "{error:?}"
+    );
     // with one, it is started: the honest program then says that it asks for none
     let error = bench.refused(&bench.allowed(), &CONTRACT.with_devices()).await;
     assert!(matches!(&error, StartError::Ended(ended) if ended.reason == EndReason::OtherShape), "{error:?}");
@@ -225,7 +231,7 @@ async fn a_module_that_asks_for_the_gpu_is_refused() {
     asks.needs.gpu = true;
     let bench = Bench::new(TRIAL, None, &asks);
     let error = bench.refused(&bench.allowed(), &CONTRACT).await;
-    assert!(matches!(error, StartError::Gpu), "{error:?}");
+    assert!(matches!(error, StartError::Unfit(Unfit::Gpu)), "{error:?}");
 }
 
 /// Linux ends a module with the thread that started it, so that must not be the caller's.

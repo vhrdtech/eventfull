@@ -58,7 +58,7 @@ pub(crate) struct Link {
     input: Mutex<Input>,
     /// The module closed its output or its input.
     left: AtomicBool,
-    /// This side closed the input first, which asks the module to end.
+    /// This side closed the input first, the host or the client, which asks the module to end.
     asked: AtomicBool,
 }
 
