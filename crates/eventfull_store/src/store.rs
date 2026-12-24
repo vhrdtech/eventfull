@@ -1155,6 +1155,18 @@ impl Store {
     /// written followed in place, its new samples and items read without reading the rest again.
     pub fn refresh_held(&self, held: &mut HeldRun) -> HeldRefresh {
         let open = self.open_series(held.run);
+        let mut r = self.refresh_chains(held);
+        if let Some(open) = open
+            && let Err(e) = held.reader.set_open_series(open)
+        {
+            r.failed.get_or_insert(e);
+        }
+        r
+    }
+
+    /// [Self::refresh_held] for a reader that takes its writer's open frames itself: it gives `held` none, and takes
+    /// none from the writer. Such a reader takes them before this call, so a seal between leaves no frame out.
+    pub(crate) fn refresh_chains(&self, held: &mut HeldRun) -> HeldRefresh {
         let gaps = self.inner.gaps_said(held.run);
         let mut r = HeldRefresh::default();
         match held.reader.events.refresh() {
@@ -1171,17 +1183,12 @@ impl Store {
                 }
             }
         }
-        // before the open frames, which a chain read on lets go of
+        // it may read the shared chain on, which lets go of the open frames: those are given after
         match self.inner.give_gaps(held.run, &mut held.reader, gaps) {
             Ok(stale) => r.shared_stale |= stale,
             Err(e) => {
                 r.failed.get_or_insert(e);
             }
-        }
-        if let Some(open) = open
-            && let Err(e) = held.reader.set_open_series(open)
-        {
-            r.failed.get_or_insert(e);
         }
         r
     }
