@@ -74,6 +74,8 @@ enum Side {
 #[derive(Debug)]
 struct Track {
     run: RunId,
+    /// Where it started: as long as this is the next item, no item and no gap has come
+    first_item: ItemNum,
     next_item: ItemNum,
     /// The start of the last item, kept over a resume
     last_tick: Option<i64>,
@@ -111,10 +113,11 @@ struct Known {
 }
 
 impl Track {
-    fn new(run: RunId, next_item: ItemNum) -> Self {
+    fn new(run: RunId, first_item: ItemNum) -> Self {
         Self {
             run,
-            next_item,
+            first_item,
+            next_item: first_item,
             last_tick: None,
             mark: None,
             said: None,
@@ -139,6 +142,16 @@ impl Track {
             ended: false,
             ..self
         }
+    }
+
+    /// Starts at `first_item` when that is later and nothing has come yet; whether it does. A track is attached before its
+    /// first item is there, so only a later attach knows the number of that item.
+    fn start_later(&mut self, first_item: ItemNum) -> bool {
+        let later = self.next_item == self.first_item && !self.end_given && first_item > self.next_item;
+        if later {
+            (self.first_item, self.next_item) = (first_item, first_item);
+        }
+        later
     }
 }
 
@@ -175,7 +188,7 @@ impl Receiver {
     }
 
     /// Starts to receive `inputs`, or goes on: where, for each track whose run it holds items of. A track not among them
-    /// is forgotten.
+    /// is forgotten. One that holds no item yet goes along when its first item is a later one now, and is not named.
     ///
     /// The maps that take the place of another are counted on until a run comes in that was not there before.
     pub fn begin_inputs(&mut self, inputs: &[Input]) -> Vec<Position> {
@@ -195,8 +208,10 @@ impl Receiver {
         let mut positions = Vec::new();
         for input in inputs {
             let same = held.get(&input.track).is_some_and(|t| t.run == input.run);
-            let same = same.then(|| held.remove(&input.track)).flatten();
-            if let Some(t) = &same {
+            let mut same = same.then(|| held.remove(&input.track)).flatten();
+            if let Some(t) = &mut same
+                && !t.start_later(input.first_item)
+            {
                 positions.push(Position { track: input.track, run: input.run, next_item: t.next_item });
             }
             let track = same.map_or_else(|| Track::new(input.run, input.first_item), Track::again);

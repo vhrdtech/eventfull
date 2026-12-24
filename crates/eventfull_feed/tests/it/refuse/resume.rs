@@ -118,6 +118,55 @@ fn a_resume_goes_on_at_the_next_whole_item() {
     assert!(whole.is_some(), "the half before the break is gone");
 }
 
+/// The inputs, the events from item `first` on.
+fn from_item(first: u64) -> [Input; 2] {
+    let [events, iq] = inputs();
+    [Input { first_item: ItemNum::new(first), ..events }, iq]
+}
+
+#[test]
+fn a_track_without_items_starts_where_a_later_attach_says() {
+    let at = |n, item| Position { track: track(n), run: RUN, next_item: ItemNum::new(item) };
+    let mut r = receiver(Limits::DEFAULT);
+    // a mark is no item, and holds on
+    r.take(FrameOwned::Mark(mark(0))).expect("a mark");
+    assert_eq!(r.begin_inputs(&from_item(7)), [at(IQ, 0)], "no position before the first item");
+    // the number may change until an item comes
+    assert_eq!(r.begin_inputs(&from_item(9)), [at(IQ, 0)], "still no item");
+    assert_eq!(left(&mut r), [0_u32; 0], "it is the same track");
+    define_all(&mut r);
+    assert_eq!(r.take(FrameOwned::Mark(mark(0))).expect("the mark again"), None, "no news");
+    r.take(FrameOwned::Block(events(9, 10))).expect("the first items");
+    assert_eq!(r.begin_inputs(&from_item(9)), [at(EVENTS, 19), at(IQ, 0)], "it goes on after them");
+    assert_eq!(r.begin_inputs(&from_item(30)), [at(EVENTS, 19), at(IQ, 0)], "a track with items stays where it is");
+}
+
+#[test]
+fn a_track_that_starts_later_is_defined_as_before() {
+    let mut r = receiver(Limits::DEFAULT);
+    r.begin_inputs(&from_item(7));
+    let [clock, events] = otherwise(|_, t| t.label = "other".into());
+    r.take(define(record(&clock))).expect("the clock");
+    let fault = refused(&mut r, define(record(&events)));
+    assert!(matches!(fault.why, Wrong::Redefined), "{fault}");
+}
+
+#[test]
+fn a_gap_or_an_end_holds_a_track_where_it_is() {
+    let gap = Gap {
+        track: track(EVENTS),
+        first_item: ItemNum::ZERO,
+        items: 3,
+        cause: GapCause::Removed,
+    };
+    for (frame, next) in [(FrameOwned::Gap(gap), 3), (end(EVENTS, 0), 0)] {
+        let mut r = receiver(Limits::DEFAULT);
+        r.take(frame).expect("a good frame");
+        let position = r.begin_inputs(&from_item(7)).first().map(|p| (p.track, p.next_item.get()));
+        assert_eq!(position, Some((track(EVENTS), next)), "it is named where it was");
+    }
+}
+
 #[test]
 fn a_resume_keeps_the_times() {
     let mut r = receiver(Limits::DEFAULT);
