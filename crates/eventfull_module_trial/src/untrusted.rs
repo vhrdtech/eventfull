@@ -23,6 +23,7 @@ use eventfull_module::Described;
 use eventfull_module_api::{GrantedOwned, Module, REPORT_MAX, ReportOwned, Shape, ShapeOwned};
 use eventfull_module_host::{GroupModel, Layer, LayerText, Source, client_config};
 use eventfull_module_trial_api::{CONTRACT, TRIAL_FULL_GID, TRIAL_WIRE_VERSION, Trialled};
+use exact_units::Millis;
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio_util::compat::TokioAsyncReadCompatExt;
@@ -305,8 +306,8 @@ impl Trialled for Honest {
         Ok(vec![FILL; usize::try_from(len).unwrap_or(0)])
     }
 
-    async fn work(&self, _cx: &CallContext, steps: u16, pause_ms: u32) -> Result<u16, Error> {
-        work(&self.module, steps, pause_ms).await;
+    async fn work(&self, _cx: &CallContext, steps: u16, pause: Millis<u32>) -> Result<u16, Error> {
+        work(&self.module, steps, pause).await;
         Ok(steps)
     }
 }

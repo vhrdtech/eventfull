@@ -5110,6 +5110,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Fuzz targets for the shape and for a module's answers; their corpora are replayed as tests.
   - The tests run on Linux and Windows in CI; macOS is built only.
   - Where: `eventfull_module_trial/src/bin/module_hostile.rs`, `fuzz/`, `.github/workflows/ci.yml`.
+  - Open: wire_weaver's client keeps two kinds of messages of a flooding module without a limit; two ignored tests show it (P2401#24dec-1424).
   - Tested: `eventfull_module_trial/tests/it/hostile.rs`.
 - ✅ **MOD-8 module-call-filter**
   - A seccomp filter on a confined module on Linux refuses what Landlock leaves open: local sockets, so no service of the system
@@ -5129,13 +5130,18 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Where this system can't close the person's files, `start` refuses unless the person granted `unprotected` for that module.
   - A permission of a newer kind refuses the shape and says that the app is older than the module.
   - Where: `eventfull_module_api/src/needs.rs`, `eventfull_module_host/src/{grants,allow,start}.rs`; P2555#24dec-1314.
+  - The GPU grant opens the nodes that compute and what the drivers read. `module_gpu` (feature `gpu-work`, not in CI) computes
+    confined on a PC with a GPU.
+  - What a module or its client says with an error is cleaned and cut before it is given (`LinkError`, `Ended`).
   - Tested: `eventfull_module_trial/tests/it/{find,start,confine,hostile}.rs`.
 - 🚧 **MOD-10 module-progress**
   - A long call reports what it does and how far it is. Its time limit counts from its last report; a call beside it keeps its own.
   - `Running::long_call` runs one at a time; a second is refused with an error of its own.
+  - A cancelled call has the contract's `exit_max` to give up its work. The host asks `settled`, and ends a module that goes on
+    (`EndReason::IgnoredCancel`).
   - The kit runs long work on a thread of its own, so cancel arrives. Reports come from the work itself.
   - The host trusts no report: its text is cut and cleaned, and a few a second are shown.
-  - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/described.rs`, `eventfull_module_host/src/end.rs`.
+  - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/long.rs`, `eventfull_module_host/src/{end,reports}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{start,hostile,kit}.rs`.
 
 ## Survey of other timelines (13 Oct 2026)

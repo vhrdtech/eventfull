@@ -16,6 +16,7 @@ wire = "w0.0"
 
 [dependencies]
 eventfull_module_api = { workspace = true, features = ["local"] }
+exact_units = { workspace = true, features = ["std", "shrink_wrap"] }
 wire_weaver = { workspace = true, features = ["std"] }
 ww_api = { workspace = true, features = ["std"] }
 ww_si = { workspace = true, features = ["std"] }

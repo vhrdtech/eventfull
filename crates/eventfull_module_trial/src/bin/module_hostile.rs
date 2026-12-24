@@ -57,6 +57,7 @@ use eventfull_module::Described;
 use eventfull_module_api::{GrantedOwned, Module, ReportOwned, ShapeOwned};
 use eventfull_module_trial::{Mode, shape, work};
 use eventfull_module_trial_api::Trialled;
+use exact_units::Millis;
 use shrink_wrap::tail_bytes::TailBytesOwned;
 use shrink_wrap::{SerializeShrinkWrapOwned, UVlq32};
 use wire_weaver::{
@@ -109,7 +110,6 @@ const PROGRESS: [u32; 2] = [0, 2];
 const NOWHERE: [u32; 2] = [40, 2];
 
 /// Whether the program stays when its input closes.
-// spirit-level: allow(static-interior-mutability) main asks after the served module is gone
 static STAYS: AtomicBool = AtomicBool::new(false);
 
 /// How the module level answers a call of the host.
@@ -220,8 +220,8 @@ impl Trialled for Hostile {
         Ok(vec![0x55; usize::try_from(len).unwrap_or(0)])
     }
 
-    async fn work(&self, _cx: &CallContext, steps: u16, pause_ms: u32) -> Result<u16, Error> {
-        work(&self.module.described, steps, pause_ms).await;
+    async fn work(&self, _cx: &CallContext, steps: u16, pause: Millis<u32>) -> Result<u16, Error> {
+        work(&self.module.described, steps, pause).await;
         Ok(steps)
     }
 }
@@ -737,7 +737,7 @@ fn stay() -> ExitCode {
 
 /// Writes `bytes` to standard output. Whether the host still takes them: it may have closed it, which is what it should do.
 fn output(bytes: &[u8]) -> bool {
-    let mut output = io::stdout().lock();
+    let mut output = io::stdout();
     output.write_all(bytes).and_then(|()| output.flush()).is_ok()
 }
 

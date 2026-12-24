@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 
 use eventfull_module::{Described, LongWork};
 use eventfull_module_api::ReportOwned;
-use exact_units::Ppm;
+use exact_units::{Millis, Ppm};
 
 /// The longest wait before the work asks again whether it was cancelled.
 const ASK_EACH: Duration = Duration::from_millis(5);
 
-/// Waits `pause_ms` and reports, `steps` times, on a thread of its own. A cancel ends it within a few milliseconds.
-pub async fn work(module: &Described, steps: u16, pause_ms: u32) {
-    let pause = Duration::from_millis(pause_ms.into());
+/// Waits `pause` and reports, `steps` times, on a thread of its own. A cancel ends it within a few milliseconds.
+pub async fn work(module: &Described, steps: u16, pause: Millis<u32>) {
+    let pause = Duration::from_millis(pause.get().into());
     module
         .long(move |work| {
             for step in 1..=steps {

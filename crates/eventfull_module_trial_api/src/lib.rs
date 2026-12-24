@@ -3,6 +3,7 @@
 use core::time::Duration;
 
 use eventfull_module_api::Contract;
+use exact_units::Millis;
 use ww_api::prelude::*;
 use ww_si::Quantity;
 use ww_si::units::Second;
@@ -65,9 +66,9 @@ pub trait Trial {
     #[effect(read)]
     fn fill(len: u32) -> RefVec<'i, u8>;
 
-    /// A long call: waits `pause_ms` and reports, `steps` times. Gives the reports it made.
+    /// A long call: waits `pause` and reports, `steps` times. Gives the reports it made.
     #[effect(read)]
-    fn work(steps: u16, pause_ms: u32) -> u16;
+    fn work(steps: u16, pause: Millis<u32>) -> u16;
 }
 
 /// The contract as an async trait.

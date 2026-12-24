@@ -607,7 +607,7 @@ mod linux {
         let mut place = Place::of(PROBE);
         let nodes = render_nodes();
         if nodes.is_empty() {
-            println!("skipped: this PC has no render node");
+            eprintln!("skipped: this PC has no render node");
         }
         for node in nodes {
             let order = format!("gpu {}", node.display());
@@ -647,6 +647,56 @@ mod linux {
         if place.closes(OpenPart::ReadFiles) {
             let secret = format!("open {}", place.secret().display());
             assert_eq!(confined(&place, &secret).await, DENIED);
+        }
+    }
+
+    /// Work on a real GPU, with the programs that are built for it only on request.
+    #[cfg(feature = "gpu-work")]
+    mod gpu_work {
+        use super::*;
+
+        const GPU: &str = env!("CARGO_BIN_EXE_module_gpu");
+        /// Room for the numbers, the driver and the shaders it compiles, twice what the buffers take.
+        const GPU_MEMORY: Bytes<u64> = Bytes::new(1 << 30);
+
+        /// The program with room to work, where the person may open a GPU of this PC. One that opens and is not found by
+        /// the program is a failure: a skip would hide it.
+        async fn place() -> Option<Place> {
+            let opens = |node: &PathBuf| std::fs::File::options().read(true).write(true).open(node).is_ok();
+            if !render_nodes().iter().any(opens) {
+                #[expect(clippy::print_stderr, reason = "says why the test checks nothing on this PC")]
+                {
+                    eprintln!("skipped: this PC has no render node that this person may open");
+                }
+                return None;
+            }
+            let mut place = Place::of(GPU);
+            place.confinement.memory = Some(GPU_MEMORY);
+            let found = free(&place, "adapter").await;
+            assert_eq!(last(&found), "yes", "a render node opens: {found}");
+            Some(place)
+        }
+
+        fn last(said: &str) -> &str {
+            said.lines().last().unwrap_or_default()
+        }
+
+        #[tokio::test]
+        async fn a_module_with_the_grant_computes_on_the_gpu() {
+            let Some(mut place) = place().await else { return };
+            place.confinement.gpu = true;
+            let ended = output(place.command(), "work").await;
+            let said = String::from_utf8_lossy(&ended.stdout);
+            println!("{said}");
+            assert_eq!(last(&said), "yes", "{said}, {}", ended.status);
+        }
+
+        #[tokio::test]
+        async fn a_module_without_the_grant_finds_no_gpu() {
+            let Some(place) = place().await else { return };
+            if place.closes(OpenPart::Gpu) {
+                assert_eq!(confined(&place, "adapter").await, "no adapter");
+            }
         }
     }
 

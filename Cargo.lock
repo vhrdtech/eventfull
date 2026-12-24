@@ -2323,6 +2323,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml_edit",
+ "wgpu",
  "wire_weaver",
  "wire_weaver_client",
  "wire_weaver_server",
@@ -2339,6 +2340,7 @@ name = "eventfull_module_trial_api"
 version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
+ "exact_units",
  "wire_weaver",
  "ww_api",
  "ww_si",

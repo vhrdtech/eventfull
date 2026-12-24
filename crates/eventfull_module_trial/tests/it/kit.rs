@@ -13,6 +13,7 @@ use eventfull_module_api::{
 use eventfull_module_host::client_config;
 use eventfull_module_trial::{TrialClient, connect, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled};
+use exact_units::Millis;
 use futures_lite::{StreamExt, future};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -465,14 +466,14 @@ async fn next(reports: &mut ItemStream<ReportOwned>) -> ReportOwned {
 }
 
 /// The pause between two steps of the long call: more than the kit leaves between two reports.
-const PAUSE_MS: u32 = 60;
+const PAUSE: Millis<u32> = Millis::new(60);
 
 #[tokio::test]
 async fn a_ping_is_answered_while_long_work_runs() {
     let (_child, client) = connected(Path::new(TRIAL)).await;
     let cx = CallContext::local();
     let mut reports = progress(&client).await;
-    let mut work = pin!(Trialled::work(&client, &cx, u16::MAX, PAUSE_MS));
+    let mut work = pin!(Trialled::work(&client, &cx, u16::MAX, PAUSE));
     let others = async {
         // the first report says that the work runs, and it has an hour to go
         assert_eq!(next(&mut reports).await.text, format!("Step 1 of {}", u16::MAX));
@@ -489,7 +490,7 @@ async fn a_ping_is_answered_while_long_work_runs() {
 async fn end_while_long_work_runs() -> Duration {
     let Module { mut child, client, input, mut said } = Module::connected().await;
     let cx = CallContext::local();
-    let mut work = pin!(Trialled::work(&client, &cx, u16::MAX, PAUSE_MS));
+    let mut work = pin!(Trialled::work(&client, &cx, u16::MAX, PAUSE));
     // calls start in the order they came: the answer to the second says that the work runs
     tokio::select! {
         biased;
@@ -513,11 +514,11 @@ async fn cancelled_work_stops_and_the_next_call_shows_only_its_own_reports() {
     let cx = CallContext::local();
     let mut reports = progress(&client).await;
     tokio::select! {
-        answer = Trialled::work(&client, &cx, u16::MAX, PAUSE_MS) => panic!("the work goes on, but gave {answer:?}"),
+        answer = Trialled::work(&client, &cx, u16::MAX, PAUSE) => panic!("the work goes on, but gave {answer:?}"),
         _ = next(&mut reports) => {}
     }
     // the kit starts it once the cancelled work returned, which had an hour to go
-    let second = timeout(HANG_MAX, Trialled::work(&client, &cx, 2, PAUSE_MS));
+    let second = timeout(HANG_MAX, Trialled::work(&client, &cx, 2, PAUSE));
     let said = async {
         loop {
             let report = next(&mut reports).await;
@@ -552,7 +553,7 @@ async fn settled_answers_once_the_cancelled_work_returned() {
         }
     };
     tokio::select! {
-        answer = Trialled::work(&client, &cx, u16::MAX, PAUSE_MS) => panic!("the work goes on, but gave {answer:?}"),
+        answer = Trialled::work(&client, &cx, u16::MAX, PAUSE) => panic!("the work goes on, but gave {answer:?}"),
         () = others => {}
     }
     // the work was cancelled with its call, and had an hour to go
@@ -564,10 +565,10 @@ async fn progress_asked_twice_gives_both_the_reports_from_then_on() {
     let (_child, client) = connected(Path::new(TRIAL)).await;
     let cx = CallContext::local();
     // nobody listens yet
-    let answer = timeout(HANG_MAX, Trialled::work(&client, &cx, 3, 1)).await;
+    let answer = timeout(HANG_MAX, Trialled::work(&client, &cx, 3, Millis::new(1))).await;
     assert_eq!(answer.expect("it ends").expect("the work"), 3);
     let (mut first, mut second) = (progress(&client).await, progress(&client).await);
-    let work = timeout(HANG_MAX, Trialled::work(&client, &cx, 1, 1));
+    let work = timeout(HANG_MAX, Trialled::work(&client, &cx, 1, Millis::new(1)));
     let (answer, said) = future::zip(work, future::zip(next(&mut first), next(&mut second))).await;
     assert_eq!(answer.expect("it ends").expect("the work"), 1);
     assert_eq!((said.0.text.as_str(), said.1.text.as_str()), ("Step 1 of 1", "Step 1 of 1"));
@@ -587,7 +588,7 @@ async fn a_thousand_reports_a_second_are_few_on_the_link() {
         }
         count
     };
-    let work = timeout(HANG_MAX, Trialled::work(&client, &cx, STEPS, 1));
+    let work = timeout(HANG_MAX, Trialled::work(&client, &cx, STEPS, Millis::new(1)));
     let (answer, count) = future::zip(work, count).await;
     assert_eq!(answer.expect("it ends").expect("the work"), STEPS);
     assert!(count < usize::from(STEPS) / 2, "{count} reports of {STEPS} were sent");

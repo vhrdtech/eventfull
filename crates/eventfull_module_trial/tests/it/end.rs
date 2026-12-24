@@ -8,7 +8,7 @@ use std::time::Duration;
 use eventfull_module_host::{EndReason, Grants, LongCallError, OpenPart, Running, Started, closes_files};
 use eventfull_module_trial::{TrialClient, shape};
 use eventfull_module_trial_api::Trialled;
-use exact_units::Bytes;
+use exact_units::{Bytes, Millis};
 use tokio::sync::Notify;
 use wire_weaver::CallContext;
 
@@ -362,7 +362,7 @@ async fn a_long_call_answers_and_shows_its_reports() {
     let Started { client, running, .. } = bench.start().await.expect("it starts");
     let cx = CallContext::local();
     let mut shown = vec![];
-    let work = Trialled::work(&client, &cx, 3, 1);
+    let work = Trialled::work(&client, &cx, 3, Millis::new(1));
     let answer = running.long_call("work", HANG_MAX, &client, work, pending(), |report| shown.push(report.text));
     assert_eq!(answer.await.expect("it runs").expect("an answer"), 3);
     assert!(!shown.is_empty(), "the first report shows at once");
@@ -376,11 +376,11 @@ async fn a_cancelled_long_call_leaves_the_module_and_no_report_to_the_next() {
     let cx = CallContext::local();
     let reported = Notify::new();
     // it would take minutes
-    let work = Trialled::work(&client, &cx, u16::MAX, 5);
+    let work = Trialled::work(&client, &cx, u16::MAX, Millis::new(5));
     let first = running.long_call("work", HANG_MAX, &client, work, reported.notified(), |_| reported.notify_one());
     assert_eq!(first.await.expect_err("cancelled"), LongCallError::Cancelled);
     let mut shown = vec![];
-    let work = Trialled::work(&client, &cx, 2, 1);
+    let work = Trialled::work(&client, &cx, 2, Millis::new(1));
     let second = running.long_call("work", HANG_MAX, &client, work, pending(), |report| shown.push(report.text));
     assert_eq!(second.await.expect("it still runs").expect("an answer"), 2);
     assert!(!shown.is_empty() && shown.iter().all(|text| text.ends_with(" of 2")), "{shown:?}");
@@ -392,13 +392,13 @@ async fn a_dropped_long_call_leaves_the_module_for_the_next() {
     let Started { client, running, .. } = bench.start().await.expect("it starts");
     let cx = CallContext::local();
     let reported = Notify::new();
-    let work = Trialled::work(&client, &cx, u16::MAX, 5);
+    let work = Trialled::work(&client, &cx, u16::MAX, Millis::new(5));
     tokio::select! {
         answer = running.long_call("work", HANG_MAX, &client, work, pending(), |_| reported.notify_one()) => panic!("{answer:?}"),
         () = reported.notified() => {}
     }
     let mut shown = vec![];
-    let work = Trialled::work(&client, &cx, 2, 1);
+    let work = Trialled::work(&client, &cx, 2, Millis::new(1));
     let second = running.long_call("work", HANG_MAX, &client, work, pending(), |report| shown.push(report.text));
     assert_eq!(second.await.expect("it still runs").expect("an answer"), 2);
     assert!(shown.iter().all(|text| text.ends_with(" of 2")), "{shown:?}");

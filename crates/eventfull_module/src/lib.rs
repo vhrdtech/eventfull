@@ -13,6 +13,10 @@
 //! app shows to the person.
 //!
 //! A module is one program file: the app runs a private copy of it, and nothing beside the program is found from there.
+//!
+//! A module that computes on the GPU through wgpu sets `InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER`. Without it
+//! wgpu hides drivers that have not passed Vulkan's conformance tests, and the module finds no GPU on such a PC, for
+//! example one with an Apple GPU under Linux.
 #![forbid(unsafe_code)]
 
 mod args;
