@@ -401,7 +401,7 @@ async fn a_dropped_long_call_leaves_the_module_for_the_next() {
     let work = Trialled::work(&client, &cx, 2, Millis::new(1));
     let second = running.long_call("work", HANG_MAX, &client, work, pending(), |report| shown.push(report.text));
     assert_eq!(second.await.expect("it still runs").expect("an answer"), 2);
-    assert!(shown.iter().all(|text| text.ends_with(" of 2")), "{shown:?}");
+    assert!(!shown.is_empty() && shown.iter().all(|text| text.ends_with(" of 2")), "{shown:?}");
 }
 
 /// Each file is small enough: only the count of them all finds it.

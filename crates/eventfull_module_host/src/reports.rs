@@ -22,7 +22,7 @@ pub struct ShownReport {
 
 impl ShownReport {
     /// `report` without what must not be shown. The cut comes first, so a long text costs no more than a short one.
-    fn of(report: ReportOwned) -> Self {
+    pub fn of(report: ReportOwned) -> Self {
         let ReportOwned { text: mut said, done } = report;
         said.truncate(said.floor_char_boundary(REPORT_MAX));
         let mut text = String::with_capacity(said.len());

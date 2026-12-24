@@ -7,8 +7,8 @@ use eventfull_module_api::{
     Contract, DeviceKind, DeviceOwned, GrantedOwned, Module, PermissionKindOwned, PermissionOwned, ReportOwned, ShapeOwned, Unfit, misleads,
 };
 use eventfull_module_host::{
-    AllowList, AllowedModule, EndReason, Ended, Grants, ModuleClient, PersonsAct, Relay, Running, Standing, StartError, Started, Starter,
-    clear_work, closes_files, read_module, start,
+    AllowList, EndReason, Ended, Grant, Grants, ModuleClient, ModuleFile, PersonsAct, Relay, Running, Standing, StartError, Started,
+    Starter, clear_work, closes_files, read_module, start,
 };
 use eventfull_module_trial::{Mode, TrialClient, link, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled, VERSION};
@@ -23,6 +23,12 @@ use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, granted, install, shape_fi
 
 /// Shorter than [HANG_MAX], for a module that is meant to be too late.
 const SHORT: Duration = Duration::from_millis(300);
+
+/// A module as it was read, and the list of the person who allowed it.
+pub struct Allowed {
+    list: AllowList,
+    file: ModuleFile,
+}
 
 /// An installed module, the person's list with it, and an empty folder for the started ones.
 pub struct Bench {
@@ -54,24 +60,21 @@ impl Bench {
     }
 
     /// The module as the person allows it now, with all that the tests grant.
-    pub fn allowed(&self) -> AllowedModule {
+    pub fn allowed(&self) -> Allowed {
         self.allowed_with(granted())
     }
 
     /// The module as the person allows it now, with `grants`.
-    fn allowed_with(&self, grants: Grants) -> AllowedModule {
+    fn allowed_with(&self, grants: Grants) -> Allowed {
         let file = read_module(&self.program).expect("a module");
         let mut list = AllowList::default();
-        list.allow(&PersonsAct::by_the_person(), &file, grants).expect("it can work with this");
-        match list.standing(&file) {
-            Standing::Allowed(module) => *module,
-            other => panic!("just allowed, and yet {other:?}"),
-        }
+        list.allow(PersonsAct::by_the_person(), &file, grants).expect("it can work with this");
+        Allowed { list, file }
     }
 
     /// Starts `module` for `contract`.
-    pub async fn start_as(&self, module: &AllowedModule, contract: &Contract) -> Result<Started<TrialClient>, StartError> {
-        tokio::time::timeout(HANG_MAX * 2, start(module, contract, &self.starter, link))
+    pub async fn start_as(&self, module: &Allowed, contract: &Contract) -> Result<Started<TrialClient>, StartError> {
+        tokio::time::timeout(HANG_MAX * 2, start(&module.list, &module.file, contract, &self.starter, link))
             .await
             .expect("a start ends")
     }
@@ -87,7 +90,7 @@ impl Bench {
     }
 
     /// The error of a start that must fail, after which nothing is left of it.
-    async fn refused(&self, module: &AllowedModule, contract: &Contract) -> StartError {
+    async fn refused(&self, module: &Allowed, contract: &Contract) -> StartError {
         let error = error_of(self.start_as(module, contract).await);
         assert_eq!(self.left(), Vec::<PathBuf>::new(), "nothing is left after {error}");
         error
@@ -125,6 +128,92 @@ async fn an_allowed_module_answers() {
     let cx = CallContext::local();
     let answer = running.call("ping", HANG_MAX, Trialled::ping(&client, &cx, 7)).await.expect("it runs");
     assert_eq!(answer.expect("an answer"), 7);
+}
+
+#[tokio::test]
+async fn only_what_the_person_allows_now_is_started() {
+    let mut needs = shape();
+    for permission in &mut needs.needs.permissions {
+        permission.required = matches!(permission.kind, PermissionKindOwned::TemporaryFiles(_));
+    }
+    let bench = Bench::new(TRIAL, None, &needs);
+    let mut allowed = bench.allowed();
+    // what an app looked at before says nothing about now
+    assert!(matches!(allowed.list.standing(&allowed.file), Standing::Allowed(_)));
+    allowed.list.take_back(&needs.module, Grant::TemporaryFiles);
+    let error = bench.refused(&allowed, &CONTRACT).await;
+    assert!(
+        matches!(&error, StartError::NotAllowed(standing) if matches!(**standing, Standing::Lacking { .. })),
+        "{error:?}"
+    );
+    allowed.list.forget(&needs.module);
+    let error = bench.refused(&allowed, &CONTRACT).await;
+    assert!(
+        matches!(&error, StartError::NotAllowed(standing) if matches!(**standing, Standing::New)),
+        "{error:?}"
+    );
+    // read again after a change, it is refused before anything of it is copied
+    let mut allowed = bench.allowed();
+    Mode::Started.append(&bench.program).expect("another program");
+    allowed.file = read_module(&bench.program).expect("a module");
+    let error = bench.refused(&allowed, &CONTRACT).await;
+    assert!(
+        matches!(&error, StartError::NotAllowed(standing) if matches!(**standing, Standing::Changed { .. })),
+        "{error:?}"
+    );
+}
+
+/// An app may keep its list behind a lock and let go of it before it waits.
+#[tokio::test]
+async fn the_list_is_asked_when_the_start_is_called() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let mut allowed = bench.allowed();
+    let before = start(&allowed.list, &allowed.file, &CONTRACT, &bench.starter, link);
+    allowed.list.forget(&shape().module);
+    let after = start(&allowed.list, &allowed.file, &CONTRACT, &bench.starter, link);
+    allowed
+        .list
+        .allow(PersonsAct::by_the_person(), &allowed.file, granted())
+        .expect("it can work with this");
+    drop(allowed);
+    let after = tokio::time::timeout(HANG_MAX * 2, after).await.expect("a start ends");
+    assert!(matches!(error_of(after), StartError::NotAllowed(_)));
+    let before = tokio::time::timeout(HANG_MAX * 2, before).await.expect("a start ends");
+    before.expect("it was allowed when it was called");
+}
+
+/// The trial module asks for 256 MiB.
+const ASKED: Bytes<u64> = Bytes::new(256 << 20);
+
+#[tokio::test]
+async fn a_module_that_needs_more_memory_than_the_app_gives_is_not_started() {
+    let mut needs = shape();
+    for permission in &mut needs.needs.permissions {
+        permission.required = matches!(permission.kind, PermissionKindOwned::Memory(_));
+    }
+    let mut bench = Bench::new(TRIAL, None, &needs);
+    bench.starter.memory_max = Bytes::new(ASKED.get() - 1);
+    let allowed = bench.allowed_with(Grants { memory: Some(ASKED), ..granted() });
+    let error = bench.refused(&allowed, &CONTRACT).await;
+    assert!(
+        matches!(&error, StartError::TooLittle { missing } if *missing == [PermissionKindOwned::Memory(ASKED)]),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_module_is_told_only_the_memory_it_gets() {
+    for (memory_max, is_told) in [(ASKED, true), (Bytes::new(ASKED.get() - 1), false)] {
+        let mut bench = Bench::new(HOSTILE, None, &shape());
+        bench.starter.memory_max = memory_max;
+        let grants = Grants { memory: Some(ASKED), ..granted() };
+        let Started { client, running, .. } = bench.start_with(grants).await.expect("it starts");
+        assert!(act(&client, "granted").await);
+        drop(client);
+        let said = end(running).await.said;
+        assert!(said.contains("granted TemporaryFiles"), "{said}");
+        assert_eq!(said.contains("granted Memory"), is_told, "{memory_max:?}: {said}");
+    }
 }
 
 #[tokio::test]
@@ -358,7 +447,8 @@ async fn a_client_that_fails_is_told_with_the_end_of_its_module() {
         drop(connected);
         Err::<TrialClient, _>("no such client".into())
     };
-    let error = error_of(start(&bench.allowed(), &CONTRACT, &bench.starter, failing).await);
+    let allowed = bench.allowed();
+    let error = error_of(start(&allowed.list, &allowed.file, &CONTRACT, &bench.starter, failing).await);
     let StartError::Connect { cause, ended } = &error else {
         panic!("{error:?}")
     };
@@ -375,7 +465,8 @@ async fn what_a_client_fails_with_is_shown_cleaned_and_cut() {
         drop(link(config).await?);
         Err::<TrialClient, _>(std::io::Error::other(raw).into())
     };
-    let error = error_of(start(&bench.allowed(), &CONTRACT, &bench.starter, failing).await);
+    let allowed = bench.allowed();
+    let error = error_of(start(&allowed.list, &allowed.file, &CONTRACT, &bench.starter, failing).await);
     let cause = std::error::Error::source(&error).expect("what the client said");
     assert!(cause.source().is_none(), "the raw error is not handed out");
     for text in [cause.to_string(), format!("{cause:?}"), error.to_string(), format!("{error:?}")] {
@@ -442,7 +533,7 @@ impl Module for Refusing {
 async fn start_refusing(bench: &Bench, answers: bool) -> StartError {
     let connect = |config| async move { Ok(Refusing { client: link(config).await?, answers }) };
     let allowed = bench.allowed();
-    let started = start(&allowed, &CONTRACT, &bench.starter, connect);
+    let started = start(&allowed.list, &allowed.file, &CONTRACT, &bench.starter, connect);
     let error = error_of(tokio::time::timeout(HANG_MAX * 2, started).await.expect("a start ends"));
     assert_eq!(bench.left(), Vec::<PathBuf>::new());
     error
