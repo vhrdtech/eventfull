@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_store::Store;
 use eventfull_store::describe::{Described, clock_to_tape, segment_to_tape, track_def_id};
 use eventfull_time::{Clock, ClockKey};
 use shrink_wrap::prelude::*;
@@ -39,16 +38,14 @@ impl Definer {
         self.given.clear();
     }
 
-    /// Whose numbers `track`, which `described` defines, has in the feed; None for those of its run.
-    pub(crate) fn numbering(&mut self, store: &Store, track: &StoreTrack, described: &Described) -> Result<Option<Numbering>, SourceError> {
-        let of = (track.run, track.id);
-        if let Some(told) = self.numberings.get(&of) {
-            return Ok(*told);
-        }
-        described.track_by_id(track.id).ok_or(SourceError::NoTrack(*track))?;
-        let numbering = Numbering::of(store, of, described)?;
-        self.numberings.insert(of, numbering);
-        Ok(numbering)
+    /// Whose numbers `track` has in the feed, None within for those of its run; None when it was not told yet.
+    pub(crate) fn told(&self, track: &StoreTrack) -> Option<Option<Numbering>> {
+        self.numberings.get(&(track.run, track.id)).copied()
+    }
+
+    /// Whose numbers `track` has from now on.
+    pub(crate) fn tell(&mut self, track: &StoreTrack, numbering: Option<Numbering>) {
+        self.numberings.insert((track.run, track.id), numbering);
     }
 
     /// What each of `tracks`, all of `run`, needs of `described`, the run's definitions.
