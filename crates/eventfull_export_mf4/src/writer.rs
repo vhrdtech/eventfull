@@ -46,8 +46,8 @@ impl Measurement {
     fn close(&mut self) -> Result<()> {
         match self.plan.tracks.get_mut(self.at) {
             Some(Track::Table(table)) => table.close(&mut self.blocks, &mut self.told),
-            Some(Track::Clip(clip)) => clip.close(&mut self.blocks),
-            Some(Track::Can(can)) => can.close(&mut self.blocks),
+            Some(Track::Clip(clip)) => clip.close(&mut self.blocks, &mut self.told),
+            Some(Track::Can(can)) => can.close(&mut self.blocks, &mut self.told),
             None => Ok(()),
         }
     }
