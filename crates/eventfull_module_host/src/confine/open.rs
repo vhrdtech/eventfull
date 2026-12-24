@@ -38,7 +38,8 @@ pub enum OpenPart {
     /// The secrets the kernel keeps for the person, such as those of network drives.
     Keys,
     /// The GPU and its driver in the kernel, which other programs draw with too. A module that computes there can slow or
-    /// stop what is on the screen, and a fault of the driver is a way out of all the other limits.
+    /// stop what is on the screen, and a fault of the driver is a way out of all the other limits. The driver also says
+    /// which GPU this is, some down to the single one, which tells this PC from others. It says nothing of the screens.
     Gpu,
     /// Devices: those given to it, or every one where the system can't tell them apart.
     Devices,

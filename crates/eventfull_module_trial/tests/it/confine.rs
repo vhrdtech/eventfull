@@ -608,19 +608,42 @@ mod linux {
     #[tokio::test]
     async fn a_gpu_is_opened_only_with_the_grant() {
         let mut place = Place::of(PROBE);
-        let nodes = render_nodes();
-        if nodes.is_empty() {
-            eprintln!("skipped: this PC has no render node");
-        }
-        for node in nodes {
+        let mut opened = 0;
+        for node in render_nodes() {
             let order = format!("gpu {}", node.display());
+            // refused to this person, it would be refused with the grant too and show nothing
+            if free(&place, &order).await != "yes" {
+                continue;
+            }
+            opened += 1;
             place.confinement.gpu = false;
             if place.closes(OpenPart::Gpu) {
                 assert_eq!(confined(&place, &order).await, DENIED, "{order}");
             }
             place.confinement.gpu = true;
-            // a person who may not open it has the same answer without the relay
-            assert_eq!(confined(&place, &order).await, free(&place, &order).await, "{order}");
+            assert_eq!(confined(&place, &order).await, "yes", "{order}");
+        }
+        if opened == 0 {
+            eprintln!("skipped: this PC has no render node that this person may open");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_gpu_tells_nothing_of_the_screens() {
+        let mut place = Place::of(PROBE);
+        place.confinement.gpu = true;
+        let cards = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
+        let mut screens = 0;
+        for edid in cards.map(|card| card.path().join("edid")).filter(|edid| edid.is_file()) {
+            screens += 1;
+            let order = format!("open {}", edid.display());
+            assert_eq!(free(&place, &order).await, "yes", "{order}");
+            if place.closes(OpenPart::ReadFiles) {
+                assert_eq!(confined(&place, &order).await, DENIED, "{order}");
+            }
+        }
+        if screens == 0 {
+            eprintln!("skipped: this PC has no screen on a GPU");
         }
     }
 
