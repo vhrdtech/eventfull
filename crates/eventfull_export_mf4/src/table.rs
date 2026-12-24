@@ -133,7 +133,7 @@ impl Table {
             (empty, "Empty cells are written like ones that were not recorded."),
             (far, "Times of more than 2^63 ticks from the start are written like ones that were not recorded."),
             (nul, "The character NUL ends a text in this format. It is written as \u{2400}."),
-            (had_axis && !self.axis.holds, "Rows without a time, or with one before the last, cannot have a time axis."),
+            (had_axis && !self.axis.holds, "The table has no time axis: a row has no time, or one before the row above."),
         ];
         let place = Place::Track(self.track);
         let found = losses.into_iter().filter(|(found, _)| *found);
