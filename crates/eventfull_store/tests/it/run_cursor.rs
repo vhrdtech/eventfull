@@ -967,6 +967,33 @@ fn a_cursor_goes_on_with_the_writer_that_reopened_its_run() {
     assert_eq!(cursor.late_items(track), Some(3));
 }
 
+#[test]
+fn a_cursor_that_saw_the_end_does_not_go_on_when_the_run_is_reopened() {
+    let mut run = Run::of(&[HOST, HOST]);
+    let tracks = [(run.tracks[0].id, 0)];
+    run.tracks[0].push(&[10]);
+    let mut cursor = run.cursor(Pressure::Everything);
+    let mut one = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &tracks, Pressure::Everything).expect("a cursor");
+    run.close(CloseAs::Closed);
+    // one track of two has said its end, the other not yet
+    let first = next(&mut cursor, OpenItems::Take).expect("an item or an end");
+    assert_eq!(run.drain(&mut one, OpenItems::Take), [(0, 0..1, CHUNK), (0, 1..1, END)]);
+    let options = RunOptions { window: 0, ..RunOptions::deterministic() };
+    run.writer = run.store.reopen(run.writer.id(), options).expect("reopened");
+    let number = run.writer.track_number(run.tracks[0].id).expect("the track in the reopened run");
+    run.tracks[0].writer = Some(run.writer.events(number).expect("its handle"));
+    run.tracks[0].push(&[20]);
+    let mut given = vec![run.given(&first)];
+    given.extend(run.drain(&mut cursor, OpenItems::Take));
+    given.sort_by_key(|(track, items, what)| (*track, items.start, *what));
+    assert_eq!(given, [(0, 0..1, CHUNK), (0, 1..1, END), (1, 0..0, END)], "each track ends, and once");
+    assert_eq!(run.drain(&mut one, OpenItems::Take), NOTHING);
+    assert_eq!((cursor.end(), one.end()), (Some(RunEnd::Closed), Some(RunEnd::Closed)));
+    let mut new = run.cursor_from(&[1, 0], Pressure::Everything);
+    assert_eq!(run.drain(&mut new, OpenItems::Take), [(0, 1..2, OPEN)], "a new cursor reads on");
+    assert_eq!(new.end(), None);
+}
+
 /// An API bundle and the hash it goes by.
 const BUNDLE: ([u8; 32], &[u8]) = ([7; 32], eventfull_core::SNAPSHOT_BUNDLE);
 

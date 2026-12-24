@@ -57,6 +57,8 @@ const JOINED_CLOCKS_MAX: usize = 64;
 /// what the memory bound of the project allowed then ([MemoryBound](crate::MemoryBound)), once per such cursor and
 /// however long it is stuck.
 ///
+/// A run ends once for a cursor: one reopened after a look saw its end is read on by a new cursor.
+///
 /// State tracks are refused: their puts are in no chunk and never final.
 pub struct RunCursor {
     store: Arc<Store>,
@@ -84,6 +86,8 @@ pub struct RunCursor {
     /// The last look went well
     looked: bool,
     written: Written,
+    /// How the run ended, once a look saw it: what that look took of the writer is the last there is
+    over: Option<RunEnd>,
     /// What the store's list says of it
     stats: Arc<Reader>,
 }
@@ -291,6 +295,7 @@ impl RunCursor {
             backfills: Vec::new(),
             looked: false,
             written: Written::Still,
+            over: None,
             stats,
             store,
         };
@@ -341,8 +346,13 @@ impl RunCursor {
         self.place(track).and_then(|p| p.complete).map(Tick)
     }
 
-    /// How the run ended; None while it is written.
+    /// How the run ended, as the cursor first saw it; None while it is written.
     pub fn end(&self) -> Option<RunEnd> {
+        self.over.clone()
+    }
+
+    /// How the run ended as the project says it now.
+    fn ended_as(&self) -> Option<RunEnd> {
         match self.written {
             Written::Still => return None,
             Written::Cut => return Some(RunEnd::Cut),
@@ -388,7 +398,8 @@ impl RunCursor {
         let mut gone = None;
         loop {
             // in real time an old look decides nothing: a reader that was stuck goes on from what there is now
-            if !self.looked || (self.pressure != Pressure::Everything && self.poll_grown(cx).is_ready()) {
+            let old = self.pressure != Pressure::Everything && self.over.is_none();
+            if !self.looked || (old && self.poll_grown(cx).is_ready()) {
                 self.look()?;
             }
             match self.next_held(open) {
@@ -444,6 +455,7 @@ impl RunCursor {
                 Err(e) => return Err(e),
                 Ok(()) => {
                     self.looked = true;
+                    self.over = self.over.take().or_else(|| self.ended_as());
                     return Ok(());
                 }
             }
@@ -455,18 +467,8 @@ impl RunCursor {
         if !self.laid_out {
             self.lay_out();
         }
-        // the open items before the chains, so a seal between leaves none out; the end before both, so none comes after
-        let inner = &self.store.inner;
-        let live = inner.live_of(self.run);
-        self.written = match &live {
-            Some(live) if live.is_left() => Written::Cut,
-            Some(_) => Written::Still,
-            None if inner.shows_as_written(self.run) => Written::Still,
-            None => Written::Ended,
-        };
-        self.take_open(live.as_deref());
-        self.count_late();
-        self.stats.follow(live.as_ref());
+        // once the end was seen, the open items taken then are the last: a writer that reopened the run is not followed
+        let counted = self.over.is_none() && self.look_at_writer()?;
         let refreshed = self.store.refresh_chains(&mut self.held);
         if refreshed.shared_stale || !refreshed.stale.is_empty() {
             self.laid_out = false;
@@ -474,14 +476,8 @@ impl RunCursor {
         if let Some(e) = refreshed.failed {
             return Err(e);
         }
-        let counted = match &live {
-            Some(live) => live.described()?.changes(),
-            None => self.held.events.described().changes(),
-        };
-        let (told, last) = self.definitions;
-        if counted != last {
-            // the writer and the files may count differently, so a definition added in between still makes it grow
-            self.definitions = (counted.max(told + 1), counted);
+        if !counted {
+            self.count_definitions(self.held.events.described().changes());
         }
         if !self.laid_out {
             self.lay_out();
@@ -494,6 +490,38 @@ impl RunCursor {
             lag.final_items = end;
         }
         Ok(())
+    }
+
+    /// Sees whether the run is written and what its writer holds that no chunk does; whether it told the definitions.
+    fn look_at_writer(&mut self) -> Result<bool, StoreError> {
+        // the open items before the chains, so a seal between leaves none out; the end before both, so none comes after
+        let inner = &self.store.inner;
+        let live = inner.live_of(self.run);
+        self.written = match &live {
+            Some(live) if live.is_left() => Written::Cut,
+            Some(_) => Written::Still,
+            None if inner.shows_as_written(self.run) => Written::Still,
+            None => Written::Ended,
+        };
+        self.take_open(live.as_deref());
+        self.count_late();
+        self.stats.follow(live.as_ref());
+        // a writer that went tells only those read before: its files have them all
+        let Some(live) = live.filter(|_| self.written == Written::Still) else {
+            return Ok(false);
+        };
+        let counted = live.described()?.changes();
+        self.count_definitions(counted);
+        Ok(true)
+    }
+
+    /// The run's definitions count `counted` now, as its writer or its files count them.
+    fn count_definitions(&mut self, counted: u64) {
+        let (told, last) = self.definitions;
+        if counted != last {
+            // the two may count differently, so a definition added in between still makes it grow
+            self.definitions = (counted.max(told + 1), counted);
+        }
     }
 
     /// The open items of each track, and before them up to where the writer said it has written.
