@@ -1114,18 +1114,19 @@ fn a_cursor_that_saw_the_end_does_not_go_on_when_the_run_is_reopened() {
     let mut cursor = run.cursor(Pressure::Everything);
     let mut one = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &tracks, Pressure::Everything).expect("a cursor");
     run.close(CloseAs::Closed);
-    // one track of two has said its end, the other not yet
-    let first = next(&mut cursor, OpenItems::Take).expect("an item or an end");
-    assert_eq!(run.drain(&mut one, OpenItems::Take), [(0, 0..1, CHUNK), (0, 1..1, END)]);
+    // the item it saw open when it was made, then the end of one track of two: the other has not said its end yet
+    let first: Vec<_> = (0..2).map(|_| next(&mut cursor, OpenItems::Take).expect("an item or an end")).collect();
+    assert_eq!(cursor.end(), Some(RunEnd::Closed));
+    assert_eq!(run.drain(&mut one, OpenItems::Take), [(0, 0..1, OPEN), (0, 1..1, END)]);
     let options = RunOptions { window: 0, ..RunOptions::deterministic() };
     run.writer = run.store.reopen(run.writer.id(), options).expect("reopened");
     let number = run.writer.track_number(run.tracks[0].id).expect("the track in the reopened run");
     run.tracks[0].writer = Some(run.writer.events(number).expect("its handle"));
     run.tracks[0].push(&[20]);
-    let mut given = vec![run.given(&first)];
+    let mut given: Vec<_> = first.iter().map(|items| run.given(items)).collect();
     given.extend(run.drain(&mut cursor, OpenItems::Take));
     given.sort_by_key(|(track, items, what)| (*track, items.start, *what));
-    assert_eq!(given, [(0, 0..1, CHUNK), (0, 1..1, END), (1, 0..0, END)], "each track ends, and once");
+    assert_eq!(given, [(0, 0..1, OPEN), (0, 1..1, END), (1, 0..0, END)], "each track ends, and once");
     assert_eq!(run.drain(&mut one, OpenItems::Take), NOTHING);
     assert_eq!((cursor.end(), one.end()), (Some(RunEnd::Closed), Some(RunEnd::Closed)));
     let mut new = run.cursor_from(&[1, 0], Pressure::Everything);
