@@ -21,6 +21,9 @@ const FLOOR_NODES: u64 = 64;
 /// raises to the floor a grid of the same powers gives ([range_of]). An average of frames spreads less: its floor
 /// lies up to this much higher than its powers' would.
 const MEAN_LEVEL_BELOW_POWER_DB: f64 = 2.506_8;
+/// Time steps a mean is over where a grid has no summary level yet, in groups from its step 0: short, so a loud moment
+/// raises the few it lies in, and the same whichever chunks its writer cut (TL-371).
+const GROUP_STEPS: u64 = 4;
 /// Tiles read cell by cell at most, where every node of a grid holds silence, for the floor of the levels between it.
 const SILENT_TILES_MAX: usize = 64;
 /// The least data a growing grid's range moves its own width in: 3 dB a second of 60 dB, a drift the eye doesn't take
@@ -70,14 +73,16 @@ pub(super) struct RangeFold {
     /// The grid, a track of a run, and its steps folded; None before a fold
     grid: Option<(TrackId, Option<RunId>)>,
     items: Range<u64>,
-    /// The summary level the means are of; None for the tiles' chunks as written
+    /// The summary level the means are of; None for groups of [GROUP_STEPS] of the cells
     level: Option<u8>,
     lo: f64,
     hi: f64,
-    /// The lowest value that has a level: of the nodes and chunks without a cell of no level
+    /// The lowest value that has a level: of the cells, or of the nodes without a cell of no level
     lowest: f64,
-    /// Each node's or chunk's mean, by the first cell of its tile and its first step
+    /// Each node's or group's mean, by the first cell of its tile and its first step
     means: BTreeMap<(u32, u64), Mean>,
+    /// The groups of steps folded, by the same: a chunk may end within one, the next goes on with it
+    groups: BTreeMap<(u32, u64), Held>,
     /// The nodes with cells of no level beside others, by the same: their stored mean takes those in
     silent: BTreeMap<(u32, u64), Silent>,
     /// The first step of each tile's last node or chunk, by the tile's first cell: a refresh may make it longer
@@ -95,7 +100,7 @@ struct Shown {
     to: i64,
 }
 
-/// The mean of a node's or a chunk's cells that hold a level.
+/// The mean of a node's or a group's cells that hold a level.
 #[derive(Debug, Clone, Copy)]
 struct Mean {
     value: f64,
@@ -187,7 +192,14 @@ impl RangeFold {
             };
         }
         self.items = items.clone();
-        self.last.values().min().copied().unwrap_or(items.start)
+        let from = self.last.values().min().copied().unwrap_or(items.start);
+        if level.is_some() {
+            return from;
+        }
+        // whole groups are summed again: one may have begun in the chunk before
+        let from = from - from % GROUP_STEPS;
+        self.groups.retain(|(_, step), _| *step < from);
+        from.max(items.start)
     }
 
     /// Takes in the node or chunk of `items` of the tile of `cells`, its values from `min` to `max`; false where none has a level.
@@ -224,14 +236,21 @@ impl RangeFold {
         }
     }
 
-    /// Takes in a chunk's `values`.
-    fn chunk(&mut self, values: &[f64], (cells, items): (Range<u32>, Range<u64>), of: Values) {
+    /// Takes in a chunk's `values`, their means by groups of steps from step `from` on: those before it are summed.
+    fn chunk(&mut self, values: &[f64], (cells, items): (Range<u32>, Range<u64>), (from, of): (u64, Values)) {
         let bounds = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
         self.bounds(bounds, (&cells, &items), of);
-        let mut held = Held::default();
-        held.add(values, of.none);
-        if let Some(mean) = held.mean(of.scale, cells.end - cells.start >= of.tile) {
-            self.means.insert((cells.start, items.start), mean);
+        let held = values.iter().filter(|v| **v > of.none).fold(f64::INFINITY, |a, v| a.min(*v));
+        self.lowest = self.lowest.min(held * of.scale);
+        let whole = cells.end - cells.start >= of.tile;
+        let steps = values.chunks(cells.len().max(1)).zip(items);
+        for (step, at) in steps.filter(|(_, at)| *at >= from) {
+            let key = (cells.start, at - at % GROUP_STEPS);
+            let group = self.groups.entry(key).or_default();
+            group.add(step, of.none);
+            if let Some(mean) = group.mean(of.scale, whole) {
+                self.means.insert(key, mean);
+            }
         }
     }
 
@@ -315,9 +334,23 @@ impl RangeFold {
         LevelRange::of_stats(lo, self.hi, floor.levels.span())
     }
 
+    /// Whether the group `key` and those before and after it hold no silence: a frame over a silence's edge is quieter
+    /// than the sound beside it, and never the floor.
+    fn apart(&self, (cell, step): (u32, u64)) -> bool {
+        let free = |step: u64| self.groups.get(&(cell, step)).is_none_or(|g| g.held == g.cells);
+        let near = [step.checked_sub(GROUP_STEPS), Some(step), step.checked_add(GROUP_STEPS)];
+        self.groups.contains_key(&(cell, step)) && near.into_iter().flatten().all(free)
+    }
+
     /// The means the floor is a percentile of, each with its weight: of nodes free of silence where a whole tile has
-    /// one, else those read cell by cell too; of whole tiles where one is among them.
+    /// one, else those read cell by cell too; of whole tiles where one is among them. Of groups, those away from silence
+    /// ([Self::apart]) where a whole tile has one.
     fn floor_means(&self) -> Vec<(f64, f64)> {
+        let apart = |(key, m): &(&(u32, u64), &Mean)| m.whole && self.apart(**key);
+        let means: Vec<(f64, f64)> = self.means.iter().filter(apart).map(|(_, m)| (m.value, m.share)).collect();
+        if !means.is_empty() {
+            return means;
+        }
         let clean = self.means.values().any(|m| m.whole);
         let read = self.silent.values().filter(|_| !clean).filter_map(|s| s.mean.as_ref());
         let means: Vec<&Mean> = self.means.values().chain(read).collect();
@@ -334,7 +367,7 @@ impl RangeFold {
 /// cells. Digital silence is no level: a cell of it ([Values::none]) stays out of the bounds, the means and the
 /// percentile. A summary node holding some keeps no count of it, so only nodes free of it count where one is, else some
 /// of the others are read cell by cell ([RangeFold::read_silent]). A grid without a summary level yet takes the means of
-/// its chunks' tiles; one without a cell or a level, [LevelRange::default]'s span in its own scale.
+/// each [GROUP_STEPS] of its tiles; one without a cell or a level, [LevelRange::default]'s span in its own scale.
 pub(super) fn range_of<P: PieceSources>(
     chain: &ChainReader<P>,
     (track, index): (TrackId, &Arc<GridIndex>),
@@ -408,7 +441,7 @@ fn fold_grid<P: PieceSources>(
     } else {
         // no summary tree is placed before a piece's cut or the run's close: a live grid's first piece
         strip::read_cells(chain, index, (time, box_, 0), &mut |(first, count), cells, values| {
-            fold.chunk(values, (cells, first..first.saturating_add(count)), of);
+            fold.chunk(values, (cells, first..first.saturating_add(count)), (from, of));
         })?
     };
     Ok((of, visit.blocks))

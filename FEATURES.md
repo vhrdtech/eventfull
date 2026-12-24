@@ -3699,6 +3699,14 @@ checked against the code on 3 Dec 2026.
     lower one too. It settles on the range of the whole grid once the run is closed, and starts there in a new lane.
   - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold::shown`).
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `a_growing_grids_colours_do_not_jump`.
+- ✅ **TL-371 range-free-of-chunks**
+  - The colours of a growing heat map don't depend on how its writer cut the grid into chunks. Without a summary level
+    yet the floor took one mean per chunk: a loud moment in a long chunk raised the floor over the noise around it, by
+    46 dB in the test, and a loaded PC, whose chunks differ, drew other colours. The means are now over 4 steps each,
+    from groups away from silence where there are some: a frame over a silence's edge is quieter than the sound.
+  - Showing all levels, the lowest is that of the cells: a chunk holding silence is no longer left out whole.
+  - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold::chunk`, `GROUP_STEPS`).
+  - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `a_growing_grids_range_does_not_depend_on_its_chunks`.
 - ✅ **TL-265 heatmap-keep-grown-rows**
   - A heat-map lane of a growing grid keeps the levels of a unit read past the steps every tile held, and reads it
     again from a new index past the steps it holds whole. Before, each sealed batch dropped the unit, 256 columns, and

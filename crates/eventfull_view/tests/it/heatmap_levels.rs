@@ -583,6 +583,73 @@ fn a_growing_grids_range_folds_only_the_chunks_it_grew_by() {
     project.close().expect("project closed");
 }
 
+/// The range of a growing grid is of its values, not of how its writer cut them into chunks (TL-371): a short loud
+/// burst in noise leaves the floor at the noise, sealed at once or a few steps at a time, followed or laid out anew.
+#[test]
+fn a_growing_grids_range_does_not_depend_on_its_chunks() {
+    const STEPS: usize = 100;
+    /// 20 s: a range followed moves all the way each seal, however slowly it may (TL-369)
+    const PERIOD_NS: u64 = 20_000_000_000;
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = ns_clock().expect("a clock");
+    let ax = axis(&clock, 0.0, 2_000.0, 500.0);
+    let mut x: u32 = 0x1357_9bdf;
+    let bins = BINS as usize;
+    // noise at -100 dB, 60 dB louder for 4 steps, silent for 5
+    let values: Vec<f32> = (0..STEPS * bins)
+        .map(|k| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let power = match k / bins {
+                40..44 => 1e-4,
+                70..75 => 0.0,
+                _ => 1e-10,
+            };
+            (power * -libm::log((f64::from(x >> 8) + 1.0) / 16_777_217.0)) as f32
+        })
+        .collect();
+    let range_of = |sealed_steps: usize, levels: LevelsShown| {
+        let path = root.path().join(format!("{levels:?} by {sealed_steps}.wwt"));
+        let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("project");
+        let mut w = RunWriter::begin_in(&project, &record("grid"), RunOptions::deterministic()).expect("run");
+        let c = w.add_clock(&clock).expect("clock");
+        let def = power_def(c, PERIOD_NS);
+        let grid = eventfull_store::describe::track_def_id(&def);
+        let mut g = w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid");
+        let input = HeatmapLaneInput {
+            axis: &ax,
+            clock: &clock,
+            map: None,
+            orientation: Orientation::Horizontal,
+            direction: AxisDirection::Rising,
+            across_px: 64.0,
+            pixels_per_point: 1.0,
+            budget: HeatmapBudget { blocks: usize::MAX },
+            floor: HeatmapFloor { levels, ..HeatmapFloor::default() },
+        };
+        let mut followed = HeatmapLane::default();
+        for batch in values.chunks(sealed_steps * bins) {
+            g.push(batch).expect("steps");
+            g.seal().expect("sealed");
+            let reader = RunReader::open(&path, w.id(), ReadMode::Prefix).expect("the growing grid");
+            heatmap::layout_into(reader.chain_of(grid), grid, &input, &mut followed).expect("a lane");
+            let mut fresh = HeatmapLane::default();
+            heatmap::layout_into(reader.chain_of(grid), grid, &input, &mut fresh).expect("a lane");
+            assert_eq!(followed.range, fresh.range, "sealed by {sealed_steps}: the range a new lane takes");
+        }
+        drop(g);
+        w.close(CloseAs::Closed).expect("closed");
+        project.close().expect("project closed");
+        followed.range
+    };
+    let quietest = range_of(STEPS, LevelsShown::Quietest);
+    assert!((quietest.lo - -100.0).abs() < 3.0, "the floor at the noise: {quietest:?}");
+    let all = range_of(STEPS, LevelsShown::All);
+    for sealed_steps in [1, 7, 32] {
+        assert_eq!(range_of(sealed_steps, LevelsShown::Quietest), quietest, "sealed by {sealed_steps} steps");
+        assert_eq!(range_of(sealed_steps, LevelsShown::All), all, "all levels, sealed by {sealed_steps} steps");
+    }
+}
+
 /// White noise at about `peak` of 32768, repeatable, silent, all zeros, wherever `silent` says so of a time in seconds.
 fn noise((rate_hz, seconds): (u32, u32), peak: f64, silent: impl Fn(f64) -> bool) -> Vec<i16> {
     let mut x: u32 = 0x2545_f491;
