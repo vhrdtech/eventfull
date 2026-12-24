@@ -34,7 +34,7 @@ pub use allow::{AllowList, AllowListError, AllowedModule, Standing};
 pub use confine::{ConfineError, Confined, Confinement, OpenPart, Relay, confine_self, relay_main, stays_open};
 #[cfg(not(target_family = "wasm"))]
 pub use end::{EndReason, Ended, Running, SAID_MAX};
-pub use find::{FindError, Found, ModuleFolder, Place, find};
+pub use find::{Found, ModuleFolder, Place, find};
 pub use groups::group_owner;
 pub use layers::{Dropped, GroupTexts, GroupTextsError, Layer, LayerError, LayerText, Merged, Source};
 #[cfg(not(target_family = "wasm"))]

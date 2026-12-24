@@ -6,6 +6,8 @@ The kit for the author of a module: a separate program that serves a contract to
 2. Name the contract in `eventfull_module::serve!`, and call `served::run` in `main`.
 3. Build it, run it with `--shape`, and ship the shape file it writes beside the program.
 
+A module is one program file. The app runs a private copy of it, so a library or a data file beside it is not found: build what it needs in.
+
 `eventfull_module_trial/src/bin/module_trial.rs` is a whole module.
 
 | Argument | What the program does |

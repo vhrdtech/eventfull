@@ -1,0 +1,371 @@
+//! What a module sends, as bytes nobody vouches for: the bodies of the fuzz targets `module-shape` and `module-answers`, whose
+//! seeds are replayed as tests.
+//!
+//! An input is either the bytes themselves or a list of edits of what the honest module sends. An edit reaches what random bytes
+//! never pass, such as the link setup with its token.
+//!
+//! | Bytes | What they are |
+//! |---|---|
+//! | 1 | flags: bit 0 the rest is the bytes themselves, bit 1 the module's output stays open after its last byte |
+//! | 2 | an edit: how many bytes pass before it, little endian |
+//! | 1 | what it does, by its two lowest bits: 0 set, 1 insert, 2 drop, 3 end |
+//! | 1 | the byte set, or how many bytes are inserted or dropped |
+//! | n | the bytes inserted |
+//!
+//! Edits follow each other. No input at all is the honest module.
+
+use std::future::pending;
+use std::sync::Arc;
+use std::time::Duration;
+
+use eventfull_module::Described;
+use eventfull_module_api::{Shape, ShapeOwned};
+use eventfull_module_host::{GroupModel, Layer, LayerText, Source, client_config};
+use eventfull_module_trial_api::{CONTRACT, TRIAL_FULL_GID, TRIAL_WIRE_VERSION, Trialled};
+use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
+use tokio_util::compat::TokioAsyncReadCompatExt;
+use wire_weaver::{CallContext, Peer, call::Error};
+use wire_weaver_client::in_process::TokioClock;
+use wire_weaver_client::{ClientConfig, WwClient};
+use wire_weaver_server::byte_stream::{PreambleFraming, handed_in, listen};
+use wire_weaver_server::{Backend, Connection, Pumps, Server, Serves};
+use ww_client_server::COMPACT_VERSION;
+use ww_device::LinkConfig;
+
+use crate::{TrialClient, connect, shape};
+
+/// The flag of an input that is the bytes themselves.
+const RAW: u8 = 1;
+/// The flag of an output that stays open.
+const STAYS_OPEN: u8 = 2;
+/// The bytes a pipe holds.
+const PIPE_LEN: usize = 64 << 10;
+/// How long the link may take to come up, in the runtime's own time.
+const SETUP_MAX: Duration = Duration::from_secs(2);
+/// Past every time limit of the client, in the runtime's own time: nothing would ever wake it.
+const HANG_MAX: Duration = Duration::from_secs(60);
+/// The bytes asked of the module.
+const FILL_LEN: u32 = 1000;
+/// Settings laid over whatever group a shape has.
+const SETTINGS: &str = r#"{"separator": ";", "digits": 3, "header": null, "ending": "CrLf", "other": {"rows": [1, -2, 0.5]}}"#;
+
+/// What came of an input as a shape file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// It is a shape.
+    pub shape: bool,
+    /// The settings groups whose model could be read.
+    pub models: usize,
+    /// The merges that gave settings, two for each model.
+    pub merged: usize,
+}
+
+/// Reads `input` as a shape file, then the model of each settings group, merges settings over it and writes them back.
+///
+/// # Panics
+///
+/// The two readers of a shape differ, or an error has no text: what the fuzz target looks for.
+pub fn settings(input: &[u8]) -> Settings {
+    let bytes = shape_bytes(input);
+    let mut seen = Settings::default();
+    if let Err(error) = Shape::read(&bytes) {
+        assert!(!error.to_string().is_empty(), "{error:?} says nothing");
+        return seen;
+    }
+    seen.shape = true;
+    let shape = ShapeOwned::from_ww_bytes_owned(&bytes).expect("a shape the host reads is one for the app too");
+    let layer = Layer { source: Source::Use, text: LayerText::Json(SETTINGS) };
+    for group in &shape.groups {
+        let model = match GroupModel::read(group) {
+            Ok(model) => model,
+            Err(error) => {
+                assert!(!error.to_string().is_empty(), "{error:?} says nothing");
+                continue;
+            }
+        };
+        seen.models += 1;
+        for layers in [&[][..], &[layer]] {
+            match model.merge(layers) {
+                Ok(merged) => {
+                    seen.merged += 1;
+                    if let Err(error) = model.write_json(model.defaults(), &merged.value) {
+                        assert!(!error.to_string().is_empty(), "{error:?} says nothing");
+                    }
+                }
+                Err(error) => assert!(!error.to_string().is_empty(), "{error:?} says nothing"),
+            }
+        }
+    }
+    seen
+}
+
+/// The shape file `input` stands for.
+fn shape_bytes(input: &[u8]) -> Vec<u8> {
+    let (flags, rest) = input.split_first().unwrap_or((&0, &[]));
+    if flags & RAW != 0 {
+        return rest.to_vec();
+    }
+    let honest = shape().to_ww_bytes_owned().expect("the honest shape has a wire form");
+    let mut edited = vec![];
+    Tampering::new(rest).pass(&honest, &mut edited);
+    edited
+}
+
+/// What came of an input as the output of a module.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Answers {
+    /// The link came up and a shape was answered.
+    pub linked: bool,
+    /// The shape was the honest one.
+    pub honest: bool,
+    /// The calls answered, of three.
+    pub calls: usize,
+}
+
+/// Takes `input` as the output of a module: connects the client of the trial contract to it in memory, without a process,
+/// and calls. The runtime's time runs ahead when nothing moves, so a wait takes no time and a hang shows at once.
+///
+/// # Errors
+///
+/// The client hangs: neither an answer nor an error came.
+///
+/// # Panics
+///
+/// The system gives no runtime.
+pub fn answers(input: &[u8]) -> Result<Answers, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("a runtime of one thread");
+    runtime.block_on(async {
+        let (flags, rest) = input.split_first().unwrap_or((&0, &[]));
+        // the host writes into the first pipe and reads from the second
+        let (host_input, module_input) = duplex(PIPE_LEN);
+        let (module_output, host_output) = duplex(PIPE_LEN);
+        let config = client_config(TrialClient::default_config(), &CONTRACT, "fuzz", host_output, host_input, SETUP_MAX);
+        let stays_open = flags & STAYS_OPEN != 0;
+        let module = async {
+            if flags & RAW != 0 {
+                say(rest, module_input, module_output, stays_open).await;
+            } else {
+                let (server_output, tampered) = duplex(PIPE_LEN);
+                tokio::join!(serve(module_input, server_output), tamper(rest, tampered, module_output, stays_open));
+            }
+            pending::<()>().await;
+        };
+        tokio::select! {
+            seen = tokio::time::timeout(HANG_MAX, call(config)) => seen.map_err(|elapsed| format!("the client hangs: {elapsed}")),
+            () = module => Err("the module's side ended".into()),
+        }
+    })
+}
+
+/// What a host does with a module: connects, asks for the shape and calls.
+async fn call(config: ClientConfig) -> Answers {
+    let Ok((client, said)) = connect(config).await else {
+        return Answers::default();
+    };
+    let cx = CallContext::local();
+    let calls = [
+        Trialled::ping(&client, &cx, 7).await.is_ok(),
+        Trialled::fill(&client, &cx, FILL_LEN).await.is_ok(),
+        Trialled::act(&client, &cx, "nothing".into()).await.is_ok(),
+    ];
+    Answers {
+        linked: true,
+        honest: said == shape(),
+        calls: calls.into_iter().filter(|answered| *answered).count(),
+    }
+}
+
+/// Writes `bytes` whatever the host says.
+async fn say(bytes: &[u8], mut input: DuplexStream, mut output: DuplexStream, stays_open: bool) {
+    // a host that had enough closes its end
+    drop(output.write_all(bytes).await);
+    if stays_open {
+        // reads on, so the host is never held up, until the host leaves
+        drop(tokio::io::copy(&mut input, &mut tokio::io::sink()).await);
+    }
+}
+
+/// Passes what comes from `from` on to `to`, with the edits of `edits`.
+async fn tamper(edits: &[u8], mut from: DuplexStream, mut to: DuplexStream, stays_open: bool) {
+    let mut tampering = Tampering::new(edits);
+    let (mut read, mut passed) = (vec![0; PIPE_LEN], vec![]);
+    while let Ok(len @ 1..) = from.read(&mut read).await {
+        passed.clear();
+        tampering.pass(read.get(..len).unwrap_or_default(), &mut passed);
+        if to.write_all(&passed).await.is_err() {
+            return;
+        }
+        if tampering.ended {
+            break;
+        }
+    }
+    if stays_open {
+        pending::<()>().await;
+    }
+}
+
+/// Serves the honest module on one connection until it ends.
+async fn serve(input: DuplexStream, output: DuplexStream) {
+    let (mut streams, incoming) = handed_in(1);
+    let stream = tokio::io::join(input, output).compat();
+    streams.serve_stream(stream, Peer::Unknown).await.expect("the listener is there");
+    // one connection, no more
+    drop(streams);
+    let clock = TokioClock::new();
+    let listener = listen(incoming, PreambleFraming::new("fuzz", CONTRACT.message_max()), clock);
+    let link = LinkConfig::new(TRIAL_FULL_GID, TRIAL_WIRE_VERSION, api_impl::api_hash(), api_impl::image_facts(), COMPACT_VERSION);
+    let module = Arc::new(Honest { module: Described::new(shape()) });
+    let make = move |connection: &Connection| Served { module: Arc::clone(&module), pumps: connection.pumps.clone() };
+    let Ok(()) = Server::new(clock).serve(link, listener, make, pending::<()>()).await;
+}
+
+/// A module that does what it should.
+pub struct Honest {
+    module: Described,
+}
+
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the contract's trait is async, and these answers are at hand"
+)]
+impl Trialled for Honest {
+    type Module<'a> = &'a Described;
+
+    fn module(&self) -> &Described {
+        &self.module
+    }
+
+    async fn ping(&self, _cx: &CallContext, value: u32) -> Result<u32, Error> {
+        Ok(value)
+    }
+
+    async fn act(&self, _cx: &CallContext, _order: String) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    async fn fill(&self, _cx: &CallContext, len: u32) -> Result<Vec<u8>, Error> {
+        Ok(vec![0x55; usize::try_from(len).unwrap_or(0)])
+    }
+}
+
+/// The server of the one connection.
+pub struct Served {
+    module: Arc<Honest>,
+    pumps: Pumps,
+}
+
+impl Serves for Served {
+    type Service = Honest;
+    type Pumps = Pumps;
+
+    fn service(&self) -> &Honest {
+        &self.module
+    }
+
+    fn pumps(&self) -> &Pumps {
+        &self.pumps
+    }
+}
+
+impl Backend for Served {}
+
+/// The generated server.
+mod api_impl {
+    wire_weaver::ww_codegen!(
+        eventfull_module_trial_api :: Trial for super::Served,
+        server = true,
+        serve_trait = "eventfull_module_trial_api::Trialled",
+    );
+}
+
+/// What an edit does.
+#[derive(Debug, Clone, Copy)]
+enum Does<'d> {
+    /// The next byte becomes this one.
+    Set(u8),
+    /// These bytes come before the next one.
+    Insert(&'d [u8]),
+    /// So many bytes are left out.
+    Drop(u8),
+    /// Nothing comes any more.
+    End,
+}
+
+/// The edits of an input, applied as the bytes pass.
+struct Tampering<'d> {
+    /// The edits not read yet.
+    rest: &'d [u8],
+    /// The next edit, and how many bytes pass before it.
+    next: Option<(u16, Does<'d>)>,
+    /// Bytes still to leave out.
+    dropping: u8,
+    /// Nothing passes any more.
+    ended: bool,
+}
+
+impl<'d> Tampering<'d> {
+    /// The edits of `edits`.
+    fn new(edits: &'d [u8]) -> Self {
+        let mut tampering = Self { rest: edits, next: None, dropping: 0, ended: false };
+        tampering.next = tampering.read();
+        tampering
+    }
+
+    /// The next edit of the input. `None` at its end, a last edit cut short among it.
+    fn read(&mut self) -> Option<(u16, Does<'d>)> {
+        let ([low, high, does, value], rest) = self.rest.split_first_chunk::<4>()?;
+        self.rest = rest;
+        let does = match does % 4 {
+            0 => Does::Set(*value),
+            1 => {
+                let (inserted, rest) = rest.split_at(rest.len().min(usize::from(*value)));
+                self.rest = rest;
+                Does::Insert(inserted)
+            }
+            2 => Does::Drop(*value),
+            _ => Does::End,
+        };
+        Some((u16::from_le_bytes([*low, *high]), does))
+    }
+
+    /// Passes `bytes` on to `out`.
+    fn pass(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        for byte in bytes {
+            if let Some(byte) = self.pass_byte(*byte, out) {
+                out.push(byte);
+            }
+        }
+    }
+
+    /// Does the edits due before `byte`. Gives what becomes of it.
+    fn pass_byte(&mut self, mut byte: u8, out: &mut Vec<u8>) -> Option<u8> {
+        while !self.ended {
+            if self.dropping > 0 {
+                self.dropping -= 1;
+                return None;
+            }
+            match &mut self.next {
+                None => return Some(byte),
+                Some((skip @ 1.., _)) => {
+                    *skip -= 1;
+                    return Some(byte);
+                }
+                Some((0, does)) => {
+                    match does {
+                        Does::Set(value) => byte = *value,
+                        Does::Insert(inserted) => out.extend_from_slice(inserted),
+                        Does::Drop(count) => self.dropping = *count,
+                        Does::End => self.ended = true,
+                    }
+                    self.next = self.read();
+                }
+            }
+        }
+        None
+    }
+}

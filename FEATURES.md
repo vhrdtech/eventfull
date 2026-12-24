@@ -5060,10 +5060,13 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Where: `eventfull_module_host/src/{find,shape_file,allow,groups}.rs`.
   - Tested: `eventfull_module_trial/tests/it/find.rs`.
 - 🚧 **MOD-4 module-running**
-  - `start`: files hashed again, contract, wire line and devices checked, no environment, an empty working folder, own process group
-    or job; another shape than its file has ends it.
+  - `start`: program and shape file copied to a private folder, the copy hashed again and run: a file swapped after the check changes
+    nothing. A module is one program file, nothing beside it is loaded.
+  - Contract, wire line and devices checked, no environment, an empty working folder, own process group or job; another shape than its
+    file has ends it.
   - `Running::call`: a time limit per call; an exit of the module ends the wait.
-  - `Running::end`: input closed, the contract's time to end by itself, then killed with everything it started.
+  - `Running::end`: input closed, the contract's time to end by itself, then its group or job is killed. A child in a session of its own may survive:
+    closed, or named in `stays_open`. A child holding standard error open doesn't hold up the end.
   - Standard error kept up to 64 KiB, the last bytes, without control characters.
   - Where: `eventfull_module_host/src/{start,end,link}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{start,end}.rs`.
@@ -5083,11 +5086,17 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Tested: `eventfull_module_trial/tests/it/layers.rs`.
 - 🚧 **MOD-7 module-hostile**
   - `module_hostile` hangs, crashes, floods, lies about lengths, changes its shape after the start, writes files, leaves a child
-    running. The host ends each with a clear reason and no process left.
+    running. The host ends each with a clear reason and no process left but what `stays_open` names.
   - Fuzz targets for the shape and for a module's answers; their corpora are replayed as tests.
   - The tests run on Linux and Windows in CI; macOS is built only.
   - Where: `eventfull_module_trial/src/bin/module_hostile.rs`, `fuzz/`, `.github/workflows/ci.yml`.
   - Tested: `eventfull_module_trial/tests/it/hostile.rs`.
+- 🚧 **MOD-8 module-call-filter**
+  - A seccomp filter on a confined module on Linux refuses what Landlock leaves open: local sockets, so no service of the system
+    starts a program for it, new processes and programs in memory.
+  - A refused call gives the module an error. The filter covers x86_64 and aarch64; elsewhere `stays_open` names what is open.
+  - Where: `eventfull_module_host/src/confine/`.
+  - Tested: `eventfull_module_trial/tests/it/confine.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

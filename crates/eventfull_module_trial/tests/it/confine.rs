@@ -16,6 +16,7 @@ use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use wire_weaver::CallContext;
+use wire_weaver_client::ClientConfig;
 
 use crate::support::{HANG_MAX, HOSTILE, RELAY, install};
 
@@ -107,7 +108,7 @@ impl Place {
         let mut child = command.spawn().expect("the relay starts");
         let output = child.stdout.take().expect("its output");
         let input = child.stdin.take().expect("its input");
-        let config = client_config(TrialClient::default_config(), &CONTRACT, "trial", output, input, HANG_MAX);
+        let config = client_config(ClientConfig::new(), &CONTRACT, "trial", output, input, HANG_MAX);
         let (client, _) = connect(config).await.expect("the confined module answers");
         Module { child, client }
     }

@@ -1,10 +1,22 @@
 //! The model of a settings group: what its fields are.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
-use eventfull_module_api::SettingsGroupOwned;
+use eventfull_module_api::{INITIAL_MAX, MODEL_MAX, SettingsGroupOwned};
 use shrink_wrap::DeserializeShrinkWrapOwned;
-use ww_self::{ApiBundleOwned, TypeOwned, ValueOwned};
+use ww_self::generics::prepare;
+use ww_self::{ApiBundleOwned, FieldsOwned, TypeLocationOwned, TypeOwned, ValueOwned};
+
+use crate::layers::nested_fields;
+
+/// The keys a settings file sets in place of a value (`{ unset_to_none = true }`): no field can have such a name.
+pub(crate) const UNSET_TO_NONE: &str = "unset_to_none";
+/// See [UNSET_TO_NONE]: keeps the value of the layer below.
+pub(crate) const USE_PARENT: &str = "use_parent";
+
+/// What failed underneath.
+type Cause = Box<dyn std::error::Error + Send + Sync>;
 
 /// The type of a settings group and its defaults, as its module gives them.
 #[derive(Debug, Clone)]
@@ -24,13 +36,26 @@ impl GroupModel {
     ///
     /// # Errors
     ///
-    /// Bytes that are no bundle, a bundle that names no struct, or defaults that are not a value of it.
+    /// Bytes that are too many or no bundle, types that don't hold together, a bundle that names no struct of named
+    /// fields, or defaults that are not a value of it.
     pub fn read(group: &SettingsGroupOwned) -> Result<Self, ModelError> {
-        let bundle = ApiBundleOwned::from_ww_bytes_owned(&group.model).map_err(ModelError::Bundle)?;
+        if group.model.len() > MODEL_MAX || group.initial.len() > INITIAL_MAX {
+            return Err(ModelError::TooLong);
+        }
+        let mut bundle = ApiBundleOwned::from_ww_bytes_owned(&group.model).map_err(ModelError::Bundle)?;
+        // everything that walks the types relies on this check: indices, cycles, depth, generic uses
+        prepare(&mut bundle).map_err(|cause| ModelError::Types(cause.into()))?;
+        check_names(&bundle)?;
         let ty = described_type(&bundle).ok_or(ModelError::NoType)?;
         let defaults =
-            ValueOwned::des_shrink_wrap_dyn(&group.initial, &ty, &bundle).map_err(|cause| ModelError::Defaults(cause.to_string()))?;
-        Ok(Self { id: group.id.clone(), bundle, ty, defaults })
+            ValueOwned::des_shrink_wrap_dyn(&group.initial, &ty, &bundle).map_err(|cause| ModelError::Defaults(cause.into()))?;
+        // a value that can't be written, as one of a type this host has no definition of, could never reach the module
+        defaults.ser_shrink_wrap_dyn(&ty, &bundle).map_err(|cause| ModelError::Defaults(cause.into()))?;
+        let model = Self { id: group.id.clone(), bundle, ty, defaults };
+        if nested_fields(&model, &model.ty, &model.defaults).is_none() {
+            return Err(ModelError::NoType);
+        }
+        Ok(model)
     }
 
     /// The group's id.
@@ -67,24 +92,64 @@ fn described_type(bundle: &ApiBundleOwned) -> Option<TypeOwned> {
     })
 }
 
+/// Refuses a field name that would make a path of [crate::Merged::from] ambiguous or that a settings file can't set.
+fn check_names(bundle: &ApiBundleOwned) -> Result<(), ModelError> {
+    for location in &bundle.types {
+        let TypeLocationOwned::InLine { ty, .. } = location else { continue };
+        match ty {
+            TypeOwned::Struct(item) => check_field_names(&item.fields)?,
+            TypeOwned::Enum(item) => item.variants.iter().try_for_each(|variant| check_field_names(&variant.fields))?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// [check_names] of one struct or variant.
+fn check_field_names(fields: &FieldsOwned) -> Result<(), ModelError> {
+    let FieldsOwned::Named(fields) = fields else { return Ok(()) };
+    let mut seen = BTreeSet::new();
+    // a relocated flag has the name of its field
+    for field in fields.iter().filter(|field| !field.is_flag()) {
+        let name = field.ident.as_deref().unwrap_or_default();
+        let is_name = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '#');
+        if !is_name || name == UNSET_TO_NONE || name == USE_PARENT || !seen.insert(name) {
+            return Err(ModelError::FieldName(name.escape_debug().take(NAME_SHOWN_MAX).collect()));
+        }
+    }
+    Ok(())
+}
+
+/// The most characters of a refused name an error repeats.
+const NAME_SHOWN_MAX: usize = 64;
+
 /// Why the model of a settings group can't be used.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ModelError {
+    /// The model or the defaults are longer than [MODEL_MAX] or [INITIAL_MAX].
+    TooLong,
     /// The bytes are no model.
     Bundle(shrink_wrap::Error),
-    /// The model describes no struct.
+    /// The types of the model don't hold together.
+    Types(Cause),
+    /// A field has a name no setting can have, or the name of another one.
+    FieldName(String),
+    /// The model describes no struct of named fields.
     NoType,
-    /// The defaults are not a value of the struct, with what is wrong.
-    Defaults(String),
+    /// The defaults are not a value of the struct.
+    Defaults(Cause),
 }
 
 impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TooLong => f.write_str("the model of the settings or its defaults are too long"),
             Self::Bundle(_) => f.write_str("the model of the settings can't be read"),
+            Self::Types(_) => f.write_str("the types in the model of the settings don't hold together"),
+            Self::FieldName(name) => write!(f, "the model of the settings has a field that can't be named `{name}`"),
             Self::NoType => f.write_str("the model of the settings describes no struct"),
-            Self::Defaults(what) => write!(f, "the defaults of the settings don't fit their model: {what}"),
+            Self::Defaults(_) => f.write_str("the defaults of the settings don't fit their model"),
         }
     }
 }
@@ -93,7 +158,8 @@ impl std::error::Error for ModelError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Bundle(cause) => Some(cause),
-            Self::NoType | Self::Defaults(_) => None,
+            Self::Types(cause) | Self::Defaults(cause) => Some(&**cause),
+            Self::TooLong | Self::FieldName(_) | Self::NoType => None,
         }
     }
 }

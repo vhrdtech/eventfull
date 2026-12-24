@@ -10,6 +10,8 @@
 //!
 //! A module's standard output carries the contract, so it prints nothing there. What it writes to standard error, the
 //! app shows to the person.
+//!
+//! A module is one program file: the app runs a private copy of it, and nothing beside the program is found from there.
 #![forbid(unsafe_code)]
 
 mod args;

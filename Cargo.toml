@@ -201,6 +201,8 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 tokio-util = { version = "0.7", default-features = false }
 # Confining a module (eventfull_module_host): Landlock on Linux, the job object that ends and limits it on Windows
 landlock = { version = "0.4.8", default-features = false }
+# The system call filter of a confined module (MOD-8), by rust-vmm, over libc only
+seccompiler = { version = "0.5", default-features = false }
 job-limits = { version = "=0.1.0", default-features = false, features = ["tokio"] }
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
 # The spectrogram's fast engine (eventfull_spectrogram): pure Rust, SIMD on x86_64 (SSE, AVX) and aarch64 (NEON);

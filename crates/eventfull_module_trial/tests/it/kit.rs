@@ -1,1 +1,296 @@
 //! The kit: the shape file and the options of a module (MOD-2).
+
+use std::path::Path;
+use std::pin::pin;
+use std::process::{Output, Stdio};
+
+use eventfull_module::{ShapeFileError, check_shape_file, shape_file_of, write_shape_file};
+use eventfull_module_api::{SHAPE_MAX, Shape, ShapeOwned};
+use eventfull_module_host::client_config;
+use eventfull_module_trial::{TrialClient, connect, shape};
+use eventfull_module_trial_api::{CONTRACT, Trialled};
+use shrink_wrap::DeserializeShrinkWrapOwned;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::{Child, ChildStderr, Command};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use wire_weaver::CallContext;
+use wire_weaver_client::WwClient;
+
+use crate::support::{HANG_MAX, HOSTILE, TRIAL, install, shape_file};
+
+/// The test to copy into a module's own crate: it fails when the shape file beside the built program is missing or out
+/// of date. There `program` is `env!("CARGO_BIN_EXE_<program>")` or the folder the module ships from.
+fn assert_shape_file_in_date(program: &Path, shape: &ShapeOwned) {
+    if let Err(error) = check_shape_file(program, shape) {
+        panic!("{error}");
+    }
+}
+
+/// `program` run to its end with `args`, its input closed from the start.
+async fn output(program: &Path, args: &[&str]) -> Output {
+    let run = Command::new(program).args(args).stdin(Stdio::null()).kill_on_drop(true).output();
+    timeout(HANG_MAX, run).await.expect("it ends").expect("it runs")
+}
+
+/// What a failed run wrote to standard error. Nothing may be on standard output, which belongs to the contract.
+fn failure(output: &Output) -> String {
+    assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(1), &b""[..]));
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Another shape than the trial module's: the one of an older build.
+fn older() -> ShapeOwned {
+    ShapeOwned { version: "0.9.0".into(), ..shape() }
+}
+
+/// The end of the shape file's path, as an error shows it. The start may be written in another way by the system.
+fn shown(program: &Path) -> String {
+    let file = shape_file(program);
+    let name = file.file_name().expect("a file has a name");
+    Path::new("trial").join(name).display().to_string()
+}
+
+#[tokio::test]
+async fn shape_writes_the_file_a_host_reads_and_says_where() {
+    let (_folder, installed) = install("trial", TRIAL);
+    let output = output(&installed, &["--shape"]).await;
+    assert!(output.status.success(), "{}", output.status);
+    assert_eq!(output.stdout, b"");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains(&shown(&installed)), "{said}");
+    let bytes = std::fs::read(shape_file(&installed)).expect("its shape file");
+    Shape::read(&bytes).expect("a host takes it");
+    assert_eq!(ShapeOwned::from_ww_bytes_owned(&bytes).expect("a shape"), shape());
+    assert_shape_file_in_date(&installed, &shape());
+}
+
+#[tokio::test]
+async fn check_shape_passes_on_the_file_shape_wrote() {
+    let (_folder, installed) = install("trial", TRIAL);
+    assert!(output(&installed, &["--shape"]).await.status.success());
+    let output = output(&installed, &["--check-shape"]).await;
+    assert!(output.status.success(), "{}", output.status);
+    assert_eq!((output.stdout, output.stderr), (vec![], vec![]));
+}
+
+#[tokio::test]
+async fn check_shape_fails_on_a_missing_file_and_names_it() {
+    let (_folder, installed) = install("trial", TRIAL);
+    let said = failure(&output(&installed, &["--check-shape"]).await);
+    assert!(said.contains(&shown(&installed)) && said.contains("missing"), "{said}");
+}
+
+#[tokio::test]
+async fn check_shape_fails_on_a_cut_file_and_names_it() {
+    let (_folder, installed) = install("trial", TRIAL);
+    let file = write_shape_file(&installed, &shape()).expect("the shape file");
+    let bytes = std::fs::read(&file).expect("its bytes");
+    let half = bytes.get(..bytes.len() / 2).expect("half of them");
+    std::fs::write(&file, half).expect("a cut file");
+    let said = failure(&output(&installed, &["--check-shape"]).await);
+    assert!(said.contains(&shown(&installed)) && said.contains("out of date"), "{said}");
+}
+
+#[tokio::test]
+async fn check_shape_fails_on_an_older_file_until_shape_writes_it_again() {
+    let (_folder, installed) = install("trial", TRIAL);
+    write_shape_file(&installed, &older()).expect("the shape file of an older build");
+    let said = failure(&output(&installed, &["--check-shape"]).await);
+    assert!(said.contains(&shown(&installed)) && said.contains("run the program with --shape"), "{said}");
+    assert!(output(&installed, &["--shape"]).await.status.success());
+    assert!(output(&installed, &["--check-shape"]).await.status.success());
+}
+
+#[test]
+fn a_file_longer_than_any_shape_is_out_of_date() {
+    let (_folder, installed) = install("trial", TRIAL);
+    std::fs::write(shape_file(&installed), vec![0; SHAPE_MAX + 2]).expect("a long file");
+    let error = check_shape_file(&installed, &shape()).expect_err("it is no shape");
+    assert!(matches!(error, ShapeFileError::OutOfDate { .. }), "{error}");
+}
+
+#[test]
+fn the_kit_and_the_host_name_the_same_shape_file() {
+    for program in [TRIAL, HOSTILE, "module.exe", "module.v1.2"] {
+        assert_eq!(shape_file_of(Path::new(program)), shape_file(Path::new(program)));
+    }
+}
+
+#[test]
+fn a_shape_no_host_would_take_is_not_written() {
+    let (_folder, installed) = install("trial", TRIAL);
+    let refused = ShapeOwned { label: String::new(), ..shape() };
+    let error = write_shape_file(&installed, &refused).expect_err("a host refuses it");
+    assert!(matches!(error, ShapeFileError::Shape(_)), "{error}");
+    assert!(!shape_file(&installed).exists());
+
+    let file = write_shape_file(&installed, &shape()).expect("a good one");
+    write_shape_file(&installed, &refused).expect_err("a host refuses it");
+    assert_eq!(file, shape_file(&installed));
+    assert_shape_file_in_date(&installed, &shape());
+}
+
+#[test]
+fn nothing_is_left_beside_the_program_when_the_file_can_not_be_written() {
+    let (_folder, installed) = install("trial", TRIAL);
+    // a folder in the place of the file: the rename fails, after the bytes were written beside
+    let in_the_way = shape_file(&installed);
+    std::fs::create_dir(&in_the_way).expect("a folder");
+    std::fs::write(in_the_way.join("kept"), b"").expect("a file in it");
+    let error = write_shape_file(&installed, &shape()).expect_err("a folder is in the way");
+    assert!(matches!(error, ShapeFileError::Io { .. }), "{error}");
+    let own = installed.parent().expect("the module's folder");
+    assert_eq!(
+        std::fs::read_dir(own).expect("the module's folder").count(),
+        2,
+        "the program and the folder in the way"
+    );
+}
+
+/// On Windows a file that is open may refuse to be replaced, so the open reader is a Unix test.
+#[cfg(unix)]
+#[test]
+fn a_reader_keeps_the_whole_old_file_while_a_new_one_is_written() {
+    use std::io::Read;
+
+    let (_folder, installed) = install("trial", TRIAL);
+    let file = write_shape_file(&installed, &older()).expect("the older file");
+    let whole = std::fs::read(&file).expect("its bytes");
+    let mut reader = std::fs::File::open(&file).expect("a reader");
+    write_shape_file(&installed, &shape()).expect("the new file");
+    let mut read = vec![];
+    reader.read_to_end(&mut read).expect("the reader goes on");
+    assert_eq!(read, whole);
+    assert_shape_file_in_date(&installed, &shape());
+}
+
+#[tokio::test]
+async fn an_unknown_argument_is_refused_by_name() {
+    for (args, named) in [
+        (&["--serve"][..], "--serve"),
+        (&["shape"], "shape"),
+        (&["--shape", "--check-shape"], "--check-shape"),
+    ] {
+        let (_folder, installed) = install("trial", TRIAL);
+        let said = failure(&output(&installed, args).await);
+        assert!(said.contains(&format!("unexpected argument {named:?}")), "{said}");
+        assert!(!shape_file(&installed).exists(), "nothing was done");
+    }
+}
+
+#[tokio::test]
+async fn a_module_whose_input_is_closed_from_the_start_ends() {
+    let output = output(Path::new(TRIAL), &[]).await;
+    assert!(output.status.success(), "{}", output.status);
+    assert_eq!((output.stdout, output.stderr), (vec![], vec![]));
+}
+
+/// The hostile module, whose calls go on for as long as asked. The test closes its input and reads its standard error.
+struct Module {
+    child: Child,
+    client: TrialClient,
+    /// Carries what the client writes to the module. Aborted, it closes the module's input under the client.
+    input: JoinHandle<()>,
+    said: BufReader<ChildStderr>,
+}
+
+impl Module {
+    async fn connected() -> Self {
+        let mut child = Command::new(HOSTILE)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("the module starts");
+        let mut stdin = child.stdin.take().expect("its input");
+        let stdout = child.stdout.take().expect("its output");
+        let said = BufReader::new(child.stderr.take().expect("its standard error"));
+        let (client_end, mut test_end) = tokio::io::duplex(64 << 10);
+        let input = tokio::spawn(async move {
+            tokio::io::copy(&mut test_end, &mut stdin).await.expect("the module reads its input");
+        });
+        let config = client_config(TrialClient::default_config(), &CONTRACT, "hostile", stdout, client_end, HANG_MAX);
+        let (mut client, _) = connect(config).await.expect("the module answers");
+        // a call must still run when the input closes, so the client does not give it up before
+        client.cmd.set_local_timeout(HANG_MAX);
+        Self { child, client, input, said }
+    }
+}
+
+/// Closes the module's input, while the client is still there.
+async fn close(input: JoinHandle<()>) {
+    input.abort();
+    let closed = input.await.expect_err("it carries on until it is stopped");
+    assert!(closed.is_cancelled(), "{closed}");
+}
+
+/// Waits for the module's end: its exit code, and what it still wrote to standard error.
+async fn ended(child: &mut Child, said: &mut BufReader<ChildStderr>) -> (Option<i32>, String) {
+    let mut text = String::new();
+    let end = async {
+        said.read_to_string(&mut text).await.expect("its standard error");
+        child.wait().await.expect("its status")
+    };
+    let status = timeout(HANG_MAX, end).await.expect("it ends");
+    (status.code(), text)
+}
+
+#[tokio::test]
+async fn the_program_ends_with_its_input_while_a_call_waits() {
+    let Module { mut child, client, input, mut said } = Module::connected().await;
+    let cx = CallContext::local();
+    let mut hang = pin!(Trialled::act(&client, &cx, "hang".into()));
+    // calls start in the order they came: the answer to the second says that the first one runs
+    tokio::select! {
+        biased;
+        answer = &mut hang => panic!("the call hangs, but gave {answer:?}"),
+        pong = Trialled::ping(&client, &cx, 7) => assert_eq!(pong.expect("ping"), 7),
+    }
+    close(input).await;
+    assert_eq!(ended(&mut child, &mut said).await, (Some(0), String::new()));
+    timeout(HANG_MAX, hang).await.expect("the client sees the end").expect_err("no answer");
+}
+
+#[tokio::test]
+async fn the_program_ends_with_its_input_while_a_call_blocks_its_thread() {
+    let Module { mut child, client, input, mut said } = Module::connected().await;
+    let cx = CallContext::local();
+    let mut block = pin!(Trialled::act(&client, &cx, "block".into()));
+    let mut line = String::new();
+    tokio::select! {
+        answer = &mut block => panic!("the call blocks, but gave {answer:?}"),
+        read = timeout(HANG_MAX, said.read_line(&mut line)) => {
+            read.expect("the module says that it blocks").expect("its standard error");
+        }
+    }
+    assert!(line.starts_with("blocking"), "{line}");
+    close(input).await;
+    assert_eq!(ended(&mut child, &mut said).await.0, Some(0));
+}
+
+/// Longer than the 10 s after which a wire_weaver link counts a silent peer as gone.
+#[tokio::test]
+async fn a_call_that_blocks_for_12_s_is_answered_and_the_next_one_works() {
+    let Module { mut child, client, input, mut said } = Module::connected().await;
+    let cx = CallContext::local();
+    let answer = timeout(HANG_MAX, Trialled::act(&client, &cx, "block 12".into())).await;
+    assert!(answer.expect("it ends").expect("the link is still there"), "the module did as asked");
+    let pong = timeout(HANG_MAX, Trialled::ping(&client, &cx, 7)).await;
+    assert_eq!(pong.expect("it ends").expect("ping"), 7);
+    close(input).await;
+    assert_eq!(ended(&mut child, &mut said).await.0, Some(0));
+}
+
+#[tokio::test]
+async fn a_panic_in_a_call_ends_the_program_without_an_answer() {
+    // the input stays open: the module ends by itself
+    let Module { mut child, client, input: _input, mut said } = Module::connected().await;
+    let cx = CallContext::local();
+    let answer = timeout(HANG_MAX, Trialled::act(&client, &cx, "panic".into())).await;
+    answer.expect("the client sees the end").expect_err("no answer");
+    let (code, text) = ended(&mut child, &mut said).await;
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("asked to panic") && text.contains("ended after a panic"), "{text}");
+}
