@@ -4,9 +4,10 @@
 use egui::{Pos2, Rect, vec2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
+use eventfull_core::Shows;
 use eventfull_samples::status::{COMPUTED_SAMPLES, INPUT_SAMPLES, SAMPLE_PERIOD, Shown, StatusSample};
-use eventfull_store::LaneTrack;
-use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_store::{Aborted, LaneTrack};
+use eventfull_time::{AxisAnchor, ClockSpan, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::widget::{Frame, LaneAction, LaneActionChosen, LaneActions, Timeline};
@@ -238,6 +239,43 @@ fn a_lane_computed_and_current_has_no_light() {
     let s = h.state();
     assert!(s.timeline().lane_light(s.lane()).is_none());
     h.snapshot_options("status_done", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+}
+
+/// Shows the run being written over the ticks `from..to` alone, its earlier puts taken back.
+fn show_over(s: &S, (from, to): (i64, i64)) {
+    let clock = eventfull_samples::ns_clock().expect("clock").key();
+    let span = TickSpan::new(Tick(from), Tick(to)).expect("a span");
+    let (store, lane) = (&s.sample.store, s.sample.lane);
+    for layer in store.stack(lane) {
+        let Shows::Put(put) = layer.by else { continue };
+        store.withdraw(put, &[lane]).expect("withdrawn");
+    }
+    store.put(s.sample.run, &[lane], Some(ClockSpan { clock, span }), Aborted::Refuse).expect("put");
+}
+
+/// A track whose put ends has stopped, though its run is written on: no light. An open put lights it again (TL-370).
+#[test]
+fn a_track_that_stopped_before_its_run_is_not_live() {
+    let mut h = harness(Shown::Live, Mode::Light);
+    for _ in 0..2 {
+        show_over(h.state(), (0, i64::MAX));
+        settle(&mut h);
+        assert_eq!(light(&h).1, StateKind::Live, "an open put takes what comes");
+        show_over(h.state(), (0, 200_000_000));
+        settle(&mut h);
+        let s = h.state();
+        assert!(s.sample.writing.is_some(), "the run is written on");
+        assert!(s.timeline().lane_light(s.lane()).is_none(), "the track stopped");
+    }
+}
+
+/// A computed run's put may be of a span alone: it still computes (TL-370).
+#[test]
+fn a_run_computed_over_a_span_still_says_computing() {
+    let mut h = harness(Shown::Computing, Mode::Light);
+    show_over(h.state(), (0, 200_000_000));
+    settle(&mut h);
+    assert_eq!(light(&h).1, StateKind::Computing);
 }
 
 /// A host's failure replaces the store's done, and clearing it gives the store's state back: no light.

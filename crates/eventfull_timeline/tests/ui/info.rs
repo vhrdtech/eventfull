@@ -8,8 +8,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
 use eventfull_core::{Burst, TrackId};
 use eventfull_samples::store::SampleStore;
-use eventfull_store::LaneTrack;
-use eventfull_time::Tick;
+use eventfull_store::{Aborted, LaneTrack, SeriesChain};
+use eventfull_time::{ClockSpan, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::TimelineOptions;
 use eventfull_view::Window;
@@ -309,6 +309,22 @@ fn a_track_being_written_is_read_again() {
     h.get_by_label(TrackState::Live.word());
     live.push(60).expect("push");
     read_until(&mut h, track, "a count of the new items", |o| o.numbers[0].value == "100");
+    live.close().expect("close");
+}
+
+/// The window of a track that stopped before its run no longer says it is being recorded (TL-370).
+#[test]
+fn a_track_that_stopped_before_its_run_is_not_live() {
+    let sample = SampleStore::new(7).expect("sample store");
+    let mut live = sample.live_series("stops", SeriesChain::Own).expect("a live run");
+    live.push(40).expect("push");
+    let track = live.track;
+    let clock = eventfull_samples::ns_clock().expect("clock").key();
+    let span = TickSpan::new(Tick(0), Tick(2_000_000)).expect("a span");
+    let over = Some(ClockSpan { clock, span });
+    sample.store.put(live.run(), &[track], over, Aborted::Refuse).expect("put");
+    let h = opened_in(sample, track, egui::Theme::Light);
+    assert_eq!(overview(&h, track).state, TrackState::Closed);
     live.close().expect("close");
 }
 

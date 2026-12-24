@@ -50,7 +50,7 @@ const END_CLEAR_PX: f64 = 64.0;
 pub struct RunFigures {
     /// The run.
     pub run: RunId,
-    /// Whether it is being written.
+    /// Whether it is being written and the track in it, which may stop before its run (TL-370).
     pub live: bool,
     /// Items or samples it shows of the track.
     pub items: u64,

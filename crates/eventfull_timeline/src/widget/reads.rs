@@ -155,6 +155,8 @@ pub(crate) struct Runs {
     grids: BTreeMap<LaneTrack, Vec<GridLayer>>,
     /// The tracks a put shows; each other one is its run alone.
     put: BTreeSet<LaneTrack>,
+    /// The tracks of runs being written whose every put ends: they stopped before their run (TL-370).
+    stopped: BTreeSet<LaneTrack>,
     /// The tracks a layer of a run being written shows and owns no tick of yet: its first item ends the epoch.
     waits: BTreeSet<(RunId, TrackId)>,
     /// Where each run an events lane peeks at lies on the track's clock, when it counts another (TRK-23, TL-263): by
@@ -330,6 +332,9 @@ impl Runs {
         }
         if let Some(track) = track.as_ref().filter(|t| !t.layers.is_empty()) {
             self.put.insert(f.lane());
+            if stopped(track, &self.live) {
+                self.stopped.insert(f.lane());
+            }
             let current = track.current();
             let waits = track.layers.iter().map(|l| l.run).filter(|r| self.live.contains(r) && !current.contains(r));
             self.waits.extend(waits.map(|r| (r, f.id)));
@@ -548,6 +553,13 @@ fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>, unread: &mut Vec<Tic
     out
 }
 
+/// Whether each put of `track` that shows a run in `live` ends: the runs are written on, the track no more (TL-370).
+/// False where no put shows such a run.
+fn stopped(track: &TimelineTrack, live: &BTreeSet<RunId>) -> bool {
+    let mut puts = track.layers.iter().filter(|l| live.contains(&l.run)).peekable();
+    puts.peek().is_some() && puts.all(|l| l.range.is_some_and(|r| r.span.end() != Tick(i64::MAX)))
+}
+
 /// Whether the layer of `run` that shows tick `at` of `track` says where it ends: a put over a range that ends, or the
 /// ticks the run's record covers.
 fn says_its_end(track: &TimelineTrack, run: RunId, at: Tick) -> bool {
@@ -728,7 +740,9 @@ impl<'r> Readers<'r> {
     /// of other runs, how far it has come while written here, its inputs no longer current.
     fn light_facts(&mut self, store: &Store, tracks: &Tracks, facts: &TrackFacts) -> StoreFacts {
         let derived = store.run_record(facts.run).is_ok_and(|r| r.inputs.iter().any(|i| !i.tracks.is_empty()));
-        let mut f = StoreFacts { live: facts.live, derived, ..StoreFacts::default() };
+        // a computed run's put may be of a span alone, which it is still filling
+        let live = facts.live && (derived || !self.runs.stopped.contains(&facts.lane()));
+        let mut f = StoreFacts { live, derived, ..StoreFacts::default() };
         if !derived {
             return f;
         }
@@ -1024,6 +1038,7 @@ impl<'r> Readers<'r> {
     /// [Self::figures] but the runs' totals.
     fn run_figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
         let live = self.runs.live.clone();
+        let stopped = self.runs.stopped.contains(&facts.lane());
         if matches!(facts.kind, TrackShape::Grid { .. }) {
             let mut out: Vec<RunFigures> = Vec::new();
             for (run, part) in self.grid_parts(store, facts)? {
@@ -1038,7 +1053,7 @@ impl<'r> Readers<'r> {
                     }
                     None => out.push(RunFigures {
                         run,
-                        live: live.contains(&run),
+                        live: live.contains(&run) && !stopped,
                         items,
                         first,
                         end,
@@ -1066,7 +1081,7 @@ impl<'r> Readers<'r> {
                     }
                     None => out.push(RunFigures {
                         run,
-                        live: live.contains(&run),
+                        live: live.contains(&run) && !stopped,
                         items: n,
                         first,
                         end,
@@ -1089,7 +1104,7 @@ impl<'r> Readers<'r> {
             let chunks = explained.as_ref().map(|e| e.total as u64);
             out.push(RunFigures {
                 run,
-                live: live.contains(&run),
+                live: live.contains(&run) && !stopped,
                 items: layer.own.end - layer.own.start,
                 first: reach.map(|r| Tick(r.first)),
                 end: reach.map(|r| Tick(r.end)),

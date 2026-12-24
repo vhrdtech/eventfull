@@ -3626,6 +3626,16 @@ checked against the code on 3 Dec 2026.
     head's hover.
   - Tested: `eventfull_timeline/tests/ui/sources.rs`
     `a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot`.
+- ✅ **TL-370 live-until-the-track-stops**
+  - A recorded track says "live: being recorded" only while a put shows what its run still takes. A track whose every
+    put ends has stopped, though its run is written on: no light, "closed" in its window, and its card says so too. An
+    open put lights it again. A computed run fills the span its put names, so it says "computing" until it closes.
+  - The window reads its track's state from the store as the lane does, also for a track in no lane in sight.
+  - Where: `eventfull_timeline/src/widget/reads.rs` (`stopped`, `Readers::light_facts`), `widget/list.rs`
+    (`statuses`), `widget/inspect.rs`.
+  - Tested: `eventfull_timeline/tests/ui/status.rs` `a_track_that_stopped_before_its_run_is_not_live`,
+    `a_run_computed_over_a_span_still_says_computing`; `inspector.rs` `the_head_says_live_until_the_track_stops`;
+    `info.rs` `a_track_that_stopped_before_its_run_is_not_live`.
 - ✅ **TL-338 stale-says-why**
   - The card of a stale lane's light names each cause: the input or setting that changed, and how
     (`StaleCause`, `StaleWhy`). A result that only waits for its next live piece is not stale (CORE-104).

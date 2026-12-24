@@ -191,6 +191,8 @@ pub(crate) struct Request {
     pub lanes: Vec<LaneAsk>,
     /// The tracks of the folded groups on screen, for the state each group's light shows (TL-313).
     pub folded: Vec<LaneTrack>,
+    /// The tracks an inspector window is open for, in sight or not, for the state it shows (TL-370).
+    pub inspected: Vec<LaneTrack>,
     /// The items under the pointer, to read for a tooltip.
     pub hover: Option<HoverAsk>,
     /// The series lane under the pointer and the tick of the view's clock there, for its channels' values in a
@@ -284,6 +286,7 @@ impl Request {
         }
         self.lanes.clone_from(&other.lanes);
         self.folded.clone_from(&other.folded);
+        self.inspected.clone_from(&other.inspected);
         self.hover.clone_from(&other.hover);
         self.pointed = other.pointed;
         self.pointed_beside.clone_from(&other.pointed_beside);
@@ -972,16 +975,18 @@ fn ease_range(body: &mut LaneBody, (ask, value): (&LaneAsk, Option<&ValueAxisSta
     lane.easing()
 }
 
-/// Fills `out` with what `store` says of the track of each lane `r` asks for and of those in its folded groups (TL-243,
-/// TL-313). A warm frame allocates nothing: entries are replaced in place, and lanes without a light take none.
+/// Fills `out` with what `store` says of the track of each lane `r` asks for, of those in its folded groups (TL-243,
+/// TL-313) and of those inspected. A warm frame allocates nothing: entries are replaced in place, and lanes without a
+/// light take none.
 fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request, out: &mut BTreeMap<LaneTrack, StoreFacts>) {
-    out.retain(|t, _| r.lanes.iter().any(|a| a.track == *t) || r.folded.contains(t));
+    out.retain(|t, _| r.lanes.iter().any(|a| a.track == *t) || r.folded.contains(t) || r.inspected.contains(t));
     let unsaved = if store.has_unsaved() {
         store.unsaved_tracks()
     } else {
         BTreeMap::new()
     };
-    for t in r.lanes.iter().map(|a| a.track).chain(r.folded.iter().copied()) {
+    let besides = r.folded.iter().chain(&r.inspected).copied();
+    for t in r.lanes.iter().map(|a| a.track).chain(besides) {
         let Some(facts) = tracks.get(t) else { continue };
         let f = readers.store_facts(store, tracks, facts, unsaved.contains_key(&facts.id));
         if f == StoreFacts::default() {

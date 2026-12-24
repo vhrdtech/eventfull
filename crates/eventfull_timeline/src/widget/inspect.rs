@@ -8,7 +8,6 @@ use eventfull_time::{ClockKey, Tick};
 use eventfull_view::ViewState;
 use eventfull_view::arrange::{Arrangement, Slot};
 use eventfull_view::inspect::section::Section;
-use eventfull_view::status::{LaneState, LaneStatus};
 
 use super::{Timeline, info_read};
 use crate::head::HeadState;
@@ -42,11 +41,7 @@ impl Timeline {
             tracks: &self.shown.tracks,
             colour: &|t| self.colours.get(&t).map_or(theme.colors.ink3, |hue| theme.colors.lane(hue.colour)),
             state: &|t| {
-                let mut status = self.lights.status(t, self.shown.statuses.get(&t));
-                // the lights read the lanes in sight alone; whether a run is written stands in the catalogue
-                if status.states.is_empty() && self.shown.tracks.get(t).is_some_and(|f| f.live) {
-                    status = LaneStatus { states: vec![LaneState::Live] };
-                }
+                let status = self.lights.status(t, self.shown.statuses.get(&t));
                 Some((HeadState::of(&status, false)?, status.top()?.line()))
             },
             from: info_read::From {

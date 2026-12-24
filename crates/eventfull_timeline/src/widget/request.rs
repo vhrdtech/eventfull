@@ -28,6 +28,7 @@ impl Request {
             font: (FontId::default(), 0.0),
             lanes: Vec::new(),
             folded: Vec::new(),
+            inspected: Vec::new(),
             hover: None,
             pointed: None,
             pointed_beside: Vec::new(),

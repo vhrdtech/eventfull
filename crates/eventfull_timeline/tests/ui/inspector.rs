@@ -10,7 +10,7 @@ use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{Aborted, Catalogue, CloseAs, LaneTrack, SeriesChain};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{ClockSpan, Tick, TickSpan};
 use eventfull_timeline::widget::{Timeline, TimelineOptions};
 use eventfull_view::decode::Decoders;
 use eventfull_view::holes::HoleKind;
@@ -899,6 +899,30 @@ fn the_overview_says_the_track_in_short() {
     assert!(!has(&h, "Overview: –"), "the rail has its fact");
     assert!(has(&h, "Burst, wire w4."), "a line says the type");
     assert_eq!(h.query_all_by_label("Inspect").count(), 0, "it is the inspector already");
+}
+
+/// A track in no lane in sight says in its window that it is being recorded, and no more once it stopped (TL-370).
+#[test]
+fn the_head_says_live_until_the_track_stops() {
+    let sample = SampleStore::new(5).expect("sample store");
+    let mut live = sample.live_series("stops", SeriesChain::Own).expect("a live run");
+    live.push(1_000).expect("pushed");
+    let (run, track) = (live.run(), live.track);
+    let mut h = harness_of(state_of(sample));
+    h.state_mut().layout.lane_mut(LaneTrack::of(track)).hidden = true;
+    settle(&mut h, 8);
+    inspect(&mut h, track, Section::Overview);
+    until_read(&mut h);
+    assert!(h.query_by_label("closed").is_none(), "it is being recorded");
+    let clock = eventfull_samples::ns_clock().expect("clock").key();
+    let over = Some(ClockSpan {
+        clock,
+        span: TickSpan::new(Tick(0), Tick(50 * MS)).expect("a span"),
+    });
+    h.state().sample.store.put(run, &[track], over, Aborted::Refuse).expect("put");
+    until_read(&mut h);
+    assert!(h.query_by_label("closed").is_some(), "it stopped, its run written on");
+    live.close().expect("closed");
 }
 
 /// A line of the overview and its picture lead to their sections in the same window.

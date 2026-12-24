@@ -2000,6 +2000,8 @@ impl Timeline {
                 .filter(|(_, s)| matches!(s.kind, SlotKind::Group { collapsed: true, .. }))
                 .flat_map(|(_, s)| s.tracks()),
         );
+        r.inspected.clear();
+        r.inspected.extend(self.inspector.opened().map(|(t, _)| t));
         for (_, s) in a.visible_slots() {
             let Some(host) = s.track() else { continue };
             let thick = match a.orientation {
