@@ -37,6 +37,9 @@ rustix = { workspace = true, features = ["process", "thread"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { workspace = true }
+# the numbers of the calls the filter refuses
+libc = { workspace = true }
+seccompiler = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 job-limits = { workspace = true }

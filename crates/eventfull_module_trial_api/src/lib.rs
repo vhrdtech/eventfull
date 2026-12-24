@@ -12,10 +12,13 @@ pub const CONTRACT: Contract =
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
 
-/// The types and docs of this crate as bytes, a settings group's model among them.
+/// The types and docs of this crate as bytes.
 pub mod bundle {
     ww_api::source_bundle!();
 }
+
+/// The model of [TrialSettings] as bytes, for a settings group.
+pub const SETTINGS_MODEL: &[u8] = ww_api::type_bundle!(crate::TrialSettings);
 
 /// The settings of the trial module, each kind of field once.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]

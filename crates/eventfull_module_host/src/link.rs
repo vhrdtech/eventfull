@@ -33,6 +33,8 @@ where
         .resolver(&RESOLVER)
         .max_message_len(contract.message_max())
         .link_setup_timeout(setup_max)
+        // a module that computes on its only thread is silent; its end closes the pipes and each call has its own limit
+        .peer_timeout(None)
 }
 
 /// A program as shown to the person: its file name.

@@ -5091,7 +5091,12 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - The tests run on Linux and Windows in CI; macOS is built only.
   - Where: `eventfull_module_trial/src/bin/module_hostile.rs`, `fuzz/`, `.github/workflows/ci.yml`.
   - Tested: `eventfull_module_trial/tests/it/hostile.rs`.
-
+- 🚧 **MOD-8 module-call-filter**
+  - A seccomp filter on a confined module on Linux refuses what Landlock leaves open: local sockets, so no service of the system
+    starts a program for it, new processes and programs in memory.
+  - A refused call gives the module an error. The filter covers x86_64 and aarch64; elsewhere `stays_open` names what is open.
+  - Where: `eventfull_module_host/src/confine/`.
+  - Tested: `eventfull_module_trial/tests/it/confine.rs`.
 ## Survey of other timelines (13 Oct 2026)
 
 Five families of tools were surveyed for what this list lacked: logic analyzers and waveform viewers, tracing and

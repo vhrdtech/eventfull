@@ -29,13 +29,14 @@ ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
-# a child in a session of its own, no core file
-rustix = { workspace = true, features = ["process"] }
+# a child in a session of its own, no core file, a socket that is refused
+rustix = { workspace = true, features = ["net", "process"] }
 
 [dev-dependencies]
 proptest = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
+toml_edit = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "time"] }
 ww_json = { workspace = true }
 
