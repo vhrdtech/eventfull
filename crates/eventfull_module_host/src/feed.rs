@@ -1243,6 +1243,10 @@ mod tests {
         CallFailed::unimplemented("only an attach is answered")
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the contract's trait is async, and these answers are at hand"
+    )]
     impl Feed for Answers {
         async fn attach(&self, _cx: &CallContext, _request: AttachOwned) -> Result<AttachedOwned, CallError<FeedErrorOwned>> {
             self.0.clone().map_err(CallError::Api)

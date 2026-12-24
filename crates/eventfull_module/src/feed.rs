@@ -739,6 +739,10 @@ mod tests {
         detached: AtomicUsize,
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the kit's trait is async, and these answers are at hand"
+    )]
     impl FeedModule for Author {
         async fn attach(&self, _request: AttachOwned, carrier: ModuleCarrier) -> Result<AttachedOwned, FeedErrorOwned> {
             let before = lock(&self.carriers).last().map(|c| lock(&c.link.state).end.is_some());

@@ -1,0 +1,235 @@
+//! The link of a feed over the pipes of a confined module (FEED-8).
+
+use std::future::poll_fn;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use eventfull_feed::{Broken, Carrier};
+use eventfull_feed_api::{AttachOwned, BlockPartOwned, DELAY_MAX, FrameOwned, Late, Limits, RunId};
+use eventfull_module_api::Module;
+use eventfull_module_host::feed::{HostCarrier, LinkFault, Links, attach};
+use eventfull_module_host::{AllowList, ModuleClient, PersonsAct, Running, Started, read_module, start};
+use eventfull_module_trial::{FeedTrialClient, feed_link, feed_shape};
+use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled};
+use exact_units::Fixed;
+use tokio::time::timeout;
+use wire_weaver::CallContext;
+use ww_tape::{ItemNum, TrackNum};
+
+use crate::start::Bench;
+use crate::support::{HANG_MAX, granted};
+
+/// The module whose nonce orders what it does.
+const FEED_LINK: &str = env!("CARGO_BIN_EXE_module_feed_link");
+/// The nonce that has every frame given back.
+const GIVE_BACK: u64 = 0;
+/// The bytes of a large frame: half of what a frame may carry.
+const LARGE: u32 = 32 << 10;
+
+/// The module, installed, allowed, confined and started.
+async fn started() -> (Bench, FeedTrialClient, Running) {
+    let bench = Bench::new(FEED_LINK, None, &feed_shape());
+    let file = read_module(&bench.program).expect("a module");
+    let mut list = AllowList::default();
+    list.allow(PersonsAct::by_the_person(), &file, granted()).expect("it can work with this");
+    let started = start(&list, &file, &FEED_CONTRACT, &bench.starter, feed_link);
+    let Started { client, running, .. } = timeout(HANG_MAX * 2, started).await.expect("a start ends").expect("it starts");
+    (bench, client, running)
+}
+
+/// The app's end of a feed, attached as number `number`, whose output's run has `nonce`.
+async fn attached(client: &FeedTrialClient, running: &Running, number: u32, nonce: u64) -> HostCarrier {
+    let (inputs, go_on, limits) = (Vec::new(), Vec::new(), Limits::DEFAULT);
+    let output = RunId { record: [7; 16], nonce };
+    let request = AttachOwned { attach: number, inputs, output, go_on, limits, delay_max: DELAY_MAX };
+    let level = client.feed();
+    let links = Links {
+        input: level.input().await.expect("the input"),
+        output: level.output(),
+        output_taken: level.output_taken().await.expect("the counts of the output"),
+        input_taken: level.input_taken(),
+    };
+    let cx = CallContext::local();
+    let feed = FeedTrialled::feed(client);
+    let answer = running.call("attach", HANG_MAX, attach(&feed, &cx, request, links)).await.expect("it runs");
+    let (said, carrier) = answer.expect("the module takes the feed");
+    assert_eq!(said.limits, Limits::DEFAULT);
+    carrier
+}
+
+/// The frame number `n` of a feed, with its number in its bytes.
+fn large(n: u32) -> FrameOwned {
+    let mut bytes = n.to_le_bytes().to_vec();
+    bytes.resize(usize::try_from(LARGE).expect("a small number"), 0x55);
+    let (at, len) = (Fixed::new(0), Fixed::new(LARGE));
+    FrameOwned::Block(BlockPartOwned { track: TrackNum::new(1), first_item: ItemNum::new(n.into()), at, len, bytes })
+}
+
+/// The smallest frame there is with a number.
+fn small(items: u64) -> FrameOwned {
+    FrameOwned::Late(Late { track: TrackNum::new(1), items })
+}
+
+/// Sends `frame` once there is room.
+async fn send(carrier: &mut HostCarrier, frame: FrameOwned) -> Result<(), Broken> {
+    poll_fn(|cx| carrier.poll_ready(cx)).await?;
+    carrier.send(frame)
+}
+
+async fn next(carrier: &mut HostCarrier) -> Result<FrameOwned, Broken> {
+    poll_fn(|cx| carrier.poll_receive(cx)).await
+}
+
+/// Sends `frames` and the end while it reads what comes back, and checks that it is the same in the same order.
+async fn there_and_back(carrier: &mut HostCarrier, frames: u32, frame: impl Fn(u32) -> FrameOwned) {
+    let of = |n: u32| if n < frames { frame(n) } else { FrameOwned::Finish };
+    let (mut sent, mut got) = (0, 0);
+    poll_fn(|cx| {
+        while sent <= frames
+            && let Poll::Ready(ready) = carrier.poll_ready(cx)
+        {
+            ready.and_then(|()| carrier.send(of(sent))).expect("the link is there");
+            sent += 1;
+        }
+        while let Poll::Ready(came) = carrier.poll_receive(cx) {
+            assert!(came.expect("the link is there") == of(got), "frame {got} is not the one that was sent");
+            got += 1;
+            if got > frames {
+                return Poll::Ready(());
+            }
+        }
+        Poll::Pending
+    })
+    .await;
+    // the module had every frame before it gave the last one back; its count of them may come a little later
+    let all = u64::from(frames) + 1;
+    poll_fn(|cx| {
+        let polled = carrier.poll_ready(cx);
+        if carrier.taken() == all {
+            return Poll::Ready(());
+        }
+        assert!(!matches!(polled, Poll::Ready(Err(_))), "the link broke before the last count");
+        Poll::Pending
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn frames_go_both_ways_through_a_confined_module() {
+    let (_bench, client, running) = started().await;
+    let mut carrier = attached(&client, &running, 1, GIVE_BACK).await;
+    // more than all the credit and windows of the link together
+    timeout(HANG_MAX, there_and_back(&mut carrier, 500, large)).await.expect("no way waits for the other");
+}
+
+#[tokio::test]
+async fn a_second_attach_gets_a_feed_of_its_own() {
+    let (_bench, client, running) = started().await;
+    let mut first = attached(&client, &running, 1, GIVE_BACK).await;
+    // left in the middle: the frames that are on the way belong to nobody
+    for n in 0..20 {
+        send(&mut first, large(n)).await.expect("the link is there");
+    }
+    next(&mut first).await.expect("one came back");
+    drop(first);
+    let mut second = attached(&client, &running, 2, GIVE_BACK).await;
+    let whole = there_and_back(&mut second, 20, |n| small(u64::from(n) + 100));
+    timeout(HANG_MAX, whole).await.expect("it starts from nothing");
+}
+
+/// A module that is gone right after its sender is done: the app has every frame, and then sees the end.
+#[tokio::test]
+async fn nothing_is_lost_when_the_module_exits_right_after_its_sender_is_done() {
+    // more than the module's queue holds, and a few times: the exit meets the link in different moments
+    for frames in [1_u64, 7, 300, 301] {
+        let (_bench, client, running) = started().await;
+        let mut carrier = attached(&client, &running, 1, frames).await;
+        let all = async {
+            for items in 1..=frames {
+                assert_eq!(next(&mut carrier).await.expect("the feed is not complete"), small(items));
+            }
+            assert_eq!(next(&mut carrier).await.expect("the end is part of the feed"), FrameOwned::Finish);
+            next(&mut carrier).await.expect_err("the module is gone")
+        };
+        let broken = timeout(HANG_MAX, all).await.expect("the module exits");
+        let cause = broken.cause.expect("a break has its cause");
+        assert!(cause.downcast_ref::<LinkFault>().is_some(), "{cause}");
+    }
+}
+
+/// Asks for the module's shape, a small call.
+async fn ask(client: &FeedTrialClient) {
+    let shape = Module::shape(&ModuleClient::level(client), &CallContext::local()).await.expect("an answer");
+    assert_eq!(shape.module, feed_shape().module);
+}
+
+/// Nobody takes what comes back, so both ways fill up and stand. Calls pass them.
+#[tokio::test]
+async fn calls_are_answered_beside_a_full_feed() {
+    /// More than the link holds both ways: 4 MiB in, 1 MiB out and the queues at each end.
+    const FRAMES: u32 = 1024;
+    let (_bench, client, running) = started().await;
+    let mut carrier = attached(&client, &running, 1, GIVE_BACK).await;
+    let mut sent = 0;
+    {
+        let fill = async {
+            while sent < FRAMES {
+                send(&mut carrier, large(sent)).await.expect("the link is there");
+                sent += 1;
+            }
+        };
+        let calls = async {
+            for _ in 0..100 {
+                ask(&client).await;
+            }
+        };
+        tokio::select! {
+            () = fill => panic!("the link holds {FRAMES} frames that nobody takes"),
+            answered = timeout(HANG_MAX, calls) => answered.expect("calls pass the feed"),
+        }
+    }
+    // it stood, and goes on
+    let rest = async {
+        for n in 0..sent {
+            assert!(next(&mut carrier).await.expect("the link is there") == large(n), "frame {n}");
+        }
+    };
+    timeout(HANG_MAX, rest).await.expect("the feed goes on");
+}
+
+/// What the link costs at full rate, and what a call waits beside it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "FEED-8: measures time, so it runs alone and in release"]
+async fn ninety_nine_of_a_hundred_calls_take_at_most_5_ms_beside_a_full_feed() {
+    const FRAMES: u32 = 20_000;
+    const CALL_MAX: Duration = Duration::from_millis(5);
+    let (_bench, client, running) = started().await;
+
+    let mut carrier = attached(&client, &running, 1, GIVE_BACK).await;
+    let begin = Instant::now();
+    there_and_back(&mut carrier, FRAMES, |n| small(n.into())).await;
+    let each = begin.elapsed() / FRAMES;
+    drop(carrier);
+
+    let mut carrier = attached(&client, &running, 2, GIVE_BACK).await;
+    let begin = Instant::now();
+    let feed = tokio::spawn(async move { there_and_back(&mut carrier, FRAMES, large).await });
+    let mut waits = Vec::new();
+    while !feed.is_finished() {
+        let asked = Instant::now();
+        ask(&client).await;
+        waits.push(asked.elapsed());
+    }
+    feed.await.expect("the feed is whole");
+    let rate = f64::from(FRAMES) * f64::from(LARGE) / f64::from(1 << 20) / begin.elapsed().as_secs_f64();
+    waits.sort_unstable();
+    assert!(waits.len() >= 100, "only {} calls beside the feed", waits.len());
+    let at = waits[waits.len() * 99 / 100];
+    let worst = waits[waits.len() - 1];
+    #[expect(clippy::print_stderr, reason = "the figures are what this test is run for")]
+    {
+        eprintln!("a small frame there and back with its counts: {each:?}");
+        eprintln!("large frames: {rate:.0} MiB/s each way; {} calls, 99 of 100 within {at:?}, all within {worst:?}", waits.len());
+    }
+    assert!(at <= CALL_MAX, "99 of 100 calls within {at:?}");
+}
