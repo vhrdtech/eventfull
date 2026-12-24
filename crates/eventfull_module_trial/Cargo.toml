@@ -67,3 +67,7 @@ landlock = { workspace = true }
 
 [lints]
 workspace = true
+
+# ww_stream is named only by code that `serve!` generates
+[package.metadata.cargo-machete]
+ignored = ["ww_stream"]
