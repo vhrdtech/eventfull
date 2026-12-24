@@ -68,8 +68,8 @@ const STACK_BYTES: usize = 8 << 20;
 ///   module's other calls and its own cancel. The link stays, however long the call takes. To let the others go on, give
 ///   the work to [Described::long](crate::Described::long): it has a thread of its own, says how far it is and hears of a
 ///   cancel. A panic there ends the module too.
-/// - **Memory.** The threads of the kit and of long work take about 28 MiB of the memory the person granted, on every PC:
-///   Linux counts their whole stacks. So the shape asks for that much more than the work needs.
+/// - **Memory.** A module that does nothing uses about 1 MiB. Linux also counts the whole stack of each thread: the host gives
+///   those of the kit and of one long call on top of what the person granted. A thread of your own counts, with its stack.
 /// - **The runtime** is tokio's, with its timers and its input and output on, and one thread for the tasks a call spawns.
 ///   A module that opens sockets turns on the `net` feature of tokio in its own crate, and asks for the network in its
 ///   shape: without that the host refuses them.

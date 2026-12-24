@@ -70,12 +70,17 @@ pub struct Confinement {
     pub devices: Vec<PathBuf>,
 }
 
+/// Linux counts the whole stack of a thread as memory, used or not. The kit's threads and that of long work reserve 28 MiB
+/// and use less than one, so a module gets this much on top of its memory and needn't ask for it.
+const STACKS: u64 = if cfg!(target_os = "linux") { 32 << 20 } else { 0 };
+
 impl Confinement {
-    /// The confinement of a module: it reads its own folder, has `memory` and the rest as the person granted it. With temporary
+    /// The confinement of a module: it reads its own folder, has `memory`, on Linux 32 MiB more for the stacks of the kit's
+    /// threads, and the rest as the person granted it. With temporary
     /// files it writes in `work`, else nowhere.
     pub fn of(module: &ModuleFile, grants: &Grants, work: PathBuf, memory: Bytes<u64>) -> Self {
         Self {
-            memory: Some(memory),
+            memory: Some(Bytes::new(memory.get().saturating_add(STACKS))),
             read: module.program.parent().map(PathBuf::from).into_iter().collect(),
             write: grants.temporary_files.map(|_| work).into_iter().collect(),
             written: grants.temporary_files,
