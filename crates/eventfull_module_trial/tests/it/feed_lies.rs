@@ -7,8 +7,8 @@ use eventfull_feed_api::{
     Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Part, RunId,
 };
 use eventfull_module_trial::untrusted_feed::{
-    Blocks, Chunk, EVENTS, FRAME_LIES, Frames, INSTANTS, IQ, ITEMS, SMALL, block_parts, blocks, clock, define, definitions, form, frames,
-    honest, honest_events, record, said, track_def,
+    Blocks, Chunk, EVENTS, FRAME_LIES, Frames, INSTANTS, IQ, ITEMS, SMALL, block_parts, blocks, clock, define, defined_otherwise,
+    definitions, form, frames, honest, honest_events, record, said, says, track_def,
 };
 use eventfull_testalloc::{Counting, counts};
 use eventfull_time::Tick;
@@ -62,6 +62,20 @@ fn take_all(receiver: &mut Receiver, frames: Vec<FrameOwned>) -> Result<Option<N
         news = receiver.take(frame)?;
     }
     Ok(news)
+}
+
+/// Why `receiver` refuses the last of `frames`. It takes every one before.
+fn refused_last(receiver: &mut Receiver, name: &str, mut frames: Vec<FrameOwned>) -> String {
+    let last = frames.pop().expect("a frame");
+    for (place, frame) in frames.into_iter().enumerate() {
+        if let Err(fault) = receiver.take(frame) {
+            panic!("{name}: frame {place} is refused, before the lie: {}", said(&fault));
+        }
+    }
+    match receiver.take(last) {
+        Ok(news) => panic!("{name}: the lie is taken: {news:?}"),
+        Err(fault) => said(&fault),
+    }
 }
 
 /// Why `receiver` refuses `frame`.
@@ -564,16 +578,49 @@ fn a_part_of_a_definition_does_not_live_through_an_attach() {
 #[test]
 fn a_definition_of_no_kind_is_refused() {
     let mut receiver = receiver(SMALL);
-    let bytes = vec![0xff; 64];
-    let frame = FrameOwned::Define(DefinePartOwned { at: Fixed::new(0), len: Fixed::new(64), bytes });
-    // bytes that read as a definition of a later version say nothing; they must not become a track
-    if let Ok(news) = receiver.take(frame) {
-        assert!(
-            !matches!(news, Some(News::Define(d)) if matches!(*d, DescribeOwned::Track(_))),
-            "a track of garbage"
-        );
-    }
+    let fault = said(&refused_record(&mut receiver, vec![0xff; 64]));
+    assert_eq!(fault, "a bad definition: a definition of a kind this writer doesn't know");
     assert!(receiver.definitions().tracks().next().is_none(), "no track is held");
+}
+
+/// Why `receiver` refuses `record` as a definition.
+fn refused_record(receiver: &mut Receiver, record: Vec<u8>) -> Fault {
+    let len = u32::try_from(record.len()).expect("a short record");
+    let frame = FrameOwned::Define(DefinePartOwned { at: Fixed::new(0), len: Fixed::new(len), bytes: record });
+    refused(receiver, frame)
+}
+
+/// A receiver in its second attach, which took the first events block in the one before.
+fn gone_on() -> Receiver {
+    let mut receiver = receiver(SMALL);
+    let mut frames = honest([0, 0]);
+    // the definitions, and the two parts of the block
+    frames.truncate(8);
+    take_all(&mut receiver, frames).expect("an honest feed");
+    let next = receiver.begin_output(RUN);
+    assert_eq!(next.first().map(|n| (n.track.get(), n.item.get())), Some((EVENTS, 32)), "it goes on after the block");
+    receiver
+}
+
+#[test]
+fn a_track_defined_otherwise_after_a_resume_is_refused() {
+    let fault = refused_last(&mut gone_on(), "another track", defined_otherwise());
+    assert_eq!(fault, "track 1: defined again, and otherwise");
+}
+
+#[ignore = "FEED-9: a new attach forgets the clocks, so the items before and after it are on different ones"]
+#[test]
+fn a_clock_defined_otherwise_after_a_resume_is_refused() {
+    let fault = refused_last(&mut gone_on(), "another clock", define(&record(&clock(1, ClockOrigin::Epoch))));
+    assert!(says(&fault, "defined again, and otherwise"), "{fault}");
+}
+
+#[ignore = "FEED-9: nothing compares the bytes of a bundle with its hash"]
+#[test]
+fn a_bundle_whose_bytes_do_not_have_its_hash_is_refused() {
+    let bundle = DescribeOwned::Bundle { hash: vec![7; 32], bytes: vec![1, 2, 3] };
+    let fault = tell(&mut defined(&[EVENTS], SMALL), &bundle).expect_err("a bundle under a false hash");
+    assert!(matches!(fault.why, Wrong::Definition(_)), "{fault:?}");
 }
 
 /// The seeds in `folder` with their names, in order.
@@ -590,35 +637,36 @@ fn seeds(folder: &str) -> Vec<(String, Vec<u8>)> {
     seeds
 }
 
-/// Each lie among the seeds of the frames, and what the refusal says.
+/// Each lie among the seeds of the frames, and what the refusal [says], whole.
 const SEED_LIES: &[(&str, &str)] = &[
     ("after-finish", "it comes after the end"),
-    ("attach-before-item", "item 0 came, item 32 was next"),
-    ("attach-before-part", "the track is not attached or not defined"),
-    ("attach-before-part-defined", "byte 0 was next"),
-    ("block-before-definition", "the track is not attached or not defined"),
-    ("block-too-long", "block: 4294967295, at most 65536"),
-    ("definition-too-long", "definition: 4294967295, at most 4096"),
-    ("end-long-reason", "reason: 5000, at most 300"),
-    ("end-too-few", "item 63 came, item 64 was next"),
-    ("end-too-many", "item 18446744073709551615 came, item 64 was next"),
-    ("end-twice", "it comes after the end"),
-    ("finish-early", "it contradicts the end of every track"),
+    ("attach-before-item", "track 1 item 32: item 0 came, item 32 was next"),
+    ("attach-before-part", "track 1 item 0: the track is not attached or not defined"),
+    ("attach-before-part-defined", "track 1 item 0: byte # came, byte 0 was next"),
+    ("block-before-definition", "track 1 item 0: the track is not attached or not defined"),
+    ("block-too-long", "track 1 item 0: a bad frame: block: 4294967295, at most 65536"),
+    ("definition-too-long", "a bad frame: definition: 4294967295, at most 4096"),
+    ("end-long-reason", "track 1 item 64: a bad frame: reason: 5000, at most 300"),
+    ("end-too-few", "track 1 item 64: item 63 came, item 64 was next"),
+    ("end-too-many", "track 1 item 64: item 18446744073709551615 came, item 64 was next"),
+    ("end-twice", "track 1 item 64: it comes after the end"),
+    ("finish-early", "track 1 item 0: it contradicts the end of every track"),
     ("finish-twice", "it comes after the end"),
-    ("gap-empty", "gap: empty"),
-    ("gap-in-a-block", "it contradicts the block that had begun"),
-    ("gap-past-the-end", "item numbers past the last one"),
-    ("item-ahead", "item 5 came, item 0 was next"),
-    ("item-before-a-gap", "item 0 came, item 40 was next"),
-    ("item-last", "item 18446744073709551615 came, item 0 was next"),
-    ("late-back", "late count 0 came, late count 1 was next"),
-    ("mark-after-items", "times go back"),
-    ("mark-back", "times go back"),
-    ("part-again", "byte 0 came"),
-    ("part-empty", "frame: empty"),
-    ("part-far-ahead", "block: bytes past its length"),
-    ("part-left-out", "byte 0 was next"),
-    ("part-of-another-length", "it contradicts the length its first part said"),
+    ("gap-empty", "track 1 item 0: a bad frame: gap: empty"),
+    ("gap-in-a-block", "track 1 item 0: it contradicts the block that had begun"),
+    ("gap-past-the-end", "track 1 item 18446744073709551615: a bad frame: track 1: item numbers past the last one"),
+    ("item-ahead", "track 1 item 0: item 5 came, item 0 was next"),
+    ("item-before-a-gap", "track 1 item 40: item 0 came, item 40 was next"),
+    ("item-last", "track 1 item 0: item 18446744073709551615 came, item 0 was next"),
+    ("late-back", "track 1 item 32: late count 0 came, late count 1 was next"),
+    ("mark-after-items", "track 1 item 0: times go back"),
+    ("mark-back", "track 1 item 32: times go back"),
+    ("part-again", "track 1 item 0: byte 0 came, byte # was next"),
+    ("part-empty", "track 1 item 0: a bad frame: frame: empty"),
+    ("part-far-ahead", "track 1 item 0: a bad frame: block: bytes past its length"),
+    ("part-left-out", "track 1 item 0: byte # came, byte 0 was next"),
+    ("part-of-another-length", "track 1 item 0: it contradicts the length its first part said"),
+    ("samples-overlap", "track 2 item 64: times go back"),
     ("track-undefined", "track 9 item 0: the track is not attached or not defined"),
 ];
 
@@ -626,7 +674,7 @@ const SEED_LIES: &[(&str, &str)] = &[
 fn assert_refusal(name: &str, refused: Option<&str>, lies: &[(&str, &str)]) {
     let lie = lies.iter().find(|(lie, _)| *lie == name);
     match (lie, refused) {
-        (Some((_, why)), Some(refused)) => assert!(refused.contains(why), "{name}: {refused}, not {why}"),
+        (Some((_, why)), Some(refused)) => assert!(says(refused, why), "{name}: {refused}, not {why}"),
         (Some((_, why)), None) => panic!("{name} is taken, not refused: {why}"),
         (None, refused) if name.starts_with("honest") => assert_eq!(refused, None, "{name}"),
         (None, _) => assert!(name.starts_with("raw-"), "{name}: a seed that says nothing of what must come of it"),
@@ -659,22 +707,40 @@ fn the_corpus_of_frames_replays() {
     }
 }
 
-/// Each lie among the seeds of the blocks, and what the refusal says.
+/// Each lie among the seeds of the blocks, and what the refusal [says], whole.
 const BLOCK_LIES: &[(&str, &str)] = &[
-    ("count-huge", "at most 262144"),
-    ("count-iq-huge", "track 2 item 0: "),
-    ("count-iq-one-more", "track 2 item 0: "),
-    ("count-one-less", "track 1 item 0: "),
-    ("count-one-more", "track 1 item 0: "),
-    ("grid-tick-last", "track 2 item 0: "),
-    ("instants-with-ends", "track 3 item 0: it contradicts "),
-    ("item-of-another-place", "it contradicts the first item of its frame"),
-    ("lz4-says-huge", "its content is refused"),
-    ("lz4-says-less", "its content is refused"),
-    ("lz4-says-more", "its content is refused"),
-    ("payloads-left-out", "track 1 item 0: "),
-    ("starts-left-out", "track 1 item 0: "),
-    ("track-of-another", "a bad definition"),
+    ("count-huge", "track 1 item 0: a bad frame: block: #, at most 262144"),
+    (
+        "count-iq-huge",
+        "track 2 item 0: the time grid of the samples: chunk at sample 0: first or last tick not its samples' on its grid",
+    ),
+    (
+        "count-iq-one-more",
+        "track 2 item 0: the time grid of the samples: chunk at sample 0: first or last tick not its samples' on its grid",
+    ),
+    (
+        "count-one-less",
+        "track 1 item 0: its content is refused: the starts column breaks the format: period doesn't reach the last tick",
+    ),
+    (
+        "count-one-more",
+        "track 1 item 0: its content is refused: the starts column breaks the format: period doesn't reach the last tick",
+    ),
+    ("grid-tick-last", "track 2 item 0: the time grid of the samples: sample 63: tick past i64"),
+    ("instants-with-ends", "track 3 item 0: it contradicts a track whose items have no end"),
+    ("item-of-another-place", "track 1 item 0: it contradicts the first item of its frame"),
+    ("lz4-says-huge", "track 1 item 0: its content is refused: decoded length 4294967295 over what the column holds"),
+    (
+        "lz4-says-less",
+        "track 1 item 0: its content is refused: lz4 payloads column doesn't decode: malformed block, or another decoded length",
+    ),
+    (
+        "lz4-says-more",
+        "track 1 item 0: its content is refused: lz4 payloads column doesn't decode: malformed block, or another decoded length",
+    ),
+    ("payloads-left-out", "track 1 item 0: its content is refused: no payloads column"),
+    ("starts-left-out", "track 1 item 0: its content is refused: no starts column"),
+    ("track-of-another", "track 1 item 0: a bad definition: track 2 is not open"),
 ];
 
 /// The seeds of lies that ww_tape does not write.
@@ -709,9 +775,8 @@ fn every_lie_of_the_hostile_module_is_refused_by_name() {
     for lie in FRAME_LIES {
         let mut receiver = receiver(SMALL);
         let frames = (lie.frames)();
-        let (taken, bytes) = spent(|| take_all(&mut receiver, frames));
-        let fault = said(&taken.expect_err(lie.name));
-        assert!(fault.contains(lie.refusal), "{}: {fault}, not {}", lie.name, lie.refusal);
+        let (fault, bytes) = spent(|| refused_last(&mut receiver, lie.name, frames));
+        assert!(says(&fault, lie.refusal), "{}: {fault}, not {}", lie.name, lie.refusal);
         assert!(bytes < LIE_MAX, "{}: {bytes} bytes for a feed that is refused", lie.name);
         let next = honest([0, 0]).into_iter().next().expect("a frame");
         let after = refused(&mut receiver, next);
