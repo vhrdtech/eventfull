@@ -11,10 +11,12 @@
 //! | Double-click on a row | zooms the window to its span, an instant centred at the current zoom |
 //! | Pointer over a row | shares its event as the hover and its start as the skim: the timeline draws a line there |
 //!
-//! From the context it selects and scrolls to an event selected elsewhere, and marks the row another view hovers.
+//! From the context it selects and scrolls to an event selected elsewhere, and marks the row another view hovers. A host whose tool
+//! draws over its whole window asks [EventTableView::under_path] for the rows and columns a path touches (TBL-7).
 
 mod cells;
 mod export;
+mod path;
 mod rows;
 
 use egui::{Response, Ui};
@@ -25,6 +27,8 @@ use eventfull_view::{Hover, Selection, Shared, ViewContext, ViewLink, Window};
 
 use crate::cells::EventCells;
 use crate::rows::EventRows;
+
+pub use crate::path::{PATH_ROWS_MAX, PathRow, TablePath};
 
 /// What one frame of the table did.
 #[derive(Debug, Clone)]
@@ -104,6 +108,7 @@ impl EventTableView {
         self.rows = table.map(|t| EventRows::new(t, self.tables));
         self.config.sort.clear();
         self.shown = None;
+        self.cells.drawn.clear();
     }
 
     /// The table shown.
@@ -144,6 +149,7 @@ impl EventTableView {
             return out;
         };
         self.follow(&rows);
+        self.cells.drawn.clear();
         summary(ui, rows.table());
         let linked = self
             .shared

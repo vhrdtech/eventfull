@@ -12,7 +12,7 @@ use eventfull_view::ViewState;
 use eventfull_view::arrange::{RankedField, ReadoutField, fit_readout, ranked_readout};
 use eventfull_view::shape::SelectTool;
 
-use super::tools::{self, Chip};
+use super::tools::{self, Chip, ToolButtons};
 use super::transport::{TransportAsk, TransportBar};
 use super::width::{WidthMenu, WidthPick};
 use crate::theme::Theme;
@@ -32,8 +32,8 @@ pub struct BarParts {
     transport: Option<TransportBar>,
     /// Every field, cut to a bar's length where drawn.
     fields: Vec<RankedField>,
-    /// The tool in use.
-    tool: SelectTool,
+    /// The tool buttons; none where the host draws them ([Self::without_tool_buttons]).
+    tools: Option<ToolButtons>,
     /// The chip's text, while something is selected.
     chip: Option<String>,
     /// The width button and its menu.
@@ -44,15 +44,16 @@ pub struct BarParts {
 #[derive(Debug, Clone, Copy)]
 struct Placed {
     width: Rect,
-    tools: Rect,
+    /// The tool buttons, where the bar has them.
+    tools: Option<Rect>,
     /// The chip, while something is selected.
     chip: Option<Rect>,
 }
 
 impl Placed {
-    /// Where the readout's fields must end: left of the chip, or of the tools.
+    /// Where the readout's fields must end: left of the chip, else of the tools, else of the width button.
     fn left(&self) -> f32 {
-        self.chip.unwrap_or(self.tools).left()
+        self.chip.or(self.tools).unwrap_or(self.width).left()
     }
 }
 
@@ -94,7 +95,7 @@ impl BarParts {
         Self {
             transport: None,
             fields: ranked_readout(view, extra),
-            tool,
+            tools: Some(ToolButtons::new(tool)),
             chip: tools::chip_text(view.selection()),
             width: WidthMenu::of(view, None),
         }
@@ -104,6 +105,14 @@ impl BarParts {
     #[must_use]
     pub fn with_all(mut self, all: Option<TickSpan>) -> Self {
         self.width.all = all;
+        self
+    }
+
+    /// The parts without the tool buttons, the chip and the width button kept: for a host that draws one set of
+    /// [ToolButtons] for its whole window (TL-365).
+    #[must_use]
+    pub fn without_tool_buttons(mut self) -> Self {
+        self.tools = None;
         self
     }
 
@@ -145,8 +154,8 @@ impl BarParts {
         READOUT_PAD_PX + fields
     }
 
-    /// The width [Self::tools_ui] takes: the chip while something is selected, the tool buttons and the width
-    /// button, at `theme`.
+    /// The width [Self::tools_ui] takes: the chip while something is selected, the tool buttons where it has them and
+    /// the width button, at `theme`.
     pub fn tools_width(&self, painter: &Painter, theme: &Theme) -> f32 {
         -self.place_tools(painter, theme, Rect::ZERO).left()
     }
@@ -157,8 +166,8 @@ impl BarParts {
         self.paint_readout(ui.painter(), theme, r, (r.left(), r.right()));
     }
 
-    /// Paints the chip, the tool buttons and the width button at the right end of `ui`'s room, as high as it, and
-    /// takes their clicks.
+    /// Paints the chip, the tool buttons where it has them and the width button at the right end of `ui`'s room, as
+    /// high as it, and takes their clicks.
     pub fn tools_ui(&self, ui: &mut Ui, theme: &Theme) -> BarAsk {
         let painter = ui.painter().clone();
         let placed = self.place_tools(&painter, theme, ui.max_rect());
@@ -176,19 +185,21 @@ impl BarParts {
         };
         Placed {
             width: take(self.width.button(theme, height, false).measure(painter)),
-            tools: take(tools::tools(ctx, theme, height, self.tool).measure(painter)),
+            tools: self.tools.as_ref().map(|t| take(t.segments(ctx, theme, height).measure(painter))),
             chip: self.chip.as_deref().map(|t| take(tools::chip(ctx, theme, height, t).measure(painter))),
         }
     }
 
     /// Paints the parts at `placed` and takes their clicks.
     fn show_tools(&self, ui: &Ui, painter: &Painter, theme: &Theme, placed: &Placed) -> BarAsk {
-        let height = placed.tools.height();
+        let height = placed.width.height();
         let mut ask = BarAsk {
             width: self.width.show(ui, painter, theme, placed.width),
-            tool: tools::tools(ui.ctx(), theme, height, self.tool).show_at(ui, painter, placed.tools.min).picked,
             ..BarAsk::default()
         };
+        if let (Some(tools), Some(r)) = (&self.tools, placed.tools) {
+            ask.tool = tools.segments(ui.ctx(), theme, height).show_at(ui, painter, r.min).picked;
+        }
         if let (Some(text), Some(r)) = (&self.chip, placed.chip) {
             let chip = tools::chip(ui.ctx(), theme, height, text).show_at(ui, painter, r.min);
             ask.cleared = chip.picked == Some(Chip::Clear);

@@ -1,6 +1,6 @@
 //! The window's parts, each painted from the arrangement.
 
-use egui::{Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use eventfull_time::Clock;
 use eventfull_view::arrange::{Arrangement, GroupHead, HeadStep, OverviewScale, Slot, SlotKind};
 use eventfull_view::ruler::RulerLayout;
@@ -142,7 +142,13 @@ pub(super) fn skim(painter: &Painter, origin: Pos2, theme: &Theme, input: &Windo
     else {
         return;
     };
-    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink2);
+    dashed(painter, (origin, a), along, theme.colors.ink2, theme);
+}
+
+/// A dashed line in `colour` across the lanes and the marker column of `a` drawn at `origin`, `along` points along
+/// time.
+pub(super) fn dashed(painter: &Painter, (origin, a): (Pos2, &Arrangement), along: f64, colour: Color32, theme: &Theme) {
+    let stroke = Stroke::new(theme.sizes.hairline_px, colour);
     for part in [a.body, a.pinned, a.markers] {
         let body = rect(origin, part);
         let line = across_line(a.orientation, body, (along as f32).round() + 0.5);
