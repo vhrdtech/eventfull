@@ -280,3 +280,27 @@ fn a_reader_goes_on_where_it_was_with_a_new_source() {
     came.extend(payloads(&reads.all(Duration::from_secs(4))));
     assert_eq!(came, [0, 1, 2, 3], "each item once");
 }
+
+#[test]
+#[ignore = "FEED-7: the store reckons with the tick after the last one"]
+fn an_item_at_the_last_tick_reads() {
+    let store = memory();
+    let mut sink = StoreSink::new(begin(&store, "module"));
+    let def = instants(1, "events");
+    let (run, track) = (sink.writer().id(), sent(sink.writer(), 1, &def));
+    module_says(
+        vec![
+            define_clock(1, &clock(1, "host")),
+            define_track(&def),
+            items(1, 0, &[i64::MAX], 1),
+            end(1, 1),
+        ],
+        &mut sink,
+    );
+    sink.close(FeedEnd::Finished).expect("closes");
+    store.set_current(run).expect("shown");
+    let timeline = store.timeline().expect("the timeline");
+    let mut cursor = timeline.track(track.id).expect("the track").cursor(None).expect("a cursor");
+    let batch = cursor.next_batch(NonZeroUsize::MIN).expect("reads").expect("the item");
+    assert_eq!(batch.items.len(), 1);
+}
