@@ -156,6 +156,10 @@ impl WriteItems for Counting {
         self.sink.define(definition)
     }
 
+    fn restart(&mut self, track: TrackNum) -> Result<(), SinkError> {
+        self.sink.restart(track)
+    }
+
     fn begin_track(&mut self, track: TrackNum, first_item: ItemNum) -> Result<ItemNum, SinkError> {
         self.sink.begin_track(track, first_item)
     }

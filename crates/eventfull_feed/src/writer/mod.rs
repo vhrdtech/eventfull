@@ -111,6 +111,11 @@ impl<C: Carrier> WriteItems for FeedWriter<C> {
         self.sender.source_mut().define(definition)
     }
 
+    /// Nothing changes: the run that is written here goes on.
+    fn restart(&mut self, _: TrackNum) -> Result<(), WriteError> {
+        Ok(())
+    }
+
     /// Inputs keep the numbers of their run; an output counts its own items.
     fn begin_track(&mut self, track: TrackNum, first_item: ItemNum) -> Result<ItemNum, WriteError> {
         self.sender.source_mut().begin_track(track, first_item)

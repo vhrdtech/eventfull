@@ -24,7 +24,8 @@ const LATE_ROW: &str = "late";
 /// Writes the items of a feed into a run of a store, which numbers clocks and tracks its own way.
 ///
 /// Tracks of a feed may come from different runs. Where two runs bring the same track, by key and dimensions, each needs a
-/// sink of its own: the second is refused ([TrackRefused::OtherRun]).
+/// sink of its own: the second is refused ([TrackRefused::OtherRun]). So is another run under the number of a track that
+/// the sink has ([TrackRefused::Restarted]).
 ///
 /// The run is begun by the caller, whose record says what made it. The store numbers the items it holds: after a [Gap]
 /// their numbers are not those of the feed. [stored_item](Self::stored_item) says which item a feed's number is, and
@@ -299,6 +300,11 @@ pub enum TrackRefused {
         /// The run of that track.
         of: RunId,
     },
+    /// Its run is over for the feed, and another one is to follow under its number, which needs a sink of its own.
+    Restarted {
+        /// The run whose items the sink has.
+        of: RunId,
+    },
 }
 
 /// Why a [StoreSink] refuses an item or a gap.
@@ -347,6 +353,7 @@ impl fmt::Display for TrackRefused {
                 RunText(of),
                 first.get()
             ),
+            Self::Restarted { of } => write!(f, "its run {} is over: another run needs a sink of its own", RunText(of)),
         }
     }
 }
@@ -630,6 +637,14 @@ impl WriteItems for StoreSink {
         }
         self.defined.push(definition.clone());
         Ok(())
+    }
+
+    /// Refused for a track that the sink has, one that ended included: the items of the other run would follow on its own.
+    fn restart(&mut self, track: TrackNum) -> Result<(), SinkError> {
+        match self.tracks.get(&track) {
+            Some(t) => Err(SinkError::Track { track, why: TrackRefused::Restarted { of: t.source } }),
+            None => Ok(()),
+        }
     }
 
     /// The numbers of the feed go on: [stored_item](StoreSink::stored_item) says which items of the run they are.

@@ -18,6 +18,8 @@ use crate::made::{EVENTS, IQ, made, record, track};
 /// What a writer was told of a track, by its own numbers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Told {
+    /// Another run follows
+    Restart,
     Begin(u64),
     Item(i64),
     Grid(Box<SeriesGrid>),
@@ -27,7 +29,7 @@ enum Told {
     Gap(u64, u64),
     End,
 }
-use Told::{Begin, End, Grid, Item, Samples};
+use Told::{Begin, End, Grid, Item, Restart, Samples};
 
 /// A writer that answers each track with its next number.
 #[derive(Default)]
@@ -54,6 +56,11 @@ impl WriteItems for Writer {
     }
 
     fn define(&mut self, _: &DescribeOwned) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn restart(&mut self, _: TrackNum) -> Result<(), Infallible> {
+        self.told.push(Restart);
         Ok(())
     }
 
@@ -172,7 +179,9 @@ fn another_run_with_the_same_definition_is_another_track() {
     assert_eq!(again, [], "the same end is said once");
     let mut news = later_part();
     news.insert(0, News::Restart(track(EVENTS)));
-    assert_eq!(told(&mut pump, Writer::counting(), news), first, "all of it, its end too");
+    let anew = told(&mut pump, Writer::counting(), news);
+    assert_eq!(anew[0], Restart, "the writer hears of it before anything of the other run");
+    assert_eq!(anew[1..], first, "all of it, its end too");
 }
 
 /// The samples track with `ticks` ticks for `samples` samples.
@@ -340,7 +349,7 @@ fn a_run_after_another_goes_in_order_and_is_written_from_its_beginning() {
     let mut cx = Context::from_waker(Waker::noop());
     let pumped = Pump::default().poll(&mut cx, &mut by, &mut writer);
     assert!(matches!(pumped, Poll::Ready(Ok(()))), "all of it is there: {pumped:?}");
-    let want = [Begin(5), Item(50), Item(60), End, Begin(0), Item(10), Item(20), End];
+    let want = [Begin(5), Item(50), Item(60), End, Restart, Begin(0), Item(10), Item(20), End];
     assert_eq!(writer.told, want, "two runs with equal definitions, each with its own numbers, times and end");
     assert_eq!(by.out_of_order(), 0, "the times of the first run do not count for the second");
 }
