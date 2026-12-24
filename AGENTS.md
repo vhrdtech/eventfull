@@ -30,7 +30,7 @@ stable IDs per area (`CORE-1`, `TL-1`, ...).
 
 ## Layout
 
-Cargo workspace (`crates/<layer>/<crate>`), edition 2024, one shared version.
+Cargo workspace (`crates/<layer>/<crate>`), edition 2024, one shared version; layers, their crates and allowed edges: `crates.toml`, which a new crate or edge enters first.
 
 - `crates/model/eventfull_core/` — the contract, wire_weaver types only (CORE-63):
   - `ids.rs` (track identity, run and item ids), `run.rs` (run record, `RunDescribe`, store notes), `media.rs`, `hints.rs` (a producer's hints for a track's lane, its colour family among them).
