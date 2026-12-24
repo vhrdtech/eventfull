@@ -22,6 +22,9 @@ use super::made::{Recording, begin};
 /// How long a live item waits for others: short, so a test of many steps is.
 const DELAY_MAX_MS: u32 = 2;
 
+/// The largest block the app takes back: small, so the samples of a run come back in many.
+pub const BLOCK_BYTES: u32 = 4096;
+
 /// A carrier that counts its frames, both ways together, and stands still after so many.
 pub struct Halting<C> {
     /// None between a feed that stopped and its next link
@@ -125,7 +128,7 @@ impl WriteItems for Counting {
 /// Why [Feed::go] stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stopped {
-    /// Every track ended and came back whole.
+    /// Every track ended and came back whole, and each side took the end.
     Over,
     /// As many items as asked for came back.
     Back,
@@ -142,6 +145,10 @@ pub struct Feed<C> {
     reader: FeedReader<Halting<C>>,
     pump: Pump,
     into: Counting,
+    /// The module took the end of what went in
+    sent: bool,
+    /// The end of what comes back is here
+    received: bool,
     started: Instant,
     timer: Pin<Box<Sleep>>,
 }
@@ -154,12 +161,12 @@ pub fn request(recording: &Recording, output: RunId) -> AttachOwned {
         first_item: t.first_item,
     });
     AttachOwned {
-        // given at the attach
+        // whoever attaches counts it, over all feeds of a module
         number: 0,
         inputs: inputs.collect(),
         output,
         go_on: vec![],
-        limits: Limits::DEFAULT,
+        limits: Limits { block: Fixed::new(BLOCK_BYTES), ..Limits::DEFAULT },
         delay_max: Fixed::new(DELAY_MAX_MS),
     }
 }
@@ -193,6 +200,8 @@ impl<C: Carrier> Feed<C> {
             reader: FeedReader::new(carrier, receiver),
             pump: Pump::default(),
             into: Counting { sink: StoreSink::new(begin(into, "copy")), back: Back::default() },
+            sent: false,
+            received: false,
             started: Instant::now(),
             timer: Box::pin(tokio::time::sleep(Duration::ZERO)),
         }
@@ -218,11 +227,6 @@ impl<C: Carrier> Feed<C> {
         self.reader.carrier_mut().halt_at = u64::MAX;
     }
 
-    /// The frames that went over the carrier, both ways together.
-    pub fn frames(&mut self) -> u64 {
-        self.reader.carrier_mut().frames
-    }
-
     /// Leaves the carrier, and what asks to go on with this feed: from the positions of what came back.
     pub fn again(&mut self) -> AttachOwned {
         let none = Halting { carrier: None, frames: 0, halt_at: 0 };
@@ -233,6 +237,7 @@ impl<C: Carrier> Feed<C> {
     /// Goes on over `carrier`, as the module `answer`ed to what [Self::again] gave.
     pub fn go_on(&mut self, answer: &AttachedOwned, carrier: Halting<C>) {
         *self.reader.carrier_mut() = carrier;
+        (self.sent, self.received) = (false, false);
         self.sender.begin(&begin_at(answer)).expect("the source begins again");
     }
 
@@ -246,13 +251,19 @@ impl<C: Carrier> Feed<C> {
             match self.sender.poll_send(cx, self.started.elapsed(), self.reader.carrier_mut()) {
                 Poll::Ready(Err(SendError::Broken(_))) => return Poll::Ready(Stopped::Broken),
                 Poll::Ready(Err(e)) => panic!("the sender failed: {e:?}"),
-                Poll::Ready(Ok(())) | Poll::Pending => {}
-            }
-            match self.pump.poll(cx, &mut self.reader, &mut self.into) {
-                Poll::Ready(Ok(())) => return Poll::Ready(Stopped::Over),
-                Poll::Ready(Err(PumpError::Read(ReadError::Broken(_)))) => return Poll::Ready(Stopped::Broken),
-                Poll::Ready(Err(e)) => panic!("the receiver failed: {e:?}"),
+                Poll::Ready(Ok(())) => self.sent = true,
                 Poll::Pending => {}
+            }
+            if !self.received {
+                match self.pump.poll(cx, &mut self.reader, &mut self.into) {
+                    Poll::Ready(Ok(())) => self.received = true,
+                    Poll::Ready(Err(PumpError::Read(ReadError::Broken(_)))) => return Poll::Ready(Stopped::Broken),
+                    Poll::Ready(Err(e)) => panic!("the receiver failed: {e:?}"),
+                    Poll::Pending => {}
+                }
+            }
+            if self.sent && self.received {
+                return Poll::Ready(Stopped::Over);
             }
             if self.reader.carrier_mut().halted() {
                 return Poll::Ready(Stopped::Halted);

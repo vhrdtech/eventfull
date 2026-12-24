@@ -6,30 +6,124 @@
 //!
 //! What a module holds of a feed is in its memory. Attached again, it goes on where each side is. Started anew it holds
 //! nothing, and a caller that asks it to go on hears so.
+//!
+//! With `MODULE_FEED_DIES` set to `taken:N` or `sent:N` the program aborts, with no clean-up, as soon as it took or sent N
+//! frames of a feed. A test kills it at an exact place so.
 
 use std::convert::Infallible;
 use std::error::Error;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::process::ExitCode;
+use std::str::FromStr;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use eventfull_feed::{
-    Begin, Carrier, CarrierHalf, EventRef, FeedReader, FeedSample, FeedWriter, Pump, PumpError, ReadError, Receiver, WriteError,
+    Begin, Broken, Carrier, CarrierHalf, EventRef, FeedReader, FeedSample, FeedWriter, Pump, PumpError, ReadError, Receiver, WriteError,
     WriteItems, halves,
 };
-use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, Gap, HowOwned, Late, Limits, RunId};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Gap, HowOwned, Late, Limits, RunId};
 use eventfull_module::Described;
 use eventfull_module::feed::{FeedModule, Feeds, ModuleCarrier};
-use eventfull_module_trial::feed_shape;
-use eventfull_module_trial_api::FeedTrialled;
+use eventfull_module_api::{NeedsOwned, ServedOwned, ShapeOwned};
+use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled, VERSION};
 use eventfull_time::Tick;
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 use wire_weaver::CallContext;
-use wire_weaver::call::Error as CallFailed;
+use wire_weaver::call::Error as CallError;
 use ww_tape::{DescribeOwned, Magnitude, TrackNum};
+use ww_version::{FullVersionOwned, VersionOwned};
+
+/// The variable of the environment that says after which frame to die.
+const DIES: &str = "MODULE_FEED_DIES";
+
+/// The frame after which the program ends itself.
+#[derive(Debug, Clone, Copy)]
+enum Dies {
+    /// After so many frames taken.
+    Taken(u64),
+    /// After so many frames sent.
+    Sent(u64),
+}
+
+impl FromStr for Dies {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (way, frames) = text.split_once(':').ok_or_else(|| format!("{text:?} is not taken:N or sent:N"))?;
+        let frames = frames.parse().map_err(|e| format!("{frames:?} is no number of frames: {e}"))?;
+        match way {
+            "taken" => Ok(Self::Taken(frames)),
+            "sent" => Ok(Self::Sent(frames)),
+            other => Err(format!("{other:?} is neither taken nor sent")),
+        }
+    }
+}
+
+/// A carrier that ends the program after the frame it is told.
+struct Mortal<C> {
+    carrier: C,
+    dies: Option<Dies>,
+    taken: u64,
+    sent: u64,
+}
+
+impl<C> Mortal<C> {
+    fn new(carrier: C, dies: Option<Dies>) -> Self {
+        Self { carrier, dies, taken: 0, sent: 0 }
+    }
+
+    /// Ends the program if its frame has come.
+    fn live_on(&self) {
+        let over = match self.dies {
+            None => false,
+            Some(Dies::Taken(frames)) => self.taken >= frames,
+            Some(Dies::Sent(frames)) => self.sent >= frames,
+        };
+        if over {
+            die();
+        }
+    }
+}
+
+impl<C: Carrier> Carrier for Mortal<C> {
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>> {
+        self.carrier.poll_ready(cx)
+    }
+
+    fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
+        self.carrier.send(frame)?;
+        self.sent += 1;
+        self.live_on();
+        Ok(())
+    }
+
+    fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
+        let frame = ready!(self.carrier.poll_receive(cx))?;
+        self.taken += 1;
+        self.live_on();
+        Poll::Ready(Ok(frame))
+    }
+
+    fn taken(&self) -> u64 {
+        self.carrier.taken()
+    }
+}
+
+/// Aborts, and leaves no core file.
+fn die() -> ! {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        let none = Rlimit { current: Some(0), maximum: Some(0) };
+        if let Err(error) = setrlimit(Resource::Core, none) {
+            eprintln!("module_feed: a core file may be written: {error}");
+        }
+    }
+    std::process::abort()
+}
 
 /// Why a feed stopped before its end.
 enum Stop {
@@ -52,7 +146,7 @@ impl From<ReadError> for Stop {
     fn from(error: ReadError) -> Self {
         match error {
             ReadError::Broken(_) => Self::Broken,
-            other @ ReadError::Fault(_) => Self::Failed(other.into()),
+            other => Self::Failed(other.into()),
         }
     }
 }
@@ -128,7 +222,7 @@ impl<C: Carrier> Through<C> {
         })
     }
 
-    /// Moves what there is; ready once the end of the output is on its way.
+    /// Moves what there is; ready once the caller took the end of the output.
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Stop>> {
         if !self.read {
             ready!(match &mut self.writer {
@@ -198,11 +292,11 @@ struct Running {
     /// Ends the task once it drops
     halt: oneshot::Sender<()>,
     /// Gives the feed back, over or not
-    task: JoinHandle<Through<ModuleCarrier>>,
+    task: JoinHandle<Through<Mortal<ModuleCarrier>>>,
 }
 
 impl Running {
-    fn start(through: Through<ModuleCarrier>) -> Self {
+    fn start(through: Through<Mortal<ModuleCarrier>>) -> Self {
         let (halt, halted) = oneshot::channel();
         Self {
             output: through.output,
@@ -212,14 +306,14 @@ impl Running {
     }
 
     /// The feed, once its task no longer moves it. None where the task panicked.
-    async fn stop(self) -> Option<Through<ModuleCarrier>> {
+    async fn stop(self) -> Option<Through<Mortal<ModuleCarrier>>> {
         drop(self.halt);
         self.task.await.ok()
     }
 }
 
 /// Moves `through` until it is over, its link breaks or it is `halted`.
-async fn run(mut through: Through<ModuleCarrier>, mut halted: oneshot::Receiver<()>) -> Through<ModuleCarrier> {
+async fn run(mut through: Through<Mortal<ModuleCarrier>>, mut halted: oneshot::Receiver<()>) -> Through<Mortal<ModuleCarrier>> {
     let stopped = poll_fn(|cx| {
         if Pin::new(&mut halted).poll(cx).is_ready() {
             return Poll::Ready(Ok(()));
@@ -228,19 +322,21 @@ async fn run(mut through: Through<ModuleCarrier>, mut halted: oneshot::Receiver<
     });
     match stopped.await {
         Ok(()) | Err(Stop::Broken) => {}
-        #[expect(clippy::print_stderr, reason = "a module's log is its error output")]
         Err(Stop::Failed(error)) => eprintln!("module_feed: the feed stopped: {error}"),
     }
     through
 }
 
 /// The module's work: one feed at a time, kept until another begins.
-#[derive(Default)]
-pub struct GiveBack(Mutex<Option<Running>>);
+struct GiveBack {
+    running: Mutex<Option<Running>>,
+    dies: Option<Dies>,
+}
 
 impl FeedModule for GiveBack {
     async fn attach(&self, request: AttachOwned, carrier: ModuleCarrier) -> Result<AttachedOwned, FeedErrorOwned> {
-        let mut held = self.0.lock().await;
+        let carrier = Mortal::new(carrier, self.dies);
+        let mut held = self.running.lock().await;
         if request.go_on.is_empty() {
             // the caller has nothing of the output, so it begins with its first item, whatever is held here
             if let Some(old) = held.take() {
@@ -260,7 +356,7 @@ impl FeedModule for GiveBack {
     }
 
     async fn detach(&self) {
-        let running = self.0.lock().await.take();
+        let running = self.running.lock().await.take();
         if let Some(old) = running {
             drop(old.stop().await);
         }
@@ -275,7 +371,7 @@ pub struct FeedTrialModule {
 
 #[expect(
     clippy::unused_async_trait_impl,
-    reason = "the contract's trait is async, and this answer is at hand"
+    reason = "the contract's trait is async, and the answer is at hand"
 )]
 impl FeedTrialled for FeedTrialModule {
     type Module<'a> = &'a Described;
@@ -289,7 +385,7 @@ impl FeedTrialled for FeedTrialModule {
         &self.feed
     }
 
-    async fn ping(&self, _cx: &CallContext, value: u32) -> Result<u32, CallFailed> {
+    async fn ping(&self, _cx: &CallContext, value: u32) -> Result<u32, CallError> {
         Ok(value)
     }
 }
@@ -303,12 +399,39 @@ eventfull_module::serve! {
     module: crate::FeedTrialModule,
 }
 
+/// What the module says about itself.
+fn shape() -> ShapeOwned {
+    ShapeOwned {
+        module: "tech.vhrd.trial.feed".into(),
+        label: "Feed trial".into(),
+        version: "1.0.0".into(),
+        licence: "MIT OR Apache-2.0".into(),
+        serves: vec![ServedOwned {
+            contract: FullVersionOwned {
+                crate_id: FEED_CONTRACT.id.into(),
+                version: VersionOwned::new(0, 0, 0),
+            },
+            wire: VERSION,
+            about: vec![],
+        }],
+        groups: vec![],
+        needs: NeedsOwned::default(),
+    }
+}
+
 fn main() -> ExitCode {
-    let shape = feed_shape();
+    let dies = match std::env::var(DIES).ok().map(|text| text.parse()).transpose() {
+        Ok(dies) => dies,
+        Err(error) => {
+            eprintln!("module_feed: {DIES}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let shape = shape();
     served::run(
         FeedTrialModule {
             module: Described::new(shape.clone()),
-            feed: Feeds::new(GiveBack::default()),
+            feed: Feeds::new(GiveBack { running: Mutex::new(None), dies }),
         },
         &shape,
     )

@@ -202,6 +202,13 @@ impl Recording {
     }
 }
 
+/// How many sealed chunks run `recording` has in `store`, of both tracks.
+pub fn chunks(store: &Store, recording: &Recording) -> usize {
+    let reader = store.read_run(recording.run).expect("a run to read");
+    let of = |track| reader.chain_of(track).chunks(track).expect("chunks").len();
+    of(recording.can) + of(recording.iq)
+}
+
 /// Everything a run holds of the two tracks: each frame, each sample, the timeline of the samples.
 #[derive(Debug, Default, PartialEq)]
 pub struct Held {
