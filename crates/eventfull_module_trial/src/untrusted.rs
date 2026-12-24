@@ -12,8 +12,9 @@
 //! | 1 | the byte set, or how many bytes are inserted or dropped |
 //! | n | the bytes inserted |
 //!
-//! Edits follow each other. No input at all is the honest module.
+//! Edits follow each other. Bytes can be inserted after the last one too. No input at all is the honest module.
 
+use std::cell::Cell;
 use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,6 +48,10 @@ const SETUP_MAX: Duration = Duration::from_secs(2);
 const HANG_MAX: Duration = Duration::from_secs(60);
 /// The bytes asked of the module.
 const FILL_LEN: u32 = 1000;
+/// What each of them is.
+const FILL: u8 = 0x55;
+/// The number the module gives back.
+const PING: u32 = 7;
 /// Settings laid over whatever group a shape has.
 const SETTINGS: &str = r#"{"separator": ";", "digits": 3, "header": null, "ending": "CrLf", "other": {"rows": [1, -2, 0.5]}}"#;
 
@@ -59,6 +64,8 @@ pub struct Settings {
     pub models: usize,
     /// The merges that gave settings, two for each model.
     pub merged: usize,
+    /// The edits done. One past the end of the shape is not done.
+    pub edits: usize,
 }
 
 /// Reads `input` as a shape file, then the model of each settings group, merges settings over it and writes them back.
@@ -67,8 +74,8 @@ pub struct Settings {
 ///
 /// The two readers of a shape differ, or an error has no text: what the fuzz target looks for.
 pub fn settings(input: &[u8]) -> Settings {
-    let bytes = shape_bytes(input);
-    let mut seen = Settings::default();
+    let (bytes, edits) = shape_bytes(input);
+    let mut seen = Settings { edits, ..Settings::default() };
     if let Err(error) = Shape::read(&bytes) {
         assert!(!error.to_string().is_empty(), "{error:?} says nothing");
         return seen;
@@ -100,16 +107,17 @@ pub fn settings(input: &[u8]) -> Settings {
     seen
 }
 
-/// The shape file `input` stands for.
-fn shape_bytes(input: &[u8]) -> Vec<u8> {
+/// The shape file `input` stands for, and the number of edits done.
+fn shape_bytes(input: &[u8]) -> (Vec<u8>, usize) {
     let (flags, rest) = input.split_first().unwrap_or((&0, &[]));
     if flags & RAW != 0 {
-        return rest.to_vec();
+        return (rest.to_vec(), 0);
     }
     let honest = shape().to_ww_bytes_owned().expect("the honest shape has a wire form");
     let mut edited = vec![];
-    Tampering::new(rest).pass(&honest, &mut edited);
-    edited
+    let mut tampering = Tampering::new(rest);
+    tampering.pass(&honest, &mut edited);
+    (edited, tampering.done)
 }
 
 /// What came of an input as the output of a module.
@@ -120,7 +128,11 @@ pub struct Answers {
     /// The shape was the honest one.
     pub honest: bool,
     /// The calls answered, of three.
-    pub calls: usize,
+    pub answered: usize,
+    /// The answers that are those of the honest module.
+    pub right: usize,
+    /// The edits done. One past the last byte the module sent is not done.
+    pub edits: usize,
 }
 
 /// Takes `input` as the output of a module: connects the client of the trial contract to it in memory and calls.
@@ -147,17 +159,20 @@ pub fn answers(input: &[u8]) -> Result<Answers, String> {
         let (module_output, host_output) = duplex(PIPE_LEN);
         let config = client_config(TrialClient::default_config(), &CONTRACT, "fuzz", host_output, host_input, SETUP_MAX);
         let stays_open = flags & STAYS_OPEN != 0;
+        let edits = Cell::new(0);
         let module = async {
             if flags & RAW != 0 {
                 say(rest, module_input, module_output, stays_open).await;
             } else {
                 let (server_output, tampered) = duplex(PIPE_LEN);
-                tokio::join!(serve(module_input, server_output), tamper(rest, tampered, module_output, stays_open));
+                tokio::join!(serve(module_input, server_output), tamper(rest, tampered, module_output, stays_open, &edits));
             }
             pending::<()>().await;
         };
         tokio::select! {
-            seen = tokio::time::timeout(HANG_MAX, call(config)) => seen.map_err(|elapsed| format!("the client hangs: {elapsed}")),
+            seen = tokio::time::timeout(HANG_MAX, call(config)) => seen
+                .map(|seen| Answers { edits: edits.get(), ..seen })
+                .map_err(|elapsed| format!("the client hangs: {elapsed}")),
             () = module => Err("the module's side ended".into()),
         }
     })
@@ -169,15 +184,19 @@ async fn call(config: ClientConfig) -> Answers {
         return Answers::default();
     };
     let cx = CallContext::local();
+    let filled = vec![FILL; usize::try_from(FILL_LEN).unwrap_or(0)];
+    // whether each answer is the right one, if there is an answer
     let calls = [
-        Trialled::ping(&client, &cx, 7).await.is_ok(),
-        Trialled::fill(&client, &cx, FILL_LEN).await.is_ok(),
-        Trialled::act(&client, &cx, "nothing".into()).await.is_ok(),
+        Trialled::ping(&client, &cx, PING).await.ok().map(|value| value == PING),
+        Trialled::fill(&client, &cx, FILL_LEN).await.ok().map(|bytes| bytes == filled),
+        Trialled::act(&client, &cx, "nothing".into()).await.ok().map(|worked| !worked),
     ];
     Answers {
         linked: true,
         honest: said == shape(),
-        calls: calls.into_iter().filter(|answered| *answered).count(),
+        answered: calls.iter().flatten().count(),
+        right: calls.iter().flatten().filter(|right| **right).count(),
+        edits: 0,
     }
 }
 
@@ -191,13 +210,14 @@ async fn say(bytes: &[u8], mut input: DuplexStream, mut output: DuplexStream, st
     }
 }
 
-/// Passes what comes from `from` on to `to`, with the edits of `edits`.
-async fn tamper(edits: &[u8], mut from: DuplexStream, mut to: DuplexStream, stays_open: bool) {
+/// Passes what comes from `from` on to `to`, with the edits of `edits`, and counts those in `done`.
+async fn tamper(edits: &[u8], mut from: DuplexStream, mut to: DuplexStream, stays_open: bool, done: &Cell<usize>) {
     let mut tampering = Tampering::new(edits);
     let (mut read, mut passed) = (vec![0; PIPE_LEN], vec![]);
     while let Ok(len @ 1..) = from.read(&mut read).await {
         passed.clear();
         tampering.pass(read.get(..len).unwrap_or_default(), &mut passed);
+        done.set(tampering.done);
         if to.write_all(&passed).await.is_err() {
             return;
         }
@@ -250,7 +270,7 @@ impl Trialled for Honest {
     }
 
     async fn fill(&self, _cx: &CallContext, len: u32) -> Result<Vec<u8>, Error> {
-        Ok(vec![0x55; usize::try_from(len).unwrap_or(0)])
+        Ok(vec![FILL; usize::try_from(len).unwrap_or(0)])
     }
 }
 
@@ -307,12 +327,14 @@ struct Tampering<'d> {
     dropping: u8,
     /// Nothing passes any more.
     ended: bool,
+    /// The edits done.
+    done: usize,
 }
 
 impl<'d> Tampering<'d> {
     /// The edits of `edits`.
     fn new(edits: &'d [u8]) -> Self {
-        let mut tampering = Self { rest: edits, next: None, dropping: 0, ended: false };
+        let mut tampering = Self { rest: edits, next: None, dropping: 0, ended: false, done: 0 };
         tampering.next = tampering.read();
         tampering
     }
@@ -334,13 +356,32 @@ impl<'d> Tampering<'d> {
         Some((u16::from_le_bytes([*low, *high]), does))
     }
 
-    /// Passes `bytes` on to `out`.
+    /// Passes `bytes` on to `out`. What is to be inserted after the last of them, or an end there, does not wait for another byte:
+    /// none may come.
     fn pass(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
         for byte in bytes {
             if let Some(byte) = self.pass_byte(*byte, out) {
                 out.push(byte);
             }
         }
+        while !self.ended
+            && self.dropping == 0
+            && let Some((0, does)) = self.next
+        {
+            match does {
+                Does::Insert(inserted) => out.extend_from_slice(inserted),
+                Does::End => self.ended = true,
+                // these need a byte
+                Does::Set(_) | Does::Drop(_) => return,
+            }
+            self.did();
+        }
+    }
+
+    /// Counts the edit just done and takes the next one.
+    fn did(&mut self) {
+        self.done += 1;
+        self.next = self.read();
     }
 
     /// Does the edits due before `byte`. Gives what becomes of it.
@@ -363,10 +404,59 @@ impl<'d> Tampering<'d> {
                         Does::Drop(count) => self.dropping = *count,
                         Does::End => self.ended = true,
                     }
-                    self.next = self.read();
+                    self.did();
                 }
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An edit of the input: after `skip` bytes, what it does and its value.
+    fn edit(skip: usize, does: u8, value: u8) -> Vec<u8> {
+        let [low, high] = u16::try_from(skip).expect("a shape is short").to_le_bytes();
+        vec![0, low, high, does, value]
+    }
+
+    #[test]
+    fn bytes_can_be_added_after_the_last_one() {
+        let (honest, none) = shape_bytes(&[]);
+        assert_eq!(none, 0);
+        let mut input = edit(honest.len(), 1, 2);
+        input.extend([0xAB, 0xCD]);
+        let longer = [&honest[..], &[0xAB, 0xCD]].concat();
+        assert_eq!(shape_bytes(&input), (longer, 1));
+    }
+
+    #[test]
+    fn an_edit_past_the_end_is_not_counted() {
+        let (honest, _) = shape_bytes(&[]);
+        for does in 0..4 {
+            assert_eq!(shape_bytes(&edit(honest.len() + 1, does, 1)), (honest.clone(), 0), "{does}");
+        }
+        // there is no byte to set or to leave out
+        for does in [0, 2] {
+            assert_eq!(shape_bytes(&edit(honest.len(), does, 1)), (honest.clone(), 0), "{does}");
+        }
+    }
+
+    #[test]
+    fn edits_do_not_depend_on_how_the_bytes_are_split() {
+        // set and insert at the third byte, drop the next but one and its follower, insert after another
+        let edits = [2, 0, 0, b'S', 0, 0, 1, 1, b'I', 1, 0, 2, 2, 1, 0, 1, 1, b'E'];
+        let bytes = b"abcdefg";
+        let mut whole = vec![];
+        Tampering::new(&edits).pass(bytes, &mut whole);
+        for at in 0..=bytes.len() {
+            let (mut tampering, mut split) = (Tampering::new(&edits), vec![]);
+            let (before, after) = bytes.split_at(at);
+            tampering.pass(before, &mut split);
+            tampering.pass(after, &mut split);
+            assert_eq!(split, whole, "split at {at}");
+        }
     }
 }

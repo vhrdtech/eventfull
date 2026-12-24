@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use eventfull_module::write_shape_file;
+use eventfull_module_api::Contract;
 use eventfull_module_host::{
     AllowList, AllowedModule, EndReason, Ended, ModuleFolder, OpenPart, Place, Relay, SAID_MAX, Standing, StartError, Started, Starter,
     find, start,
@@ -25,7 +26,9 @@ const ALLOCATE: &str = "allocate 1024";
 /// The limit of a call that never ends.
 const CALL_LIMIT: Duration = Duration::from_millis(300);
 /// The limit of a start that never ends: long enough for the program to write its process id on a busy PC.
-const START_LIMIT: Duration = Duration::from_secs(2);
+const START_LIMIT: Duration = Duration::from_secs(10);
+/// How long a module may take to end where it is known to stay.
+const STAYS_LIMIT: Duration = Duration::from_millis(300);
 /// How often a condition is looked at again.
 const POLL: Duration = Duration::from_millis(10);
 
@@ -55,7 +58,12 @@ impl Host {
     }
 
     /// Finds the only module of `folder`, allows it and starts it, as an app does.
-    async fn start(&self, folder: &Path, start_max: Duration) -> Result<Started<TrialClient>, StartError> {
+    async fn start(&self, folder: &Path) -> Result<Started<TrialClient>, StartError> {
+        self.start_as(folder, &CONTRACT, HANG_MAX).await
+    }
+
+    /// [Self::start] for `contract`, with a limit of its own.
+    async fn start_as(&self, folder: &Path, contract: &Contract, start_max: Duration) -> Result<Started<TrialClient>, StartError> {
         let starter = Starter {
             relay: Relay { program: RELAY.into(), command: "relay".into() },
             work: self.work.path().to_owned(),
@@ -63,7 +71,7 @@ impl Host {
             start_max,
         };
         let module = allowed(folder);
-        timeout(HANG_MAX * 2, start(&module, &CONTRACT, &starter, connect))
+        timeout(HANG_MAX * 2, start(&module, contract, &starter, connect))
             .await
             .expect("a start has its limit")
     }
@@ -165,30 +173,30 @@ enum Stage {
     End,
 }
 
-/// Every misbehaviour with where it is seen, and why the module ended. No reason: the start says why instead.
-fn table() -> Vec<(Does, Stage, Option<EndReason>)> {
-    let late = |call, limit| Some(EndReason::OutOfTime { call, limit });
+/// Every misbehaviour with where it is seen, and why the module ended.
+fn table() -> Vec<(Does, Stage, EndReason)> {
+    let late = |call, limit| EndReason::OutOfTime { call, limit };
     vec![
-        (Does::Before(Mode::Exit), Stage::Start, Some(EndReason::ByItself)),
+        (Does::Before(Mode::Exit), Stage::Start, EndReason::ByItself),
         (Does::Before(Mode::Silent), Stage::Start, late("shape", START_LIMIT)),
-        (Does::Before(Mode::Garbage), Stage::Link, None),
-        (Does::Before(Mode::Long), Stage::Link, None),
-        (Does::Before(Mode::OtherShape), Stage::Start, Some(EndReason::OtherShape)),
-        (Does::Before(Mode::Flood), Stage::End, Some(EndReason::Asked)),
-        (Does::Before(Mode::Started), Stage::End, Some(EndReason::Asked)),
+        (Does::Before(Mode::Garbage), Stage::Link, EndReason::Killed),
+        (Does::Before(Mode::Long), Stage::Link, EndReason::Killed),
+        (Does::Before(Mode::OtherShape), Stage::Start, EndReason::OtherShape),
+        (Does::Before(Mode::Flood), Stage::End, EndReason::Asked),
+        (Does::Before(Mode::Started), Stage::End, EndReason::Asked),
         (Does::Order("hang"), Stage::Call, late("act", CALL_LIMIT)),
         (Does::Order("block"), Stage::Call, late("act", CALL_LIMIT)),
-        (Does::Order("crash"), Stage::Call, Some(EndReason::ByItself)),
-        (Does::Order("panic"), Stage::Call, Some(EndReason::ByItself)),
-        (Does::Order("exit"), Stage::Call, Some(EndReason::ByItself)),
+        (Does::Order("crash"), Stage::Call, EndReason::ByItself),
+        (Does::Order("panic"), Stage::Call, EndReason::ByItself),
+        (Does::Order("exit"), Stage::Call, EndReason::ByItself),
         // it ends only once it has a child
         if child_refused() {
-            (Does::Order("exit-with-child"), Stage::End, Some(EndReason::Asked))
+            (Does::Order("exit-with-child"), Stage::End, EndReason::Asked)
         } else {
-            (Does::Order("exit-with-child"), Stage::Call, Some(EndReason::ByItself))
+            (Does::Order("exit-with-child"), Stage::Call, EndReason::ByItself)
         },
-        (Does::Order("child"), Stage::End, Some(EndReason::Asked)),
-        (Does::Order("ignore-close"), Stage::End, Some(EndReason::Killed)),
+        (Does::Order("child"), Stage::End, EndReason::Asked),
+        (Does::Order("ignore-close"), Stage::End, EndReason::Killed),
     ]
 }
 
@@ -203,8 +211,18 @@ async fn see(host: &Host, does: Does) -> (Stage, Ended) {
     } else {
         HANG_MAX
     };
-    match host.start(folder.path(), start_max).await {
-        Ok(started) => use_it(started, order).await,
+    let contract = if matches!(does, Does::Before(Mode::Garbage | Mode::Long) | Does::Order("ignore-close")) {
+        CONTRACT.with_exit_max(STAYS_LIMIT)
+    } else {
+        CONTRACT
+    };
+    match host.start_as(folder.path(), &contract, start_max).await {
+        Ok(started) => {
+            if matches!(does, Does::Before(Mode::Flood)) {
+                flooded(&started).await;
+            }
+            use_it(started, order).await
+        }
         Err(StartError::Ended(ended)) => (Stage::Start, *ended),
         Err(StartError::Connect { cause, ended }) => {
             assert!(!cause.to_string().is_empty(), "{does:?}: {cause:?} says nothing");
@@ -212,6 +230,16 @@ async fn see(host: &Host, does: Does) -> (Stage, Ended) {
         }
         Err(error) => panic!("{does:?}: {error}"),
     }
+}
+
+/// Waits until the module wrote more than the host keeps. One that does not flood never gets there.
+async fn flooded(started: &Started<TrialClient>) {
+    let full = async {
+        while started.running.said().len() < SAID_MAX {
+            sleep(POLL).await;
+        }
+    };
+    timeout(HANG_MAX, full).await.expect("the module floods standard error");
 }
 
 /// Asks a started module for its process id, gives it `order` and ends it.
@@ -285,6 +313,8 @@ fn is_running(id: u32) -> bool {
         .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {id}")])
         .output()
         .expect("tasklist runs");
+    // it succeeds also when it finds no process
+    assert!(output.status.success(), "tasklist: {output:?}");
     String::from_utf8_lossy(&output.stdout).contains(&format!("\"{id}\""))
 }
 
@@ -292,7 +322,7 @@ fn is_running(id: u32) -> bool {
 async fn assert_honest_starts(host: &Host) {
     let (folder, program) = install("trial", TRIAL);
     write_shape_file(&program, &shape()).expect("the shape file");
-    let mut honest = host.start(folder.path(), HANG_MAX).await.expect("the host still starts an honest module");
+    let mut honest = host.start(folder.path()).await.expect("the host still starts an honest module");
     let cx = CallContext::local();
     let ping = Trialled::ping(&honest.client, &cx, 7);
     assert_eq!(honest.running.call("ping", HANG_MAX, ping).await.expect("it runs").expect("an answer"), 7);
@@ -307,7 +337,7 @@ async fn assert_honest_starts(host: &Host) {
 async fn the_job_limits_memory_and_ends_children_of_a_module_that_does_not_race_it() {
     let host = Host::new();
     let (folder, _) = install_serving();
-    let mut started = host.start(folder.path(), HANG_MAX).await.expect("it starts");
+    let mut started = host.start(folder.path()).await.expect("it starts");
     let cx = CallContext::local();
     for (order, works) in [("child", true), (ALLOCATE, false)] {
         let act = Trialled::act(&started.client, &cx, order.to_owned());
@@ -319,6 +349,19 @@ async fn the_job_limits_memory_and_ends_children_of_a_module_that_does_not_race_
     assert_gone(id, "the child of a module that does not race the job").await;
 }
 
+/// Without this, a look that finds no process at all would take every module for gone.
+#[test]
+fn a_process_that_runs_is_seen_as_running() {
+    assert!(is_running(std::process::id()));
+}
+
+/// An honest module that gets no processor for a while is not taken for one that stays, and a hang is still seen.
+#[test]
+fn an_honest_module_has_the_time_of_a_busy_pc_to_end() {
+    assert!(CONTRACT.exit_max >= Duration::from_secs(5), "{:?}", CONTRACT.exit_max);
+    assert!(CONTRACT.exit_max < HANG_MAX, "{:?}", CONTRACT.exit_max);
+}
+
 /// Every row through `find`, `allow`, `start`, `call` and `end`, with one host. After all of them it starts an honest module.
 /// The children here are started only when asked: on Windows that says nothing of one started before the job applies.
 #[tokio::test]
@@ -328,9 +371,7 @@ async fn every_misbehaviour_ends_with_its_reason_and_leaves_nothing() {
         let what = format!("{does:?}");
         let (seen, ended) = see(&host, does).await;
         assert_eq!(seen, stage, "{what}: {ended:?}");
-        if let Some(reason) = reason {
-            assert_eq!(ended.reason, reason, "{what}: {ended:?}");
-        }
+        assert_eq!(ended.reason, reason, "{what}: {ended:?}");
         assert!(!ended.to_string().is_empty(), "{what}: {ended:?} says nothing");
         assert!(ended.said.len() <= SAID_MAX, "{what}: {} bytes kept", ended.said.len());
         let id = process_id(&ended.said, "module").unwrap_or_else(|| panic!("{what}: no process id in {:?}", ended.said));
@@ -340,7 +381,6 @@ async fn every_misbehaviour_ends_with_its_reason_and_leaves_nothing() {
             assert_gone(id, "the child of a module").await;
         }
         host.assert_empty(&what);
-        // the reason stays open where there was no link: the client and the end of the process race
         if stage == Stage::Link {
             assert_honest_starts(&host).await;
         }
@@ -395,7 +435,7 @@ async fn what_a_module_reaches_is_named_as_open() {
 
     let host = Host::new();
     let (folder, _) = install_serving();
-    let mut started = host.start(folder.path(), HANG_MAX).await.expect("it starts");
+    let mut started = host.start(folder.path()).await.expect("it starts");
     assert_closed(&started.open);
     for (order, part) in orders {
         let act = Trialled::act(&started.client, &cx, order.clone());
@@ -436,7 +476,7 @@ async fn a_child_in_a_session_of_its_own_is_gone_or_named_as_open() {
 
     let host = Host::new();
     let (folder, _) = install_serving();
-    let mut started = host.start(folder.path(), HANG_MAX).await.expect("it starts");
+    let mut started = host.start(folder.path()).await.expect("it starts");
     assert_closed(&started.open);
     let open = started.open.clone();
     let cx = CallContext::local();
@@ -460,8 +500,8 @@ async fn a_child_in_a_session_of_its_own_is_gone_or_named_as_open() {
     assert_gone(id, "the child in a session of its own").await;
 }
 
-/// The files of `folder` in this crate, in order.
-fn seeds(folder: &str) -> Vec<(PathBuf, Vec<u8>)> {
+/// The files of `folder` in this crate with their names, in order.
+fn seeds(folder: &str) -> Vec<(String, Vec<u8>)> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
     let mut seeds: Vec<_> = std::fs::read_dir(&folder)
         .expect("the seeds folder")
@@ -469,15 +509,34 @@ fn seeds(folder: &str) -> Vec<(PathBuf, Vec<u8>)> {
         .collect();
     seeds.sort();
     assert!(!seeds.is_empty(), "no seed in {folder:?}");
-    seeds.into_iter().map(|seed| (seed.clone(), std::fs::read(seed).expect("a seed"))).collect()
+    let named = |seed: PathBuf| {
+        let name = seed.file_name().expect("a seed has a name").to_string_lossy().into_owned();
+        (name, std::fs::read(seed).expect("a seed"))
+    };
+    seeds.into_iter().map(named).collect()
 }
+
+/// A seed past the end of what the module sends would replay the honest module. `raw-*` are the bytes themselves.
+fn assert_edited(seed: &str, edits: usize) {
+    let edited = !seed.starts_with("raw-") && !seed.starts_with("honest");
+    assert_eq!(edits > 0, edited, "{seed}: {edits} edits done");
+}
+
+/// What comes of the honest shape.
+const HONEST_SETTINGS: Settings = Settings { shape: true, models: 1, merged: 2, edits: 0 };
+/// What comes of the honest module.
+const HONEST_ANSWERS: Answers = Answers { linked: true, honest: true, answered: 3, right: 3, edits: 0 };
 
 /// The fuzz target `module-shape` over its seeds.
 #[test]
 fn every_seed_of_a_shape_is_read_or_refused() {
     for (seed, input) in seeds("seeds-shape") {
         let seen = settings(&input);
-        assert!(seen.merged <= 2 * seen.models, "{seed:?}: {seen:?}");
+        assert_edited(&seed, seen.edits);
+        assert!(!seed.starts_with("raw-") || !seen.shape, "{seed}: {seen:?}");
+        if seed.starts_with("honest") {
+            assert_eq!(seen, HONEST_SETTINGS, "{seed}");
+        }
     }
 }
 
@@ -485,8 +544,16 @@ fn every_seed_of_a_shape_is_read_or_refused() {
 #[test]
 fn every_seed_of_answers_ends_with_an_answer_or_an_error() {
     for (seed, input) in seeds("seeds-answers") {
-        let seen = answers(&input).unwrap_or_else(|hang| panic!("{seed:?}: {hang}"));
-        assert!(seen.linked || seen.calls == 0, "{seed:?}: {seen:?}");
+        let seen = answers(&input).unwrap_or_else(|hang| panic!("{seed}: {hang}"));
+        assert_edited(&seed, seen.edits);
+        assert!(!seed.starts_with("raw-") || !seen.linked, "{seed}: {seen:?}");
+        // what comes before the end is honest, so an answer is the right one or none
+        if seed.starts_with("cut-") || seed.starts_with("silent-") {
+            assert_eq!((seen.right, seen.honest), (seen.answered, seen.linked), "{seed}: {seen:?}");
+        }
+        if seed.starts_with("honest") {
+            assert_eq!(seen, HONEST_ANSWERS, "{seed}");
+        }
     }
 }
 
@@ -494,8 +561,8 @@ fn every_seed_of_answers_ends_with_an_answer_or_an_error() {
 #[test]
 fn an_input_without_edits_is_the_honest_module() {
     for honest in [&[][..], &[0], &[2]] {
-        assert_eq!(answers(honest), Ok(Answers { linked: true, honest: true, calls: 3 }));
-        assert_eq!(settings(honest), Settings { shape: true, models: 1, merged: 2 });
+        assert_eq!(answers(honest), Ok(HONEST_ANSWERS));
+        assert_eq!(settings(honest), HONEST_SETTINGS);
     }
     // the bytes themselves, and none
     for nothing in [&[1][..], &[3]] {
@@ -508,8 +575,19 @@ fn an_input_without_edits_is_the_honest_module() {
 fn an_edit_changes_what_the_module_says() {
     // nothing comes after byte 0
     let ended = [0, 0, 0, 3, 0];
-    assert_eq!(answers(&ended), Ok(Answers::default()));
-    assert_eq!(settings(&ended), Settings::default());
+    let nothing = Answers { edits: 1, ..Answers::default() };
+    assert_eq!(answers(&ended), Ok(nothing));
+    assert_eq!(settings(&ended), Settings { edits: 1, ..Settings::default() });
     // the first byte of the answer to the preamble is another
-    assert_eq!(answers(&[0, 0, 0, 0, b'X']), Ok(Answers::default()));
+    assert_eq!(answers(&[0, 0, 0, 0, b'X']), Ok(nothing));
+}
+
+/// The link has no checksum, so another byte in the 1000 of `fill` is an answer, and not the right one.
+#[test]
+fn a_wrong_answer_is_not_counted_as_right() {
+    let wrong = (1200..1500_u16).step_by(50).any(|at| {
+        let [low, high] = at.to_le_bytes();
+        answers(&[0, low, high, 0, b'X']).is_ok_and(|seen| (seen.answered, seen.right) == (3, 2))
+    });
+    assert!(wrong, "no byte of an answer was changed");
 }
