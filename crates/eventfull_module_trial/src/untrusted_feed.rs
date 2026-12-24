@@ -1,1 +1,1259 @@
 //! Frames and blocks as bytes nobody vouches for: the bodies of the fuzz targets of the feed (FEED-9).
+//!
+//! Both start from an honest feed and change it, as random bytes never pass a checksum. What is taken is held against a naive
+//! model of where each track stands, and what is refused must say why.
+//!
+//! [frames]: one byte of flags (bit 0 the output side, else the inputs, bit 1 the limits of [SMALL], else the default ones), then
+//! steps. The honest frames are those of [honest].
+//!
+//! | Step | Bytes after it | What it does |
+//! |---|---|---|
+//! | 0 | count | so many honest frames |
+//! | 1 | length (2), bytes | a frame as its bytes |
+//! | 2 | field, value (8) | the next honest frame with a field changed, see below |
+//! | 3 | count | leaves out so many honest frames |
+//! | 4 | 0, or 1 for another run | attaches again, and the honest side goes on where it is told to |
+//! | 5 | count | the frame before, so many times again |
+//! | 6 | kind, track, a (8), b (8) | a frame made up: gap, mark, late count, end, finish, definition, block |
+//!
+//! The fields of a frame: 0 track, 1 item or time, 2 `at`, 3 `len`, 4 how many bytes stay, 5 which byte is flipped.
+//!
+//! [blocks]: one byte of flags (bit 0 the rest is the block itself, bits 1 and 2 the track, bit 3 its columns have ends and flags
+//! whatever the track says), then edits of 12 bytes: what, the column, a place (2), a value (8). See [Chunk::edit]. The checksums
+//! are made after the edits, so they are right.
+//!
+//! Numbers are little endian. A step or an edit cut short is the end.
+//!
+//! [FeedLie] and [FRAME_LIES] are what `module_feed_hostile` does wrong, as its tests ask for it.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::ops::Range;
+
+use eventfull_feed::{CutError, CutLimits, Cutter, EventBatch, EventItems, News, Receiver, SampleBatch, TrackForm};
+use eventfull_feed_api::{
+    BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, RunId,
+};
+use eventfull_time::{Rate, Tick};
+use exact_units::{Count, Fixed, MagnitudeOf};
+use shrink_wrap::prelude::UNib32;
+use shrink_wrap::{DeserializeShrinkWrapOwned as _, SerializeShrinkWrapOwned as _};
+use ww_tape::chunk::{chunk_len, write_chunk};
+use ww_tape::payloads::{EncodedPayloads, PayloadCodec};
+use ww_tape::samples::{Scalar, encode, max_encoded_len};
+use ww_tape::times::EncodedTimes;
+use ww_tape::{
+    BlockId, BlockKind, ChunkHead, ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, Codec, ColumnKind, ColumnSpec,
+    DescribeOwned, ElementDesc, EndMode, Ends, EventsDef, GridDefOwned, ItemNum, ItemsOwned, Magnitude, MapSegment, Ratio64, SampleShape,
+    Segment, SeriesGrid, SessionTag, TileCoords, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, track_key,
+};
+
+/// The track of spans with flags.
+pub const EVENTS: u32 = 1;
+/// The track of samples of two channels.
+pub const IQ: u32 = 2;
+/// The track of instants without flags.
+pub const INSTANTS: u32 = 3;
+/// The items of each honest track.
+pub const ITEMS: u64 = 64;
+/// The items of an honest block.
+pub const BLOCK_ITEMS: u64 = 32;
+/// The ticks between two honest events.
+const STEP: i64 = 10;
+/// The ticks between two honest samples.
+const PERIOD: u64 = 8;
+
+/// Limits that a short input reaches.
+pub const SMALL: Limits = Limits {
+    frame: Fixed::new(4 << 10),
+    block: Fixed::new(64 << 10),
+    unpacked: Fixed::new(256 << 10),
+    unfinished: Fixed::new(96 << 10),
+    definition: Fixed::new(4 << 10),
+    definitions: Fixed::new(16 << 10),
+    tracks: Count::new(4),
+};
+
+/// The bytes of a frame made up, at most: over what a frame may carry by default.
+const MADE_LEN_MAX: usize = 65 << 10;
+/// The bytes an edit makes a column as long as, at most.
+const COLUMN_LEN_MAX: usize = 64 << 10;
+/// The bytes of a block that is written, at most.
+const BLOCK_LEN_MAX: usize = 1 << 20;
+
+/// What came of an input as the frames of a feed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Frames {
+    /// The frames taken.
+    pub taken: usize,
+    /// The frames given as bytes that are none.
+    pub unread: usize,
+    /// The attaches after the first.
+    pub again: usize,
+    /// The items that came.
+    pub items: u64,
+    /// The feed is finished.
+    pub finished: bool,
+    /// Why a frame was refused, with every cause. Nothing is taken after it.
+    pub refused: Option<String>,
+}
+
+/// Takes `input` as the frames that the other side of a feed sends.
+///
+/// # Panics
+///
+/// What the receiver gives contradicts what it gave before, or an error has no text: what the fuzz target looks for.
+pub fn frames(input: &[u8]) -> Frames {
+    let mut input = Bytes(input);
+    let flags = input.byte().unwrap_or(0);
+    let limits = if flags & 2 == 0 { Limits::DEFAULT } else { SMALL };
+    let mut feed = Feed::new(flags & 1 != 0, limits);
+    while feed.seen.refused.is_none() && feed.step(&mut input).is_some() {}
+    feed.seen.finished = feed.receiver.is_finished();
+    feed.seen
+}
+
+/// An honest side whose frames are changed on their way, and the receiver.
+struct Feed {
+    receiver: Receiver,
+    /// The frames come out of a module
+    output: bool,
+    run: RunId,
+    model: Model,
+    /// The honest frames to come
+    honest: std::vec::IntoIter<FrameOwned>,
+    /// The frame sent last
+    last: Option<FrameOwned>,
+    seen: Frames,
+}
+
+impl Feed {
+    fn new(output: bool, limits: Limits) -> Self {
+        let run = RunId { record: [1; 16], nonce: 0 };
+        let mut feed = Self {
+            receiver: Receiver::new(limits),
+            output,
+            run,
+            model: Model::default(),
+            honest: Vec::new().into_iter(),
+            last: None,
+            seen: Frames::default(),
+        };
+        feed.attach();
+        feed
+    }
+
+    /// The next step of `input`. None at its end.
+    fn step(&mut self, input: &mut Bytes<'_>) -> Option<()> {
+        match input.byte()? {
+            0 => {
+                for _ in 0..input.byte()? {
+                    let frame = self.honest.next()?;
+                    self.send(frame)?;
+                }
+            }
+            1 => {
+                let len = input.short()?;
+                match FrameOwned::from_ww_bytes_owned(input.some(len.into())) {
+                    Ok(frame) => self.send(frame)?,
+                    Err(error) => {
+                        said(&error);
+                        self.seen.unread += 1;
+                    }
+                }
+            }
+            2 => {
+                let (field, value) = (input.byte()?, input.long()?);
+                let mut frame = self.honest.next()?;
+                change(&mut frame, field, value);
+                self.send(frame)?;
+            }
+            3 => {
+                for _ in 0..input.byte()? {
+                    self.honest.next()?;
+                }
+            }
+            4 => {
+                if input.byte()? & 1 != 0 {
+                    self.run.nonce += 1;
+                    self.model = Model::default();
+                }
+                self.attach();
+                self.seen.again += 1;
+            }
+            5 => {
+                for _ in 0..input.byte()? {
+                    let frame = self.last.clone()?;
+                    self.send(frame)?;
+                }
+            }
+            6 => {
+                let (kind, track, a, b) = (input.byte()?, input.byte()?, input.long()?, input.long()?);
+                self.send(made_up(kind, u32::from(track).max(1), a, b))?;
+            }
+            // no step: passed over
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// Starts the feed or goes on with it: the receiver must say where the model stands.
+    fn attach(&mut self) {
+        let told: Vec<(u32, u64)> = if self.output {
+            let next = self.receiver.begin_output(self.run);
+            next.iter().map(|n| (n.track.get(), n.item.get())).collect()
+        } else {
+            let input = |n| Input {
+                track: TrackNum::new(n),
+                run: self.run,
+                first_item: ItemNum::ZERO,
+            };
+            let positions = self.receiver.begin_inputs(&[input(EVENTS), input(IQ)]);
+            assert!(positions.iter().all(|p| p.run == self.run), "a position of another run");
+            positions.iter().map(|p| (p.track.get(), p.next_item.get())).collect()
+        };
+        let known: Vec<(u32, u64)> = self.model.tracks.iter().map(|(track, held)| (*track, held.next)).collect();
+        assert_eq!(told, known, "where the receiver goes on, and what it gave");
+        if !self.output {
+            self.model.start(EVENTS, 0);
+            self.model.start(IQ, 0);
+        }
+        let next = [EVENTS, IQ].map(|track| self.model.tracks.get(&track).map_or(0, |held| held.next));
+        self.honest = honest(next).into_iter();
+    }
+
+    /// Has the receiver take `frame`. None when it is refused.
+    fn send(&mut self, frame: FrameOwned) -> Option<()> {
+        self.last = Some(frame.clone());
+        match self.receiver.take(frame) {
+            Ok(news) => {
+                self.seen.taken += 1;
+                self.seen.items += news.map_or(0, |news| self.model.take(&news));
+                Some(())
+            }
+            Err(fault) => {
+                self.seen.refused = Some(said(&fault));
+                None
+            }
+        }
+    }
+}
+
+/// `field` of `frame` changed to `value`. A field the frame does not have stays.
+fn change(frame: &mut FrameOwned, field: u8, value: u64) {
+    if field == 0 {
+        let Some(number) = TrackNum::try_new(low(value)) else { return };
+        match frame {
+            FrameOwned::Block(BlockPartOwned { track, .. })
+            | FrameOwned::Gap(Gap { track, .. })
+            | FrameOwned::Mark(Mark { track, .. })
+            | FrameOwned::Late(Late { track, .. })
+            | FrameOwned::End(EndOwned { track, .. }) => *track = number,
+            _ => {}
+        }
+        return;
+    }
+    if field == 1 {
+        match frame {
+            FrameOwned::Block(BlockPartOwned { first_item: item, .. })
+            | FrameOwned::Gap(Gap { first_item: item, .. })
+            | FrameOwned::End(EndOwned { items: item, .. }) => *item = ItemNum::new(value),
+            FrameOwned::Mark(mark) => mark.until = Tick(value.cast_signed()),
+            FrameOwned::Late(late) => late.items = value,
+            _ => {}
+        }
+        return;
+    }
+    let (FrameOwned::Define(DefinePartOwned { at, len, bytes }) | FrameOwned::Block(BlockPartOwned { at, len, bytes, .. })) = frame else {
+        return;
+    };
+    match field {
+        2 => *at = Fixed::new(low(value)),
+        3 => *len = Fixed::new(low(value)),
+        4 => bytes.truncate(place(low(value))),
+        5 => {
+            if let Some(byte) = bytes.get_mut(place(low(value))) {
+                *byte ^= 0x41;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A frame of `kind` with the numbers `a` and `b`, whatever they say.
+fn made_up(kind: u8, track: u32, a: u64, b: u64) -> FrameOwned {
+    let track = TrackNum::new(track);
+    let zeros = |len: u64| vec![0; place(low(len)).min(MADE_LEN_MAX)];
+    match kind {
+        0 => FrameOwned::Gap(Gap {
+            track,
+            first_item: ItemNum::new(a),
+            items: b,
+            cause: GapCause::Damaged,
+        }),
+        1 => FrameOwned::Mark(Mark { track, until: Tick(a.cast_signed()) }),
+        2 => FrameOwned::Late(Late { track, items: a }),
+        3 => {
+            let how = match b {
+                0 => HowOwned::Finished,
+                1 => HowOwned::Cancelled,
+                len => HowOwned::Failed("x".repeat(place(low(len)).min(MADE_LEN_MAX))),
+            };
+            FrameOwned::End(EndOwned { track, items: ItemNum::new(a), how })
+        }
+        4 => FrameOwned::Finish,
+        5 => FrameOwned::Define(DefinePartOwned { at: Fixed::new(0), len: Fixed::new(low(a)), bytes: zeros(b) }),
+        _ => FrameOwned::Block(BlockPartOwned {
+            track,
+            first_item: ItemNum::new(a),
+            at: Fixed::new(0),
+            len: Fixed::new(low(b)),
+            bytes: zeros(b >> 32),
+        }),
+    }
+}
+
+/// Where the tracks stand, by what the receiver gave.
+#[derive(Debug, Default)]
+struct Model {
+    tracks: BTreeMap<u32, Held>,
+}
+
+/// What came of a track.
+#[derive(Debug, Default)]
+struct Held {
+    next: u64,
+    last_tick: Option<i64>,
+    mark: Option<i64>,
+    late: u64,
+}
+
+impl Model {
+    /// Track `track` starts at `next`, unless it is there.
+    fn start(&mut self, track: u32, next: u64) {
+        self.tracks.entry(track).or_insert(Held { next, ..Held::default() });
+    }
+
+    fn held(&mut self, track: TrackNum) -> &mut Held {
+        self.tracks.get_mut(&track.get()).expect("news of a track that is attached or defined")
+    }
+
+    /// Takes `news`, which must follow on what came before. How many items it has.
+    fn take(&mut self, news: &News) -> u64 {
+        match news {
+            News::Define(definition) => {
+                if let DescribeOwned::Track(def) = &**definition {
+                    self.start(def.number.get(), 0);
+                }
+                0
+            }
+            News::Events(batch) => {
+                assert_events(batch);
+                let ticks = (batch.items.starts.first().copied(), batch.items.starts.last().copied());
+                self.held(batch.track).follow(batch.first_item, batch.items.len(), ticks)
+            }
+            News::Samples(batch) => {
+                let count = samples(batch);
+                self.held(batch.track).follow(batch.first_item, count, (Some(batch.first_tick), None))
+            }
+            News::Gap(gap) => {
+                let held = self.held(gap.track);
+                assert_eq!(gap.first_item.get(), held.next, "the first item of a gap");
+                assert_ne!(gap.items, 0, "a gap of nothing");
+                held.next = held.next.checked_add(gap.items).expect("a gap ends at an item number");
+                0
+            }
+            News::Mark(mark) => {
+                let held = self.held(mark.track);
+                assert!(held.mark.is_none_or(|m| m < mark.until.0), "a mark that says nothing new");
+                held.mark = Some(mark.until.0);
+                0
+            }
+            News::Late(late) => {
+                let held = self.held(late.track);
+                assert!(held.late < late.items, "a late count that says nothing new");
+                held.late = late.items;
+                0
+            }
+            News::End(end) => {
+                assert_eq!(end.items.get(), self.held(end.track).next, "the items of a track that ended");
+                0
+            }
+        }
+    }
+}
+
+impl Held {
+    /// `count` items come, the first numbered `first`, with their first tick and, where it is known, the last one.
+    fn follow(&mut self, first: ItemNum, count: usize, ticks: (Option<i64>, Option<i64>)) -> u64 {
+        assert_eq!(first.get(), self.next, "the first item of a batch");
+        let count = u64::try_from(count).expect("a count of items in memory");
+        assert_ne!(count, 0, "a batch of nothing");
+        let first_tick = ticks.0.expect("the first of some items");
+        assert!(self.last_tick.is_none_or(|t| t <= first_tick), "times go back");
+        assert!(self.mark.is_none_or(|t| t <= first_tick), "an item before the mark");
+        self.next = self.next.checked_add(count).expect("item numbers that end");
+        self.last_tick = Some(ticks.1.unwrap_or(first_tick));
+        count
+    }
+}
+
+/// The columns of `batch` agree with each other.
+fn assert_events(batch: &EventBatch) {
+    let items = &batch.items;
+    let count = items.len();
+    assert_eq!(items.ends.len(), count, "an end for each item");
+    assert_eq!(items.flags.len(), count, "flags for each item");
+    assert_eq!(items.lengths.len(), count, "a length for each item");
+    assert!(items.relations.iter().all(|r| r.len() == count), "a relation value for each item");
+    assert!(items.starts.is_sorted(), "starts in order");
+    assert!(items.starts.iter().zip(&items.ends).all(|(s, e)| s <= e), "ends after their starts");
+    let bytes: u64 = items.lengths.iter().map(|len| u64::from(*len)).sum();
+    assert_eq!(Ok(items.payload.len()), usize::try_from(bytes), "the bytes of the payloads");
+}
+
+/// The samples of `batch`, which are whole.
+fn samples(batch: &SampleBatch) -> usize {
+    let lanes = batch
+        .shape
+        .lanes()
+        .and_then(|n| usize::try_from(n).ok())
+        .expect("the channels of a track that is taken");
+    assert!(batch.values.len().is_multiple_of(lanes), "whole samples");
+    batch.values.len() / lanes
+}
+
+/// What came of an input as a block.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Blocks {
+    /// The edits done.
+    pub edits: usize,
+    /// There is a block: ww_tape writes what the edits left, or the input is the block.
+    pub written: bool,
+    /// The items that came.
+    pub items: u64,
+    /// Why the block was refused, with every cause.
+    pub refused: Option<String>,
+}
+
+/// Takes `input` as a block of a feed whose definitions are honest. A block that is taken goes into blocks again and comes out as
+/// the same items.
+///
+/// # Panics
+///
+/// The items contradict each other or their track, change on the way through another feed, or an error has no text: what the
+/// fuzz target looks for.
+pub fn blocks(input: &[u8]) -> Blocks {
+    let mut input = Bytes(input);
+    let flags = input.byte().unwrap_or(0);
+    let track = match (flags >> 1) & 3 {
+        1 => IQ,
+        2 => INSTANTS,
+        _ => EVENTS,
+    };
+    let mut seen = Blocks::default();
+    let (first, block) = if flags & 1 != 0 {
+        (0, Some(input.0.to_vec()))
+    } else {
+        let mut chunk = Chunk::honest(track, flags & 8 != 0);
+        while let Some(edit) = Edit::read(&mut input) {
+            chunk.edit(edit);
+            seen.edits += 1;
+        }
+        (chunk.starts_at, chunk.write())
+    };
+    let Some(block) = block else { return seen };
+    seen.written = true;
+    match through(track, first, [block.as_slice()]) {
+        Ok(news) => {
+            seen.items = items_of(&news);
+            assert_cut_again(track, first, &news);
+        }
+        Err(refused) => seen.refused = Some(refused),
+    }
+    seen
+}
+
+/// What a receiver of [SMALL] gives of `blocks` of `track`, whose first item is `first`, or why it refuses one.
+fn through<'b>(track: u32, first: u64, blocks: impl IntoIterator<Item = &'b [u8]>) -> Result<Vec<News>, String> {
+    let mut receiver = Receiver::new(SMALL);
+    let run = RunId { record: [1; 16], nonce: 0 };
+    let positions = receiver.begin_inputs(&[Input {
+        track: TrackNum::new(track),
+        run,
+        first_item: ItemNum::new(first),
+    }]);
+    assert!(positions.is_empty(), "it holds nothing yet");
+    let mut model = Model::default();
+    model.start(track, first);
+    for definition in definitions(&[track]) {
+        for frame in define(&record(&definition)) {
+            receiver.take(frame).expect("an honest definition");
+        }
+    }
+    let mut all = Vec::new();
+    for block in blocks {
+        let next = model.held(TrackNum::new(track)).next;
+        for frame in block_parts(track, next, block, place(SMALL.frame.get())) {
+            if let Some(news) = receiver.take(frame).map_err(|fault| said(&fault))? {
+                model.take(&news);
+                all.push(news);
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// The items of `news`.
+fn items_of(news: &[News]) -> u64 {
+    let count = |news: &News| match news {
+        News::Events(batch) => batch.items.len(),
+        News::Samples(batch) => samples(batch),
+        _ => 0,
+    };
+    news.iter().map(|news| u64::try_from(count(news)).expect("a count of items in memory")).sum()
+}
+
+/// `news`, one batch of `track`, is the same after it went into blocks and through another feed.
+fn assert_cut_again(track: u32, first: u64, news: &[News]) {
+    let form = form(track);
+    let mut cutter = Cutter::new(CutLimits::of(&SMALL));
+    let cut = match news {
+        [News::Events(batch)] => {
+            if track == INSTANTS {
+                assert_eq!(batch.items.ends, batch.items.starts, "the ends of instants");
+                assert!(batch.items.flags.iter().all(|f| *f == 0), "flags in a track without flags");
+            }
+            cutter.events(&form, batch.first_item, &batch.items)
+        }
+        [News::Samples(batch)] => cutter.values(&form, (batch.first_item, batch.grid), &batch.values, 0),
+        // a block of which parts are missing
+        [] => return,
+        other => panic!("one block gave {other:?}"),
+    };
+    let cut = match cut {
+        Ok(cut) => cut,
+        // another encoder may pack one large item tighter
+        Err(CutError::TooLarge { .. }) => return,
+        Err(error) => panic!("items that were taken do not go into blocks: {}", said(&error)),
+    };
+    let again = through(track, first, cut.iter().map(|block| &*block.bytes)).expect("blocks that were just cut");
+    if again.len() == 1 {
+        assert_eq!(again, news, "the items after another feed");
+    }
+    assert_eq!(items_of(&again), items_of(news), "the count of the items after another feed");
+}
+
+/// A change of a [Chunk].
+#[derive(Debug, Clone, Copy)]
+struct Edit {
+    what: u8,
+    column: u8,
+    at: u16,
+    value: u64,
+}
+
+impl Edit {
+    fn read(input: &mut Bytes<'_>) -> Option<Self> {
+        Some(Self {
+            what: input.byte()?,
+            column: input.byte()?,
+            at: input.short()?,
+            value: input.long()?,
+        })
+    }
+}
+
+/// A chunk to be written as a block, true or not.
+#[derive(Debug, Clone)]
+pub struct Chunk {
+    /// Its head.
+    pub head: ChunkHead,
+    /// Its columns. The length in a spec is ignored: the bytes are as long as they are.
+    pub columns: Vec<(ColumnSpec, Vec<u8>)>,
+    /// The item at which the feed starts.
+    pub starts_at: u64,
+}
+
+impl Chunk {
+    /// The honest items of `track`. With `ends_and_flags` an events chunk has those, whatever the track says.
+    pub fn honest(track: u32, ends_and_flags: bool) -> Self {
+        if track == IQ {
+            return Self::iq();
+        }
+        Self::events(track, &honest_events(0..ITEMS), ends_and_flags || track == EVENTS)
+    }
+
+    /// `items` as a chunk of `track` whose payloads are packed.
+    pub fn events(track: u32, items: &EventItems, ends_and_flags: bool) -> Self {
+        let form = form(track);
+        let ends = ends_and_flags.then_some(items.ends.as_slice());
+        let flags = ends_and_flags.then_some(items.flags.as_slice());
+        let times = EncodedTimes::encode(&items.starts, ends, flags).expect("items in order");
+        let payloads = EncodedPayloads::encode_with(PayloadCodec::Named(Codec::LZ4), items.payloads()).expect("payloads that pack");
+        let columns = times.columns().chain(payloads.columns()).map(|(spec, bytes)| (spec, bytes.to_vec())).collect();
+        Self {
+            head: times.head.chunk_head(form.id, form.number, ItemNum::ZERO),
+            columns,
+            starts_at: 0,
+        }
+    }
+
+    fn iq() -> Self {
+        let form = form(IQ);
+        let values = honest_samples(0..ITEMS);
+        let shape = SampleShape::new(ElementDesc::of_scalar(Scalar::I16, 1), 2);
+        let most = max_encoded_len(Codec::RAW, shape, values.len() / 2).expect("samples that have a raw form");
+        let mut bytes = vec![0; most];
+        let len = encode(Codec::RAW, shape, &values, &mut bytes).expect("samples that have a raw form");
+        bytes.truncate(len);
+        let grid = SeriesGrid::start(0, 0, Magnitude::ONE);
+        let last_tick = (ITEMS - 1).saturating_mul(PERIOD).cast_signed();
+        let head = ChunkHead {
+            kind: BlockKind::Series,
+            track_id: form.id,
+            track_number: form.number,
+            first_item: ItemNum::ZERO,
+            count: low(ITEMS),
+            first_tick: 0,
+            last_tick,
+            latest_end: last_tick,
+            time_mode: 0,
+            end_mode: EndMode::Absent,
+            grid: Some(grid),
+            tile: TileCoords::NONE,
+            level: 0,
+        };
+        let spec = ColumnSpec {
+            kind: ColumnKind::Samples,
+            codec: Codec::RAW,
+            param: 0,
+            len: bytes.len(),
+        };
+        Self { head, columns: vec![(spec, bytes)], starts_at: 0 }
+    }
+
+    /// Does `edit`. By number, first those of the head: 0 count, 1 first item (the feed starts there too when the column is not
+    /// 0), 2 first tick, 3 last tick, 4 latest end, 5 track number, 6 time mode, 7 end mode, 8 and 9 item and tick of the grid,
+    /// 10 level. Then those of a column: 11 codec, 12 kind, 13 param, 14 length, 15 four bytes at the place, 16 one byte there,
+    /// 17 left out, 18 there twice.
+    fn edit(&mut self, edit: Edit) {
+        let Edit { what, column, at, value } = edit;
+        let [byte, ..] = value.to_le_bytes();
+        let head = &mut self.head;
+        match what {
+            0 => head.count = low(value),
+            1 => {
+                head.first_item = ItemNum::new(value);
+                if column != 0 {
+                    self.starts_at = value;
+                }
+            }
+            2 => head.first_tick = value.cast_signed(),
+            3 => head.last_tick = value.cast_signed(),
+            4 => head.latest_end = value.cast_signed(),
+            5 => head.track_number = TrackNum::try_new(low(value)).unwrap_or(head.track_number),
+            6 => head.time_mode = byte,
+            7 => head.end_mode = EndMode::from_u8(byte).unwrap_or(head.end_mode),
+            8 | 9 => {
+                if let Some(grid) = &mut head.grid {
+                    if what == 8 {
+                        grid.grid_index = value;
+                    } else {
+                        grid.grid_tick = value.cast_signed();
+                    }
+                }
+            }
+            10 => head.level = byte,
+            _ => self.edit_column(edit, usize::from(at)),
+        }
+    }
+
+    fn edit_column(&mut self, edit: Edit, at: usize) {
+        let Some(index) = usize::from(edit.column).checked_rem(self.columns.len()) else {
+            return;
+        };
+        let Some((spec, bytes)) = self.columns.get_mut(index) else { return };
+        let value = edit.value.to_le_bytes();
+        let [byte, second, ..] = value;
+        match edit.what {
+            11 => spec.codec = Codec(byte),
+            12 => spec.kind = ColumnKind::from_u8(byte),
+            13 => spec.param = u16::from_le_bytes([byte, second]),
+            14 => bytes.resize(place(low(edit.value)).min(COLUMN_LEN_MAX), 0),
+            15 | 16 => {
+                let len = if edit.what == 15 { 4 } else { 1 };
+                for (to, from) in bytes.iter_mut().skip(at).zip(value.iter().take(len)) {
+                    *to = *from;
+                }
+            }
+            17 => drop(self.columns.remove(index)),
+            18 => {
+                let twice = (*spec, bytes.clone());
+                self.columns.push(twice);
+            }
+            _ => {}
+        }
+    }
+
+    /// The block, its checksums right. None when ww_tape does not write such a chunk.
+    pub fn write(&self) -> Option<Vec<u8>> {
+        let columns: Vec<(ColumnSpec, &[u8])> = self
+            .columns
+            .iter()
+            .map(|(spec, bytes)| (ColumnSpec { len: bytes.len(), ..*spec }, bytes.as_slice()))
+            .collect();
+        let specs: Vec<ColumnSpec> = columns.iter().map(|(spec, _)| *spec).collect();
+        let len = chunk_len(&self.head, &specs, 0);
+        if len > BLOCK_LEN_MAX {
+            return None;
+        }
+        let mut block = vec![0; len];
+        match write_chunk(&mut block, BlockId::new(SessionTag::writable(1), 0), &self.head, &columns, 0) {
+            Ok(len) => {
+                block.truncate(len);
+                Some(block)
+            }
+            Err(error) => {
+                said(&error);
+                None
+            }
+        }
+    }
+}
+
+/// The frames of an honest feed of [EVENTS] and [IQ], which go on at the items `next`: the definitions (6 frames from the start),
+/// a block of each track (4), a mark and a late count (2), another block of each (4), the ends (2), `Finish`. Each definition and
+/// block comes in two parts.
+pub fn honest(next: [u64; 2]) -> Vec<FrameOwned> {
+    let mut frames: Vec<FrameOwned> = definitions(&[EVENTS, IQ]).iter().flat_map(|d| define(&record(d))).collect();
+    let mut cutter = Cutter::new(CutLimits::of(&SMALL));
+    for block in [0..BLOCK_ITEMS, BLOCK_ITEMS..ITEMS] {
+        for (track, next) in [EVENTS, IQ].into_iter().zip(next) {
+            let from = block.start.max(next);
+            if from >= block.end {
+                continue;
+            }
+            let (form, at) = (form(track), ItemNum::new(from));
+            let cut = if track == IQ {
+                cutter.samples(&form, (at, SeriesGrid::start(0, 0, Magnitude::ONE)), &honest_samples(from..block.end))
+            } else {
+                cutter.events(&form, at, &honest_events(from..block.end))
+            };
+            for block in cut.expect("honest items go into blocks") {
+                frames.extend(block_parts(track, block.first_item.get(), &block.bytes, block.bytes.len().div_ceil(2)));
+            }
+        }
+        if block.start == 0 {
+            let track = TrackNum::new(EVENTS);
+            frames.push(FrameOwned::Mark(Mark { track, until: Tick(BLOCK_ITEMS.cast_signed() * STEP) }));
+            frames.push(FrameOwned::Late(Late { track, items: 1 }));
+        }
+    }
+    for (track, next) in [EVENTS, IQ].into_iter().zip(next) {
+        frames.push(FrameOwned::End(EndOwned {
+            track: TrackNum::new(track),
+            items: ItemNum::new(next.max(ITEMS)),
+            how: HowOwned::Finished,
+        }));
+    }
+    frames.push(FrameOwned::Finish);
+    frames
+}
+
+/// The honest events numbered `range`.
+pub fn honest_events(range: Range<u64>) -> EventItems {
+    let mut items = EventItems::default();
+    for i in range {
+        let start = i.cast_signed() * STEP;
+        let payload = low(i).to_le_bytes().repeat(place(low(i % 7)));
+        items.starts.push(start);
+        items.ends.push(start + (i % 5).cast_signed());
+        items.flags.push(low(i % 3));
+        items.lengths.push(u32::try_from(payload.len()).expect("a short payload"));
+        items.payload.extend(payload);
+    }
+    items
+}
+
+/// The honest samples numbered `range`, two numbers each.
+pub fn honest_samples(range: Range<u64>) -> Vec<i16> {
+    range.flat_map(|i| i16::try_from(i).map(|v| [v, -v]).expect("an honest sample")).collect()
+}
+
+/// The clock and the honest definitions of `tracks`.
+pub fn definitions(tracks: &[u32]) -> Vec<DescribeOwned> {
+    let host = clock(1, ClockOrigin::Boot);
+    std::iter::once(host)
+        .chain(tracks.iter().map(|track| DescribeOwned::Track(track_def(*track))))
+        .collect()
+}
+
+/// Clock `number` of 1 GHz.
+pub fn clock(number: u32, origin: ClockOrigin) -> DescribeOwned {
+    DescribeOwned::Clock(ClockDefOwned {
+        number: ClockNum::new(number),
+        key: ClockKey::new(number.into()),
+        rate: Rate::new(Magnitude::pow10(9)),
+        resolution: MagnitudeOf::new(Magnitude::pow10(-9)),
+        origin,
+        label: String::new(),
+    })
+}
+
+/// The definition of `track`: [IQ], [EVENTS], and instants without flags for any other.
+pub fn track_def(track: u32) -> TrackDefOwned {
+    let (scalar, kind) = match track {
+        IQ => {
+            let grid = GridDefOwned {
+                channels: UNib32(2),
+                period: Ratio64::new(PERIOD, 1).expect("a period"),
+                scale: Magnitude::ONE,
+                summaries: None,
+                media: None,
+                axes: vec![],
+            };
+            (Scalar::I16, TrackKindOwned::Series(grid))
+        }
+        EVENTS => (Scalar::U8, TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true })),
+        _ => (Scalar::U8, TrackKindOwned::Events(EventsDef { ends: Ends::Instants, flags: false })),
+    };
+    let name = format!("track-{track}");
+    TrackDefOwned {
+        number: TrackNum::new(track),
+        key: track_key(0xfeed, &[Segment::Name(&name)]),
+        clock: ClockNum::new(1),
+        dimensions: vec![],
+        items: ItemsOwned::Numbers { element: ElementDesc::of_scalar(scalar, 1), unit: None },
+        label: name,
+        repeat: TrackRepeat::Stream,
+        kind,
+        owner: [0; 32],
+        relations: vec![],
+        defined_twice: false,
+    }
+}
+
+/// The form of the blocks of `track`.
+pub fn form(track: u32) -> TrackForm {
+    TrackForm::read(&record(&DescribeOwned::Track(track_def(track)))).expect("a track that a feed carries")
+}
+
+/// `definition` as a tape holds it.
+pub fn record(definition: &DescribeOwned) -> Vec<u8> {
+    definition.to_ww_bytes_owned().expect("a definition has a wire form")
+}
+
+/// The definition `record` in two parts.
+pub fn define(record: &[u8]) -> Vec<FrameOwned> {
+    let len = Fixed::new(u32::try_from(record.len()).expect("a short definition"));
+    let part = |(at, bytes)| FrameOwned::Define(DefinePartOwned { at, len, bytes });
+    parts(record, record.len().div_ceil(2)).into_iter().map(part).collect()
+}
+
+/// `block` of `track` in parts of `most` bytes, whatever is in it.
+pub fn block_parts(track: u32, first_item: u64, block: &[u8], most: usize) -> Vec<FrameOwned> {
+    let len = Fixed::new(u32::try_from(block.len()).expect("a block of 32 bits"));
+    let (track, first_item) = (TrackNum::new(track), ItemNum::new(first_item));
+    let part = |(at, bytes)| FrameOwned::Block(BlockPartOwned { track, first_item, at, len, bytes });
+    parts(block, most).into_iter().map(part).collect()
+}
+
+/// `bytes` in parts of `most`, each with its place. No bytes are one part of none.
+fn parts(bytes: &[u8], most: usize) -> Vec<(exact_units::Bytes<u32>, Vec<u8>)> {
+    if bytes.is_empty() {
+        return vec![(Fixed::new(0), vec![])];
+    }
+    let mut at = 0_u32;
+    let mut all = Vec::new();
+    for part in bytes.chunks(most.max(1)) {
+        all.push((Fixed::new(at), part.to_vec()));
+        at = u32::try_from(part.len())
+            .ok()
+            .and_then(|len| at.checked_add(len))
+            .expect("bytes of a frame, 32 bits");
+    }
+    all
+}
+
+/// `error` with every cause.
+///
+/// # Panics
+///
+/// One of them has no text.
+pub fn said(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    assert!(!text.is_empty(), "{error:?} says nothing");
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        let more = error.to_string();
+        assert!(!more.is_empty(), "{error:?} says nothing");
+        text.push_str(": ");
+        text.push_str(&more);
+        cause = error.source();
+    }
+    text
+}
+
+/// What `module_feed_hostile` does wrong in an attach. The caller asks for it with the run of the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedLie {
+    /// It sends the frames of the lie with this place in [FRAME_LIES].
+    Frames(u64),
+    /// Its output stops after one honest frame and does not end.
+    Stops,
+    /// Its output ends after the definitions.
+    Closes,
+    /// It says it took a frame that was never sent.
+    CountAbove,
+    /// It says it took two frames, once they came, then one.
+    CountBack,
+    /// Between honest counts it sends counts of other attaches. Its frames are the honest ones from the first item, wherever
+    /// the caller goes on.
+    OtherCounts,
+    /// Its first count is of another attach.
+    OtherStart,
+    /// Its answer names a track twice.
+    TrackTwice,
+    /// Its answer names more tracks than there may be.
+    TracksTooMany,
+    /// It refuses with [MISLEADING] and a text far too long.
+    Misleading,
+}
+
+/// Turns the text after it around where it is shown.
+pub const MISLEADING: char = '\u{202e}';
+/// The value that has `ping` of `module_feed_hostile` write large frames of the output until the host closes the link. It
+/// goes on after the frame of [FeedLie::Stops].
+pub const FLOOD: u32 = 0xf100_d000;
+/// The same with the smallest frames.
+pub const FLOOD_SMALL: u32 = 0xf100_d001;
+
+impl FeedLie {
+    /// The lies that are not in frames.
+    const OTHERS: [Self; 9] = [
+        Self::Stops,
+        Self::Closes,
+        Self::CountAbove,
+        Self::CountBack,
+        Self::OtherCounts,
+        Self::OtherStart,
+        Self::TrackTwice,
+        Self::TracksTooMany,
+        Self::Misleading,
+    ];
+
+    /// The run of the output that asks for it.
+    pub fn output(self) -> RunId {
+        if let Self::Frames(nonce) = self {
+            return RunId { record: [0; 16], nonce };
+        }
+        let place = Self::OTHERS.iter().position(|lie| *lie == self).expect("each lie is in the list");
+        RunId {
+            record: [1; 16],
+            nonce: u64::try_from(place).expect("a short list"),
+        }
+    }
+
+    /// What `output` asks for.
+    pub fn of(output: RunId) -> Option<Self> {
+        if output.record == [0; 16] {
+            return Some(Self::Frames(output.nonce));
+        }
+        Self::OTHERS.get(usize::try_from(output.nonce).ok()?).copied()
+    }
+}
+
+/// A lie in the frames of a feed whose limits are [SMALL].
+#[derive(Debug, Clone, Copy)]
+pub struct FrameLie {
+    /// What is wrong.
+    pub name: &'static str,
+    /// What the refusal says, or a part of it.
+    pub refusal: &'static str,
+    /// The frames of the whole feed. The last one is refused, or one before it.
+    pub frames: fn() -> Vec<FrameOwned>,
+}
+
+/// A lie in every field of a frame, and in the order of the frames.
+pub const FRAME_LIES: &[FrameLie] = &[
+    FrameLie {
+        name: "a definition that does not begin at its first byte",
+        refusal: "byte 1 came, byte 0 was next",
+        frames: || changed_definition(0, |part| part.at = Fixed::new(1)),
+    },
+    FrameLie {
+        name: "the length of a definition",
+        refusal: "definition: 4294967295, at most 4096",
+        frames: || changed_definition(0, |part| part.len = Fixed::new(u32::MAX)),
+    },
+    FrameLie {
+        name: "a clock that is linked to itself",
+        refusal: "a bad definition",
+        frames: || {
+            let own = ClockNum::new(2);
+            let link = ClockMapOwned { from: own, to: own, segments: vec![MapSegment::offset(0, 5)] };
+            after(DEFINED, define_all(&[clock(2, ClockOrigin::Epoch), DescribeOwned::Map(link)]))
+        },
+    },
+    FrameLie {
+        name: "another definition of a track",
+        refusal: "defined again, and otherwise",
+        frames: || {
+            let mut other = track_def(INSTANTS);
+            other.number = TrackNum::new(EVENTS);
+            after(DEFINED, define_all(&[DescribeOwned::Track(other)]))
+        },
+    },
+    FrameLie {
+        name: "more tracks than allowed",
+        refusal: "tracks: more than 4 held",
+        frames: || define_all(&definitions(&[1, 2, 3, 4, 5])),
+    },
+    FrameLie {
+        name: "a block of a track that nobody defined",
+        refusal: "track 9 item 0: the track is not attached or not defined",
+        frames: || changed_block(DEFINED, |part| part.track = TrackNum::new(9)),
+    },
+    FrameLie {
+        name: "a block past the next item",
+        refusal: "item 33 came, item 32 was next",
+        frames: || changed_block(SECOND_BLOCK, |part| part.first_item = ItemNum::new(BLOCK_ITEMS + 1)),
+    },
+    FrameLie {
+        name: "a block with the last item number",
+        refusal: "item 18446744073709551615 came, item 0 was next",
+        frames: || changed_block(DEFINED, |part| part.first_item = ItemNum::new(u64::MAX)),
+    },
+    FrameLie {
+        name: "a part of a block again",
+        refusal: "byte 0 came",
+        frames: || after(DEFINED + 1, first_block().into_iter().take(1)),
+    },
+    FrameLie {
+        name: "a part of a block over the one before",
+        refusal: "was next",
+        frames: || changed_block(DEFINED + 1, |part| part.at = Fixed::new(part.at.get() - 1)),
+    },
+    FrameLie {
+        name: "a part of a block past its length",
+        refusal: "block: bytes past its length",
+        frames: || changed_block(DEFINED + 1, |part| part.at = Fixed::new(u32::MAX)),
+    },
+    FrameLie {
+        name: "the length of a block",
+        refusal: "block: 4294967295, at most 65536",
+        frames: || changed_block(DEFINED, |part| part.len = Fixed::new(u32::MAX)),
+    },
+    FrameLie {
+        name: "another length of a block that has begun",
+        refusal: "it contradicts the length its first part said",
+        frames: || changed_block(DEFINED + 1, |part| part.len = Fixed::new(part.len.get() + 1)),
+    },
+    FrameLie {
+        name: "a part of nothing",
+        refusal: "frame: empty",
+        frames: || changed_block(DEFINED, |part| part.bytes.clear()),
+    },
+    FrameLie {
+        name: "the bytes of a block",
+        refusal: "track 1 item 0: a bad block",
+        frames: || changed_block(DEFINED + 1, |part| part.bytes.iter_mut().for_each(|byte| *byte ^= 0x55)),
+    },
+    FrameLie {
+        name: "a block that unpacks to far more than it may",
+        refusal: "at most 262144",
+        frames: || {
+            let mut items = honest_events(0..1);
+            items.payload = vec![0; 1 << 20];
+            items.lengths = vec![1 << 20];
+            after(DEFINED, chunk_parts(EVENTS, &Chunk::events(EVENTS, &items, true)))
+        },
+    },
+    FrameLie {
+        name: "samples that go on past the last tick",
+        refusal: "track 2 item 0: ",
+        frames: || {
+            let mut chunk = Chunk::honest(IQ, false);
+            chunk.head.grid.as_mut().expect("samples have a grid").grid_tick = i64::MAX;
+            chunk.head.first_tick = i64::MAX;
+            chunk.head.last_tick = i64::MAX;
+            chunk.head.latest_end = i64::MAX;
+            after(DEFINED, chunk_parts(IQ, &chunk))
+        },
+    },
+    FrameLie {
+        name: "blocks that never end on every track",
+        refusal: "block: more than 98304 held",
+        frames: endless_blocks,
+    },
+    FrameLie {
+        name: "a gap past the last item number",
+        refusal: "track 1: item numbers past the last one",
+        frames: || after(DEFINED, [lie_gap(0, u64::MAX), lie_gap(u64::MAX, 1)]),
+    },
+    FrameLie {
+        name: "a gap of nothing",
+        refusal: "gap: empty",
+        frames: || after(DEFINED, [lie_gap(0, 0)]),
+    },
+    FrameLie {
+        name: "a mark that goes back",
+        refusal: "times go back",
+        frames: || after(SECOND_BLOCK, [lie_mark(BLOCK_ITEMS.cast_signed() * STEP - 1)]),
+    },
+    FrameLie {
+        name: "items before a mark at the last tick",
+        refusal: "times go back",
+        frames: || after(DEFINED, std::iter::once(lie_mark(i64::MAX)).chain(first_block())),
+    },
+    FrameLie {
+        name: "a late count that goes back",
+        refusal: "late count 0 came, late count 1 was next",
+        frames: || after(SECOND_BLOCK, [lie_late(0)]),
+    },
+    FrameLie {
+        name: "an end with a wrong count",
+        refusal: "item 63 came, item 64 was next",
+        frames: || after(ENDS, [lie_end(ITEMS - 1, HowOwned::Finished)]),
+    },
+    FrameLie {
+        name: "an end with a reason far too long",
+        refusal: "reason: 5000, at most 300",
+        frames: || after(ENDS, [lie_end(ITEMS, HowOwned::Failed("x".repeat(5000)))]),
+    },
+    FrameLie {
+        name: "a frame of a track that ended",
+        refusal: "it comes after the end",
+        frames: || after(ENDS, [lie_end(ITEMS, HowOwned::Finished), lie_late(2)]),
+    },
+    FrameLie {
+        name: "the end of the feed before the ends of its tracks",
+        refusal: "it contradicts the end of every track",
+        frames: || after(ENDS, [FrameOwned::Finish]),
+    },
+    FrameLie {
+        name: "a frame after the end of the feed",
+        refusal: "it comes after the end",
+        frames: || honest([0, 0]).into_iter().chain([lie_mark(i64::MAX)]).collect(),
+    },
+];
+
+/// The honest frames that define: the first block comes after them.
+const DEFINED: usize = 6;
+/// The honest frames before the second block of [EVENTS]: a block of each track, the mark and the late count.
+const SECOND_BLOCK: usize = 12;
+/// The honest frames before the ends.
+const ENDS: usize = 16;
+/// The bytes of a part of a lie, within the limits.
+const LIE_PART_LEN: usize = 4 << 10;
+
+/// The first `count` honest frames, then `lies`.
+fn after(count: usize, lies: impl IntoIterator<Item = FrameOwned>) -> Vec<FrameOwned> {
+    honest([0, 0]).into_iter().take(count).chain(lies).collect()
+}
+
+/// The honest frames up to the one at `place`, which `lie` changed.
+fn changed_definition(place: usize, lie: impl FnOnce(&mut DefinePartOwned)) -> Vec<FrameOwned> {
+    let mut frames = after(place + 1, []);
+    let Some(FrameOwned::Define(part)) = frames.last_mut() else {
+        panic!("frame {place} is no definition")
+    };
+    lie(part);
+    frames
+}
+
+/// The honest frames up to the one at `place`, which `lie` changed.
+fn changed_block(place: usize, lie: impl FnOnce(&mut BlockPartOwned)) -> Vec<FrameOwned> {
+    let mut frames = after(place + 1, []);
+    let Some(FrameOwned::Block(part)) = frames.last_mut() else {
+        panic!("frame {place} is no block")
+    };
+    lie(part);
+    frames
+}
+
+/// The two parts of the first block of [EVENTS].
+fn first_block() -> Vec<FrameOwned> {
+    honest([0, 0]).into_iter().skip(DEFINED).take(2).collect()
+}
+
+fn define_all(definitions: &[DescribeOwned]) -> Vec<FrameOwned> {
+    definitions.iter().flat_map(|definition| define(&record(definition))).collect()
+}
+
+/// The parts of `chunk` as the first block of `track`.
+fn chunk_parts(track: u32, chunk: &Chunk) -> Vec<FrameOwned> {
+    block_parts(track, 0, &chunk.write().expect("ww_tape writes the lie"), LIE_PART_LEN)
+}
+
+/// Blocks of as many tracks as allowed, a part of each in turn.
+fn endless_blocks() -> Vec<FrameOwned> {
+    let tracks = [1, 2, 3, 4];
+    let whole = vec![0; place(SMALL.block.get())];
+    let blocks = tracks.map(|track| block_parts(track, 0, &whole, LIE_PART_LEN));
+    let mut parts: Vec<(u32, FrameOwned)> = blocks.into_iter().flat_map(|parts| (0_u32..).zip(parts)).collect();
+    // stable: the tracks stay in order within a round
+    parts.sort_by_key(|(round, _)| *round);
+    let mut frames = define_all(&definitions(&tracks));
+    frames.extend(parts.into_iter().map(|(_, part)| part));
+    frames
+}
+
+fn lie_gap(first_item: u64, items: u64) -> FrameOwned {
+    let (track, first_item) = (TrackNum::new(EVENTS), ItemNum::new(first_item));
+    FrameOwned::Gap(Gap { track, first_item, items, cause: GapCause::Damaged })
+}
+
+fn lie_mark(until: i64) -> FrameOwned {
+    FrameOwned::Mark(Mark { track: TrackNum::new(EVENTS), until: Tick(until) })
+}
+
+fn lie_late(items: u64) -> FrameOwned {
+    FrameOwned::Late(Late { track: TrackNum::new(EVENTS), items })
+}
+
+fn lie_end(items: u64, how: HowOwned) -> FrameOwned {
+    FrameOwned::End(EndOwned { track: TrackNum::new(EVENTS), items: ItemNum::new(items), how })
+}
+
+/// The low 32 bits of `value`.
+fn low(value: u64) -> u32 {
+    let [a, b, c, d, ..] = value.to_le_bytes();
+    u32::from_le_bytes([a, b, c, d])
+}
+
+/// `n` as a place in memory.
+fn place(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// What is left of an input.
+struct Bytes<'i>(&'i [u8]);
+
+impl<'i> Bytes<'i> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (first, rest) = self.0.split_first_chunk()?;
+        self.0 = rest;
+        Some(*first)
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        self.take().map(|[byte]| byte)
+    }
+
+    fn short(&mut self) -> Option<u16> {
+        self.take().map(u16::from_le_bytes)
+    }
+
+    fn long(&mut self) -> Option<u64> {
+        self.take().map(u64::from_le_bytes)
+    }
+
+    /// The next `len` bytes, or as many as there are.
+    fn some(&mut self, len: usize) -> &'i [u8] {
+        let (some, rest) = self.0.split_at(self.0.len().min(len));
+        self.0 = rest;
+        some
+    }
+}
