@@ -610,7 +610,9 @@ fn silence_between_noise_leaves_the_floor_at_the_noise() {
         let (reader, grid) = spectrogram(&path, &clock, settings, (SHORT.0, samples), |r, grid| live = quietest(&r, grid));
         [live, quietest(&reader, grid)]
     };
-    let cuts: [(&str, fn(f64) -> bool); 3] = [
+    /// Whether a sample at a time in seconds is silent
+    type SilentAt = fn(f64) -> bool;
+    let cuts: [(&str, SilentAt); 3] = [
         ("a silent start", |t| t < 8.0),
         ("a silent half of each second", |t| t % 1.0 < 0.5),
         ("silence but for a second in five", |t| t % 5.0 > 1.0),
