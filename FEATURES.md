@@ -5084,7 +5084,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `GroupTexts`: the text of a group whose module is not installed survives byte for byte.
   - Where: `eventfull_module_host/src/{layers,model}.rs`.
   - Tested: `eventfull_module_trial/tests/it/layers.rs`.
-- ✅ **MOD-7 module-hostile**
+- 🚧 **MOD-7 module-hostile**
   - `module_hostile` hangs, crashes, floods, lies about lengths, changes its shape after the start, writes files, leaves a child
     running. The host ends each with a clear reason and no process left but what `stays_open` names.
   - Fuzz targets for the shape and for a module's answers; their corpora are replayed as tests.
