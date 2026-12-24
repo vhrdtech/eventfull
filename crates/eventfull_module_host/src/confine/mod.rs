@@ -13,6 +13,7 @@ mod limits;
 mod open;
 #[cfg(unix)]
 mod relay;
+mod room;
 #[cfg(target_os = "linux")]
 mod rules;
 
@@ -25,6 +26,7 @@ use exact_units::Bytes;
 use crate::ModuleFile;
 
 pub use open::OpenPart;
+pub use room::MemoryRoom;
 
 /// What a program may reach. A function of its own, so a program that is no module, such as a worker of the app, is
 /// confined the same way.
@@ -72,7 +74,7 @@ pub struct Relay {
 /// Limits this process as `confinement` says, for good, and gives what stays open.
 ///
 /// Call it before the first thread: on Linux the rules hold for the calling thread and what it starts from then on. The
-/// process also ends with the thread that started it.
+/// process also ends with the thread that started it. Memory can be limited later, once the threads run: [MemoryRoom].
 ///
 /// On Linux the program starts threads but no other program, reaches no socket of this PC's other programs, not even
 /// the desktop's, and can't watch folders for changes. A worker that needs one of these can't be confined this way.

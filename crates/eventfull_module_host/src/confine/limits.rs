@@ -62,7 +62,7 @@ fn set_limits(confinement: &Confinement) -> Result<(), ConfineError> {
 }
 
 /// Sets a limit for good: `max`, or the limit this process already has where that is lower.
-fn set(limit: &'static str, resource: Resource, max: u64) -> Result<(), ConfineError> {
+pub(super) fn set(limit: &'static str, resource: Resource, max: u64) -> Result<(), ConfineError> {
     let max = getrlimit(resource).maximum.map_or(max, |held| held.min(max));
     let limits = Rlimit { current: Some(max), maximum: Some(max) };
     setrlimit(resource, limits).map_err(|cause| ConfineError::Limit { limit, cause: io::Error::from(cause) })

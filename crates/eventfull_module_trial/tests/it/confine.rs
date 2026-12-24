@@ -348,6 +348,12 @@ mod linux {
     }
 
     #[tokio::test]
+    async fn a_confined_worker_limits_its_memory_after_its_threads_started() {
+        // no relay: it confines itself, so the filter and the rules on files are there when the limit is set
+        assert_eq!(free(&Place::of(PROBE), "room").await, "yes");
+    }
+
+    #[tokio::test]
     async fn nothing_the_app_has_open_reaches_it() {
         let place = Place::of(PROBE);
         let (_near, far) = UnixStream::pair().expect("two sockets");

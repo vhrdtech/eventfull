@@ -42,6 +42,8 @@ mod linux {
     use std::process::{Command, Stdio};
     use std::time::SystemTime;
 
+    use eventfull_module_host::{Confinement, MemoryRoom, confine_self};
+    use exact_units::Bytes;
     use rustix::fs::{AtFlags, CWD, MemfdFlags, Timespec, Timestamps, memfd_create, utimensat};
     use rustix::net::{
         AddressFamily, Protocol, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, ipproto, sendto, socket_with, socketpair,
@@ -86,6 +88,7 @@ mod linux {
             "session" => Ok(setsid().map(drop)?),
             "group" => Ok(setpgid(None, None)?),
             "threads" => threads(),
+            "room" => room(),
             "program" => program(),
             "memory-file" => Ok(memfd_create("probe", MemfdFlags::CLOEXEC).map(drop)?),
             _ => Err(io::Error::other(format!("an unknown order {name}"))),
@@ -128,6 +131,38 @@ mod linux {
             all.wait();
             Ok(())
         })
+    }
+
+    /// Confines itself, starts its threads and only then limits its memory, as a worker of an app does.
+    fn room() -> io::Result<()> {
+        const ROOM: usize = 32 << 20;
+        let room = MemoryRoom::new().map_err(io::Error::other)?;
+        let confinement = Confinement {
+            memory: None,
+            read: Vec::new(),
+            write: Vec::new(),
+            network: false,
+            devices: Vec::new(),
+        };
+        confine_self(&confinement).map_err(io::Error::other)?;
+        threads()?;
+        // more than the room is in use already, so a limit that does not count it leaves nothing
+        let _used = memory(2 * ROOM)?;
+        drop(memory(2 * ROOM)?);
+        room.limit(Bytes::new(ROOM as u64)).map_err(io::Error::other)?;
+        drop(memory(ROOM / 2)?);
+        threads()?;
+        match memory(2 * ROOM) {
+            Ok(_) => Err(io::Error::other("it got more than its room")),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// `len` bytes from the system, or its refusal.
+    fn memory(len: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(io::Error::other)?;
+        Ok(std::hint::black_box(bytes))
     }
 
     /// Starts this program again, which ends as it reads no order.
