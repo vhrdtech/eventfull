@@ -258,7 +258,7 @@ async fn a_relay_whose_app_has_ended_starts_nothing() {
 mod linux {
     use std::io::{BufRead, BufReader};
     use std::net::UdpSocket;
-    use std::os::unix::net::{UnixDatagram, UnixListener};
+    use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
     use std::os::unix::process::ExitStatusExt;
     use std::sync::mpsc;
 
@@ -345,6 +345,37 @@ mod linux {
         if place.closes(part) {
             assert_eq!(confined(place, order).await, REFUSED, "{order}");
         }
+    }
+
+    #[tokio::test]
+    async fn nothing_the_app_has_open_reaches_it() {
+        let place = Place::of(PROBE);
+        let (_near, far) = UnixStream::pair().expect("two sockets");
+        let file = std::fs::File::open(place.secret()).expect("the person's file");
+        // as a C library may leave them: open for a program it starts
+        let _socket = rustix::io::dup(&far).expect("the socket again");
+        let _file = rustix::io::dup(&file).expect("the file again");
+        let held = free(&place, "alone").await;
+        assert!(held.ends_with("is open"), "{held}");
+        assert_eq!(confined(&place, "alone").await, "yes");
+    }
+
+    #[tokio::test]
+    async fn a_module_ends_with_its_input_while_another_runs() {
+        let place = Place::new();
+        let mut child = place.command().spawn().expect("the relay starts");
+        let input = child.stdin.take().expect("its input");
+        let _output = child.stdout.take();
+        // the app's end of the input, open for the next program it starts
+        let again = rustix::io::dup(&input).expect("the input again");
+        let other = Place::new().start().await;
+        drop((again, input));
+        tokio::time::timeout(HANG_MAX, child.wait())
+            .await
+            .expect("the other does not hold its input")
+            .expect("its status");
+        // the other still runs, or it could hold nothing
+        assert!(other.act("allocate 1").await);
     }
 
     #[tokio::test]

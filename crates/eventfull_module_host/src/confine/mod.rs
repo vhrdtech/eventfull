@@ -7,6 +7,8 @@
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod calls;
 #[cfg(unix)]
+mod inherited;
+#[cfg(unix)]
 mod limits;
 mod open;
 #[cfg(unix)]
@@ -92,7 +94,7 @@ pub fn confine_self(confinement: &Confinement) -> Result<Confined, ConfineError>
 }
 
 /// The relay: reads what [start](crate::start) put after [Relay::command], confines this process and becomes the
-/// module, with an empty environment.
+/// module, with an empty environment and nothing open but its input, output and standard error.
 ///
 /// Comes back only with an error. The app calls it first of all, before it opens a file or starts a thread.
 ///
@@ -158,6 +160,8 @@ pub enum ConfineError {
     /// The filter that refuses system calls could not be set.
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     Calls(seccompiler::Error),
+    /// What the app has open could not be kept from the module, or the system does not tell.
+    Inherited(io::Error),
     /// The module's program could not be started.
     Exec {
         /// The program.
@@ -181,6 +185,7 @@ impl fmt::Display for ConfineError {
             Self::Path(_) => f.write_str("a folder the module may use can't be opened"),
             #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
             Self::Calls(_) => f.write_str("the filter of system calls can't be set"),
+            Self::Inherited(_) => f.write_str("what the app has open can't be kept from the module"),
             Self::Exec { program, .. } => write!(f, "{} can't be started", program.display()),
         }
     }
@@ -190,7 +195,7 @@ impl std::error::Error for ConfineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Unsupported | Self::Args { .. } | Self::MissingArg { .. } | Self::ParentEnded => None,
-            Self::Limit { cause, .. } | Self::Exec { cause, .. } => Some(cause),
+            Self::Limit { cause, .. } | Self::Inherited(cause) | Self::Exec { cause, .. } => Some(cause),
             #[cfg(target_os = "linux")]
             Self::Landlock(cause) => Some(cause),
             #[cfg(target_os = "linux")]

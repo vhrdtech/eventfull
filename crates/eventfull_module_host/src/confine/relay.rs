@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use exact_units::Bytes;
 use rustix::process::Pid;
 
-use super::{ConfineError, Confinement, limits};
+use super::{ConfineError, Confinement, inherited, limits};
 
 const PARENT: &str = "--parent";
 const MEMORY: &str = "--memory";
@@ -122,7 +122,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> ConfineError {
         Ok(order) => order,
         Err(error) => return error,
     };
-    if let Err(error) = limits::confine(&order.confinement, Some(order.parent)) {
+    if let Err(error) = inherited::close_on_exec().and_then(|()| limits::confine(&order.confinement, Some(order.parent))) {
         return error;
     }
     let cause = exec(order.program.as_os_str());

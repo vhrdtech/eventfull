@@ -37,6 +37,7 @@ mod linux {
     use std::fs::{File, Permissions};
     use std::io;
     use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
     use std::time::SystemTime;
@@ -69,6 +70,7 @@ mod linux {
             "netlink" => socket(AddressFamily::NETLINK, SocketType::RAW, None).map(drop),
             "lookup" => (argument, 80).to_socket_addrs()?.next().map(drop).ok_or(io::ErrorKind::NotFound.into()),
             "open" => File::open(argument).map(drop),
+            "alone" => alone(),
             "mode" => std::fs::set_permissions(argument, Permissions::from_mode(0o600)),
             "times" => {
                 let start = Timespec { tv_sec: 0, tv_nsec: 0 };
@@ -92,6 +94,21 @@ mod linux {
 
     fn socket(family: AddressFamily, kind: SocketType, protocol: Option<Protocol>) -> io::Result<std::os::fd::OwnedFd> {
         Ok(socket_with(family, kind, SocketFlags::CLOEXEC, protocol)?)
+    }
+
+    /// Finds out whether something is open besides the input, output and standard error. A confined program can't read
+    /// the list, but a new file gets the lowest free number: one that is left out is taken.
+    fn alone() -> io::Result<()> {
+        let numbers = 3..256;
+        let mut opened = Vec::new();
+        for number in numbers {
+            let file = File::open("/dev/null")?;
+            if file.as_raw_fd() != number {
+                return Err(io::Error::other(format!("{number} is open")));
+            }
+            opened.push(file);
+        }
+        Ok(())
     }
 
     /// A port of this PC, written as a number.
