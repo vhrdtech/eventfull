@@ -52,6 +52,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_locations` | Storage locations of an app's projects over several drives: markers, online state, free space, the new-projects target, discovery at mount points, a finder by project id. |
 | `eventfull_module_api` | What a module (a separate program that serves a contract) says about itself: shape, contracts, settings groups, needs, checked before use. no_std, builds for WASM. |
 | `eventfull_export_api` | The contract of the export modules: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back. no_std, builds for WASM. |
+| `eventfull_export_module` | The kit of an export format: `Format`, `Writer`, `Files`, the shared settings, exact values as text; checks every request and block. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
@@ -234,9 +235,10 @@ checked against the code on 3 Dec 2026.
   - One contract for every export format, in the app or in a program of its own: `check` names files and losses, `begin`,
     `write` a block, `finish`, `take`, `cancel`. A module answers with bytes; the app alone touches files.
     A track is a table, samples, CAN frames or levels, with exact numbers. `Formats::read` takes untrusted bytes.
-  - Where: `eventfull_export_api/src/`; its limits in `limits.rs`.
-  - Tested: `eventfull_export_api/tests/it/` (`formats.rs`, `messages.rs`).
-  - Open: the author's kit and the host.
+    An author writes `Format` and `Writer`; the kit checks each request and block before they see it.
+  - Where: `eventfull_export_api/src/`, its limits in `limits.rs`; the kit in `eventfull_export_module/src/`.
+  - Tested: `eventfull_export_api/tests/it/`, `eventfull_export_module/tests/it/`.
+  - Open: the host; the kit as a program.
 - 📋 **CORE-49 import-export-formats**
   - Export tracks to CSV, XLS, JSON, RON and Matlab; import VCD and others; generic parts of IOWeaver's importers move
     here.
