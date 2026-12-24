@@ -24,10 +24,13 @@ ww_self = { workspace = true }
 
 # a browser starts no process
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# the module level of a contract's client
+eventfull_module_api = { workspace = true, features = ["local"] }
 # the empty folder a module works in
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "process", "sync", "time"] }
 tokio-util = { workspace = true, features = ["compat"] }
+wire_weaver = { workspace = true, features = ["std"] }
 wire_weaver_client = { workspace = true, features = ["byte_stream"] }
 
 [target.'cfg(unix)'.dependencies]

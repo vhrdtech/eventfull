@@ -32,7 +32,7 @@ use std::thread;
 use std::time::Duration;
 
 use eventfull_module::Described;
-use eventfull_module_trial::{Mode, shape};
+use eventfull_module_trial::{Mode, shape, work};
 use eventfull_module_trial_api::Trialled;
 use wire_weaver::{CallContext, call::Error};
 
@@ -89,6 +89,11 @@ impl Trialled for Hostile {
     async fn fill(&self, _cx: &CallContext, len: u32) -> Result<Vec<u8>, Error> {
         Ok(vec![0x55; usize::try_from(len).unwrap_or(0)])
     }
+
+    async fn work(&self, _cx: &CallContext, steps: u16, pause_ms: u32) -> Result<u16, Error> {
+        work(&self.module, steps, pause_ms).await;
+        Ok(steps)
+    }
 }
 
 eventfull_module::serve! {
@@ -119,7 +124,7 @@ fn main() -> ExitCode {
 
 /// Serves as `module`, or does what the program's argument says.
 fn serve(module: &Described) -> ExitCode {
-    let code = served::run(Hostile { module: module.clone() }, &shape());
+    let code = served::run(Hostile { module: Described::new(module.shape().clone()) }, &shape());
     if STAYS.load(Ordering::SeqCst) {
         thread::sleep(STAY_MAX);
     }

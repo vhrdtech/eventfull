@@ -35,6 +35,7 @@ mod contract;
 mod error;
 mod limits;
 mod needs;
+mod report;
 mod shape;
 
 use ww_api::prelude::*;
@@ -43,14 +44,17 @@ pub use check::{is_id, is_own_group, misleads};
 pub use contract::{Contract, SafeStop, Unfit};
 pub use error::{Part, ShapeError};
 pub use limits::{
-    ABOUT_MAX, DEVICES_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MESSAGE_MAX, MODEL_MAX, REASON_MAX, SERVES_MAX,
-    SHAPE_MAX, VERSION_MAX,
+    ABOUT_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MESSAGE_MAX, MODEL_MAX, PERMISSIONS_MAX, REASON_MAX, REPORT_MAX,
+    SERVES_MAX, SHAPE_MAX, VERSION_MAX,
 };
 #[cfg(feature = "local")]
 pub use local::{Module, ModuleDyn};
-pub use needs::{Device, DeviceKind, Needs};
+pub use needs::{Device, DeviceKind, Granted, Needs, Permission, PermissionKind};
 #[cfg(feature = "std")]
-pub use needs::{DeviceOwned, NeedsOwned};
+pub use needs::{DeviceOwned, GrantedOwned, NeedsOwned, PermissionKindOwned, PermissionOwned};
+pub use report::Report;
+#[cfg(feature = "std")]
+pub use report::ReportOwned;
 pub use shape::{GroupValue, Served, SettingsGroup, Shape};
 #[cfg(feature = "std")]
 pub use shape::{GroupValueOwned, ServedOwned, SettingsGroupOwned, ShapeOwned};
@@ -70,6 +74,15 @@ pub trait ModuleApi {
     /// another.
     #[effect(read)]
     fn shape() -> Shape<'i>;
+
+    /// Tells the module what the person granted. The host calls it once, after
+    /// [shape](Self::shape) and before anything of the contract, so the module can do without the rest.
+    #[effect(edit)]
+    fn granted(granted: Granted<'i>);
+
+    /// What the module does during a long call. The host opens it before the call and gives the call more time with
+    /// each report.
+    stream!(progress: Report<'i>);
 }
 
 /// `Module`, the level as an async trait, and `ModuleDyn` for trait objects.

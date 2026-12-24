@@ -1,22 +1,30 @@
 //! What the person allowed to run.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::fmt;
 
-use eventfull_module_api::is_id;
+use eventfull_module_api::{PermissionKindOwned, is_id};
 
-use crate::{ModuleFile, ModuleHash};
+use crate::{Grants, ModuleFile, ModuleHash, PersonsAct};
 
 /// What stands between the hash and the id in a line.
 const BETWEEN: &str = "  ";
 
 /// The modules the person allowed, by id and by the bytes of their files. The app keeps its text where no module and
 /// no agent can write.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AllowList {
-    /// The hashes allowed for each module id.
-    allowed: BTreeMap<String, BTreeSet<ModuleHash>>,
+    /// What was allowed for each module id, by hash.
+    allowed: BTreeMap<String, BTreeMap<ModuleHash, Allowed>>,
+}
+
+/// What the person answered for one hash.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Allowed {
+    /// What the module asked for, granted or not: a later version shows what is new.
+    asked: Vec<PermissionKindOwned>,
+    /// What the person granted of it.
+    grants: Grants,
 }
 
 /// How a module stands with the person.
@@ -25,7 +33,10 @@ pub enum Standing {
     /// Never seen: listed as "new, not started".
     New,
     /// A module of this id was allowed, with other bytes: new again.
-    Changed,
+    Changed {
+        /// What it asks for that no allowed version asked for. More memory than any of them asked for is new, less is not.
+        new: Vec<PermissionKindOwned>,
+    },
     /// These very bytes were allowed.
     Allowed(Box<AllowedModule>),
 }
@@ -35,12 +46,19 @@ pub enum Standing {
 pub struct AllowedModule {
     /// What was allowed.
     file: ModuleFile,
+    /// What it may use.
+    grants: Grants,
 }
 
 impl AllowedModule {
     /// The files as they were when allowed. [start](crate::start) hashes them again.
     pub const fn file(&self) -> &ModuleFile {
         &self.file
+    }
+
+    /// What the person granted it.
+    pub const fn grants(&self) -> &Grants {
+        &self.grants
     }
 }
 
@@ -55,7 +73,7 @@ impl AllowList {
         let mut list = Self::default();
         for (line, entry) in (1..).zip(text.lines()) {
             let (hash, module) = read_line(entry).ok_or(AllowListError { line })?;
-            list.allowed.entry(module.to_owned()).or_default().insert(hash);
+            list.allowed.entry(module.to_owned()).or_default().insert(hash, Allowed::default());
         }
         if text.is_empty() || text.ends_with('\n') {
             Ok(list)
@@ -68,16 +86,29 @@ impl AllowList {
     pub fn to_text(&self) -> String {
         let mut text = String::new();
         for (module, hashes) in &self.allowed {
-            for hash in hashes {
+            for hash in hashes.keys() {
                 text.extend([hash.to_string().as_str(), BETWEEN, module, "\n"]);
             }
         }
         text
     }
 
-    /// Allows `file` from now on. Only on the person's own act: never for a script, a command or an agent.
-    pub fn allow(&mut self, file: &ModuleFile) {
-        self.allowed.entry(file.shape.module.clone()).or_default().insert(file.hash);
+    /// Allows `file` from now on, with `grants`. What was granted to these bytes before is replaced.
+    ///
+    /// # Errors
+    ///
+    /// What the module can't work without and `grants` has not. Nothing is allowed then.
+    pub fn allow(&mut self, _act: &PersonsAct, file: &ModuleFile, grants: Grants) -> Result<(), MissingGrants> {
+        let missing = grants.missing(&file.shape);
+        if !missing.is_empty() {
+            return Err(MissingGrants { missing });
+        }
+        let asked = file.shape.needs.permissions.iter().map(|one| one.kind.clone()).collect();
+        self.allowed
+            .entry(file.shape.module.clone())
+            .or_default()
+            .insert(file.hash, Allowed { asked, grants });
+        Ok(())
     }
 
     /// Takes back every permission of `module`.
@@ -87,11 +118,24 @@ impl AllowList {
 
     /// How `file` stands.
     pub fn standing(&self, file: &ModuleFile) -> Standing {
-        match self.allowed.get(&file.shape.module) {
-            None => Standing::New,
-            Some(hashes) if hashes.contains(&file.hash) => Standing::Allowed(Box::new(AllowedModule { file: file.clone() })),
-            Some(_) => Standing::Changed,
+        let Some(hashes) = self.allowed.get(&file.shape.module) else {
+            return Standing::New;
+        };
+        if let Some(allowed) = hashes.get(&file.hash) {
+            return Standing::Allowed(Box::new(AllowedModule { file: file.clone(), grants: allowed.grants }));
         }
+        let known = |kind: &PermissionKindOwned| hashes.values().flat_map(|one| &one.asked).any(|asked| includes(asked, kind));
+        let asked = file.shape.needs.permissions.iter().map(|one| &one.kind);
+        Standing::Changed { new: asked.filter(|kind| !known(kind)).cloned().collect() }
+    }
+}
+
+/// Whether who was asked for `asked` was asked for `kind` too.
+fn includes(asked: &PermissionKindOwned, kind: &PermissionKindOwned) -> bool {
+    match (asked, kind) {
+        (PermissionKindOwned::Memory(before), PermissionKindOwned::Memory(now))
+        | (PermissionKindOwned::TemporaryFiles(before), PermissionKindOwned::TemporaryFiles(now)) => now <= before,
+        _ => asked == kind,
     }
 }
 
@@ -104,6 +148,21 @@ fn read_line(line: &str) -> Option<(ModuleHash, &str)> {
         None
     }
 }
+
+/// A module was not allowed: the person left out something it can't work without.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MissingGrants {
+    /// What it can't work without.
+    pub missing: Vec<PermissionKindOwned>,
+}
+
+impl fmt::Display for MissingGrants {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the module can't work without {} more of the permissions it asks for", self.missing.len())
+    }
+}
+
+impl std::error::Error for MissingGrants {}
 
 /// A text that is not an allow list. Nothing of it is taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

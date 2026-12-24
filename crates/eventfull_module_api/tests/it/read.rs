@@ -1,6 +1,7 @@
 use eventfull_module_api::{
-    ABOUT_MAX, DEVICES_MAX, DeviceKind, DeviceOwned, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, MODEL_MAX, NeedsOwned, Part, SERVES_MAX,
-    SHAPE_MAX, ServedOwned, SettingsGroupOwned, Shape, ShapeError, ShapeOwned, VERSION, is_id,
+    ABOUT_MAX, DeviceKind, DeviceOwned, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, MODEL_MAX, NeedsOwned, PERMISSIONS_MAX, Part,
+    PermissionKindOwned, PermissionOwned, SERVES_MAX, SHAPE_MAX, ServedOwned, SettingsGroupOwned, Shape, ShapeError, ShapeOwned, VERSION,
+    is_id,
 };
 use exact_units::{Bytes, Count};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -25,9 +26,13 @@ fn group(id: &str) -> SettingsGroupOwned {
     }
 }
 
-fn device(label: &str) -> DeviceOwned {
+fn permission(kind: PermissionKindOwned) -> PermissionOwned {
+    PermissionOwned { kind, required: false, reason: "Receives the signal.".into() }
+}
+
+fn device(label: &str) -> PermissionOwned {
     let kind = DeviceKind::Usb(UsbId { vid: 0x0456, pid: 0xb673 });
-    DeviceOwned { kind, label: label.into(), reason: "Receives the signal.".into() }
+    permission(PermissionKindOwned::Device(DeviceOwned { kind, label: label.into() }))
 }
 
 fn shape() -> ShapeOwned {
@@ -39,11 +44,13 @@ fn shape() -> ShapeOwned {
         serves: vec![served("eventfull_export_api"), served("eventfull_pipeline_api")],
         groups: vec![group("tech.vhrd.mf4"), group("eventfull.text")],
         needs: NeedsOwned {
-            memory: Some(Bytes::new(512 << 20)),
             threads: Some(Count::new(4)),
-            gpu: false,
-            network: true,
-            devices: vec![device("ADALM-Pluto radio")],
+            permissions: vec![
+                permission(PermissionKindOwned::Memory(Bytes::new(512 << 20))),
+                permission(PermissionKindOwned::Gpu),
+                permission(PermissionKindOwned::Network),
+                device("ADALM-Pluto radio"),
+            ],
         },
     }
 }
@@ -78,7 +85,7 @@ fn a_shape_at_its_limits_is_taken() {
     full.label = "x".repeat(LABEL_MAX);
     full.serves = (0..SERVES_MAX).map(|n| served(&format!("contract_{n}"))).collect();
     full.groups = (0..GROUPS_MAX).map(|n| group(&format!("tech.vhrd.mf4.g{n}"))).collect();
-    full.needs.devices = (0..DEVICES_MAX).map(|n| device(&format!("Radio {n}"))).collect();
+    full.needs.permissions = (0..PERMISSIONS_MAX).map(|n| device(&format!("Radio {n}"))).collect();
     Shape::read(&bytes(&full)).expect("reads");
 }
 
@@ -96,8 +103,8 @@ fn what_is_too_long_is_named() {
         too_long(Part::Groups, GROUPS_MAX + 1, GROUPS_MAX)
     );
     assert_eq!(
-        refused(|s| s.needs.devices = vec![device("a"); DEVICES_MAX + 1]),
-        too_long(Part::Devices, DEVICES_MAX + 1, DEVICES_MAX)
+        refused(|s| s.needs.permissions = vec![device("a"); PERMISSIONS_MAX + 1]),
+        too_long(Part::Permissions, PERMISSIONS_MAX + 1, PERMISSIONS_MAX)
     );
     assert_eq!(
         refused(|s| s.serves[0].about = vec![0; ABOUT_MAX + 1]),
@@ -125,7 +132,7 @@ fn ids_and_texts_that_could_mislead_are_refused() {
     assert_eq!(refused(|s| s.label = " ".into()), ShapeError::Empty(Part::Label));
     assert_eq!(refused(|s| s.label = "Trusted\nby you".into()), ShapeError::Text(Part::Label));
     assert_eq!(refused(|s| s.licence = "MIT\u{202e}".into()), ShapeError::Text(Part::Licence));
-    assert_eq!(refused(|s| s.needs.devices[0].reason = "a\u{200b}b".into()), ShapeError::Text(Part::Reason));
+    assert_eq!(refused(|s| s.needs.permissions[0].reason = "a\u{200b}b".into()), ShapeError::Text(Part::Reason));
     assert_eq!(
         refused(|s| s.serves[0].contract.version.pre = Some("\u{1b}[2J".into())),
         ShapeError::Text(Part::Contract)
@@ -160,4 +167,19 @@ fn broken_bytes_never_panic() {
         }
     }
     assert!(matches!(Shape::read(&[]), Err(ShapeError::Malformed(_))));
+}
+
+#[test]
+fn a_permission_is_asked_once_and_known() {
+    for once in [
+        PermissionKindOwned::Memory(Bytes::new(1)),
+        PermissionKindOwned::Gpu,
+        PermissionKindOwned::Network,
+    ] {
+        let twice = refused(|s| s.needs.permissions.push(permission(once)));
+        assert_eq!(twice, ShapeError::Twice(Part::Permissions));
+    }
+    let mut two = shape();
+    two.needs.permissions.push(device("a second radio"));
+    Shape::read(&bytes(&two)).expect("devices may repeat");
 }

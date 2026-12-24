@@ -30,6 +30,8 @@ pub enum OpenPart {
     SharedMemory,
     /// The secrets the kernel keeps for the person, such as those of network drives.
     Keys,
+    /// The GPU and its driver in the kernel, which other programs draw with too.
+    Gpu,
     /// Devices: those given to it, or every one where the system can't tell them apart.
     Devices,
     /// Memory without a limit.
@@ -129,6 +131,7 @@ pub(super) fn parts(closes: &Closes, confinement: &Confinement) -> Vec<OpenPart>
         (OpenPart::Scheduling, true),
         (OpenPart::SharedMemory, !closes.by_calls),
         (OpenPart::Keys, !closes.by_calls),
+        (OpenPart::Gpu, confinement.gpu || !closes.devices),
         (OpenPart::Devices, !confinement.devices.is_empty() || !closes.devices),
         (OpenPart::Memory, confinement.memory.is_none() || !closes.memory),
         (OpenPart::Detached, !closes.detached),
@@ -147,7 +150,7 @@ mod tests {
     use super::*;
 
     /// How many parts there are.
-    const PARTS: usize = 17;
+    const PARTS: usize = 18;
 
     fn nothing_asked() -> Confinement {
         Confinement {
@@ -155,6 +158,7 @@ mod tests {
             read: Vec::new(),
             write: Vec::new(),
             network: false,
+            gpu: false,
             devices: Vec::new(),
         }
     }
@@ -185,10 +189,18 @@ mod tests {
             memory: None,
             write: vec!["/work".into()],
             network: true,
+            gpu: true,
             devices: vec!["/dev/ttyACM0".into()],
             ..nothing_asked()
         };
-        let added = [OpenPart::Tcp, OpenPart::Udp, OpenPart::Devices, OpenPart::Memory, OpenPart::Disk];
+        let added = [
+            OpenPart::Tcp,
+            OpenPart::Udp,
+            OpenPart::Gpu,
+            OpenPart::Devices,
+            OpenPart::Memory,
+            OpenPart::Disk,
+        ];
         let without = parts(&closes, &nothing_asked());
         let with = parts(&closes, &asked);
         for part in added {

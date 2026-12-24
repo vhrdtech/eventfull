@@ -49,6 +49,7 @@ impl Place {
             read: vec![program.parent().expect("its folder").to_owned()],
             write: vec![work.path().to_owned()],
             network: false,
+            gpu: false,
             devices: Vec::new(),
         };
         Self { _modules: modules, program, person, work, confinement }
@@ -227,10 +228,10 @@ async fn it_sees_nothing_of_the_environment() {
 async fn an_unknown_argument_is_refused_before_anything_starts() {
     let place = Place::new();
     let mut args = place.args();
-    args.insert(1, "--gpu".into());
+    args.insert(1, "--camera".into());
     let (code, said) = refused(args).await;
     assert_eq!(code, Some(1));
-    assert!(said.contains("--gpu"), "{said}");
+    assert!(said.contains("--camera"), "{said}");
 }
 
 #[tokio::test]

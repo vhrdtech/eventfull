@@ -1,9 +1,10 @@
 //! What the trial module says about itself.
 
-use eventfull_module_api::{NeedsOwned, ServedOwned, SettingsGroupOwned, ShapeOwned};
+use eventfull_module_api::{NeedsOwned, PermissionKindOwned, PermissionOwned, ServedOwned, SettingsGroupOwned, ShapeOwned};
 use eventfull_module_trial_api::{CONTRACT, Ending, SETTINGS_MODEL, TrialSettingsOwned, VERSION};
 use exact_units::Bytes;
 use shrink_wrap::SerializeShrinkWrapOwned;
+use ww_si::Second;
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// The id of the trial module's own settings group.
@@ -16,6 +17,7 @@ pub fn group() -> SettingsGroupOwned {
         digits: None,
         header: true,
         ending: Ending::Lf,
+        pause: Second::milli(5u8),
     };
     SettingsGroupOwned {
         id: GROUP.into(),
@@ -41,6 +43,20 @@ pub fn shape() -> ShapeOwned {
             about: vec![],
         }],
         groups: vec![group()],
-        needs: NeedsOwned { memory: Some(Bytes::new(256 << 20)), ..NeedsOwned::default() },
+        needs: NeedsOwned {
+            permissions: vec![
+                PermissionOwned {
+                    kind: PermissionKindOwned::Memory(Bytes::new(256 << 20)),
+                    required: false,
+                    reason: "Large tables stay in memory.".into(),
+                },
+                PermissionOwned {
+                    kind: PermissionKindOwned::TemporaryFiles(Bytes::new(16 << 20)),
+                    required: false,
+                    reason: "Tables larger than that wait on the disk.".into(),
+                },
+            ],
+            ..NeedsOwned::default()
+        },
     }
 }

@@ -5,9 +5,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use eventfull_module_api::{Module, SHAPE_FILE_SUFFIX, Shape, ShapeOwned};
-use eventfull_module_host::client_config;
+use eventfull_module_host::{Grants, client_config};
 use eventfull_module_trial::{TrialClient, connect, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled};
+use exact_units::Bytes;
 use shrink_wrap::DeserializeShrinkWrapOwned;
 use tempfile::TempDir;
 use tokio::process::{Child, Command};
@@ -22,6 +23,15 @@ pub const HOSTILE: &str = env!("CARGO_BIN_EXE_module_hostile");
 pub const RELAY: &str = env!("CARGO_BIN_EXE_module_relay");
 /// Longer than any test waits when all is well: only a hang reaches it.
 pub const HANG_MAX: Duration = Duration::from_secs(20);
+
+/// What the tests grant: files in the working folder, and a run also where this system protects nothing.
+pub fn granted() -> Grants {
+    Grants {
+        temporary_files: Some(Bytes::new(16 << 20)),
+        unprotected: true,
+        ..Grants::default()
+    }
+}
 
 /// A folder of modules with `program` installed as `<folder>/<name>/<program>`. No shape file is beside it yet.
 pub fn install(name: &str, program: &str) -> (TempDir, PathBuf) {

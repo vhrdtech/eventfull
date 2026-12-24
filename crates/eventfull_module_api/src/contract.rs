@@ -7,7 +7,7 @@ use ww_version::WireVersion;
 
 use crate::MESSAGE_MAX;
 #[cfg(feature = "std")]
-use crate::ShapeOwned;
+use crate::{PermissionKindOwned, ShapeOwned};
 
 /// How a host treats the modules of one contract. Each contract crate has one as a constant; it never crosses the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,13 +38,13 @@ pub struct SafeStop {
 }
 
 impl Contract {
-    /// A contract without a safe stop and without devices, whose modules have 1 s to end by themselves.
+    /// A contract without a safe stop and without devices, whose modules have 5 s to end by themselves.
     pub const fn new(id: &'static str, wire: WireVersion, answer_max: Duration) -> Self {
         Self {
             id,
             wire,
             answer_max,
-            exit_max: Duration::from_secs(1),
+            exit_max: Duration::from_secs(5),
             stop: None,
             devices: false,
         }
@@ -65,11 +65,9 @@ impl Contract {
         if !wires().any(|wire| wire.same_line(&self.wire)) {
             return Err(Unfit::WireLine { module, app: self.wire });
         }
-        if !self.devices && !shape.needs.devices.is_empty() {
+        let mut kinds = shape.needs.permissions.iter().map(|one| &one.kind);
+        if !self.devices && kinds.any(|kind| matches!(kind, PermissionKindOwned::Device(_))) {
             return Err(Unfit::Devices { contract: self.id });
-        }
-        if shape.needs.gpu {
-            return Err(Unfit::Gpu);
         }
         Ok(())
     }
@@ -122,8 +120,6 @@ pub enum Unfit {
         /// The contract's id.
         contract: &'static str,
     },
-    /// The module asks for the GPU, which no confinement gives yet.
-    Gpu,
 }
 
 impl fmt::Display for Unfit {
@@ -139,7 +135,6 @@ impl fmt::Display for Unfit {
                 write!(f, "the module speaks {module} and the app {app}: update the {older}")
             }
             Self::Devices { contract } => write!(f, "the module asks for devices, which {contract} does not give"),
-            Self::Gpu => f.write_str("the module asks for the GPU, which is not supported yet"),
         }
     }
 }

@@ -6,7 +6,7 @@ use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use eventfull_module::{ShapeFileError, check_shape_file, shape_file_of, write_shape_file};
-use eventfull_module_api::{DeviceKind, DeviceOwned, SHAPE_MAX, Shape, ShapeOwned, Unfit};
+use eventfull_module_api::{DeviceKind, DeviceOwned, PermissionKindOwned, PermissionOwned, SHAPE_MAX, Shape, ShapeOwned, Unfit};
 use eventfull_module_host::client_config;
 use eventfull_module_trial::{TrialClient, connect, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled};
@@ -135,19 +135,18 @@ fn a_shape_no_host_would_take_is_not_written() {
 }
 
 /// Shapes that are whole, but that every host refuses to start for the trial contract.
-fn unfit() -> [(ShapeOwned, Unfit); 4] {
+fn unfit() -> [(ShapeOwned, Unfit); 3] {
     let with = |change: fn(&mut ShapeOwned)| {
         let mut shape = shape();
         change(&mut shape);
         shape
     };
     [
-        (with(|shape| shape.needs.gpu = true), Unfit::Gpu),
         (
             with(|shape| {
-                shape.needs.devices = vec![DeviceOwned {
-                    kind: DeviceKind::Serial,
-                    label: "Meter".into(),
+                shape.needs.permissions = vec![PermissionOwned {
+                    kind: PermissionKindOwned::Device(DeviceOwned { kind: DeviceKind::Serial, label: "Meter".into() }),
+                    required: false,
                     reason: "Reads it.".into(),
                 }];
             }),

@@ -34,7 +34,7 @@ use wire_weaver_server::{Backend, Connection, Pumps, Server, Serves};
 use ww_client_server::COMPACT_VERSION;
 use ww_device::LinkConfig;
 
-use crate::{TrialClient, connect, shape};
+use crate::{TrialClient, connect, shape, work};
 
 /// The flag of an input that is the bytes themselves.
 const RAW: u8 = 1;
@@ -272,6 +272,11 @@ impl Trialled for Honest {
     async fn fill(&self, _cx: &CallContext, len: u32) -> Result<Vec<u8>, Error> {
         Ok(vec![FILL; usize::try_from(len).unwrap_or(0)])
     }
+
+    async fn work(&self, _cx: &CallContext, steps: u16, pause_ms: u32) -> Result<u16, Error> {
+        work(&self.module, steps, pause_ms).await;
+        Ok(steps)
+    }
 }
 
 /// The server of the one connection.
@@ -296,6 +301,7 @@ impl Serves for Served {
 impl Backend for Served {}
 
 /// The generated server.
+#[expect(clippy::unused_async_trait_impl, reason = "generated: a call without an answer waits for nothing")]
 mod api_impl {
     wire_weaver::ww_codegen!(
         eventfull_module_trial_api :: Trial for super::Served,

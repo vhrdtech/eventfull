@@ -611,6 +611,11 @@ pub enum EndReason {
     /// The link broke while the module ran: it closed its side, sent what is no message or said that it leaves, or the
     /// client was dropped before the call. The error of the call before tells more.
     LinkLost,
+    /// It wrote more into its working folder than the person granted.
+    TooMuchWritten {
+        /// What it may write.
+        limit: Bytes<u64>,
+    },
     /// It answered with another shape than the person allowed.
     OtherShape,
 }
@@ -628,6 +633,7 @@ impl fmt::Display for Ended {
                 None => f.write_str("the module ended by itself"),
             },
             EndReason::LinkLost => f.write_str("the link to the module broke, and it was ended"),
+            EndReason::TooMuchWritten { limit } => write!(f, "the module wrote more than {} bytes of files and was ended", limit.get()),
             EndReason::OtherShape => f.write_str("the module says something else about itself than its shape file, and was ended"),
         }
     }

@@ -469,6 +469,7 @@ name = "eventfull_module"
 version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
+ "futures-lite",
  "shrink_wrap",
  "tokio",
  "tokio-util",
@@ -509,6 +510,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "wire_weaver",
  "wire_weaver_client",
  "ww_json",
  "ww_self",
@@ -533,6 +535,7 @@ dependencies = [
  "ww_client_server",
  "ww_device",
  "ww_self",
+ "ww_si",
  "ww_version",
 ]
 
@@ -543,6 +546,7 @@ dependencies = [
  "eventfull_module_api",
  "wire_weaver",
  "ww_api",
+ "ww_si",
  "ww_version",
 ]
 
