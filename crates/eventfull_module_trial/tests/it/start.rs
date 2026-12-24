@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eventfull_module_api::{Contract, DeviceKind, DeviceOwned, ShapeOwned};
 use eventfull_module_host::{
-    AllowList, AllowedModule, EndReason, Ended, Relay, Running, Standing, StartError, Started, Starter, read_module, start,
+    AllowList, AllowedModule, EndReason, Ended, Relay, Running, Standing, StartError, Started, Starter, clear_work, read_module, start,
 };
 use eventfull_module_trial::{Mode, TrialClient, connect, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled, VERSION};
@@ -301,6 +301,19 @@ async fn a_library_beside_the_program_is_not_taken_along() {
     let name = bench.program.file_name().expect("a name").to_owned();
     let shape_name = shape_file(&bench.program).file_name().expect("a name").to_owned();
     assert_eq!(copied, [name, shape_name]);
+}
+
+#[tokio::test]
+async fn an_app_that_starts_leaves_the_folders_of_a_running_one() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let Started { client, mut running, .. } = bench.start().await.expect("it starts");
+    let folders = bench.left();
+    // what a second app with the same folder does at its start
+    assert_eq!(clear_work(&bench.starter.work).expect("the folder is read"), 0);
+    assert_eq!(bench.left(), folders);
+    let cx = CallContext::local();
+    let answer = running.call("ping", HANG_MAX, Trialled::ping(&client, &cx, 7)).await.expect("it runs");
+    assert_eq!(answer.expect("an answer"), 7);
 }
 
 #[tokio::test]

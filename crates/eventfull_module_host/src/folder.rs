@@ -1,0 +1,478 @@
+//! The private folder of a started module: made, held by its app, and removed whatever the module made of it.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use std::{io, thread};
+
+use crate::shape_file::open_plain;
+
+/// How the name of every private folder starts.
+const PREFIX: &str = "module-";
+/// The file in a private folder that its app holds locked for as long as it needs the folder. The system lets go of it
+/// when the app ends, however it ends.
+const LOCK: &str = "lock";
+/// How many new folders are tried. One is lost only to a [clear_work] of the same moment.
+const MAKE_TRIES: usize = 16;
+/// How long a removal that failed is tried again: Windows keeps the files of a process for a moment after its end.
+const RETRY_MAX: Duration = Duration::from_secs(1);
+/// The time between two such tries.
+const TRY_AGAIN: Duration = Duration::from_millis(5);
+/// How long one folder is emptied. A program that still writes in it could go on for ever.
+const EMPTY_MAX: Duration = Duration::from_secs(60);
+
+/// Removes the private folders in `work` ([Starter::work](crate::Starter::work)) whose app ended without a word, and
+/// gives how many are gone. An app calls it once at its start, before its first module.
+///
+/// Folders that a running app holds stay, those of other apps too, and so does everything else in `work`. It waits for
+/// the disk: call it where that is allowed.
+///
+/// # Errors
+///
+/// `work` can't be read, or a folder in it can't be removed. The others are removed all the same, and the first error
+/// is given.
+pub fn clear_work(work: &Path) -> io::Result<usize> {
+    let (mut cleared, mut failed) = (0, None);
+    for entry in fs::read_dir(work)? {
+        let entry = entry?;
+        if !entry.file_name().as_encoded_bytes().starts_with(PREFIX.as_bytes()) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        match clear(&entry.path()) {
+            Ok(true) => cleared += 1,
+            Ok(false) => {}
+            Err(error) => failed = failed.or(Some(error)),
+        }
+    }
+    failed.map_or(Ok(cleared), Err)
+}
+
+/// Removes the private folder at `path` if no app holds it. Whether it did.
+fn clear(path: &Path) -> io::Result<bool> {
+    let lock = match open_plain(&path.join(LOCK)) {
+        Ok(lock) => lock,
+        // made or removed only in part, so it is empty. One that is not is no folder of ours, and the system keeps it.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(fs::remove_dir(path).is_ok()),
+        Err(error) => return Err(error),
+    };
+    match lock.try_lock() {
+        Ok(()) => remove(path, lock).map(|()| true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// A new folder that only this person can open. It goes when this drops. What the system refuses to remove then stays
+/// until the next [clear_work].
+pub(crate) struct PrivateFolder {
+    path: PathBuf,
+    /// `None` only once it drops.
+    lock: Option<File>,
+}
+
+impl PrivateFolder {
+    /// Makes one in `work`.
+    pub(crate) fn make(work: &Path) -> io::Result<Self> {
+        let work = std::path::absolute(work)?;
+        for _ in 0..MAKE_TRIES {
+            let path = make_empty(&work)?;
+            if let Some(lock) = make_lock(&path)?
+                && let Some(lock) = hold(&path, lock)?
+            {
+                return Ok(Self { path, lock: Some(lock) });
+            }
+        }
+        Err(io::Error::other("every new folder was cleared away at once"))
+    }
+
+    /// Where it is, from the root.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateFolder {
+    fn drop(&mut self) {
+        if let Some(lock) = self.lock.take() {
+            drop(remove(&self.path, lock));
+        }
+    }
+}
+
+/// A new empty folder in `work`.
+fn make_empty(work: &Path) -> io::Result<PathBuf> {
+    let mut folder = tempfile::Builder::new();
+    folder.prefix(PREFIX);
+    #[cfg(unix)]
+    folder.permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700));
+    Ok(folder.tempdir_in(work)?.keep())
+}
+
+/// The lock file of the new folder at `path`, not locked yet. `None`: a [clear_work] took the folder for a leftover.
+fn make_lock(path: &Path) -> io::Result<Option<File>> {
+    match OpenOptions::new().write(true).create_new(true).open(path.join(LOCK)) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// `lock` once it is locked and the folder at `path` is surely this app's. `None`: a [clear_work] came first.
+fn hold(path: &Path, lock: File) -> io::Result<Option<File>> {
+    match lock.try_lock() {
+        // whoever clears a folder holds its lock until the file is gone, so a file still there was never taken
+        Ok(()) => Ok(path.join(LOCK).try_exists()?.then_some(lock)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Removes the private folder at `path`, held through `lock`. The lock file goes last: whatever stops the removal, the
+/// next [clear_work] finds it.
+fn remove(path: &Path, lock: File) -> io::Result<()> {
+    let start = Instant::now();
+    while let Err(error) = empty(path, start + EMPTY_MAX) {
+        if error.kind() == io::ErrorKind::NotFound && !path.exists() {
+            return Ok(());
+        }
+        if start.elapsed() >= RETRY_MAX {
+            return Err(error);
+        }
+        thread::sleep(TRY_AGAIN);
+    }
+    fs::remove_file(path.join(LOCK))?;
+    let removed = fs::remove_dir(path);
+    drop(lock);
+    // where a file goes only once it is closed, the folder was not empty before
+    removed.or_else(|_| fs::remove_dir(path))
+}
+
+/// Removes everything but the lock file from the folder at `path`. The standard library's removal keeps a list of the
+/// folders it is in, does not call itself, and follows no link.
+#[cfg(windows)]
+fn empty(path: &Path, _until: Instant) -> io::Result<()> {
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else if entry.file_name() != LOCK {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes everything but the lock file from the folder at `path`, and gives up at `until`.
+///
+/// The standard library's removal calls itself for each folder in a folder and keeps each one open, so a module that
+/// makes a very deep nest could use up the app's stack or its open files. This one never goes deeper than one folder.
+#[cfg(unix)]
+fn empty(path: &Path, until: Instant) -> io::Result<()> {
+    let top = rustix::fs::open(path, FOLDER, rustix::fs::Mode::empty())?;
+    let mut emptying = Emptying { top, until, steps: 0 };
+    loop {
+        let before = emptying.steps;
+        match emptying.pass()? {
+            Pass::Empty => return Ok(()),
+            // a system may leave out names while others go, so it is read again for as long as something went
+            Pass::Tried(_) if emptying.steps > before => {}
+            Pass::Tried(failed) => return Err(failed.unwrap_or_else(|| io::ErrorKind::DirectoryNotEmpty.into())),
+        }
+    }
+}
+
+/// How a folder is opened: never through a link.
+#[cfg(unix)]
+const FOLDER: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY
+    .union(rustix::fs::OFlags::DIRECTORY)
+    .union(rustix::fs::OFlags::NOFOLLOW)
+    .union(rustix::fs::OFlags::CLOEXEC);
+
+/// A private folder while it is emptied. Everything is named from an open folder, so a link put in the place of a folder
+/// leads nowhere.
+#[cfg(unix)]
+struct Emptying {
+    top: rustix::fd::OwnedFd,
+    until: Instant,
+    /// What was removed or moved so far.
+    steps: u64,
+}
+
+/// What one reading of the private folder came to.
+#[cfg(unix)]
+enum Pass {
+    /// There was nothing left but the lock file.
+    Empty,
+    /// Something was there. With the first error.
+    Tried(Option<io::Error>),
+}
+
+#[cfg(unix)]
+impl Emptying {
+    /// Tries once to remove everything in the private folder.
+    fn pass(&mut self) -> io::Result<Pass> {
+        let mut pass = Pass::Empty;
+        for entry in rustix::fs::Dir::read_from(&self.top)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if is_self_or_parent(name) || name.to_bytes() == LOCK.as_bytes() {
+                continue;
+            }
+            self.check_time()?;
+            let failed = self.remove(name).err();
+            pass = match pass {
+                Pass::Empty => Pass::Tried(failed),
+                Pass::Tried(first) => Pass::Tried(first.or(failed)),
+            };
+        }
+        Ok(pass)
+    }
+
+    /// Removes `name` from the private folder. The folders in a folder are moved up beside it first, for a later pass.
+    fn remove(&mut self, name: &std::ffi::CStr) -> io::Result<()> {
+        use rustix::fs::{AtFlags, Dir, Mode, fchmod, openat, unlinkat};
+
+        if unlink(&self.top, name)? {
+            self.steps += 1;
+            return Ok(());
+        }
+        let open = || openat(&self.top, name, FOLDER, Mode::empty());
+        let folder = match open() {
+            Err(rustix::io::Errno::ACCESS) => {
+                give_access(&self.top, name)?;
+                open()?
+            }
+            opened => opened?,
+        };
+        fchmod(&folder, Mode::RWXU)?;
+        for entry in Dir::read_from(&folder)? {
+            let entry = entry?;
+            if is_self_or_parent(entry.file_name()) {
+                continue;
+            }
+            self.check_time()?;
+            if !unlink(&folder, entry.file_name())? {
+                self.move_up(&folder, entry.file_name())?;
+            }
+            self.steps += 1;
+        }
+        unlinkat(&self.top, name, AtFlags::REMOVEDIR)?;
+        self.steps += 1;
+        Ok(())
+    }
+
+    /// Moves the folder `name` in `folder` into the private folder, under a new name.
+    fn move_up(&self, folder: &rustix::fd::OwnedFd, name: &std::ffi::CStr) -> io::Result<()> {
+        // counts on with every step, so no two are the same
+        let new = format!("up-{}", self.steps);
+        let rename = || rustix::fs::renameat(folder, name, &self.top, new.as_str());
+        match rename() {
+            // a folder changes when its parent does, so its own rights count
+            Err(rustix::io::Errno::ACCESS) => {
+                give_access(folder, name)?;
+                Ok(rename()?)
+            }
+            renamed => Ok(renamed?),
+        }
+    }
+
+    fn check_time(&self) -> io::Result<()> {
+        if Instant::now() < self.until {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::TimedOut, "the folder of a module was not emptied in time"))
+        }
+    }
+}
+
+/// Whether `name` is one of the two every folder lists for itself and its parent.
+#[cfg(unix)]
+fn is_self_or_parent(name: &std::ffi::CStr) -> bool {
+    matches!(name.to_bytes(), b"." | b"..")
+}
+
+/// Removes `name` from `folder` unless it is a folder. Whether it is gone. A link goes, never what it leads to.
+#[cfg(unix)]
+fn unlink(folder: &rustix::fd::OwnedFd, name: &std::ffi::CStr) -> io::Result<bool> {
+    use rustix::io::Errno;
+
+    match rustix::fs::unlinkat(folder, name, rustix::fs::AtFlags::empty()) {
+        Ok(()) => Ok(true),
+        // Linux says the first for a folder, macOS the second
+        Err(Errno::ISDIR | Errno::PERM) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Lets this person read and change the folder `name` in `folder`, which a module may have forbidden. Never through a
+/// link: Linux has no such call in every version, so there the folder is opened by its place alone and changed through
+/// that.
+#[cfg(target_os = "linux")]
+fn give_access(folder: &rustix::fd::OwnedFd, name: &std::ffi::CStr) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+
+    let place = rustix::fs::openat(folder, name, FOLDER.union(rustix::fs::OFlags::PATH), rustix::fs::Mode::empty())?;
+    fs::set_permissions(format!("/proc/self/fd/{}", place.as_raw_fd()), fs::Permissions::from_mode(0o700))
+}
+
+/// Lets this person read and change the folder `name` in `folder`, which a module may have forbidden. Never through a
+/// link. Untested on macOS.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn give_access(folder: &rustix::fd::OwnedFd, name: &std::ffi::CStr) -> io::Result<()> {
+    use rustix::fs::{AtFlags, Mode, chmodat};
+
+    Ok(chmodat(folder, name, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn work() -> tempfile::TempDir {
+        tempfile::tempdir().expect("a work folder")
+    }
+
+    /// A folder as an app that was killed leaves it: with its lock file, which nobody holds.
+    fn leftover(work: &Path) -> PathBuf {
+        let path = make_empty(work).expect("a folder");
+        make_lock(&path).expect("a lock file").expect("nobody clears");
+        fs::create_dir(path.join("work")).expect("a folder in it");
+        fs::write(path.join("work/file"), "left").expect("a file in it");
+        path
+    }
+
+    #[test]
+    fn a_dropped_folder_is_gone() {
+        let work = work();
+        let folder = PrivateFolder::make(work.path()).expect("a folder");
+        let path = folder.path().to_owned();
+        fs::write(path.join("file"), "some").expect("a file in it");
+        drop(folder);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn only_folders_nobody_holds_are_cleared() {
+        let work = work();
+        let held = PrivateFolder::make(work.path()).expect("a folder");
+        let left = leftover(work.path());
+        assert_eq!(clear_work(work.path()).expect("cleared"), 1);
+        assert!(!left.exists());
+        assert!(held.path().join(LOCK).exists());
+        assert_eq!(clear_work(work.path()).expect("cleared"), 0);
+    }
+
+    #[test]
+    fn what_is_no_private_folder_is_not_cleared() {
+        let work = work();
+        // named alike, and yet somebody else's: it has files and no lock file
+        let kept = [work.path().join("module-notes"), work.path().join("other")];
+        for folder in &kept {
+            fs::create_dir(folder).expect("a folder");
+            fs::write(folder.join("file"), "kept").expect("a file in it");
+        }
+        fs::write(work.path().join("module-file"), "kept").expect("a file");
+        assert_eq!(clear_work(work.path()).expect("cleared"), 0);
+        assert!(kept.iter().all(|folder| folder.join("file").exists()));
+        assert!(work.path().join("module-file").exists());
+    }
+
+    #[test]
+    fn a_folder_cleared_before_its_lock_file_is_made_is_not_used() {
+        let work = work();
+        let path = make_empty(work.path()).expect("a folder");
+        assert_eq!(clear_work(work.path()).expect("cleared"), 1);
+        assert!(make_lock(&path).expect("no error").is_none());
+    }
+
+    #[test]
+    fn a_folder_cleared_before_its_lock_is_taken_is_not_used() {
+        let work = work();
+        let path = make_empty(work.path()).expect("a folder");
+        let lock = make_lock(&path).expect("a lock file").expect("nobody clears");
+        assert_eq!(clear_work(work.path()).expect("cleared"), 1);
+        assert!(hold(&path, lock).expect("no error").is_none());
+    }
+
+    #[test]
+    fn a_folder_being_cleared_is_not_used() {
+        let work = work();
+        let path = make_empty(work.path()).expect("a folder");
+        let lock = make_lock(&path).expect("a lock file").expect("nobody clears");
+        let clearing = open_plain(&path.join(LOCK)).expect("the lock file");
+        clearing.try_lock().expect("nobody holds it");
+        assert!(hold(&path, lock).expect("no error").is_none());
+    }
+
+    #[test]
+    fn a_folder_that_was_given_is_never_cleared_meanwhile() {
+        const FOLDERS: usize = 200;
+        let work = work();
+        let made = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                while !made.load(std::sync::atomic::Ordering::SeqCst) {
+                    clear_work(work.path()).expect("cleared");
+                }
+            });
+            // told on every way out, or the other thread would never end
+            let folders: Vec<_> = (0..FOLDERS).map(|_| PrivateFolder::make(work.path())).collect();
+            made.store(true, std::sync::atomic::Ordering::SeqCst);
+            for folder in folders {
+                assert!(folder.expect("a folder").path().join(LOCK).exists());
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_very_deep_nest_is_removed() {
+        use rustix::fs::{Mode, mkdirat, openat};
+
+        const DEPTH: usize = 5_000;
+        let work = work();
+        let folder = PrivateFolder::make(work.path()).expect("a folder");
+        let path = folder.path().to_owned();
+        let mut at = rustix::fs::open(&path, FOLDER, Mode::empty()).expect("the folder");
+        for _ in 0..DEPTH {
+            mkdirat(&at, "deeper", Mode::RWXU).expect("a folder in it");
+            at = openat(&at, "deeper", FOLDER, Mode::empty()).expect("the new folder");
+        }
+        drop(at);
+        drop(folder);
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_goes_and_what_it_leads_to_stays() {
+        let (work, other) = (work(), work());
+        fs::write(other.path().join("file"), "kept").expect("a file elsewhere");
+        let folder = PrivateFolder::make(work.path()).expect("a folder");
+        let path = folder.path().to_owned();
+        fs::create_dir(path.join("work")).expect("a folder in it");
+        for link in ["link", "work/link"] {
+            std::os::unix::fs::symlink(other.path(), path.join(link)).expect("a link");
+        }
+        drop(folder);
+        assert!(!path.exists());
+        assert!(other.path().join("file").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_that_forbid_everything_are_removed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let work = work();
+        let folder = PrivateFolder::make(work.path()).expect("a folder");
+        let path = folder.path().to_owned();
+        fs::create_dir_all(path.join("work/inner/last")).expect("folders in it");
+        for closed in ["work/inner/last", "work/inner", "work"] {
+            fs::set_permissions(path.join(closed), fs::Permissions::from_mode(0)).expect("closed");
+        }
+        drop(folder);
+        assert!(!path.exists());
+    }
+}

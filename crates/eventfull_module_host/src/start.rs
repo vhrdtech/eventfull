@@ -10,12 +10,12 @@ use std::{fmt, io, thread};
 
 use eventfull_module_api::{Contract, SHAPE_MAX, ShapeOwned};
 use exact_units::Bytes;
-use tempfile::TempDir;
 use tokio::sync::oneshot;
 use wire_weaver_client::ClientConfig;
 use ww_version::WireVersion;
 
 use crate::end::{Launched, launch};
+use crate::folder::PrivateFolder;
 use crate::link::shown;
 use crate::shape_file::{PROGRAM_MAX, open_plain, shape_file_of};
 use crate::{
@@ -25,6 +25,12 @@ use crate::{
 
 /// The name of the wait for the shape, as [EndReason::OutOfTime] gives it.
 const SHAPE_CALL: &str = "shape";
+/// How much later than [Starter::start_max] the client itself gives up its link, so that the limit here comes first and
+/// the error says so.
+const LINK_LATER: Duration = Duration::from_secs(10);
+/// The client's own limit of a call, out of the way: the limit of [Running::call] counts, and a module that ended
+/// closes the link.
+const CLIENT_CALL_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The variables a program needs to load at all, the only ones a module gets. Windows finds its own libraries, such as
 /// those of the network, by `SystemRoot`.
@@ -74,7 +80,18 @@ pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 /// ended.
 ///
 /// A thread of its own copies and starts the module and lives until its end: Linux ends a module with the thread that
-/// started it. When the app itself ends without a word, the folders of its modules stay in [Starter::work].
+/// started it. When the app itself ends without a word, the folders of its modules stay in [Starter::work] until the
+/// next [clear_work](crate::clear_work).
+///
+/// The client's calls go through [Running::call], which has their limit: the client itself waits for a day.
+///
+/// macOS does not keep a module out of the folder of its own copy, so there it can change that copy while it runs. The
+/// next start copies and checks the allowed file again.
+///
+/// On Windows the module also gets every handle of the app that is marked to be inherited, whoever made it: the
+/// standard library starts a program with all of them, and has no stable way to name only some. What the standard
+/// library opens is not marked, so these are mostly handles of C libraries. The app's ends of the pipes are not marked
+/// either: no module holds the input of another one open.
 ///
 /// This future dropped, the module is killed.
 ///
@@ -96,7 +113,9 @@ where
         Ok(connected) => connected,
         Err(cause) => return Err(StartError::Io { what: "the link", cause }),
     };
-    let config = client_config(ClientConfig::new(), contract, &shown(&file.program), output, input, starter.start_max);
+    let config = ClientConfig::new().default_timeout(CLIENT_CALL_MAX);
+    let link_max = starter.start_max.saturating_add(LINK_LATER);
+    let config = client_config(config, contract, &shown(&file.program), output, input, link_max);
     match running.call(SHAPE_CALL, starter.start_max, connect(config)).await {
         Ok(Ok((client, shape))) if shape == file.shape => Ok(Started { client, running, open }),
         Ok(Ok((client, _))) => {
@@ -152,12 +171,12 @@ fn supervise(file: &ModuleFile, contract: &Contract, starter: &Starter, reply: R
 struct Prepared {
     command: Command,
     confinement: Confinement,
-    folders: TempDir,
+    folders: PrivateFolder,
 }
 
 /// Copies the files of the allowed `file`, checks the copy and makes the command that starts it.
 fn prepare(file: &ModuleFile, contract: &Contract, starter: &Starter) -> Result<Prepared, StartError> {
-    let folders = private_folder(&starter.work).map_err(|cause| StartError::Io { what: "the private folder", cause })?;
+    let folders = PrivateFolder::make(&starter.work).map_err(|cause| StartError::Io { what: "the private folder", cause })?;
     // apart from each other: the module writes in its working folder, and never beside its program
     let (own, work) = (folders.path().join("program"), folders.path().join("work"));
     for folder in [&own, &work] {
@@ -196,15 +215,6 @@ fn command(starter: &Starter, confinement: &Confinement, program: &Path) -> io::
 #[expect(clippy::unnecessary_wraps, reason = "the relay of the other systems may have no absolute path")]
 fn command(_starter: &Starter, _confinement: &Confinement, program: &Path) -> io::Result<Command> {
     Ok(Command::new(program))
-}
-
-/// A new folder under `work` for one start, which no other person of this PC can open, with an absolute path.
-fn private_folder(work: &Path) -> io::Result<TempDir> {
-    let mut folder = tempfile::Builder::new();
-    folder.prefix("module-");
-    #[cfg(unix)]
-    folder.permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700));
-    folder.tempdir_in(std::path::absolute(work)?)
 }
 
 /// Copies `program` and its shape file into `folder` under their own names. Gives the program's copy.
