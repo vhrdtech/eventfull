@@ -4,6 +4,7 @@ use eventfull_module_api::{
     Contract, DeviceKind, DeviceOwned, NeedsOwned, PermissionKindOwned, PermissionOwned, SafeStop, ServedOwned, ShapeOwned, Unfit, VERSION,
     is_id, is_own_group,
 };
+use exact_units::Bytes;
 use ww_usb_id::UsbId;
 use ww_version::{FullVersionOwned, VersionOwned, WireVersion};
 
@@ -13,8 +14,10 @@ fn a_contract_sets_its_own_limits() {
     const MACHINE: Contract = Contract::new("car_api", VERSION, Duration::from_millis(50))
         .with_stop(SafeStop { call: "stop", answer_max: Duration::from_secs(2) })
         .with_exit_max(Duration::from_secs(3))
+        .with_credit(Bytes::new(4 << 20))
         .with_devices();
 
+    assert_eq!((EXPORT.credit, MACHINE.credit), (Bytes::new(16 << 10), Bytes::new(4 << 20)));
     assert_eq!((EXPORT.stop, EXPORT.devices, EXPORT.exit_max), (None, false, Duration::from_secs(5)));
     assert_eq!(MACHINE.answer_max, Duration::from_millis(50));
     assert_eq!(

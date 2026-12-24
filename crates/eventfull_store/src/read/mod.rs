@@ -1647,7 +1647,7 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The bytes of chunk `c`'s block, read into `buf`: where a chain's chunk bytes are fetched.
-    fn chunk_bytes(&self, c: &ChunkRef, buf: &mut Vec<u8>) -> Result<(), StoreError> {
+    pub(crate) fn chunk_bytes(&self, c: &ChunkRef, buf: &mut Vec<u8>) -> Result<(), StoreError> {
         let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
         let src = self.sources.open(at.source)?;
         buf.resize(c.len as usize, 0);

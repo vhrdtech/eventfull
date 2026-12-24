@@ -21,6 +21,7 @@
 
 mod args;
 mod described;
+pub mod feed;
 mod long;
 mod run;
 mod serve;
@@ -36,7 +37,8 @@ pub use shape_file::{ShapeFileError, check_shape_file, shape_file_of, write_shap
 #[doc(hidden)]
 pub mod private {
     pub use wire_weaver;
-    pub use wire_weaver_server::{Backend, Connection, Pumps, Serves};
+    pub use wire_weaver_server::sink::SinkLimits;
+    pub use wire_weaver_server::{Backend, Connection, Pumps, Serves, ServesSinks};
     pub use ww_client_server::COMPACT_VERSION;
     pub use ww_device::LinkConfig;
 }

@@ -73,6 +73,7 @@
 mod alloc_survey;
 mod allocs;
 mod bits;
+mod block_feed;
 mod blocking;
 mod codec;
 mod cold;
