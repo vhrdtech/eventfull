@@ -18,6 +18,7 @@ const PARENT: &str = "--parent";
 const MEMORY: &str = "--memory";
 const READ: &str = "--read";
 const WRITE: &str = "--write";
+const WRITTEN: &str = "--written";
 const NETWORK: &str = "--network";
 const GPU: &str = "--gpu";
 const DEVICE: &str = "--device";
@@ -25,8 +26,10 @@ const DEVICE: &str = "--device";
 const PROGRAM: &str = "--";
 
 /// How long a program that is still open for writing is tried again. The host writes a copy of the module just before,
-/// and a process the app forks meanwhile holds that file until its own `exec`.
-const BUSY_MAX: Duration = Duration::from_secs(1);
+/// and a process the app forks meanwhile holds that file until its own `exec`. That takes milliseconds, but on a loaded
+/// PC the fork waits for a processor, and an app that starts several modules forks several times. The host ends the relay
+/// when its own limit on the start is over, so a long wait here costs nothing.
+const BUSY_MAX: Duration = Duration::from_secs(10);
 /// Between two tries.
 const BUSY_PAUSE: Duration = Duration::from_millis(5);
 
@@ -43,6 +46,9 @@ impl Confinement {
         }
         for path in &self.write {
             args.extend([WRITE.into(), path.into()]);
+        }
+        if let Some(written) = self.written {
+            args.extend([WRITTEN.into(), written.get().to_string().into()]);
         }
         if self.network {
             args.push(NETWORK.into());
@@ -73,6 +79,7 @@ impl Order {
             memory: None,
             read: Vec::new(),
             write: Vec::new(),
+            written: None,
             network: false,
             gpu: false,
             devices: Vec::new(),
@@ -80,9 +87,10 @@ impl Order {
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some(PARENT) => parent = Some(number(PARENT, args.next(), process_id)?),
-                Some(MEMORY) => confinement.memory = Some(number(MEMORY, args.next(), |text| text.parse().ok().map(Bytes::new))?),
+                Some(MEMORY) => confinement.memory = Some(number(MEMORY, args.next(), bytes)?),
                 Some(READ) => confinement.read.push(path(READ, args.next())?),
                 Some(WRITE) => confinement.write.push(path(WRITE, args.next())?),
+                Some(WRITTEN) => confinement.written = Some(number(WRITTEN, args.next(), bytes)?),
                 Some(NETWORK) => confinement.network = true,
                 Some(GPU) => confinement.gpu = true,
                 Some(DEVICE) => confinement.devices.push(path(DEVICE, args.next())?),
@@ -104,6 +112,10 @@ impl Order {
 /// A process number: never 0 or negative, which mean groups to the system.
 fn process_id(text: &str) -> Option<Pid> {
     limits::pid(text.parse().ok()?)
+}
+
+fn bytes(text: &str) -> Option<Bytes<u64>> {
+    text.parse().ok().map(Bytes::new)
 }
 
 /// The value of `option`, read by `read`.
@@ -184,6 +196,7 @@ mod tests {
             memory: Some(Bytes::new(u64::MAX)),
             read: vec![odd.clone(), "/--".into()],
             write: vec!["/w".into(), odd.clone()],
+            written: Some(Bytes::new(0)),
             network: true,
             gpu: true,
             devices: vec!["/dev/ttyACM0".into(), odd.clone()],
@@ -192,6 +205,7 @@ mod tests {
             memory: None,
             read: Vec::new(),
             write: Vec::new(),
+            written: None,
             network: false,
             gpu: false,
             devices: Vec::new(),
@@ -214,6 +228,7 @@ mod tests {
     fn a_value_that_is_no_number_or_no_absolute_path_is_refused() {
         assert_eq!(refused(&["--memory", "-1"]), Some("-1".into()));
         assert_eq!(refused(&["--memory", "18446744073709551616"]), Some("18446744073709551616".into()));
+        assert_eq!(refused(&["--written", "1.5"]), Some("1.5".into()));
         assert_eq!(refused(&["--parent", "0"]), Some("0".into()));
         assert_eq!(refused(&["--parent", "-7"]), Some("-7".into()));
         assert_eq!(refused(&["--read", "folder"]), Some("folder".into()));

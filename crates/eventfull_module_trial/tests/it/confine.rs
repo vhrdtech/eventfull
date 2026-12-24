@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use eventfull_module_host::{Confinement, OpenPart, client_config, stays_open};
+use eventfull_module_host::{Confinement, OpenPart, client_config, closes_files, stays_open};
 use eventfull_module_trial::{TrialClient, connect};
 use eventfull_module_trial_api::{CONTRACT, Trialled};
 use exact_units::Bytes;
@@ -22,6 +22,8 @@ use crate::support::{HANG_MAX, HOSTILE, RELAY, install};
 
 /// The memory of the modules here, far more than they need to serve.
 const MEMORY: Bytes<u64> = Bytes::new(256 << 20);
+/// The most bytes in one file of theirs.
+const WRITTEN: Bytes<u64> = Bytes::new(1 << 20);
 
 /// A module installed for one test, its working folder and what it is confined to.
 struct Place {
@@ -48,6 +50,7 @@ impl Place {
             memory: Some(MEMORY),
             read: vec![program.parent().expect("its folder").to_owned()],
             write: vec![work.path().to_owned()],
+            written: Some(WRITTEN),
             network: false,
             gpu: false,
             devices: Vec::new(),
@@ -79,8 +82,14 @@ impl Place {
         for path in &self.confinement.write {
             args.extend(["--write".into(), path.into()]);
         }
+        if let Some(written) = self.confinement.written {
+            args.extend(["--written".into(), written.get().to_string().into()]);
+        }
         if self.confinement.network {
             args.push("--network".into());
+        }
+        if self.confinement.gpu {
+            args.push("--gpu".into());
         }
         for path in &self.confinement.devices {
             args.extend(["--device".into(), path.into()]);
@@ -281,7 +290,7 @@ mod linux {
         let module = Place::new().start().await;
         assert_eq!(limit(&module, "Max core file size"), ["0", "0"]);
         assert_eq!(limit(&module, "Max open files"), ["256", "256"]);
-        assert_eq!(limit(&module, "Max file size"), ["4294967296", "4294967296"]);
+        assert_eq!(limit(&module, "Max file size"), ["1048576", "1048576"]);
     }
 
     #[tokio::test]
@@ -296,16 +305,21 @@ mod linux {
     }
 
     #[tokio::test]
-    async fn without_a_folder_to_write_in_no_file_gets_a_byte() {
+    async fn without_a_folder_or_bytes_granted_no_file_gets_a_byte() {
         let mut place = Place::new();
+        place.confinement.written = None;
+        assert_eq!(limit(&place.start().await, "Max file size"), ["0", "0"]);
+        place.confinement.written = Some(WRITTEN);
         place.confinement.write.clear();
-        let module = place.start().await;
-        assert_eq!(limit(&module, "Max file size"), ["0", "0"]);
+        assert_eq!(limit(&place.start().await, "Max file size"), ["0", "0"]);
     }
 
     /// The limit `name` of a running module, the one in force and the highest it may set.
     fn limit(module: &Module, name: &str) -> Vec<String> {
-        let id = module.child.id().expect("it runs");
+        limit_of(module.child.id().expect("it runs"), name)
+    }
+
+    fn limit_of(id: u32, name: &str) -> Vec<String> {
         let limits = std::fs::read_to_string(format!("/proc/{id}/limits")).expect("its limits");
         let line = limits.lines().find_map(|line| line.strip_prefix(name)).expect("the limit");
         line.split_whitespace().take(2).map(str::to_owned).collect()
@@ -348,12 +362,16 @@ mod linux {
         answer(command, order).await
     }
 
-    async fn answer(mut command: Command, order: &str) -> String {
+    async fn answer(command: Command, order: &str) -> String {
+        String::from_utf8_lossy(&output(command, order).await.stdout).trim_end().to_owned()
+    }
+
+    /// What the program says to `order`, and how it ends.
+    async fn output(mut command: Command, order: &str) -> std::process::Output {
         let mut child = command.spawn().expect("it starts");
         let mut input = child.stdin.take().expect("its input");
         input.write_all(format!("{order}\n").as_bytes()).await.expect("it takes the order");
-        let output = tokio::time::timeout(HANG_MAX, child.wait_with_output()).await.expect("it ends").expect("it runs");
-        String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
+        tokio::time::timeout(HANG_MAX, child.wait_with_output()).await.expect("it ends").expect("it runs")
     }
 
     /// "Operation not permitted", which the filter answers. Landlock says "permission denied", another number.
@@ -395,7 +413,7 @@ mod linux {
     #[tokio::test]
     async fn it_keeps_the_signal_that_ends_it_with_the_app() {
         // the filter that refuses this is the one that closes Detached
-        assert_refused(&Place::of(PROBE), OpenPart::Detached, "outlive").await;
+        assert_refused(&Place::of(PROBE), OpenPart::Detached, "pdeathsig").await;
     }
 
     #[tokio::test]
@@ -403,6 +421,12 @@ mod linux {
         let place = Place::of(PROBE);
         let order = format!("attributes {}", place.secret().display());
         assert_refused(&place, OpenPart::FileModes, &order).await;
+    }
+
+    #[test]
+    fn the_files_of_the_person_are_closed_where_no_part_says_open() {
+        let place = Place::new();
+        assert_eq!(closes_files(), place.closes(OpenPart::ReadFiles) && place.closes(OpenPart::WriteFiles));
     }
 
     #[test]
@@ -414,10 +438,13 @@ mod linux {
         // older ones, and processors without the filter, are in the tests beside the code
         if version >= ABI::V6 && cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
             let mut confinement = Place::new().confinement;
-            let expected = [OpenPart::FileDetails, OpenPart::Scheduling, OpenPart::Disk, OpenPart::OutlivesApp];
+            let expected = [OpenPart::FileDetails, OpenPart::Disk, OpenPart::OutlivesApp];
             assert_eq!(stays_open(&confinement), expected);
             confinement.write.clear();
             assert!(!stays_open(&confinement).contains(&OpenPart::Disk));
+            confinement.gpu = true;
+            let expected = [OpenPart::FileDetails, OpenPart::Gpu, OpenPart::Memory, OpenPart::OutlivesApp];
+            assert_eq!(stays_open(&confinement), expected);
         }
     }
 
@@ -519,6 +546,124 @@ mod linux {
         let own = place.work.path().join("own");
         std::fs::write(&own, "mine").expect("a file of its own");
         assert_eq!(confined(&place, &format!("copy {}", own.display())).await, "yes");
+    }
+
+    #[tokio::test]
+    async fn no_byte_it_writes_is_hidden_from_who_counts_them() {
+        let place = Place::of(PROBE);
+        let own = place.work.path().join("own");
+        std::fs::write(&own, "mine").expect("a file of its own");
+        if place.closes(OpenPart::ReadFiles) {
+            for order in ["remove", "rename", "symlink"] {
+                assert_eq!(confined(&place, &format!("{order} {}", own.display())).await, DENIED, "{order}");
+            }
+        }
+        // the filter that refuses these is the one that closes FileModes
+        if place.closes(OpenPart::FileModes) {
+            for (order, path) in [("reserve", own.as_path()), ("nameless", place.work.path())] {
+                assert_eq!(confined(&place, &format!("{order} {}", path.display())).await, REFUSED, "{order}");
+            }
+        }
+        assert_eq!(std::fs::read(&own).expect("under its name"), b"mine");
+        for made in ["own.new", "own.symlink"] {
+            assert!(!place.work.path().join(made).exists(), "{made}");
+        }
+    }
+
+    #[tokio::test]
+    async fn it_gives_room_back_by_cutting_a_file() {
+        let place = Place::of(PROBE);
+        let own = place.work.path().join("own");
+        std::fs::write(&own, "mine").expect("a file of its own");
+        assert_eq!(confined(&place, &format!("cut {}", own.display())).await, "yes");
+        assert_eq!(std::fs::metadata(&own).expect("still there").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_over_its_bytes_ends_the_program() {
+        const SIGXFSZ: i32 = 25;
+        let place = Place::of(PROBE);
+        let own = place.work.path().join("own");
+        let ended = output(place.command(), &format!("fill {}", own.display())).await;
+        assert_eq!(ended.status.signal(), Some(SIGXFSZ));
+        assert_eq!(std::fs::metadata(&own).expect("what fitted").len(), WRITTEN.get());
+    }
+
+    #[tokio::test]
+    async fn the_share_of_another_program_stays() {
+        let order = format!("share {}", std::process::id());
+        assert_refused(&Place::of(PROBE), OpenPart::Scheduling, &order).await;
+    }
+
+    /// The nodes of this PC that compute.
+    fn render_nodes() -> Vec<PathBuf> {
+        let nodes = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten();
+        let render = nodes.filter(|node| node.file_name().to_string_lossy().starts_with("renderD"));
+        render.map(|node| node.path()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_gpu_is_opened_only_with_the_grant() {
+        let mut place = Place::of(PROBE);
+        let nodes = render_nodes();
+        if nodes.is_empty() {
+            println!("skipped: this PC has no render node");
+        }
+        for node in nodes {
+            let order = format!("gpu {}", node.display());
+            place.confinement.gpu = false;
+            if place.closes(OpenPart::Gpu) {
+                assert_eq!(confined(&place, &order).await, DENIED, "{order}");
+            }
+            place.confinement.gpu = true;
+            // a person who may not open it has the same answer without the relay
+            assert_eq!(confined(&place, &order).await, free(&place, &order).await, "{order}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_driver_reads_and_shares_comes_with_the_gpu() {
+        let mut place = Place::of(PROBE);
+        // so that no byte of a file is granted, which the memory a driver shares must not need
+        place.confinement.write.clear();
+        let mut files = vec![String::from("open /proc/cpuinfo")];
+        files.extend(render_nodes().iter().filter_map(|node| {
+            let vendor = Path::new("/sys/class/drm").join(node.file_name()?).join("device/vendor");
+            vendor.is_file().then(|| format!("open {}", vendor.display()))
+        }));
+        if Path::new("/dev/dri").is_dir() {
+            files.push("names /dev/dri".to_owned());
+        }
+        if place.closes(OpenPart::ReadFiles) {
+            for order in &files {
+                assert_eq!(confined(&place, order).await, DENIED, "{order}");
+            }
+        }
+        place.confinement.gpu = true;
+        files.push("memory-file".to_owned());
+        for order in &files {
+            assert_eq!(confined(&place, order).await, "yes", "{order}");
+        }
+        if place.closes(OpenPart::ReadFiles) {
+            let secret = format!("open {}", place.secret().display());
+            assert_eq!(confined(&place, &secret).await, DENIED);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_gpu_lifts_the_limit_on_addresses_and_keeps_that_on_memory() {
+        let mut place = Place::new();
+        place.confinement.gpu = true;
+        let module = place.start().await;
+        assert_eq!(limit(&module, "Max address space"), free_limit("Max address space"));
+        assert_eq!(limit(&module, "Max data size"), ["268435456", "268435456"]);
+        assert_eq!(limit(&module, "Max file size"), ["268435456", "268435456"]);
+        assert!(!module.act("allocate 512").await);
+    }
+
+    /// The limit `name` of this process, which a module has where nothing sets it.
+    fn free_limit(name: &str) -> Vec<String> {
+        limit_of(std::process::id(), name)
     }
 
     #[tokio::test]
