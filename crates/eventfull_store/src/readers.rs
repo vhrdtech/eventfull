@@ -97,9 +97,21 @@ impl Reader {
 
     /// Keeps the items `run` ends with, when it follows that one: nobody can ask the run later.
     fn ended(&self, run: &Arc<LiveRun>) {
+        if Weak::as_ptr(&self.live()) != Arc::as_ptr(run) {
+            return;
+        }
+        // the run takes locks of its own to count, so none is held here meanwhile
+        let mut counted = self.lock().clone();
+        count(&mut counted, run);
+        {
+            let mut stats = self.lock();
+            for (lag, counted) in stats.tracks.iter_mut().zip(&counted.tracks) {
+                lag.final_items = lag.final_items.max(counted.final_items);
+            }
+        }
+        // only once they are kept: who asks in between counts them in the run
         let mut live = self.live();
         if Weak::as_ptr(&live) == Arc::as_ptr(run) {
-            count(&mut self.lock(), run);
             *live = Weak::new();
         }
     }

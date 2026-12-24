@@ -1621,8 +1621,8 @@ pub struct LiveRun {
     described: Mutex<(usize, Arc<Described>)>,
     /// Per clock, the tick up to which the writer has written every track of the run: the live edge ([Self::covered])
     covered: Mutex<BTreeMap<ClockKey, i64>>,
-    /// How often one of these ticks moved
-    covered_moves: AtomicU64,
+    /// How often one of these ticks moved or the writer added a definition
+    writer_moves: AtomicU64,
     /// Its writer went without closing it ([Self::leave])
     left: AtomicBool,
 }
@@ -1663,7 +1663,7 @@ impl LiveRun {
             writer: OnceLock::new(),
             described: Mutex::default(),
             covered: Mutex::default(),
-            covered_moves: AtomicU64::new(0),
+            writer_moves: AtomicU64::new(0),
             left: AtomicBool::new(false),
         })
     }
@@ -1691,14 +1691,20 @@ impl LiveRun {
             moved
         };
         if moved {
-            self.covered_moves.fetch_add(1, Ordering::Release);
+            self.writer_moves.fetch_add(1, Ordering::Release);
             self.notify.raise();
         }
     }
 
-    /// How often a covered tick moved.
-    pub(crate) fn covered_moves(&self) -> u64 {
-        self.covered_moves.load(Ordering::Acquire)
+    /// The writer added a clock, a map or a bundle, or changed a map: subscribers are raised.
+    pub(crate) fn defined(&self) {
+        self.writer_moves.fetch_add(1, Ordering::Release);
+        self.notify.raise();
+    }
+
+    /// How often a covered tick moved or a definition was added.
+    pub(crate) fn writer_moves(&self) -> u64 {
+        self.writer_moves.load(Ordering::Acquire)
     }
 
     /// Read the definitions from `writer` from now on.
@@ -1782,6 +1788,11 @@ impl LiveRun {
     }
 
     /// Whether the run's writer went without closing it.
+    ///
+    /// A push looks here before it puts an item in and again after. A reader looks here first, then takes the open
+    /// items, under the lock the push puts its item in with. So a push whose item came after the reader took them sees
+    /// the run left at its second look and is refused: no push is said to be taken that a reader of the end missed.
+    /// One refused so may still be in the run, as its item may have come before the reader's look.
     pub(crate) fn is_left(&self) -> bool {
         self.left.load(Ordering::Acquire)
     }
@@ -1907,10 +1918,19 @@ impl LiveRun {
         open.into_iter().map(|(t, f)| (t, f.open_series())).filter(|(_, o)| !o.is_empty()).collect()
     }
 
+    /// The open frames of series track `id` now; None when it holds none, or is no series this run writes. No other
+    /// track's frames are taken.
+    pub(crate) fn series_open_of(&self, id: TrackId) -> Option<OpenSeries> {
+        let frames = self.series_open.held("no panic holds the series' open frames").get(&id).cloned()?;
+        Some(frames.open_series()).filter(|o| !o.is_empty())
+    }
+
     /// How many items of track `id` are final, samples of a series all of them; None when this run writes none of it.
+    /// Once its writer went all are, as nothing comes any more that could move one.
     pub(crate) fn final_items(&self, id: TrackId) -> Option<u64> {
         if let Some(track) = self.track(id) {
-            return Some(track.counts().stable);
+            let left = self.is_left();
+            return Some(if left { track.snapshot().len() } else { track.counts().stable });
         }
         let frames = self.series_open.held("no panic holds the series' open frames").get(&id).cloned();
         frames.map(|f| f.end())

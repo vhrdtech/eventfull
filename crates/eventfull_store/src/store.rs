@@ -1155,6 +1155,18 @@ impl Store {
     /// written followed in place, its new samples and items read without reading the rest again.
     pub fn refresh_held(&self, held: &mut HeldRun) -> HeldRefresh {
         let open = self.open_series(held.run);
+        let mut r = self.refresh_chains(held);
+        if let Some(open) = open
+            && let Err(e) = held.reader.set_open_series(open)
+        {
+            r.failed.get_or_insert(e);
+        }
+        r
+    }
+
+    /// [Self::refresh_held] for a reader that takes its writer's open frames itself: it gives `held` none, and takes
+    /// none from the writer. Such a reader takes them before this call, so a seal between leaves no frame out.
+    pub(crate) fn refresh_chains(&self, held: &mut HeldRun) -> HeldRefresh {
         let gaps = self.inner.gaps_said(held.run);
         let mut r = HeldRefresh::default();
         match held.reader.events.refresh() {
@@ -1171,17 +1183,12 @@ impl Store {
                 }
             }
         }
-        // before the open frames, which a chain read on lets go of
+        // it may read the shared chain on, which lets go of the open frames: those are given after
         match self.inner.give_gaps(held.run, &mut held.reader, gaps) {
             Ok(stale) => r.shared_stale |= stale,
             Err(e) => {
                 r.failed.get_or_insert(e);
             }
-        }
-        if let Some(open) = open
-            && let Err(e) = held.reader.set_open_series(open)
-        {
-            r.failed.get_or_insert(e);
         }
         r
     }
@@ -1904,8 +1911,8 @@ pub struct StoreWriter {
 
 impl Drop for StoreWriter {
     /// A writer dropped without a close, by a panic too, ends its run for the cursors ([crate::RunCursor]) and the item
-    /// waits of this process: no item comes any more. What a track's handle still out pushes after it is not given to
-    /// them. The files say nothing of it: the next open of the project recovers the run.
+    /// waits of this process: no item comes any more, and what a track's handle still out pushes after it is refused
+    /// ([Refused::Closed]). The files say nothing of it: the next open of the project recovers the run.
     fn drop(&mut self) {
         if !self.closed {
             let live = self.writer.live();
@@ -2301,7 +2308,8 @@ pub enum Change {
     /// A track was seen for the first time, or got items or chunks; `version` counts its changes. A track first seen
     /// may hold no item yet. A wait for items waits for them, not for the first change.
     Track { run: RunId, track: TrackId, version: u64 },
-    /// The writer of a run said that it has written further ([RunWriter::cover_to]).
+    /// The writer of a run said that it has written further ([RunWriter::cover_to]), or added a clock, a map or a
+    /// bundle.
     Covered { run: RunId },
     /// The project took a call: a put, a withdrawal, a run begun or closed; `version` counts these changes. An
     /// unsaved run put, or discarded and its puts gone, is heard so too, `version` as it was (CORE-188, CORE-203).
@@ -2373,7 +2381,7 @@ pub struct Subscription {
     inner: Weak<Inner>,
     tracks: BTreeMap<(RunId, TrackId), u64>,
     runs: BTreeMap<RunId, bool>,
-    /// How often the covered ticks of each run being written had moved
+    /// How often the writer of each run being written had moved a covered tick or added a definition
     covered: BTreeMap<RunId, u64>,
     /// The project's version and the unsaved runs discarded at the last look
     project: (u64, u64),
@@ -2565,7 +2573,7 @@ impl Subscription {
             versions.clear();
             match &entry {
                 Entry::Live(l) => {
-                    let moves = l.covered_moves();
+                    let moves = l.writer_moves();
                     if self.covered.insert(run, moves).unwrap_or(0) != moves {
                         out.push(Change::Covered { run });
                     }

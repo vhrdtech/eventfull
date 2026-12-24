@@ -218,6 +218,10 @@ impl<S: GridValue> GridWriter<S> {
     }
 
     /// [Self::push], each time step flagged `flags`: kept in the chunks' flag runs and ORed into the summaries.
+    ///
+    /// Refused as [Refused::Closed] once the run is closed or its writer was dropped. Time steps refused while the
+    /// writer is dropped on another thread may still be in the run: don't write them again elsewhere as if they were
+    /// lost.
     pub fn push_flagged(&mut self, values: &[S], flags: u32) -> Result<(), StoreError> {
         self.shared.check_data()?;
         let t = self.track()?;
@@ -236,7 +240,7 @@ impl<S: GridValue> GridWriter<S> {
         }
         let id = t.id;
         self.shared.live.series_changed(id);
-        Ok(())
+        self.shared.check_left()
     }
 
     /// Put the time steps from the next one on a new grid that starts at `tick`: a gap. Refused unless `tick` is more

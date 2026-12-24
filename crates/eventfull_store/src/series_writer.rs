@@ -548,10 +548,14 @@ impl SeriesWriter {
 
     /// Append samples as [Self::push_samples] does, handed with `flags`: the summaries' flags statistic is the OR of
     /// the flags of a node's samples (a driver's overrun or a lost lock).
+    ///
+    /// Refused as [Refused::Closed] once the run is closed or its writer was dropped. Samples refused while the writer
+    /// is dropped on another thread may still be in the run: don't write them again elsewhere as if they were lost.
     pub fn push_flagged<T: Sample + Send + Sync + 'static>(&mut self, values: &[T], flags: u32) -> Result<(), StoreError> {
         self.shared.check_data()?;
         let shared = Arc::clone(&self.shared);
-        self.t().push_samples(&shared, values, flags)
+        self.t().push_samples(&shared, values, flags)?;
+        shared.check_left()
     }
 
     /// Start a new stretch after a gap or a restart: the next sample is at `tick`, on a new grid, at the current
