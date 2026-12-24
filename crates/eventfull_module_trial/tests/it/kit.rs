@@ -86,7 +86,8 @@ async fn check_shape_fails_on_a_cut_file_and_names_it() {
     let (_folder, installed) = install("trial", TRIAL);
     let file = write_shape_file(&installed, &shape()).expect("the shape file");
     let bytes = std::fs::read(&file).expect("its bytes");
-    std::fs::write(&file, &bytes[..bytes.len() / 2]).expect("half of them");
+    let half = bytes.get(..bytes.len() / 2).expect("half of them");
+    std::fs::write(&file, half).expect("a cut file");
     let said = failure(&output(&installed, &["--check-shape"]).await);
     assert!(said.contains(&shown(&installed)) && said.contains("out of date"), "{said}");
 }
@@ -265,6 +266,19 @@ async fn the_program_ends_with_its_input_while_a_call_blocks_its_thread() {
         }
     }
     assert!(line.starts_with("blocking"), "{line}");
+    close(input).await;
+    assert_eq!(ended(&mut child, &mut said).await.0, Some(0));
+}
+
+/// Longer than the 10 s after which a wire_weaver link counts a silent peer as gone.
+#[tokio::test]
+async fn a_call_that_blocks_for_12_s_is_answered_and_the_next_one_works() {
+    let Module { mut child, client, input, mut said } = Module::connected().await;
+    let cx = CallContext::local();
+    let answer = timeout(HANG_MAX, Trialled::act(&client, &cx, "block 12".into())).await;
+    assert!(answer.expect("it ends").expect("the link is still there"), "the module did as asked");
+    let pong = timeout(HANG_MAX, Trialled::ping(&client, &cx, 7)).await;
+    assert_eq!(pong.expect("it ends").expect("ping"), 7);
     close(input).await;
     assert_eq!(ended(&mut child, &mut said).await.0, Some(0));
 }
