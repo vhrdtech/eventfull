@@ -18,7 +18,7 @@ use tokio::process::{Child, Command};
 use wire_weaver::CallContext;
 use wire_weaver_client::ClientConfig;
 
-use crate::support::{HANG_MAX, HOSTILE, RELAY, install};
+use crate::support::{HANG_MAX, HOSTILE, RELAY, install, variables};
 
 /// The memory of the modules here, far more than they need to serve.
 const MEMORY: Bytes<u64> = Bytes::new(256 << 20);
@@ -233,7 +233,7 @@ async fn it_sees_nothing_of_the_environment() {
     let text = String::from_utf8_lossy(&text);
     // it says the name of each variable, then its folder: without that line it said nothing at all
     assert!(text.lines().any(|line| line.starts_with("folder ")), "{text}");
-    assert!(!text.lines().any(|line| line.starts_with("variable ")), "{text}");
+    assert_eq!(variables(&text), Vec::<&str>::new());
 }
 
 #[tokio::test]
