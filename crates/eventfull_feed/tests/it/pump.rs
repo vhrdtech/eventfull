@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 use eventfull_feed::{
     ByTime, EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleValues, TrackForm, TrackShape, WriteItems,
 };
-use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late};
+use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
 use eventfull_time::Tick;
 use exact_units::Bytes;
 use ww_tape::{DescribeOwned, ItemNum, Magnitude, Ratio64, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
@@ -26,6 +26,7 @@ enum Told {
     /// First item, how many
     Gap(u64, u64),
     End,
+    Mark(i64),
 }
 use Told::{Begin, End, Grid, Item, Samples};
 
@@ -83,7 +84,8 @@ impl WriteItems for Writer {
         Ok(())
     }
 
-    fn mark(&mut self, _: TrackNum, _: Tick) -> Result<(), Infallible> {
+    fn mark(&mut self, _: TrackNum, until: Tick) -> Result<(), Infallible> {
+        self.told.push(Told::Mark(until.0));
         Ok(())
     }
 
@@ -261,6 +263,28 @@ fn a_fractional_period_keeps_its_times_by_other_numbers() {
             assert!(off == 0 || (!exact && off.abs() == 1), "from {first}, sample {n} is {off} ticks off");
         }
         assert_eq!(tick(own, 0), tick(&grid, first), "from {first}: the first sample is at its time");
+    }
+}
+
+#[test]
+fn a_mark_is_not_after_the_samples_that_a_fractional_period_puts_early() {
+    let def = samples_def(1000, 3);
+    let period = Ratio64::new(1000, 3).expect("a period");
+    let grid = SeriesGrid::start(0, 0, Magnitude::ONE);
+    let scaled = grid.rescaled(Magnitude::pow10(3));
+    // sample 3 is at 1000, and the mark says that all before it have come
+    for (name, writer, first, early) in [("kept", Writer::default(), 3, 0), ("counted", Writer::counting(), 2, 1)] {
+        let news = vec![
+            define(DescribeOwned::Track(def.clone())),
+            samples(&def, 1, 2, grid),
+            News::Mark(Mark { track: track(IQ), until: Tick(1000) }),
+            samples(&def, 3, 1, scaled),
+        ];
+        let told = told(&mut Pump::default(), writer, news);
+        let marks: Vec<i64> = told.iter().filter_map(|t| if let Told::Mark(until) = t { Some(*until) } else { None }).collect();
+        assert_eq!(marks, [1000 - early], "{name}: the mark");
+        let at = grids(&told).last().and_then(|g| g.tick(period, ItemNum::new(first)));
+        assert_eq!(at, Some(1000 - early), "{name}: the sample at it, on another scale");
     }
 }
 

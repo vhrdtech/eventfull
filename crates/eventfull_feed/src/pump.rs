@@ -6,6 +6,7 @@ use std::fmt;
 use std::task::{Context, Poll, ready};
 
 use eventfull_feed_api::Gap;
+use eventfull_time::Tick;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::batch::{News, SampleBatch};
@@ -33,6 +34,8 @@ struct Track {
     /// The time grid the samples are on, as the reader and as the writer number it. It holds over a gap: samples after it
     /// on the same grid keep their distance to those before
     grid: Option<(SeriesGrid, SeriesGrid)>,
+    /// On [grid](Self::grid) the writer's times may be less than one tick before those of the reader
+    early: bool,
     /// A gap came after the last samples: the writer is told where the next ones start
     anew: bool,
     /// A feed that goes on over a new link says the end again
@@ -54,8 +57,8 @@ impl Shift {
 
     /// The grid of `batch` by the numbers of the writer: the times are the same. Where the grid begins before what the
     /// writer can number, a later sample at a whole tick takes the place of its beginning; before the first of those the
-    /// times of a period that is no whole number of ticks may be less than one tick off.
-    fn grid(self, batch: &SampleBatch, definition: Option<&TrackDefOwned>) -> SeriesGrid {
+    /// times of a period that is no whole number of ticks may be less than one tick early, which it says beside the grid.
+    fn grid(self, batch: &SampleBatch, definition: Option<&TrackDefOwned>) -> (SeriesGrid, bool) {
         let SeriesGrid { grid_index, grid_tick, scale } = batch.grid;
         let same = || {
             // how far the first item that the writer can number lies after the beginning of the grid
@@ -76,7 +79,10 @@ impl Shift {
             let begins = index <= batch.first_item.get();
             begins.then_some(SeriesGrid { grid_index: u64::try_from(moved).ok()?, grid_tick: tick, scale })
         };
-        same().unwrap_or_else(|| SeriesGrid::start(self.item(batch.first_item).get(), batch.first_tick, scale))
+        match same() {
+            Some(grid) => (grid, false),
+            None => (SeriesGrid::start(self.item(batch.first_item).get(), batch.first_tick, scale), true),
+        }
     }
 }
 
@@ -151,12 +157,13 @@ impl Pump {
                 let (t, shift) = self.begin(batch.track, batch.first_item, writer)?;
                 let before = t.grid.filter(|(grid, _)| grid.same_grid(&batch.grid));
                 if t.anew || before.is_none_or(|(grid, _)| grid != batch.grid) {
-                    let grid = match before {
-                        Some((_, moved)) => moved.rescaled(batch.grid.scale),
+                    let (grid, early) = match before {
+                        Some((_, moved)) => (moved.rescaled(batch.grid.scale), t.early),
                         None => shift.grid(batch, t.definition.as_ref()),
                     };
                     writer.start_samples(batch.track, grid)?;
                     t.grid = Some((batch.grid, grid));
+                    t.early = early;
                     t.anew = false;
                 }
                 writer.push_values(batch.track, &batch.values)
@@ -166,7 +173,11 @@ impl Pump {
                 t.anew = true;
                 writer.gap(Gap { first_item: shift.item(gap.first_item), ..*gap })
             }
-            News::Mark(mark) => writer.mark(mark.track, mark.until),
+            News::Mark(mark) => {
+                // a sample at the mark may be written a tick before it, and the writer would refuse that one
+                let early = self.tracks.get(&mark.track).is_some_and(|t| t.early);
+                writer.mark(mark.track, Tick(mark.until.0.saturating_sub(i64::from(early))))
+            }
             News::Late(late) => writer.late(*late),
             News::End(end) => {
                 if self.tracks.get(&end.track).is_some_and(|t| t.ended) {
