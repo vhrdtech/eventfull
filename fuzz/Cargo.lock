@@ -523,6 +523,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_feed"
+version = "0.132.0"
+dependencies = [
+ "eventfull_feed_api",
+ "eventfull_module_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_tape",
+]
+
+[[package]]
+name = "eventfull_feed_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_fuzz_targets"
 version = "0.0.0"
 dependencies = [
@@ -535,6 +561,8 @@ dependencies = [
 name = "eventfull_module"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "futures-lite",
  "shrink_wrap",
@@ -564,8 +592,11 @@ name = "eventfull_module_host"
 version = "0.132.0"
 dependencies = [
  "close_fds",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "exact_units",
+ "futures-lite",
  "job-limits",
  "landlock",
  "libc",
@@ -588,11 +619,15 @@ name = "eventfull_module_trial"
 version = "0.132.0"
 dependencies = [
  "drm",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module",
  "eventfull_module_api",
  "eventfull_module_host",
  "eventfull_module_trial_api",
+ "eventfull_time",
  "exact_units",
+ "futures-lite",
  "nix",
  "rustix",
  "shrink_wrap",
@@ -606,6 +641,8 @@ dependencies = [
  "ww_device",
  "ww_self",
  "ww_si",
+ "ww_stream",
+ "ww_tape",
  "ww_version",
 ]
 
@@ -613,6 +650,7 @@ dependencies = [
 name = "eventfull_module_trial_api"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed_api",
  "eventfull_module_api",
  "exact_units",
  "wire_weaver",
