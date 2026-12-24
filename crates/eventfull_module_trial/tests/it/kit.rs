@@ -6,20 +6,25 @@ use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use eventfull_module::{ShapeFileError, check_shape_file, shape_file_of, write_shape_file};
-use eventfull_module_api::{DeviceKind, DeviceOwned, PermissionKindOwned, PermissionOwned, SHAPE_MAX, Shape, ShapeOwned, Unfit};
+use eventfull_module_api::{
+    DeviceKind, DeviceOwned, GrantedOwned, Module as _, Part, PermissionKindOwned, PermissionOwned, REASON_MAX, ReportOwned, SHAPE_MAX,
+    Shape, ShapeError, ShapeOwned, Unfit,
+};
 use eventfull_module_host::client_config;
 use eventfull_module_trial::{TrialClient, connect, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled};
+use futures_lite::{StreamExt, future};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use wire_weaver::CallContext;
+use wire_weaver::call::{ErrorKind, ItemStream};
 use wire_weaver_client::WwClient;
 use ww_version::WireVersion;
 
-use crate::support::{HANG_MAX, HOSTILE, TRIAL, install, shape_file};
+use crate::support::{HANG_MAX, HOSTILE, TRIAL, connected, install, shape_file};
 
 /// The test to copy into a module's own crate: it fails when the shape file beside the built program is missing or out
 /// of date. There `program` is `env!("CARGO_BIN_EXE_<program>")` or the program in the folder the
@@ -184,6 +189,45 @@ fn a_shape_no_host_would_start_is_not_written_and_fails_the_check() {
         let error = check_shape_file(&installed, &refused, &CONTRACT).expect_err("no host starts it");
         assert!(matches!(&error, ShapeFileError::Unfit(found) if *found == why), "{error:?} for {why}");
     }
+}
+
+/// Reasons a person can't be asked with. The trial shape asks for two permissions; the second one has the reason.
+fn bad_reasons() -> [(String, ShapeError); 4] {
+    let long = REASON_MAX + 1;
+    [
+        (String::new(), ShapeError::Empty(Part::Reason)),
+        (" ".into(), ShapeError::Empty(Part::Reason)),
+        ("a".repeat(long), ShapeError::TooLong { part: Part::Reason, len: long, max: REASON_MAX }),
+        ("Reads.\nAllow".into(), ShapeError::Text(Part::Reason)),
+    ]
+}
+
+#[test]
+fn a_permission_with_a_bad_reason_is_refused_and_named() {
+    for (reason, why) in bad_reasons() {
+        let (_folder, installed) = install("trial", TRIAL);
+        let mut refused = shape();
+        refused.needs.permissions.last_mut().expect("the trial shape asks for something").reason = reason;
+        let written = write_shape_file(&installed, &refused, &CONTRACT);
+        assert!(!shape_file(&installed).exists(), "{why}");
+        // a file with this shape, byte for byte
+        std::fs::write(shape_file(&installed), refused.to_ww_bytes_owned().expect("its bytes")).expect("the file");
+        let checked = check_shape_file(&installed, &refused, &CONTRACT);
+        for error in [written.expect_err("a host refuses it"), checked.expect_err("a host refuses it")] {
+            assert!(matches!(&error, ShapeFileError::Shape(found) if *found == why), "{error:?} for {why}");
+            let cause = std::error::Error::source(&error).expect("the reason of the refusal").to_string();
+            assert!(cause.contains("reason for a permission"), "{cause}");
+        }
+    }
+}
+
+#[test]
+fn a_reason_as_long_as_allowed_is_written() {
+    let (_folder, installed) = install("trial", TRIAL);
+    let mut longest = shape();
+    longest.needs.permissions.last_mut().expect("the trial shape asks for something").reason = "a".repeat(REASON_MAX);
+    write_shape_file(&installed, &longest, &CONTRACT).expect("a host takes it");
+    assert_shape_file_in_date(&installed, &longest);
 }
 
 #[test]
@@ -405,4 +449,132 @@ async fn a_panic_in_a_call_ends_the_program_without_an_answer() {
     let (code, text) = ended(&mut child, &mut said).await;
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("asked to panic") && text.contains("ended after a panic"), "{text}");
+}
+
+/// The reports of the module behind `client`, from now on.
+async fn progress(client: &TrialClient) -> ItemStream<ReportOwned> {
+    let level = Trialled::module(client);
+    let opened = timeout(HANG_MAX, level.progress(&CallContext::local())).await;
+    opened.expect("it ends").expect("the module says what it does")
+}
+
+/// The next report.
+async fn next(reports: &mut ItemStream<ReportOwned>) -> ReportOwned {
+    let report = timeout(HANG_MAX, reports.next()).await.expect("a report comes");
+    report.expect("the module is there").expect("a report")
+}
+
+/// The pause between two steps of the long call: more than the kit leaves between two reports.
+const PAUSE_MS: u32 = 60;
+
+#[tokio::test]
+async fn a_ping_is_answered_while_long_work_runs() {
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    let mut reports = progress(&client).await;
+    let mut work = pin!(Trialled::work(&client, &cx, u16::MAX, PAUSE_MS));
+    let others = async {
+        // the first report says that the work runs, and it has an hour to go
+        assert_eq!(next(&mut reports).await.text, format!("Step 1 of {}", u16::MAX));
+        assert_eq!(Trialled::ping(&client, &cx, 7).await.expect("ping"), 7);
+        next(&mut reports).await;
+    };
+    tokio::select! {
+        answer = &mut work => panic!("the work goes on, but gave {answer:?}"),
+        () = others => {}
+    }
+}
+
+/// Closes the input while long work runs, which nobody cancelled. Gives the time to the module's end.
+async fn end_while_long_work_runs() -> Duration {
+    let Module { mut child, client, input, mut said } = Module::connected().await;
+    let cx = CallContext::local();
+    let mut work = pin!(Trialled::work(&client, &cx, u16::MAX, PAUSE_MS));
+    // calls start in the order they came: the answer to the second says that the work runs
+    tokio::select! {
+        biased;
+        answer = &mut work => panic!("the work goes on, but gave {answer:?}"),
+        pong = Trialled::ping(&client, &cx, 7) => assert_eq!(pong.expect("ping"), 7),
+    }
+    let start = Instant::now();
+    close(input).await;
+    assert_eq!(ended(&mut child, &mut said).await, (Some(0), String::new()));
+    start.elapsed()
+}
+
+#[tokio::test]
+async fn the_program_ends_within_300_ms_of_its_input_while_long_work_runs() {
+    assert_ends_within(END_WITHIN, end_while_long_work_runs).await;
+}
+
+#[tokio::test]
+async fn cancelled_work_stops_and_the_next_call_shows_only_its_own_reports() {
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    let mut reports = progress(&client).await;
+    tokio::select! {
+        answer = Trialled::work(&client, &cx, u16::MAX, PAUSE_MS) => panic!("the work goes on, but gave {answer:?}"),
+        _ = next(&mut reports) => {}
+    }
+    // the kit starts it once the cancelled work returned, which had an hour to go
+    let second = timeout(HANG_MAX, Trialled::work(&client, &cx, 2, PAUSE_MS));
+    let said = async {
+        loop {
+            let report = next(&mut reports).await;
+            // sent before the module read the cancel
+            if !report.text.ends_with(&format!("of {}", u16::MAX)) {
+                break report;
+            }
+        }
+    };
+    let (answer, first) = future::zip(second, said).await;
+    assert_eq!(answer.expect("it ends").expect("the second call"), 2);
+    assert_eq!(first.text, "Step 1 of 2");
+    assert_eq!(next(&mut reports).await.text, "Step 2 of 2", "the last report arrives too");
+}
+
+#[tokio::test]
+async fn progress_asked_twice_gives_both_the_reports_from_then_on() {
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    // nobody listens yet
+    let answer = timeout(HANG_MAX, Trialled::work(&client, &cx, 3, 1)).await;
+    assert_eq!(answer.expect("it ends").expect("the work"), 3);
+    let (mut first, mut second) = (progress(&client).await, progress(&client).await);
+    let work = timeout(HANG_MAX, Trialled::work(&client, &cx, 1, 1));
+    let (answer, said) = future::zip(work, future::zip(next(&mut first), next(&mut second))).await;
+    assert_eq!(answer.expect("it ends").expect("the work"), 1);
+    assert_eq!((said.0.text.as_str(), said.1.text.as_str()), ("Step 1 of 1", "Step 1 of 1"));
+}
+
+#[tokio::test]
+async fn a_thousand_reports_a_second_are_few_on_the_link() {
+    const STEPS: u16 = 1000;
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    let mut reports = progress(&client).await;
+    let last = format!("Step {STEPS} of {STEPS}");
+    let count = async {
+        let mut count = 1;
+        while next(&mut reports).await.text != last {
+            count += 1;
+        }
+        count
+    };
+    let work = timeout(HANG_MAX, Trialled::work(&client, &cx, STEPS, 1));
+    let (answer, count) = future::zip(work, count).await;
+    assert_eq!(answer.expect("it ends").expect("the work"), STEPS);
+    assert!(count < usize::from(STEPS) / 2, "{count} reports of {STEPS} were sent");
+}
+
+#[tokio::test]
+async fn the_grants_told_twice_are_an_error_and_the_module_goes_on() {
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    let level = Trialled::module(&client);
+    let granted = GrantedOwned { permissions: vec![PermissionKindOwned::Gpu] };
+    level.granted(&cx, granted.clone()).await.expect("the first time");
+    let error = level.granted(&cx, granted).await.expect_err("the second time");
+    assert_eq!(error.kind(), ErrorKind::Denied, "{error}");
+    assert_eq!(Trialled::ping(&client, &cx, 7).await.expect("ping"), 7);
 }
