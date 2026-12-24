@@ -10,9 +10,9 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use eventfull_feed::{Begin, Broken, Carrier, LinkOptions, MemoryLink, SendError, Sender, Source, Supply, SupplyBlock};
-use eventfull_feed_api::{Bad, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Late, Limits, Mark, Next, Part, REASON_MAX};
+use eventfull_feed_api::{Bad, DEFINITIONS_MAX, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Late, Limits, Mark, Next, Part, REASON_MAX};
 use eventfull_time::Tick;
-use exact_units::{Count, Fixed};
+use exact_units::Fixed;
 use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, MapSegment, Ratio64, TrackNum};
 
 use crate::made::{EVENTS, IQ, made, record, track};
@@ -365,10 +365,9 @@ fn what_just_fits_goes() {
         // one block in one frame is never unfinished
         unfinished: Fixed::new(1),
         definitions: Fixed::new(u32::try_from(2 * bytes).expect("small")),
-        tracks: Count::new(2),
         ..Limits::DEFAULT
     };
-    // the same definitions twice are bytes twice, but the same tracks
+    // the same definitions twice are bytes twice
     let list: Vec<Supply> = definitions().chain(definitions()).chain([block(0, 5, 20)]).collect();
     let mut s = sender(list, Then::End, limits);
     for _ in 0..2 * two.len() {
@@ -382,22 +381,43 @@ fn what_just_fits_goes() {
 /// A live feed sends the maps of its clocks again as they grow, for as long as it lasts.
 #[test]
 fn of_a_map_sent_again_only_the_last_counts() {
-    let map = |b0| {
-        let segments = vec![MapSegment::new(0, None, b0, Ratio64::ONE, 0).expect("a segment")];
-        let map = ClockMapOwned { from: ClockNum::new(2), to: ClockNum::new(1), segments };
-        Supply::Define(Arc::from(record(&DescribeOwned::Map(map))))
-    };
-    let Supply::Define(bytes) = map(1000) else {
+    let Supply::Define(bytes) = map_at(1000) else {
         panic!("a definition");
     };
     let limits = Limits {
         definitions: Fixed::new(u32::try_from(bytes.len()).expect("small")),
         ..Limits::DEFAULT
     };
-    let mut s = sender((1000..1100).map(map).collect(), Then::End, limits);
+    let mut s = sender((1000..1100).map(map_at).collect(), Then::End, limits);
     for _ in 1000..1100 {
         assert!(matches!(frame(&mut s), FrameOwned::Define(_)), "each goes out");
     }
+}
+
+/// A map between clocks 2 and 1, another one for each `b0`.
+fn map_at(b0: i64) -> Supply {
+    let segments = vec![MapSegment::new(0, None, b0, Ratio64::ONE, 0).expect("a segment")];
+    let map = ClockMapOwned { from: ClockNum::new(2), to: ClockNum::new(1), segments };
+    Supply::Define(Arc::from(record(&DescribeOwned::Map(map))))
+}
+
+/// The other side refuses one more, and would again at each resume.
+#[test]
+fn more_definitions_than_the_other_side_holds_are_refused() {
+    let last = i64::try_from(DEFINITIONS_MAX).expect("small");
+    // the maps are one definition, however often it is sent
+    let maps = (0..10).map(|n| map_at(1000 + n));
+    let others = (1..last).map(|_| nonsense(1));
+    let list: Vec<Supply> = maps.clone().chain(others).chain(maps).chain([nonsense(1)]).collect();
+    let fit = list.len() - 1;
+    let mut s = sender(list, Then::End, Limits::DEFAULT);
+    for i in 0..fit {
+        assert!(matches!(frame(&mut s), FrameOwned::Define(_)), "definition {i} goes");
+    }
+    let refused = next(&mut s);
+    let most = u64::try_from(DEFINITIONS_MAX).expect("small");
+    let expected = Bad::TooLarge { part: Part::Definition, len: most + 1, at_most: most };
+    assert!(matches!(&refused, Poll::Ready(Err(SendError::Supply(bad))) if *bad == expected), "{refused:?}");
 }
 
 /// A frame is taken into memory whole, so a side that names a huge one must not get it.

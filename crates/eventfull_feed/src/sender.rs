@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed_api::{Bad, BlockPartOwned, DefinePartOwned, FrameOwned, Limits, Part};
+use eventfull_feed_api::{Bad, BlockPartOwned, DEFINITIONS_MAX, DefinePartOwned, FrameOwned, Limits, Part};
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockNum, Describe, ItemNum, TrackNum};
@@ -36,6 +36,8 @@ pub struct Sender<S> {
     defined: usize,
     /// The bytes of the last map between each two clocks
     maps: BTreeMap<(ClockNum, ClockNum), usize>,
+    /// The definitions since [Self::begin], the maps between two clocks as one
+    definitions: usize,
 }
 
 /// Whether the carrier took a frame when asked last.
@@ -145,6 +147,7 @@ impl<S: Source> Sender<S> {
             room: Room::Free,
             defined: 0,
             maps: BTreeMap::new(),
+            definitions: 0,
         }
     }
 
@@ -169,6 +172,7 @@ impl<S: Source> Sender<S> {
         self.room = Room::Free;
         self.defined = 0;
         self.maps.clear();
+        self.definitions = 0;
         self.source.begin(begin).map_err(SendError::Source)?;
         self.stage = Stage::Sending;
         Ok(())
@@ -313,7 +317,7 @@ impl<S: Source> Sender<S> {
         Ok(())
     }
 
-    /// Counts the definition `record` against the most of all definitions.
+    /// Counts the definition `record` against the most of all definitions, their bytes and their number.
     fn defines(&mut self, record: &[u8]) -> Result<(), Bad> {
         let map = match Describe::from_ww_bytes(record) {
             Ok(Describe::Map(map)) => self.maps.insert((map.from, map.to), record.len()),
@@ -321,7 +325,16 @@ impl<S: Source> Sender<S> {
             _ => None,
         };
         self.defined = self.defined.saturating_sub(map.unwrap_or(0)).saturating_add(record.len());
-        within(Part::Definition, self.defined, self.limits.definitions.get())
+        within(Part::Definition, self.defined, self.limits.definitions.get())?;
+        self.definitions += usize::from(map.is_none());
+        if self.definitions > DEFINITIONS_MAX {
+            return Err(Bad::TooLarge {
+                part: Part::Definition,
+                len: wide(self.definitions),
+                at_most: wide(DEFINITIONS_MAX),
+            });
+        }
+        Ok(())
     }
 
     /// The next part of `c`, which holds bytes not sent yet.
