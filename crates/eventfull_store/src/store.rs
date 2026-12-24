@@ -1283,6 +1283,16 @@ impl Store {
         Ok(HeldRelations { run, backfill })
     }
 
+    /// Reads the run of `held` on from where it was, its shared chain first, then its stream files: what
+    /// [Self::read_relations] opens whole. Its backfill run stays as it was read.
+    ///
+    /// # Errors
+    ///
+    /// The first failure of a chain to read on: `held` is then in no state to read, and is opened again.
+    pub fn refresh_relations(&self, held: &mut HeldRelations) -> Result<(), StoreError> {
+        self.refresh_chains(&mut held.run).failed.map_or(Ok(()), Err)
+    }
+
     /// End the project file's piece being written now ([ProjectFile::cut]).
     pub fn cut(&self) -> Result<(), StoreError> {
         self.inner.project.cut()

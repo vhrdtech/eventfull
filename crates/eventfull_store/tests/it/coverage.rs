@@ -137,3 +137,27 @@ fn a_reopened_run_is_covered_by_track() {
     again.cover_track_to(*two, Tick(30));
     assert_eq!(edge(), Some(30), "the least of both");
 }
+
+/// What a relation points into is read on where a run being written grew.
+#[test]
+fn relations_held_are_read_on_as_the_run_grows() {
+    let mut run = Run::begin();
+    let id = run.run();
+    let count = |held: &eventfull_store::HeldRelations, track: TrackId| {
+        let chain = held.run().chain_of(track);
+        chain.items(track, None).expect("reads").items.len()
+    };
+    let track = run.id(0);
+    let push = |run: &mut Run, at: i64| {
+        let items = &mut run.tracks.first_mut().expect("a track").1;
+        items.push(Tick(at), Tick(at), 0, b"x").expect("an item");
+        items.seal().expect("sealed");
+    };
+    push(&mut run, 1);
+    let mut held = run.store.read_relations(id).expect("reads");
+    let before = count(&held, track);
+    push(&mut run, 2);
+    push(&mut run, 3);
+    run.store.refresh_relations(&mut held).expect("reads on");
+    assert_eq!((before, count(&held, track)), (1, 3), "the items sealed since");
+}
