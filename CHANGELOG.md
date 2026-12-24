@@ -47,6 +47,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Breaking: `WindowInput` has the new fields `tool_buttons` and `pin` (TL-365).
 - A tool set during a drag takes effect with the next drag (TL-365).
+- `Store::put_attachment` and `Store::attachment`: bytes such as a comment's picture, stored once by hash in the project file (MRK-14).
+- `UserItem::attachments` names them; they stay while an item or an undo needs them, then go at a compact (MRK-14).
+- `ProjectOptions::attachments` limits each attachment (256 KiB) and all of a project (64 MiB) (MRK-14).
+- An edit of a base's comment copies its pictures into the overlay, which keeps them when the base drops them (MRK-14).
+
+### Changed
+
+- Core wire `w4.17`, stated only by files with attachments: older readers refuse those and read all others (MRK-14).
+- `UserItemOwned` has the new field `attachments`: write an empty list for an item without any (MRK-14).
 - `eventfull_export_base` is `eventfull_export_host`; `Format`, options, losses and text moved to `eventfull_export_module` (CORE-222).
 - CSV and tab-separated text live in `eventfull_export_text`; `Csv`, `Tsv` and `Xlsx` are formats of an export module (CORE-222).
 

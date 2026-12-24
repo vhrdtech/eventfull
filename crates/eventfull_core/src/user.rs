@@ -7,7 +7,7 @@
 use shrink_wrap::prelude::*;
 
 use crate::entry::EntryRef;
-use crate::ids::{ItemRef, TrackId};
+use crate::ids::{BlobRef, ItemRef, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::TypedItem;
 #[cfg(feature = "std")]
@@ -70,6 +70,11 @@ pub struct UserItem<'i> {
     pub payload: TypedItem<'i>,
     /// The derived item this one was copied from for editing (Q5); the derived track stays as written.
     pub based_on: Option<ItemRef>,
+    /// The bytes kept for it beside the items, a comment's pictures, at most [ATTACHMENTS_MAX](crate::ATTACHMENTS_MAX):
+    /// they stay while it is there or an undo can bring it back. What each is for is the payload's to say.
+    #[default = Default::default()]
+    #[since = "w4.17"]
+    pub attachments: RefVec<'i, BlobRef>,
 }
 
 /// Where a user item sits and what it points at (MRK-7, R3).

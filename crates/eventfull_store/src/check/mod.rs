@@ -118,6 +118,8 @@ pub enum ObjectKind {
     Reference,
     /// A copy of a referenced project
     Copy,
+    /// Bytes kept beside the items: a comment's picture
+    Attachment,
 }
 
 impl ObjectKind {
@@ -134,6 +136,7 @@ impl ObjectKind {
             SlotKey::Actor(_) => Some(Self::Actor),
             SlotKey::Reference(_) => Some(Self::Reference),
             SlotKey::Absorbed(_) => Some(Self::Copy),
+            SlotKey::Blob(_) => Some(Self::Attachment),
             _ => None,
         }
     }
