@@ -639,6 +639,29 @@ fn a_reader_that_never_catches_up_gets_an_item_after_each_skip() {
     }
 }
 
+/// Two tracks fall behind again before each has had its turn, so one of them is to be named at every call.
+#[test]
+fn a_track_not_behind_gets_its_items_beside_two_that_never_catch_up() {
+    for pressure in [behind_items(5), behind_ticks(5 * STEP - 1)] {
+        let mut run = Run::of(&[HOST; 3]);
+        run.tracks[2].chunk(&[3, 4, 5]);
+        let mut cursor = run.cursor(pressure);
+        let mut told = Vec::new();
+        for _ in 0..12 {
+            for track in &mut run.tracks[..2] {
+                track.step(10);
+            }
+            let items = next(&mut cursor, OpenItems::Leave).expect("it is behind");
+            let (track, _, what) = run.given(&items);
+            told.push((track, what));
+        }
+        let mut want: Vec<_> = (0..2).flat_map(|t| [(t, SKIPPED), (t, OPEN)]).cycle().take(11).collect();
+        want.insert(6, (2, CHUNK));
+        assert_eq!(told, want, "after three were named, as many as there are tracks: {pressure:?}");
+        assert_eq!(run.lag(2).skipped, 0);
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Does {
     /// The writer writes items and leaves them open.
