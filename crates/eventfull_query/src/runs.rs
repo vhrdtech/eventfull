@@ -178,6 +178,7 @@ fn note(view: &View<'_>, note: &StoreNote) -> String {
         StoreNote::OriginMap { map, of } => format!("{} tells where the items of {} came from", track(*map), track(*of)),
         StoreNote::OriginBySource { map, of } => format!("{} tells what the items of a source became in {}", track(*map), track(*of)),
         StoreNote::ReadUpTo { run: r, track: t, items } => format!("it read {} of run {} up to item {items}", track(*t), run(*r)),
+        StoreNote::FeedNumbers { map, of } => format!("{} tells which numbers the items of {} had in their feed", track(*map), track(*of)),
         StoreNote::Unknown(_) => "a note of a newer eventfull".to_owned(),
     }
 }

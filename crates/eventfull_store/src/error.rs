@@ -378,8 +378,8 @@ pub enum RunRefused {
     Aborted { run: RunId },
     /// The run holds no track with this id, so a pointer of the track can't name it.
     NoTrack { run: RunId, track: TrackId },
-    /// The track is an origin track of the straightened run ([StoreNote::OriginMap](eventfull_core::StoreNote)): it
-    /// is read through its run only and takes no pointer.
+    /// The track is one that eventfull wrote about another track of the run ([Store::own_tracks](crate::Store::own_tracks)),
+    /// an origin track of a straightened run or the numbers of a feed: it is read through its run only and takes no pointer.
     OriginTrack { run: RunId, track: TrackId },
     /// The run's track, the layer's range or what the run covers counts clock `clock`, not the clock of the
     /// track in the other layers' runs, and no two-way route of the clock graph joins the two.

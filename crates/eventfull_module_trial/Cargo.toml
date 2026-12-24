@@ -20,6 +20,7 @@ path = "src/bin/module_gpu.rs"
 required-features = ["gpu-work"]
 
 [dependencies]
+eventfull_feed_api = { workspace = true, features = ["std", "local"] }
 eventfull_module = { workspace = true }
 eventfull_module_api = { workspace = true, features = ["local"] }
 eventfull_module_host = { workspace = true }
@@ -68,6 +69,6 @@ landlock = { workspace = true }
 [lints]
 workspace = true
 
-# ww_stream is named only by code that `serve!` generates
+# ww_stream is named only by code that `serve!` generates, eventfull_feed_api by the client of a contract that mounts it
 [package.metadata.cargo-machete]
-ignored = ["ww_stream"]
+ignored = ["eventfull_feed_api", "ww_stream"]

@@ -294,8 +294,12 @@ impl Catalogue {
                 continue;
             }
             let Some(d) = self.runs.get(run) else { continue };
+            let own: BTreeSet<TrackId> = d.own_tracks().collect();
             for def in d.tracks.values() {
                 let id = track_def_id(def);
+                if own.contains(&id) {
+                    continue;
+                }
                 let shown = facts.range(LaneTrack::of(id)..).next().is_some_and(|(l, _)| l.track == id);
                 if !shown && let Some(f) = facts_of(id, *run, true, d, def) {
                     facts.insert(LaneTrack::of(id), f);
