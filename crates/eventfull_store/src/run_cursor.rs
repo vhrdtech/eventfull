@@ -77,6 +77,8 @@ pub struct RunCursor {
     unordered: bool,
     /// `clocks` and what each place knows of its track are of the definitions held
     laid_out: bool,
+    /// What [RunCursor::definitions] gives, and what the run's definitions counted at the last look
+    definitions: (u64, u64),
     /// Where what came late went; empty until the run record is read
     backfills: Vec<Backfill>,
     /// The last look went well
@@ -285,6 +287,7 @@ impl RunCursor {
             gap_turn: 0,
             unordered: false,
             laid_out: false,
+            definitions: (0, 0),
             backfills: Vec::new(),
             looked: false,
             written: Written::Still,
@@ -320,6 +323,13 @@ impl RunCursor {
     /// holds is left out.
     pub fn late_items(&self, track: TrackId) -> Option<u64> {
         self.place(track).map(|p| p.late)
+    }
+
+    /// How many definitions the run had at the last look, those of a closed run included. It grows with a clock, a map
+    /// or a bundle, and such a change wakes a cursor that is pending. A reader that keeps what they say reads them
+    /// again when it grew: it may count one more than there are after the run was closed or reopened, never one less.
+    pub fn definitions(&self) -> u64 {
+        self.definitions.0
     }
 
     /// The tick of the clock of `track` before which nothing of it is to come: every item that starts earlier is given,
@@ -463,6 +473,15 @@ impl RunCursor {
         }
         if let Some(e) = refreshed.failed {
             return Err(e);
+        }
+        let counted = match &live {
+            Some(live) => live.described()?.changes(),
+            None => self.held.events.described().changes(),
+        };
+        let (told, last) = self.definitions;
+        if counted != last {
+            // the writer and the files may count differently, so a definition added in between still makes it grow
+            self.definitions = (counted.max(told + 1), counted);
         }
         if !self.laid_out {
             self.lay_out();

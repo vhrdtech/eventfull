@@ -990,6 +990,36 @@ fn a_definition_added_is_a_change_of_the_run_and_one_held_already_is_none() {
 }
 
 #[test]
+fn a_definition_added_wakes_a_cursor_that_waits_and_is_counted() {
+    let mut run = Run::of(&[HOST, DEV]);
+    let mut cursor = run.cursor(Pressure::Everything);
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let grew = |cursor: &mut RunCursor, what: &str, woke: bool| {
+        assert_eq!(woken.0.swap(false, Ordering::AcqRel), woke, "{what}");
+        let before = cursor.definitions();
+        assert!(cursor.poll_next(&mut Context::from_waker(&waker), OpenItems::Take).is_pending());
+        cursor.definitions() > before
+    };
+    grew(&mut cursor, "the first poll", false);
+    run.writer.add_clock(&common::clock(ClockKey(77), "third")).expect("a clock");
+    assert!(grew(&mut cursor, "a clock", true));
+    run.writer.add_map(&dev_to_host()).expect("a map");
+    assert!(grew(&mut cursor, "a map", true));
+    run.writer.add_bundle(&BUNDLE.0, BUNDLE.1).expect("a bundle");
+    assert!(grew(&mut cursor, "a bundle", true));
+    assert!(!grew(&mut cursor, "nothing", false));
+    run.writer.add_bundle(&BUNDLE.0, BUNDLE.1).expect("held already");
+    assert!(!grew(&mut cursor, "a bundle held already", false));
+    let live = cursor.definitions();
+    run.close(CloseAs::Closed);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 0..0, END), (1, 0..0, END)]);
+    assert!(cursor.definitions() >= live, "it does not go back at the close");
+    let closed = run.cursor(Pressure::Everything);
+    assert!(closed.definitions() > 0, "a closed run has them too");
+}
+
+#[test]
 fn an_item_is_given_once_it_is_final() {
     let mut run = Run::begin(memory(), &[HOST], 3);
     let mut cursor = run.cursor(Pressure::Everything);
