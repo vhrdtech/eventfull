@@ -4,7 +4,7 @@
 //! copied the shots from as one more top-level key, so every key here stays top level.
 
 /// The workspace's lock file as built.
-const LOCK: &str = include_str!("../../../Cargo.lock");
+const LOCK: &str = include_str!("../../../../Cargo.lock");
 
 /// Why the manifest could not be written.
 #[derive(Debug)]

@@ -531,7 +531,7 @@ fn float_writes_significant_digits() {
 /// definitions in it as its source has them: exact_units at the commit this workspace's Cargo.lock locks, from cargo's
 /// cache as its build has it.
 fn quantity_bundle() -> Vec<u8> {
-    let lock = include_str!("../../../../Cargo.lock");
+    let lock = include_str!("../../../../../Cargo.lock");
     let source = lock
         .split("[[package]]")
         .find(|p| p.contains("name = \"exact_units\""))
