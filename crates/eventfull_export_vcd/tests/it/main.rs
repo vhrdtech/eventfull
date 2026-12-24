@@ -119,6 +119,32 @@ fn changed_names_and_rounded_times_are_told() {
 }
 
 #[test]
+fn two_signals_never_get_one_name() {
+    let given = || levels((1_000, 1), &["SDA_1", "SDA 1", "SDA_1"], &[], 1);
+    let file = written(given());
+    for line in ["wire 1 ! SDA_1", "wire 1 \" SDA_1_2", "wire 1 # SDA_1_3"] {
+        assert!(file.contains(&format!("$var {line} $end\n")), "{file}");
+    }
+    assert!(file.contains("$comment SDA_1_3 is SDA_1 $end\n"), "{file}");
+    let verdict = check(&module(), &order(&module(), "vcd", "Test"), given()).expect("taken");
+    assert_eq!(verdict.losses.iter().map(|loss| loss.kind).collect::<Vec<_>>(), [LossKind::Renamed]);
+}
+
+#[test]
+fn a_track_without_a_source_has_a_scope_and_loses_nothing() {
+    let given = || {
+        let mut given = levels((1_000, 1), &["a"], &[], 1);
+        given.track.source = String::new();
+        given
+    };
+    let file = written(given());
+    assert!(file.contains("$scope module levels $end\n"), "{file}");
+    assert!(!file.contains("$comment"), "{file}");
+    let verdict = check(&module(), &order(&module(), "vcd", "Test"), given()).expect("taken");
+    assert!(verdict.losses.is_empty(), "{:?}", verdict.losses);
+}
+
+#[test]
 fn facts_can_be_left_out() {
     let order = with(order(&module(), "vcd", "Test"), &OriginSettings { facts: false });
     let file = text(&module(), &order, pins());

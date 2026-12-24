@@ -3,7 +3,7 @@
 //! The file is the four-state dump of IEEE 1800-2017 section 21.7.2. A level is `0` or `1`; a level that is not
 //! recorded is `x`, never the last level carried on. A track of levels has no empty values. Every signal is a
 //! `$var wire 1`, `$dumpvars` holds the levels at the first time of the file, and the last time of the file is the
-//! end of the span.
+//! end of the span. No two signals of a file have one name.
 //!
 //! Time 0 of the file is tick 0 of the track's clock, or the first tick when that is negative, which a comment then
 //! says. The timescale is the coarsest of 1, 10 or 100 of s to fs that holds every tick exactly; where there is
@@ -22,6 +22,9 @@ use eventfull_export_module::{Cell, End, Files, Format, OutFile, Result, Writer,
 
 /// The signals of one dump.
 pub const LEVEL_SIGNALS_MAX: usize = 64;
+
+/// The scope of a track that has no source.
+const SCOPE_UNNAMED: &str = "levels";
 
 /// Femtoseconds in a second.
 const FS_PER_SECOND: u128 = 1_000_000_000_000_000;
@@ -117,6 +120,23 @@ fn word(name: &str) -> String {
     if word.is_empty() { "_".to_owned() } else { word }
 }
 
+/// The name of the scope for `source`.
+fn scope(source: &str) -> String {
+    if source.is_empty() { SCOPE_UNNAMED.to_owned() } else { word(source) }
+}
+
+/// The references of `signals`, at most [LEVEL_SIGNALS_MAX]: each a [word] that no signal before it has.
+fn references(signals: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::with_capacity(signals.len());
+    for name in signals {
+        let plain = word(name);
+        let numbered = (2..=LEVEL_SIGNALS_MAX).map(|n| format!("{plain}_{n}"));
+        let free = core::iter::once(plain.clone()).chain(numbered).find(|new| !all.contains(new));
+        all.push(free.unwrap_or(plain));
+    }
+    all
+}
+
 /// `text` as the body of a command: one line that does not end it early.
 fn body(text: &str) -> String {
     let mut body = text.replace(['\r', '\n'], " ");
@@ -186,20 +206,20 @@ fn header(out: &mut String, request: &RequestOwned, scale: Timescale, facts: boo
     if origin < 0 {
         command(out, "comment", &format!("Time 0 is tick {origin}."));
     }
-    let source = word(&track.source);
-    if source != track.source {
+    let source = scope(&track.source);
+    if !track.source.is_empty() && source != track.source {
         command(out, "comment", &format!("{source} is {}", track.source));
     }
-    for name in signals {
-        let written = word(name);
-        if &written != name {
+    let references = references(signals);
+    for (written, name) in references.iter().zip(signals) {
+        if written != name {
             command(out, "comment", &format!("{written} is {name}"));
         }
     }
     command(out, "timescale", &scale.label());
     command(out, "scope", &format!("module {source}"));
-    for (at, name) in signals.iter().enumerate() {
-        command(out, "var", &format!("wire 1 {} {}", code(at), word(name)));
+    for (at, written) in references.iter().enumerate() {
+        command(out, "var", &format!("wire 1 {} {written}", code(at)));
     }
     out.push_str("$upscope $end\n$enddefinitions $end\n");
     Ok(())
@@ -222,7 +242,8 @@ impl Format for Vcd {
     fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
         let (track, signals, _) = track_of(request)?;
         let mut found = Vec::new();
-        if signals.iter().chain([&track.source]).any(|name| &word(name) != name) {
+        let source_changed = !track.source.is_empty() && word(&track.source) != track.source;
+        if source_changed || references(signals) != signals {
             found.push(losses::names_changed(Place::Track(0)));
         }
         let scale = Timescale::of(&track.clock);
