@@ -431,6 +431,24 @@ fn an_overlays_edit_with_a_new_item_keeps_the_pictures_too() {
     assert_eq!(copies(&path, &picture(1)), 1);
 }
 
+/// The overlay's own copy of a picture is damaged and its base's is whole: the base's is read.
+#[test]
+fn a_damaged_copy_is_read_from_the_base_that_holds_it_whole() {
+    let (base, over) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let blobs = base_with(base.path(), &[picture(1)]);
+    let path = project_path(over.path());
+    let store = open_over(&path, base.path(), StoreOptions::deterministic());
+    let own = put(&store, 2, &picture(2));
+    assert_eq!(put(&store, 3, &picture(1)), blobs[0]);
+    store.close().expect("close");
+    for n in 1..=2 {
+        damage(&path, &picture(n));
+    }
+    let store = open_over(&path, base.path(), StoreOptions::deterministic());
+    assert_eq!(store.attachment(&blobs[0]).expect("the base's"), picture(1));
+    assert!(matches!(store.attachment(&own), Err(StoreError::Read(_))), "held nowhere else: its damage is told");
+}
+
 /// A base's picture that no longer reads: its comment still takes a new text, a delete and an undo.
 #[test]
 fn a_lost_picture_of_the_base_stops_no_edit_in_the_overlay() {
@@ -495,6 +513,13 @@ fn a_memory_projects_attachments_go_with_it_to_its_file() {
         matches!(refused(dropping.put_attachment(b"x")), Refused::InMemory { .. }),
         "its oldest pieces are dropped"
     );
+    let path = root.path().join("dropping.wwt");
+    dropping.spill(&path).expect("spill");
+    let blob = put(&dropping, 1, &picture(3));
+    assert_eq!(dropping.attachment(&blob).expect("a file drops nothing"), picture(3));
+    dropping.close().expect("close");
+    drop(dropping);
+    assert_eq!(open(&path).attachment(&blob).expect("reads"), picture(3));
 }
 
 /// The file cut at every block a put and its comment wrote, and inside the next block: it opens, a comment that is there

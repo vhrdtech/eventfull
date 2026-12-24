@@ -102,6 +102,27 @@ fn too_many_or_too_large_attachments_are_refused() {
     assert_eq!(m.apply(Tick(0), ACTOR, &many).expect_err("too many"), over(Limit::Attachments));
 }
 
+/// The limits hold for slots read from a file as for calls: a read takes no memory they don't bound.
+#[test]
+fn slots_above_the_limits_are_refused() {
+    let slot = |hash: ContentHash, len: u64| {
+        let stored = StoredBlob { blob: BlobRef { hash, len }, value: 0, parts: 2 };
+        (SlotKey::Blob(hash), SlotOwned::Blob(stored))
+    };
+    let made = |slots: Vec<(SlotKey, SlotOwned)>| ProjectModel::from_slots(PROJECT, slots).map(|m| m.state.blobs.len());
+    let one = blob(1).hash;
+    assert_eq!(made(vec![slot(one, BLOB_BYTES_MAX)]), Ok(1));
+    assert_eq!(made(vec![slot(one, BLOB_BYTES_MAX + 1)]), Err(SlotKey::Blob(one)));
+    let hash = |n: usize| {
+        let mut h = [0; 32];
+        h[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        ContentHash(h)
+    };
+    let many = |count: usize| (0..count).map(|n| slot(hash(n), 1)).collect();
+    assert_eq!(made(many(BLOBS_MAX)), Ok(BLOBS_MAX));
+    assert_eq!(made(many(BLOBS_MAX + 1)), Err(SlotKey::Blob(hash(BLOBS_MAX))));
+}
+
 #[test]
 fn a_file_states_the_newer_wire_only_for_attachments() {
     assert!(reads_wire(VERSION, Some(WIRE_WITHOUT_BLOBS)), "this build reads the files it writes without them");
