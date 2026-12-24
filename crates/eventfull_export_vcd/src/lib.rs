@@ -12,7 +12,7 @@
 use std::io::Write as _;
 
 use eventfull_export_module::api::{
-    BlockOwned, Clock, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Level, LossOwned, Place, Preview,
+    BlockOwned, Clock, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Level, Place, Preview,
     RequestOwned, ShapeKind, ShapeOwned, Takes, TrackOwned, VerdictOwned,
 };
 use eventfull_export_module::settings::{DecimalSign, Group as _, OriginSettings, TimeForm, ValueSettings};
@@ -232,7 +232,6 @@ impl Format for Vcd {
     }
 
     fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {
-        let losses = self.check(&request)?.losses;
         let settings = eventfull_export_module::settings::read::<OriginSettings>(&request)?;
         let (track, signals, end) = track_of(&request)?;
         let scale = Timescale::of(&track.clock);
@@ -241,7 +240,6 @@ impl Format for Vcd {
         Ok(Box::new(Dump {
             file: files.file(0),
             facts: settings.facts,
-            losses,
             scale,
             end,
             start,
@@ -266,7 +264,6 @@ struct Dump {
     file: OutFile,
     request: RequestOwned,
     facts: bool,
-    losses: Vec<LossOwned>,
     scale: Timescale,
     end: i64,
     /// The time of a dump without a change.
@@ -352,6 +349,7 @@ impl Writer for Dump {
     fn end(&mut self) -> Result<End> {
         self.advance(self.end)?;
         self.flush()?;
-        Ok(End::Done { losses: std::mem::take(&mut self.losses) })
+        // every loss of a dump is known from the request
+        Ok(End::Done { losses: Vec::new() })
     }
 }
