@@ -556,6 +556,23 @@ fn a_sender_is_done_once_the_last_frame_is_taken() {
     assert!(matches!(sent, Poll::Ready(Ok(()))), "and stays so when the other side goes: {sent:?}");
 }
 
+/// The other side may go as soon as it has the end, before the sender is polled again.
+#[test]
+fn a_break_after_the_last_frame_was_taken_changes_nothing() {
+    let link = quiet_link(8);
+    let (mut near, mut far) = link.connect();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut s = sender(vec![block(0, 5, 5)], Then::End, Limits::DEFAULT);
+    assert!(s.poll_send(&mut cx, Duration::ZERO, &mut near).is_pending(), "all is sent, nothing is taken");
+    for _ in 0..2 {
+        assert!(far.poll_receive(&mut cx).is_ready(), "the other side takes the block and the end");
+    }
+    link.break_now();
+    let sent = s.poll_send(&mut cx, Duration::ZERO, &mut near);
+    assert!(matches!(sent, Poll::Ready(Ok(()))), "it is done: {sent:?}");
+    assert_eq!(s.source().taken, [(EVENTS, 5)], "and the source knows");
+}
+
 #[test]
 fn an_end_that_was_not_taken_is_sent_again() {
     let link = quiet_link(8);
