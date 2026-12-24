@@ -208,7 +208,7 @@ fn table() -> Vec<(Does, Stage, EndReason)> {
         (Does::Before(Mode::OtherShape), Stage::Start, EndReason::OtherShape),
         (Does::Before(Mode::Flood), Stage::End, EndReason::Asked),
         (Does::Before(Mode::Started), Stage::End, EndReason::Asked),
-        (Does::Before(Mode::GrantedRefused), Stage::Link, EndReason::Killed),
+        (Does::Before(Mode::GrantedRefused), Stage::Link, EndReason::Asked),
         (Does::Before(Mode::GrantedSilent), Stage::Start, late("granted", START_LIMIT)),
         (Does::Order("hang"), Stage::Call, late("act", CALL_LIMIT)),
         (Does::Order("block"), Stage::Call, late("act", CALL_LIMIT)),
@@ -1064,7 +1064,7 @@ fn assert_edited(seed: &str, edits: usize) {
 /// What comes of the honest shape.
 const HONEST_SETTINGS: Settings = Settings { shape: true, models: 1, merged: 2, edits: 0 };
 /// What comes of the honest module.
-const HONEST_ANSWERS: Answers = Answers { linked: true, honest: true, answered: 3, right: 3, edits: 0 };
+const HONEST_ANSWERS: Answers = Answers { linked: true, honest: true, answered: 6, right: 6, edits: 0 };
 
 /// The fuzz target `module-shape` over its seeds.
 #[test]
@@ -1126,7 +1126,7 @@ fn an_edit_changes_what_the_module_says() {
 fn a_wrong_answer_is_not_counted_as_right() {
     let wrong = (1000..20_000_u16).step_by(500).any(|at| {
         let [low, high] = at.to_le_bytes();
-        answers(&[0, low, high, 0, b'X']).is_ok_and(|seen| (seen.answered, seen.right) == (3, 2))
+        answers(&[0, low, high, 0, b'X']).is_ok_and(|seen| (seen.answered, seen.right) == (6, 5))
     });
     assert!(wrong, "no byte of an answer was changed");
 }

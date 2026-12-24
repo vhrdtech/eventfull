@@ -55,7 +55,8 @@ explore *flags:
 nightly := "nightly-2026-11-19"
 # cargo-fuzz builds for the host's own triple, not the one its binary was built for
 fuzz_host_triple := `rustc -vV | sed -n 's/^host: //p'`
-# libFuzzer's limits: 1 GiB of memory, no allocation over 128 MiB, 10 s an input; past one is a crash
+# libFuzzer's limits: 1 GiB of memory, no allocation over 128 MiB, 10 s an input; past one is a crash.
+# The arguments of a fuzz recipe are libFuzzer's too and go after these, so they win: `just fuzz-module-shape -max_total_time=600`
 fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 
 # Every fuzz target for 300 runs from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops and eventfull_module_trial replay every seed)
@@ -74,27 +75,27 @@ fuzz-smoke:
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-store-ops *args:
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds {{ args }} -- -max_len=1024 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds -- -max_len=1024 {{ fuzz_limits }} {{ args }}
 
 # Fuzz unsaved runs: pushes, bounds, saves, discards and reads against the same runs written saved (CORE-188). The
 # corpus grows in fuzz/corpus-unsaved, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-unsaved-ops *args:
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops corpus-unsaved ../crates/eventfull_store_ops/seeds-unsaved {{ args }} -- -max_len=320 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops corpus-unsaved ../crates/eventfull_store_ops/seeds-unsaved -- -max_len=320 {{ fuzz_limits }} {{ args }}
 
 # Fuzz a module's shape file: the reader and the settings models over untrusted bytes (MOD-7). The corpus grows in
 # fuzz/corpus-shape, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-module-shape *args:
     mkdir -p corpus-shape
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape corpus-shape ../crates/eventfull_module_trial/seeds-shape {{ args }} -- -max_len=4096 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape corpus-shape ../crates/eventfull_module_trial/seeds-shape -- -max_len=4096 {{ fuzz_limits }} {{ args }}
 
 # Fuzz what a module sends to the host: the client over untrusted bytes, an answer or an error and never a hang
 # (MOD-7). The corpus grows in fuzz/corpus-answers, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-module-answers *args:
     mkdir -p corpus-answers
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers corpus-answers ../crates/eventfull_module_trial/seeds-answers {{ args }} -- -max_len=4096 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers corpus-answers ../crates/eventfull_module_trial/seeds-answers -- -max_len=4096 {{ fuzz_limits }} {{ args }}
 
 # Where the coverage build goes; the CLI tests find their binaries there by CARGO_TARGET_DIR
 cov_target := justfile_directory() / "target/llvm-cov-target"
