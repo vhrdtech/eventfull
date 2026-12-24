@@ -6,7 +6,8 @@ use eventfull_feed_api::{Limits, Part};
 use ww_tape::payloads::Payloads;
 use ww_tape::times::{EventTimes, RelationColumn, StoredRelations};
 use ww_tape::{
-    Block, Checked, Chunk, Codec, ColumnKind, Definitions, ItemNum, Ratio64, RelationSet, SampleShape, Samples, SeriesGrid, TileCoords,
+    Block, Checked, Chunk, ChunkHead, Codec, ColumnKind, Definitions, EndMode, ItemNum, Ratio64, SampleShape, Samples, SeriesError,
+    SeriesGrid, TileCoords,
 };
 
 use super::assemble::{size, wide};
@@ -29,6 +30,8 @@ pub(super) struct Follows {
     pub last_tick: Option<i64>,
     /// Every item before this time has come
     pub mark: Option<i64>,
+    /// The grid of the last samples; None before the first
+    pub grid: Option<SeriesGrid>,
 }
 
 /// The items of block `bytes` of the track of `form`, which follows on `follows`.
@@ -43,15 +46,32 @@ pub(super) fn block(bytes: &[u8], form: &TrackForm, definitions: &Definitions, f
     if head.first_item != follows.first_item {
         return Err(Wrong::Mismatch("the first item of its frame"));
     }
-    let early = |t: &i64| head.first_tick < *t;
-    if follows.mark.as_ref().is_some_and(early) || follows.last_tick.as_ref().is_some_and(early) {
-        return Err(Wrong::Order);
-    }
-    let series = matches!(form.shape, TrackShape::Series { .. });
-    if series && follows.last_tick.is_some_and(|t| head.first_tick == t) {
-        return Err(Wrong::Order);
-    }
+    in_order(&head, form, follows)?;
     items(&chunk, form, limits)
+}
+
+/// Whether the times of `head` follow on: not before the last item or the mark, and samples on the grid of those before
+/// or on a new one after a gap in time.
+///
+/// A relation that never decreases is checked within each block only. A tape may hold a break of it, marked in one of
+/// its chunks, and a chunk that is cut or lost takes the mark with it: a check over blocks would refuse a run that the
+/// store took.
+fn in_order(head: &ChunkHead, form: &TrackForm, follows: &Follows) -> Result<(), Wrong> {
+    let early = |t: i64| head.first_tick < t;
+    if follows.mark.is_some_and(early) || follows.last_tick.is_some_and(early) {
+        return Err(Wrong::Order);
+    }
+    let TrackShape::Series { period, .. } = &form.shape else {
+        return Ok(());
+    };
+    let grid = SeriesGrid::of_chunk(head, *period).map_err(Wrong::Grid)?;
+    let (Some(before), Some(last_tick)) = (follows.grid, follows.last_tick) else {
+        return Ok(());
+    };
+    if grid.same_grid(&before) || ww_tape::series::is_gap(*period, last_tick, head.first_tick) {
+        return Ok(());
+    }
+    Err(Wrong::Grid(SeriesError::GridTooClose { first_item: head.first_item }))
 }
 
 /// Block `bytes`, its checksums good.
@@ -78,10 +98,10 @@ pub(crate) fn items(chunk: &Chunk<'_>, form: &TrackForm, limits: &Limits) -> Res
     let next_item = head.first_item.checked_add(u64::from(head.count)).ok_or(Wrong::Mismatch("the last item number"))?;
     unpacked_within(unpacked(chunk, form)?, limits)?;
     let news = match &form.shape {
-        TrackShape::Events { stored, monotone, .. } => News::Events(EventBatch {
+        TrackShape::Events { .. } => News::Events(EventBatch {
             track: form.number,
             first_item: head.first_item,
-            items: events(chunk, (*stored, *monotone))?,
+            items: events(chunk, &form.shape)?,
         }),
         TrackShape::Series { shape, period } => News::Samples(samples(chunk, form, (*shape, *period))?),
     };
@@ -115,9 +135,19 @@ fn numbers(shape: SampleShape, count: usize) -> Result<usize, Wrong> {
     lanes.and_then(|n| n.checked_mul(count)).ok_or(Wrong::Mismatch("the channels of its track"))
 }
 
-/// The items of an events chunk.
-fn events(chunk: &Chunk<'_>, (stored, monotone): (RelationSet, RelationSet)) -> Result<EventItems, Wrong> {
+/// The items of an events chunk of a track of `shape`.
+fn events(chunk: &Chunk<'_>, shape: &TrackShape) -> Result<EventItems, Wrong> {
+    let TrackShape::Events { spans, flags, stored, monotone } = shape else {
+        return Err(Wrong::Mismatch("the kind of its track"));
+    };
+    let (stored, monotone) = (*stored, *monotone);
     let head = chunk.head();
+    if !spans && head.end_mode != EndMode::Absent {
+        return Err(Wrong::Mismatch("a track whose items have no end"));
+    }
+    if !flags && chunk.find(ColumnKind::Flags, 0).is_some() {
+        return Err(Wrong::Mismatch("a track whose items have no flags"));
+    }
     let count = usize::try_from(head.count).map_err(content)?;
     let relations = StoredRelations { stored, monotone };
     let times = EventTimes::read(chunk).map_err(content)?;
@@ -136,6 +166,9 @@ fn events(chunk: &Chunk<'_>, (stored, monotone): (RelationSet, RelationSet)) -> 
     }
     if items.starts.first() != Some(&head.first_tick) || items.starts.last() != Some(&head.last_tick) {
         return Err(Wrong::Mismatch("the times of its items"));
+    }
+    if items.ends.iter().max() != Some(&head.latest_end) {
+        return Err(Wrong::Mismatch("the latest end of its items"));
     }
     let payloads = Payloads::read(chunk).map_err(content)?.ok_or(Wrong::Mismatch("a chunk with payloads"))?;
     if payloads.len() != count {

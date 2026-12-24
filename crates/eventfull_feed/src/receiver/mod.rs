@@ -6,20 +6,25 @@ pub(crate) mod check;
 use std::collections::BTreeMap;
 
 use eventfull_feed_api::{
-    BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Late, Limits, Mark, Next, Part, Position, RunId,
+    Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Late, Limits, Mark, Next, Part, Position, RunId, TRACKS_MAX,
 };
-use shrink_wrap::traits::DeserializeShrinkWrapOwned as _;
-use ww_tape::{Definitions, DescribeOwned, ItemNum, Slot, TrackNum};
+use shrink_wrap::prelude::*;
+use ww_tape::{ClockOrigin, Definitions, Describe, DescribeError, DescribeOwned, ItemNum, SeriesGrid, Slot, TrackNum};
 
 use crate::batch::News;
 use crate::error::{Fault, Place, Wrong};
 use crate::form::TrackForm;
 use assemble::{Assembly, Unfinished, size, wide};
 
+/// The most definitions of an attach: a clock, a map, a type and the track itself for each track. Without it many tiny
+/// ones would take far more memory than their bytes.
+const DEFINITIONS_MAX: usize = 4 * TRACKS_MAX;
+
 /// Puts frames together and checks them against what came before.
 ///
 /// It keeps where each track goes on, so a feed whose link broke goes on without an item twice or left out in silence.
-/// A block is given whole or not at all. After a [Fault] the feed is over.
+/// A block is given whole or not at all. After a [Fault] the feed is over: every
+/// frame is refused until it begins again.
 #[derive(Debug)]
 pub struct Receiver {
     limits: Limits,
@@ -29,8 +34,22 @@ pub struct Receiver {
     /// The bytes of the definitions of this attach
     defined: usize,
     defining: Option<Assembly>,
+    /// A clock that starts an epoch: a definition only together with its link to the epoch before, which is next
+    unlinked: Option<Vec<u8>>,
     unfinished: Unfinished,
-    finished: bool,
+    stage: Stage,
+}
+
+/// Whether frames are taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Not begun yet.
+    Ahead,
+    Open,
+    /// The other side said that nothing follows.
+    Finished,
+    /// It broke the contract.
+    Broken,
 }
 
 /// Which way the frames go.
@@ -56,8 +75,12 @@ struct Track {
     late: u64,
     /// The last such count of this attach
     late_said: u64,
-    /// None until its definition came in this attach
+    /// The grid of the last samples, kept over a resume
+    grid: Option<SeriesGrid>,
+    /// None until its first definition came, kept over a resume
     form: Option<TrackForm>,
+    /// Whether its definition came in this attach
+    defined: bool,
     part: Option<Assembly>,
     ended: bool,
 }
@@ -72,7 +95,9 @@ impl Track {
             said: None,
             late: 0,
             late_said: 0,
+            grid: None,
             form: None,
+            defined: false,
             part: None,
             ended: false,
         }
@@ -83,7 +108,7 @@ impl Track {
         Self {
             said: None,
             late_said: 0,
-            form: None,
+            defined: false,
             part: None,
             ended: false,
             ..self
@@ -101,8 +126,9 @@ impl Receiver {
             definitions: Definitions::new(),
             defined: 0,
             defining: None,
+            unlinked: None,
             unfinished: Unfinished::default(),
-            finished: false,
+            stage: Stage::Ahead,
         }
     }
 
@@ -144,25 +170,42 @@ impl Receiver {
 
     /// Whether the other side said that nothing follows.
     pub fn is_finished(&self) -> bool {
-        self.finished
+        self.stage == Stage::Finished
     }
 
     /// Takes the next frame; what it says, once that is whole.
     pub fn take(&mut self, frame: FrameOwned) -> Result<Option<News>, Fault> {
-        frame.check(&self.limits).map_err(|e| Fault::new(Wrong::Frame(e)))?;
-        if self.finished {
-            return Err(Fault::new(Wrong::Ended));
+        let taken = self.taken(frame);
+        if taken.is_err() {
+            self.stage = Stage::Broken;
+            self.defining = None;
+            self.unlinked = None;
+            for t in self.tracks.values_mut() {
+                t.part = None;
+            }
+        }
+        taken
+    }
+
+    fn taken(&mut self, frame: FrameOwned) -> Result<Option<News>, Fault> {
+        match self.stage {
+            Stage::Open => {}
+            Stage::Ahead => return Err(Fault::new(Wrong::Mismatch("a feed that has not begun"))),
+            Stage::Finished | Stage::Broken => return Err(Fault::new(Wrong::Ended)),
+        }
+        if let Err(e) = frame.check(&self.limits) {
+            let (track, item) = named(&frame);
+            return Err(Fault { track, item, why: Wrong::Frame(e) });
         }
         match frame {
-            FrameOwned::Define(part) => self.define(part).map_err(Fault::new),
+            FrameOwned::Define(part) => self.define(part),
             FrameOwned::Block(part) => self.block(part),
             FrameOwned::Gap(gap) => self.gap(gap).map(Some),
             FrameOwned::Mark(mark) => self.mark(mark),
             FrameOwned::Late(late) => self.late(late),
             FrameOwned::End(end) => self.end(end).map(Some),
             FrameOwned::Finish => self.finish().map(|()| None),
-            // the check refused it
-            FrameOwned::Unknown(_) => Ok(None),
+            FrameOwned::Unknown(_) => Err(Fault::new(Wrong::Frame(Bad::Unknown(Part::Frame)))),
         }
     }
 
@@ -171,42 +214,77 @@ impl Receiver {
         self.definitions = Definitions::new();
         self.defined = 0;
         self.defining = None;
+        self.unlinked = None;
         self.unfinished = Unfinished::default();
-        self.finished = false;
+        self.stage = Stage::Open;
     }
 
-    fn define(&mut self, part: DefinePartOwned) -> Result<Option<News>, Wrong> {
+    /// None for a part of a definition, and for one that came before.
+    fn define(&mut self, part: DefinePartOwned) -> Result<Option<News>, Fault> {
         let DefinePartOwned { at, len, bytes } = part;
-        let Some(record) = self.unfinished.add(&mut self.defining, (at, len), bytes, &self.limits)? else {
+        // before its parts are held
+        let defined = self.defined.saturating_add(size(len));
+        if defined > size(self.limits.definitions) {
+            let at_most = u64::from(self.limits.definitions.get());
+            return Err(Fault::new(Wrong::TooMuch { part: Part::Definition, at_most }));
+        }
+        let slot = (Part::Definition, &mut self.defining);
+        let Some(record) = self.unfinished.add(slot, (at, len), bytes, &self.limits).map_err(Fault::new)? else {
             return Ok(None);
         };
-        self.defined = self.defined.saturating_add(record.len());
-        if self.defined > size(self.limits.definitions) {
-            return Err(Wrong::TooMuch {
-                part: Part::Definition,
-                at_most: u64::from(self.limits.definitions.get()),
-            });
-        }
-        let definition = DescribeOwned::from_ww_bytes_owned(&record).map_err(|e| Wrong::Content(Box::new(e)))?;
-        let slot = match &definition {
-            DescribeOwned::Track(t) => Some(Slot::Track { number: t.number }),
-            DescribeOwned::Clock(c) => Some(Slot::Clock { number: c.number }),
-            DescribeOwned::Map(m) => Some(Slot::Map { from: m.from, to: m.to }),
+        self.defined = defined;
+        let definition = DescribeOwned::from_ww_bytes_owned(&record).map_err(|e| Fault::new(Wrong::Content(Box::new(e))))?;
+        let track = match &definition {
+            DescribeOwned::Track(t) => Some(t.number),
             _ => None,
         };
-        if let Some(held) = slot.and_then(|s| self.definitions.get(&s)) {
-            return if held == record.as_slice() {
-                Ok(None)
-            } else {
-                Err(Wrong::Redefined)
-            };
+        let new = self.hold(&definition, record).map_err(|why| Fault { track, item: None, why })?;
+        Ok(new.then(|| News::Define(Box::new(definition))))
+    }
+
+    /// The record held for what `definition` defines; refused for a kind that a feed does not carry.
+    fn held(&self, definition: &DescribeOwned) -> Result<Option<&[u8]>, Wrong> {
+        Ok(match definition {
+            DescribeOwned::Track(t) => self.definitions.get(&Slot::Track { number: t.number }),
+            DescribeOwned::Clock(c) => self.definitions.get(&Slot::Clock { number: c.number }),
+            DescribeOwned::Map(m) => self.definitions.get(&Slot::Map { from: m.from, to: m.to }),
+            DescribeOwned::Bundle { hash, .. } => self.definitions.bundle(hash).map(|(_, item)| item),
+            DescribeOwned::Schema(s) => self.definitions.schema(&s.hash).map(|(_, item)| item),
+            DescribeOwned::Unknown(_) => return Err(refused(DescribeError::Unknown)),
+            DescribeOwned::Producer(_) | DescribeOwned::Layout(_) => return Err(refused(DescribeError::WriterOwned)),
+            DescribeOwned::Item(_) => return Err(Wrong::Mismatch("the definitions that a feed carries")),
+        })
+    }
+
+    /// Holds `definition`, read from `record`; whether it is new.
+    fn hold(&mut self, definition: &DescribeOwned, record: Vec<u8>) -> Result<bool, Wrong> {
+        if let Some(held) = self.held(definition)? {
+            if held != record.as_slice() {
+                return Err(Wrong::Redefined);
+            }
+            if self.unlinked.is_some() {
+                return Err(Wrong::Mismatch("the link of the clock before it"));
+            }
+            return Ok(false);
         }
-        self.definitions.take_items([record.as_slice()]).map_err(|e| Wrong::Definition(Box::new(e)))?;
-        if let DescribeOwned::Track(def) = &definition {
+        if self.definitions.len() >= DEFINITIONS_MAX {
+            return Err(Wrong::TooMuch { part: Part::Definition, at_most: wide(DEFINITIONS_MAX) });
+        }
+        let starts_epoch = matches!(definition, DescribeOwned::Clock(c) if c.origin == ClockOrigin::Epoch);
+        if starts_epoch && self.unlinked.is_none() {
+            let clock = Describe::from_ww_bytes(&record).map_err(|e| Wrong::Content(Box::new(e)))?;
+            ww_tape::open::check_definition(&clock).map_err(refused)?;
+            self.unlinked = Some(record);
+            return Ok(true);
+        }
+        let clock = self.unlinked.take();
+        let batch = clock.iter().chain([&record]).map(Vec::as_slice);
+        self.definitions.take_items(batch).map_err(refused)?;
+        if let DescribeOwned::Track(def) = definition {
             let form = TrackForm::read(&record).map_err(|e| Wrong::Content(Box::new(e)))?;
             self.defined_track(def.number, form)?;
         }
-        Ok(Some(News::Define(Box::new(definition))))
+        Ok(true)
     }
 
     /// Track `number` has a definition now.
@@ -220,7 +298,13 @@ impl Receiver {
             }
             self.tracks.insert(number, Track::new(run, ItemNum::ZERO));
         }
-        self.tracks.get_mut(&number).ok_or(Wrong::NoTrack)?.form = Some(form);
+        let t = self.tracks.get_mut(&number).ok_or(Wrong::NoTrack)?;
+        // the items before a resume were read by its form
+        if t.form.as_ref().is_some_and(|before| *before != form) {
+            return Err(Wrong::Redefined);
+        }
+        t.form = Some(form);
+        t.defined = true;
         Ok(())
     }
 
@@ -231,7 +315,10 @@ impl Receiver {
         if self.defining.is_some() {
             return Err(Fault::new(Wrong::Mismatch("the definition that had begun")));
         }
-        self.finished = true;
+        if self.unlinked.is_some() {
+            return Err(Fault::new(Wrong::Mismatch("the link of the clock before it")));
+        }
+        self.stage = Stage::Finished;
         Ok(())
     }
 
@@ -239,14 +326,17 @@ impl Receiver {
         let BlockPartOwned { track, first_item, at, len, bytes } = part;
         let t = going_on(&mut self.tracks, track, Some(first_item))?;
         let fault = |why| Fault::at(track, first_item, why);
-        let Some(bytes) = self.unfinished.add(&mut t.part, (at, len), bytes, &self.limits).map_err(fault)? else {
+        let Some(bytes) = self.unfinished.add((Part::Block, &mut t.part), (at, len), bytes, &self.limits).map_err(fault)? else {
             return Ok(None);
         };
         let form = t.form.as_ref().ok_or_else(|| fault(Wrong::NoTrack))?;
-        let follows = check::Follows { first_item, last_tick: t.last_tick, mark: t.mark };
+        let follows = check::Follows { first_item, last_tick: t.last_tick, mark: t.mark, grid: t.grid };
         let items = check::block(&bytes, form, &self.definitions, &follows, &self.limits).map_err(fault)?;
         t.next_item = items.next_item;
         t.last_tick = Some(items.last_tick);
+        if let News::Samples(samples) = &items.news {
+            t.grid = Some(samples.grid);
+        }
         Ok(Some(items.news))
     }
 
@@ -256,7 +346,7 @@ impl Receiver {
         if t.part.is_some() {
             return Err(fault(Wrong::Mismatch("the block that had begun")));
         }
-        let overflow = eventfull_feed_api::Bad::ItemsOverflow(gap.track);
+        let overflow = Bad::ItemsOverflow(gap.track);
         t.next_item = gap.first_item.checked_add(gap.items).ok_or_else(|| fault(Wrong::Frame(overflow)))?;
         Ok(News::Gap(gap))
     }
@@ -301,11 +391,27 @@ impl Receiver {
     }
 }
 
+/// The track and the item that `frame` is about.
+fn named(frame: &FrameOwned) -> (Option<TrackNum>, Option<ItemNum>) {
+    match frame {
+        FrameOwned::Block(b) => (Some(b.track), Some(b.first_item)),
+        FrameOwned::Gap(g) => (Some(g.track), Some(g.first_item)),
+        FrameOwned::Mark(m) => (Some(m.track), None),
+        FrameOwned::Late(l) => (Some(l.track), None),
+        FrameOwned::End(e) => (Some(e.track), Some(e.items)),
+        FrameOwned::Define(_) | FrameOwned::Finish | FrameOwned::Unknown(_) => (None, None),
+    }
+}
+
+fn refused(e: DescribeError) -> Wrong {
+    Wrong::Definition(Box::new(e))
+}
+
 /// Track `track`, attached, defined and not ended, whose next item is `item` where one is said.
 fn going_on(tracks: &mut BTreeMap<TrackNum, Track>, track: TrackNum, item: Option<ItemNum>) -> Result<&mut Track, Fault> {
     let no_track = |item| Fault { track: Some(track), item, why: Wrong::NoTrack };
     let t = tracks.get_mut(&track).ok_or_else(|| no_track(item))?;
-    if t.form.is_none() {
+    if !t.defined {
         return Err(no_track(item));
     }
     let next = t.next_item;

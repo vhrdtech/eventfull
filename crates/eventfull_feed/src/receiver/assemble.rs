@@ -12,6 +12,20 @@ pub(super) struct Assembly {
     bytes: Vec<u8>,
 }
 
+impl Assembly {
+    /// Takes the next `part`. The buffer at most doubles and never passes the length of the whole, so it holds less than
+    /// twice what came.
+    fn push(&mut self, part: &[u8]) {
+        let have = self.bytes.len();
+        let need = have.saturating_add(part.len());
+        if need > self.bytes.capacity() {
+            let room = self.bytes.capacity().saturating_mul(2).min(self.len).max(need);
+            self.bytes.reserve_exact(room.saturating_sub(have));
+        }
+        self.bytes.extend_from_slice(part);
+    }
+}
+
 /// The bytes held in assemblies, over all tracks: what came, never what a frame only announces.
 #[derive(Debug, Default)]
 pub(super) struct Unfinished {
@@ -19,10 +33,10 @@ pub(super) struct Unfinished {
 }
 
 impl Unfinished {
-    /// Adds the part `bytes`, which goes to `at` of `len`, to `slot`; the whole once it is complete.
+    /// Adds the part `bytes`, which goes to `at` of the `len` of a `what`, to `slot`; the whole once it is complete.
     pub fn add(
         &mut self,
-        slot: &mut Option<Assembly>,
+        (what, slot): (Part, &mut Option<Assembly>),
         (at, len): (Bytes<u32>, Bytes<u32>),
         bytes: Vec<u8>,
         limits: &Limits,
@@ -40,11 +54,11 @@ impl Unfinished {
         }
         let held = self.held.saturating_add(bytes.len());
         if held > size(limits.unfinished) {
-            return Err(Wrong::TooMuch { part: Part::Block, at_most: u64::from(limits.unfinished.get()) });
+            return Err(Wrong::TooMuch { part: what, at_most: u64::from(limits.unfinished.get()) });
         }
         self.held = held;
         let assembly = slot.get_or_insert(Assembly { len, bytes: Vec::new() });
-        assembly.bytes.extend_from_slice(&bytes);
+        assembly.push(&bytes);
         if assembly.bytes.len() < len {
             return Ok(None);
         }
