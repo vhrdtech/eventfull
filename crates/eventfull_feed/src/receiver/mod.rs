@@ -2,6 +2,7 @@
 
 mod assemble;
 pub(crate) mod check;
+mod owner;
 pub(crate) mod texts;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,7 @@ use crate::batch::News;
 use crate::error::{Fault, Place, Wrong};
 use crate::form::TrackForm;
 use assemble::{Assembly, Unfinished, size, wide};
+use owner::FalseOwner;
 
 /// Puts frames together and checks them against what came before.
 ///
@@ -34,6 +36,8 @@ pub struct Receiver {
     definitions: Definitions,
     /// The bytes of the definitions of this attach, without maps replaced
     defined: usize,
+    /// The runs whose items an output may say it has, beside its own: the inputs of this attach
+    sources: BTreeSet<RunId>,
     defining: Option<Assembly>,
     /// A clock that starts an epoch: a definition only together with its link to the epoch before, which is next
     unlinked: Option<Vec<u8>>,
@@ -143,6 +147,7 @@ impl Receiver {
             left: BTreeSet::new(),
             definitions: Definitions::new(),
             defined: 0,
+            sources: BTreeSet::new(),
             defining: None,
             unlinked: None,
             unfinished: Unfinished::default(),
@@ -166,6 +171,7 @@ impl Receiver {
     /// is forgotten.
     pub fn begin_inputs(&mut self, inputs: &[Input]) -> Vec<Position> {
         self.begin(Side::Inputs);
+        self.sources.clear();
         let mut held = std::mem::take(&mut self.tracks);
         let mut positions = Vec::new();
         for input in inputs {
@@ -183,8 +189,13 @@ impl Receiver {
 
     /// Starts to receive what comes out as `run`, or goes on: where, for each track it holds items of. Another run than
     /// before starts from nothing.
-    pub fn begin_output(&mut self, run: RunId) -> Vec<Next> {
+    ///
+    /// `inputs` are the runs that the module was given in this attach. Each definition of a track names as its owner no
+    /// run, `run` or one of them; another is refused. A track goes on by its definition sent again, which holds for the
+    /// attaches after it too: one that came before and names a run that is no input any more is refused then.
+    pub fn begin_output(&mut self, run: RunId, inputs: &[RunId]) -> Vec<Next> {
         self.begin(Side::Output(run));
+        self.sources = inputs.iter().copied().collect();
         let held = std::mem::take(&mut self.tracks);
         let (same, left): (BTreeMap<_, _>, BTreeMap<_, _>) = held.into_iter().partition(|(_, t)| t.run == run);
         self.leave(left);
@@ -269,8 +280,27 @@ impl Receiver {
         if matches!(self.side, Side::Output(_)) {
             texts::check(&definition).map_err(|e| Fault { track, item: None, why: Wrong::Content(Box::new(e)) })?;
         }
+        if let DescribeOwned::Track(def) = &definition {
+            self.owned(def).map_err(|e| Fault { track, item: None, why: Wrong::Content(Box::new(e)) })?;
+        }
         let new = self.hold(&definition, record).map_err(|why| Fault { track, item: None, why })?;
         Ok(new.then(|| News::Define(Box::new(definition))))
+    }
+
+    /// Refuses `def` when it says that its items are of a run that this attach does not name for them: they would be
+    /// stored and sent on as those of that run.
+    fn owned(&self, def: &TrackDefOwned) -> Result<(), FalseOwner> {
+        match self.side {
+            // a track that is not attached is refused for that
+            Side::Inputs => match self.tracks.get(&def.number) {
+                Some(t) if !owner::is_of(&def.owner, &t.run) => Err(FalseOwner::Input(def.owner)),
+                _ => Ok(()),
+            },
+            Side::Output(run) => {
+                let is_known = owner::is_of(&def.owner, &run) || self.sources.iter().any(|source| owner::is_of(&def.owner, source));
+                if is_known { Ok(()) } else { Err(FalseOwner::Output(def.owner)) }
+            }
+        }
     }
 
     /// The record held for what `definition` defines; refused for a kind that a feed does not carry.

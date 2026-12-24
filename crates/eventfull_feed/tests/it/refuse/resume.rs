@@ -38,7 +38,7 @@ fn mark(until: i64) -> Mark {
 /// A receiver of the output `RUN` that has 40 of its events.
 fn output() -> Receiver {
     let mut r = Receiver::new(Limits::DEFAULT);
-    r.begin_output(RUN);
+    r.begin_output(RUN, &[]);
     define_all(&mut r);
     r.take(FrameOwned::Block(events(0, 40))).expect("a good block");
     r
@@ -244,13 +244,13 @@ fn a_track_is_the_same_after_a_resume() {
 fn a_track_of_an_output_is_the_same_after_a_resume() {
     let [clock, events] = otherwise(|c, _| slower(c));
     let mut r = output();
-    r.begin_output(RUN);
+    r.begin_output(RUN, &[]);
     r.take(define(record(&clock))).expect("a clock alone says nothing of a track");
     let fault = refused(&mut r, define(record(&events)));
     assert!(matches!(fault.why, Wrong::Redefined), "{fault}");
     // another run may define it otherwise
     let mut r = output();
-    r.begin_output(RunId { nonce: 2, ..RUN });
+    r.begin_output(RunId { nonce: 2, ..RUN }, &[]);
     for definition in [clock, events] {
         assert!(r.take(define(record(&definition))).expect("a new run").is_some(), "it is news");
     }
@@ -300,9 +300,9 @@ fn another_run_of_an_input_starts_from_its_beginning() {
 fn an_output_goes_on_in_the_same_run_only() {
     let mut r = output();
     let at = |n, item| Next { track: track(n), item: ItemNum::new(item) };
-    assert_eq!(r.begin_output(RUN), [at(EVENTS, 40), at(IQ, 0)], "the same run goes on");
+    assert_eq!(r.begin_output(RUN, &[]), [at(EVENTS, 40), at(IQ, 0)], "the same run goes on");
     assert_eq!(left(&mut r), [0_u32; 0], "no run is over");
-    assert!(r.begin_output(RunId { nonce: 2, ..RUN }).is_empty(), "another run has no position");
+    assert!(r.begin_output(RunId { nonce: 2, ..RUN }, &[]).is_empty(), "another run has no position");
     assert_eq!(left(&mut r), [EVENTS, IQ], "the run of before is over");
     define_all(&mut r);
     assert!(r.take(FrameOwned::Block(events(0, 40))).expect("its first items").is_some(), "the items");
@@ -311,7 +311,7 @@ fn an_output_goes_on_in_the_same_run_only() {
 #[test]
 fn an_output_does_not_finish_without_a_track_it_had() {
     let mut r = output();
-    r.begin_output(RUN);
+    r.begin_output(RUN, &[]);
     let fault = refused(&mut r, FrameOwned::Finish);
     assert_eq!(
         (fault.track, fault.item),
