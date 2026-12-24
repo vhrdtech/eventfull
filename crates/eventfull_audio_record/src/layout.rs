@@ -15,6 +15,7 @@ use ww_tape::{
 
 use crate::error::RecordError;
 use crate::form::{CONTAINER_DIMENSION, Form, VALID_DIMENSION};
+use crate::read::source_of;
 use crate::route::{CHANNELS_DIMENSION, text_of};
 
 /// The label of a recording's samples, as sound files' tracks are labelled.
@@ -23,6 +24,8 @@ pub const LABEL: &str = "Sound";
 /// The path of [Source](eventfull_audio_in::Source), the type of the run's settings.
 pub(crate) const SOURCE_PATH: &str = "Source";
 
+/// The dimension naming the endpoint whose tracks they are.
+const ENDPOINT_DIMENSION: &str = "endpoint";
 /// The dimension of every track of a take that began tracks of its own: its number.
 const TAKE_DIMENSION: &str = "take";
 
@@ -130,18 +133,20 @@ pub(crate) struct Plan<'a> {
     pub routed: Vec<Vec<Index<Channel, u16>>>,
     /// The take that began the tracks, for a take that began its own.
     pub begun_by: Option<Count<Item, u32>>,
+    /// The id of the endpoint whose tracks they are.
+    pub endpoint: &'a str,
     pub label: &'a str,
 }
 
 /// The tracks of `source`'s recording by `plan`, on clock number `clock`.
 pub(crate) fn defs(source: &SourceOwned, plan: &Plan<'_>, clock: u32) -> Defs {
     let [_, blocks, events] = keys();
-    let Plan { routed, begun_by, label, .. } = plan;
+    let Plan { routed, begun_by, endpoint, label, .. } = plan;
     let def = |at: usize, key, label: String, (items, kind)| TrackDefOwned {
         number: TrackNum::new(u32::try_from(at).unwrap_or(u32::MAX).saturating_add(1)),
         key,
         clock: ClockNum::new(clock),
-        dimensions: common(source, *begun_by),
+        dimensions: common(endpoint, *begun_by),
         items,
         label,
         repeat: TrackRepeat::Stream,
@@ -178,8 +183,8 @@ pub(crate) fn defs(source: &SourceOwned, plan: &Plan<'_>, clock: u32) -> Defs {
 }
 
 /// The dimensions every track of a take has, in ascending order of name.
-fn common(source: &SourceOwned, begun_by: Option<Count<Item, u32>>) -> Vec<DimensionOwned> {
-    let endpoint = dimension("endpoint", source.endpoint.id.clone());
+fn common(endpoint: &str, begun_by: Option<Count<Item, u32>>) -> Vec<DimensionOwned> {
+    let endpoint = dimension(ENDPOINT_DIMENSION, endpoint.to_owned());
     let take = begun_by.map(|take| dimension(TAKE_DIMENSION, take.get().to_string()));
     core::iter::once(endpoint).chain(take).collect()
 }
@@ -235,6 +240,32 @@ pub fn begun_by(store: &Store, run: RunId) -> Result<Option<Count<Item, u32>>, R
     let def = described.tracks.values().find(|def| def.key == events);
     let take = def.and_then(|def| def.dimensions.iter().find(|dimension| dimension.name == TAKE_DIMENSION));
     Ok(take.and_then(|take| take.value.parse().ok()).map(Count::new))
+}
+
+/// The endpoint whose tracks the recording `run` of `store` is on, for a take of `source` that goes on them.
+///
+/// It is what [RecorderOptions::tracks_of] names. Whether the two endpoints are one device is the caller's to know.
+///
+/// [RecorderOptions::tracks_of]: crate::RecorderOptions::tracks_of
+///
+/// # Errors
+///
+/// [RecordError::OtherFormat] when `source` is another endpoint than the tracks' and its rate, channels or samples
+/// differ from the recording's; [RecordError::NotARecording] for a run that is none; [RecordError::Store] when the
+/// store fails.
+pub fn endpoint_of_tracks(store: &Store, run: RunId, source: &SourceOwned) -> Result<String, RecordError> {
+    let described = store.described(run)?;
+    let lacks = |lacks| RecordError::NotARecording { run, lacks };
+    let [_, _, events] = keys();
+    let def = described.tracks.values().find(|def| def.key == events);
+    let of = def.and_then(|def| def.dimensions.iter().find(|dimension| dimension.name == ENDPOINT_DIMENSION));
+    let endpoint = of.ok_or_else(|| lacks("endpoint"))?.value.clone();
+    let had = source_of(&described).ok_or_else(|| lacks("source"))??.stream.format;
+    let has = source.stream.format;
+    if endpoint != source.endpoint.id && had != has {
+        return Err(RecordError::OtherFormat { had, has });
+    }
+    Ok(endpoint)
 }
 
 /// Whether `def` is a samples' track of a recording, whatever its label.
