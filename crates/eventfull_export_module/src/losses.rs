@@ -24,6 +24,11 @@ pub fn ratio_to_double(place: Place) -> LossOwned {
     loss(place, LossKind::Rounded, "Numbers whose decimals never end are rounded to about 16 digits.")
 }
 
+/// Values are scaled as double-precision numbers.
+pub fn scaled_to_double(place: Place) -> LossOwned {
+    loss(place, LossKind::Rounded, "Scaled values are rounded to about 16 digits.")
+}
+
 /// Numbers of more than so many digits are written as text.
 pub fn long_number_as_text(place: Place, digits_max: u8) -> LossOwned {
     let text = format!("Numbers of more than {digits_max} digits are written as text, to stay exact.");

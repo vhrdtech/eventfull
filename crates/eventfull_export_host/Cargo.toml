@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_export_host"
-description = "The base of every export of eventfull: typed columns with exact values read in pieces, formats, the losses told before, the job that writes the file, CSV"
+description = "The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -11,10 +11,12 @@ include.workspace = true
 publish = false
 
 [dependencies]
-eventfull_time = { workspace = true, features = ["std"] }
-# the civil date of an absolute time
-eventfull_view = { workspace = true }
-exact_units = { workspace = true }
+eventfull_export_api = { workspace = true, features = ["local"] }
+# cells as writers read them, and the usual losses
+eventfull_export_module = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["std"] }
+# the calls of the contract's local trait
+wire_weaver = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

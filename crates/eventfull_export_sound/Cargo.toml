@@ -11,7 +11,7 @@ include.workspace = true
 publish = false
 
 [dependencies]
-eventfull_export_host = { workspace = true }
+eventfull_export_module = { workspace = true }
 # FLAC encoded in pure Rust, straight into the file
 flac-codec = { workspace = true }
 

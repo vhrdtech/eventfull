@@ -2,7 +2,10 @@
 
 use std::fmt::Write as _;
 
-use eventfull_export_host::{NOT_RECORDED, TimeForm, Value, Wording};
+use eventfull_export_module::Cell;
+use eventfull_export_module::api::{Clock, Ratio};
+use eventfull_export_module::settings::TimeForm;
+use eventfull_export_module::text::{NOT_RECORDED, Wording, ratio_ends};
 
 /// Digits a spreadsheet keeps of a number.
 pub(crate) const DIGITS_MAX: u8 = 15;
@@ -45,42 +48,48 @@ pub(crate) fn fits(n: i128) -> bool {
     n.unsigned_abs() < WHOLE_END
 }
 
-/// Adds the cell at `place`, such as `B7`, of `value` to `out`; an empty one adds nothing.
-pub(crate) fn push(out: &mut String, place: &str, value: &Value, words: &Wording<'_>) {
-    let fraction = if words.options().decimals.is_some() {
-        Style::Decimals
-    } else {
-        Style::Plain
-    };
-    match value {
-        Value::Empty => {}
-        Value::NotRecorded | Value::Ratio { den: 0, .. } => push_text(out, place, NOT_RECORDED, Style::Grey),
-        Value::Bool(yes) => {
-            write!(out, "<c r=\"{place}\" t=\"b\"><v>{}</v></c>", u8::from(*yes)).expect("a String takes every write");
+/// How the cells of a table or of a list of facts are written.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Look {
+    pub(crate) words: Wording,
+    /// The clock of the times.
+    pub(crate) clock: Clock,
+    /// Whether numbers are shown with the decimals asked for.
+    pub(crate) decimals: bool,
+}
+
+/// Adds the cell at `place`, such as `B7`, of `cell` to `out`; an empty one adds nothing.
+pub(crate) fn push(out: &mut String, place: &str, cell: Cell<'_>, look: &Look) {
+    let words = &look.words;
+    let fraction = if look.decimals { Style::Decimals } else { Style::Plain };
+    match cell {
+        Cell::Empty => {}
+        Cell::NotRecorded | Cell::Ratio { den: 0, .. } => push_text(out, place, NOT_RECORDED, Style::Grey),
+        Cell::Bool(yes) => {
+            write!(out, "<c r=\"{place}\" t=\"b\"><v>{}</v></c>", u8::from(yes)).expect("a String takes every write");
         }
-        Value::Int(n) if fits(*n) => push_number(out, place, &n.to_string(), Style::Whole),
-        Value::Ratio { num, den } => push_quotient(out, place, (*num, *den), words, fraction),
-        Value::F32(v) if in_range(f64::from(*v)) => push_number(out, place, &exact(value, words), fraction),
-        Value::F64(v) if in_range(*v) => push_number(out, place, &exact(value, words), fraction),
-        Value::Time(_) if words.time_form() == TimeForm::Ticks => push_digits(out, place, &exact(value, words), Style::Whole),
-        Value::Time(at) if words.time_form() == TimeForm::Relative => {
-            let Some(base) = words.head().time() else { return };
-            let (num, den) = base.rate.parts();
+        Cell::Int(n) if fits(n) => push_number(out, place, &n.to_string(), Style::Whole),
+        Cell::Ratio { num, den } => push_quotient(out, place, (num, den), words, fraction),
+        Cell::F32(v) if in_range(f64::from(v)) => push_number(out, place, &exact(cell, words), fraction),
+        Cell::F64(v) if in_range(v) => push_number(out, place, &exact(cell, words), fraction),
+        Cell::Time(_) if words.time_form() == TimeForm::Ticks => push_digits(out, place, &exact(cell, words), Style::Whole),
+        Cell::Time(at) if words.time_form() == TimeForm::Relative => {
+            let Ratio { num, den } = look.clock.ticks_per_second;
             // Ticks over a rate of num / den a second; the product fits: a tick has 64 bits and so has den.
-            let ticks = i128::from(at.0) - i128::from(base.start.0);
+            let ticks = i128::from(at) - i128::from(look.clock.start);
             match ticks.checked_mul(i128::from(den)) {
                 Some(ticks) => push_quotient(out, place, (ticks, num), words, fraction),
-                None => push_text(out, place, &exact(value, words), Style::Plain),
+                None => push_text(out, place, &exact(cell, words), Style::Plain),
             }
         }
-        Value::Decimal { .. } => push_digits(out, place, &exact(value, words), fraction),
-        _ => push_text(out, place, &exact(value, words), Style::Plain),
+        Cell::Decimal { .. } => push_digits(out, place, &exact(cell, words), fraction),
+        _ => push_text(out, place, &exact(cell, words), Style::Plain),
     }
 }
 
-/// `value` with every digit.
-fn exact(value: &Value, words: &Wording<'_>) -> String {
-    words.exact().text(value).unwrap_or_default()
+/// `cell` with every digit.
+fn exact(cell: Cell<'_>, words: &Wording) -> String {
+    words.exact().text(cell).unwrap_or_default()
 }
 
 /// Whether a spreadsheet takes `v` as a number: finite, not too large, and not so small that it becomes 0.
@@ -89,14 +98,14 @@ fn in_range(v: f64) -> bool {
 }
 
 /// Adds `num / den`: a number where a double holds it or its decimals never end, else its digits.
-fn push_quotient(out: &mut String, place: &str, (num, den): (i128, u64), words: &Wording<'_>, style: Style) {
+fn push_quotient(out: &mut String, place: &str, (num, den): (i128, u64), words: &Wording, style: Style) {
     const DOUBLE_WHOLE_END: u128 = 1 << 53;
-    let digits = words.exact().text(&Value::Ratio { num, den }).unwrap_or_default();
-    let ends = eventfull_export_host::ratio_ends(den);
+    let digits = words.exact().text(Cell::Ratio { num, den }).unwrap_or_default();
+    let ends = ratio_ends(den);
     let double = num.unsigned_abs() < DOUBLE_WHOLE_END && den.is_power_of_two();
     if significant(&digits) <= usize::from(DIGITS_MAX) || double || !ends {
         // The nearest double of the digits, in its shortest form.
-        let number = digits.parse::<f64>().map_or(digits, |v| words.exact().text(&Value::F64(v)).unwrap_or_default());
+        let number = digits.parse::<f64>().map_or(digits, |v| words.exact().text(Cell::F64(v)).unwrap_or_default());
         push_number(out, place, &number, style);
     } else {
         push_text(out, place, &digits, Style::Plain);

@@ -1,10 +1,12 @@
 //! What is written reads back the same through another CSV reader.
 
-use eventfull_export_host::{Head, Kind, NOT_RECORDED, Options, Value};
-use eventfull_export_text::Csv;
+use eventfull_export_host::Cell;
+use eventfull_export_module::api::Kind;
+use eventfull_export_module::text::NOT_RECORDED;
+use eventfull_export_testkit::{Table, column, text};
 use proptest::prelude::*;
 
-use eventfull_export_testkit::{Table, column, text};
+use crate::{csv, module};
 
 /// The cells of the rows of `written`, without its names.
 fn cells(written: &str) -> Vec<Vec<String>> {
@@ -13,10 +15,10 @@ fn cells(written: &str) -> Vec<Vec<String>> {
 }
 
 /// The one-column table of `values`, written and read.
-fn read_back(kind: Kind, values: Vec<Value>) -> Vec<String> {
-    let head = Head::new("Values", vec![column("N", "", Kind::Int { min: 0, max: 0 }), column("Value", "", kind)]).unwrap();
-    let rows = values.into_iter().map(|value| vec![Value::Int(0), value]).collect();
-    let written = text(&mut Table::new(head, rows), &Csv, Options::default());
+fn read_back(kind: Kind, values: Vec<Cell<'_>>) -> Vec<String> {
+    let columns = vec![column("N", "", Kind::Int { min: 0, max: 0 }), column("Value", "", kind)];
+    let rows = values.into_iter().map(|value| vec![Cell::Int(0), value]).collect();
+    let written = text(&module(), &csv(), Table::new(columns, rows));
     cells(&written).into_iter().map(|row| row[1].clone()).collect()
 }
 
@@ -29,12 +31,14 @@ fn mantissa(digits: &str) -> (i128, usize) {
 proptest! {
     #[test]
     fn floats_read_back_bit_for_bit(doubles in prop::collection::vec(any::<f64>(), 1..50), singles in prop::collection::vec(any::<f32>(), 1..50)) {
-        let read = read_back(Kind::F64, doubles.iter().map(|v| Value::F64(*v)).collect());
+        let read = read_back(Kind::F64, doubles.iter().map(|v| Cell::F64(*v)).collect());
+        prop_assert_eq!(read.len(), doubles.len());
         for (want, got) in doubles.iter().zip(&read) {
             let got: f64 = got.parse().unwrap();
             prop_assert!(got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()), "{} became {}", want, got);
         }
-        let read = read_back(Kind::F32, singles.iter().map(|v| Value::F32(*v)).collect());
+        let read = read_back(Kind::F32, singles.iter().map(|v| Cell::F32(*v)).collect());
+        prop_assert_eq!(read.len(), singles.len());
         for (want, got) in singles.iter().zip(&read) {
             let got: f32 = got.parse().unwrap();
             prop_assert!(got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()), "{} became {}", want, got);
@@ -43,11 +47,14 @@ proptest! {
 
     #[test]
     fn integers_decimals_and_ratios_read_back_exactly(n in any::<i128>(), exponent in -30_i8..=0, num in any::<i64>(), twos in 0_u32..25) {
-        let read = read_back(Kind::Decimal { digits_max: 39 }, vec![Value::Int(n), Value::Decimal { mantissa: n, exponent }]);
+        let read = read_back(Kind::Int { min: i128::MIN, max: i128::MAX }, vec![Cell::Int(n)]);
+        prop_assert_eq!(read[0].parse::<i128>().unwrap(), n);
+        let decimal = |exponent| Cell::Decimal { mantissa: n, exponent };
+        let read = read_back(Kind::Decimal { digits_max: 39 }, vec![decimal(0), decimal(exponent)]);
         prop_assert_eq!(read[0].parse::<i128>().unwrap(), n);
         prop_assert_eq!(mantissa(&read[1]), (n, usize::from(exponent.unsigned_abs())));
         let den = 1_u64 << twos;
-        let read = read_back(Kind::Ratio { den }, vec![Value::Ratio { num: i128::from(num), den }]);
+        let read = read_back(Kind::Ratio { den }, vec![Cell::Ratio { num: i128::from(num), den }]);
         let (digits, decimals) = mantissa(&read[0]);
         // digits / 10^decimals = num / 2^twos, so digits / 5^decimals · 2^(twos - decimals) = num
         let five = 5_i128.pow(u32::try_from(decimals).unwrap());
@@ -59,7 +66,7 @@ proptest! {
 
     #[test]
     fn text_reads_back_and_never_starts_a_formula(texts in prop::collection::vec("[ -~\\r\\n\\t'=+@#é\"]{0,12}", 1..20)) {
-        let read = read_back(Kind::Text { chars_max: None }, texts.iter().map(|t| Value::Text(t.clone())).collect());
+        let read = read_back(Kind::Text { chars_max: None }, texts.iter().map(|t| Cell::Text(t)).collect());
         prop_assert_eq!(read.len(), texts.len());
         for (want, got) in texts.iter().zip(&read) {
             prop_assert!(!got.starts_with(['=', '+', '-', '@', '\t', '\r']), "{:?}", got);
@@ -70,14 +77,9 @@ proptest! {
 
 #[test]
 fn nothing_recorded_an_empty_cell_and_the_same_letters_differ() {
-    let head = Head::new("Values", vec![column("N", "", Kind::Bool), column("Value", "", Kind::Text { chars_max: None })]).unwrap();
-    let values = [
-        Value::NotRecorded,
-        Value::Empty,
-        Value::Text(NOT_RECORDED.to_owned()),
-        Value::Text(String::new()),
-    ];
-    let rows = values.into_iter().map(|value| vec![Value::Bool(true), value]).collect();
-    let written = text(&mut Table::new(head, rows), &Csv, Options::default());
+    let columns = vec![column("N", "", Kind::Bool), column("Value", "", Kind::Text { chars_max: None })];
+    let values = [Cell::NotRecorded, Cell::Empty, Cell::Text(NOT_RECORDED), Cell::Text("")];
+    let rows = values.into_iter().map(|value| vec![Cell::Bool(true), value]).collect();
+    let written = text(&module(), &csv(), Table::new(columns, rows));
     assert_eq!(written, "N,Value\ntrue,n/a\ntrue,\ntrue,\"n/a\"\ntrue,\"\"\n");
 }

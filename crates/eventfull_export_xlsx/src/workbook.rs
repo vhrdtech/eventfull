@@ -2,16 +2,16 @@
 
 use std::fmt::Write as _;
 use std::io::Write;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
-use eventfull_export_host::{ExportError, Output, Rows, TableWriter, Units, Value, Wording};
+use eventfull_export_module::api::{BlockOwned, CellsOwned, ColumnOwned, DataOwned, FactOwned};
+use eventfull_export_module::settings::Units;
+use eventfull_export_module::text::Wording;
+use eventfull_export_module::{Cell, End, OutFile, Result, Writer, bad_block, failed, too_large};
 use zip::ZipWriter;
-use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 
-use crate::cell::{self, Style, letters, push_escaped, push_text};
-use crate::gate::{Gate, ShutOnDrop};
+use crate::Sheets;
+use crate::cell::{self, Look, Style, letters, push_escaped, push_text};
 
 /// Rows of a sheet, the names over them included.
 pub const SHEET_ROWS_MAX: u32 = 1_048_576;
@@ -33,47 +33,51 @@ const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
 const CONTENT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
 
 /// A workbook being written.
-pub(crate) struct Workbook<'a> {
-    words: Wording<'a>,
-    /// Before the archive, so that it is dropped first.
-    shut: ShutOnDrop,
-    zip: ZipWriter<Gate<Box<dyn Output + 'a>>>,
+pub(crate) struct Workbook {
+    /// What it holds.
+    table: Sheets,
+    zip: ZipWriter<OutFile>,
     /// The names of the sheets begun.
     sheets: Vec<String>,
     /// Rows and bytes in the sheet being written.
     rows: u32,
     bytes: u64,
     /// The letters of each column.
-    columns: Vec<String>,
+    letters: Vec<String>,
     /// The row being made, kept for its room.
     line: String,
 }
 
-impl<'a> Workbook<'a> {
+impl Workbook {
     /// Begins the first sheet of the table.
-    pub(crate) fn begin(words: Wording<'a>, out: Box<dyn Output + 'a>) -> Result<Self, ExportError> {
-        let shut = Arc::new(AtomicBool::new(false));
+    pub(crate) fn begin(table: Sheets, out: OutFile) -> Result<Self> {
         let mut book = Self {
-            words,
-            zip: ZipWriter::new(Gate::new(out, Arc::clone(&shut))),
-            shut: ShutOnDrop(shut),
+            zip: ZipWriter::new(out),
             sheets: Vec::new(),
             rows: 0,
             bytes: 0,
-            columns: (0..words.head().columns().len()).map(letters).collect(),
+            letters: (0..table.columns.len()).map(letters).collect(),
             line: String::new(),
+            table,
         };
         book.table_sheet()?;
         Ok(book)
     }
 
     /// Begins the next sheet of the table: its names, and its units where they have a row.
-    fn table_sheet(&mut self) -> Result<(), ExportError> {
-        let words = self.words;
-        let columns = words.head().columns();
+    fn table_sheet(&mut self) -> Result<()> {
+        let words = self.table.look.words;
+        let columns = core::mem::take(&mut self.table.columns);
+        let begun = self.names(&columns, &words);
+        self.table.columns = columns;
+        begun
+    }
+
+    /// Begins a sheet with the names of `columns`.
+    fn names(&mut self, columns: &[ColumnOwned], words: &Wording) -> Result<()> {
         let names: Vec<String> = columns.iter().map(|column| words.name(column)).collect();
-        let above = if words.options().units == Units::Row { 2 } else { 1 };
-        let name = sheet_name(words.head().title(), self.sheets.len() + 1);
+        let above = if self.table.values.units == Units::Row { 2 } else { 1 };
+        let name = sheet_name(&self.table.title, self.sheets.len() + 1);
         self.sheet(name, names.iter().map(|name| name.chars().count() + 2), above)?;
         self.row(names.iter().map(|name| (name.as_str(), Style::Name)))?;
         if above == 2 {
@@ -83,7 +87,7 @@ impl<'a> Workbook<'a> {
     }
 
     /// Begins the sheet `name` with columns of `widths` and `above` rows that stay in view.
-    fn sheet(&mut self, name: String, widths: impl Iterator<Item = usize>, above: u32) -> Result<(), ExportError> {
+    fn sheet(&mut self, name: String, widths: impl Iterator<Item = usize>, above: u32) -> Result<()> {
         self.sheets.push(name);
         self.part(&format!("xl/worksheets/sheet{}.xml", self.sheets.len()))?;
         (self.rows, self.bytes) = (0, 0);
@@ -101,12 +105,12 @@ impl<'a> Workbook<'a> {
     }
 
     /// Ends the sheet being written.
-    fn end_sheet(&mut self) -> Result<(), ExportError> {
+    fn end_sheet(&mut self) -> Result<()> {
         self.write("</sheetData></worksheet>")
     }
 
     /// Writes a row of text cells; an empty text is an empty cell.
-    fn row<'t>(&mut self, cells: impl Iterator<Item = (&'t str, Style)>) -> Result<(), ExportError> {
+    fn row<'t>(&mut self, cells: impl Iterator<Item = (&'t str, Style)>) -> Result<()> {
         self.begin_row();
         for (n, (text, style)) in cells.enumerate() {
             if !text.is_empty() {
@@ -116,14 +120,14 @@ impl<'a> Workbook<'a> {
         self.end_row()
     }
 
-    /// Writes a row of `values` of a table worded by `words`.
-    fn values(&mut self, values: &[Value], words: &Wording<'_>) -> Result<(), ExportError> {
+    /// Writes a row of the table.
+    fn cells<'c>(&mut self, cells: impl Iterator<Item = Cell<'c>>) -> Result<()> {
         self.begin_row();
         let mut place = String::new();
-        for (letters, value) in self.columns.iter().zip(values) {
+        for (letters, cell) in self.letters.iter().zip(cells) {
             place.clear();
             write!(place, "{letters}{}", self.rows).expect("a String takes every write");
-            cell::push(&mut self.line, &place, value, words);
+            cell::push(&mut self.line, &place, cell, &self.table.look);
         }
         self.end_row()
     }
@@ -134,7 +138,7 @@ impl<'a> Workbook<'a> {
         write!(self.line, "<row r=\"{}\">", self.rows).expect("a String takes every write");
     }
 
-    fn end_row(&mut self) -> Result<(), ExportError> {
+    fn end_row(&mut self) -> Result<()> {
         self.line.push_str("</row>");
         let line = core::mem::take(&mut self.line);
         let written = self.write(&line);
@@ -143,34 +147,46 @@ impl<'a> Workbook<'a> {
     }
 
     /// Writes the sheet of the facts and of what each column is.
-    fn facts_sheet(&mut self) -> Result<(), ExportError> {
+    fn facts_sheet(&mut self) -> Result<()> {
         self.end_sheet()?;
-        let head = self.words.head();
         // Columns A to C, and values with every digit: the decimals asked for are the table's.
-        let words = self.words.exact();
+        let exact = Look {
+            words: self.table.look.words.exact(),
+            decimals: false,
+            ..self.table.look
+        };
         self.sheet(FACTS.to_owned(), [28, 40, 12].into_iter(), 1)?;
         self.row([("Name", Style::Name), ("Value", Style::Name), ("Unit", Style::Name)].into_iter())?;
-        for fact in head.facts() {
-            self.begin_row();
-            push_text(&mut self.line, &format!("A{}", self.rows), &fact.name, Style::Plain);
-            cell::push(&mut self.line, &format!("B{}", self.rows), &fact.value, &words);
-            let unit = words.fact_unit(fact);
-            if !unit.is_empty() {
-                push_text(&mut self.line, &format!("C{}", self.rows), unit, Style::Plain);
-            }
-            self.end_row()?;
+        let of_export = Look { words: Wording::of_export(), ..exact };
+        for fact in core::mem::take(&mut self.table.export_facts) {
+            self.fact(&fact, &of_export)?;
+        }
+        for fact in core::mem::take(&mut self.table.facts) {
+            self.fact(&fact, &exact)?;
         }
         self.row(core::iter::empty())?;
         self.row([("Column", Style::Name), ("What it holds", Style::Name), ("Unit", Style::Name)].into_iter())?;
-        for column in head.columns() {
-            let cells = [column.name.as_str(), column.description.as_str(), words.unit(column)];
+        for column in core::mem::take(&mut self.table.columns) {
+            let cells = [column.name.as_str(), column.description.as_str(), exact.words.unit(&column)];
             self.row(cells.into_iter().map(|text| (text, Style::Plain)))?;
         }
         Ok(())
     }
 
+    /// Writes the row of a fact.
+    fn fact(&mut self, fact: &FactOwned, look: &Look) -> Result<()> {
+        self.begin_row();
+        push_text(&mut self.line, &format!("A{}", self.rows), &fact.name, Style::Plain);
+        cell::push(&mut self.line, &format!("B{}", self.rows), Cell::from(&fact.value), look);
+        let unit = look.words.fact_unit(fact);
+        if !unit.is_empty() {
+            push_text(&mut self.line, &format!("C{}", self.rows), unit, Style::Plain);
+        }
+        self.end_row()
+    }
+
     /// Writes the parts that name the sheets.
-    fn frame(&mut self) -> Result<(), ExportError> {
+    fn frame(&mut self) -> Result<()> {
         let (mut types, mut sheets, mut links) = (String::new(), String::new(), String::new());
         for (n, name) in (1..).zip(&self.sheets) {
             let add = |to: &mut String, text: core::fmt::Arguments<'_>| to.write_fmt(text).expect("a String takes every write");
@@ -199,7 +215,7 @@ impl<'a> Workbook<'a> {
                      Type=\"{RELATIONS}/styles\" Target=\"styles.xml\"/></Relationships>"
                 ),
             ),
-            ("xl/styles.xml", styles(self.words.options().decimals)),
+            ("xl/styles.xml", styles(self.table.values.decimals)),
             (
                 "_rels/.rels",
                 format!(
@@ -227,51 +243,59 @@ impl<'a> Workbook<'a> {
     }
 
     /// Begins the part `name` of the archive. Its date is the archive's first, so that equal tables give equal files.
-    fn part(&mut self, name: &str) -> Result<(), ExportError> {
+    fn part(&mut self, name: &str) -> Result<()> {
         let options = SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
-        self.zip.start_file(name, options).map_err(refused)
+        self.zip.start_file(name, options).map_err(failed)
     }
 
-    fn write(&mut self, text: &str) -> Result<(), ExportError> {
+    fn write(&mut self, text: &str) -> Result<()> {
         self.bytes += text.len() as u64;
-        Ok(self.zip.write_all(text.as_bytes())?)
+        self.zip.write_all(text.as_bytes()).map_err(failed)
     }
 }
 
-impl TableWriter for Workbook<'_> {
-    fn rows(&mut self, rows: &Rows) -> Result<(), ExportError> {
-        let words = self.words;
-        for row in rows.iter() {
+impl Workbook {
+    /// Writes the rows of a block.
+    fn rows(&mut self, columns: &[CellsOwned]) -> Result<()> {
+        let kinds: Vec<_> = self.table.columns.iter().map(|column| column.kind).collect();
+        for row in 0..columns.first().map_or(0, |cells| cells.values.len()) {
             if self.rows == SHEET_ROWS_MAX || self.bytes >= SHEET_BYTES_MAX {
                 if self.sheets.len() == SHEETS_MAX {
-                    return Err(ExportError::TooLarge("64 sheets of 1048576 rows"));
+                    return Err(too_large(format!("A workbook holds at most {SHEETS_MAX} sheets of {SHEET_ROWS_MAX} rows.")));
                 }
                 self.end_sheet()?;
                 self.table_sheet()?;
             }
-            self.values(row, &words)?;
+            self.cells(kinds.iter().zip(columns).map(|(kind, cells)| Cell::of(*kind, cells, row)))?;
         }
         Ok(())
     }
 
-    fn finish(mut self: Box<Self>) -> Result<(), ExportError> {
-        if self.words.options().provenance {
+    /// Writes the facts and the parts that name the sheets, and ends the archive.
+    fn finish(mut self) -> Result<()> {
+        if self.table.with_facts {
             self.facts_sheet()?;
         }
         self.end_sheet()?;
         self.frame()?;
-        let Self { shut, zip, .. } = *self;
-        zip.finish().map_err(refused)?;
-        drop(shut);
-        Ok(())
+        self.zip.finish().map(drop).map_err(failed)
     }
 }
 
-/// The error of the archive as an export's: a refused write stays one.
-fn refused(error: ZipError) -> ExportError {
-    match error {
-        ZipError::Io(error) => ExportError::Write(error),
-        other => ExportError::Encode(Box::new(other)),
+/// The writer of a workbook, which is gone once it is ended.
+pub(crate) struct Open(pub(crate) Option<Workbook>);
+
+impl Writer for Open {
+    fn block(&mut self, block: BlockOwned) -> Result<()> {
+        match (&mut self.0, block.data) {
+            (Some(book), DataOwned::Table(columns)) => book.rows(&columns),
+            _ => Err(bad_block("Not a block of a table.")),
+        }
+    }
+
+    fn end(&mut self) -> Result<End> {
+        self.0.take().map_or(Ok(()), Workbook::finish)?;
+        Ok(End::Done { losses: vec![] })
     }
 }
 

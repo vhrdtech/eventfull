@@ -48,7 +48,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
 | [`eventfull_packets`](crates/eventfull_packets) | tape | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
 | [`eventfull_export`](crates/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
-| [`eventfull_export_host`](crates/eventfull_export_host) | view | The base of every export of eventfull: typed columns with exact values read in pieces, formats, the losses told before, the job that writes the file, CSV |
+| [`eventfull_export_host`](crates/eventfull_export_host) | view | The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview |
 | [`eventfull_export_json`](crates/eventfull_export_json) | view | JSON for the exports of eventfull: a table as one object with its facts and columns, written in pieces |
 | [`eventfull_export_npy`](crates/eventfull_export_npy) | view | NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in |
 | [`eventfull_export_parquet`](crates/eventfull_export_parquet) | view | Parquet for the exports of eventfull: a table as typed columns with units and dates, compressed, in row groups |

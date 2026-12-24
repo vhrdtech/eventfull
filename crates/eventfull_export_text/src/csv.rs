@@ -1,11 +1,16 @@
 //! CSV as RFC 4180 has it, and the same table with tabs for a clipboard.
 
-use std::io::Write;
+use std::io::Write as _;
 
-use eventfull_export_host::{
-    ExportError, Fact, Format, FormatInfo, Head, Kind, Loss, LossKind, NOT_RECORDED, Options, Output, Rows, Separator, TableWriter, Units,
-    Uses, Value, Wording, ratio_ends,
+use eventfull_export_module::api::{
+    BlockOwned, ColumnOwned, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Kind, Place, Preview, RequestOwned, ShapeKind,
+    ShapeOwned, Takes, VerdictOwned,
 };
+use eventfull_export_module::settings::{
+    CsvSettings, DecimalSign, Group as _, OriginSettings, Separator, TextSettings, Units, ValueSettings, read, refused,
+};
+use eventfull_export_module::text::{NOT_RECORDED, Wording};
+use eventfull_export_module::{Cell, End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, unfit};
 
 /// Characters a spreadsheet may take to start a formula, and the mark that stops it.
 const FORMULA_STARTS: [char; 7] = ['=', '+', '-', '@', '\t', '\r', QUOTE];
@@ -21,183 +26,241 @@ pub struct Csv;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Tsv;
 
-static CSV: FormatInfo = FormatInfo {
-    id: "csv",
-    label: "CSV",
-    about: "Text, a line per row. Every spreadsheet and script reads it.",
-    extension: "csv",
-    uses: CSV_USES,
-};
-
-static TSV: FormatInfo = FormatInfo {
-    id: "tsv",
-    label: "Tab-separated text",
-    about: "Text with tabs, which a spreadsheet pastes as cells.",
-    extension: "tsv",
-    uses: Uses { separator: false, ..CSV_USES },
-};
-const CSV_USES: Uses = Uses {
-    separator: true,
-    decimal: true,
-    line_end: true,
-    units: true,
-    time: true,
-    decimals: true,
-    provenance: true,
-};
-
 impl Format for Csv {
-    fn info(&self) -> &'static FormatInfo {
-        &CSV
+    fn info(&self) -> FormatInfoOwned {
+        FormatInfoOwned {
+            id: "csv".to_owned(),
+            label: "CSV".to_owned(),
+            about: "Text, a line per row. Every spreadsheet and script reads it.".to_owned(),
+            extensions: vec!["csv".to_owned()],
+            media_type: "text/csv".to_owned(),
+            takes: vec![Takes { shape: ShapeKind::Table, tracks_max: 1 }],
+            preview: Preview::Text,
+            settings: [CsvSettings::ID, TextSettings::ID, ValueSettings::ID, OriginSettings::ID]
+                .map(str::to_owned)
+                .to_vec(),
+        }
     }
 
-    fn losses(&self, head: &Head, options: &Options) -> Vec<Loss> {
-        losses(head, options)
+    fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
+        verdict(request, separator(request)?, "csv")
     }
 
-    fn begin<'a>(&self, head: &'a Head, options: Options, out: Box<dyn Output + 'a>) -> Result<Box<dyn TableWriter + 'a>, ExportError> {
-        Ok(Box::new(Lines::begin(head, options, out)?))
+    fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {
+        let separator = separator(&request)?;
+        Ok(Box::new(Lines::begin(request, separator, files.file(0))?))
     }
 }
 
 impl Format for Tsv {
-    fn info(&self) -> &'static FormatInfo {
-        &TSV
+    fn info(&self) -> FormatInfoOwned {
+        FormatInfoOwned {
+            id: "tsv".to_owned(),
+            label: "Tab-separated text".to_owned(),
+            about: "Text with tabs, which a spreadsheet pastes as cells.".to_owned(),
+            extensions: vec!["tsv".to_owned()],
+            media_type: "text/tab-separated-values".to_owned(),
+            settings: [TextSettings::ID, ValueSettings::ID, OriginSettings::ID].map(str::to_owned).to_vec(),
+            ..Csv.info()
+        }
     }
 
-    fn losses(&self, head: &Head, options: &Options) -> Vec<Loss> {
-        losses(head, options)
+    fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
+        verdict(request, Separator::Tab, "tsv")
     }
 
-    fn begin<'a>(&self, head: &'a Head, options: Options, out: Box<dyn Output + 'a>) -> Result<Box<dyn TableWriter + 'a>, ExportError> {
-        Ok(Box::new(Lines::begin(head, Options { separator: Separator::Tab, ..options }, out)?))
+    fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {
+        Ok(Box::new(Lines::begin(request, Separator::Tab, files.file(0))?))
     }
 }
 
-/// What text does not hold exactly of a table under `head`.
-fn losses(head: &Head, options: &Options) -> Vec<Loss> {
-    let mut found = Vec::new();
-    for (n, column) in head.columns().iter().enumerate() {
-        found.extend(column_loss(column.kind, head, options).map(|kind| Loss { column: Some(n), kind }));
-    }
-    found
+/// The separator set for a CSV file.
+fn separator(request: &RequestOwned) -> Result<Separator> {
+    Ok(read::<CsvSettings>(request)?.separator)
 }
 
-/// What text does not hold exactly of a column of `kind`.
-fn column_loss(kind: Kind, head: &Head, options: &Options) -> Option<LossKind> {
-    let rounded = options.decimals.map(LossKind::Decimals);
-    match kind {
-        Kind::Decimal { .. } | Kind::F32 | Kind::F64 => rounded,
-        Kind::Bool | Kind::Int { .. } | Kind::Bytes { .. } | Kind::Ratio { den: 1 } => None,
-        Kind::Ratio { den } => rounded.or_else(|| (!ratio_ends(den)).then_some(LossKind::RatioRounded)),
-        Kind::Text { .. } => Some(LossKind::FormulaMark),
-        Kind::Time => Wording::new(head, *options).time_loss(),
+/// What text does not hold exactly of the table of `request`.
+fn verdict(request: &RequestOwned, separator: Separator, extension: &str) -> Result<VerdictOwned> {
+    let table = Table::of(request.clone(), separator)?;
+    let loss = |(part, column): (u16, &ColumnOwned)| {
+        let place = Place::Part { track: 0, part };
+        match column.kind {
+            Kind::Text { .. } => Some(losses::formula_mark(place)),
+            kind => table.words.loss(kind, place),
+        }
+    };
+    Ok(VerdictOwned {
+        losses: (0..).zip(&table.columns).filter_map(loss).collect(),
+        files: vec![FilePlanOwned { suffix: String::new(), extension: extension.to_owned() }],
+    })
+}
+
+/// The table of a request and how it is written.
+struct Table {
+    columns: Vec<ColumnOwned>,
+    /// The facts of the whole export, then those of the table, whose times lie on its clock.
+    export_facts: Vec<FactOwned>,
+    facts: Vec<FactOwned>,
+    words: Wording,
+    separator: char,
+    line_end: &'static str,
+    units: Units,
+    with_facts: bool,
+}
+
+impl Table {
+    fn of(request: RequestOwned, separator: Separator) -> Result<Self> {
+        let text: TextSettings = read(&request)?;
+        let values: ValueSettings = read(&request)?;
+        let origin: OriginSettings = read(&request)?;
+        if separator == Separator::Comma && text.decimal_sign == DecimalSign::Comma {
+            let reason = "A comma cannot be both the separator and the decimal sign.";
+            return Err(refused::<TextSettings>("decimal_sign", reason));
+        }
+        let Some(track) = request.tracks.into_iter().next() else {
+            return Err(unfit(Place::Export, "There is no table to write."));
+        };
+        let ShapeOwned::Table { columns, .. } = track.shape else {
+            return Err(unfit(Place::Track(0), "The track is no table."));
+        };
+        Ok(Self {
+            columns,
+            export_facts: request.facts,
+            facts: track.facts,
+            words: Wording::new(track.clock, values, text.decimal_sign),
+            separator: separator.char(),
+            line_end: text.line_end.text(),
+            units: values.units,
+            with_facts: origin.facts,
+        })
     }
 }
 
 /// A table being written as lines of cells.
-struct Lines<'a> {
-    words: Wording<'a>,
-    out: Box<dyn Output + 'a>,
-    /// The line being made, kept for its room.
-    line: String,
+struct Lines {
+    words: Wording,
+    kinds: Vec<Kind>,
+    separator: char,
+    line_end: &'static str,
+    out: OutFile,
+    /// The lines of a block, kept for their room.
+    text: String,
 }
 
-impl<'a> Lines<'a> {
+impl Lines {
     /// Writes the facts, the names and the units.
-    fn begin(head: &'a Head, options: Options, out: Box<dyn Output + 'a>) -> Result<Self, ExportError> {
-        let words = Wording::new(head, options);
-        let mut lines = Self { words, out, line: String::new() };
-        if options.provenance {
-            for fact in head.facts() {
-                lines.fact(fact)?;
+    fn begin(request: RequestOwned, separator: Separator, out: OutFile) -> Result<Self> {
+        let table = Table::of(request, separator)?;
+        let mut lines = Self {
+            words: table.words,
+            kinds: table.columns.iter().map(|column| column.kind).collect(),
+            separator: table.separator,
+            line_end: table.line_end,
+            out,
+            text: String::new(),
+        };
+        if table.with_facts {
+            for fact in &table.export_facts {
+                lines.fact(fact, &Wording::of_export());
+            }
+            for fact in &table.facts {
+                // A fact is as exact as it was given: the decimals asked for are the columns'.
+                lines.fact(fact, &table.words.exact());
             }
         }
-        lines.texts(head.columns().iter().map(|column| words.name(column)))?;
-        if options.units == Units::Row {
-            lines.texts(head.columns().iter().map(|column| words.unit(column).to_owned()))?;
+        lines.texts(table.columns.iter().map(|column| table.words.name(column)));
+        if table.units == Units::Row {
+            lines.texts(table.columns.iter().map(|column| table.words.unit(column).to_owned()));
         }
+        lines.write()?;
         Ok(lines)
     }
 
-    /// Writes a fact as a line of its own, which a reader skips as a comment.
-    fn fact(&mut self, fact: &'a Fact) -> Result<(), ExportError> {
-        // A fact is as exact as it was given: the decimals asked for are the columns'.
-        let value = self.words.exact().text(&fact.value).unwrap_or_else(|| NOT_RECORDED.to_owned());
-        let unit = self.words.fact_unit(fact);
+    /// Adds a fact as a line of its own, which a reader skips as a comment.
+    fn fact(&mut self, fact: &FactOwned, words: &Wording) {
+        let value = words.text(Cell::from(&fact.value)).unwrap_or_else(|| NOT_RECORDED.to_owned());
+        let unit = words.fact_unit(fact);
         let gap = if unit.is_empty() { "" } else { " " };
         let text = format!("{}: {value}{gap}{unit}", fact.name).replace(['\r', '\n'], " ");
-        self.line.push(FACT);
-        self.line.push(' ');
-        self.line.push_str(&text);
-        self.end_line()
+        self.text.push(FACT);
+        self.text.push(' ');
+        self.text.push_str(&text);
+        self.text.push_str(self.line_end);
     }
 
-    /// Writes a line of text cells.
-    fn texts(&mut self, cells: impl Iterator<Item = String>) -> Result<(), ExportError> {
+    /// Adds a line of text cells.
+    fn texts(&mut self, cells: impl Iterator<Item = String>) {
         for (n, cell) in cells.enumerate() {
             if n > 0 {
-                self.line.push(self.words.options().separator.char());
+                self.text.push(self.separator);
             }
-            self.text(&cell);
+            self.quoted(&cell);
         }
-        self.end_line()
+        self.text.push_str(self.line_end);
     }
 
-    /// Adds `value` as a cell.
-    fn cell(&mut self, value: &Value) {
-        match value {
-            Value::Text(text) if text.is_empty() => self.line.push_str("\"\""),
-            Value::Text(text) => self.text(text),
-            _ => self.line.push_str(self.words.text(value).as_deref().unwrap_or(NOT_RECORDED)),
+    /// Adds `cell`.
+    fn cell(&mut self, cell: Cell<'_>) {
+        match cell {
+            Cell::Text("") => self.text.push_str("\"\""),
+            Cell::Text(text) => self.quoted(text),
+            _ => {
+                if !self.words.write(cell, &mut self.text) {
+                    self.text.push_str(NOT_RECORDED);
+                }
+            }
         }
     }
 
     /// Adds `text` as a cell: marked where a spreadsheet would run it, in quotes where the line needs them.
-    fn text(&mut self, text: &str) {
+    fn quoted(&mut self, text: &str) {
         let marked = text.starts_with(FORMULA_STARTS);
-        let separator = self.words.options().separator.char();
-        let quoted =
-            text == NOT_RECORDED || text.starts_with([FACT, ' ']) || text.ends_with(' ') || text.contains(['"', '\r', '\n', separator]);
+        let quoted = text == NOT_RECORDED
+            || text.starts_with([FACT, ' '])
+            || text.ends_with(' ')
+            || text.contains(['"', '\r', '\n', self.separator]);
         if quoted {
-            self.line.push('"');
+            self.text.push('"');
         }
         if marked {
-            self.line.push(QUOTE);
+            self.text.push(QUOTE);
         }
         if quoted {
-            self.line.push_str(&text.replace('"', "\"\""));
-            self.line.push('"');
+            self.text.push_str(&text.replace('"', "\"\""));
+            self.text.push('"');
         } else {
-            self.line.push_str(text);
+            self.text.push_str(text);
         }
     }
 
-    /// Writes the line made and starts the next.
-    fn end_line(&mut self) -> Result<(), ExportError> {
-        self.line.push_str(self.words.options().line_end.text());
-        self.out.write_all(self.line.as_bytes())?;
-        self.line.clear();
+    /// Writes the lines made and starts the next.
+    fn write(&mut self) -> Result<()> {
+        self.out.write_all(self.text.as_bytes()).map_err(failed)?;
+        self.text.clear();
         Ok(())
     }
 }
 
-impl TableWriter for Lines<'_> {
-    fn rows(&mut self, rows: &Rows) -> Result<(), ExportError> {
-        for row in rows.iter() {
-            for (n, value) in row.iter().enumerate() {
+impl Writer for Lines {
+    fn block(&mut self, block: BlockOwned) -> Result<()> {
+        let DataOwned::Table(columns) = block.data else {
+            return Err(bad_block("Not a block of a table."));
+        };
+        let kinds = core::mem::take(&mut self.kinds);
+        for row in 0..columns.first().map_or(0, |cells| cells.values.len()) {
+            for (n, (kind, cells)) in kinds.iter().zip(&columns).enumerate() {
                 if n > 0 {
-                    self.line.push(self.words.options().separator.char());
+                    self.text.push(self.separator);
                 }
-                self.cell(value);
+                self.cell(Cell::of(*kind, cells, row));
             }
-            self.end_line()?;
+            self.text.push_str(self.line_end);
         }
-        Ok(())
+        self.kinds = kinds;
+        self.write()
     }
 
-    fn finish(mut self: Box<Self>) -> Result<(), ExportError> {
-        self.out.flush()?;
-        Ok(())
+    fn end(&mut self) -> Result<End> {
+        Ok(End::Done { losses: vec![] })
     }
 }

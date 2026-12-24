@@ -1,30 +1,32 @@
-//! The base of every export (CORE-222): a [Source] gives typed columns and rows in pieces, a [Format] writes them, and
-//! [export()] carries the pieces to a file. [Samples] at a rate have a door of their own: a [SampleFormat] writes their
-//! blocks, and [export_samples] carries them.
+//! The app's side of every export (CORE-222, CORE-230): a [Source] gives a track in blocks, a module of the contract
+//! [eventfull_export_api] turns them into bytes, and an [Exporter] carries both and writes the files.
 //!
-//! Values stay exact: an integer, a decimal, a ratio or a tick never passes through a float. What a format cannot hold
-//! exactly it names before the export, as a [Loss]. A value not recorded is neither zero nor an empty cell.
+//! What a format cannot keep exactly it names in [Exporter::check], before anything is written. A file is written beside
+//! its target and renamed over it, so a stopped or failed export leaves no half file.
 //!
-//! A file is written beside its target and renamed over it, so a stopped or failed export leaves no half file.
+//! The calls are async, as the contract is. A module in the app answers at once; block on them on a thread of the export's
+//! own.
 
+mod answer;
+mod blocks;
 mod error;
-mod format;
+mod file;
 mod job;
-mod loss;
-mod options;
-mod sample_format;
+mod preview;
+mod rows;
 mod samples;
-mod table;
-mod text;
-mod value;
+mod source;
 
+/// The contract's types.
+pub use eventfull_export_api as api;
+/// A cell of a row.
+pub use eventfull_export_module::Cell;
+
+pub use blocks::{held, split_off};
 pub use error::{ExportError, SourceError};
-pub use format::{Format, FormatInfo, Output, TableWriter, Uses};
-pub use job::{Done, Progress, export, export_samples, export_samples_to, export_to, to_file};
-pub use loss::{Loss, LossKind};
-pub use options::{DECIMALS_MAX, DecimalMark, LineEnd, Options, OptionsError, Separator, TimeForm, Units};
-pub use sample_format::{SampleFormat, SampleWriter, Unfit};
-pub use samples::{Block, BlockError, SampleHead, SampleType, SampleValues, Samples, SamplesTable};
-pub use table::{COLUMNS_MAX, Column, FACTS_MAX, Fact, Head, HeadError, PIECE_ROWS_MAX, RowError, Rows, Source, TimeBase};
-pub use text::{NOT_RECORDED, RATIO_DIGITS, Wording, ratio_ends};
-pub use value::{Kind, Value};
+pub use file::{Output, targets, to_file};
+pub use job::{Done, Exporter, Order, Pace, Progress};
+pub use preview::PREVIEW_BYTES_MAX;
+pub use rows::{PIECE_ROWS_MAX, ROW_BYTES_MAX, RowError, Rows};
+pub use samples::{SamplesError, SamplesTable};
+pub use source::Source;

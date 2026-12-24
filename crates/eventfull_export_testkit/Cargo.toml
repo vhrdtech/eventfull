@@ -12,8 +12,9 @@ publish = false
 
 [dependencies]
 eventfull_export_host = { workspace = true }
-eventfull_time = { workspace = true, features = ["std"] }
-exact_units = { workspace = true }
+eventfull_export_module = { workspace = true }
+futures-lite = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

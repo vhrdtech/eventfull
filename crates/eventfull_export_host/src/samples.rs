@@ -1,297 +1,358 @@
-//! Samples at a rate to export: read in blocks, and as a table of a time column and a column per channel.
+//! Samples as a table, for formats that take only tables.
 
+use core::error::Error;
 use core::fmt;
 
-use eventfull_time::Tick;
-use exact_units::Ratio64;
+use eventfull_export_api::{
+    CellsOwned, ChannelOwned, Clock, ColumnOwned, DataOwned, Kind, LossOwned, Place, Ratio, Role, Scale, ShapeOwned, Stored, TrackOwned,
+};
+use eventfull_export_module::{Cell, losses};
 
-use crate::{Column, Fact, Head, HeadError, Kind, Rows, Source, SourceError, TimeBase, Value};
+use crate::{Rows, Source, SourceError};
 
-/// What samples are.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SampleHead {
-    /// The series' name.
-    pub title: String,
-    /// A column per channel: its name, its unit and what its samples are.
-    pub channels: Vec<Column>,
-    /// The type every sample is recorded in, the same for all channels.
-    pub stored: SampleType,
-    /// Frames a second; a frame is a sample of every channel.
-    pub rate: Ratio64,
-    /// The nanoseconds from the Unix epoch to frame 0, where it has a date.
-    pub wall_zero: Option<i64>,
-    /// The frames, those missing included, where the source knows how many.
-    pub frames: Option<u64>,
-    /// The frames missing among them, where the source knows how many.
-    pub missing: Option<u64>,
-    /// Where it is from and how it was made.
-    pub facts: Vec<Fact>,
-}
-
-/// The type samples are recorded in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SampleType {
-    /// Signed, 8 bits.
-    I8,
-    /// Unsigned, 8 bits.
-    U8,
-    /// Signed, 16 bits.
-    I16,
-    /// Unsigned, 16 bits.
-    U16,
-    /// Signed, 24 bits, given as [SampleValues::I32] within -2^23 to 2^23 - 1.
-    I24,
-    /// Signed, 32 bits.
-    I32,
-    /// Unsigned, 32 bits.
-    U32,
-    /// Signed, 64 bits.
-    I64,
-    /// Unsigned, 64 bits.
-    U64,
-    /// Single precision.
-    F32,
-    /// Double precision.
-    F64,
-}
-
-impl SampleType {
-    /// Every type, for a test of each.
-    pub const ALL: [Self; 11] = [
-        Self::I8,
-        Self::U8,
-        Self::I16,
-        Self::U16,
-        Self::I24,
-        Self::I32,
-        Self::U32,
-        Self::I64,
-        Self::U64,
-        Self::F32,
-        Self::F64,
-    ];
-
-    /// Whether `values` are of this type.
-    pub fn is_of(self, values: &SampleValues) -> bool {
-        match values {
-            SampleValues::I8(_) => self == Self::I8,
-            SampleValues::U8(_) => self == Self::U8,
-            SampleValues::I16(_) => self == Self::I16,
-            SampleValues::U16(_) => self == Self::U16,
-            SampleValues::I32(_) => matches!(self, Self::I24 | Self::I32),
-            SampleValues::U32(_) => self == Self::U32,
-            SampleValues::I64(_) => self == Self::I64,
-            SampleValues::U64(_) => self == Self::U64,
-            SampleValues::F32(_) => self == Self::F32,
-            SampleValues::F64(_) => self == Self::F64,
-        }
-    }
-}
-
-/// The samples of a block, the channels of each frame side by side, in the type they were recorded in.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SampleValues {
-    /// Signed 8-bit integers.
-    I8(Vec<i8>),
-    /// Unsigned 8-bit integers.
-    U8(Vec<u8>),
-    /// Signed 16-bit integers.
-    I16(Vec<i16>),
-    /// Unsigned 16-bit integers.
-    U16(Vec<u16>),
-    /// Signed 32-bit integers, also those of 24 bits.
-    I32(Vec<i32>),
-    /// Unsigned 32-bit integers.
-    U32(Vec<u32>),
-    /// Signed 64-bit integers.
-    I64(Vec<i64>),
-    /// Unsigned 64-bit integers.
-    U64(Vec<u64>),
-    /// Single precision.
-    F32(Vec<f32>),
-    /// Double precision.
-    F64(Vec<f64>),
-}
-
-impl SampleValues {
-    /// Samples of all channels together.
-    pub fn len(&self) -> usize {
-        match self {
-            Self::I8(v) => v.len(),
-            Self::U8(v) => v.len(),
-            Self::I16(v) => v.len(),
-            Self::U16(v) => v.len(),
-            Self::I32(v) => v.len(),
-            Self::U32(v) => v.len(),
-            Self::I64(v) => v.len(),
-            Self::U64(v) => v.len(),
-            Self::F32(v) => v.len(),
-            Self::F64(v) => v.len(),
-        }
-    }
-
-    /// Whether there are none.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Sample `n` as a cell; [Value::NotRecorded] past the end.
-    fn value(&self, n: usize) -> Value {
-        let value = match self {
-            Self::I8(v) => v.get(n).map(|v| Value::Int(i128::from(*v))),
-            Self::U8(v) => v.get(n).map(|v| Value::Int(i128::from(*v))),
-            Self::I16(v) => v.get(n).map(|v| Value::Int(i128::from(*v))),
-            Self::U16(v) => v.get(n).map(|v| Value::Int(i128::from(*v))),
-            Self::I32(v) => v.get(n).map(|v| Value::Int(i128::from(*v))),
-            Self::U32(v) => v.get(n).map(|v| Value::Int(i128::from(*v))),
-            Self::I64(v) => v.get(n).map(|v| Value::Int(i128::from(*v))),
-            Self::U64(v) => v.get(n).map(|v| Value::Int(i128::from(*v))),
-            Self::F32(v) => v.get(n).map(|v| Value::F32(*v)),
-            Self::F64(v) => v.get(n).map(|v| Value::F64(*v)),
-        };
-        value.unwrap_or(Value::NotRecorded)
-    }
-}
-
-/// A stretch of samples in a row.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Block {
-    /// Frames not recorded between the block before and this one.
-    pub missing: u64,
-    /// The samples.
-    pub values: SampleValues,
-}
-
-impl Block {
-    /// The frames of the block, those missing before it not counted.
-    ///
-    /// # Errors
-    ///
-    /// [BlockError] when the samples are of another type than `head` says, or do not fill the last frame.
-    pub fn frames(&self, head: &SampleHead) -> Result<u64, BlockError> {
-        if !head.stored.is_of(&self.values) {
-            return Err(BlockError::Type(head.stored));
-        }
-        let (samples, channels) = (self.values.len() as u64, head.channels.len() as u64);
-        match (samples.checked_div(channels), samples.checked_rem(channels)) {
-            (Some(frames), Some(0)) => Ok(frames),
-            _ => Err(BlockError::PartFrame { samples, channels }),
-        }
-    }
-}
-
-/// A block that is not what its head says: a fault of the source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlockError {
-    /// Its samples are not of the type named.
-    Type(SampleType),
-    /// Its samples end inside a frame.
-    PartFrame { samples: u64, channels: u64 },
-}
-
-impl fmt::Display for BlockError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Type(stored) => write!(f, "a block of samples is not of the type {stored:?} its series has"),
-            Self::PartFrame { samples, channels } => write!(f, "{samples} samples are no whole number of frames of {channels} channels"),
-        }
-    }
-}
-
-impl core::error::Error for BlockError {}
-
-/// Samples read in blocks, on the thread they were opened on: a reader of the store does not move to another.
-pub trait Samples {
-    /// What they are. It does not change while they are read.
-    fn head(&self) -> &SampleHead;
-
-    /// The next block, of the source's own bounded size; `None` at the end.
-    ///
-    /// # Errors
-    ///
-    /// Whatever stops the source from reading.
-    fn next(&mut self) -> Result<Option<Block>, SourceError>;
-}
-
-/// Samples as a table: the time of each frame, then a column per channel. Where frames are missing, one row at the
-/// first of them says so and the times go on behind them.
+/// Samples as a table: the time of each frame, then a column per channel in its own unit. Where frames are missing, one row
+/// at the first of them says so and the times go on behind them.
+///
+/// Times and scaled values stay exact where 64 bits of clock and 128 bits of number hold them. Where they do not, the losses
+/// say so.
 #[derive(Debug)]
 pub struct SamplesTable<S> {
     samples: S,
-    head: Head,
+    track: TrackOwned,
+    channels: Vec<Column>,
+    times: Times,
+    rows: Rows,
     /// The block being written and the frame of it next.
-    block: Option<(Block, usize)>,
+    block: Option<(CellsOwned, usize)>,
     /// The next frame of the series.
-    frame: i64,
+    frame: u64,
 }
 
-impl<S: Samples> SamplesTable<S> {
+/// Why samples cannot be shown as a table, or a fault in their blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SamplesError {
+    /// The track is not of samples of a known type at a rate above 0.
+    NotSamples,
+    /// There is no channel.
+    NoChannel,
+    /// A block ends inside a frame.
+    PartFrame {
+        /// Its samples.
+        samples: usize,
+        /// The channels.
+        channels: usize,
+    },
+    /// The time of a frame is beyond 64 bits of its clock.
+    Time {
+        /// The frame.
+        frame: u64,
+    },
+}
+
+impl fmt::Display for SamplesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSamples => write!(f, "the track is not of samples at a rate"),
+            Self::NoChannel => write!(f, "there is no channel to write"),
+            Self::PartFrame { samples, channels } => write!(f, "{samples} samples are no whole number of frames of {channels} channels"),
+            Self::Time { frame } => write!(f, "the time of frame {frame} is beyond its clock"),
+        }
+    }
+}
+
+impl Error for SamplesError {}
+
+impl<S: Source> SamplesTable<S> {
     /// The table of `samples`.
     ///
     /// # Errors
     ///
-    /// [HeadError] for no channel, or more than a table has columns.
-    pub fn new(samples: S) -> Result<Self, HeadError> {
-        let of = samples.head();
-        if of.channels.is_empty() {
-            return Err(HeadError::NoColumn);
+    /// [SamplesError] for a track that is not of samples, or has no channel.
+    pub fn new(samples: S) -> Result<Self, SamplesError> {
+        let of = samples.track();
+        let ShapeOwned::Samples { channels, stored, rate, first, frames, missing } = &of.shape else {
+            return Err(SamplesError::NotSamples);
+        };
+        if channels.is_empty() {
+            return Err(SamplesError::NoChannel);
         }
-        let time = Column {
+        let stored = Kind::of(*stored).ok_or(SamplesError::NotSamples)?;
+        let (clock, times) = Times::new(of.clock, *rate, *first, frames.unwrap_or(0)).ok_or(SamplesError::NotSamples)?;
+        let as_columns: Vec<Column> = channels.iter().map(|channel| Column::new(channel.scale, stored)).collect();
+        let time = ColumnOwned {
             name: "Time".to_owned(),
             unit: String::new(),
             description: "When the samples were taken.".to_owned(),
+            role: Role::Start,
             kind: Kind::Time,
         };
-        let columns = core::iter::once(time).chain(of.channels.iter().cloned()).collect();
-        let base = TimeBase { rate: of.rate, start: Tick(0), wall_zero: of.wall_zero };
-        let head = Head::new(of.title.clone(), columns)?.with_facts(of.facts.clone())?.with_time(base);
-        // Missing frames share a row, so the rows may be fewer.
-        let head = match of.frames {
-            Some(frames) => head.with_rows(frames),
-            None => head,
-        };
-        Ok(Self { samples, head, block: None, frame: 0 })
+        let columns: Vec<ColumnOwned> = core::iter::once(time).chain(channels.iter().zip(&as_columns).map(column)).collect();
+        // Missing frames share a row, so the rows are known only without them.
+        let rows = frames.filter(|_| *missing == Some(0));
+        let building = Rows::new(&columns);
+        let track = TrackOwned { clock, shape: ShapeOwned::Table { columns, rows }, ..of.clone() };
+        Ok(Self {
+            samples,
+            track,
+            channels: as_columns,
+            times,
+            rows: building,
+            block: None,
+            frame: 0,
+        })
     }
 
-    fn channels(&self) -> usize {
-        self.head.columns().len() - 1
+    fn time(&self) -> Result<Cell<'static>, SamplesError> {
+        self.times.at(self.frame).map(Cell::Time).ok_or(SamplesError::Time { frame: self.frame })
     }
 
-    /// Adds the row of the gap before a block of `missing` frames, if any, and passes it.
-    fn gap(&mut self, missing: u64, rows: &mut Rows) -> Result<(), SourceError> {
+    /// Adds the row of a gap of `missing` frames, if any, and passes it.
+    fn gap(&mut self, missing: u64) -> Result<(), SourceError> {
         if missing > 0 {
-            let lost = core::iter::repeat_n(Value::NotRecorded, self.channels());
-            rows.push(core::iter::once(Value::Time(Tick(self.frame))).chain(lost))?;
-            self.frame = self.frame.saturating_add_unsigned(missing);
+            let lost = core::iter::repeat_n(Cell::NotRecorded, self.channels.len());
+            let row: Vec<_> = core::iter::once(self.time()?).chain(lost).collect();
+            self.rows.push(&row)?;
+            self.frame = self.frame.saturating_add(missing);
         }
         Ok(())
+    }
+
+    /// Adds the frames of `cells` from `at` on while there is room; the first one not added.
+    fn frames(&mut self, cells: &CellsOwned, mut at: usize) -> Result<usize, SourceError> {
+        let channels = self.channels.len();
+        let mut row = Vec::with_capacity(channels + 1);
+        while !self.rows.is_full() && (at + 1) * channels <= cells.values.len() {
+            row.clear();
+            row.push(self.time()?);
+            let of = |(n, column): (usize, &Column)| column.cell(Cell::of(Kind::F64, cells, at * channels + n));
+            row.extend(self.channels.iter().enumerate().map(of));
+            self.rows.push(&row)?;
+            self.frame = self.frame.saturating_add(1);
+            at += 1;
+        }
+        Ok(at)
     }
 }
 
-impl<S: Samples> Source for SamplesTable<S> {
-    fn head(&self) -> &Head {
-        &self.head
+impl<S: Source> Source for SamplesTable<S> {
+    fn track(&self) -> &TrackOwned {
+        &self.track
     }
 
-    fn next(&mut self, rows: &mut Rows) -> Result<(), SourceError> {
-        while rows.room() > 0 {
-            let Some((block, at)) = self.block.take() else {
-                let Some(block) = self.samples.next()? else { return Ok(()) };
-                self.gap(block.missing, rows)?;
-                self.block = Some((block, 0));
+    fn next(&mut self) -> Result<Option<DataOwned>, SourceError> {
+        while !self.rows.is_full() {
+            let Some((cells, at)) = self.block.take() else {
+                let Some(data) = self.samples.next()? else { break };
+                let DataOwned::Samples { missing, values } = data else {
+                    return Err(SamplesError::NotSamples.into());
+                };
+                let (samples, channels) = (values.len(), self.channels.len());
+                if !samples.is_multiple_of(channels) {
+                    return Err(SamplesError::PartFrame { samples, channels }.into());
+                }
+                self.gap(missing)?;
+                self.block = Some((CellsOwned { states: vec![], values }, 0));
                 continue;
             };
-            let channels = self.channels();
-            let end = (block.values.len() / channels).min(at + rows.room());
-            for frame in at..end {
-                let values = (0..channels).map(|channel| block.values.value(frame * channels + channel));
-                rows.push(core::iter::once(Value::Time(Tick(self.frame))).chain(values))?;
-                self.frame += 1;
-            }
-            if end < block.values.len() / channels {
-                self.block = Some((block, end));
+            let next = self.frames(&cells, at)?;
+            if next * self.channels.len() < cells.values.len() {
+                self.block = Some((cells, next));
             }
         }
-        Ok(())
+        Ok(self.rows.take())
     }
+
+    fn losses(&self) -> Vec<LossOwned> {
+        let moved = |loss: LossOwned| match loss.place {
+            Place::Part { track, part } => LossOwned {
+                place: Place::Part { track, part: part.saturating_add(1) },
+                ..loss
+            },
+            _ => loss,
+        };
+        let steps = self
+            .times
+            .rounded
+            .then(|| losses::time_steps(Place::Part { track: 0, part: 0 }, "one tick of the clock"));
+        let scaled = (1_u16..).zip(&self.channels).filter(|(_, column)| matches!(column, Column::Rounded { .. }));
+        let scaled = scaled.map(|(part, _)| losses::scaled_to_double(Place::Part { track: 0, part }));
+        self.samples.losses().into_iter().map(moved).chain(steps).chain(scaled).collect()
+    }
+}
+
+/// The column of a channel.
+fn column((channel, column): (&ChannelOwned, &Column)) -> ColumnOwned {
+    ColumnOwned {
+        name: channel.name.clone(),
+        unit: channel.unit.clone(),
+        description: channel.description.clone(),
+        role: Role::Value,
+        kind: column.kind(),
+    }
+}
+
+/// The kind of samples as they are stored.
+trait Of: Sized {
+    fn of(stored: Stored) -> Option<Self>;
+}
+
+impl Of for Kind {
+    fn of(stored: Stored) -> Option<Self> {
+        let int = |min: i128, max: i128| Self::Int { min, max };
+        Some(match stored {
+            Stored::I8 => int(i8::MIN.into(), i8::MAX.into()),
+            Stored::U8 => int(0, u8::MAX.into()),
+            Stored::I16 => int(i16::MIN.into(), i16::MAX.into()),
+            Stored::U16 => int(0, u16::MAX.into()),
+            Stored::I24 => int(-(1 << 23), (1 << 23) - 1),
+            Stored::I32 => int(i32::MIN.into(), i32::MAX.into()),
+            Stored::U32 => int(0, u32::MAX.into()),
+            Stored::I64 => int(i64::MIN.into(), i64::MAX.into()),
+            Stored::U64 => int(0, u64::MAX.into()),
+            Stored::F32 => Self::F32,
+            Stored::F64 => Self::F64,
+            Stored::Unknown(_) => return None,
+        })
+    }
+}
+
+/// How the samples of a channel become the cells of its column.
+#[derive(Debug, Clone, Copy)]
+enum Column {
+    /// They are the values.
+    Stored(Kind),
+    /// `(sample * factor + offset) / den`, exact. Every value is within `kind`.
+    Exact { factor: i128, offset: i128, den: u64, kind: Kind },
+    /// The scale as doubles.
+    Rounded { factor: f64, offset: f64 },
+}
+
+impl Column {
+    fn new(scale: Option<Scale>, stored: Kind) -> Self {
+        match scale {
+            None | Some(Scale { factor_num: 1, factor_den: 1, offset_num: 0, .. }) => Self::Stored(stored),
+            Some(scale) => Self::exact(scale, stored).unwrap_or_else(|| Self::rounded(scale)),
+        }
+    }
+
+    /// The scale over one denominator; none where a value of `stored` numbers would not fit.
+    fn exact(scale: Scale, stored: Kind) -> Option<Self> {
+        let Kind::Int { min, max } = stored else { return None };
+        let (factor, factor_den) = reduced(scale.factor_num, scale.factor_den)?;
+        let (offset, offset_den) = reduced(scale.offset_num, scale.offset_den)?;
+        let den = factor_den.checked_mul(offset_den / gcd(factor_den, offset_den))?;
+        let factor = factor.checked_mul((den / factor_den).into())?;
+        let offset = offset.checked_mul((den / offset_den).into())?;
+        let ends = [min, max].map(|end| end.checked_mul(factor)?.checked_add(offset));
+        let [Some(a), Some(b)] = ends else { return None };
+        let kind = if den == 1 {
+            Kind::Int { min: a.min(b), max: a.max(b) }
+        } else {
+            Kind::Ratio { den }
+        };
+        Some(Self::Exact { factor, offset, den, kind })
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "the rounding is named as a loss")]
+    fn rounded(scale: Scale) -> Self {
+        Self::Rounded {
+            factor: scale.factor_num as f64 / scale.factor_den as f64,
+            offset: scale.offset_num as f64 / scale.offset_den as f64,
+        }
+    }
+
+    const fn kind(&self) -> Kind {
+        match self {
+            Self::Stored(kind) | Self::Exact { kind, .. } => *kind,
+            Self::Rounded { .. } => Kind::F64,
+        }
+    }
+
+    /// The cell of a `sample`.
+    #[expect(clippy::cast_precision_loss, reason = "the rounding is named as a loss")]
+    fn cell<'c>(&self, sample: Cell<'c>) -> Cell<'c> {
+        match (self, sample) {
+            (Self::Exact { factor, offset, den: 1, .. }, Cell::Int(n)) => Cell::Int(n * factor + offset),
+            (Self::Exact { factor, offset, den, .. }, Cell::Int(n)) => Cell::Ratio { num: n * factor + offset, den: *den },
+            (Self::Rounded { factor, offset }, Cell::Int(n)) => Cell::F64((n as f64).mul_add(*factor, *offset)),
+            (Self::Rounded { factor, offset }, Cell::F32(v)) => Cell::F64(f64::from(v).mul_add(*factor, *offset)),
+            (Self::Rounded { factor, offset }, Cell::F64(v)) => Cell::F64(v.mul_add(*factor, *offset)),
+            // a sample of another type than the track says does not fit its column, which the row then tells
+            _ => sample,
+        }
+    }
+}
+
+/// The time of each frame in ticks: `first + frame * step / per`.
+#[derive(Debug, Clone, Copy)]
+struct Times {
+    first: i64,
+    step: u128,
+    per: u128,
+    /// Whether frames lie between two ticks.
+    rounded: bool,
+}
+
+impl Times {
+    /// A clock on which `frames` at `rate` from tick `first` of `clock` lie on whole ticks, and their times. Where none fits
+    /// 64 bits it is `clock` itself, and the times are rounded. None for a rate or a clock of 0.
+    fn new(clock: Clock, rate: Ratio, first: i64, frames: u64) -> Option<(Clock, Self)> {
+        let (tick, rate) = (whole(clock.ticks_per_second)?, whole(rate)?);
+        if let Some(times) = Self::exact(clock, tick, rate, first, frames) {
+            return Some(times);
+        }
+        // ticks a frame: (tick.num / tick.den) / (rate.num / rate.den)
+        let step = u128::from(tick.num) * u128::from(rate.den);
+        let per = u128::from(tick.den) * u128::from(rate.num);
+        let rounded = !step.is_multiple_of(per);
+        Some((clock, Self { first, step, per, rounded }))
+    }
+
+    /// The slowest clock that has both the ticks of `clock` and the frames on whole ticks.
+    fn exact(clock: Clock, tick: Ratio, rate: Ratio, first: i64, frames: u64) -> Option<(Clock, Self)> {
+        let num = tick.num.checked_mul(rate.num / gcd(tick.num, rate.num))?;
+        let den = gcd(tick.den, rate.den);
+        // new ticks for one of `per`, a whole number because num and den are common multiple and divisor
+        let ticks = |per: Ratio| (num / per.num).checked_mul(per.den / den);
+        let scale = i64::try_from(ticks(tick)?).ok()?;
+        let clock = Clock {
+            ticks_per_second: Ratio { num, den },
+            start: clock.start.checked_mul(scale)?,
+            wall_zero: clock.wall_zero,
+        };
+        let times = Self {
+            first: first.checked_mul(scale)?,
+            step: ticks(rate)?.into(),
+            per: 1,
+            rounded: false,
+        };
+        times.at(frames)?;
+        Some((clock, times))
+    }
+
+    /// The tick of `frame`, to the nearest; none beyond 64 bits.
+    fn at(&self, frame: u64) -> Option<i64> {
+        let ticks = (self.step.checked_mul(frame.into())?.checked_mul(2)?.checked_add(self.per)?) / self.per.checked_mul(2)?;
+        self.first.checked_add_unsigned(ticks.try_into().ok()?)
+    }
+}
+
+/// `ratio` in its lowest terms; none for one that is not above 0.
+fn whole(ratio: Ratio) -> Option<Ratio> {
+    let by = gcd(ratio.num, ratio.den);
+    (ratio.num != 0 && ratio.den != 0).then(|| Ratio { num: ratio.num / by, den: ratio.den / by })
+}
+
+/// `num / den` in its lowest terms; none for a denominator of 0.
+fn reduced(num: i64, den: u64) -> Option<(i128, u64)> {
+    let by = gcd(num.unsigned_abs(), den);
+    (den != 0).then(|| (i128::from(num) / i128::from(by), den / by))
+}
+
+const fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }

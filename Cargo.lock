@@ -1721,16 +1721,17 @@ dependencies = [
 name = "eventfull_export_host"
 version = "0.132.0"
 dependencies = [
- "eventfull_time",
- "eventfull_view",
- "exact_units",
+ "eventfull_export_api",
+ "eventfull_export_module",
+ "eventfull_module_api",
+ "wire_weaver",
 ]
 
 [[package]]
 name = "eventfull_export_json"
 version = "0.132.0"
 dependencies = [
- "eventfull_export_host",
+ "eventfull_export_module",
  "eventfull_export_testkit",
  "serde_json",
 ]
@@ -1752,7 +1753,7 @@ dependencies = [
 name = "eventfull_export_npy"
 version = "0.132.0"
 dependencies = [
- "eventfull_export_host",
+ "eventfull_export_module",
  "eventfull_export_testkit",
  "flate2",
  "npyz",
@@ -1763,7 +1764,7 @@ dependencies = [
 name = "eventfull_export_parquet"
 version = "0.132.0"
 dependencies = [
- "eventfull_export_host",
+ "eventfull_export_module",
  "eventfull_export_testkit",
 ]
 
@@ -1781,7 +1782,7 @@ dependencies = [
 name = "eventfull_export_sound"
 version = "0.132.0"
 dependencies = [
- "eventfull_export_host",
+ "eventfull_export_module",
  "eventfull_export_testkit",
  "eventfull_symphonia",
  "flac-codec",
@@ -1792,8 +1793,9 @@ name = "eventfull_export_testkit"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_host",
- "eventfull_time",
- "exact_units",
+ "eventfull_export_module",
+ "futures-lite",
+ "wire_weaver",
 ]
 
 [[package]]
@@ -1802,10 +1804,12 @@ version = "0.132.0"
 dependencies = [
  "csv",
  "eventfull_export_host",
+ "eventfull_export_module",
  "eventfull_export_testkit",
- "exact_units",
+ "futures-lite",
  "proptest",
  "tempfile",
+ "wire_weaver",
 ]
 
 [[package]]
@@ -1814,10 +1818,12 @@ version = "0.132.0"
 dependencies = [
  "calamine",
  "eventfull_export_host",
- "eventfull_time",
- "exact_units",
+ "eventfull_export_module",
+ "eventfull_export_testkit",
  "flate2",
+ "futures-lite",
  "tempfile",
+ "wire_weaver",
  "zip",
 ]
 

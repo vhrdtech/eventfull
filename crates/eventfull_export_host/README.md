@@ -1,10 +1,10 @@
 # eventfull_export_host
 
-What every export of eventfull shares. A source gives a table, a format writes it, a job carries it to a file.
+The app's side of every export of eventfull. It reads tracks in blocks, gives them to a module of the contract
+`eventfull_export_api` and writes the bytes the module gives back. A module opens no file and learns no path.
 
-- `Source`: typed columns with name, unit and description, and rows in pieces. `Samples`: samples at a rate, which `SamplesTable` turns into a table.
-- `Value`: exact. An integer, a decimal, a ratio or a tick never passes through a float. "Not recorded" differs from zero and from an empty cell.
-- `Format`: writes the pieces, and says before the export what it cannot hold exactly (`Loss`).
-- `SampleFormat`: writes samples in the type they were recorded in, and refuses before the export what it would have to convert.
-- `export`, `export_samples`: write beside the target and rename. A stop or an error leaves no half file and keeps the old one.
-- `Options`: separator, decimal mark, line end, units, times, decimals, provenance.
+- `Source`: a track read block by block. `Rows` builds the blocks of a table from cells and checks each row. `SamplesTable` shows samples as a table, for formats that take only tables.
+- `Exporter`: `check` tells what a format would not keep and which files it makes; `export` writes them, `export_to` writes to buffers, `preview` gives the first rows as text.
+- An export is whole or not there: each file is written beside its target and renamed at the end. A stop or an error leaves the old files.
+- Every answer of a module is checked before it is used: names of files, places of bytes, lengths and texts.
+- `to_file`: the same way to a file for what is not made by a module, such as a picture.

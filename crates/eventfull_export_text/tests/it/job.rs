@@ -1,15 +1,18 @@
 //! What an export leaves on the disk when it ends well, is stopped or fails.
 
 use core::ops::ControlFlow;
+use std::cell::RefCell;
 use std::error::Error as _;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::Mutex;
 
-use eventfull_export_host::{ExportError, Head, Kind, Options, Progress, Rows, Source, SourceError, Value, export, export_to, to_file};
-use eventfull_export_text::Csv;
-
+use eventfull_export_host::{Cell, Done, ExportError, Exporter, Pace, Progress, Source, SourceError, to_file};
+use eventfull_export_module::api::{DataOwned, Kind, TrackOwned};
 use eventfull_export_testkit::{Table, column, every_kind, on};
+use futures_lite::future::block_on;
+use wire_weaver::CallContext;
+
+use crate::{csv, module};
 
 /// The names in `folder`.
 fn names(folder: &Path) -> Vec<String> {
@@ -19,9 +22,14 @@ fn names(folder: &Path) -> Vec<String> {
 }
 
 /// A table of `rows` numbers.
-fn numbers(rows: i128) -> Table {
-    let head = Head::new("Numbers", vec![column("N", "", Kind::Int { min: 0, max: rows })]).unwrap();
-    Table::new(head, (0..rows).map(|n| vec![Value::Int(n)]).collect())
+fn numbers(rows: i128) -> Table<'static> {
+    let columns = vec![column("N", "", Kind::Int { min: 0, max: rows })];
+    Table::new(columns, (0..rows).map(|n| vec![Cell::Int(n)]).collect())
+}
+
+fn export<'a>(source: impl Source + 'a, path: &Path, pace: Pace<'_>) -> Result<Done, ExportError> {
+    let (module, cx) = (module(), CallContext::local());
+    block_on(Exporter::new(&module, &cx).export(&csv(), &mut [Box::new(source)], &[path.to_owned()], pace))
 }
 
 #[test]
@@ -29,15 +37,15 @@ fn a_finished_export_takes_the_place_of_the_old_file() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("n.csv");
     std::fs::write(&path, "old").unwrap();
-    let told = Mutex::new(Vec::new());
-    let done = export(&mut numbers(5), &Csv, Options::default(), &path, &|p: Progress| {
-        told.lock().unwrap().push(p);
+    let told = RefCell::new(Vec::new());
+    let done = export(numbers(5), &path, &|p: Progress| {
+        told.borrow_mut().push(p);
         ControlFlow::Continue(())
     });
-    assert_eq!(done.unwrap().rows, 5);
+    assert_eq!(done.unwrap(), Done { rows: 5, losses: vec![] });
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "N\n0\n1\n2\n3\n4\n");
     assert_eq!(names(folder.path()), ["n.csv"]);
-    let told = told.into_inner().unwrap();
+    let told = told.into_inner();
     assert!(told.is_sorted_by_key(|p| p.rows) && told.iter().all(|p| p.total == Some(5)));
     assert_eq!(told.last().unwrap().rows, 5);
 }
@@ -55,7 +63,7 @@ fn a_stopped_export_leaves_no_file_and_keeps_the_old_one() {
                 ControlFlow::Continue(())
             }
         };
-        let ended = export(&mut numbers(1000), &Csv, Options::default(), &path, &stop);
+        let ended = export(numbers(1000), &path, &stop);
         assert!(matches!(ended, Err(ExportError::Stopped)), "{ended:?}");
         assert_eq!(names(folder.path()), ["n.csv"], "stopped at row {stop_at}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
@@ -64,18 +72,17 @@ fn a_stopped_export_leaves_no_file_and_keeps_the_old_one() {
 
 #[test]
 fn a_source_that_fails_is_told_with_its_cause() {
-    struct Broken(Head);
+    struct Broken(TrackOwned);
     impl Source for Broken {
-        fn head(&self) -> &Head {
+        fn track(&self) -> &TrackOwned {
             &self.0
         }
-        fn next(&mut self, _: &mut Rows) -> Result<(), SourceError> {
+        fn next(&mut self) -> Result<Option<DataOwned>, SourceError> {
             Err("the page is damaged".into())
         }
     }
     let folder = tempfile::tempdir().unwrap();
-    let mut source = Broken(every_kind().head);
-    let error = export(&mut source, &Csv, Options::default(), &folder.path().join("x.csv"), &on).unwrap_err();
+    let error = export(Broken(every_kind().track), &folder.path().join("x.csv"), &on).unwrap_err();
     assert_eq!(error.to_string(), "the data was not read: the page is damaged");
     assert_eq!(error.source().unwrap().to_string(), "the page is damaged");
     assert_eq!(names(folder.path()), Vec::<String>::new());
@@ -101,33 +108,50 @@ impl Seek for Full {
 }
 
 #[test]
-fn a_full_disk_is_told() {
-    let error = export_to(&mut numbers(1000), &Csv, Options::default(), Full(100), &on).unwrap_err();
-    let ExportError::Write(cause) = &error else { panic!("{error:?}") };
-    assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
+fn a_full_disk_is_told_and_the_module_is_free_again() {
+    let (module, cx) = (module(), CallContext::local());
+    // more exports than the module writes at once: each that failed must have been cancelled
+    for _ in 0..=eventfull_export_module::JOBS_MAX {
+        let mut sources: [Box<dyn Source>; 1] = [Box::new(numbers(1000))];
+        let ended = block_on(Exporter::new(&module, &cx).export_to(&csv(), &mut sources, vec![Box::new(Full(100))], &on));
+        let error = ended.unwrap_err();
+        let ExportError::Write(cause) = &error else { panic!("{error:?}") };
+        assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
+    }
 }
 
 #[test]
 fn a_file_that_cannot_be_written_is_named() {
     let folder = tempfile::tempdir().unwrap();
     let missing = folder.path().join("no-such-folder").join("n.csv");
-    let error = export(&mut numbers(1), &Csv, Options::default(), &missing, &on).unwrap_err();
+    let error = export(numbers(1), &missing, &on).unwrap_err();
     assert!(
         error.to_string().contains("no-such-folder") && error.to_string().contains("was not created"),
         "{error}"
     );
-    let error = export(&mut numbers(1), &Csv, Options::default(), Path::new("/"), &on).unwrap_err();
+    let error = export(numbers(1), Path::new("/"), &on).unwrap_err();
     assert!(matches!(error, ExportError::NoFileName(_)), "{error:?}");
     // A folder stands where the file should: the rename fails and the part goes.
     let taken = folder.path().join("taken");
     std::fs::create_dir_all(taken.join("inside")).unwrap();
-    let error = export(&mut numbers(1), &Csv, Options::default(), &taken, &on).unwrap_err();
+    let error = export(numbers(1), &taken, &on).unwrap_err();
     assert!(error.to_string().contains("was not put in place"), "{error}");
     assert_eq!(names(folder.path()), ["taken"]);
 }
 
 #[test]
-fn a_format_of_its_own_shape_goes_through_the_same_door() {
+fn the_first_rows_are_previewed_with_their_own_count() {
+    let (module, cx) = (module(), CallContext::local());
+    let preview = |rows| {
+        let mut sources: [Box<dyn Source>; 1] = [Box::new(numbers(1000))];
+        String::from_utf8(block_on(Exporter::new(&module, &cx).preview(&csv(), &mut sources, rows, &on)).unwrap()).unwrap()
+    };
+    assert_eq!(preview(3), "N\n0\n1\n2\n", "three of the rows, which come two a block");
+    assert_eq!(preview(0), "N\n");
+}
+
+#[test]
+fn a_file_no_module_makes_goes_through_the_same_door() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("tone.raw");
     let write = |bytes: &'static [u8]| {
