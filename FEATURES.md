@@ -4920,6 +4920,11 @@ the same name was dropped (see below).
   - A byte stream as text in time order across sources, no row cap, each character jumping to its event.
 - 💡 **TBL-6 field-drag**
   - Drag a decoded field onto a table, a plot, the track list or the filter box; a path names it. Needs CORE-59.
+- ✅ **TBL-7 rows-under-path**
+  - `EventTableView::under_path` takes a tool's kind and a path in window points and names the columns and rows whose
+    cells it touches as last drawn: each row's event, time and texts as shown. At most `PATH_ROWS_MAX` rows, the rest
+    in view counted. The heads are no cells.
+  - Where: `eventfull_table/src/path.rs`, `cells.rs`. Tested: `eventfull_table/tests/it/table.rs`.
 
 ## Questions (`QRY`)
 

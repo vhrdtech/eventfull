@@ -20,6 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).
 - `eventfull_export_host`: exports go through a module of the contract, whose answers are checked; a preview of the first rows (CORE-222).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
+- `EventTableView::under_path` names the rows and columns a path touches (TBL-7).
 
 ### Changed
 
