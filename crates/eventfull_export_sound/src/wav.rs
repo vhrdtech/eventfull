@@ -12,6 +12,7 @@ use eventfull_export_module::api::{
 };
 use eventfull_export_module::settings::{Group as _, OriginSettings};
 use eventfull_export_module::{End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, unfit};
+use exact_units::Nanos;
 
 use crate::{Date, SILENCE_BYTES_MAX, Sound, TAG_BYTES_MAX};
 
@@ -195,9 +196,9 @@ fn info(sound: &Sound) -> (Vec<u8>, bool) {
 
 /// The content of the `bext` chunk, version 1 with no UMID.
 fn bext(sound: &Sound, date: &Date, rate: u32) -> Vec<u8> {
-    const DAY_NS: i64 = 86_400_000_000_000;
-    let since_midnight = date.ns.rem_euclid(DAY_NS);
-    // to the nearest: `date.ns` is cut to whole nanoseconds, which must not lose a sample
+    const DAY: Nanos<i64> = Nanos::new(86_400_000_000_000);
+    let since_midnight = date.at.raw().rem_euclid(DAY.get());
+    // to the nearest: `date.at` is cut to whole nanoseconds, which must not lose a sample
     let samples = (i128::from(since_midnight) * i128::from(rate) + 500_000_000) / 1_000_000_000;
     let mut out = Vec::with_capacity(BEXT_LEN as usize);
     field(&mut out, crate::title(sound), 256);

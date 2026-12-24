@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::task::{Poll, Waker};
+use std::time::Duration;
 
 use ::png::text_metadata::ITXtChunk;
 use ::png::{BitDepth, ColorType, Encoder, EncodingError, PixelDimensions, SrgbRenderingIntent, Unit};
@@ -132,14 +133,14 @@ impl Offscreen {
         self.ctx.fonts(|fonts| fonts.definitions().clone())
     }
 
-    /// Runs one pass of the view at `seconds` of the app's time: call it once a frame until it gives the shapes.
+    /// Runs one pass of the view at `time` of the app: call it once a frame until it gives the shapes.
     ///
     /// # Errors
     ///
     /// When the view is not ready after [LAYOUT_PASSES_MAX] passes.
     pub fn layout(
         &mut self,
-        seconds: f64,
+        time: Duration,
         draw: &mut dyn FnMut(&mut Ui, &RenderState) -> Readiness,
     ) -> Result<Option<Painted>, PictureError> {
         if self.passes >= LAYOUT_PASSES_MAX {
@@ -154,7 +155,7 @@ impl Offscreen {
             viewports: std::iter::once((ViewportId::ROOT, viewport)).collect(),
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size.points())),
             max_texture_side: Some(self.state.device.limits().max_texture_dimension_2d as usize),
-            time: Some(seconds),
+            time: Some(time.as_secs_f64()),
             focused: false,
             ..RawInput::default()
         };

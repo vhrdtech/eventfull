@@ -8,6 +8,7 @@ use eventfull_export_module::api::{
 use eventfull_export_module::settings::{DecimalSign, OriginSettings, TimeForm, ValueSettings, read};
 use eventfull_export_module::text::{NOT_RECORDED, Wording};
 use eventfull_export_module::{Cell, Result, losses, unfit};
+use exact_units::origins::UnixNanos;
 
 use crate::blocks::shown;
 use crate::can::Can;
@@ -27,8 +28,8 @@ pub(crate) struct Plan {
     /// The header's comment.
     pub(crate) comment: String,
     pub(crate) program: String,
-    /// Time 0 of every group, in nanoseconds from the Unix epoch; 0 where no clock has a date the format holds.
-    pub(crate) start_ns: u64,
+    /// Time 0 of every group; the epoch where no clock has a date the format holds.
+    pub(crate) start: UnixNanos<u64>,
     pub(crate) losses: Vec<LossOwned>,
 }
 
@@ -78,7 +79,7 @@ impl Plan {
             tracks,
             comment: comment("HDcomment", &request.title, &properties),
             program: request.program.clone(),
-            start_ns: start.and_then(held).unwrap_or(0),
+            start: UnixNanos::from_raw(start.and_then(held).unwrap_or(0)),
             losses: folded(found),
         })
     }
@@ -299,6 +300,7 @@ fn held(date: i128) -> Option<u64> {
 }
 
 /// The date of the start of `clock` in nanoseconds from the Unix epoch, where it has one that can be counted.
+// spirit-level: allow(exact-units-quantity) the format holds dates past i64 nanoseconds, exact_units has no i128
 fn date_ns(clock: &Clock) -> Option<i128> {
     let zero = i128::from(clock.wall_zero?);
     let num = i128::from(clock.ticks_per_second.num);
@@ -436,7 +438,7 @@ mod tests {
     #[test]
     fn tracks_share_the_earliest_start() {
         let plan = plan(vec![track(2500, Some(0)), track(1000, Some(0)), track(7, None)]);
-        assert_eq!(plan.start_ns, 1_000_000_000);
+        assert_eq!(plan.start.raw(), 1_000_000_000);
         assert_offsets(&plan, &[1.5, 0.0, 0.0]);
         assert_eq!(not_held(&plan, 0), Vec::<&str>::new());
         let put = "The start has no date that can be used. The track is put at the earliest start of the others.";
@@ -446,7 +448,7 @@ mod tests {
     #[test]
     fn tracks_keep_their_distance_without_a_date_the_format_holds() {
         let plan = plan(vec![track(-5000, Some(0)), track(10_000, Some(0))]);
-        assert_eq!(plan.start_ns, 0);
+        assert_eq!(plan.start.raw(), 0);
         assert_offsets(&plan, &[0.0, 15.0]);
         let text = "The format holds dates from 1970 to 2554. Times are written as seconds from the earliest start.";
         assert_eq!((not_held(&plan, 0), not_held(&plan, 1)), (vec![text], vec![text]));

@@ -19,6 +19,7 @@ use eventfull_export_module::settings::{DecimalSign, Group as _, OriginSettings,
 use eventfull_export_module::text::{NOT_RECORDED, Wording};
 use eventfull_export_module::{Cell, End, Files, Format, OutFile, Result, Writer, failed, losses, unfit};
 use eventfull_time::civil_from_days;
+use exact_units::origins::UnixMillis;
 
 use crate::candump::{
     Frame, NS_PER_US, Times, US_PER_S, can_frames, facts_left_out, frames, length_code, only_file, past_zero, renamed, track,
@@ -167,7 +168,7 @@ impl Head {
     fn of(track: &TrackOwned) -> Result<Self> {
         let times = Times::from_1970(&track.clock)?;
         let start = times.cut(track.clock.start)?.div_euclid(NS_PER_MS);
-        let Some(date) = date(start) else {
+        let Some(date) = i64::try_from(start).ok().and_then(|start| date(UnixMillis::from_raw(start))) else {
             let reason = "The recording starts after the year 9999, which the format cannot write. Export it as a table, such as CSV.";
             return Err(unfit(Place::Track(0), reason));
         };
@@ -175,8 +176,9 @@ impl Head {
     }
 }
 
-/// The UTC date `ms` milliseconds past the start of 1970, `Thu Dec 24 10:00:00.250 2026`; none after the year 9999.
-fn date(ms: i128) -> Option<String> {
+/// `at` as a UTC date, `Thu Dec 24 10:00:00.250 2026`; none after the year 9999.
+fn date(at: UnixMillis<i64>) -> Option<String> {
+    let ms = i128::from(at.raw());
     let (days, of_day) = (ms.div_euclid(MS_PER_DAY), ms.rem_euclid(MS_PER_DAY));
     let (y, m, d) = civil_from_days(days);
     let day = DAYS.get(usize::try_from(days.rem_euclid(7)).ok()?)?;
@@ -285,6 +287,10 @@ impl Writer for Lines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn date(ms: i64) -> Option<String> {
+        super::date(UnixMillis::from_raw(ms))
+    }
 
     #[test]
     fn a_date_has_english_names_and_milliseconds() {

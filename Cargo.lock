@@ -1929,6 +1929,7 @@ dependencies = [
  "eventfull_export_module",
  "eventfull_export_testkit",
  "eventfull_time",
+ "exact_units",
  "futures-lite",
  "wire_weaver",
 ]
@@ -1975,6 +1976,7 @@ dependencies = [
  "eventfull_export_module",
  "eventfull_export_program",
  "eventfull_export_testkit",
+ "exact_units",
  "futures-lite",
  "mdf4-rs",
  "wire_weaver",
@@ -2006,14 +2008,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eventfull_export_parquet"
-version = "0.132.0"
-dependencies = [
- "eventfull_export_module",
- "eventfull_export_testkit",
-]
-
-[[package]]
 name = "eventfull_export_picture"
 version = "0.132.0"
 dependencies = [
@@ -2024,6 +2018,7 @@ dependencies = [
  "eventfull_headless",
  "png",
  "usvg",
+ "wgpu",
 ]
 
 [[package]]
@@ -2046,6 +2041,7 @@ dependencies = [
  "eventfull_export_module",
  "eventfull_export_testkit",
  "eventfull_symphonia",
+ "exact_units",
  "flac-codec",
 ]
 

@@ -15,6 +15,7 @@ name = "export_mf4"
 path = "src/main.rs"
 
 [dependencies]
+exact_units = { workspace = true }
 eventfull_export_module = { workspace = true }
 # the format is a program of its own, not built into an app
 eventfull_export_program = { workspace = true }

@@ -28,6 +28,7 @@ use eventfull_export_module::api::{
 use eventfull_export_module::settings::{DecimalSign, OriginSettings, ValueSettings, read};
 use eventfull_export_module::text::{NOT_RECORDED, Wording};
 use eventfull_export_module::{Cell, Result, unfit};
+use exact_units::origins::UnixNanos;
 
 /// Most bytes of silence written in one piece.
 pub(crate) const SILENCE_BYTES_MAX: usize = 1 << 16;
@@ -96,8 +97,7 @@ const NS_PER_S: i128 = 1_000_000_000;
 
 /// When frame 0 was recorded.
 pub(crate) struct Date {
-    /// Nanoseconds from the Unix epoch.
-    pub(crate) ns: i64,
+    pub(crate) at: UnixNanos<i64>,
     /// `2026-12-04T10:00:00.25Z`.
     pub(crate) text: String,
 }
@@ -111,7 +111,7 @@ pub(crate) fn date(sound: &Sound) -> Option<Date> {
     let past = scaled.checked_div_euclid(i128::from(num))?;
     let ns = i64::try_from(past.checked_add(i128::from(zero))?).ok()?;
     let text = Wording::of_export().text(Cell::Time(ns))?;
-    (text.get(4..5) == Some("-")).then_some(Date { ns, text })
+    (text.get(4..5) == Some("-")).then_some(Date { at: UnixNanos::from_raw(ns), text })
 }
 
 /// The title of the export, or else the name of the track.

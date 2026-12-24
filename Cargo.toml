@@ -213,7 +213,7 @@ tokio-util = { version = "0.7", default-features = false }
 drm = { version = "0.15", default-features = false }
 # tests only: reads and traces another program, without `unsafe` here
 nix = { version = "0.32", default-features = false, features = ["process", "ptrace", "signal", "uio"] }
-# tests only, behind a feature of eventfull_module_trial: work on the GPU from a confined program, the version egui-wgpu takes
+# the version egui-wgpu takes: its web backend (eventfull_export_picture), and tests of a confined program on the GPU
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal", "dx12"] }
 # Confining a module (eventfull_module_host): Landlock on Linux, the job object that ends and limits it on Windows
 landlock = { version = "0.4.8", default-features = false }

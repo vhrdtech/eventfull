@@ -323,7 +323,7 @@ fn a_view_is_laid_out_again_and_read_back() {
             .rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(20.0, 20.0)), 0.0, Color32::from_rgb(200, 10, 30));
         if passes < 5 { Readiness::Waiting } else { Readiness::Ready }
     };
-    let painted = (0u8..10).find_map(|at| offscreen.layout(f64::from(at), &mut view).expect("the view is laid out"));
+    let painted = (0u8..10).find_map(|at| offscreen.layout(Duration::from_secs(u64::from(at)), &mut view).expect("the view is laid out"));
     let painted = painted.expect("the view gets ready");
     assert_eq!(passes, 5, "it is asked until it is ready, and no longer");
     assert!(body.height() < PAGE.y, "the line below the view has room: {body:?}");

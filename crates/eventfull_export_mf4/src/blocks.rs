@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::io::{Seek as _, SeekFrom, Write as _};
 
 use eventfull_export_module::{OutFile, Result, failed, too_large};
+use exact_units::origins::UnixNanos;
 
 /// Bytes of the head of every block: its id, its length and the number of its links.
 const HEAD: usize = 24;
@@ -41,8 +42,8 @@ pub(crate) struct Header {
     pub(crate) first_group: u64,
     pub(crate) history: u64,
     pub(crate) comment: u64,
-    /// When the measurement starts, in nanoseconds from the Unix epoch.
-    pub(crate) start_ns: u64,
+    /// When the measurement starts.
+    pub(crate) start: UnixNanos<u64>,
 }
 
 /// The file, written block after block.
@@ -163,9 +164,9 @@ fn top(header: Header) -> Vec<u8> {
     out.extend(410_u16.to_le_bytes());
     // reserved, and the flags of a file that was not finished
     out.extend([0; 34]);
-    let Header { first_group, history, comment, start_ns } = header;
+    let Header { first_group, history, comment, start } = header;
     let links = [first_group, history, 0, 0, 0, comment];
-    let mut data = start_ns.to_le_bytes().to_vec();
+    let mut data = start.raw().to_le_bytes().to_vec();
     // UTC without an offset, no quality of the clock, no start angle or distance
     data.extend([0; 24]);
     out.extend(head(*b"##HD", &links, data.len()));
@@ -175,11 +176,11 @@ fn top(header: Header) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Header, shown, top};
+    use super::{Header, UnixNanos, shown, top};
 
     #[test]
     fn the_top_has_the_sizes_of_the_format() {
-        let top = top(Header { start_ns: 7, ..Header::default() });
+        let top = top(Header { start: UnixNanos::from_raw(7), ..Header::default() });
         assert_eq!(top.len(), 64 + 104);
         assert_eq!(top.get(64..68), Some(b"##HD".as_slice()));
         assert_eq!(top.get(64 + 72..64 + 80), Some(7_u64.to_le_bytes().as_slice()));

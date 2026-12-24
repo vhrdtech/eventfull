@@ -57,8 +57,8 @@ impl Measurement {
         // no next one, and the time it was made is not known
         let history = self.blocks.block(*b"##FH", &[0, history], &[0; 16])?;
         let comment = self.blocks.comment(&self.plan.comment)?;
-        let start_ns = self.plan.start_ns;
-        self.blocks.finish(Header { first_group, history, comment, start_ns })?;
+        let start = self.plan.start;
+        self.blocks.finish(Header { first_group, history, comment, start })?;
         Ok(End::Done { losses: folded(core::mem::take(&mut self.told)) })
     }
 }
