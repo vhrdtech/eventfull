@@ -1,0 +1,268 @@
+//! The app's side of a feed through the trial module: a run of one store goes in, what comes back goes into another.
+
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, ready};
+use std::time::Duration;
+
+use eventfull_feed::{
+    Begin, Broken, Carrier, EventRef, FeedReader, FeedSample, Pump, PumpError, ReadError, Receiver, SendError, Sender, WriteItems,
+};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, FrameOwned, Gap, HowOwned, Input, Late, Limits, Next, RunId};
+use eventfull_feed_store::{SinkError, StoreSink, StoreSource};
+use eventfull_store::{Pressure, Store};
+use eventfull_time::Tick;
+use exact_units::Fixed;
+use tokio::time::{Instant, Sleep};
+use ww_tape::{DescribeOwned, Magnitude, TrackNum};
+
+use super::made::{Recording, begin};
+
+/// How long a live item waits for others: short, so a test of many steps is.
+const DELAY_MAX_MS: u32 = 2;
+
+/// A carrier that counts its frames, both ways together, and stands still after so many.
+pub struct Halting<C> {
+    /// None between a feed that stopped and its next link
+    carrier: Option<C>,
+    frames: u64,
+    halt_at: u64,
+}
+
+impl<C> Halting<C> {
+    pub fn new(carrier: C, halt_at: u64) -> Self {
+        Self { carrier: Some(carrier), frames: 0, halt_at }
+    }
+
+    fn halted(&self) -> bool {
+        self.frames >= self.halt_at
+    }
+
+    /// The carrier, unless this stands still.
+    fn going(&mut self) -> Option<&mut C> {
+        if self.halted() { None } else { self.carrier.as_mut() }
+    }
+}
+
+impl<C: Carrier> Carrier for Halting<C> {
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>> {
+        self.going().map_or(Poll::Pending, |c| c.poll_ready(cx))
+    }
+
+    fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
+        self.frames += 1;
+        self.carrier.as_mut().ok_or_else(Broken::default)?.send(frame)
+    }
+
+    fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
+        let frame = ready!(self.going().map_or(Poll::Pending, |c| c.poll_receive(cx)));
+        self.frames += 1;
+        Poll::Ready(frame)
+    }
+
+    fn taken(&self) -> u64 {
+        self.carrier.as_ref().map_or(0, Carrier::taken)
+    }
+}
+
+/// How many items came back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Back {
+    pub frames: usize,
+    /// Numbers, two to a complex sample
+    pub values: usize,
+}
+
+/// A store's sink that counts the items it takes.
+struct Counting {
+    sink: StoreSink,
+    back: Back,
+}
+
+impl WriteItems for Counting {
+    type Error = SinkError;
+
+    fn poll_room(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), SinkError>> {
+        self.sink.poll_room(cx)
+    }
+
+    fn define(&mut self, definition: &DescribeOwned) -> Result<(), SinkError> {
+        self.sink.define(definition)
+    }
+
+    fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), SinkError> {
+        self.back.frames += 1;
+        self.sink.push(track, item)
+    }
+
+    fn start_samples(&mut self, track: TrackNum, tick: Tick, scale: Magnitude) -> Result<(), SinkError> {
+        self.sink.start_samples(track, tick, scale)
+    }
+
+    fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), SinkError> {
+        self.back.values += values.len();
+        self.sink.push_samples(track, values)
+    }
+
+    fn gap(&mut self, gap: Gap) -> Result<(), SinkError> {
+        self.sink.gap(gap)
+    }
+
+    fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), SinkError> {
+        self.sink.mark(track, until)
+    }
+
+    fn late(&mut self, late: Late) -> Result<(), SinkError> {
+        self.sink.late(late)
+    }
+
+    fn end(&mut self, track: TrackNum, how: &HowOwned) -> Result<(), SinkError> {
+        self.sink.end(track, how)
+    }
+}
+
+/// Why [Feed::go] stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    /// Every track ended and came back whole.
+    Over,
+    /// As many items as asked for came back.
+    Back,
+    /// The carrier stands still.
+    Halted,
+    /// The link broke.
+    Broken,
+}
+
+/// A feed of a recording through a module, into a new run of another store.
+pub struct Feed<C> {
+    request: AttachOwned,
+    sender: Sender<StoreSource>,
+    reader: FeedReader<Halting<C>>,
+    pump: Pump,
+    into: Counting,
+    started: Instant,
+    timer: Pin<Box<Sleep>>,
+}
+
+/// What asks for a feed of `recording` from its start, with `output` as the run that comes out.
+pub fn request(recording: &Recording, output: RunId) -> AttachOwned {
+    let inputs = recording.tracks().into_iter().map(|t| Input {
+        track: t.number,
+        run: RunId { record: t.run.record, nonce: t.run.nonce },
+        first_item: t.first_item,
+    });
+    AttachOwned {
+        inputs: inputs.collect(),
+        output,
+        go_on: vec![],
+        limits: Limits::DEFAULT,
+        delay_max: Fixed::new(DELAY_MAX_MS),
+    }
+}
+
+/// Where the sender begins after `answer`.
+fn begin_at(answer: &AttachedOwned) -> Begin {
+    Begin {
+        go_on: answer.go_on.iter().map(|p| Next { track: p.track, item: p.next_item }).collect(),
+        limits: answer.limits,
+        delay_max: Duration::from_millis(DELAY_MAX_MS.into()),
+    }
+}
+
+impl<C: Carrier> Feed<C> {
+    /// A feed that the module attached with `answer` to `request`, over `carrier`.
+    pub fn new(
+        (from, recording): (&Arc<Store>, &Recording),
+        into: &Store,
+        request: AttachOwned,
+        answer: &AttachedOwned,
+        carrier: Halting<C>,
+    ) -> Self {
+        assert_eq!(answer.go_on, vec![], "a module holds nothing of a new feed");
+        let mut receiver = Receiver::new(request.limits);
+        assert_eq!(receiver.begin_output(request.output), vec![], "nothing came back yet");
+        let mut sender = Sender::new(StoreSource::new(Arc::clone(from), recording.tracks(), Pressure::Everything));
+        sender.begin(&begin_at(answer)).expect("the source begins");
+        Self {
+            request,
+            sender,
+            reader: FeedReader::new(carrier, receiver),
+            pump: Pump::default(),
+            into: Counting { sink: StoreSink::new(begin(into, "copy")), back: Back::default() },
+            started: Instant::now(),
+            timer: Box::pin(tokio::time::sleep(Duration::ZERO)),
+        }
+    }
+
+    /// The run what comes back goes into.
+    pub fn copy(&self) -> eventfull_core::RunId {
+        self.into.sink.writer().id()
+    }
+
+    /// How many items came back.
+    pub fn back(&self) -> Back {
+        self.into.back
+    }
+
+    /// Closes that run.
+    pub fn close(self) {
+        self.into.sink.close().expect("the copy closes");
+    }
+
+    /// Lets the carrier go on without an end.
+    pub fn let_go(&mut self) {
+        self.reader.carrier_mut().halt_at = u64::MAX;
+    }
+
+    /// The frames that went over the carrier, both ways together.
+    pub fn frames(&mut self) -> u64 {
+        self.reader.carrier_mut().frames
+    }
+
+    /// Leaves the carrier, and what asks to go on with this feed: from the positions of what came back.
+    pub fn again(&mut self) -> AttachOwned {
+        let none = Halting { carrier: None, frames: 0, halt_at: 0 };
+        self.request.go_on = self.reader.resume_output(none, self.request.output);
+        self.request.clone()
+    }
+
+    /// Goes on over `carrier`, as the module `answer`ed to what [Self::again] gave.
+    pub fn go_on(&mut self, answer: &AttachedOwned, carrier: Halting<C>) {
+        *self.reader.carrier_mut() = carrier;
+        self.sender.begin(&begin_at(answer)).expect("the source begins again");
+    }
+
+    /// Feeds until the feed is over, `wanted` came back, the carrier stands still or the link breaks.
+    pub async fn go(&mut self, wanted: Option<Back>) -> Stopped {
+        poll_fn(|cx| self.poll(cx, wanted)).await
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_>, wanted: Option<Back>) -> Poll<Stopped> {
+        loop {
+            match self.sender.poll_send(cx, self.started.elapsed(), self.reader.carrier_mut()) {
+                Poll::Ready(Err(SendError::Broken(_))) => return Poll::Ready(Stopped::Broken),
+                Poll::Ready(Err(e)) => panic!("the sender failed: {e:?}"),
+                Poll::Ready(Ok(())) | Poll::Pending => {}
+            }
+            match self.pump.poll(cx, &mut self.reader, &mut self.into) {
+                Poll::Ready(Ok(())) => return Poll::Ready(Stopped::Over),
+                Poll::Ready(Err(PumpError::Read(ReadError::Broken(_)))) => return Poll::Ready(Stopped::Broken),
+                Poll::Ready(Err(e)) => panic!("the receiver failed: {e:?}"),
+                Poll::Pending => {}
+            }
+            if self.reader.carrier_mut().halted() {
+                return Poll::Ready(Stopped::Halted);
+            }
+            if wanted.is_some_and(|w| self.into.back.frames >= w.frames && self.into.back.values >= w.values) {
+                return Poll::Ready(Stopped::Back);
+            }
+            let Some(at) = self.sender.wake_at() else {
+                return Poll::Pending;
+            };
+            self.timer.as_mut().reset(self.started + at);
+            ready!(self.timer.as_mut().poll(cx));
+        }
+    }
+}
