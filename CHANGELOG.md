@@ -48,6 +48,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- A heat map in decibels spans 60 dB at least, so noise alone stays dark; `set_least_level_span` sets another (TL-368).
+- `HeatmapFloor` has a new field, `least`: the least span of a heat map's colours (TL-368).
 - The light, the dimming and the hover card show in the frame the pointer reaches an item (TL-206, TL-182).
 - During a drag, of a button or a file, no hover card shows and no lane dims (TL-206, TL-182).
 - The hover card's numbers change up to five times a second, before four (TL-182).

@@ -341,6 +341,29 @@ fn a_heat_map_lane_s_menu_sets_the_levels_it_shows() {
     assert_eq!((own(&h), range(&h)), (None, quietest), "back to the host's");
 }
 
+/// A host sets how wide a heat-map lane's colours span at least (TL-368); a lane with levels of its own choice shows
+/// those alone.
+#[test]
+fn a_host_sets_the_least_span_of_a_lane_without_a_choice() {
+    use eventfull_view::heatmap::{LevelSpan, LevelsShown};
+    let mut h = harness_of(state_of(SampleStore::with_spectrogram(3).expect("sample store")));
+    settle(&mut h, 8);
+    let mic = spectrogram(&h);
+    let range = |h: &egui_kittest::Harness<'_, State>| match timeline(h).body(mic) {
+        Some(Body::Heatmap(lane)) => lane.range,
+        _ => panic!("the spectrogram laid out"),
+    };
+    let own = range(&h);
+    let timeline = h.state_mut().timeline.as_mut().expect("timeline");
+    timeline.set_least_level_span(Some(LevelSpan::new(200)));
+    settle(&mut h, 8);
+    let wide = range(&h);
+    assert_eq!((wide.lo, wide.hi), (own.lo, own.lo + 200.0), "up from the same low end");
+    h.state_mut().layout.lane_mut(mic).set_levels(Some(LevelsShown::All));
+    settle(&mut h, 8);
+    assert_eq!(range(&h), own, "the levels held alone");
+}
+
 /// "Start at" and "Low end", one under the other in a spectrogram's menu, have buttons of one width (TL-333).
 #[test]
 fn the_buttons_of_start_at_and_low_end_are_equally_wide() {

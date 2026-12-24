@@ -3670,6 +3670,17 @@ checked against the code on 3 Dec 2026.
     they are, and an old file shows the same. A grid of silence alone keeps the range -120 to 0 dB.
   - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold`).
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `silence_between_noise_leaves_the_floor_at_the_noise`.
+- ✅ **TL-368 heatmap-least-span**
+  - The colours of a heat map in decibels span 60 dB at least, up from their low end: noise alone, some 13 dB between
+    its floor and its top, stays dark instead of taking every colour. The host sets another least span or none
+    (`Timeline::set_least_level_span`); a lane with levels of its own choice shows those alone.
+  - Off decibels, volts say, a range spans a thousandth of its greatest value at least, around its middle: values around
+    a constant are no picture of their rounding. Counts start at none as before.
+  - Where: `eventfull_view/src/heatmap/colour.rs` (`LevelRange::at_least`), `heatmap/range.rs` (`HeatmapFloor::least`);
+    `eventfull_timeline/src/widget/list.rs` (`LaneAsk::of`).
+  - Tested: `colour.rs` `a_narrow_range_goes_on_above_its_top`; `eventfull_view/tests/it/heatmap_levels.rs`
+    `noise_alone_stays_dark`; `eventfull_timeline/tests/ui/heatmap.rs`
+    `a_host_sets_the_least_span_of_a_lane_without_a_choice`.
 - ✅ **TL-265 heatmap-keep-grown-rows**
   - A heat-map lane of a growing grid keeps the levels of a unit read past the steps every tile held, and reads it
     again from a new index past the steps it holds whole. Before, each sealed batch dropped the unit, 256 columns, and

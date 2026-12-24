@@ -9,7 +9,7 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_store::{ChainReader, GridIndex, PieceSources};
 use ww_tape::{Element, ElementDesc};
 
-use super::{HeatmapError, HeatmapLane, LevelRange, LevelScale, LevelsShown, axis_of, holds_counts, holds_levels, strip};
+use super::{HeatmapError, HeatmapLane, LevelRange, LevelScale, LevelSpan, LevelsShown, axis_of, holds_counts, holds_levels, strip};
 
 /// Summary nodes along a grid's time at least whose means set the levels' floor ([range_of]).
 const FLOOR_NODES: u64 = 64;
@@ -35,14 +35,25 @@ pub struct HeatmapFloor {
     pub percentile: f64,
     /// Which levels have colours of their own (TL-294).
     pub levels: LevelsShown,
+    /// Decibels the colours span at least, or a narrower span set in [Self::levels] (TL-368): the range of a grid of
+    /// noise alone goes on above the loudest, so the noise stays dark. [LEAST_SPAN_DEFAULT] by default; None spans the
+    /// levels held, however few. A grid off decibels takes a share of its greatest value instead.
+    pub least: Option<LevelSpan>,
 }
+
+/// The least span [HeatmapFloor] takes by default: 60 dB, sound from a room's noise to its loud parts.
+pub const LEAST_SPAN_DEFAULT: LevelSpan = LevelSpan::new(60);
 
 /// The percentile [HeatmapFloor] takes by default: the 5th.
 pub const FLOOR_PERCENTILE_DEFAULT: f64 = 5.0;
 
 impl Default for HeatmapFloor {
     fn default() -> Self {
-        Self { percentile: FLOOR_PERCENTILE_DEFAULT, levels: LevelsShown::All }
+        Self {
+            percentile: FLOOR_PERCENTILE_DEFAULT,
+            levels: LevelsShown::All,
+            least: Some(LEAST_SPAN_DEFAULT),
+        }
     }
 }
 
@@ -221,6 +232,31 @@ impl RangeFold {
         Ok(blocks)
     }
 
+    /// The range of a grid of levels.
+    fn levels(&self, floor: HeatmapFloor) -> Option<LevelRange> {
+        let lo = if floor.levels == LevelsShown::All {
+            self.lowest
+        } else {
+            percentile(&mut self.floor_means(), floor.percentile) + MEAN_LEVEL_BELOW_POWER_DB
+        };
+        LevelRange::of_levels(lo, self.hi, floor.levels.span())
+    }
+
+    /// The range of a grid of powers, or of values of which some lie below zero.
+    fn powers(&self, floor: HeatmapFloor) -> Option<LevelRange> {
+        let mean = percentile(&mut self.floor_means(), floor.percentile);
+        let lo = if self.lo < 0.0 {
+            self.lo
+        } else if floor.levels == LevelsShown::All && self.lowest.is_finite() {
+            self.lowest
+        } else if mean.is_finite() {
+            mean.max(self.lo)
+        } else {
+            self.lo
+        };
+        LevelRange::of_stats(lo, self.hi, floor.levels.span())
+    }
+
     /// The means the floor is a percentile of, each with its weight: of nodes free of silence where a whole tile has
     /// one, else those read cell by cell too; of whole tiles where one is among them.
     fn floor_means(&self) -> Vec<(f64, f64)> {
@@ -298,30 +334,15 @@ pub(super) fn range_of<P: PieceSources>(
         })?
     };
     lane.range_blocks = visit.blocks;
-    let fold = &lane.fold;
-    if counts {
-        return Ok(LevelRange::of_counts(fold.hi).unwrap_or(none));
-    }
-    if holds_levels || fold.lo >= 0.0 {
+    if holds_levels || lane.fold.lo >= 0.0 {
         lane.range_blocks += lane.fold.read_silent(chain, index, of)?;
     }
-    let fold = &lane.fold;
-    let (all, span) = (floor.levels == LevelsShown::All, floor.levels.span());
-    let floor = percentile(&mut fold.floor_means(), floor.percentile);
-    if holds_levels {
-        let lo = if all { fold.lowest } else { floor + MEAN_LEVEL_BELOW_POWER_DB };
-        return Ok(LevelRange::of_levels(lo, fold.hi, span).unwrap_or(none));
-    }
-    let lo = if fold.lo < 0.0 {
-        fold.lo
-    } else if all && fold.lowest.is_finite() {
-        fold.lowest
-    } else if floor.is_finite() {
-        floor.max(fold.lo)
-    } else {
-        fold.lo
+    let bare = match (holds_levels, counts) {
+        (_, true) => LevelRange::of_counts(lane.fold.hi),
+        (true, _) => lane.fold.levels(floor),
+        (false, _) => lane.fold.powers(floor),
     };
-    Ok(LevelRange::of_stats(lo, fold.hi, span).unwrap_or(none))
+    Ok(bare.map_or(none, |r| r.at_least(floor.least, floor.levels.span())))
 }
 
 /// The `p`th percentile of `values`, each with its weight, by nearest rank, NaN left out: the least value at least `p`

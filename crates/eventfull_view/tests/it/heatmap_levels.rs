@@ -149,9 +149,14 @@ fn layout(reader: &RunReader, track: TrackId, clock: &Clock, view: (&TimeAxis, f
 }
 
 /// [layout] showing `levels`.
-fn layout_showing(
+fn layout_showing(reader: &RunReader, (track, levels): (TrackId, LevelsShown), clock: &Clock, view: (&TimeAxis, f64)) -> HeatmapLane {
+    layout_with(reader, (track, HeatmapFloor { levels, ..HeatmapFloor::default() }), clock, view)
+}
+
+/// [layout] of the range `floor` asks.
+fn layout_with(
     reader: &RunReader,
-    (track, levels): (TrackId, LevelsShown),
+    (track, floor): (TrackId, HeatmapFloor),
     clock: &Clock,
     (axis, across): (&TimeAxis, f64),
 ) -> HeatmapLane {
@@ -164,7 +169,7 @@ fn layout_showing(
         across_px: across,
         pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: usize::MAX },
-        floor: HeatmapFloor { levels, ..HeatmapFloor::default() },
+        floor,
     };
     let mut lane = HeatmapLane::default();
     heatmap::layout_into(reader.chain_of(track), track, &input, &mut lane).expect("a lane");
@@ -611,4 +616,37 @@ fn silence_between_noise_leaves_the_floor_at_the_noise() {
             }
         }
     }
+}
+
+/// Noise alone, its levels a dozen decibels apart, stays dark (TL-368): its colours span 60 dB from its floor up. A
+/// host's least span of its own holds; without one they span the noise.
+#[test]
+fn noise_alone_stays_dark() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = ns_clock().expect("a clock");
+    let ax = axis(&clock, 0.0, f64::from(SHORT.1), 200.0);
+    let samples = noise(SHORT, 3.0, |_| false);
+    let settings = Settings::stft(FFT, FFT / 2);
+    let (reader, grid) = spectrogram(&root.path().join("noise.wwt"), &clock, settings, (SHORT.0, &samples), |_, _| ());
+    let wide = LevelsShown::Span(LevelSpan::new(120));
+    let of = |least| {
+        layout_with(
+            &reader,
+            (grid, HeatmapFloor { levels: wide, least, ..HeatmapFloor::default() }),
+            &clock,
+            (&ax, 128.0),
+        )
+    };
+    let bright = |lane: &HeatmapLane| {
+        let drawn: Vec<f64> = lane.levels.iter().filter(|l| !l.is_nan()).map(|l| lane.range.along(f64::from(*l))).collect();
+        drawn.iter().sum::<f64>() / drawn.len() as f64
+    };
+    let default = layout_showing(&reader, (grid, wide), &clock, (&ax, 128.0));
+    assert!((default.range.hi - default.range.lo - 60.0).abs() < 1e-9, "60 dB: {:?}", default.range);
+    assert!(bright(&default) < 0.25, "dark: {}", bright(&default));
+    let ninety = of(Some(LevelSpan::new(90)));
+    assert!((ninety.range.hi - ninety.range.lo - 90.0).abs() < 1e-9, "the host's: {:?}", ninety.range);
+    let bare = of(None);
+    assert_eq!(bare.range.lo, default.range.lo, "the floor stays");
+    assert!(bare.range.hi - bare.range.lo < 30.0 && bright(&bare) > 0.4, "the noise's own: {:?}", bare.range);
 }

@@ -32,7 +32,7 @@ use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned};
 pub use colour::{ColourMap, DB_SPAN_NO_FLOOR, LEVEL_SPANS, LevelFloor, LevelRange, LevelScale, LevelSpan, LevelsShown};
 pub use direction::AxisDirection;
 pub use layers::{HeatmapLayer, LayerClock, layout_layers_into};
-pub use range::{FLOOR_PERCENTILE_DEFAULT, HeatmapFloor};
+pub use range::{FLOOR_PERCENTILE_DEFAULT, HeatmapFloor, LEAST_SPAN_DEFAULT};
 
 use crate::lane_map::{Place, Shown, Unplaced};
 use crate::series::{DisplayUnit, LaneDigits};

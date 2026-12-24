@@ -95,7 +95,7 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, Mark, row_px};
 use eventfull_view::frames::FrameSource;
-use eventfull_view::heatmap::{ColourMap, LevelScale, LevelsShown};
+use eventfull_view::heatmap::{ColourMap, HeatmapFloor, LevelScale, LevelSpan, LevelsShown};
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::series::{Channels, SeriesBudget};
 pub use expected::ExpectedLane;
@@ -354,7 +354,7 @@ pub struct Timeline {
     id: TimelineId,
     standing: Standing,
     /// The levels a heat-map lane shows where its own settings set none (TL-294).
-    levels_default: LevelsShown,
+    floor_default: HeatmapFloor,
     /// Whether a lane dims around the items under the pointer (TL-206).
     spotlight: bool,
     /// The transport's part of the readout bar (TL-237).
@@ -481,7 +481,7 @@ impl Timeline {
                 several: false,
                 peers: false,
             },
-            levels_default: LevelsShown::default(),
+            floor_default: HeatmapFloor::default(),
             spotlight: true,
             transport: transport::TransportPart::default(),
             store,
@@ -650,7 +650,13 @@ impl Timeline {
     /// Which levels a heat-map lane shows from the next frame on where its own settings leave it to the view (TL-294):
     /// all of them by default. A lane's menu names it and sets its own.
     pub fn set_levels_default(&mut self, levels: LevelsShown) {
-        self.levels_default = levels;
+        self.floor_default.levels = levels;
+    }
+
+    /// Decibels a heat-map lane's colours span at least, from the next frame on, where its own settings leave its levels
+    /// to the view (TL-368): 60 by default, so noise alone stays dark. None spans the levels held, however few.
+    pub fn set_least_level_span(&mut self, least: Option<LevelSpan>) {
+        self.floor_default.least = least;
     }
 
     /// Whether a lane dims around the items under the pointer, and a wide group around the torch (TL-206, TL-55), from
@@ -1362,7 +1368,7 @@ impl Timeline {
                 Some(LaneBody::Heatmap(lane)) => Some(lane.range.scale != LevelScale::Linear),
                 _ => None,
             },
-            levels_default: self.levels_default,
+            levels_default: self.floor_default.levels,
             value: match lanes.get(&t) {
                 Some(LaneBody::Series(lane)) => lane.points.last().map(|p| p.value).or_else(|| lane.columns.last().map(|c| c.max)),
                 _ => None,
@@ -2023,13 +2029,13 @@ impl Timeline {
                     },
                     icons_px: if p.track == host { icons } else { 0.0 },
                     pictures: self.pictures.has(p.track),
-                    ..LaneAsk::of(p.track, def, self.levels_default)
+                    ..LaneAsk::of(p.track, def, self.floor_default)
                 }
             }));
             ranges::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
         }
-        let (tracks, levels) = (&self.shown.tracks, self.levels_default);
-        let ask = |t: LaneTrack| tracks.get(t).map(|_| LaneAsk::of(t, layout.lane(t), levels));
+        let (tracks, floor) = (&self.shown.tracks, self.floor_default);
+        let ask = |t: LaneTrack| tracks.get(t).map(|_| LaneAsk::of(t, layout.lane(t), floor));
         self.overviews.ask(a, &ask, &mut r.lanes);
         clip_asks(self.editing.as_mut().map(|e| &mut e.editor), &self.store, view.clock().key(), r);
         r.framed.clear();

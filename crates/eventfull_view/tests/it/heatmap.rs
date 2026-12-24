@@ -185,7 +185,15 @@ fn a_floor_of_another_percentile_moves_the_ranges_bottom() {
         layout_again(
             &run,
             &axis,
-            (budget, HeatmapFloor { percentile, levels: LevelsShown::Quietest }, AxisDirection::Rising),
+            (
+                budget,
+                HeatmapFloor {
+                    percentile,
+                    levels: LevelsShown::Quietest,
+                    ..HeatmapFloor::default()
+                },
+                AxisDirection::Rising,
+            ),
             &mut lane,
         );
         lane.range.lo
