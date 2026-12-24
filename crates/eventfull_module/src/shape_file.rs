@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
-use eventfull_module_api::{SHAPE_FILE_SUFFIX, SHAPE_MAX, Shape, ShapeError, ShapeOwned};
+use eventfull_module_api::{Contract, SHAPE_FILE_SUFFIX, SHAPE_MAX, Shape, ShapeError, ShapeOwned, Unfit};
 use shrink_wrap::SerializeShrinkWrapOwned;
 
 /// How many names are tried for the file written first. A name is taken only by a run that was killed while it wrote.
@@ -24,18 +24,21 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Writes the shape file of `program`. Gives its path.
+/// Writes the shape file of `program`, a module of `contract`. Gives its path.
+///
+/// The file goes beside `program` as the path names it. `--shape` takes the path from the system, which on Linux follows
+/// links: started by a link to a build folder, a module writes its shape file into that folder, not beside the link.
 ///
 /// The bytes go to a file of another name in the same folder, which then takes the place of the old shape file. So a
 /// reader finds the old file or the new one, never a part of one.
 ///
 /// # Errors
 ///
-/// A shape no host would take, or a file that can't be written. The old shape file is then as it was, and nothing else
+/// A shape no host would take or start for `contract`, or a file that can't be written. The old shape file is then as it was, and nothing else
 /// is left in the folder.
-pub fn write_shape_file(program: &Path, shape: &ShapeOwned) -> Result<PathBuf, ShapeFileError> {
+pub fn write_shape_file(program: &Path, shape: &ShapeOwned, contract: &Contract) -> Result<PathBuf, ShapeFileError> {
     let file = shape_file_of(program);
-    let bytes = bytes(shape)?;
+    let bytes = bytes(shape, contract)?;
     match replace(&file, &bytes) {
         Ok(()) => Ok(file),
         Err(cause) => Err(ShapeFileError::Io { file, cause }),
@@ -74,17 +77,17 @@ fn create_beside(file: &Path) -> io::Result<(PathBuf, File)> {
     Err(taken)
 }
 
-/// Whether the shape file of `program` holds `shape`, byte for byte.
+/// Whether the shape file of `program`, a module of `contract`, holds `shape`, byte for byte.
 ///
 /// A module's own tests call this with the built program and the module's shape. So they fail when the file that ships
 /// beside the program was not written again after a change.
 ///
 /// # Errors
 ///
-/// A shape no host would take, no file, or a file with other bytes.
-pub fn check_shape_file(program: &Path, shape: &ShapeOwned) -> Result<(), ShapeFileError> {
+/// A shape no host would take or start for `contract`, no file, or a file with other bytes.
+pub fn check_shape_file(program: &Path, shape: &ShapeOwned, contract: &Contract) -> Result<(), ShapeFileError> {
     let file = shape_file_of(program);
-    let bytes = bytes(shape)?;
+    let bytes = bytes(shape, contract)?;
     match read_up_to_max(&file) {
         Ok(found) if found == bytes => Ok(()),
         Ok(_) => Err(ShapeFileError::OutOfDate { file }),
@@ -100,10 +103,11 @@ fn read_up_to_max(file: &Path) -> io::Result<Vec<u8>> {
     Ok(found)
 }
 
-/// The bytes of `shape`, as a host will read them.
-fn bytes(shape: &ShapeOwned) -> Result<Vec<u8>, ShapeFileError> {
+/// The bytes of `shape`, as a host will read them before it starts the module for `contract`.
+fn bytes(shape: &ShapeOwned, contract: &Contract) -> Result<Vec<u8>, ShapeFileError> {
     let bytes = shape.to_ww_bytes_owned().map_err(ShapeFileError::Encode)?;
     Shape::read(&bytes).map_err(ShapeFileError::Shape)?;
+    contract.check(shape).map_err(ShapeFileError::Unfit)?;
     Ok(bytes)
 }
 
@@ -115,6 +119,8 @@ pub enum ShapeFileError {
     Encode(shrink_wrap::Error),
     /// A host would refuse the shape.
     Shape(ShapeError),
+    /// No host would start the module for its contract.
+    Unfit(Unfit),
     /// The file could not be read or written.
     Io {
         /// The shape file.
@@ -139,6 +145,7 @@ impl fmt::Display for ShapeFileError {
         match self {
             Self::Encode(_) => f.write_str("the shape can't be written"),
             Self::Shape(_) => f.write_str("a host would refuse the shape"),
+            Self::Unfit(_) => f.write_str("no host would start a module of this shape"),
             Self::Io { file, .. } => write!(f, "the shape file {} can't be read or written", file.display()),
             Self::Missing { file } => write!(f, "the shape file {} is missing: run the program with --shape", file.display()),
             Self::OutOfDate { file } => write!(f, "the shape file {} is out of date: run the program with --shape", file.display()),
@@ -151,6 +158,7 @@ impl std::error::Error for ShapeFileError {
         match self {
             Self::Encode(cause) => Some(cause),
             Self::Shape(cause) => Some(cause),
+            Self::Unfit(cause) => Some(cause),
             Self::Io { cause, .. } => Some(cause),
             Self::Missing { .. } | Self::OutOfDate { .. } => None,
         }
