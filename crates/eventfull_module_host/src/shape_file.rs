@@ -115,7 +115,7 @@ impl fmt::Debug for ModuleHash {
 /// not belong on the thread of a window.
 ///
 /// On Windows a file whose bytes are not in place is refused too, such as a deduplicated one or one a cloud drive has
-/// not fetched. No test covers this.
+/// not fetched. The tests cover links, which are refused by the same attribute.
 ///
 /// # Errors
 ///
@@ -171,22 +171,17 @@ fn hash_program(shape: &[u8], program: &Path) -> io::Result<ModuleHash> {
 pub(crate) fn open_plain(path: &Path) -> io::Result<File> {
     let file = open_no_link(path)?;
     let about = file.metadata()?;
-    let kind = about.file_type();
-    if kind.is_symlink() {
+    if is_elsewhere(&about) {
         Err(link_refused())
-    } else if is_elsewhere(&about) {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "its bytes are kept elsewhere, by a cloud drive or by deduplication: put a full copy in its place",
-        ))
-    } else if kind.is_file() {
+    } else if about.is_file() {
         Ok(file)
     } else {
         Err(io::Error::new(io::ErrorKind::InvalidInput, "it is not a plain file"))
     }
 }
 
-/// Whether the open file only stands for bytes kept elsewhere: read as it was opened, it would not give them.
+/// Whether the open file only stands for bytes kept elsewhere: a link, a deduplicated file, one a cloud drive has not
+/// fetched. Read as it was opened, it would not give them.
 #[cfg(windows)]
 fn is_elsewhere(about: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -197,7 +192,7 @@ fn is_elsewhere(about: &Metadata) -> bool {
     about.file_attributes() & REPARSE_POINT != 0
 }
 
-/// Whether the open file only stands for bytes kept elsewhere. Here the system gives the bytes themselves.
+/// Whether the open file only stands for bytes kept elsewhere. Here only a link does, and none is opened.
 #[cfg(not(windows))]
 const fn is_elsewhere(_about: &Metadata) -> bool {
     false
@@ -205,7 +200,10 @@ const fn is_elsewhere(_about: &Metadata) -> bool {
 
 /// What is said of a link in the place of a module's file or folder.
 pub(crate) fn link_refused() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, "it is a link, whose target can change: put a copy in its place")
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "it is a link or stands for bytes kept elsewhere: put a full copy in its place",
+    )
 }
 
 /// Opens `path` without following a link at its end and without waiting.

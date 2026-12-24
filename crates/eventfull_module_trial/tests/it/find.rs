@@ -352,10 +352,60 @@ fn nothing_is_started_to_find_and_read_a_module() {
     assert!(work.path().join(MARK).exists(), "the started module leaves its mark");
 }
 
+/// Links are refused alike on every system. Windows makes one only with the right to: without it these tests fail.
+#[cfg(any(unix, windows))]
+mod links {
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink as link_file, symlink as link_folder};
+    #[cfg(windows)]
+    use std::os::windows::fs::{symlink_dir as link_folder, symlink_file as link_file};
+
+    use eventfull_module_host::ModuleFileError;
+
+    use super::{one, only, programs, refused};
+    use crate::support::shape_file;
+
+    #[test]
+    fn a_linked_program_or_shape_file_is_refused() {
+        for shape_is_link in [true, false] {
+            let (_folder, program) = one();
+            let link = if shape_is_link { shape_file(&program) } else { program.clone() };
+            let target = link.with_file_name("target");
+            fs::rename(&link, &target).expect("the file moved");
+            link_file(&target, &link).expect("a link in its place");
+            let (file, cause) = refused(&program);
+            assert_eq!(file, link);
+            assert!(cause.to_string().contains("it is a link"), "{cause}");
+        }
+    }
+
+    #[test]
+    fn a_linked_module_is_listed_as_refused_and_a_linked_module_folder_is_read() {
+        let (elsewhere, program) = one();
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let linked = folder.path().join("trial");
+        link_folder(program.parent().expect("its folder"), &linked).expect("a link to the module");
+        link_file(&program, folder.path().join("a file")).expect("a link to a file");
+        let found = only(folder.path());
+        assert_eq!(found.program, linked);
+        match found.module {
+            Err(ModuleFileError::Io { file, cause }) => {
+                assert_eq!(file, linked);
+                assert!(cause.to_string().contains("it is a link"), "{cause}");
+            }
+            other => panic!("not refused: {other:?}"),
+        }
+
+        let whole = folder.path().join("whole");
+        link_folder(elsewhere.path(), &whole).expect("a link to all modules");
+        assert_eq!(programs(&whole), [whole.join("trial").join("trial")]);
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use std::fs::{self, File};
-    use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::process::Command;
     use std::sync::mpsc;
@@ -363,7 +413,7 @@ mod unix {
 
     use eventfull_module_host::{ModuleFileError, read_module};
 
-    use super::{found_in, one, only, programs, put, refused};
+    use super::{found_in, one, put, refused};
     use crate::support::{HANG_MAX, shape_file};
 
     /// Puts a pipe nobody writes to in the place of `file`.
@@ -393,42 +443,6 @@ mod unix {
         fs::remove_file(&program).expect("the program removed");
         fs::create_dir(&program).expect("a folder in its place");
         assert_eq!(refused(&program).0, program);
-    }
-
-    #[test]
-    fn a_linked_program_or_shape_file_is_refused() {
-        for shape_is_link in [true, false] {
-            let (_folder, program) = one();
-            let link = if shape_is_link { shape_file(&program) } else { program.clone() };
-            let target = link.with_file_name("target");
-            fs::rename(&link, &target).expect("the file moved");
-            symlink(&target, &link).expect("a link in its place");
-            let (file, cause) = refused(&program);
-            assert_eq!(file, link);
-            assert!(cause.to_string().contains("it is a link"), "{cause}");
-        }
-    }
-
-    #[test]
-    fn a_linked_module_is_listed_as_refused_and_a_linked_module_folder_is_read() {
-        let (elsewhere, program) = one();
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        let linked = folder.path().join("trial");
-        symlink(program.parent().expect("its folder"), &linked).expect("a link to the module");
-        symlink(&program, folder.path().join("a file")).expect("a link to a file");
-        let found = only(folder.path());
-        assert_eq!(found.program, linked);
-        match found.module {
-            Err(ModuleFileError::Io { file, cause }) => {
-                assert_eq!(file, linked);
-                assert!(cause.to_string().contains("it is a link"), "{cause}");
-            }
-            other => panic!("not refused: {other:?}"),
-        }
-
-        let whole = folder.path().join("whole");
-        symlink(elsewhere.path(), &whole).expect("a link to all modules");
-        assert_eq!(programs(&whole), [whole.join("trial").join("trial")]);
     }
 
     #[test]
