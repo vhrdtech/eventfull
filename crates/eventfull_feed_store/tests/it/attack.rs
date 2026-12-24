@@ -276,7 +276,6 @@ fn a_reader_goes_on_where_it_was_with_a_new_source() {
 }
 
 #[test]
-#[ignore = "FEED-7: the store reckons with the tick after the last one"]
 fn an_item_at_the_last_tick_reads() {
     let store = memory();
     let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
