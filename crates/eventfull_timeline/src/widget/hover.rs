@@ -4,10 +4,12 @@
 //! It lies under its lane beside the pointer's column ([eventfull_view::card_place]). It stays still while the pointer
 //! moves inside one item, and follows the column over a series, a heat map or a stretch where nothing happened.
 //!
-//! - It opens once the pointer rests over something for [Motion::card_rest](crate::theme::Motion::card_rest).
+//! - It opens once the pointer rests over something for [Motion::card_rest](crate::theme::Motion::card_rest), at once by
+//!   default; over content that moves, for [Motion::still](crate::theme::Motion::still).
 //! - It never hides and shows again between neighbours: over nothing it keeps what it showed last for
 //!   [Motion::hover_grace](crate::theme::Motion::hover_grace), then goes, or says that nothing happened there.
-//! - A press, the wheel, a key that moves the view and an open menu put it away at once, till the pointer rests anew.
+//! - A held button, a file dragged over the window ([in_hand]), the wheel, a key that moves the view and an open menu
+//!   put it away at once, till the pointer rests anew, for [Motion::still](crate::theme::Motion::still) at least.
 //! - Under a resting pointer, or one that moves over one mark, it changes at most every [Motion::card_update](crate::theme::Motion::card_update), and while
 //!   the lanes scroll on it keeps its item until that leaves the window.
 //!
@@ -41,7 +43,7 @@ use egui::{Align, Align2, Id, Order, Pos2, Rect, Vec2, pos2};
 use ve_theme::menu::LinkButton;
 
 use crate::card::{self, ItemsCard};
-use crate::theme::Theme;
+use crate::theme::{Motion, Theme};
 use crate::widget::heads::{LaneAction, LaneActionChosen};
 use crate::widget::hovered::ItemsSubject;
 use crate::widget::pair::PairOver;
@@ -130,10 +132,28 @@ pub(super) struct Input {
     pub(super) rested: FloatSecs,
     /// A button is down, or went up in this frame.
     pressed: bool,
+    /// A file is dragged over the window, or was dropped in this frame.
+    dragged: bool,
     /// The wheel or a pinch turns.
     wheeled: bool,
     /// A key went down.
     key: bool,
+}
+
+/// Whether something is in the pointer's hand: a button held or let go of in this frame, or a file dragged over the
+/// window. No card opens or stays then, and no lane dims (TL-206).
+pub(super) fn in_hand(ctx: &egui::Context) -> bool {
+    ctx.input(|i| pressed(i) || file_dragged(i))
+}
+
+/// Whether a button is held or was let go of in this frame.
+fn pressed(i: &egui::InputState) -> bool {
+    i.pointer.any_down() || i.pointer.any_released()
+}
+
+/// Whether a file from outside is dragged over the window or was dropped in this frame.
+fn file_dragged(i: &egui::InputState) -> bool {
+    !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty()
 }
 
 impl Input {
@@ -142,7 +162,8 @@ impl Input {
             now: FloatSecs::of(i.time),
             pointer: i.pointer.hover_pos(),
             rested: FloatSecs::of(f64::from(i.pointer.time_since_last_movement())),
-            pressed: i.pointer.any_down() || i.pointer.any_released(),
+            pressed: pressed(i),
+            dragged: file_dragged(i),
             wheeled: i.smooth_scroll_delta != Vec2::ZERO
                 || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. } | egui::Event::Zoom(_))),
             key: i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
@@ -151,7 +172,7 @@ impl Input {
 
     /// Whether a person put the card away: a press, the wheel, or a key in a frame whose view `moved`.
     pub(super) fn puts_away(&self, moved: bool) -> bool {
-        self.pressed || self.wheeled || (moved && self.key)
+        self.pressed || self.dragged || self.wheeled || (moved && self.key)
     }
 }
 
@@ -265,7 +286,7 @@ impl HoverPopup {
         let input = Input::read(ctx);
         let motion = &scene.theme.motion;
         let moved = self.stand.replace(scene.stand).is_some_and(|s| s != scene.stand);
-        if !input.wheeled && !scene.gliding && input.pointer.is_some_and(|p| self.takes(p)) {
+        if !input.wheeled && !input.dragged && !scene.gliding && input.pointer.is_some_and(|p| self.takes(p)) {
             self.over = input.now;
             let chosen = self.show((ctx, card), scene);
             if chosen.is_some() {
@@ -279,7 +300,7 @@ impl HoverPopup {
             self.close();
             self.away = input.now;
             if input.pointer.is_some() {
-                repaint_after(ctx, secs(motion.card_rest));
+                repaint_after(ctx, still(motion));
             }
             return None;
         }
@@ -290,7 +311,7 @@ impl HoverPopup {
         if !self.open {
             // opens over a card read, once the pointer has rested
             under.subject()?;
-            let wait = secs(motion.card_rest) - self.rested(&input);
+            let wait = self.wait(&input, scene);
             if wait.get() > 0.0 {
                 repaint_after(ctx, wait);
                 return None;
@@ -339,6 +360,16 @@ impl HoverPopup {
         self.open && !self.entries().is_empty() && self.rect.is_some_and(|r| r.contains(p))
     }
 
+    /// How long until the card may open: the pointer rests for the card's rest time, longer where the content moves or the
+    /// card was just put away. Zero or less once it may.
+    fn wait(&self, input: &Input, scene: Scene<'_>) -> FloatSecs {
+        let motion = &scene.theme.motion;
+        let rested = secs(motion.card_rest) - input.rested;
+        let since = if scene.moving { self.rested(input) } else { input.now - self.away };
+        let still = still(motion) - since;
+        if rested.get() > still.get() { rested } else { still }
+    }
+
     /// How long the pointer has rested since it moved and since the card was put away.
     fn rested(&self, input: &Input) -> FloatSecs {
         let away = input.now - self.away;
@@ -366,7 +397,7 @@ impl HoverPopup {
                 return (left.get() > 0.0).then_some(left);
             }
             // marks slide past a pointer that moves too: none of them is what it went to
-            let left = secs(scene.theme.motion.card_rest) - self.rested(input);
+            let left = still(&scene.theme.motion) - self.rested(input);
             let on_lane = self.lane.is_some_and(|(r, _)| r.contains(pointer));
             let slides = scene.moving && on_lane && subject != self.subject && matches!(self.subject, Some(Subject::Items(_)));
             return (slides && left.get() > 0.0 && self.item_in(scene.stand.visible?)).then_some(left);
@@ -545,6 +576,11 @@ impl HoverPopup {
 /// `d` in seconds.
 pub(super) fn secs(d: core::time::Duration) -> FloatSecs {
     FloatSecs::of(d.as_secs_f64())
+}
+
+/// How long the pointer rests before a card opens over content that moves, or anew once it was put away.
+fn still(motion: &Motion) -> FloatSecs {
+    secs(motion.card_rest.max(motion.still))
 }
 
 /// `r` as the view model's area.

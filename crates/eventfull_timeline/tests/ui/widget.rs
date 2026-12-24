@@ -110,6 +110,8 @@ pub(crate) struct State {
     pub(crate) run: Option<TickSpan>,
     /// How things move, when not as the theme says.
     pub(crate) motion: Option<Motion>,
+    /// The torch's width where it is not the theme's.
+    pub(crate) torch_px: Option<f32>,
     /// The frame's markers.
     pub(crate) markers: Vec<Marker<'static>>,
 }
@@ -148,6 +150,7 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         host_strip: Rect::NOTHING,
         run: TickSpan::new(Tick(0), Tick(RUN_NS)),
         motion: None,
+        torch_px: None,
         markers: Vec::new(),
     }
 }
@@ -193,7 +196,8 @@ pub(crate) fn harness_themed(
             if let Some(t) = egui_theme {
                 ui.ctx().set_theme(t);
             }
-            let theme = Theme { motion: s.motion.unwrap_or(theme.motion), ..theme };
+            let mut theme = Theme { motion: s.motion.unwrap_or(theme.motion), ..theme };
+            theme.sizes.torch_px = s.torch_px.unwrap_or(theme.sizes.torch_px);
             let timeline = s
                 .timeline
                 .get_or_insert_with(|| Timeline::with_options(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view, options));

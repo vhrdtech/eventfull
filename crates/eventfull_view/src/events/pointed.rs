@@ -15,8 +15,8 @@ pub const HOVER_REACH_PX: f64 = 3.0;
 /// The pick length a new layout has: an item alone drawn at least this long is picked alone, in points.
 pub const PICK_MIN_PX_DEFAULT: u8 = 6;
 
-/// How much of a wide group the pointer lights and its card tells, in points along (TL-55).
-pub const TORCH_PX: f64 = 24.0;
+/// The least and the most a host's setting offers for the torch's width, in points along (TL-55).
+pub const TORCH_RANGE_PX: (u8, u8) = (8, 200);
 
 /// The items the pointer points at in an event lane, and how they light: what the lane draws in focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,16 +62,18 @@ impl EventLane {
         Some(Focus { alone, ..Focus::beam(&m.ordinals) })
     }
 
-    /// The torch over the group the pointer at `at` points at: [TORCH_PX] around the pointer, held to the group's ends,
+    /// The torch over the group the pointer at `at` points at: `width_px` around the pointer, held to the group's ends,
     /// from and to along. None on a group no wider than that and on an item alone.
-    pub fn torch(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+    pub fn torch(&self, at: (f64, f64), width_px: f64) -> Option<(f64, f64)> {
         let m = self.mark_at(at)?;
         let group = m.ordinals.end.saturating_sub(m.ordinals.start) > 1;
-        if !group || m.along1 - m.along0 <= TORCH_PX {
+        // written so that a width that is no number gives none
+        let wider = m.along1 - m.along0 > width_px;
+        if !(group && wider) {
             return None;
         }
-        let from = (at.0 - TORCH_PX / 2.0).clamp(m.along0, m.along1 - TORCH_PX);
-        Some((from, from + TORCH_PX))
+        let from = (at.0 - width_px / 2.0).clamp(m.along0, m.along1 - width_px);
+        Some((from, from + width_px))
     }
 
     /// The mark [Self::pointed] points at.
@@ -198,7 +200,7 @@ mod tests {
             mark((400.0, 600.0), 600..601, 0),
         ];
         let lane = EventLane { marks, ..EventLane::default() };
-        let torch = |along| lane.torch((along, 10.0));
+        let torch = |along| lane.torch((along, 10.0), 24.0);
         assert_eq!(torch(100.0), Some((88.0, 112.0)));
         assert_eq!(torch(100.5), Some((88.5, 112.5)), "it follows the pointer by any share of a point");
         for along in [8.0, 10.0, 15.0] {
@@ -208,5 +210,7 @@ mod tests {
         assert_eq!(torch(310.0), None, "a group no wider than the torch");
         assert_eq!(torch(500.0), None, "an item alone");
         assert_eq!(torch(250.0), None, "nothing there");
+        assert_eq!(lane.torch((100.0, 10.0), 80.0), Some((60.0, 140.0)), "as wide as asked");
+        assert_eq!(lane.torch((100.0, 10.0), f64::NAN), None, "no width");
     }
 }

@@ -1,13 +1,16 @@
-//! The dimming around the pointed marks, kept calm (TL-206): a lane dims only once things rest, and stays dimmed while
-//! the pointer goes from mark to mark.
+//! The dimming around the pointed marks, kept calm (TL-206): a lane dims at once while its content stands, never while
+//! that moves, and stays dimmed while the pointer goes from mark to mark.
 //!
 //! - It dims once the same items stayed under the pointer, and the lane's content stood on screen, for
-//!   [Motion::dim_settle](crate::theme::Motion::dim_settle).
+//!   [Motion::dim_settle](crate::theme::Motion::dim_settle), none by default.
 //! - Dimmed, it moves the light at once to each mark the pointer reaches. Off the marks it keeps the last one lit for
-//!   [Motion::dim_hold](crate::theme::Motion::dim_hold).
-//! - Content that moves takes the dimming off and keeps it off: a live edge that steps now and then counts as moving
-//!   until it stood for [Motion::dim_live](crate::theme::Motion::dim_live).
-//! - Every change eases over [Motion::dim_ease](crate::theme::Motion::dim_ease).
+//!   [Motion::dim_hold](crate::theme::Motion::dim_hold), or until another lane dims.
+//! - Content that moves takes the dimming off and keeps it off until it stood for
+//!   [Motion::still](crate::theme::Motion::still), or for [Motion::dim_live](crate::theme::Motion::dim_live) after a step
+//!   of a live edge.
+//! - A held button or a dragged file counts as content that moves: nothing dims, till [Motion::still](crate::theme::Motion::still)
+//!   after the release or the drop.
+//! - Every change eases over [Motion::dim_ease](crate::theme::Motion::dim_ease), at once by default.
 //!
 //! No clock of its own: a frame passes the time since any fixed start, and gets how long until the next change.
 
@@ -27,6 +30,8 @@ pub(super) enum Moved {
     Not,
     /// A person or the host moved the window: a pan, a zoom, a glide.
     Window,
+    /// It may have stood, but a button is held or a file dragged over it.
+    InHand,
     /// Follow moved it to a live edge or a playhead, which moves it again soon.
     Live,
 }
@@ -38,6 +43,8 @@ pub(super) struct Pace {
     pub(super) now: Duration,
     /// How the content moved.
     pub(super) moved: Moved,
+    /// Whether lanes dim at all; off, only the movement is followed.
+    pub(super) dims: bool,
 }
 
 /// The marks under the pointer in lane `lane`.
@@ -144,6 +151,10 @@ impl<K: Copy + PartialEq> Calm<K> {
             Some((subject, since, _)) if subject == p.subject() => (subject, since, p.body),
             _ => (p.subject(), now, p.body),
         });
+        if !pace.dims {
+            self.lanes.clear();
+            return None;
+        }
         // when the pick may dim its lane
         let due = self.rest.map(|(_, since, _)| (since + motion.dim_settle).max(self.moving_until));
         let ready = pick.filter(|_| due.is_some_and(|d| d <= now));
@@ -157,7 +168,7 @@ impl<K: Copy + PartialEq> Calm<K> {
                 d.turn(true, now);
             } else if d.on {
                 let left = *d.left.get_or_insert(now);
-                if now.saturating_sub(left) >= motion.dim_hold {
+                if ready.is_some() || now.saturating_sub(left) >= motion.dim_hold {
                     d.turn(false, now);
                 }
             }
@@ -198,8 +209,8 @@ impl<K: Copy + PartialEq> Calm<K> {
         };
         let quiet = match pace.moved {
             Moved::Live => Some(motion.dim_live),
-            Moved::Window => Some(motion.dim_settle),
-            Moved::Not => shifted.then_some(motion.dim_settle),
+            Moved::Window | Moved::InHand => Some(motion.still),
+            Moved::Not => shifted.then_some(motion.still),
         };
         if let Some(quiet) = quiet {
             self.moving_until = self.moving_until.max(pace.now + quiet);
@@ -225,7 +236,13 @@ mod tests {
 
     /// A 60 Hz frame.
     const FRAME: Duration = Duration::from_micros(16_667);
-    const MOTION: Motion = Motion::DEFAULT;
+    /// The rule with every wait and the easing in it.
+    const MOTION: Motion = Motion {
+        dim_settle: Duration::from_millis(200),
+        dim_hold: Duration::from_millis(400),
+        dim_ease: Duration::from_millis(150),
+        ..Motion::DEFAULT
+    };
 
     /// A calm driven frame by frame, with every strength its lane 0 was drawn at.
     struct Run {
@@ -249,7 +266,7 @@ mod tests {
 
         fn frame(&mut self, moved: Moved, pick: Option<Pick<u8>>) {
             self.now += FRAME;
-            self.wake = self.calm.frame(Pace { now: self.now, moved }, pick, &self.motion);
+            self.wake = self.calm.frame(Pace { now: self.now, moved, dims: true }, pick, &self.motion);
             self.strengths.push(self.strength(0));
         }
 
@@ -365,7 +382,7 @@ mod tests {
         assert_eq!(r.wake, Some(Duration::ZERO), "a frame at once while it eases");
         r.rest(MOTION.dim_ease, on(0, 1));
         assert_eq!(r.strength(0), 0.0, "off after the pan");
-        r.rest(MOTION.dim_settle + MOTION.dim_ease, on(0, 1));
+        r.rest(MOTION.still + MOTION.dim_ease, on(0, 1));
         assert_eq!(r.strength(0), 1.0, "back once it stood");
         let scrolled = on(0, 1).map(|p| Pick { body: p.body.translate(egui::vec2(0.0, 5.0)), ..p });
         r.frame(Moved::Not, scrolled);
@@ -379,8 +396,53 @@ mod tests {
         r.rest(MOTION.dim_settle + MOTION.dim_ease, on(0, 1));
         r.frame(Moved::Not, on(1, 7));
         assert_eq!((r.strength(0), r.strength(1)), (1.0, 0.0), "the lane left is held");
-        r.rest(MOTION.dim_hold + MOTION.dim_ease, on(1, 7));
+        r.rest(MOTION.dim_settle + MOTION.dim_ease, on(1, 7));
         assert_eq!((r.strength(0), r.strength(1)), (0.0, 1.0), "the next lane is dimmed");
+    }
+
+    /// By default the light is there in the pointer's first frame, goes along and over a gap at once, and from lane to
+    /// lane; it is gone 0.1 s after the last mark.
+    #[test]
+    fn by_default_it_lights_in_the_first_frame() {
+        let mut r = Run::new(Motion::DEFAULT);
+        r.frame(Moved::Not, on(0, 3));
+        assert_eq!((r.strength(0), r.lit(), r.wake), (1.0, Some(3), None), "in full in the first frame");
+        for item in 4..20 {
+            r.frame(Moved::Not, None);
+            r.frame(Moved::Not, on(0, item));
+            assert_eq!(r.lit(), Some(item), "at once");
+        }
+        assert!(r.strengths.iter().all(|s| *s == 1.0), "no gap flashes: {:?}", r.strengths);
+        r.frame(Moved::Not, on(1, 7));
+        assert_eq!((r.strength(0), r.strength(1)), (0.0, 1.0), "only the lane under the pointer");
+        r.rest(Duration::from_millis(100), None);
+        assert_eq!((r.strength(1), r.wake), (0.0, None), "gone, nothing due");
+    }
+
+    /// Without a wait the guard for moving content still holds: neither marks sliding by nor each step of a wheel blink.
+    #[test]
+    fn by_default_moving_content_never_blinks() {
+        let mut r = Run::new(Motion::DEFAULT);
+        for k in 0..180 {
+            // a wheel's steps, 6 frames apart, then a live edge stepping once a second
+            let moved = match k {
+                0..60 if k % 6 == 0 => Moved::Window,
+                60.. if k % 60 == 0 => Moved::Live,
+                _ => Moved::Not,
+            };
+            r.frame(moved, if k % 5 < 3 { on(0, k / 5) } else { None });
+        }
+        assert!(r.strengths.iter().all(|s| *s == 0.0), "{:?}", r.strengths);
+    }
+
+    #[test]
+    fn switched_off_it_dims_nothing_and_still_tells_movement() {
+        let mut r = Run::new(Motion::DEFAULT);
+        r.frame(Moved::Not, on(0, 1));
+        r.now += FRAME;
+        let off = Pace { now: r.now, moved: Moved::Live, dims: false };
+        assert_eq!(r.calm.frame(off, on(0, 1), &r.motion), None, "nothing due");
+        assert_eq!((r.strength(0), r.calm.moving()), (0.0, true));
     }
 
     #[test]

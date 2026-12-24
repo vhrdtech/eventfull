@@ -293,6 +293,8 @@ pub struct Timeline {
     /// How long an item alone must be drawn for the pointer to pick it alone, in points, as the layout said this frame
     /// (TL-206).
     pick_min_px: f64,
+    /// How wide the torch on a wide group is, as the theme says (TL-55).
+    torch_px: f64,
     /// Where the hover line was drawn last frame, in points along time from the lanes' start (TL-188).
     hover_line: Option<f32>,
     /// The layers each overlay lane draws, by its host, as last built.
@@ -353,6 +355,8 @@ pub struct Timeline {
     standing: Standing,
     /// The levels a heat-map lane shows where its own settings set none (TL-294).
     levels_default: LevelsShown,
+    /// Whether a lane dims around the items under the pointer (TL-206).
+    spotlight: bool,
     /// The transport's part of the readout bar (TL-237).
     transport: transport::TransportPart,
     /// The store the layout reads, which edits are made in.
@@ -438,6 +442,7 @@ impl Timeline {
             things: thing::ThingPopup::default(),
             pinned: pinned::Pinned::default(),
             pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
+            torch_px: f64::from(crate::theme::Sizes::DEFAULT.torch_px),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
             heat_maps: BTreeMap::new(),
@@ -477,6 +482,7 @@ impl Timeline {
                 peers: false,
             },
             levels_default: LevelsShown::default(),
+            spotlight: true,
             transport: transport::TransportPart::default(),
             store,
             editing: None,
@@ -645,6 +651,12 @@ impl Timeline {
     /// all of them by default. A lane's menu names it and sets its own.
     pub fn set_levels_default(&mut self, levels: LevelsShown) {
         self.levels_default = levels;
+    }
+
+    /// Whether a lane dims around the items under the pointer, and a wide group around the torch (TL-206, TL-55), from
+    /// the next frame on. On by default; off, the lanes draw every item alike and the card tells the same.
+    pub fn set_spotlight(&mut self, on: bool) {
+        self.spotlight = on;
     }
 
     /// Where the host's widgets on `track`'s head went last frame (TL-215); None where it added none or the head was
@@ -1105,6 +1117,7 @@ impl Timeline {
         self.step_lanes(ui.ctx(), dt);
         self.apply_peek();
         self.pick_min_px = layout.pick_min_px();
+        self.torch_px = f64::from(theme.sizes.torch_px);
         let o = layout.arrangement.orientation;
         self.measure_views(layout, (theme, o));
         let mut sizes = window::sizes(theme, o);
@@ -2045,7 +2058,7 @@ impl Timeline {
         let at = (along, f64::from(across - at));
         let f = lane.pointed(at, self.pick_min_px)?;
         Some(HoverAsk {
-            torch: lane.torch(at),
+            torch: lane.torch(at, self.torch_px),
             ..HoverAsk::new(track, (f.ordinals(), f.alone), along)
         })
     }
@@ -2065,13 +2078,14 @@ impl Timeline {
     /// This frame's time and how it moved the lanes' content on screen; `swept` while a sweep draws it standing.
     fn pace(&self, ctx: &egui::Context, view: &ViewState, swept: bool) -> calm::Pace {
         let moved = match (self.motion.stepped(swept), view.transport().moves()) {
-            (false, _) => calm::Moved::Not,
             (true, true) => calm::Moved::Live,
+            _ if hover::in_hand(ctx) => calm::Moved::InHand,
+            (false, _) => calm::Moved::Not,
             (true, false) => calm::Moved::Window,
         };
         // a time egui cannot tell (not finite, below zero) stands
         let now = Duration::try_from_secs_f64(ctx.input(|i| i.time)).unwrap_or(Duration::ZERO);
-        calm::Pace { now, moved }
+        calm::Pace { now, moved, dims: self.spotlight }
     }
 
     /// Calms the dimming around the marks under the pointer (TL-206), and asks for the frame of its next change.

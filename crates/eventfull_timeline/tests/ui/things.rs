@@ -121,9 +121,9 @@ fn the_cursors_flag_is_the_playhead_while_it_plays() {
     assert!(!says(&texts, "Cursor"), "one card: {texts:?}");
 }
 
-/// Over a playhead that moves each frame the card's time changes four times a second at most.
+/// Over a playhead that moves each frame the card's time changes five times a second at most.
 #[test]
-fn the_playheads_time_changes_four_times_a_second() {
+fn the_playheads_time_changes_five_times_a_second() {
     let mut h = harness(3);
     settle(&mut h, 8);
     at_once(&mut h);
@@ -144,7 +144,7 @@ fn the_playheads_time_changes_four_times_a_second() {
             shown = now;
         }
     }
-    assert!((3..=4).contains(&changes.len()), "at frames {changes:?}");
+    assert!((4..=5).contains(&changes.len()), "at frames {changes:?}");
 }
 
 /// The card of the scale left of `track`'s lane, half way across it.

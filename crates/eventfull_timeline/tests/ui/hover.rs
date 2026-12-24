@@ -2,6 +2,7 @@
 //! content changed in place, gone after the theme's grace time over nothing or at once off the timeline.
 
 use core::ops::Range;
+use core::time::Duration;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::{Pos2, Rect, Vec2, pos2};
@@ -12,12 +13,11 @@ use eventfull_samples::store::{LIVE_FRAME, LiveSample, SampleStore};
 use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
-use eventfull_timeline::theme::Motion;
+use eventfull_timeline::theme::{Motion, Sizes};
 use eventfull_timeline::widget::{AroundLayout, PairOver, Timeline, TimelineOptions};
 use eventfull_view::card::{Answered, Judged, Mark, PairCard, Tone};
 use eventfull_view::card_place::{CARD_COLUMN_GAP_PX, CARD_GAP_PX};
 use eventfull_view::colour::LaneColour;
-use eventfull_view::events::TORCH_PX;
 use eventfull_view::group_digits;
 use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
@@ -222,7 +222,7 @@ fn assert_put_away(what: &str, away: impl FnOnce(&mut Harness<'_, State>)) {
     h.step();
     assert!(popup(&h).is_none(), "{what}: down in its frame");
     let waited = back_after(&mut h);
-    let rest = Motion::DEFAULT.card_rest.as_secs_f64();
+    let rest = Motion::DEFAULT.still.as_secs_f64();
     assert!(waited >= rest - 2.0 * STEP_S, "{what}: back after {waited} s, before a new rest of {rest} s");
 }
 
@@ -285,19 +285,24 @@ fn a_press_puts_the_card_away() {
     }
     h.event(button(false));
     let waited = back_after(&mut h);
-    let rest = Motion::DEFAULT.card_rest.as_secs_f64();
+    let rest = Motion::DEFAULT.still.as_secs_f64();
     assert!(waited >= rest - 2.0 * STEP_S, "back {waited} s after the button went up");
 }
 
-/// On a lane the card shows after its own rest time, sooner than a button's tooltip (TL-55).
+/// On a lane the card shows as the pointer reaches it, unlike a button's tooltip; a host may set a rest (TL-55).
 #[test]
-fn the_card_shows_after_its_rest_on_a_lane() {
-    let (mut h, phase, _) = neighbours();
-    let at = in_lane(&h, phase, 0.4);
-    h.hover_at(at);
-    let waited = back_after(&mut h);
-    let rest = Motion::DEFAULT.card_rest.as_secs_f64();
-    assert!((waited - rest).abs() <= 3.0 * STEP_S, "shown after {waited} s, its rest is {rest} s");
+fn the_card_shows_at_once_on_a_lane_or_after_the_rest_set() {
+    for rest in [0.0, 0.2] {
+        let (mut h, phase, _) = neighbours();
+        h.state_mut().motion = Some(Motion { card_rest: Duration::from_secs_f64(rest), ..Motion::DEFAULT });
+        // past the time the lanes' first layout counts as movement
+        h.run_steps(20);
+        let at = in_lane(&h, phase, 0.4);
+        h.hover_at(at);
+        let waited = back_after(&mut h);
+        // the first frame lays the values out, the next shows them
+        assert!((waited - rest).abs() <= 2.0 * STEP_S, "shown after {waited} s, its rest is {rest} s");
+    }
 }
 
 /// Inside one item the card stays still; over a series it follows the pointer's column (TL-55).
@@ -573,7 +578,7 @@ fn a_group_s_card_counts_by_kind() {
     let at = at_along(&h, frames, f64::midpoint(a, b));
     size_at(&mut h, at);
     let has = |text: &str| h.query_all_by_label_contains(text).next().is_some();
-    let whole = if b - a > TORCH_PX {
+    let whole = if b - a > f64::from(Sizes::DEFAULT.torch_px) {
         format!("of {} in ", group_digits(n))
     } else {
         group_digits(n)
@@ -583,10 +588,10 @@ fn a_group_s_card_counts_by_kind() {
     assert!(!has("more after") && !has("more before"), "nothing listed in part");
 }
 
-/// While the group under a resting pointer grows, its card changes at most four times a second, never shrinks, and says
+/// While the group under a resting pointer grows, its card changes at most five times a second, never shrinks, and says
 /// the count drawn last once the group stands (TL-55, TL-219).
 #[test]
-fn the_card_follows_a_group_that_grows_four_times_a_second() {
+fn the_card_follows_a_group_that_grows_five_times_a_second() {
     let (mut h, mut live) = live_frames();
     let ((a, _), _) = marks(&h, live.track).pop().expect("a mark");
     let at = at_along(&h, live.track, a + 4.0);
@@ -612,7 +617,7 @@ fn the_card_follows_a_group_that_grows_four_times_a_second() {
         }
     }
     assert!(drawn.last() > drawn.first(), "the group grew: {drawn:?}");
-    assert!((3..=4).contains(&changes.len()), "four changes in a second at most: at frames {changes:?}");
+    assert!((3..=5).contains(&changes.len()), "five changes in a second at most: at frames {changes:?}");
     let apart = f64::from(changes.windows(2).map(|w| w[1] - w[0]).min().expect("two changes")) * STEP_S;
     let update = Motion::DEFAULT.card_update.as_secs_f64();
     assert!(apart >= update - STEP_S, "{apart} s between two changes at frames {changes:?}");

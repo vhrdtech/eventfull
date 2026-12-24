@@ -10,12 +10,13 @@ use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_timeline::theme::Motion;
 use eventfull_timeline::widget::Timeline;
-use eventfull_view::events::TORCH_PX;
 
 use crate::hover::{at_along, marks, open_at, popup, size_at};
 use crate::pinned::pinned;
 use crate::widget::{State, harness_of, last_spotlight, settle, state_of, until};
 
+/// The theme's width of the torch, in points.
+const TORCH_PX: f64 = 24.0;
 /// Ticks of a millisecond.
 const MS: i64 = 1_000_000;
 /// The window's length, ms.
@@ -120,6 +121,26 @@ fn the_card_s_numbers_can_be_read_under_a_moving_pointer() {
     assert!((2.0..=most).contains(&changed), "{changes} changes in a second");
     let now = popup(&h).expect("up").size();
     assert!((now - size).length() < 12.0, "from {size:?} to {now:?}");
+}
+
+/// The torch is as wide as the theme says, from the next frame on, and the card tells what is in it.
+#[test]
+fn the_torch_is_as_wide_as_the_theme_says() {
+    let (mut h, track) = steady();
+    let ((a, b), _) = widest(&h, track);
+    let at = at_along(&h, track, f64::midpoint(a, b));
+    size_at(&mut h, at);
+    h.run_steps(30);
+    let narrow = told(&card(&h));
+    for width in [8.0_f32, 100.0] {
+        h.state_mut().torch_px = Some(width);
+        h.step();
+        let (from, to) = last_spotlight(h.state(), track).and_then(|s| s.torch).expect("the torch");
+        assert!((to - from - f64::from(width)).abs() < 1e-6, "{width}: {from} to {to}");
+    }
+    h.run_steps(30);
+    let wide = told(&card(&h));
+    assert!(wide > narrow * 3, "{wide} items in 100 points, {narrow} in 24");
 }
 
 /// P pins what the card on screen says, though the pointer moved on since.
