@@ -69,6 +69,15 @@ pub enum CutError {
         /// Its number.
         item: ItemNum,
     },
+    /// A chunk that has to be cut is larger unpacked than any side takes at once.
+    ChunkTooLarge {
+        /// Its track.
+        track: TrackNum,
+        /// Its first item.
+        item: ItemNum,
+        /// Its columns unpacked, in bytes.
+        unpacked: usize,
+    },
     /// The numbers of the items go past the last one.
     ItemsOverflow(TrackNum),
     /// The times or relations are not in order.
@@ -91,6 +100,10 @@ impl fmt::Display for CutError {
             Self::Kind(track) => write!(f, "track {}: items of another kind", track.get()),
             Self::Uneven(track) => write!(f, "track {}: the columns do not hold the same number of items", track.get()),
             Self::TooLarge { track, item } => write!(f, "track {} item {}: larger than a block may be", track.get(), item.get()),
+            Self::ChunkTooLarge { track, item, unpacked } => {
+                let (track, item) = (track.get(), item.get());
+                write!(f, "track {track} item {item}: its chunk of {unpacked} bytes unpacked is too large to cut")
+            }
             Self::ItemsOverflow(track) => write!(f, "track {}: item numbers past the last one", track.get()),
             Self::Times(_) => f.write_str("the times do not encode"),
             Self::Payloads(_) => f.write_str("the payloads do not encode"),
@@ -105,7 +118,12 @@ impl fmt::Display for CutError {
 impl Error for CutError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Kind(_) | Self::Uneven(_) | Self::TooLarge { .. } | Self::ItemsOverflow(_) | Self::Grid(_) => None,
+            Self::Kind(_)
+            | Self::Uneven(_)
+            | Self::TooLarge { .. }
+            | Self::ChunkTooLarge { .. }
+            | Self::ItemsOverflow(_)
+            | Self::Grid(_) => None,
             Self::Times(e) => Some(e),
             Self::Payloads(e) => Some(e),
             Self::Samples(e) => Some(e),
@@ -237,6 +255,9 @@ impl Cutter {
                 bytes: Arc::from(bytes),
             };
             return Ok(vec![block]);
+        }
+        if unpacked > CutLimits::of(&Limits::DEFAULT).unpacked_max {
+            return Err(CutError::ChunkTooLarge { track: form.number, item: head.first_item, unpacked });
         }
         // below the count of the chunk, 32 bits
         let skip = usize::try_from(from.get() - head.first_item.get()).unwrap_or(usize::MAX);
