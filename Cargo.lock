@@ -2321,6 +2321,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml_edit",
+ "wgpu",
  "wire_weaver",
  "wire_weaver_client",
  "wire_weaver_server",

@@ -650,6 +650,51 @@ mod linux {
         }
     }
 
+    /// Work on a real GPU, with the programs that are built for it only on request.
+    #[cfg(feature = "gpu-work")]
+    mod gpu_work {
+        use super::*;
+
+        const GPU: &str = env!("CARGO_BIN_EXE_module_gpu");
+        /// Room for the numbers, the driver and the shaders it compiles, twice what the buffers take.
+        const GPU_MEMORY: Bytes<u64> = Bytes::new(1 << 30);
+
+        /// The program with room to work, where this PC has a GPU that the person may use.
+        async fn place() -> Option<Place> {
+            let mut place = Place::of(GPU);
+            place.confinement.memory = Some(GPU_MEMORY);
+            let found = free(&place, "adapter").await;
+            if last(&found) == "no adapter" {
+                println!("skipped: no real GPU that this person may use");
+                return None;
+            }
+            assert_eq!(last(&found), "yes", "{found}");
+            Some(place)
+        }
+
+        fn last(said: &str) -> &str {
+            said.lines().last().unwrap_or_default()
+        }
+
+        #[tokio::test]
+        async fn a_module_with_the_grant_computes_on_the_gpu() {
+            let Some(mut place) = place().await else { return };
+            place.confinement.gpu = true;
+            let ended = output(place.command(), "work").await;
+            let said = String::from_utf8_lossy(&ended.stdout);
+            println!("{said}");
+            assert_eq!(last(&said), "yes", "{said}, {}", ended.status);
+        }
+
+        #[tokio::test]
+        async fn a_module_without_the_grant_finds_no_gpu() {
+            let Some(place) = place().await else { return };
+            if place.closes(OpenPart::Gpu) {
+                assert_eq!(confined(&place, "adapter").await, "no adapter");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn the_gpu_lifts_the_limit_on_addresses_and_keeps_that_on_memory() {
         let mut place = Place::new();
