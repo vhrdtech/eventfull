@@ -217,9 +217,9 @@ impl Carrier for MemoryEnd {
         let side = self.side;
         let mut s = self.alive()?;
         let now = s.now;
+        wait(&mut s, side, cx);
         let way = s.ways.get_mut(1 - side).expect("side 0 or 1");
         let Some((_, bytes, whole)) = way.on_the_way.pop_front_if(|p| p.0 <= now) else {
-            wait(&mut s, side, cx);
             return Poll::Pending;
         };
         if whole {
