@@ -53,7 +53,7 @@ pub use format::{FormatInfo, Formats, Preview, ShapeKind, Takes};
 pub use format::{FormatInfoOwned, FormatsOwned};
 pub use limits::{
     BLOCK_BYTES_MAX, COLUMNS_MAX, EXTENSIONS_MAX, FACTS_MAX, FILES_MAX, FORMAT_ABOUT_MAX, FORMATS_MAX, LOSSES_MAX, MEDIA_TYPE_MAX,
-    MESSAGE_MAX, NAME_PART_MAX, SENTENCE_MAX, STEP_BYTES_MAX, TRACKS_MAX,
+    NAME_PART_MAX, SENTENCE_MAX, STEP_BYTES_MAX, TRACKS_MAX,
 };
 #[cfg(feature = "local")]
 pub use local::{ExportModule, ExportModuleDyn};

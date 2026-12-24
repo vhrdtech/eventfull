@@ -2,8 +2,8 @@ use std::fmt::Debug;
 
 use eventfull_export_api::{
     BLOCK_BYTES_MAX, BlockOwned, CanFlags, CanFramesOwned, CellState, CellsOwned, ChannelOwned, Clock, ColumnOwned, DataOwned,
-    ExportErrorOwned, FactOwned, FilePlanOwned, Kind, Level, LevelsOwned, LossKind, LossOwned, MESSAGE_MAX, NextOwned, PieceOwned, Place,
-    Ratio, RequestOwned, Role, ScalarOwned, Scale, ShapeOwned, StepOwned, Stored, TrackOwned, ValuesOwned, VerdictOwned,
+    ExportErrorOwned, FactOwned, FilePlanOwned, Kind, Level, LevelsOwned, LossKind, LossOwned, NextOwned, PieceOwned, Place, Ratio,
+    RequestOwned, Role, ScalarOwned, Scale, ShapeOwned, StepOwned, Stored, TrackOwned, ValuesOwned, VerdictOwned,
 };
 use eventfull_module_api::GroupValueOwned;
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -190,6 +190,6 @@ fn the_largest_block_fits_a_message() {
             track: 0,
             data: DataOwned::Table(vec![CellsOwned { states: vec![], values }]),
         };
-        assert!(block.to_ww_bytes_owned().expect("encodes").len() < MESSAGE_MAX);
+        assert!(block.to_ww_bytes_owned().expect("encodes").len() < 2 * BLOCK_BYTES_MAX);
     }
 }

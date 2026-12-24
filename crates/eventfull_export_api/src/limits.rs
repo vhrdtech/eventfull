@@ -26,5 +26,3 @@ pub const SENTENCE_MAX: usize = 1000;
 pub const BLOCK_BYTES_MAX: usize = 1 << 20;
 /// The bytes of all pieces of one step.
 pub const STEP_BYTES_MAX: usize = 1 << 20;
-/// The longest message. A program's link is set to it: the default of 16 KiB would refuse a block at once.
-pub const MESSAGE_MAX: usize = 4 << 20;
