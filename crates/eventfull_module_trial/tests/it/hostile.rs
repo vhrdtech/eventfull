@@ -36,14 +36,14 @@ const POLL: Duration = Duration::from_millis(10);
 pub fn install_hostile(mode: Mode) -> (TempDir, PathBuf) {
     let (folder, program) = install("hostile", HOSTILE);
     mode.append(&program).expect("the mode at the end of the program");
-    write_shape_file(&program, &shape()).expect("the shape file");
+    write_shape_file(&program, &shape(), &CONTRACT).expect("the shape file");
     (folder, program)
 }
 
 /// The hostile module that serves, and misbehaves only when it is called.
 fn install_serving() -> (TempDir, PathBuf) {
     let (folder, program) = install("hostile", HOSTILE);
-    write_shape_file(&program, &shape()).expect("the shape file");
+    write_shape_file(&program, &shape(), &CONTRACT).expect("the shape file");
     (folder, program)
 }
 
@@ -321,7 +321,7 @@ fn is_running(id: u32) -> bool {
 /// The host still starts an honest module, which answers and ends.
 async fn assert_honest_starts(host: &Host) {
     let (folder, program) = install("trial", TRIAL);
-    write_shape_file(&program, &shape()).expect("the shape file");
+    write_shape_file(&program, &shape(), &CONTRACT).expect("the shape file");
     let mut honest = host.start(folder.path()).await.expect("the host still starts an honest module");
     let cx = CallContext::local();
     let ping = Trialled::ping(&honest.client, &cx, 7);
