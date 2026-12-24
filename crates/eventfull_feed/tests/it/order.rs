@@ -430,6 +430,8 @@ struct Feed {
     recording: Rc<RefCell<Recording>>,
     /// Changes still to come
     changes: u32,
+    /// Breaks still to come once the recording has ended, so that ends are lost too
+    late_breaks: u32,
     sender: Sender<LiveSource>,
     near: MemoryEnd,
     send_task: Arc<Woken>,
@@ -438,7 +440,10 @@ struct Feed {
     begin: Begin,
     got: Got,
     breaks: u32,
+    /// The reader has the end
     finished: bool,
+    /// The sender is done
+    sent: bool,
 }
 
 fn inputs() -> Vec<Input> {
@@ -471,6 +476,7 @@ impl Feed {
         assert!(receiver.begin_inputs(&inputs()).is_empty(), "nothing is held at first");
         let feed = Self {
             changes: 60,
+            late_breaks: 3,
             sender,
             near,
             send_task: Arc::default(),
@@ -484,6 +490,7 @@ impl Feed {
             },
             breaks: 0,
             finished: false,
+            sent: false,
             random,
             link,
             recording,
@@ -523,7 +530,9 @@ impl Feed {
             if self.finished {
                 return;
             }
-            if self.changes > 0 && self.random.chance(2) {
+            let late = self.changes == 0;
+            if (!late || self.late_breaks > 0) && self.random.chance(if late { 10 } else { 2 }) {
+                self.late_breaks -= u32::from(late);
                 // half of the time neither side was told before
                 if self.random.chance(50) {
                     self.link.break_now();
@@ -563,7 +572,11 @@ impl Feed {
         match sent {
             Poll::Ready(Err(SendError::Broken(_))) => self.resume(),
             Poll::Ready(Err(e)) => panic!("the sender failed: {e:?}"),
-            Poll::Ready(Ok(())) => assert_eq!(self.sender.wake_at(), None, "all is sent"),
+            Poll::Ready(Ok(())) => {
+                assert!(self.finished, "the sender is done before the other side has the end");
+                assert_eq!(self.sender.wake_at(), None, "nothing is left to do");
+                self.sent = true;
+            }
             Poll::Pending => {
                 let at = self.sender.wake_at();
                 assert!(at.is_none_or(|at| at > self.link.now()), "a time that is past makes the task spin: {at:?}");
@@ -610,8 +623,9 @@ impl Feed {
 
     /// Everything came, and the source knows.
     fn check(&mut self) {
-        // the reader took the last frames after the sender was polled last
+        assert!(self.send_task.is_set(), "the last frame taken wakes the sender");
         self.send();
+        assert!(self.sent, "the sender is done");
         assert_eq!(self.got.defined, TRACKS + 1, "each definition once in an attach");
         for (at, (line, came)) in self.recording.borrow().lines.iter().zip(&self.got.tracks).enumerate() {
             assert_eq!(came.next, line.items, "track {at}: every item");

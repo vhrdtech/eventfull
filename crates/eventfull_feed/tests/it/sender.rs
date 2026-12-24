@@ -512,18 +512,46 @@ fn a_sender_that_waits_hears_of_a_broken_link() {
     assert!(matches!(sent, Poll::Ready(Err(SendError::Stopped))), "a new link needs a new begin: {sent:?}");
 }
 
+/// A program that exits once its sender is done takes with it what is still on the way.
 #[test]
-fn a_finished_sender_still_hears_what_is_taken_and_of_a_break() {
+fn a_sender_is_done_once_the_last_frame_is_taken() {
+    let link = quiet_link(8);
+    let (mut near, mut far) = link.connect();
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut cx = Context::from_waker(&waker);
+    let mut other = Context::from_waker(Waker::noop());
+    let mut s = sender(vec![block(0, 5, 5)], Then::End, Limits::DEFAULT);
+    assert!(s.poll_send(&mut cx, Duration::ZERO, &mut near).is_pending(), "all is sent, nothing is taken");
+    assert_eq!(s.wake_at(), None, "no time is named, though the source names one");
+    assert!(far.poll_receive(&mut other).is_ready(), "the other side takes the block");
+    assert!(s.poll_send(&mut cx, Duration::ZERO, &mut near).is_pending(), "the end is still on its way");
+    assert_eq!(s.source().taken, [(EVENTS, 5)], "the source heard of the block");
+    woken.take();
+    let last = far.poll_receive(&mut other);
+    assert!(matches!(last, Poll::Ready(Ok(FrameOwned::Finish))), "the other side takes the end: {last:?}");
+    assert!(woken.take(), "that wakes the sender");
+    assert!(matches!(s.poll_send(&mut cx, Duration::ZERO, &mut near), Poll::Ready(Ok(()))), "now it is done");
+    link.break_now();
+    let sent = s.poll_send(&mut cx, Duration::ZERO, &mut near);
+    assert!(matches!(sent, Poll::Ready(Ok(()))), "and stays so when the other side goes: {sent:?}");
+}
+
+#[test]
+fn an_end_that_was_not_taken_is_sent_again() {
     let link = quiet_link(8);
     let (mut near, mut far) = link.connect();
     let mut cx = Context::from_waker(Waker::noop());
-    let mut s = sender(vec![block(0, 5, 5)], Then::End, Limits::DEFAULT);
-    assert!(matches!(s.poll_send(&mut cx, Duration::ZERO, &mut near), Poll::Ready(Ok(()))), "all is on its way");
-    assert_eq!(s.wake_at(), None, "no time is named, though the source names one");
-    assert!(far.poll_receive(&mut cx).is_ready(), "the other side takes the block");
-    assert!(matches!(s.poll_send(&mut cx, Duration::ZERO, &mut near), Poll::Ready(Ok(()))), "still finished");
-    assert_eq!(s.source().taken, [(EVENTS, 5)], "the source heard of it");
+    let mut s = sender(vec![], Then::End, Limits::DEFAULT);
+    assert!(s.poll_send(&mut cx, Duration::ZERO, &mut near).is_pending(), "the end is on its way");
     link.break_now();
     let sent = s.poll_send(&mut cx, Duration::ZERO, &mut near);
-    assert!(matches!(sent, Poll::Ready(Err(SendError::Broken(_)))), "the end may not have arrived: {sent:?}");
+    assert!(matches!(sent, Poll::Ready(Err(SendError::Broken(_)))), "it is lost: {sent:?}");
+    assert!(matches!(far.poll_receive(&mut cx), Poll::Ready(Err(_))), "for the other side too");
+    (near, far) = link.connect();
+    s.begin(&begin(Limits::DEFAULT)).expect("begins again");
+    assert!(s.poll_send(&mut cx, Duration::ZERO, &mut near).is_pending(), "it is on its way again");
+    let last = far.poll_receive(&mut cx);
+    assert!(matches!(last, Poll::Ready(Ok(FrameOwned::Finish))), "the end comes: {last:?}");
+    assert!(matches!(s.poll_send(&mut cx, Duration::ZERO, &mut near), Poll::Ready(Ok(()))), "done");
 }

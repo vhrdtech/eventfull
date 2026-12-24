@@ -52,6 +52,8 @@ enum Stage {
     Sending,
     /// [FrameOwned::Finish] was given
     Finished,
+    /// The other side took it: no break matters any more
+    Done,
 }
 
 /// A definition or a block, in part sent.
@@ -162,8 +164,9 @@ impl<S: Source> Sender<S> {
         can_send.then(|| self.source.wake_at()).flatten()
     }
 
-    /// Sends into `carrier` until it takes no more or there is no more to send. Ready once every track has ended and is
-    /// on its way; polled again after that, it still tells the source what was taken, and that the link broke.
+    /// Sends into `carrier` until it takes no more or there is no more to send. Ready once every track has ended and the
+    /// other side took all of it, the last frame included: only then may the carrier go. A link that breaks before that is
+    /// [SendError::Broken], and the next [begin](Self::begin) sends the end again.
     pub fn poll_send(&mut self, cx: &mut Context<'_>, now: Duration, carrier: &mut impl Carrier) -> Poll<Result<(), SendError<S::Error>>> {
         loop {
             let room = carrier.poll_ready(cx);
@@ -174,6 +177,9 @@ impl<S: Source> Sender<S> {
             };
             // once the carrier knows the task: what is taken from here on wakes it
             self.taken(carrier.taken());
+            if self.stage == Stage::Done {
+                return Poll::Ready(Ok(()));
+            }
             match room {
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(self.broke(e))),
                 _ if self.stage == Stage::Stopped => return Poll::Ready(Err(SendError::Stopped)),
@@ -181,7 +187,8 @@ impl<S: Source> Sender<S> {
                 Poll::Ready(Ok(())) => {}
             }
             let Some(frame) = ready!(self.poll_frame(cx, now))? else {
-                return Poll::Ready(Ok(()));
+                // the carrier wakes the task when the last frame is taken
+                return Poll::Pending;
             };
             if let Err(e) = carrier.send(frame) {
                 return Poll::Ready(Err(self.broke(e)));
@@ -193,7 +200,7 @@ impl<S: Source> Sender<S> {
     pub fn poll_frame(&mut self, cx: &mut Context<'_>, now: Duration) -> Poll<Result<Option<FrameOwned>, SendError<S::Error>>> {
         match self.stage {
             Stage::Stopped => return Poll::Ready(Err(SendError::Stopped)),
-            Stage::Finished => return Poll::Ready(Ok(None)),
+            Stage::Finished | Stage::Done => return Poll::Ready(Ok(None)),
             Stage::Sending => {}
         }
         if let Some(cutting) = self.cutting.take() {
@@ -226,6 +233,9 @@ impl<S: Source> Sender<S> {
     pub fn taken(&mut self, frames: u64) {
         while let Some(reached) = self.on_the_way.pop_front_if(|r| r.frames <= frames) {
             self.source.taken(reached.track, reached.next_item);
+        }
+        if self.stage == Stage::Finished && frames >= self.sent {
+            self.stage = Stage::Done;
         }
     }
 
