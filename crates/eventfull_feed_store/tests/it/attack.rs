@@ -156,3 +156,45 @@ fn a_module_cannot_move_recordings_against_each_other() {
     module_says(news, &mut sink);
     assert_eq!(on_device_2(&store), 6000, "the output of a module says nothing about the recorder's clocks");
 }
+
+/// The run a receiver is told that a track of `run` comes from.
+fn told_source(store: &Arc<Store>, track: eventfull_feed_store::StoreTrack) -> RunId {
+    let mut source = StoreSource::new(Arc::clone(store), vec![track], Pressure::Everything);
+    let run = source.inputs().expect("the inputs")[0].run;
+    RunId { record: run.record, nonce: run.nonce }
+}
+
+#[test]
+#[ignore = "FEED-7: a module says of which run its items are"]
+fn a_module_cannot_pass_its_items_off_as_those_of_a_recording() {
+    let store = memory();
+    let def = instants(1, "events");
+    let mut recording = recorder(&store, "recorder");
+    let recorded = recording.id();
+    let mut events = add(&mut recording, &def);
+    (0..4).for_each(|i| events.push(Tick(i * 10), Tick(i * 10), 0, &[1]).expect("an event"));
+    drop(events);
+    recording.close(CloseAs::Closed).expect("closes");
+
+    let mut sink = StoreSink::new(begin(&store, "module"));
+    let run = sink.writer().id();
+    let track = sent(sink.writer(), 1, &def);
+    let forged = TrackDefOwned { owner: recorded.to_tape().0, ..def };
+    let left_out = Gap {
+        track: TrackNum::new(1),
+        first_item: ItemNum::ZERO,
+        items: 1,
+        cause: GapCause::Damaged,
+    };
+    let news = vec![
+        define_clock(1, &clock(1, "host")),
+        define_track(&forged),
+        News::Gap(left_out),
+        items(1, 1, &[10, 20, 30], 99),
+        end(1, 4),
+    ];
+    module_says(news, &mut sink);
+    sink.close(FeedEnd::Finished).expect("closes");
+    assert_ne!(told_source(&store, track), recorded, "the module was never given a track of the recording");
+    assert_eq!(told_source(&store, track), run, "its items are its own");
+}
