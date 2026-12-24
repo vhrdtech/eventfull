@@ -2547,7 +2547,12 @@ impl Subscription {
         let mut i = 0;
         while let Some((run, entry)) = entries.get(i).cloned() {
             i += 1;
-            let writer = !matches!(entry, Entry::Closed);
+            let writer = match &entry {
+                Entry::Closed => false,
+                // dropped without a close: the run is here still, and nobody writes it
+                Entry::Live(l) => !l.is_left(),
+                _ => true,
+            };
             if self.runs.insert(run, writer) != Some(writer) {
                 out.push(Change::Run { run, writer });
             }

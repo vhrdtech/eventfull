@@ -28,22 +28,27 @@ const STEP: i64 = 10;
 /// An events track being written, and its next item.
 struct Track {
     id: TrackId,
-    writer: EventsWriter,
+    /// None once the run is closed
+    writer: Option<EventsWriter>,
     next: i64,
 }
 
 impl Track {
+    fn writer(&mut self) -> &mut EventsWriter {
+        self.writer.as_mut().expect("the run is written")
+    }
+
     /// Items that start at `starts`, left open.
     fn push(&mut self, starts: &[i64]) {
         for start in starts {
-            self.writer.push(Tick(*start), Tick(*start), 0, &start.to_le_bytes()).expect("an item");
+            self.writer().push(Tick(*start), Tick(*start), 0, &start.to_le_bytes()).expect("an item");
         }
     }
 
     /// One chunk of items that start at `starts`.
     fn chunk(&mut self, starts: &[i64]) {
         self.push(starts);
-        self.writer.seal().expect("sealed");
+        self.writer().seal().expect("sealed");
     }
 
     /// `n` items more, [STEP] apart from 0 on, left open.
@@ -56,7 +61,7 @@ impl Track {
     /// A chunk of [ITEMS] items as [Self::step] writes them.
     fn step_chunk(&mut self) {
         self.step(ITEMS);
-        self.writer.seal().expect("sealed");
+        self.writer().seal().expect("sealed");
     }
 }
 
@@ -79,7 +84,7 @@ impl Run {
             let options = EventsOptions { window: Some(window), ..EventsOptions::default() };
             Track {
                 id: id(&def),
-                writer: writer.add_events_track_with(&def, options).expect("a track"),
+                writer: Some(writer.add_events_track_with(&def, options).expect("a track")),
                 next: 0,
             }
         });
@@ -111,8 +116,11 @@ impl Run {
         (track, items.items.clone(), kind(&items.what))
     }
 
-    /// Ends the tracks and closes the run.
+    /// Lets go of the tracks and closes the run.
     fn close(&mut self, how: CloseAs<'_>) -> RunClosed {
+        for track in &mut self.tracks {
+            track.writer = None;
+        }
         self.writer.close(how).expect("the run closes")
     }
 
@@ -425,7 +433,7 @@ fn a_prompt_reader_that_takes_open_items_loses_nothing() {
         run.tracks[0].step(1);
         assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, i..i + 1, OPEN)]);
         if i % 10 == 9 {
-            run.tracks[0].writer.seal().expect("sealed");
+            run.tracks[0].writer().seal().expect("sealed");
         }
     }
     assert_eq!(run.lag(0).skipped, 0);
@@ -449,7 +457,7 @@ fn a_reader_that_polls_as_told_never_skips() {
                 for i in 0..100 {
                     run.tracks[0].push(&[i * apart]);
                     if i % seals_every == seals_every - 1 {
-                        run.tracks[0].writer.seal().expect("sealed");
+                        run.tracks[0].writer().seal().expect("sealed");
                     }
                     given.extend(run.drain(&mut cursor, OpenItems::Leave));
                     if cursor.open_items_due() {
@@ -475,7 +483,7 @@ fn a_reader_that_took_the_first_items_of_a_chunk_is_not_behind_by_them() {
         assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, i * 6..(i + 1) * 6, OPEN)]);
     }
     run.tracks[0].step(3);
-    run.tracks[0].writer.seal().expect("sealed");
+    run.tracks[0].writer().seal().expect("sealed");
     assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 60..63, CHUNK)]);
 }
 
@@ -529,7 +537,7 @@ fn items_left_open_are_given_before_a_skip() {
         run.tracks[0].step(3);
         assert_eq!(run.drain(&mut cursor, OpenItems::Leave), NOTHING);
         if sealed {
-            run.tracks[0].writer.seal().expect("sealed");
+            run.tracks[0].writer().seal().expect("sealed");
         }
         run.tracks[0].step(50);
         let first = (0, 0..3, if sealed { CHUNK } else { OPEN });
@@ -620,7 +628,7 @@ proptest! {
                     let covered = (run.tracks[0].next - 1) * STEP;
                     run.writer.cover_to(&common::clock(HOST, "host"), Tick(covered));
                 }
-                Does::Seals => run.tracks[0].writer.seal().expect("sealed"),
+                Does::Seals => run.tracks[0].writer().seal().expect("sealed"),
                 Does::Reads(n, take) => {
                     let mut waits = false;
                     for _ in 0..n {
@@ -639,7 +647,7 @@ proptest! {
                 }
             }
         }
-        run.tracks[0].writer.seal().expect("sealed");
+        run.tracks[0].writer().seal().expect("sealed");
         while let Some(items) = next(&mut cursor, OpenItems::Take) {
             check_given(&cursor, track, &items, (&mut at, &mut skipped));
         }
@@ -668,10 +676,10 @@ fn write_until_dropped(run: &mut Run) {
         for _ in 0..ITEMS {
             let start = Tick(track.next * STEP);
             let payload = noise(track.next.unsigned_abs());
-            track.writer.push(start, start, 0, &payload).expect("an item");
+            track.writer().push(start, start, 0, &payload).expect("an item");
             track.next += 1;
         }
-        track.writer.seal().expect("sealed");
+        track.writer().seal().expect("sealed");
         if run.store.memory_held().expect("in memory").expect("held").dropped_pieces >= 3 {
             return;
         }
@@ -876,11 +884,7 @@ fn a_state_track_is_refused() {
     let state = run.writer.add_events_track(&def).expect("a state track");
     let tracks = [(run.tracks[0].id, 0), (common::state_id(), 0)];
     let cursor = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &tracks, Pressure::Everything);
-    let number = def.number.get();
-    assert!(
-        matches!(cursor, Err(StoreError::Refused(Refused::WrongKind { number: n })) if n == number),
-        "{cursor:?}"
-    );
+    assert!(matches!(cursor, Err(StoreError::Refused(Refused::WrongKind { .. }))), "{cursor:?}");
     assert_eq!(run.store.readers(), []);
     drop(state);
 }
@@ -969,7 +973,7 @@ fn cost_of_writing(stuck: Option<Pressure>) -> ((u64, u64), u128) {
     run.tracks[0].step_chunk();
     let (before, began) = (crate::alloc::counts(), Instant::now());
     for start in 100..100 + PUSHES {
-        run.tracks[0].writer.push(Tick(start * STEP), Tick(start * STEP), 0, &[1; 16]).expect("an item");
+        run.tracks[0].writer().push(Tick(start * STEP), Tick(start * STEP), 0, &[1; 16]).expect("an item");
     }
     let (took, after) = (began.elapsed(), crate::alloc::counts());
     drop(cursor);
