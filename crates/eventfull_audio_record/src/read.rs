@@ -59,7 +59,7 @@ fn is_type(ty: &TypeRefOwned, path: &str) -> bool {
 }
 
 /// The recording's source, from the run's settings.
-fn source_of(described: &Described) -> Option<Result<SourceOwned, RecordError>> {
+pub(crate) fn source_of(described: &Described) -> Option<Result<SourceOwned, RecordError>> {
     let TypedItemOwned { ty, value } = described.run.as_ref()?.settings.as_ref()?;
     is_type(ty, SOURCE_PATH).then(|| SourceOwned::from_ww_bytes_owned(value).map_err(RecordError::Decode))
 }

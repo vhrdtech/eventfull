@@ -5038,6 +5038,7 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
 - ✅ **AUD-13 recorder-routes**
   - `RecorderOptions::route` (`Route`) says which channels a take records and how: `Spread::Together` puts them on one samples' track, `Spread::Apart` gives each its own; a channel `off` is dropped before the store, though the device delivers it. A route with no channel on is refused (`RecordError::NoChannel`). A track of some channels names them in its `channels` dimension and its label (`Sound.ch 2`).
   - `RecorderOptions::begun_by` makes a take begin tracks of its own (`take` dimension, label `Sound take 2`); a later take naming the same number goes on them, and `begun_by(store, run)` reads it back. Without it takes share tracks as before.
+  - `RecorderOptions::tracks_of` makes a take go on the tracks of another endpoint: the same device on another port. `endpoint_of_tracks(store, run, source)` reads it from an earlier take and refuses another format (`RecordError::OtherFormat`). The run's source names the real endpoint.
   - `RecordingTracks::samples` lists each samples' track with its channels; `Recording` reads them woven into one stream. `is_samples` tells a samples' track by its key.
   - The blocks track's lane starts hidden (`ShownHint::Hidden`); the timeline's lane menu shows it (TRK-25).
   - Where: `eventfull_audio_record/src/` (`route.rs`, `layout.rs`, `record.rs`, `read.rs`); P2482#22dec-0002b, #22dec-0129, #22dec-0129c.
