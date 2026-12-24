@@ -1,4 +1,4 @@
-//! The command-line arguments of `eventfull-project`, one type per command.
+//! The command-line arguments of `ef`, one type per command.
 //!
 //! A command that asks a question of one project or tape is an [Asks]: it names the file and builds the question. The
 //! binary registers the commands and prints the answers.

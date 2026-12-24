@@ -1,17 +1,17 @@
 # eventfull_project_cli
 
-`eventfull-project`: what an eventfull project file (`.wwt`) or a single tape of it (`<run>-<track>.wwt`) holds.
+`ef`: what an eventfull project file (`.wwt`) or a single tape of it (`<run>-<track>.wwt`) holds.
 
 ```sh
-eventfull-project summary capture.wwt
-eventfull-project tracks capture.wwt
-eventfull-project made-from capture.wwt                    # every stale result, and why
-eventfull-project made-from capture.wwt "mic spectrogram"
-eventfull-project items capture.wwt rx.level --from 1.5s --to 2s
-eventfull-project stats capture.wwt rx.level --json
-eventfull-project buckets capture.wwt rx.level --buckets 20
-eventfull-project search capture.wwt can.frames --field id --equals 0x1f
-eventfull-project compare capture.wwt mic --run 1f0a22c4 --other-run 77b0c1d2 --align
+ef summary capture.wwt
+ef tracks capture.wwt
+ef made-from capture.wwt                    # every stale result, and why
+ef made-from capture.wwt "mic spectrogram"
+ef items capture.wwt rx.level --from 1.5s --to 2s
+ef stats capture.wwt rx.level --json
+ef buckets capture.wwt rx.level --buckets 20
+ef search capture.wwt can.frames --field id --equals 0x1f
+ef compare capture.wwt mic --run 1f0a22c4 --other-run 77b0c1d2 --align
 ```
 
 It only reads: no lock is taken and no byte changed, also while another program writes the project.
@@ -39,8 +39,8 @@ It only reads: no lock is taken and no byte changed, also while another program 
 - `--clock NAME` reads and shows times on another clock of the project.
 - `--field` takes a field or channel, also `"(length)"` and `"(interval)"` of items.
 - `--json` prints the same answer as JSON. A long list stops at a page; it says how to get the rest.
-- `eventfull-project mcp PATH...` answers only about the files and folders named there.
-- Completion of commands, tracks and runs: `source <(COMPLETE=bash eventfull-project)`, also `zsh` and `fish`.
+- `ef mcp PATH...` answers only about the files and folders named there.
+- Completion of commands, tracks and runs: `source <(COMPLETE=bash ef)`, also `zsh` and `fish`.
 
 ## Exit codes
 

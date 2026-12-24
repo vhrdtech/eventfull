@@ -1,4 +1,4 @@
-//! `eventfull-project`: what a project file or a tape holds, from the command line, and for agents over MCP. The work is
+//! `ef`: what a project file or a tape holds, from the command line, and for agents over MCP. The work is
 //! `eventfull_query`'s; this parses, asks and prints.
 
 use std::process::ExitCode;
@@ -14,19 +14,19 @@ mod render;
 mod report;
 
 const EXAMPLES: &str = "Examples:
-  eventfull-project summary capture.wwt                     what it is
-  eventfull-project tracks capture.wwt --name rx            the tracks with rx in their name
-  eventfull-project made-from capture.wwt                   every stale result, and why
-  eventfull-project items capture.wwt rx.level --from 1.5s  its samples from 1.5 s on
-  eventfull-project summary capture.wwt --json              the same answer for a program
-  eventfull-project mcp ~/captures                          the same questions for an agent
+  ef summary capture.wwt                     what it is
+  ef tracks capture.wwt --name rx            the tracks with rx in their name
+  ef made-from capture.wwt                   every stale result, and why
+  ef items capture.wwt rx.level --from 1.5s  its samples from 1.5 s on
+  ef summary capture.wwt --json              the same answer for a program
+  ef mcp ~/captures                          the same questions for an agent
 
 Tracks go by name or by the first digits of their id, runs by the first digits of theirs.
 Every command only reads: it takes no lock and changes no byte, also while another program writes the file.";
 
 /// Shows what eventfull project files and tapes hold.
 #[derive(Parser, Debug)]
-#[command(name = "eventfull-project", version = vc_build::version!(), after_help = EXAMPLES)]
+#[command(name = "ef", version = vc_build::version!(), after_help = EXAMPLES)]
 struct Cli {
     #[command(flatten)]
     color: vc_ui::ColorFlag,
@@ -43,6 +43,6 @@ fn main() -> ExitCode {
     let matches = vc_ui::matches(cli);
     match registry::run(&matches) {
         Ok(code) => ExitCode::from(code),
-        Err(e) => vc_ui::finish("eventfull-project", Err::<Exit, _>(e), |_| None).into(),
+        Err(e) => vc_ui::finish("ef", Err::<Exit, _>(e), |_| None).into(),
     }
 }

@@ -1,4 +1,4 @@
-//! A project's state against its calls, as `eventfull-project check` tells it.
+//! A project's state against its calls, as `ef check` tells it.
 
 use eventfull_store::check::{CallAt, Check, ObjectKind, Verdict};
 use serde::Serialize;

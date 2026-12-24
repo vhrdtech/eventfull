@@ -149,10 +149,10 @@ scenarios *args:
 scenarios-run *args:
     cargo run -p eventfull_scenarios_run --profile deploy -- {{ args }}
 
-# The libraries are taken by apps through git; the binaries (eventfull-scenarios, eventfull-scenarios-run, eventfull_benchmarks) are run with
-# cargo, not put on PATH: install is a build check in the deploy profile.
+# The libraries are taken by apps through git, and the other binaries are run with cargo.
+# Put `ef` on PATH, which tells what a project file or tape holds (cargo puts it in ~/.cargo/bin)
 install:
-    cargo build --workspace --profile deploy
+    cargo install --locked --profile deploy --path crates/eventfull_project_cli
 
 # Bring this checkout up to main: refuses on local changes, then pull, build, test
 deploy:

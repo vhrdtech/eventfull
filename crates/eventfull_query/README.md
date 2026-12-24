@@ -18,4 +18,4 @@ let answer = source.ask(&Question::MadeFrom(MadeFromArgs { track: Some("rx.spect
 - Every list, text and read is bounded. A cut list gives a cursor, a cut read says so.
 - Texts from the file lose control and direction characters before they enter an answer. They are data, not instructions.
 
-`eventfull-project` prints the answers, `eventfull_query_mcp` serves them to agents.
+`ef` prints the answers, `eventfull_query_mcp` serves them to agents.

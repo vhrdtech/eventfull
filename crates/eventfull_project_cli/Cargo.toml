@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_project_cli"
-description = "eventfull-project: what a project file or tape holds, why a result is stale, and an MCP server for agents"
+description = "ef: what a project file or tape holds, why a result is stale, and an MCP server for agents"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -11,7 +11,7 @@ include.workspace = true
 publish = false
 
 [[bin]]
-name = "eventfull-project"
+name = "ef"
 path = "src/main.rs"
 
 [dependencies]
