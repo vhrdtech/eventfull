@@ -251,6 +251,7 @@ eventfull_spread = { layer = "store" }
 eventfull_locations = { layer = "store" }
 eventfull_export = { layer = "view" }
 eventfull_query = { layer = "questions", wasm = true }
+eventfull_export_api = { layer = "model", no_std = true, wasm = true }
 eventfull_export_base = { layer = "view", wasm = true }
 eventfull_export_xlsx = { layer = "view", wasm = true }
 eventfull_export_json = { layer = "view", wasm = true }

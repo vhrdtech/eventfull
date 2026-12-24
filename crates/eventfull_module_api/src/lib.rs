@@ -39,7 +39,7 @@ mod shape;
 
 use ww_api::prelude::*;
 
-pub use check::{is_id, is_own_group};
+pub use check::{is_id, is_own_group, misleads};
 pub use contract::{Contract, SafeStop};
 pub use error::{Part, ShapeError};
 pub use limits::{

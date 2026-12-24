@@ -1706,6 +1706,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_export_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_api",
+ "eventfull_module_api",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_export_base"
 version = "0.132.0"
 dependencies = [

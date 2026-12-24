@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
+- `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 
 ## [0.132.0] - 2026-12-24
 

@@ -1,0 +1,126 @@
+//! What the owned types answer about themselves.
+
+use crate::{CanFramesOwned, CellsOwned, DataOwned, LevelsOwned, ShapeKind, ShapeOwned, StepOwned, ValuesOwned};
+
+impl ShapeOwned {
+    /// The kind of track; none for one this version does not know.
+    pub const fn kind(&self) -> Option<ShapeKind> {
+        match self {
+            Self::Table { .. } => Some(ShapeKind::Table),
+            Self::Samples { .. } => Some(ShapeKind::Samples),
+            Self::CanFrames { .. } => Some(ShapeKind::CanFrames),
+            Self::Levels { .. } => Some(ShapeKind::Levels),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// How many columns, channels, buses or signals it has.
+    pub fn parts(&self) -> usize {
+        match self {
+            Self::Table { columns, .. } => columns.len(),
+            Self::Samples { channels, .. } => channels.len(),
+            Self::CanFrames { buses, .. } => buses.len(),
+            Self::Levels { signals, .. } => signals.len(),
+            Self::Unknown(_) => 0,
+        }
+    }
+
+    /// How many rows, frames or changes come, where known.
+    pub const fn length(&self) -> Option<u64> {
+        match self {
+            Self::Table { rows, .. } => *rows,
+            Self::Samples { frames, .. } | Self::CanFrames { frames, .. } => *frames,
+            Self::Levels { changes, .. } => *changes,
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+impl DataOwned {
+    /// The bytes of the data, as [BLOCK_BYTES_MAX](crate::BLOCK_BYTES_MAX) counts them: each value in its own type.
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Table(cells) => cells.iter().map(CellsOwned::size).sum(),
+            Self::Samples { values, .. } => values.size(),
+            Self::CanFrames(frames) => frames.size(),
+            Self::Levels(levels) => levels.size(),
+            Self::Unknown(_) => 0,
+        }
+    }
+}
+
+impl CellsOwned {
+    /// The bytes of the cells, one for each state that is written down.
+    pub fn size(&self) -> usize {
+        self.states.len() + self.values.size()
+    }
+}
+
+impl CanFramesOwned {
+    fn size(&self) -> usize {
+        self.ticks.len() * 8
+            + self.buses.len() * 2
+            + self.ids.len() * 4
+            + self.flags.len()
+            + self.lens.len()
+            + self.ends.len() * 4
+            + self.bytes.len()
+    }
+}
+
+impl LevelsOwned {
+    fn size(&self) -> usize {
+        self.ticks.len() * 8 + self.signals.len() * 2 + self.levels.len()
+    }
+}
+
+impl ValuesOwned {
+    /// How many values there are. Of a type made of two lists, the length of the first.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Bool(v) => v.len(),
+            Self::I8(v) => v.len(),
+            Self::U8(v) => v.len(),
+            Self::I16(v) => v.len(),
+            Self::U16(v) => v.len(),
+            Self::I32(v) => v.len(),
+            Self::U32(v) => v.len(),
+            Self::I64(v) => v.len(),
+            Self::U64(v) => v.len(),
+            Self::I128(v) => v.len(),
+            Self::F32(v) => v.len(),
+            Self::F64(v) => v.len(),
+            Self::Decimal { mantissas, .. } => mantissas.len(),
+            Self::Ratio { nums, .. } => nums.len(),
+            Self::Bytes { ends, .. } => ends.len(),
+            Self::Unknown(_) => 0,
+        }
+    }
+
+    /// Whether there is none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The bytes of the values.
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Bool(_) | Self::I8(_) | Self::U8(_) => self.len(),
+            Self::I16(_) | Self::U16(_) => self.len() * 2,
+            Self::I32(_) | Self::U32(_) | Self::F32(_) => self.len() * 4,
+            Self::I64(_) | Self::U64(_) | Self::F64(_) => self.len() * 8,
+            Self::I128(_) => self.len() * 16,
+            Self::Decimal { mantissas, exponents } => mantissas.len() * 16 + exponents.len(),
+            Self::Ratio { nums, dens } => nums.len() * 16 + dens.len() * 8,
+            Self::Bytes { ends, bytes } => ends.len() * 4 + bytes.len(),
+            Self::Unknown(_) => 0,
+        }
+    }
+}
+
+impl StepOwned {
+    /// The bytes of all pieces.
+    pub fn size(&self) -> usize {
+        self.pieces.iter().map(|piece| piece.bytes.len()).sum()
+    }
+}

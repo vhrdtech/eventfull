@@ -1,0 +1,36 @@
+[package]
+name = "eventfull_export_api"
+description = "The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types: line 0, a design still open. The app and its own modules are built together
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[features]
+# The owned types (RequestOwned and the others), for the author's kit and the host
+std = ["eventfull_module_api/std", "shrink_wrap/std", "ww_api/std", "ww_version/std"]
+# `ExportModule`, the contract as an async trait
+local = ["std", "dep:wire_weaver", "eventfull_module_api/local"]
+
+[dependencies]
+# the shape every module answers with, mounted in the contract
+eventfull_module_api = { workspace = true }
+shrink_wrap = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"], optional = true }
+ww_api = { workspace = true }
+# the contract's wire version
+ww_version = { workspace = true }
+
+[dev-dependencies]
+eventfull_export_api = { workspace = true, features = ["local"] }
+
+[lints]
+workspace = true
