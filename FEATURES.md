@@ -5115,6 +5115,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
 - ✅ **MOD-8 module-call-filter**
   - A seccomp filter on a confined module on Linux refuses what Landlock leaves open: local sockets, so no service of the system
     starts a program for it, new processes and programs in memory.
+  - With the GPU grant a module can make a program in memory, as the drivers need the call; it stays confined.
   - A refused call gives the module an error. The filter covers x86_64 and aarch64; elsewhere `stays_open` names what is open.
   - What the app has open in a C library is closed to a module (`confine/inherited.rs`).
   - Where: `eventfull_module_host/src/confine/{calls,inherited}.rs`.
