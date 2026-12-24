@@ -1065,10 +1065,12 @@ fn assert_edited(seed: &str, edits: usize) {
     assert_eq!(edits > 0, edited, "{seed}: {edits} edits done");
 }
 
+/// The last bytes of the honest module that are of its long calls alone, and up to 16 past the end.
+const LONG_BYTES: u16 = 64;
 /// What comes of the honest shape.
-const HONEST_SETTINGS: Settings = Settings { shape: true, models: 1, merged: 2, edits: 0 };
+const HONEST_SETTINGS: Settings = Settings { shape: true, models: 1, merged: 2, written: 6, edits: 0 };
 /// What comes of the honest module.
-const HONEST_ANSWERS: Answers = Answers { linked: true, honest: true, answered: 6, right: 6, edits: 0 };
+const HONEST_ANSWERS: Answers = Answers { linked: true, honest: true, answered: 8, right: 8, edits: 0 };
 
 /// The fuzz target `module-shape` over its seeds.
 #[test]
@@ -1130,7 +1132,24 @@ fn an_edit_changes_what_the_module_says() {
 fn a_wrong_answer_is_not_counted_as_right() {
     let wrong = (1000..20_000_u16).step_by(500).any(|at| {
         let [low, high] = at.to_le_bytes();
-        answers(&[0, low, high, 0, b'X']).is_ok_and(|seen| (seen.answered, seen.right) == (6, 5))
+        answers(&[0, low, high, 0, b'X']).is_ok_and(|seen| (seen.answered, seen.right) == (8, 7))
     });
     assert!(wrong, "no byte of an answer was changed");
+}
+
+/// The long calls come last, so their reports are in the last bytes. Whatever a changed byte does to them, the calls end, and
+/// [answers] itself looks that no report is shown as it must not be.
+#[test]
+fn the_reports_of_long_work_can_be_changed() {
+    let changed = |at: u16| {
+        let [low, high] = at.to_le_bytes();
+        // an escape character
+        answers(&[0, low, high, 0, 0x1B]).unwrap_or_else(|hang| panic!("byte {at}: {hang}"))
+    };
+    let end = (0..u16::MAX).step_by(16).find(|at| changed(*at).edits == 0).expect("the module says less");
+    let wrong = (end.saturating_sub(LONG_BYTES)..end).any(|at| {
+        let seen = changed(at);
+        (seen.answered, seen.right) == (8, 7)
+    });
+    assert!(wrong, "no byte of a report was changed");
 }

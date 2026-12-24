@@ -598,6 +598,7 @@ dependencies = [
  "shrink_wrap",
  "tokio",
  "tokio-util",
+ "toml_edit",
  "wire_weaver",
  "wire_weaver_client",
  "wire_weaver_server",
