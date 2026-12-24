@@ -551,8 +551,10 @@ fn spend(source: Source, left: &mut usize, bytes: usize) -> Result<(), LayerErro
     Ok(())
 }
 
-/// The groups' settings a project keeps: a JSON object by group id. The text of a group whose module is not installed
-/// stays as it is, byte for byte, and so do the order of the groups and the spaces between them.
+/// The groups' settings a project keeps: a JSON object by group id.
+///
+/// The text of a group whose module is not installed stays as it is, byte for byte, and so do the order of the groups
+/// and the spaces between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupTexts {
     /// What stands before the first group: `{`.
