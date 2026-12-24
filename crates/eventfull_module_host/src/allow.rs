@@ -49,14 +49,19 @@ impl AllowList {
     ///
     /// # Errors
     ///
-    /// A line that is not a hash in hex, two spaces and a module id. An empty line is one too.
+    /// A line that is not a hash in hex, two spaces and a module id, an empty one too, or a last line that does not end:
+    /// a text cut there could allow another id, `tech.vhrd` for `tech.vhrd.mf4`.
     pub fn parse(text: &str) -> Result<Self, AllowListError> {
         let mut list = Self::default();
         for (line, entry) in (1..).zip(text.lines()) {
             let (hash, module) = read_line(entry).ok_or(AllowListError { line })?;
             list.allowed.entry(module.to_owned()).or_default().insert(hash);
         }
-        Ok(list)
+        if text.is_empty() || text.ends_with('\n') {
+            Ok(list)
+        } else {
+            Err(AllowListError { line: text.lines().count() })
+        }
     }
 
     /// The list as text, a line per hash, by module id and then by hash.
@@ -109,7 +114,7 @@ pub struct AllowListError {
 
 impl fmt::Display for AllowListError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {} of the allowed modules is not a hash and a module id", self.line)
+        write!(f, "line {} of the allowed modules is not a hash and a module id, or is cut", self.line)
     }
 }
 
