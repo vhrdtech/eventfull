@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use crate::ExportError;
 
 /// The share of a disk an export leaves free: one part of so many. A disk that is full stops the recordings that run and
-/// the system itself; a hundredth is gigabytes on the disk of a PC, which both can live on until the person acts.
+/// the system itself; both can live on a hundredth until the person acts.
 const FREE_PARTS: u64 = 100;
+/// The most bytes an export leaves free: on a large disk a hundredth is more than anybody needs.
+const FREE_MAX: u64 = 2 << 30;
 /// The most bytes written between two looks at the disk: others write to it too.
 const LOOK_EVERY: u64 = 16 << 20;
 
@@ -69,7 +71,7 @@ impl<'a> Disk<'a> {
     /// The room until the next look, enough for `bytes`.
     fn look(&self, bytes: u64) -> Result<u64, ExportError> {
         let space = (self.ask)(&self.folder)?;
-        let kept = space.total / FREE_PARTS;
+        let kept = (space.total / FREE_PARTS).min(FREE_MAX);
         let room = if space.total == 0 {
             u64::MAX
         } else {
@@ -106,6 +108,15 @@ mod tests {
             error.to_string(),
             "the disk of out is nearly full: an export leaves 1.00 GiB of it free. Free some space or choose another disk"
         );
+    }
+
+    #[test]
+    fn a_large_disk_keeps_two_gibibytes_free() {
+        let mut disk = Disk::asking(Path::new("out"), |_| Ok(Space { free: 35 * GIB, total: 4000 * GIB }));
+        disk.take(1 << 10).expect("less than a hundredth is free, and enough");
+        let mut disk = Disk::asking(Path::new("out"), |_| Ok(Space { free: 2 * GIB, total: 4000 * GIB }));
+        let error = disk.take(1).expect_err("one byte too many");
+        assert!(matches!(error, ExportError::DiskFull { kept, .. } if kept == 2 * GIB), "{error:?}");
     }
 
     #[test]

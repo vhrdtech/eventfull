@@ -81,6 +81,25 @@ fn a_file_that_may_not_be_replaced_ends_the_export() {
 }
 
 #[test]
+fn files_from_outside_are_marked_on_windows() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("n.csv");
+    let (module, cx) = (module(), CallContext::local());
+    let mark = || std::fs::read_to_string(folder.path().join("n.csv:Zone.Identifier")).ok();
+    let export = |exporter: Exporter<'_>| {
+        let mut sources: [Box<dyn Source>; 1] = [Box::new(numbers(5))];
+        let target = core::slice::from_ref(&path);
+        block_on(exporter.replacing(target).export(&csv(), &mut sources, target, &on)).unwrap();
+        assert_eq!(names(folder.path()), ["n.csv"]);
+    };
+    export(Exporter::new(&module, &cx));
+    assert_eq!(mark(), None, "one of the app's own");
+    export(Exporter::new(&module, &cx).from_outside());
+    let outside = cfg!(windows).then(|| "[ZoneTransfer]\r\nZoneId=3\r\n".to_owned());
+    assert_eq!(mark(), outside, "it stays when the file takes its place");
+}
+
+#[test]
 fn a_stopped_export_leaves_no_file_and_keeps_the_old_one() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("n.csv");

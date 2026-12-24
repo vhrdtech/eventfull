@@ -15,6 +15,7 @@ mod error;
 mod file;
 mod job;
 mod keep;
+mod mark;
 mod preview;
 mod rows;
 mod samples;

@@ -51,6 +51,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A boxed `Source` is a `Source` (CORE-222).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
 - An export ends when its module writes far more bytes than its rows can need (CORE-222).
+- Exports refuse disk images and old macro document formats (CORE-230).
+- Exports leave free 1 % of the disk, at most 2 GiB (CORE-222).
+- Exported files can be marked on Windows as files from outside (CORE-222).
 
 ### Changed
 
