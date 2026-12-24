@@ -8,7 +8,7 @@ use std::fmt;
 pub enum Command {
     /// No argument: serve the contract on standard input and output until the app closes them.
     Serve,
-    /// `--shape`: write the shape file beside the program and end.
+    /// `--shape`: write the shape file beside the program and end. On Linux a link to the program is followed first.
     WriteShape,
     /// `--check-shape`: end with a failure when the shape file beside the program is missing or out of date.
     CheckShape,
