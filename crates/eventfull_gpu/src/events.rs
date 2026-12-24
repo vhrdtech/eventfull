@@ -11,15 +11,13 @@ use eventfull_timeline::series::layer_colour;
 use eventfull_timeline::surface::{Layer, Spotlight, dimmed, highlighted};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
 use eventfull_view::colour::LaneColour;
-use eventfull_view::events::{BIN_PX, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
+use eventfull_view::events::{EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
 use eventfull_view::holes::HoleMark;
 use eventfull_view::{DroppedMark, Highlight, Orientation};
 use ve_gpu::Batch;
 
 use crate::draw::{self, Slant, fill, hatch, hatch_anchor, line, rect};
 
-/// The gap between two histogram bars, in points.
-const BIN_GAP_PX: f64 = 0.4;
 /// Opacity of a histogram group's fill behind its bars.
 const HISTOGRAM_FILL_ALPHA: f32 = 0.7;
 /// Opacity of a normal group's bars.
@@ -377,7 +375,7 @@ fn group(
     }
 }
 
-/// A density histogram: a bar per [BIN_PX] from the band's foot, its height the log of the bin's count, over a
+/// A density histogram: a bar per `bin_px` from the band's foot, its height the log of the bin's count, over a
 /// faint fill, with the group's extent marked on its foot and at both ends.
 fn histogram(b: &mut Batch, f: &Frame, (fg, bg): (Color32, Color32), m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
     fill(b, f.rect(m.along0, m.along1, band.0, band.1), 0.0, bg.gamma_multiply(HISTOGRAM_FILL_ALPHA));
@@ -390,11 +388,11 @@ fn histogram(b: &mut Batch, f: &Frame, (fg, bg): (Color32, Color32), m: &Mark, (
     // bars on the scale's grid of time, held to the glyph
     let mut at = g.bins_from;
     for share in bins {
-        let (a0, a1) = (at.max(m.along0), (at + BIN_PX - BIN_GAP_PX).min(m.along1));
+        let (a0, a1) = (at.max(m.along0), (at + g.bin_px).min(m.along1));
         if *share > 0.0 && a1 > a0 {
             fill(b, from_foot(f, (a0, a1), band, *share as f32), 0.0, bar);
         }
-        at += BIN_PX;
+        at += g.bin_px;
     }
     let stroke = Stroke::new(HISTOGRAM_LINE_PX, fg);
     let foot = from_foot(f, (m.along0, m.along1), band, 1.0);

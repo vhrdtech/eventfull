@@ -373,7 +373,7 @@ fn a_sparse_track_zoomed_in_reads_about_what_it_shows() {
     assert!(r.segments_read <= 16, "{} segments read: {}", r.segments_read, show(&r));
 }
 
-/// The group glyph setting: a histogram (default) with a bar per 2 px, a block or a hatched block; a group under
+/// The group glyph setting: a histogram (default) with bars of 2 to 4 px, a block or a hatched block; a group under
 /// 4 px is a solid bar in each.
 #[test]
 fn group_glyph_settings() {
@@ -394,8 +394,10 @@ fn group_glyph_settings() {
         let (wide, g) = groups.first().copied().expect("the wide group");
         assert_eq!((wide.count, g.shape), (200, shape));
         if shape == GroupShape::Histogram {
-            assert_eq!(r.bins(g).len(), 10, "20 px wide, a bar per 2 px");
-            assert!(r.bins(g).iter().all(|b| *b >= events::LEVEL_MIN && *b <= 1.0), "{:?}", r.bins(g));
+            assert_eq!(g.bin_px, 2.048, "2048 ticks of 1000 a point");
+            let inside = bars_in(&r, wide, (wide.along0, wide.along1));
+            assert_eq!(inside.len(), 11, "20 px wide, its ends within a bar");
+            assert!(inside.iter().all(|b| (3000..=10_000).contains(b)), "{inside:?}");
         } else {
             assert_eq!(r.bins(g), [] as [f64; 0]);
         }
@@ -740,22 +742,30 @@ pub(crate) fn extent(run: &EventsRun) -> (f64, f64) {
 }
 
 /// What a mark shows apart from where it sits and what reads have checked: shape, count, flags, height, over-full
-/// mark, bars, width and where its bars start against it, in hundredths of a point and millionths of the band.
-type Shows = (String, u64, u32, i64, bool, Vec<i64>, i64, i64);
+/// mark, width and where its bars start against it, in hundredths of a point and millionths of the band.
+type Shows = (String, u64, u32, i64, bool, i64, i64);
 
-fn shows(r: &EventLane, m: &Mark) -> Shows {
+fn shows(m: &Mark) -> Shows {
     let px = |x: f64| (x * 100.0).round() as i64;
-    let (shape, level, over, bins, from) = match &m.glyph {
+    let (shape, level, over, from) = match &m.glyph {
         Glyph::Group(g) => (
             format!("{:?} {:?} exact {}", m.severity, g.shape, g.exact),
             (g.level * 1e6).round() as i64,
             g.over,
-            r.bins(g).iter().map(|b| (b * 1e4).round() as i64).collect(),
             px(g.bins_from - m.reach.0),
         ),
-        g => (format!("{:?} {g:?}", m.severity), 0, false, Vec::new(), 0),
+        g => (format!("{:?} {g:?}", m.severity), 0, false, 0),
     };
-    (shape, m.count, m.flags, level, over, bins, px(m.reach.1 - m.reach.0), from)
+    (shape, m.count, m.flags, level, over, px(m.reach.1 - m.reach.0), from)
+}
+
+/// The heights of the bars of `m` that meet `window` of points along lane `r`, in ten-thousandths of the band.
+fn bars_in(r: &EventLane, m: &Mark, window: (f64, f64)) -> Vec<i64> {
+    let Glyph::Group(g) = &m.glyph else { return Vec::new() };
+    let from = |i: usize| g.bins_from + i as f64 * g.bin_px;
+    let meets = |i: usize| from(i + 1) > window.0 + 1e-6 && from(i) < window.1 - 1e-6;
+    let bars = r.bins(g).iter().enumerate();
+    bars.filter(|(i, _)| meets(*i)).map(|(_, b)| (b * 1e4).round() as i64).collect()
 }
 
 /// What one pan by `d` points changed from lane `p` to lane `c` over a lane `len` long, one line a change: a mark of the
@@ -774,8 +784,13 @@ fn pan_changes(p: &EventLane, c: &EventLane, d: f64, len: f64) -> Vec<String> {
             if m.checked() != q.checked() {
                 checked.push(m.ordinals.clone());
             }
-            if shows(c, m) != shows(p, q) {
-                out.push(format!("{:?} shows {:?}, was {:?}", m.ordinals, shows(c, m), shows(p, q)));
+            if shows(m) != shows(q) {
+                out.push(format!("{:?} shows {:?}, was {:?}", m.ordinals, shows(m), shows(q)));
+            }
+            // the bars both windows show: past an edge, a bar's neighbours were not read
+            let bars = (bars_in(c, m, (0.0, len - d)), bars_in(p, q, (d, len)));
+            if bars.0 != bars.1 {
+                out.push(format!("{:?} has bars {:?}, was {:?}", m.ordinals, bars.0, bars.1));
             }
             if ((m.reach.0 + d) - q.reach.0).abs() > 1e-6 {
                 out.push(format!("{:?} at {:?}, was {:?}", m.ordinals, m.reach, q.reach));

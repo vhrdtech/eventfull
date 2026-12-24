@@ -1470,8 +1470,16 @@ checked against the code on 3 Dec 2026.
   - A handle will set a virtual capture end that hides later data, with pause, resume and a switch back to real time.
   - Open: the data processing behind it.
 - 🚧 **TL-30 density-view**
-  - A group draws a histogram (a bar per `BIN_PX`) or a block shaded by log count (`GroupGlyph`, per lane), scaled by
-    `CountScale`.
+  - A group draws a histogram or a block shaded by log count (`GroupGlyph`, per lane), scaled by `CountScale`.
+  - A histogram's bar is a power of two of ticks, 2 to 4 points wide, so zooming only stretches the bars.
+  - An item is shared by distance between its bar and the two beside it (quadratic B-spline), which keeps the sum and
+    levels a steady signal. The bar two groups meet in holds the items of both. A bar whole in a pause of 3 points or
+    more stays empty: its shares go to the bar beside the pause.
+  - Over the zoomed-out half of a level's octave the counts go over to the next level's: no state, no jump.
+  - A bar's height tells the items in `BIN_PX` (2) points of its time on the `CountScale`: its count times 2 points over
+    its width. One item and the full count mean the same at every zoom and for a group.
+  - All bars of a lane sink together by the scale's log of 2 an octave zoomed in. Against a time fixed in seconds they
+    would stand still, but zooms span more decades than the scale: most tracks would be all full or all at the least.
   - Where: `eventfull_view::events`; packet groups likewise (TL-99). The widget takes both from the lane's `LaneDef`.
   - Open: a chart-like density on the value axis; clumps spread when there is room; candles from decoded numbers.
 - 🚧 **TL-31 transpose-waterfall**

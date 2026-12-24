@@ -211,11 +211,13 @@ pub struct Group {
     pub error: bool,
     /// Drawn as unknown: some items' flags unread where flags change what is drawn ([Mark::unknown]).
     pub unknown: bool,
-    /// Its density bars in the lane's ([PacketLane::bars]), one per [BIN_PX](crate::events::BIN_PX) from `bars_from`,
+    /// Its density bars in the lane's ([PacketLane::bars]), one per `bar_px` from `bars_from`,
     /// each a share of [BARS_PX].
     pub bars: Range<usize>,
     /// Where the first bar starts along the axis.
     pub bars_from: f64,
+    /// A bar's points along.
+    pub bar_px: f64,
     /// Its count: `×20`, `2 errors`; at [GROUP_TEXT_FROM_PX] across.
     pub count_text: Text,
     /// Its ids with their counts, `0x2A0 ×6 · 0x123 ×5 · +3`, cut to its room; where they start across.
@@ -661,13 +663,13 @@ impl Placing<'_, '_> {
         if let Some(y) = over_line.filter(|_| !error) {
             taken.push(y);
         }
-        let (bars_range, bars_from) = match &m.glyph {
+        let (bars_range, (bars_from, bar_px)) = match &m.glyph {
             Glyph::Group(g) => {
                 let from = bars.len();
                 bars.extend_from_slice(events.bins(g));
-                (from..bars.len(), g.bins_from)
+                (from..bars.len(), (g.bins_from, g.bin_px))
             }
-            Glyph::Instant { .. } | Glyph::Span | Glyph::State { .. } => (0..0, a0),
+            Glyph::Instant { .. } | Glyph::Span | Glyph::State { .. } => (0..0, (a0, crate::events::BIN_PX)),
         };
         let mut g = Group {
             along0,
@@ -688,6 +690,7 @@ impl Placing<'_, '_> {
             unknown: m.unknown,
             bars: bars_range,
             bars_from,
+            bar_px,
             count_text: Text::EMPTY,
             ids: Text::EMPTY,
             ids_at: 0.0,

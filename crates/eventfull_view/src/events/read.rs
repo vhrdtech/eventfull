@@ -6,12 +6,12 @@ use std::ops::Range;
 use eventfull_store::{Segment, StoreError};
 use eventfull_time::{ClockKey, TickSpan};
 
-use super::bins::{Bin, BinCache};
+use super::bins::{Bin, BinCache, bar_shift};
 use super::cells::Cell;
 use super::layer_reads::LayerReads;
 use super::layers::Part;
 use super::merge::{self, Merged};
-use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, Mark};
+use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, MERGE_GAP_PX, Mark};
 
 /// The segments of `range` at `window`, at most `budget` of them, in order, into `out`, cleared; and the first segment
 /// the budget left out.
@@ -114,9 +114,9 @@ fn held_to_cells(
 }
 
 /// Joins the segments of `out` from `from` on that lie in one histogram bar and one of `cells`, neither holding an
-/// error.
+/// error, and that stand under [BIN_PX] apart: a wider gap is the merge's to judge.
 fn join_in_bars(out: &mut Vec<Segment>, from: usize, cells: &[Cell], at: &Cached) {
-    let bar_t = BIN_PX * at.tpp;
+    let shift = bar_shift(at.tpp);
     let mut c = 0;
     let mut cell_of = |o: u64| {
         while cells.get(c).is_some_and(|x| x.ordinals.end <= o) {
@@ -124,13 +124,15 @@ fn join_in_bars(out: &mut Vec<Segment>, from: usize, cells: &[Cell], at: &Cached
         }
         c
     };
+    #[expect(clippy::cast_precision_loss, reason = "a gap of ticks against a drawn scale")]
+    let near = |a: &Segment, b: &Segment| (b.start().saturating_sub(a.end()) as f64) < BIN_PX * at.tpp;
     let mut kept = from;
     let mut last: Option<(i64, usize)> = None;
     for i in from..out.len() {
         let Some(&s) = out.get(i) else { break };
-        let key = (s.flags().unwrap_or(0) & at.error == 0).then(|| (bar_of(s.start(), bar_t), cell_of(s.ordinals().start)));
+        let key = (s.flags().unwrap_or(0) & at.error == 0).then(|| (s.start() >> shift, cell_of(s.ordinals().start)));
         let prev = kept.checked_sub(1).filter(|&p| p >= from && key.is_some() && key == last);
-        if let Some(p) = prev.and_then(|p| out.get_mut(p)) {
+        if let Some(p) = prev.and_then(|p| out.get_mut(p)).filter(|p| near(p, &s)) {
             *p = joined(p, &s);
         } else {
             if let Some(slot) = out.get_mut(kept) {
@@ -164,12 +166,6 @@ fn unread(s: &Segment) -> u32 {
     }
 }
 
-/// The histogram bar of tick `t`, bars `bar_t` ticks wide from tick 0.
-#[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "a bar of the tick grid")]
-fn bar_of(t: i64, bar_t: f64) -> i64 {
-    (t as f64 / bar_t).floor() as i64
-}
-
 /// The errors among the items of layer `part` from the lane's ordinal `from` on that start by tick `hi`, the part of
 /// the window past the lane's bound: the items in blocks of 2^k ordinals, aligned so a pan keeps them, at most
 /// [ERROR_COLUMNS_MAX] and one, each summarised by [EventReads::node] from the stored tree; a block whose flags hold
@@ -199,47 +195,177 @@ pub(super) fn errors_past(part: &Part<'_, '_>, from: u64, hi: i64, masks: FlagMa
     Ok(())
 }
 
-/// Fills the bars of each histogram group of `marks` from the segments it merged, `normal[i]` for `marks[i]`: a bar
-/// per [BIN_PX] of time on a grid of ticks from tick 0 (`tpp` ticks a point), each segment's count in the bar its
-/// start falls in, on the lane's fixed log scale ([level](super::level)). A bar depends on its own items and the
-/// scale only, so a pan never changes it. The segments are a point wide at most, so the bars need no read of their
-/// own. `along` lays a tick out along the axis, past the lane's edges too. The bars go to `bins`, counted in `counts`.
+/// Fills the bars of each histogram group of `marks` from the segments of its lane, `normal[i]` for `marks[i]`.
+///
+/// The bars lie on a [BarGrid] of ticks, so zooming only stretches them. Each item is shared by distance between its
+/// bar and the two beside it ([share]), which levels a steady signal. A bar two groups meet in holds the items of
+/// both, so a cell line does not show. A bar whole in a pause stays empty
+/// ([BarGrid::clear_pauses]). Near a level's end the counts go over to the next level's ([BarGrid::blend]).
+/// The height is on the lane's fixed log scale ([level_of](super::level_of)). It depends on the items within three
+/// bars and on the scale, so a pan never changes it.
+///
+/// The segments are a bar wide at most, so the bars need no read of their own. `along` lays a tick out along the axis,
+/// past the lane's edges too. The bars go to `bins`, counted in `counts`.
 pub(super) fn histograms(
     (marks, normal, leaves): (&mut [Mark], &[Merged], &[Segment]),
     masks: FlagMasks,
     (along, tpp): (&dyn Fn(i64) -> f64, f64),
     scale: CountScale,
-    (counts, bins): (&mut Vec<u64>, &mut Vec<f64>),
+    (counts, bins): (&mut Vec<f64>, &mut Vec<f64>),
 ) {
-    let bin_t = BIN_PX * tpp;
-    let bin_of = |t: i64| bar_of(t, bin_t);
+    let grid = BarGrid::new(tpp);
     for (m, merged) in marks.iter_mut().zip(normal) {
         let Glyph::Group(g) = &mut m.glyph else { continue };
         if g.shape != GroupShape::Histogram {
             continue;
         }
-        let ours = || leaves.get(merged.leaves.clone()).unwrap_or_default().iter().filter(|s| merge::normal(s, masks));
-        let (Some(k0), Some(k1)) = (ours().next().map(|s| bin_of(s.start())), ours().next_back().map(|s| bin_of(s.start()))) else {
-            continue;
-        };
-        let n = usize::try_from(k1.saturating_sub(k0)).map_or(1, |d| d.saturating_add(1)).min(BINS_MAX);
+        let ours = leaves.get(merged.leaves.clone()).unwrap_or_default();
+        let mut own = ours.iter().filter(|s| merge::normal(s, masks));
+        let Some(first) = own.next() else { continue };
+        let last = own.next_back().unwrap_or(first);
+        // a bar more at each end for what its items share there, from an even bar on: a bar of the next level is two
+        let k0 = (grid.bar_of(first.start()) - 1) & !1;
+        let k1 = grid.bar_of(last.start()).saturating_add(1);
+        let pairs = usize::try_from(k1.saturating_sub(k0)).map_or(1, |d| d / 2 + 1).min(BINS_MAX / 2);
+        // and a bar past both ends, which the next level's bars take from
+        let from = k0 - 1;
         counts.clear();
-        counts.resize(n, 0);
-        for s in ours() {
-            let k = usize::try_from(bin_of(s.start()).saturating_sub(k0)).unwrap_or(0).min(n - 1);
-            if let Some(b) = counts.get_mut(k) {
-                *b += s.count();
-            }
+        counts.resize(2 * pairs + 2, 0.0);
+        let to = from.saturating_add(i64::try_from(counts.len()).unwrap_or(i64::MAX));
+        let (before, rest) = leaves.split_at(merged.leaves.start.min(leaves.len()));
+        let near = before.iter().rev().take_while(|s| grid.bar_of(s.start()) >= from - 2);
+        let on = rest.iter().take_while(|s| grid.bar_of(s.start()) <= to);
+        for s in near.chain(on).filter(|s| merge::normal(s, masks)) {
+            grid.count(s, from, counts);
         }
-        #[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "the tick a bin starts at")]
-        let from = (k0 as f64 * bin_t).floor() as i64;
-        g.bins_from = along(from);
-        let bar = |c: u64| if c == 0 { 0.0 } else { super::level(c, scale) };
+        g.bins_from = along(grid.start(k0));
+        g.bin_px = grid.width_px;
         let at = bins.len();
-        bins.extend(counts.iter().map(|&c| bar(c)));
+        for four in counts.windows(4).step_by(2) {
+            let &[a, b, c, d] = four else { continue };
+            // a bar of the next level, from its two bars and the one at each side: the quadratic B-spline's two-scale rule
+            let next = (a + 3.0 * (b + c) + d) / 8.0;
+            bins.extend([b, c].map(|own| own + (next - own) * grid.blend));
+        }
         g.bins = at..bins.len();
+        let bars = bins.get_mut(at..).unwrap_or_default();
+        grid.clear_pauses(ours.iter().filter(|s| merge::normal(s, masks)), tpp, (k0, bars));
+        for b in bars.iter_mut().filter(|b| **b > 0.0) {
+            *b = super::level_of(*b * grid.to_scale, scale);
+        }
     }
 }
+
+/// The bars of a lane's histograms at one scale: a power of two of ticks each, from tick 0.
+#[derive(Debug, Clone, Copy)]
+struct BarGrid {
+    /// A bar is `2^shift` ticks, the least that is [BIN_PX] points or more.
+    shift: u32,
+    /// A bar's points: under twice [BIN_PX], more only where one tick is.
+    width_px: f64,
+    /// How far the bars have gone over to the next level's, twice as long: 0 for the upper half of a level's octave,
+    /// then rising to 1 where a bar is [BIN_PX] wide and the next level takes over.
+    blend: f64,
+    /// A bar's count to the items in [BIN_PX] points of its time, what the height tells at every level.
+    to_scale: f64,
+}
+
+impl BarGrid {
+    #[expect(clippy::cast_precision_loss, reason = "a bar's ticks against a drawn scale")]
+    fn new(tpp: f64) -> Self {
+        let shift = bar_shift(tpp);
+        let width_px = (1u64 << shift) as f64 / tpp;
+        let octave = (width_px / BIN_PX).log2();
+        Self {
+            shift,
+            width_px,
+            blend: (1.0 - octave / BLEND_OCTAVES).clamp(0.0, 1.0),
+            to_scale: (BIN_PX / width_px).max(0.5),
+        }
+    }
+
+    /// The bar tick `t` lies in.
+    fn bar_of(&self, t: i64) -> i64 {
+        t >> self.shift
+    }
+
+    /// The first tick of bar `k`.
+    fn start(&self, k: i64) -> i64 {
+        k.saturating_mul(1 << self.shift)
+    }
+
+    /// Empties the bars of `bars`, from bar `k0` on, that lie whole in a pause between the items of `own`: a gap that
+    /// parts groups in an event lane ([MERGE_GAP_PX]). A packet lane's groups reach over wider ones, and there a bar
+    /// would show the shares of the items beside the pause: those go to the bar at their side of it, so the sum stays.
+    #[expect(clippy::cast_precision_loss, reason = "a gap of ticks against a drawn scale")]
+    fn clear_pauses<'s>(&self, own: impl Iterator<Item = &'s Segment>, tpp: f64, (k0, bars): (i64, &mut [f64])) {
+        let bar = |t: i64| usize::try_from(self.bar_of(t).saturating_sub(k0)).unwrap_or(0);
+        let mut end: Option<i64> = None;
+        for s in own {
+            if let Some(end) = end.filter(|e| s.start().saturating_sub(*e) as f64 >= MERGE_GAP_PX * tpp)
+                && let Some([left, empty @ .., right]) = bars.get_mut(bar(end)..=bar(s.start()))
+            {
+                let n = empty.len();
+                for (i, b) in empty.iter_mut().enumerate() {
+                    let share = std::mem::take(b);
+                    // the middle bar of an odd number goes half to each side
+                    let to_right = match (2 * i + 1).cmp(&n) {
+                        std::cmp::Ordering::Less => 0.0,
+                        std::cmp::Ordering::Equal => 0.5,
+                        std::cmp::Ordering::Greater => 1.0,
+                    };
+                    *left += share * (1.0 - to_right);
+                    *right += share * to_right;
+                }
+            }
+            end = Some(end.map_or(s.end(), |e| e.max(s.end())));
+        }
+    }
+
+    /// Adds the items of `s` to `counts`, the bars from bar `from` on.
+    ///
+    /// A segment tells its first start, its end and its count: its items are taken as evenly spread over them, at most
+    /// a bar. Two points stand for them, placed so that their mean and variance are those of the even items.
+    #[expect(clippy::cast_precision_loss, reason = "a drawn height")]
+    fn count(&self, s: &Segment, from: i64, counts: &mut [f64]) {
+        let (n, k) = (s.count(), self.bar_of(s.start()));
+        let bar_t = (1u64 << self.shift) as f64;
+        if self.width_px > 2.0 * BIN_PX {
+            // a tick is wider than a bar need be: its items are its own
+            if let Some(c) = usize::try_from(k - from).ok().and_then(|i| counts.get_mut(i)) {
+                *c += n as f64;
+            }
+            return;
+        }
+        // in bars from bar `k`, an item at the middle of its tick
+        let at = (s.start().saturating_sub(self.start(k)) as f64 + 0.5) / bar_t;
+        if n < 2 {
+            share(at, k - from, n as f64, counts);
+            return;
+        }
+        let long = (s.end().saturating_sub(s.start()) as f64 / bar_t).min(1.0);
+        let apart = long / 2.0 * ((n as f64 + 1.0) / (3.0 * (n as f64 - 1.0))).sqrt();
+        let mid = at + long / 2.0;
+        for at in [mid - apart, mid + apart] {
+            share(at, k - from, n as f64 / 2.0, counts);
+        }
+    }
+}
+
+/// Adds `n` items at `at` bars, 0 to 2, past the start of bar `k` to `counts`: to its bar and to the two beside it by
+/// the quadratic B-spline, whose weights sum to 1. Bars outside `counts` are left out.
+fn share(at: f64, k: i64, n: f64, counts: &mut [f64]) {
+    let (k, u) = if at < 1.0 { (k, at) } else { (k + 1, at - 1.0) };
+    let (before, after) = ((1.0 - u) * (1.0 - u) / 2.0, u * u / 2.0);
+    for (k, w) in [(k - 1, before), (k, 1.0 - before - after), (k + 1, after)] {
+        if let Some(c) = usize::try_from(k).ok().and_then(|k| counts.get_mut(k)) {
+            *c += n * w;
+        }
+    }
+}
+
+/// The part of a level's octave, at its zoomed-out end, over which its bars go over to the next level's.
+const BLEND_OCTAVES: f64 = 0.5;
 
 /// The most bars a group's histogram has: a group is a cell's at most, a few hundred points wide.
 const BINS_MAX: usize = 1 << 16;
