@@ -16,10 +16,14 @@ const PREFIX: &str = "module-";
 const LOCK: &str = "lock";
 /// How many new folders are tried. One is lost only to a [clear_work] of the same moment, or to a lasting refusal.
 const MAKE_TRIES: usize = 16;
-/// How long a removal that failed is tried again: Windows keeps the files of a process for a moment after its end.
+/// How long a removal is tried again after it first failed: Windows keeps the files of a process for a moment after its end.
 const RETRY_MAX: Duration = Duration::from_secs(1);
-/// The time between two such tries.
+/// The time between two such tries, and between two looks at what was refused.
 const TRY_AGAIN: Duration = Duration::from_millis(5);
+/// How often one folder is looked at again when the system refuses access, a second in all.
+const LOOKS_MAX: usize = 200;
+/// The same for one whole count of a module's files. Few, so a module that forbids access is not counted for long.
+const COUNT_LOOKS_MAX: usize = 20;
 /// How long one folder is emptied. A program that still writes in it could go on for ever.
 const EMPTY_MAX: Duration = Duration::from_secs(60);
 /// How many entries of the work folder may be unreadable before the rest is left: a broken disk could give errors for ever.
@@ -30,6 +34,29 @@ const ENTRIES_MAX: usize = 100_000;
 const DEPTH_MAX: usize = 32;
 /// What an entry takes at least: a small or empty file has its place on the disk too.
 const ENTRY_MIN: u64 = 4096;
+
+/// How often a refused access is looked at again.
+///
+/// Windows refuses access to what is marked for deletion until the last program lets go of it. So a refusal may only mean
+/// that another app or a module is removing it. One that lasts is an error like any other.
+struct Patience(usize);
+
+impl Patience {
+    /// What `ask` gives of a file or a folder that others may remove. `None`: it is gone.
+    fn ask<T>(&mut self, mut ask: impl FnMut() -> io::Result<T>) -> io::Result<Option<T>> {
+        loop {
+            match ask() {
+                Ok(given) => return Ok(Some(given)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied && self.0 > 0 => {
+                    self.0 -= 1;
+                    thread::sleep(TRY_AGAIN);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
 
 /// Removes the private folders in `work` ([Starter::work](crate::Starter::work)) whose app ended without a word, and
 /// gives how many are gone. An app calls it once at its start, before its first module.
@@ -44,7 +71,8 @@ const ENTRY_MIN: u64 = 4096;
 ///
 /// # Errors
 ///
-/// `work` can't be read, or a folder in it can't be read or removed. The others are removed all the same, and the first
+/// `work` can't be read, or a folder in it can't be read or removed. One that another app removes meanwhile is no error,
+/// also where the system refuses access to it until it is gone. The others are removed all the same, and the first
 /// error is given. After many unreadable entries the rest is left.
 pub fn clear_work(work: &Path) -> io::Result<usize> {
     clear_all(fs::read_dir(work)?)
@@ -76,22 +104,27 @@ fn clear_all(entries: impl Iterator<Item = io::Result<fs::DirEntry>>) -> io::Res
 
 /// Removes `entry` of a work folder if it is a private folder that no app holds. Whether it did.
 fn clear_entry(entry: &fs::DirEntry) -> io::Result<bool> {
-    let ours = entry.file_name().as_encoded_bytes().starts_with(PREFIX.as_bytes()) && entry.file_type()?.is_dir();
-    if ours { clear(&entry.path()) } else { Ok(false) }
+    if !entry.file_name().as_encoded_bytes().starts_with(PREFIX.as_bytes()) {
+        return Ok(false);
+    }
+    match Patience(LOOKS_MAX).ask(|| entry.file_type())? {
+        Some(kind) if kind.is_dir() => clear(&entry.path(), open_plain),
+        _ => Ok(false),
+    }
 }
 
-/// Removes the private folder at `path` if no app holds it. Whether it did.
-fn clear(path: &Path) -> io::Result<bool> {
-    let lock = match open_plain(&path.join(LOCK)) {
-        Ok(lock) => lock,
+/// Removes the private folder at `path` if no app holds it. Whether it did. `open` opens its lock file.
+fn clear(path: &Path, open: impl Fn(&Path) -> io::Result<File>) -> io::Result<bool> {
+    let mut patience = Patience(LOOKS_MAX);
+    match patience.ask(|| hold(path, open(&path.join(LOCK))?))? {
+        Some(Some(lock)) => remove(path, lock, delete).map(|()| true),
+        // an app holds it, or another clear_work was first
+        Some(None) => Ok(false),
         // made or removed only in part, so it is empty. One that is not is no folder of ours, and the system keeps it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(fs::remove_dir(path).is_ok()),
-        Err(error) => return Err(error),
-    };
-    match lock.try_lock() {
-        Ok(()) => remove(path, lock).map(|()| true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(error)) => Err(error),
+        None => match patience.ask(|| fs::remove_dir(path)) {
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(false),
+            removed => Ok(removed?.is_some()),
+        },
     }
 }
 
@@ -141,7 +174,7 @@ impl PrivateFolder {
 impl Drop for PrivateFolder {
     fn drop(&mut self) {
         if let Some(lock) = self.lock.take() {
-            drop(remove(&self.path, lock));
+            drop(remove(&self.path, lock, delete));
         }
     }
 }
@@ -166,9 +199,21 @@ pub(crate) enum Taken {
 /// A folder can't be read. Or there are more than [ENTRIES_MAX] entries or [DEPTH_MAX] levels, always as
 /// [QuotaExceeded](io::ErrorKind::QuotaExceeded): what comes after them was not counted, and no later count gets further.
 pub(crate) fn taken(folder: &Path, max: Bytes<u64>) -> io::Result<Taken> {
+    taken_with(folder, max, look, list)
+}
+
+/// [taken], where `look` says what an entry is and `list` reads a folder.
+fn taken_with(
+    folder: &Path,
+    max: Bytes<u64>,
+    look: impl Fn(&Path) -> io::Result<fs::Metadata>,
+    list: impl Fn(&Path) -> io::Result<fs::ReadDir>,
+) -> io::Result<Taken> {
+    let mut patience = Patience(COUNT_LOOKS_MAX);
     let (mut sum, mut count) = (0_u64, 0_usize);
-    let mut open = vec![fs::read_dir(folder)?];
-    while let Some(entries) = open.last_mut() {
+    let top = patience.ask(|| list(folder))?.ok_or(io::ErrorKind::NotFound)?;
+    let mut open = vec![(folder.to_owned(), top)];
+    while let Some((inside, entries)) = open.last_mut() {
         let Some(entry) = entries.next() else {
             open.pop();
             continue;
@@ -177,12 +222,21 @@ pub(crate) fn taken(folder: &Path, max: Bytes<u64>) -> io::Result<Taken> {
         if count > ENTRIES_MAX {
             return Err(io::Error::new(io::ErrorKind::QuotaExceeded, "too many files"));
         }
-        let path = entry?.path();
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => {
+                let gone = patience.ask(|| look(inside))?.is_none();
+                // without its top folder nothing was counted
+                if !gone || open.len() == 1 {
+                    return Err(error);
+                }
+                open.pop();
+                continue;
+            }
+        };
         // of the entry itself: Windows keeps an old length in the folder while a file is open
-        let about = match fs::symlink_metadata(&path) {
-            // removed meanwhile
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            about => about?,
+        let Some(about) = patience.ask(|| look(&path))? else {
+            continue;
         };
         sum = sum.saturating_add(size(&about));
         if sum > max.get() {
@@ -192,13 +246,27 @@ pub(crate) fn taken(folder: &Path, max: Bytes<u64>) -> io::Result<Taken> {
             if open.len() >= DEPTH_MAX {
                 return Err(io::Error::new(io::ErrorKind::QuotaExceeded, "too deep folders"));
             }
-            match fs::read_dir(&path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                inner => open.push(inner?),
+            if let Some(inner) = patience.ask(|| list(&path))? {
+                open.push((path, inner));
             }
         }
     }
     Ok(Taken::Within)
+}
+
+/// What is at `path` itself, a link too.
+fn look(path: &Path) -> io::Result<fs::Metadata> {
+    fs::symlink_metadata(path)
+}
+
+/// What is in the folder at `path`.
+fn list(path: &Path) -> io::Result<fs::ReadDir> {
+    fs::read_dir(path)
+}
+
+/// Removes the file at `path`.
+fn delete(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)
 }
 
 /// What an entry takes on the disk, or may come to take.
@@ -249,27 +317,37 @@ fn hold(path: &Path, lock: File) -> io::Result<Option<File>> {
     }
 }
 
-/// Removes the private folder at `path`, held through `lock`. The lock file goes last: whatever stops the removal, the
-/// next [clear_work] finds it.
-fn remove(path: &Path, mut lock: File) -> io::Result<()> {
-    let start = Instant::now();
+/// Removes the private folder at `path`, held through `lock`. The lock file goes last, through `delete`: whatever stops the
+/// removal, the next [clear_work] finds it.
+fn remove(path: &Path, lock: File, delete: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    let until = Instant::now() + EMPTY_MAX;
+    let mut held = Some(lock);
+    let mut failing = None;
     loop {
-        let error = match empty(path, start + EMPTY_MAX) {
-            Ok(()) => match remove_emptied(path, lock)? {
-                Removal::Done => return Ok(()),
-                Removal::Refused { error, lock: again } => {
-                    lock = again;
-                    error
-                }
+        let removal = match held.take() {
+            Some(lock) => match empty(path, until) {
+                Ok(()) => remove_emptied(path, lock, &delete),
+                Err(error) => Removal::Refused { error, lock: Some(lock) },
             },
-            Err(error) => error,
+            None => match retake(path) {
+                Ok(Some(lock)) => {
+                    held = Some(lock);
+                    continue;
+                }
+                Ok(None) => Removal::Done,
+                Err(error) => Removal::Refused { error, lock: None },
+            },
         };
-        if error.kind() == io::ErrorKind::NotFound && !path.exists() {
+        let Removal::Refused { error, lock } = removal else {
+            return Ok(());
+        };
+        if error.kind() == io::ErrorKind::NotFound && matches!(path.try_exists(), Ok(false)) {
             return Ok(());
         }
-        if start.elapsed() >= RETRY_MAX {
+        if failing.get_or_insert_with(Instant::now).elapsed() >= RETRY_MAX {
             return Err(error);
         }
+        held = lock;
         thread::sleep(TRY_AGAIN);
     }
 }
@@ -279,21 +357,41 @@ fn remove(path: &Path, mut lock: File) -> io::Result<()> {
 enum Removal {
     /// The folder is gone, or another [clear_work] took it.
     Done,
-    /// The folder stays, held again through the new `lock`.
-    Refused { error: io::Error, lock: File },
+    /// The folder stays, held again through the new `lock`, or not held.
+    Refused { error: io::Error, lock: Option<File> },
 }
 
 /// Removes the emptied private folder at `path` with its lock file, held through `lock`.
-fn remove_emptied(path: &Path, lock: File) -> io::Result<Removal> {
-    fs::remove_file(path.join(LOCK))?;
+fn remove_emptied(path: &Path, lock: File, delete: impl Fn(&Path) -> io::Result<()>) -> Removal {
+    match delete(&path.join(LOCK)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            // on Windows another clear_work may have deleted it already, and it goes only once this one lets go too
+            drop(lock);
+            return Removal::Refused { error, lock: None };
+        }
+        _ => {}
+    }
     let removed = fs::remove_dir(path);
     drop(lock);
     // where a file goes only once it is closed, the folder was not empty before
     let Err(error) = removed.or_else(|_| fs::remove_dir(path)) else {
-        return Ok(Removal::Done);
+        return Removal::Done;
     };
     // a program that lives on put something in it meanwhile. Without a lock file no clear_work would take it for ours.
-    Ok(take(path)?.map_or(Removal::Done, |lock| Removal::Refused { error, lock }))
+    match retake(path) {
+        Ok(Some(lock)) => Removal::Refused { error, lock: Some(lock) },
+        Ok(None) => Removal::Done,
+        Err(_refused) => Removal::Refused { error, lock: None },
+    }
+}
+
+/// The lock file of the private folder at `path`, held again, and made again where it is gone. `None`: the folder is gone,
+/// or another [clear_work] took it.
+fn retake(path: &Path) -> io::Result<Option<File>> {
+    match take(path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => hold(path, open_plain(&path.join(LOCK))?),
+        taken => taken,
+    }
 }
 
 /// Removes everything but the lock file from the folder at `path`. The standard library's removal keeps a list of the
@@ -533,8 +631,8 @@ mod tests {
         let lock = hold(&path, lock).expect("no error").expect("nobody clears");
         // as if a program added it after the folder was emptied
         fs::write(path.join("late"), "added").expect("a file in it");
-        let Removal::Refused { lock, .. } = remove_emptied(&path, lock).expect("no error") else {
-            panic!("the folder is not empty")
+        let Removal::Refused { lock: Some(lock), .. } = remove_emptied(&path, lock, delete) else {
+            panic!("the folder is not empty, and nobody else holds it")
         };
         assert!(path.join(LOCK).exists());
         assert_eq!(clear_work(work.path()).expect("cleared"), 0, "it is still held");
@@ -606,6 +704,81 @@ mod tests {
         assert_eq!(fs::read_dir(work.path()).expect("the work folder").count(), 0);
     }
 
+    /// Refuses the first `count` calls, as Windows does while something is deleted. Then it does `act`.
+    fn refusing<T>(count: usize, act: impl Fn(&Path) -> io::Result<T>) -> impl Fn(&Path) -> io::Result<T> {
+        let left = std::cell::Cell::new(count);
+        move |path| match left.get() {
+            0 => act(path),
+            more => {
+                left.set(more - 1);
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+        }
+    }
+
+    /// Refuses the first call, and what it was asked for is gone after it.
+    fn refusing_the_last_time<T>(folder: &Path, act: impl Fn(&Path) -> io::Result<T>) -> impl Fn(&Path) -> io::Result<T> {
+        move |path| {
+            if folder.exists() {
+                fs::remove_dir_all(folder).expect("another app removes it");
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            act(path)
+        }
+    }
+
+    #[test]
+    fn a_folder_that_another_app_is_deleting_is_no_error() {
+        let work = work();
+        let left = leftover(work.path());
+        assert!(!clear(&left, refusing_the_last_time(&left, open_plain)).expect("no error"));
+        assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_folder_refused_for_a_moment_is_cleared() {
+        let work = work();
+        let left = leftover(work.path());
+        assert!(clear(&left, refusing(LOOKS_MAX, open_plain)).expect("no error"));
+        assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_folder_that_forbids_access_is_told() {
+        let work = work();
+        let left = leftover(work.path());
+        let error = clear(&left, refusing(usize::MAX, open_plain)).expect_err("refused for good");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(left.join("work/file").exists());
+    }
+
+    /// The held lock of a [leftover].
+    fn held(left: &Path) -> File {
+        let lock = open_plain(&left.join(LOCK)).expect("the lock file");
+        hold(left, lock).expect("no error").expect("nobody holds it")
+    }
+
+    #[test]
+    fn a_lock_file_that_can_not_be_deleted_for_a_moment_does_not_keep_the_folder() {
+        let work = work();
+        let left = leftover(work.path());
+        remove(&left, held(&left), refusing(1, delete)).expect("no error");
+        assert!(!left.exists());
+        // another app deletes it all
+        let left = leftover(work.path());
+        remove(&left, held(&left), refusing_the_last_time(&left, delete)).expect("no error");
+        assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_lock_file_that_can_never_be_deleted_is_told_and_found_again() {
+        let work = work();
+        let left = leftover(work.path());
+        let error = remove(&left, held(&left), refusing(usize::MAX, delete)).expect_err("refused for good");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(clear_work(work.path()).expect("cleared"), 1);
+    }
+
     #[test]
     fn a_folder_being_cleared_is_not_used() {
         let work = work();
@@ -622,12 +795,15 @@ mod tests {
         let work = work();
         let made = std::sync::atomic::AtomicBool::new(false);
         thread::scope(|scope| {
-            scope.spawn(|| {
-                while !made.load(std::sync::atomic::Ordering::SeqCst) {
-                    clear_work(work.path()).expect("cleared");
-                }
-            });
-            // told on every way out, or the other thread would never end
+            // two, so that they also meet each other
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while !made.load(std::sync::atomic::Ordering::SeqCst) {
+                        clear_work(work.path()).expect("cleared");
+                    }
+                });
+            }
+            // told on every way out, or the other threads would never end
             let folders: Vec<_> = (0..FOLDERS).map(|_| PrivateFolder::make(work.path())).collect();
             made.store(true, std::sync::atomic::Ordering::SeqCst);
             for folder in folders {
@@ -719,6 +895,53 @@ mod tests {
         file.set_len(LEN).expect("a long file");
         assert_eq!(taken(work.path(), Bytes::new(LEN)).expect("counted"), Taken::TooMuch, "the folders count too");
         assert_eq!(taken(work.path(), Bytes::new(LEN + 16 * ENTRY_MIN)).expect("counted"), Taken::Within);
+    }
+
+    /// A work folder with the folder `inner` and a file in it.
+    fn nested() -> (tempfile::TempDir, PathBuf) {
+        let work = work();
+        let inner = work.path().join("inner");
+        fs::create_dir(&inner).expect("a folder");
+        fs::write(inner.join("file"), "some").expect("a file in it");
+        (work, inner)
+    }
+
+    /// The limit that the two entries of [nested] are just past.
+    const PAST: Bytes<u64> = Bytes::new(2 * ENTRY_MIN - 1);
+
+    #[test]
+    fn what_is_refused_for_a_moment_is_counted() {
+        let (work, _) = nested();
+        let looked = taken_with(work.path(), PAST, refusing(1, look), list);
+        assert_eq!(looked.expect("no error"), Taken::TooMuch);
+        let listed = taken_with(work.path(), PAST, look, refusing(1, list));
+        assert_eq!(listed.expect("no error"), Taken::TooMuch);
+    }
+
+    #[test]
+    fn what_a_module_is_deleting_is_not_counted() {
+        let (work, inner) = nested();
+        let looked = taken_with(work.path(), Bytes::new(0), refusing_the_last_time(&inner, look), list);
+        assert_eq!(looked.expect("no error"), Taken::Within);
+        // its place was counted before it was read
+        let (work, inner) = nested();
+        let list_inner = refusing_the_last_time(&inner, list);
+        let listed = taken_with(work.path(), PAST, look, |path| if path == inner { list_inner(path) } else { list(path) });
+        assert_eq!(listed.expect("no error"), Taken::Within);
+    }
+
+    #[test]
+    fn a_count_waits_for_all_refusals_together_only_so_long() {
+        let (work, _) = nested();
+        let refused = [
+            taken_with(work.path(), PAST, refusing(usize::MAX, look), list),
+            taken_with(work.path(), PAST, look, refusing(usize::MAX, list)),
+            // neither alone is too much
+            taken_with(work.path(), PAST, refusing(COUNT_LOOKS_MAX, look), refusing(1, list)),
+        ];
+        for counted in refused {
+            assert_eq!(counted.expect_err("refused").kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 
     #[test]
