@@ -1290,13 +1290,12 @@ impl ProjectInner {
     /// [ProjectInner::call] with the writer and the model's lock held.
     fn call_locked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
         match call {
-            CallOwned::Compact(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" })),
+            CallOwned::Compact(_) | CallOwned::DropBlobs(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" })),
             CallOwned::Prune(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::trim" })),
             CallOwned::PieceCut(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::cut" })),
             CallOwned::Evicted(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "a memory project's bound" })),
             CallOwned::GapFrom(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "EventsWriter::gap_from" })),
             CallOwned::PutBlob(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::put_attachment" })),
-            CallOwned::DropBlobs(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" })),
             _ => {}
         }
         w.model.check_attachments(&call).map_err(StoreError::Project)?;

@@ -608,7 +608,7 @@ impl ProjectModel {
             CallOwned::Dereference(d) => return self.dereference(d.project),
             CallOwned::Absorb(a) => return self.absorb(a),
             CallOwned::PutBlob(p) => return self.put_blob(p),
-            CallOwned::DropBlobs(d) => return self.drop_blobs(d),
+            CallOwned::DropBlobs(d) => self.drop_blobs(d),
             _ => {}
         }
         // create, opened, saved as, store transactions, restore points, combine: recorded, nothing undoes them

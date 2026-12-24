@@ -67,11 +67,10 @@ impl ProjectModel {
     }
 
     /// Bytes gone.
-    pub(crate) fn drop_blobs(&mut self, drop: &DropBlobsOwned) -> Applied {
+    pub(crate) fn drop_blobs(&mut self, drop: &DropBlobsOwned) {
         for hash in &drop.hashes {
             self.state.blobs.remove(hash);
         }
-        Ok(Vec::new())
     }
 
     /// The hashes of the bytes that must stay: those an item names now, and those of every entry this model holds, its

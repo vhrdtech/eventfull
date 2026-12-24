@@ -252,7 +252,7 @@ mod tests {
         let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
         let inner = project.inner();
         let (a, b) = (inner.put_attachment(b"one").expect("put"), inner.put_attachment(b"two").expect("put"));
-        let place = |blob: BlobRef| inner.with_model(|m| m.state.blobs[&blob.hash]);
+        let place = |blob: BlobRef| inner.with_model(|m| m.state.blobs.get(&blob.hash).copied().expect("held"));
         let pieces = inner.pieces().expect("the pieces");
         assert_eq!(read_stored(&pieces, &place(a)).expect("reads"), b"one");
         let swapped = StoredBlob { blob: b, ..place(a) };
