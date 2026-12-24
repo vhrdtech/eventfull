@@ -1753,10 +1753,10 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view` `tests/it/window.rs`, `eventfull_timeline` `tests/ui/window.rs`.
   - Open: animate the wheel zoom, draw the last result stretched while computing, and give handles drag
     thresholds and hit zones.
-- 🚧 **TL-61 export-view-image**
-  - Will export the timeline, the spectrum or the XY view as PNG or SVG, for a report or a bug.
+- ✅ **TL-61 export-view-image**
+  - Exports the timeline, the spectrum or the XY view as PNG or SVG, for a report or a bug.
   - Where: `crates/eventfull_export_picture`.
-  - Open: no view offers it yet.
+  - The window that asks for size, look and file is the app's: Scopewright offers it in each of these views.
   - Tested: `eventfull_export_picture/tests/it/`, read back by a PNG and an SVG parser.
 - 💡 **TL-62 log-text-details**
   - Will add coloured saved searches, in-line match highlights, a severity filter and a log marker lane, two-way hover.
