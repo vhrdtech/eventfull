@@ -2,11 +2,12 @@
 
 use std::ops::Range;
 
-use eventfull_feed::{CutError, CutLimits, CutPart, Cutter, EventItems, News, Receiver, SupplyBlock, TrackForm};
+use eventfull_feed::{CutError, CutLimits, CutPart, Cutter, EventItems, Look, News, Receiver, SupplyBlock, TrackForm};
 use eventfull_feed_api::{BlockPartOwned, DefinePartOwned, FrameOwned, Input, Limits, RunId};
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
-use ww_tape::{DescribeOwned, Ends, EventsDef, ItemNum, TrackKindOwned};
+use ww_tape::chunk::{chunk_len, write_chunk};
+use ww_tape::{Block, BlockId, ColumnSpec, DescribeOwned, Ends, EventsDef, ItemNum, SessionTag, TrackKindOwned};
 
 use crate::made::{EVENTS, IQ, STRETCH, blocks_of, grid_of, made, record, track};
 
@@ -232,13 +233,15 @@ fn a_sealed_chunk_goes_as_it_is_but_for_its_number() {
     let items = some_events(20..60);
     let chunk = sealed(&stored, ItemNum::new(20), &items);
     let mut cutter = cutter(60_000);
-    let same = cutter.chunk(&form(&stored), ItemNum::new(20), &chunk.bytes).expect("a chunk that goes");
-    assert_eq!(same, [CutPart::Block(chunk.clone())], "with its own number nothing changes");
-    let other = cutter.chunk(&form(&sent), ItemNum::new(20), &chunk.bytes).expect("a chunk that goes");
-    let other = blocks_of(other);
-    assert_eq!(other.len(), 1, "one block");
-    assert_eq!(other[0].bytes.len(), chunk.bytes.len(), "as long as the chunk");
-    assert_eq!(events_back(&sent, &other), items, "the same items in the other track");
+    for look in [Look::Head, Look::Items] {
+        let same = cutter.chunk(&form(&stored), numbers(20, 60), &chunk.bytes, look).expect("a chunk that goes");
+        assert_eq!(same, [CutPart::Block(chunk.clone())], "with its own number nothing changes");
+        let other = cutter.chunk(&form(&sent), numbers(20, 60), &chunk.bytes, look).expect("a chunk that goes");
+        let other = blocks_of(other);
+        assert_eq!(other.len(), 1, "one block");
+        assert_eq!(other[0].bytes.len(), chunk.bytes.len(), "as long as the chunk");
+        assert_eq!(events_back(&sent, &other), items, "the same items in the other track");
+    }
 }
 
 #[test]
@@ -246,11 +249,11 @@ fn a_chunk_that_cannot_go_whole_is_cut_again() {
     let events = definition(EVENTS, EVENTS);
     let items = some_events(0..300);
     let chunk = sealed(&events, ItemNum::ZERO, &items);
-    let within = cutter(60_000).chunk(&form(&events), ItemNum::new(120), &chunk.bytes);
+    let within = cutter(60_000).chunk(&form(&events), numbers(120, 300), &chunk.bytes, Look::Head);
     let within = blocks_of(within.expect("a start within"));
     assert_eq!(within[0].first_item.get(), 120, "from the item asked for");
     assert_eq!(events_back(&events, &within), some_events(120..300), "the items from there on");
-    let smaller = cutter(1500).chunk(&form(&events), ItemNum::new(0), &chunk.bytes);
+    let smaller = cutter(1500).chunk(&form(&events), numbers(0, 300), &chunk.bytes, Look::Head);
     let smaller = blocks_of(smaller.expect("a smaller limit"));
     assert!(
         smaller.len() > 1 && smaller.iter().all(|b| b.bytes.len() <= 1500),
@@ -262,7 +265,75 @@ fn a_chunk_that_cannot_go_whole_is_cut_again() {
     let samples = &made().samples[..1000];
     let cut = cutter(60_000).samples(&form(&iq), (ItemNum::ZERO, grid_of(0)), samples);
     let chunk = blocks_of(cut.expect("samples that cut")).remove(0);
-    let within = cutter(1500).chunk(&form(&iq), ItemNum::new(33), &chunk.bytes);
+    let within = cutter(1500).chunk(&form(&iq), numbers(33, 500), &chunk.bytes, Look::Head);
     let within = blocks_of(within.expect("a start within"));
     assert_eq!(samples_back(&iq, &within), samples[66..], "the samples from there on");
+}
+
+#[test]
+fn a_chunk_that_does_not_hold_the_items_asked_for_is_refused() {
+    let events = definition(EVENTS, EVENTS);
+    let chunk = sealed(&events, ItemNum::new(20), &some_events(20..60));
+    let other_end = [numbers(20, 59), numbers(20, 61), numbers(30, 61)];
+    for items in other_end.into_iter().chain([numbers(19, 60), numbers(60, 60)]) {
+        let refused = cutter(60_000).chunk(&form(&events), items.clone(), &chunk.bytes, Look::Head);
+        assert!(matches!(refused, Err(CutError::Chunk(_))), "{items:?}: {refused:?}");
+    }
+}
+
+/// A faulty writer can seal a chunk whose checksums are good and whose items are not.
+#[test]
+fn a_look_at_the_items_finds_a_chunk_that_does_not_decode() {
+    let events = definition(EVENTS, EVENTS);
+    let good = sealed(&events, ItemNum::ZERO, &some_events(0..40));
+    let block = Block::read(&good.bytes).expect("a good block");
+    let chunk = block.chunk().expect("a chunk");
+    let mut head = chunk.head();
+    // not the end of any of its items
+    head.latest_end += 1;
+    let columns = chunk.columns().map(|c| {
+        let spec = ColumnSpec { kind: c.kind, codec: c.codec, param: c.param, len: c.bytes.len() };
+        (spec, c.bytes)
+    });
+    let columns: Vec<(ColumnSpec, &[u8])> = columns.collect();
+    let specs: Vec<ColumnSpec> = columns.iter().map(|(spec, _)| *spec).collect();
+    let mut bad = vec![0; chunk_len(&head, &specs, 0)];
+    let id = BlockId::new(SessionTag::writable(1), 0);
+    let len = write_chunk(&mut bad, id, &head, &columns, 0).expect("a head that a writer takes");
+    bad.truncate(len);
+
+    let look = |look| cutter(60_000).chunk(&form(&events), numbers(0, 40), &bad, look);
+    assert_eq!(blocks_of(look(Look::Head).expect("its head is good")).len(), 1, "it goes as it is");
+    let refused = look(Look::Items);
+    assert!(matches!(refused, Err(CutError::Chunk(_))), "its items are not: {refused:?}");
+}
+
+/// With limits above the default it went whole, so a resume within it must work too.
+#[test]
+fn a_chunk_is_cut_up_to_what_the_other_side_takes_unpacked() {
+    let events = definition(EVENTS, EVENTS);
+    let count = 65_535;
+    // 63 MiB in the first item and 24 bytes beside each payload are more than the default of 64 MiB
+    let starts: Vec<i64> = (0..count).collect();
+    let items = usize::try_from(count).expect("small");
+    let mut lengths = vec![0; items];
+    lengths[0] = 63 << 20;
+    let large = EventItems {
+        ends: starts.clone(),
+        starts,
+        flags: vec![0; items],
+        payload: vec![0; 63 << 20],
+        lengths,
+        relations: vec![],
+    };
+    let mut roomy = Cutter::new(CutLimits { block_max: 16 << 20, unpacked_max: 128 << 20 });
+    let chunk = blocks_of(roomy.events(&form(&events), ItemNum::ZERO, &large).expect("zeros pack well"));
+    assert_eq!(chunk.len(), 1, "one chunk of all");
+    let last = numbers(65_000, 65_535);
+    let rest = roomy.chunk(&form(&events), last.clone(), &chunk[0].bytes, Look::Head);
+    let rest = blocks_of(rest.expect("the other side takes as much"));
+    assert_eq!(events_back(&events, &rest), large.part(65_000..items).expect("items there are"), "the rest of it");
+    let refused = Cutter::new(CutLimits::of(&Limits::DEFAULT)).chunk(&form(&events), last, &chunk[0].bytes, Look::Head);
+    let named = matches!(&refused, Err(CutError::ChunkTooLarge { track: of, .. }) if *of == track(EVENTS));
+    assert!(named, "above the default: {refused:?}");
 }
