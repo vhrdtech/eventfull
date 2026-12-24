@@ -569,6 +569,56 @@ fn a_reader_too_far_behind_is_told_which_items_it_missed() {
 }
 
 #[test]
+fn a_reader_that_keeps_up_misses_nothing_though_items_may_wait_longer_than_it_may_be_behind() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    let pressure = Pressure::RealTime { behind_max: Behind::Items(20) };
+    let mut reads = Reads::with(&store, vec![sent(&writer, 1, &def)], pressure, Limits::DEFAULT);
+    let mut news = reads.all(Duration::ZERO);
+    // all of it long before an item has waited for DELAY_MAX
+    let step = Duration::from_micros(10);
+    let mut now = Duration::ZERO;
+    for i in 0..200 {
+        now += step;
+        write(&mut track, i..i + 1);
+        news.extend(reads.all(now));
+        let came = arrived(&news, 1).len() as i64;
+        assert!(i + 1 - came < 10, "{} items written, {came} came: at most half of 20 wait", i + 1);
+        if i == 8 {
+            assert_eq!(came, 0, "fewer wait for others");
+        }
+    }
+    assert!(now < DELAY_MAX, "no item came because of its age");
+    drop(track);
+    writer.close(CloseAs::Closed).expect("closes");
+    news.extend(reads.all(now));
+    assert_eq!(gaps(&news, 1), vec![], "nothing is skipped");
+    assert_eq!(arrived(&news, 1), (0..200).collect::<Vec<_>>(), "each item once");
+}
+
+#[test]
+fn a_writer_that_goes_without_closing_its_run_fails_the_track_after_its_last_item() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    let mut reads = Reads::new(&store, vec![sent(&writer, 1, &def)]);
+    write(&mut track, 0..60);
+    let mut news = reads.all(Duration::ZERO);
+    drop(track);
+    drop(writer);
+    news.extend(reads.all(Duration::ZERO));
+    assert_eq!(arrived(&news, 1), (0..60).collect::<Vec<_>>(), "the items it wrote");
+    let Some(News::End(end)) = news.last() else {
+        panic!("the track ends last: {:?}", news.last());
+    };
+    assert_eq!(end.items.get(), 60, "after its last item");
+    assert!(matches!(&end.how, HowOwned::Failed(why) if why.contains("without closing")), "{:?}", end.how);
+}
+
+#[test]
 fn items_the_memory_limit_dropped_are_a_gap() {
     let bound = MemoryBound::dropping(MEMORY_BYTES_MIN);
     let store = Arc::new(Store::memory(StoreOptions::deterministic(), bound).expect("a memory store"));

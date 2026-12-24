@@ -9,7 +9,7 @@ use std::time::Duration;
 use eventfull_core::{RunId, TrackId};
 use eventfull_feed::{CutError, EventItems, SampleValues, TrackForm, TrackShape};
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark, Next, REASON_MAX};
-use eventfull_store::{CursorHeld, CursorItems, OpenChunk, OpenItems, OpenSeries, Pressure, RunCursor, RunEnd, Store};
+use eventfull_store::{CursorHeld, CursorItems, OpenChunk, OpenItems, OpenSeries, Pressure, RunCursor, RunEnd, Store, StoreError};
 use eventfull_time::Tick;
 use ww_tape::samples::Scalar;
 use ww_tape::{ItemNum, SeriesGrid};
@@ -84,8 +84,9 @@ struct Track {
 
 impl Steps {
     /// Starts at the positions of `go_on`; a track not named there at its first item. Open items, marks without a
-    /// block and late counts wait for others no longer than `delay_max`. A track that the store made for itself, as an
-    /// origin map, is refused: it means something in its own store only.
+    /// block and late counts wait for others no longer than `delay_max`, open items also no longer than `pressure`
+    /// allows. A track that the store made for itself, as an origin map, is refused: it means something in its own
+    /// store only.
     pub(crate) fn begin(
         store: &Arc<Store>,
         tracks: &[StoreTrack],
@@ -183,8 +184,7 @@ impl Steps {
         for i in 0..count {
             let at = (self.turn + i) % count;
             let run = self.runs.get_mut(at).expect("a run below the count");
-            let open = if run.takes > 0 { OpenItems::Take } else { OpenItems::Leave };
-            match run.cursor.poll_next(cx, open) {
+            match run.poll_next(cx) {
                 Poll::Ready(Ok(Some(items))) => {
                     self.turn = (at + 1) % count;
                     return Poll::Ready(Ok(Some((at, items))));
@@ -246,6 +246,19 @@ impl Steps {
 }
 
 impl Run {
+    /// The next items. Open ones are left while they may wait for others, but no longer than the pressure allows: items
+    /// left open count as behind, so a wait could make the cursor skip some.
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<CursorItems>, StoreError>> {
+        if self.takes == 0 && !self.cursor.open_items_due() {
+            let left = self.cursor.poll_next(cx, OpenItems::Leave);
+            // the call looked at the run anew
+            if left.is_ready() || !self.cursor.open_items_due() {
+                return left;
+            }
+        }
+        self.cursor.poll_next(cx, OpenItems::Take)
+    }
+
     /// Says what is new of each track: up to when it is complete, and how many items came too late.
     fn say(&mut self, ready: &mut VecDeque<Step>) {
         for (id, track) in self.tracks.iter_mut().filter(|(_, t)| !t.ended) {
