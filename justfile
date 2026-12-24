@@ -79,12 +79,14 @@ fuzz-smoke:
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-store-ops *args:
+    mkdir -p corpus
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds -- -max_len=1024 {{ fuzz_limits }} {{ args }}
 
 # Fuzz unsaved runs: pushes, bounds, saves, discards and reads against the same runs written saved (CORE-188). The
 # corpus grows in fuzz/corpus-unsaved, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-unsaved-ops *args:
+    mkdir -p corpus-unsaved
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops corpus-unsaved ../crates/eventfull_store_ops/seeds-unsaved -- -max_len=320 {{ fuzz_limits }} {{ args }}
 
 # Fuzz a module's shape file: the reader and the settings models over untrusted bytes (MOD-7). The corpus grows in
