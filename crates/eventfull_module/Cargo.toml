@@ -14,8 +14,8 @@ publish = false
 eventfull_module_api = { workspace = true, features = ["local"] }
 futures-lite = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
-# the runtime a module serves on: its standard input and output, timers, threads for its calls
-tokio = { workspace = true, features = ["io-std", "io-util", "sync", "time"] }
+# the runtime a module serves on: pipes in memory, timers, threads for its calls
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tokio-util = { workspace = true, features = ["compat"] }
 wire_weaver = { workspace = true, features = ["std"] }
 # the clock of the server

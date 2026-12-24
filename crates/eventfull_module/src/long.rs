@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn a_program_hears_of_the_panics_of_all_its_long_calls() {
-        assert!(std::ptr::eq(LongCalls::new().panicked, &PANICKED));
+        assert!(std::ptr::eq(LongCalls::new().panicked, &raw const PANICKED));
     }
 
     #[test]
