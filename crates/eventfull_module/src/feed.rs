@@ -49,7 +49,8 @@ pub trait FeedModule: Send + Sync + 'static {
     /// module holds is the author's to check.
     ///
     /// The carrier of the attach before is broken by now. Frames flow only after the answer, so an author who waits here
-    /// for a frame waits for ever.
+    /// for a frame waits for ever. When the link is over by the time of the answer, as the host attached anew, the host
+    /// gets an error in place of it.
     fn attach(&self, request: AttachOwned, carrier: ModuleCarrier) -> impl Future<Output = Result<AttachedOwned, FeedErrorOwned>> + Send;
 
     /// The host stopped the feed. Its carrier is broken by now.
@@ -91,13 +92,13 @@ impl<A> Feeds<A> {
         lock(&self.newest).link.clone().ok_or_else(|| Error::unavailable("no feed is attached"))
     }
 
-    /// A link for the attach `number` in place of the one before, which ends. None if that one had the same number.
-    /// An app counts over all attaches to one module, also of another feed.
-    fn renewed(&self, number: u32) -> Option<Arc<Link>> {
+    /// A link for the attach `number` in place of the one before, which ends. The number of that one if the new one
+    /// is not above it: an app counts over all attaches to one module, also of another feed.
+    fn renewed(&self, number: u32) -> Result<Arc<Link>, u32> {
         let (link, earlier) = {
             let mut newest = lock(&self.newest);
-            if newest.link.as_ref().is_some_and(|l| l.attach == number) {
-                return None;
+            if let Some(before) = newest.link.as_ref().map(|l| l.attach).filter(|before| number <= *before) {
+                return Err(before);
             }
             newest.attaches = newest.attaches.wrapping_add(1);
             let link = Arc::new(Link {
@@ -111,7 +112,17 @@ impl<A> Feeds<A> {
         if let Some(earlier) = earlier {
             earlier.end(LinkEnd::Attached);
         }
-        Some(link)
+        Ok(link)
+    }
+
+    /// Why `link` can carry no feed any more. None while it can, and when its author dropped the carrier: what was sent
+    /// before still goes out.
+    fn lost(&self, link: &Arc<Link>) -> Option<LinkEnd> {
+        let is_newest = lock(&self.newest).link.as_ref().is_some_and(|newest| Arc::ptr_eq(newest, link));
+        if !is_newest {
+            return Some(LinkEnd::Attached);
+        }
+        lock(&link.state).end.filter(|end| *end != LinkEnd::Dropped)
     }
 }
 
@@ -119,9 +130,9 @@ impl<A: FeedModule> Feed for Feeds<A> {
     async fn attach(&self, _cx: &CallContext, request: AttachOwned) -> Result<AttachedOwned, CallError<FeedErrorOwned>> {
         let bad = |how: &dyn fmt::Display| CallError::Api(FeedErrorOwned::Bad(shortened(how.to_string())));
         request.check().map_err(|e| bad(&e))?;
-        let Some(link) = self.renewed(request.number) else {
-            return Err(bad(&format_args!("the attach has the number {} of the one before", request.number)));
-        };
+        let link = self
+            .renewed(request.number)
+            .map_err(|before| bad(&format_args!("the attach has the number {}, not above {before} of the one before", request.number)))?;
         let mut answering = Answering { link: &link, end: Some(LinkEnd::Abandoned) };
         let carrier = ModuleCarrier {
             link: Arc::clone(&link),
@@ -134,6 +145,10 @@ impl<A: FeedModule> Feed for Feeds<A> {
                 if let Err(e) = answer.check() {
                     answering.end = Some(LinkEnd::Refused);
                     return Err(Error::internal(format!("the module's answer to an attach breaks the contract: {e}")).into());
+                }
+                // the author may have taken long: a yes for a link that is over would open the streams of another attach
+                if let Some(end) = self.lost(&link) {
+                    return Err(Error::unavailable(format!("the attach was over before its answer: {end}")).into());
                 }
                 answering.end = None;
                 Ok(answer)
@@ -329,50 +344,46 @@ struct State {
 }
 
 /// Who waits. A waker stays after it is woken: the last one of each is woken for every change.
-#[derive(Debug, Default)]
+///
+/// A waker may run anything when it is cloned, woken or dropped, so none of that happens under the lock of the state. That
+/// is why each is shared: a clone of the [Arc] runs nothing.
+#[derive(Debug, Default, Clone)]
 struct Wakers {
-    ready: Option<Waker>,
-    receive: Option<Waker>,
-    input: Option<Waker>,
-    output: Option<Waker>,
-    output_taken: Option<Waker>,
-    input_taken: Option<Waker>,
-}
-
-/// Keeps the waker of `cx` in `slot`.
-fn keep(slot: &mut Option<Waker>, cx: &Context<'_>) {
-    match slot {
-        Some(waker) => waker.clone_from(cx.waker()),
-        None => *slot = Some(cx.waker().clone()),
-    }
-}
-
-/// Wakes `waker`.
-fn wake(waker: Option<&Waker>) {
-    if let Some(waker) = waker {
-        waker.wake_by_ref();
-    }
+    ready: Option<Arc<Waker>>,
+    receive: Option<Arc<Waker>>,
+    input: Option<Arc<Waker>>,
+    output: Option<Arc<Waker>>,
+    output_taken: Option<Arc<Waker>>,
+    input_taken: Option<Arc<Waker>>,
 }
 
 impl Wakers {
-    fn wake_carrier(&self) {
-        wake(self.ready.as_ref());
-        wake(self.receive.as_ref());
-    }
-
-    fn wake_all(&self) {
-        self.wake_carrier();
-        for waker in [&self.input, &self.output, &self.output_taken, &self.input_taken] {
-            wake(waker.as_ref());
+    /// Wakes each.
+    fn wake(&self) {
+        for waker in [
+            &self.ready,
+            &self.receive,
+            &self.input,
+            &self.output,
+            &self.output_taken,
+            &self.input_taken,
+        ] {
+            if let Some(waker) = waker {
+                waker.wake_by_ref();
+            }
         }
     }
 }
 
 impl State {
     /// Ends the link, unless it is over already. Frames that arrived before the host closed it can still be taken, and what
-    /// an author sent before dropping the carrier still goes out.
-    fn end(&mut self, end: LinkEnd) {
+    /// an author sent before dropping the carrier still goes out. Who is to be woken goes into `woken`.
+    fn end(&mut self, end: LinkEnd, woken: &mut Wakers) {
         if self.end.is_some() {
+            if !matches!(end, LinkEnd::Closed | LinkEnd::Dropped) {
+                // nobody reads what a dropped carrier left
+                self.going.clear();
+            }
             return;
         }
         self.end = Some(end);
@@ -382,29 +393,50 @@ impl State {
         if end != LinkEnd::Dropped {
             self.going.clear();
         }
-        self.wakers.wake_all();
+        *woken = self.wakers.clone();
     }
 
     /// The host closed something.
-    fn close(&mut self) {
+    fn close(&mut self, woken: &mut Wakers) {
         if self.opened.contains(&Way::OutputTaken) {
             self.closing = true;
-            wake(self.wakers.output_taken.as_ref());
+            woken.output_taken.clone_from(&self.wakers.output_taken);
         } else {
-            self.end(LinkEnd::Closed);
+            self.end(LinkEnd::Closed, woken);
         }
     }
 }
 
 impl Link {
+    /// Changes the state, and then wakes whom `change` names in its second argument, without the lock.
+    fn change<T>(&self, change: impl FnOnce(&mut State, &mut Wakers) -> T) -> T {
+        let mut woken = Wakers::default();
+        let mut state = lock(&self.state);
+        let result = change(&mut state, &mut woken);
+        drop(state);
+        woken.wake();
+        result
+    }
+
+    /// Keeps the waker of `cx` in the place that `of` names. It comes before the look at the state, so no change is missed.
+    fn keep(&self, of: fn(&mut Wakers) -> &mut Option<Arc<Waker>>, cx: &Context<'_>) {
+        let is_kept = of(&mut lock(&self.state).wakers).as_ref().is_some_and(|kept| kept.will_wake(cx.waker()));
+        if !is_kept {
+            let waker = Arc::new(cx.waker().clone());
+            let earlier = of(&mut lock(&self.state).wakers).replace(waker);
+            // the lock is free again by now
+            drop(earlier);
+        }
+    }
+
     fn end(&self, end: LinkEnd) {
-        lock(&self.state).end(end);
+        self.change(|s, woken| s.end(end, woken));
     }
 
     /// Whether the next frame may be read from the link: true once there is a place for it, false once the link is over.
     fn poll_room_for_input(&self, cx: &Context<'_>) -> Poll<bool> {
-        let mut s = lock(&self.state);
-        keep(&mut s.wakers.input, cx);
+        self.keep(|w| &mut w.input, cx);
+        let s = lock(&self.state);
         if s.end.is_some() {
             Poll::Ready(false)
         } else if s.came.len() < WAITING_MAX {
@@ -416,27 +448,30 @@ impl Link {
 
     /// A frame arrived.
     fn arrived(&self, frame: FrameOwned) {
-        let mut s = lock(&self.state);
-        if s.end.is_none() {
-            s.came.push_back(frame);
-            wake(s.wakers.receive.as_ref());
-        }
+        self.change(|s, woken| {
+            if s.end.is_none() {
+                s.came.push_back(frame);
+                woken.receive.clone_from(&s.wakers.receive);
+            }
+        });
     }
 
     /// The host says what its program has taken.
     fn counted(&self, taken: Taken) {
-        let mut s = lock(&self.state);
-        // a late count of an earlier attach says nothing about this one
-        if taken.attach != self.attach || s.end.is_some() {
-            return;
-        }
-        if taken.frames < s.taken || taken.frames > s.left {
-            let (before, sent) = (s.taken, s.left);
-            s.end(LinkEnd::WrongCount { said: taken.frames, before, sent });
-        } else if taken.frames > s.taken {
-            s.taken = taken.frames;
-            s.wakers.wake_carrier();
-        }
+        self.change(|s, woken| {
+            // a late count of an earlier attach says nothing about this one
+            if taken.attach != self.attach || s.end.is_some() {
+                return;
+            }
+            if taken.frames < s.taken || taken.frames > s.left {
+                let (before, sent) = (s.taken, s.left);
+                s.end(LinkEnd::WrongCount { said: taken.frames, before, sent }, woken);
+            } else if taken.frames > s.taken {
+                s.taken = taken.frames;
+                woken.ready.clone_from(&s.wakers.ready);
+                woken.receive.clone_from(&s.wakers.receive);
+            }
+        });
     }
 }
 
@@ -463,26 +498,36 @@ struct Open {
 impl Open {
     /// Opens `way`, which an attach does once.
     fn new(link: &Arc<Link>, way: Way) -> Result<Self, Error> {
-        let mut s = lock(&link.state);
-        if s.opened.contains(&way) {
-            s.end(LinkEnd::Reopened);
+        let is_new = link.change(|s, woken| {
+            let is_new = !s.opened.contains(&way);
+            if is_new {
+                s.opened.push(way);
+            } else {
+                s.end(LinkEnd::Reopened, woken);
+            }
+            is_new
+        });
+        if !is_new {
             return Err(Error::unavailable("a stream of a feed opens once in an attach"));
         }
-        s.opened.push(way);
-        drop(s);
         Ok(Self { link: Arc::clone(link), way })
     }
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
-        let mut s = lock(&self.link.state);
-        if self.way == Way::OutputTaken {
-            // it has read every count that arrived
-            s.end(LinkEnd::Closed);
-        } else {
-            s.close();
-        }
+        self.link.change(|s, woken| {
+            if self.way == Way::Output {
+                // it opens once, so these go nowhere any more
+                s.going.clear();
+            }
+            if self.way == Way::OutputTaken {
+                // it has read every count that arrived
+                s.end(LinkEnd::Closed, woken);
+            } else {
+                s.close(woken);
+            }
+        });
     }
 }
 
@@ -502,15 +547,21 @@ impl Stream for FramesOut {
             self.next = Some(0);
             return Poll::Ready(Some(Ok(Positioned::Session(Session::new(link.session, 0)))));
         };
-        let mut s = lock(&link.state);
-        keep(&mut s.wakers.output, cx);
-        if let Some(frame) = s.going.pop_front() {
-            s.left += 1;
-            wake(s.wakers.ready.as_ref());
-            self.next = Some(position + 1);
-            return Poll::Ready(Some(Ok(Positioned::item(position, frame))));
-        }
-        if s.end.is_some() { Poll::Ready(None) } else { Poll::Pending }
+        link.keep(|w| &mut w.output, cx);
+        let polled = link.change(|s, woken| match s.going.pop_front() {
+            Some(frame) => {
+                s.left += 1;
+                woken.ready.clone_from(&s.wakers.ready);
+                Poll::Ready(Some(frame))
+            }
+            None if s.end.is_some() => Poll::Ready(None),
+            None => Poll::Pending,
+        });
+        let Some(frame) = ready!(polled) else {
+            return Poll::Ready(None);
+        };
+        self.next = Some(position + 1);
+        Poll::Ready(Some(Ok(Positioned::item(position, frame))))
     }
 }
 
@@ -533,22 +584,25 @@ impl Stream for CountsOut {
             self.next = Some(0);
             return Poll::Ready(Some(Ok(Positioned::Session(Session::new(link.session, 0)))));
         };
-        let mut s = lock(&link.state);
-        keep(&mut s.wakers.input_taken, cx);
-        if s.heard != s.told {
-            s.heard = s.told;
-            wake(s.wakers.receive.as_ref());
-        }
-        // an author who dropped the carrier may have taken frames before
-        let tells = matches!(s.end, None | Some(LinkEnd::Dropped));
-        if tells && s.told != Some(s.received) {
-            let frames = s.received;
-            s.told = Some(frames);
-            self.next = Some(position + 1);
-            let taken = Taken { attach: link.attach, frames };
-            return Poll::Ready(Some(Ok(Positioned::item(position, taken))));
-        }
-        if s.end.is_some() { Poll::Ready(None) } else { Poll::Pending }
+        link.keep(|w| &mut w.input_taken, cx);
+        let polled = link.change(|s, woken| {
+            if s.heard != s.told {
+                s.heard = s.told;
+                woken.receive.clone_from(&s.wakers.receive);
+            }
+            // an author who dropped the carrier may have taken frames before
+            let tells = matches!(s.end, None | Some(LinkEnd::Dropped));
+            if tells && s.told != Some(s.received) {
+                s.told = Some(s.received);
+                return Poll::Ready(s.told);
+            }
+            if s.end.is_some() { Poll::Ready(None) } else { Poll::Pending }
+        });
+        let Some(frames) = ready!(polled) else {
+            return Poll::Ready(None);
+        };
+        self.next = Some(position + 1);
+        Poll::Ready(Some(Ok(Positioned::item(position, Taken { attach: link.attach, frames }))))
     }
 }
 
@@ -576,11 +630,8 @@ impl CountsIn {
     /// feed that is complete is never told broken.
     fn poll_run(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         // looked at first: every count from before the close has arrived by now
-        let closing = {
-            let mut s = lock(&self.open.link.state);
-            keep(&mut s.wakers.output_taken, cx);
-            s.closing
-        };
+        self.open.link.keep(|w| &mut w.output_taken, cx);
+        let closing = lock(&self.open.link.state).closing;
         let counts = self.poll_arrived(cx);
         if closing {
             self.open.link.end(LinkEnd::Closed);
@@ -613,55 +664,58 @@ pub struct ModuleCarrier {
 
 impl Carrier for ModuleCarrier {
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>> {
-        let mut s = lock(&self.link.state);
-        keep(&mut s.wakers.ready, cx);
-        if let Some(end) = s.end {
+        self.link.keep(|w| &mut w.ready, cx);
+        let s = lock(&self.link.state);
+        let (end, taken, has_room) = (s.end, s.taken, s.going.len() < WAITING_MAX);
+        drop(s);
+        if let Some(end) = end {
             // the sender looks at the count first: with it, the feed may be complete
-            if s.taken > *self.seen.get_mut() {
-                *self.seen.get_mut() = s.taken;
+            if taken > *self.seen.get_mut() {
+                *self.seen.get_mut() = taken;
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
             return Poll::Ready(Err(broken(end)));
         }
-        if s.going.len() < WAITING_MAX {
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Pending
-        }
+        if has_room { Poll::Ready(Ok(())) } else { Poll::Pending }
     }
 
     fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
-        let mut s = lock(&self.link.state);
-        if s.end.is_none() && s.going.len() >= WAITING_MAX {
-            s.end(LinkEnd::NotReady);
-        }
-        if let Some(end) = s.end {
-            return Err(broken(end));
-        }
-        s.going.push_back(frame);
-        wake(s.wakers.output.as_ref());
-        Ok(())
+        self.link.change(|s, woken| {
+            if s.end.is_none() && s.going.len() >= WAITING_MAX {
+                s.end(LinkEnd::NotReady, woken);
+            }
+            if let Some(end) = s.end {
+                return Err(broken(end));
+            }
+            s.going.push_back(frame);
+            woken.output.clone_from(&s.wakers.output);
+            Ok(())
+        })
     }
 
     /// The next frame from the host. [FrameOwned::Finish] comes once the host's program has its count or is gone, and at
     /// the latest after [FINISH_HOLD_MAX].
     fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
-        let mut s = lock(&self.link.state);
-        keep(&mut s.wakers.receive, cx);
-        if !s.finish {
-            let Some(frame) = s.came.pop_front() else {
-                return s.end.map_or(Poll::Pending, |end| Poll::Ready(Err(broken(end))));
-            };
-            s.received += 1;
-            wake(s.wakers.input.as_ref());
-            wake(s.wakers.input_taken.as_ref());
-            if frame != FrameOwned::Finish {
-                return Poll::Ready(Ok(frame));
+        self.link.keep(|w| &mut w.receive, cx);
+        let is_held = lock(&self.link.state).finish;
+        if !is_held {
+            let came = self.link.change(|s, woken| {
+                let Some(frame) = s.came.pop_front() else { return Err(s.end) };
+                s.received += 1;
+                s.finish = frame == FrameOwned::Finish;
+                woken.input.clone_from(&s.wakers.input);
+                woken.input_taken.clone_from(&s.wakers.input_taken);
+                Ok(frame)
+            });
+            match came {
+                Err(None) => return Poll::Pending,
+                Err(Some(end)) => return Poll::Ready(Err(broken(end))),
+                Ok(FrameOwned::Finish) => self.hold.as_mut().reset(Instant::now() + FINISH_HOLD_MAX),
+                Ok(frame) => return Poll::Ready(Ok(frame)),
             }
-            s.finish = true;
-            self.hold.as_mut().reset(Instant::now() + FINISH_HOLD_MAX);
         }
+        let s = lock(&self.link.state);
         let is_told = s.heard == Some(s.received) || s.end.is_some();
         drop(s);
         if !is_told {
@@ -681,7 +735,11 @@ impl Carrier for ModuleCarrier {
 
 impl Drop for ModuleCarrier {
     fn drop(&mut self) {
-        self.link.end(LinkEnd::Dropped);
+        self.link.change(|s, woken| {
+            // nobody takes these any more, also when the link was over before
+            s.came.clear();
+            s.end(LinkEnd::Dropped, woken);
+        });
     }
 }
 
@@ -691,7 +749,7 @@ fn broken(end: LinkEnd) -> Broken {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::task::Wake;
 
     use eventfull_feed_api::{DELAY_MAX, Input, Late, Limits, RunId};
@@ -792,6 +850,8 @@ mod tests {
         carriers: Mutex<Vec<ModuleCarrier>>,
         refuses: Mutex<Option<FeedErrorOwned>>,
         never_answers: bool,
+        /// Holds the next answer until it is true.
+        held: Mutex<Option<Arc<AtomicBool>>>,
         /// Whether the carrier before was broken when it was asked.
         broken_before: Mutex<Vec<bool>>,
         detached: AtomicUsize,
@@ -804,6 +864,18 @@ mod tests {
             lock(&self.carriers).push(carrier);
             if self.never_answers {
                 std::future::pending::<()>().await;
+            }
+            let held = lock(&self.held).take();
+            if let Some(free) = held {
+                // the tests poll by hand, so nobody is woken
+                std::future::poll_fn(|_cx| {
+                    if free.load(Ordering::Relaxed) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
             }
             let refuses = lock(&self.refuses).take();
             refuses.map_or_else(|| Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT }), Err)
@@ -1234,11 +1306,13 @@ mod tests {
     }
 
     #[test]
-    fn an_attach_with_the_number_of_the_one_before_is_refused() {
+    fn an_attach_with_a_number_not_above_the_one_before_is_refused() {
         let feeds = feeds();
         let mut carrier = attach(&feeds, 3);
-        let refused = block_on(Feed::attach(&feeds, cx(), request(3))).expect_err("its counts could not be told apart");
-        assert!(matches!(refused, CallError::Api(FeedErrorOwned::Bad(_))));
+        for number in [3, 2, 0] {
+            let refused = block_on(Feed::attach(&feeds, cx(), request(number))).expect_err("its counts could not be told apart");
+            assert!(matches!(refused, CallError::Api(FeedErrorOwned::Bad(_))), "number {number}: {refused:?}");
+        }
         assert!(ready(&mut carrier, &Task::new()).is_ready(), "the running feed goes on");
     }
 
@@ -1277,6 +1351,140 @@ mod tests {
         drop(call);
         let mut carrier = lock(&feeds.author().carriers).pop().expect("the author has it");
         assert_eq!(end_of(&mut carrier), LinkEnd::Abandoned);
+    }
+
+    /// Has the author answer attach 1 only after `meanwhile`. Gives that answer.
+    fn answered_after(feeds: &Feeds<Author>, meanwhile: impl FnOnce()) -> Result<AttachedOwned, CallError<FeedErrorOwned>> {
+        let _timers = timers();
+        let free = Arc::new(AtomicBool::new(false));
+        *lock(&feeds.author().held) = Some(Arc::clone(&free));
+        let mut call = Box::pin(Feed::attach(feeds, cx(), request(1)));
+        assert!(call.as_mut().poll(&mut Task::new().cx()).is_pending(), "the author takes its time");
+        meanwhile();
+        free.store(true, Ordering::Relaxed);
+        block_on(call)
+    }
+
+    #[test]
+    fn an_attach_that_is_over_before_its_answer_is_an_error() {
+        let feeds = feeds();
+        let mut second = None;
+        let late = answered_after(&feeds, || second = Some(attach(&feeds, 2)));
+        assert!(matches!(late, Err(CallError::Unavailable(_))), "attached anew: {late:?}");
+        let mut second = second.expect("it was made");
+        let mut host = Host::open(&feeds);
+        second.send(frame(0)).expect("the newer feed is whole");
+        assert_eq!(host.frame(), Some((0, frame(0))));
+
+        let feeds = self::feeds();
+        let late = answered_after(&feeds, || block_on(Feed::detach(&feeds, cx())).expect("it detaches"));
+        assert!(matches!(late, Err(CallError::Unavailable(_))), "detached: {late:?}");
+    }
+
+    #[test]
+    fn an_author_may_be_done_before_the_answer() {
+        let feeds = feeds();
+        let answer = answered_after(&feeds, || {
+            let mut carrier = lock(&feeds.author().carriers).pop().expect("the author has it");
+            carrier.send(FrameOwned::Finish).expect("there is room");
+        });
+        assert!(answer.is_ok(), "{answer:?}");
+        assert_eq!(Host::open(&feeds).frame(), Some((0, FrameOwned::Finish)));
+    }
+
+    #[test]
+    fn a_feed_that_is_over_keeps_no_frames() {
+        let feeds = feeds();
+        let kept = |link: &Link| {
+            let s = lock(&link.state);
+            (s.came.len(), s.going.len())
+        };
+
+        let mut carrier = attach(&feeds, 1);
+        let link = Arc::clone(&carrier.link);
+        let mut host = Host::open(&feeds);
+        host.input.put(frame(0));
+        host.run();
+        carrier.send(frame(1)).expect("there is room");
+        drop(host);
+        assert_eq!(kept(&link), (1, 0), "the author may still take what came");
+        drop(carrier);
+        assert_eq!(kept(&link), (0, 0), "the host went first");
+
+        let mut carrier = attach(&feeds, 2);
+        let link = Arc::clone(&carrier.link);
+        let host = Host::open(&feeds);
+        carrier.send(frame(1)).expect("there is room");
+        drop(carrier);
+        assert_eq!(kept(&link), (0, 1), "it still goes out");
+        drop(host);
+        assert_eq!(kept(&link), (0, 0), "the carrier went first");
+
+        let mut carrier = attach(&feeds, 3);
+        let link = Arc::clone(&carrier.link);
+        carrier.send(frame(1)).expect("there is room");
+        drop(carrier);
+        block_on(Feed::detach(&feeds, cx())).expect("it detaches");
+        assert_eq!(kept(&link), (0, 0), "no stream was ever opened");
+    }
+
+    /// Counts how often it is woken or dropped while the lock of the link is held.
+    struct Looks {
+        link: std::sync::Weak<Link>,
+        held: Arc<AtomicUsize>,
+    }
+
+    impl Looks {
+        fn task(link: &Arc<Link>, held: &Arc<AtomicUsize>) -> Task {
+            let looks = Self { link: Arc::downgrade(link), held: Arc::clone(held) };
+            Task { woken: Arc::default(), waker: Waker::from(Arc::new(looks)) }
+        }
+
+        fn look(&self) {
+            if self.link.upgrade().is_some_and(|link| link.state.try_lock().is_err()) {
+                self.held.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    impl Wake for Looks {
+        fn wake(self: Arc<Self>) {
+            self.look();
+        }
+    }
+
+    impl Drop for Looks {
+        fn drop(&mut self) {
+            self.look();
+        }
+    }
+
+    #[test]
+    fn a_waker_runs_without_the_lock() {
+        let feeds = feeds();
+        let mut carrier = attach(&feeds, 1);
+        let link = Arc::clone(&carrier.link);
+        let mut host = Host::open(&feeds);
+        let held = Arc::new(AtomicUsize::new(0));
+        assert_eq!(host.count(), Some(0));
+        for n in 0..3 {
+            // each round takes the places of the wakers of the one before
+            host.task = Looks::task(&link, &held);
+            host.run();
+            assert_eq!(host.frame(), None);
+            assert_eq!(host.count(), None);
+            assert!(ready(&mut carrier, &Looks::task(&link, &held)).is_ready());
+            assert!(receive(&mut carrier, &Looks::task(&link, &held)).is_pending());
+            carrier.send(frame(n)).expect("there is room");
+            assert!(host.frame().is_some());
+            host.took(1, u64::from(n) + 1);
+            host.input.put(frame(n));
+            host.run();
+            assert!(receive(&mut carrier, &Looks::task(&link, &held)).is_ready());
+            assert_eq!(host.count(), Some(u64::from(n) + 1));
+        }
+        block_on(Feed::detach(&feeds, cx())).expect("it detaches");
+        assert_eq!(held.load(Ordering::Relaxed), 0);
     }
 
     #[test]
