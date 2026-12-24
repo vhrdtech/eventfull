@@ -5,17 +5,21 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed_api::{FrameOwned, Gap, HowOwned, Limits};
+use eventfull_feed_api::{Bad, FrameOwned, Gap, HowOwned, Limits, Part};
 use eventfull_time::Tick;
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
-use ww_tape::{Definitions, DescribeOwned, ItemNum, Magnitude, Slot, TrackNum};
+use ww_tape::open::check_definition;
+use ww_tape::{ClockOrigin, Definitions, Describe, DescribeError, DescribeOwned, ItemNum, Magnitude, Slot, TrackDefOwned, TrackNum};
 
 use super::error::{Misuse, WriteError};
 use super::lane::Lane;
 use crate::cut::{CutLimits, Cutter};
-use crate::form::TrackForm;
+use crate::form::{FormError, TrackForm};
+use crate::receiver::{DEFINITIONS_MAX, texts};
 use crate::source::{Begin, Source, Supply};
+use crate::values::FeedSample;
+use crate::write::EventRef;
 
 /// The definitions and tracks of an author.
 ///
@@ -26,9 +30,13 @@ pub(super) struct Written {
     pub waiting_max: Bytes<u64>,
     /// Every record defined, in order: they go over each link first
     records: Vec<Arc<[u8]>>,
+    /// The bytes of all of them
+    records_len: usize,
     known: BTreeSet<Arc<[u8]>>,
     /// The same ones as the other side checks them
     definitions: Definitions,
+    /// An epoch clock whose link did not come yet
+    unlinked: Option<Arc<[u8]>>,
     /// How many were supplied over this link
     defined: usize,
     lanes: BTreeMap<TrackNum, Lane>,
@@ -37,6 +45,8 @@ pub(super) struct Written {
     /// The bytes that the lanes keep
     held: u64,
     limits: CutLimits,
+    /// What the other side takes
+    takes: Limits,
     cutter: Cutter,
     finishing: bool,
 }
@@ -47,13 +57,16 @@ impl Written {
         Self {
             waiting_max,
             records: Vec::new(),
+            records_len: 0,
             known: BTreeSet::new(),
             definitions: Definitions::new(),
+            unlinked: None,
             defined: 0,
             lanes: BTreeMap::new(),
             row: VecDeque::new(),
             held: 0,
             limits,
+            takes: Limits::DEFAULT,
             cutter: Cutter::new(limits),
             finishing: false,
         }
@@ -64,33 +77,69 @@ impl Written {
         self.held == 0 || self.held < self.waiting_max.get()
     }
 
+    /// Takes a definition as the other side will: what that refuses is refused here, before it is sent.
     pub fn define(&mut self, definition: &DescribeOwned) -> Result<(), WriteError> {
-        let record: Arc<[u8]> = Arc::from(definition.to_ww_bytes_owned().map_err(WriteError::Encode)?);
+        let encoded = |d: &DescribeOwned| d.to_ww_bytes_owned().map_err(WriteError::Encode);
+        let record: Arc<[u8]> = Arc::from(encoded(definition)?);
         if self.known.contains(&record) {
             return Ok(());
         }
         if self.finishing {
             return Err(WriteError::Stopped);
         }
-        let slot = match definition {
-            DescribeOwned::Track(t) => Some(Slot::Track { number: t.number }),
-            DescribeOwned::Clock(c) => Some(Slot::Clock { number: c.number }),
-            DescribeOwned::Map(m) => Some(Slot::Map { from: m.from, to: m.to }),
-            _ => None,
+        let taken = match definition {
+            DescribeOwned::Bundle { hash, .. } => self.definitions.bundle(hash).is_some(),
+            DescribeOwned::Schema(schema) => self.definitions.schema(&schema.hash).is_some(),
+            other => slot(other)?.is_some_and(|s| self.definitions.get(&s).is_some()),
         };
-        if slot.is_some_and(|s| self.definitions.get(&s).is_some()) {
+        if taken {
             return Err(WriteError::Redefined);
         }
-        let form = match definition {
-            DescribeOwned::Track(_) => Some(TrackForm::read(&record).map_err(WriteError::Form)?),
-            _ => None,
-        };
-        self.definitions.take_items([&*record]).map_err(|e| WriteError::Definition(Box::new(e)))?;
-        if let Some(form) = form {
-            self.lanes.insert(form.number, Lane::new(form));
+        texts::check(definition).map_err(|e| WriteError::Text(Box::new(e)))?;
+        self.fits(definition, record.len()).map_err(WriteError::Refused)?;
+        match definition {
+            // no epoch clock stands without the map to the clock before it, which comes next
+            DescribeOwned::Clock(c) if c.origin == ClockOrigin::Epoch && self.unlinked.is_none() => {
+                let clock = Describe::from_ww_bytes(&record).map_err(WriteError::Encode)?;
+                check_definition(&clock).map_err(refused)?;
+                self.unlinked = Some(Arc::clone(&record));
+            }
+            DescribeOwned::Track(def) => {
+                // the wish to be written twice is the reader's to follow, and costs time here at each definition
+                let once = encoded(&DescribeOwned::Track(TrackDefOwned { defined_twice: false, ..def.clone() }))?;
+                let form = TrackForm::read(&once).map_err(WriteError::Form)?;
+                self.hold(&once)?;
+                self.lanes.insert(form.number, Lane::new(form));
+            }
+            _ => self.hold(&record)?,
         }
         self.known.insert(Arc::clone(&record));
+        self.records_len = self.records_len.saturating_add(record.len());
         self.records.push(record);
+        Ok(())
+    }
+
+    /// Whether the other side takes `definition`, of `len` bytes, beside those before it. One sent past its limits would end
+    /// the feed over this link and each after it.
+    fn fits(&self, definition: &DescribeOwned, len: usize) -> Result<(), Bad> {
+        let within = |part, len, at_most: u32| {
+            let (len, at_most) = (u64::try_from(len).unwrap_or(u64::MAX), u64::from(at_most));
+            if len > at_most { Err(Bad::TooLarge { part, len, at_most }) } else { Ok(()) }
+        };
+        within(Part::Definition, len, self.takes.definition.get().min(self.takes.unfinished.get()))?;
+        within(Part::Definition, self.records_len.saturating_add(len), self.takes.definitions.get())?;
+        let (count, count_max) = (self.records.len().saturating_add(1), u32::try_from(DEFINITIONS_MAX).unwrap_or(u32::MAX));
+        within(Part::Definition, count, count_max)?;
+        if matches!(definition, DescribeOwned::Track(_)) {
+            within(Part::Tracks, self.lanes.len().saturating_add(1), self.takes.tracks.get())?;
+        }
+        Ok(())
+    }
+
+    /// Holds `record`, after the epoch clock that waits for it.
+    fn hold(&mut self, record: &[u8]) -> Result<(), WriteError> {
+        self.definitions.take_items(self.unlinked.as_deref().into_iter().chain([record])).map_err(refused)?;
+        self.unlinked = None;
         Ok(())
     }
 
@@ -102,6 +151,16 @@ impl Written {
             }
             write(lane)
         })
+    }
+
+    pub fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), WriteError> {
+        let limits = self.limits;
+        self.write(track, |lane| lane.push(item, limits))
+    }
+
+    pub fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), WriteError> {
+        let limits = self.limits;
+        self.write(track, |lane| lane.push_samples(values, limits))
     }
 
     pub fn start_samples(&mut self, track: TrackNum, tick: Tick, scale: Magnitude) -> Result<(), WriteError> {
@@ -140,6 +199,10 @@ impl Written {
     pub fn finish(&mut self) -> Result<(), WriteError> {
         if let Some(lane) = self.lanes.values().find(|lane| !lane.has_ended()) {
             return Err(lane.misuse(Misuse::NotEnded));
+        }
+        if let Some(clock) = &self.unlinked {
+            // refused: it names no clock before it
+            self.definitions.take_items([&**clock]).map_err(refused)?;
         }
         self.finishing = true;
         Ok(())
@@ -194,6 +257,7 @@ impl Source for Written {
         }
         // last: after an error the next link has all of them cut anew
         self.limits = limits;
+        self.takes = begin.limits;
         Ok(())
     }
 
@@ -222,6 +286,23 @@ impl Source for Written {
     fn taken(&mut self, track: TrackNum, next_item: ItemNum) {
         self.counted(track, |lane, _| lane.taken(next_item));
     }
+}
+
+/// Where `definition` is held, for one held by its number. A definition that no feed carries is refused.
+fn slot(definition: &DescribeOwned) -> Result<Option<Slot>, WriteError> {
+    Ok(match definition {
+        DescribeOwned::Track(t) => Some(Slot::Track { number: t.number }),
+        DescribeOwned::Clock(c) => Some(Slot::Clock { number: c.number }),
+        DescribeOwned::Map(m) => Some(Slot::Map { from: m.from, to: m.to }),
+        DescribeOwned::Bundle { .. } | DescribeOwned::Schema(_) => None,
+        DescribeOwned::Producer(_) | DescribeOwned::Layout(_) => return Err(refused(DescribeError::WriterOwned)),
+        DescribeOwned::Item(_) => return Err(WriteError::Form(FormError::NotATrack)),
+        DescribeOwned::Unknown(_) => return Err(refused(DescribeError::Unknown)),
+    })
+}
+
+fn refused(e: DescribeError) -> WriteError {
+    WriteError::Definition(Box::new(e))
 }
 
 /// The most a block may be for a side with `limits`: it also has to hold the block unfinished, and this side to take it

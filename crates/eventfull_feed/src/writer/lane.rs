@@ -8,11 +8,14 @@ use ww_tape::{ItemNum, Magnitude, SeriesGrid, TrackNum};
 
 use super::error::{Misuse, WriteError};
 use crate::batch::{EVENT_COLUMNS, EventItems};
-use crate::cut::Cutter;
+use crate::cut::{CutError, CutLimits, Cutter};
 use crate::form::{TrackForm, TrackShape};
 use crate::source::{Supply, SupplyBlock};
 use crate::values::{FeedSample, SampleValues};
 use crate::write::EventRef;
+
+/// The most that the head and the ends of a block with one item take, in bytes.
+const BLOCK_HEAD_MAX: usize = 1024;
 
 /// The items of a track that the other side did not take yet, and what was said of the track.
 ///
@@ -34,6 +37,8 @@ pub(super) struct Lane {
     /// Items before it were supplied, over any link
     sent: ItemNum,
     last_tick: Option<i64>,
+    /// The relation values of the last event
+    last_relations: Vec<u64>,
     grid: Option<SeriesGrid>,
     mark: Said<Option<i64>>,
     late: Said<u64>,
@@ -91,6 +96,14 @@ impl Here {
     fn misuse(self, why: Misuse) -> WriteError {
         WriteError::Track { track: self.track, item: self.item, why }
     }
+
+    /// Whether an item of `size` bytes goes into a block of its own, however badly it packs.
+    fn fits(self, size: usize, limits: CutLimits) -> Result<(), WriteError> {
+        if size <= limits.unpacked_max.min(limits.block_max.saturating_sub(BLOCK_HEAD_MAX)) {
+            return Ok(());
+        }
+        Err(WriteError::Cut(CutError::TooLarge { track: self.track, item: self.item }))
+    }
 }
 
 impl Piece {
@@ -129,6 +142,7 @@ impl Lane {
             kept_from: ItemNum::ZERO,
             sent: ItemNum::ZERO,
             last_tick: None,
+            last_relations: Vec::new(),
             grid: None,
             mark: Said::default(),
             late: Said::default(),
@@ -151,9 +165,10 @@ impl Lane {
         self.end.now.is_some()
     }
 
-    pub fn push(&mut self, item: EventRef<'_>) -> Result<(), WriteError> {
+    /// Takes `item`, unless a block within `limits` cannot hold it.
+    pub fn push(&mut self, item: EventRef<'_>, limits: CutLimits) -> Result<(), WriteError> {
         let here = self.here();
-        let (TrackShape::Events { spans, flags, .. }, Open::Events(open)) = (&self.form.shape, &mut self.open) else {
+        let (TrackShape::Events { spans, flags, stored, monotone }, Open::Events(open)) = (&self.form.shape, &mut self.open) else {
             return Err(here.misuse(Misuse::Kind));
         };
         let kept = (*spans || item.end == item.start) && (*flags || item.flags == 0) && item.relations.len() == open.relations.len();
@@ -164,6 +179,12 @@ impl Lane {
         if item.end < item.start || self.last_tick.is_some_and(|last| start < last) || self.mark.now.is_some_and(|m| start < m) {
             return Err(here.misuse(Misuse::Order));
         }
+        let mut relations = stored.iter().zip(item.relations.iter().zip(&self.last_relations));
+        if relations.any(|(relation, (value, last))| value < last && monotone.contains(relation)) {
+            return Err(here.misuse(Misuse::Order));
+        }
+        let size = EVENT_COLUMNS.saturating_add(size_of_val(item.relations)).saturating_add(item.payload.len());
+        here.fits(size, limits)?;
         let (Some(next), Ok(length)) = (self.next_item.checked_add(1), u32::try_from(item.payload.len())) else {
             return Err(here.misuse(Misuse::Overflow));
         };
@@ -175,7 +196,8 @@ impl Lane {
         open.relations.iter_mut().zip(item.relations).for_each(|(column, value)| column.push(*value));
         self.next_item = next;
         self.last_tick = Some(start);
-        let size = EVENT_COLUMNS + size_of_val(item.relations) + item.payload.len();
+        self.last_relations.clear();
+        self.last_relations.extend_from_slice(item.relations);
         self.held = self.held.saturating_add(wide(size));
         Ok(())
     }
@@ -190,7 +212,8 @@ impl Lane {
         Ok(())
     }
 
-    pub fn push_samples<T: FeedSample>(&mut self, values: &[T]) -> Result<(), WriteError> {
+    /// Takes `values`, unless a block within `limits` cannot hold one sample.
+    pub fn push_samples<T: FeedSample>(&mut self, values: &[T], limits: CutLimits) -> Result<(), WriteError> {
         let here = self.here();
         let (TrackShape::Series { shape, period }, Open::Samples(open)) = (&self.form.shape, &mut self.open) else {
             return Err(here.misuse(Misuse::Kind));
@@ -202,6 +225,7 @@ impl Lane {
         if !values.len().is_multiple_of(lanes) {
             return Err(here.misuse(Misuse::Uneven));
         }
+        here.fits(lanes.saturating_mul(size_of::<T>()), limits)?;
         let Some(before_last) = (values.len() / lanes).checked_sub(1) else {
             return Ok(());
         };

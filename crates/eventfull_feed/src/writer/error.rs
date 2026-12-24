@@ -21,12 +21,14 @@ pub enum WriteError {
     Stopped,
     /// It is more than the other side takes, or empty.
     Refused(Bad),
-    /// The items do not go into blocks.
+    /// The items do not go into blocks: an item alone is too large for one.
     Cut(CutError),
     /// The definition does not encode.
     Encode(shrink_wrap::Error),
     /// The definition contradicts itself, or names what is not defined.
     Definition(Box<DescribeError>),
+    /// A text of the definition has characters that mislead who reads it.
+    Text(Box<dyn Error + Send + Sync>),
     /// The track is of a kind that a feed does not carry.
     Form(FormError),
     /// The same clock, map or track was defined before, and otherwise.
@@ -74,6 +76,7 @@ pub enum Misuse {
     /// No stretch of samples was started.
     NoStretch,
     /// The item starts before the one before it, before a time up to which the track is complete, or after its own end.
+    /// Or a relation that never decreases does.
     Order,
     /// The gap does not start at the next item.
     Gap,
@@ -90,6 +93,7 @@ impl fmt::Display for WriteError {
             Self::Cut(_) => f.write_str("the items do not go into blocks"),
             Self::Encode(_) => f.write_str("the definition does not encode"),
             Self::Definition(_) => f.write_str("a bad definition"),
+            Self::Text(_) => f.write_str("a text of the definition misleads"),
             Self::Form(_) => f.write_str("a feed does not carry the track"),
             Self::Redefined => f.write_str("defined again, and otherwise"),
             Self::Track { track, item, why } => write!(f, "track {} item {}: {why}", track.get(), item.get()),
@@ -109,7 +113,7 @@ impl fmt::Display for Misuse {
             Self::Columns => "the track does not keep what the item has, or keeps what it lacks",
             Self::Uneven => "the numbers end within a sample",
             Self::NoStretch => "no stretch of samples was started",
-            Self::Order => "times go back",
+            Self::Order => "its times or relations go back",
             Self::Gap => "the gap does not start at the next item",
             Self::Overflow => "past the last item number or tick",
         })
@@ -124,6 +128,7 @@ impl Error for WriteError {
             Self::Cut(e) => Some(e),
             Self::Encode(e) => Some(e),
             Self::Definition(e) => Some(&**e),
+            Self::Text(e) => Some(&**e),
             Self::Form(e) => Some(e),
             Self::Stopped | Self::Redefined | Self::Track { .. } | Self::Ahead { .. } | Self::Gone { .. } => None,
         }

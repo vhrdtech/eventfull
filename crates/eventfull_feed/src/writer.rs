@@ -95,7 +95,7 @@ impl<C: Carrier> WriteItems for FeedWriter<C> {
     }
 
     fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), WriteError> {
-        self.sender.source_mut().write(track, |lane| lane.push(item))
+        self.sender.source_mut().push(track, item)
     }
 
     fn start_samples(&mut self, track: TrackNum, tick: Tick, scale: Magnitude) -> Result<(), WriteError> {
@@ -103,7 +103,7 @@ impl<C: Carrier> WriteItems for FeedWriter<C> {
     }
 
     fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), WriteError> {
-        self.sender.source_mut().write(track, |lane| lane.push_samples(values))
+        self.sender.source_mut().push_samples(track, values)
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), WriteError> {
