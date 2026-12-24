@@ -6,7 +6,7 @@ use exact_units::{Count, Fixed};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, Describe, DescribeError, DescribeOwned, FullVersion, ItemsOwned, Layout,
-    MapSegment, Ratio64, TrackDefOwned, TrackKindOwned, TrackRepeat, TypeRef, TypedItem, Version,
+    MapSegment, Ratio64, Slot, TrackDefOwned, TrackKindOwned, TrackRepeat, TypeRef, TypedItem, Version,
 };
 
 use super::{CLOCK_DEF, EVENTS_DEF, IQ_DEF, RUN, define, defined, end, events, receiver, refused};
@@ -220,6 +220,20 @@ fn the_same_definition_again_is_no_news() {
         let fault = refused(&mut r, define(record(&otherwise)));
         assert!(matches!(fault.why, Wrong::Redefined), "{otherwise:?}: {fault}");
     }
+}
+
+#[test]
+fn a_track_written_twice_is_held_as_one_written_once() {
+    // held as it came, it would make every later definition walk all that the track needs
+    let twice = changed(|def| def.defined_twice = true);
+    let mut r = defined(Limits::DEFAULT, &made().definitions[..1]);
+    let news = r.take(define(record(&twice))).expect("a good definition");
+    assert_eq!(news, Some(News::Define(Box::new(twice.clone()))), "the news keeps the wish");
+    let held = r.definitions().get(&Slot::Track { number: track(EVENTS) }).expect("the track is held");
+    assert_eq!(held, record(&changed(|_| {})), "what is held does not");
+    assert_eq!(r.take(define(record(&twice))).expect("the same again"), None, "nothing new");
+    let fault = refused(&mut r, define(record(&changed(|_| {}))));
+    assert!(matches!(fault.why, Wrong::Redefined), "without the wish it is another: {fault}");
 }
 
 #[test]

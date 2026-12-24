@@ -9,7 +9,7 @@ use eventfull_feed_api::{
     Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Late, Limits, Mark, Next, Part, Position, RunId, TRACKS_MAX,
 };
 use shrink_wrap::prelude::*;
-use ww_tape::{ClockOrigin, Definitions, Describe, DescribeError, DescribeOwned, ItemNum, SeriesGrid, Slot, TrackNum};
+use ww_tape::{ClockOrigin, Definitions, Describe, DescribeError, DescribeOwned, ItemNum, SeriesGrid, Slot, TrackDefOwned, TrackNum};
 
 use crate::batch::News;
 use crate::error::{Fault, Place, Wrong};
@@ -81,6 +81,8 @@ struct Track {
     form: Option<TrackForm>,
     /// Whether its definition came in this attach
     defined: bool,
+    /// Whether that definition asks to be written twice, which the record held does not say
+    twice: bool,
     part: Option<Assembly>,
     /// Whether its end came in this attach
     ended: bool,
@@ -101,6 +103,7 @@ impl Track {
             grid: None,
             form: None,
             defined: false,
+            twice: false,
             part: None,
             ended: false,
             end_given: false,
@@ -142,6 +145,8 @@ impl Receiver {
     }
 
     /// The definitions of this attach.
+    ///
+    /// A track among them never asks to be written twice, as its [News::Define] may.
     pub fn definitions(&self) -> &Definitions {
         &self.definitions
     }
@@ -262,8 +267,14 @@ impl Receiver {
 
     /// Holds `definition`, read from `record`; whether it is new.
     fn hold(&mut self, definition: &DescribeOwned, record: Vec<u8>) -> Result<bool, Wrong> {
+        let (record, twice) = match definition {
+            DescribeOwned::Track(def) if def.defined_twice => (once(def)?, true),
+            _ => (record, false),
+        };
         if let Some(held) = self.held(definition)? {
-            if held != record.as_slice() {
+            let other_wish = matches!(definition, DescribeOwned::Track(def)
+                if self.tracks.get(&def.number).is_some_and(|t| t.twice != twice));
+            if other_wish || held != record.as_slice() {
                 return Err(Wrong::Redefined);
             }
             if self.unlinked.is_some() {
@@ -286,13 +297,14 @@ impl Receiver {
         self.definitions.take_items(batch).map_err(refused)?;
         if let DescribeOwned::Track(def) = definition {
             let form = TrackForm::read(&record).map_err(|e| Wrong::Content(Box::new(e)))?;
-            self.defined_track(def.number, form)?;
+            self.defined_track(def, form)?;
         }
         Ok(true)
     }
 
-    /// Track `number` has a definition now.
-    fn defined_track(&mut self, number: TrackNum, form: TrackForm) -> Result<(), Wrong> {
+    /// The track of `def` has a definition now.
+    fn defined_track(&mut self, def: &TrackDefOwned, form: TrackForm) -> Result<(), Wrong> {
+        let number = def.number;
         if let Side::Output(run) = self.side
             && !self.tracks.contains_key(&number)
         {
@@ -309,6 +321,7 @@ impl Receiver {
         }
         t.form = Some(form);
         t.defined = true;
+        t.twice = def.defined_twice;
         Ok(())
     }
 
@@ -413,6 +426,13 @@ fn named(frame: &FrameOwned) -> (Option<TrackNum>, Option<ItemNum>) {
         FrameOwned::End(e) => (Some(e.track), Some(e.items)),
         FrameOwned::Define(_) | FrameOwned::Finish | FrameOwned::Unknown(_) => (None, None),
     }
+}
+
+/// The record of `def` without the wish to be written twice. [Definitions] walks all that each track with it needs at
+/// every definition it takes, so a few of them and a long chain of clocks would cost the square of their number.
+fn once(def: &TrackDefOwned) -> Result<Vec<u8>, Wrong> {
+    let def = TrackDefOwned { defined_twice: false, ..def.clone() };
+    DescribeOwned::Track(def).to_ww_bytes_owned().map_err(|e| Wrong::Content(Box::new(e)))
 }
 
 fn refused(e: DescribeError) -> Wrong {
