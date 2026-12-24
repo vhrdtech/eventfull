@@ -79,6 +79,9 @@ impl Pump {
     /// behind what was given already becomes that. The read stops where the video passed the end (or a sink's
     /// later need) and the sound passed it, or at the file's end. [`Pumped::until`] says where it stopped.
     /// `cancel` stops the read between two packets with [`FfmpegError::Cancelled`].
+    ///
+    /// A packet a decoder refuses as invalid data is skipped and told to every sink ([`FrameSink::skipped`]). A span of
+    /// which nothing decodes is no error, for it may hold only such a packet; the whole file read is.
     pub fn run_from(
         mut self,
         from: Tick,
@@ -86,7 +89,7 @@ impl Pump {
         frames: &mut [&mut dyn FrameSink],
         cancel: &AtomicBool,
     ) -> Result<Pumped, FfmpegError> {
-        let start = self.start_at(from.0, cancel)?;
+        let (start, whole) = self.start_at(from.0, cancel)?;
         let mut state = State::new();
         let first_end = end.get().0.max(from.0);
         let reach = announce(frames, from.0, first_end)?;
@@ -120,6 +123,9 @@ impl Pump {
         };
         if file_ended {
             self.decode_end(&mut state, frames)?;
+            if whole {
+                self.undecoded()?;
+            }
         }
         let reading = state.span.take();
         let mut pumped = state.pumped(self.video.as_ref());
@@ -146,15 +152,16 @@ impl Pump {
     }
 
     /// Seek for a read from `from` and read the packets it decodes first, with the changes of the streams'
-    /// parameters among them; the file is left after them, its parameters as before the first.
-    fn start_at(&mut self, from: i64, cancel: &AtomicBool) -> Result<Vec<Gathered>, FfmpegError> {
+    /// parameters among them, and whether they are the file's first; the file is left after them, its parameters as
+    /// before the first.
+    fn start_at(&mut self, from: i64, cancel: &AtomicBool) -> Result<(Vec<Gathered>, bool), FfmpegError> {
         let back = if self.sound.is_some() { SOUND_PREROLL.0 } else { 0 };
         let mut tries = 0;
         loop {
             let target = seek_target(from, back, tries);
             self.input.seek(target)?;
             if let Some(packets) = self.gather(from, target, cancel)? {
-                return Ok(packets);
+                return Ok((packets, target <= 0));
             }
             tries += 1;
         }

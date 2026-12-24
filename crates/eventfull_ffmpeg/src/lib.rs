@@ -48,13 +48,16 @@
 //!   any container FFmpeg writes. Each [`PacketBytes`] goes to the muxer by reference; timestamps that go back are
 //!   refused, naming the packet. [`PacketMux::copy`] writes a [`PacketSource`]'s span from the keyframe before it,
 //!   following a source still being written to its end. [`Remux`] is one use of it.
+//! - [`SkippedPacket`]: a packet its decoder refuses as invalid data does not end a read. The pump tells each frame
+//!   sink ([`FrameSink::skipped`]), a reader its caller ([`VideoReader::on_skipped`], [`SoundReader::on_skipped`]). A
+//!   read of a whole stream of which nothing decodes is still an error.
 //! - Feature `synth`: a synthetic recording (grey scenes with cuts, stamped frame indices, a tone, a jump) for tests
 //!   and benches.
 //!
 //! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
 //! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
 //!
-//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`, `TL-120`, `TL-121`, `TL-123`.
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`, `TL-120`, `TL-121`, `TL-123`, `TL-372`.
 
 mod error;
 mod feed;
@@ -78,6 +81,7 @@ mod pump;
 #[expect(unsafe_code, reason = "ffmpeg-next has no safe interface for a new reference to a frame's buffers")]
 mod share;
 mod sinks;
+mod skip;
 mod sound;
 mod source;
 #[cfg(feature = "synth")]
@@ -101,6 +105,7 @@ pub use crate::sinks::{
     RawVideoFile, Remux, SampleOut, Setup, SoundEdit, SoundEncoder, SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions,
     to_s16,
 };
+pub use crate::skip::SkippedPacket;
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};
 pub use crate::video::{

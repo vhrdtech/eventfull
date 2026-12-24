@@ -15,6 +15,7 @@ use super::VideoReader;
 use crate::error::{FfmpegError, ff};
 use crate::filter::Convert;
 use crate::hw;
+use crate::skip::{Received, SkippedPacket, refused, span_of};
 use crate::source::{Follow, frame_end, seek_target};
 
 /// One plane of a borrowed frame.
@@ -108,6 +109,25 @@ impl Pulled {
     }
 }
 
+/// Send `packet` to the reader's decoder; one it refuses is skipped.
+fn send(r: &mut VideoReader, packet: &Packet) -> Result<(), Pulled> {
+    let span = span_of(packet, r.tb, r.input.clock, Some(r.rate));
+    match r.sent.send(&mut r.decoder, packet, span) {
+        Ok(None) => Ok(()),
+        Ok(Some(skipped)) => skip(r, &skipped),
+        Err(e) => Err(Pulled::Decode(ff("decode the video")(e))),
+    }
+}
+
+/// Tell the reader's caller of a packet the decoder refused; an error where a fallback may take over instead.
+fn skip(r: &mut VideoReader, skipped: &SkippedPacket) -> Result<(), Pulled> {
+    if r.may_fall_back() {
+        return Err(Pulled::Decode(refused(skipped.kind, skipped.cause)));
+    }
+    r.skipped(skipped);
+    Ok(())
+}
+
 /// The frames of a span, read on from a seek; [`next_frame`](Self::next_frame) gives each.
 pub struct Frames<'r> {
     reader: &'r mut VideoReader,
@@ -131,6 +151,8 @@ pub struct Frames<'r> {
     count: u64,
     /// The decoder has been told the file ended.
     drained: bool,
+    /// The seek went back to the file's first packet.
+    from_start: bool,
     /// Whether the decoder is told the file ended after the first packet: a keyframe decoded alone.
     alone: bool,
     /// The tick a frame-exact read is after. A frame that starts before a packet already read, itself at or before
@@ -171,6 +193,7 @@ impl<'r> Frames<'r> {
             converted: None,
             count: 0,
             drained: false,
+            from_start: false,
             alone,
             target: (span.is_instant() && step == Step::Every).then_some(span.start().0),
             seen: BTreeSet::new(),
@@ -197,6 +220,8 @@ impl<'r> Frames<'r> {
             let target = seek_target(start, 0, tries);
             self.reader.input.seek(target)?;
             self.reader.decoder.flush();
+            self.reader.sent.begin(&self.reader.decoder);
+            self.from_start = target <= 0;
             self.seen.clear();
             self.drained = false;
             self.ended = false;
@@ -244,7 +269,16 @@ impl<'r> Frames<'r> {
     fn decode_next(&mut self) -> Result<Option<Held>, Pulled> {
         let r = &mut *self.reader;
         loop {
-            if !self.ended && r.decoder.receive_frame(&mut self.scratch).is_ok() {
+            let received = if self.ended {
+                Received::Empty
+            } else {
+                r.sent.receive(&mut r.decoder, &mut self.scratch)
+            };
+            if let Received::Skipped(skipped) = received {
+                skip(r, &skipped)?;
+                continue;
+            }
+            if matches!(received, Received::Frame) {
                 let mut frame = frame::Video::empty();
                 match r.device {
                     Some(device) if self.scratch.format() == device.pixel => {
@@ -263,20 +297,23 @@ impl<'r> Frames<'r> {
             }
             if let Some(packet) = self.deferred.take() {
                 r.reopen().map_err(Pulled::Decode)?;
-                r.decoder.send_packet(&packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                send(r, &packet)?;
                 if self.alone {
-                    r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                    r.sent.end(&mut r.decoder).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                     self.drained = true;
                 }
                 continue;
             }
             if self.drained {
                 self.ended = true;
+                if self.from_start && !self.alone {
+                    r.sent.undecoded().map_err(Pulled::Read)?;
+                }
                 return Ok(None);
             }
             match r.input.read(&mut self.packet, Follow::No) {
                 Ok(true) if self.packet.stream() == r.index && r.input.generation(r.index) != r.generation => {
-                    r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                    r.sent.end(&mut r.decoder).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                     self.deferred = Some(std::mem::replace(&mut self.packet, Packet::empty()));
                 }
                 Ok(true) if self.packet.stream() == r.index => {
@@ -287,15 +324,15 @@ impl<'r> Frames<'r> {
                     let skip = hidden || r.set.references_only();
                     r.decoder.skip_frame(if skip { Discard::NonReference } else { Discard::Default });
                     self.seen.extend(start);
-                    r.decoder.send_packet(&self.packet).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                    send(r, &self.packet)?;
                     if self.alone {
-                        r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                        r.sent.end(&mut r.decoder).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                         self.drained = true;
                     }
                 }
                 Ok(true) => {}
                 Ok(false) => {
-                    r.decoder.send_eof().map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
+                    r.sent.end(&mut r.decoder).map_err(|e| Pulled::Decode(ff("decode the video")(e)))?;
                     self.drained = true;
                 }
                 Err(e) => return Err(Pulled::Read(e)),

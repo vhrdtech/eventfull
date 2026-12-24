@@ -2226,6 +2226,18 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_ffmpeg/src/packet_source.rs`, `src/held.rs`, `src/params_in.rs`, `src/memory.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/held.rs`, `src/held.rs` unit tests; `eventfull_player/tests/it/synth.rs`.
   - Open: VA-API decode from held packets not checked.
+- ✅ **TL-372 broken-packet-skipped**
+  - A packet its decoder refuses as invalid data is skipped and the read goes on: the pump over a file, ranges or a
+    span, `VideoReader` and `SoundReader`. A capture stopped inside a frame leaves such a packet. Other errors still
+    end the read.
+  - `FrameSink::skipped` and the readers' `on_skipped` tell each `SkippedPacket`: its stream, its span (none without a
+    presentation time) and the cause. `Threaded`, `Filtered` and `SoundEdit` pass it on.
+  - A read from a file's start to its end of which a stream decodes nothing is an error. A span of which nothing
+    decodes is not: it may hold only the broken packet.
+  - A device's refusal within its first packets still gives it up for the fallback, which decides.
+  - Where: `eventfull_ffmpeg/src/skip.rs` (`Sent`: which packet a decoder on frame threads refused), `src/pump/`,
+    `src/sound/`, `src/video/`.
+  - Tested: `eventfull_ffmpeg/tests/it/broken.rs`.
 - 🐛 **TL-122 player-before-first-frame**
   - `Player::on_screen` shows no frame at tick 0 of an MPEG-TS file whose sound starts before its first picture.
   - Where: `eventfull_player/src/player.rs`.

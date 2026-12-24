@@ -7,10 +7,12 @@ use std::path::Path;
 
 use eventfull_sound::{AudioInfo, SoundRead, SoundShape};
 use eventfull_time::TickSpan;
-use ffmpeg_next::{Rational, decoder};
+use ffmpeg_next::{Packet, Rational, decoder};
 
 use crate::MediaSource;
-use crate::error::FfmpegError;
+use crate::error::{FfmpegError, ff};
+use crate::pump::PacketKind;
+use crate::skip::{OnSkipped, Sent, SkippedPacket, span_of};
 use crate::source::{Input, open_audio};
 
 pub use self::stream::SoundSpan;
@@ -25,6 +27,8 @@ pub struct SoundReader {
     pub(crate) index: usize,
     pub(crate) tb: Rational,
     pub(crate) decoder: decoder::Audio,
+    pub(crate) sent: Sent,
+    on_skipped: Option<OnSkipped>,
     info: AudioInfo,
     /// The generation of the stream's parameters the decoder opened on ([`Input::generation`]).
     pub(crate) generation: u32,
@@ -47,7 +51,17 @@ impl SoundReader {
         let (decoder, info) = open_audio(&input, index)?.ok_or_else(no_audio)?;
         let tb = input.time_base(index);
         let generation = input.generation(index);
-        Ok(Self { input, index, tb, decoder, info, generation })
+        let sent = Sent::new(index, PacketKind::Sound, &decoder);
+        Ok(Self {
+            input,
+            index,
+            tb,
+            decoder,
+            sent,
+            on_skipped: None,
+            info,
+            generation,
+        })
     }
 
     /// Open the decoder again on the stream's parameters as they are now; the old one gave all it held.
@@ -55,9 +69,35 @@ impl SoundReader {
         let (decoder, info) =
             open_audio(&self.input, self.index)?.ok_or_else(|| FfmpegError::NoAudio { input: self.input.name.clone() })?;
         (self.decoder, self.info) = (decoder, info);
+        self.sent.restart(&self.decoder);
         self.tb = self.input.time_base(self.index);
         self.generation = self.input.generation(self.index);
         Ok(())
+    }
+
+    /// Tell `told` of each packet the decoder refuses as invalid data from now on; the read goes on past it.
+    ///
+    /// Without it such a packet is skipped unsaid. Each read decodes from before its span, and may step back further to
+    /// find its start: a packet decoded again is told again. A read from the file's start to its end of which nothing
+    /// decodes is an error.
+    pub fn on_skipped(&mut self, told: impl FnMut(&SkippedPacket) + Send + 'static) {
+        self.on_skipped = Some(Box::new(told));
+    }
+
+    /// Send `packet` to the decoder; one it refuses is skipped and told.
+    pub(crate) fn send(&mut self, packet: &Packet) -> Result<(), FfmpegError> {
+        let span = span_of(packet, self.tb, self.input.clock, None);
+        if let Some(skipped) = self.sent.send(&mut self.decoder, packet, span).map_err(ff("decode the audio"))? {
+            self.skipped(&skipped);
+        }
+        Ok(())
+    }
+
+    /// Tell the caller of a packet skipped.
+    pub(crate) fn skipped(&mut self, packet: &SkippedPacket) {
+        if let Some(told) = self.on_skipped.as_mut() {
+            told(packet);
+        }
     }
 
     /// The audio stream.

@@ -12,6 +12,7 @@ use ffmpeg_next::frame;
 use crate::error::FfmpegError;
 use crate::pump::{DecodedSound, DecodedVideo, FrameSink, Pumped};
 use crate::share;
+use crate::skip::SkippedPacket;
 
 /// What the pump hands the sink's thread.
 enum Message {
@@ -25,6 +26,7 @@ enum Message {
         frame: frame::Audio,
         start: i64,
     },
+    Skipped(SkippedPacket),
     /// A span, the sink's answer to `reply`.
     Span {
         from: Tick,
@@ -155,6 +157,10 @@ impl<S> FrameSink for Threaded<S> {
         }
     }
 
+    fn skipped(&mut self, packet: &SkippedPacket) -> Result<(), FfmpegError> {
+        self.send(Message::Skipped(*packet))
+    }
+
     fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
         if self.thread.is_none() {
             return match self.ended.as_mut().map(|e| std::mem::replace(&mut e.result, Ok(()))) {
@@ -190,6 +196,7 @@ fn run<S: FrameSink>(mut sink: S, queue: &Receiver<Message>) -> Ended<S> {
         let (step, last) = match message {
             Message::Video { frame, start, end, frame_rate } => (sink.video(&DecodedVideo::new(&frame, start, end, frame_rate)), false),
             Message::Sound { frame, start } => (sink.sound(&DecodedSound::new(&frame, start)), false),
+            Message::Skipped(packet) => (sink.skipped(&packet), false),
             Message::Span { from, end, reply } => {
                 // an error goes back to the pump, which stops; a pump gone takes no answer
                 drop(reply.send(sink.span(from, end)));

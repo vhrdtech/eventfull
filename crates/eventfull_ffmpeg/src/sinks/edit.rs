@@ -9,6 +9,7 @@ use ffmpeg_next::{ChannelLayout, frame};
 use super::place::{Placed, Placer};
 use crate::error::FfmpegError;
 use crate::pump::{DecodedSound, DecodedVideo, FrameSink, Pumped};
+use crate::skip::SkippedPacket;
 use crate::source::NS_PER_S;
 
 /// A frame sink that resamples the sound to a shape and lets a closure change its samples before the sink behind it
@@ -84,6 +85,10 @@ impl<S: FrameSink, F: FnMut(i64, &mut [f32])> FrameSink for SoundEdit<S, F> {
     fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
         self.placer.span(from, end);
         self.sink.span(from, end)
+    }
+
+    fn skipped(&mut self, packet: &SkippedPacket) -> Result<(), FfmpegError> {
+        self.sink.skipped(packet)
     }
 
     fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {

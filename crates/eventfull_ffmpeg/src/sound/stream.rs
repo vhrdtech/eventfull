@@ -11,6 +11,7 @@ use ffmpeg_next::{ChannelLayout, Packet, frame};
 
 use super::{SoundReader, resample};
 use crate::error::{FfmpegError, ff};
+use crate::skip::Received;
 use crate::source::{Follow, NS_PER_S, seek_target};
 
 /// The sound decoded before a span's start and dropped: a decoder's first frames after a seek lack the overlap
@@ -70,6 +71,8 @@ pub struct SoundSpan<'r> {
     packet: Packet,
     /// The decoder has been told the file ended.
     drained: bool,
+    /// The seek went back to the file's first packet.
+    from_start: bool,
     /// No more sound comes: the decoder is empty, or the span is covered.
     ended: bool,
     /// A packet on parameters newer than the decoder's, sent once the old decoder gave what it held.
@@ -100,6 +103,7 @@ impl<'r> SoundSpan<'r> {
             scratch: frame::Audio::empty(),
             packet: Packet::empty(),
             drained: false,
+            from_start: false,
             ended: false,
             deferred: None,
         };
@@ -113,6 +117,8 @@ impl<'r> SoundSpan<'r> {
             let target = seek_target(self.start, PREROLL.0, tries);
             self.reader.input.seek(target)?;
             self.reader.decoder.flush();
+            self.reader.sent.begin(&self.reader.decoder);
+            self.from_start = target <= 0;
             self.drained = false;
             self.deferred = None;
             let first = self.pull()?;
@@ -133,7 +139,12 @@ impl<'r> SoundSpan<'r> {
         let r = &mut *self.reader;
         let clock = r.input.clock;
         loop {
-            if r.decoder.receive_frame(&mut self.scratch).is_ok() {
+            let received = r.sent.receive(&mut r.decoder, &mut self.scratch);
+            if let Received::Skipped(skipped) = received {
+                r.skipped(&skipped);
+                continue;
+            }
+            if matches!(received, Received::Frame) {
                 let mut frame = frame::Audio::empty();
                 std::mem::swap(&mut frame, &mut self.scratch);
                 let Some(ts) = frame.timestamp().or_else(|| frame.pts()) else {
@@ -143,21 +154,24 @@ impl<'r> SoundSpan<'r> {
             }
             if let Some(packet) = self.deferred.take() {
                 r.reopen()?;
-                r.decoder.send_packet(&packet).map_err(ff("decode the audio"))?;
+                r.send(&packet)?;
                 continue;
             }
             if self.drained {
+                if self.from_start {
+                    r.sent.undecoded()?;
+                }
                 return Ok(None);
             }
             if !r.input.read(&mut self.packet, Follow::No)? {
-                r.decoder.send_eof().map_err(ff("decode the audio"))?;
+                r.sent.end(&mut r.decoder).map_err(ff("decode the audio"))?;
                 self.drained = true;
             } else if self.packet.stream() == r.index && r.input.generation(r.index) != r.generation {
                 // the old decoder gives what it holds, then the packet goes to a new one
-                r.decoder.send_eof().map_err(ff("decode the audio"))?;
+                r.sent.end(&mut r.decoder).map_err(ff("decode the audio"))?;
                 self.deferred = Some(std::mem::replace(&mut self.packet, Packet::empty()));
             } else if self.packet.stream() == r.index {
-                r.decoder.send_packet(&self.packet).map_err(ff("decode the audio"))?;
+                r.send(&self.packet)?;
             }
         }
     }

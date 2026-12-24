@@ -14,6 +14,7 @@ use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, decoder, frame};
 use crate::error::{FfmpegError, ff};
 use crate::held::share;
 use crate::params::{Ratio, StreamParams};
+use crate::skip::{Received, Sent, SkippedPacket, refused, span_of};
 use crate::source::{Clock, Follow, Input, NS_PER_S, frame_end, frame_rate, open_audio, seek_target};
 use crate::video::frames::{passed, planes, set_matrix};
 use crate::video::{Device, Fallback, VideoOptions, open_video};
@@ -296,6 +297,16 @@ pub trait FrameSink {
         Ok(end)
     }
 
+    /// Take word of a packet the decoder refused as invalid data: no frame or sound comes of it, and the read goes on.
+    ///
+    /// It comes when the decoder says so, among the frames around the packet. A read over ranges gives the packet's
+    /// part of the range on the output clock, and none of a packet outside it; where such a read steps back to find
+    /// its start, a packet read again is told again. A read from a keyframe tells of the packets before and past its
+    /// span that it decodes, too. A sink that passes frames on to another passes this on as well.
+    fn skipped(&mut self, _packet: &SkippedPacket) -> Result<(), FfmpegError> {
+        Ok(())
+    }
+
     /// The file is read: write what is left and close.
     fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError>;
 }
@@ -307,6 +318,7 @@ struct VideoDecoding {
     rate: Rational,
     frame_rate: Option<FrameRate>,
     decoder: decoder::Video,
+    sent: Sent,
     device: Option<Device>,
     decode: HwDecode,
     /// The stream's codec parameters, for the fallback's decoder.
@@ -325,6 +337,7 @@ struct SoundDecoding {
     index: usize,
     tb: Rational,
     decoder: decoder::Audio,
+    sent: Sent,
     /// The generation of the stream's parameters it opened on ([`Input::generation`]).
     generation: u32,
 }
@@ -442,6 +455,7 @@ impl Pump {
                     tb: input.time_base(index),
                     rate,
                     frame_rate: frame_rate(rate),
+                    sent: Sent::new(index, PacketKind::Video, &decoder),
                     decoder,
                     device,
                     decode,
@@ -460,6 +474,7 @@ impl Pump {
                     let sound = SoundDecoding {
                         index,
                         tb: input.time_base(index),
+                        sent: Sent::new(index, PacketKind::Sound, &decoder),
                         decoder,
                         generation: input.generation(index),
                     };
@@ -497,7 +512,9 @@ impl Pump {
     /// Read the file to its end: each packet to every packet sink, each decoded frame to every frame sink, then
     /// finish every sink. `cancel` stops the read between two packets with [`FfmpegError::Cancelled`].
     ///
-    /// A video frame that does not start after the one before it is dropped.
+    /// A video frame that does not start after the one before it is dropped. A packet a decoder refuses as invalid
+    /// data is skipped and told to every frame sink ([`FrameSink::skipped`]); a stream of which nothing decodes ends
+    /// the read with the decoder's error.
     pub fn run(
         mut self,
         packets: &mut [&mut dyn PacketSink],
@@ -519,6 +536,7 @@ impl Pump {
             }
         }
         self.decode_end(&mut state, frames)?;
+        self.undecoded()?;
         let pumped = state.pumped(self.video.as_ref());
         for sink in packets.iter_mut() {
             sink.finish()?;
@@ -555,12 +573,14 @@ impl Pump {
                 self.input.seek(target)?;
                 if let Some(v) = self.video.as_mut() {
                     v.decoder.flush();
+                    v.sent.restart(&v.decoder);
                     if let Some(replay) = v.replay.as_mut() {
                         replay.clear();
                     }
                 }
                 if let Some(s) = self.sound.as_mut() {
                     s.decoder.flush();
+                    s.sent.restart(&s.decoder);
                 }
                 state.last = None;
                 state.window = Some(Window {
@@ -598,6 +618,9 @@ impl Pump {
             }
             if !self.input.read(&mut packet, Follow::Until(cancel))? {
                 self.decode_end(state, frames)?;
+                if state.window.as_ref().is_some_and(|w| w.target <= 0) {
+                    self.undecoded()?;
+                }
                 break;
             }
             self.decode(&packet, state, frames)?;
@@ -636,11 +659,14 @@ impl Pump {
             decode_video(v, Some(packet), clock, state, frames)?;
         } else if let Some(s) = self.sound.as_mut().filter(|s| s.index == stream) {
             if s.generation != generation {
-                s.decoder.send_eof().map_err(ff("decode the audio"))?;
+                s.sent.end(&mut s.decoder).map_err(ff("decode the audio"))?;
                 drain_sound(s, clock, state, frames)?;
                 reopen_sound(s, &self.input)?;
             }
-            s.decoder.send_packet(packet).map_err(ff("decode the audio"))?;
+            let span = span_of(packet, s.tb, clock, None);
+            if let Some(skipped) = s.sent.send(&mut s.decoder, packet, span).map_err(ff("decode the audio"))? {
+                give_skipped(state.window.as_ref(), &skipped, frames)?;
+            }
             drain_sound(s, clock, state, frames)?;
         }
         Ok(())
@@ -653,10 +679,17 @@ impl Pump {
             decode_video(v, None, clock, state, frames)?;
         }
         if let Some(s) = self.sound.as_mut() {
-            s.decoder.send_eof().map_err(ff("decode the audio"))?;
+            s.sent.end(&mut s.decoder).map_err(ff("decode the audio"))?;
             drain_sound(s, clock, state, frames)?;
         }
         Ok(())
+    }
+
+    /// The error of a read from the file's start to its end that decoded nothing of a stream whose packets the decoder
+    /// refused.
+    fn undecoded(&self) -> Result<(), FfmpegError> {
+        self.video.as_ref().map_or(Ok(()), |v| v.sent.undecoded())?;
+        self.sound.as_ref().map_or(Ok(()), |s| s.sent.undecoded())
     }
 }
 
@@ -687,6 +720,7 @@ fn decode_video(
     let (decoder, device, decode) = open_video(&v.params, VideoOptions::only(v.options.fallback).with_threads(v.options.threads))?;
     v.fallback = Some(Fallback { from: v.decode, to: decode, step, cause: *source });
     (v.decoder, v.device, v.decode) = (decoder, device, decode);
+    v.sent.restart(&v.decoder);
     for p in &replay {
         feed_video(v, Some(p), clock, state, sinks)?;
     }
@@ -705,6 +739,7 @@ fn reopen_video(v: &mut VideoDecoding, input: &Input) -> Result<(), FfmpegError>
         None => v.options,
     };
     (v.decoder, v.device, v.decode) = open_video(&params, options)?;
+    v.sent.restart(&v.decoder);
     v.params = params;
     v.tb = input.time_base(v.index);
     v.rate = input.frame_rate(v.index);
@@ -718,12 +753,16 @@ fn reopen_video(v: &mut VideoDecoding, input: &Input) -> Result<(), FfmpegError>
 fn reopen_sound(s: &mut SoundDecoding, input: &Input) -> Result<(), FfmpegError> {
     let (decoder, _) = open_audio(input, s.index)?.ok_or_else(|| FfmpegError::NoAudio { input: input.name.clone() })?;
     s.decoder = decoder;
+    s.sent.restart(&s.decoder);
     s.tb = input.time_base(s.index);
     s.generation = input.generation(s.index);
     Ok(())
 }
 
 /// Send `packet` to the video decoder, `None` for the file's end, then give on every frame it has ready.
+///
+/// A packet refused as invalid data is skipped, but for a device within its first packets: there the refusal may be
+/// the device's, so it comes back as the error the fallback takes over at, and the fallback decides.
 fn feed_video(
     v: &mut VideoDecoding,
     packet: Option<&Packet>,
@@ -732,16 +771,52 @@ fn feed_video(
     sinks: &mut [&mut dyn FrameSink],
 ) -> Result<(), FfmpegError> {
     match packet {
-        Some(p) => v.decoder.send_packet(p),
-        None => v.decoder.send_eof(),
+        Some(p) => {
+            let span = span_of(p, v.tb, clock, Some(v.rate));
+            if let Some(skipped) = v.sent.send(&mut v.decoder, p, span).map_err(ff("decode the video"))? {
+                skip_video(v, &skipped, state, sinks)?;
+            }
+        }
+        None => v.sent.end(&mut v.decoder).map_err(ff("decode the video"))?,
     }
-    .map_err(ff("decode the video"))?;
     drain_video(v, clock, state, sinks)
+}
+
+/// Tell the sinks of a video packet the decoder refused; an error where a fallback may take over instead.
+fn skip_video(v: &VideoDecoding, skipped: &SkippedPacket, state: &State, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
+    if v.replay.is_some() {
+        return Err(refused(skipped.kind, skipped.cause));
+    }
+    give_skipped(state.window.as_ref(), skipped, sinks)
+}
+
+/// Tell the sinks of a packet a decoder refused: in a read over ranges, its part of the range on the output clock.
+fn give_skipped(window: Option<&Window>, skipped: &SkippedPacket, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
+    let mut told = *skipped;
+    if let (Some(w), Some(span)) = (window, skipped.span) {
+        let (start, end) = (span.start().0, span.end().0);
+        if start >= w.end || end < w.start || (end == w.start && start < end) {
+            return Ok(());
+        }
+        told.span = TickSpan::new(Tick(w.out(start.max(w.start))), Tick(w.out(end.min(w.end))));
+    }
+    for sink in sinks.iter_mut() {
+        sink.skipped(&told)?;
+    }
+    Ok(())
 }
 
 /// Give every frame the video decoder has ready to the sinks, copied to memory where the device decoded it.
 fn drain_video(v: &mut VideoDecoding, clock: Clock, state: &mut State, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
-    while v.decoder.receive_frame(&mut state.decoded).is_ok() {
+    loop {
+        match v.sent.receive(&mut v.decoder, &mut state.decoded) {
+            Received::Frame => {}
+            Received::Skipped(skipped) => {
+                skip_video(v, &skipped, state, sinks)?;
+                continue;
+            }
+            Received::Empty => break,
+        }
         let frame = match v.device {
             Some(device) if state.decoded.format() == device.pixel => {
                 hw::download(&state.decoded, &mut state.copied)?;
@@ -805,7 +880,15 @@ fn drain_video(v: &mut VideoDecoding, clock: Clock, state: &mut State, sinks: &m
 
 /// Give every frame the audio decoder has ready to the sinks; in a read over ranges, cut to the range.
 fn drain_sound(s: &mut SoundDecoding, clock: Clock, state: &mut State, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
-    while s.decoder.receive_frame(&mut state.audio).is_ok() {
+    loop {
+        match s.sent.receive(&mut s.decoder, &mut state.audio) {
+            Received::Frame => {}
+            Received::Skipped(skipped) => {
+                give_skipped(state.window.as_ref(), &skipped, sinks)?;
+                continue;
+            }
+            Received::Empty => break,
+        }
         let Some(ts) = state.audio.timestamp().or_else(|| state.audio.pts()) else {
             continue;
         };

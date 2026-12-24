@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
 - `Contract::check`: whether a host can start a module for a contract, asked by host and kit (MOD-1).
@@ -51,6 +52,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** a packet FFmpeg refuses as invalid data no longer ends a read; `FrameSink::skipped` tells of it (TL-372).
 - While recording, a heat map's colours open at once to a louder sound and otherwise move slowly (TL-369).
 - A heat map in decibels spans 60 dB at least, so noise alone stays dark; `set_least_level_span` sets another (TL-368).
 - `HeatmapFloor` has a new field, `least`: the least span of a heat map's colours (TL-368).

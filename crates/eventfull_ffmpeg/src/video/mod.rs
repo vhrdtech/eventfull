@@ -11,6 +11,8 @@ use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{Dictionary, Rational, codec, decoder};
 
 use crate::error::{FfmpegCause, FfmpegError, ff};
+use crate::pump::PacketKind;
+use crate::skip::{OnSkipped, Sent, SkippedPacket};
 use crate::source::{Input, frame_rate};
 use crate::{MediaSource, hw};
 
@@ -170,6 +172,8 @@ pub struct VideoReader {
     pub(crate) index: usize,
     pub(crate) tb: Rational,
     pub(crate) decoder: decoder::Video,
+    pub(crate) sent: Sent,
+    on_skipped: Option<OnSkipped>,
     pub(crate) device: Option<Device>,
     pub(crate) rate: Rational,
     info: VideoInfo,
@@ -212,11 +216,14 @@ impl VideoReader {
             decode,
         };
         let generation = input.generation(index);
+        let sent = Sent::new(index, PacketKind::Video, &decoder);
         Ok(Self {
             input,
             index,
             tb,
             decoder,
+            sent,
+            on_skipped: None,
             device,
             rate,
             info,
@@ -243,6 +250,7 @@ impl VideoReader {
         };
         let (decoder, device, decode) = open_video(&params, options)?;
         (self.decoder, self.device, self.params) = (decoder, device, params);
+        self.sent.restart(&self.decoder);
         (self.tb, self.rate) = (self.input.time_base(self.index), self.input.frame_rate(self.index));
         self.info.width = self.decoder.width();
         self.info.height = self.decoder.height();
@@ -250,6 +258,22 @@ impl VideoReader {
         self.info.decode = decode;
         self.generation = self.input.generation(self.index);
         Ok(())
+    }
+
+    /// Tell `told` of each packet the decoder refuses as invalid data from now on; the read goes on past it.
+    ///
+    /// Without it such a packet is skipped unsaid. Each read decodes from before its span, and may step back further to
+    /// find its start: a packet decoded again is told again. A read from the file's start to its end of which nothing
+    /// decodes is an error.
+    pub fn on_skipped(&mut self, told: impl FnMut(&SkippedPacket) + Send + 'static) {
+        self.on_skipped = Some(Box::new(told));
+    }
+
+    /// Tell the caller of a packet skipped.
+    pub(crate) fn skipped(&mut self, packet: &SkippedPacket) {
+        if let Some(told) = self.on_skipped.as_mut() {
+            told(packet);
+        }
     }
 
     /// The video stream.
@@ -280,17 +304,24 @@ impl VideoReader {
         self.fallback.take()
     }
 
+    /// Whether an error now gives the device up for the fallback: it has given no frame yet, and there is another.
+    pub(crate) fn may_fall_back(&self) -> bool {
+        let from = self.info.decode;
+        !self.proven && from != HwDecode::Software && from != self.options.fallback
+    }
+
     /// Give up the device for the fallback after `error`, where the device has given no frame yet: whether it did.
     pub(crate) fn fall_back(&mut self, error: &FfmpegError) -> Result<bool, FfmpegError> {
         let FfmpegError::Ffmpeg { step, source } = *error else {
             return Ok(false);
         };
-        let (from, to) = (self.info.decode, self.options.fallback);
-        if self.proven || from == HwDecode::Software || from == to {
+        if !self.may_fall_back() {
             return Ok(false);
         }
+        let (from, to) = (self.info.decode, self.options.fallback);
         let (decoder, device, decode) = open_video(&self.params, VideoOptions::only(to).with_threads(self.options.threads))?;
         (self.decoder, self.device, self.info.decode) = (decoder, device, decode);
+        self.sent.restart(&self.decoder);
         self.fallback = Some(Fallback { from, to: decode, step, cause: source });
         Ok(true)
     }

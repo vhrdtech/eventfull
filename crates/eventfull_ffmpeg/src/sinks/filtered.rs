@@ -5,6 +5,7 @@ use eventfull_time::Tick;
 use crate::error::FfmpegError;
 use crate::filter::{FilterGraph, SoundGraph};
 use crate::pump::{DecodedSound, DecodedVideo, FrameSink, Pumped};
+use crate::skip::SkippedPacket;
 
 /// A frame sink whose video goes through a [`FilterGraph`] first, and its sound through a [`SoundGraph`] where one
 /// is given; else the sound goes on as it is.
@@ -74,6 +75,10 @@ impl<S: FrameSink> FrameSink for Filtered<S> {
 
     fn span(&mut self, from: Tick, end: Tick) -> Result<Tick, FfmpegError> {
         self.sink.span(from, end)
+    }
+
+    fn skipped(&mut self, packet: &SkippedPacket) -> Result<(), FfmpegError> {
+        self.sink.skipped(packet)
     }
 
     fn finish(&mut self, pumped: &Pumped) -> Result<(), FfmpegError> {
