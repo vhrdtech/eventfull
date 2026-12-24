@@ -2,13 +2,14 @@
 
 mod assemble;
 pub(crate) mod check;
+mod given;
+mod owner;
 pub(crate) mod texts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_feed_api::{
-    Bad, BlockPartOwned, DEFINITIONS_MAX, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Late, Limits, Mark, Next, Part, Position,
-    RunId,
+    Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Late, Limits, Mark, Next, Part, Position, RunId,
 };
 use shrink_wrap::prelude::*;
 use ww_self::signature::{SIGNATURE_LEN, api_hash};
@@ -18,6 +19,8 @@ use crate::batch::News;
 use crate::error::{Fault, Place, Wrong};
 use crate::form::TrackForm;
 use assemble::{Assembly, Unfinished, size, wide};
+use given::Given;
+use owner::FalseOwner;
 
 /// Puts frames together and checks them against what came before.
 ///
@@ -34,6 +37,12 @@ pub struct Receiver {
     definitions: Definitions,
     /// The bytes of the definitions of this attach, without maps replaced
     defined: usize,
+    /// The definitions over all attaches of this run
+    given: Given,
+    /// The runs whose items an output may say it has, beside its own: the inputs of this attach
+    sources: BTreeSet<RunId>,
+    /// How many runs define here
+    runs: usize,
     defining: Option<Assembly>,
     /// A clock that starts an epoch: a definition only together with its link to the epoch before, which is next
     unlinked: Option<Vec<u8>>,
@@ -54,7 +63,7 @@ enum Stage {
 }
 
 /// Which way the frames go.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Side {
     /// Into a module: the attach names every track.
     Inputs,
@@ -65,6 +74,8 @@ enum Side {
 #[derive(Debug)]
 struct Track {
     run: RunId,
+    /// Where it started: as long as this is the next item, no item and no gap has come
+    first_item: ItemNum,
     next_item: ItemNum,
     /// The start of the last item, kept over a resume
     last_tick: Option<i64>,
@@ -102,10 +113,11 @@ struct Known {
 }
 
 impl Track {
-    fn new(run: RunId, next_item: ItemNum) -> Self {
+    fn new(run: RunId, first_item: ItemNum) -> Self {
         Self {
             run,
-            next_item,
+            first_item,
+            next_item: first_item,
             last_tick: None,
             mark: None,
             said: None,
@@ -131,6 +143,16 @@ impl Track {
             ..self
         }
     }
+
+    /// Starts at `first_item` when that is later and nothing has come yet; whether it does. A track is attached before its
+    /// first item is there, so only a later attach knows the number of that item.
+    fn start_later(&mut self, first_item: ItemNum) -> bool {
+        let later = self.next_item == self.first_item && !self.end_given && first_item > self.next_item;
+        if later {
+            (self.first_item, self.next_item) = (first_item, first_item);
+        }
+        later
+    }
 }
 
 impl Receiver {
@@ -143,6 +165,9 @@ impl Receiver {
             left: BTreeSet::new(),
             definitions: Definitions::new(),
             defined: 0,
+            given: Given::default(),
+            sources: BTreeSet::new(),
+            runs: 1,
             defining: None,
             unlinked: None,
             unfinished: Unfinished::default(),
@@ -163,15 +188,30 @@ impl Receiver {
     }
 
     /// Starts to receive `inputs`, or goes on: where, for each track whose run it holds items of. A track not among them
-    /// is forgotten.
+    /// is forgotten. One that holds no item yet goes along when its first item is a later one now, and is not named.
+    ///
+    /// The maps that take the place of another are counted on until a run comes in that was not there before.
     pub fn begin_inputs(&mut self, inputs: &[Input]) -> Vec<Position> {
+        let runs: BTreeSet<RunId> = inputs.iter().map(|input| input.run).collect();
+        let goes_on = self.side == Side::Inputs && runs.iter().all(|run| self.tracks.values().any(|t| t.run == *run));
+        if goes_on {
+            self.given.forget_definitions();
+            // what a run replaced that is left out now counts on, and so does its share
+            self.runs = self.runs.max(runs.len());
+        } else {
+            self.given = Given::default();
+            self.runs = runs.len().max(1);
+        }
         self.begin(Side::Inputs);
+        self.sources.clear();
         let mut held = std::mem::take(&mut self.tracks);
         let mut positions = Vec::new();
         for input in inputs {
             let same = held.get(&input.track).is_some_and(|t| t.run == input.run);
-            let same = same.then(|| held.remove(&input.track)).flatten();
-            if let Some(t) = &same {
+            let mut same = same.then(|| held.remove(&input.track)).flatten();
+            if let Some(t) = &mut same
+                && !t.start_later(input.first_item)
+            {
                 positions.push(Position { track: input.track, run: input.run, next_item: t.next_item });
             }
             let track = same.map_or_else(|| Track::new(input.run, input.first_item), Track::again);
@@ -183,8 +223,19 @@ impl Receiver {
 
     /// Starts to receive what comes out as `run`, or goes on: where, for each track it holds items of. Another run than
     /// before starts from nothing.
-    pub fn begin_output(&mut self, run: RunId) -> Vec<Next> {
+    ///
+    /// `inputs` are the runs that the module was given in this attach. Each definition of a track names as its owner no
+    /// run, `run` or one of them; another is refused. A track goes on by its definition sent again, which holds for the
+    /// attaches after it too: one that came before and names a run that is no input any more is refused then.
+    ///
+    /// The limits of definitions hold for all attaches of `run` together: one sent again counts once.
+    pub fn begin_output(&mut self, run: RunId, inputs: &[RunId]) -> Vec<Next> {
+        if self.side != Side::Output(run) {
+            self.given = Given::default();
+        }
         self.begin(Side::Output(run));
+        self.sources = inputs.iter().copied().collect();
+        self.runs = 1;
         let held = std::mem::take(&mut self.tracks);
         let (same, left): (BTreeMap<_, _>, BTreeMap<_, _>) = held.into_iter().partition(|(_, t)| t.run == run);
         self.leave(left);
@@ -269,8 +320,27 @@ impl Receiver {
         if matches!(self.side, Side::Output(_)) {
             texts::check(&definition).map_err(|e| Fault { track, item: None, why: Wrong::Content(Box::new(e)) })?;
         }
+        if let DescribeOwned::Track(def) = &definition {
+            self.owned(def).map_err(|e| Fault { track, item: None, why: Wrong::Content(Box::new(e)) })?;
+        }
         let new = self.hold(&definition, record).map_err(|why| Fault { track, item: None, why })?;
         Ok(new.then(|| News::Define(Box::new(definition))))
+    }
+
+    /// Refuses `def` when it says that its items are of a run that this attach does not name for them: they would be
+    /// stored and sent on as those of that run.
+    fn owned(&self, def: &TrackDefOwned) -> Result<(), FalseOwner> {
+        match self.side {
+            // a track that is not attached is refused for that
+            Side::Inputs => match self.tracks.get(&def.number) {
+                Some(t) if !owner::is_of(&def.owner, &t.run) => Err(FalseOwner::Input(def.owner)),
+                _ => Ok(()),
+            },
+            Side::Output(run) => {
+                let is_known = owner::is_of(&def.owner, &run) || self.sources.iter().any(|source| owner::is_of(&def.owner, source));
+                if is_known { Ok(()) } else { Err(FalseOwner::Output(def.owner)) }
+            }
+        }
     }
 
     /// The record held for what `definition` defines; refused for a kind that a feed does not carry.
@@ -306,7 +376,6 @@ impl Receiver {
                 at_most: self.limits.definitions.get().into(),
             });
         }
-        let mut replaces = false;
         if let Some(held) = self.held(definition)? {
             let other_wish = matches!(definition, DescribeOwned::Track(def)
                 if self.tracks.get(&def.number).is_some_and(|t| t.known.as_ref().is_some_and(|k| k.twice != twice)));
@@ -321,12 +390,9 @@ impl Receiver {
                 self.defined = defined;
                 return Ok(false);
             }
-            replaces = true;
         }
         known_by_its_hash(definition)?;
-        if !replaces && self.definitions.len() >= DEFINITIONS_MAX {
-            return Err(Wrong::TooMuch { part: Part::Definition, at_most: wide(DEFINITIONS_MAX) });
-        }
+        self.given.count(definition, &record, self.runs, &self.limits)?;
         self.defined = defined;
         let starts_epoch = matches!(definition, DescribeOwned::Clock(c) if c.origin == ClockOrigin::Epoch);
         if starts_epoch && self.unlinked.is_none() {

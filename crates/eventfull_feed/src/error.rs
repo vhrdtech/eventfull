@@ -46,7 +46,8 @@ pub enum Wrong {
     Redefined,
     /// The block does not read, or its checksum is wrong.
     Block(BlockError),
-    /// What the block or the definition holds does not read, a feed does not carry it, or a text in it misleads.
+    /// What the block or the definition holds does not read, a feed does not carry it, a text in it is not fit to be shown,
+    /// a track names an owner that it cannot have, or the maps between clocks changed too often.
     Content(Box<dyn Error + Send + Sync>),
     /// The time grid of the samples does not work out.
     Grid(SeriesError),

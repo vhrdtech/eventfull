@@ -16,14 +16,14 @@ use super::{CLOCK_DEF, EVENTS_DEF, IQ_DEF, RUN, define, defined, end, events, re
 use crate::made::{EVENTS, IQ, made, record, track};
 
 /// A receiver of an output, whose tracks are there once they are defined.
-fn output(limits: Limits) -> Receiver {
+pub(super) fn output(limits: Limits) -> Receiver {
     let mut r = Receiver::new(limits);
-    assert!(r.begin_output(RUN).is_empty(), "nothing is held at first");
+    assert!(r.begin_output(RUN, &[]).is_empty(), "nothing is held at first");
     r
 }
 
 /// The events track with `change` made to its definition.
-fn changed(change: impl FnOnce(&mut TrackDefOwned)) -> DescribeOwned {
+pub(super) fn changed(change: impl FnOnce(&mut TrackDefOwned)) -> DescribeOwned {
     let mut definition = made().definitions.remove(EVENTS_DEF);
     let DescribeOwned::Track(def) = &mut definition else {
         panic!("the events track")
@@ -32,7 +32,7 @@ fn changed(change: impl FnOnce(&mut TrackDefOwned)) -> DescribeOwned {
     definition
 }
 
-fn clock(number: u32, origin: ClockOrigin) -> DescribeOwned {
+pub(super) fn clock(number: u32, origin: ClockOrigin) -> DescribeOwned {
     let DescribeOwned::Clock(def) = made().definitions.remove(CLOCK_DEF) else {
         panic!("the clock")
     };
@@ -55,7 +55,7 @@ fn link(after: i64) -> DescribeOwned {
 }
 
 /// The parts of `record`, `size` bytes each.
-fn parts(record: &[u8], size: usize) -> Vec<FrameOwned> {
+pub(super) fn parts(record: &[u8], size: usize) -> Vec<FrameOwned> {
     let small = |n: usize| Fixed::new(u32::try_from(n).expect("small"));
     let part = |(i, bytes): (usize, &[u8])| {
         FrameOwned::Define(DefinePartOwned {

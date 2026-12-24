@@ -81,9 +81,9 @@ impl<C: Carrier> FeedReader<C> {
     }
 
     /// Begins or goes on with the output `run` ([Receiver::begin_output]), over a carrier set before or after: the
-    /// positions belong in the request that brings the carrier.
-    pub fn begin_output(&mut self, run: RunId) -> Vec<Next> {
-        self.receiver.begin_output(run)
+    /// positions belong in the request that brings the carrier, and `inputs` are the runs of the inputs in it.
+    pub fn begin_output(&mut self, run: RunId, inputs: &[RunId]) -> Vec<Next> {
+        self.receiver.begin_output(run, inputs)
     }
 
     /// Goes on over `carrier` with `inputs`.
@@ -92,10 +92,10 @@ impl<C: Carrier> FeedReader<C> {
         self.begin_inputs(inputs)
     }
 
-    /// Goes on over `carrier` with the output `run`.
-    pub fn resume_output(&mut self, carrier: C, run: RunId) -> Vec<Next> {
+    /// Goes on over `carrier` with the output `run` of a module that is given `inputs` ([Receiver::begin_output]).
+    pub fn resume_output(&mut self, carrier: C, run: RunId, inputs: &[RunId]) -> Vec<Next> {
         self.set_carrier(carrier);
-        self.begin_output(run)
+        self.begin_output(run, inputs)
     }
 }
 
