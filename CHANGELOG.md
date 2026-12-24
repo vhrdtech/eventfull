@@ -46,6 +46,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Layouts are `w5.34`: the core types they hold are at `w4.17` (MRK-14).
 - Breaking: `WindowInput` has the new fields `tool_buttons` and `pin` (TL-365).
 - A tool set during a drag takes effect with the next drag (TL-365).
 - `Store::put_attachment` and `Store::attachment`: bytes such as a comment's picture, stored once by hash in the project file (MRK-14).

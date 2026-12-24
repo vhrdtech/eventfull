@@ -4493,7 +4493,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - A trim is refused while a needed picture in its pieces doesn't read, until the same bytes are put again. A read
     opens every piece of a folder project.
   - Core wire `w4.17`, stated by a project file from its first attachment on: an older build reads files without one
-    and refuses the others (`Refused::WireLine`).
+    and refuses the others (`Refused::WireLine`). Layouts hold core's types: view wire `w5.34`.
   - Where: `eventfull_core/src/blobs.rs`, `eventfull_store/src/attachments.rs`,
     `eventfull_store/src/project/attachments.rs`.
   - Tested: `eventfull_store/tests/it/attachments.rs` (cut at every block of a put, damage, limits, undo over a
