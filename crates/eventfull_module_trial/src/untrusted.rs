@@ -96,7 +96,7 @@ pub fn settings(input: &[u8]) -> Settings {
             match model.merge(layers) {
                 Ok(merged) => {
                     seen.merged += 1;
-                    if let Err(error) = model.write_json(model.defaults(), &merged.value) {
+                    if let Err(error) = model.write_json(None, model.defaults(), &merged.value) {
                         assert!(!error.to_string().is_empty(), "{error:?} says nothing");
                     }
                 }

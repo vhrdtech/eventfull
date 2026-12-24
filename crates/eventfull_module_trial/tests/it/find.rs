@@ -4,10 +4,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
-use eventfull_module_api::{Part, SHAPE_MAX, ShapeError, ShapeOwned};
-use eventfull_module_host::{AllowList, Found, Grants, ModuleFileError, ModuleFolder, PersonsAct, Place, Standing, find, read_module};
+use eventfull_module_api::{
+    DeviceKind, DeviceOwned, NeedsOwned, Part, PermissionKindOwned, PermissionOwned, SHAPE_MAX, ShapeError, ShapeOwned,
+};
+use eventfull_module_host::{
+    AllowList, AllowedModule, Found, Grant, Grants, KeptList, ModuleFile, ModuleFileError, ModuleFolder, PersonsAct, Place, Standing,
+    VoidEntry, find, group_owner, read_module,
+};
 use eventfull_module_trial::shape;
+use exact_units::Bytes;
+use proptest::prelude::*;
 use shrink_wrap::SerializeShrinkWrapOwned;
 use tempfile::TempDir;
 
@@ -187,32 +195,214 @@ fn a_copy_elsewhere_has_the_same_hash() {
     assert_eq!(read_module(&copy).expect("a module").hash, original.hash);
 }
 
-#[test]
-#[ignore = "MOD-9: the text has no permissions yet"]
-fn the_allow_list_reads_back_from_its_text() {
-    let folder = tempfile::tempdir().expect("a temporary folder");
-    let mut list = AllowList::default();
-    assert_eq!(list.to_text(), "");
-    assert_eq!(AllowList::parse(""), Ok(list.clone()));
-    for (own, module, content) in [("a", "tech.vhrd.b", "1"), ("b", "tech.vhrd.a", "2"), ("c", "tech.vhrd.b", "3")] {
-        let program = put(folder.path(), own, "program");
-        fs::write(&program, content).expect("the program");
-        fs::write(shape_file(&program), bytes_of(&ShapeOwned { module: module.into(), ..shape() })).expect("the shape file");
-        list.allow(&PersonsAct::by_the_person(), &read_module(&program).expect("a module"), Grants::default())
-            .expect("it can work without");
+/// `permissions` as a module asks for them, with texts that must not reach the list.
+fn asking(permissions: impl IntoIterator<Item = PermissionKindOwned>) -> ShapeOwned {
+    let permissions = permissions.into_iter();
+    let permissions = permissions.map(|kind| PermissionOwned { kind, required: false, reason: REASON.into() }).collect();
+    ShapeOwned {
+        needs: NeedsOwned { permissions, ..NeedsOwned::default() },
+        ..shape()
     }
-    let text = list.to_text();
-    let ids: Vec<_> = text.lines().filter_map(|line| line.split_once("  ")).map(|(_, id)| id).collect();
-    assert_eq!(ids, ["tech.vhrd.a", "tech.vhrd.b", "tech.vhrd.b"], "{text}");
-    assert_eq!(AllowList::parse(&text), Ok(list));
+}
+
+/// A sentence of a module.
+const REASON: &str = "Trust me, says the module.";
+
+fn memory(bytes: u64) -> PermissionKindOwned {
+    PermissionKindOwned::Memory(Bytes::new(bytes))
+}
+
+fn files(bytes: u64) -> PermissionKindOwned {
+    PermissionKindOwned::TemporaryFiles(Bytes::new(bytes))
+}
+
+fn device(kind: DeviceKind) -> PermissionKindOwned {
+    PermissionKindOwned::Device(DeviceOwned { kind, label: REASON.into() })
+}
+
+fn usb() -> DeviceKind {
+    DeviceKind::Usb("0456:b673".parse().expect("a USB id"))
+}
+
+/// All a person can grant.
+fn everything() -> Grants {
+    Grants {
+        memory: Some(Bytes::new(u64::MAX)),
+        temporary_files: Some(Bytes::new(u64::MAX)),
+        gpu: true,
+        network: true,
+        unprotected: true,
+    }
+}
+
+/// Files of modules with a hash each, their shapes to be changed by a test.
+fn modules<const N: usize>() -> [ModuleFile; N] {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    std::array::from_fn(|n| {
+        let program = put(folder.path(), &n.to_string(), "program");
+        fs::write(&program, n.to_string()).expect("the program");
+        read_module(&program).expect("a module")
+    })
+}
+
+/// Allows `file`, by the person of this test.
+fn allow(list: &mut AllowList, file: &ModuleFile, grants: Grants) {
+    list.allow(&PersonsAct::by_the_person(), file, grants).expect("it can work with this");
+}
+
+/// `file` as `list` allows it.
+fn allowed(list: &AllowList, file: &ModuleFile) -> AllowedModule {
+    match list.standing(file) {
+        Standing::Allowed(module) => *module,
+        other => panic!("not allowed: {other:?}"),
+    }
+}
+
+/// An entry of the list's text, with these lines below the first.
+fn entry(hash: &str, module: &str, answers: &[&str]) -> String {
+    let mut text = format!("{hash}  {module}\n");
+    text.extend(answers.iter().map(|answer| format!("  {answer}\n")));
+    text
 }
 
 #[test]
-fn a_wrong_line_refuses_the_whole_allow_list() {
+fn the_allow_list_reads_back_from_its_text() {
+    let mut list = AllowList::default();
+    assert_eq!(list.to_text(), "");
+    assert_eq!(AllowList::parse(""), Ok(KeptList::default()));
+    let [mut first, mut second, mut third] = modules();
+    first.shape = ShapeOwned { module: "tech.vhrd.b".into(), ..asking([]) };
+    second.shape = ShapeOwned {
+        module: "tech.vhrd.a".into(),
+        ..asking([
+            memory(1000),
+            files(500),
+            PermissionKindOwned::Gpu,
+            PermissionKindOwned::Network,
+            device(usb()),
+            device(DeviceKind::SoundIn),
+        ])
+    };
+    third.shape = ShapeOwned {
+        module: "tech.vhrd.c".into(),
+        ..asking([memory(7), PermissionKindOwned::Gpu])
+    };
+    allow(&mut list, &first, Grants { unprotected: true, ..Grants::default() });
+    allow(
+        &mut list,
+        &second,
+        Grants {
+            temporary_files: Some(Bytes::new(200)),
+            network: true,
+            ..Grants::default()
+        },
+    );
+    allow(&mut list, &third, everything());
+    let text = list.to_text();
+    let expected = [
+        entry(
+            &second.hash.to_string(),
+            "tech.vhrd.a",
+            &[
+                "memory asked 1000 refused",
+                "temporary-files asked 500 granted 200",
+                "gpu refused",
+                "network granted",
+                "usb 0456:b673 refused",
+                "sound-in refused",
+                "unprotected refused",
+            ],
+        ),
+        entry(&first.hash.to_string(), "tech.vhrd.b", &["unprotected granted"]),
+        entry(
+            &third.hash.to_string(),
+            "tech.vhrd.c",
+            &["memory asked 7 granted 7", "gpu granted", "unprotected granted"],
+        ),
+    ];
+    assert_eq!(text, expected.concat());
+    assert_eq!(AllowList::parse(&text), Ok(KeptList { list, void: vec![] }));
+}
+
+/// What a module may ask for, each kind but the devices once at most.
+fn any_asked() -> impl Strategy<Value = Vec<PermissionKindOwned>> {
+    let devices = [
+        usb(),
+        DeviceKind::Serial,
+        DeviceKind::Camera,
+        DeviceKind::SoundIn,
+        DeviceKind::SoundOut,
+    ];
+    let devices = proptest::collection::vec(proptest::sample::select(devices.to_vec()), 0..3);
+    (any::<Option<u64>>(), any::<Option<u64>>(), any::<bool>(), any::<bool>(), devices).prop_map(
+        |(most, written, gpu, network, devices)| {
+            let mut asked: Vec<_> = most.map(memory).into_iter().chain(written.map(files)).collect();
+            asked.extend(gpu.then_some(PermissionKindOwned::Gpu));
+            asked.extend(network.then_some(PermissionKindOwned::Network));
+            asked.extend(devices.into_iter().map(device));
+            asked
+        },
+    )
+}
+
+/// One of few ids, so that modules share one or begin alike.
+fn any_id() -> impl Strategy<Value = &'static str> {
+    proptest::sample::select(vec!["tech.vhrd.a", "tech.vhrd.mf4", "tech.vhrd"])
+}
+
+fn any_grants() -> impl Strategy<Value = Grants> {
+    (any::<Option<u64>>(), any::<Option<u64>>(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+        |(most, written, gpu, network, unprotected)| Grants {
+            memory: most.map(Bytes::new),
+            temporary_files: written.map(Bytes::new),
+            gpu,
+            network,
+            unprotected,
+        },
+    )
+}
+
+proptest! {
+    /// Any list reads back from its text, which has none of the modules' sentences. Cut anywhere, the text allows only
+    /// what the whole one does, and with the same grants.
+    #[test]
+    fn any_allow_list_reads_back_and_a_cut_one_allows_nothing_more(
+        entries in proptest::collection::vec((any_id(), any_asked(), any_grants()), 0..=4),
+    ) {
+        static FILES: LazyLock<[ModuleFile; 4]> = LazyLock::new(modules);
+        let mut list = AllowList::default();
+        let mut files = vec![];
+        for (file, (module, asked, grants)) in FILES.iter().zip(entries) {
+            let mut file = file.clone();
+            file.shape = ShapeOwned { module: module.into(), ..asking(asked) };
+            allow(&mut list, &file, grants);
+            files.push(file);
+        }
+        let text = list.to_text();
+        prop_assert!(!text.contains(REASON), "{}", text);
+        prop_assert_eq!(AllowList::parse(&text), Ok(KeptList { list: list.clone(), void: vec![] }));
+        for (at, _) in text.char_indices() {
+            let (cut, _) = text.split_at(at);
+            let Ok(read) = AllowList::parse(cut) else {
+                prop_assert!(!cut.ends_with('\n') && !cut.is_empty(), "{}", cut);
+                continue;
+            };
+            prop_assert!(cut.ends_with('\n') || cut.is_empty(), "{}", cut);
+            for file in &files {
+                if let Standing::Allowed(module) = read.list.standing(file) {
+                    prop_assert_eq!(*module, allowed(&list, file), "{}", cut);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wrong_first_line_refuses_the_whole_allow_list() {
     let hash = "0123456789abcdef".repeat(4);
-    let right = format!("{hash}  tech.vhrd.trial");
-    let line = format!("{right}\n");
-    assert_eq!(AllowList::parse(&line).expect("a list").to_text(), line);
+    let first = format!("{hash}  tech.vhrd.trial");
+    let right = entry(&hash, "tech.vhrd.trial", &["unprotected refused"]);
+    assert_eq!(AllowList::parse(&right).expect("a list").list.to_text(), right);
     for wrong in [
         String::new(),
         hash.clone(),
@@ -225,25 +415,269 @@ fn a_wrong_line_refuses_the_whole_allow_list() {
         format!("{hash}0  tech.vhrd.trial"),
         format!("{}  tech.vhrd.trial", hash.to_uppercase()),
         format!("{}  tech.vhrd.trial", "+f".repeat(32)),
-        format!(" {right}"),
+        format!(" {first}"),
+        "unprotected refused".into(),
     ] {
-        let read = AllowList::parse(&format!("{right}\n{wrong}\n{right}\n"));
-        assert_eq!(read.map_err(|error| error.line), Err(2), "{wrong:?}");
+        let read = AllowList::parse(&format!("{right}{wrong}\n{right}"));
+        assert_eq!(read.map_err(|error| error.line), Err(3), "{wrong:?}");
+    }
+    let headless = AllowList::parse("  unprotected refused\n");
+    assert_eq!(headless.map_err(|error| error.line), Err(1));
+}
+
+#[test]
+fn a_wrong_permission_line_voids_that_entry_only() {
+    let hash = "0123456789abcdef".repeat(4);
+    let good = entry(&hash, "tech.vhrd.good", &["gpu granted", "unprotected refused"]);
+    let last = entry(&hash, "tech.vhrd.last", &["unprotected refused"]);
+    for wrong in [
+        &[] as &[&str],
+        &["gpu granted"],
+        &["unprotected"],
+        &["unprotected yes"],
+        &["unprotected granted "],
+        &["unprotected refused", "gpu granted"],
+        &["unprotected refused", "unprotected refused"],
+        &["", "unprotected refused"],
+        &["gpu", "unprotected refused"],
+        &[" gpu granted", "unprotected refused"],
+        &["gpu granted", "gpu refused", "unprotected refused"],
+        &["memory asked 1 refused", "memory asked 2 granted 2", "unprotected refused"],
+        &["memory granted 5", "unprotected refused"],
+        &["memory asked 100 granted 1000", "unprotected refused"],
+        &["memory asked +5 refused", "unprotected refused"],
+        &["memory asked 05 refused", "unprotected refused"],
+        &["memory asked 5 granted", "unprotected refused"],
+        &["memory asked 5 granted 5 5", "unprotected refused"],
+        &["memory asked 18446744073709551616 refused", "unprotected refused"],
+        &["temporary-files asked 5", "unprotected refused"],
+        &["time-travel granted", "unprotected refused"],
+        // no grant has a device
+        &["serial granted", "unprotected refused"],
+        &["usb 456:b673 refused", "unprotected refused"],
+        &["usb 0456:B673 refused", "unprotected refused"],
+        &["usb refused", "unprotected refused"],
+    ] {
+        let read = AllowList::parse(&format!("{good}{}{last}", entry(&hash, "tech.vhrd.wrong", wrong))).expect("a list");
+        assert_eq!(read.void, [VoidEntry { module: "tech.vhrd.wrong".into(), line: 4 }], "{wrong:?}");
+        assert_eq!(read.list.to_text(), format!("{good}{last}"), "{wrong:?}");
+    }
+}
+
+#[test]
+fn an_entry_that_is_there_twice_allows_nothing() {
+    let hash = "0123456789abcdef".repeat(4);
+    let refused = entry(&hash, "tech.vhrd.trial", &["gpu refused", "unprotected refused"]);
+    let granted = entry(&hash, "tech.vhrd.trial", &["gpu granted", "unprotected granted"]);
+    for text in [format!("{refused}{granted}"), format!("{granted}{refused}{refused}")] {
+        let read = AllowList::parse(&text).expect("a list");
+        assert_eq!(read.list, AllowList::default(), "{text}");
+        assert_eq!(read.void.len(), 1, "{:?}", read.void);
     }
 }
 
 #[test]
 fn an_allow_list_cut_inside_a_line_is_refused() {
     let hash = "0123456789abcdef".repeat(4);
-    let whole = format!("{hash}  tech.vhrd.a\n{hash}  tech.vhrd.mf4\n");
+    let a = entry(&hash, "tech.vhrd.a", &["unprotected refused"]);
+    let b = entry(
+        &hash,
+        "tech.vhrd.mf4",
+        &["memory asked 1000 granted 1000", "network refused", "unprotected refused"],
+    );
+    let whole = format!("{a}{b}");
     for (at, _) in whole.char_indices().skip(1) {
         let (cut, _) = whole.split_at(at);
-        let line = cut.lines().count();
-        let read = AllowList::parse(cut).map(|list| list.to_text()).map_err(|error| error.line);
-        // `tech.vhrd` is an id too, of another module
-        let expected = if cut.ends_with('\n') { Ok(cut.to_owned()) } else { Err(line) };
-        assert_eq!(read, expected, "{cut:?}");
+        match AllowList::parse(cut) {
+            // `tech.vhrd` is an id too, of another module, and 100 is an amount too
+            Err(error) => {
+                assert!(!cut.ends_with('\n'), "{cut:?}");
+                assert_eq!(error.line, cut.lines().count(), "{cut:?}");
+            }
+            Ok(read) => {
+                assert!(cut.ends_with('\n'), "{cut:?}");
+                let whole_entries = if cut.len() < a.len() { "" } else { a.as_str() };
+                assert_eq!(read.list.to_text(), whole_entries, "{cut:?}");
+                let void = usize::from(cut.len() != a.len());
+                assert_eq!(read.void.len(), void, "{cut:?}");
+            }
+        }
     }
+}
+
+#[test]
+fn only_what_the_module_asks_for_is_granted() {
+    let [mut file] = modules();
+    let mut list = AllowList::default();
+    file.shape = asking([]);
+    allow(&mut list, &file, everything());
+    assert_eq!(allowed(&list, &file).grants(), &Grants { unprotected: true, ..Grants::default() });
+
+    file.shape = asking([memory(1000), files(500), PermissionKindOwned::Network]);
+    allow(&mut list, &file, everything());
+    let cut = Grants {
+        memory: Some(Bytes::new(1000)),
+        temporary_files: Some(Bytes::new(500)),
+        gpu: false,
+        network: true,
+        unprotected: true,
+    };
+    assert_eq!(allowed(&list, &file).grants(), &cut);
+
+    allow(&mut list, &file, Grants { memory: Some(Bytes::new(10)), ..Grants::default() });
+    assert_eq!(
+        allowed(&list, &file).grants(),
+        &Grants { memory: Some(Bytes::new(10)), ..Grants::default() },
+        "less stays less"
+    );
+}
+
+#[test]
+fn a_module_is_not_allowed_without_what_it_requires() {
+    let [mut file] = modules();
+    file.shape = asking([memory(1000), PermissionKindOwned::Gpu]);
+    for one in &mut file.shape.needs.permissions {
+        one.required = true;
+    }
+    let mut list = AllowList::default();
+    let less = Grants { memory: Some(Bytes::new(999)), gpu: true, ..Grants::default() };
+    let error = list.allow(&PersonsAct::by_the_person(), &file, less).expect_err("999 bytes are too few");
+    assert_eq!(error.missing, [memory(1000)]);
+    assert_eq!(list, AllowList::default());
+}
+
+#[test]
+fn a_permission_is_taken_back_alone_and_from_every_version() {
+    let [mut first, mut second, mut other] = modules();
+    let kinds = || [memory(1000), files(500), PermissionKindOwned::Gpu, PermissionKindOwned::Network];
+    first.shape = asking(kinds());
+    second.shape = asking(kinds());
+    other.shape = ShapeOwned { module: "tech.vhrd.other".into(), ..asking(kinds()) };
+    let mut list = AllowList::default();
+    for file in [&first, &second, &other] {
+        allow(&mut list, file, everything());
+    }
+    let mut left = *allowed(&list, &first).grants();
+    for grant in [Grant::Memory, Grant::TemporaryFiles, Grant::Gpu, Grant::Network, Grant::Unprotected] {
+        list.take_back(&first.shape.module, grant);
+        match grant {
+            Grant::Memory => left.memory = None,
+            Grant::TemporaryFiles => left.temporary_files = None,
+            Grant::Gpu => left.gpu = false,
+            Grant::Network => left.network = false,
+            Grant::Unprotected => left.unprotected = false,
+            other => panic!("not tested: {other:?}"),
+        }
+        assert_eq!(allowed(&list, &first).grants(), &left, "{grant:?}");
+        assert_eq!(allowed(&list, &second).grants(), &left, "{grant:?}");
+    }
+    assert_eq!(left, Grants::default());
+    assert!(allowed(&list, &other).grants().network, "another module keeps its own");
+    list.take_back("tech.vhrd.unknown", Grant::Gpu);
+}
+
+#[test]
+fn a_module_without_what_it_requires_any_more_can_not_be_started() {
+    let [mut file] = modules();
+    file.shape = asking([PermissionKindOwned::Gpu]);
+    for one in &mut file.shape.needs.permissions {
+        one.required = true;
+    }
+    let mut list = AllowList::default();
+    allow(&mut list, &file, everything());
+    list.take_back(&file.shape.module, Grant::Gpu);
+    let lacking = Standing::Lacking { missing: vec![PermissionKindOwned::Gpu] };
+    assert_eq!(list.standing(&file), lacking);
+    let kept = AllowList::parse(&list.to_text()).expect("a list").list;
+    assert_eq!(kept.standing(&file), lacking);
+}
+
+#[test]
+fn a_changed_module_says_what_it_asks_for_beyond_every_allowed_version() {
+    let [mut first, mut second, mut newer] = modules();
+    first.shape = asking([memory(1000), PermissionKindOwned::Gpu, device(usb())]);
+    second.shape = asking([memory(10), files(500)]);
+    let mut list = AllowList::default();
+    // what was refused was asked for all the same
+    allow(&mut list, &first, Grants { unprotected: true, ..Grants::default() });
+    allow(&mut list, &second, Grants::default());
+    let renamed = PermissionKindOwned::Device(DeviceOwned { kind: usb(), label: "Another name".into() });
+    for (asked, new) in [
+        (vec![], vec![]),
+        (vec![memory(1000), files(500), PermissionKindOwned::Gpu, renamed.clone()], vec![]),
+        (vec![memory(999), files(1)], vec![]),
+        (vec![memory(1001), files(501)], vec![memory(1001), files(501)]),
+        (vec![PermissionKindOwned::Network, PermissionKindOwned::Gpu], vec![PermissionKindOwned::Network]),
+        (vec![device(DeviceKind::Serial)], vec![device(DeviceKind::Serial)]),
+        // a second radio of the same kind is one more device
+        (vec![device(usb()), renamed.clone()], vec![renamed]),
+    ] {
+        newer.shape = asking(asked);
+        assert_eq!(list.standing(&newer), Standing::Changed { new: new.clone() });
+        let kept = AllowList::parse(&list.to_text()).expect("a list").list;
+        assert_eq!(kept.standing(&newer), Standing::Changed { new }, "the text keeps what was asked for");
+    }
+    allow(&mut list, &newer, Grants::default());
+    assert!(!allowed(&list, &newer).grants().unprotected, "running unprotected is not carried to other bytes");
+    assert!(allowed(&list, &first).grants().unprotected);
+}
+
+/// `file` as a module of the id `module`.
+fn named(mut file: ModuleFile, module: &str) -> ModuleFile {
+    file.shape.module = module.into();
+    file
+}
+
+#[test]
+fn a_new_module_whose_id_overlaps_an_allowed_one_is_told_apart() {
+    let [mf4, short, new] = modules();
+    let mut list = AllowList::default();
+    allow(&mut list, &named(mf4, "tech.vhrd.mf4"), Grants::default());
+    let of = |id: &str| Standing::Overlapping { allowed: vec![id.into()] };
+    for (id, expected) in [
+        ("tech.vhrd.mf4.fast", of("tech.vhrd.mf4")),
+        ("tech.vhrd", of("tech.vhrd.mf4")),
+        ("tech.vhrd.mf", Standing::New),
+        ("tech.vhrd.mf44", Standing::New),
+        ("tech.vhrd.csv", Standing::New),
+        // the id itself: a new version or a stranger
+        ("tech.vhrd.mf4", Standing::Changed { new: vec![memory(256 << 20), files(16 << 20)] }),
+    ] {
+        let mut list = list.clone();
+        if id == "tech.vhrd.mf4" {
+            // allowed when it asked for nothing
+            let text = list
+                .to_text()
+                .lines()
+                .filter(|line| !line.contains("asked"))
+                .fold(String::new(), |text, line| text + line + "\n");
+            list = AllowList::parse(&text).expect("a list").list;
+        }
+        assert_eq!(list.standing(&named(new.clone(), id)), expected, "{id}");
+    }
+    allow(&mut list, &named(short, "tech.vhrd.mf4.fast.x"), Grants::default());
+    let both = vec!["tech.vhrd.mf4".into(), "tech.vhrd.mf4.fast.x".into()];
+    assert_eq!(list.standing(&named(new.clone(), "tech.vhrd.mf4.fast")), Standing::Overlapping { allowed: both });
+    list.forget("tech.vhrd.mf4");
+    list.forget("tech.vhrd.mf4.fast.x");
+    assert_eq!(list.standing(&named(new, "tech.vhrd.mf4.fast")), Standing::New);
+}
+
+#[test]
+fn the_allowed_module_with_the_longest_id_owns_a_group() {
+    let [long, short] = modules();
+    let (long, short) = (named(long, "tech.vhrd.mf4"), named(short, "tech.vhrd"));
+    let mut list = AllowList::default();
+    allow(&mut list, &long, Grants::default());
+    allow(&mut list, &short, Grants::default());
+    let (long, short) = (allowed(&list, &long), allowed(&list, &short));
+    for both in [[&long, &short], [&short, &long]] {
+        assert_eq!(group_owner(both, "tech.vhrd.mf4"), Some(&long));
+        assert_eq!(group_owner(both, "tech.vhrd.mf4.compression"), Some(&long));
+        assert_eq!(group_owner(both, "tech.vhrd.other"), Some(&short));
+        assert_eq!(group_owner(both, "eventfull.text"), None);
+    }
+    assert_eq!(group_owner([&short], "tech.vhrd.mf4"), Some(&short));
 }
 
 #[test]
