@@ -26,7 +26,7 @@ use wire_weaver_server::byte_stream::{PreambleFraming, handed_in, listen};
 use wire_weaver_server::{Connection, MakeBackend, Server};
 use ww_device::LinkConfig;
 
-use crate::long::until_a_panic;
+use crate::long::{PANICKED, until_a_panic};
 use crate::{Command, check_shape_file, write_shape_file};
 
 /// How long the server has to end its calls after the input closed. A module ends within 300 ms of that, so this leaves
@@ -244,7 +244,7 @@ fn serve_input(
         }
     };
     // the panic hook wrote its text to standard error
-    handle.block_on(until_a_panic(serving, Err(RunError::Panicked)))
+    handle.block_on(until_a_panic(&PANICKED, serving, Err(RunError::Panicked)))
 }
 
 /// A runtime that is dropped without a wait for its blocking work, also when a panic drops it.
