@@ -4,7 +4,8 @@ The kit for the author of a module: a separate program that serves a contract to
 
 1. Implement the contract's local trait for a type of your own, with a `Described` as its module level.
 2. Name the contract in `eventfull_module::serve!`, and call `served::run` in `main`.
-3. Build it, run it with `--shape`, and ship the shape file it writes beside the program.
+3. Run work that takes long through `Described::long`: it reports, and a cancel reaches it.
+4. Build it, run it with `--shape`, and ship the shape file it writes beside the program.
 
 A module is one program file. The app runs a private copy of it, so a library or a data file beside it is not found: build what it needs in.
 

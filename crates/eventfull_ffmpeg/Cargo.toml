@@ -30,6 +30,7 @@ tempfile = { workspace = true }
 # The workspace lints with unsafe code allowed to deny level (hw.rs, share.rs, params.rs, params_in.rs, held.rs, parse.rs, source.rs and sinks/packet_mux.rs call FFmpeg directly where ffmpeg-next has no safe interface: hardware devices, frame and packet references, codec parameters both ways, buffers over a caller's bytes, parsers, a byte seek, a container's codec tags); keep in step with [workspace.lints]
 [lints.rust]
 unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 } # the stricter idioms; the opt-outs below are the ones that are noise for most code

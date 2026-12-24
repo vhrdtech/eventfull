@@ -52,7 +52,8 @@ pub struct Found {
 /// - A link is not followed: a program, a shape file or a module's own folder that is one is listed as refused. What
 ///   the person allowed must not change with a target somewhere else. The folders in `folders` themselves may be links;
 ///   one whose target is not there is listed with that error.
-/// - It reads every program whole to hash it, so it does not belong on the thread of a window.
+/// - It reads every program whole to hash it, up to the limits below: seconds, and minutes from a slow disk. Never call it
+///   on the thread of a window.
 /// - A folder that can't be read, or has more than 1,024 entries, is listed itself with its error, and so is a
 ///   module's own folder with more than 256. The others are still listed. A folder that does not exist has no modules.
 /// - It reads at most 16 programs of one module's folder, and in all 4 GiB of programs and 64 MiB of shape files. Each

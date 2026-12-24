@@ -28,24 +28,28 @@ mod layers;
 #[cfg(not(target_family = "wasm"))]
 mod link;
 mod model;
+#[cfg(not(target_family = "wasm"))]
+mod reports;
 mod shape_file;
 #[cfg(not(target_family = "wasm"))]
 mod start;
 
-pub use allow::{AllowList, AllowListError, AllowedModule, MissingGrants, Standing};
+pub use allow::{AllowList, AllowListError, AllowedModule, KeptList, MissingGrants, Standing, VoidEntry};
 #[cfg(not(target_family = "wasm"))]
-pub use confine::{ConfineError, Confined, Confinement, MemoryRoom, OpenPart, Relay, confine_self, relay_main, stays_open};
+pub use confine::{ConfineError, Confined, Confinement, MemoryRoom, OpenPart, Relay, closes_files, confine_self, relay_main, stays_open};
 #[cfg(not(target_family = "wasm"))]
-pub use end::{EndReason, Ended, Running, SAID_MAX};
+pub use end::{EndReason, Ended, LongCallError, Running, SAID_MAX};
 pub use find::{Found, ModuleFolder, Place, find};
 #[cfg(not(target_family = "wasm"))]
 pub use folder::clear_work;
-pub use grants::{Grants, PersonsAct};
+pub use grants::{Grant, Grants, PersonsAct};
 pub use groups::group_owner;
 pub use layers::{Dropped, GroupTexts, GroupTextsError, Layer, LayerError, LayerText, Merged, Source};
 #[cfg(not(target_family = "wasm"))]
 pub use link::client_config;
 pub use model::{GroupModel, ModelError};
+#[cfg(not(target_family = "wasm"))]
+pub use reports::ShownReport;
 pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, path_text, read_module};
 #[cfg(not(target_family = "wasm"))]
-pub use start::{ClientError, ModuleClient, StartError, Started, Starter, start};
+pub use start::{ClientError, LinkError, ModuleClient, StartError, Started, Starter, start};

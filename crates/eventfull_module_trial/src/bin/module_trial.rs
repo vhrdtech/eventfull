@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use eventfull_module::Described;
 use eventfull_module_trial::{shape, work};
 use eventfull_module_trial_api::Trialled;
+use exact_units::Millis;
 use wire_weaver::{CallContext, call::Error};
 
 /// The module.
@@ -35,8 +36,8 @@ impl Trialled for Honest {
         Ok(vec![0x55; usize::try_from(len).unwrap_or(0)])
     }
 
-    async fn work(&self, _cx: &CallContext, steps: u16, pause_ms: u32) -> Result<u16, Error> {
-        work(&self.module, steps, pause_ms).await;
+    async fn work(&self, _cx: &CallContext, steps: u16, pause: Millis<u32>) -> Result<u16, Error> {
+        work(&self.module, steps, pause).await;
         Ok(steps)
     }
 }

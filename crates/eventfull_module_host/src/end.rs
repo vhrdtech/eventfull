@@ -2,21 +2,28 @@
 
 use std::collections::VecDeque;
 use std::future::poll_fn;
+use std::path::PathBuf;
 use std::pin::pin;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
-use std::sync::{Arc, Mutex};
-use std::task::Poll;
-use std::time::Duration;
-use std::{fmt, io};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use std::{fmt, io, thread};
 
+use eventfull_module_api::{Module, ReportOwned, misleads};
 use exact_units::Bytes;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::task::AbortHandle;
+use tokio::time::{sleep_until, timeout};
+use wire_weaver::CallContext;
+use wire_weaver::call::ItemStream;
 
-use crate::folder::PrivateFolder;
+use crate::folder::{PrivateFolder, Taken, taken};
 use crate::link::{Link, ModuleInput, ModuleOutput, lock};
+use crate::reports::Reports;
+use crate::{ModuleClient, ShownReport};
 
 /// The bytes of standard error kept of a module, the last ones.
 pub const SAID_MAX: usize = 64 << 10;
@@ -25,25 +32,40 @@ pub const SAID_MAX: usize = 64 << 10;
 const SAID_PIECE: usize = 8 << 10;
 
 /// How long the host reads on after the end of a module. A program outside its group may hold standard error open.
-const SAID_WAIT: Duration = Duration::from_millis(500);
+const SAID_WAIT: Duration = Duration::from_secs(2);
 
-/// How long an exit may take to show after the module closed its output.
-const LEAVE_MAX: Duration = Duration::from_secs(1);
+/// How long an exit may take to show after the module closed its output. A module that closes it and stays costs this once.
+const LEAVE_MAX: Duration = Duration::from_secs(2);
 
 /// How long the answer to a call may take to be read after the module's exit was seen: it is in the pipe already.
-const ANSWER_MAX: Duration = Duration::from_secs(1);
+const ANSWER_MAX: Duration = Duration::from_secs(5);
 
 /// How long a killed module may take to be gone, its folders included. The system may hold a process that waits for a
 /// broken disk for any time.
-const GONE_MAX: Duration = Duration::from_secs(5);
+const GONE_MAX: Duration = Duration::from_secs(10);
 
 /// How long the killed programs of a module's group are waited for.
 #[cfg(unix)]
-const CLEAR_MAX: Duration = Duration::from_secs(1);
+const CLEAR_MAX: Duration = Duration::from_secs(3);
 
 /// The time between two looks at something the system gives no event for.
 #[cfg(unix)]
 const LOOK_AGAIN: Duration = Duration::from_millis(5);
+
+/// The least time between two counts of the files of a module.
+const COUNT_EVERY: Duration = Duration::from_millis(100);
+
+/// How many times longer than a count the time after it is, so that many files take a fifth of one processor at most.
+const COUNT_REST: u32 = 4;
+
+/// How many counts may fail one after the other. One fails also when an honest module removes a file at that moment.
+const UNCOUNTED_MAX: u32 = 10;
+
+/// The reports taken before the host looks at the cancel, the answer and the limit again.
+const REPORTS_AT_ONCE: usize = 16;
+
+/// As good as never, for a limit past what the clock can count.
+const FAR: Duration = Duration::from_hours(24 * 365 * 30);
 
 /// A started module. Dropped without [end](Self::end), it is killed with the programs it started, as [end](Self::end)
 /// tells. The drop does not wait: the folders of the module go a moment later.
@@ -57,10 +79,32 @@ pub struct Running {
     stage: watch::Receiver<Stage>,
     link: Arc<Link>,
     said: Said,
-    /// How long it may take to end by itself.
+    /// How long it may take to end by itself, or to give up a cancelled long call.
     exit_max: Duration,
-    /// Why it was ended, once it was.
-    over: Option<EndReason>,
+    long: Mutex<Long>,
+}
+
+/// The long call of a module: there is one at a time.
+enum Long {
+    /// None runs.
+    Free,
+    /// One runs.
+    Runs,
+    /// The call of this name was given up, and the module did not say yet that its work is over.
+    Unsettled(&'static str),
+}
+
+/// The right to make the long call. Dropped, it leaves what the next one finds.
+struct LongTurn<'a> {
+    long: &'a Mutex<Long>,
+    /// The call whose work may still run.
+    unsettled: Option<&'static str>,
+}
+
+impl Drop for LongTurn<'_> {
+    fn drop(&mut self) {
+        *lock(self.long) = self.unsettled.map_or(Long::Free, Long::Unsettled);
+    }
 }
 
 impl fmt::Debug for Running {
@@ -79,6 +123,12 @@ enum Raced<T> {
     Exited,
 }
 
+/// How a long call that was in time came out.
+enum Talked<T> {
+    Answer(T),
+    Cancelled,
+}
+
 impl Running {
     /// The running module and its pipes, on the tokio runtime of the caller.
     ///
@@ -86,7 +136,7 @@ impl Running {
     ///
     /// A pipe can't be read on the runtime. Then the module is gone.
     pub(crate) async fn of(launched: Launched, exit_max: Duration) -> io::Result<(Self, ModuleOutput, ModuleInput)> {
-        let Launched { name, process, mut stage, input, output, errors } = launched;
+        let Launched { name, process, mut stage, input, output, errors, .. } = launched;
         let pipes = tokio::process::ChildStdin::from_std(input).and_then(|input| {
             let output = tokio::process::ChildStdout::from_std(output)?;
             Ok((input, output, tokio::process::ChildStderr::from_std(errors)?))
@@ -108,12 +158,14 @@ impl Running {
             link: Arc::clone(&link),
             said: Said::read(errors),
             exit_max,
-            over: None,
+            long: Mutex::new(Long::Free),
         };
         Ok((running, ModuleOutput { pipe: output, link: Arc::clone(&link) }, ModuleInput(link)))
     }
 
     /// Waits for `call`, named `name` in messages, at most `limit`.
+    ///
+    /// Several calls may wait at once, each with its own limit, also beside a [long one](Self::long_call).
     ///
     /// Dropped before it is done, it leaves the module running, and the module may still work on the call. A good answer
     /// is given also when the module ended right after it.
@@ -126,35 +178,154 @@ impl Running {
     ///
     /// The module took longer or ended meanwhile. Then it is killed, and this gives how. Nothing can be called after:
     /// every later call gives the same end.
-    pub async fn call<T, E>(
-        &mut self,
+    pub fn call<T, E>(
+        &self,
+        name: &'static str,
+        limit: Duration,
+        call: impl Future<Output = Result<T, E>>,
+    ) -> impl Future<Output = Result<Result<T, E>, Box<Ended>>> {
+        // the calls of a client make futures of 16 KB, kept out of the caller's
+        Box::pin(self.limited(name, limit, call))
+    }
+
+    /// [Self::call] itself.
+    async fn limited<T, E>(
+        &self,
         name: &'static str,
         limit: Duration,
         call: impl Future<Output = Result<T, E>>,
     ) -> Result<Result<T, E>, Box<Ended>> {
-        let answer = self.wait(name, limit, call).await?;
-        if answer.is_err() && (self.link.was_asked() || self.link.has_left()) {
-            self.over = Some(EndReason::LinkLost);
-            self.process.0.kill();
-        }
+        let work = async { timeout(limit, call).await.ok() };
+        let answer = self.race(work, EndReason::OutOfTime { call: name, limit }).await?;
+        self.kill_without_link(answer.is_err());
         Ok(answer)
     }
 
-    /// [Self::call], but a client that let go of the link does not end the module.
-    pub(crate) async fn wait<T, E>(
-        &mut self,
+    /// Waits for `call`, named `name` in messages, for as long as the module reports: `limit` counts from its last report,
+    /// at first from the start of the call.
+    ///
+    /// The host opens the module's reports before it makes the call. Every report counts as a sign of life, the same text
+    /// for hours too: then the person cancels. `on_report` gets a few of them a second, fit to be shown; a newer one
+    /// replaces one that waits, and what waits when the answer comes is not shown any more. When the reports end or fail,
+    /// the limit counts on from the last one.
+    ///
+    /// When `cancel` is done, the call is dropped, which tells the module, and the module has the contract's time to end
+    /// ([Contract::exit_max](eventfull_module_api::Contract::exit_max)) to give up the work.
+    /// [std::future::pending] is a call nobody cancels.
+    ///
+    /// Dropped before it is done, it leaves the module running. The next long call then first waits as after a cancel.
+    /// Either way no report of the old call reaches the next one: its reports are opened only after the module said that
+    /// the old work is over.
+    ///
+    /// # Errors
+    ///
+    /// See [LongCallError].
+    pub fn long_call<C: ModuleClient, T, E>(
+        &self,
         name: &'static str,
         limit: Duration,
+        client: &C,
         call: impl Future<Output = Result<T, E>>,
-    ) -> Result<Result<T, E>, Box<Ended>> {
-        if let Some(reason) = self.over.clone() {
-            return Err(Box::new(self.finish(reason).await));
+        cancel: impl Future<Output = ()>,
+        on_report: impl FnMut(ShownReport),
+    ) -> impl Future<Output = Result<Result<T, E>, LongCallError>> {
+        Box::pin(self.long_limited(name, limit, client, call, cancel, on_report))
+    }
+
+    /// [Self::long_call] itself.
+    async fn long_limited<C: ModuleClient, T, E>(
+        &self,
+        name: &'static str,
+        limit: Duration,
+        client: &C,
+        call: impl Future<Output = Result<T, E>>,
+        cancel: impl Future<Output = ()>,
+        on_report: impl FnMut(ShownReport),
+    ) -> Result<Result<T, E>, LongCallError> {
+        if let Some(reason) = self.process.0.over.get() {
+            return Err(LongCallError::Ended(Box::new(self.finish(reason.clone()).await)));
         }
+        let mut turn = self.long_turn().ok_or(LongCallError::Busy)?;
+        if let Some(before) = turn.unsettled {
+            self.settle(before, client).await?;
+        }
+        // until it answered
+        turn.unsettled = Some(name);
+        let open = async {
+            // without reports the limit still holds, and a broken link shows in the call itself
+            client.level().progress(&CallContext::local()).await.ok()
+        };
+        let talk = talk(limit, open, call, cancel, on_report);
+        let talked = self.race(talk, EndReason::OutOfTime { call: name, limit }).await?;
+        match talked {
+            Ok(Talked::Answer(answer)) => {
+                turn.unsettled = None;
+                Ok(Ok(answer))
+            }
+            Ok(Talked::Cancelled) => {
+                self.settle(name, client).await?;
+                turn.unsettled = None;
+                Err(LongCallError::Cancelled)
+            }
+            Err(error) => {
+                self.kill_without_link(true);
+                Ok(Err(error))
+            }
+        }
+    }
+
+    /// The right to make a long call. `None`: one runs.
+    fn long_turn(&self) -> Option<LongTurn<'_>> {
+        let before = std::mem::replace(&mut *lock(&self.long), Long::Runs);
+        let unsettled = match before {
+            Long::Runs => return None,
+            Long::Free => None,
+            Long::Unsettled(name) => Some(name),
+        };
+        Some(LongTurn { long: &self.long, unsettled })
+    }
+
+    /// Waits until the module gave up the work of the dropped long call `name`. One that does not in time, or can't say so,
+    /// is ended.
+    async fn settle<C: ModuleClient>(&self, name: &'static str, client: &C) -> Result<(), Box<Ended>> {
+        let limit = self.exit_max;
+        let ignored = EndReason::IgnoredCancel { call: name, limit };
+        let settled = async { timeout(limit, client.level().settled(&CallContext::local())).await.ok() };
+        if self.race(settled, ignored.clone()).await?.is_ok() {
+            return Ok(());
+        }
+        let reason = if self.link_is_lost() { EndReason::LinkLost } else { ignored };
+        Err(Box::new(self.finish(reason).await))
+    }
+
+    /// Kills the module when the client `failed` because the link is gone.
+    fn kill_without_link(&self, failed: bool) {
+        if failed && self.link_is_lost() {
+            self.process.0.end_for(EndReason::LinkLost);
+        }
+    }
+
+    /// Whether either side closed the link.
+    fn link_is_lost(&self) -> bool {
+        self.link.was_asked() || self.link.has_left()
+    }
+
+    /// Waits for the answer of `work`, or for the end of the module. `None` from `work` is out of time: then the module is
+    /// ended for `late`. A client that let go of the link does not end the module here.
+    pub(crate) async fn race<T, E>(
+        &self,
+        work: impl Future<Output = Option<Result<T, E>>>,
+        late: EndReason,
+    ) -> Result<Result<T, E>, Box<Ended>> {
+        if let Some(reason) = self.process.0.over.get() {
+            return Err(Box::new(self.finish(reason.clone()).await));
+        }
+        let mut stage = self.stage.clone();
         let raced = {
-            let mut call = pin!(timeout(limit, call));
-            let mut exit = pin!(exited(&mut self.stage));
+            let mut work = pin!(work);
+            let mut exit = pin!(exited(&mut stage));
             let first = poll_fn(|cx| {
-                if let Poll::Ready(answer) = call.as_mut().poll(cx) {
+                if let Poll::Ready(answer) = work.as_mut().poll(cx) {
                     return Poll::Ready(answer.map_or(Raced::OutOfTime, Raced::Answer));
                 }
                 exit.as_mut().poll(cx).map(|()| Raced::Exited)
@@ -162,9 +333,9 @@ impl Running {
             .await;
             match first {
                 // it may have answered before it ended, and the client did not come to read that yet
-                Raced::Exited => match timeout(ANSWER_MAX, call).await {
-                    Ok(Ok(answer)) => Raced::Answer(answer),
-                    Ok(Err(_)) | Err(_) => Raced::Exited,
+                Raced::Exited => match timeout(ANSWER_MAX, work).await {
+                    Ok(Some(Ok(answer))) => Raced::Answer(Ok(answer)),
+                    Ok(Some(Err(_)) | None) | Err(_) => Raced::Exited,
                 },
                 first => first,
             }
@@ -173,12 +344,15 @@ impl Running {
             Raced::Answer(answer) => {
                 // the client may see the closed link before the system tells the exit: then its error says only that
                 let broken = answer.is_err() && self.has_left();
-                if !broken || timeout(LEAVE_MAX, exited(&mut self.stage)).await.is_err() {
+                let exited = broken && timeout(LEAVE_MAX, exited(&mut stage)).await.is_ok();
+                // another call, or the count of the files, may have ended the module meanwhile
+                let ended = answer.is_err() && self.process.0.over.get().is_some();
+                if !exited && !ended {
                     return Ok(answer);
                 }
                 EndReason::ByItself
             }
-            Raced::OutOfTime => EndReason::OutOfTime { call: name, limit },
+            Raced::OutOfTime => late,
             Raced::Exited => EndReason::ByItself,
         };
         Err(Box::new(self.finish(reason).await))
@@ -199,17 +373,17 @@ impl Running {
     /// one started in the moment before the module itself is put into the job: that one may live on, without the limit of
     /// memory.
     ///
-    /// It takes the contract's time and at most a few seconds more. A process the system can't end by then, or a folder
-    /// it can't remove, stays, and [Ended::status] may be `None`.
-    pub async fn end(mut self) -> Ended {
-        if let Some(reason) = self.over.clone() {
-            return self.finish(reason).await;
+    /// It takes the contract's time and a moment more, on a PC under full load or with a broken disk up to 15 seconds. A process
+    /// the system can't end by then, or a folder it can't remove, stays, and [Ended::status] may be `None`.
+    pub async fn end(self) -> Ended {
+        if let Some(reason) = self.process.0.over.get() {
+            return self.finish(reason.clone()).await;
         }
         let reason = if self.ended_unasked().await {
             EndReason::ByItself
         } else {
             self.link.close();
-            if timeout(self.exit_max, exited(&mut self.stage)).await.is_ok() {
+            if timeout(self.exit_max, exited(&mut self.stage.clone())).await.is_ok() {
                 EndReason::Asked
             } else {
                 EndReason::Killed
@@ -225,12 +399,12 @@ impl Running {
 
     /// Whether the module ended while nobody asked it to. The watching thread may not have told yet, so the system and
     /// the link are asked too.
-    async fn ended_unasked(&mut self) -> bool {
+    async fn ended_unasked(&self) -> bool {
         if self.link.was_asked() {
             return false;
         }
         let ended = !matches!(*self.stage.borrow(), Stage::Runs) || lock(&self.process.0.group).has_ended();
-        ended || (self.has_left() && timeout(LEAVE_MAX, exited(&mut self.stage)).await.is_ok())
+        ended || (self.has_left() && timeout(LEAVE_MAX, exited(&mut self.stage.clone())).await.is_ok())
     }
 
     /// What the module wrote to standard error so far, at most the last [SAID_MAX] bytes, without control characters
@@ -239,15 +413,139 @@ impl Running {
         self.said.text()
     }
 
-    /// Kills what is left and tells how it ended. Called again, it tells the same.
-    pub(crate) async fn finish(&mut self, reason: EndReason) -> Ended {
-        self.over = Some(reason.clone());
-        self.process.0.kill();
+    /// Kills what is left and tells how it ended: for `reason`, unless it was ended for another one before. Called again, it
+    /// tells the same.
+    pub(crate) async fn finish(&self, reason: EndReason) -> Ended {
+        let reason = self.process.0.end_for(reason);
         self.link.close();
-        let status = gone(&mut self.stage).await;
+        let status = gone(&mut self.stage.clone()).await;
         self.said.drain().await;
+        let reason = if wrote_too_large_a_file(status) && matches!(reason, EndReason::ByItself | EndReason::Asked) {
+            EndReason::TooMuchWritten { limit: self.process.0.files_max }
+        } else {
+            reason
+        };
         Ended { reason, status, said: self.said.text() }
     }
+}
+
+/// Whether the system ended the module because one file grew past its limit.
+#[cfg(unix)]
+fn wrote_too_large_a_file(status: Option<ExitStatus>) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+
+    status.and_then(|status| status.signal()) == Some(rustix::process::Signal::XFSZ.as_raw())
+}
+
+/// Whether the system ended the module because one file grew past its limit. Windows has no such limit.
+#[cfg(windows)]
+const fn wrote_too_large_a_file(_status: Option<ExitStatus>) -> bool {
+    false
+}
+
+/// The time `limit` from now.
+fn after(limit: Duration) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    now.checked_add(limit).unwrap_or_else(|| now + FAR)
+}
+
+/// Opens the reports, makes the `call` and waits for its answer, at most `limit` from the last report. `None`: out of time.
+async fn talk<T, E>(
+    limit: Duration,
+    open: impl Future<Output = Option<ItemStream<ReportOwned>>>,
+    call: impl Future<Output = Result<T, E>>,
+    cancel: impl Future<Output = ()>,
+    on_report: impl FnMut(ShownReport),
+) -> Option<Result<Talked<T>, E>> {
+    let mut cancel = pin!(cancel);
+    let mut late = pin!(sleep_until(after(limit)));
+    let opened = {
+        let mut open = pin!(open);
+        poll_fn(|cx| {
+            if cancel.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Some(Talked::Cancelled));
+            }
+            if let Poll::Ready(stream) = open.as_mut().poll(cx) {
+                return Poll::Ready(Some(Talked::Answer(stream)));
+            }
+            late.as_mut().poll(cx).map(|()| None)
+        })
+        .await
+    };
+    let stream = match opened? {
+        Talked::Answer(stream) => stream,
+        Talked::Cancelled => return Some(Ok(Talked::Cancelled)),
+    };
+    let mut listening = Listening { stream, reports: Reports::new(), on_report };
+    let mut call = pin!(call);
+    let mut show = pin!(sleep_until(after(FAR)));
+    late.as_mut().reset(after(limit));
+    poll_fn(|cx| {
+        if cancel.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Some(Ok(Talked::Cancelled)));
+        }
+        // before the answer: the last report comes just before it
+        if listening.poll_reports(cx) {
+            late.as_mut().reset(after(limit));
+        }
+        if let Poll::Ready(answer) = call.as_mut().poll(cx) {
+            return Poll::Ready(Some(answer.map(Talked::Answer)));
+        }
+        while let Some(due) = listening.reports.due() {
+            show.as_mut().reset(due.into());
+            if show.as_mut().poll(cx).is_pending() {
+                break;
+            }
+            listening.show_late();
+        }
+        late.as_mut().poll(cx).map(|()| None)
+    })
+    .await
+}
+
+/// The reports of a long call, and who is shown them.
+struct Listening<F> {
+    /// `None` once it ended or failed, or where it did not open.
+    stream: Option<ItemStream<ReportOwned>>,
+    reports: Reports,
+    on_report: F,
+}
+
+impl<F: FnMut(ShownReport)> Listening<F> {
+    /// Takes the reports that are there, [REPORTS_AT_ONCE] at most. Whether one came.
+    fn poll_reports(&mut self, cx: &mut Context<'_>) -> bool {
+        let mut came = false;
+        for _ in 0..REPORTS_AT_ONCE {
+            let Some(stream) = self.stream.as_mut() else {
+                return came;
+            };
+            match stream.as_mut().poll_next(cx) {
+                Poll::Ready(Some(Ok(report))) => {
+                    came = true;
+                    if let Some(shown) = self.reports.take(report, now()) {
+                        (self.on_report)(shown);
+                    }
+                }
+                Poll::Ready(Some(Err(_)) | None) => self.stream = None,
+                Poll::Pending => return came,
+            }
+        }
+        // there may be more, and nothing else would wake this again
+        cx.waker().wake_by_ref();
+        came
+    }
+
+    /// Shows the report that was kept until now.
+    fn show_late(&mut self) {
+        if let Some(shown) = self.reports.late(now()) {
+            (self.on_report)(shown);
+        }
+    }
+}
+
+/// The time of the runtime's clock, as [Reports] takes it.
+fn now() -> Instant {
+    tokio::time::Instant::now().into_std()
 }
 
 /// Kills `process` once the runtime of the caller ends, if the module still runs then.
@@ -303,12 +601,23 @@ impl Drop for Handle {
 struct Process {
     id: u32,
     group: Mutex<Group>,
+    /// Why the host ended it, the first reason.
+    over: OnceLock<EndReason>,
+    /// The most its files may take.
+    files_max: Bytes<u64>,
 }
 
 impl Process {
     /// Kills the module and the programs it started. After its end this does nothing.
     fn kill(&self) {
         lock(&self.group).kill();
+    }
+
+    /// Kills the module for `reason`, and gives the reason that counts: the first one.
+    fn end_for(&self, reason: EndReason) -> EndReason {
+        let first = self.over.get_or_init(|| reason).clone();
+        self.kill();
+        first
     }
 }
 
@@ -430,6 +739,8 @@ pub(crate) struct Launched {
     input: ChildStdin,
     output: ChildStdout,
     errors: ChildStderr,
+    /// When its process was started.
+    pub(crate) started: Instant,
 }
 
 /// What the watching thread does after the start: it waits for the end of the module and clears up behind it.
@@ -438,43 +749,139 @@ pub(crate) struct Watched {
     process: Arc<Process>,
     stage: watch::Sender<Stage>,
     folders: PrivateFolder,
+    /// `None`: the system itself keeps the module from writing any file.
+    counting: Option<Counting>,
 }
 
-/// Starts `command`, whose three standard streams are pipes, as the program `name` with at most `memory`. `folders`
-/// go after its end.
+/// What a module may use, as far as the host sees to it.
+pub(crate) struct Limits {
+    /// The memory. On Unix the relay limits it.
+    pub(crate) memory: Option<Bytes<u64>>,
+    /// What its files may take together, 0 without the permission.
+    pub(crate) files: Bytes<u64>,
+    /// Its working folder.
+    pub(crate) work: PathBuf,
+    /// Whether the system closes to the module what it was not granted, so that nothing needs a count without files.
+    pub(crate) files_closed: bool,
+}
+
+/// The thread that counts what a module writes.
+struct Counting {
+    /// Dropped, it ends the thread.
+    alive: SyncSender<()>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl Counting {
+    /// Counts the files in `work` until the end of `process`, and ends it when they take more than it may write.
+    fn start(process: &Arc<Process>, work: PathBuf) -> io::Result<Self> {
+        let process = Arc::clone(process);
+        let (alive, ends) = sync_channel(1);
+        let thread = thread::Builder::new().name("module files".into()).spawn(move || {
+            if let Some(reason) = count(&work, process.files_max, &ends) {
+                process.end_for(reason);
+            }
+        })?;
+        Ok(Self { alive, thread })
+    }
+
+    /// Waits until nothing is counted any more.
+    fn stop(self) {
+        drop(self.alive);
+        // it says nothing, and the module is gone
+        drop(self.thread.join());
+    }
+}
+
+/// Counts the files in `work` again and again, until they take more than `max` or can't be counted: gives why the module must
+/// end. `None`: `ends` said that it ended.
+fn count(work: &std::path::Path, max: Bytes<u64>, ends: &Receiver<()>) -> Option<EndReason> {
+    let mut uncounted = 0;
+    loop {
+        let start = Instant::now();
+        match taken(work, max) {
+            Ok(Taken::Within) => uncounted = 0,
+            Ok(Taken::TooMuch) => return Some(EndReason::TooMuchWritten { limit: max }),
+            Err(cause) => {
+                uncounted += 1;
+                if uncounted >= UNCOUNTED_MAX {
+                    return Some(EndReason::Uncountable { cause: cause.kind() });
+                }
+            }
+        }
+        let rest = COUNT_EVERY.max(start.elapsed().saturating_mul(COUNT_REST));
+        if ends.recv_timeout(rest) != Err(RecvTimeoutError::Timeout) {
+            return None;
+        }
+    }
+}
+
+/// Starts `command`, whose three standard streams are pipes, as the program `name` within `limits`. `folders` go after its
+/// end.
 ///
 /// The caller is the thread that then runs [Watched::run], and must live as long as the module: Linux ends the module
 /// when the thread that started it ends.
 ///
 /// # Errors
 ///
-/// The process can't be started. Then `folders` are gone.
-pub(crate) fn launch(
-    mut command: Command,
-    name: String,
-    memory: Option<Bytes<u64>>,
-    folders: PrivateFolder,
-) -> io::Result<(Launched, Watched)> {
-    let (mut child, group) = Group::spawn(&mut command, memory)?;
-    let process = Arc::new(Process { id: child.id(), group: Mutex::new(group) });
+/// The process can't be started, or its files can't be counted. Then `folders` are gone.
+pub(crate) fn launch(mut command: Command, name: String, limits: Limits, folders: PrivateFolder) -> io::Result<(Launched, Watched)> {
+    let started = Instant::now();
+    let (mut child, group) = Group::spawn(&mut command, limits.memory)?;
+    let process = Arc::new(Process {
+        id: child.id(),
+        group: Mutex::new(group),
+        over: OnceLock::new(),
+        files_max: limits.files,
+    });
     let handle = Handle(Arc::clone(&process));
     let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (stage, seen) = watch::channel(Stage::Runs);
-    let watched = Watched { child, process, stage, folders };
+    let nothing_to_count = limits.files_closed && limits.files.get() == 0;
+    let counting = if nothing_to_count {
+        Ok(None)
+    } else {
+        Counting::start(&process, limits.work).map(Some)
+    };
+    let (counting, uncounted) = match counting {
+        Ok(counting) => (counting, None),
+        Err(cause) => (None, Some(cause)),
+    };
+    let watched = Watched { child, process, stage, folders, counting };
+    if let Some(cause) = uncounted {
+        drop(handle);
+        watched.run();
+        return Err(cause);
+    }
     let (Some(input), Some(output), Some(errors)) = pipes else {
         drop(handle);
         watched.run();
         return Err(io::Error::other("the pipes of the process were not made"));
     };
-    Ok((Launched { name, process: handle, stage: seen, input, output, errors }, watched))
+    Ok((
+        Launched {
+            name,
+            process: handle,
+            stage: seen,
+            input,
+            output,
+            errors,
+            started,
+        },
+        watched,
+    ))
 }
 
 impl Watched {
     /// Waits for the end of the module, then ends the programs it left and removes its folders.
     pub(crate) fn run(self) {
-        let Self { mut child, process, stage, folders } = self;
+        let Self { mut child, process, stage, folders, counting } = self;
         let status = Group::wait(&process.group, &mut child);
         stage.send_replace(Stage::Exited(status));
+        // or it would find the folders half removed
+        if let Some(counting) = counting {
+            counting.stop();
+        }
         drop(folders);
         stage.send_replace(Stage::Gone(status));
     }
@@ -483,16 +890,22 @@ impl Watched {
 /// The standard error of a module, read all the time so that the module never waits for it.
 struct Said {
     tail: Arc<Mutex<Tail>>,
-    /// `None` once the reading ended.
-    reader: Option<JoinHandle<()>>,
+    reader: AbortHandle,
+    /// Closed once the reading ended.
+    reading: watch::Receiver<()>,
 }
 
 impl Said {
     /// Reads `errors` on the runtime of the caller.
     fn read(errors: impl AsyncRead + Send + Unpin + 'static) -> Self {
         let tail = Arc::new(Mutex::new(Tail::default()));
-        let reader = tokio::spawn(read_all(errors, Arc::clone(&tail)));
-        Self { tail, reader: Some(reader) }
+        let (reads, reading) = watch::channel(());
+        let kept = Arc::clone(&tail);
+        let reader = tokio::spawn(async move {
+            read_all(errors, kept).await;
+            drop(reads);
+        });
+        Self { tail, reader: reader.abort_handle(), reading }
     }
 
     /// The kept bytes as text.
@@ -502,21 +915,17 @@ impl Said {
     }
 
     /// Waits at most [SAID_WAIT] for the end of standard error, then stops reading.
-    async fn drain(&mut self) {
-        if let Some(reader) = self.reader.as_mut() {
-            if timeout(SAID_WAIT, &mut *reader).await.is_err() {
-                reader.abort();
-            }
-            self.reader = None;
+    async fn drain(&self) {
+        // nothing is ever sent: this ends with the reading, also when that was stopped
+        if timeout(SAID_WAIT, self.reading.clone().changed()).await.is_err() {
+            self.reader.abort();
         }
     }
 }
 
 impl Drop for Said {
     fn drop(&mut self) {
-        if let Some(reader) = &self.reader {
-            reader.abort();
-        }
+        self.reader.abort();
     }
 }
 
@@ -567,13 +976,12 @@ impl Tail {
     }
 }
 
-/// `c`, or what stands for it when it is a control character or turns the direction of a text.
+/// `c`, or what stands for it when it [misleads].
 fn harmless(c: char) -> char {
     match c {
         '\n' => c,
         '\t' => ' ',
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => char::REPLACEMENT_CHARACTER,
-        c if c.is_control() => char::REPLACEMENT_CHARACTER,
+        c if misleads(c) => char::REPLACEMENT_CHARACTER,
         c => c,
     }
 }
@@ -599,7 +1007,7 @@ pub enum EndReason {
     Asked,
     /// The host asked, and it had to be killed.
     Killed,
-    /// A call took longer than its limit.
+    /// A call took longer than its limit, or a [long one](Running::long_call) reported nothing for that long.
     OutOfTime {
         /// The call.
         call: &'static str,
@@ -611,10 +1019,23 @@ pub enum EndReason {
     /// The link broke while the module ran: it closed its side, sent what is no message or said that it leaves, or the
     /// client was dropped before the call. The error of the call before tells more.
     LinkLost,
-    /// It wrote more into its working folder than the person granted.
+    /// It still worked on a long call after that was cancelled or given up.
+    IgnoredCancel {
+        /// The cancelled call.
+        call: &'static str,
+        /// The time it had to give up.
+        limit: Duration,
+    },
+    /// It wrote more into its working folder than the person granted. The files are counted ten times a second, so a fast
+    /// disk may hold more for a moment.
     TooMuchWritten {
         /// What it may write.
         limit: Bytes<u64>,
+    },
+    /// What it wrote can't be counted: it closed a folder, or made too many files or too deep folders.
+    Uncountable {
+        /// What stopped the count.
+        cause: io::ErrorKind,
     },
     /// It answered with another shape than the person allowed.
     OtherShape,
@@ -634,6 +1055,10 @@ impl fmt::Display for Ended {
             },
             EndReason::LinkLost => f.write_str("the link to the module broke, and it was ended"),
             EndReason::TooMuchWritten { limit } => write!(f, "the module wrote more than {} bytes of files and was ended", limit.get()),
+            EndReason::IgnoredCancel { call, limit } => {
+                write!(f, "the module still worked on {call} {} ms after it was cancelled and was ended", limit.as_millis())
+            }
+            EndReason::Uncountable { cause } => write!(f, "the files of the module can't be counted, and it was ended: {cause}"),
             EndReason::OtherShape => f.write_str("the module says something else about itself than its shape file, and was ended"),
         }
     }
@@ -641,9 +1066,41 @@ impl fmt::Display for Ended {
 
 impl std::error::Error for Ended {}
 
+/// Why a [long call](Running::long_call) has no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LongCallError {
+    /// Another long call runs. Nothing was sent.
+    Busy,
+    /// It was cancelled, and the module gave up the work. The module can be called again.
+    Cancelled,
+    /// The module ended, or was ended for one of its [reasons](EndReason).
+    Ended(Box<Ended>),
+}
+
+impl From<Box<Ended>> for LongCallError {
+    fn from(ended: Box<Ended>) -> Self {
+        Self::Ended(ended)
+    }
+}
+
+impl fmt::Display for LongCallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => f.write_str("the module already works on a long call"),
+            Self::Cancelled => f.write_str("the call was cancelled"),
+            Self::Ended(ended) => ended.fmt(f),
+        }
+    }
+}
+
+// the end's own text is the message already, so it is no source
+impl std::error::Error for LongCallError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_core::Stream;
 
     fn text_of(pieces: &[&[u8]]) -> String {
         let mut tail = Tail::default();
@@ -697,7 +1154,6 @@ mod tests {
     }
 
     /// Longer than any test waits when all is well: only a hang reaches it.
-    #[cfg(unix)]
     const HANG_MAX: Duration = Duration::from_secs(20);
     /// Set for this test program when it plays a module that leaves its group.
     #[cfg(unix)]
@@ -705,12 +1161,37 @@ mod tests {
 
     /// `command` started as a module, but without a relay: nothing keeps it from starting programs or changing its group.
     #[cfg(unix)]
-    fn unconfined(mut command: Command, work: &std::path::Path) -> (Launched, Watched) {
+    fn unconfined(command: Command, work: &std::path::Path) -> (Launched, Watched) {
+        writing(command, work, Bytes::new(1 << 20))
+    }
+
+    /// [unconfined] in its private folder, where its files may take `files`.
+    #[cfg(unix)]
+    fn writing(mut command: Command, work: &std::path::Path, files: Bytes<u64>) -> (Launched, Watched) {
         use std::process::Stdio;
 
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let folders = PrivateFolder::make(work).expect("a folder");
-        launch(command, "plain".into(), None, folders).expect("it starts")
+        let own = folders.path().join("work");
+        std::fs::create_dir(&own).expect("its working folder");
+        command.current_dir(&own).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let limits = Limits { memory: None, files, work: own, files_closed: false };
+        launch(command, "plain".into(), limits, folders).expect("it starts")
+    }
+
+    /// Runs `test` over `command` started as a module that has `exit_max` to end, on a runtime of its own.
+    #[cfg(unix)]
+    fn with_running<T>(command: Command, files: Bytes<u64>, exit_max: Duration, test: impl AsyncFnOnce(Running) -> T) -> T {
+        let work = tempfile::tempdir().expect("a work folder");
+        let (launched, watched) = writing(command, work.path(), files);
+        let watching = std::thread::spawn(|| watched.run());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let told = runtime.block_on(async {
+            // the client's ends are held: neither side closes the link
+            let (running, _output, _input) = Running::of(launched, exit_max).await.expect("its pipes");
+            timeout(HANG_MAX * 2, test(running)).await.expect("no hang")
+        });
+        watching.join().expect("it was waited for");
+        told
     }
 
     /// `sh` with `script`.
@@ -836,7 +1317,7 @@ mod tests {
         let watching = std::thread::spawn(|| watched.run());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         let ended = runtime.block_on(async {
-            let (mut running, mut output, _input) = Running::of(launched, HANG_MAX).await.expect("its pipes");
+            let (running, mut output, _input) = Running::of(launched, HANG_MAX).await.expect("its pipes");
             // what the client does all the time
             let read = timeout(HANG_MAX, output.read(&mut [0])).await.expect("it closes its output");
             assert_eq!(read.expect("no error"), 0);
@@ -847,5 +1328,323 @@ mod tests {
         });
         assert_eq!(ended.reason, EndReason::LinkLost);
         watching.join().expect("it was waited for");
+    }
+
+    /// Shorter than [HANG_MAX], for what is meant to be too late.
+    #[cfg(unix)]
+    const SHORT: Duration = Duration::from_millis(100);
+
+    /// What stands for a contract's client: its reports, and whether it says that no work runs.
+    #[cfg(unix)]
+    struct Fake {
+        /// The texts of the reports each opening gives, one opening after the other. After them it stays silent.
+        reports: Mutex<VecDeque<Vec<&'static str>>>,
+        /// Whether [Module::settled] answers. `None`: with an error.
+        settles: Option<bool>,
+        /// How often it was asked.
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    #[cfg(unix)]
+    impl Fake {
+        fn new(reports: &[&[&'static str]], settles: Option<bool>) -> Self {
+            Self {
+                reports: Mutex::new(reports.iter().map(|texts| texts.to_vec()).collect()),
+                settles,
+                asked: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[cfg(unix)]
+    impl ModuleClient for Fake {
+        type Level<'a> = &'a Self;
+
+        fn level(&self) -> &Self {
+            self
+        }
+    }
+
+    /// Reports that are there at once, and then none.
+    #[cfg(unix)]
+    struct Texts(VecDeque<&'static str>);
+
+    #[cfg(unix)]
+    impl Stream for Texts {
+        type Item = Result<ReportOwned, wire_weaver::call::Error>;
+
+        fn poll_next(mut self: std::pin::Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            match self.0.pop_front() {
+                Some(text) => Poll::Ready(Some(Ok(ReportOwned { text: text.into(), done: None }))),
+                None => Poll::Pending,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the contract's trait is async, and some answers are at hand"
+    )]
+    impl Module for Fake {
+        async fn shape(&self, _cx: &CallContext) -> Result<eventfull_module_api::ShapeOwned, wire_weaver::call::Error> {
+            std::future::pending().await
+        }
+
+        async fn granted(&self, _cx: &CallContext, _granted: eventfull_module_api::GrantedOwned) -> Result<(), wire_weaver::call::Error> {
+            std::future::pending().await
+        }
+
+        async fn progress(&self, _cx: &CallContext) -> Result<ItemStream<ReportOwned>, wire_weaver::call::Error> {
+            let texts = lock(&self.reports).pop_front();
+            let texts = texts.ok_or_else(|| wire_weaver::call::Error::denied("no reports"))?;
+            Ok(Box::pin(Texts(texts.into())))
+        }
+
+        async fn settled(&self, _cx: &CallContext) -> Result<(), wire_weaver::call::Error> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match self.settles {
+                Some(true) => Ok(()),
+                Some(false) => std::future::pending().await,
+                None => Err(wire_weaver::call::Error::denied("not told")),
+            }
+        }
+    }
+
+    /// A call that never answers.
+    #[cfg(unix)]
+    async fn silent() -> Result<u32, &'static str> {
+        std::future::pending().await
+    }
+
+    /// Runs `test` over a module that does nothing.
+    #[cfg(unix)]
+    fn with_idle<T>(exit_max: Duration, test: impl AsyncFnOnce(Running) -> T) -> T {
+        with_running(sh("exec sleep 60"), Bytes::new(1 << 20), exit_max, test)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_long_call_is_refused_and_a_call_beside_is_not() {
+        with_idle(HANG_MAX, async |running| {
+            let client = Fake::new(&[&[]], Some(true));
+            let mut first = pin!(running.long_call("first", HANG_MAX, &client, silent(), std::future::pending(), drop));
+            let waits = poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx).is_pending())).await;
+            assert!(waits, "it has no answer yet");
+            let second = running.long_call("second", HANG_MAX, &client, silent(), std::future::pending(), drop);
+            assert_eq!(second.await, Err(LongCallError::Busy));
+            let beside = running.call("ping", HANG_MAX, async { Ok::<_, &str>(7) }).await;
+            assert_eq!(beside, Ok(Ok(7)));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn work_that_ignores_its_cancel_ends_the_module() {
+        for settles in [Some(false), None] {
+            let ended = with_idle(SHORT, async |running| {
+                let client = Fake::new(&[&[]], settles);
+                running.long_call("export", HANG_MAX, &client, silent(), async {}, drop).await
+            });
+            let Err(LongCallError::Ended(ended)) = ended else {
+                panic!("{ended:?}")
+            };
+            assert_eq!(ended.reason, EndReason::IgnoredCancel { call: "export", limit: SHORT }, "{settles:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_long_call_is_settled_before_the_next() {
+        with_idle(HANG_MAX, async |running| {
+            let client = Fake::new(&[&["the first"], &["the second"]], Some(true));
+            {
+                let mut first = pin!(running.long_call("first", HANG_MAX, &client, silent(), std::future::pending(), drop));
+                let waits = poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx).is_pending())).await;
+                assert!(waits, "it has no answer yet");
+            }
+            assert_eq!(client.asked(), 0, "the drop waits for nothing");
+            let mut shown = Vec::new();
+            let answer = async { Ok::<_, &str>(7) };
+            let second = running.long_call("second", HANG_MAX, &client, answer, std::future::pending(), |report| shown.push(report.text));
+            assert_eq!(second.await, Ok(Ok(7)));
+            assert_eq!(client.asked(), 1);
+            assert_eq!(shown, ["the second"]);
+            // one that answered leaves nothing to settle
+            let third = running.long_call("third", HANG_MAX, &client, async { Ok::<_, &str>(8) }, std::future::pending(), drop);
+            assert_eq!(third.await, Ok(Ok(8)), "also without reports");
+            assert_eq!(client.asked(), 1);
+        });
+    }
+
+    /// Runs `test` on a runtime with time and nothing else.
+    fn timed<T>(test: impl Future<Output = T>) -> T {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("a runtime");
+        runtime.block_on(async { timeout(HANG_MAX, test).await.expect("no hang") })
+    }
+
+    /// Reports `count` times, each `pause` after the one before, then does what `last` says.
+    struct Paced {
+        pause: std::pin::Pin<Box<tokio::time::Sleep>>,
+        every: Duration,
+        count: u32,
+        last: Last,
+    }
+
+    /// What comes after the last report.
+    #[derive(Debug)]
+    enum Last {
+        Silence,
+        End,
+        Failure(wire_weaver::call::Error),
+    }
+
+    impl Paced {
+        fn new(count: u32, every: Duration, last: Last) -> Self {
+            Self { pause: Box::pin(tokio::time::sleep(every)), every, count, last }
+        }
+    }
+
+    impl Stream for Paced {
+        type Item = Result<ReportOwned, wire_weaver::call::Error>;
+
+        fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            if self.count == 0 {
+                return match std::mem::replace(&mut self.last, Last::Silence) {
+                    Last::Silence => Poll::Pending,
+                    Last::End => Poll::Ready(None),
+                    Last::Failure(error) => Poll::Ready(Some(Err(error))),
+                };
+            }
+            std::task::ready!(self.pause.as_mut().poll(cx));
+            self.count -= 1;
+            let next = after(self.every);
+            self.pause.as_mut().reset(next);
+            Poll::Ready(Some(Ok(ReportOwned { text: "Still at it".into(), done: None })))
+        }
+    }
+
+    /// A late poll finds the report due before it finds the limit, so a busy PC does not change the outcome.
+    #[test]
+    fn each_report_gives_a_long_call_its_whole_limit_again() {
+        const EVERY: Duration = Duration::from_millis(50);
+        timed(async {
+            let start = tokio::time::Instant::now();
+            let open = async { Some(Box::pin(Paced::new(12, EVERY, Last::Silence)) as ItemStream<ReportOwned>) };
+            let call = async {
+                tokio::time::sleep(EVERY * 12).await;
+                Ok::<_, &str>(7)
+            };
+            let talked = talk(EVERY * 4, open, call, std::future::pending(), drop).await;
+            assert!(matches!(talked, Some(Ok(Talked::Answer(7)))));
+            assert!(start.elapsed() > EVERY * 8, "far past the limit without reports");
+        });
+    }
+
+    #[test]
+    fn a_long_call_whose_reports_stop_is_out_of_time() {
+        let failed = || wire_weaver::call::Error::denied("no more");
+        for last in [Last::Silence, Last::End, Last::Failure(failed())] {
+            timed(async {
+                let named = format!("{last:?}");
+                let open = async { Some(Box::pin(Paced::new(2, Duration::from_millis(1), last)) as ItemStream<ReportOwned>) };
+                let call = std::future::pending::<Result<u32, &str>>();
+                let talked = talk(Duration::from_millis(100), open, call, std::future::pending(), drop).await;
+                assert!(talked.is_none(), "{named}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_long_call_without_reports_still_gets_its_answer() {
+        timed(async {
+            let answer = async { Ok::<_, &str>(7) };
+            let talked = talk(HANG_MAX, async { None }, answer, std::future::pending(), drop).await;
+            assert!(matches!(talked, Some(Ok(Talked::Answer(7)))));
+        });
+    }
+
+    #[test]
+    fn a_report_that_came_too_soon_is_shown_later() {
+        timed(async {
+            let shown = std::cell::Cell::new(0_u32);
+            let open = async { Some(Box::pin(Paced::new(2, Duration::from_millis(1), Last::Silence)) as ItemStream<ReportOwned>) };
+            // it answers only once the second report was shown, which nothing but its time brings up
+            let call = poll_fn(|cx| {
+                if shown.get() == 2 {
+                    return Poll::Ready(Ok::<_, &str>(()));
+                }
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            });
+            let talked = talk(HANG_MAX, open, call, std::future::pending(), |_| shown.set(shown.get() + 1)).await;
+            assert!(matches!(talked, Some(Ok(Talked::Answer(())))));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_flood_of_reports_does_not_keep_the_cancel_away() {
+        /// Reports without an end.
+        struct Flood;
+
+        impl Stream for Flood {
+            type Item = Result<ReportOwned, wire_weaver::call::Error>;
+
+            fn poll_next(self: std::pin::Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+                Poll::Ready(Some(Ok(ReportOwned { text: "again".into(), done: None })))
+            }
+        }
+
+        timed(async {
+            let mut polls = 0;
+            let cancel = poll_fn(|cx| {
+                polls += 1;
+                cx.waker().wake_by_ref();
+                if polls > 3 { Poll::Ready(()) } else { Poll::Pending }
+            });
+            let open = async { Some(Box::pin(Flood) as ItemStream<ReportOwned>) };
+            let talked = talk(HANG_MAX, open, silent(), cancel, drop).await;
+            assert!(matches!(talked, Some(Ok(Talked::Cancelled))));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_module_is_ended_for_its_files_while_nobody_calls() {
+        let max = Bytes::new(64 << 10);
+        // each file is small, and only together they are too much
+        let script = "n=0; while [ $n -lt 40 ]; do echo x > file$n; n=$((n+1)); done; exec sleep 60";
+        let ended = with_running(sh(script), max, HANG_MAX, async |running| {
+            exited(&mut running.stage.clone()).await;
+            running.end().await
+        });
+        assert_eq!(ended.reason, EndReason::TooMuchWritten { limit: max });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_module_that_hides_files_too_deep_for_the_count_is_ended() {
+        let script = "p=d; n=0; while [ $n -lt 40 ]; do p=$p/d; n=$((n+1)); done; mkdir -p $p; exec sleep 60";
+        let ended = with_running(sh(script), Bytes::new(1 << 20), HANG_MAX, async |running| {
+            exited(&mut running.stage.clone()).await;
+            running.end().await
+        });
+        assert_eq!(ended.reason, EndReason::Uncountable { cause: io::ErrorKind::QuotaExceeded });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_past_the_limit_of_the_system_is_too_much_written() {
+        let max = Bytes::new(1 << 20);
+        let ended = with_running(sh("ulimit -c 0; kill -XFSZ $$; exec sleep 60"), max, HANG_MAX, async |running| {
+            exited(&mut running.stage.clone()).await;
+            running.end().await
+        });
+        assert_eq!(ended.reason, EndReason::TooMuchWritten { limit: max });
     }
 }

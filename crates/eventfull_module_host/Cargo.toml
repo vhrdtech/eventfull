@@ -48,5 +48,9 @@ seccompiler = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 job-limits = { workspace = true }
 
+[dev-dependencies]
+# the reports of a long call
+futures-core = { workspace = true }
+
 [lints]
 workspace = true

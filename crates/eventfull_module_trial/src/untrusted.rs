@@ -20,13 +20,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eventfull_module::Described;
-use eventfull_module_api::{Shape, ShapeOwned};
+use eventfull_module_api::{GrantedOwned, Module, REPORT_MAX, ReportOwned, Shape, ShapeOwned};
 use eventfull_module_host::{GroupModel, Layer, LayerText, Source, client_config};
 use eventfull_module_trial_api::{CONTRACT, TRIAL_FULL_GID, TRIAL_WIRE_VERSION, Trialled};
+use exact_units::Millis;
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio_util::compat::TokioAsyncReadCompatExt;
-use wire_weaver::{CallContext, Peer, call::Error};
+use wire_weaver::{
+    CallContext, Peer,
+    call::{Error, ItemStream, next_item},
+};
 use wire_weaver_client::in_process::TokioClock;
 use wire_weaver_client::{ClientConfig, WwClient};
 use wire_weaver_server::byte_stream::{PreambleFraming, handed_in, listen};
@@ -36,6 +40,8 @@ use ww_device::LinkConfig;
 
 use crate::{TrialClient, connect, shape, work};
 
+/// The calls made of a module.
+const CALLS: usize = 6;
 /// The flag of an input that is the bytes themselves.
 const RAW: u8 = 1;
 /// The flag of an output that stays open.
@@ -44,12 +50,21 @@ const STAYS_OPEN: u8 = 2;
 const PIPE_LEN: usize = 64 << 10;
 /// How long the link may take to come up, in the runtime's own time.
 const SETUP_MAX: Duration = Duration::from_secs(2);
-/// Past every time limit of the client, in the runtime's own time: nothing would ever wake it.
-const HANG_MAX: Duration = Duration::from_secs(60);
+/// How long the report may take to come, in the runtime's own time. A client can't know that one was lost.
+const REPORT_WAIT_MAX: Duration = Duration::from_secs(10);
+/// Past every time limit of the client in all its calls, in the runtime's own time: nothing would ever wake it.
+const HANG_MAX: Duration = Duration::from_secs(600);
 /// The bytes asked of the module.
 const FILL_LEN: u32 = 1000;
 /// What each of them is.
 const FILL: u8 = 0x55;
+/// The order that has the module report once.
+const REPORTS: &str = "report";
+/// What the module reports: as long as a report may be, to give edits room.
+const REPORT: &str = match str::from_utf8(&[b'r'; REPORT_MAX]) {
+    Ok(text) => text,
+    Err(_) => "",
+};
 /// The number the module gives back.
 const PING: u32 = 7;
 /// Settings laid over whatever group a shape has.
@@ -96,7 +111,7 @@ pub fn settings(input: &[u8]) -> Settings {
             match model.merge(layers) {
                 Ok(merged) => {
                     seen.merged += 1;
-                    if let Err(error) = model.write_json(model.defaults(), &merged.value) {
+                    if let Err(error) = model.write_json(None, model.defaults(), &merged.value) {
                         assert!(!error.to_string().is_empty(), "{error:?} says nothing");
                     }
                 }
@@ -127,7 +142,7 @@ pub struct Answers {
     pub linked: bool,
     /// The shape was the honest one.
     pub honest: bool,
-    /// The calls answered, of three.
+    /// The calls answered, of six. The one that reports is answered when its report came too.
     pub answered: usize,
     /// The answers that are those of the honest module.
     pub right: usize,
@@ -185,11 +200,18 @@ async fn call(config: ClientConfig) -> Answers {
     };
     let cx = CallContext::local();
     let filled = vec![FILL; usize::try_from(FILL_LEN).unwrap_or(0)];
+    let module = Trialled::module(&client);
+    let granted = GrantedOwned {
+        permissions: shape().needs.permissions.into_iter().map(|asked| asked.kind).collect(),
+    };
     // whether each answer is the right one, if there is an answer
-    let calls = [
+    let calls: [Option<bool>; CALLS] = [
         Trialled::ping(&client, &cx, PING).await.ok().map(|value| value == PING),
+        Module::granted(&module, &cx, granted).await.ok().map(|()| true),
         Trialled::fill(&client, &cx, FILL_LEN).await.ok().map(|bytes| bytes == filled),
         Trialled::act(&client, &cx, "nothing".into()).await.ok().map(|worked| !worked),
+        reported(&client, &cx).await.map(|report| report.text == REPORT && report.done.is_none()),
+        Module::settled(&module, &cx).await.ok().map(|()| true),
     ];
     Answers {
         linked: true,
@@ -198,6 +220,14 @@ async fn call(config: ClientConfig) -> Answers {
         right: calls.iter().flatten().filter(|right| **right).count(),
         edits: 0,
     }
+}
+
+/// Listens to the module's reports, has it make one, and gives that. `None` when the call or the report fails.
+async fn reported(client: &TrialClient, cx: &CallContext) -> Option<ReportOwned> {
+    let mut reports: ItemStream<ReportOwned> = Module::progress(&Trialled::module(client), cx).await.ok()?;
+    Trialled::act(client, cx, REPORTS.into()).await.ok()?;
+    let report = tokio::time::timeout(REPORT_WAIT_MAX, next_item(&mut reports)).await;
+    report.ok()??.ok()
 }
 
 /// Writes `bytes` whatever the host says.
@@ -265,7 +295,10 @@ impl Trialled for Honest {
         Ok(value)
     }
 
-    async fn act(&self, _cx: &CallContext, _order: String) -> Result<bool, Error> {
+    async fn act(&self, _cx: &CallContext, order: String) -> Result<bool, Error> {
+        if order == REPORTS {
+            self.module.report(ReportOwned { text: REPORT.to_owned(), done: None });
+        }
         Ok(false)
     }
 
@@ -273,8 +306,8 @@ impl Trialled for Honest {
         Ok(vec![FILL; usize::try_from(len).unwrap_or(0)])
     }
 
-    async fn work(&self, _cx: &CallContext, steps: u16, pause_ms: u32) -> Result<u16, Error> {
-        work(&self.module, steps, pause_ms).await;
+    async fn work(&self, _cx: &CallContext, steps: u16, pause: Millis<u32>) -> Result<u16, Error> {
+        work(&self.module, steps, pause).await;
         Ok(steps)
     }
 }

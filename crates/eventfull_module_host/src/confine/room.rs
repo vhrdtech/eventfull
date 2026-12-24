@@ -72,11 +72,14 @@ mod linux {
 
     use exact_units::Bytes;
 
+    /// The most bytes of a status: the kernel's has about 1500.
+    const STATUS_MAX: u64 = 64 << 10;
+
     /// The memory in use as the kernel counts it for the limit.
     pub fn used(mut status: &File) -> io::Result<Bytes<u64>> {
         let mut text = String::new();
         status.rewind()?;
-        status.read_to_string(&mut text)?;
+        status.take(STATUS_MAX).read_to_string(&mut text)?;
         data(&text).ok_or_else(|| io::Error::other("the system does not tell the memory in use"))
     }
 
