@@ -2332,6 +2332,7 @@ dependencies = [
  "ww_json",
  "ww_self",
  "ww_si",
+ "ww_stream",
  "ww_version",
 ]
 

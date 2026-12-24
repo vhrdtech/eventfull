@@ -5155,6 +5155,13 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - The host trusts no report: its text is cut and cleaned, and a few a second are shown.
   - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/long.rs`, `eventfull_module_host/src/{end,reports}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{start,hostile,kit}.rs`.
+- ✅ **MOD-12 module-credit-sinks**
+  - A contract may have credit sinks: `serve!` hands each to the module as a method that reads its items.
+  - `Contract::credit` is the buffer of each, 16 KiB unless the contract says more; the host never has more on the way.
+  - An item of a sink is taken only while no call runs, so a contract with a sink has no long calls beside it.
+  - A module's link holds no message back to gather more. Credit comes back at once, which more than doubled the rate into a module.
+  - Where: `eventfull_module/src/{serve,run}.rs`, `eventfull_module_api/src/contract.rs`.
+  - Tested: `eventfull_module_trial/tests/it/kit.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

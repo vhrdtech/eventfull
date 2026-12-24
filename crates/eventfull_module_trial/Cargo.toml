@@ -39,6 +39,8 @@ ww_client_server = { workspace = true, features = ["std"] }
 ww_device = { workspace = true }
 ww_self = { workspace = true }
 ww_si = { workspace = true, features = ["std"] }
+# named by the generated code of a credit sink
+ww_stream = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
