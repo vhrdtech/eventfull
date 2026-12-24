@@ -5,18 +5,26 @@ use std::error::Error;
 use std::fmt;
 use std::task::{Context, Poll};
 
-use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, RunId, TrackId};
+use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, RunId, TRACK_ORIGIN_ROWS_MAX, TrackId};
 use eventfull_feed::{EventRef, FeedSample, FormError, TrackForm, TrackShape, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Input, Late};
 use eventfull_store::describe::{clock_from_tape, segment_from_tape, track_def_id};
-use eventfull_store::{CloseAs, EventsOptions, EventsWriter, RunClosed, SeriesChain, SeriesWriter, StoreError, StoreWriter};
+use eventfull_store::{CloseAs, EventsOptions, EventsWriter, Refused, RunClosed, SeriesChain, SeriesWriter, StoreError, StoreWriter};
 use eventfull_time::{Clock, ClockMap, MapError, Tick};
 use shrink_wrap::prelude::*;
-use ww_tape::{ClockNum, DescribeOwned, ItemNum, Magnitude, OwnerId, Ratio64, SeriesGrid, TrackDefOwned, TrackNum};
+use ww_tape::{
+    ClockDefOwned, ClockMapOwned, ClockNum, DescribeOwned, ItemNum, Magnitude, OwnerId, Ratio64, SeriesGrid, TrackDefOwned, TrackNum,
+};
 
-use crate::numbers::{FEED_DIMENSION, LEFT_OUT_MAX, StoredItem, Stretches, add_left_out, kept_cause, list_def};
+use crate::numbers::{FEED_DIMENSION, LEFT_OUT_MAX, SHIFTS_MAX, StoredItem, Stretches, add_left_out, kept_cause, list_def};
+
+/// The row of a track's origin that says how many of its items came too late, where some did.
+const LATE_ROW: &str = "late";
 
 /// Writes the items of a feed into a run of a store, which numbers clocks and tracks its own way.
+///
+/// Tracks of a feed may come from different runs. Where two runs bring the same track, by key and dimensions, each needs a
+/// sink of its own: the second is refused ([TrackRefused::OtherRun]).
 ///
 /// The run is begun by the caller, whose record says what made it. The store numbers the items it holds: after a [Gap]
 /// their numbers are not those of the feed. [stored_item](Self::stored_item) says which item a feed's number is, and
@@ -26,12 +34,14 @@ pub struct StoreSink {
     /// Where the items come from, stated for each track
     origin: Vec<(String, String)>,
     inputs: BTreeMap<TrackNum, Input>,
-    /// Each clock with its number in the run
+    /// Each clock with its number in the run; equal clocks have one
     clocks: BTreeMap<ClockNum, (u32, Clock)>,
+    /// The last map between two clocks, by their numbers in the run
+    maps: BTreeMap<(u32, u32), ClockMap>,
     tracks: BTreeMap<TrackNum, SinkTrack>,
-    /// Definitions taken, to know one that comes again
+    /// Bundles and tracks taken, to know one that comes again
     defined: Vec<DescribeOwned>,
-    /// Why a track did not finish
+    /// Why the first track that did not finish did not
     failed: Option<String>,
 }
 
@@ -52,6 +62,10 @@ struct SinkTrack {
     left_out: Vec<LeftOut>,
     /// Its list of numbers, from the first shift on
     list: Option<EventsWriter>,
+    /// The start of the last item of the list
+    listed: Option<Tick>,
+    /// How much of [SHIFTS_MAX] the list takes
+    told: usize,
     /// The start of the last item
     last: Option<Tick>,
     /// Its items before it are written
@@ -69,6 +83,11 @@ struct Series {
     writer: SeriesWriter,
     /// The time grid the next sample is on, by the numbers of the run
     grid: SeriesGrid,
+    /// The grid of the feed that [grid](Self::grid) follows, by the numbers of the feed; None before the first sample and
+    /// after a gap
+    given: Option<SeriesGrid>,
+    /// The grid of the feed asked for, from the next sample on
+    wanted: Option<SeriesGrid>,
     period: Ratio64,
     /// Numbers of one sample, 1 and up
     lanes: u32,
@@ -77,6 +96,32 @@ struct Series {
 impl Series {
     fn tick(&self, item: Option<ItemNum>) -> Option<Tick> {
         self.grid.tick(self.period, item?).map(Tick)
+    }
+
+    /// Puts the run's next sample `stored`, the feed's `feed` at `at`, on the grid that was asked for.
+    fn take_grid(&mut self, feed: ItemNum, stored: ItemNum, at: Tick) -> Result<(), StoreError> {
+        let Some(wanted) = self.wanted else {
+            return Ok(());
+        };
+        // Compared in the feed: the run's own grid begins at a whole tick, so its times can be less than one tick before.
+        match self.given.filter(|given| given.tick(self.period, feed) == Some(at.0)) {
+            Some(given) => {
+                // no break in time, which a restart needs: at most the scale is another
+                if given.scale != wanted.scale {
+                    self.writer.rescale(wanted.scale)?;
+                    self.grid = self.grid.rescaled(wanted.scale);
+                }
+                // the first grid stays, else small differences would add up
+                self.given = Some(given.rescaled(wanted.scale));
+            }
+            None => {
+                self.writer.restart(at, wanted.scale)?;
+                self.grid = SeriesGrid::start(stored.get(), at.0, wanted.scale);
+                self.given = Some(wanted);
+            }
+        }
+        self.wanted = None;
+        Ok(())
     }
 }
 
@@ -91,49 +136,75 @@ impl SinkTrack {
         self.last.max(self.mark)
     }
 
-    /// Writes down where the numbers go on after items left out, for the next item at `at`.
-    fn begin_stretch(&mut self, writer: &mut StoreWriter, origin: &[(String, String)], at: Tick) -> Result<(), SinkError> {
+    /// The time before which every item of it is written; None without a mark.
+    fn covered(&self) -> Option<Tick> {
+        match &self.items {
+            // the next sample can lie one tick before its time in the feed
+            Some(Items::Series(series)) if series.period.parts().1 > 1 => self.mark.map(|m| Tick(m.0.saturating_sub(1))),
+            _ => self.mark,
+        }
+    }
+
+    /// Adds a stretch to the list, not sealed yet: what was left out, and where the numbers go on, at `at`.
+    fn note_stretch(&mut self, writer: &mut StoreWriter, origin: &[(String, String)], at: Tick) -> Result<(), SinkError> {
         // the list never speaks of items that a reader of the files does not find
         match &mut self.items {
             Some(Items::Events(items)) => items.seal()?,
             Some(Items::Series(series)) => series.writer.seal()?,
             None => {}
         }
-        let mut list = if let Some(list) = self.list.take() {
-            list
-        } else {
-            let def = list_def(&self.def, writer.id(), TrackNum::new(writer.next_track_number()?));
-            let list = writer.add_feed_numbers_track(&def, self.id)?;
-            state_origin(writer, track_def_id(&def), origin)?;
-            list
+        let list = match &mut self.list {
+            Some(list) => list,
+            none => {
+                let def = list_def(&self.def, writer.id(), TrackNum::new(writer.next_track_number()?));
+                let list = none.insert(writer.add_feed_numbers_track(&def, self.id)?);
+                state_origin(writer, track_def_id(&def), origin)?;
+                list
+            }
         };
         let item = ItemRef {
             run: self.source,
             track: self.id,
             ordinal: self.numbers.feed().get(),
         };
-        let stretch = FeedStretchOwned { item, left_out: std::mem::take(&mut self.left_out) };
+        let stretch = FeedStretchOwned { item, left_out: self.left_out.clone() };
         let payload = stretch.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        // never before the last one of the list, which can stand at an item that the store refused
+        let at = self.listed.map_or(at, |listed| listed.max(at));
         list.push_related(at, at, 0, &payload, &[self.numbers.stored().get()])?;
-        // in the file before any item it is about, so no crash leaves items whose numbers nobody knows
-        list.seal()?;
-        self.list = Some(list);
+        self.listed = Some(at);
+        self.told = self.told.saturating_add(self.left_out.len().max(1));
+        self.left_out.clear();
         self.numbers.begin();
+        Ok(())
+    }
+
+    /// Writes down where the numbers go on after items left out, for the next item at `at`.
+    fn begin_stretch(&mut self, writer: &mut StoreWriter, origin: &[(String, String)], at: Tick) -> Result<(), SinkError> {
+        self.note_stretch(writer, origin, at)?;
+        // in the file before any item it is about, so no crash leaves items whose numbers nobody knows
+        if let Some(list) = &mut self.list {
+            list.seal()?;
+        }
         self.shifted = false;
         Ok(())
     }
 
-    /// Writes down what was left out after the last item, where no item follows.
+    /// Writes down what was left out after the last item, where no item follows, and how many items came too late.
     fn settle(&mut self, writer: &mut StoreWriter, origin: &[(String, String)]) -> Result<(), SinkError> {
-        if !self.shifted {
-            return Ok(());
+        if self.shifted {
+            // a track that has no time at all still says how many items it lacks
+            let at = self.reached().unwrap_or(Tick(0));
+            if let Some(Items::Events(items)) = &mut self.items {
+                items.gap(at)?;
+            }
+            self.begin_stretch(writer, origin, at)?;
         }
-        // a track that has no time at all still says how many items it lacks
-        let at = self.reached().unwrap_or(Tick(0));
-        if let Some(Items::Events(items)) = &mut self.items {
-            items.gap(at)?;
+        if self.late > 0 && origin.len() < TRACK_ORIGIN_ROWS_MAX {
+            let rows = [origin, &[(LATE_ROW.to_owned(), self.late.to_string())]].concat();
+            state_origin(writer, self.id, &rows)?;
         }
-        self.begin_stretch(writer, origin, at)
+        Ok(())
     }
 }
 
@@ -161,56 +232,145 @@ pub enum FeedEnd<'a> {
 pub enum SinkError {
     /// The store refused it.
     Store(StoreError),
-    /// Clock `0` was not defined before.
-    NoClock(ClockNum),
-    /// The track was not defined, has ended, or is of the other kind.
-    NoTrack(TrackNum),
+    /// A clock, or a map from it, is refused.
+    Clock {
+        /// The clock.
+        clock: ClockNum,
+        /// Why.
+        why: ClockRefused,
+    },
     /// The clock map is refused.
     Map(MapError),
-    /// A segment of the map of this clock is refused.
-    Segment(ClockNum),
     /// A definition that a feed does not carry.
     Definition,
     /// The definition of a track is not one of a feed.
     Form(FormError),
-    /// The track is defined already, otherwise.
-    Twice(TrackNum),
-    /// The owner in the definition of the track is not a run.
-    Owner(TrackNum),
-    /// Item `item` of the track does not follow the one before, or it is in a row of gaps before the first item that
-    /// changes its cause more often than a list of numbers holds at one place.
-    Numbers {
+    /// The definition of a track does not go with this sink.
+    Track {
+        /// The track.
+        track: TrackNum,
+        /// Why.
+        why: TrackRefused,
+    },
+    /// The track was not defined, has ended, or is of the other kind.
+    NoTrack(TrackNum),
+    /// An item, or a gap that begins at it, is refused.
+    Item {
         /// The track.
         track: TrackNum,
         /// The feed's number of the item.
         item: ItemNum,
+        /// Why.
+        why: ItemRefused,
     },
-    /// Item `item` of the track starts before the one before it, or before the time up to which the track is complete.
-    Order {
-        /// The track.
-        track: TrackNum,
-        /// The feed's number of the item.
-        item: ItemNum,
-    },
-    /// The list of numbers of this track, in the run, is not whole or contradicts itself.
+    /// The list of numbers of this track, in the run, is not whole, contradicts itself, or is longer than a sink writes.
     Shifts(TrackId),
+}
+
+/// Why a [StoreSink] refuses a clock or its map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClockRefused {
+    /// It was not defined before.
+    Unknown,
+    /// Another clock has its number in the feed, or its key in the run.
+    Other,
+    /// A segment of its map is refused.
+    Segment,
+    /// Its map leads to the clock itself.
+    ToItself,
+}
+
+/// Why a [StoreSink] refuses the definition of a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrackRefused {
+    /// Its number is defined already, otherwise, or the same track is under another number.
+    Twice,
+    /// The owner in its definition is not a run.
+    Owner,
+    /// The sink has the same track from another run: each of the two runs needs a sink of its own.
+    OtherRun {
+        /// Its run.
+        run: RunId,
+        /// The number of the track that the sink has.
+        first: TrackNum,
+        /// The run of that track.
+        of: RunId,
+    },
+}
+
+/// Why a [StoreSink] refuses an item or a gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ItemRefused {
+    /// It does not follow the item before, or no number is left.
+    Number,
+    /// It starts before the item before it, or before the time up to which the track is complete.
+    Order,
+    /// A sample without a time grid: none was given before the first sample, or since the last gap.
+    NoGrid,
+    /// The track was interrupted more often, or for more changing causes, than a run keeps.
+    Shifts,
+}
+
+/// A run id as text.
+struct RunText<'a>(&'a RunId);
+
+impl fmt::Display for RunText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.record.iter().try_for_each(|b| write!(f, "{b:02x}"))?;
+        write!(f, "-{:x}", self.0.nonce)
+    }
+}
+
+impl fmt::Display for ClockRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unknown => "not defined",
+            Self::Other => "another clock has its number or its key",
+            Self::Segment => "a segment of its map is refused",
+            Self::ToItself => "its map leads to itself",
+        })
+    }
+}
+
+impl fmt::Display for TrackRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Twice => f.write_str("defined twice"),
+            Self::Owner => f.write_str("its owner is not a run"),
+            Self::OtherRun { run, first, of } => write!(
+                f,
+                "it comes from run {}, and the same track from run {}, as track {}: each run needs a sink of its own",
+                RunText(run),
+                RunText(of),
+                first.get()
+            ),
+        }
+    }
+}
+
+impl fmt::Display for ItemRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Number => "does not follow the one before",
+            Self::Order => "starts too early",
+            Self::NoGrid => "a sample without a time grid",
+            Self::Shifts => "more interruptions than a run keeps",
+        })
+    }
 }
 
 impl fmt::Display for SinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Store(_) => f.write_str("the store refused what the feed brought"),
-            Self::NoClock(c) => write!(f, "clock {}: not defined", c.get()),
-            Self::NoTrack(t) => write!(f, "track {}: not defined, ended or of the other kind", t.get()),
+            Self::Clock { clock, why } => write!(f, "clock {}: {why}", clock.get()),
             Self::Map(_) => f.write_str("the clock map is refused"),
-            Self::Segment(c) => write!(f, "clock {}: a segment of its map is refused", c.get()),
             Self::Definition => f.write_str("a definition that a feed does not carry"),
             Self::Form(_) => f.write_str("the definition of a track is not one of a feed"),
-            Self::Twice(t) => write!(f, "track {}: defined twice", t.get()),
-            Self::Owner(t) => write!(f, "track {}: its owner is not a run", t.get()),
-            Self::Numbers { track, item } => write!(f, "track {}, item {}: does not follow the one before", track.get(), item.get()),
-            Self::Order { track, item } => write!(f, "track {}, item {}: starts too early", track.get(), item.get()),
-            Self::Shifts(t) => write!(f, "track {:016x}: its list of numbers is not whole", t.0),
+            Self::Track { track, why } => write!(f, "track {}: {why}", track.get()),
+            Self::NoTrack(t) => write!(f, "track {}: not defined, ended or of the other kind", t.get()),
+            Self::Item { track, item, why } => write!(f, "track {}, item {}: {why}", track.get(), item.get()),
+            Self::Shifts(t) => write!(f, "track {:016x}: its list of numbers is not one that a sink wrote", t.0),
         }
     }
 }
@@ -221,15 +381,7 @@ impl Error for SinkError {
             Self::Store(e) => Some(e),
             Self::Map(e) => Some(e),
             Self::Form(e) => Some(e),
-            Self::NoClock(_)
-            | Self::NoTrack(_)
-            | Self::Segment(_)
-            | Self::Definition
-            | Self::Twice(_)
-            | Self::Owner(_)
-            | Self::Numbers { .. }
-            | Self::Order { .. }
-            | Self::Shifts(_) => None,
+            Self::Clock { .. } | Self::Definition | Self::Track { .. } | Self::NoTrack(_) | Self::Item { .. } | Self::Shifts(_) => None,
         }
     }
 }
@@ -251,6 +403,7 @@ impl StoreSink {
             origin: Vec::new(),
             inputs: BTreeMap::new(),
             clocks: BTreeMap::new(),
+            maps: BTreeMap::new(),
             tracks: BTreeMap::new(),
             defined: Vec::new(),
             failed: None,
@@ -268,7 +421,10 @@ impl StoreSink {
     ///
     /// For the tracks of a module: `module`, `version`, `hash`, `settings` and `inputs`. A track is refused with rows
     /// past the limits of the store ([RunWriter::origin](eventfull_store::RunWriter::origin)); settings and inputs in full
-    /// stand in the record of the run.
+    /// stand in the record of the run. The sink adds no row for the inputs of the feed, which only the app knows by name.
+    ///
+    /// A track that lacks items because they came too late gets a row `late` with their count at its end, where there is
+    /// room for one more row.
     #[must_use]
     pub fn with_origin(mut self, rows: Vec<(String, String)>) -> Self {
         self.origin = rows;
@@ -288,8 +444,7 @@ impl StoreSink {
 
     /// What the run holds of the feed's `item` of `track`; None before the track is defined.
     ///
-    /// The stretches between gaps are kept in memory up to a bound. An item before them is
-    /// [Forgotten](StoredItem::Forgotten) here, and [FeedNumbers](crate::FeedNumbers) finds it in the run.
+    /// The sink knows every number of the feed, also where the run no longer holds the item or the list of numbers.
     pub fn stored_item(&self, track: TrackNum, item: ItemNum) -> Option<StoredItem> {
         self.tracks.get(&track).map(|t| t.numbers.find(item))
     }
@@ -299,7 +454,7 @@ impl StoreSink {
         let mut halfway = None;
         let mut settled = Ok(());
         for t in self.tracks.values_mut().filter(|t| t.items.is_some()) {
-            halfway = Some("the feed ended before its tracks did".to_owned());
+            halfway = Some("the feed ended before its tracks did");
             // the run is closed all the same
             settled = settled.and(t.settle(&mut self.writer, &self.origin));
         }
@@ -309,7 +464,7 @@ impl StoreSink {
             FeedEnd::Stopped { why } => Some(why),
         };
         // what ended first is why the rest did
-        let how = match self.failed.as_deref().or(stopped).or(halfway.as_deref()) {
+        let how = match self.failed.as_deref().or(stopped).or(halfway) {
             Some(why) => CloseAs::Aborted { why },
             None => CloseAs::Closed,
         };
@@ -318,15 +473,52 @@ impl StoreSink {
     }
 
     fn clock(&self, clock: ClockNum) -> Result<&(u32, Clock), SinkError> {
-        self.clocks.get(&clock).ok_or(SinkError::NoClock(clock))
+        self.clocks.get(&clock).ok_or(SinkError::Clock { clock, why: ClockRefused::Unknown })
     }
 
-    /// Tells the store up to when each clock is covered: up to the mark of the slowest of its tracks.
+    /// Tells the store up to when the feed's `clock` is covered: up to the mark of the slowest of its tracks, those that
+    /// name an equal clock included.
     fn cover(&self, clock: ClockNum) -> Result<(), SinkError> {
-        let going = self.tracks.values().filter(|t| t.clock == clock && t.items.is_some());
+        let (number, clock) = self.clock(clock)?;
+        let going = self.tracks.values().filter(|t| t.def.clock.get() == *number && t.items.is_some());
         // None, for a track without a mark, is before any
-        if let Some(until) = going.map(|t| t.mark).min().flatten() {
-            self.writer.cover_to(&self.clock(clock)?.1, until);
+        if let Some(until) = going.map(SinkTrack::covered).min().flatten() {
+            self.writer.cover_to(clock, until);
+        }
+        Ok(())
+    }
+
+    fn define_clock(&mut self, def: &ClockDefOwned) -> Result<(), SinkError> {
+        let other = SinkError::Clock { clock: def.number, why: ClockRefused::Other };
+        let clock = clock_from_tape(def)?;
+        if let Some((_, known)) = self.clocks.get(&def.number) {
+            return if *known == clock { Ok(()) } else { Err(other) };
+        }
+        // equal clocks are one, also one that the app added to the run before
+        let number = match self.writer.clock_number(&clock) {
+            Some(number) => number,
+            None => match self.writer.add_clock(&clock) {
+                Err(StoreError::Refused(Refused::ClockTaken { .. })) => return Err(other),
+                added => added?,
+            },
+        };
+        self.clocks.insert(def.number, (number, clock));
+        Ok(())
+    }
+
+    fn define_map(&mut self, map: &ClockMapOwned) -> Result<(), SinkError> {
+        let refused = |why| SinkError::Clock { clock: map.from, why };
+        let segments: Option<Vec<_>> = map.segments.iter().map(segment_from_tape).collect();
+        let segments = segments.ok_or(refused(ClockRefused::Segment))?;
+        let ((from, from_clock), (to, to_clock)) = (self.clock(map.from)?, self.clock(map.to)?);
+        let between = (*from, *to);
+        if from == to {
+            return Err(refused(ClockRefused::ToItself));
+        }
+        let map = ClockMap::new(from_clock.key(), to_clock.key(), segments).map_err(SinkError::Map)?;
+        if self.maps.get(&between) != Some(&map) {
+            self.writer.add_map(&map)?;
+            self.maps.insert(between, map);
         }
         Ok(())
     }
@@ -340,13 +532,13 @@ impl StoreSink {
         if def.owner == [0; 32] {
             return Ok((self.writer.id(), ItemNum::ZERO));
         }
-        let run = RunId::from_tape(&OwnerId(def.owner)).ok_or(SinkError::Owner(def.number))?;
+        let run = RunId::from_tape(&OwnerId(def.owner)).ok_or(SinkError::Track { track: def.number, why: TrackRefused::Owner })?;
         Ok((run, ItemNum::ZERO))
     }
 
     fn define_track(&mut self, definition: &DescribeOwned, def: &TrackDefOwned) -> Result<(), SinkError> {
         if self.tracks.contains_key(&def.number) {
-            return Err(SinkError::Twice(def.number));
+            return Err(SinkError::Track { track: def.number, why: TrackRefused::Twice });
         }
         // a list of numbers is of one run: this one makes its own
         if def.dimensions.iter().any(|d| d.name == FEED_DIMENSION) {
@@ -355,6 +547,16 @@ impl StoreSink {
         let record = definition.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let form = TrackForm::read(&record).map_err(SinkError::Form)?;
         let (source, first) = self.source(def)?;
+        let id = track_def_id(def);
+        // one that ended counts too: the run holds its items
+        if let Some((first, t)) = self.tracks.iter().find(|(_, t)| t.id == id) {
+            let why = if t.source == source {
+                TrackRefused::Twice
+            } else {
+                TrackRefused::OtherRun { run: source, first: *first, of: t.source }
+            };
+            return Err(SinkError::Track { track: def.number, why });
+        }
         let mut own = def.clone();
         own.number = TrackNum::new(self.writer.next_track_number()?);
         own.clock = ClockNum::new(self.clock(def.clock)?.0);
@@ -367,10 +569,11 @@ impl StoreSink {
                 // the first stretch says the first tick
                 writer: self.writer.add_series_track(&own, Tick(0), None, SeriesChain::Shared)?,
                 grid: SeriesGrid::start(0, 0, Magnitude::ONE),
+                given: None,
+                wanted: None,
                 period,
             })),
         };
-        let id = track_def_id(&own);
         state_origin(&self.writer, id, &self.origin)?;
         let track = SinkTrack {
             clock: def.clock,
@@ -382,6 +585,8 @@ impl StoreSink {
             shifted: first != ItemNum::ZERO,
             left_out: Vec::new(),
             list: None,
+            listed: None,
+            told: 0,
             last: None,
             mark: None,
             late: 0,
@@ -389,6 +594,11 @@ impl StoreSink {
         self.tracks.insert(def.number, track);
         Ok(())
     }
+}
+
+/// Item `item` of `track` is refused.
+fn refused(track: TrackNum, item: ItemNum, why: ItemRefused) -> SinkError {
+    SinkError::Item { track, item, why }
 }
 
 /// Track `track`, unless it is not defined or has ended.
@@ -408,22 +618,9 @@ impl WriteItems for StoreSink {
         if self.defined.contains(definition) {
             return Ok(());
         }
-        if let DescribeOwned::Map(map) = definition {
-            let same = |d: &DescribeOwned| matches!(d, DescribeOwned::Map(m) if (m.from, m.to) == (map.from, map.to));
-            self.defined.retain(|d| !same(d));
-        }
         match definition {
-            DescribeOwned::Clock(def) => {
-                let clock = clock_from_tape(def)?;
-                let number = self.writer.add_clock(&clock)?;
-                self.clocks.insert(def.number, (number, clock));
-            }
-            DescribeOwned::Map(map) => {
-                let segments: Option<Vec<_>> = map.segments.iter().map(segment_from_tape).collect();
-                let segments = segments.ok_or(SinkError::Segment(map.from))?;
-                let (from, to) = (self.clock(map.from)?.1.key(), self.clock(map.to)?.1.key());
-                self.writer.add_map(&ClockMap::new(from, to, segments).map_err(SinkError::Map)?)?;
-            }
+            DescribeOwned::Clock(def) => return self.define_clock(def),
+            DescribeOwned::Map(map) => return self.define_map(map),
             DescribeOwned::Bundle { hash, bytes } => self.writer.add_bundle(hash, bytes)?,
             DescribeOwned::Track(def) => self.define_track(definition, def)?,
             _ => return Err(SinkError::Definition),
@@ -447,11 +644,11 @@ impl WriteItems for StoreSink {
         let t = going(&mut self.tracks, track)?;
         let number = t.numbers.feed();
         if !t.numbers.has_room(1) {
-            return Err(SinkError::Numbers { track, item: number });
+            return Err(refused(track, number, ItemRefused::Number));
         }
         // the store would keep it as late, in another run
         if t.reached().is_some_and(|reached| item.start < reached) {
-            return Err(SinkError::Order { track, item: number });
+            return Err(refused(track, number, ItemRefused::Order));
         }
         if t.shifted {
             let Some(Items::Events(writer)) = &mut t.items else {
@@ -469,29 +666,25 @@ impl WriteItems for StoreSink {
         Ok(())
     }
 
+    /// The grid counts by the numbers of the feed. A run begins each stretch at a whole tick: where one starts within a
+    /// period that is no whole number of ticks, its times are less than one tick before those of the feed.
     fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), SinkError> {
         let t = going(&mut self.tracks, track)?;
         let Some(Items::Series(series)) = &mut t.items else {
             return Err(SinkError::NoTrack(track));
         };
-        let scale = grid.scale;
-        let tick = grid.tick(series.period, t.numbers.feed()).map(Tick);
-        let tick = tick.ok_or(SinkError::Numbers { track, item: t.numbers.feed() })?;
-        let next = t.numbers.stored();
-        if next > ItemNum::ZERO && !t.shifted && series.tick(Some(next)) == Some(tick) {
-            // no break in time, which a restart needs: the scale alone is another
-            series.writer.rescale(scale)?;
-            series.grid = series.grid.rescaled(scale);
-        } else {
-            series.writer.restart(tick, scale)?;
-            series.grid = SeriesGrid::start(next.get(), tick.0, scale);
+        let next = t.numbers.feed();
+        if grid.tick(series.period, next).is_none() {
+            return Err(refused(track, next, ItemRefused::Number));
         }
+        // written with the next sample: the store refuses a stretch without one
+        series.wanted = Some(grid);
         Ok(())
     }
 
     fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), SinkError> {
         let t = going(&mut self.tracks, track)?;
-        let Some(Items::Series(series)) = &t.items else {
+        let Some(Items::Series(series)) = &mut t.items else {
             return Err(SinkError::NoTrack(track));
         };
         if values.is_empty() {
@@ -499,14 +692,17 @@ impl WriteItems for StoreSink {
         }
         // the store refuses a part of a sample
         let count = u64::try_from(values.len()).unwrap_or(u64::MAX).checked_div(series.lanes.into()).unwrap_or(0);
-        let refused = SinkError::Numbers { track, item: t.numbers.feed() };
+        let next = t.numbers.feed();
         if !t.numbers.has_room(count) {
-            return Err(refused);
+            return Err(refused(track, next, ItemRefused::Number));
         }
+        let grid = series.wanted.or(series.given).ok_or(refused(track, next, ItemRefused::NoGrid))?;
+        let at = grid.tick(series.period, next).map(Tick).ok_or(refused(track, next, ItemRefused::Number))?;
+        if t.mark.is_some_and(|mark| at < mark) {
+            return Err(refused(track, next, ItemRefused::Order));
+        }
+        series.take_grid(next, t.numbers.stored(), at)?;
         if t.shifted {
-            let Some(at) = series.tick(Some(t.numbers.stored())) else {
-                return Err(refused);
-            };
             t.begin_stretch(&mut self.writer, &self.origin, at)?;
         }
         let Some(Items::Series(series)) = &mut t.items else {
@@ -520,21 +716,28 @@ impl WriteItems for StoreSink {
 
     fn gap(&mut self, gap: Gap) -> Result<(), SinkError> {
         let t = going(&mut self.tracks, gap.track)?;
-        let refused = SinkError::Numbers { track: gap.track, item: gap.first_item };
+        let refused = |why| refused(gap.track, gap.first_item, why);
         if gap.items == 0 || gap.first_item != t.numbers.feed() || !t.numbers.has_room(gap.items) {
-            return Err(refused);
+            return Err(refused(ItemRefused::Number));
         }
         let cause = kept_cause(gap.cause);
-        if t.left_out.len() >= LEFT_OUT_MAX && t.left_out.last().is_some_and(|l| l.cause != cause) {
-            // a stretch without an item keeps the causes so far; before the first item it has no time to stand at
-            let Some(at) = t.reached() else {
-                return Err(refused);
-            };
-            t.begin_stretch(&mut self.writer, &self.origin, at)?;
+        if t.left_out.last().is_none_or(|l| l.cause != cause) {
+            if t.told.saturating_add(t.left_out.len()) >= SHIFTS_MAX {
+                return Err(refused(ItemRefused::Shifts));
+            }
+            if t.left_out.len() >= LEFT_OUT_MAX {
+                // a stretch without an item keeps the causes so far; before the first item it has no time to stand at
+                let at = t.reached().ok_or(refused(ItemRefused::Shifts))?;
+                t.note_stretch(&mut self.writer, &self.origin, at)?;
+            }
         }
         add_left_out(&mut t.left_out, LeftOut { cause, items: gap.items });
         t.numbers.skip(gap.items);
         t.shifted = true;
+        if let Some(Items::Series(series)) = &mut t.items {
+            // the time after a gap is not known until the feed says it
+            (series.given, series.wanted) = (None, None);
+        }
         Ok(())
     }
 
@@ -556,10 +759,14 @@ impl WriteItems for StoreSink {
         t.settle(&mut self.writer, &self.origin)?;
         t.items = None;
         t.list = None;
-        match how {
-            HowOwned::Finished => {}
-            HowOwned::Failed(why) => self.failed = Some(why.clone()),
-            _ => self.failed = Some("a track was stopped before its end".to_owned()),
+        let why = match how {
+            HowOwned::Finished => None,
+            HowOwned::Failed(why) => Some(why.as_str()),
+            _ => Some("stopped before its end"),
+        };
+        // the first is what the others follow from
+        if self.failed.is_none() {
+            self.failed = why.map(|why| format!("{}: {why}", t.def.label));
         }
         let clock = t.clock;
         // it holds the others back no more
