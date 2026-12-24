@@ -1699,7 +1699,7 @@ checked against the code on 3 Dec 2026.
   - Zoomed out, a group shows rate, throughput or error ratio and marks "more here than drawn" (TL-42).
 - 🚧 **TL-55 tooltip-rules**
   - Tooltips show as cards (`eventfull_timeline::card`, TL-144): on a head or a button after `TOOLTIP_DELAY`, 0.5 s
-    (`theme::install_tooltip_delay`); on a lane after `Motion::card_rest`, 0.2 s (TL-182).
+    (`theme::install_tooltip_delay`); on a lane at once, or after `Motion::card_rest` where a host sets it (TL-182).
   - The card's order as data: title with a key value, time, distance, a text or three fields, foot; eight lines at most.
     A decoder places its rows with `RowMut::key`, `main`, `outcome`, `in_title` and `text`.
   - The last item of the same kind (`Decoder::item_kind`) is the nearest before it that also shows before it. The look
@@ -1716,7 +1716,8 @@ checked against the code on 3 Dec 2026.
     its strongest and weakest item (`Decoder::level`). The nearest item follows. Count, span and rate come from the
     stored summaries, the rest from the first `GROUP_ITEMS_MAX` items or `GROUP_BYTES_MAX` bytes: past them "at least".
     Where: `eventfull_view/src/decode/group.rs`, `card/group.rs`, `eventfull_timeline/src/group_card.rs`.
-  - The torch: over a group wider than `TORCH_PX`, 24 points, the card tells the items within that reach of the pointer,
+  - The torch: over a group wider than `Sizes::torch_px` (24 points, a host sets 8 to 200,
+    `TORCH_RANGE_PX`), the card tells the items within that reach of the pointer,
     held to the group's ends: count, times, kinds, rate. A quiet line says the whole: "of 1 274 in 3 min 32 s". Its rows
     are the whole group's, in their order. Its numbers change at most every `Motion::card_update`. The lane lights the
     reach in every frame, the rest of the group a little dimmed. With nothing in reach it says how far the nearest item
@@ -2859,11 +2860,12 @@ checked against the code on 3 Dec 2026.
     lane beside the pointer's column (`eventfull_view/src/card_place.rs`, TL-55).
     It goes when the pointer leaves the timeline, or after
     `Motion::hover_grace` (150 ms of wall time) over nothing, with one repaint for its end.
-  - A press, the wheel, a key that moves the view, a glide or an open menu puts it away at once. It comes back after a
-    new rest (`Motion::card_rest`). It shows at once, with no fade.
+  - A press, the wheel, a key that moves the view, a glide or an open menu puts it away at once. It comes back once
+    the pointer rested for `Motion::still` (0.2 s). Else it shows in the frame the pointer reaches something, with no fade.
   - It stands still inside one item and follows the column over a series, a heat map or a stretch where nothing happened.
     Such a stretch takes the card of an item over only after `Motion::hover_grace`. Under a resting pointer it
-    changes at most every `Motion::card_update` (0.25 s). It keeps its item while the lanes scroll on, until that
+    changes at most every `Motion::card_update` (0.2 s: five changes a second, about a glance per number); another
+    thing under the pointer changes it at once. It keeps its item while the lanes scroll on, until that
     leaves the window.
   - An `egui::Area` on the tooltip layer in the theme's raised colour. Its size only grows while one subject (a series
     lane's values, or one range of a lane's items) stays under the pointer; another subject starts at its own size.
@@ -3228,11 +3230,21 @@ checked against the code on 3 Dec 2026.
     its own. Groups and shorter items show the beam: every mark holding one of their items lights, the card lists them.
   - The choice is per mark, so one lane picks a wide item alone beside a cluster under the beam. Of marks as near,
     the topmost drawn is picked; in a lane of rows, only the row under the pointer (TL-199).
-  - The rest of the lane dims once the same items stayed under the pointer and the lanes' content stood for 0.2 s
-    (`Motion::dim_settle`), eased (`dim_ease`). From mark to mark only the light moves; off the marks the dimming holds
-    0.4 s (`dim_hold`), then eases out.
-  - Content that moves (follow, playback, pan, zoom, glide, scroll) dims nothing. A live edge counts as moving for 2 s
-    after each step (`dim_live`). The pick and `Timeline::hovered` answer at once all the same.
+  - The rest of the lane dims in the frame the pointer reaches an item, and the light follows it at once.
+    `Timeline::set_spotlight(false)` leaves every lane as it is; the card tells the same.
+  - Content that moves (follow, playback, pan, zoom, glide, scroll) dims nothing. The pick and `Timeline::hovered`
+    answer at once all the same.
+  - The delays left, all in `Motion`:
+
+    | Value | Default | Why |
+    |---|---|---|
+    | `dim_settle`, `dim_ease`, `card_rest` | 0 ms | A wait or an ease reads as slow work; `Motion::eased` sets `dim_ease`. |
+    | `dim_hold` | 100 ms | Crossing the few points between two marks does not flash. Another lane's light ends it at once. |
+    | `still` | 200 ms | After a pan, a zoom or a scroll the content counts as moving: a lane does not blink between steps. |
+    | `dim_live` | 2 000 ms | A live edge that steps about once a second does not blink. |
+    | `card_update` | 200 ms | Numbers over one thing stay readable while they change. |
+    | `hover_grace` | 150 ms | The card does not blink between neighbours, and the pointer can reach its buttons. |
+
   - The card keeps its item while marks slide past a moving pointer, until that rests or leaves the lane (TL-182).
   - Why: a group in one row spans items of the rows around it, so lighting what an item overlaps lit a whole region.
     Dimming at once made a lane blink as often as marks slid under the pointer.

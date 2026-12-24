@@ -42,10 +42,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::comment_on_selection` opens the composer on the selection (TL-365).
 - `Timeline::set_ghost_pin` shows a pin at a time; `Timeline::pick_time` makes the next click pick one (TL-365).
 - `EventTableView::under_path` names the rows and columns a path touches (TBL-7).
+- `Timeline::set_spotlight(false)` keeps lanes from dimming around the item under the pointer (TL-206).
+- `Sizes::torch_px` sets the torch's width, 8 to 200 points; `Motion::eased` eases the light over a time (TL-55, TL-206).
 - Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
 
 ### Changed
 
+- The light, the dimming and the hover card show in the frame the pointer reaches an item (TL-206, TL-182).
+- The hover card's numbers change up to five times a second, before four (TL-182).
+- Breaking: `Motion` has the new field `still`, `Sizes` has `torch_px` (TL-206, TL-55).
+- Breaking: `EventLane::torch` takes the width; `TORCH_RANGE_PX` replaces `TORCH_PX` (TL-55).
 - Breaking: the command `eventfull-project` is now `ef`; `just install` puts it on PATH (QRY-1).
 - Over a wide group the hover card tells the items within 24 points of the pointer, lit (TL-55).
 - Breaking: `Spotlight` has the new field `torch`, `GroupCard` the new fields `whole` and `far` (TL-55).

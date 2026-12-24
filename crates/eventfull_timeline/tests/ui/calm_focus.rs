@@ -14,6 +14,12 @@ use eventfull_view::Window;
 use crate::live_steady::{Live, SETTLE_FRAMES, said};
 use crate::widget::{State, harness, last_spotlight, settle};
 
+/// The rule with a wait and an easing, as a host may set them.
+const EASED: Motion = Motion {
+    dim_settle: Duration::from_millis(200),
+    dim_hold: Duration::from_millis(400),
+    ..Motion::DEFAULT.eased(Duration::from_millis(150))
+};
 /// Marks the pointer crosses.
 const CROSSED: usize = 20;
 /// A followed window whose marks take seconds to cross it, a few points a frame.
@@ -141,8 +147,8 @@ fn the_card_keeps_its_item_while_marks_slide_past() {
 /// The pointer resting on a mark dims the lane after the settle time, eased, and it stays so without asking for frames.
 #[test]
 fn a_mark_rested_on_dims_its_lane_and_it_stays() {
-    let (mut h, track, _, rest) = pointed(Motion::DEFAULT);
-    let settling = frames(Motion::DEFAULT.dim_settle) - 6;
+    let (mut h, track, _, rest) = pointed(EASED);
+    let settling = frames(EASED.dim_settle) - 6;
     assert!(rest[..settling].iter().all(|s| *s == 0.0), "not before it settled: {rest:?}");
     assert!(rest.is_sorted(), "it only rises: {rest:?}");
     assert!(rest.iter().any(|s| *s > 0.0 && *s < 1.0), "it eases in: {rest:?}");
@@ -155,7 +161,7 @@ fn a_mark_rested_on_dims_its_lane_and_it_stays() {
 /// A pointer crossing a dense lane dims it once: the light goes along, and it eases out once the pointer left.
 #[test]
 fn crossing_marks_dims_the_lane_once() {
-    let (mut h, track, marks, mut all) = pointed(Motion::DEFAULT);
+    let (mut h, track, marks, mut all) = pointed(EASED);
     let mut picks = 0;
     for w in marks.windows(2) {
         let before = last_spotlight(h.state(), track).expect("dimmed").on;
@@ -167,17 +173,56 @@ fn crossing_marks_dims_the_lane_once() {
     }
     assert_eq!(picks, CROSSED - 1, "the light went along to every mark");
     h.hover_at(pos2(marks[0].x, 4.0));
-    all.extend(over(&mut h, track, frames(Motion::DEFAULT.dim_hold + Motion::DEFAULT.dim_ease)));
+    all.extend(over(&mut h, track, frames(EASED.dim_hold + EASED.dim_ease)));
     assert_eq!(all.last(), Some(&0.0), "gone after the pointer left: {all:?}");
     let top = all.iter().position(|s| *s == 1.0).expect("dimmed in full");
     assert!(all[..top].is_sorted(), "it rises once: {all:?}");
     assert!(all[top..].iter().rev().is_sorted(), "it falls once: {all:?}");
 }
 
+/// By default the lane is dimmed in full in the first frame the pointer is on a mark, the card is up with it, and going
+/// from mark to mark never flashes.
+#[test]
+fn by_default_the_light_is_there_in_the_first_frame() {
+    let (mut h, track, marks, _) = pointed(Motion::DEFAULT);
+    let away = pos2(marks[0].x, 4.0);
+    h.hover_at(away);
+    let gone = over(&mut h, track, frames(Motion::DEFAULT.dim_hold));
+    assert_eq!(gone.last(), Some(&0.0), "gone after the pointer left: {gone:?}");
+    h.run_steps(30);
+    let card = |h: &Harness<'_, State>| h.state().timeline.as_ref().and_then(eventfull_timeline::widget::Timeline::hover_popup);
+    assert!(card(&h).is_none(), "the card went too");
+    let mut all = Vec::new();
+    for w in marks.windows(2) {
+        for at in [w[0], w[0].lerp(w[1], 0.5), w[1]] {
+            h.hover_at(at);
+            h.step();
+            all.push(strength(&h, track));
+            assert!(card(&h).is_some(), "the card is up with the light");
+        }
+    }
+    assert!(all.iter().all(|s| *s == 1.0), "in full from the first frame on: {all:?}");
+}
+
+/// The host switches the light off and on; what is under the pointer is told all the same.
+#[test]
+fn switched_off_no_lane_dims() {
+    let (mut h, track, _, _) = pointed(Motion::DEFAULT);
+    // the window was just set: its content counts as moving for a while
+    over(&mut h, track, frames(Motion::DEFAULT.still));
+    assert_eq!(strength(&h, track), 1.0);
+    for (on, expected) in [(false, 0.0), (true, 1.0)] {
+        h.state_mut().timeline.as_mut().expect("a timeline").set_spotlight(on);
+        h.step();
+        assert_eq!(strength(&h, track), expected, "in the next frame");
+        assert!(h.state().timeline.as_ref().and_then(|t| t.hovered()).is_some(), "still told");
+    }
+}
+
 /// With less motion the lane dims and clears at once, by the same rule.
 #[test]
 fn without_motion_the_dimming_steps() {
-    let motion = Motion { dim_ease: Duration::ZERO, ..Motion::DEFAULT };
+    let motion = Motion { dim_ease: Duration::ZERO, ..EASED };
     let (mut h, track, marks, mut all) = pointed(motion);
     h.hover_at(pos2(marks[0].x, 4.0));
     all.extend(over(&mut h, track, frames(motion.dim_hold)));

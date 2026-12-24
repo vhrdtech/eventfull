@@ -443,6 +443,9 @@ pub struct Sizes {
     pub overlay_gap_px: f32,
     /// A project's band inside its lane's source badge (TRK-22, TL-204).
     pub project_band_badge_px: f32,
+    /// The torch: how much of a wide group the pointer lights and its card tells, along (TL-55). For a setting,
+    /// [TORCH_RANGE_PX](eventfull_view::events::TORCH_RANGE_PX) are its limits.
+    pub torch_px: f32,
 }
 
 impl Sizes {
@@ -489,6 +492,7 @@ impl Sizes {
         overlay_memory_px: 36.0,
         overlay_gap_px: 2.0,
         project_band_badge_px: 2.0,
+        torch_px: 24.0,
     };
 }
 
@@ -514,20 +518,22 @@ pub struct Theme {
 /// How things move, in seconds of wall time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Motion {
-    /// The pointer rests this long on a lane before the card under it shows (TL-182), and again after a press, a wheel or a
-    /// key that moves the view put it away.
+    /// The pointer rests this long on a lane before the card under it shows (TL-182). Over content that moves, and after a
+    /// press, a wheel or a key that moves the view put the card away, [Self::still] is the least.
     ///
-    /// 0.2 s by default: cards are read while moving along a lane, so sooner than a button's tooltip ([TOOLTIP_DELAY]).
+    /// 0 by default: the card shows in the frame the pointer reaches something, unlike a button's tooltip
+    /// ([TOOLTIP_DELAY]).
     pub card_rest: Duration,
-    /// The card under a resting pointer changes at most this often as its data grows (TL-182).
+    /// The card over one thing changes at most this often, as its data grows (TL-182) or the pointer moves along a wide
+    /// group (TL-55). Another thing under the pointer changes it at once.
     ///
-    /// 0.25 s by default: four times a second, which a number can still be read at.
+    /// 0.2 s by default: five times a second, about a glance per number; faster, the digits blur.
     pub card_update: Duration,
     /// The card under the pointer stays up this long over nothing before it goes (TL-182); 0 takes it down at once.
     ///
     /// 0.15 s by default: longer than a swipe takes to cross the gap between two lanes or a sparse lane's empty
-    /// stretch, so the card goes from one to the next without blinking, and shorter than [Self::card_rest], so it is
-    /// gone before a pointer at rest over nothing would read it as stale.
+    /// stretch, so the card goes from one to the next without blinking, and short enough that it is gone before a
+    /// pointer at rest over nothing would read it as stale.
     pub hover_grace: Duration,
     /// Every jump of the window glides this long (TL-60,
     /// [ViewState::glide_length](eventfull_view::ViewState::glide_length)); 0 jumps at once, for a person who asks for
@@ -553,37 +559,50 @@ pub struct Motion {
     /// The same marks stay under the pointer, and the lanes' content stands, this long before the rest of the lane dims
     /// (TL-206).
     ///
-    /// 0.2 s by default: as [Self::card_rest], so passing over a lane dims nothing.
+    /// 0 by default: the lane dims in the frame the pointer reaches an item.
     pub dim_settle: Duration,
-    /// A dimmed lane stays dimmed this long once the pointer left its marks (TL-206).
+    /// Content that a person or the host moved (a pan, a zoom, a scroll) counts as moving for this long after it, and dims
+    /// nothing (TL-206). Over moving content, and once put away, a card waits as long for the pointer to rest (TL-182).
     ///
-    /// 0.4 s by default: longer than a pointer takes to cross the gap between two marks.
+    /// 0.2 s by default: longer than the pause between two steps of a wheel, so lanes and card do not blink at each.
+    pub still: Duration,
+    /// A dimmed lane stays dimmed this long once the pointer left its marks (TL-206), unless another lane dims.
+    ///
+    /// 0.1 s by default: longer than a pointer takes to cross the few points between two marks, too short to see as a
+    /// delay.
     pub dim_hold: Duration,
     /// Content that follow moved to a live edge counts as moving for this long after it (TL-206).
     ///
     /// 2 s by default: an edge that steps about once a second does not dim the lane between its steps.
     pub dim_live: Duration,
-    /// The dimming comes and goes over this long (TL-206); 0 at once, for a person who asks for less motion.
+    /// The dimming comes and goes over this long (TL-206), see [Self::eased].
     ///
-    /// 0.15 s by default: long enough not to flash, short enough to answer the pointer.
+    /// 0 by default, at once: easing looks as if the lane were slow to answer.
     pub dim_ease: Duration,
 }
 
 impl Motion {
     /// The design's motion.
     pub const DEFAULT: Self = Self {
-        card_rest: Duration::from_millis(200),
-        card_update: Duration::from_millis(250),
+        card_rest: Duration::ZERO,
+        card_update: Duration::from_millis(200),
         hover_grace: Duration::from_millis(150),
         glide: Duration::from_millis(300),
         lanes: Duration::from_millis(250),
         reorder: Duration::from_millis(150),
         range: Duration::from_millis(250),
-        dim_settle: Duration::from_millis(200),
-        dim_hold: Duration::from_millis(400),
+        dim_settle: Duration::ZERO,
+        still: Duration::from_millis(200),
+        dim_hold: Duration::from_millis(100),
         dim_live: Duration::from_secs(2),
-        dim_ease: Duration::from_millis(150),
+        dim_ease: Duration::ZERO,
     };
+
+    /// This motion with the light around the pointed items coming and going over `ease` (TL-206); 0 at once.
+    #[must_use]
+    pub const fn eased(self, ease: Duration) -> Self {
+        Self { dim_ease: ease, ..self }
+    }
 }
 
 impl Default for Motion {

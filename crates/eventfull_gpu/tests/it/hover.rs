@@ -279,7 +279,7 @@ fn zoomed_out_the_beam_lights_a_cluster() {
             .count()
     };
     // of a wide cluster the part at the pointer, else all of it (TL-55)
-    let torch = lane.torch((f64::from(p.x - body.min.x), f64::from(p.y - body.min.y)));
+    let torch = lane.torch((f64::from(p.x - body.min.x), f64::from(p.y - body.min.y)), 24.0);
     #[expect(clippy::cast_possible_truncation, reason = "points on screen")]
     let held = torch.map_or(body, |(from, to)| {
         Rect::from_x_y_ranges(body.min.x + from as f32 + 1.0..=body.min.x + to as f32 - 1.0, body.y_range())
