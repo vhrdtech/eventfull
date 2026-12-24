@@ -123,8 +123,9 @@ pub struct Answers {
     pub calls: usize,
 }
 
-/// Takes `input` as the output of a module: connects the client of the trial contract to it in memory, without a process,
-/// and calls. The runtime's time runs ahead when nothing moves, so a wait takes no time and a hang shows at once.
+/// Takes `input` as the output of a module: connects the client of the trial contract to it in memory and calls.
+///
+/// No process is started. The runtime's time runs ahead when nothing moves, so a wait takes no time and a hang shows at once.
 ///
 /// # Errors
 ///

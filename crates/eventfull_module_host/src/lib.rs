@@ -20,6 +20,8 @@ mod confine;
 #[cfg(not(target_family = "wasm"))]
 mod end;
 mod find;
+#[cfg(not(target_family = "wasm"))]
+mod folder;
 mod groups;
 mod layers;
 #[cfg(not(target_family = "wasm"))]
@@ -35,6 +37,8 @@ pub use confine::{ConfineError, Confined, Confinement, OpenPart, Relay, confine_
 #[cfg(not(target_family = "wasm"))]
 pub use end::{EndReason, Ended, Running, SAID_MAX};
 pub use find::{Found, ModuleFolder, Place, find};
+#[cfg(not(target_family = "wasm"))]
+pub use folder::clear_work;
 pub use groups::group_owner;
 pub use layers::{Dropped, GroupTexts, GroupTextsError, Layer, LayerError, LayerText, Merged, Source};
 #[cfg(not(target_family = "wasm"))]

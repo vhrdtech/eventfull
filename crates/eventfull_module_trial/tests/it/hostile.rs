@@ -452,8 +452,10 @@ async fn a_child_in_a_session_of_its_own_is_gone_or_named_as_open() {
     let id = process_id(&ended.said, "child").expect("the child's process id");
     if open.contains(&OpenPart::Detached) {
         let pid = i32::try_from(id).ok().and_then(Pid::from_raw).expect("a process id");
-        // it may be gone all the same
-        drop(kill_process(pid, Signal::KILL));
+        match kill_process(pid, Signal::KILL) {
+            // it may be gone all the same
+            Ok(()) | Err(_) => {}
+        }
     }
     assert_gone(id, "the child in a session of its own").await;
 }

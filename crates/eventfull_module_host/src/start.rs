@@ -30,7 +30,7 @@ const SHAPE_CALL: &str = "shape";
 const LINK_LATER: Duration = Duration::from_secs(10);
 /// The client's own limit of a call, out of the way: the limit of [Running::call] counts, and a module that ended
 /// closes the link.
-const CLIENT_CALL_MAX: Duration = Duration::from_secs(24 * 60 * 60);
+const CLIENT_CALL_MAX: Duration = Duration::from_hours(24);
 
 /// The variables a program needs to load at all, the only ones a module gets. Windows finds its own libraries, such as
 /// those of the network, by `SystemRoot`.
@@ -103,6 +103,16 @@ pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 ///
 /// Outside a tokio runtime with its I/O and its time on.
 pub async fn start<C, F, Fut>(module: &AllowedModule, contract: &Contract, starter: &Starter, connect: F) -> Result<Started<C>, StartError>
+where
+    F: FnOnce(ClientConfig) -> Fut,
+    Fut: Future<Output = Result<(C, ShapeOwned), ClientError>>,
+{
+    // the client's setup makes a future of 20 KB, kept out of the caller's
+    Box::pin(started(module, contract, starter, connect)).await
+}
+
+/// [start] itself.
+async fn started<C, F, Fut>(module: &AllowedModule, contract: &Contract, starter: &Starter, connect: F) -> Result<Started<C>, StartError>
 where
     F: FnOnce(ClientConfig) -> Fut,
     Fut: Future<Output = Result<(C, ShapeOwned), ClientError>>,

@@ -147,10 +147,7 @@ fn refused(network: bool) -> Result<BpfProgram, BackendError> {
     // the times of an open file may be set, those of a path not: an open file comes without a path
     rules.insert(libc::SYS_utimensat, vec![SeccompRule::new(vec![SeccompCondition::new(1, Qword, Ne, 0)?])?]);
     // text typed into the terminal the app was started from, which its shell would run
-    rules.insert(
-        libc::SYS_ioctl,
-        vec![rule([(1, Eq, libc::TIOCSTI as u64)])?, rule([(1, Eq, libc::TIOCLINUX as u64)])?],
-    );
+    rules.insert(libc::SYS_ioctl, vec![rule([(1, Eq, libc::TIOCSTI)])?, rule([(1, Eq, libc::TIOCLINUX)])?]);
     // the limits of another process: a limit of no processor time would end it
     rules.insert(libc::SYS_prlimit64, vec![rule([(0, Ne, 0)])?]);
     let filter = SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Errno(libc::EPERM as u32), ARCH)?;

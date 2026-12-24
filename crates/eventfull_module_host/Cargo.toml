@@ -32,6 +32,8 @@ tokio-util = { workspace = true, features = ["compat"] }
 wire_weaver_client = { workspace = true, features = ["byte_stream"] }
 
 [target.'cfg(unix)'.dependencies]
+# what the app has open and a module must not get
+close_fds = { workspace = true }
 # limits, the process group and its end
 rustix = { workspace = true, features = ["process", "thread"] }
 

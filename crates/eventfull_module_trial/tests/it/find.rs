@@ -462,7 +462,7 @@ mod unix {
 
         let (folder, right) = one();
         let closed = put(folder.path(), "closed", "closed");
-        fs::set_permissions(&closed, fs::Permissions::from_mode(0)).expect("its rights");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o0)).expect("its rights");
         // root may read all the same: then there is nothing to refuse
         let readable = File::open(&closed).is_ok();
         let found: Vec<_> = found_in(folder.path()).into_iter().map(|found| (found.program, found.module.is_ok())).collect();

@@ -47,8 +47,7 @@ impl GroupModel {
         prepare(&mut bundle).map_err(|cause| ModelError::Types(cause.into()))?;
         check_names(&bundle)?;
         let ty = described_type(&bundle).ok_or(ModelError::NoType)?;
-        let defaults =
-            ValueOwned::des_shrink_wrap_dyn(&group.initial, &ty, &bundle).map_err(|cause| ModelError::Defaults(cause.into()))?;
+        let defaults = ValueOwned::des_shrink_wrap_dyn(&group.initial, &ty, &bundle).map_err(|cause| ModelError::Defaults(cause.into()))?;
         // a value that can't be written, as one of a type this host has no definition of, could never reach the module
         defaults.ser_shrink_wrap_dyn(&ty, &bundle).map_err(|cause| ModelError::Defaults(cause.into()))?;
         let model = Self { id: group.id.clone(), bundle, ty, defaults };

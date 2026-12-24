@@ -123,7 +123,9 @@ impl GroupModel {
         if let Some(defs) = struct_fields(self, self.ty()) {
             self.remove_unknown(&mut next, defs);
         }
-        self.codec("settings").write_onto(&mut next, &below, &value, self.ty()).map_err(|cause| LayerError::Encode(cause.to_string()))?;
+        self.codec("settings")
+            .write_onto(&mut next, &below, &value, self.ty())
+            .map_err(|cause| LayerError::Encode(cause.to_string()))?;
         self.check_back(&below, &Layer { source, text: LayerText::Toml(&next) }, &bytes)?;
         *table = next;
         Ok(())
@@ -138,7 +140,9 @@ impl GroupModel {
     pub fn write_json(&self, below: &ValueOwned, value: &ValueOwned) -> Result<Option<String>, LayerError> {
         let (_, below) = self.settle(below, self.ty()).map_err(LayerError::Encode)?;
         let (bytes, value) = self.settle(value, self.ty()).map_err(LayerError::Encode)?;
-        let Some(json) = self.difference(self.ty(), &below, &value)? else { return Ok(None) };
+        let Some(json) = self.difference(self.ty(), &below, &value)? else {
+            return Ok(None);
+        };
         let text = json.to_string();
         self.check_back(&below, &Layer { source: Source::Project, text: LayerText::Json(&text) }, &bytes)?;
         Ok(Some(text))
@@ -193,7 +197,11 @@ impl GroupModel {
         }
         let both = nested_fields(self, ty, below).zip(nested_fields(self, ty, value));
         let (Some((defs, _)), Some(old), Some(new)) = (both, named(below), named(value)) else {
-            return self.codec("settings").to_json(value, ty).map(Some).map_err(|cause| LayerError::Encode(cause.to_string()));
+            return self
+                .codec("settings")
+                .to_json(value, ty)
+                .map(Some)
+                .map_err(|cause| LayerError::Encode(cause.to_string()));
         };
         let mut object = Map::new();
         for (name, def) in known_fields(defs) {
@@ -375,7 +383,11 @@ impl<'w> Walk<'w> {
             };
             // a value read from bytes has its fields in the order of the struct: the search is for a sparse one
             let is_there = values.get(at).is_some_and(|(found, _)| found == name);
-            let at = if is_there { Some(at) } else { values.iter().position(|(found, _)| found == name) };
+            let at = if is_there {
+                Some(at)
+            } else {
+                values.iter().position(|(found, _)| found == name)
+            };
             match at.and_then(|at| values.get_mut(at)) {
                 Some((_, value)) => self.field(&def.ty, value, node, &path),
                 None => self.drop_field(&path, "the module gave no value of this setting"),
@@ -417,7 +429,11 @@ impl<'w> Walk<'w> {
     /// wire does not take costs this field only.
     fn decode(&self, ty: &TypeOwned, node: Node<'_>, path: &str) -> Result<ValueOwned, String> {
         let value = node.decode(&self.model.codec(path), ty).map_err(|cause| {
-            if cause.path.steps.is_empty() { cause.kind.to_string() } else { cause.to_string() }
+            if cause.path.steps.is_empty() {
+                cause.kind.to_string()
+            } else {
+                cause.to_string()
+            }
         })?;
         self.model.settle(&value, ty).map(|(_, value)| value)
     }
@@ -447,13 +463,21 @@ impl<'w> Walk<'w> {
 
     /// Leaves the field at `path` out.
     fn drop_field(&mut self, path: &str, why: &str) {
-        self.dropped.push(Dropped { source: self.source, field: shown(path, FIELD_SHOWN_MAX), why: shown(why, WHY_SHOWN_MAX) });
+        self.dropped.push(Dropped {
+            source: self.source,
+            field: shown(path, FIELD_SHOWN_MAX),
+            why: shown(why, WHY_SHOWN_MAX),
+        });
     }
 }
 
 /// The path of the field `name` of the struct at `path`, empty for the group itself.
 fn join(path: &str, name: &str) -> String {
-    if path.is_empty() { name.to_owned() } else { format!("{path}.{name}") }
+    if path.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{path}.{name}")
+    }
 }
 
 /// `text`, which may hold anything a file has, as one line of at most `max` characters that can't steer a terminal or
@@ -598,14 +622,20 @@ impl GroupTexts {
         let mut cut = Cut { text, at: 0 };
         cut.space();
         cut.expect(b'{')?;
-        let mut texts = Self { head: cut.since(0).to_owned(), groups: vec![], tail: String::new() };
+        let mut texts = Self {
+            head: cut.since(0).to_owned(),
+            groups: vec![],
+            tail: String::new(),
+        };
         let mut seen = BTreeSet::new();
         let mut start = cut.at;
         cut.space();
         while cut.peek() == Some(b'"') {
             let id = cut.string()?;
             if !seen.insert(id.clone()) {
-                return Err(GroupTextsError { why: format!("the group `{}` is there twice", shown(&id, FIELD_SHOWN_MAX)) });
+                return Err(GroupTextsError {
+                    why: format!("the group `{}` is there twice", shown(&id, FIELD_SHOWN_MAX)),
+                });
             }
             cut.space();
             cut.expect(b':')?;
@@ -613,7 +643,9 @@ impl GroupTexts {
             let key = cut.since(start).to_owned();
             start = cut.at;
             if cut.peek() != Some(b'{') {
-                return Err(GroupTextsError { why: format!("the group `{}` is not a JSON object", shown(&id, FIELD_SHOWN_MAX)) });
+                return Err(GroupTextsError {
+                    why: format!("the group `{}` is not a JSON object", shown(&id, FIELD_SHOWN_MAX)),
+                });
             }
             cut.object()?;
             let text = cut.since(start).to_owned();
@@ -669,13 +701,20 @@ impl GroupTexts {
         check_json(&text, LAYER_MAX, DEPTH_MAX)?;
         let text = text.trim();
         if !text.starts_with('{') {
-            return Err(GroupTextsError { why: format!("the group `{}` is not a JSON object", shown(group, FIELD_SHOWN_MAX)) });
+            return Err(GroupTextsError {
+                why: format!("the group `{}` is not a JSON object", shown(group, FIELD_SHOWN_MAX)),
+            });
         }
         if let Some(known) = self.groups.iter_mut().find(|known| known.id == group) {
             text.clone_into(&mut known.text);
         } else {
             let key = format!("{}:", Json::from(group));
-            self.groups.push(GroupText { id: group.to_owned(), key, text: text.to_owned(), after: String::new() });
+            self.groups.push(GroupText {
+                id: group.to_owned(),
+                key,
+                text: text.to_owned(),
+                after: String::new(),
+            });
         }
         Ok(())
     }
@@ -689,7 +728,9 @@ fn check_json(text: &str, max: usize, depth: usize) -> Result<(), GroupTextsErro
     if json_depth(text) > depth {
         return Err(GroupTextsError { why: format!("the text is nested deeper than {depth} levels") });
     }
-    serde_json::from_str::<Json>(text).map(drop).map_err(|cause| GroupTextsError { why: cause.to_string() })
+    serde_json::from_str::<Json>(text)
+        .map(drop)
+        .map_err(|cause| GroupTextsError { why: cause.to_string() })
 }
 
 /// A place in a JSON text that [check_json] took, to cut it where its groups begin and end.
@@ -724,7 +765,9 @@ impl<'t> Cut<'t> {
             self.at += 1;
             Ok(())
         } else {
-            Err(GroupTextsError { why: format!("expected `{}` at byte {}", char::from(byte), self.at) })
+            Err(GroupTextsError {
+                why: format!("expected `{}` at byte {}", char::from(byte), self.at),
+            })
         }
     }
 

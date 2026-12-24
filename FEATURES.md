@@ -5044,7 +5044,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `Shape::read` takes untrusted bytes: lengths, counts, ids, doubles and misleading characters are refused by name.
   - Where: `eventfull_module_api/src/`; P2555#24dec-1139.
   - Tested: `eventfull_module_api/tests/it/` (`read.rs`, `contract.rs`).
-- 🚧 **MOD-2 module-kit**
+- ✅ **MOD-2 module-kit**
   - `eventfull_module`: `serve!` makes a contract's server from its local trait; `run` serves it on standard input and output.
   - `--shape` writes the shape file beside the program (`<program>.shape`) in one step; `--check-shape` fails when it is missing or
     out of date, for the module's own CI.
@@ -5052,14 +5052,14 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - The program ends when the app closes its input.
   - Where: `eventfull_module/src/`; P2555#24dec-1139.
   - Tested: `eventfull_module_trial/tests/it/kit.rs`, `support.rs`.
-- 🚧 **MOD-3 module-finding**
+- ✅ **MOD-3 module-finding**
   - `find`: the programs of the module folders (`<folder>/<name>/<program>`), each with its shape or why it has none. Starts nothing.
   - `read_module`: the shape file read up to its limit; the SHA-256 of program and shape file together.
   - `AllowList`: new, changed or allowed; only an allowed module can be started. Kept as text by the app.
   - `group_owner`: of two installed ids that begin alike, the longer one owns a settings group.
   - Where: `eventfull_module_host/src/{find,shape_file,allow,groups}.rs`.
   - Tested: `eventfull_module_trial/tests/it/find.rs`.
-- 🚧 **MOD-4 module-running**
+- ✅ **MOD-4 module-running**
   - `start`: program and shape file copied to a private folder, the copy hashed again and run: a file swapped after the check changes
     nothing. A module is one program file, nothing beside it is loaded.
   - Contract, wire line and devices checked, no environment, an empty working folder, own process group or job; another shape than its
@@ -5068,35 +5068,36 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `Running::end`: input closed, the contract's time to end by itself, then its group or job is killed. A child in a session of its own may survive:
     closed, or named in `stays_open`. A child holding standard error open doesn't hold up the end.
   - Standard error kept up to 64 KiB, the last bytes, without control characters.
-  - Where: `eventfull_module_host/src/{start,end,link}.rs`.
+  - Where: `eventfull_module_host/src/{start,end,link,folder}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{start,end}.rs`.
-- 🚧 **MOD-5 module-confining**
+- ✅ **MOD-5 module-confining**
   - `confine_self`: memory, open files, written file size and core dumps limited on Unix; Landlock rules on files, TCP, UDP and local
     sockets on Linux as far as the kernel has them. A limit that fails is an error.
   - `relay_main`: the app's own program confines itself, then becomes the module. On Windows a job limits memory and ends children.
   - `stays_open`: what this system leaves open, for the dialog that allows a module.
-  - Where: `eventfull_module_host/src/confine.rs`.
+  - Where: `eventfull_module_host/src/confine/`.
   - Tested: `eventfull_module_trial/tests/it/confine.rs`.
-- 🚧 **MOD-6 module-settings**
+- ✅ **MOD-6 module-settings**
   - `GroupModel::merge`: this use over project over program over the module's defaults, field by field, with the source of each field.
   - A field the module does not have or take is dropped by name, and stays in its text until the person changes that group.
   - `write_toml` keeps comments and unchanged fields; `write_json` holds only what differs.
   - `GroupTexts`: the text of a group whose module is not installed survives byte for byte.
   - Where: `eventfull_module_host/src/{layers,model}.rs`.
   - Tested: `eventfull_module_trial/tests/it/layers.rs`.
-- 🚧 **MOD-7 module-hostile**
+- ✅ **MOD-7 module-hostile**
   - `module_hostile` hangs, crashes, floods, lies about lengths, changes its shape after the start, writes files, leaves a child
     running. The host ends each with a clear reason and no process left but what `stays_open` names.
   - Fuzz targets for the shape and for a module's answers; their corpora are replayed as tests.
   - The tests run on Linux and Windows in CI; macOS is built only.
   - Where: `eventfull_module_trial/src/bin/module_hostile.rs`, `fuzz/`, `.github/workflows/ci.yml`.
   - Tested: `eventfull_module_trial/tests/it/hostile.rs`.
-- 🚧 **MOD-8 module-call-filter**
+- ✅ **MOD-8 module-call-filter**
   - A seccomp filter on a confined module on Linux refuses what Landlock leaves open: local sockets, so no service of the system
     starts a program for it, new processes and programs in memory.
   - A refused call gives the module an error. The filter covers x86_64 and aarch64; elsewhere `stays_open` names what is open.
-  - Where: `eventfull_module_host/src/confine/`.
-  - Tested: `eventfull_module_trial/tests/it/confine.rs`.
+  - What the app has open in a C library is closed to a module (`confine/inherited.rs`).
+  - Where: `eventfull_module_host/src/confine/{calls,inherited}.rs`.
+  - Tested: `eventfull_module_trial/tests/it/{confine,hostile}.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

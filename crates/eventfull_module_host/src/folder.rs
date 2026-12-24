@@ -470,7 +470,7 @@ mod tests {
         let path = folder.path().to_owned();
         fs::create_dir_all(path.join("work/inner/last")).expect("folders in it");
         for closed in ["work/inner/last", "work/inner", "work"] {
-            fs::set_permissions(path.join(closed), fs::Permissions::from_mode(0)).expect("closed");
+            fs::set_permissions(path.join(closed), fs::Permissions::from_mode(0o0)).expect("closed");
         }
         drop(folder);
         assert!(!path.exists());

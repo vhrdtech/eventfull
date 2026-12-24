@@ -590,7 +590,7 @@ mod tests {
 
     #[test]
     fn replaced_bytes_do_not_make_the_text_longer() {
-        let text = text_of(&[&[0; SAID_MAX]]);
+        let text = text_of(&[&vec![0; SAID_MAX]]);
         assert!(text.len() <= SAID_MAX && text.chars().all(|c| c == char::REPLACEMENT_CHARACTER));
     }
 }
