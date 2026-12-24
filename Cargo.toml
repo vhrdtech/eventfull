@@ -31,7 +31,7 @@ eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_dsp = { path = "crates/eventfull_dsp" }
 eventfull_export = { path = "crates/eventfull_export" }
 eventfull_export_api = { path = "crates/eventfull_export_api" }
-eventfull_export_base = { path = "crates/eventfull_export_base" }
+eventfull_export_host = { path = "crates/eventfull_export_host" }
 eventfull_export_module = { path = "crates/eventfull_export_module" }
 eventfull_export_testkit = { path = "crates/eventfull_export_testkit" }
 eventfull_field = { path = "crates/eventfull_field" }

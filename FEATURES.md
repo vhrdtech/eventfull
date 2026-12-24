@@ -214,7 +214,7 @@ checked against the code on 3 Dec 2026.
   - Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `Samples` become a table.
   - `SampleFormat` writes samples at a rate as they were recorded, `export_samples` carries them: a format that would
     have to convert them refuses, and says why.
-  - Where: `crates/eventfull_export_base`, `crates/eventfull_export_xlsx`; its tests' tables and samples in
+  - Where: `crates/eventfull_export_host`, `crates/eventfull_export_xlsx`; its tests' tables and samples in
     `crates/eventfull_export_testkit`.
 - 📋 **CORE-226 export-json**
   - A table as one JSON object: title, facts, columns, and a line per row. Whole numbers digit for digit, written in

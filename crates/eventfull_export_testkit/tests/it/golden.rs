@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use eventfull_export_base::{Csv, DecimalMark, Format, LineEnd, Loss, LossKind, Options, OptionsError, Separator, TimeForm, Tsv, Units};
+use eventfull_export_host::{Csv, DecimalMark, Format, LineEnd, Loss, LossKind, Options, OptionsError, Separator, TimeForm, Tsv, Units};
 
 use eventfull_export_testkit::{every_kind, text};
 

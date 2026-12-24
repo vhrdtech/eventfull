@@ -1718,7 +1718,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "eventfull_export_base"
+name = "eventfull_export_host"
 version = "0.132.0"
 dependencies = [
  "eventfull_time",
@@ -1730,7 +1730,7 @@ dependencies = [
 name = "eventfull_export_json"
 version = "0.132.0"
 dependencies = [
- "eventfull_export_base",
+ "eventfull_export_host",
  "eventfull_export_testkit",
  "serde_json",
 ]
@@ -1752,7 +1752,7 @@ dependencies = [
 name = "eventfull_export_npy"
 version = "0.132.0"
 dependencies = [
- "eventfull_export_base",
+ "eventfull_export_host",
  "eventfull_export_testkit",
  "flate2",
  "npyz",
@@ -1763,7 +1763,7 @@ dependencies = [
 name = "eventfull_export_parquet"
 version = "0.132.0"
 dependencies = [
- "eventfull_export_base",
+ "eventfull_export_host",
  "eventfull_export_testkit",
 ]
 
@@ -1772,7 +1772,7 @@ name = "eventfull_export_picture"
 version = "0.132.0"
 dependencies = [
  "egui",
- "eventfull_export_base",
+ "eventfull_export_host",
  "png",
  "usvg",
 ]
@@ -1781,7 +1781,7 @@ dependencies = [
 name = "eventfull_export_sound"
 version = "0.132.0"
 dependencies = [
- "eventfull_export_base",
+ "eventfull_export_host",
  "eventfull_export_testkit",
  "eventfull_symphonia",
  "flac-codec",
@@ -1792,7 +1792,7 @@ name = "eventfull_export_testkit"
 version = "0.132.0"
 dependencies = [
  "csv",
- "eventfull_export_base",
+ "eventfull_export_host",
  "eventfull_time",
  "exact_units",
  "proptest",
@@ -1804,7 +1804,7 @@ name = "eventfull_export_xlsx"
 version = "0.132.0"
 dependencies = [
  "calamine",
- "eventfull_export_base",
+ "eventfull_export_host",
  "eventfull_time",
  "exact_units",
  "flate2",
@@ -2411,7 +2411,7 @@ dependencies = [
  "egui_kittest",
  "egui_tabular",
  "eventfull_core",
- "eventfull_export_base",
+ "eventfull_export_host",
  "eventfull_export_testkit",
  "eventfull_headless",
  "eventfull_samples",

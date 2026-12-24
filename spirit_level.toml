@@ -253,7 +253,7 @@ eventfull_export = { layer = "view" }
 eventfull_query = { layer = "questions", wasm = true }
 eventfull_export_api = { layer = "model", no_std = true, wasm = true }
 eventfull_export_module = { layer = "model", wasm = true }
-eventfull_export_base = { layer = "view", wasm = true }
+eventfull_export_host = { layer = "view", wasm = true }
 eventfull_export_xlsx = { layer = "view", wasm = true }
 eventfull_export_json = { layer = "view", wasm = true }
 eventfull_export_npy = { layer = "view", wasm = true }

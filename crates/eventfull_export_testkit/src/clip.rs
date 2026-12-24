@@ -1,6 +1,6 @@
 //! Samples of every type, with a gap.
 
-use eventfull_export_base::{Block, Kind, SampleHead, SampleType, SampleValues, Samples, SourceError, Value};
+use eventfull_export_host::{Block, Kind, SampleHead, SampleType, SampleValues, Samples, SourceError, Value};
 use exact_units::Ratio64;
 
 use crate::table::{column, fact};

@@ -1,4 +1,4 @@
-//! XLSX for the exports of [eventfull_export_base] (CORE-222).
+//! XLSX for the exports of [eventfull_export_host] (CORE-222).
 //!
 //! The rows go into the archive as they come. A number that a spreadsheet would round is written as text.
 
@@ -9,7 +9,7 @@ mod workbook;
 // zip deflates with it; the manifest picks its backend
 use flate2 as _;
 
-use eventfull_export_base::{
+use eventfull_export_host::{
     ExportError, Format, FormatInfo, Head, Kind, Loss, LossKind, Options, Output, TableWriter, TimeForm, Uses, Wording, ratio_ends,
 };
 

@@ -4,7 +4,7 @@
 use core::ops::ControlFlow;
 use std::io::{Seek as _, SeekFrom, Write as _};
 
-use eventfull_export_base::{
+use eventfull_export_host::{
     Block, BlockError, ExportError, FormatInfo, Loss, LossKind, Output, Progress, SampleFormat, SampleHead, SampleType, SampleValues,
     SampleWriter, Unfit, Uses, export_samples,
 };

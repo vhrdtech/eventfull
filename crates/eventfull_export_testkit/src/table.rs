@@ -1,6 +1,6 @@
 //! A table with a column of every kind.
 
-use eventfull_export_base::{Column, Fact, Head, Kind, Rows, Source, SourceError, TimeBase, Value};
+use eventfull_export_host::{Column, Fact, Head, Kind, Rows, Source, SourceError, TimeBase, Value};
 use eventfull_time::Tick;
 use exact_units::Ratio64;
 

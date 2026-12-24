@@ -5,7 +5,7 @@ use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use eventfull_export_base::{ExportError, Output, Rows, TableWriter, Units, Value, Wording};
+use eventfull_export_host::{ExportError, Output, Rows, TableWriter, Units, Value, Wording};
 use zip::ZipWriter;
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;

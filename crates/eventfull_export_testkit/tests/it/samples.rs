@@ -1,6 +1,6 @@
 //! Samples as a table, and carried to a format of samples.
 
-use eventfull_export_base::{Block, Csv, HeadError, Kind, Options, SampleHead, SampleType, SampleValues, SamplesTable, TimeForm};
+use eventfull_export_host::{Block, Csv, HeadError, Kind, Options, SampleHead, SampleType, SampleValues, SamplesTable, TimeForm};
 use exact_units::Ratio64;
 
 use eventfull_export_testkit::{Clip, column, text};

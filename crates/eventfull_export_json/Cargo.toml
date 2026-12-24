@@ -11,7 +11,7 @@ include.workspace = true
 publish = false
 
 [dependencies]
-eventfull_export_base = { workspace = true }
+eventfull_export_host = { workspace = true }
 # the escaping of strings, by RFC 8259
 serde_json = { workspace = true }
 

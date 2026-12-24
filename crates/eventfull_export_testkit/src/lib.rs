@@ -8,7 +8,7 @@ use core::ops::ControlFlow;
 use std::io::Cursor;
 use std::path::Path;
 
-use eventfull_export_base::{Format, Options, Progress, SampleFormat, Samples, Source, export_samples_to, export_to};
+use eventfull_export_host::{Format, Options, Progress, SampleFormat, Samples, Source, export_samples_to, export_to};
 
 pub use clip::{Clip, clip};
 pub use table::{Table, column, every_kind, fact};
