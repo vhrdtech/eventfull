@@ -30,6 +30,7 @@ shrink_wrap = { workspace = true, features = ["std"] }
 # test-util: paused time, so a hang in memory shows at once
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util", "time"] }
 tokio-util = { workspace = true, features = ["compat"] }
+toml_edit = { workspace = true }
 wgpu = { workspace = true, optional = true }
 wire_weaver = { workspace = true, features = ["std"] }
 wire_weaver_client = { workspace = true, features = ["byte_stream", "in_process"] }
@@ -49,7 +50,6 @@ futures-lite = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
-toml_edit = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 ww_json = { workspace = true }
 
