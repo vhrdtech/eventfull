@@ -4490,7 +4490,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     drops them. Undo ends at a cut, so a one-file project gives a deleted picture's bytes back at a cut and a compact.
   - An older version of a comment, once it can't be undone to, may name bytes that are gone.
   - Bytes put in this open and not named yet stay until it ends; those of a crash go at the next compact.
-  - `ProjectOptions::attachments` limits each (256 KiB) and all of a project (64 MiB), refused with a typed error;
+  - `ProjectOptions::attachments` limits each (64 MiB) and all of a project (none by default), refused with a typed error;
     `BLOB_BYTES_MAX` bounds every host.
   - A save as, a self-contained copy and a spill take them along. An overlay reads its base's and stores its own.
     A memory project that drops its oldest pieces refuses them until it is spilled.

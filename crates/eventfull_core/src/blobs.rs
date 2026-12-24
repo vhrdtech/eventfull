@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Bytes of one blob: what a reader holds in memory at most. A host sets a lower limit of its own.
-pub const BLOB_BYTES_MAX: u64 = 16 << 20;
+pub const BLOB_BYTES_MAX: u64 = 64 << 20;
 /// Blobs one project holds.
 pub const BLOBS_MAX: usize = 65_536;
 /// Blobs one user item names ([UserItem::attachments](crate::UserItem::attachments)).

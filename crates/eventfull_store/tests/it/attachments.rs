@@ -171,6 +171,18 @@ fn a_damaged_attachment_is_refused_when_read_and_healed_by_a_put() {
     assert_eq!(open(&path).attachment(&bad).expect("healed"), picture(1));
 }
 
+/// A screenshot of a large display is stored without a host raising a limit.
+#[test]
+fn a_large_picture_fits_the_default_limits() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
+    let large = sized(9, 24 << 20);
+    let blob = put(&store, 1, &large);
+    store.close().expect("close");
+    assert_eq!(open(&path).attachment(&blob).expect("reads"), large);
+}
+
 #[test]
 fn a_hosts_limits_refuse_a_put_and_write_nothing() {
     let root = tempfile::tempdir().expect("scratch");
@@ -199,9 +211,7 @@ fn a_hosts_limits_refuse_a_put_and_write_nothing() {
 fn bytes_go_at_the_compact_after_no_item_and_no_undo_needs_them() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
-    let mut options = StoreOptions::deterministic();
-    options.project.attachments.each = Bytes::new(eventfull_core::BLOB_BYTES_MAX);
-    let store = Store::open(&path, options).expect("open");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
     let large = sized(9, 5 << 20);
     let old = put(&store, 1, &picture(1));
     let kept = put(&store, 2, &large);

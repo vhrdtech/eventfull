@@ -29,10 +29,11 @@ use crate::Store;
 use crate::error::{Refused, StoreError};
 pub use crate::project::attachments::ATTACHMENTS_TRACK;
 
-/// Bytes of one attachment, unless the host says another limit: 256 KiB.
-pub const ATTACHMENT_BYTES_DEFAULT: Bytes<u64> = Bytes::new(256 << 10);
-/// Bytes of a project's attachments together, unless the host says another limit: 64 MiB.
-pub const ATTACHMENTS_BYTES_DEFAULT: Bytes<u64> = Bytes::new(64 << 20);
+/// Bytes of one attachment, unless the host says a lower limit: all a reader holds in memory, 64 MiB.
+pub const ATTACHMENT_BYTES_DEFAULT: Bytes<u64> = Bytes::new(eventfull_core::BLOB_BYTES_MAX);
+/// Bytes of a project's attachments together, unless the host says a limit: none. A project in memory
+/// keeps its own bound, and on a full disk a put fails.
+pub const ATTACHMENTS_BYTES_DEFAULT: Bytes<u64> = Bytes::new(u64::MAX);
 
 /// The most a project's attachments may take. Asked of a put, and the total of a call that copies a
 /// base's: what a project holds above them stays.
