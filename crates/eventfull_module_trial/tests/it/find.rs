@@ -1,5 +1,6 @@
 //! Finding modules, reading their files and what the person allowed (MOD-3).
 
+use std::cmp::Ordering;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,13 +8,13 @@ use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use eventfull_module_api::{
-    DeviceKind, DeviceOwned, NeedsOwned, Part, PermissionKindOwned, PermissionOwned, SHAPE_MAX, ShapeError, ShapeOwned,
+    DeviceKind, DeviceOwned, NeedsOwned, Part, PermissionKindOwned, PermissionOwned, SHAPE_MAX, SettingsGroupOwned, ShapeError, ShapeOwned,
 };
 use eventfull_module_host::{
-    AllowList, AllowedModule, Found, Grant, Grants, KeptList, ModuleFile, ModuleFileError, ModuleFolder, PersonsAct, Place, Standing,
-    VoidEntry, find, group_owner, read_module,
+    AllowList, Found, Grant, Grants, KeptList, ModuleFile, ModuleFileError, ModuleFolder, PersonsAct, Place, Standing, VoidEntry, find,
+    read_module,
 };
-use eventfull_module_trial::shape;
+use eventfull_module_trial::{group, shape};
 use exact_units::Bytes;
 use proptest::prelude::*;
 use shrink_wrap::SerializeShrinkWrapOwned;
@@ -149,11 +150,8 @@ fn a_module_is_new_until_it_is_allowed_and_again_when_forgotten() {
     let file = read_module(&program).expect("a module");
     let mut list = AllowList::default();
     assert_eq!(list.standing(&file), Standing::New);
-    list.allow(&PersonsAct::by_the_person(), &file, Grants::default()).expect("it can work without");
-    match list.standing(&file) {
-        Standing::Allowed(allowed) => assert_eq!(allowed.file(), &file),
-        other => panic!("not allowed: {other:?}"),
-    }
+    list.allow(PersonsAct::by_the_person(), &file, Grants::default()).expect("it can work without");
+    assert_eq!(list.standing(&file), Standing::Allowed(Grants::default()));
     list.forget("tech.vhrd.other");
     assert!(matches!(list.standing(&file), Standing::Allowed(_)), "another module was forgotten");
     list.forget(&file.shape.module);
@@ -165,20 +163,20 @@ fn a_changed_program_or_shape_file_must_be_allowed_again() {
     let (_folder, program) = one();
     let mut list = AllowList::default();
     let first = read_module(&program).expect("a module");
-    list.allow(&PersonsAct::by_the_person(), &first, Grants::default()).expect("it can work without");
+    list.allow(PersonsAct::by_the_person(), &first, Grants::default()).expect("it can work without");
 
     fs::write(&program, b"not a program!").expect("the program");
     let other_program = read_module(&program).expect("a module");
-    assert_eq!(list.standing(&other_program), Standing::Changed { new: Vec::new() });
-    list.allow(&PersonsAct::by_the_person(), &other_program, Grants::default())
+    assert_eq!(list.standing(&other_program), unchanged_asking());
+    list.allow(PersonsAct::by_the_person(), &other_program, Grants::default())
         .expect("it can work without");
     assert!(matches!(list.standing(&other_program), Standing::Allowed(_)));
 
     let newer = ShapeOwned { version: "1.0.1".into(), ..shape() };
     fs::write(shape_file(&program), bytes_of(&newer)).expect("the shape file");
     let other_shape = read_module(&program).expect("a module");
-    assert_eq!(list.standing(&other_shape), Standing::Changed { new: Vec::new() });
-    list.allow(&PersonsAct::by_the_person(), &other_shape, Grants::default())
+    assert_eq!(list.standing(&other_shape), unchanged_asking());
+    list.allow(PersonsAct::by_the_person(), &other_shape, Grants::default())
         .expect("it can work without");
     assert!(matches!(list.standing(&other_shape), Standing::Allowed(_)));
     assert!(matches!(list.standing(&first), Standing::Allowed(_)), "the first bytes stay allowed");
@@ -247,15 +245,20 @@ fn modules<const N: usize>() -> [ModuleFile; N] {
 
 /// Allows `file`, by the person of this test.
 fn allow(list: &mut AllowList, file: &ModuleFile, grants: Grants) {
-    list.allow(&PersonsAct::by_the_person(), file, grants).expect("it can work with this");
+    list.allow(PersonsAct::by_the_person(), file, grants).expect("it can work with this");
 }
 
-/// `file` as `list` allows it.
-fn allowed(list: &AllowList, file: &ModuleFile) -> AllowedModule {
+/// What `list` grants to `file`, which it allows.
+fn allowed(list: &AllowList, file: &ModuleFile) -> Grants {
     match list.standing(file) {
-        Standing::Allowed(module) => *module,
+        Standing::Allowed(grants) => grants,
         other => panic!("not allowed: {other:?}"),
     }
+}
+
+/// How a module stands that was allowed with other bytes, asks for nothing more and overlaps no other.
+const fn unchanged_asking() -> Standing {
+    Standing::Changed { new: Vec::new(), overlapping: Vec::new() }
 }
 
 /// An entry of the list's text, with these lines below the first.
@@ -389,8 +392,8 @@ proptest! {
             };
             prop_assert!(cut.ends_with('\n') || cut.is_empty(), "{}", cut);
             for file in &files {
-                if let Standing::Allowed(module) = read.list.standing(file) {
-                    prop_assert_eq!(*module, allowed(&list, file), "{}", cut);
+                if let Standing::Allowed(grants) = read.list.standing(file) {
+                    prop_assert_eq!(grants, allowed(&list, file), "{}", cut);
                 }
             }
         }
@@ -460,7 +463,7 @@ fn a_wrong_permission_line_voids_that_entry_only() {
     ] {
         let read = AllowList::parse(&format!("{good}{}{last}", entry(&hash, "tech.vhrd.wrong", wrong))).expect("a list");
         assert_eq!(read.void, [VoidEntry { module: "tech.vhrd.wrong".into(), line: 4 }], "{wrong:?}");
-        assert_eq!(read.list.to_text(), format!("{good}{last}"), "{wrong:?}");
+        assert_eq!(read.list.to_text(), format!("void  tech.vhrd.wrong\n{good}{last}"), "{wrong:?}");
     }
 }
 
@@ -471,7 +474,7 @@ fn an_entry_that_is_there_twice_allows_nothing() {
     let granted = entry(&hash, "tech.vhrd.trial", &["gpu granted", "unprotected granted"]);
     for text in [format!("{refused}{granted}"), format!("{granted}{refused}{refused}")] {
         let read = AllowList::parse(&text).expect("a list");
-        assert_eq!(read.list, AllowList::default(), "{text}");
+        assert_eq!(read.list.to_text(), "void  tech.vhrd.trial\n", "{text}");
         assert_eq!(read.void.len(), 1, "{:?}", read.void);
     }
 }
@@ -496,8 +499,12 @@ fn an_allow_list_cut_inside_a_line_is_refused() {
             }
             Ok(read) => {
                 assert!(cut.ends_with('\n'), "{cut:?}");
-                let whole_entries = if cut.len() < a.len() { "" } else { a.as_str() };
-                assert_eq!(read.list.to_text(), whole_entries, "{cut:?}");
+                let left = match cut.len().cmp(&a.len()) {
+                    Ordering::Less => "void  tech.vhrd.a\n".to_owned(),
+                    Ordering::Equal => a.clone(),
+                    Ordering::Greater => format!("void  tech.vhrd.mf4\n{a}"),
+                };
+                assert_eq!(read.list.to_text(), left, "{cut:?}");
                 let void = usize::from(cut.len() != a.len());
                 assert_eq!(read.void.len(), void, "{cut:?}");
             }
@@ -511,7 +518,7 @@ fn only_what_the_module_asks_for_is_granted() {
     let mut list = AllowList::default();
     file.shape = asking([]);
     allow(&mut list, &file, everything());
-    assert_eq!(allowed(&list, &file).grants(), &Grants { unprotected: true, ..Grants::default() });
+    assert_eq!(allowed(&list, &file), Grants { unprotected: true, ..Grants::default() });
 
     file.shape = asking([memory(1000), files(500), PermissionKindOwned::Network]);
     allow(&mut list, &file, everything());
@@ -522,12 +529,12 @@ fn only_what_the_module_asks_for_is_granted() {
         network: true,
         unprotected: true,
     };
-    assert_eq!(allowed(&list, &file).grants(), &cut);
+    assert_eq!(allowed(&list, &file), cut);
 
     allow(&mut list, &file, Grants { memory: Some(Bytes::new(10)), ..Grants::default() });
     assert_eq!(
-        allowed(&list, &file).grants(),
-        &Grants { memory: Some(Bytes::new(10)), ..Grants::default() },
+        allowed(&list, &file),
+        Grants { memory: Some(Bytes::new(10)), ..Grants::default() },
         "less stays less"
     );
 }
@@ -541,7 +548,7 @@ fn a_module_is_not_allowed_without_what_it_requires() {
     }
     let mut list = AllowList::default();
     let less = Grants { memory: Some(Bytes::new(999)), gpu: true, ..Grants::default() };
-    let error = list.allow(&PersonsAct::by_the_person(), &file, less).expect_err("999 bytes are too few");
+    let error = list.allow(PersonsAct::by_the_person(), &file, less).expect_err("999 bytes are too few");
     assert_eq!(error.missing, [memory(1000)]);
     assert_eq!(list, AllowList::default());
 }
@@ -557,7 +564,7 @@ fn a_permission_is_taken_back_alone_and_from_every_version() {
     for file in [&first, &second, &other] {
         allow(&mut list, file, everything());
     }
-    let mut left = *allowed(&list, &first).grants();
+    let mut left = allowed(&list, &first);
     for grant in [Grant::Memory, Grant::TemporaryFiles, Grant::Gpu, Grant::Network, Grant::Unprotected] {
         list.take_back(&first.shape.module, grant);
         match grant {
@@ -568,11 +575,11 @@ fn a_permission_is_taken_back_alone_and_from_every_version() {
             Grant::Unprotected => left.unprotected = false,
             other => panic!("not tested: {other:?}"),
         }
-        assert_eq!(allowed(&list, &first).grants(), &left, "{grant:?}");
-        assert_eq!(allowed(&list, &second).grants(), &left, "{grant:?}");
+        assert_eq!(allowed(&list, &first), left, "{grant:?}");
+        assert_eq!(allowed(&list, &second), left, "{grant:?}");
     }
     assert_eq!(left, Grants::default());
-    assert!(allowed(&list, &other).grants().network, "another module keeps its own");
+    assert!(allowed(&list, &other).network, "another module keeps its own");
     list.take_back("tech.vhrd.unknown", Grant::Gpu);
 }
 
@@ -613,18 +620,28 @@ fn a_changed_module_says_what_it_asks_for_beyond_every_allowed_version() {
         (vec![device(usb()), renamed.clone()], vec![renamed]),
     ] {
         newer.shape = asking(asked);
-        assert_eq!(list.standing(&newer), Standing::Changed { new: new.clone() });
+        assert_eq!(list.standing(&newer), Standing::Changed { new: new.clone(), overlapping: vec![] });
         let kept = AllowList::parse(&list.to_text()).expect("a list").list;
-        assert_eq!(kept.standing(&newer), Standing::Changed { new }, "the text keeps what was asked for");
+        assert_eq!(
+            kept.standing(&newer),
+            Standing::Changed { new, overlapping: vec![] },
+            "the text keeps what was asked for"
+        );
     }
     allow(&mut list, &newer, Grants::default());
-    assert!(!allowed(&list, &newer).grants().unprotected, "running unprotected is not carried to other bytes");
-    assert!(allowed(&list, &first).grants().unprotected);
+    assert!(!allowed(&list, &newer).unprotected, "running unprotected is not carried to other bytes");
+    assert!(allowed(&list, &first).unprotected);
 }
 
-/// `file` as a module of the id `module`.
-fn named(mut file: ModuleFile, module: &str) -> ModuleFile {
+/// `file` as a module of the id `module`, without settings.
+fn named(file: ModuleFile, module: &str) -> ModuleFile {
+    with_groups(file, module, &[])
+}
+
+/// `file` as a module of the id `module` that declares settings groups of these ids.
+fn with_groups(mut file: ModuleFile, module: &str, groups: &[&str]) -> ModuleFile {
     file.shape.module = module.into();
+    file.shape.groups = groups.iter().map(|id| SettingsGroupOwned { id: (*id).into(), ..group() }).collect();
     file
 }
 
@@ -641,7 +658,13 @@ fn a_new_module_whose_id_overlaps_an_allowed_one_is_told_apart() {
         ("tech.vhrd.mf44", Standing::New),
         ("tech.vhrd.csv", Standing::New),
         // the id itself: a new version or a stranger
-        ("tech.vhrd.mf4", Standing::Changed { new: vec![memory(256 << 20), files(16 << 20)] }),
+        (
+            "tech.vhrd.mf4",
+            Standing::Changed {
+                new: vec![memory(256 << 20), files(16 << 20)],
+                overlapping: vec![],
+            },
+        ),
     ] {
         let mut list = list.clone();
         if id == "tech.vhrd.mf4" {
@@ -664,20 +687,126 @@ fn a_new_module_whose_id_overlaps_an_allowed_one_is_told_apart() {
 }
 
 #[test]
+fn a_module_that_declares_a_group_of_another_is_told_apart() {
+    let [mf4, fast, stranger] = modules();
+    let mut list = AllowList::default();
+    allow(&mut list, &named(mf4, "tech.vhrd.mf4"), Grants::default());
+    let of = || Standing::Overlapping { allowed: vec!["tech.vhrd.mf4".into()] };
+    for (group, expected) in [
+        ("tech.vhrd.mf4", of()),
+        ("tech.vhrd.mf4.compression", of()),
+        ("tech.vhrd", of()),
+        ("tech.vhrd.mf44", Standing::New),
+        ("eventfull.text", Standing::New),
+    ] {
+        let stranger = with_groups(stranger.clone(), "org.other", &["org.other", group]);
+        assert_eq!(list.standing(&stranger), expected, "{group}");
+    }
+
+    // a new version of a module already known that now wants the settings of others
+    allow(&mut list, &named(fast, "org.other"), Grants { unprotected: true, ..Grants::default() });
+    let mut stranger = with_groups(stranger, "org.other", &["org.other", "tech.vhrd.mf4"]);
+    stranger.shape.needs = NeedsOwned::default();
+    let changed = Standing::Changed { new: vec![], overlapping: vec!["tech.vhrd.mf4".into()] };
+    assert_eq!(list.standing(&stranger), changed);
+}
+
+#[test]
+fn an_id_whose_entry_is_void_stays_known_until_allowed_or_forgotten() {
+    let hash = "0123456789abcdef".repeat(4);
+    let text = entry(&hash, "tech.vhrd.mf4", &["time-travel granted", "unprotected refused"]);
+    let void = "void  tech.vhrd.mf4\n";
+    let list = AllowList::parse(&text).expect("a list").list;
+    assert_eq!(list.to_text(), void);
+    let read = AllowList::parse(void).expect("a list");
+    assert_eq!(read.void, [VoidEntry { module: "tech.vhrd.mf4".into(), line: 1 }], "the app still tells of it");
+    assert_eq!(read.list, list);
+
+    let [mut mf4, fast] = modules();
+    mf4.shape = ShapeOwned {
+        module: "tech.vhrd.mf4".into(),
+        groups: vec![],
+        ..asking([memory(7)])
+    };
+    let fast = named(fast, "tech.vhrd.mf4.fast");
+    let overlapping = Standing::Overlapping { allowed: vec!["tech.vhrd.mf4".into()] };
+    assert_eq!(list.standing(&mf4), Standing::Changed { new: vec![memory(7)], overlapping: vec![] });
+    assert_eq!(list.standing(&fast), overlapping);
+
+    let mut again = list.clone();
+    allow(&mut again, &mf4, Grants::default());
+    assert_eq!(allowed(&again, &mf4), Grants::default());
+    assert!(!again.to_text().contains("void"), "{}", again.to_text());
+    let mut forgotten = list;
+    forgotten.forget("tech.vhrd.mf4");
+    assert_eq!(forgotten, AllowList::default());
+}
+
+#[test]
+fn a_void_line_allows_nothing_and_takes_nothing_from_the_other_versions() {
+    let hash = "0123456789abcdef".repeat(4);
+    let good = entry(&hash, "tech.vhrd.mf4", &["gpu granted", "unprotected refused"]);
+    let read = AllowList::parse(&format!("void  tech.vhrd.mf4\n{good}")).expect("a list");
+    assert_eq!(read.list.to_text(), good, "the id is known by its other version");
+    let below = entry("void", "tech.vhrd.mf4", &["gpu granted", "unprotected granted"]);
+    assert_eq!(AllowList::parse(&below).expect("a list").list.to_text(), "void  tech.vhrd.mf4\n");
+    for wrong in [
+        "void\n",
+        "void  \n",
+        "void tech.vhrd.mf4\n",
+        "void  trial\n",
+        "Void  tech.vhrd.mf4\n",
+        "void  tech.vhrd",
+    ] {
+        assert_eq!(AllowList::parse(wrong).map_err(|error| error.line), Err(1), "{wrong:?}");
+    }
+}
+
+#[test]
 fn the_allowed_module_with_the_longest_id_owns_a_group() {
     let [long, short] = modules();
     let (long, short) = (named(long, "tech.vhrd.mf4"), named(short, "tech.vhrd"));
     let mut list = AllowList::default();
     allow(&mut list, &long, Grants::default());
     allow(&mut list, &short, Grants::default());
-    let (long, short) = (allowed(&list, &long), allowed(&list, &short));
     for both in [[&long, &short], [&short, &long]] {
-        assert_eq!(group_owner(both, "tech.vhrd.mf4"), Some(&long));
-        assert_eq!(group_owner(both, "tech.vhrd.mf4.compression"), Some(&long));
-        assert_eq!(group_owner(both, "tech.vhrd.other"), Some(&short));
-        assert_eq!(group_owner(both, "eventfull.text"), None);
+        assert_eq!(list.group_owner(both, "tech.vhrd.mf4"), Some(&long));
+        assert_eq!(list.group_owner(both, "tech.vhrd.mf4.compression"), Some(&long));
+        assert_eq!(list.group_owner(both, "tech.vhrd.other"), Some(&short));
+        assert_eq!(list.group_owner(both, "eventfull.text"), None);
     }
-    assert_eq!(group_owner([&short], "tech.vhrd.mf4"), Some(&short));
+}
+
+#[test]
+fn a_group_goes_to_no_shorter_id_while_its_module_can_not_be_started() {
+    let [mut long, short, changed] = modules();
+    long.shape = ShapeOwned {
+        module: "tech.vhrd.mf4".into(),
+        groups: vec![],
+        ..asking([PermissionKindOwned::Gpu])
+    };
+    for one in &mut long.shape.needs.permissions {
+        one.required = true;
+    }
+    let (short, changed) = (named(short, "tech.vhrd"), named(changed, "tech.vhrd.mf4"));
+    let mut list = AllowList::default();
+    allow(&mut list, &long, everything());
+    allow(&mut list, &short, Grants::default());
+    let group = "tech.vhrd.mf4";
+    assert_eq!(list.group_owner([&long, &short], group), Some(&long));
+    assert_eq!(list.group_owner([&short], group), None, "its file is gone");
+    assert_eq!(list.group_owner([&changed, &short], group), None, "its program changed");
+
+    let mut lacking = list.clone();
+    lacking.take_back("tech.vhrd.mf4", Grant::Gpu);
+    assert_eq!(lacking.group_owner([&long, &short], group), None, "it lacks what it requires");
+
+    let mut void = AllowList::parse("void  tech.vhrd.mf4\n").expect("a list").list;
+    allow(&mut void, &short, Grants::default());
+    assert_eq!(void.group_owner([&long, &short], group), None, "its entry is void");
+
+    list.forget("tech.vhrd.mf4");
+    assert_eq!(list.group_owner([&long, &short], group), Some(&short), "forgotten, so nobody else has it");
 }
 
 #[test]
@@ -836,7 +965,7 @@ fn nothing_is_started_to_find_and_read_a_module() {
     let file = only(folder.path()).module.expect("a module");
     assert_eq!(read_module(&program).expect("a module"), file);
     let mut list = AllowList::default();
-    list.allow(&PersonsAct::by_the_person(), &file, Grants::default()).expect("it can work without");
+    list.allow(PersonsAct::by_the_person(), &file, Grants::default()).expect("it can work without");
     assert!(matches!(list.standing(&file), Standing::Allowed(_)));
     for place in [&here, own, folder.path()] {
         assert!(!place.join(MARK).exists(), "it ran in {}", place.display());
