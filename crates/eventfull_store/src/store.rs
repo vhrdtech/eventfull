@@ -2028,11 +2028,12 @@ impl StoreWriter {
     /// [Self::end_as] with `notes` on what the run read: a copy of a run read what that one did.
     pub(crate) fn end_noting(&mut self, how: crate::write::Ending<'_>, notes: &[StoreNote]) -> Result<RunClosed, StoreError> {
         self.writer.store_notes(notes)?;
-        let done = self.writer.end_as(how)?;
+        let (done, failed) = self.writer.end_whole(how)?;
+        // closed, also where a track failed to seal
         self.closed = true;
         self.inner.closed(&self.claims, &done);
         self.inner.saved_closed(done.id)?;
-        Ok(done)
+        failed.map_or(Ok(done), Err)
     }
 }
 

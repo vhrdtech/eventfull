@@ -1,9 +1,10 @@
-//! Items at the last tick, `i64::MAX`, after which there is none (FEED-7).
+//! Items and samples at the last tick, `i64::MAX`, after which there is none (FEED-7).
 
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Catalogue, CloseAs, MemoryBound, Store, StoreOptions, StoreWriter};
-use eventfull_time::Tick;
+use eventfull_store::{Catalogue, CloseAs, CodecError, MemoryBound, SeriesChain, Store, StoreError, StoreOptions, StoreWriter};
+use eventfull_time::{Ratio64, Tick};
+use ww_tape::{Element, ElementDesc, Magnitude, SampleShape, SeriesError};
 
 use crate::common::{self, HOST};
 use crate::live::options;
@@ -83,6 +84,34 @@ fn the_newer_run_owns_the_last_tick() {
             store.put(run, &[track_def_id(&def)], None, eventfull_store::Aborted::Allow).expect("put");
         }
         assert_eq!(read(&store, track_def_id(&def)), [(3, 4), (LAST, LAST)], "one item at the last tick, not two");
+        store.close().expect("closes");
+    }
+}
+
+/// Samples of which one has no tick are refused whole, and the run closes with what it took.
+#[test]
+fn samples_past_the_last_tick_are_refused_when_pushed() {
+    let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
+    let dir = tempfile::tempdir().expect("scratch");
+    for store in stores(&dir) {
+        for (seed, chain) in [(1, SeriesChain::Shared), (2, SeriesChain::Own)] {
+            let mut w = store.begin_run(&common::run_record(seed), options(1, 0)).expect("begin");
+            w.add_clock(&common::clock(HOST, "host")).expect("clock");
+            let def = crate::series::series_track(10, 1, "adc.v", shape, Ratio64::ONE, Magnitude::ONE);
+            let mut samples = w.add_series_track(&def, Tick(LAST - 1), None, chain).expect("a series");
+            let e = samples.push_samples(&[1i32, 2, 3]).expect_err("the third has no tick");
+            assert!(matches!(e, StoreError::Codec(CodecError::Series(SeriesError::TickOverflow { .. }))), "{e:?}");
+            samples.push_samples(&[4i32]).expect("nothing of that push was taken");
+            samples.push_samples(&[5i32]).expect("at the last tick");
+            samples.push_samples(&[6i32]).expect_err("past it");
+            drop(samples);
+            let run = w.id();
+            w.close(CloseAs::Closed).expect("the run closes");
+            let r = store.read_run(run).expect("reads");
+            let id = track_def_id(&def);
+            let held: u64 = r.chain_of(id).chunks(id).expect("chunks").iter().map(|c| c.count).sum();
+            assert_eq!(held, 2, "the samples taken");
+        }
         store.close().expect("closes");
     }
 }

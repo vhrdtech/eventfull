@@ -1318,7 +1318,17 @@ impl Shared {
     /// Seal everything, write the facts of `how` and close every chain with its reason. [Ending::Closed] is refused
     /// while a handle is out, and nothing changes; else a handle still out is left with what it sealed and refuses
     /// every later call.
+    ///
+    /// A track that fails to seal or to close keeps no other, nor the run, from closing: the first failure is told
+    /// once the run is closed.
     pub(crate) fn end(&self, how: Ending<'_>) -> Result<RunClosed, StoreError> {
+        let (done, failed) = self.end_whole(how)?;
+        failed.map_or(Ok(done), Err)
+    }
+
+    /// [Self::end], with the first failure of a track beside what the closed run is. An error alone says that the run
+    /// is not closed: refused with nothing changed, or its end not written.
+    fn end_whole(&self, how: Ending<'_>) -> Result<(RunClosed, Option<StoreError>), StoreError> {
         let close = how.close();
         let _ending = self.ending.held("no panic holds a run's end");
         self.check_open()?;
@@ -1341,24 +1351,28 @@ impl Shared {
         }
         // a handle out from here on refuses its next call
         self.closed.store(true, Ordering::Release);
-        let backfill = match self.backfill.held("no panic holds the backfill slot").take() {
-            Some(b) => Some(Box::new(b.end(how)?)),
-            None => None,
-        };
+        let mut failed = FirstError::default();
+        let backfill = self.backfill.held("no panic holds the backfill slot").take();
+        let backfill = backfill.and_then(|b| failed.of(b.end_whole(how))).map(|(done, late)| {
+            failed.of(late.map_or(Ok(()), Err));
+            Box::new(done)
+        });
         let mut own = Vec::new();
         for slot in slots.values() {
             let taken = lock_slot(slot).take();
             match taken {
                 Some(Parked::Events(mut t)) => {
-                    t.seal_all(self)?;
+                    failed.of(t.seal_all(self));
                     own.push(Parked::Events(t));
                 }
                 Some(Parked::Series(mut t)) => {
-                    t.seal(self)?;
+                    failed.of(t.seal(self));
                     own.push(Parked::Series(t));
                 }
                 // in the project file only: placed once flushed, nothing of its own to finish
-                Some(Parked::Grid(mut t)) => t.complete()?,
+                Some(Parked::Grid(mut t)) => {
+                    failed.of(t.complete());
+                }
                 Some(Parked::Dead) | None => {}
             }
         }
@@ -1367,32 +1381,45 @@ impl Shared {
             let core = self.core();
             for t in own {
                 let (id, finished, memory) = match t {
-                    Parked::Events(t) => (TrackId(t.id), t.finish_own(&core.describe, close)?, false),
+                    Parked::Events(t) => (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), false),
                     Parked::Series(t) => {
                         let memory = t.is_memory();
-                        (TrackId(t.id), t.finish_own(&core.describe, close)?, memory)
+                        (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), memory)
                     }
                     Parked::Grid(_) | Parked::Dead => continue,
                 };
                 // a memory chain is no stream file: its pieces stay with the project's memory-only tracks
                 if memory {
-                    core.project.project().memory_tracks().closed((self.id, id))?;
-                } else if let Some(finished) = finished {
+                    failed.of(core.project.project().memory_tracks().closed((self.id, id)));
+                } else if let Some(finished) = finished.flatten() {
                     streams.insert(id, finished);
                 }
             }
         }
         let mut core = self.core();
         if let Some(log) = self.log_at() {
-            core.write_log(&log)?;
+            failed.of(core.write_log(&log));
         }
-        core.write_checkpoints(true)?;
+        failed.of(core.write_checkpoints(true));
         let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
-        core.project.end(facts)?;
+        if let Err(e) = core.project.end(facts) {
+            return Err(failed.0.unwrap_or(e));
+        }
         drop(core);
         let tracks = self.live.tracks();
         let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
-        Ok(RunClosed { id: self.id, close, streams, backfill, late_items })
+        Ok((RunClosed { id: self.id, close, streams, backfill, late_items }, failed.0))
+    }
+}
+
+/// The first failure of steps that each go on after another's.
+#[derive(Default)]
+struct FirstError(Option<StoreError>);
+
+impl FirstError {
+    /// What `step` gave; its failure is kept when it is the first.
+    fn of<T>(&mut self, step: Result<T, StoreError>) -> Option<T> {
+        step.map_err(|e| self.0.get_or_insert(e)).ok()
     }
 }
 
@@ -1803,13 +1830,17 @@ impl RunWriter {
     /// [CloseAs::Closed] is refused with [Refused::TrackHeld] while a handle is out, and nothing changes: drop the
     /// handles and call again, or close [CloseAs::Aborted]. Aborted, handles still out keep only what they sealed (a
     /// series with a chain of its own leaves it unclosed) and refuse every later call with [Refused::Closed].
+    ///
+    /// A track that fails to seal keeps no other, nor the run, from closing: the run is closed without what that
+    /// track had not sealed, and its error is given.
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
-        self.end_as(how.into())
+        self.shared.end(how.into())
     }
 
-    /// [Self::close] as `how` says, a recovery's ending too.
-    pub(crate) fn end_as(&mut self, how: Ending<'_>) -> Result<RunClosed, StoreError> {
-        self.shared.end(how)
+    /// [Self::close] as `how` says, a recovery's ending too: what the closed run is, with the first failure of a
+    /// track. An error alone says that the run is not closed.
+    pub(crate) fn end_whole(&mut self, how: Ending<'_>) -> Result<(RunClosed, Option<StoreError>), StoreError> {
+        self.shared.end_whole(how)
     }
 }
 
