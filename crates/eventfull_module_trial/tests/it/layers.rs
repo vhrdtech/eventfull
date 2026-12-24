@@ -521,7 +521,7 @@ fn peak_kib() -> u64 {
 /// A few KiB of empty objects times a large default would be 256 MiB: the field is refused before it takes them.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "P2401#24dec-1251: ww_self fills in defaults without a total budget"]
+#[ignore = "MOD-6: needs a bound on defaults in wire_weaver"]
 fn many_empty_objects_times_a_large_default_end_in_an_error_not_in_memory() {
     const PEAK_KIB_MAX: u64 = 192 << 10;
     let model = GroupModel::read(&padded_group(64 << 10)).expect("the padded group has a good model");
