@@ -4,7 +4,7 @@
 //!
 //! - A frame that was not recorded is written as silence (0, and 128 in 8-bit WAV), and told before as a loss. A file
 //!   does not tell such silence from recorded silence.
-//! - A fact that was not recorded is written as `n/a`.
+//! - A fact that was not recorded is written as `n/a`, an empty one as an empty tag.
 //! - A track of no frames is a WAV file with an empty `data` chunk; FLAC refuses it.
 //! - FLAC takes signed integers of 8 to 24 bits; 32-bit and float tracks go to WAV.
 //! - A scaled channel is written as its stored numbers, and its scale goes into the comment.
@@ -22,7 +22,7 @@ pub use wav::Wav;
 #[cfg(test)]
 use {eventfull_export_testkit as _, eventfull_symphonia as _};
 
-use eventfull_export_module::api::{ChannelOwned, FactOwned, Place, Ratio, RequestOwned, ShapeOwned, Stored, TrackOwned};
+use eventfull_export_module::api::{ChannelOwned, FactOwned, LossKind, LossOwned, Place, Ratio, RequestOwned, ShapeOwned, Stored, TrackOwned};
 use eventfull_export_module::settings::{DecimalSign, OriginSettings, ValueSettings, read};
 use eventfull_export_module::text::{NOT_RECORDED, Wording};
 use eventfull_export_module::{Cell, Result, unfit};
@@ -159,6 +159,12 @@ pub(crate) fn channel_lines(channels: &[ChannelOwned]) -> impl Iterator<Item = S
         }
         line
     })
+}
+
+/// The loss of a tag's value cut at `bytes_max` bytes; the kit's own counts characters.
+pub(crate) fn tag_cut(bytes_max: usize) -> LossOwned {
+    let text = format!("Text of more than {bytes_max} bytes is cut.");
+    LossOwned { place: Place::Export, kind: LossKind::Cut, text }
 }
 
 /// The start of `text` in at most `bytes_max` bytes, and whether something was left out.

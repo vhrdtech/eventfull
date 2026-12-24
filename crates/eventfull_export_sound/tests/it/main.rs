@@ -6,10 +6,10 @@ use std::io::Cursor;
 use std::path::Path;
 
 use eventfull_export_module::Module;
-use eventfull_export_module::api::{DataOwned, Stored, ValuesOwned};
+use eventfull_export_module::api::{DataOwned, Ratio, Scale, ScalarOwned, ShapeOwned, Stored, ValuesOwned};
 use eventfull_export_module::settings::OriginSettings;
 use eventfull_export_sound::{Flac, Wav};
-use eventfull_export_testkit::{Recorded, check, check_module, clip, golden, order, with, written};
+use eventfull_export_testkit::{Recorded, channel, check, check_module, clip, fact, golden, order, samples, with, written};
 use eventfull_symphonia::SoundFile;
 use flac_codec as _;
 
@@ -59,7 +59,7 @@ fn integers(clip: &Recorded) -> Vec<i32> {
 }
 
 fn shape_of(clip: &Recorded) -> Stored {
-    let eventfull_export_module::api::ShapeOwned::Samples { stored, .. } = clip.track.shape else {
+    let ShapeOwned::Samples { stored, .. } = clip.track.shape else {
         panic!("samples")
     };
     stored
@@ -170,4 +170,90 @@ fn flac_refuses_floats_and_32_bits_and_names_wav() {
         let refused = check(&module, &order(&module, "flac", "Tone"), clip(stored)).expect_err("not in FLAC");
         assert!(format!("{refused:?}").contains("WAV"), "{stored:?}: {refused:?}");
     }
+}
+
+/// Why `format` does not take `source`.
+fn refusal(format: &str, source: Recorded) -> String {
+    let module = module();
+    format!("{:?}", check(&module, &order(&module, format, "Tone"), source).expect_err("refused"))
+}
+
+#[test]
+fn other_types_rates_and_channel_counts_are_refused() {
+    for stored in [Stored::I8, Stored::U16, Stored::U32, Stored::I64, Stored::U64] {
+        let why = refusal("wav", clip(stored));
+        assert!(why.contains("WAV has no"), "{stored:?}: {why}");
+    }
+    let mut source = clip(Stored::I16);
+    let ShapeOwned::Samples { rate, .. } = &mut source.track.shape else {
+        panic!("samples")
+    };
+    *rate = Ratio { num: 30_000, den: 1001 };
+    let why = refusal("wav", source);
+    assert!(why.contains("whole rate"), "{why}");
+    let nine = samples(vec![channel("A", "V"); 9], Stored::I16, 48_000, vec![(0, ValuesOwned::I16(vec![0; 9]))]);
+    let why = refusal("flac", nine);
+    assert!(why.contains("at most 8 channels"), "{why}");
+}
+
+#[test]
+fn a_wide_or_many_channel_file_is_extensible() {
+    let tag = |source: Recorded| {
+        let file = export("wav", source);
+        chunk(&file, b"fmt ").get(..2).map(<[u8]>::to_vec)
+    };
+    let three = samples(vec![channel("A", "V"); 3], Stored::I16, 48_000, vec![(0, ValuesOwned::I16(vec![0; 3]))]);
+    assert_eq!(tag(clip(Stored::I16)), Some(vec![1, 0]));
+    assert_eq!(tag(clip(Stored::I24)), Some(vec![0xFE, 0xFF]));
+    assert_eq!(tag(three), Some(vec![0xFE, 0xFF]));
+}
+
+#[test]
+fn the_scale_is_in_the_comment() {
+    for format in ["wav", "flac"] {
+        let mut source = clip(Stored::I16);
+        let ShapeOwned::Samples { channels, .. } = &mut source.track.shape else {
+            panic!("samples")
+        };
+        for channel in channels {
+            channel.scale = Some(Scale { factor_num: 1, factor_den: 32_768, offset_num: 0, offset_den: 1 });
+        }
+        let file = export(format, source);
+        let want = b"value = sample * 1/32768 + 0/1";
+        assert!(file.windows(want.len()).any(|w| w == want), "{format}");
+    }
+}
+
+#[test]
+fn an_empty_fact_is_an_empty_tag() {
+    for (format, want) in [("wav", &b"IART\x01\0\0\0\0\0"[..]), ("flac", &b"ARTIST="[..])] {
+        let mut source = clip(Stored::I16);
+        source.track.facts = vec![fact("Artist", ScalarOwned::Text(String::new()), "")];
+        let file = export(format, source);
+        assert!(file.windows(want.len()).any(|w| w == want), "{format}");
+    }
+}
+
+#[test]
+fn the_time_reference_counts_a_first_frame_that_is_no_whole_nanosecond() {
+    let mut source = clip(Stored::I16);
+    let ShapeOwned::Samples { first, .. } = &mut source.track.shape else {
+        panic!("samples")
+    };
+    // 1/48000 s is 20833.3 ns
+    *first = 1;
+    let file = export("wav", source);
+    let at = 256 + 32 + 32 + 10 + 8;
+    let reference = chunk(&file, b"bext").get(at..at + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
+    // 09:46:40 after midnight, and one frame
+    assert_eq!(reference, Some(35_200 * 48_000 + 1));
+}
+
+#[test]
+fn bext_is_ascii_and_the_list_keeps_the_title() {
+    let module = module();
+    let file = written(&module, &order(&module, "wav", "Tön 1"), clip(Stored::I16));
+    assert_eq!(chunk(&file, b"bext").get(..6), Some(&b"T?n 1\0"[..]));
+    let title = "Tön 1".as_bytes();
+    assert!(chunk(&file, b"LIST").windows(title.len()).any(|w| w == title));
 }

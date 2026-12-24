@@ -57,7 +57,8 @@ impl Format for Wav {
             told.push(losses::missing_as_silence(Place::Track(0), sound.missing));
         }
         if info(&sound).1 {
-            told.push(losses::text_cut(Place::Export, TAG_BYTES_MAX as u32));
+            // a text of the list ends in a NUL
+            told.push(crate::tag_cut(TAG_BYTES_MAX - 1));
         }
         Ok(VerdictOwned {
             losses: told,
@@ -156,7 +157,9 @@ fn chunk(out: &mut Vec<u8>, id: &[u8; 4], content: &[u8]) -> Result<()> {
 
 /// The content of the `LIST` `INFO` chunk, and whether a text was cut.
 fn info(sound: &Sound) -> (Vec<u8>, bool) {
-    let mut named: Vec<(&[u8; 4], String)> = vec![(b"INAM", crate::title(sound).to_owned()), (b"ISFT", sound.program.clone())];
+    let own = [(b"INAM", crate::title(sound)), (b"ISFT", sound.program.as_str())];
+    let own = own.into_iter().filter(|(_, value)| !value.is_empty());
+    let mut named: Vec<(&[u8; 4], String)> = own.map(|(id, value)| (id, value.to_owned())).collect();
     if let Some(date) = crate::date(sound) {
         named.push((b"ICRD", date.text));
     }
@@ -169,7 +172,9 @@ fn info(sound: &Sound) -> (Vec<u8>, bool) {
         }
     }
     comment.extend(crate::channel_lines(&sound.channels));
-    named.push((b"ICMT", comment.join("\n")));
+    if !comment.is_empty() {
+        named.push((b"ICMT", comment.join("\n")));
+    }
     let mut out = b"INFO".to_vec();
     let mut any_cut = false;
     for (id, value) in named {
@@ -177,14 +182,13 @@ fn info(sound: &Sound) -> (Vec<u8>, bool) {
         let value = value.replace('\0', " ");
         let (value, was_cut) = crate::cut(&value, TAG_BYTES_MAX - 1);
         any_cut |= was_cut;
-        if !value.is_empty() {
-            let mut content = value.as_bytes().to_vec();
-            content.push(0);
-            out.extend(id);
-            out.extend((content.len() as u32).to_le_bytes());
-            out.extend(&content);
-            out.resize(out.len() + content.len() % 2, 0);
-        }
+        // an empty fact is its NUL alone
+        let mut content = value.as_bytes().to_vec();
+        content.push(0);
+        out.extend(id);
+        out.extend((content.len() as u32).to_le_bytes());
+        out.extend(&content);
+        out.resize(out.len() + content.len() % 2, 0);
     }
     (out, any_cut)
 }
@@ -193,7 +197,8 @@ fn info(sound: &Sound) -> (Vec<u8>, bool) {
 fn bext(sound: &Sound, date: &Date, rate: u32) -> Vec<u8> {
     const DAY_NS: i64 = 86_400_000_000_000;
     let since_midnight = date.ns.rem_euclid(DAY_NS);
-    let samples = i128::from(since_midnight) * i128::from(rate) / 1_000_000_000;
+    // to the nearest: `date.ns` is cut to whole nanoseconds, which must not lose a sample
+    let samples = (i128::from(since_midnight) * i128::from(rate) + 500_000_000) / 1_000_000_000;
     let mut out = Vec::with_capacity(BEXT_LEN as usize);
     field(&mut out, crate::title(sound), 256);
     field(&mut out, &sound.program, 32);
@@ -206,10 +211,11 @@ fn bext(sound: &Sound, date: &Date, rate: u32) -> Vec<u8> {
     out
 }
 
-/// Adds `text` in a field of `len` bytes, filled with NULs.
+/// Adds `text` in a field of `len` bytes, filled with NULs. The fields of `bext` are ASCII: another character is a `?`
+/// here and stays itself in `LIST INFO`.
 fn field(out: &mut Vec<u8>, text: &str, len: usize) {
     let end = out.len() + len;
-    out.extend(crate::cut(text, len).0.as_bytes());
+    out.extend(text.chars().take(len).map(|c| if c.is_ascii() { c as u8 } else { b'?' }));
     out.resize(end, 0);
 }
 
