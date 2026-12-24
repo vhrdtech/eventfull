@@ -1529,7 +1529,7 @@ mod tests {
 
     /// Checks the texts of `error` and all its causes: a person may read each.
     fn assert_plain(error: &(dyn StdError + 'static)) {
-        let texts: Vec<String> = std::iter::successors(Some(error), |e| e.source()).map(ToString::to_string).collect();
+        let texts: Vec<String> = std::iter::successors(Some(error), |e| (**e).source()).map(ToString::to_string).collect();
         assert!(texts.iter().any(|t| t.contains("yesx")), "the words themselves stay: {texts:?}");
         for text in texts {
             assert!(!text.contains(['\u{202e}', '\n']), "{text:?}");
