@@ -10,7 +10,7 @@ pub enum OpenPart {
     ReadFiles,
     /// Writing the person's files.
     WriteFiles,
-    /// Which files of the person exist, with their sizes and times, not their contents.
+    /// Whether a file of the person exists, with its size and times, not its contents.
     FileDetails,
     /// Changing the permissions, times and extended attributes of the person's files.
     FileModes,
@@ -24,11 +24,17 @@ pub enum OpenPart {
     LocalSockets,
     /// Signals to the person's other programs, which can end them.
     Signals,
-    /// Devices: every one of the kinds a module can ask for, not only those the person allowed.
+    /// How much of the PC's time the person's other programs get.
+    Scheduling,
+    /// Memory and message queues that other programs of the person share by a number.
+    SharedMemory,
+    /// The secrets the kernel keeps for the person, such as those of network drives.
+    Keys,
+    /// Devices: those given to it, or every one where the system can't tell them apart.
     Devices,
     /// Memory without a limit.
     Memory,
-    /// Programs it starts that outlive it. They stay confined, each with a memory limit of its own.
+    /// Programs it starts that outlive it. On Unix they stay confined, each with a memory limit of its own.
     Detached,
 }
 
@@ -44,44 +50,50 @@ pub(super) struct Closes {
     pub(super) devices: bool,
     pub(super) memory: bool,
     pub(super) detached: bool,
+    /// What only a filter of system calls closes: changes to files by their paths, protocols besides TCP and UDP, shared
+    /// memory and the kernel's keys.
+    pub(super) by_calls: bool,
 }
 
 impl Closes {
     /// What this system closes, by asking it.
     #[cfg(target_os = "linux")]
     pub(super) fn here() -> Self {
-        Self::by_landlock(super::rules::abi())
+        Self::on_linux(super::rules::abi())
     }
 
-    /// What this system closes. Nothing was run on a Mac: its limits are set, but memory is not said to be closed.
-    #[cfg(all(unix, not(target_os = "linux")))]
+    /// What this system closes: nothing for sure. Nothing was run on a Mac: its limits are set, but memory is not said to
+    /// be closed. Windows puts a module into its job a moment after the start, and a program the module starts before
+    /// that is outside: it has no memory limit and can outlive the module.
+    #[cfg(not(target_os = "linux"))]
     pub(super) fn here() -> Self {
         Self::default()
     }
 
-    /// What this system closes: the host's job object limits memory and ends every program the module starts.
-    #[cfg(not(unix))]
-    pub(super) fn here() -> Self {
-        Self { memory: true, detached: true, ..Self::default() }
+    /// What Linux closes with this version of Landlock, and with the filter of system calls where this build has it. A
+    /// kernel that refuses the filter starts no module, so the build alone decides.
+    #[cfg(target_os = "linux")]
+    pub(super) fn on_linux(abi: landlock::ABI) -> Self {
+        Self::with(abi, cfg!(any(target_arch = "x86_64", target_arch = "aarch64")))
     }
 
-    /// What Linux closes with this version of Landlock.
     #[cfg(target_os = "linux")]
-    pub(super) fn by_landlock(abi: landlock::ABI) -> Self {
+    fn with(abi: landlock::ABI, filter: bool) -> Self {
         use landlock::ABI;
         Self {
             read_files: abi >= ABI::V1,
             // before version 3 any file could be cut to nothing
             write_files: abi >= ABI::V3,
-            tcp: abi >= ABI::V4,
-            udp: abi >= ABI::V10,
+            tcp: filter || abi >= ABI::V4,
+            udp: filter || abi >= ABI::V10,
             // version 6 closes the sockets without a file, version 9 those named by one
-            local_sockets: abi >= ABI::V9,
-            signals: abi >= ABI::V6,
+            local_sockets: filter || abi >= ABI::V9,
+            // without the filter another process can be given limits that end it
+            signals: filter && abi >= ABI::V6,
             devices: abi >= ABI::V1,
             memory: true,
-            // a child in a session of its own is not in the group the host ends
-            detached: false,
+            detached: filter,
+            by_calls: filter,
         }
     }
 }
@@ -93,15 +105,18 @@ pub(super) fn parts(closes: &Closes, confinement: &Confinement) -> Vec<OpenPart>
     [
         (OpenPart::ReadFiles, !closes.read_files),
         (OpenPart::WriteFiles, !closes.write_files),
-        // no system here closes these two
         (OpenPart::FileDetails, true),
-        (OpenPart::FileModes, true),
+        // an open file can still be changed, so this needs the rules on files too
+        (OpenPart::FileModes, !(closes.by_calls && closes.read_files)),
         (OpenPart::Tcp, network || !closes.tcp),
         (OpenPart::Udp, network || !closes.udp),
-        (OpenPart::OtherNetwork, true),
+        (OpenPart::OtherNetwork, !closes.by_calls),
         (OpenPart::LocalSockets, !closes.local_sockets),
         (OpenPart::Signals, !closes.signals),
-        (OpenPart::Devices, confinement.devices || !closes.devices),
+        (OpenPart::Scheduling, true),
+        (OpenPart::SharedMemory, !closes.by_calls),
+        (OpenPart::Keys, !closes.by_calls),
+        (OpenPart::Devices, !confinement.devices.is_empty() || !closes.devices),
         (OpenPart::Memory, confinement.memory.is_none() || !closes.memory),
         (OpenPart::Detached, !closes.detached),
     ]
@@ -122,14 +137,14 @@ mod tests {
             read: Vec::new(),
             write: Vec::new(),
             network: false,
-            devices: false,
+            devices: Vec::new(),
         }
     }
 
     #[test]
     fn a_system_that_closes_nothing_has_every_part_open() {
         let open = parts(&Closes::default(), &nothing_asked());
-        assert_eq!(open.len(), 12);
+        assert_eq!(open.len(), 15);
         assert!(open.is_sorted());
     }
 
@@ -145,8 +160,14 @@ mod tests {
             devices: true,
             memory: true,
             detached: true,
+            by_calls: true,
         };
-        let asked = Confinement { memory: None, network: true, devices: true, ..nothing_asked() };
+        let asked = Confinement {
+            memory: None,
+            network: true,
+            devices: vec!["/dev/ttyACM0".into()],
+            ..nothing_asked()
+        };
         let added = [OpenPart::Tcp, OpenPart::Udp, OpenPart::Devices, OpenPart::Memory];
         let without = parts(&closes, &nothing_asked());
         let with = parts(&closes, &asked);
@@ -164,14 +185,28 @@ mod tests {
             (OpenPart::ReadFiles, ABI::Unsupported, ABI::V1),
             (OpenPart::WriteFiles, ABI::V2, ABI::V3),
             (OpenPart::Tcp, ABI::V3, ABI::V4),
-            (OpenPart::Signals, ABI::V5, ABI::V6),
             (OpenPart::LocalSockets, ABI::V8, ABI::V9),
             (OpenPart::Udp, ABI::V9, ABI::V10),
         ];
         for (part, last_open, first_closed) in versions {
-            let open = |abi| parts(&Closes::by_landlock(abi), &nothing_asked()).contains(&part);
+            let open = |abi| parts(&Closes::with(abi, false), &nothing_asked()).contains(&part);
             assert!(open(last_open), "{part:?}");
             assert!(!open(first_closed), "{part:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn with_the_filter_only_details_and_scheduling_stay_open() {
+        use landlock::ABI;
+        let open = |abi| parts(&Closes::with(abi, true), &nothing_asked());
+        assert_eq!(open(ABI::V6), [OpenPart::FileDetails, OpenPart::Scheduling]);
+        assert!(open(ABI::V5).contains(&OpenPart::Signals));
+        // the filter alone keeps no file from being opened, and an open one can be changed
+        assert!(open(ABI::Unsupported).contains(&OpenPart::FileModes));
+        let without = parts(&Closes::with(ABI::V10, false), &nothing_asked());
+        for part in [OpenPart::OtherNetwork, OpenPart::Signals, OpenPart::Keys, OpenPart::Detached] {
+            assert!(without.contains(&part), "{part:?}");
         }
     }
 }

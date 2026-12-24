@@ -4,6 +4,10 @@
 //! by `exec`: no `unsafe` and no window in which the module runs free. On Windows the job object limits it a moment
 //! after its start.
 
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod calls;
+#[cfg(unix)]
+mod inherited;
 #[cfg(unix)]
 mod limits;
 mod open;
@@ -26,7 +30,8 @@ pub use open::OpenPart;
 /// confined the same way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confinement {
-    /// The most memory it may have, and each program it starts for itself. `None`: as much as the system gives.
+    /// The most memory it may have. `None`: as much as the system gives. Unix counts what the program can write to, so
+    /// memory it made read-only or shared may come on top, up to 1 GiB. So may files in a folder that is kept in memory.
     pub memory: Option<Bytes<u64>>,
     /// Files and folders it may read and run, besides the system's libraries. Each must exist.
     pub read: Vec<PathBuf>,
@@ -34,8 +39,8 @@ pub struct Confinement {
     pub write: Vec<PathBuf>,
     /// Whether it may use the network.
     pub network: bool,
-    /// Whether it may open devices: USB, serial ports, cameras and sound, each kind as a whole.
-    pub devices: bool,
+    /// The devices it may open, by their paths: those the person allowed. Each must exist.
+    pub devices: Vec<PathBuf>,
 }
 
 impl Confinement {
@@ -49,7 +54,8 @@ impl Confinement {
             read: module.program.parent().map(PathBuf::from).into_iter().collect(),
             write: vec![work],
             network: needs.network,
-            devices: !needs.devices.is_empty(),
+            // no contract gives devices yet: the first one that does finds their paths
+            devices: Vec::new(),
         }
     }
 }
@@ -68,6 +74,9 @@ pub struct Relay {
 /// Call it before the first thread: on Linux the rules hold for the calling thread and what it starts from then on. The
 /// process also ends with the thread that started it.
 ///
+/// On Linux the program starts threads but no other program, reaches no socket of this PC's other programs, not even
+/// the desktop's, and can't watch folders for changes. A worker that needs one of these can't be confined this way.
+///
 /// # Errors
 ///
 /// A limit this system has and could not set: the caller must not go on, as some limits may be set and others not.
@@ -85,7 +94,7 @@ pub fn confine_self(confinement: &Confinement) -> Result<Confined, ConfineError>
 }
 
 /// The relay: reads what [start](crate::start) put after [Relay::command], confines this process and becomes the
-/// module, with an empty environment.
+/// module, with an empty environment and nothing open but its input, output and standard error.
 ///
 /// Comes back only with an error. The app calls it first of all, before it opens a file or starts a thread.
 ///
@@ -148,6 +157,11 @@ pub enum ConfineError {
     /// A file or folder the program may reach can't be opened, so no rule can name it.
     #[cfg(target_os = "linux")]
     Path(landlock::PathFdError),
+    /// The filter that refuses system calls could not be set.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    Calls(seccompiler::Error),
+    /// What the app has open could not be kept from the module, or the system does not tell.
+    Inherited(io::Error),
     /// The module's program could not be started.
     Exec {
         /// The program.
@@ -169,6 +183,9 @@ impl fmt::Display for ConfineError {
             Self::Landlock(_) => f.write_str("the rules on files and network can't be set"),
             #[cfg(target_os = "linux")]
             Self::Path(_) => f.write_str("a folder the module may use can't be opened"),
+            #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            Self::Calls(_) => f.write_str("the filter of system calls can't be set"),
+            Self::Inherited(_) => f.write_str("what the app has open can't be kept from the module"),
             Self::Exec { program, .. } => write!(f, "{} can't be started", program.display()),
         }
     }
@@ -178,11 +195,13 @@ impl std::error::Error for ConfineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Unsupported | Self::Args { .. } | Self::MissingArg { .. } | Self::ParentEnded => None,
-            Self::Limit { cause, .. } | Self::Exec { cause, .. } => Some(cause),
+            Self::Limit { cause, .. } | Self::Inherited(cause) | Self::Exec { cause, .. } => Some(cause),
             #[cfg(target_os = "linux")]
             Self::Landlock(cause) => Some(cause),
             #[cfg(target_os = "linux")]
             Self::Path(cause) => Some(cause),
+            #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            Self::Calls(cause) => Some(cause),
         }
     }
 }

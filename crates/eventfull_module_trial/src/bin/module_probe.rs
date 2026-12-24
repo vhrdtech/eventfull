@@ -1,0 +1,137 @@
+//! A program of the tests in place of a module: it tries one thing on its own system and says whether that worked.
+//!
+//! It gets no argument and no environment, as a module, so what to try is one line on its standard input:
+//! `ORDER ARGUMENT`. It answers `yes`, or `no` with the number of the system's error.
+
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let mut order = String::new();
+    let tried = io::stdin().read_line(&mut order).and_then(|_| {
+        let (name, argument) = order.trim_end().split_once(' ').unwrap_or((order.trim_end(), ""));
+        linux::attempt(name, argument)
+    });
+    let answer = match tried {
+        Ok(()) => "yes".to_owned(),
+        Err(error) => error.raw_os_error().map_or_else(|| format!("failed: {error}"), |number| format!("no {number}")),
+    };
+    match writeln!(io::stdout(), "{answer}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod linux {
+    use std::io;
+
+    /// The filter of system calls is Linux's, and so is all there is to try.
+    pub fn attempt(_: &str, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::fs::{File, Permissions};
+    use std::io;
+    use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+    use std::time::SystemTime;
+
+    use rustix::fs::{AtFlags, CWD, MemfdFlags, Timespec, Timestamps, memfd_create, utimensat};
+    use rustix::net::{
+        AddressFamily, Protocol, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, ipproto, sendto, socket_with, socketpair,
+    };
+    use rustix::process::{setpgid, setsid};
+
+    /// Tries `name` with `argument`.
+    pub fn attempt(name: &str, argument: &str) -> io::Result<()> {
+        match name {
+            // connects to a local socket and says nothing there
+            "local" => {
+                let socket = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+                Ok(connect(&socket, &SocketAddrUnix::new(argument)?)?)
+            }
+            // one of a pair of datagram sockets sends to a third, a local one
+            "pair" => {
+                let (one, _other) = socketpair(AddressFamily::UNIX, SocketType::DGRAM, SocketFlags::CLOEXEC, None)?;
+                sendto(&one, b"hello", SendFlags::empty(), &SocketAddrUnix::new(argument)?)?;
+                Ok(())
+            }
+            "multipath" => {
+                let socket = socket(AddressFamily::INET, SocketType::STREAM, Some(ipproto::MPTCP))?;
+                Ok(connect(&socket, &here(argument)?)?)
+            }
+            "udp" => UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?.send_to(b"hello", here(argument)?).map(drop),
+            "netlink" => socket(AddressFamily::NETLINK, SocketType::RAW, None).map(drop),
+            "lookup" => (argument, 80).to_socket_addrs()?.next().map(drop).ok_or(io::ErrorKind::NotFound.into()),
+            "open" => File::open(argument).map(drop),
+            "alone" => alone(),
+            "mode" => std::fs::set_permissions(argument, Permissions::from_mode(0o600)),
+            "times" => {
+                let start = Timespec { tv_sec: 0, tv_nsec: 0 };
+                let times = Timestamps { last_access: start, last_modification: start };
+                Ok(utimensat(CWD, argument, &times, AtFlags::empty())?)
+            }
+            // what a program does with files of its own: copies one, with its permissions, and sets its time
+            "copy" => {
+                let copy = format!("{argument}.copy");
+                std::fs::copy(argument, &copy)?;
+                File::options().write(true).open(&copy)?.set_modified(SystemTime::UNIX_EPOCH)
+            }
+            "session" => Ok(setsid().map(drop)?),
+            "group" => Ok(setpgid(None, None)?),
+            "threads" => threads(),
+            "program" => program(),
+            "memory-file" => Ok(memfd_create("probe", MemfdFlags::CLOEXEC).map(drop)?),
+            _ => Err(io::Error::other(format!("an unknown order {name}"))),
+        }
+    }
+
+    fn socket(family: AddressFamily, kind: SocketType, protocol: Option<Protocol>) -> io::Result<std::os::fd::OwnedFd> {
+        Ok(socket_with(family, kind, SocketFlags::CLOEXEC, protocol)?)
+    }
+
+    /// Finds out whether something is open besides the input, output and standard error. A confined program can't read
+    /// the list, but a new file gets the lowest free number: one that is left out is taken.
+    fn alone() -> io::Result<()> {
+        let numbers = 3..256;
+        let mut opened = Vec::new();
+        for number in numbers {
+            let file = File::open("/dev/null")?;
+            if file.as_raw_fd() != number {
+                return Err(io::Error::other(format!("{number} is open")));
+            }
+            opened.push(file);
+        }
+        Ok(())
+    }
+
+    /// A port of this PC, written as a number.
+    fn here(port: &str) -> io::Result<SocketAddr> {
+        let port = port.parse().map_err(io::Error::other)?;
+        Ok((Ipv4Addr::LOCALHOST, port).into())
+    }
+
+    /// More than one thread at once, each waiting for the others.
+    fn threads() -> io::Result<()> {
+        const THREADS: usize = 4;
+        let all = std::sync::Barrier::new(THREADS);
+        std::thread::scope(|scope| {
+            for _ in 1..THREADS {
+                std::thread::Builder::new().spawn_scoped(scope, || all.wait())?;
+            }
+            all.wait();
+            Ok(())
+        })
+    }
+
+    /// Starts this program again, which ends as it reads no order.
+    fn program() -> io::Result<()> {
+        Command::new(std::env::current_exe()?).stdin(Stdio::null()).stdout(Stdio::null()).status().map(drop)
+    }
+}
