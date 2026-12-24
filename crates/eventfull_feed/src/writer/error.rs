@@ -21,7 +21,7 @@ pub enum WriteError {
     Stopped,
     /// It is more than the other side takes, or empty.
     Refused(Bad),
-    /// The items do not go into blocks: an item alone is too large for one.
+    /// The items do not go into blocks.
     Cut(CutError),
     /// The definition does not encode.
     Encode(shrink_wrap::Error),
@@ -76,14 +76,18 @@ pub enum Misuse {
     /// No stretch of samples was started.
     NoStretch,
     /// The item starts before the one before it, before a time up to which the track is complete, or after its own end.
-    /// Or a relation that never decreases does.
+    /// Or a relation that never decreases does, in an output. Or samples start on another grid within a period after the
+    /// last one.
     Order,
     /// The gap does not start at the next item.
     Gap,
     /// The track begins at another number than its next item, and items were written.
     Begun,
-    /// Item numbers or ticks go past the last one.
+    /// Item numbers or ticks go past the last one, or the samples begin before their grid does.
     Overflow,
+    /// The item alone is too large for a block that the other side takes. Only an output is refused for that: an input
+    /// has a gap there.
+    TooLarge,
 }
 
 impl fmt::Display for WriteError {
@@ -118,7 +122,8 @@ impl fmt::Display for Misuse {
             Self::NoStretch => "no stretch of samples was started",
             Self::Order => "its times or relations go back",
             Self::Gap => "the gap does not start at the next item",
-            Self::Overflow => "past the last item number or tick",
+            Self::Overflow => "past the last item number or tick, or before the grid",
+            Self::TooLarge => "the item is too large for a block",
         })
     }
 }

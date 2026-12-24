@@ -11,12 +11,17 @@ use crate::carrier::{Broken, Carrier};
 use crate::error::Fault;
 use crate::receiver::Receiver;
 
+/// How many frames or news one poll takes at most before other tasks get their turn. Fewer would wake the task more often than
+/// it works, more would hold a thread for longer than a picture on the screen lasts.
+pub(crate) const NEWS_MAX: usize = 64;
+
 /// The items of some tracks, in the order they are given: over a feed, or from a store in the same program.
 pub trait ReadItems {
     /// Why it cannot go on.
     type Error;
 
-    /// The next news; None once every track has ended. Pending wakes the task when there is more.
+    /// The next news; None once every track has ended. Pending wakes the task when there is more, at once where others are
+    /// only to get their turn.
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<News>, Self::Error>>;
 }
 
@@ -101,7 +106,7 @@ impl<C: Carrier> ReadItems for FeedReader<C> {
         if let Some(news) = self.receiver.restarted() {
             return Poll::Ready(Ok(Some(news)));
         }
-        loop {
+        for _ in 0..NEWS_MAX {
             if self.receiver.is_finished() {
                 return Poll::Ready(Ok(None));
             }
@@ -110,5 +115,7 @@ impl<C: Carrier> ReadItems for FeedReader<C> {
                 return Poll::Ready(Ok(Some(news)));
             }
         }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }

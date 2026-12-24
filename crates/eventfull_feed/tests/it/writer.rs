@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use eventfull_feed::{
-    Begin, Broken, Carrier, CutError, EventBatch, EventRef, FeedReader, FeedWriter, LinkOptions, MemoryEnd, MemoryLink, Misuse, News, Pump,
+    Begin, Broken, Carrier, EventBatch, EventRef, FeedReader, FeedWriter, LinkOptions, MemoryEnd, MemoryLink, Misuse, News, Pump,
     PumpError, ReadError, ReadItems as _, Receiver, SampleBatch, TrackForm, TrackShape, WriteError, WriteItems as _, halves,
 };
 use eventfull_feed_api::{Bad, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Next, Part, RunId, TRACKS_MAX};
@@ -308,7 +308,7 @@ impl Pair {
     }
 }
 
-fn instant(tick: i64, payload: &[u8]) -> EventRef<'_> {
+pub(crate) fn instant(tick: i64, payload: &[u8]) -> EventRef<'_> {
     EventRef {
         start: Tick(tick),
         end: Tick(tick),
@@ -319,7 +319,7 @@ fn instant(tick: i64, payload: &[u8]) -> EventRef<'_> {
 }
 
 /// `len` bytes that do not pack, others for each `i`.
-fn unpackable(len: u32, i: u32) -> Vec<u8> {
+pub(crate) fn unpackable(len: u32, i: u32) -> Vec<u8> {
     (0..len).map(|n| (i * len + n).wrapping_mul(0x9e37_79b9).to_le_bytes()[3]).collect()
 }
 
@@ -425,15 +425,15 @@ fn blocks_are_cut_anew_for_a_side_that_takes_less() {
 }
 
 /// How a write did not fit its track.
-fn misuse(done: Result<(), WriteError>) -> Misuse {
+pub(crate) fn misuse(done: Result<(), WriteError>) -> Misuse {
     match done {
         Err(WriteError::Track { why, .. }) => why,
         other => panic!("not refused for its track: {other:?}"),
     }
 }
 
-/// A track of events with a value that never decreases and one that may, on the clock of the made run.
-fn related() -> DescribeOwned {
+/// Track 3, of events with a value that never decreases and one that may, on the clock of the made run.
+pub(crate) fn related() -> DescribeOwned {
     let DescribeOwned::Track(def) = made().definitions.swap_remove(1) else {
         panic!("the events track is defined second");
     };
@@ -493,11 +493,10 @@ fn misuse_samples(w: &mut FeedWriter<MemoryEnd>, iq: TrackNum) {
     assert_eq!(misuse(w.push_samples(iq, &[1_u8, 2])), Misuse::Kind, "numbers of another type");
     assert_eq!(misuse(w.push_samples(iq, &[1_i16, 2, 3])), Misuse::Uneven, "half a sample");
     w.push_samples(iq, &[1_i16, 2, 3, 4]).expect("two samples");
-    w.start_samples(iq, SeriesGrid::start(2, 8, Magnitude::ONE))
-        .expect("its place is checked with its values");
-    assert_eq!(misuse(w.push_samples(iq, &[5_i16, 6])), Misuse::Order, "at the tick of the last sample");
-    w.start_samples(iq, SeriesGrid::start(2, i64::MAX, Magnitude::ONE))
-        .expect("its place is checked with its values");
+    let start = |w: &mut FeedWriter<MemoryEnd>, item, tick| w.start_samples(iq, SeriesGrid::start(item, tick, Magnitude::ONE));
+    assert_eq!(misuse(start(w, 2, 8)), Misuse::Order, "at the tick of the last sample");
+    assert_eq!(misuse(start(w, 3, 90)), Misuse::Overflow, "the grid begins after the next sample");
+    start(w, 2, i64::MAX).expect("long after the last sample");
     assert_eq!(misuse(w.push_samples(iq, &[5_i16, 6, 7, 8])), Misuse::Overflow, "the second is past the last tick");
 }
 
@@ -549,7 +548,7 @@ fn an_item_too_large_for_any_block_is_refused_and_the_rest_arrives() {
     let mut pair = Pair::new(Limits { block: Fixed::new(4000), ..Limits::DEFAULT });
     pair.push(0, &[1; 100]).expect("an event");
     let large = pair.push(1, &[2; 5000]).expect_err("larger than a block");
-    assert!(matches!(large, WriteError::Cut(CutError::TooLarge { item, .. }) if item.get() == 1), "{large:?}");
+    assert!(matches!(large, WriteError::Track { item, why: Misuse::TooLarge, .. } if item.get() == 1), "{large:?}");
     pair.push(1, &[3; 100]).expect("one that fits");
     pair.read();
     assert_eq!(pair.got.payloads(), [&[1; 100], &[3; 100]], "the feed goes on");
@@ -557,8 +556,7 @@ fn an_item_too_large_for_any_block_is_refused_and_the_rest_arrives() {
     let tight = Limits { unpacked: Fixed::new(3), ..Limits::DEFAULT };
     let mut pair = Pair::new(tight);
     pair.writer.start_samples(track(IQ), SeriesGrid::start(0, 0, Magnitude::ONE)).expect("a stretch");
-    let large = pair.writer.push_samples(track(IQ), &[1_i16, 2]).expect_err("a sample of 4 bytes");
-    assert!(matches!(large, WriteError::Cut(CutError::TooLarge { .. })), "{large:?}");
+    assert_eq!(misuse(pair.writer.push_samples(track(IQ), &[1_i16, 2])), Misuse::TooLarge, "a sample of 4 bytes");
 }
 
 #[test]
@@ -887,4 +885,65 @@ fn a_reader_and_a_writer_share_one_carrier() {
         (vec![&[2][..]], vec![&[1][..]]),
         "each got what the other wrote"
     );
+}
+
+#[test]
+fn a_reader_lets_others_run_within_a_long_block() {
+    let options = LinkOptions {
+        frames_max: 1000,
+        delay_max: Duration::ZERO,
+        cut_permille: 0,
+        break_permille: 0,
+    };
+    let (near, far) = MemoryLink::new(1, options).connect();
+    let limits = Limits { frame: Fixed::new(1024), ..Limits::DEFAULT };
+    let mut writer = FeedWriter::new(near, &limits);
+    for definition in made().definitions {
+        writer.define(&definition).expect("a definition");
+    }
+    // more than 200 frames, one item
+    let payload = unpackable(200 << 10, 0);
+    writer.push(track(EVENTS), instant(0, &payload)).expect("an event");
+    let mut quiet = Context::from_waker(Waker::noop());
+    assert!(!matches!(writer.poll_room(&mut quiet), Poll::Ready(Err(_))), "the link holds");
+
+    let mut reader = FeedReader::new(far, Receiver::new(limits));
+    reader.begin_output(RUN);
+    let (woken, waker) = Woken::new();
+    let mut cx = Context::from_waker(&waker);
+    let (mut got, mut turns) = (Got::default(), 0);
+    while got.events.is_empty() {
+        woken.take();
+        match reader.poll_next(&mut cx) {
+            Poll::Ready(news) => got.add(news.expect("the link holds").expect("the track goes on")),
+            Poll::Pending => {
+                assert!(woken.take(), "frames are left, so the task has to run again");
+                turns += 1;
+            }
+        }
+    }
+    assert!(turns >= 2, "200 frames in one poll hold the thread: {turns} turns");
+    assert_eq!(got.payloads(), [payload.as_slice()], "the item came");
+}
+
+#[test]
+fn a_pump_lets_others_run_within_many_news() {
+    let mut pair = Pair::new(Limits::DEFAULT);
+    let news = (0..200).map(|n| News::Late(Late { track: track(EVENTS), items: n })).collect();
+    let mut script = Script { news, closed: true };
+    let mut pump = Pump::default();
+    let (woken, waker) = Woken::new();
+    let mut cx = Context::from_waker(&waker);
+    let mut turns = 0;
+    loop {
+        woken.take();
+        match pump.poll(&mut cx, &mut script, &mut pair.writer) {
+            Poll::Ready(done) => break done.expect("the feed goes on"),
+            Poll::Pending => {
+                assert!(woken.take(), "news are left, so the task has to run again");
+                turns += 1;
+            }
+        }
+    }
+    assert!(turns >= 2, "200 news in one poll hold the thread: {turns} turns");
 }
