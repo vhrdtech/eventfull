@@ -265,7 +265,6 @@ eventfull_export_can = { layer = "view", wasm = true }
 eventfull_export_json = { layer = "view", wasm = true }
 eventfull_export_mf4 = { layer = "view" }
 eventfull_export_npy = { layer = "view", wasm = true }
-eventfull_export_parquet = { layer = "view", wasm = true }
 eventfull_export_picture = { layer = "ui", wasm = true }
 eventfull_export_sound = { layer = "view", wasm = true }
 eventfull_view = { layer = "view" }

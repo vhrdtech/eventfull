@@ -231,7 +231,6 @@ checked against the code on 3 Dec 2026.
 - 📋 **CORE-228 export-parquet**
   - A table as typed Parquet columns with units and dates, Snappy, without arrow.
   - Waits for a release of the crate `parquet` without chrono, which is unmaintained (RUSTSEC-2026-0543).
-  - Where: `crates/eventfull_export_parquet`.
 - ✅ **CORE-229 export-npy**
   - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts.
   - Where: `crates/eventfull_export_npy`.

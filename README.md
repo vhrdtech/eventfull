@@ -56,7 +56,6 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_export_json`](crates/eventfull_export_json) | view | JSON for the exports of eventfull: a table as one object with its facts and columns, written in pieces |
 | [`eventfull_export_mf4`](crates/eventfull_export_mf4) | view | ASAM MDF 4 for the exports of eventfull: tables, samples and CAN frames in one measurement file, typed, with units and times |
 | [`eventfull_export_npy`](crates/eventfull_export_npy) | view | NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in |
-| [`eventfull_export_parquet`](crates/eventfull_export_parquet) | view | Parquet for the exports of eventfull: a table as typed columns with units and dates, compressed, in row groups |
 | [`eventfull_export_sound`](crates/eventfull_export_sound) | view | WAV and FLAC for the exports of eventfull: samples as they were recorded, with date and tags |
 | [`eventfull_export_text`](crates/eventfull_export_text) | view | CSV and tab-separated text for the exports of eventfull: a table as lines of cells, its facts above them |
 | [`eventfull_export_vcd`](crates/eventfull_export_vcd) | view | A value change dump for the exports of eventfull: the levels of digital signals for waveform viewers |
