@@ -696,7 +696,7 @@ impl Carrier for ModuleCarrier {
     }
 
     /// The next frame from the host. [FrameOwned::Finish] comes once the host's program has its count or is gone, and at
-    /// the latest after [FINISH_HOLD_MAX].
+    /// the latest after a second.
     fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
         self.link.keep(|w| &mut w.receive, cx);
         let is_held = lock(&self.link.state).finish;

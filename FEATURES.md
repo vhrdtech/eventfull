@@ -5264,6 +5264,7 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
 - ✅ **FEED-3 feed-receiver**
   - `Receiver` checks frames, puts blocks together within the limits, checks blocks against their definitions, and keeps the next item per track.
   - A frame out of place, a block that lies about its items, times or size, and an unknown track are refused by name.
+  - A bundle is taken only under the hash of its bytes. After a resume a track and its clock must be defined as before; maps may grow.
   - Texts of an output that could read as something else are refused in a definition and cleaned in the reason of an end.
   - Another run of an input starts from its beginning; an output goes on in the same run only. `News::Restart` says that a track's run is over.
   - A map between the same two clocks replaces the one before; of the limit of definitions it takes the last one's bytes.
@@ -5275,6 +5276,8 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `RunCursor` reads tracks of a run by item number, sealed chunks and open items whose numbers are final, and goes on as the run grows.
   - It looks when the store says that something changed, never by a timer, and keeps no item in the store.
   - Among tracks of one clock, or of clocks with a map, the earliest next start comes first; clocks without a map take turns.
+  - A track with items waits for at most as many named gaps or ends as there are tracks, however far behind the others are.
+  - A track whose file is gone is refused with the path of the file.
   - `Pressure::RealTime` goes on at the newest item once it is further behind than `behind_max`, and names what it left out.
   - `Store::readers` lists each cursor with its policy, how far it is behind, and what it skipped or lost.
   - `late_items` gives how many items of a track went to the backfill run.
@@ -5291,11 +5294,10 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - A run that was aborted or cut ends its tracks as failed, with the reason.
   - `go_on` is the one reading of an attach's answer: a position in another run is dropped, a track not attached is refused.
   - It takes the cursor's policy; what that skips goes as a gap of cause `FellBehind`.
+  - A run that came through a feed goes under the numbers of its first run, holes as gaps with their causes, so a copy of a copy keeps them.
   - A state track, and a track the store wrote for itself, are refused by name.
   - Where: `eventfull_feed_store/src/{source,steps,define}.rs`.
   - Tested: `eventfull_feed_store/tests/it/{source,feed}.rs`.
-  - Open: a run that came through a feed goes under the numbers of its list, holes as gaps with their causes, so a copy of a copy keeps the first
-    numbering. Until then a copy makes a list against the run it was made from.
   - Open: relation breaks, which only recordings of other programs have, are not told: an author sees the values fall, `StoreSink` refuses by name (P2555#24dec-2343).
   - Open: state tracks through a feed (P2555#24dec-2343b).
 - ✅ **FEED-6 store-sink**
@@ -5303,10 +5305,13 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - The store numbers what it holds, so numbers after a gap differ from the feed's. `stored_item` says which stored item a feed's number is,
     `FeedNumbers` reads the same from the run later, with what was left out and why.
   - That list is a hidden track beside the fed one, written with its first shift, so a run that a crash ended has it.
-  - Each track states its origin: what the app gives, and the inputs of the feed.
+  - Each track states its origin: the rows the app gives, the inputs row among them; one that lacks late items adds a row with their count.
+  - Numbers that nobody can know, as the memory limit dropped their list, read as `Forgotten`. A track is refused past 65,536 told causes.
+  - Refused by name: the same track from two source runs, another run of a track after `Restart`, and a second, different map between equal
+    clocks. So two live runs that share both clocks stop when one of them refines its map.
   - `late_items` gives how many items of a track the run lacks because they came too late.
-  - Where: `eventfull_feed_store/src/{sink,numbers}.rs`, `RunWriter::add_feed_numbers_track`.
-  - Tested: `eventfull_feed_store/tests/it/{sink,feed}.rs`, `eventfull_store/tests/it/feed_numbers.rs`.
+  - Where: `eventfull_feed_store/src/{sink,numbers,numbering}.rs`, `RunWriter::add_feed_numbers_track`.
+  - Tested: `eventfull_feed_store/tests/it/{sink,feed,copies,whole_way}.rs`, `eventfull_store/tests/it/feed_numbers.rs`.
 - ✅ **FEED-7 feed-author**
   - `ReadItems` and `WriteItems` are what an author reads and writes items with; `FeedReader` reads a carrier, `Pump` joins the two.
   - A track begins at a number: a writer that keeps numbers goes on under it, for one that counts itself `Pump` moves the numbers of gaps.
@@ -5314,6 +5319,7 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `FeedWriter` writes over a carrier and keeps what is on the way until the other side took it; it says when there is room again.
     `FeedWriter::inputs` is a host's side: any label, as many tracks as were asked for.
   - `halves` shares one carrier between a reader and a writer.
+  - `WriteItems::restart` says that a track's run is over: a writer that holds one run of a track refuses there.
   - `StoreReader` reads a store in the same program, without blocks: one kernel gives the same over it and over a feed.
   - `ByTime` gives items of several tracks in order of time by their marks, equal ticks by track number. At its limit of bytes it gives the
     oldest and counts it as out of order.

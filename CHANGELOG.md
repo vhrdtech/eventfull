@@ -47,7 +47,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreReader` reads tracks of a store in the same program as a feed gives them, without blocks (FEED-7).
 - `eventfull_feed::go_on` reads where a source goes on from the answer of an attach (FEED-5).
 - `WriteItems::begin_track` says the number a track begins at; `start_samples` takes the source's time grid (FEED-7).
-- `News::Restart` says that a track's run is over (FEED-3).
+- `News::Restart` and `WriteItems::restart` say that a track's run is over (FEED-3, FEED-7).
+- `StoreSink` refuses another run of a track it holds (FEED-6).
+- `StoreSink` refuses a second, different map between equal clocks (FEED-6).
+- A copy of a copy through a feed keeps the item numbers of the first run (FEED-5).
 - `GapCause::TooLarge` names an item that the other side cannot take (FEED-1).
 - An attach whose limits are too small for a block is refused (FEED-1).
 - `StoreSink::close` is told how the feed ended (FEED-6).
@@ -71,7 +74,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
-- Breaking: `Change` has the new variant `Covered`, sent when a run's writer moves on the time it covers (FEED-5).
+- Breaking: new variant `Change::Covered`: a run covers more time, or has a new clock, bundle or map (FEED-5).
+- Breaking: pushes to a track after its `StoreWriter` was dropped are refused as closed (FEED-4).
 - Over a wide group the hover card tells the items within 24 points of the pointer, lit (TL-55).
 - Breaking: `Spotlight` has the new field `torch`, `GroupCard` the new fields `whole` and `far` (TL-55).
 - Layouts are `w5.34`: the core types they hold are at `w4.17` (MRK-14).

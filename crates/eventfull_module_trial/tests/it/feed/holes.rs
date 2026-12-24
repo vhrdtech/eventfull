@@ -140,9 +140,14 @@ async fn with_a_hole(first: u64) {
 
     // the output counts from 0, whatever item the input begins at
     let numbers = FeedNumbers::read(&into, copy, run.id).expect("the numbers of the copy");
-    let mut came = came_back(&into, copy, run.id, &numbers, first);
+    let came = came_back(&into, copy, run.id, &numbers, first);
+    one_hole(came, &numbers, first);
+}
+
+/// The items `came` are all of those from `first` on but one hole, which `numbers` names.
+fn one_hole(mut came: Vec<u64>, numbers: &FeedNumbers, first: u64) {
     let last = first + KEPT_UP + BURST - 1;
-    let after = came.split_off(came.len().min(kept_up.frames));
+    let after = came.split_off(came.len().min(usize::try_from(KEPT_UP).expect("small")));
     assert_eq!(came, (first..first + KEPT_UP).collect::<Vec<_>>(), "all of it while the reader kept up");
     let goes_on = *after.first().expect("the newest item at least");
     assert_eq!(after, (goes_on..=last).collect::<Vec<_>>(), "then the newest, and no hole after it");

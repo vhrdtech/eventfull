@@ -20,7 +20,7 @@
 //! The fields of a frame: 0 track, 1 item or time, 2 `at`, 3 `len`, 4 how many bytes stay, 5 which byte is flipped.
 //!
 //! [blocks]: one byte of flags (bit 0 the rest is the block itself, bits 1 and 2 the track, bit 3 its columns have ends and flags
-//! whatever the track says), then edits of 12 bytes: what, the column, a place (2), a value (8). See [Chunk::edit]. The checksums
+//! whatever the track says), then edits of 12 bytes: what, the column, a place (2), a value (8). See `Chunk::edit`. The checksums
 //! are made after the edits, so they are right.
 //!
 //! Numbers are little endian. A step or an edit cut short is the end.
@@ -67,6 +67,7 @@ pub const BLOCK_ITEMS: u64 = 32;
 /// The ticks between two honest events.
 const STEP: i64 = 10;
 /// The ticks between two honest samples.
+// spirit-level: allow(C0033) in ticks, which a track keeps as a bare ratio
 const PERIOD: u64 = 8;
 
 /// Limits that a short input reaches.

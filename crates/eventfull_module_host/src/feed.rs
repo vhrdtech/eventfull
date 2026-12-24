@@ -672,7 +672,7 @@ impl Carrier for HostCarrier {
     }
 
     /// The next frame from the module. [FrameOwned::Finish] comes once the module has its count or is gone, and at the
-    /// latest after [FINISH_HOLD_MAX].
+    /// latest after a second.
     fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
         self.tasks.keep(|both| &mut both.receive, cx);
         self.drive();

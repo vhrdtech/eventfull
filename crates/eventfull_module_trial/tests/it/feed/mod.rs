@@ -233,12 +233,7 @@ async fn refuses_unknown(module: &Module, old: &AttachOwned) {
 }
 
 /// Gives the rest of a feed whose module is gone to a new one: it refuses to go on, takes the run anew, and all comes back.
-async fn again_from_the_start(
-    (from, into): (&Arc<Store>, &Store),
-    recording: &mut Recording,
-    mut feed: Feed<HostCarrier>,
-    seed: u64,
-) {
+async fn again_from_the_start((from, into): (&Arc<Store>, &Store), recording: &mut Recording, mut feed: Feed<HostCarrier>, seed: u64) {
     let module = Module::start().await;
     let old = feed.again();
     let (partly, back) = (feed.copy(), feed.back());

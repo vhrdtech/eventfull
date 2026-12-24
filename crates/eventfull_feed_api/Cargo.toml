@@ -16,7 +16,15 @@ wire = "w0.0"
 
 [features]
 # The owned types (FrameOwned and the others), for whoever sends and receives
-std = ["dep:eventfull_module_api", "eventfull_time/std", "exact_units/std", "shrink_wrap/std", "ww_api/std", "ww_tape/std", "ww_version/std"]
+std = [
+    "dep:eventfull_module_api",
+    "eventfull_time/std",
+    "exact_units/std",
+    "shrink_wrap/std",
+    "ww_api/std",
+    "ww_tape/std",
+    "ww_version/std",
+]
 # `Feed`, the contract as an async trait
 local = ["std", "dep:wire_weaver"]
 

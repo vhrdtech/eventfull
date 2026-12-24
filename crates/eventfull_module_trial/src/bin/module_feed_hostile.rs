@@ -221,7 +221,7 @@ fn flood(path: [u32; 2], data: &[u8]) {
 
 /// Writes link messages, whole and at once: the kit writes its own from another thread.
 fn write(messages: &[u8]) -> io::Result<()> {
-    let mut output = io::stdout().lock();
+    let mut output = io::stdout();
     output.write_all(messages)?;
     output.flush()
 }

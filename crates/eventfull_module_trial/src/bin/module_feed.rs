@@ -395,6 +395,7 @@ impl FeedModule for GiveBack {
         }
         // it stays here until its task gave it back, so an attach that is given up meanwhile loses nothing
         let old = match held.as_mut() {
+            // spirit-level: allow(T0001) one feed at a time: another attach waits until the one before has stopped
             Some(running) => running.stop().await,
             None => None,
         };
@@ -414,6 +415,7 @@ impl FeedModule for GiveBack {
     async fn detach(&self) {
         let mut held = self.running.lock().await;
         if let Some(running) = held.as_mut() {
+            // spirit-level: allow(T0001) one feed at a time: an attach waits until the one before has stopped
             drop(running.stop().await);
         }
         *held = None;
