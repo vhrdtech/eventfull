@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use eventfull_core::{EventsDef, RunId, TrackId};
 use eventfull_store::{
-    Behind, Change, CloseAs, CursorHeld, CursorItems, EventsOptions, EventsWriter, MEMORY_BYTES_MIN, MemoryBound, OpenItems, Pressure,
-    Refused, RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions, StoreWriter, TrackLag,
-    default_codec,
+    Behind, Change, CloseAs, CursorHeld, CursorItems, EventsChain, EventsOptions, EventsWriter, MEMORY_BYTES_MIN, MemoryBound, OpenItems,
+    Pressure, Refused, RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions, StoreWriter,
+    TrackLag, default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
 use exact_units::Ratio64;
@@ -875,6 +875,30 @@ fn a_writer_whose_thread_panics_ends_the_run_as_cut() {
     }
     assert_eq!(given, [(10..15, OPEN), (15..15, END)]);
     assert_eq!(cursor.end(), Some(RunEnd::Cut));
+}
+
+#[test]
+fn items_whose_file_is_gone_are_named_as_missing_once_the_writer_went() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
+    let mut run = Run::begin(Arc::new(store), &[], 0);
+    let def = common::track(1, 1, "own", "a", EventsDef::INSTANTS);
+    let options = EventsOptions { window: Some(0), chain: EventsChain::Own };
+    let writer = run.writer.add_events_track_with(&def, options).expect("a track");
+    run.tracks.push(Track { id: id(&def), writer: Some(writer), next: 0 });
+    run.tracks[0].step_chunk();
+    run.tracks[0].step(3);
+    std::fs::remove_file(common::stream_path(root.path(), run.writer.id(), id(&def))).expect("lose the stream file");
+    let mut cursor = run.cursor(Pressure::Everything);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), NOTHING, "the writer may still say more");
+    let (tracks, store, writer) = (std::mem::take(&mut run.tracks), run.store, run.writer);
+    drop(writer);
+    let mut given = Vec::new();
+    while let Some(items) = next(&mut cursor, OpenItems::Leave) {
+        given.push((items.items, kind(&items.what)));
+    }
+    assert_eq!(given, [(0..10, "missing"), (10..13, OPEN), (13..13, END)]);
+    drop((tracks, store));
 }
 
 /// The cursor saw the end of the run in the process that wrote it; the files still have none.

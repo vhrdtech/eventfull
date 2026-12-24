@@ -790,8 +790,14 @@ impl RunCursor {
         }
         if let Some(items) = place.open.items().filter(|i| next < i.end) {
             if next < items.start {
-                // the chunks before the open items are not listed yet: a later look sees them
-                return Ok(Next::of(Ahead::Nothing));
+                // a chunk is placed in its file before its items leave the open ones, and the files are read after
+                // these are taken: what no chunk holds now is lost, but while the run is written a look may still find
+                // it
+                return Ok(Next::of(if self.written == Written::Still {
+                    Ahead::Nothing
+                } else {
+                    Ahead::Gap(next..items.start, CursorHeld::Missing)
+                }));
             }
             let end = if skips.is_some() { items.end.min(place.left) } else { items.end };
             let ahead = if skips.is_some() {
