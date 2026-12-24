@@ -34,6 +34,8 @@ enum Counts {
     FromArrival,
     /// Those that the module's program took. No more than wanted are sent.
     Taken,
+    /// The blocks that arrived whole.
+    Blocks,
 }
 
 /// A carrier that counts its frames and stands still after so many.
@@ -106,7 +108,7 @@ impl<C: Carrier> Carrier for Halting<C> {
     }
 
     fn send(&mut self, mut frame: FrameOwned) -> Result<(), Broken> {
-        self.frames += u64::from(self.counts != Counts::FromArrival);
+        self.frames += u64::from(matches!(self.counts, Counts::All | Counts::Taken));
         if self.damages
             && let FrameOwned::Block(part) = &mut frame
             && let Some(last) = part.bytes.last_mut()
@@ -122,13 +124,27 @@ impl<C: Carrier> Carrier for Halting<C> {
         if self.counts == Counts::FromArrival {
             self.counts = Counts::All;
         }
-        self.frames += u64::from(self.counts == Counts::All);
+        let counted = match self.counts {
+            Counts::All => true,
+            Counts::Blocks => frame.as_ref().is_ok_and(ends_block),
+            Counts::FromArrival | Counts::Taken => false,
+        };
+        self.frames += u64::from(counted);
         Poll::Ready(frame)
     }
 
     fn taken(&self) -> u64 {
         self.carrier.as_ref().map_or(0, Carrier::taken)
     }
+}
+
+/// Whether `frame` is the last part of a block.
+fn ends_block(frame: &FrameOwned) -> bool {
+    let FrameOwned::Block(part) = frame else {
+        return false;
+    };
+    let bytes = u32::try_from(part.bytes.len()).expect("a frame is small");
+    part.at.get() + bytes == part.len.get()
 }
 
 /// How many items came back.
@@ -312,6 +328,12 @@ impl<C: Carrier> Feed<C> {
         let closed = self.close();
         assert_eq!(closed.close, CloseReason::Closed, "each track of the copy ended");
         assert!(closed.backfill.is_none(), "no item came to the copy too late");
+    }
+
+    /// Lets the carrier stand still as soon as one block came back whole. The feed has not begun yet.
+    pub fn halt_at_block(&mut self) {
+        let carrier = self.reader.carrier_mut();
+        (carrier.counts, carrier.halt_at) = (Counts::Blocks, 1);
     }
 
     /// Lets the carrier go on without an end.
