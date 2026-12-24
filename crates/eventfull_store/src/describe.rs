@@ -216,6 +216,26 @@ pub(crate) enum Scope {
     Memory(u32),
 }
 
+/// How much of a [DescribeState] a chain or a reader took. It only grows, so of two the greater took more.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Seen {
+    /// Additions taken.
+    pub added: usize,
+    /// Changes of maps taken: each replaced the map of its two clocks.
+    pub replaced: u64,
+}
+
+/// Where the map of two clocks is in a [DescribeState], which holds the newest one alone.
+#[derive(Debug, Clone, Copy)]
+struct HeldMap {
+    /// Its index into the definitions
+    def: usize,
+    /// Its index into the additions
+    added: usize,
+    /// The state's count of changed maps when it took another's place; 0 for a pair's first map
+    replaced: u64,
+}
+
 /// One addition to a run's describe records, in the order made: what a chain takes since it last looked.
 #[derive(Debug, Clone, Copy)]
 enum Added {
@@ -251,8 +271,14 @@ pub(crate) struct DescribeState {
     run: RunId,
     /// The run's chains and the ids of their tracks, in the order added
     manifest: BTreeMap<ChainRef, Vec<TrackId>>,
-    /// Every addition, in order
+    /// Every addition, in order; a map that takes another's place is none
     added: Vec<Added>,
+    /// The one map held from a clock to another, by their numbers
+    maps: BTreeMap<(u32, u32), HeldMap>,
+    /// How often a map took another's place
+    replaced: u64,
+    /// Encoded bytes of the maps that took another's place
+    replaced_bytes: u64,
     /// The producer's hints by track, each given once and written with the track's definition
     hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
     /// The revision the next note on a track takes, by track; 0 for a track without one
@@ -292,6 +318,9 @@ impl DescribeState {
             run,
             manifest: BTreeMap::from([(ChainRef::Shared, Vec::new())]),
             added: Vec::new(),
+            maps: BTreeMap::new(),
+            replaced: 0,
+            replaced_bytes: 0,
             hints: BTreeMap::new(),
             note_revisions: BTreeMap::new(),
             origin_revisions: BTreeMap::new(),
@@ -364,7 +393,8 @@ impl DescribeState {
         for ((from, to), map) in &d.maps {
             let held = |n: &u32| d.clocks.get(n).is_some_and(|c| renumbered.contains_key(&c.key()));
             if held(from) && held(to) {
-                held_maps.push(s.add_map(map)?);
+                // the file gives one map per pair, so none takes another's place
+                held_maps.extend(s.add_map(map, u64::MAX)?);
                 maps.push(map.clone());
             }
         }
@@ -405,9 +435,14 @@ impl DescribeState {
         Ok(Resumed { describe: s, tracks: added, clocks, maps, held_maps })
     }
 
-    /// Additions so far: a chain that took up to this many has taken everything.
+    /// Additions so far.
     pub fn len(&self) -> usize {
         self.added.len()
+    }
+
+    /// Additions and changed maps so far: a chain that took up to this has taken everything.
+    pub fn seen(&self) -> Seen {
+        Seen { added: self.added.len(), replaced: self.replaced }
     }
 
     /// The bundles the run's data names, encoded: [Self::new]'s.
@@ -507,8 +542,11 @@ impl DescribeState {
         Ok(self.defs.last().map(Vec::as_slice))
     }
 
-    /// Add a map between two clocks added before; the map as held, on the run's clock numbers.
-    pub fn add_map(&mut self, m: &ClockMap) -> Result<ClockMapOwned, StoreError> {
+    /// Hold map `m` between two clocks added before, in the place of the one from the same clock to the same one; the
+    /// map as held, on the run's clock numbers, or None where it is the one held. A chain gets the newest map alone,
+    /// however seldom it looks. Refused ([Refused::MapsReplacedMax]) once the maps that took another's place would
+    /// have more than `replaced_bytes_max` bytes: each is written to the run's files.
+    pub fn add_map(&mut self, m: &ClockMap, replaced_bytes_max: u64) -> Result<Option<ClockMapOwned>, StoreError> {
         let from = self.clocks.of(m.from())?;
         let to = self.clocks.of(m.to())?;
         let segments = m
@@ -518,13 +556,62 @@ impl DescribeState {
             .collect::<Option<Vec<_>>>()
             .ok_or(StoreError::Refused(Refused::BadMap))?;
         let map = ClockMapOwned { from: ClockNum::new(from), to: ClockNum::new(to), segments };
-        self.push_def(&DescribeOwned::Map(map.clone()))?;
-        Ok(map)
+        let Some(held) = self.maps.get_mut(&(from, to)) else {
+            self.push_def(&DescribeOwned::Map(map.clone()))?;
+            let place = HeldMap {
+                def: self.defs.len() - 1,
+                added: self.added.len() - 1,
+                replaced: 0,
+            };
+            self.maps.insert((from, to), place);
+            return Ok(Some(map));
+        };
+        let bytes = DescribeOwned::Map(map.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let before = self.defs.get_mut(held.def).expect("a held map names a definition made");
+        if *before == bytes {
+            return Ok(None);
+        }
+        check_alone(&bytes)?;
+        let replaced_bytes = self.replaced_bytes.saturating_add(bytes.len() as u64);
+        if replaced_bytes > replaced_bytes_max {
+            return Err(StoreError::Refused(Refused::MapsReplacedMax { max: replaced_bytes_max }));
+        }
+        self.replaced_bytes = replaced_bytes;
+        self.replaced += 1;
+        held.replaced = self.replaced;
+        *before = bytes;
+        Ok(Some(map))
+    }
+
+    /// The definitions of the maps changed since `from` that were added before it: those added since come with the
+    /// additions.
+    fn maps_changed(&self, from: Seen) -> impl Iterator<Item = Vec<u8>> + '_ {
+        // most looks come after no change: the maps are gone through only after one
+        let changed = (self.replaced > from.replaced).then(|| self.maps.values());
+        changed
+            .into_iter()
+            .flatten()
+            .filter(move |m| m.replaced > from.replaced && m.added < from.added)
+            .map(|m| self.defs.get(m.def).expect("a held map names a definition made").clone())
     }
 
     /// Track numbers, ascending.
     pub fn track_numbers(&self) -> impl Iterator<Item = u32> + '_ {
         self.tracks.keys().copied()
+    }
+
+    /// The tracks' definitions, in order of number.
+    pub(crate) fn track_defs(&self) -> Vec<TrackDefOwned> {
+        let decoded = |(_, bytes): &(Scope, Vec<u8>)| match DescribeOwned::from_ww_bytes_owned(bytes) {
+            Ok(DescribeOwned::Track(t)) => Some(t),
+            _ => None,
+        };
+        self.tracks.values().filter_map(decoded).collect()
+    }
+
+    /// Whether eventfull wrote track `id` about another track of the run ([Described::own_tracks]).
+    pub(crate) fn is_own(&self, id: TrackId) -> bool {
+        self.notes.iter().any(|n| own_track(n) == Some(id))
     }
 
     /// Refused when track `def` can't be added: its number taken, its clock not added, its definition refused.
@@ -645,9 +732,10 @@ impl DescribeState {
 
     /// The records of every addition from `from` on, whatever chain holds them, for a reader in the writer's
     /// process ([Described::take]): the run's describe with the notes added, the manifest left out.
-    pub fn records_since(&self, from: usize, out: &mut Vec<Vec<u8>>) -> Result<(), StoreError> {
+    pub fn records_since(&self, from: Seen, out: &mut Vec<Vec<u8>>) -> Result<(), StoreError> {
         let mut notes = Vec::new();
-        for a in self.added.get(from..).unwrap_or_default() {
+        out.extend(self.maps_changed(from));
+        for a in self.added.get(from.added..).unwrap_or_default() {
             match *a {
                 Added::Def(i) => out.push(self.defs.get(i).expect("additions name definitions made").clone()),
                 Added::Item(i) => out.push(self.items.get(i).expect("additions name items made").clone()),
@@ -656,7 +744,7 @@ impl DescribeState {
                 Added::Chain(_) | Added::InShared(_) => {}
             }
         }
-        if from == 0 || !notes.is_empty() {
+        if from.added == 0 || !notes.is_empty() {
             out.extend(self.describe_records(&notes, core::iter::empty())?);
         }
         Ok(())
@@ -665,11 +753,11 @@ impl DescribeState {
     /// What chain `scope` takes of the additions from `from` on: the definitions it holds (bundles, clocks, maps, its
     /// own tracks) and the typed items it puts (the run's items, its describe with the notes added and what the
     /// manifest gained: the shared chain its new chains and tracks, a series chain new chains only).
-    pub fn take(&self, scope: Scope, from: usize) -> Result<Taken, StoreError> {
-        let mut out = Taken::default();
+    pub fn take(&self, scope: Scope, from: Seen) -> Result<Taken, StoreError> {
+        let mut out = Taken { defs: self.maps_changed(from).collect(), items: Vec::new() };
         let mut chains: BTreeMap<ChainRef, Vec<TrackId>> = BTreeMap::new();
         let mut notes = Vec::new();
-        for a in self.added.get(from..).unwrap_or_default() {
+        for a in self.added.get(from.added..).unwrap_or_default() {
             match *a {
                 Added::Def(i) => out.defs.push(self.defs.get(i).expect("additions name definitions made").clone()),
                 Added::Item(i) => out.items.push(self.items.get(i).expect("additions name items made").clone()),
@@ -690,7 +778,7 @@ impl DescribeState {
                 }
             }
         }
-        if from == 0 || !notes.is_empty() || !chains.is_empty() {
+        if from.added == 0 || !notes.is_empty() || !chains.is_empty() {
             out.items.extend(self.describe_records(&notes, chains.into_iter())?);
         }
         Ok(out)
@@ -1095,19 +1183,24 @@ fn put<K: Ord, V: PartialEq>(map: &mut BTreeMap<K, V>, key: K, value: V) -> bool
     true
 }
 
+/// The track about others that `note` names.
+fn own_track(note: &StoreNote) -> Option<TrackId> {
+    match note {
+        StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } | StoreNote::FeedNumbers { map, .. } => Some(*map),
+        StoreNote::FloatSeries { .. }
+        | StoreNote::Backfill { .. }
+        | StoreNote::Straightened { .. }
+        | StoreNote::ReadUpTo { .. }
+        | StoreNote::ByModule
+        | StoreNote::Unknown(_) => None,
+    }
+}
+
 impl Described {
     /// The tracks that eventfull wrote about other tracks of the run, as its notes say
     /// ([Store::own_tracks](crate::Store::own_tracks)).
     pub fn own_tracks(&self) -> impl Iterator<Item = TrackId> + '_ {
-        self.notes.iter().filter_map(|n| match n {
-            StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } | StoreNote::FeedNumbers { map, .. } => Some(*map),
-            StoreNote::FloatSeries { .. }
-            | StoreNote::Backfill { .. }
-            | StoreNote::Straightened { .. }
-            | StoreNote::ReadUpTo { .. }
-            | StoreNote::ByModule
-            | StoreNote::Unknown(_) => None,
-        })
+        self.notes.iter().filter_map(own_track)
     }
 
     /// Whether a module made the run, or the run it is a copy of ([StoreNote::ByModule]).
@@ -1478,7 +1571,8 @@ mod tests {
     use eventfull_time::{Tick, TickSpan};
     use shrink_wrap::prelude::*;
 
-    use super::{DescribeState, Described, HINTS_PATH, LINEAGE_OFF_PATH, TrackOwner, item_record};
+    use super::{DescribeState, Described, HINTS_PATH, LINEAGE_OFF_PATH, Scope, Seen, TrackOwner, item_record};
+    use crate::error::{Refused, StoreError};
 
     const A: RunId = RunId { record: [0xa1; 16], nonce: 1 };
     const B: RunId = RunId { record: [0xb2; 16], nonce: 2 };
@@ -1502,6 +1596,72 @@ mod tests {
             d.take(item).expect("taken");
         }
         d.items
+    }
+
+    /// A state of three clocks of keys 1 to 3, with no map.
+    fn three_clocks() -> DescribeState {
+        let mut s = DescribeState::empty(A, None);
+        for key in 1..=3 {
+            let rate = eventfull_time::Rate::new(ww_tape::Magnitude::pow10(9));
+            let clock = eventfull_time::Clock::with_tick_resolution(
+                eventfull_time::ClockKey(key),
+                eventfull_time::ClockOrigin::Boot,
+                rate,
+                format!("clock {key}"),
+            );
+            s.add_clock(&clock.expect("a clock")).expect("added");
+        }
+        s
+    }
+
+    /// The map from clock `from` to clock `to` whose tick 0 is at `at`.
+    fn map(from: u64, to: u64, at: i64) -> eventfull_time::ClockMap {
+        let segment = eventfull_time::MapSegment::new(Tick(0), None, Tick(at), eventfull_time::Ratio64::ONE, 0).expect("a segment");
+        let clocks = (eventfull_time::ClockKey(from), eventfull_time::ClockKey(to));
+        eventfull_time::ClockMap::new(clocks.0, clocks.1, vec![segment]).expect("a map")
+    }
+
+    /// Where the maps among `defs` put tick 0, by their clocks.
+    fn maps_in(defs: &[Vec<u8>]) -> Vec<(u32, u32, i64)> {
+        let maps = defs.iter().filter_map(|d| match ww_tape::DescribeOwned::from_ww_bytes_owned(d) {
+            Ok(ww_tape::DescribeOwned::Map(m)) => Some((m.from.get(), m.to.get(), m.segments.first().expect("a segment").b0)),
+            _ => None,
+        });
+        maps.collect()
+    }
+
+    /// A module may change a map as often as it likes (FEED-7).
+    #[test]
+    fn a_map_changed_often_is_held_once() {
+        let mut s = three_clocks();
+        s.add_map(&map(1, 2, 0), u64::MAX).expect("added");
+        s.add_map(&map(1, 3, 7), u64::MAX).expect("added");
+        let held = |s: &DescribeState| (s.defs.len(), s.added.len(), s.maps.len());
+        let (before, early) = (held(&s), s.seen());
+        for at in 1..=5000 {
+            assert!(s.add_map(&map(1, 2, at), u64::MAX).expect("added").is_some(), "map {at} is another");
+        }
+        assert_eq!(held(&s), before, "memory holds one map per pair");
+        let late = s.take(Scope::Shared, early).expect("taken");
+        assert_eq!(maps_in(&late.defs), [(1, 2, 5000)], "a chain that looks seldom gets the last, and no other pair's");
+        let first = s.take(Scope::Shared, Seen::default()).expect("taken");
+        assert_eq!(maps_in(&first.defs), [(1, 2, 5000), (1, 3, 7)], "a chain made later gets each pair's last once");
+        assert_eq!(maps_in(&s.take(Scope::Shared, s.seen()).expect("taken").defs), [], "nothing is left to take");
+        let mut records = Vec::new();
+        s.records_since(early, &mut records).expect("read");
+        assert_eq!(maps_in(&records), [(1, 2, 5000)], "a reader of the writer's process too");
+    }
+
+    #[test]
+    fn the_maps_that_take_anothers_place_have_a_limit() {
+        let mut s = three_clocks();
+        s.add_map(&map(1, 2, 0), 0).expect("the first map of a pair takes no place");
+        s.add_map(&map(1, 3, 0), 0).expect("nor does another pair's");
+        assert!(s.add_map(&map(1, 2, 0), 0).expect("an equal map costs nothing").is_none());
+        let refused = s.add_map(&map(1, 2, 1), 0);
+        assert!(matches!(refused, Err(StoreError::Refused(Refused::MapsReplacedMax { max: 0 }))), "{refused:?}");
+        let defs = s.take(Scope::Shared, Seen::default()).expect("taken").defs;
+        assert_eq!(maps_in(&defs), [(1, 2, 0), (1, 3, 0)], "the map before stays");
     }
 
     /// A chain writes a bundle only with an item or a track that names it (CORE-216).

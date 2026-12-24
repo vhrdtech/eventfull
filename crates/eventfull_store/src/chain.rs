@@ -16,7 +16,7 @@ use ww_tape::{
     WriterOptions,
 };
 
-use crate::describe::{DescribeState, Scope};
+use crate::describe::{DescribeState, Scope, Seen};
 use crate::error::StoreError;
 use crate::sink::{Out, RunTapes};
 use crate::write::RunOptions;
@@ -33,8 +33,8 @@ pub(crate) struct Chain {
     defs: Definitions,
     /// Definitions an epoch clock waits with for its link, in the order taken
     waiting: Vec<Vec<u8>>,
-    /// Additions of the describe state this chain has taken ([DescribeState::len])
-    seen: usize,
+    /// How much of the describe state this chain has taken ([DescribeState::seen])
+    seen: Seen,
     /// Sequence number of the piece the run's typed items were put in
     items_in: Option<u64>,
     /// Typed items taken since, to put in that piece
@@ -89,6 +89,14 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
     }
 }
 
+/// The numbers of the two clocks of definition `def`; None for one that is no map.
+fn map_clocks(def: &[u8]) -> Option<(u32, u32)> {
+    match Describe::from_ww_bytes(def) {
+        Ok(Describe::Map(m)) => Some((m.from.get(), m.to.get())),
+        _ => None,
+    }
+}
+
 impl Chain {
     fn with(scope: Scope, pieces: Option<PieceChain<RunTapes>>, options: &RunOptions) -> Self {
         Self {
@@ -96,7 +104,7 @@ impl Chain {
             pieces,
             defs: Definitions::new(),
             waiting: Vec::new(),
-            seen: 0,
+            seen: Seen::default(),
             items_in: None,
             items: Vec::new(),
             state_entries_max: usize::try_from(options.index.state_entries_max.get()).unwrap_or(usize::MAX),
@@ -174,7 +182,7 @@ impl Chain {
         // each addition not taken yet makes at most one typed item; a piece without the run's items gets them all,
         // at most one per addition and the manifest
         let items = if self.items_in == Some(self.seq()) {
-            self.items.len().saturating_add(describe_len.saturating_sub(self.seen))
+            self.items.len().saturating_add(describe_len.saturating_sub(self.seen.added))
         } else {
             describe_len.saturating_add(1)
         };
@@ -207,19 +215,19 @@ impl Chain {
         Ok(())
     }
 
-    /// Whether [Self::sync] has anything to do.
-    pub(crate) fn describe_due(&self, describe_len: usize) -> bool {
-        self.seen != describe_len || !self.items.is_empty() || self.items_in != Some(self.seq())
+    /// Whether [Self::sync] has anything to do for a describe state of `now`.
+    pub(crate) fn describe_due(&self, now: Seen) -> bool {
+        self.seen != now || !self.items.is_empty() || self.items_in != Some(self.seq())
     }
 
     /// Take what the run added to `describe` since the chain last looked: definitions held, typed items put; in a
     /// piece without the run's typed items, all of them.
     pub(crate) fn sync(&mut self, describe: &DescribeState) -> Result<(), StoreError> {
-        if self.seen != describe.len() {
+        if self.seen != describe.seen() {
             let taken = describe.take(self.scope, self.seen)?;
             self.hold(taken.defs)?;
             self.items.extend(taken.items);
-            self.seen = describe.len();
+            self.seen = describe.seen();
         }
         let seq = self.seq();
         let items = if self.items_in == Some(seq) {
@@ -243,6 +251,9 @@ impl Chain {
     /// Hold `defs` in the chain's definitions, in order; an epoch clock (and what names it) waits for its link.
     fn hold(&mut self, defs: Vec<Vec<u8>>) -> Result<(), StoreError> {
         let mut batch = std::mem::take(&mut self.waiting);
+        // a map that waits gives way to a newer one of its two clocks, so what waits stays bounded
+        let newer: BTreeSet<_> = defs.iter().filter_map(|d| map_clocks(d)).collect();
+        batch.retain(|d| map_clocks(d).is_none_or(|clocks| !newer.contains(&clocks)));
         batch.extend(defs);
         let decoded = batch
             .iter()
