@@ -15,12 +15,15 @@ egui = { workspace = true }
 # The view of the rows, sorted and selected by egui_tabular's TableView; its TableModel and cell values
 egui_tabular = { workspace = true }
 eventfull_core = { workspace = true }
+# The table as a source of an export (AX-42)
+eventfull_export_base = { workspace = true }
 eventfull_time = { workspace = true }
 # The table model, the view context the timeline shares, the zoom window
 eventfull_view = { workspace = true }
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["snapshot"] }
+eventfull_export_testkit = { workspace = true }
 eventfull_headless = { workspace = true }
 eventfull_samples = { workspace = true }
 exact_units = { workspace = true }

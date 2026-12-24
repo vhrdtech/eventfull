@@ -17,6 +17,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::under_area` tells the time, tracks, items and values under an area or a shape of the screen (TL-364).
 - `eventfull_export_base`: tables exported in pieces with exact values, progress, stop and no half file; CSV (CORE-222).
 - `eventfull_export_xlsx`: the same tables as Excel workbooks, numbers as numbers, parameters on a second sheet (CORE-222).
+- `SampleFormat` and `export_samples` in `eventfull_export_base`: samples written in the type they were recorded in (CORE-222).
+- `eventfull_export_testkit`: a table with every kind of value and samples of every type, for tests of export formats (CORE-222).
 - XY view: a Screen menu draws the path on black, the theme's ground or a real tube's face (TL-361).
 - XY view: Glass rounds the screen's corners, darkens it towards them and spreads the beam's light (TL-361).
 - XY view: a Selection switch hides the outline of the selected stretch; the selection stays (TL-361).

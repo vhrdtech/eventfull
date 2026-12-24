@@ -29,6 +29,19 @@ pub struct Uses {
     pub provenance: bool,
 }
 
+impl Uses {
+    /// No option, as a format of samples: they are written as recorded.
+    pub const NONE: Self = Self {
+        separator: false,
+        decimal: false,
+        line_end: false,
+        units: false,
+        time: false,
+        decimals: false,
+        provenance: false,
+    };
+}
+
 /// What a format is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormatInfo {

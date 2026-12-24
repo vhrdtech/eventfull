@@ -14,6 +14,7 @@
 //! From the context it selects and scrolls to an event selected elsewhere, and marks the row another view hovers.
 
 mod cells;
+mod export;
 mod rows;
 
 use egui::{Response, Ui};

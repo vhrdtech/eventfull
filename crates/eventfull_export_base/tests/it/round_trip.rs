@@ -3,7 +3,7 @@
 use eventfull_export_base::{Csv, Head, Kind, NOT_RECORDED, Options, Value};
 use proptest::prelude::*;
 
-use crate::sample::{Table, column, text};
+use eventfull_export_testkit::{Table, column, text};
 
 /// The cells of the rows of `written`, without its names.
 fn cells(written: &str) -> Vec<Vec<String>> {

@@ -1,0 +1,26 @@
+[package]
+name = "eventfull_export_npy"
+description = "NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_base = { workspace = true }
+# picks the backend of zip's deflate
+flate2 = { workspace = true }
+# the archive; the arrays are stored, not deflated
+zip = { workspace = true }
+
+[dev-dependencies]
+eventfull_export_testkit = { workspace = true }
+# reads the arrays back, so the round trip is checked by another implementation
+npyz = { workspace = true }
+
+[lints]
+workspace = true

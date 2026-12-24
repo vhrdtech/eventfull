@@ -5,7 +5,7 @@ use core::fmt;
 /// One thing an export does not keep exactly, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Loss {
-    /// The column it is in, from 0; `None`: the whole table.
+    /// The column it is in, from 0, or the channel of samples; `None`: the whole export.
     pub column: Option<usize>,
     /// What is not kept.
     pub kind: LossKind,
@@ -34,6 +34,22 @@ pub enum LossKind {
     TimeRounded,
     /// Dates are written as text, which keeps the nanoseconds.
     DateAsText,
+    /// Times are given in steps of so much, such as `1 µs`.
+    TimeSteps(&'static str),
+    /// Decimals are written as text: their number of decimals differs from row to row.
+    DecimalAsText,
+    /// Not a number and infinity are written as text.
+    NotFiniteAsText,
+    /// Whole numbers beyond 2^53 are written in full, but many programs read them rounded.
+    ReadRounded,
+    /// Frames not recorded are written as silence: how many, where the source knows.
+    MissingAsSilence(Option<u64>),
+    /// The format has no place for this, such as `the unit`.
+    NotHeld(&'static str),
+    /// The format asks for this, which is not recorded; it is written as 0. Such as `the checksum`.
+    AskedAsZero(&'static str),
+    /// Names are changed to what the format allows.
+    NamesChanged,
 }
 
 impl fmt::Display for LossKind {
@@ -49,6 +65,16 @@ impl fmt::Display for LossKind {
             Self::NoDate => write!(f, "The clock has no date. Times are written as seconds from the start."),
             Self::TimeRounded => write!(f, "Times are rounded to the nanosecond."),
             Self::DateAsText => write!(f, "Dates are written as text: a spreadsheet's own dates would lose the nanoseconds."),
+            Self::TimeSteps(step) => write!(f, "Times are given in steps of {step}."),
+            Self::DecimalAsText => write!(f, "Decimal numbers are written as text: the number of decimals differs from row to row."),
+            Self::NotFiniteAsText => write!(f, "Infinity and NaN are written as text."),
+            Self::ReadRounded => write!(f, "Whole numbers beyond 2^53 are written in full, but many programs read them rounded."),
+            Self::MissingAsSilence(None) => write!(f, "Frames that were not recorded are written as silence."),
+            Self::MissingAsSilence(Some(1)) => write!(f, "1 frame that was not recorded is written as silence."),
+            Self::MissingAsSilence(Some(n)) => write!(f, "{n} frames that were not recorded are written as silence."),
+            Self::NotHeld(what) => write!(f, "The format has no place for {what}."),
+            Self::AskedAsZero(what) => write!(f, "The format asks for {what}, which is not recorded. It is written as 0."),
+            Self::NamesChanged => write!(f, "Names are changed where the format does not allow their characters or length."),
         }
     }
 }

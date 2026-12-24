@@ -252,6 +252,11 @@ eventfull_export = { layer = "view" }
 eventfull_query = { layer = "questions", wasm = true }
 eventfull_export_base = { layer = "view", wasm = true }
 eventfull_export_xlsx = { layer = "view", wasm = true }
+eventfull_export_json = { layer = "view", wasm = true }
+eventfull_export_npy = { layer = "view", wasm = true }
+eventfull_export_parquet = { layer = "view", wasm = true }
+eventfull_export_picture = { layer = "ui", wasm = true }
+eventfull_export_sound = { layer = "view", wasm = true }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }
 eventfull_audio_out = { layer = "devices" }
@@ -265,6 +270,7 @@ eventfull_datagen = { layer = "fixtures", deterministic = true }
 eventfull_samples = { layer = "fixtures" }
 eventfull_sample_decoders = { layer = "fixtures" }
 eventfull_headless = { layer = "fixtures" }
+eventfull_export_testkit = { layer = "fixtures" }
 eventfull_testalloc = { layer = "fixtures", unsafe = true }
 eventfull_testfork = { layer = "fixtures", unsafe = true }
 eventfull_store_ops = { layer = "fixtures" }

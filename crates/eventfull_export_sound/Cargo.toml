@@ -1,0 +1,24 @@
+[package]
+name = "eventfull_export_sound"
+description = "WAV and FLAC for the exports of eventfull: samples as they were recorded, with date and tags"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_base = { workspace = true }
+# FLAC encoded in pure Rust, straight into the file
+flac-codec = { workspace = true }
+
+[dev-dependencies]
+eventfull_export_testkit = { workspace = true }
+# reads the files back, so the round trip is checked by another implementation
+eventfull_symphonia = { workspace = true }
+
+[lints]
+workspace = true

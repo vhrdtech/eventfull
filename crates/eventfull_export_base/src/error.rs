@@ -4,7 +4,7 @@ use core::error::Error;
 use core::fmt;
 use std::path::PathBuf;
 
-use crate::{HeadError, OptionsError, RowError};
+use crate::{BlockError, HeadError, OptionsError, RowError, Unfit};
 
 /// Whatever stops a source from reading, of the source's own type.
 pub type SourceError = Box<dyn Error + Send + Sync>;
@@ -20,6 +20,10 @@ pub enum ExportError {
     Head(HeadError),
     /// A row does not fit its table.
     Row(RowError),
+    /// The format does not take such samples.
+    Unfit(Unfit),
+    /// A block of samples is not what its head says.
+    Block(BlockError),
     /// The source failed to read.
     Source(SourceError),
     /// The output refused the bytes.
@@ -45,6 +49,8 @@ impl fmt::Display for ExportError {
             Self::Options(e) => write!(f, "{e}"),
             Self::Head(e) => write!(f, "{e}"),
             Self::Row(e) => write!(f, "{e}"),
+            Self::Unfit(e) => write!(f, "{e}"),
+            Self::Block(e) => write!(f, "{e}"),
             Self::Source(e) => write!(f, "the data was not read: {e}"),
             Self::Write(e) => write!(f, "the export was not written: {e}"),
             Self::File { doing, path, error } => write!(f, "{} was not {doing}: {error}", path.display()),
@@ -61,6 +67,8 @@ impl Error for ExportError {
             Self::Options(e) => Some(e),
             Self::Head(e) => Some(e),
             Self::Row(e) => Some(e),
+            Self::Unfit(e) => Some(e),
+            Self::Block(e) => Some(e),
             Self::Source(e) | Self::Encode(e) => Some(e.as_ref()),
             Self::Write(e) | Self::File { error: e, .. } => Some(e),
             Self::Stopped | Self::NoFileName(_) | Self::TooLarge(_) => None,
@@ -83,6 +91,18 @@ impl From<OptionsError> for ExportError {
 impl From<HeadError> for ExportError {
     fn from(e: HeadError) -> Self {
         Self::Head(e)
+    }
+}
+
+impl From<Unfit> for ExportError {
+    fn from(e: Unfit) -> Self {
+        Self::Unfit(e)
+    }
+}
+
+impl From<BlockError> for ExportError {
+    fn from(e: BlockError) -> Self {
+        Self::Block(e)
     }
 }
 

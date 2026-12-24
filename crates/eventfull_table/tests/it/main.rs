@@ -2,4 +2,5 @@
 //!
 //! After an intended visual change: `just snapshots` and commit the PNG files under `tests/snapshots/`.
 
+mod export;
 mod table;

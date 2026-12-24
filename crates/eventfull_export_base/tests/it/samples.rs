@@ -1,35 +1,23 @@
-//! Samples as a table.
+//! Samples as a table, and carried to a format of samples.
 
-use eventfull_export_base::{Block, Csv, HeadError, Kind, Options, SampleHead, SampleValues, Samples, SamplesTable, SourceError, TimeForm};
+use eventfull_export_base::{Block, Csv, HeadError, Kind, Options, SampleHead, SampleType, SampleValues, SamplesTable, TimeForm};
 use exact_units::Ratio64;
 
-use crate::sample::{column, text};
+use eventfull_export_testkit::{Clip, column, text};
 
-struct Tone {
-    head: SampleHead,
-    blocks: std::vec::IntoIter<Block>,
-}
-
-impl Samples for Tone {
-    fn head(&self) -> &SampleHead {
-        &self.head
-    }
-    fn next(&mut self) -> Result<Option<Block>, SourceError> {
-        Ok(self.blocks.next())
-    }
-}
-
-fn tone(channels: usize, blocks: Vec<Block>) -> Tone {
+fn tone(channels: usize, blocks: Vec<Block>) -> Clip {
     let int = Kind::Int { min: i128::from(i16::MIN), max: i128::from(i16::MAX) };
     let head = SampleHead {
         title: "Tone".to_owned(),
         channels: (0..channels).map(|n| column(["Left", "Right"][n], "", int)).collect(),
+        stored: SampleType::I16,
         rate: Ratio64::int(8000).unwrap(),
         wall_zero: None,
         frames: None,
+        missing: None,
         facts: Vec::new(),
     };
-    Tone { head, blocks: blocks.into_iter() }
+    Clip::new(head, blocks)
 }
 
 #[test]
