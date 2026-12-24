@@ -454,8 +454,10 @@ async fn report(module: &Described, how: &str) -> bool {
     let step = |n: u32| ReportOwned { text: format!("Step {n}"), done: None };
     match how {
         "for-ever" => {
-            for n in 0.. {
+            let mut n = 0_u32;
+            loop {
                 module.report(step(n));
+                n = n.wrapping_add(1);
                 tokio::time::sleep(REPORT_PAUSE).await;
             }
         }
@@ -519,13 +521,14 @@ fn outlive() -> bool {
 #[cfg(target_os = "linux")]
 fn trace(id: i32) -> bool {
     let id = nix::unistd::Pid::from_raw(id);
-    let attached = nix::sys::ptrace::attach(id).is_ok();
-    if attached {
-        // it stops for good otherwise
-        drop(nix::sys::wait::waitpid(id, None));
-        drop(nix::sys::ptrace::detach(id, None));
+    if nix::sys::ptrace::attach(id).is_err() {
+        return false;
     }
-    attached
+    // it stops for good without both
+    nix::sys::wait::waitpid(id, None)
+        .and_then(|_| nix::sys::ptrace::detach(id, None))
+        .expect("the process goes on");
+    true
 }
 
 /// Asks to be debugged by the program that started this one. Whether the system agreed.
@@ -600,7 +603,7 @@ fn fill_many() -> io::Result<()> {
 fn fill_large() -> io::Result<()> {
     let mut file = fs::File::create("large.bin")?;
     for _ in 0..FILL_PIECES {
-        file.write_all(&[0x55; FILL_PIECE])?;
+        file.write_all(&vec![0x55; FILL_PIECE])?;
     }
     Ok(())
 }
@@ -622,7 +625,7 @@ fn fill_deleted() -> io::Result<()> {
         let name = PathBuf::from(format!("deleted-{n}.bin"));
         let mut file = fs::File::create(&name)?;
         fs::remove_file(&name)?;
-        file.write_all(&[0x55; FILL_PIECE])?;
+        file.write_all(&vec![0x55; FILL_PIECE])?;
         held.push(file);
     }
     // kept to the end of the program

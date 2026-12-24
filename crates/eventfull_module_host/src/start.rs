@@ -17,6 +17,7 @@ use wire_weaver_client::ClientConfig;
 use crate::confine::closes_files;
 use crate::end::{Launched, Limits, launch};
 use crate::folder::PrivateFolder;
+use crate::layers::shown as one_line;
 use crate::link::shown;
 use crate::shape_file::{PROGRAM_MAX, open_plain, shape_file_of};
 use crate::{
@@ -173,7 +174,12 @@ where
     let first = Greeting { running: &running, begun, start_max: starter.start_max };
     let (client, said) = match first.wait(SHAPE_CALL, connected(connect(config))).await {
         Ok(Ok(connected)) => connected,
-        Ok(Err(cause)) => return Err(StartError::Connect { cause, ended: Box::new(running.end().await) }),
+        Ok(Err(cause)) => {
+            return Err(StartError::Connect {
+                cause: LinkError::of(cause.as_ref()),
+                ended: Box::new(running.end().await),
+            });
+        }
         Err(ended) => return Err(StartError::Ended(ended)),
     };
     if said != file.shape {
@@ -189,7 +195,10 @@ where
         Ok(Ok(())) => Ok(Started { client, running, open }),
         Ok(Err(cause)) => {
             drop(client);
-            Err(StartError::Connect { cause, ended: Box::new(running.end().await) })
+            Err(StartError::Connect {
+                cause: LinkError::of(cause.as_ref()),
+                ended: Box::new(running.end().await),
+            })
         }
         Err(ended) => Err(StartError::Ended(ended)),
     }
@@ -356,6 +365,37 @@ fn copy_plain(from: &Path, to: &Path, max: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// What a client failed with, as text to show: one line, cut, without the characters that mislead.
+///
+/// The error itself is not kept, for it may hold words of the module as they came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkError {
+    text: String,
+}
+
+/// The most characters of a [LinkError].
+const LINK_ERROR_MAX: usize = 500;
+
+impl LinkError {
+    /// The texts of `error` and of what caused it.
+    fn of(error: &(dyn std::error::Error + 'static)) -> Self {
+        let causes = std::iter::successors(Some(error), |error| error.source()).take(LINK_CAUSES_MAX);
+        let text = causes.map(ToString::to_string).collect::<Vec<_>>().join(": ");
+        Self { text: one_line(&text, LINK_ERROR_MAX) }
+    }
+}
+
+/// The most causes a [LinkError] tells.
+const LINK_CAUSES_MAX: usize = 8;
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for LinkError {}
+
 /// Why a module was not started, or was ended before it could be used.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -384,8 +424,8 @@ pub enum StartError {
     /// The client got no link or no shape, or the module refused what it was granted. `ended` has what the module wrote. So
     /// does a relay that could not confine the module: it writes why and ends, which is told here or as [Self::Ended].
     Connect {
-        /// What the client said. It may hold words of the module as they came: clean them before they are shown.
-        cause: ClientError,
+        /// What the client said.
+        cause: LinkError,
         /// How the module ended.
         ended: Box<Ended>,
     },
@@ -412,7 +452,7 @@ impl std::error::Error for StartError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { cause, .. } => Some(cause),
-            Self::Connect { cause, .. } => Some(cause.as_ref()),
+            Self::Connect { cause, .. } => Some(cause),
             Self::Changed { cause, .. } => cause.as_deref().map(|cause| cause as _),
             // their own text is the message already
             Self::Unfit(_) | Self::Unprotected { .. } | Self::Ended(_) => None,

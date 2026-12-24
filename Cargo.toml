@@ -209,6 +209,8 @@ tokio-util = { version = "0.7", default-features = false }
 # Confining a module (eventfull_module_host): Landlock on Linux, the job object that ends and limits it on Windows
 # tests only: the name of a GPU's driver, asked without `unsafe` here
 drm = "0.15"
+# tests only: reads and traces another program, without `unsafe` here
+nix = { version = "0.32", default-features = false, features = ["process", "ptrace", "signal", "uio"] }
 landlock = { version = "0.4.8", default-features = false }
 # What an app has open marked as closed on exec (MOD-8), over libc only
 close_fds = { version = "0.3.2", default-features = false }

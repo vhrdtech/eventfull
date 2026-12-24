@@ -206,11 +206,11 @@ async fn call(config: ClientConfig) -> Answers {
     // whether each answer is the right one, if there is an answer
     let calls: [Option<bool>; CALLS] = [
         Trialled::ping(&client, &cx, PING).await.ok().map(|value| value == PING),
-        module.granted(&cx, granted).await.ok().map(|()| true),
+        Module::granted(&module, &cx, granted).await.ok().map(|()| true),
         Trialled::fill(&client, &cx, FILL_LEN).await.ok().map(|bytes| bytes == filled),
         Trialled::act(&client, &cx, "nothing".into()).await.ok().map(|worked| !worked),
         reported(&client, &cx).await.map(|report| report.text == REPORT && report.done.is_none()),
-        module.settled(&cx).await.ok().map(|()| true),
+        Module::settled(&module, &cx).await.ok().map(|()| true),
     ];
     Answers {
         linked: true,
@@ -223,7 +223,7 @@ async fn call(config: ClientConfig) -> Answers {
 
 /// Listens to the module's reports, has it make one, and gives that. `None` when the call or the report fails.
 async fn reported(client: &TrialClient, cx: &CallContext) -> Option<ReportOwned> {
-    let mut reports: ItemStream<ReportOwned> = Trialled::module(client).progress(cx).await.ok()?;
+    let mut reports: ItemStream<ReportOwned> = Module::progress(&Trialled::module(client), cx).await.ok()?;
     Trialled::act(client, cx, REPORTS.into()).await.ok()?;
     let report = tokio::time::timeout(REPORT_WAIT_MAX, next_item(&mut reports)).await;
     report.ok()??.ok()

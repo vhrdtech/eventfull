@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use eventfull_module::write_shape_file;
-use eventfull_module_api::{Contract, Module, PermissionKindOwned, PermissionOwned, REPORT_MAX, Shape, ShapeOwned, misleads};
+use eventfull_module_api::{Contract, PermissionKindOwned, PermissionOwned, REPORT_MAX, Shape, ShapeOwned, misleads};
 use eventfull_module_host::{
     AllowList, AllowedModule, EndReason, Ended, Grants, LongCallError, ModuleFile, ModuleFolder, OpenPart, PersonsAct, Place, Relay,
     SAID_MAX, ShownReport, Standing, StartError, Started, Starter, find, start,
@@ -106,7 +106,10 @@ impl Host {
 fn found(folder: &Path) -> Result<ModuleFile, String> {
     let mut found = find(&[ModuleFolder { path: folder.to_owned(), place: Place::Person }]);
     assert_eq!(found.len(), 1, "{found:?}");
-    found.remove(0).module.map_err(|error| error.to_string())
+    found.remove(0).module.map_err(|error| {
+        let causes = std::iter::successors(Some(&error as &dyn std::error::Error), |error| error.source());
+        causes.map(ToString::to_string).collect::<Vec<_>>().join(": ")
+    })
 }
 
 /// The only module of `folder`, found and allowed with `grants`.
@@ -587,13 +590,13 @@ fn a_permission_that_this_app_does_not_know_says_that_the_app_is_older() {
     let bytes = |kind| asking(&[kind]).to_ww_bytes_owned().expect("a shape has a wire form");
     let (mut gpu, network) = (bytes(PermissionKindOwned::Gpu), bytes(PermissionKindOwned::Network));
     // the two differ in the number of the kind alone, in one half of one byte
-    let differ: Vec<_> = (0..gpu.len()).filter(|at| gpu.get(*at) != network.get(*at)).collect();
-    let [at] = differ[..] else {
-        panic!("the kinds differ at {differ:?}");
+    let mut differ = gpu.iter_mut().zip(&network).filter(|(one, other)| *one != *other);
+    let (Some((kind, other)), None) = (differ.next(), differ.next()) else {
+        panic!("the kinds differ in one byte");
     };
-    let shift = if (gpu[at] ^ network[at]) & 0xF0 == 0 { 0 } else { 4 };
+    let shift = if (*kind ^ other) & 0xF0 == 0 { 0 } else { 4 };
     // the largest number of one half, and no app knows it yet
-    gpu[at] = gpu[at] & !(0xF << shift) | (7 << shift);
+    *kind = *kind & !(0xF << shift) | (7 << shift);
     let error = found(install_shape(&gpu).path()).expect_err("a kind of a later app");
     assert!(error.contains("update the app"), "{error}");
 }
@@ -641,7 +644,7 @@ async fn a_module_that_writes_more_than_granted_is_refused_or_ended() {
         match &ended.reason {
             EndReason::TooMuchWritten { limit } => assert_eq!(Some(*limit), granted().temporary_files, "{order}"),
             // a path longer than the system takes
-            EndReason::Uncountable if deep => {}
+            EndReason::Uncountable { .. } if deep => {}
             // the system refused it to the module, which went on
             EndReason::Asked => assert!(!ended.said.contains("filled"), "{order} was not seen: {ended:?}"),
             reason => panic!("{order}: {reason:?}, {ended:?}"),
@@ -985,7 +988,9 @@ async fn events_of_an_unread_stream_take_no_memory_of_the_host() {
     let host = Host::new();
     let (_folder, started) = start_long(&host, None, STAYS_LIMIT).await;
     let level = Trialled::module(&started.client);
-    let unread = Module::progress(&level, &CallContext::local()).await.expect("the stream opens");
+    let unread = eventfull_module_api::Module::progress(&level, &CallContext::local())
+        .await
+        .expect("the stream opens");
     let grown = growth_by(&started, "sidebands", &[]).await;
     drop(unread);
     assert!(grown < GROWTH_MAX, "{grown} bytes more");

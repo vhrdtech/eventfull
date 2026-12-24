@@ -733,7 +733,7 @@ fn join(path: &str, name: &str) -> String {
 }
 
 /// `text`, which may hold anything a file has, as one line of at most `max` characters, none of which [misleads].
-fn shown(text: &str, max: usize) -> String {
+pub(crate) fn shown(text: &str, max: usize) -> String {
     let mut chars = text.chars().map(|c| if misleads(c) { ' ' } else { c });
     let mut shown: String = chars.by_ref().take(max).collect();
     if chars.next().is_some() {

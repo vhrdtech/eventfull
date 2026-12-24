@@ -11,9 +11,8 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use std::{fmt, io, thread};
 
-use eventfull_module_api::{Module, ReportOwned};
+use eventfull_module_api::{Module, ReportOwned, misleads};
 use exact_units::Bytes;
-use futures_core::Stream;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -179,7 +178,18 @@ impl Running {
     ///
     /// The module took longer or ended meanwhile. Then it is killed, and this gives how. Nothing can be called after:
     /// every later call gives the same end.
-    pub async fn call<T, E>(
+    pub fn call<T, E>(
+        &self,
+        name: &'static str,
+        limit: Duration,
+        call: impl Future<Output = Result<T, E>>,
+    ) -> impl Future<Output = Result<Result<T, E>, Box<Ended>>> {
+        // the calls of a client make futures of 16 KB, kept out of the caller's
+        Box::pin(self.limited(name, limit, call))
+    }
+
+    /// [Self::call] itself.
+    async fn limited<T, E>(
         &self,
         name: &'static str,
         limit: Duration,
@@ -210,7 +220,20 @@ impl Running {
     /// # Errors
     ///
     /// See [LongCallError].
-    pub async fn long_call<C: ModuleClient, T, E>(
+    pub fn long_call<C: ModuleClient, T, E>(
+        &self,
+        name: &'static str,
+        limit: Duration,
+        client: &C,
+        call: impl Future<Output = Result<T, E>>,
+        cancel: impl Future<Output = ()>,
+        on_report: impl FnMut(ShownReport),
+    ) -> impl Future<Output = Result<Result<T, E>, LongCallError>> {
+        Box::pin(self.long_limited(name, limit, client, call, cancel, on_report))
+    }
+
+    /// [Self::long_call] itself.
+    async fn long_limited<C: ModuleClient, T, E>(
         &self,
         name: &'static str,
         limit: Duration,
@@ -953,13 +976,12 @@ impl Tail {
     }
 }
 
-/// `c`, or what stands for it when it is a control character or turns the direction of a text.
+/// `c`, or what stands for it when it [misleads].
 fn harmless(c: char) -> char {
     match c {
         '\n' => c,
         '\t' => ' ',
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => char::REPLACEMENT_CHARACTER,
-        c if c.is_control() => char::REPLACEMENT_CHARACTER,
+        c if misleads(c) => char::REPLACEMENT_CHARACTER,
         c => c,
     }
 }
@@ -1078,6 +1100,7 @@ impl std::error::Error for LongCallError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_core::Stream;
 
     fn text_of(pieces: &[&[u8]]) -> String {
         let mut tail = Tail::default();
@@ -1464,16 +1487,24 @@ mod tests {
         runtime.block_on(async { timeout(HANG_MAX, test).await.expect("no hang") })
     }
 
-    /// Reports `count` times, each `pause` after the one before, then ends as `last` says: `None` stays silent for ever.
+    /// Reports `count` times, each `pause` after the one before, then does what `last` says.
     struct Paced {
         pause: std::pin::Pin<Box<tokio::time::Sleep>>,
         every: Duration,
         count: u32,
-        last: Option<Option<wire_weaver::call::Error>>,
+        last: Last,
+    }
+
+    /// What comes after the last report.
+    #[derive(Debug)]
+    enum Last {
+        Silence,
+        End,
+        Failure(wire_weaver::call::Error),
     }
 
     impl Paced {
-        fn new(count: u32, every: Duration, last: Option<Option<wire_weaver::call::Error>>) -> Self {
+        fn new(count: u32, every: Duration, last: Last) -> Self {
             Self { pause: Box::pin(tokio::time::sleep(every)), every, count, last }
         }
     }
@@ -1483,7 +1514,11 @@ mod tests {
 
         fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
             if self.count == 0 {
-                return self.last.take().map_or(Poll::Pending, |last| Poll::Ready(last.map(Err)));
+                return match std::mem::replace(&mut self.last, Last::Silence) {
+                    Last::Silence => Poll::Pending,
+                    Last::End => Poll::Ready(None),
+                    Last::Failure(error) => Poll::Ready(Some(Err(error))),
+                };
             }
             std::task::ready!(self.pause.as_mut().poll(cx));
             self.count -= 1;
@@ -1499,7 +1534,7 @@ mod tests {
         const EVERY: Duration = Duration::from_millis(50);
         timed(async {
             let start = tokio::time::Instant::now();
-            let open = async { Some(Box::pin(Paced::new(12, EVERY, None)) as ItemStream<ReportOwned>) };
+            let open = async { Some(Box::pin(Paced::new(12, EVERY, Last::Silence)) as ItemStream<ReportOwned>) };
             let call = async {
                 tokio::time::sleep(EVERY * 12).await;
                 Ok::<_, &str>(7)
@@ -1513,7 +1548,7 @@ mod tests {
     #[test]
     fn a_long_call_whose_reports_stop_is_out_of_time() {
         let failed = || wire_weaver::call::Error::denied("no more");
-        for last in [None, Some(None), Some(Some(failed()))] {
+        for last in [Last::Silence, Last::End, Last::Failure(failed())] {
             timed(async {
                 let named = format!("{last:?}");
                 let open = async { Some(Box::pin(Paced::new(2, Duration::from_millis(1), last)) as ItemStream<ReportOwned>) };
@@ -1537,7 +1572,7 @@ mod tests {
     fn a_report_that_came_too_soon_is_shown_later() {
         timed(async {
             let shown = std::cell::Cell::new(0_u32);
-            let open = async { Some(Box::pin(Paced::new(2, Duration::from_millis(1), None)) as ItemStream<ReportOwned>) };
+            let open = async { Some(Box::pin(Paced::new(2, Duration::from_millis(1), Last::Silence)) as ItemStream<ReportOwned>) };
             // it answers only once the second report was shown, which nothing but its time brings up
             let call = poll_fn(|cx| {
                 if shown.get() == 2 {

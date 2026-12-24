@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use eventfull_module_api::{
-    Contract, DeviceKind, DeviceOwned, GrantedOwned, Module, PermissionKindOwned, PermissionOwned, ReportOwned, ShapeOwned, Unfit,
+    Contract, DeviceKind, DeviceOwned, GrantedOwned, Module, PermissionKindOwned, PermissionOwned, ReportOwned, ShapeOwned, Unfit, misleads,
 };
 use eventfull_module_host::{
     AllowList, AllowedModule, EndReason, Ended, Grants, ModuleClient, PersonsAct, Relay, Running, Standing, StartError, Started, Starter,
@@ -367,13 +367,31 @@ async fn a_client_that_fails_is_told_with_the_end_of_its_module() {
     assert_eq!(bench.left(), Vec::<PathBuf>::new());
 }
 
+#[tokio::test]
+async fn what_a_client_fails_with_is_shown_cleaned_and_cut() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let raw = format!("fine\u{1b}[2J\r\n\u{202e}exe.\u{200b}{}", "x".repeat(10_000));
+    let failing = |config| async move {
+        drop(link(config).await?);
+        Err::<TrialClient, _>(std::io::Error::other(raw).into())
+    };
+    let error = error_of(start(&bench.allowed(), &CONTRACT, &bench.starter, failing).await);
+    let cause = std::error::Error::source(&error).expect("what the client said");
+    assert!(cause.source().is_none(), "the raw error is not handed out");
+    for text in [cause.to_string(), format!("{cause:?}"), error.to_string(), format!("{error:?}")] {
+        assert!(!text.chars().any(misleads), "{text:?}");
+        assert!(text.len() < 2_000, "{} bytes", text.len());
+    }
+    assert!(cause.to_string().starts_with("fine [2J"), "{cause}");
+}
+
 /// Only Linux closes the person's files so far.
 #[tokio::test]
 async fn a_module_the_system_does_not_confine_needs_the_word_of_the_person() {
     let bench = Bench::new(TRIAL, None, &shape());
     let unasked = bench.allowed_with(Grants { unprotected: false, ..granted() });
     if closes_files() {
-        assert!(cfg!(target_os = "linux"));
+        assert_eq!(std::env::consts::OS, "linux");
         bench.start_as(&unasked, &CONTRACT).await.expect("the system confines it");
         return;
     }
@@ -401,7 +419,7 @@ impl ModuleClient for Refusing {
 
 impl Module for Refusing {
     async fn shape(&self, cx: &CallContext) -> Result<ShapeOwned, Error> {
-        self.client.level().shape(cx).await
+        Module::shape(&self.client.level(), cx).await
     }
 
     async fn granted(&self, _cx: &CallContext, _granted: GrantedOwned) -> Result<(), Error> {
@@ -412,18 +430,19 @@ impl Module for Refusing {
     }
 
     async fn progress(&self, cx: &CallContext) -> Result<ItemStream<ReportOwned>, Error> {
-        self.client.level().progress(cx).await
+        Module::progress(&self.client.level(), cx).await
     }
 
     async fn settled(&self, cx: &CallContext) -> Result<(), Error> {
-        self.client.level().settled(cx).await
+        Module::settled(&self.client.level(), cx).await
     }
 }
 
 /// Starts the honest module with a client that is [Refusing].
 async fn start_refusing(bench: &Bench, answers: bool) -> StartError {
     let connect = |config| async move { Ok(Refusing { client: link(config).await?, answers }) };
-    let started = start(&bench.allowed(), &CONTRACT, &bench.starter, connect);
+    let allowed = bench.allowed();
+    let started = start(&allowed, &CONTRACT, &bench.starter, connect);
     let error = error_of(tokio::time::timeout(HANG_MAX * 2, started).await.expect("a start ends"));
     assert_eq!(bench.left(), Vec::<PathBuf>::new());
     error
