@@ -1,7 +1,7 @@
 //! The programs in the module folders.
 
 use std::path::{Path, PathBuf};
-use std::{fmt, fs, io};
+use std::{fs, io};
 
 use eventfull_module_api::SHAPE_FILE_SUFFIX;
 
@@ -34,7 +34,7 @@ pub enum Place {
 /// A program in a module folder.
 #[derive(Debug)]
 pub struct Found {
-    /// The program. The module's own folder where that is what can't be used.
+    /// The program. The module's own folder, or the whole module folder, where that is what can't be used.
     pub program: PathBuf,
     /// Whose folder it is in.
     pub place: Place,
@@ -49,32 +49,37 @@ pub struct Found {
 /// - A link is not followed: a program, a shape file or a module's own folder that is one is listed as refused. What
 ///   the person allowed must not change with a target somewhere else. The folders in `folders` themselves may be links.
 /// - It reads every program whole to hash it, so it does not belong on the thread of a window.
-///
-/// # Errors
-///
-/// A folder that exists and can't be read, or has more than 1,024 entries. What is wrong with one module is in its
-/// [Found], also when its own folder has more than 256 entries.
-pub fn find(folders: &[ModuleFolder]) -> Result<Vec<Found>, FindError> {
+/// - A folder that can't be read, or has more than 1,024 entries, is listed itself with its error, and so is a
+///   module's own folder with more than 256. The others are still listed. A folder that does not exist has no modules.
+pub fn find(folders: &[ModuleFolder]) -> Vec<Found> {
     let mut found = vec![];
     for folder in folders {
-        let modules = match entries(&folder.path, MODULES_MAX) {
-            Ok(modules) => modules,
-            Err(cause) if cause.kind() == io::ErrorKind::NotFound => continue,
-            Err(cause) => return Err(FindError { folder: folder.path.clone(), cause }),
-        };
-        for own in modules {
-            let place = folder.place;
-            match programs(&own) {
-                Ok(programs) => found.extend(programs.into_iter().map(|program| Found { module: read_module(&program), program, place })),
-                Err(cause) => found.push(Found {
-                    program: own.clone(),
-                    place,
-                    module: Err(ModuleFileError::Io { file: own, cause }),
-                }),
+        let place = folder.place;
+        match entries(&folder.path, MODULES_MAX) {
+            Ok(modules) => {
+                for own in modules {
+                    match programs(&own) {
+                        Ok(programs) => {
+                            found.extend(programs.into_iter().map(|program| Found { module: read_module(&program), program, place }));
+                        }
+                        Err(cause) => found.push(unreadable(&own, place, cause)),
+                    }
+                }
             }
+            Err(cause) if cause.kind() == io::ErrorKind::NotFound => {}
+            Err(cause) => found.push(unreadable(&folder.path, place, cause)),
         }
     }
-    Ok(found)
+    found
+}
+
+/// A folder that can't be used, in the list of modules.
+fn unreadable(folder: &Path, place: Place, cause: io::Error) -> Found {
+    Found {
+        program: folder.to_owned(),
+        place,
+        module: Err(ModuleFileError::Io { file: folder.to_owned(), cause }),
+    }
 }
 
 /// The programs in `own`, an entry of a module folder. A file there is no module and has none.
@@ -130,25 +135,4 @@ fn is_program(file: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_program(file: &Path) -> bool {
     file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe")) && file.is_file()
-}
-
-/// A module folder that can't be read.
-#[derive(Debug)]
-pub struct FindError {
-    /// The folder.
-    pub folder: PathBuf,
-    /// What the system said.
-    pub cause: io::Error,
-}
-
-impl fmt::Display for FindError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the module folder {} can't be read", self.folder.display())
-    }
-}
-
-impl std::error::Error for FindError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.cause)
-    }
 }

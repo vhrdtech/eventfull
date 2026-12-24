@@ -1,7 +1,7 @@
 //! A module as its two files tell it: the program and the shape file beside it.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
@@ -114,6 +114,9 @@ impl fmt::Debug for ModuleHash {
 /// [start](crate::start) reads a copy that only the host can write. It reads the whole program, up to 1 GiB, so it does
 /// not belong on the thread of a window.
 ///
+/// On Windows a file whose bytes are not in place is refused too, such as a deduplicated one or one a cloud drive has
+/// not fetched. No test covers this.
+///
 /// # Errors
 ///
 /// No shape file, one that is too long or not a shape, or a file that can't be read.
@@ -167,14 +170,37 @@ fn hash_program(shape: &[u8], program: &Path) -> io::Result<ModuleHash> {
 /// Opens a plain file to read. Refuses a link, a folder, a pipe and a device, and never waits for the other end of a pipe.
 pub(crate) fn open_plain(path: &Path) -> io::Result<File> {
     let file = open_no_link(path)?;
-    let kind = file.metadata()?.file_type();
+    let about = file.metadata()?;
+    let kind = about.file_type();
     if kind.is_symlink() {
         Err(link_refused())
+    } else if is_elsewhere(&about) {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "its bytes are kept elsewhere, by a cloud drive or by deduplication: put a full copy in its place",
+        ))
     } else if kind.is_file() {
         Ok(file)
     } else {
         Err(io::Error::new(io::ErrorKind::InvalidInput, "it is not a plain file"))
     }
+}
+
+/// Whether the open file only stands for bytes kept elsewhere: read as it was opened, it would not give them.
+#[cfg(windows)]
+fn is_elsewhere(about: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    /// `FILE_ATTRIBUTE_REPARSE_POINT`.
+    const REPARSE_POINT: u32 = 0x400;
+
+    about.file_attributes() & REPARSE_POINT != 0
+}
+
+/// Whether the open file only stands for bytes kept elsewhere. Here the system gives the bytes themselves.
+#[cfg(not(windows))]
+const fn is_elsewhere(_about: &Metadata) -> bool {
+    false
 }
 
 /// What is said of a link in the place of a module's file or folder.
@@ -235,9 +261,9 @@ pub enum ModuleFileError {
         /// What is wrong with it.
         cause: ShapeError,
     },
-    /// The program or its shape file could not be read, or is not a plain file.
+    /// The program, its shape file or a folder of modules could not be read, or is not what it should be.
     Io {
-        /// Which file.
+        /// Which file or folder.
         file: PathBuf,
         /// What the system said.
         cause: io::Error,
