@@ -62,7 +62,7 @@ const STD_MODULES: [&str; 22] = [
     "vec",
 ];
 
-/// A frame without its address, its file shortened to the crate's folder onwards.
+/// A frame without its address, its file shortened to what follows `crates/`.
 fn short(frame: &str) -> String {
     let text = frame.split_once(": ").map_or(frame, |(_, rest)| rest);
     let Some((function, file)) = text.rsplit_once(" (") else {

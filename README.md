@@ -136,4 +136,4 @@ at your option.
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as
 defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
-The bundled fonts in `crates/eventfull_timeline/fonts/` are under the SIL Open Font License 1.1.
+The bundled fonts in `crates/ui/eventfull_timeline/fonts/` are under the SIL Open Font License 1.1.

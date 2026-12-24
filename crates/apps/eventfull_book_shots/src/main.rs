@@ -1,4 +1,4 @@
-//! `eventfull-book-shots [DIR]`: render every shot into DIR (default `crates/eventfull_book_shots/shots`) with its
+//! `eventfull-book-shots [DIR]`: render every shot into DIR (default `crates/apps/eventfull_book_shots/shots`) with its
 //! manifest. Run it through `just book-shots`, which lists llvmpipe.
 #![expect(clippy::print_stdout, reason = "the binary names each file it writes and its bytes")]
 
@@ -13,7 +13,7 @@ use eventfull_book_shots::shots::SHOTS;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::args_os()
         .nth(1)
-        .map_or_else(|| PathBuf::from("crates/eventfull_book_shots/shots"), PathBuf::from);
+        .map_or_else(|| PathBuf::from("crates/apps/eventfull_book_shots/shots"), PathBuf::from);
     std::fs::create_dir_all(&dir)?;
     let tapes = Arc::new(Tapes::record().map_err(|e| format!("the recordings: {e:?}"))?);
     let mut files = Vec::new();

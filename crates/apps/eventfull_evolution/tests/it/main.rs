@@ -138,10 +138,15 @@ fn a_call_without_its_arguments_shows_the_usage() {
 /// own to compile, so a release's tagged tree builds as a git dependency only with them (`just release-files`).
 #[test]
 fn each_crate_of_saved_data_holds_the_snapshot_of_its_version() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let layers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let version = env!("CARGO_PKG_VERSION").replace('.', "_");
     let mut saved = Vec::new();
-    for entry in std::fs::read_dir(&crates).expect("the workspace's crates list") {
+    let crates = std::fs::read_dir(&layers)
+        .expect("the workspace's layers list")
+        .map(|layer| layer.expect("a layer's entry reads").path())
+        .filter(|layer| layer.is_dir())
+        .flat_map(|layer| std::fs::read_dir(layer).expect("a layer's crates list"));
+    for entry in crates {
         let dir = entry.expect("a crate's entry reads").path();
         let Some(name) = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
             continue;

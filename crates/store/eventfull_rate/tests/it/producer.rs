@@ -20,7 +20,7 @@ use crate::naive;
 /// The snapshots a build of this workspace sees, from its `Cargo.lock` only: `exact_units`' for a burst's peak.
 fn snapshots() -> &'static ww_snapshots::Resolver {
     static RESOLVER: OnceLock<ww_snapshots::Resolver> = OnceLock::new();
-    RESOLVER.get_or_init(|| ww_snapshots::Resolver::offline(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")))
+    RESOLVER.get_or_init(|| ww_snapshots::Resolver::offline(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")))
 }
 
 /// A burst's peak's definition found in [snapshots].

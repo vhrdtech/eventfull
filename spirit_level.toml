@@ -163,7 +163,7 @@ reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewrit
 
 [docs]
 # The benchmarks' README is a catalogue: one section per bench with its command and numbers, looked up, not read through
-reference = ["crates/eventfull_benchmarks/README.md"]
+reference = ["crates/apps/eventfull_benchmarks/README.md"]
 
 # The crate map: layers bottom up, each crate's layer; the graph lints check cargo's graph against it. Dev-dependencies
 # are exempt from the layer rule.

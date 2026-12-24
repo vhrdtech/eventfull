@@ -11,7 +11,7 @@ example_drive records the drive's hour, the book's running example; eventfull's 
 | `summary-zoom` | the phase current over the hour, the second before the trip and 4 ms at its peak |
 
 ```sh
-just book-shots   # render into crates/eventfull_book_shots/shots/ with manifest.toml, then commit
+just book-shots   # render into crates/apps/eventfull_book_shots/shots/ with manifest.toml, then commit
 ```
 
 `manifest.toml` names the ww_tape commit whose example_drive recorded the hour, from Cargo.lock. ww_tape's `just book-shots EVENTFULL_DIR` copies the PNG files and the manifest into its `docs/shots/` and adds the eventfull commit.
