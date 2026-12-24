@@ -237,3 +237,46 @@ fn take(sink: &mut StoreSink, news: Vec<News>) {
         .expect("the sink takes it");
     }
 }
+
+/// The payloads that `news` brings.
+fn payloads(news: &[News]) -> Vec<u8> {
+    news.iter()
+        .flat_map(|n| if let News::Events(b) = n { b.items.payload.clone() } else { vec![] })
+        .collect()
+}
+
+fn gap_of(first_item: u64, items: u64) -> News {
+    News::Gap(Gap {
+        track: TrackNum::new(1),
+        first_item: ItemNum::new(first_item),
+        items,
+        cause: GapCause::Damaged,
+    })
+}
+
+#[test]
+#[ignore = "FEED-7: one run has two numberings, and a position does not say which"]
+fn a_reader_goes_on_where_it_was_with_a_new_source() {
+    let store = memory();
+    let def = instants(1, "events");
+    let mut sink = StoreSink::new(begin(&store, "module"));
+    let track = sent(sink.writer(), 1, &def);
+    take(&mut sink, vec![define_clock(1, &clock(1, "host")), define_track(&def), items(1, 0, &[0], 0)]);
+    // it attaches before the first gap, so the items go under the numbers of the run
+    let mut reads = Reads::new(&store, vec![track]);
+    let mut came = payloads(&reads.all(Duration::ZERO));
+    take(&mut sink, vec![gap_of(1, 5), items(1, 6, &[60], 1), items(1, 7, &[70], 2)]);
+    came.extend(payloads(&reads.all(Duration::from_secs(1))));
+    came.extend(payloads(&reads.all(Duration::from_secs(2))));
+    assert_eq!(came, [0, 1, 2]);
+
+    // the app makes a new source of the same track; the reader still has its positions
+    let mut source = StoreSource::new(Arc::clone(&store), vec![track], Pressure::Everything);
+    reads.inputs = source.inputs().expect("the inputs");
+    reads.sender = Sender::new(source);
+    reads.resume();
+    take(&mut sink, vec![items(1, 8, &[80], 3)]);
+    came.extend(payloads(&reads.all(Duration::from_secs(3))));
+    came.extend(payloads(&reads.all(Duration::from_secs(4))));
+    assert_eq!(came, [0, 1, 2, 3], "each item once");
+}
