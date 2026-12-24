@@ -1548,6 +1548,14 @@ impl RunWriter {
         EventsWriter::add(&self.shared, def, None, (window, options.chain))
     }
 
+    /// [Self::add_events_track] of the track that holds the numbers that track `of` had in a feed: one
+    /// [FeedStretch](eventfull_core::FeedStretch) at each item where they shift against its own
+    /// ([StoreNote::FeedNumbers]). It takes no put and is no lane ([Store::own_tracks](crate::Store::own_tracks)).
+    pub fn add_feed_numbers_track(&mut self, def: &TrackDefOwned, of: TrackId) -> Result<EventsWriter, StoreError> {
+        let map = crate::describe::track_def_id(def);
+        self.add_events_track_noted(def, StoreNote::FeedNumbers { map, of })
+    }
+
     /// [Self::add_events_track] with the store's `note` about the track in the run's files.
     pub(crate) fn add_events_track_noted(&mut self, def: &TrackDefOwned, note: StoreNote) -> Result<EventsWriter, StoreError> {
         EventsWriter::add(&self.shared, def, Some(note), (self.shared.options.window, EventsChain::Shared))
