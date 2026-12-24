@@ -102,9 +102,9 @@ struct Wait {
 }
 
 impl Steps {
-    /// Takes `definer`, which [into_definer](Self::into_definer) gives back. Starts at the positions of `go_on`; a track not named there at its first item. Open items, marks without a
-    /// block and late counts wait for others no longer than `delay_max`, open items also no longer than `pressure`
-    /// allows.
+    /// Starts at the positions of `go_on`; a track not named there at its first item. Open items, marks without a block
+    /// and late counts wait for others no longer than `delay_max`, open items also no longer than `pressure` allows.
+    /// Takes `definer`, which [into_definer](Self::into_definer) gives back.
     ///
     /// Refused are a track that the store made for itself, as an origin map, which means something in its own store
     /// only, a track of a backfill run, whose items come in no order, and a position before the first item of a track:

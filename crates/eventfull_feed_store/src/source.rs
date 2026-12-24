@@ -108,7 +108,7 @@ impl fmt::Display for SourceError {
             Self::Record(_) => f.write_str("a definition does not encode"),
             Self::Definition(_) => f.write_str("the definitions do not go together"),
             Self::Cut(_) => f.write_str("items do not go into blocks"),
-            Self::Stopped => f.write_str("the source stopped at an error before"),
+            Self::Stopped => f.write_str("an earlier error stopped the reading"),
         }
     }
 }
