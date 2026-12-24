@@ -12,7 +12,7 @@ const PREFIX: &str = "module-";
 /// The file in a private folder that its app holds locked for as long as it needs the folder. The system lets go of it
 /// when the app ends, however it ends.
 const LOCK: &str = "lock";
-/// How many new folders are tried. One is lost only to a [clear_work] of the same moment.
+/// How many new folders are tried. One is lost only to a [clear_work] of the same moment, or to a lasting refusal.
 const MAKE_TRIES: usize = 16;
 /// How long a removal that failed is tried again: Windows keeps the files of a process for a moment after its end.
 const RETRY_MAX: Duration = Duration::from_secs(1);
@@ -93,16 +93,30 @@ pub(crate) struct PrivateFolder {
 impl PrivateFolder {
     /// Makes one in `work`.
     pub(crate) fn make(work: &Path) -> io::Result<Self> {
+        Self::make_with(work, take)
+    }
+
+    /// [Self::make], where `take` gives the held lock file of a new folder, or `None` when a [clear_work] came first.
+    fn make_with(work: &Path, take: impl Fn(&Path) -> io::Result<Option<File>>) -> io::Result<Self> {
         let work = std::path::absolute(work)?;
+        let mut refused = None;
         for _ in 0..MAKE_TRIES {
+            // a work folder that forbids new folders is told here, at once
             let path = make_empty(&work)?;
-            if let Some(lock) = make_lock(&path)?
-                && let Some(lock) = hold(&path, lock)?
-            {
-                return Ok(Self { path, lock: Some(lock) });
+            match take(&path) {
+                Ok(Some(lock)) => return Ok(Self { path, lock: Some(lock) }),
+                Ok(None) => {}
+                // Windows refuses access to what is just being deleted, so a clear_work may have come first
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    refused = Some(error);
+                    // if it is still there it stays until the next clear_work
+                    drop(fs::remove_dir(&path));
+                    thread::sleep(TRY_AGAIN);
+                }
+                Err(error) => return Err(error),
             }
         }
-        Err(io::Error::other("every new folder was cleared away at once"))
+        Err(refused.unwrap_or_else(|| io::Error::other("every new folder was cleared away at once")))
     }
 
     /// Where it is, from the root.
@@ -126,6 +140,14 @@ fn make_empty(work: &Path) -> io::Result<PathBuf> {
     #[cfg(unix)]
     folder.permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700));
     Ok(folder.tempdir_in(work)?.keep())
+}
+
+/// The held lock file of the new folder at `path`. `None`: a [clear_work] came first.
+fn take(path: &Path) -> io::Result<Option<File>> {
+    match make_lock(path)? {
+        Some(lock) => hold(path, lock),
+        None => Ok(None),
+    }
 }
 
 /// The lock file of the new folder at `path`, not locked yet. `None`: a [clear_work] took the folder for a leftover.
@@ -191,11 +213,7 @@ fn remove_emptied(path: &Path, lock: File) -> io::Result<Removal> {
         return Ok(Removal::Done);
     };
     // a program that lives on put something in it meanwhile. Without a lock file no clear_work would take it for ours.
-    let again = match make_lock(path)? {
-        Some(lock) => hold(path, lock)?,
-        None => None,
-    };
-    Ok(again.map_or(Removal::Done, |lock| Removal::Refused { error, lock }))
+    Ok(take(path)?.map_or(Removal::Done, |lock| Removal::Refused { error, lock }))
 }
 
 /// Removes everything but the lock file from the folder at `path`. The standard library's removal keeps a list of the
@@ -475,6 +493,37 @@ mod tests {
         let lock = make_lock(&path).expect("a lock file").expect("nobody clears");
         assert_eq!(clear_work(work.path()).expect("cleared"), 1);
         assert!(hold(&path, lock).expect("no error").is_none());
+    }
+
+    #[test]
+    fn a_folder_refused_while_it_is_deleted_is_replaced_by_a_new_one() {
+        let work = work();
+        let first = std::cell::Cell::new(true);
+        // as Windows answers while a clear_work deletes the folder
+        let refused_once = |path: &Path| {
+            if first.replace(false) {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                take(path)
+            }
+        };
+        let folder = PrivateFolder::make_with(work.path(), refused_once).expect("a folder");
+        assert!(folder.path().join(LOCK).exists());
+        drop(folder);
+        assert_eq!(fs::read_dir(work.path()).expect("the work folder").count(), 0);
+    }
+
+    #[test]
+    fn a_lasting_refusal_is_told() {
+        let work = work();
+        let tries = std::cell::Cell::new(0);
+        let refused = |_: &Path| {
+            tries.set(tries.get() + 1);
+            Err(io::ErrorKind::PermissionDenied.into())
+        };
+        let error = PrivateFolder::make_with(work.path(), refused).err().expect("no folder");
+        assert_eq!((error.kind(), tries.get()), (io::ErrorKind::PermissionDenied, MAKE_TRIES));
+        assert_eq!(fs::read_dir(work.path()).expect("the work folder").count(), 0);
     }
 
     #[test]

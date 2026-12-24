@@ -115,7 +115,12 @@ async fn a_module_that_ignores_its_closed_input_is_killed() {
     drop(client);
     let ended = end(running).await;
     assert_eq!(ended.reason, EndReason::Killed);
-    assert!(ended.status.is_some_and(|status| !status.success()), "{ended:?}");
+    // Windows has no status for it, and must not give one that reads as a success
+    assert_eq!(
+        ended.status.map(|status| status.success()),
+        if cfg!(windows) { None } else { Some(false) },
+        "{ended:?}"
+    );
     until("the module is gone", || !is_there(module)).await;
     assert_eq!(bench.left(), Vec::<PathBuf>::new());
 }
