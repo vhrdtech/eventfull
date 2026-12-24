@@ -1,9 +1,12 @@
 //! What a feed brings stands in the run: items, times, types, and which item a number of the feed is.
 
+use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::ops::Range;
+use std::task::{Context, Poll, Waker};
 
 use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, LeftOutCause, RunId, TrackId};
-use eventfull_feed::{EventRef, WriteItems as _};
+use eventfull_feed::{EventBatch, EventItems, EventRef, News, Pump, PumpError, ReadItems, WriteItems as _};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Late};
 use eventfull_feed_store::{
     ClockRefused, FEED_DIMENSION, FeedEnd, FeedNumbers, ItemRefused, Missing, SinkError, StoreSink, StoredItem, TrackRefused,
@@ -823,6 +826,48 @@ fn a_map_that_comes_again_replaces_the_one_before() {
     }
 }
 
+/// Two runs of one PC and one device: equal clocks, measured against each other anew in each run.
+#[test]
+fn another_map_between_equal_clocks_of_another_run_is_refused() {
+    const FIRST: [ClockNum; 2] = [ClockNum::new(2), HOST];
+    const SECOND: [ClockNum; 2] = [ClockNum::new(3), ClockNum::new(6)];
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    for (number, clock) in [
+        (FIRST[0], clock(2, "device")),
+        (SECOND[0], clock(2, "device")),
+        (SECOND[1], clock(1, "host")),
+    ] {
+        sink.define(&DescribeOwned::Clock(clock_to_tape(number.get(), &clock))).expect("a clock");
+    }
+    let segment = |b0| MapSegment::new(Tick(0), None, Tick(b0), Ratio64::new(1, 1).expect("a slope"), 0).expect("a segment");
+    let mut map = |[from, to]: [ClockNum; 2], b0| {
+        let segments = vec![segment_to_tape(&segment(b0)).expect("a segment")];
+        sink.define(&DescribeOwned::Map(ClockMapOwned { from, to, segments }))
+    };
+    let holds = |b0| {
+        let want = ClockMap::new(ClockKey(2), ClockKey(1), vec![segment(b0)]).expect("a map");
+        let described = store.described(run).expect("described");
+        assert_eq!(described.maps.values().collect::<Vec<_>>(), [&want], "the map of the run");
+    };
+    map(FIRST, 50).expect("the map of the first run");
+    let other = map(SECOND, 70);
+    assert!(
+        matches!(other, Err(SinkError::Clock { clock, why: ClockRefused::OtherMap }) if clock == SECOND[0]),
+        "items of the first run would move: {other:?}"
+    );
+    holds(50);
+    map(FIRST, 60).expect("a run replaces its own");
+    holds(60);
+    map(SECOND, 60).expect("both runs have the same");
+    let shared = map(FIRST, 80);
+    assert!(
+        matches!(shared, Err(SinkError::Clock { clock, why: ClockRefused::OtherMap }) if clock == FIRST[0]),
+        "now items of the second would move: {shared:?}"
+    );
+    holds(60);
+}
+
 #[test]
 fn equal_clocks_are_one_clock_of_the_run() {
     const AGAIN: ClockNum = ClockNum::new(6);
@@ -913,6 +958,63 @@ fn the_same_track_from_another_run_is_refused() {
     );
     sink.close(FeedEnd::Finished).expect("closes");
     assert_eq!(events(&store, run, track_def_id(&def)).len(), 5, "the first track went on");
+}
+
+/// Gives what it was made with, then the end.
+struct Script(VecDeque<News>);
+
+impl ReadItems for Script {
+    type Error = Infallible;
+
+    fn poll_next(&mut self, _: &mut Context<'_>) -> Poll<Result<Option<News>, Infallible>> {
+        Poll::Ready(Ok(self.0.pop_front()))
+    }
+}
+
+/// The items of the second run start later and are numbered from 0 again, so nothing else tells them from the first's.
+#[test]
+fn another_run_under_the_number_of_a_track_is_refused() {
+    let def = events_def(SOURCE);
+    let run_of = |starts: [i64; 2]| {
+        let items = EventItems {
+            starts: starts.to_vec(),
+            ends: starts.to_vec(),
+            flags: vec![0; 2],
+            payload: vec![1, 2],
+            lengths: vec![1; 2],
+            relations: vec![],
+        };
+        [
+            News::Define(Box::new(DescribeOwned::Clock(clock_to_tape(HOST.get(), &clock(1, "host"))))),
+            News::Define(Box::new(DescribeOwned::Track(def.clone()))),
+            News::Events(EventBatch { track: EVENTS, first_item: ItemNum::ZERO, items }),
+        ]
+    };
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    sink.restart(EVENTS).expect("the sink has nothing of it yet");
+    let news = run_of([0, 10]).into_iter().chain([News::Restart(EVENTS)]).chain(run_of([20, 30]));
+    let mut cx = Context::from_waker(Waker::noop());
+    let pumped = Pump::default().poll(&mut cx, &mut Script(news.collect()), &mut sink);
+    let Poll::Ready(Err(PumpError::Write(refused))) = pumped else {
+        panic!("the other run is refused: {pumped:?}")
+    };
+    assert!(
+        matches!(refused, SinkError::Track { track: EVENTS, why: TrackRefused::Restarted { of: SOURCE } }),
+        "it names the track and its run: {refused:?}"
+    );
+    sink.end(EVENTS, &HowOwned::Finished).expect("ends");
+    let ended = sink.restart(EVENTS);
+    assert!(
+        matches!(ended, Err(SinkError::Track { why: TrackRefused::Restarted { .. }, .. })),
+        "the run still holds the items of the first: {ended:?}"
+    );
+    sink.close(FeedEnd::Finished).expect("closes");
+    assert_eq!(
+        events(&store, run, track_def_id(&def)),
+        [(0, vec![1]), (10, vec![2])],
+        "only those of the first run"
+    );
 }
 
 #[test]

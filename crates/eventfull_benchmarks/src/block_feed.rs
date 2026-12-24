@@ -249,6 +249,10 @@ impl WriteItems for Back {
         Ok(())
     }
 
+    fn restart(&mut self, _: TrackNum) -> Result<(), Infallible> {
+        Ok(())
+    }
+
     fn begin_track(&mut self, _: TrackNum, first_item: ItemNum) -> Result<ItemNum, Infallible> {
         Ok(first_item)
     }

@@ -1,6 +1,6 @@
 //! What a feed brings, into a run of a store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::task::{Context, Poll};
@@ -24,7 +24,11 @@ const LATE_ROW: &str = "late";
 /// Writes the items of a feed into a run of a store, which numbers clocks and tracks its own way.
 ///
 /// Tracks of a feed may come from different runs. Where two runs bring the same track, by key and dimensions, each needs a
-/// sink of its own: the second is refused ([TrackRefused::OtherRun]).
+/// sink of its own: the second is refused ([TrackRefused::OtherRun]). So is another run under the number of a track that
+/// the sink has ([TrackRefused::Restarted]).
+///
+/// Equal clocks of the feed are one clock of the run, so between two of them there is one map. A map that differs from the
+/// one given for equal clocks under other numbers is refused ([ClockRefused::OtherMap]).
 ///
 /// The run is begun by the caller, whose record says what made it. The store numbers the items it holds: after a [Gap]
 /// their numbers are not those of the feed. [stored_item](Self::stored_item) says which item a feed's number is, and
@@ -40,12 +44,19 @@ pub struct StoreSink {
     /// Each clock with its number in the run; equal clocks have one
     clocks: BTreeMap<ClockNum, (u32, Clock)>,
     /// The last map between two clocks, by their numbers in the run
-    maps: BTreeMap<(u32, u32), ClockMap>,
+    maps: BTreeMap<(u32, u32), HeldMap>,
     tracks: BTreeMap<TrackNum, SinkTrack>,
     /// Bundles and tracks taken, to know one that comes again
     defined: Vec<DescribeOwned>,
     /// Why the first track that did not finish did not
     failed: Option<String>,
+}
+
+/// A map of the run, between two of its clocks.
+struct HeldMap {
+    map: ClockMap,
+    /// From which clock to which it leads by the numbers of the feed: more than one pair where equal clocks have one number
+    given_as: BTreeSet<(ClockNum, ClockNum)>,
 }
 
 struct SinkTrack {
@@ -278,6 +289,9 @@ pub enum ClockRefused {
     Segment,
     /// Its map leads to the clock itself.
     ToItself,
+    /// Equal clocks, under other numbers of the feed, have another map: with one of the two, items of the other would lie
+    /// at wrong times.
+    OtherMap,
 }
 
 /// Why a [StoreSink] refuses the definition of a track.
@@ -294,6 +308,11 @@ pub enum TrackRefused {
         /// The number of the track that the sink has.
         first: TrackNum,
         /// The run of that track.
+        of: RunId,
+    },
+    /// Its run is over for the feed, and another one is to follow under its number, which needs a sink of its own.
+    Restarted {
+        /// The run whose items the sink has.
         of: RunId,
     },
 }
@@ -328,6 +347,7 @@ impl fmt::Display for ClockRefused {
             Self::Other => "another clock has its number or its key",
             Self::Segment => "a segment of its map is refused",
             Self::ToItself => "its map leads to itself",
+            Self::OtherMap => "equal clocks under other numbers have another map",
         })
     }
 }
@@ -344,6 +364,7 @@ impl fmt::Display for TrackRefused {
                 RunText(of),
                 first.get()
             ),
+            Self::Restarted { of } => write!(f, "its run {} is over: another run needs a sink of its own", RunText(of)),
         }
     }
 }
@@ -512,13 +533,20 @@ impl StoreSink {
         let segments = segments.ok_or(refused(ClockRefused::Segment))?;
         let ((from, from_clock), (to, to_clock)) = (self.clock(map.from)?, self.clock(map.to)?);
         let between = (*from, *to);
+        let given_as = (map.from, map.to);
         if from == to {
             return Err(refused(ClockRefused::ToItself));
         }
         let map = ClockMap::new(from_clock.key(), to_clock.key(), segments).map_err(SinkError::Map)?;
-        if self.maps.get(&between) != Some(&map) {
-            self.writer.add_map(&map)?;
-            self.maps.insert(between, map);
+        match self.maps.get_mut(&between) {
+            Some(held) if held.map == map => {
+                held.given_as.insert(given_as);
+            }
+            Some(held) if held.given_as.iter().any(|other| *other != given_as) => return Err(refused(ClockRefused::OtherMap)),
+            _ => {
+                self.writer.add_map(&map)?;
+                self.maps.insert(between, HeldMap { map, given_as: BTreeSet::from([given_as]) });
+            }
         }
         Ok(())
     }
@@ -627,6 +655,14 @@ impl WriteItems for StoreSink {
         }
         self.defined.push(definition.clone());
         Ok(())
+    }
+
+    /// Refused for a track that the sink has, one that ended included: the items of the other run would follow on its own.
+    fn restart(&mut self, track: TrackNum) -> Result<(), SinkError> {
+        match self.tracks.get(&track) {
+            Some(t) => Err(SinkError::Track { track, why: TrackRefused::Restarted { of: t.source } }),
+            None => Ok(()),
+        }
     }
 
     /// The numbers of the feed go on: [stored_item](StoreSink::stored_item) says which items of the run they are.

@@ -147,7 +147,7 @@ impl Pump {
             }
             News::Restart(track) => {
                 self.tracks.remove(track);
-                Ok(())
+                writer.restart(*track)
             }
             News::Events(batch) => {
                 self.begin(batch.track, batch.first_item, writer)?;

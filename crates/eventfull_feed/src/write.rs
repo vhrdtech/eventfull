@@ -38,6 +38,10 @@ pub trait WriteItems {
     /// clocks as one before replaces it.
     fn define(&mut self, definition: &DescribeOwned) -> Result<(), Self::Error>;
 
+    /// Says that the run which the track came from is over ([News::Restart](crate::News::Restart)). What follows under its
+    /// number is another track from its beginning, which is defined and begun anew, also where its definition is the same.
+    fn restart(&mut self, track: TrackNum) -> Result<(), Self::Error>;
+
     /// Says that the first item of the track has number `first_item` where it comes from. Called at most once, before the
     /// first item, gap or end of the track; without it the first item has number 0.
     ///
