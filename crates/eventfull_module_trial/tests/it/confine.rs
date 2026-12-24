@@ -230,7 +230,10 @@ async fn it_sees_nothing_of_the_environment() {
     let read = said.read_to_end(&mut text);
     tokio::time::timeout(HANG_MAX, read).await.expect("it ends").expect("its words");
     tokio::time::timeout(HANG_MAX, child.wait()).await.expect("it ends").expect("its status");
-    assert!(!String::from_utf8_lossy(&text).contains("f00d-token"));
+    let text = String::from_utf8_lossy(&text);
+    // it says the name of each variable, then its folder: without that line it said nothing at all
+    assert!(text.lines().any(|line| line.starts_with("folder ")), "{text}");
+    assert!(!text.lines().any(|line| line.starts_with("variable ")), "{text}");
 }
 
 #[tokio::test]
