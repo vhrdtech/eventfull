@@ -12,7 +12,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use eventfull_core::{ProjectState, RunId, TrackId};
+use eventfull_core::{ProjectState, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{At, ClockKey, ClockMap, Ratio64, Rounding, Tick};
 use ww_tape::{ItemNum, TrackKindOwned, TrackRepeat};
 
@@ -20,9 +20,10 @@ use crate::clock_graph::{ClockGraph, described_estimates};
 use crate::error::{Refused, StoreError};
 use crate::live::{Dropped, LiveRun, LiveTrack, OpenChunk, TrackSnapshot};
 use crate::open_series::OpenSeries;
-use crate::read::{ChunkRef, ParsedChunk};
+use crate::read::{ChunkRef, ParsedChunk, RunReader};
 use crate::readers::{Behind, Pressure, Reader, ReaderStats, TrackLag};
-use crate::store::{Change, HeldRun, Look, Store, Subscription, backfill_of};
+use crate::store::{Change, HeldRun, Inner, Look, Store, Subscription, backfill_of, run_of};
+use crate::timeline::NESTED_BACKFILL_DEPTH_MAX;
 
 /// Most times a look begins again because the memory limit of the run dropped a piece while it read: each time the
 /// writer has written a piece more, so more than a few in a row is a fault.
@@ -76,6 +77,8 @@ pub struct RunCursor {
     unordered: bool,
     /// `clocks` and what each place knows of its track are of the definitions held
     laid_out: bool,
+    /// Where what came late went; empty until the run record is read
+    backfills: Vec<Backfill>,
     /// The last look went well
     looked: bool,
     written: Written,
@@ -93,6 +96,17 @@ enum Written {
     Cut,
 }
 
+/// A run that may hold what came late: the backfill run of the run read, or of the one before it in the list.
+#[derive(Debug)]
+struct Backfill {
+    run: RunId,
+    /// The store noted it as such
+    noted: bool,
+    /// How many items its files hold of each track read, and its closes when they were counted: one that nobody writes
+    /// changes with its closes alone
+    in_files: Option<(u64, Vec<u64>)>,
+}
+
 /// Where a track is read.
 #[derive(Debug)]
 struct Place {
@@ -106,10 +120,8 @@ struct Place {
     /// Up to where its items are owed, so not skipped: those final and left open when the cursor last gave nothing, and
     /// the one a skip went on at
     left: u64,
-    /// Items that came too late for it, as of the last look at its writer
+    /// Items that came too late for it, as of the last look
     late: u64,
-    /// Those of them that writers before `writing` counted
-    late_before: u64,
     /// The writer's side of an events track, kept past the look so that what came late up to the close is counted
     writing: Option<Arc<LiveTrack>>,
     /// Its open items as of the last look
@@ -244,7 +256,6 @@ impl RunCursor {
             within: None,
             left: *next,
             late: 0,
-            late_before: 0,
             writing: None,
             open: Open::None,
             ended: false,
@@ -274,6 +285,7 @@ impl RunCursor {
             gap_turn: 0,
             unordered: false,
             laid_out: false,
+            backfills: Vec::new(),
             looked: false,
             written: Written::Still,
             stats,
@@ -303,8 +315,9 @@ impl RunCursor {
     }
 
     /// How many items of `track` came too late and went to the run's backfill run, as of the last look; None for a
-    /// track it does not read. Each writer counts them from its start, so a run that no writer of this process
-    /// has written since the cursor began has 0.
+    /// track it does not read. It counts those of the whole run, whoever wrote them and when: a cursor on a closed or a
+    /// reopened run says no less than one before it did. It never goes back. What a backfill run that does not read
+    /// holds is left out.
     pub fn late_items(&self, track: TrackId) -> Option<u64> {
         self.place(track).map(|p| p.late)
     }
@@ -399,7 +412,10 @@ impl RunCursor {
                 return Poll::Ready(());
             };
             let here = changes.iter().any(|c| match c {
-                Change::Run { run, .. } | Change::Track { run, .. } | Change::Covered { run } => *run == self.run,
+                // a late item is counted before it is in the backfill run, whose change tells of it
+                Change::Run { run, .. } | Change::Track { run, .. } | Change::Covered { run } => {
+                    *run == self.run || self.backfills.iter().any(|b| b.run == *run)
+                }
                 Change::Project { .. } => true,
             });
             if here {
@@ -439,6 +455,7 @@ impl RunCursor {
             None => Written::Ended,
         };
         self.take_open(live.as_deref());
+        self.count_late();
         self.stats.follow(live.as_ref());
         let refreshed = self.store.refresh_chains(&mut self.held);
         if refreshed.shared_stale || !refreshed.stale.is_empty() {
@@ -471,7 +488,7 @@ impl RunCursor {
         }
         for place in &mut self.tracks {
             place.head = None;
-            place.count_late(live.and_then(|l| l.track(place.track)));
+            place.follow(live.and_then(|l| l.track(place.track)));
             place.open = if let Some(track) = &place.writing {
                 let s = track.snapshot();
                 // nothing comes any more that could move an item
@@ -481,6 +498,30 @@ impl RunCursor {
                 let frames = live.and_then(|l| l.series_open_of(place.track));
                 frames.map_or(Open::None, |s| Open::Series(Box::new(s)))
             };
+        }
+    }
+
+    /// Counts what came late: in the backfill runs, which hold it for good, and what the writer said of its own.
+    fn count_late(&mut self) {
+        let inner = &self.store.inner;
+        if self.backfills.is_empty() {
+            let record = run_of(&self.held).cloned().or_else(|| inner.record_of(self.run));
+            self.backfills = record.map_or_else(Vec::new, |record| backfills_of(self.run, record));
+        }
+        let tracks: Vec<TrackId> = self.tracks.iter().map(|p| p.track).collect();
+        let mut late = vec![0_u64; tracks.len()];
+        let mut of = self.run;
+        for backfill in &mut self.backfills {
+            if !backfill.is_noted(inner, of) {
+                break;
+            }
+            for (sum, n) in late.iter_mut().zip(backfill.items(inner, &tracks)) {
+                *sum = sum.saturating_add(n);
+            }
+            of = backfill.run;
+        }
+        for (place, late) in self.tracks.iter_mut().zip(late) {
+            place.late = place.late.max(late);
         }
     }
 
@@ -804,9 +845,62 @@ impl RunCursor {
 
     /// The items of `track` in chunks, as of the last look.
     fn sealed_items(&self, track: TrackId) -> Result<u64, StoreError> {
-        let chain = self.held.chain_of(track);
-        let dropped = chain.dropped(track)?.map_or(0, |d| d.items.end);
-        Ok(chain.last_chunk(track)?.map_or(dropped, |c| c.end_item()))
+        sealed_items(&self.held, track)
+    }
+}
+
+/// The items of `track` that `run` holds in chunks, those a memory limit dropped included.
+fn sealed_items(run: &RunReader, track: TrackId) -> Result<u64, StoreError> {
+    let chain = run.chain_of(track);
+    let dropped = chain.dropped(track)?.map_or(0, |d| d.items.end);
+    Ok(chain.last_chunk(track)?.map_or(dropped, |c| c.end_item()))
+}
+
+/// The backfill run of run `run`, whose run record is `record`, that one's backfill run and so on, begun or not.
+fn backfills_of(run: RunId, mut record: RunRecordOwned) -> Vec<Backfill> {
+    let mut of = run;
+    let next = |_| {
+        record = crate::write::backfill_run(&record, of);
+        of = crate::write::run_id(&record, run.nonce)?;
+        Some(Backfill { run: of, noted: false, in_files: None })
+    };
+    (0..NESTED_BACKFILL_DEPTH_MAX).map_while(next).collect()
+}
+
+impl Backfill {
+    /// Whether the run is begun and is the backfill run of `of`. The store's note decides: a producer may have written
+    /// a run under the same id.
+    fn is_noted(&mut self, inner: &Inner, of: RunId) -> bool {
+        if self.noted {
+            return true;
+        }
+        if inner.live_of(self.run).is_none() && inner.with_run_state(self.run, |_| ()).is_none() {
+            return false;
+        }
+        let known = inner.lock_backfills().get(&self.run).copied();
+        self.noted = known == Some(of) || inner.run_index(self.run).is_ok_and(|i| backfill_of(&i.reader) == Some(of));
+        self.noted
+    }
+
+    /// How many items it holds of each of `tracks`, those still open included; of one that nobody writes and that
+    /// does not read, what it held when it last did.
+    fn items(&mut self, inner: &Inner, tracks: &[TrackId]) -> Vec<u64> {
+        if let Some(live) = inner.live_of(self.run) {
+            let held = |t: &LiveTrack| t.counts().sealed + t.with_open(OpenChunk::len) as u64;
+            return tracks.iter().map(|t| live.track(*t).map_or(0, |t| held(&t))).collect();
+        }
+        if let Some(followed) = inner.followed_of(self.run) {
+            return tracks.iter().map(|t| followed.tracks.get(t).map_or(0, TrackSnapshot::len)).collect();
+        }
+        let closes = inner.with_run_state(self.run, |r| r.closes).unwrap_or_default();
+        if self.in_files.as_ref().is_none_or(|(counted, _)| *counted != closes)
+            && let Ok(index) = inner.run_index(self.run)
+        {
+            // a stream file that is gone holds nothing to count
+            let held = tracks.iter().map(|t| sealed_items(&index.reader, *t).unwrap_or_default());
+            self.in_files = Some((closes, held.collect()));
+        }
+        self.in_files.as_ref().map_or_else(Vec::new, |(_, held)| held.clone())
     }
 }
 
@@ -867,17 +961,12 @@ fn joined(graph: &ClockGraph, keys: &[ClockKey]) -> Vec<Joined> {
 }
 
 impl Place {
-    /// Counts what came late to the writer it followed, then follows `now`.
-    fn count_late(&mut self, now: Option<Arc<LiveTrack>>) {
-        if let Some(before) = &self.writing {
-            self.late = self.late_before.saturating_add(before.late_items());
+    /// Takes what the writer it followed counted as late, then follows `now`.
+    fn follow(&mut self, now: Option<Arc<LiveTrack>>) {
+        for track in self.writing.iter().chain(&now) {
+            self.late = self.late.max(track.late_items());
         }
-        let same = matches!((&self.writing, &now), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
-        if !same {
-            self.late_before = self.late;
-            self.late = self.late.saturating_add(now.as_ref().map_or(0, |t| t.late_items()));
-            self.writing = now;
-        }
+        self.writing = now;
     }
 
     /// The end of the open items a call with [OpenItems::Take] would give; None while there are none, or while a chunk

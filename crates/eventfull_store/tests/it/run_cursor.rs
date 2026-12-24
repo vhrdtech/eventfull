@@ -913,6 +913,60 @@ fn late_items_are_counted_up_to_the_close_and_not_given() {
     assert_eq!(cursor.late_items(TrackId(1)), None, "a track it does not read");
 }
 
+/// A feed whose link broke makes a new cursor when it goes on, perhaps after the run closed or in another process: it
+/// says no less than the one before.
+#[test]
+fn late_items_are_counted_by_a_cursor_made_after_the_writer_went() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let store = Arc::new(Store::open(&path, StoreOptions::deterministic()).expect("a store"));
+    let mut run = Run::begin(store, &[HOST, HOST], 0);
+    let track = run.tracks[0].id;
+    run.tracks[0].push(&[100, 10, 20, 30]);
+    run.tracks[1].push(&[100, 40]);
+    let mut before = run.cursor(Pressure::Everything);
+    assert_eq!(run.drain(&mut before, OpenItems::Take), [(0, 0..1, OPEN), (1, 0..1, OPEN)]);
+    assert_eq!(before.late_items(track), Some(3));
+    drop(before);
+    run.tracks[0].push(&[11, 21, 31, 41, 51]);
+    let id = run.writer.id();
+    let tracks = [(track, 1), (run.tracks[1].id, 1)];
+    run.close(CloseAs::Closed);
+    let late = |store: &Arc<Store>| {
+        let cursor = RunCursor::new(Arc::clone(store), id, &tracks, Pressure::Everything).expect("a cursor");
+        tracks.map(|(track, _)| cursor.late_items(track))
+    };
+    assert_eq!(late(&run.store), [Some(8), Some(1)]);
+    drop(run);
+    let store = Arc::new(Store::open(&path, StoreOptions::deterministic()).expect("the project again"));
+    assert_eq!(late(&store), [Some(8), Some(1)], "in a process that never wrote the run");
+}
+
+/// Two writers one after another while a cursor lives: what the first one's items came to counts with the second's.
+#[test]
+fn a_cursor_goes_on_with_the_writer_that_reopened_its_run() {
+    let mut run = Run::of(&[HOST]);
+    let track = run.tracks[0].id;
+    run.tracks[0].push(&[100, 10, 20]);
+    let mut cursor = run.cursor(Pressure::Everything);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 0..1, OPEN)]);
+    run.close(CloseAs::Closed);
+    let id = run.writer.id();
+    let options = RunOptions { window: 0, ..RunOptions::deterministic() };
+    run.writer = run.store.reopen(id, options).expect("reopened");
+    let number = run.writer.track_number(track).expect("the track in the reopened run");
+    run.tracks[0].writer = Some(run.writer.events(number).expect("its handle"));
+    assert_eq!(run.drain(&mut cursor, OpenItems::Take), NOTHING);
+    assert_eq!(cursor.late_items(track), Some(2), "nothing came late since");
+    run.tracks[0].push(&[200, 30]);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 1..2, OPEN)]);
+    assert_eq!(cursor.late_items(track), Some(3));
+    assert_eq!(cursor.end(), None);
+    run.close(CloseAs::Closed);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 2..2, END)]);
+    assert_eq!(cursor.late_items(track), Some(3));
+}
+
 #[test]
 fn an_item_is_given_once_it_is_final() {
     let mut run = Run::begin(memory(), &[HOST], 3);
