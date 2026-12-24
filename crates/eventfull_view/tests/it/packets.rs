@@ -9,10 +9,13 @@ use eventfull_samples::EventsRun;
 use eventfull_samples::can::{DATA_FROM, frame_of, message};
 use eventfull_store::EventReads;
 use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder};
+use eventfull_view::events::{BIN_PX, CountScale, LEVEL_MIN};
 use eventfull_view::packets::{self, ELLIPSIS, PacketLane, PacketLaneInput, ROW_PX, RowRule};
 use eventfull_view::{Texts, TimeAxis};
 
-use crate::events::{axis, can, frame2, width};
+use exact_units::Magnitude;
+
+use crate::events::{axis, can, frame2, run_of, width};
 
 /// The CAN samples' frames as packets: id, message name and signals with units, bits and raw values, the data raw.
 pub(crate) struct CanPackets;
@@ -324,6 +327,57 @@ fn panning_keeps_groups() {
         }
     }
     assert!(checked > 0, "groups in both windows");
+}
+
+/// A group of rows spans pauses shorter than a row: its density bars leave one empty at every zoom, and beat nowhere
+/// else (TL-30).
+#[test]
+fn a_pause_inside_a_group_stays_empty() {
+    // an instant every 100 µs for 60 ms, but in [20, 22) ms
+    let items: Vec<_> = (0..600).filter(|i| !(200..220).contains(i)).map(|i| (i * 100_000, i * 100_000, 0)).collect();
+    let r = run_of(Magnitude::pow10(9), &items);
+    for step in 0..64 {
+        // a pause of 14 points, short of the row that parts groups, to one two widest bars fit in
+        let px_per_ms = 6.6 * (-f64::from(step) / 90.0).exp2();
+        let len = 600.0;
+        let l = lane(&r, &axis(r.clock(), 0.0, len / px_per_ms / 1000.0, len), 500.0, (RowRule::default(), None));
+        let g = l.groups.first().expect("a group");
+        assert!(
+            g.at1 > 45.0 * px_per_ms,
+            "one group over the pause: {:?} {:?}",
+            (g.at0, g.at1, g.count),
+            l.groups.len()
+        );
+        let bars: Vec<(f64, f64)> = l.bars(g).iter().enumerate().map(|(i, b)| (g.bars_from + i as f64 * g.bar_px, *b)).collect();
+        let empty = |from: f64, to: f64| {
+            let inside = bars.iter().filter(move |(at, _)| *at >= from * px_per_ms && at + g.bar_px <= to * px_per_ms);
+            inside.map(|(_, b)| *b == 0.0).collect::<Vec<_>>()
+        };
+        let pause = empty(19.9, 22.0);
+        assert!(!pause.is_empty() && pause.iter().all(|e| *e), "{px_per_ms} points a ms: {pause:?}");
+        assert!(!empty(0.0, 19.0).contains(&true) && !empty(23.0, 45.0).contains(&true), "steady round it");
+    }
+}
+
+/// The bars of a group with a pause in it hold every item of it: what would lie in the pause stands beside it (TL-30).
+#[test]
+fn bars_beside_a_pause_keep_the_sum() {
+    // an instant every 10 µs for 20 ms, but in [9, 11) ms
+    let items: Vec<_> = (0..2000).filter(|i| !(900..1100).contains(i)).map(|i| (i * 10_000, i * 10_000, 0)).collect();
+    let r = run_of(Magnitude::pow10(9), &items);
+    let full = (CountScale::default().full_count() as f64).log10();
+    for step in 0..64 {
+        let px_per_ms = 6.6 * (-f64::from(step) / 90.0).exp2();
+        let len = 600.0;
+        let l = lane(&r, &axis(r.clock(), -0.01, len / px_per_ms / 1000.0, len), 500.0, (RowRule::default(), None));
+        let [g] = l.groups.as_slice() else {
+            panic!("one group, not {}", l.groups.len())
+        };
+        let items = |h: f64| 10f64.powf((h - LEVEL_MIN) / (1.0 - LEVEL_MIN) * full) * g.bar_px / BIN_PX;
+        let sum: f64 = l.bars(g).iter().filter(|h| **h > 0.0).map(|h| items(*h)).sum();
+        // a bar at either end holds part of an item and is drawn as one
+        assert!((sum - 1800.0).abs() <= 4.0, "{px_per_ms} points a ms: {sum} items");
+    }
 }
 
 /// Under the glyph rule rows stay apart down to 3 points; a row the next crowds within a line shows no texts.

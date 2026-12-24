@@ -12,8 +12,6 @@ use ve_gpu::Batch;
 
 use crate::draw::{Slant, fill, hatch, hatch_anchor, line, rect};
 
-/// A density bar along, of its [BIN_PX], in points.
-const BAR_ALONG_PX: f64 = 1.6;
 /// Where a group's bars start across, in points.
 const BARS_FROM_PX: f32 = 6.0;
 /// A bar of one item reaches at least this share of [BARS_PX].
@@ -109,11 +107,12 @@ fn group(b: &mut Batch, (f, ppp): (&Frame, f32), (theme, accent): (&Theme, Color
     let bar = fg.gamma_multiply(BAR_ALPHA);
     let mut at = g.bars_from;
     for share in lane.bars(g) {
-        if *share > 0.0 && at + BAR_ALONG_PX > g.at0 && at < g.at1.max(g.at0 + BIN_PX) {
+        let (a0, a1) = (at.max(g.at0), (at + g.bar_px).min(g.at1.max(g.at0 + BIN_PX)));
+        if *share > 0.0 && a1 > a0 {
             let len = (share.max(BAR_MIN_SHARE) * BARS_PX) as f32;
-            fill(b, f.rect(at, at + BAR_ALONG_PX, BARS_FROM_PX, BARS_FROM_PX + len), 0.0, bar);
+            fill(b, f.rect(a0, a1, BARS_FROM_PX, BARS_FROM_PX + len), 0.0, bar);
         }
-        at += BIN_PX;
+        at += g.bar_px;
     }
     let (a0, a1) = (g.at0, g.at1.max(g.at0 + 1.0));
     line(b, [f.pt(a0, BRACKET_AT_PX), f.pt(a1, BRACKET_AT_PX)], Stroke::new(theme.sizes.hairline_px, fg));
