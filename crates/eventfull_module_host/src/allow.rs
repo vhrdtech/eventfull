@@ -4,7 +4,12 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt;
 
+use eventfull_module_api::is_id;
+
 use crate::{ModuleFile, ModuleHash};
+
+/// What stands between the hash and the id in a line.
+const BETWEEN: &str = "  ";
 
 /// The modules the person allowed, by id and by the bytes of their files. The app keeps its text where no module and
 /// no agent can write.
@@ -40,23 +45,29 @@ impl AllowedModule {
 }
 
 impl AllowList {
-    /// The list written by [Self::to_text].
+    /// The list written by [Self::to_text]. An empty text allows nothing.
     ///
     /// # Errors
     ///
-    /// A line that is not a hash and a module id.
+    /// A line that is not a hash in hex, two spaces and a module id. An empty line is one too.
     pub fn parse(text: &str) -> Result<Self, AllowListError> {
-        // TODO(MOD-3): a line is the hash in hex, two spaces and the module's id
-        match text.lines().position(|line| !line.is_empty()) {
-            None => Ok(Self::default()),
-            Some(at) => Err(AllowListError { line: at.saturating_add(1) }),
+        let mut list = Self::default();
+        for (line, entry) in (1..).zip(text.lines()) {
+            let (hash, module) = read_line(entry).ok_or(AllowListError { line })?;
+            list.allowed.entry(module.to_owned()).or_default().insert(hash);
         }
+        Ok(list)
     }
 
-    /// The list as text, a line per hash, in order.
+    /// The list as text, a line per hash, by module id and then by hash.
     pub fn to_text(&self) -> String {
-        // TODO(MOD-3): what parse reads
-        String::new()
+        let mut text = String::new();
+        for (module, hashes) in &self.allowed {
+            for hash in hashes {
+                text.extend([hash.to_string().as_str(), BETWEEN, module, "\n"]);
+            }
+        }
+        text
     }
 
     /// Allows `file` from now on. Only on the person's own act: never for a script, a command or an agent.
@@ -76,6 +87,16 @@ impl AllowList {
             Some(hashes) if hashes.contains(&file.hash) => Standing::Allowed(Box::new(AllowedModule { file: file.clone() })),
             Some(_) => Standing::Changed,
         }
+    }
+}
+
+/// The hash and the module id of a line.
+fn read_line(line: &str) -> Option<(ModuleHash, &str)> {
+    let (hash, module) = line.split_once(BETWEEN)?;
+    if is_id(module) {
+        Some((ModuleHash::parse(hash)?, module))
+    } else {
+        None
     }
 }
 
