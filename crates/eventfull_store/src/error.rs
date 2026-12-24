@@ -213,6 +213,9 @@ pub enum Refused {
     /// The run has [RunOptions::own_chains_max](crate::RunOptions::own_chains_max) tracks with a chain of
     /// their own already: each holds a file open.
     OwnChainsMax { max: u32 },
+    /// The maps that took the place of another in the run would have more than
+    /// [RunOptions::replaced_maps_bytes_max](crate::RunOptions::replaced_maps_bytes_max) bytes; the map before stays.
+    MapsReplacedMax { max: u64 },
     /// A handle of this track is still out: a run finishes once every handle is dropped.
     TrackHeld { number: u32 },
     /// A reorder window above [REORDER_WINDOW_MAX](crate::write::REORDER_WINDOW_MAX).

@@ -21,7 +21,7 @@ use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan};
 use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
-use crate::describe::Described;
+use crate::describe::{Described, Seen};
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
@@ -1618,7 +1618,7 @@ pub struct LiveRun {
     /// The writer whose describe records [Self::described] reads, set once it is made
     writer: OnceLock<Weak<crate::write::Shared>>,
     /// The definitions read so far and the writer's additions they hold
-    described: Mutex<(usize, Arc<Described>)>,
+    described: Mutex<(Seen, Arc<Described>)>,
     /// Per clock, the tick up to which the writer has written every track of the run: the live edge ([Self::covered])
     covered: Mutex<BTreeMap<ClockKey, i64>>,
     /// How often one of these ticks moved or the writer added a definition

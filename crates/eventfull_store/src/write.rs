@@ -45,7 +45,7 @@
 //! differ from run to run.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eventfull_core::{
@@ -57,7 +57,7 @@ use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOw
 
 use crate::chain::{Chain, ClosedPiece};
 use crate::describe::TrackOwner;
-use crate::describe::{DescribeState, Scope};
+use crate::describe::{DescribeState, Scope, Seen};
 use crate::error::{Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
 use crate::grid_writer::{AnyGrid, GridValue, GridWriter};
@@ -89,6 +89,8 @@ pub const REORDER_WINDOW_DEFAULT: u32 = 64;
 pub const REORDER_WINDOW_MAX: u32 = CHUNK_ITEMS_MAX;
 /// Default of [RunOptions::own_chains_max].
 pub const OWN_CHAINS_MAX_DEFAULT: u32 = 128;
+/// Default of [RunOptions::replaced_maps_bytes_max]: 16 MiB.
+pub const REPLACED_MAPS_BYTES_MAX_DEFAULT: u64 = 16 << 20;
 /// Default of [RunOptions::summary_block_bytes]: 64 KiB.
 ///
 /// That is about 260 nodes of a three-channel series with every statistic. A run being written has up to a block's
@@ -122,6 +124,10 @@ pub struct RunOptions {
     pub live_log: Option<LiveLog>,
     /// Most tracks with a chain of their own: each keeps a file and its buffers open while written.
     pub own_chains_max: u32,
+    /// Most encoded bytes of the maps that take the place of another between the same two clocks, over the writer's
+    /// life ([RunWriter::add_map]); past it a map is refused ([Refused::MapsReplacedMax]). Memory holds one map per
+    /// pair, but the files get each change.
+    pub replaced_maps_bytes_max: u64,
     /// Bytes a series' summary block holds at most, at most [SUMMARY_BLOCK_BYTES_MAX]. Each block is an entry of
     /// its piece's index, which every open of the chain reads: larger blocks, fewer entries. A run in memory takes at
     /// most a sixteenth of its pieces.
@@ -234,6 +240,7 @@ impl RunOptions {
             embed_bundles: true,
             live_log: None,
             own_chains_max: OWN_CHAINS_MAX_DEFAULT,
+            replaced_maps_bytes_max: REPLACED_MAPS_BYTES_MAX_DEFAULT,
             summary_block_bytes: SUMMARY_BLOCK_BYTES_DEFAULT,
             lineage: Some(LineageOptions::deterministic()),
             actor: Actor { id: ActorId(0), session: 0 },
@@ -646,6 +653,8 @@ pub(crate) struct Shared {
     log: Mutex<LogWriter>,
     /// [DescribeState::len], read by stream files without the run's lock
     pub describe_len: AtomicUsize,
+    /// Changes of its maps ([Seen::replaced]), read as [Self::describe_len] is
+    maps_replaced: AtomicU64,
     /// Where late items go, made with the first one
     backfill: Mutex<Option<Arc<Self>>>,
     /// Each track's slot, by number: its writer while no handle holds it
@@ -669,6 +678,7 @@ impl Shared {
             run,
             unordered,
             describe_len: AtomicUsize::new(core.describe.len()),
+            maps_replaced: AtomicU64::new(core.describe.seen().replaced),
             core: Mutex::new(core),
             log: Mutex::default(),
             backfill: Mutex::default(),
@@ -689,11 +699,11 @@ impl Shared {
         CoreGuard { guard: Some(guard), live: &self.live }
     }
 
-    /// The describe records added from `from` on, into `out`, and how many additions there are now.
-    pub(crate) fn describe_since(&self, from: usize, out: &mut Vec<Vec<u8>>) -> Result<usize, StoreError> {
+    /// The describe records added or changed from `from` on, into `out`, and how much there is now.
+    pub(crate) fn describe_since(&self, from: Seen, out: &mut Vec<Vec<u8>>) -> Result<Seen, StoreError> {
         let core = self.core();
         core.describe.records_since(from, out)?;
-        Ok(core.describe.len())
+        Ok(core.describe.seen())
     }
 
     /// `shared` behind its [Arc], its live run reading the definitions from it.
@@ -939,23 +949,26 @@ impl Shared {
         Ok(())
     }
 
-    /// [Self::add_map] without telling the readers, as [Self::define_clock]; whether the run did not hold the same map.
+    /// [Self::add_map] without telling the readers, as [Self::define_clock]; whether the run did not hold the same map,
+    /// which costs nothing.
     fn define_map(&self, map: &ClockMap) -> Result<bool, StoreError> {
         let slot = self.backfill.held("no panic holds the backfill slot");
         let changed = {
             let mut core = self.core();
-            let held = core.describe.add_map(map)?;
-            core.project.add_map(&held)?;
-            // another map between two clocks replaces the one before
-            let same_clocks = core.maps.iter_mut().find(|m| (m.from(), m.to()) == (map.from(), map.to()));
-            let before = if let Some(held) = same_clocks {
-                Some(std::mem::replace(held, map.clone()))
-            } else {
-                core.maps.push(map.clone());
-                None
-            };
-            self.describe_len.store(core.describe.len(), Ordering::Release);
-            before.as_ref() != Some(map)
+            let held = core.describe.add_map(map, self.options.replaced_maps_bytes_max)?;
+            if let Some(held) = &held {
+                core.project.add_map(held)?;
+                // another map between two clocks replaces the one before
+                let same_clocks = core.maps.iter_mut().find(|m| (m.from(), m.to()) == (map.from(), map.to()));
+                if let Some(before) = same_clocks {
+                    *before = map.clone();
+                } else {
+                    core.maps.push(map.clone());
+                }
+                self.maps_replaced.store(core.describe.seen().replaced, Ordering::Release);
+                self.describe_len.store(core.describe.len(), Ordering::Release);
+            }
+            held.is_some()
         };
         if let Some(b) = slot.as_ref() {
             b.define_map(map)?;
@@ -1002,7 +1015,11 @@ impl Shared {
     /// Take what the run added to its describe state into stream file `chain`, under the run's lock when there is
     /// anything to take.
     pub(crate) fn sync_stream(&self, chain: &mut Chain) -> Result<(), StoreError> {
-        if chain.describe_due(self.describe_len.load(Ordering::Acquire)) {
+        let now = Seen {
+            added: self.describe_len.load(Ordering::Acquire),
+            replaced: self.maps_replaced.load(Ordering::Acquire),
+        };
+        if chain.describe_due(now) {
             let core = self.core();
             chain.sync(&core.describe)?;
         }
@@ -1606,7 +1623,13 @@ impl RunWriter {
         self.shared.add_bundle(hash, bytes)
     }
 
-    /// Add a map between two clocks added before.
+    /// Add a map between two clocks added before. It takes the place of the one from the same clock to the same one:
+    /// the run's files get each, memory holds the newest. A map equal to the one held changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [Refused::MapsReplacedMax] past [RunOptions::replaced_maps_bytes_max], [Refused::UnknownClock] for a clock not
+    /// added, [StoreError::Describe] for a map a file refuses, [StoreError::Mux] when it cannot be written.
     pub fn add_map(&mut self, map: &ClockMap) -> Result<(), StoreError> {
         self.shared.add_map(map)
     }
