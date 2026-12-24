@@ -80,7 +80,7 @@ impl RunIndex {
 /// What `run`'s definitions and typed items say: its shared chain's, and the definitions of each track in a stream
 /// file of its own, which may be there alone, with its clock: a run of such tracks only has no shared chain to define
 /// them. The shared chain's own, not a copy, unless a stream file adds a track.
-fn described_of(run: &RunReader) -> Result<Arc<Described>, StoreError> {
+pub(crate) fn described_of(run: &RunReader) -> Result<Arc<Described>, StoreError> {
     let mut d = run.events.described_shared();
     for (track, chain) in &run.streams {
         if d.track_by_id(*track).is_none() && chain.described().track_by_id(*track).is_some() {

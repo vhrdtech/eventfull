@@ -128,7 +128,6 @@ fn on_device_2(store: &Store) -> i64 {
 }
 
 #[test]
-#[ignore = "FEED-7: a module's clock maps count for the whole project"]
 fn a_module_cannot_move_recordings_against_each_other() {
     let store = memory();
     let (one, two) = (clock(11, "device 1"), clock(12, "device 2"));

@@ -7,7 +7,7 @@
 //! What it gives is decided from its last look at the run, never from a queue: each track has one piece ahead, a sealed
 //! chunk or the open items, and the piece that starts earliest is given.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
@@ -609,8 +609,11 @@ impl RunCursor {
             });
         }
         let chains = std::iter::once(&self.held.events).chain(self.held.streams.values());
-        let estimates = described_estimates(chains.map(|c| (self.run, c.described())));
-        let graph = ClockGraph::build(estimates, &ProjectState::default(), keys.iter().copied());
+        let given: Vec<_> = chains.map(|c| (self.run, c.described())).collect();
+        // a module's run is laid out as the store's clock graph takes its maps
+        let modules = self.store.inner.modules(&given, BTreeSet::new());
+        let estimates = described_estimates(given.into_iter());
+        let graph = ClockGraph::build_with(estimates, &ProjectState::default(), keys.iter().copied(), &modules);
         self.clocks = joined(&graph, &keys);
         self.laid_out = true;
     }

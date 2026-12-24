@@ -251,6 +251,8 @@ pub(crate) struct Inner {
     records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
     /// Backfill runs and the run each is the backfill run of, as read or begun
     backfills: Mutex<BTreeMap<RunId, RunId>>,
+    /// Whose the clocks of runs read are, for the maps of modules' runs ([crate::clock_graph])
+    run_clocks: Mutex<crate::clock_graph::RunClocksRead>,
     /// What the run records learned say of each other: readers of each input, claims of each id; taken last
     index: Mutex<crate::claims::RecordIndex>,
     /// The reader of the project file another process writes, in a store open to read; taken before the run map
@@ -526,6 +528,7 @@ impl Inner {
             origin_cache: Mutex::default(),
             records: Mutex::default(),
             backfills: Mutex::default(),
+            run_clocks: Mutex::default(),
             index: Mutex::default(),
             follower: follower.map(Mutex::new),
             stop: std::sync::atomic::AtomicBool::new(false),
@@ -934,7 +937,8 @@ impl Store {
     fn check_map_loop(&self, call: &CallOwned) -> Result<(), StoreError> {
         let CallOwned::PutMapSegment(p) = call else { return Ok(()) };
         let graph = self.clock_graph()?;
-        if graph.current(p.from, p.to).is_none() && graph.has_path(p.from, p.to) {
+        // a manual segment goes before a module's map, which then gives way
+        if graph.current(p.from, p.to).is_none() && graph.has_path_without_modules(p.from, p.to) {
             return Err(StoreError::Refused(Refused::MapLoop { from: p.from, to: p.to }));
         }
         Ok(())
@@ -1624,6 +1628,10 @@ impl Inner {
 
     pub(crate) fn lock_backfills(&self) -> MutexGuard<'_, BTreeMap<RunId, RunId>> {
         self.backfills.held("no panic holds the backfill map")
+    }
+
+    pub(crate) fn lock_run_clocks(&self) -> MutexGuard<'_, crate::clock_graph::RunClocksRead> {
+        self.run_clocks.held("no panic holds the runs' clocks")
     }
 
     pub(crate) fn lock_records(&self) -> MutexGuard<'_, BTreeMap<RunId, RunRecordOwned>> {
