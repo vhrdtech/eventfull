@@ -193,7 +193,6 @@ fn a_module_cannot_pass_its_items_off_as_those_of_a_recording() {
 }
 
 #[test]
-#[ignore = "FEED-7: a track defined after a mark of its clock lies before what is covered"]
 fn a_mark_of_one_track_does_not_end_the_feed_of_a_later_one() {
     let store = memory();
     let (first, later) = (instants(1, "first"), instants(2, "later"));
