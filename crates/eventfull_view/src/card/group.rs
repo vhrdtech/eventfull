@@ -3,6 +3,8 @@
 //!
 //! What a read of a part of the group cannot know for sure says "at least" or "at most".
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use eventfull_time::{Clock, TickSpan};
 
 use super::text::apart;
@@ -60,6 +62,19 @@ pub struct GroupCard {
     pub kinds: Vec<KindRow>,
     /// The gaps or the levels of a group of one kind.
     pub fields: Vec<GroupField>,
+    /// The whole group, where the card tells the part of it at the pointer ([Self::lit]).
+    pub whole: Option<WholeGroup>,
+    /// How far the item nearest the pointer is, where none is in its reach: "3.2 ms earlier"; empty where one is.
+    pub far: String,
+}
+
+/// The group a card tells a part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeGroup {
+    /// How many items it holds and how long it is: "of 1 274 in 3 min 32 s".
+    pub says: String,
+    /// From its first item's start to its latest end.
+    pub time: Option<TickSpan>,
 }
 
 impl GroupCard {
@@ -83,6 +98,7 @@ impl GroupCard {
                 time,
                 kinds: Vec::new(),
                 fields: fields(group, clock),
+                ..Self::default()
             };
         }
         let title = format!("{count} items");
@@ -100,10 +116,78 @@ impl GroupCard {
             title,
             key: kinds_text(group),
             time,
-            kinds: rows(group),
+            kinds: rows(&group.kinds, at_least(group), |k| k.count),
             ..Self::default()
         }
     }
+
+    /// The card of `part`, the items of `whole` at the pointer, the ticks of both on `clock` (TL-55).
+    ///
+    /// Its rows are those of the whole group in their order, with the part's counts, 0 too, and a value missing is a
+    /// dash: moving over the group changes what the rows say, not which there are.
+    pub fn lit(part: &Group, whole: &Group, clock: &Clock) -> Self {
+        let counts: BTreeMap<(&str, Severity), u64> = part.kinds.iter().map(|k| ((k.name.as_str(), k.severity), k.count)).collect();
+        let mut kinds: Vec<GroupKind> = whole.kinds.clone();
+        // a kind past what was read of the whole group: known by the part alone
+        let known: BTreeSet<_> = whole.kinds.iter().map(|k| (k.name.as_str(), k.severity)).collect();
+        let new = part.kinds.iter().filter(|k| !known.contains(&(k.name.as_str(), k.severity)));
+        kinds.extend(new.map(|k| GroupKind { count: 0, ..k.clone() }));
+        let count = group_digits(part.count);
+        let one = match kinds.as_slice() {
+            [] => Some(None),
+            [k] if k.severity == Severity::Normal && (whole.complete() || k.name.is_empty()) => Some(Some(k)),
+            _ => None,
+        };
+        let named = one.flatten().filter(|k| !k.name.is_empty());
+        let long = whole.span.map(|t| i128::from(t.end().0) - i128::from(t.start().0)).filter(|long| *long > 0);
+        let long = long.map_or_else(String::new, |long| format!(" in {}", duration_on(clock, long).brief()));
+        Self {
+            title: named.map_or_else(|| format!("{count} items"), |k| format!("{count} \u{d7} {}", k.name)),
+            mark: named.and_then(|k| k.category).map_or(Mark::None, Mark::Category),
+            key: rate(part, clock).unwrap_or_default(),
+            time: part.span,
+            kinds: if one.is_some() {
+                Vec::new()
+            } else {
+                rows(&kinds, at_least(part), |k| counts.get(&(k.name.as_str(), k.severity)).copied().unwrap_or(0))
+            },
+            fields: if one.is_some() {
+                lit_fields(part, whole, clock)
+            } else {
+                Vec::new()
+            },
+            whole: Some(WholeGroup {
+                says: format!("of {}{long}", group_digits(whole.count)),
+                time: whole.span,
+            }),
+            far: String::new(),
+        }
+    }
+
+    /// Says that no item is in the pointer's reach, the stretch `reach`, and that the nearest starts or ends `ticks` of
+    /// `clock` from the pointer, before it where negative.
+    pub fn set_far(&mut self, reach: Option<TickSpan>, (clock, ticks): (&Clock, i64)) {
+        self.time = reach;
+        let side = if ticks < 0 { "earlier" } else { "later" };
+        self.far = format!("{} {side}", duration_on(clock, i128::from(ticks.unsigned_abs())).brief());
+    }
+}
+
+/// The fields of `part`, a dash for each that `whole` has and it lacks: as many rows wherever the pointer is.
+fn lit_fields(part: &Group, whole: &Group, clock: &Clock) -> Vec<GroupField> {
+    let own = fields(part, clock);
+    let names: &[&'static str] = if matches!(fields(whole, clock).as_slice(), [f, ..] if f.name == STRONGEST) {
+        &[STRONGEST, WEAKEST]
+    } else {
+        &[LEAST_GAP, MEAN_GAP, MOST_GAP]
+    };
+    let even = own.iter().find(|f| f.name == GAP);
+    let row = |name: &'static str| {
+        let of = own.iter().find(|f| f.name == name).or(even);
+        let (value, unit) = of.map_or_else(|| ("\u{2013}".to_owned(), String::new()), |f| (f.value.clone(), f.unit.clone()));
+        GroupField { name, value, unit }
+    };
+    names.iter().map(|name| row(name)).collect()
 }
 
 /// "at least " before what only a part of `group` was read for.
@@ -122,18 +206,19 @@ fn kinds_text(group: &Group) -> String {
     }
 }
 
-/// The rows of the kinds of `group`: those with errors always, then the most first, the others counted in the last one.
-fn rows(group: &Group) -> Vec<KindRow> {
-    let mut named: Vec<&GroupKind> = group.kinds.iter().filter(|k| !k.name.is_empty()).collect();
-    let folded = named.len() < group.kinds.len() || named.len() > GROUP_KINDS_MAX;
+/// The rows of `kinds`: those with errors always, then the most first, the others in the last one. Each tells what
+/// `counted` says of its kind, after `at_least`.
+fn rows(kinds: &[GroupKind], at_least: &str, counted: impl Fn(&GroupKind) -> u64) -> Vec<KindRow> {
+    let mut named: Vec<&GroupKind> = kinds.iter().filter(|k| !k.name.is_empty()).collect();
+    let folded = named.len() < kinds.len() || named.len() > GROUP_KINDS_MAX;
     // the kinds are in order of their counts, and both sorts keep it
     named.sort_by_key(|k| k.severity != Severity::Error);
     named.truncate(GROUP_KINDS_MAX - usize::from(folded));
     named.sort_by_key(|k| core::cmp::Reverse(k.count));
-    let others = || group.kinds.iter().filter(|k| !named.iter().any(|n| core::ptr::eq(*n, *k)));
-    let rest: u64 = others().map(|k| k.count).sum();
+    let others = || kinds.iter().filter(|k| !named.iter().any(|n| core::ptr::eq(*n, *k)));
+    let rest: u64 = others().map(&counted).sum();
     let worst = others().map(|k| k.severity).max().unwrap_or(Severity::Normal);
-    let longest = named.iter().map(|k| k.count).chain([rest]).max().unwrap_or(1).max(1);
+    let longest = named.iter().map(|k| counted(k)).chain([rest]).max().unwrap_or(1).max(1);
     let row = |name: &str, mark: Mark, severity: Severity, count: u64| {
         let (said, tone) = match severity {
             Severity::Normal => ("", Tone::Plain),
@@ -144,14 +229,14 @@ fn rows(group: &Group) -> Vec<KindRow> {
             name: format!("{name}{said}"),
             mark,
             tone,
-            count: format!("{}{}", at_least(group), group_digits(count)),
-            // at most 1000: no count is above the longest
-            fill_permille: u16::try_from(u128::from(count) * 1000 / u128::from(longest)).unwrap_or(1000),
+            count: format!("{at_least}{}", group_digits(count)),
+            // at most 1000: no count is above the longest; 0 only for none
+            fill_permille: u16::try_from((u128::from(count) * 1000 / u128::from(longest)).max(u128::from(count.min(1)))).unwrap_or(1000),
         }
     };
     let mark = |k: &GroupKind| k.category.map_or(Mark::None, Mark::Category);
-    let named = named.iter().map(|k| row(&k.name, mark(k), k.severity, k.count));
-    named.chain((rest > 0).then(|| row(OTHER, Mark::None, worst, rest))).collect()
+    let named = named.iter().map(|k| row(&k.name, mark(k), k.severity, counted(k)));
+    named.chain(folded.then(|| row(OTHER, Mark::None, worst, rest))).collect()
 }
 
 /// How often the items of `group` come: their count over the time from the first start to the last.
@@ -159,6 +244,14 @@ fn rate(group: &Group, clock: &Clock) -> Option<String> {
     let (first, last) = group.starts?;
     item_rate(clock, group.count.checked_sub(1)?, i128::from(last.0) - i128::from(first.0))
 }
+
+/// The names of [fields].
+const STRONGEST: &str = "strongest";
+const WEAKEST: &str = "weakest";
+const GAP: &str = "gap";
+const LEAST_GAP: &str = "least gap";
+const MEAN_GAP: &str = "mean gap";
+const MOST_GAP: &str = "most gap";
 
 /// The strongest and the weakest item of `group`, else the least, the mean and the most gap between its items.
 fn fields(group: &Group, clock: &Clock) -> Vec<GroupField> {
@@ -170,12 +263,12 @@ fn fields(group: &Group, clock: &Clock) -> Vec<GroupField> {
     {
         return vec![
             GroupField {
-                name: "strongest",
+                name: STRONGEST,
                 value: bound("at least", &strongest.value),
                 unit: strongest.unit.clone(),
             },
             GroupField {
-                name: "weakest",
+                name: WEAKEST,
                 value: bound("at most", &weakest.value),
                 unit: weakest.unit.clone(),
             },
@@ -196,11 +289,11 @@ fn fields(group: &Group, clock: &Clock) -> Vec<GroupField> {
         (i128::from(last.0) - i128::from(first.0)) / intervals
     });
     match group.gaps {
-        Some(g) if g.least == g.most && !part => vec![field("gap", None, g.least.into())],
+        Some(g) if g.least == g.most && !part => vec![field(GAP, None, g.least.into())],
         gaps => {
-            let least = gaps.map(|g| field("least gap", Some("at most"), g.least.into()));
-            let most = gaps.map(|g| field("most gap", Some("at least"), g.most.into()));
-            least.into_iter().chain(mean.map(|m| field("mean gap", None, m))).chain(most).collect()
+            let least = gaps.map(|g| field(LEAST_GAP, Some("at most"), g.least.into()));
+            let most = gaps.map(|g| field(MOST_GAP, Some("at least"), g.most.into()));
+            least.into_iter().chain(mean.map(|m| field(MEAN_GAP, None, m))).chain(most).collect()
         }
     }
 }
@@ -280,6 +373,44 @@ mod tests {
         let card = GroupCard::of(&part, &clock());
         assert_eq!((card.title.as_str(), card.key.as_str()), ("9\u{2009}000 items", "at least 1 kind"));
         assert_eq!(said(&card), [("a", "at least 40")]);
+    }
+
+    fn values(card: &GroupCard) -> Vec<String> {
+        card.fields.iter().map(|f| format!("{} {}{}", f.name, f.value, f.unit)).collect()
+    }
+
+    /// The part at the pointer has the whole group's rows in their order, whatever it holds itself (TL-55).
+    #[test]
+    fn a_part_keeps_the_rows_of_the_whole_group() {
+        let normal = |name, n| kind(name, Severity::Normal, n);
+        let whole = group(1_274, vec![normal("a", 900), normal("b", 300), normal("c", 70), kind("d", Severity::Error, 4)]);
+        let part = group(30, vec![normal("c", 20), normal("a", 10)]);
+        let card = GroupCard::lit(&part, &whole, &clock());
+        assert_eq!((card.title.as_str(), card.key.as_str()), ("30 items", "2.9 kHz"), "its own count and rate");
+        assert_eq!(said(&card), [("a", "10"), ("b", "0"), ("c", "20"), ("d, error", "0")]);
+        assert_eq!(card.kinds.iter().map(|k| k.fill_permille).collect::<Vec<_>>(), [500, 0, 1000, 0]);
+        assert_eq!(card.whole.expect("the group").says, "of 1\u{2009}274 in 10 ms");
+        let none = GroupCard::lit(&Group::default(), &whole, &clock());
+        assert_eq!(said(&none), [("a", "0"), ("b", "0"), ("c", "0"), ("d, error", "0")]);
+    }
+
+    /// Of one kind, the part has the same fields everywhere: a dash where it has no gap to tell (TL-55).
+    #[test]
+    fn a_part_of_one_kind_keeps_its_fields() {
+        let gaps = |least, most| Some(Gaps { least, most });
+        let whole = Group {
+            gaps: gaps(100, 900),
+            ..group(500, vec![kind("edge", Severity::Normal, 500)])
+        };
+        let part = |n: u64, gaps| Group { gaps, ..group(n, vec![kind("edge", Severity::Normal, n)]) };
+        let card = GroupCard::lit(&part(11, gaps(1_000, 1_000)), &whole, &clock());
+        assert_eq!((card.title.as_str(), card.key.as_str()), ("11 \u{d7} edge", "1 kHz"));
+        assert_eq!(values(&card), ["least gap 1ms", "mean gap 1ms", "most gap 1ms"]);
+        let mut empty = GroupCard::lit(&Group::default(), &whole, &clock());
+        assert_eq!(empty.title, "0 \u{d7} edge");
+        assert_eq!(values(&empty), ["least gap \u{2013}", "mean gap \u{2013}", "most gap \u{2013}"]);
+        empty.set_far(None, (&clock(), -2_500));
+        assert_eq!(empty.far, "2.5 ms earlier");
     }
 
     /// Q265: a group of one kind says how often its items come and how far apart they are.

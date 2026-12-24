@@ -1478,8 +1478,16 @@ checked against the code on 3 Dec 2026.
   - A handle will set a virtual capture end that hides later data, with pause, resume and a switch back to real time.
   - Open: the data processing behind it.
 - 🚧 **TL-30 density-view**
-  - A group draws a histogram (a bar per `BIN_PX`) or a block shaded by log count (`GroupGlyph`, per lane), scaled by
-    `CountScale`.
+  - A group draws a histogram or a block shaded by log count (`GroupGlyph`, per lane), scaled by `CountScale`.
+  - A histogram's bar is a power of two of ticks, 2 to 4 points wide, so zooming only stretches the bars.
+  - An item is shared by distance between its bar and the two beside it (quadratic B-spline), which keeps the sum and
+    levels a steady signal. The bar two groups meet in holds the items of both. A bar whole in a pause of 3 points or
+    more stays empty: its shares go to the bar beside the pause.
+  - Over the zoomed-out half of a level's octave the counts go over to the next level's: no state, no jump.
+  - A bar's height tells the items in `BIN_PX` (2) points of its time on the `CountScale`: its count times 2 points over
+    its width. One item and the full count mean the same at every zoom and for a group.
+  - All bars of a lane sink together by the scale's log of 2 an octave zoomed in. Against a time fixed in seconds they
+    would stand still, but zooms span more decades than the scale: most tracks would be all full or all at the least.
   - Where: `eventfull_view::events`; packet groups likewise (TL-99). The widget takes both from the lane's `LaneDef`.
   - Open: a chart-like density on the value axis; clumps spread when there is room; candles from decoded numbers.
 - 🚧 **TL-31 transpose-waterfall**
@@ -1716,6 +1724,12 @@ checked against the code on 3 Dec 2026.
     its strongest and weakest item (`Decoder::level`). The nearest item follows. Count, span and rate come from the
     stored summaries, the rest from the first `GROUP_ITEMS_MAX` items or `GROUP_BYTES_MAX` bytes: past them "at least".
     Where: `eventfull_view/src/decode/group.rs`, `card/group.rs`, `eventfull_timeline/src/group_card.rs`.
+  - The torch: over a group wider than `TORCH_PX`, 24 points, the card tells the items within that reach of the pointer,
+    held to the group's ends: count, times, kinds, rate. A quiet line says the whole: "of 1 274 in 3 min 32 s". Its rows
+    are the whole group's, in their order. Its numbers change at most every `Motion::card_update`. The lane lights the
+    reach in every frame, the rest of the group a little dimmed. With nothing in reach it says how far the nearest item
+    is. P pins the items shown.
+    Where: `EventLane::torch`, `GroupCard::lit`, `Spotlight::torch`, `eventfull_timeline/src/widget/hovered.rs`.
   - Two things held against each other have a card: a value and the expected one with its limit, two runs, an item and its
     answer. The host knows what belongs together and gives it with `Timeline::set_pair_card`. A linked item's card lies
     off both lanes. Where: `eventfull_view/src/card/pair.rs` (`PairCard`), `eventfull_timeline/src/pair_card.rs`,
@@ -1727,10 +1741,10 @@ checked against the code on 3 Dec 2026.
     (`SeriesLane::scale_ends`, `row_name`).
     Where: `eventfull_timeline/src/widget/thing/`.
   - A button has `ve_theme::Tip`: its name, what it does, why it is off.
-  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, `hover.rs`, `things.rs`, `status.rs`, `head_facts.rs`,
+  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, `hover.rs`, `torch.rs`, `things.rs`, `status.rs`, `head_facts.rs`,
     `head_tools.rs`; `eventfull_view/tests/it/decode.rs`. The gallery's "Item tooltips" page shows every card.
-  - Open: the source badge, the clock's head and the project rail keep egui's tooltips; pinning and copying; the arrows
-    between linked items (TL-52).
+  - Open: the source badge, the clock's head and the project rail keep egui's tooltips; the arrows between
+    linked items (TL-52).
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule
@@ -4495,7 +4509,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - A trim is refused while a needed picture in its pieces doesn't read, until the same bytes are put again. A read
     opens every piece of a folder project.
   - Core wire `w4.17`, stated by a project file from its first attachment on: an older build reads files without one
-    and refuses the others (`Refused::WireLine`).
+    and refuses the others (`Refused::WireLine`). Layouts hold core's types: view wire `w5.34`.
   - Where: `eventfull_core/src/blobs.rs`, `eventfull_store/src/attachments.rs`,
     `eventfull_store/src/project/attachments.rs`.
   - Tested: `eventfull_store/tests/it/attachments.rs` (cut at every block of a put, damage, limits, undo over a

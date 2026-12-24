@@ -204,7 +204,7 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
 
     /// Fills `out` with what the items `ordinals` are in all (TL-55): their count, span and rate from the stored
     /// summaries, their kinds, gaps and levels from the first [GROUP_ITEMS_MAX] of them or [GROUP_BYTES_MAX] bytes
-    /// ([Group::complete]). It counts from the group's start, so nothing changes while the pointer moves over it.
+    /// ([Group::complete]).
     pub fn group(&self, ordinals: &Range<u64>, out: &mut Group) {
         out.begin(ordinals.end.saturating_sub(ordinals.start));
         // a summary that does not read leaves the time and the rate out; the lane's reads report the damage

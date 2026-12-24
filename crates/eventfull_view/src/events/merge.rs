@@ -221,6 +221,7 @@ pub(super) fn mark(
             over: m.count > input.scale.full_count(),
             bins: 0..0,
             bins_from: a0,
+            bin_px: super::BIN_PX,
             exact: m.exact,
         };
         (a0, a1.max(a0 + GROUP_MIN_PX), Glyph::Group(g))

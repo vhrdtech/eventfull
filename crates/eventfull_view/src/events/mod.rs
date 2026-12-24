@@ -8,7 +8,7 @@
 //! mark whose count of errors is unknown ([GroupMark::exact]). Its label names the kinds of error its flag bits hold
 //! ([FlagTable]), at any zoom without a read; a count only where its items were read. A lone item never
 //! disappears: an instant is a diamond of a fixed size (TL-44). A group carries its count, its flags ORed and its
-//! true extent; one wide enough gets a density histogram, a bar per [BIN_PX] of time on a grid of ticks. Labels are
+//! true extent; one wide enough gets a density histogram, a bar per power of two of ticks, at least [BIN_PX]. Labels are
 //! the longest text that fits (TL-43); error labels win.
 //!
 //! Panning never changes what is shown of the same items: what merges, a group's count, flags, bars and label come
@@ -58,7 +58,7 @@ pub use host::{HOST_BYTES_MAX, HostEvents, HostItem, HostLaneInput, HostRows};
 pub use labels::{count_texts, error_texts, group_texts};
 pub use layer_reads::LayerReads;
 pub use layers::{DAMAGED_CHUNKS_MAX, EventLayer, EventLayers};
-pub use pointed::{Focus, HOVER_REACH_PX, PICK_MIN_PX_DEFAULT};
+pub use pointed::{Focus, HOVER_REACH_PX, PICK_MIN_PX_DEFAULT, TORCH_PX};
 pub use rows::{KEY_BYTES_MAX, KEYS_MAX, KeyOf, ROWS_MAX, ROWS_WALK_DEFAULT, RowIndex};
 pub(crate) use states::known_from;
 pub use states::{STATE_LABEL_MIN_PX, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category};
@@ -79,8 +79,11 @@ pub const INSTANT_ERROR_HALF_PX: f64 = 5.0;
 pub const GROUP_MIN_PX: f64 = 2.0;
 /// A group narrower than this is a solid bar whose height is the log of its count, in points.
 pub const HISTOGRAM_MIN_PX: f64 = 4.0;
-/// One bar of a group's density histogram, in points.
+/// The least points of a bar of a group's density histogram, and the time its height tells the items of. A bar is a
+/// power of two of ticks, under twice as many points.
 pub const BIN_PX: f64 = 2.0;
+/// The items a bar shows lie within this many points of it: two bars of the next level, where they come in.
+const BAR_REACH_PX: f64 = 6.0 * BIN_PX;
 /// The height of a group or a histogram bar of one item, as a share of the band; more items draw higher by the log
 /// of the count, up to 1 at the [CountScale]'s full count.
 pub const LEVEL_MIN: f64 = 0.3;
@@ -275,7 +278,7 @@ pub enum Severity {
 /// bar in each.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum GroupGlyph {
-    /// A density histogram over the group's extent, a bar per [BIN_PX] (the design's pick).
+    /// A density histogram over the group's extent, bars of [BIN_PX] or wider (the design's pick).
     #[default]
     Histogram,
     /// A block shaded by the log of its count.
@@ -387,12 +390,15 @@ pub struct GroupMark {
     pub level: f64,
     /// Its count is past the [CountScale]'s full count: drawn full height with an overflow tick.
     pub over: bool,
-    /// The histogram's bars in its lane's ([EventLane::bins]), one per [BIN_PX] of time from `bins_from`, on a grid of
-    /// ticks fixed by the scale alone, each a share of the band (0 for an empty bin); empty unless the shape is
+    /// The histogram's bars in its lane's ([EventLane::bins]), one per `bin_px` from `bins_from`, on a grid of ticks
+    /// fixed by the scale alone, each a share of the band (0 for an empty bin): the items in [BIN_PX] points of its
+    /// time on the lane's [CountScale]. A bar at either end may lie past the group's extent. Empty unless the shape is
     /// [GroupShape::Histogram].
     pub bins: Range<usize>,
     /// Where the first bar starts along the axis, at or before the group's start.
     pub bins_from: f64,
+    /// A bar's points along: [BIN_PX] to twice that, more only where one tick is longer.
+    pub bin_px: f64,
     /// Whether the count is known: a store group holding an error also holds normal items, and its errors are not
     /// counted.
     pub exact: bool,
@@ -749,7 +755,7 @@ struct Rowing {
     /// The errors of every row laid out so far, drawn after every row's normal marks.
     errors_all: Vec<Mark>,
     /// A histogram's counts per bar.
-    counts: Vec<u64>,
+    counts: Vec<f64>,
     /// The labels' own.
     labels: labels::Scratch,
     /// Each leaf by its first row, its index and its last row, sorted.
@@ -884,7 +890,13 @@ pub fn band(across_px: f64) -> (f64, f64) {
 /// to 1 at the scale's full count, held there past it.
 #[expect(clippy::cast_precision_loss, reason = "a drawn height")]
 pub fn level(count: u64, scale: CountScale) -> f64 {
-    let share = (count.max(1) as f64).log10() / (scale.full_count() as f64).log10();
+    level_of(count as f64, scale)
+}
+
+/// [level] of a part of items too: under one item it is that of one.
+#[expect(clippy::cast_precision_loss, reason = "a drawn height")]
+fn level_of(count: f64, scale: CountScale) -> f64 {
+    let share = count.max(1.0).log10() / (scale.full_count() as f64).log10();
     LEVEL_MIN + (1.0 - LEVEL_MIN) * share.clamp(0.0, 1.0)
 }
 
@@ -974,8 +986,12 @@ fn layout_held(
     let tpp = axis.s_per_px() / per_tick;
     // the items starting in the window, and the one before it, whose glyph may reach in
     let (o_lo, o_hi) = (layers.lower_bound(lo.0)?, layers.lower_bound(hi.0)?);
-    let from = if o_lo > first { o_lo - 1 } else { o_lo };
-    let want = from..o_hi.max(from + 1);
+    // and the items a bar in the window takes a share of, so a pan that brings their cell in changes no bar
+    #[expect(clippy::cast_possible_truncation, reason = "a reach of ticks from a drawn scale, saturated")]
+    let reach = (BAR_REACH_PX * tpp).ceil() as i64;
+    let near = (layers.lower_bound(lo.0.saturating_sub(reach))?, layers.lower_bound(hi.0.saturating_add(reach))?);
+    let from = near.0.min(if o_lo > first { o_lo - 1 } else { o_lo });
+    let want = from..near.1.max(from + 1);
     let s = &mut lane.scratch;
     layer_cells(layers, &want, cells::Grid { tpp, rule }, s)?;
     let (Some(c0), Some(c1)) = (s.cells.first(), s.cells.last()) else {

@@ -2,6 +2,7 @@
 
 mod apart;
 mod arrange;
+mod bars;
 mod bins;
 mod clips;
 mod colour;

@@ -11,15 +11,13 @@ use eventfull_timeline::series::layer_colour;
 use eventfull_timeline::surface::{Layer, Spotlight, dimmed, highlighted};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
 use eventfull_view::colour::LaneColour;
-use eventfull_view::events::{BIN_PX, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
+use eventfull_view::events::{EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
 use eventfull_view::holes::HoleMark;
 use eventfull_view::{DroppedMark, Highlight, Orientation};
 use ve_gpu::Batch;
 
 use crate::draw::{self, Slant, fill, hatch, hatch_anchor, line, rect};
 
-/// The gap between two histogram bars, in points.
-const BIN_GAP_PX: f64 = 0.4;
 /// Opacity of a histogram group's fill behind its bars.
 const HISTOGRAM_FILL_ALPHA: f32 = 0.7;
 /// Opacity of a normal group's bars.
@@ -117,6 +115,12 @@ fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option
     for r in lit.around(f) {
         fill(b, r, 0.0, colour);
     }
+    if let Some(torch) = focus.torch {
+        let colour = theme.colors.bg.gamma_multiply(focus.torch_dim_alpha());
+        for r in lit.beside(f, torch).into_iter().flatten() {
+            fill(b, r, 0.0, colour);
+        }
+    }
 }
 
 /// The accent's outline around each mark of `lane` holding an item of `highlight`, as the mark is drawn: one search of
@@ -146,6 +150,14 @@ impl Lit {
             along: (self.along.0.min(other.along.0), self.along.1.max(other.along.1)),
             across: (self.across.0.min(other.across.0), self.across.1.max(other.across.1)),
         }
+    }
+
+    /// The rects of `f` it holds before and after the stretch `torch` along, held to the lane.
+    fn beside(self, f: &Frame, torch: (f64, f64)) -> [Option<Rect>; 2] {
+        let (a0, a1) = (self.along.0.max(0.0), self.along.1.min(f.len()));
+        let (c0, c1) = (self.across.0.max(0.0), self.across.1.min(f.thick()));
+        let part = |from: f64, to: f64| (to > from && c1 > c0).then(|| f.rect(from, to, c0, c1));
+        [part(a0, torch.0.min(a1)), part(torch.1.max(a0), a1)]
     }
 
     /// The rects of `f` around it, held to the lane: before and after it the whole way across, beside it across.
@@ -377,7 +389,7 @@ fn group(
     }
 }
 
-/// A density histogram: a bar per [BIN_PX] from the band's foot, its height the log of the bin's count, over a
+/// A density histogram: a bar per `bin_px` from the band's foot, its height the log of the bin's count, over a
 /// faint fill, with the group's extent marked on its foot and at both ends.
 fn histogram(b: &mut Batch, f: &Frame, (fg, bg): (Color32, Color32), m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
     fill(b, f.rect(m.along0, m.along1, band.0, band.1), 0.0, bg.gamma_multiply(HISTOGRAM_FILL_ALPHA));
@@ -390,11 +402,11 @@ fn histogram(b: &mut Batch, f: &Frame, (fg, bg): (Color32, Color32), m: &Mark, (
     // bars on the scale's grid of time, held to the glyph
     let mut at = g.bins_from;
     for share in bins {
-        let (a0, a1) = (at.max(m.along0), (at + BIN_PX - BIN_GAP_PX).min(m.along1));
+        let (a0, a1) = (at.max(m.along0), (at + g.bin_px).min(m.along1));
         if *share > 0.0 && a1 > a0 {
             fill(b, from_foot(f, (a0, a1), band, *share as f32), 0.0, bar);
         }
-        at += BIN_PX;
+        at += g.bin_px;
     }
     let stroke = Stroke::new(HISTOGRAM_LINE_PX, fg);
     let foot = from_foot(f, (m.along0, m.along1), band, 1.0);
@@ -515,6 +527,20 @@ mod tests {
             let covered: f32 = veil.iter().map(area).sum();
             assert_eq!(covered, area(&f.rect) - area(&hole), "{o:?}: the veil covers the rest of the lane, once");
         }
+    }
+
+    /// Of a wide group the torch alone stays without a veil; at the group's end there is one on its other side (TL-55).
+    #[test]
+    fn the_torch_lights_its_part_of_the_group() {
+        let f = frame(Orientation::Horizontal);
+        let group = Lit { along: (40.0, 240.0), across: (35.0, 55.0) };
+        let both = [f.rect(40.0, 100.0, 35.0, 55.0), f.rect(124.0, 240.0, 35.0, 55.0)];
+        assert_eq!(group.beside(&f, (100.0, 124.0)), both.map(Some));
+        assert_eq!(group.beside(&f, (40.0, 64.0)), [None, Some(f.rect(64.0, 240.0, 35.0, 55.0))]);
+        let past = Lit { along: (-500.0, f.len() + 500.0), ..group };
+        let [before, after] = past.beside(&f, (100.0, 124.0));
+        assert_eq!(before, Some(f.rect(0.0, 100.0, 35.0, 55.0)), "held to the lane");
+        assert_eq!(after, Some(f.rect(124.0, f.len(), 35.0, 55.0)));
     }
 
     /// The beam lights every glyph it holds and what lies between them; a diamond's stroke and a group's chevron are

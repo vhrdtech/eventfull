@@ -65,6 +65,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Over a wide group the hover card tells the items within 24 points of the pointer, lit (TL-55).
+- Breaking: `Spotlight` has the new field `torch`, `GroupCard` the new fields `whole` and `far` (TL-55).
+- Layouts are `w5.34`: the core types they hold are at `w4.17` (MRK-14).
 - Breaking: `WindowInput` has the new fields `tool_buttons` and `pin` (TL-365).
 - A tool set during a drag takes effect with the next drag (TL-365).
 - `Store::put_attachment` and `Store::attachment`: bytes such as a comment's picture, stored once by hash in the project file (MRK-14).
@@ -76,6 +79,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Core wire `w4.17`, stated only by files with attachments: older readers refuse those and read all others (MRK-14).
 - `UserItemOwned` has the new field `attachments`: write an empty list for an item without any (MRK-14).
+- Density bars keep their shape while zooming; `GroupMark::bin_px` and packets' `Group::bar_px` are their width (TL-30).
 - `eventfull_export_base` is `eventfull_export_host`; `Format`, options, losses and text moved to `eventfull_export_module` (CORE-222).
 - CSV and tab-separated text live in `eventfull_export_text`; `Csv`, `Tsv` and `Xlsx` are formats of an export module (CORE-222).
 - **Breaking:** `ViewState::stretch_edge` and `jump_stretch` take `EdgesOf`: all lanes together or any one (TL-359).
@@ -86,6 +90,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 
 ## [0.132.0] - 2026-12-24

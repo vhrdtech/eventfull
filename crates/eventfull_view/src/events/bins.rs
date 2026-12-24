@@ -144,6 +144,16 @@ pub fn level_shift(ticks_per_px: f64) -> u32 {
     floor_log2(ticks_per_px / 2.0)
 }
 
+/// The level whose bins are a histogram's bars: the least `shift` with `2^shift` ticks at least
+/// [BIN_PX](super::BIN_PX) points of `ticks_per_px` ticks.
+pub(super) fn bar_shift(ticks_per_px: f64) -> u32 {
+    let least = super::BIN_PX * ticks_per_px;
+    let shift = floor_log2(least);
+    #[expect(clippy::cast_precision_loss, reason = "a power of two")]
+    let short = ((1u64 << shift) as f64) < least;
+    (shift + u32::from(short)).min(SHIFT_MAX)
+}
+
 /// The largest `s` with `2^s` at most `x`, 0 for `x` under 2, at most [SHIFT_MAX].
 fn floor_log2(x: f64) -> u32 {
     if x.is_nan() || x < 2.0 {

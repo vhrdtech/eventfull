@@ -222,8 +222,8 @@ fn a_moving_cursor_does_not_shrink_the_card() {
     assert!((near - far).abs() < 0.5, "{far} then {near}");
 }
 
-/// The harness over the frames of a live run, its largest group pinned with the pointer half way along it, and that
-/// group's items.
+/// The harness over the frames of a live run, its largest group pinned with the pointer half way along it, and the
+/// items pinned: those at the pointer (TL-55).
 fn pinned_group() -> (Harness<'static, State>, LiveSample, core::ops::Range<u64>) {
     let (mut h, live) = live_frames();
     let ((a, b), group) = marks(&h, live.track).into_iter().max_by_key(|(_, o)| o.end - o.start).expect("a mark");
@@ -237,7 +237,14 @@ fn pinned_group() -> (Harness<'static, State>, LiveSample, core::ops::Range<u64>
     // the lane's dimming eases out after the pointer left
     let track = live.track;
     until(&mut h, "the lane no longer dimmed", |s| last_spotlight(s, track).is_none());
-    (h, live, group)
+    let pin = &pinned(h.state())[0];
+    let items = pin.first..pin.first + pin.count;
+    assert!(items.start > group.start && items.end < group.end, "{items:?} of {group:?}");
+    assert!(
+        items.contains(&u64::midpoint(group.start, group.end)),
+        "those at the pointer: {items:?} of {group:?}"
+    );
+    (h, live, items)
 }
 
 /// The items the pinned group's card shows, by their ordinals, top to bottom, each with where its row is.
