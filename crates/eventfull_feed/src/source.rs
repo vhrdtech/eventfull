@@ -23,8 +23,11 @@ pub struct Begin {
 
 /// Definitions and blocks to send, of a store or of a program that makes them.
 ///
-/// The source keeps the promises of the feed: definitions first, each track's items in order without a hole that no
-/// [Gap] names, a live item supplied at the latest `delay_max` after it came.
+/// The source keeps the promises of the feed: a definition before what needs it, each track's items in order without a
+/// hole that no [Gap] names, a live item supplied at the latest `delay_max` after it came.
+///
+/// A clock or a map may come between the blocks of a live feed. A map between the same two clocks as one before replaces
+/// it, as often as it grows.
 pub trait Source {
     /// Why it cannot go on.
     type Error;

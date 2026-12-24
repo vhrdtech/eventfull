@@ -17,13 +17,20 @@ use eventfull_feed::{
 use eventfull_feed_api::{EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Next, RunId};
 use eventfull_time::Tick;
 use exact_units::Fixed;
-use ww_tape::{DescribeOwned, ItemNum, Magnitude, Segment, SeriesGrid, TrackNum, track_key};
+use ww_tape::{
+    ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, DescribeOwned, ItemNum, Magnitude, MapSegment, Ratio64, Segment, SeriesGrid,
+    TrackNum, track_key,
+};
 
 use crate::made::{made, record, track};
 use crate::sender::Woken;
 
 /// The tracks: events, samples, events, samples.
 const TRACKS: usize = 4;
+/// The clocks that are mapped to the clock of the tracks, by maps that change
+const MAPPED: usize = 2;
+/// The changes of a recording
+const CHANGES: u32 = 60;
 /// The sample at which a new stretch starts
 const STRETCH: u64 = 60;
 /// Far more than a feed of these sizes takes
@@ -92,6 +99,43 @@ fn definitions() -> Vec<DescribeOwned> {
     all
 }
 
+/// The number of the mapped clock at `at`.
+fn clock_number(at: usize) -> ClockNum {
+    ClockNum::new(u32::try_from(at + 2).expect("small"))
+}
+
+/// The mapped clock at `at`.
+fn clock_of(at: usize) -> DescribeOwned {
+    let Some(DescribeOwned::Clock(def)) = made().definitions.into_iter().next() else {
+        panic!("a clock is made first")
+    };
+    DescribeOwned::Clock(ClockDefOwned {
+        number: clock_number(at),
+        key: ClockKey::new(wide(at + 2)),
+        ..def
+    })
+}
+
+/// Its map after `version` changes.
+fn map_of(at: usize, version: u32) -> DescribeOwned {
+    let segment = MapSegment::new(0, None, 1000 + i64::from(version), Ratio64::ONE, 0).expect("a segment");
+    DescribeOwned::Map(ClockMapOwned {
+        from: clock_number(at),
+        to: ClockNum::new(1),
+        segments: vec![segment],
+    })
+}
+
+/// The bytes of all definitions, of the maps between two clocks only the longest: what one attach takes at most.
+fn definitions_len() -> usize {
+    let len = |d: &DescribeOwned| record(d).len();
+    let mapped = |at| {
+        let longest = (0..=CHANGES).map(|version| len(&map_of(at, version))).max();
+        len(&clock_of(at)) + longest.expect("some versions")
+    };
+    definitions().iter().map(len).sum::<usize>() + (0..MAPPED).map(mapped).sum::<usize>()
+}
+
 /// The tick of item `item`, which grows with it.
 fn tick_of(at: usize, item: u64) -> i64 {
     let tick = match (is_events(at), item < STRETCH) {
@@ -145,6 +189,8 @@ struct Line {
 #[derive(Default)]
 struct Recording {
     lines: [Line; TRACKS],
+    /// How often each map changed
+    maps: [u32; MAPPED],
     waiting: Option<Waker>,
 }
 
@@ -155,8 +201,13 @@ impl Recording {
         }
     }
 
-    /// One change of one track that still runs.
+    /// One change of one track that still runs, or of a map while one does.
     fn change(&mut self, random: &mut Random) {
+        if random.chance(15) && self.lines.iter().any(|l| l.how.is_none()) {
+            self.maps[random.at(MAPPED)] += 1;
+            self.changed();
+            return;
+        }
         let line = &mut self.lines[random.at(TRACKS)];
         if line.how.is_some() {
             return;
@@ -207,6 +258,8 @@ struct LiveSource {
     random: Random,
     definitions: Vec<DescribeOwned>,
     ways: [Way; TRACKS],
+    /// The version of each map given since the last begin
+    mapped: [Option<u32>; MAPPED],
     ready: VecDeque<Supply>,
     cutter: Cutter,
     delay_max: Duration,
@@ -219,9 +272,22 @@ impl LiveSource {
             random: Random(seed),
             definitions: definitions(),
             ways: Default::default(),
+            mapped: [None; MAPPED],
             ready: VecDeque::new(),
             cutter: Cutter::new(CutLimits::of(&Limits::DEFAULT)),
             delay_max: Duration::ZERO,
+        }
+    }
+
+    /// Makes ready the maps that changed, each clock before its first.
+    fn maps(&mut self) {
+        let recording = Rc::clone(&self.recording);
+        for (at, version) in recording.borrow().maps.iter().enumerate() {
+            let given = self.mapped[at].replace(*version);
+            let clock = given.is_none().then(|| clock_of(at));
+            let map = (given != Some(*version)).then(|| map_of(at, *version));
+            let new = clock.iter().chain(&map).map(|d| Supply::Define(Arc::from(record(d))));
+            self.ready.extend(new);
         }
     }
 
@@ -305,18 +371,25 @@ impl Source for LiveSource {
             self.ways[at] = Way { next, ..Way::default() };
         }
         self.ready = self.definitions.iter().map(|d| Supply::Define(Arc::from(record(d)))).collect();
+        self.mapped = [None; MAPPED];
         self.cutter = Cutter::new(CutLimits::of(&begin.limits));
         self.delay_max = begin.delay_max;
         Ok(())
     }
 
     fn poll_next(&mut self, cx: &mut Context<'_>, now: Duration) -> Poll<Result<Option<Supply>, Infallible>> {
+        if self.ready.is_empty() && self.random.chance(30) {
+            self.maps();
+        }
         let first = self.random.at(TRACKS);
         for i in 0..TRACKS {
             if !self.ready.is_empty() {
                 break;
             }
             self.some_of((first + i) % TRACKS, now);
+        }
+        if self.ready.is_empty() {
+            self.maps();
         }
         if let Some(supply) = self.ready.pop_front() {
             return Poll::Ready(Ok(Some(supply)));
@@ -355,14 +428,28 @@ struct Came {
 struct Got {
     recording: Rc<RefCell<Recording>>,
     tracks: [Came; TRACKS],
-    /// Definitions in this attach
+    attach: Attach,
+    /// Maps that replaced another one after items came
+    maps_replaced: u32,
+}
+
+/// What came in this attach.
+#[derive(Default)]
+struct Attach {
+    /// Definitions of the tracks and of their clock
     defined: usize,
+    /// Definitions of the mapped clocks
+    clocks: usize,
+    /// The last version of each map
+    maps: [Option<u32>; MAPPED],
+    /// Some items came
+    items: bool,
 }
 
 impl Got {
     fn add(&mut self, news: News) {
         match news {
-            News::Define(_) => self.defined += 1,
+            News::Define(definition) => self.define(&definition),
             News::Restart(track) => panic!("track {track:?} has one run"),
             News::Events(batch) => self.events(&batch),
             News::Samples(batch) => self.samples(&batch),
@@ -392,6 +479,25 @@ impl Got {
         }
     }
 
+    fn define(&mut self, definition: &DescribeOwned) {
+        match definition {
+            DescribeOwned::Map(map) => {
+                let at = (0..MAPPED).find(|at| clock_number(*at) == map.from).expect("a mapped clock");
+                let recorded = self.recording.borrow().maps[at];
+                let version = (0..=recorded).find(|v| map_of(at, *v) == *definition).expect("a map that was recorded");
+                let before = self.attach.maps[at].replace(version);
+                assert!(before.is_none_or(|b| b < version), "map {at}: version {version} after {before:?}");
+                self.maps_replaced += u32::from(before.is_some() && self.attach.items);
+            }
+            DescribeOwned::Clock(clock) if clock.number != ClockNum::new(1) => {
+                let expected = (0..MAPPED).map(clock_of).any(|c| c == *definition);
+                assert!(expected, "a clock that was recorded: {definition:?}");
+                self.attach.clocks += 1;
+            }
+            _ => self.attach.defined += 1,
+        }
+    }
+
     /// Counts `items` items from `first`; the number of the next one.
     fn follows(&mut self, number: TrackNum, first: ItemNum, items: u64) -> u64 {
         let came = &mut self.tracks[place(number)];
@@ -402,12 +508,14 @@ impl Got {
     }
 
     fn events(&mut self, batch: &EventBatch) {
+        self.attach.items = true;
         let next = self.follows(batch.track, batch.first_item, wide(batch.items.len()));
         let expected = events_of(place(batch.track), batch.first_item.get()..next);
         assert_eq!(batch.items, expected, "the events of their numbers");
     }
 
     fn samples(&mut self, batch: &SampleBatch) {
+        self.attach.items = true;
         let values = batch.values.get::<i16>().expect("the element of the track");
         let first = batch.first_item.get();
         let next = self.follows(batch.track, batch.first_item, wide(values.len() / 2));
@@ -469,6 +577,8 @@ impl Feed {
         let limits = Limits {
             frame: small(random.of(64..900)),
             block: small(random.of(1500..4000)),
+            // room for one map between two clocks: one that was replaced must not count
+            definitions: small(wide(definitions_len())),
             ..Limits::DEFAULT
         };
         let recording = Rc::new(RefCell::new(Recording::default()));
@@ -479,7 +589,7 @@ impl Feed {
         let mut receiver = Receiver::new(limits);
         assert!(receiver.begin_inputs(&inputs()).is_empty(), "nothing is held at first");
         let feed = Self {
-            changes: 60,
+            changes: CHANGES,
             late_breaks: 3,
             sender,
             near,
@@ -490,7 +600,8 @@ impl Feed {
             got: Got {
                 recording: Rc::clone(&recording),
                 tracks: Default::default(),
-                defined: 0,
+                attach: Attach::default(),
+                maps_replaced: 0,
             },
             breaks: 0,
             finished: false,
@@ -618,7 +729,7 @@ impl Feed {
             self.begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect();
             self.sender.begin(&self.begin).expect("the source begins again");
         }
-        self.got.defined = 0;
+        self.got.attach = Attach::default();
         self.wake_both();
     }
 
@@ -627,7 +738,9 @@ impl Feed {
         assert!(self.send_task.is_set(), "the last frame taken wakes the sender");
         self.send();
         assert!(self.sent, "the sender is done");
-        assert_eq!(self.got.defined, TRACKS + 1, "each definition once in an attach");
+        let attach = &self.got.attach;
+        assert_eq!((attach.defined, attach.clocks), (TRACKS + 1, MAPPED), "each definition once in an attach");
+        assert_eq!(attach.maps, self.recording.borrow().maps.map(Some), "the last version of each map");
         for (at, (line, came)) in self.recording.borrow().lines.iter().zip(&self.got.tracks).enumerate() {
             assert_eq!(came.next, line.items, "track {at}: every item");
             assert_eq!(came.late, line.late, "track {at}: the last late count");
@@ -662,6 +775,21 @@ fn any_order_gives_each_item_once_and_in_order() {
     }
     assert!(breaks > 400, "the links broke {breaks} times: too few to show anything");
     assert!(items > 40_000, "only {items} items: too few to show anything");
+}
+
+/// The maps of a live recording grow with it: each replaces the one before, between the blocks, and at a resume the last
+/// one comes again.
+#[test]
+fn maps_that_change_between_blocks_arrive_in_order() {
+    let mut replaced = 0;
+    for seed in 1000..1100 {
+        let _named = Seed(seed);
+        let mut feed = Feed::new(seed);
+        feed.run();
+        feed.check();
+        replaced += feed.got.maps_replaced;
+    }
+    assert!(replaced > 100, "only {replaced} maps replaced another between blocks: too few to show anything");
 }
 
 /// Supplies blocks and gaps of one track, and keeps what it is told.
