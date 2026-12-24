@@ -21,7 +21,7 @@ fn person(path: &Path) -> ModuleFolder {
 
 /// The modules of one folder.
 fn found_in(path: &Path) -> Vec<Found> {
-    find(&[person(path)]).expect("the folder reads")
+    find(&[person(path)])
 }
 
 /// The one module of a folder.
@@ -238,11 +238,20 @@ fn a_missing_or_empty_folder_has_no_modules() {
 }
 
 #[test]
-fn a_module_folder_that_is_a_file_is_an_error() {
-    let folder = tempfile::tempdir().expect("a temporary folder");
-    let file = folder.path().join("modules");
-    fs::write(&file, b"no folder").expect("a file");
-    assert_eq!(find(&[person(&file)]).expect_err("no folder").folder, file);
+fn a_broken_folder_of_the_person_does_not_hide_the_modules_of_the_app() {
+    let (app, program) = one();
+    let own = tempfile::tempdir().expect("a temporary folder");
+    let broken = own.path().join("modules");
+    fs::write(&broken, b"no folder").expect("a file in the place of the folder");
+    let of_app = ModuleFolder { path: app.path().to_owned(), place: Place::App };
+    for folders in [[person(&broken), of_app.clone()], [of_app, person(&broken)]] {
+        let mut found = find(&folders);
+        found.sort_by_key(|found| found.place == Place::Person);
+        let listed: Vec<_> = found.iter().map(|found| (&found.program, found.place, found.module.is_ok())).collect();
+        assert_eq!(listed, [(&program, Place::App, true), (&broken, Place::Person, false)]);
+        let error = found.pop().map(|found| found.module);
+        assert!(matches!(&error, Some(Err(ModuleFileError::Io { file, .. })) if *file == broken), "{error:?}");
+    }
 }
 
 #[test]
@@ -266,11 +275,7 @@ fn modules_are_listed_by_folder_and_then_by_name() {
         expected.extend(programs);
     }
     let folders = [ModuleFolder { path: app.path().to_owned(), place: Place::App }, person(own.path())];
-    let found: Vec<_> = find(&folders)
-        .expect("the folders read")
-        .into_iter()
-        .map(|found| (found.program, found.place))
-        .collect();
+    let found: Vec<_> = find(&folders).into_iter().map(|found| (found.program, found.place)).collect();
     assert_eq!(found, expected);
 }
 
@@ -312,9 +317,13 @@ fn too_many_modules_are_an_error_of_the_folder() {
     }
     assert!(found_in(folder.path()).is_empty());
     fs::create_dir(folder.path().join("one more")).expect("a folder");
-    let error = find(&[person(folder.path())]).expect_err("too many");
-    assert_eq!(error.folder, folder.path());
-    assert!(error.cause.to_string().contains("more than 1024"), "{}", error.cause);
+    match only(folder.path()).module {
+        Err(ModuleFileError::Io { file, cause }) => {
+            assert_eq!(file, folder.path());
+            assert!(cause.to_string().contains("more than 1024"), "{cause}");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
 }
 
 #[test]
