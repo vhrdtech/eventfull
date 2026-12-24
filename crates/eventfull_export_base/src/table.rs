@@ -231,8 +231,8 @@ impl fmt::Display for RowError {
 
 impl core::error::Error for RowError {}
 
-/// A table read in pieces.
-pub trait Source: Send {
+/// A table read in pieces, on the thread it was opened on: a reader of the store does not move to another.
+pub trait Source {
     /// What stands above the rows. It does not change while the rows are read.
     fn head(&self) -> &Head;
 

@@ -200,8 +200,8 @@ impl fmt::Display for BlockError {
 
 impl core::error::Error for BlockError {}
 
-/// Samples read in blocks.
-pub trait Samples: Send {
+/// Samples read in blocks, on the thread they were opened on: a reader of the store does not move to another.
+pub trait Samples {
     /// What they are. It does not change while they are read.
     fn head(&self) -> &SampleHead;
 
