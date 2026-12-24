@@ -88,3 +88,8 @@ fn only_one_table_is_taken() {
     let bare = eventfull_export_testkit::Table::new(vec![column("N", "", eventfull_export_module::api::Kind::Bool)], vec![]);
     assert_eq!(text(&module(), &csv(), bare), "N\n", "a table without rows has its names");
 }
+
+#[test]
+fn the_module_keeps_the_contract() {
+    eventfull_export_testkit::check_module(&module());
+}

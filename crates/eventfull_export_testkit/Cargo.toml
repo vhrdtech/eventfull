@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_export_testkit"
-description = "What the export formats of eventfull are tested with: a table with a column of every kind, samples of every type with a gap, golden files"
+description = "What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

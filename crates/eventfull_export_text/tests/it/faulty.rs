@@ -143,5 +143,6 @@ fn texts_are_shown_without_what_misleads() {
     let verdict = verdict(&Twisted { verdict: twist, ..twisted() }).unwrap();
     assert_eq!((verdict.losses[0].place, verdict.losses[0].text.as_str()), (Place::Export, "a b c"));
     assert_eq!(verdict.losses[1].place, Place::Track(0));
-    assert_eq!(verdict.losses[1].text.len(), SENTENCE_MAX);
+    let long = &verdict.losses[1].text;
+    assert!(long.ends_with("é…") && (SENTENCE_MAX - 1..=SENTENCE_MAX).contains(&long.len()), "{}", long.len());
 }

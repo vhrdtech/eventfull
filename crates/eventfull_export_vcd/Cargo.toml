@@ -1,0 +1,22 @@
+[package]
+name = "eventfull_export_vcd"
+description = "A value change dump for the exports of eventfull: the levels of digital signals for waveform viewers"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_module = { workspace = true }
+
+[dev-dependencies]
+eventfull_export_testkit = { workspace = true }
+# reads the dump back, so the round trip is checked by another implementation
+vcd = { workspace = true }
+
+[lints]
+workspace = true

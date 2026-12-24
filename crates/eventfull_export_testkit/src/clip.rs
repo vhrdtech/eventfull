@@ -1,62 +1,41 @@
 //! Samples of every type, with a gap.
 
-use eventfull_export_host::{Source, SourceError};
 use eventfull_export_module::api::{ChannelOwned, Clock, DataOwned, Ratio, ScalarOwned, ShapeOwned, Stored, TrackOwned, ValuesOwned};
 
+use crate::recorded::Recorded;
 use crate::table::fact;
 
-/// Samples held in memory, given block by block.
-#[derive(Debug, Clone)]
-pub struct Clip {
-    /// What they are.
-    pub track: TrackOwned,
-    /// The blocks not given yet.
-    pub blocks: std::vec::IntoIter<DataOwned>,
-}
-
-impl Clip {
-    /// `stored` samples of `channels` at `rate` frames a second, whose first frame is tick 0 of a clock of that rate. Each of
-    /// `blocks` is the frames missing before it and its samples.
-    pub fn new(channels: Vec<ChannelOwned>, stored: Stored, rate: u64, blocks: Vec<(u64, ValuesOwned)>) -> Self {
-        let parts = channels.len().max(1) as u64;
-        let missing: u64 = blocks.iter().map(|(missing, _)| missing).sum();
-        let held: u64 = blocks.iter().map(|(_, values)| values.len() as u64 / parts).sum();
-        let rate = Ratio { num: rate, den: 1 };
-        let track = TrackOwned {
-            name: "Clip".to_owned(),
-            source: String::new(),
-            clock: Clock { ticks_per_second: rate, start: 0, wall_zero: None },
-            facts: Vec::new(),
-            shape: ShapeOwned::Samples {
-                channels,
-                stored,
-                rate,
-                first: 0,
-                frames: Some(missing + held),
-                missing: Some(missing),
-            },
-        };
-        let blocks: Vec<_> = blocks.into_iter().map(|(missing, values)| DataOwned::Samples { missing, values }).collect();
-        Self { track, blocks: blocks.into_iter() }
-    }
-}
-
-impl Source for Clip {
-    fn track(&self) -> &TrackOwned {
-        &self.track
-    }
-
-    fn next(&mut self) -> Result<Option<DataOwned>, SourceError> {
-        Ok(self.blocks.next())
-    }
+/// `stored` samples of `channels` at `rate` frames a second, whose first frame is tick 0 of a clock of that rate. Each of
+/// `blocks` is the frames missing before it and its samples.
+pub fn samples(channels: Vec<ChannelOwned>, stored: Stored, rate: u64, blocks: Vec<(u64, ValuesOwned)>) -> Recorded {
+    let parts = channels.len().max(1) as u64;
+    let missing: u64 = blocks.iter().map(|(missing, _)| missing).sum();
+    let held: u64 = blocks.iter().map(|(_, values)| values.len() as u64 / parts).sum();
+    let rate = Ratio { num: rate, den: 1 };
+    let track = TrackOwned {
+        name: "Clip".to_owned(),
+        source: String::new(),
+        clock: Clock { ticks_per_second: rate, start: 0, wall_zero: None },
+        facts: Vec::new(),
+        shape: ShapeOwned::Samples {
+            channels,
+            stored,
+            rate,
+            first: 0,
+            frames: Some(missing + held),
+            missing: Some(missing),
+        },
+    };
+    let blocks = blocks.into_iter().map(|(missing, values)| DataOwned::Samples { missing, values });
+    Recorded::new(track, blocks.collect())
 }
 
 /// Two channels of `stored` samples at 48 kHz with a date and facts: 3 frames, 5 missing, 2 frames. The first frame
 /// holds the ends of the type's range, a float's a NaN and an infinity among the rest.
-pub fn clip(stored: Stored) -> Clip {
+pub fn clip(stored: Stored) -> Recorded {
     let (first, second) = values(stored);
     let channels = vec![channel("Left", "V"), channel("Right", "V")];
-    let mut clip = Clip::new(channels, stored, 48_000, vec![(0, first), (5, second)]);
+    let mut clip = samples(channels, stored, 48_000, vec![(0, first), (5, second)]);
     clip.track.name = "Tone & \"gap\"".to_owned();
     clip.track.clock.wall_zero = Some(1_763_200_000_000_000_000);
     clip.track.facts = vec![

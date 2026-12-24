@@ -116,3 +116,8 @@ fn the_shape_is_one_a_host_accepts() {
     assert_eq!(formats.formats.iter().next().unwrap().unwrap().id, "levels");
     assert_eq!(shape.groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["eventfull.text"]);
 }
+
+#[test]
+fn the_example_keeps_the_contract() {
+    eventfull_export_testkit::check_module(&module());
+}

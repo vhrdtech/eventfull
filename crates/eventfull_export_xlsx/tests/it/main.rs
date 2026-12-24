@@ -272,3 +272,8 @@ fn a_full_disk_is_told_wherever_it_happens() {
         assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
     }
 }
+
+#[test]
+fn the_module_keeps_the_contract() {
+    eventfull_export_testkit::check_module(&module());
+}

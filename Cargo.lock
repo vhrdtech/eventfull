@@ -1002,6 +1002,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "dbc-rs"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "377234afc4098d58394a3c05d0b60530e42ffea04374961998ec33ea882b1aeb"
+dependencies = [
+ "sigma-bounded",
+]
+
+[[package]]
 name = "debug_unsafe"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1718,6 +1727,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_export_can"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_module",
+ "eventfull_export_testkit",
+]
+
+[[package]]
 name = "eventfull_export_host"
 version = "0.132.0"
 dependencies = [
@@ -1737,10 +1754,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_export_mf4"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_module",
+ "eventfull_export_testkit",
+ "mdf4-rs",
+]
+
+[[package]]
 name = "eventfull_export_module"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
+ "eventfull_export_testkit",
  "eventfull_module_api",
  "eventfull_time",
  "futures-lite",
@@ -1810,6 +1837,15 @@ dependencies = [
  "proptest",
  "tempfile",
  "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_export_vcd"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_module",
+ "eventfull_export_testkit",
+ "vcd",
 ]
 
 [[package]]
@@ -3549,6 +3585,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
 
 [[package]]
+name = "mdf4-rs"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f141578fe50897df03d4bdf5ee3a874b288cebfd84ec61351e340a2214c804d1"
+dependencies = [
+ "dbc-rs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5153,6 +5200,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sigma-bounded"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e84f6d3ca7857bd113d23709b7060aaf5c86ed3ad99f057fd88d3ad58df6a11"
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5972,6 +6025,12 @@ dependencies = [
  "libc",
  "unicode-width",
 ]
+
+[[package]]
+name = "vcd"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4505774fc84de82eb04caa74d859342b0daa376f4c6df45149593245dd62c004"
 
 [[package]]
 name = "vcpkg"

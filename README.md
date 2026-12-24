@@ -48,12 +48,15 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
 | [`eventfull_packets`](crates/eventfull_packets) | tape | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
 | [`eventfull_export`](crates/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
+| [`eventfull_export_can`](crates/eventfull_export_can) | view | CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng |
 | [`eventfull_export_host`](crates/eventfull_export_host) | view | The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview |
 | [`eventfull_export_json`](crates/eventfull_export_json) | view | JSON for the exports of eventfull: a table as one object with its facts and columns, written in pieces |
+| [`eventfull_export_mf4`](crates/eventfull_export_mf4) | view | ASAM MDF 4 for the exports of eventfull: tables, samples and CAN frames in one measurement file, typed, with units and times |
 | [`eventfull_export_npy`](crates/eventfull_export_npy) | view | NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in |
 | [`eventfull_export_parquet`](crates/eventfull_export_parquet) | view | Parquet for the exports of eventfull: a table as typed columns with units and dates, compressed, in row groups |
 | [`eventfull_export_sound`](crates/eventfull_export_sound) | view | WAV and FLAC for the exports of eventfull: samples as they were recorded, with date and tags |
 | [`eventfull_export_text`](crates/eventfull_export_text) | view | CSV and tab-separated text for the exports of eventfull: a table as lines of cells, its facts above them |
+| [`eventfull_export_vcd`](crates/eventfull_export_vcd) | view | A value change dump for the exports of eventfull: the levels of digital signals for waveform viewers |
 | [`eventfull_export_xlsx`](crates/eventfull_export_xlsx) | view | XLSX for the exports of eventfull: a table as a sheet of numbers, its facts on a sheet of their own, streamed |
 | [`eventfull_player`](crates/eventfull_player) | view | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_view`](crates/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |
@@ -64,7 +67,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_table`](crates/eventfull_table) | ui | The instance table of eventfull: an events track's rows and their fields, shown by egui_tabular and linked to the timeline |
 | [`eventfull_timeline`](crates/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
 | [`eventfull_datagen`](crates/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
-| [`eventfull_export_testkit`](crates/eventfull_export_testkit) | fixtures | What the export formats of eventfull are tested with: a table with a column of every kind, samples of every type with a gap, golden files |
+| [`eventfull_export_testkit`](crates/eventfull_export_testkit) | fixtures | What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files |
 | [`eventfull_headless`](crates/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |
 | [`eventfull_sample_decoders`](crates/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source |
 | [`eventfull_samples`](crates/eventfull_samples) | fixtures | Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches |

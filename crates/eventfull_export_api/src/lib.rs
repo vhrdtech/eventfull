@@ -57,6 +57,8 @@ pub use limits::{
 };
 #[cfg(feature = "local")]
 pub use local::{ExportModule, ExportModuleDyn};
+#[cfg(feature = "std")]
+pub use owned::sentence;
 pub use request::{Channel, Clock, Column, Fact, Kind, Ratio, Request, Role, Scalar, Scale, Shape, Stored, Track};
 #[cfg(feature = "std")]
 pub use request::{ChannelOwned, ColumnOwned, FactOwned, RequestOwned, ScalarOwned, ShapeOwned, TrackOwned};

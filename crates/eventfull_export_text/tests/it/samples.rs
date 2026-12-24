@@ -4,14 +4,14 @@ use eventfull_export_host::{SamplesError, SamplesTable, Source as _};
 use eventfull_export_module::api::{ChannelOwned, Kind, LossKind, Place, Ratio, Scale, ShapeOwned, Stored, TrackOwned, ValuesOwned};
 use eventfull_export_module::losses;
 use eventfull_export_module::settings::{TimeForm, ValueSettings};
-use eventfull_export_testkit::{Clip, channel, check, text};
+use eventfull_export_testkit::{Recorded, channel, check, samples, text};
 
 use crate::{csv, csv_with, module};
 
-fn tone(channels: usize, blocks: Vec<(u64, Vec<i16>)>) -> Clip {
+fn tone(channels: usize, blocks: Vec<(u64, Vec<i16>)>) -> Recorded {
     let channels = (0..channels).map(|n| channel(["Left", "Right"][n], "")).collect();
     let blocks = blocks.into_iter().map(|(missing, values)| (missing, ValuesOwned::I16(values))).collect();
-    Clip::new(channels, Stored::I16, 8000, blocks)
+    samples(channels, Stored::I16, 8000, blocks)
 }
 
 #[test]
@@ -38,10 +38,10 @@ fn samples_without_a_channel_are_refused() {
     assert_eq!(SamplesTable::new(tone(0, Vec::new())).err(), Some(SamplesError::NoChannel));
 }
 
-fn scaled(scale: Scale) -> SamplesTable<Clip> {
+fn scaled(scale: Scale) -> SamplesTable<Recorded> {
     let channel = ChannelOwned { scale: Some(scale), ..channel("Level", "V") };
     let values = ValuesOwned::I16(vec![i16::MIN, 0, 3]);
-    SamplesTable::new(Clip::new(vec![channel], Stored::I16, 8000, vec![(0, values)])).unwrap()
+    SamplesTable::new(samples(vec![channel], Stored::I16, 8000, vec![(0, values)])).unwrap()
 }
 
 fn kind(track: &TrackOwned) -> Kind {

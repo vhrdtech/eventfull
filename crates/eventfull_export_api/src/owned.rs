@@ -1,6 +1,40 @@
 //! What the owned types answer about themselves.
 
-use crate::{CanFramesOwned, CellsOwned, DataOwned, LevelsOwned, ShapeKind, ShapeOwned, StepOwned, ValuesOwned};
+use eventfull_module_api::misleads;
+
+use crate::{
+    CanFramesOwned, CellsOwned, DataOwned, ExportErrorOwned, LevelsOwned, SENTENCE_MAX, ShapeKind, ShapeOwned, StepOwned, ValuesOwned,
+};
+
+/// `text` as a dialog can show it: each character that misleads is a space, and what is over [SENTENCE_MAX] is cut.
+pub fn sentence(text: &str) -> String {
+    // a space is one byte, so the text only gets shorter
+    let mut text: String = text.chars().map(|c| if misleads(c) { ' ' } else { c }).collect();
+    if text.len() > SENTENCE_MAX {
+        text.truncate(text.floor_char_boundary(SENTENCE_MAX - '…'.len_utf8()));
+        text.push('…');
+    }
+    text
+}
+
+impl ExportErrorOwned {
+    /// The error with every text as [sentence] gives it.
+    #[must_use]
+    pub fn with_sentences(self) -> Self {
+        match self {
+            Self::Unfit { place, reason } => Self::Unfit { place, reason: sentence(&reason) },
+            Self::Setting { group, field, reason } => Self::Setting {
+                group: sentence(&group),
+                field: sentence(&field),
+                reason: sentence(&reason),
+            },
+            Self::TooLarge { reason } => Self::TooLarge { reason: sentence(&reason) },
+            Self::BadBlock { reason } => Self::BadBlock { reason: sentence(&reason) },
+            Self::Failed { reason } => Self::Failed { reason: sentence(&reason) },
+            Self::NoFormat | Self::NoJob | Self::Busy { .. } | Self::Unknown(_) => self,
+        }
+    }
+}
 
 impl ShapeOwned {
     /// The kind of track; none for one this version does not know.

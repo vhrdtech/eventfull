@@ -1,10 +1,8 @@
 //! The answers of a module, checked before they are used: it may be a program nobody vouches for.
 
 use eventfull_export_api::{
-    ExportErrorOwned, FILES_MAX, FilePlanOwned, LOSSES_MAX, LossOwned, Place, RequestOwned, SENTENCE_MAX, VerdictOwned, is_extension,
-    is_suffix,
+    ExportErrorOwned, FILES_MAX, FilePlanOwned, LOSSES_MAX, LossOwned, Place, RequestOwned, VerdictOwned, is_extension, is_suffix, sentence,
 };
-use eventfull_module_api::misleads;
 
 use crate::ExportError;
 
@@ -46,19 +44,11 @@ pub(crate) fn losses(losses: Vec<LossOwned>, request: &RequestOwned) -> Result<V
     Ok(losses.into_iter().map(of).collect())
 }
 
-/// `error` with texts that can be shown.
+/// `error` with texts that can be shown, and a place the request has.
 pub(crate) fn error(error: ExportErrorOwned, request: &RequestOwned) -> ExportErrorOwned {
-    match error {
-        ExportErrorOwned::Unfit { place: at, reason } => ExportErrorOwned::Unfit { place: place(at, request), reason: sentence(&reason) },
-        ExportErrorOwned::Setting { group, field, reason } => ExportErrorOwned::Setting {
-            group: sentence(&group),
-            field: sentence(&field),
-            reason: sentence(&reason),
-        },
-        ExportErrorOwned::TooLarge { reason } => ExportErrorOwned::TooLarge { reason: sentence(&reason) },
-        ExportErrorOwned::BadBlock { reason } => ExportErrorOwned::BadBlock { reason: sentence(&reason) },
-        ExportErrorOwned::Failed { reason } => ExportErrorOwned::Failed { reason: sentence(&reason) },
-        ExportErrorOwned::NoFormat | ExportErrorOwned::NoJob | ExportErrorOwned::Busy { .. } | ExportErrorOwned::Unknown(_) => error,
+    match error.with_sentences() {
+        ExportErrorOwned::Unfit { place: at, reason } => ExportErrorOwned::Unfit { place: place(at, request), reason },
+        error => error,
     }
 }
 
@@ -74,11 +64,4 @@ fn place(place: Place, request: &RequestOwned) -> Place {
         },
         _ => Place::Export,
     }
-}
-
-/// `text` without characters that mislead, cut to [SENTENCE_MAX] bytes.
-fn sentence(text: &str) -> String {
-    let text = text.get(..text.floor_char_boundary(SENTENCE_MAX)).unwrap_or_default();
-    // each character that misleads becomes a space of one byte, so the text only gets shorter
-    text.chars().map(|c| if misleads(c) { ' ' } else { c }).collect()
 }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eventfull_export_api::{
     BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, FILES_MAX, FormatsOwned, JobId, LOSSES_MAX, LossKind, LossOwned, NextOwned,
-    Place, RequestOwned, SENTENCE_MAX, StepOwned, VERSION, VerdictOwned,
+    Place, RequestOwned, StepOwned, VERSION, VerdictOwned, sentence,
 };
 use eventfull_module_api::{Module as ModuleLevel, NeedsOwned, ServedOwned, SettingsGroupOwned, ShapeOwned};
 use shrink_wrap::prelude::*;
@@ -132,7 +132,7 @@ impl Module {
         if verdict.files.is_empty() || verdict.files.len() > FILES_MAX {
             return Err(failed(format!("The format names {} files, not 1 to {FILES_MAX}.", verdict.files.len())));
         }
-        shorten(&mut verdict.losses);
+        showable(&mut verdict.losses);
         Ok((format, verdict))
     }
 
@@ -211,7 +211,7 @@ impl Job {
         self.at = match self.writer.end()? {
             End::More { done_permille } => At::End { done_permille },
             End::Done { mut losses } => {
-                shorten(&mut losses);
+                showable(&mut losses);
                 At::Done { losses }
             }
         };
@@ -239,8 +239,8 @@ impl Job {
     }
 }
 
-/// Cuts `losses` to what an answer holds, and says so.
-fn shorten(losses: &mut Vec<LossOwned>) {
+/// Cuts `losses` to what an answer holds, and says so. Names in their texts come from outside, so the texts are made to show.
+fn showable(losses: &mut Vec<LossOwned>) {
     if losses.len() > LOSSES_MAX {
         let more = losses.len() - LOSSES_MAX + 1;
         losses.truncate(LOSSES_MAX - 1);
@@ -251,14 +251,16 @@ fn shorten(losses: &mut Vec<LossOwned>) {
         });
     }
     for loss in losses {
-        if loss.text.len() > SENTENCE_MAX {
-            loss.text.truncate(loss.text.floor_char_boundary(SENTENCE_MAX - '…'.len_utf8()));
-            loss.text.push('…');
-        }
+        loss.text = sentence(&loss.text);
     }
 }
 
 type Answer<T> = core::result::Result<T, CallError<ExportErrorOwned>>;
+
+/// The answer of a call that `error` ended.
+fn answered(error: ExportErrorOwned) -> CallError<ExportErrorOwned> {
+    CallError::Api(error.with_sentences())
+}
 
 #[expect(clippy::unused_async_trait_impl, reason = "the contract is async; these calls answer at once")]
 impl ExportModule for Module {
@@ -269,23 +271,23 @@ impl ExportModule for Module {
     }
 
     async fn check(&self, _: &CallContext, request: RequestOwned) -> Answer<VerdictOwned> {
-        self.checked(&request).map(|(_, verdict)| verdict).map_err(CallError::Api)
+        self.checked(&request).map(|(_, verdict)| verdict).map_err(answered)
     }
 
     async fn begin(&self, _: &CallContext, request: RequestOwned) -> Answer<JobId> {
-        self.start(request).map_err(CallError::Api)
+        self.start(request).map_err(answered)
     }
 
     async fn write(&self, _: &CallContext, job: JobId, block: BlockOwned) -> Answer<StepOwned> {
-        self.step(job, |job| job.write(block)).map_err(CallError::Api)
+        self.step(job, |job| job.write(block)).map_err(answered)
     }
 
     async fn finish(&self, _: &CallContext, job: JobId) -> Answer<StepOwned> {
-        self.step(job, Job::finish).map_err(CallError::Api)
+        self.step(job, Job::finish).map_err(answered)
     }
 
     async fn take(&self, _: &CallContext, job: JobId) -> Answer<StepOwned> {
-        self.step(job, Job::take).map_err(CallError::Api)
+        self.step(job, Job::take).map_err(answered)
     }
 
     async fn cancel(&self, _: &CallContext, job: JobId) -> core::result::Result<(), Error> {

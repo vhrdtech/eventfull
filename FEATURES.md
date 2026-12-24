@@ -236,8 +236,19 @@ checked against the code on 3 Dec 2026.
     A track is a table, samples, CAN frames or levels, with exact numbers. `Formats::read` takes untrusted bytes.
     An author writes `Format` and `Writer`; the kit checks each request and block before they see it.
   - Where: `eventfull_export_api/src/`, its limits in `limits.rs`; the kit in `eventfull_export_module/src/`.
-  - Tested: `eventfull_export_api/tests/it/`, `eventfull_export_module/tests/it/`.
+  - Tested: `eventfull_export_api/tests/it/`, `eventfull_export_module/tests/it/`; `check_module` of the testkit, which
+    every format passes: all kinds and bounds, wrong blocks, a stop at each step.
   - Open: the kit as a program, and the host that starts it.
+- 📋 **CORE-231 export-can**
+  - Frames of one or more CAN buses as a candump log, as Vector's ASC and as pcapng for Wireshark, merged by time.
+  - Where: `crates/eventfull_export_can`.
+- 📋 **CORE-232 export-vcd**
+  - Levels of digital signals as a value change dump for GTKWave, Surfer and PulseView. Not recorded is `x`, and the last
+    time of the file is the end of the span.
+  - Where: `crates/eventfull_export_vcd`.
+- 📋 **CORE-233 export-mf4**
+  - Tables, samples and CAN frames in one ASAM MDF 4 file, typed, with units and times; a program of its own.
+  - Where: `crates/eventfull_export_mf4`.
 - 📋 **CORE-49 import-export-formats**
   - Export tracks to CSV, XLS, JSON, RON and Matlab; import VCD and others; generic parts of IOWeaver's importers move
     here.

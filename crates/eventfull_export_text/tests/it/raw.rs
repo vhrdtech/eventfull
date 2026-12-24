@@ -11,7 +11,7 @@ use eventfull_export_module::api::{
     Takes, ValuesOwned, VerdictOwned,
 };
 use eventfull_export_module::{End, Files, Format, Module, OutFile, Result, Writer, bad_block, failed, losses};
-use eventfull_export_testkit::{Clip, channel, clip, files, on, order};
+use eventfull_export_testkit::{channel, clip, files, on, order, samples};
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
 
@@ -151,7 +151,7 @@ fn a_block_too_large_for_the_contract_is_split() {
     ]
     .concat();
     let channels = vec![channel("Left", ""), channel("Right", "")];
-    let source = Clip::new(channels, Stored::F64, 48_000, vec![(7, ValuesOwned::F64(values))]);
+    let source = samples(channels, Stored::F64, 48_000, vec![(7, ValuesOwned::F64(values))]);
     assert_eq!(files(&module, &order(&module, "raw", "Tone"), source), [want, b"0 7\n".to_vec()]);
 }
 
@@ -212,7 +212,7 @@ fn a_file_without_the_extension_keeps_its_whole_name() {
 fn what_does_not_fit_is_refused_before_a_file_is_made() {
     let folder = tempfile::tempdir().unwrap();
     let (module, cx) = (module(), CallContext::local());
-    let clip = Clip::new(vec![], Stored::F32, 48_000, vec![]);
+    let clip = samples(vec![], Stored::F32, 48_000, vec![]);
     let paths = [
         folder.path().join("no-folder").join("x.raw"),
         folder.path().join("no-folder").join("x.txt"),

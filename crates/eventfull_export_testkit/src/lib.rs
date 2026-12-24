@@ -1,7 +1,12 @@
-//! What the export formats are tested with (CORE-222): a table with a column of every kind, samples of every type with a
-//! gap, exports in memory and golden files. For tests only: it panics where a test should fail.
+//! What the export formats are tested with (CORE-222): [check_module], which every format passes, a table with a
+//! column of every kind, samples of every type with a gap, CAN frames, levels, exports in memory and golden files. For tests
+//! only: it panics where a test should fail.
 
+mod buses;
+mod cases;
+mod check;
 mod clip;
+mod recorded;
 mod table;
 
 use core::ops::ControlFlow;
@@ -16,7 +21,10 @@ use eventfull_export_module::settings::{Group, value};
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
 
-pub use clip::{Clip, channel, clip};
+pub use buses::{Frame, bus, frames, pins};
+pub use check::check_module;
+pub use clip::{channel, clip, samples};
+pub use recorded::Recorded;
 pub use table::{Table, clock, column, every_kind, fact};
 
 /// A pace that never stops.
