@@ -1,6 +1,10 @@
 use std::time::Duration;
 
-use eventfull_module_api::{Contract, SafeStop, VERSION, is_id, is_own_group};
+use eventfull_module_api::{
+    Contract, DeviceKind, DeviceOwned, NeedsOwned, SafeStop, ServedOwned, ShapeOwned, Unfit, VERSION, is_id, is_own_group,
+};
+use ww_usb_id::UsbId;
+use ww_version::{FullVersionOwned, VersionOwned, WireVersion};
 
 #[test]
 fn a_contract_sets_its_own_limits() {
@@ -47,4 +51,46 @@ fn a_group_tells_its_module() {
     assert!(is_own_group("tech.vhrd.mf4", "tech.vhrd.mf4.file"));
     assert!(!is_own_group("tech.vhrd.mf4", "tech.vhrd.mf44"));
     assert!(!is_own_group("tech.vhrd.mf4", "eventfull.text"));
+}
+
+#[test]
+fn a_contract_says_which_shapes_no_host_starts() {
+    const EXPORT: Contract = Contract::new("eventfull_export_api", VERSION, Duration::from_secs(60));
+    const MACHINE: Contract = EXPORT.with_devices();
+    let good = ShapeOwned {
+        module: "tech.vhrd.mf4".into(),
+        label: "MF4".into(),
+        version: "1.0.0".into(),
+        licence: "MIT".into(),
+        serves: vec![ServedOwned {
+            contract: FullVersionOwned { crate_id: EXPORT.id.into(), version: VersionOwned::new(0, 1, 0) },
+            wire: VERSION,
+            about: vec![],
+        }],
+        groups: vec![],
+        needs: NeedsOwned::default(),
+    };
+    let changed = |change: fn(&mut ShapeOwned)| {
+        let mut shape = good.clone();
+        change(&mut shape);
+        shape
+    };
+    assert_eq!(EXPORT.check(&good), Ok(()));
+
+    let other = changed(|shape| shape.serves[0].contract.crate_id = "car_api".into());
+    assert_eq!(EXPORT.check(&other), Err(Unfit::NotServed { contract: EXPORT.id }));
+
+    let newer = changed(|shape| shape.serves[0].wire = WireVersion::new(9, 0));
+    let unfit = EXPORT.check(&newer).expect_err("another line");
+    assert_eq!(unfit, Unfit::WireLine { module: WireVersion::new(9, 0), app: VERSION });
+    assert!(unfit.to_string().ends_with("update the app"), "{unfit}");
+
+    let devices = changed(|shape| {
+        let kind = DeviceKind::Usb(UsbId { vid: 1, pid: 2 });
+        shape.needs.devices = vec![DeviceOwned { kind, label: "Radio".into(), reason: "Receives.".into() }];
+    });
+    assert_eq!(EXPORT.check(&devices), Err(Unfit::Devices { contract: EXPORT.id }));
+    assert_eq!(MACHINE.check(&devices), Ok(()));
+
+    assert_eq!(MACHINE.check(&changed(|shape| shape.needs.gpu = true)), Err(Unfit::Gpu));
 }

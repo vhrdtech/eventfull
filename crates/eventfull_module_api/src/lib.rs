@@ -40,7 +40,7 @@ mod shape;
 use ww_api::prelude::*;
 
 pub use check::{is_id, is_own_group};
-pub use contract::{Contract, SafeStop};
+pub use contract::{Contract, SafeStop, Unfit};
 pub use error::{Part, ShapeError};
 pub use limits::{
     ABOUT_MAX, DEVICES_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MESSAGE_MAX, MODEL_MAX, REASON_MAX, SERVES_MAX,

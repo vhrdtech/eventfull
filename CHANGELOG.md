@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
+- `Contract::check`: whether a host can start a module for a contract, asked by the host and the module's kit (MOD-1).
 - `eventfull_module`: the kit of a module's author, a contract served on standard input and output (MOD-2).
 - `eventfull_module_host`: finds, allows, confines, starts and ends modules, and merges their settings (MOD-3 to MOD-6).
 - A module on Linux is refused the system calls that Landlock has no rule for, and gets nothing the app has open (MOD-8).
