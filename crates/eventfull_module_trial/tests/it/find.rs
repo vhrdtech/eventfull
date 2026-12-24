@@ -207,7 +207,8 @@ fn the_allow_list_reads_back_from_its_text() {
 fn a_wrong_line_refuses_the_whole_allow_list() {
     let hash = "0123456789abcdef".repeat(4);
     let right = format!("{hash}  tech.vhrd.trial");
-    assert_eq!(AllowList::parse(&right).expect("a list").to_text(), format!("{right}\n"));
+    let line = format!("{right}\n");
+    assert_eq!(AllowList::parse(&line).expect("a list").to_text(), line);
     for wrong in [
         String::new(),
         hash.clone(),
@@ -225,6 +226,62 @@ fn a_wrong_line_refuses_the_whole_allow_list() {
         let read = AllowList::parse(&format!("{right}\n{wrong}\n{right}\n"));
         assert_eq!(read.map_err(|error| error.line), Err(2), "{wrong:?}");
     }
+}
+
+#[test]
+fn an_allow_list_cut_inside_a_line_is_refused() {
+    let hash = "0123456789abcdef".repeat(4);
+    let whole = format!("{hash}  tech.vhrd.a\n{hash}  tech.vhrd.mf4\n");
+    for (at, _) in whole.char_indices().skip(1) {
+        let (cut, _) = whole.split_at(at);
+        let line = cut.lines().count();
+        let read = AllowList::parse(cut).map(|list| list.to_text()).map_err(|error| error.line);
+        // `tech.vhrd` is an id too, of another module
+        let expected = if cut.ends_with('\n') { Ok(cut.to_owned()) } else { Err(line) };
+        assert_eq!(read, expected, "{cut:?}");
+    }
+}
+
+#[test]
+fn programs_past_the_limit_of_one_folder_are_listed_unread() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let expected: Vec<_> = (0..18).map(|n| (put(folder.path(), "a", &format!("m{n:02}")), n < 16)).collect();
+    let other = put(folder.path(), "b", "other");
+    let mut found = found_in(folder.path());
+    let last = found.pop().expect("the other module");
+    assert_eq!((last.program, last.module.is_ok()), (other, true));
+    for found in found.iter().skip(16) {
+        assert!(
+            matches!(&found.module, Err(ModuleFileError::TooMany { program, max: 16 }) if *program == found.program),
+            "{found:?}"
+        );
+    }
+    let read: Vec<_> = found.into_iter().map(|found| (found.program, found.module.is_ok())).collect();
+    assert_eq!(read, expected);
+}
+
+#[test]
+fn modules_after_too_many_bytes_are_listed_unread() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let first = put(folder.path(), "a", "first");
+    // 64 MiB of shape files that are none, over several folders
+    let count = (64 << 20) / SHAPE_MAX;
+    for n in 0..count {
+        let program = put(folder.path(), &format!("b{n:03}"), "wrong");
+        // every other one is too long, which costs as much to read
+        fs::write(shape_file(&program), vec![0; SHAPE_MAX + n % 2]).expect("the shape file");
+    }
+    let last = put(folder.path(), "c", "last");
+    let mut found = found_in(folder.path());
+    assert_eq!(found.len(), count + 2);
+    let skipped = found.pop().expect("the last module");
+    assert!(
+        matches!(&skipped.module, Err(ModuleFileError::Skipped { program }) if *program == last),
+        "{skipped:?}"
+    );
+    let found = found.into_iter().next().expect("the first module");
+    assert_eq!((found.program, found.module.is_ok()), (first, true));
+    read_module(&last).expect("alone it is read");
 }
 
 #[test]
@@ -360,11 +417,12 @@ mod links {
     use std::os::unix::fs::{symlink as link_file, symlink as link_folder};
     #[cfg(windows)]
     use std::os::windows::fs::{symlink_dir as link_folder, symlink_file as link_file};
+    use std::path::Path;
 
-    use eventfull_module_host::ModuleFileError;
+    use eventfull_module_host::{Found, ModuleFileError};
 
     use super::{one, only, programs, refused};
-    use crate::support::shape_file;
+    use crate::support::{TRIAL, shape_file};
 
     #[test]
     fn a_linked_program_or_shape_file_is_refused() {
@@ -387,19 +445,50 @@ mod links {
         let linked = folder.path().join("trial");
         link_folder(program.parent().expect("its folder"), &linked).expect("a link to the module");
         link_file(&program, folder.path().join("a file")).expect("a link to a file");
-        let found = only(folder.path());
-        assert_eq!(found.program, linked);
-        match found.module {
-            Err(ModuleFileError::Io { file, cause }) => {
-                assert_eq!(file, linked);
-                assert!(cause.to_string().contains("it is a link"), "{cause}");
-            }
-            other => panic!("not refused: {other:?}"),
-        }
+        assert_link(only(folder.path()), &linked, "it is a link or");
 
         let whole = folder.path().join("whole");
         link_folder(elsewhere.path(), &whole).expect("a link to all modules");
         assert_eq!(programs(&whole), [whole.join("trial").join("trial")]);
+    }
+
+    #[test]
+    fn a_linked_program_without_a_shape_file_is_listed_as_a_link() {
+        let elsewhere = tempfile::tempdir().expect("a temporary folder");
+        let data = elsewhere.path().join("data.txt");
+        fs::write(&data, b"no program").expect("a file");
+        for target in [Path::new(TRIAL), elsewhere.path().join("gone.exe").as_path()] {
+            let folder = tempfile::tempdir().expect("a temporary folder");
+            let own = folder.path().join("trial");
+            fs::create_dir(&own).expect("the module's folder");
+            let link = own.join("trial.exe");
+            link_file(target, &link).expect("a link to the program");
+            link_file(&data, own.join("data.txt")).expect("a link to a file that is no program");
+            assert_link(only(folder.path()), &link, "it is a link or");
+        }
+    }
+
+    #[test]
+    fn a_module_folder_whose_target_is_gone_is_listed_with_the_error() {
+        let (elsewhere, _program) = one();
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let link = folder.path().join("modules");
+        link_folder(elsewhere.path(), &link).expect("a link to all modules");
+        assert_eq!(programs(&link).len(), 1);
+        elsewhere.close().expect("the target removed");
+        assert_link(only(&link), &link, "target is not there");
+    }
+
+    /// `found` is the link `link`, refused with these words.
+    fn assert_link(found: Found, link: &Path, words: &str) {
+        assert_eq!(found.program, link);
+        match found.module {
+            Err(ModuleFileError::Io { file, cause }) => {
+                assert_eq!(file, link);
+                assert!(cause.to_string().contains(words), "{cause}");
+            }
+            other => panic!("not refused: {other:?}"),
+        }
     }
 }
 
