@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed_api::{Bad, FrameOwned, Gap, HowOwned, Limits, Part};
+use eventfull_feed_api::{Bad, FrameOwned, Gap, HowOwned, Limits, Part, TRACKS_MAX};
 use eventfull_time::Tick;
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
@@ -21,6 +21,15 @@ use crate::source::{Begin, Source, Supply};
 use crate::values::FeedSample;
 use crate::write::EventRef;
 
+/// Which way the items go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Direction {
+    /// To a module, from any recording
+    Inputs,
+    /// Out of a module
+    Output,
+}
+
 /// The definitions and tracks of an author.
 ///
 /// It never wakes a task: it gets more only from the one who polls it, between two polls.
@@ -28,6 +37,7 @@ use crate::write::EventRef;
 pub(super) struct Written {
     /// It has no room from here on
     pub waiting_max: Bytes<u64>,
+    direction: Direction,
     /// Every record defined, in order: they go over each link first
     records: Vec<Arc<[u8]>>,
     /// The bytes of all of them
@@ -52,10 +62,11 @@ pub(super) struct Written {
 }
 
 impl Written {
-    pub fn new(waiting_max: Bytes<u64>) -> Self {
+    pub fn new(waiting_max: Bytes<u64>, direction: Direction) -> Self {
         let limits = cut_limits(&Limits::DEFAULT);
         Self {
             waiting_max,
+            direction,
             records: Vec::new(),
             records_len: 0,
             known: BTreeSet::new(),
@@ -95,7 +106,10 @@ impl Written {
         if taken {
             return Err(WriteError::Redefined);
         }
-        texts::check(definition).map_err(|e| WriteError::Text(Box::new(e)))?;
+        // the texts of an input are shown as those of the recording they come from
+        if self.direction == Direction::Output {
+            texts::check(definition).map_err(|e| WriteError::Text(Box::new(e)))?;
+        }
         self.fits(definition, record.len()).map_err(WriteError::Refused)?;
         match definition {
             // no epoch clock stands without the map to the clock before it, which comes next
@@ -131,7 +145,12 @@ impl Written {
         let (count, count_max) = (self.records.len().saturating_add(1), u32::try_from(DEFINITIONS_MAX).unwrap_or(u32::MAX));
         within(Part::Definition, count, count_max)?;
         if matches!(definition, DescribeOwned::Track(_)) {
-            within(Part::Tracks, self.lanes.len().saturating_add(1), self.takes.tracks.get())?;
+            let tracks_max = match self.direction {
+                Direction::Output => self.takes.tracks.get(),
+                // the attach named them all, and takes no more than this
+                Direction::Inputs => u32::try_from(TRACKS_MAX).unwrap_or(u32::MAX),
+            };
+            within(Part::Tracks, self.lanes.len().saturating_add(1), tracks_max)?;
         }
         Ok(())
     }

@@ -510,16 +510,57 @@ fn a_definition_again_changes_nothing_and_another_is_refused() {
     let nowhere = TrackDefOwned { number: track(4), clock: ClockNum::new(8), ..def };
     let refused = pair.writer.define(&DescribeOwned::Track(nowhere));
     assert!(matches!(refused, Err(WriteError::Definition(_))), "no clock 8: {refused:?}");
-    let DescribeOwned::Track(def) = related() else {
-        panic!("a track");
-    };
-    // it turns round what follows it
-    let turned = DescribeOwned::Track(TrackDefOwned { label: "a\u{202e}b".into(), ..def });
-    let refused = pair.writer.define(&turned);
-    assert!(matches!(refused, Err(WriteError::Text(_))), "the other side would end the feed: {refused:?}");
     pair.push(0, &[1]).expect("the track is as it was");
     pair.read();
     assert_eq!(pair.got.payloads(), [&[1]], "the feed goes on");
+}
+
+/// A track whose label turns round the text that follows it.
+fn misleading() -> DescribeOwned {
+    let DescribeOwned::Track(def) = related() else {
+        panic!("a track");
+    };
+    DescribeOwned::Track(TrackDefOwned { label: "a\u{202e}b".into(), ..def })
+}
+
+#[test]
+fn an_output_with_a_label_that_misleads_is_refused_and_the_feed_goes_on() {
+    let mut pair = Pair::new(Limits::DEFAULT);
+    let refused = pair.writer.define(&misleading());
+    assert!(matches!(refused, Err(WriteError::Text(_))), "the other side would end the feed: {refused:?}");
+    pair.push(0, &[1]).expect("another track");
+    pair.read();
+    assert_eq!(pair.got.payloads(), [&[1]], "the feed goes on");
+}
+
+#[test]
+fn inputs_go_with_any_label_and_as_many_tracks_as_were_asked_for() {
+    let options = LinkOptions { delay_max: Duration::ZERO, cut_permille: 0, break_permille: 0, ..LinkOptions::default() };
+    let (near, far) = MemoryLink::new(1, options).connect();
+    // the limit is on the tracks an output defines
+    let limits = Limits { tracks: Count::new(1), ..Limits::DEFAULT };
+    let mut writer = FeedWriter::inputs(near, &limits);
+    let mut receiver = Receiver::new(limits);
+    receiver.begin_inputs(&[EVENTS, IQ, 3].map(|n| Input { track: track(n), run: RUN, first_item: ItemNum::ZERO }));
+    let mut reader = FeedReader::new(far, receiver);
+    let mut definitions = made().definitions;
+    definitions.push(misleading());
+    for definition in &definitions {
+        writer.define(definition).expect("a recording may hold it");
+    }
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut came = Vec::new();
+    // each round takes a full link
+    for _ in 0..100 {
+        assert!(!matches!(writer.poll_room(&mut cx), Poll::Ready(Err(_))), "the link holds");
+        while let Poll::Ready(news) = reader.poll_next(&mut cx) {
+            match news.expect("the other side takes them") {
+                Some(News::Define(definition)) => came.push(*definition),
+                other => panic!("only definitions were written: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(came, definitions, "each as it was written");
 }
 
 #[test]

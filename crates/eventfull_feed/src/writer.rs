@@ -21,7 +21,7 @@ use crate::write::{EventRef, WriteItems};
 
 pub use error::{Misuse, WriteError};
 pub use halves::{CarrierHalf, halves};
-use written::Written;
+use written::{Direction, Written};
 
 /// Writes items into a feed over a carrier, and keeps them until the other side took them.
 ///
@@ -38,10 +38,23 @@ pub struct FeedWriter<C> {
 }
 
 impl<C: Carrier> FeedWriter<C> {
-    /// Writes into `carrier`, whose other side takes at most `limits`.
+    /// Writes what an author makes into `carrier`, whose other side takes at most `limits`.
+    ///
+    /// A definition with a text that misleads who reads it is refused, as the other side would end the feed for it.
     pub fn new(carrier: C, limits: &Limits) -> Self {
+        Self::begin(carrier, limits, Direction::Output)
+    }
+
+    /// Writes the inputs of a module into `carrier`, whose other side takes at most `limits`.
+    ///
+    /// They may come from any recording: their texts go as they are, and the attach says how many tracks there are.
+    pub fn inputs(carrier: C, limits: &Limits) -> Self {
+        Self::begin(carrier, limits, Direction::Inputs)
+    }
+
+    fn begin(carrier: C, limits: &Limits, direction: Direction) -> Self {
         let waiting_max = Bytes::new(u64::from(OUTPUT_WINDOW.get()));
-        let mut sender = Sender::new(Written::new(waiting_max));
+        let mut sender = Sender::new(Written::new(waiting_max, direction));
         let begin = Begin { go_on: Vec::new(), limits: *limits, delay_max: Duration::ZERO };
         sender.begin(&begin).expect("no position is asked for and nothing is written yet");
         Self { carrier, sender }

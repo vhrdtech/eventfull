@@ -27,7 +27,7 @@ pub enum WriteError {
     Encode(shrink_wrap::Error),
     /// The definition contradicts itself, or names what is not defined.
     Definition(Box<DescribeError>),
-    /// A text of the definition has characters that mislead who reads it.
+    /// A text of the definition has characters that mislead who reads it. Only an output is refused for that.
     Text(Box<dyn Error + Send + Sync>),
     /// The track is of a kind that a feed does not carry.
     Form(FormError),
