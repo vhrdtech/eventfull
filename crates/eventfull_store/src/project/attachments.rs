@@ -101,6 +101,13 @@ fn ids_of_entry(call: &CallOwned, at: EntryRef) -> bool {
     e.edits.iter().enumerate().any(own)
 }
 
+/// The attachments `w` holds that nothing needs: see [ProjectInner::attachments_unneeded].
+fn unneeded(w: &Written) -> Vec<BlobRef> {
+    let needed = w.model.needed_blobs();
+    let blobs = w.model.state.blobs.values().map(|s| s.blob);
+    blobs.filter(|b| !needed.contains(&b.hash) && !w.fresh.contains(&b.hash)).collect()
+}
+
 impl ProjectInner {
     /// Store `bytes` as an attachment, once: see [Store::put_attachment](crate::Store::put_attachment).
     pub(crate) fn put_attachment(&self, bytes: &[u8]) -> Result<BlobRef, StoreError> {
@@ -304,21 +311,19 @@ impl ProjectInner {
     /// The attachments the project holds that nothing needs: no item names them, no entry an undo can reach brings one
     /// back that does, and they were not put in this open for an item still to come.
     pub(super) fn attachments_unneeded(&self) -> Vec<BlobRef> {
-        let w = self.lock();
-        let needed = w.model.needed_blobs();
-        let blobs = w.model.state.blobs.values().map(|s| s.blob);
-        blobs.filter(|b| !needed.contains(&b.hash) && !w.fresh.contains(&b.hash)).collect()
+        unneeded(&self.lock())
     }
 
     /// Before the pieces before `seq` of the project's folder are removed: the attachments with a part in them stored
     /// again, those nothing needs dropped by an entry. Durable when it returns. Refused when a needed one doesn't read.
     pub(super) fn attachments_before_trim(&self, mux: &TapeMux<RunTapes>, folder: &FolderPieces, seq: u64) -> Result<(), StoreError> {
-        let unneeded: BTreeSet<ContentHash> = self.attachments_unneeded().iter().map(|b| b.hash).collect();
         mux.flush().map_err(StoreError::Mux)?;
         let mut w = self.lock();
         if w.model.state.blobs.is_empty() {
             return Ok(());
         }
+        // asked under the lock the drop is written under: a call between the two could name one of them again
+        let unneeded: BTreeSet<ContentHash> = unneeded(&w).iter().map(|b| b.hash).collect();
         let kept = FolderChain::within(folder.dir().to_path_buf(), default_open_files(), None, seq..=u64::MAX)?;
         let kept = items_in(&ProjectPieces::Folder(kept))?;
         let leaves = |s: &&StoredBlob| !s.items().all(|n| kept.contains(&n));
