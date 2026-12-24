@@ -213,10 +213,9 @@ fn parts_out_of_place_are_refused() {
 #[test]
 fn parts_near_the_end_of_32_bits_are_refused() {
     let limits = Limits { block: Fixed::new(u32::MAX), ..SMALL };
-    let mut receiver = defined(&[EVENTS], limits);
-    let fault = refused(&mut receiver, part(EVENTS, u32::MAX, u32::MAX, 1));
+    let fault = refused(&mut defined(&[EVENTS], limits), part(EVENTS, u32::MAX, u32::MAX, 1));
     assert!(matches!(fault.why, Wrong::Frame(Bad::PastEnd(Part::Block))), "{fault:?}");
-    let fault = refused(&mut receiver, part(EVENTS, u32::MAX - 1, u32::MAX, 1));
+    let fault = refused(&mut defined(&[EVENTS], limits), part(EVENTS, u32::MAX - 1, u32::MAX, 1));
     assert!(matches!(fault.why, Wrong::OutOfPlace { what: Place::Byte, expected: 0, .. }), "{fault:?}");
 }
 
@@ -271,13 +270,16 @@ fn samples_past_the_last_tick_are_refused() {
 
 #[test]
 fn item_numbers_end_at_the_last_one() {
-    let mut receiver = defined(&[EVENTS], SMALL);
-    assert!(matches!(receiver.take(gap(EVENTS, 0, u64::MAX)), Ok(Some(News::Gap(_)))), "a gap to the last number");
-    let fault = refused(&mut receiver, gap(EVENTS, u64::MAX, 1));
+    let at_the_last = || {
+        let mut receiver = defined(&[EVENTS], SMALL);
+        assert!(matches!(receiver.take(gap(EVENTS, 0, u64::MAX)), Ok(Some(News::Gap(_)))), "a gap to the last number");
+        receiver
+    };
+    let fault = refused(&mut at_the_last(), gap(EVENTS, u64::MAX, 1));
     assert!(matches!(fault.why, Wrong::Frame(Bad::ItemsOverflow(_))), "{fault:?}");
-    let fault = refused(&mut receiver, gap(EVENTS, 0, 1));
+    let fault = refused(&mut at_the_last(), gap(EVENTS, 0, 1));
     assert!(matches!(fault.why, Wrong::OutOfPlace { what: Place::Item, expected: u64::MAX, got: 0 }), "{fault:?}");
-    assert!(matches!(receiver.take(end(EVENTS, u64::MAX)), Ok(Some(News::End(_)))), "the end at the last number");
+    assert!(matches!(at_the_last().take(end(EVENTS, u64::MAX)), Ok(Some(News::End(_)))), "the end at the last number");
 }
 
 /// A map between two clocks, `offset` apart.
@@ -440,15 +442,38 @@ fn nothing_comes_after_finish() {
     let definition = finished.first().cloned().expect("a definition");
     let after = [definition, part(EVENTS, 0, 10, 1), gap(EVENTS, ITEMS, 1), mark(EVENTS, 1 << 40), late(EVENTS, 9)];
     let after = after.into_iter().chain([end(EVENTS, ITEMS), FrameOwned::Finish]);
-    let mut receiver = receiver(SMALL);
-    take_all(&mut receiver, finished).expect("an honest feed");
-    assert!(receiver.is_finished(), "it said that nothing follows");
     for frame in after {
+        let mut receiver = receiver(SMALL);
+        take_all(&mut receiver, finished.clone()).expect("an honest feed");
+        assert!(receiver.is_finished(), "it said that nothing follows");
         let name = format!("{frame:?}");
         let fault = refused(&mut receiver, frame);
         assert!(matches!(fault.why, Wrong::Ended), "{name}: {fault:?}");
     }
-    assert!(receiver.is_finished(), "a lie after the end does not undo it");
+}
+
+#[test]
+fn nothing_is_taken_after_a_lie_until_a_new_attach() {
+    let honest = honest([0, 0]);
+    let mut receiver = receiver(SMALL);
+    let fault = refused(&mut receiver, part(9, 0, 10, 1));
+    assert!(matches!(fault.why, Wrong::NoTrack), "{fault:?}");
+    for frame in &honest {
+        let fault = refused(&mut receiver, frame.clone());
+        assert!(matches!(fault.why, Wrong::Ended), "{frame:?}: {fault:?}");
+    }
+    assert!(!receiver.is_finished(), "a feed that broke has no good end");
+    receiver.begin_output(RUN);
+    take_all(&mut receiver, honest).expect("an honest feed in a new attach");
+    assert!(receiver.is_finished(), "it said that nothing follows");
+}
+
+#[test]
+fn a_gap_of_no_known_cause_is_refused() {
+    let mut receiver = defined(&[EVENTS], SMALL);
+    let gap = Gap { track: TrackNum::new(EVENTS), first_item: ItemNum::ZERO, items: 1, cause: GapCause::Unknown(77) };
+    let fault = refused(&mut receiver, FrameOwned::Gap(gap));
+    assert!(matches!(fault.why, Wrong::Frame(Bad::Unknown(Part::Gap))), "{fault:?}");
 }
 
 #[test]
@@ -468,13 +493,17 @@ fn frames_of_an_earlier_attach_are_refused() {
     let fault = refused(&mut resumed(), old_part.clone());
     assert!(matches!(fault.why, Wrong::NoTrack), "{fault:?}");
     // after them
-    let mut receiver = resumed();
     let (definitions, blocks) = before.split_at(6);
-    take_all(&mut receiver, definitions.to_vec()).expect("the definitions again");
-    let fault = refused(&mut receiver, old_part);
+    let resumed_and_defined = || {
+        let mut receiver = resumed();
+        take_all(&mut receiver, definitions.to_vec()).expect("the definitions again");
+        receiver
+    };
+    let fault = refused(&mut resumed_and_defined(), old_part);
     assert!(matches!(fault.why, Wrong::OutOfPlace { what: Place::Byte, expected: 0, .. }), "{fault:?}");
     // a block that came before
-    let fault = refused(&mut receiver, blocks.first().cloned().expect("the first events block"));
+    let old_block = blocks.first().cloned().expect("the first events block");
+    let fault = refused(&mut resumed_and_defined(), old_block);
     assert!(matches!(fault.why, Wrong::OutOfPlace { what: Place::Item, expected: 32, got: 0 }), "{fault:?}");
 }
 
@@ -594,9 +623,9 @@ const BLOCK_LIES: &[(&str, &str)] = &[
     ("grid-tick-last", "track 2 item 0: "),
     ("instants-with-ends", "track 3 item 0: it contradicts "),
     ("item-of-another-place", "it contradicts the first item of its frame"),
-    ("lz4-says-huge", "its content does not read"),
-    ("lz4-says-less", "its content does not read"),
-    ("lz4-says-more", "its content does not read"),
+    ("lz4-says-huge", "its content is refused"),
+    ("lz4-says-less", "its content is refused"),
+    ("lz4-says-more", "its content is refused"),
     ("payloads-left-out", "track 1 item 0: "),
     ("starts-left-out", "track 1 item 0: "),
     ("track-of-another", "a bad definition"),
