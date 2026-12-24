@@ -1,0 +1,158 @@
+//! What a module that breaks no rule of the feed does to the project its output goes into (FEED-7).
+
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use eventfull_core::RunId;
+use eventfull_feed::{
+    EventBatch, EventItems, FeedReader, FeedWriter, LinkOptions, MemoryLink, News, Pump, ReadItems, Receiver, Sender, WriteItems as _,
+};
+use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Limits, Mark, RunId as FeedRun};
+use eventfull_feed_store::{FeedEnd, StoreSink, StoreSource};
+use eventfull_store::describe::{clock_to_tape, segment_to_tape};
+use eventfull_store::{CloseAs, Pressure, Store};
+use eventfull_time::{At, Clock, ClockKey, ClockMap, MapSegment, Ratio64, Rounding, Tick};
+use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, TrackDefOwned, TrackNum};
+
+use crate::made::{begin, memory};
+use crate::source::{Reads, add, clock, instants, recorder, sent};
+
+/// What a module says.
+struct Said(VecDeque<News>);
+
+impl ReadItems for Said {
+    type Error = Infallible;
+
+    fn poll_next(&mut self, _: &mut Context<'_>) -> Poll<Result<Option<News>, Infallible>> {
+        Poll::Ready(Ok(self.0.pop_front()))
+    }
+}
+
+/// Sends `news` out of a module, over a link and through the checks of the receiver, into `sink`.
+fn module_says(news: Vec<News>, sink: &mut StoreSink) {
+    let run = sink.writer().id();
+    let link = MemoryLink::new(1, LinkOptions { break_permille: 0, ..LinkOptions::default() });
+    let (near, far) = link.connect();
+    let mut writer = FeedWriter::new(near, &Limits::DEFAULT);
+    let mut reader = FeedReader::new(far, Receiver::new(Limits::DEFAULT));
+    reader.begin_output(FeedRun { record: run.record, nonce: run.nonce });
+    let (mut out, mut into, mut said) = (Pump::default(), Pump::default(), Said(news.into()));
+    let mut cx = Context::from_waker(Waker::noop());
+    let (mut written, mut sent) = (false, false);
+    for _ in 0..100_000 {
+        if !written {
+            match out.poll(&mut cx, &mut said, &mut writer) {
+                Poll::Ready(done) => {
+                    done.expect("the module writes");
+                    written = true;
+                }
+                Poll::Pending => {}
+            }
+        }
+        if written
+            && !sent
+            && let Poll::Ready(done) = writer.poll_finish(&mut cx)
+        {
+            done.expect("the feed goes on");
+            sent = true;
+        }
+        if let Poll::Ready(done) = into.poll(&mut cx, &mut reader, sink) {
+            return done.expect("the app takes all of it");
+        }
+        if let Some(at) = link.next_arrival() {
+            link.advance_to(at);
+        }
+    }
+    panic!("the feed does not end");
+}
+
+fn define_clock(number: u32, clock: &Clock) -> News {
+    News::Define(Box::new(DescribeOwned::Clock(clock_to_tape(number, clock))))
+}
+
+/// The map between clocks `from` and `to` by their numbers: `to` is `ahead` ticks ahead.
+fn define_map(from: u32, to: u32, ahead: i64) -> News {
+    let map = ClockMap::new(ClockKey(1), ClockKey(2), vec![segment(ahead)]).expect("a map");
+    let segments = map.segments().iter().map(|s| segment_to_tape(s).expect("a segment")).collect();
+    News::Define(Box::new(DescribeOwned::Map(ClockMapOwned {
+        from: ClockNum::new(from),
+        to: ClockNum::new(to),
+        segments,
+    })))
+}
+
+fn segment(ahead: i64) -> MapSegment {
+    MapSegment::new(Tick(0), None, Tick(ahead), Ratio64::new(1, 1).expect("one"), 0).expect("a segment")
+}
+
+fn define_track(def: &TrackDefOwned) -> News {
+    News::Define(Box::new(DescribeOwned::Track(def.clone())))
+}
+
+/// Items of track `track` from number `first_item` on, one at each of `ticks`.
+fn items(track: u32, first_item: u64, ticks: &[i64], payload: u8) -> News {
+    let items = EventItems {
+        starts: ticks.to_vec(),
+        ends: ticks.to_vec(),
+        flags: vec![0; ticks.len()],
+        payload: vec![payload; ticks.len()],
+        lengths: vec![1; ticks.len()],
+        relations: vec![],
+    };
+    News::Events(EventBatch {
+        track: TrackNum::new(track),
+        first_item: ItemNum::new(first_item),
+        items,
+    })
+}
+
+fn end(track: u32, items: u64) -> News {
+    News::End(EndOwned {
+        track: TrackNum::new(track),
+        items: ItemNum::new(items),
+        how: HowOwned::Finished,
+    })
+}
+
+/// Two devices recorded by the app, device 2 being 1000 ticks ahead: what a reader is told of tick 5000 of device 1.
+fn on_device_2(store: &Store) -> i64 {
+    let graph = store.clock_graph().expect("the graph");
+    let at = graph
+        .convert(At::new(ClockKey(11), Tick(5000)), ClockKey(12), Rounding::Floor)
+        .expect("the clocks are joined");
+    at.mapped.at.tick.0
+}
+
+#[test]
+#[ignore = "FEED-7: a module's clock maps count for the whole project"]
+fn a_module_cannot_move_recordings_against_each_other() {
+    let store = memory();
+    let (one, two) = (clock(11, "device 1"), clock(12, "device 2"));
+    let mut recording = begin(&store, "recorder");
+    recording.add_clock(&one).expect("a clock");
+    recording.add_clock(&two).expect("a clock");
+    recording
+        .add_map(&ClockMap::new(one.key(), two.key(), vec![segment(1000)]).expect("a map"))
+        .expect("the map");
+    assert_eq!(on_device_2(&store), 6000, "as the recorder measured it");
+
+    // a module that was given a track of each device puts out one track, and joins their clocks through one of its own
+    let mut sink = StoreSink::new(begin(&store, "module"));
+    let def = instants(1, "made");
+    let news = vec![
+        define_clock(1, &clock(0, "own")),
+        define_clock(2, &one),
+        define_clock(3, &two),
+        define_map(1, 2, 0),
+        define_map(1, 3, 777_000),
+        define_track(&def),
+        items(1, 0, &[10], 1),
+        end(1, 1),
+    ];
+    module_says(news, &mut sink);
+    assert_eq!(on_device_2(&store), 6000, "the output of a module says nothing about the recorder's clocks");
+}
