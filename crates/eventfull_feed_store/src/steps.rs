@@ -84,7 +84,8 @@ struct Track {
 
 impl Steps {
     /// Starts at the positions of `go_on`; a track not named there at its first item. Open items, marks without a
-    /// block and late counts wait for others no longer than `delay_max`.
+    /// block and late counts wait for others no longer than `delay_max`. A track that the store made for itself, as an
+    /// origin map, is refused: it means something in its own store only.
     pub(crate) fn begin(
         store: &Arc<Store>,
         tracks: &[StoreTrack],
@@ -97,6 +98,10 @@ impl Steps {
         let mut runs = Vec::new();
         let go_on: BTreeMap<_, _> = go_on.iter().map(|n| (n.track, n.item)).collect();
         for (run, tracks) in by_run(tracks) {
+            let own = store.own_tracks(run).map_err(SourceError::Store)?;
+            if let Some(track) = tracks.iter().find(|t| own.contains(&t.id)) {
+                return Err(SourceError::NoTrack(*track));
+            }
             let described = store.described(run).map_err(SourceError::Store)?;
             let mut forms = BTreeMap::new();
             for defined in definer.tracks(run, &tracks, &described)? {
@@ -324,5 +329,27 @@ fn how(end: Option<RunEnd>) -> HowOwned {
             HowOwned::Failed(why)
         }
         Some(RunEnd::Cut) | None => HowOwned::Failed("its writer stopped without closing the run".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_reason_is_cut_between_characters() {
+        // two bytes each, after one of one byte: the limit falls inside a character
+        let why = format!("a{}", "\u{e9}".repeat(REASON_MAX));
+        let HowOwned::Failed(cut) = how(Some(RunEnd::Aborted(why.clone()))) else {
+            panic!("an aborted run fails its tracks");
+        };
+        assert_eq!(cut.len(), REASON_MAX - 1, "as much as fits");
+        assert!(why.starts_with(&cut), "its beginning");
+    }
+
+    #[test]
+    fn a_run_whose_writer_is_gone_fails_its_tracks_and_a_closed_one_does_not() {
+        assert_eq!(how(Some(RunEnd::Closed)), HowOwned::Finished, "closed");
+        assert!(matches!(how(Some(RunEnd::Cut)), HowOwned::Failed(why) if why.contains("without closing")), "cut");
     }
 }

@@ -48,7 +48,7 @@ pub struct StoreSource {
 pub enum SourceError {
     /// The store does not read.
     Store(StoreError),
-    /// The run does not define the track.
+    /// The run does not define the track, or the store made it for itself, as an origin map.
     NoTrack(StoreTrack),
     /// The other side asks for an item past those there are.
     Ahead {
@@ -73,7 +73,7 @@ impl fmt::Display for SourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Store(_) => f.write_str("the store does not read"),
-            Self::NoTrack(t) => write!(f, "track {}: its run does not define it", t.number.get()),
+            Self::NoTrack(t) => write!(f, "track {}: its run has no such track to send", t.number.get()),
             Self::Ahead { track, asked } => write!(f, "track {}: item {} is not there yet", track.number.get(), asked.get()),
             Self::Form(_) => f.write_str("a feed does not carry the track"),
             Self::Map(run) => write!(f, "run {run:?}: a clock map has no form in a feed"),
@@ -116,7 +116,12 @@ impl StoreSource {
             Step::Chunk { form, from, next_item, bytes } => match self.cutter.chunk(&form, from, &bytes) {
                 Err(CutError::Chunk(_)) => {
                     let items = next_item.get().saturating_sub(from.get());
-                    let gap = Gap { track: form.number, first_item: from, items, cause: GapCause::Damaged };
+                    let gap = Gap {
+                        track: form.number,
+                        first_item: from,
+                        items,
+                        cause: GapCause::Damaged,
+                    };
                     self.ready.push_back(Supply::Gap(gap));
                     return Ok(());
                 }
@@ -184,4 +189,53 @@ impl Source for StoreSource {
 
     /// Nothing: the store keeps no item for a feed.
     fn taken(&mut self, _: TrackNum, _: ItemNum) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_feed::TrackForm;
+    use eventfull_feed_api::Limits;
+    use eventfull_store::{MemoryBound, StoreOptions};
+    use shrink_wrap::prelude::*;
+    use ww_tape::samples::Scalar;
+    use ww_tape::{ClockNum, DescribeOwned, ElementDesc, EventsDef, ItemsOwned, Segment, TrackDefOwned, TrackKindOwned, TrackRepeat};
+
+    use super::*;
+
+    #[test]
+    fn a_chunk_that_does_not_read_is_a_gap_of_its_items() {
+        let def = TrackDefOwned {
+            number: TrackNum::new(4),
+            key: ww_tape::track_key(0xfeed, &[Segment::Name("events")]),
+            clock: ClockNum::new(1),
+            dimensions: vec![],
+            items: ItemsOwned::Numbers { element: ElementDesc::of_scalar(Scalar::U8, 1), unit: None },
+            label: "events".into(),
+            repeat: TrackRepeat::Stream,
+            kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: vec![],
+            defined_twice: false,
+        };
+        let record = DescribeOwned::Track(def).to_ww_bytes_owned().expect("a record");
+        let form = Arc::new(TrackForm::read(&record).expect("a track of events"));
+        let store = Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a store");
+        let mut source = StoreSource::new(Arc::new(store), vec![], Pressure::Everything);
+        source.cutter = Cutter::new(CutLimits::of(&Limits::DEFAULT));
+        let chunk = Step::Chunk {
+            form,
+            from: ItemNum::new(30),
+            next_item: ItemNum::new(50),
+            bytes: Arc::from([0xff; 40]),
+        };
+        source.supply(chunk).expect("the feed goes on");
+        let want = Gap {
+            track: TrackNum::new(4),
+            first_item: ItemNum::new(30),
+            items: 20,
+            cause: GapCause::Damaged,
+        };
+        let given: Vec<Supply> = source.ready.into();
+        assert!(matches!(given.as_slice(), [Supply::Gap(gap)] if *gap == want), "one gap: {given:?}");
+    }
 }
