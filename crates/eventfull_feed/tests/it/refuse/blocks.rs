@@ -1,13 +1,13 @@
 //! Blocks that lie, and parts out of their place.
 
 use eventfull_feed::{EventItems, Fault, News, Place, Wrong};
-use eventfull_feed_api::{Bad, BlockPartOwned, FrameOwned, Gap, GapCause, Limits, Mark, Part};
+use eventfull_feed_api::{Bad, BlockPartOwned, FrameOwned, Gap, GapCause, Late, Limits, Mark, Part};
 use eventfull_time::Tick;
 use exact_units::Fixed;
 use ww_tape::chunk::{ChunkWriter, chunk_len};
 use ww_tape::{
-    BlockId, Codec, ColumnKind, ColumnSpec, DescribeOwned, Ends, EventsDef, ItemNum, Magnitude, RelationDefOwned, RelationIndex,
-    RelationValues, SeriesError, SeriesGrid, SessionTag, TileCoords, TrackKindOwned,
+    BlockError, BlockId, BlockKind, BlockWriter, ClockNum, ClockTime, Codec, ColumnKind, ColumnSpec, DescribeOwned, Ends, EventsDef,
+    ItemNum, Magnitude, RelationDefOwned, RelationIndex, RelationValues, SeriesError, SeriesGrid, SessionTag, TileCoords, TrackKindOwned,
 };
 
 use super::{CLOCK_DEF, EVENTS_DEF, IQ_DEF, Lie, block_of, defined, end, events, form, halves, receiver, refused, samples};
@@ -100,6 +100,58 @@ fn bytes_after_a_block_are_refused() {
     block.len = Fixed::new(block.len.get() + 1);
     let fault = refused_block(block);
     assert!(matches!(fault.why, Wrong::Mismatch("its length")), "{fault}");
+}
+
+#[test]
+fn a_block_that_is_no_chunk_is_refused() {
+    let clock = ClockNum::new(1);
+    let mut bytes = vec![0; 256];
+    let id = BlockId::new(SessionTag::writable(1), 0);
+    let mut writer = BlockWriter::new(&mut bytes, BlockKind::Records, id, &[clock]).expect("room for a block");
+    writer.push(track(EVENTS), ClockTime::new(clock, 1), &[b"an item"]).expect("room for a record");
+    let len = writer.finish();
+    bytes.truncate(len);
+    let fault = refused_block(super::part(EVENTS, 0, bytes));
+    assert!(matches!(fault.why, Wrong::Mismatch("a chunk of items")), "{fault}");
+}
+
+/// CRC-32C, bit by bit.
+fn crc32c(bytes: impl IntoIterator<Item = u8>) -> [u8; 4] {
+    let crc = bytes.into_iter().fold(!0_u32, |crc, b| {
+        (0..8).fold(crc ^ u32::from(b), |crc, _| if crc & 1 == 1 { (crc >> 1) ^ 0x82f6_3b78 } else { crc >> 1 })
+    });
+    (!crc).to_le_bytes()
+}
+
+/// `block` with its first item numbered `first` and its checksums good, which no writer makes past the last number.
+fn renumbered(mut block: BlockPartOwned, first: u64) -> BlockPartOwned {
+    let bytes = &mut block.bytes;
+    // ww_tape's chunk head: its CRC at 28, where the payload starts at 32, the first item at 48; the block's CRC is last
+    let payload = u32::from_le_bytes(bytes[32..36].try_into().expect("four bytes"));
+    let payload = usize::try_from(payload).expect("small");
+    bytes[48..56].copy_from_slice(&first.to_le_bytes());
+    let head = crc32c(bytes[..28].iter().chain(&bytes[32..payload]).copied());
+    bytes[28..32].copy_from_slice(&head);
+    let end = bytes.len() - 4;
+    let whole = crc32c(bytes[..end].iter().copied());
+    bytes[end..].copy_from_slice(&whole);
+    block.first_item = ItemNum::new(first);
+    block
+}
+
+#[test]
+fn a_block_past_the_last_number_is_refused() {
+    let after = |first| {
+        let mut r = receiver(Limits::DEFAULT);
+        r.take(gap(0, first)).expect("all the items before");
+        r.take(FrameOwned::Block(renumbered(events(0, 40), first)))
+    };
+    let most = u64::MAX - 40;
+    let news = after(most).expect("up to the last number");
+    assert!(matches!(news, Some(News::Events(b)) if b.items.len() == 40), "all its items");
+    let fault = after(most + 1).expect_err("one more");
+    assert!(matches!(fault.why, Wrong::Block(BlockError::Chunk(_))), "{fault}");
+    assert_eq!((fault.track, fault.item), (Some(track(EVENTS)), Some(ItemNum::new(most + 1))), "both are named");
 }
 
 #[test]
@@ -390,8 +442,12 @@ fn whole_blocks_leave_room_for_the_next() {
 }
 
 fn gap(first: u64, items: u64) -> FrameOwned {
+    gap_of(EVENTS, first, items)
+}
+
+fn gap_of(number: u32, first: u64, items: u64) -> FrameOwned {
     FrameOwned::Gap(Gap {
-        track: track(EVENTS),
+        track: track(number),
         first_item: ItemNum::new(first),
         items,
         cause: GapCause::Removed,
@@ -406,6 +462,24 @@ fn a_gap_moves_the_next_item() {
     let fault = refused(&mut r, gap(14, 5));
     let place = matches!(fault.why, Wrong::OutOfPlace { what: Place::Item, expected: 15, got: 14 });
     assert!(place, "{fault}");
+}
+
+#[test]
+fn samples_go_on_after_a_gap_on_the_grid_from_before_it() {
+    let after = |grid| {
+        let mut r = receiver(Limits::DEFAULT);
+        r.take(FrameOwned::Block(samples(0, 10, grid_of(0)))).expect("a good block");
+        r.take(gap_of(IQ, 10, 5)).expect("five samples are gone");
+        r.take(FrameOwned::Block(samples(15, 10, grid)))
+    };
+    let news = after(grid_of(0)).expect("the grid from before");
+    assert!(
+        matches!(&news, Some(News::Samples(b)) if (b.first_tick, b.grid) == (120, grid_of(0))),
+        "sample 15 is 15 periods of 8 ticks in: {news:?}"
+    );
+    // the gap in the numbers is none in time: the last sample before it is at tick 72
+    let fault = after(SeriesGrid::start(15, 80, Magnitude::ONE)).expect_err("another grid without a gap in time");
+    assert!(matches!(fault.why, Wrong::Grid(SeriesError::GridTooClose { .. })), "{fault}");
 }
 
 #[test]
@@ -440,7 +514,8 @@ fn an_end_that_miscounts_is_refused() {
 #[test]
 fn nothing_of_a_track_comes_after_its_end() {
     let mark = FrameOwned::Mark(Mark { track: track(EVENTS), until: Tick(1) });
-    for frame in [FrameOwned::Block(events(0, 40)), gap(0, 1), mark, end(EVENTS, 0)] {
+    let late = FrameOwned::Late(Late { track: track(EVENTS), items: 1 });
+    for frame in [FrameOwned::Block(events(0, 40)), gap(0, 1), mark, late, end(EVENTS, 0)] {
         let mut r = receiver(Limits::DEFAULT);
         assert!(matches!(r.take(end(EVENTS, 0)), Ok(Some(News::End(_)))), "the end is news");
         let fault = refused(&mut r, frame);
