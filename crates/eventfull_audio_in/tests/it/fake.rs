@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use eventfull_audio_in::Container;
 use eventfull_audio_in::{
-    AudioInput, CaptureStream, Captured, EventOwned, FakeEndpoint, FakeInput, FakeStep, Format, Period, RefusalOwned, SameDeviceOwned,
-    StopCauseOwned, UMC202HD_ID, fake_samples,
+    AudioInput, CaptureStream, Captured, EventOwned, FakeEndpoint, FakeInput, FakeStep, Format, Period, Presence, RefusalOwned,
+    SameDeviceOwned, StopCauseOwned, UMC202HD_ID, fake_samples,
 };
 use exact_units::{Count, Fixed, Index, Nanos};
 
@@ -179,4 +179,16 @@ fn a_format_refused_while_the_device_plays_names_who_holds_it() {
         panic!("a 24-bit container is refused");
     };
     assert_eq!(held, [], "the rate is not why");
+}
+
+#[test]
+fn an_unplugged_endpoint_is_listed_as_not_present() {
+    let input = FakeInput::new(FakeEndpoint::umc202hd());
+    let presence = || input.endpoints().expect("lists").remove(0).presence;
+
+    assert_eq!(presence(), Presence::Active);
+    input.unplug(UMC202HD_ID).expect("the card is there");
+    assert_eq!(presence(), Presence::NotPresent, "as its state tells");
+    input.plug(UMC202HD_ID).expect("the card is known");
+    assert_eq!(presence(), Presence::Active);
 }
