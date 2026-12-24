@@ -18,6 +18,7 @@ use seccompiler::{
 };
 
 use super::ConfineError;
+use super::limits::Next;
 
 #[cfg(target_arch = "x86_64")]
 const ARCH: TargetArch = TargetArch::x86_64;
@@ -29,6 +30,8 @@ const CALL_NEWEST: u32 = 471;
 
 // numbers the libc crate does not name; calls this new have the same one on every architecture
 const SETXATTRAT: i64 = 463;
+const GETXATTRAT: i64 = 464;
+const LISTXATTRAT: i64 = 465;
 const REMOVEXATTRAT: i64 = 466;
 const FILE_SETATTR: i64 = 469;
 
@@ -56,6 +59,18 @@ const REFUSED: &[i64] = &[
     SETXATTRAT,
     REMOVEXATTRAT,
     FILE_SETATTR,
+    // what is noted with a file, such as where it was downloaded from, by its path
+    libc::SYS_getxattr,
+    libc::SYS_lgetxattr,
+    libc::SYS_listxattr,
+    libc::SYS_llistxattr,
+    GETXATTRAT,
+    LISTXATTRAT,
+    // the person's other programs: their memory, their open files, and all they do. Landlock closes these too
+    libc::SYS_ptrace,
+    libc::SYS_process_vm_readv,
+    libc::SYS_process_vm_writev,
+    libc::SYS_pidfd_getfd,
     // names of files that come and go in any folder
     libc::SYS_inotify_add_watch,
     libc::SYS_fanotify_init,
@@ -102,14 +117,31 @@ const REFUSED_OLD: &[i64] = &[
 #[cfg(target_arch = "aarch64")]
 const REFUSED_OLD: &[i64] = &[];
 
+/// Becoming another program. Refused only to a process that stays what it is: the relay needs it to become the module,
+/// and a filter can't tell that first time from a later one.
+const BECOMING: &[i64] = &[libc::SYS_execve, libc::SYS_execveat];
+
 /// The bits of a socket's type that say what it is; the others are flags.
 const SOCKET_TYPE_MASK: u64 = 0xf;
 
-/// Refuses these calls to this thread and what it becomes, for good. With `network`, sockets of TCP and UDP stay.
-pub(super) fn refuse(network: bool) -> Result<(), ConfineError> {
-    apply_filter(&unknown()).map_err(ConfineError::Calls)?;
-    let refused = refused(network).map_err(|cause| ConfineError::Calls(cause.into()))?;
-    apply_filter(&refused).map_err(ConfineError::Calls)
+/// The filters, made before the memory is limited: making them takes some.
+pub(super) struct Filters {
+    unknown: BpfProgram,
+    refused: BpfProgram,
+}
+
+impl Filters {
+    /// With `network`, sockets of TCP and UDP stay.
+    pub(super) fn new(network: bool, next: Next) -> Result<Self, ConfineError> {
+        let refused = refused(network, next).map_err(|cause| ConfineError::Calls(cause.into()))?;
+        Ok(Self { unknown: unknown(), refused })
+    }
+
+    /// Refuses these calls to this thread and what it becomes, for good.
+    pub(super) fn apply(&self) -> Result<(), ConfineError> {
+        apply_filter(&self.unknown).map_err(ConfineError::Calls)?;
+        apply_filter(&self.refused).map_err(ConfineError::Calls)
+    }
 }
 
 /// The filter that makes calls look absent: those newer than this build knows, with the x32 numbers, and `clone3`. That
@@ -136,9 +168,14 @@ fn step(code: u32, value: u32, yes: u8, no: u8) -> sock_filter {
 }
 
 /// The filter that refuses with "not permitted".
-fn refused(network: bool) -> Result<BpfProgram, BackendError> {
+fn refused(network: bool, next: Next) -> Result<BpfProgram, BackendError> {
     // no condition: refused whatever the arguments are
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = REFUSED.iter().chain(REFUSED_OLD).map(|call| (*call, Vec::new())).collect();
+    if next == Next::Stays {
+        rules.extend(BECOMING.iter().map(|call| (*call, Vec::new())));
+    }
+    // the signal that ends this process with the app, set before the filter
+    rules.insert(libc::SYS_prctl, vec![rule([(0, Eq, libc::PR_SET_PDEATHSIG as u64)])?]);
     rules.insert(libc::SYS_socket, if network { not_tcp_or_udp()? } else { Vec::new() });
     rules.insert(libc::SYS_socketpair, not_a_connected_pair()?);
     // a thread is started by the same call as a process
@@ -235,7 +272,7 @@ mod tests {
 
     /// The answer of both filters: the kernel takes the strictest.
     fn asked(network: bool, call: i64, args: &[u64]) -> u32 {
-        let refused = answer(&refused(network).expect("a filter"), HERE, call, args);
+        let refused = answer(&refused(network, Next::Becomes).expect("a filter"), HERE, call, args);
         let unknown = answer(&unknown(), HERE, call, args);
         refused.min(unknown)
     }
@@ -245,6 +282,47 @@ mod tests {
         for call in REFUSED.iter().chain(REFUSED_OLD) {
             for network in [false, true] {
                 assert_eq!(asked(network, *call, &[1, 2, 3]), REFUSE, "{call}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_programs_and_what_is_noted_with_a_file_are_not_reached() {
+        let programs = [
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_process_vm_writev,
+            libc::SYS_pidfd_getfd,
+        ];
+        let notes = [
+            libc::SYS_getxattr,
+            libc::SYS_lgetxattr,
+            libc::SYS_listxattr,
+            libc::SYS_llistxattr,
+            464,
+            465,
+        ];
+        for call in programs.into_iter().chain(notes) {
+            assert_eq!(asked(true, call, &[1, 2, 3]), REFUSE, "{call}");
+        }
+        // by an open file, which Landlock let it open
+        assert_eq!(asked(false, libc::SYS_fgetxattr, &[3]), ALLOW);
+    }
+
+    #[test]
+    fn the_signal_that_ends_it_with_the_app_stays() {
+        assert_eq!(asked(false, libc::SYS_prctl, &[1, 0]), REFUSE);
+        // the kernel looks at the lower half only
+        assert_eq!(asked(false, libc::SYS_prctl, &[1 | (1 << 32), 0]), REFUSE);
+        // a thread's name
+        assert_eq!(asked(false, libc::SYS_prctl, &[15, 0x7000]), ALLOW);
+    }
+
+    #[test]
+    fn only_a_relay_becomes_another_program() {
+        for call in [libc::SYS_execve, libc::SYS_execveat] {
+            for (next, expected) in [(Next::Stays, REFUSE), (Next::Becomes, ALLOW)] {
+                assert_eq!(answer(&refused(false, next).expect("a filter"), HERE, call, &[]), expected, "{call}");
             }
         }
     }
@@ -260,7 +338,7 @@ mod tests {
 
     #[test]
     fn a_call_of_another_architecture_ends_the_program() {
-        assert_eq!(answer(&refused(true).expect("a filter"), I386, libc::SYS_read, &[]), KILL);
+        assert_eq!(answer(&refused(true, Next::Becomes).expect("a filter"), I386, libc::SYS_read, &[]), KILL);
     }
 
     #[test]
