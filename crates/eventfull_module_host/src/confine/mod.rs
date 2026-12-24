@@ -6,6 +6,8 @@
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod calls;
+#[cfg(target_os = "linux")]
+mod gpu;
 #[cfg(unix)]
 mod inherited;
 #[cfg(unix)]
@@ -13,6 +15,7 @@ mod limits;
 mod open;
 #[cfg(unix)]
 mod relay;
+mod room;
 #[cfg(target_os = "linux")]
 mod rules;
 
@@ -22,9 +25,10 @@ use std::{fmt, io};
 
 use exact_units::Bytes;
 
-use crate::ModuleFile;
+use crate::{Grants, ModuleFile, path_text};
 
 pub use open::OpenPart;
+pub use room::MemoryRoom;
 
 /// What a program may reach. A function of its own, so a program that is no module, such as a worker of the app, is
 /// confined the same way.
@@ -32,31 +36,56 @@ pub use open::OpenPart;
 pub struct Confinement {
     /// The most memory it may have. `None`: as much as the system gives. Unix counts what the program can write to, so
     /// memory it made read-only or shared may come on top, up to 1 GiB. So may files in a folder that is kept in memory.
+    ///
+    /// With [gpu](Self::gpu) only what the program can write to and shares with nobody is limited, as a driver needs far
+    /// more addresses than memory. What it shares with the GPU has no limit: each piece is as large as this at most, and
+    /// their number is not limited.
+    ///
+    /// Threads have no limit of their own. The stack of each counts as memory, which bounds those of a program that starts
+    /// them in the usual way. One that gives them no stack of their own meets only the limits of the person's session.
     pub memory: Option<Bytes<u64>>,
     /// Files and folders it may read and run, besides the system's libraries. Each must exist.
     pub read: Vec<PathBuf>,
-    /// Folders it may read and write in, such as its own working folder, but run nothing from. Each must exist.
+    /// Folders it may read and write in, such as its own working folder. Each must exist. The system starts no program
+    /// from there. The loader of the system's libraries still runs one it is given: that stays as confined.
+    ///
+    /// On Linux the program makes, writes and cuts files there, and makes folders. It removes and renames nothing and
+    /// opens no file without a name, so whoever counts the bytes in the folder finds them all.
     pub write: Vec<PathBuf>,
-    /// Whether it may use the network.
+    /// The most bytes in one file it writes. `None`: not a byte. The system limits no sum: the host counts it. The system
+    /// ends a program that writes more into a file, by the signal SIGXFSZ. With [gpu](Self::gpu) one file may have as
+    /// many bytes as [memory](Self::memory), as the system limits shared memory the same way.
+    pub written: Option<Bytes<u64>>,
+    /// Whether it may use the network. The files that name the servers for names, such as `/etc/resolv.conf`, are those
+    /// there at the start: where the system replaces one later, as after joining another network, a running program may
+    /// find no names any more until it is started again.
     pub network: bool,
+    /// Whether it may compute on the GPU: the nodes that compute, never those that set the mode of a screen, and the files
+    /// the drivers read. The person trusts the program far more with it: [OpenPart::Gpu] and [OpenPart::Memory] say why.
+    pub gpu: bool,
     /// The devices it may open, by their paths: those the person allowed. Each must exist.
     pub devices: Vec<PathBuf>,
 }
 
 impl Confinement {
-    /// The confinement of a module: it reads its own folder, writes in `work` only, and has the memory its shape
-    /// asks for, at most `memory_max`. A shape that names no memory gets `memory_max`.
-    pub fn of(module: &ModuleFile, work: PathBuf, memory_max: Bytes<u64>) -> Self {
-        let needs = &module.shape.needs;
-        let memory = needs.memory.map_or(memory_max, |asked| asked.min(memory_max));
+    /// The confinement of a module: it reads its own folder, has `memory` and the rest as the person granted it. With temporary
+    /// files it writes in `work`, else nowhere.
+    pub fn of(module: &ModuleFile, grants: &Grants, work: PathBuf, memory: Bytes<u64>) -> Self {
         Self {
             memory: Some(memory),
             read: module.program.parent().map(PathBuf::from).into_iter().collect(),
-            write: vec![work],
-            network: needs.network,
+            write: grants.temporary_files.map(|_| work).into_iter().collect(),
+            written: grants.temporary_files,
+            network: grants.network,
+            gpu: grants.gpu,
             // no contract gives devices yet: the first one that does finds their paths
             devices: Vec::new(),
         }
+    }
+
+    /// The most bytes in one file it writes, where it has a folder for them and may write any.
+    fn writable(&self) -> Option<Bytes<u64>> {
+        self.written.filter(|written| written.get() > 0 && !self.write.is_empty())
     }
 }
 
@@ -71,24 +100,31 @@ pub struct Relay {
 
 /// Limits this process as `confinement` says, for good, and gives what stays open.
 ///
-/// Call it before the first thread: on Linux the rules hold for the calling thread and what it starts from then on. The
-/// process also ends with the thread that started it.
+/// `parent` is the number of the process that started this one, as that process gave it: [std::process::id] there, handed
+/// over as an argument. Asked for only here, it could already be the one that takes over when the app has ended.
 ///
-/// On Linux the program starts threads but no other program, reaches no socket of this PC's other programs, not even
-/// the desktop's, and can't watch folders for changes. A worker that needs one of these can't be confined this way.
+/// Call it before the first thread: on Linux the rules hold for the calling thread and what it starts from then on. The
+/// process also ends with the thread that started it. Memory can be limited later, once the threads run: [MemoryRoom].
+///
+/// On Linux the program starts threads but no other program and does not become one. A thread changes its own share of the
+/// processors, not that of another thread. The program reaches no socket of this PC's other programs, not even the
+/// desktop's, and can't watch folders for changes. A worker that needs one of these can't be confined this way. In turn
+/// it can't outlive the app, which [stays_open] has to say of a module: [Confined::open] is what holds here.
 ///
 /// # Errors
 ///
-/// A limit this system has and could not set: the caller must not go on, as some limits may be set and others not.
-pub fn confine_self(confinement: &Confinement) -> Result<Confined, ConfineError> {
+/// The parent is another process by now, or a limit this system has could not be set: the caller must not go on, as some
+/// limits may be set and others not.
+pub fn confine_self(confinement: &Confinement, parent: u32) -> Result<Confined, ConfineError> {
     #[cfg(unix)]
     {
-        limits::confine(confinement, rustix::process::getppid())
+        let parent = limits::pid(parent).ok_or(ConfineError::ParentEnded)?;
+        limits::confine(confinement, parent, limits::Next::Stays)
     }
     #[cfg(not(unix))]
     {
         // Windows limits a process from outside: the job object the host puts it in
-        let _ = confinement;
+        let _ = (confinement, parent);
         Err(ConfineError::Unsupported)
     }
 }
@@ -115,8 +151,19 @@ pub fn relay_main(args: impl IntoIterator<Item = OsString>) -> ConfineError {
 
 /// What stays open to a program confined as `confinement` says on this system, what it asked for included: the dialog
 /// that allows a module says so before anything is started.
+///
+/// On Windows and macOS that is every part: nothing is closed there yet. Of a module with the GPU it names
+/// [OpenPart::Gpu] and [OpenPart::Memory] on Linux too.
 pub fn stays_open(confinement: &Confinement) -> Vec<OpenPart> {
     open::parts(&open::Closes::here(), confinement)
+}
+
+/// Whether this system closes the person's files to a confined program, to read and to write, whatever else stays open.
+///
+/// Where it does not, a module reaches all the person can, and only their own word starts one. True on Linux with Landlock
+/// of version 3 or newer, never on Windows and macOS.
+pub fn closes_files() -> bool {
+    open::Closes::here().files()
 }
 
 /// A process that limited itself.
@@ -142,7 +189,7 @@ pub enum ConfineError {
         /// Which: `--parent`.
         option: &'static str,
     },
-    /// The app ended before the module was started.
+    /// The app ended before the module was started, or the parent given is not the one of this process.
     ParentEnded,
     /// A limit could not be set.
     Limit {
@@ -186,7 +233,7 @@ impl fmt::Display for ConfineError {
             #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
             Self::Calls(_) => f.write_str("the filter of system calls can't be set"),
             Self::Inherited(_) => f.write_str("what the app has open can't be kept from the module"),
-            Self::Exec { program, .. } => write!(f, "{} can't be started", program.display()),
+            Self::Exec { program, .. } => write!(f, "{} can't be started", path_text(program)),
         }
     }
 }

@@ -88,6 +88,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+dependencies = [
+ "bytemuck_derive",
+]
+
+[[package]]
+name = "bytemuck_derive"
+version = "1.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "byteorder"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -127,6 +147,12 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "cfg_aliases"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "close_fds"
@@ -246,6 +272,47 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
+]
+
+[[package]]
+name = "drm"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a41816e58f47f49acfd956651055ddcf137c4882c2098c30c448817af21183a"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "bytemuck_derive",
+ "drm-ffi",
+ "drm-fourcc",
+ "libc",
+ "rustix",
+]
+
+[[package]]
+name = "drm-ffi"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51a91c9b32ac4e8105dec255e849e0d66e27d7c34d184364fb93e469db08f690"
+dependencies = [
+ "drm-sys",
+ "rustix",
+]
+
+[[package]]
+name = "drm-fourcc"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aafbcdb8afc29c1a7ee5fbe53b5d62f4565b35a042a662ca9fecd0b54dae6f4"
+
+[[package]]
+name = "drm-sys"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecc8e1361066d91f5ffccff060a3c3be9c3ecde15be2959c1937595f7a82a9f8"
+dependencies = [
+ "libc",
+ "linux-raw-sys 0.9.4",
 ]
 
 [[package]]
@@ -469,6 +536,7 @@ name = "eventfull_module"
 version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
+ "futures-lite",
  "shrink_wrap",
  "tokio",
  "tokio-util",
@@ -509,21 +577,23 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "wire_weaver",
  "wire_weaver_client",
  "ww_json",
  "ww_self",
- "ww_version",
 ]
 
 [[package]]
 name = "eventfull_module_trial"
 version = "0.132.0"
 dependencies = [
+ "drm",
  "eventfull_module",
  "eventfull_module_api",
  "eventfull_module_host",
  "eventfull_module_trial_api",
  "exact_units",
+ "nix",
  "rustix",
  "shrink_wrap",
  "tokio",
@@ -534,6 +604,7 @@ dependencies = [
  "ww_client_server",
  "ww_device",
  "ww_self",
+ "ww_si",
  "ww_version",
 ]
 
@@ -542,8 +613,10 @@ name = "eventfull_module_trial_api"
 version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
+ "exact_units",
  "wire_weaver",
  "ww_api",
+ "ww_si",
  "ww_version",
 ]
 
@@ -854,6 +927,12 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "linux-raw-sys"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd945864f07fe9f5371a27ad7b52a172b4b499999f1d97574c9fa68373937e12"
+
+[[package]]
+name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
@@ -907,6 +986,18 @@ name = "nb"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
 
 [[package]]
 name = "once_cell"
@@ -1038,7 +1129,7 @@ dependencies = [
  "bitflags 2.13.2",
  "errno",
  "libc",
- "linux-raw-sys",
+ "linux-raw-sys 0.12.1",
  "windows-sys",
 ]
 
@@ -1567,8 +1658,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "critical-section",
  "embassy-sync",
@@ -1585,8 +1676,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_client"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "anyhow",
  "either",
@@ -1636,8 +1727,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_core"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -1659,8 +1750,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_derive"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -1678,8 +1769,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_evolution"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "exact_units",
  "ron",
@@ -1693,8 +1784,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_server"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -1713,8 +1804,8 @@ dependencies = [
 
 [[package]]
 name = "ww_api"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -1725,8 +1816,8 @@ dependencies = [
 
 [[package]]
 name = "ww_byte_stream"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "edge-http",
  "edge-ws",
@@ -1738,8 +1829,8 @@ dependencies = [
 
 [[package]]
 name = "ww_client_core"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "web-time",
  "ww_client_server",
@@ -1749,7 +1840,7 @@ dependencies = [
 [[package]]
 name = "ww_client_server"
 version = "0.2.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "wire_weaver",
  "ww_error",
@@ -1767,8 +1858,8 @@ dependencies = [
 
 [[package]]
 name = "ww_device"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "embassy-futures",
  "embassy-net",
@@ -1793,8 +1884,8 @@ dependencies = [
 
 [[package]]
 name = "ww_framer"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "shrink_wrap",
  "ww_crc",
@@ -1813,7 +1904,7 @@ dependencies = [
 [[package]]
 name = "ww_json"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "serde_json",
  "shrink_wrap",
@@ -1834,8 +1925,8 @@ dependencies = [
 
 [[package]]
 name = "ww_link"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "shrink_wrap",
  "wire_weaver",
@@ -1846,8 +1937,8 @@ dependencies = [
 
 [[package]]
 name = "ww_local_socket"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "libc",
 ]
@@ -1855,7 +1946,7 @@ dependencies = [
 [[package]]
 name = "ww_lz4"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "lz4_flex",
 ]
@@ -1872,7 +1963,7 @@ dependencies = [
 [[package]]
 name = "ww_quantity"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "anyhow",
  "shrink_wrap",
@@ -1884,7 +1975,7 @@ dependencies = [
 [[package]]
 name = "ww_self"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "anyhow",
  "exact_units",
@@ -1911,8 +2002,8 @@ dependencies = [
 
 [[package]]
 name = "ww_snapshots"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "anyhow",
  "elsa",
@@ -1930,8 +2021,8 @@ dependencies = [
 
 [[package]]
 name = "ww_stream"
-version = "0.20.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+version = "0.20.1"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "atomic-waker",
  "portable-atomic",
@@ -1944,7 +2035,7 @@ dependencies = [
 [[package]]
 name = "ww_tap"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "wire_weaver",
 ]
@@ -2013,7 +2104,7 @@ dependencies = [
 [[package]]
 name = "ww_trace_context"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#f71bab73170eede34dbbda6c2df89718c0df00a6"
+source = "git+https://github.com/vhrdtech/wire_weaver#18990ba632ddfeee1773034b30eb1973f1028b2b"
 dependencies = [
  "shrink_wrap",
 ]

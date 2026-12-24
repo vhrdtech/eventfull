@@ -5,15 +5,21 @@ use std::fmt;
 
 use eventfull_module_api::{INITIAL_MAX, MODEL_MAX, SettingsGroupOwned};
 use shrink_wrap::DeserializeShrinkWrapOwned;
+use ww_json::Codec;
 use ww_self::generics::prepare;
-use ww_self::{ApiBundleOwned, FieldsOwned, TypeLocationOwned, TypeOwned, ValueOwned};
+use ww_self::visit::{self, Visit};
+use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
 
-use crate::layers::nested_fields;
+use crate::layers::object_fields;
 
 /// The keys a settings file sets in place of a value (`{ unset_to_none = true }`): no field can have such a name.
 pub(crate) const UNSET_TO_NONE: &str = "unset_to_none";
 /// See [UNSET_TO_NONE]: keeps the value of the layer below.
 pub(crate) const USE_PARENT: &str = "use_parent";
+
+/// The most memory the defaults of one group take, in bytes. A type can make a large value of no bytes at all, and every
+/// group of a module keeps its own.
+const DEFAULTS_MAX: usize = 1 << 20;
 
 /// What failed underneath.
 type Cause = Box<dyn std::error::Error + Send + Sync>;
@@ -37,7 +43,7 @@ impl GroupModel {
     /// # Errors
     ///
     /// Bytes that are too many or no bundle, types that don't hold together, a bundle that names no struct of named
-    /// fields, or defaults that are not a value of it.
+    /// fields, or defaults that are not a value of it, take too much memory or have no text.
     pub fn read(group: &SettingsGroupOwned) -> Result<Self, ModelError> {
         if group.model.len() > MODEL_MAX || group.initial.len() > INITIAL_MAX {
             return Err(ModelError::TooLong);
@@ -48,12 +54,19 @@ impl GroupModel {
         check_names(&bundle)?;
         let ty = described_type(&bundle).ok_or(ModelError::NoType)?;
         let defaults = ValueOwned::des_shrink_wrap_dyn(&group.initial, &ty, &bundle).map_err(|cause| ModelError::Defaults(cause.into()))?;
+        if memory(&defaults) > DEFAULTS_MAX {
+            return Err(ModelError::DefaultsTooLarge);
+        }
         // a value that can't be written, as one of a type this host has no definition of, could never reach the module
         defaults.ser_shrink_wrap_dyn(&ty, &bundle).map_err(|cause| ModelError::Defaults(cause.into()))?;
         let model = Self { id: group.id.clone(), bundle, ty, defaults };
-        if nested_fields(&model, &model.ty, &model.defaults).is_none() {
+        if object_fields(&model, &model.ty).is_none() {
             return Err(ModelError::NoType);
         }
+        // the form shows them as text, and so does a layer that sets one of them back
+        Codec::new(&model.bundle)
+            .to_json(&model.defaults, &model.ty)
+            .map_err(|cause| ModelError::Defaults(cause.into()))?;
         Ok(model)
     }
 
@@ -93,15 +106,56 @@ fn described_type(bundle: &ApiBundleOwned) -> Option<TypeOwned> {
 
 /// Refuses a field name that would make a path of [crate::Merged::from] ambiguous or that a settings file can't set.
 fn check_names(bundle: &ApiBundleOwned) -> Result<(), ModelError> {
+    let mut names = Names { refused: Ok(()) };
     for location in &bundle.types {
-        let TypeLocationOwned::InLine { ty, .. } = location else { continue };
-        match ty {
-            TypeOwned::Struct(item) => check_field_names(&item.fields)?,
-            TypeOwned::Enum(item) => item.variants.iter().try_for_each(|variant| check_field_names(&variant.fields))?,
+        names.visit_type_location(location);
+    }
+    names.refused
+}
+
+/// Goes over every struct and variant of the types, those inside the type of a field too.
+struct Names {
+    /// The first wrong name.
+    refused: Result<(), ModelError>,
+}
+
+impl<'ast> Visit<'ast> for Names {
+    fn visit_fields(&mut self, fields: &'ast FieldsOwned) {
+        if self.refused.is_ok() {
+            self.refused = check_field_names(fields);
+            visit::visit_fields(self, fields);
+        }
+    }
+}
+
+/// The memory `value` takes, in bytes, without calling itself.
+fn memory(value: &ValueOwned) -> usize {
+    let mut bytes = 0_usize;
+    let mut left = vec![value];
+    while let Some(value) = left.pop() {
+        bytes = bytes.saturating_add(size_of::<ValueOwned>());
+        if let ValueOwned::Enum { variant, .. } = value {
+            bytes = bytes.saturating_add(variant.len());
+        }
+        match value {
+            ValueOwned::String(text) => bytes = bytes.saturating_add(text.len()),
+            ValueOwned::Raw(raw) => bytes = bytes.saturating_add(raw.len()),
+            ValueOwned::Vec(items) | ValueOwned::Array(items) | ValueOwned::Tuple(items) => left.extend(items),
+            ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. } => match fields {
+                FieldsValueOwned::Named(fields) => {
+                    for (name, value) in fields {
+                        bytes = bytes.saturating_add(size_of::<String>()).saturating_add(name.len());
+                        left.push(value);
+                    }
+                }
+                FieldsValueOwned::Unnamed(fields) => left.extend(fields),
+                FieldsValueOwned::Unit => {}
+            },
+            ValueOwned::Option(Some(inner)) | ValueOwned::Result(Ok(inner) | Err(inner)) => left.push(inner),
             _ => {}
         }
     }
-    Ok(())
+    bytes
 }
 
 /// [check_names] of one struct or variant.
@@ -136,8 +190,10 @@ pub enum ModelError {
     FieldName(String),
     /// The model describes no struct of named fields.
     NoType,
-    /// The defaults are not a value of the struct.
+    /// The defaults are not a value of the struct, or have no text.
     Defaults(Cause),
+    /// The defaults take more than 1 MiB of memory.
+    DefaultsTooLarge,
 }
 
 impl fmt::Display for ModelError {
@@ -149,6 +205,7 @@ impl fmt::Display for ModelError {
             Self::FieldName(name) => write!(f, "the model of the settings has a field that can't be named `{name}`"),
             Self::NoType => f.write_str("the model of the settings describes no struct"),
             Self::Defaults(_) => f.write_str("the defaults of the settings don't fit their model"),
+            Self::DefaultsTooLarge => write!(f, "the defaults of the settings take more than {} KiB of memory", DEFAULTS_MAX >> 10),
         }
     }
 }
@@ -158,7 +215,7 @@ impl std::error::Error for ModelError {
         match self {
             Self::Bundle(cause) => Some(cause),
             Self::Types(cause) | Self::Defaults(cause) => Some(&**cause),
-            Self::TooLong | Self::FieldName(_) | Self::NoType => None,
+            Self::TooLong | Self::FieldName(_) | Self::NoType | Self::DefaultsTooLarge => None,
         }
     }
 }

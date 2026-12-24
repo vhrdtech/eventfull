@@ -7,6 +7,13 @@
 //!
 //! A filter sees numbers, never what a pointer leads to. So a call is refused as a whole where the path or address in it
 //! would decide: sockets by their family, and changes to a file by its path.
+//!
+//! Every call of both processors was read for the list. What is left does one of these:
+//!
+//! - It works on a file, pipe or socket the program has open already, or on its own memory, threads, timers and signals.
+//! - It opens, makes or cuts a file by its path, or sends a signal: Landlock checks those.
+//! - It only tells something: the time, the program's own numbers, the details of a file by its path.
+//! - It restricts the program further: more filters and more rules.
 
 use std::collections::BTreeMap;
 
@@ -17,7 +24,8 @@ use seccompiler::{
     sock_filter,
 };
 
-use super::ConfineError;
+use super::limits::Next;
+use super::{ConfineError, Confinement};
 
 #[cfg(target_arch = "x86_64")]
 const ARCH: TargetArch = TargetArch::x86_64;
@@ -28,23 +36,34 @@ const ARCH: TargetArch = TargetArch::aarch64;
 const CALL_NEWEST: u32 = 471;
 
 // numbers the libc crate does not name; calls this new have the same one on every architecture
+const FCHMODAT2: i64 = 452;
+const STATMOUNT: i64 = 457;
+const LISTMOUNT: i64 = 458;
+const LSM_SET_SELF_ATTR: i64 = 460;
 const SETXATTRAT: i64 = 463;
+const GETXATTRAT: i64 = 464;
+const LISTXATTRAT: i64 = 465;
 const REMOVEXATTRAT: i64 = 466;
+const OPEN_TREE_ATTR: i64 = 467;
+const FILE_GETATTR: i64 = 468;
 const FILE_SETATTR: i64 = 469;
+const LISTNS: i64 = 470;
 
 /// Refused whatever they are given.
 const REFUSED: &[i64] = &[
-    // a ring makes other calls, sockets among them, past any filter
+    // a ring makes other calls, sockets among them, past any filter. The older kind only reads and writes, but the
+    // kernel keeps its requests outside the memory limit
     libc::SYS_io_uring_setup,
     libc::SYS_io_uring_enter,
     libc::SYS_io_uring_register,
+    libc::SYS_io_setup,
     // the host ends a module by its process group, so nothing leaves it
     libc::SYS_setsid,
     libc::SYS_setpgid,
     // a change to a file by its path: Landlock checks none of them. fchmod stays: it needs the file opened, which
     // Landlock does check, and copying a file uses it
     libc::SYS_fchmodat,
-    libc::SYS_fchmodat2,
+    FCHMODAT2,
     libc::SYS_fchown,
     libc::SYS_fchownat,
     libc::SYS_setxattr,
@@ -56,11 +75,39 @@ const REFUSED: &[i64] = &[
     SETXATTRAT,
     REMOVEXATTRAT,
     FILE_SETATTR,
+    // what is noted with a file, such as where it was downloaded from, by its path
+    libc::SYS_getxattr,
+    libc::SYS_lgetxattr,
+    libc::SYS_listxattr,
+    libc::SYS_llistxattr,
+    GETXATTRAT,
+    LISTXATTRAT,
+    FILE_GETATTR,
+    // a file by its number instead of its path, which no rule on folders sees
+    libc::SYS_name_to_handle_at,
+    libc::SYS_open_by_handle_at,
+    // the person's other programs: their memory, their open files, and all they do. Landlock closes most of it too
+    libc::SYS_ptrace,
+    libc::SYS_process_vm_readv,
+    libc::SYS_process_vm_writev,
+    libc::SYS_process_madvise,
+    libc::SYS_process_mrelease,
+    libc::SYS_pidfd_open,
+    libc::SYS_pidfd_getfd,
+    libc::SYS_pidfd_send_signal,
+    libc::SYS_kcmp,
+    libc::SYS_get_robust_list,
+    // what the whole PC does, programs run inside the kernel, and faults of memory answered by the program: the usual
+    // ways into the kernel, which no module needs
+    libc::SYS_perf_event_open,
+    libc::SYS_bpf,
+    libc::SYS_userfaultfd,
+    libc::SYS_vmsplice,
     // names of files that come and go in any folder
     libc::SYS_inotify_add_watch,
     libc::SYS_fanotify_init,
-    // memory outside the limit
-    libc::SYS_memfd_create,
+    libc::SYS_fanotify_mark,
+    // memory no program can be asked about
     libc::SYS_memfd_secret,
     // memory, queues and semaphores of the person's other programs, found by number or name
     libc::SYS_shmget,
@@ -82,12 +129,60 @@ const REFUSED: &[i64] = &[
     libc::SYS_keyctl,
     // what the kernel wrote to its log
     libc::SYS_syslog,
-    // a namespace of its own, where it would be root
+    // a namespace of its own, where it would be root, and the list of those there are
     libc::SYS_unshare,
     libc::SYS_setns,
+    LISTNS,
+    // who it is. No module gains by a change, and an app that runs as root must not hand that on
+    libc::SYS_setuid,
+    libc::SYS_setgid,
+    libc::SYS_setreuid,
+    libc::SYS_setregid,
+    libc::SYS_setresuid,
+    libc::SYS_setresgid,
+    libc::SYS_setfsuid,
+    libc::SYS_setfsgid,
+    libc::SYS_setgroups,
+    libc::SYS_capset,
+    LSM_SET_SELF_ATTR,
+    // which folders are where, and the names of all mounts. The system asks for root, which an app may be
+    libc::SYS_mount,
+    libc::SYS_umount2,
+    libc::SYS_mount_setattr,
+    libc::SYS_move_mount,
+    libc::SYS_open_tree,
+    libc::SYS_fsopen,
+    libc::SYS_fsconfig,
+    libc::SYS_fsmount,
+    libc::SYS_fspick,
+    libc::SYS_pivot_root,
+    libc::SYS_chroot,
+    OPEN_TREE_ATTR,
+    STATMOUNT,
+    LISTMOUNT,
+    // the PC itself, for root too: its kernel, clock, name, swap, disk quotas, accounts and terminals
+    libc::SYS_reboot,
+    libc::SYS_kexec_load,
+    libc::SYS_kexec_file_load,
+    libc::SYS_init_module,
+    libc::SYS_finit_module,
+    libc::SYS_delete_module,
+    libc::SYS_settimeofday,
+    libc::SYS_clock_settime,
+    libc::SYS_clock_adjtime,
+    libc::SYS_adjtimex,
+    libc::SYS_sethostname,
+    libc::SYS_setdomainname,
+    libc::SYS_swapon,
+    libc::SYS_swapoff,
+    libc::SYS_quotactl,
+    libc::SYS_quotactl_fd,
+    libc::SYS_acct,
+    libc::SYS_vhangup,
+    libc::SYS_nfsservctl,
 ];
 
-/// The older forms of calls in [REFUSED], and of starting a process, which newer architectures never had.
+/// The older calls that newer architectures never had: other forms of those in [REFUSED], and of starting a process.
 #[cfg(target_arch = "x86_64")]
 const REFUSED_OLD: &[i64] = &[
     libc::SYS_fork,
@@ -98,22 +193,67 @@ const REFUSED_OLD: &[i64] = &[
     libc::SYS_utime,
     libc::SYS_utimes,
     libc::SYS_futimesat,
+    // ports and segments of the processor's and the kernel's early days
+    libc::SYS_iopl,
+    libc::SYS_ioperm,
+    libc::SYS_modify_ldt,
+    libc::SYS_uselib,
+    libc::SYS__sysctl,
 ];
 #[cfg(target_arch = "aarch64")]
 const REFUSED_OLD: &[i64] = &[];
 
+/// Becoming another program. Refused only to a process that stays what it is: the relay needs it to become the module,
+/// and a filter can't tell that first time from a later one.
+const BECOMING: &[i64] = &[libc::SYS_execve, libc::SYS_execveat];
+
+/// Memory as a file, which the memory limit does not count. A GPU's driver shares such memory with the GPU.
+const MEMORY_FILE: &[i64] = &[libc::SYS_memfd_create];
+
+/// The groups of requests to file systems, by the letter in their second byte: those all share, ext4's, btrfs's, F2FS's
+/// and bcachefs's. They take room no size tells, make volumes, and write what is not seen yet. Landlock checks requests
+/// to devices only.
+const FILE_SYSTEM_REQUESTS: [u64; 5] = [0x58, 0x66, 0x94, 0xf5, 0xbc];
+/// The byte of a request that says its group.
+const REQUEST_GROUP_MASK: u64 = 0xff00;
+
+/// The flag of a file without a name. The constant of libc has the flag of a folder in it too.
+const NAMELESS: u64 = (libc::O_TMPFILE & !libc::O_DIRECTORY) as u64;
+
+/// That a number given to `setpriority` is a process.
+const PRIORITY_OF_PROCESS: u64 = 0;
+/// The same for `ioprio_set`.
+const DISK_PRIORITY_OF_PROCESS: u64 = 1;
+
+/// What `personality` is given to only ask.
+const PERSONALITY_ASKED: u64 = 0xffff_ffff;
+
 /// The bits of a socket's type that say what it is; the others are flags.
 const SOCKET_TYPE_MASK: u64 = 0xf;
 
-/// Refuses these calls to this thread and what it becomes, for good. With `network`, sockets of TCP and UDP stay.
-pub(super) fn refuse(network: bool) -> Result<(), ConfineError> {
-    apply_filter(&unknown()).map_err(ConfineError::Calls)?;
-    let refused = refused(network).map_err(|cause| ConfineError::Calls(cause.into()))?;
-    apply_filter(&refused).map_err(ConfineError::Calls)
+/// The filters, made before the memory is limited: making them takes some.
+pub(super) struct Filters {
+    unknown: BpfProgram,
+    refused: BpfProgram,
 }
 
-/// The filter that makes calls look absent: those newer than this build knows, with the x32 numbers, and `clone3`. That
-/// one hides what it starts behind a pointer, and a C library that does not find it uses `clone`.
+impl Filters {
+    /// With the network, sockets of TCP and UDP stay. With the GPU, memory as a file does.
+    pub(super) fn new(confinement: &Confinement, next: Next) -> Result<Self, ConfineError> {
+        let refused = refused(confinement, next).map_err(|cause| ConfineError::Calls(cause.into()))?;
+        Ok(Self { unknown: unknown(), refused })
+    }
+
+    /// Refuses these calls to this thread and what it becomes, for good.
+    pub(super) fn apply(&self) -> Result<(), ConfineError> {
+        apply_filter(&self.unknown).map_err(ConfineError::Calls)?;
+        apply_filter(&self.refused).map_err(ConfineError::Calls)
+    }
+}
+
+/// The filter that makes calls look absent: those newer than this build knows, with the x32 numbers, `clone3` and
+/// `openat2`. These two hide what they start or open behind a pointer, and a program that does not find them uses `clone`
+/// and `openat`.
 fn unknown() -> BpfProgram {
     let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
     let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
@@ -123,7 +263,8 @@ fn unknown() -> BpfProgram {
     // the call's number is the first word a filter can load
     vec![
         step(load, 0, 0, 0),
-        step(equal, libc::SYS_clone3 as u32, 2, 0),
+        step(equal, libc::SYS_clone3 as u32, 3, 0),
+        step(equal, libc::SYS_openat2 as u32, 2, 0),
         step(greater, CALL_NEWEST, 1, 0),
         step(answer, u32::from(SeccompAction::Allow), 0, 0),
         step(answer, absent, 0, 0),
@@ -136,22 +277,74 @@ fn step(code: u32, value: u32, yes: u8, no: u8) -> sock_filter {
 }
 
 /// The filter that refuses with "not permitted".
-fn refused(network: bool) -> Result<BpfProgram, BackendError> {
+fn refused(confinement: &Confinement, next: Next) -> Result<BpfProgram, BackendError> {
     // no condition: refused whatever the arguments are
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = REFUSED.iter().chain(REFUSED_OLD).map(|call| (*call, Vec::new())).collect();
-    rules.insert(libc::SYS_socket, if network { not_tcp_or_udp()? } else { Vec::new() });
+    if next == Next::Stays {
+        rules.extend(BECOMING.iter().map(|call| (*call, Vec::new())));
+    }
+    if !confinement.gpu {
+        rules.extend(MEMORY_FILE.iter().map(|call| (*call, Vec::new())));
+    }
+    // the signal that ends this process with the app, set before the filter
+    rules.insert(libc::SYS_prctl, vec![rule([(0, Eq, libc::PR_SET_PDEATHSIG as u64)])?]);
+    rules.insert(libc::SYS_socket, if confinement.network { not_tcp_or_udp()? } else { Vec::new() });
     rules.insert(libc::SYS_socketpair, not_a_connected_pair()?);
     // a thread is started by the same call as a process
     let thread = libc::CLONE_THREAD as u64;
     rules.insert(libc::SYS_clone, vec![rule([(0, MaskedEq(thread), 0)])?]);
     // the times of an open file may be set, those of a path not: an open file comes without a path
     rules.insert(libc::SYS_utimensat, vec![SeccompRule::new(vec![SeccompCondition::new(1, Qword, Ne, 0)?])?]);
-    // text typed into the terminal the app was started from, which its shell would run
-    rules.insert(libc::SYS_ioctl, vec![rule([(1, Eq, libc::TIOCSTI)])?, rule([(1, Eq, libc::TIOCLINUX)])?]);
-    // the limits of another process: a limit of no processor time would end it
-    rules.insert(libc::SYS_prlimit64, vec![rule([(0, Ne, 0)])?]);
+    rules.insert(libc::SYS_ioctl, requests()?);
+    // a file without a name, which the host would not count
+    #[cfg(target_arch = "x86_64")]
+    rules.insert(libc::SYS_open, vec![rule([(1, MaskedEq(NAMELESS), NAMELESS)])?]);
+    rules.insert(libc::SYS_openat, vec![rule([(2, MaskedEq(NAMELESS), NAMELESS)])?]);
+    // room taken without a change of the size, past the limit on it. Giving room back asks for that too, with one more flag
+    let (keeps, gives) = (libc::FALLOC_FL_KEEP_SIZE as u64, libc::FALLOC_FL_PUNCH_HOLE as u64);
+    rules.insert(libc::SYS_fallocate, vec![rule([(1, MaskedEq(keeps | gives), keeps)])?]);
+    // it may run with less protection of its own memory
+    rules.insert(libc::SYS_personality, vec![rule([(0, Ne, PERSONALITY_ASKED)])?]);
+    rules.extend(other_processes()?);
     let filter = SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Errno(libc::EPERM as u32), ARCH)?;
     filter.try_into()
+}
+
+/// Requests to a terminal or a file system. Text typed into the terminal the app was started from would be run by its
+/// shell.
+fn requests() -> Result<Vec<SeccompRule>, BackendError> {
+    let mut refused = vec![rule([(1, Eq, libc::TIOCSTI)])?, rule([(1, Eq, libc::TIOCLINUX)])?];
+    for group in FILE_SYSTEM_REQUESTS {
+        refused.push(rule([(1, MaskedEq(REQUEST_GROUP_MASK), group << 8)])?);
+    }
+    Ok(refused)
+}
+
+/// Calls that take the number of a process, where 0 is the caller: its limits, its share of the processors and disks, and
+/// where its memory is. A limit of no processor time would end another process. The number of a thread of its own is
+/// refused too, as the filter can't tell it from others: the thread itself may still ask for 0.
+fn other_processes() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+    let by_first = [
+        libc::SYS_prlimit64,
+        libc::SYS_sched_setaffinity,
+        libc::SYS_sched_setattr,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setscheduler,
+        libc::SYS_migrate_pages,
+        libc::SYS_move_pages,
+    ];
+    let mut refused = Vec::new();
+    for call in by_first {
+        refused.push((call, vec![rule([(0, Ne, 0)])?]));
+    }
+    // these say first what the number means: a process, a group or a person
+    for (call, process) in [
+        (libc::SYS_setpriority, PRIORITY_OF_PROCESS),
+        (libc::SYS_ioprio_set, DISK_PRIORITY_OF_PROCESS),
+    ] {
+        refused.push((call, vec![rule([(0, Ne, process)])?, rule([(1, Ne, 0)])?]));
+    }
+    Ok(refused)
 }
 
 /// Every socket but those of TCP and UDP: local ones, and protocols that Landlock's rules on TCP don't see, such as
@@ -233,18 +426,78 @@ mod tests {
         }
     }
 
+    fn confinement(network: bool) -> Confinement {
+        Confinement {
+            memory: None,
+            read: Vec::new(),
+            write: Vec::new(),
+            written: None,
+            network,
+            gpu: false,
+            devices: Vec::new(),
+        }
+    }
+
     /// The answer of both filters: the kernel takes the strictest.
-    fn asked(network: bool, call: i64, args: &[u64]) -> u32 {
-        let refused = answer(&refused(network).expect("a filter"), HERE, call, args);
+    fn asked_of(confinement: &Confinement, call: i64, args: &[u64]) -> u32 {
+        let refused = answer(&refused(confinement, Next::Becomes).expect("a filter"), HERE, call, args);
         let unknown = answer(&unknown(), HERE, call, args);
         refused.min(unknown)
     }
 
+    fn asked(network: bool, call: i64, args: &[u64]) -> u32 {
+        asked_of(&confinement(network), call, args)
+    }
+
     #[test]
     fn every_call_of_the_list_is_refused_with_and_without_network() {
-        for call in REFUSED.iter().chain(REFUSED_OLD) {
+        for call in REFUSED.iter().chain(REFUSED_OLD).chain(MEMORY_FILE) {
             for network in [false, true] {
                 assert_eq!(asked(network, *call, &[1, 2, 3]), REFUSE, "{call}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_programs_and_what_is_noted_with_a_file_are_not_reached() {
+        let programs = [
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_process_vm_writev,
+            libc::SYS_pidfd_getfd,
+            libc::SYS_perf_event_open,
+            libc::SYS_bpf,
+            libc::SYS_userfaultfd,
+        ];
+        let notes = [
+            libc::SYS_getxattr,
+            libc::SYS_lgetxattr,
+            libc::SYS_listxattr,
+            libc::SYS_llistxattr,
+            464,
+            465,
+        ];
+        for call in programs.into_iter().chain(notes) {
+            assert_eq!(asked(true, call, &[1, 2, 3]), REFUSE, "{call}");
+        }
+        // by an open file, which Landlock let it open
+        assert_eq!(asked(false, libc::SYS_fgetxattr, &[3]), ALLOW);
+    }
+
+    #[test]
+    fn the_signal_that_ends_it_with_the_app_stays() {
+        assert_eq!(asked(false, libc::SYS_prctl, &[1, 0]), REFUSE);
+        // the kernel looks at the lower half only
+        assert_eq!(asked(false, libc::SYS_prctl, &[1 | (1 << 32), 0]), REFUSE);
+        // a thread's name
+        assert_eq!(asked(false, libc::SYS_prctl, &[15, 0x7000]), ALLOW);
+    }
+
+    #[test]
+    fn only_a_relay_becomes_another_program() {
+        for call in [libc::SYS_execve, libc::SYS_execveat] {
+            for (next, expected) in [(Next::Stays, REFUSE), (Next::Becomes, ALLOW)] {
+                assert_eq!(answer(&refused(&confinement(false), next).expect("a filter"), HERE, call, &[]), expected, "{call}");
             }
         }
     }
@@ -260,7 +513,10 @@ mod tests {
 
     #[test]
     fn a_call_of_another_architecture_ends_the_program() {
-        assert_eq!(answer(&refused(true).expect("a filter"), I386, libc::SYS_read, &[]), KILL);
+        assert_eq!(
+            answer(&refused(&confinement(true), Next::Becomes).expect("a filter"), I386, libc::SYS_read, &[]),
+            KILL
+        );
     }
 
     #[test]
@@ -331,5 +587,79 @@ mod tests {
         assert_eq!(asked(false, libc::SYS_fchmod, &[3, 0o600]), ALLOW);
         assert_eq!(asked(false, libc::SYS_prlimit64, &[0, 7]), ALLOW);
         assert_eq!(asked(false, libc::SYS_prlimit64, &[1234, 0]), REFUSE);
+    }
+
+    #[test]
+    fn the_gpu_adds_memory_as_a_file_and_nothing_else() {
+        let gpu = Confinement { gpu: true, ..confinement(false) };
+        assert_eq!(asked(true, libc::SYS_memfd_create, &[]), REFUSE);
+        assert_eq!(asked_of(&gpu, libc::SYS_memfd_create, &[]), ALLOW);
+        for call in REFUSED.iter().chain(REFUSED_OLD) {
+            assert_eq!(asked_of(&gpu, *call, &[1, 2, 3]), REFUSE, "{call}");
+        }
+        assert_eq!(asked_of(&gpu, libc::SYS_socket, &[2, 1, 0]), REFUSE);
+        // the version of a driver and a job for it
+        for request in [0xc040_6400, 0xc018_6444] {
+            assert_eq!(asked_of(&gpu, libc::SYS_ioctl, &[3, request]), ALLOW);
+        }
+    }
+
+    #[test]
+    fn no_file_is_opened_without_a_name() {
+        let (folder, nameless) = (0o200_000, 0o20_000_000);
+        let write = 0o2;
+        assert_eq!(asked(false, libc::SYS_openat, &[3, 0x7000, nameless | folder | write, 0o600]), REFUSE);
+        // the kernel looks at the lower half only
+        assert_eq!(asked(false, libc::SYS_openat, &[3, 0x7000, nameless | (1 << 32)]), REFUSE);
+        assert_eq!(asked(false, libc::SYS_openat, &[3, 0x7000, folder]), ALLOW);
+        assert_eq!(asked(false, libc::SYS_openat, &[3, 0x7000, 0o100 | write, 0o600]), ALLOW);
+        #[cfg(target_arch = "x86_64")]
+        for (flags, expected) in [(nameless | folder | write, REFUSE), (0o100 | write, ALLOW)] {
+            assert_eq!(asked(false, libc::SYS_open, &[0x7000, flags, 0o600]), expected);
+        }
+        // its flags are behind a pointer
+        assert_eq!(asked(false, libc::SYS_openat2, &[3, 0x7000, 0x8000, 24]), ABSENT);
+    }
+
+    #[test]
+    fn no_room_is_taken_past_the_size_of_a_file() {
+        // keeps the size; the same with zeros; gives a hole back; grows the file
+        for (mode, expected) in [(0x01, REFUSE), (0x11, REFUSE), (0x03, ALLOW), (0, ALLOW)] {
+            assert_eq!(asked(false, libc::SYS_fallocate, &[3, mode, 0, 4096]), expected, "{mode:#x}");
+        }
+        // the older request for the same, a volume of btrfs and a write of F2FS that is not seen
+        for request in [0x4030_5828, 0x5000_940e, 0xf501] {
+            assert_eq!(asked(false, libc::SYS_ioctl, &[3, request]), REFUSE, "{request:#x}");
+        }
+        // how many bytes wait
+        assert_eq!(asked(false, libc::SYS_ioctl, &[0, 0x541b]), ALLOW);
+    }
+
+    #[test]
+    fn the_share_of_the_pc_changes_only_for_itself() {
+        let calls = [
+            libc::SYS_sched_setaffinity,
+            libc::SYS_sched_setattr,
+            libc::SYS_sched_setparam,
+            libc::SYS_sched_setscheduler,
+            libc::SYS_migrate_pages,
+            libc::SYS_move_pages,
+        ];
+        for call in calls {
+            assert_eq!(asked(false, call, &[0, 1]), ALLOW, "{call}");
+            assert_eq!(asked(false, call, &[1234, 1]), REFUSE, "{call}");
+        }
+        for (call, process) in [(libc::SYS_setpriority, 0), (libc::SYS_ioprio_set, 1)] {
+            assert_eq!(asked(false, call, &[process, 0, 5]), ALLOW, "{call}");
+            assert_eq!(asked(false, call, &[process, 1234, 5]), REFUSE, "{call}");
+            // all processes of the person
+            assert_eq!(asked(false, call, &[process + 2, 0, 5]), REFUSE, "{call}");
+        }
+    }
+
+    #[test]
+    fn its_personality_is_told_and_not_changed() {
+        assert_eq!(asked(false, libc::SYS_personality, &[0xffff_ffff]), ALLOW);
+        assert_eq!(asked(false, libc::SYS_personality, &[0x0040_0000]), REFUSE);
     }
 }

@@ -5,7 +5,7 @@
 //!
 //! 1. [find] lists the programs in the module folders with their [ModuleFile], read from the shape file beside each.
 //!    Nothing is started.
-//! 2. [AllowList::standing] says whether the person allowed these very bytes. Only that gives an [AllowedModule].
+//! 2. [AllowList::standing] says whether the person allowed these very bytes, and [Grants] what they may use. Only that gives an [AllowedModule].
 //! 3. [start] takes an [AllowedModule], [confines](Confinement) it and connects the contract's client.
 //! 4. [Running::call] puts a time limit on each call. [Running::end] ends the module with everything it started.
 //!
@@ -22,28 +22,34 @@ mod end;
 mod find;
 #[cfg(not(target_family = "wasm"))]
 mod folder;
+mod grants;
 mod groups;
 mod layers;
 #[cfg(not(target_family = "wasm"))]
 mod link;
 mod model;
+#[cfg(not(target_family = "wasm"))]
+mod reports;
 mod shape_file;
 #[cfg(not(target_family = "wasm"))]
 mod start;
 
-pub use allow::{AllowList, AllowListError, AllowedModule, Standing};
+pub use allow::{AllowList, AllowListError, AllowedModule, KeptList, MissingGrants, Standing, VoidEntry};
 #[cfg(not(target_family = "wasm"))]
-pub use confine::{ConfineError, Confined, Confinement, OpenPart, Relay, confine_self, relay_main, stays_open};
+pub use confine::{ConfineError, Confined, Confinement, MemoryRoom, OpenPart, Relay, closes_files, confine_self, relay_main, stays_open};
 #[cfg(not(target_family = "wasm"))]
-pub use end::{EndReason, Ended, Running, SAID_MAX};
+pub use end::{EndReason, Ended, LongCallError, Running, SAID_MAX};
 pub use find::{Found, ModuleFolder, Place, find};
 #[cfg(not(target_family = "wasm"))]
 pub use folder::clear_work;
+pub use grants::{Grant, Grants, PersonsAct};
 pub use groups::group_owner;
 pub use layers::{Dropped, GroupTexts, GroupTextsError, Layer, LayerError, LayerText, Merged, Source};
 #[cfg(not(target_family = "wasm"))]
 pub use link::client_config;
 pub use model::{GroupModel, ModelError};
-pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, read_module};
 #[cfg(not(target_family = "wasm"))]
-pub use start::{ClientError, StartError, Started, Starter, start};
+pub use reports::ShownReport;
+pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, path_text, read_module};
+#[cfg(not(target_family = "wasm"))]
+pub use start::{ClientError, LinkError, ModuleClient, StartError, Started, Starter, start};

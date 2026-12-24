@@ -35,18 +35,25 @@ mod linux {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::fs::{File, Permissions};
-    use std::io;
+    use std::io::{self, Write};
     use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::SystemTime;
 
-    use rustix::fs::{AtFlags, CWD, MemfdFlags, Timespec, Timestamps, memfd_create, utimensat};
+    use drm::Device;
+    use eventfull_module_host::{Confinement, MemoryRoom, OpenPart, confine_self};
+    use exact_units::Bytes;
+    use rustix::fs::{
+        AtFlags, CWD, FallocateFlags, MemfdFlags, OFlags, Timespec, Timestamps, fallocate, listxattr, memfd_create, utimensat,
+    };
+    use rustix::io::Errno;
     use rustix::net::{
         AddressFamily, Protocol, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, ipproto, sendto, socket_with, socketpair,
     };
-    use rustix::process::{setpgid, setsid};
+    use rustix::process::{Pid, getpriority_process, set_parent_process_death_signal, setpgid, setpriority_process, setsid};
 
     /// Tries `name` with `argument`.
     pub fn attempt(name: &str, argument: &str) -> io::Result<()> {
@@ -86,31 +93,65 @@ mod linux {
             "session" => Ok(setsid().map(drop)?),
             "group" => Ok(setpgid(None, None)?),
             "threads" => threads(),
+            "room" => room(argument),
+            "worker" => worker(argument),
+            // asks to live on after the app
+            "pdeathsig" => Ok(set_parent_process_death_signal(None)?),
+            "attributes" => Ok(listxattr(argument, [0_u8; 1024].as_mut_slice()).map(drop)?),
             "program" => program(),
-            "memory-file" => Ok(memfd_create("probe", MemfdFlags::CLOEXEC).map(drop)?),
-            // clears the signal the kernel would send the module when the app that started it dies (MOD-5 lifetime)
-            "pdeathsig" => pdeathsig(),
+            "memory-file" => memory_file(),
+            // makes a file nobody finds by a name
+            "nameless" => {
+                let nameless = OFlags::TMPFILE.bits().cast_signed();
+                File::options().write(true).custom_flags(nameless).open(argument).map(drop)
+            }
+            "remove" => std::fs::remove_file(argument),
+            "rename" => std::fs::rename(argument, format!("{argument}.new")),
+            "symlink" => symlink("own", format!("{argument}.symlink")),
+            // takes room on the disk that the size of the file does not tell
+            "reserve" => Ok(fallocate(File::options().write(true).open(argument)?, FallocateFlags::KEEP_SIZE, 0, 1 << 16)?),
+            // gives the room of a file back
+            "cut" => File::options().write(true).open(argument)?.set_len(0),
+            // writes twice the bytes the test grants
+            "fill" => std::fs::write(argument, vec![1; 2 << 20]),
+            "names" => std::fs::read_dir(argument).map(drop),
+            // leaves another process the share of the processors it has
+            "share" => {
+                let process = argument.parse().ok().and_then(Pid::from_raw);
+                Ok(setpriority_process(process, getpriority_process(process)?)?)
+            }
+            "gpu" => gpu(argument),
             _ => Err(io::Error::other(format!("an unknown order {name}"))),
-        }
-    }
-
-    /// Clears `PR_SET_PDEATHSIG`. A module that does this and then ignores its closed input outlives a crashed app:
-    /// the filter refuses it neither `prctl` nor the call rustix makes.
-    fn pdeathsig() -> io::Result<()> {
-        use rustix::process::{Signal, parent_process_death_signal, set_parent_process_death_signal};
-        // the host set it to KILL; without it the module is told nothing when the app dies
-        if parent_process_death_signal()? != Some(Signal::KILL) {
-            return Err(io::Error::other("the death signal was not set"));
-        }
-        set_parent_process_death_signal(None)?;
-        match parent_process_death_signal()? {
-            None => Ok(()),
-            Some(_) => Err(io::Error::other("the death signal stayed")),
         }
     }
 
     fn socket(family: AddressFamily, kind: SocketType, protocol: Option<Protocol>) -> io::Result<std::os::fd::OwnedFd> {
         Ok(socket_with(family, kind, SocketFlags::CLOEXEC, protocol)?)
+    }
+
+    /// A node of a GPU, as the drm crate asks for one.
+    struct Node(File);
+
+    impl AsFd for Node {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.0.as_fd()
+        }
+    }
+
+    impl Device for Node {}
+
+    /// Opens a node of a GPU and asks its driver for its name, which goes to the standard error for a person who looks.
+    fn gpu(node: &str) -> io::Result<()> {
+        let node = Node(File::options().read(true).write(true).open(node)?);
+        let driver = node.get_driver()?;
+        writeln!(io::stderr(), "driver {}", driver.name().to_string_lossy())
+    }
+
+    /// Memory as a file, as a driver of a GPU shares it: made, sized and written.
+    fn memory_file() -> io::Result<()> {
+        let mut file = File::from(memfd_create("probe", MemfdFlags::CLOEXEC)?);
+        file.set_len(1 << 16)?;
+        file.write_all(&[1; 1 << 12])
     }
 
     /// Finds out whether something is open besides the input, output and standard error. A confined program can't read
@@ -145,6 +186,68 @@ mod linux {
             all.wait();
             Ok(())
         })
+    }
+
+    /// Confines itself, starts its threads and only then limits its memory, as a worker of an app does.
+    fn room(parent: &str) -> io::Result<()> {
+        const ROOM: usize = 32 << 20;
+        let room = MemoryRoom::new().map_err(io::Error::other)?;
+        confine(parent)?;
+        threads()?;
+        // more than the room is in use already, so a limit that does not count it leaves nothing
+        let _used = memory(2 * ROOM)?;
+        drop(memory(2 * ROOM)?);
+        room.limit(Bytes::new(ROOM as u64)).map_err(io::Error::other)?;
+        drop(memory(ROOM / 2)?);
+        threads()?;
+        match memory(2 * ROOM) {
+            Ok(_) => Err(io::Error::other("it got more than its room")),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Confines itself as a worker of the app with the number `parent`, which gives it nothing. Gives what stays open.
+    fn confine(parent: &str) -> io::Result<Vec<OpenPart>> {
+        let confinement = Confinement {
+            memory: None,
+            read: Vec::new(),
+            write: Vec::new(),
+            written: None,
+            gpu: false,
+            network: false,
+            devices: Vec::new(),
+        };
+        let parent = parent.parse().map_err(io::Error::other)?;
+        Ok(confine_self(&confinement, parent).map_err(io::Error::other)?.open)
+    }
+
+    /// Confines itself and stays what it is: it works with threads, and neither reads a file nor becomes a program.
+    fn worker(parent: &str) -> io::Result<()> {
+        let mut itself = Command::new(std::env::current_exe()?);
+        let open = confine(parent)?;
+        if open.contains(&OpenPart::OutlivesApp) {
+            return Err(io::Error::other("it could outlive the app"));
+        }
+        threads()?;
+        let answers = [
+            (File::open("/etc/passwd").map(drop), Errno::ACCESS),
+            (Err(itself.exec()), Errno::PERM),
+            (set_parent_process_death_signal(None).map_err(io::Error::from), Errno::PERM),
+        ];
+        for (answer, refusal) in answers {
+            match answer {
+                Err(cause) if Errno::from_io_error(&cause) == Some(refusal) => {}
+                other => return Err(io::Error::other(format!("not refused with {refusal}: {other:?}"))),
+            }
+        }
+        Ok(())
+    }
+
+    /// `len` bytes from the system, or its refusal.
+    fn memory(len: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(io::Error::other)?;
+        Ok(std::hint::black_box(bytes))
     }
 
     /// Starts this program again, which ends as it reads no order.

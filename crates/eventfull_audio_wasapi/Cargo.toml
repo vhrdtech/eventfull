@@ -55,6 +55,7 @@ windows-core = { workspace = true }
 # The workspace lints with unsafe code allowed to deny level (the Windows modules call COM, the configuration manager, MMCSS and the registry where wasapi has no safe interface); keep in step with [workspace.lints]
 [lints.rust]
 unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 } # the stricter idioms; the opt-outs below are the ones that are noise for most code

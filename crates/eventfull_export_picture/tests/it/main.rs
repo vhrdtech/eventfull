@@ -4,7 +4,7 @@
 
 // TODO(TL-61): the golden file and the round trip
 use egui as _;
-use eventfull_export_base as _;
+use eventfull_export_host as _;
 use eventfull_export_picture as _;
 use png as _;
 use usvg as _;

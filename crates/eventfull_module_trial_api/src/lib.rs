@@ -3,11 +3,16 @@
 use core::time::Duration;
 
 use eventfull_module_api::Contract;
+use exact_units::Millis;
 use ww_api::prelude::*;
+use ww_si::Quantity;
+use ww_si::units::Second;
 
-/// How a host treats the modules of this contract: short limits, so a test of one takes no second.
+/// How a host treats the modules of this contract.
+///
+/// An honest module ends at once, and the time it may take is long enough for a busy PC. A test that has a module killed for staying sets a shorter one with [Contract::with_exit_max].
 pub const CONTRACT: Contract =
-    Contract::new("eventfull_module_trial_api", VERSION, Duration::from_millis(500)).with_exit_max(Duration::from_millis(300));
+    Contract::new("eventfull_module_trial_api", VERSION, Duration::from_millis(500)).with_exit_max(Duration::from_secs(10));
 
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
@@ -31,6 +36,8 @@ pub struct TrialSettings<'i> {
     pub header: bool,
     /// How the lines end.
     pub ending: Ending,
+    /// The time between two lines, with its unit.
+    pub pause: Quantity<Second>,
 }
 
 /// How a line ends.
@@ -58,6 +65,10 @@ pub trait Trial {
     /// Gives `len` bytes.
     #[effect(read)]
     fn fill(len: u32) -> RefVec<'i, u8>;
+
+    /// A long call: waits `pause` and reports, `steps` times. Gives the reports it made.
+    #[effect(read)]
+    fn work(steps: u16, pause: Millis<u32>) -> u16;
 }
 
 /// The contract as an async trait.

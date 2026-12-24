@@ -4,13 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use eventfull_module_api::misleads;
 use serde_json::{Map, Value as Json};
-use ww_json::toml_edit::{Item, Table, TableLike, Value as Toml};
-use ww_json::{Codec, JsonError};
+use ww_json::toml_edit::{InlineTable, Item, Table, TableLike, Value as Toml};
+use ww_json::{Codec, ErrorKind, JsonError};
 use ww_self::{FieldOwned, FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
 
 use crate::GroupModel;
 use crate::model::{UNSET_TO_NONE, USE_PARENT};
+
+/// The fields of a struct's value, by name.
+type Named = [(String, ValueOwned)];
 
 /// The longest text of one layer, in bytes.
 const LAYER_MAX: usize = 256 << 10;
@@ -104,12 +108,13 @@ impl GroupModel {
         for layer in layers {
             self.take(layer, &mut value, &mut from, &mut dropped)?;
         }
-        let (bytes, value) = self.settle(&value, self.ty()).map_err(LayerError::Encode)?;
+        let (bytes, value) = self.settle(&value, self.ty()).map_err(LayerError::encode)?;
         Ok(Merged { value, bytes, from, dropped })
     }
 
     /// Changes `table`, the group's in the program's settings file, so that it gives `value` over `below`. Comments
-    /// and fields that don't change stay as written. Fields the module no longer has are removed.
+    /// and fields that don't change stay as written. Fields the module no longer has are removed. An optional struct that
+    /// did not count as written, as one without a field it needs, stays while the setting stays unset.
     ///
     /// # Errors
     ///
@@ -117,34 +122,62 @@ impl GroupModel {
     pub fn write_toml(&self, table: &mut Table, below: &ValueOwned, value: &ValueOwned) -> Result<(), LayerError> {
         let source = Source::Program;
         measure(source, table)?;
-        let (_, below) = self.settle(below, self.ty()).map_err(LayerError::Encode)?;
-        let (bytes, value) = self.settle(value, self.ty()).map_err(LayerError::Encode)?;
+        let (_, below) = self.settle(below, self.ty()).map_err(LayerError::encode)?;
+        let (_, mut value) = self.settle(value, self.ty()).map_err(LayerError::encode)?;
         let mut next = table.clone();
+        let mut unread = vec![];
         if let Some(defs) = struct_fields(self, self.ty()) {
+            let mut before = below.clone();
+            let layer = Layer { source, text: LayerText::Toml(table) };
+            self.take(&layer, &mut before, &mut BTreeMap::new(), &mut vec![])?;
+            // the codec compares bytes, and would write a field again whose number only has another type
+            self.keep_same(self.ty(), &before, &mut value);
+            if let (Some(before), Some(value)) = (named(&before), named(&value)) {
+                self.hide_unread(&mut next, defs, (before, value), &mut vec![], &mut unread)?;
+            }
             self.remove_unknown(&mut next, defs);
         }
         self.codec("settings")
             .write_onto(&mut next, &below, &value, self.ty())
-            .map_err(|cause| LayerError::Encode(cause.to_string()))?;
-        self.check_back(&below, &Layer { source, text: LayerText::Toml(&next) }, &bytes)?;
+            .map_err(LayerError::encode)?;
+        self.check_back(&below, &Layer { source, text: LayerText::Toml(&next) }, &value)?;
+        for (path, item) in unread {
+            put_back(&mut next, &path, item);
+        }
+        measure(source, &next)?;
         *table = next;
         Ok(())
     }
 
     /// The JSON object that gives `value` over `below`: only the fields that differ, in the order of the module.
-    /// `None`: none does.
+    /// `None`: there is nothing to write.
+    ///
+    /// `text` is the object that this one replaces, `None` for a new one. An optional struct in it that did not count, as
+    /// one without a field it needs, stays with the same content while the setting stays unset. The other fields that [merge](Self::merge) names
+    /// as [Dropped] are left out.
     ///
     /// # Errors
     ///
-    /// A `value` or `below` that is not of the group, or a value whose text would be too long or nested too deep.
-    pub fn write_json(&self, below: &ValueOwned, value: &ValueOwned) -> Result<Option<String>, LayerError> {
-        let (_, below) = self.settle(below, self.ty()).map_err(LayerError::Encode)?;
-        let (bytes, value) = self.settle(value, self.ty()).map_err(LayerError::Encode)?;
-        let Some(json) = self.difference(self.ty(), &below, &value)? else {
-            return Ok(None);
-        };
+    /// A `value` or `below` that is not of the group, or a `text` or a new object that is no layer: too long or nested
+    /// too deep.
+    pub fn write_json(&self, text: Option<&str>, below: &ValueOwned, value: &ValueOwned) -> Result<Option<String>, LayerError> {
+        let source = Source::Project;
+        let (_, below) = self.settle(below, self.ty()).map_err(LayerError::encode)?;
+        let (_, value) = self.settle(value, self.ty()).map_err(LayerError::encode)?;
+        let mut written = self.difference(self.ty(), &below, &value)?;
+        if let Some(json) = &written {
+            let text = json.to_string();
+            self.check_back(&below, &Layer { source, text: LayerText::Json(&text) }, &value)?;
+        }
+        if let Some(text) = text {
+            let mut before = below;
+            self.take(&Layer { source, text: LayerText::Json(text) }, &mut before, &mut BTreeMap::new(), &mut vec![])?;
+            written = self.with_unread(self.ty(), &json_object(source, text)?, (&before, &value), written);
+        }
+        let Some(json) = written else { return Ok(None) };
         let text = json.to_string();
-        self.check_back(&below, &Layer { source: Source::Project, text: LayerText::Json(&text) }, &bytes)?;
+        // what stays and what is new can be too long together
+        json_object(source, &text)?;
         Ok(Some(text))
     }
 
@@ -171,37 +204,30 @@ impl GroupModel {
         Ok(())
     }
 
-    /// Refuses a written `layer` that does not give the value of `bytes` over `below`: a value without a text of its
-    /// own, such as an option of an option.
-    fn check_back(&self, below: &ValueOwned, layer: &Layer<'_>, bytes: &[u8]) -> Result<(), LayerError> {
+    /// Refuses a written `layer` that does not give `wanted` over `below`: a value without a text of its own, such as an
+    /// option of an option.
+    fn check_back(&self, below: &ValueOwned, layer: &Layer<'_>, wanted: &ValueOwned) -> Result<(), LayerError> {
         let mut value = below.clone();
         let mut dropped = vec![];
         self.take(layer, &mut value, &mut BTreeMap::new(), &mut dropped)?;
         if let Some(dropped) = dropped.first() {
-            return Err(LayerError::Encode(format!("`{}` can't be written: {}", dropped.field, dropped.why)));
+            return Err(LayerError::encode(format!("`{}` can't be written: {}", dropped.field, dropped.why)));
         }
-        let (read, _) = self.settle(&value, self.ty()).map_err(LayerError::Encode)?;
-        if read == bytes {
+        let (_, read) = self.settle(&value, self.ty()).map_err(LayerError::encode)?;
+        if self.same(self.ty(), &read, wanted) {
             Ok(())
         } else {
-            Err(LayerError::Encode("the value has no text that gives it back".into()))
+            Err(LayerError::encode("the value has no text that gives it back"))
         }
     }
 
     /// The JSON of what differs between two values of `ty`.
     fn difference(&self, ty: &TypeOwned, below: &ValueOwned, value: &ValueOwned) -> Result<Option<Json>, LayerError> {
-        let encoded = |value: &ValueOwned| self.settle(value, ty).map(|(bytes, _)| bytes).map_err(LayerError::Encode);
-        // the bytes, not the values: a float that is no number differs from itself
-        if encoded(below)? == encoded(value)? {
+        if self.same(ty, below, value) {
             return Ok(None);
         }
-        let both = nested_fields(self, ty, below).zip(nested_fields(self, ty, value));
-        let (Some((defs, _)), Some(old), Some(new)) = (both, named(below), named(value)) else {
-            return self
-                .codec("settings")
-                .to_json(value, ty)
-                .map(Some)
-                .map_err(|cause| LayerError::Encode(cause.to_string()));
+        let (Some(defs), Some(old), Some(new)) = (object_fields(self, ty), named(below), named(value)) else {
+            return self.codec("settings").to_json(value, ty).map(Some).map_err(LayerError::encode);
         };
         let mut object = Map::new();
         for (name, def) in known_fields(defs) {
@@ -212,6 +238,153 @@ impl GroupModel {
             }
         }
         Ok(Some(Json::Object(object)))
+    }
+
+    /// `written`, the new JSON of a value of `ty`, with the optional structs of `old`, its JSON so far, that did not count
+    /// and that stay unset. `values` are the value as `old` gives it and as wanted.
+    fn with_unread(
+        &self,
+        ty: &TypeOwned,
+        old: &Map<String, Json>,
+        values: (&ValueOwned, &ValueOwned),
+        written: Option<Json>,
+    ) -> Option<Json> {
+        if matches!(values, (ValueOwned::Option(None), ValueOwned::Option(None))) {
+            let is_struct = option_of(self, ty).is_some_and(|inner| object_struct(self, inner).is_some());
+            return if is_struct { Some(Json::Object(old.clone())) } else { written };
+        }
+        let (Some(defs), Some(before), Some(wanted)) = (object_fields(self, ty), named(values.0), named(values.1)) else {
+            return written;
+        };
+        let is_new = written.is_none();
+        let mut fields = match written {
+            None => Map::new(),
+            Some(Json::Object(fields)) => fields,
+            other => return other,
+        };
+        // made anew, so that all fields are in the order of the module
+        let mut object = Map::new();
+        for (name, def) in known_fields(defs) {
+            let mut json = fields.remove(name);
+            if let (Some(Json::Object(old)), Some(before), Some(wanted)) =
+                (old.get(name), field_value(before, name), field_value(wanted, name))
+            {
+                json = self.with_unread(&def.ty, old, (before, wanted), json);
+            }
+            if let Some(json) = json {
+                object.insert(name.to_owned(), json);
+            }
+        }
+        (!is_new || !object.is_empty()).then_some(Json::Object(object))
+    }
+
+    /// Gives each field of `value` that means [the same](Self::same) as in `known` the very value it has there.
+    fn keep_same(&self, ty: &TypeOwned, known: &ValueOwned, value: &mut ValueOwned) {
+        if self.same(ty, known, value) {
+            value.clone_from(known);
+        } else if let (Some(defs), Some(known), Some(values)) = (object_fields(self, ty), named(known), named_mut(value)) {
+            for (name, def) in known_fields(defs) {
+                if let Some(known) = field_value(known, name)
+                    && let Some((_, value)) = values.iter_mut().find(|(field, _)| field == name)
+                {
+                    self.keep_same(&def.ty, known, value);
+                }
+            }
+        }
+    }
+
+    /// Whether two values of `ty` mean the same. Their bytes may differ: a quantity carries the type of its number, and
+    /// text reads back into the narrowest one. A float that is no number is the same as another one.
+    fn same(&self, ty: &TypeOwned, a: &ValueOwned, b: &ValueOwned) -> bool {
+        if a == b {
+            return true;
+        }
+        let Ok(ty) = ty.get_in_line(self.bundle()) else { return false };
+        match (ty, a, b) {
+            (TypeOwned::Box(inner) | TypeOwned::MaxLen { ty: inner, .. }, _, _) => self.same(inner, a, b),
+            (TypeOwned::Option { some_ty }, ValueOwned::Option(Some(a)), ValueOwned::Option(Some(b))) => self.same(some_ty, a, b),
+            (TypeOwned::Result { ok_ty, .. }, ValueOwned::Result(Ok(a)), ValueOwned::Result(Ok(b))) => self.same(ok_ty, a, b),
+            (TypeOwned::Result { err_ty, .. }, ValueOwned::Result(Err(a)), ValueOwned::Result(Err(b))) => self.same(err_ty, a, b),
+            (TypeOwned::Vec(item) | TypeOwned::Series(item), ValueOwned::Vec(a), ValueOwned::Vec(b))
+            | (TypeOwned::Array { ty: item, .. }, ValueOwned::Array(a), ValueOwned::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.same(item, a, b))
+            }
+            (TypeOwned::Tuple(types), ValueOwned::Tuple(a), ValueOwned::Tuple(b)) => {
+                a.len() == b.len() && a.len() == types.len() && types.iter().zip(a.iter().zip(b)).all(|(ty, (a, b))| self.same(ty, a, b))
+            }
+            (TypeOwned::Struct(item), ValueOwned::Struct { fields: a_fields }, ValueOwned::Struct { fields: b_fields }) => {
+                self.same_fields(&item.fields, a_fields, b_fields) || self.same_quantity(ty, a, b)
+            }
+            (TypeOwned::Enum(item), ValueOwned::Enum { variant, fields: a }, ValueOwned::Enum { variant: b_variant, fields: b }) => {
+                let def = item.variants.iter().find(|def| def.ident == *variant);
+                variant == b_variant && def.is_some_and(|def| self.same_fields(&def.fields, a, b))
+            }
+            (_, ValueOwned::Numeric(a), ValueOwned::Numeric(b)) => {
+                a.is_float() && b.is_float() && a.to_f64().is_nan() && b.to_f64().is_nan()
+            }
+            _ => false,
+        }
+    }
+
+    /// [Self::same] of the fields of a struct or a variant.
+    fn same_fields(&self, defs: &FieldsOwned, a: &FieldsValueOwned, b: &FieldsValueOwned) -> bool {
+        match (defs, a, b) {
+            (FieldsOwned::Named(defs), FieldsValueOwned::Named(a), FieldsValueOwned::Named(b)) => {
+                known_fields(defs).all(|(name, def)| match (field_value(a, name), field_value(b, name)) {
+                    (Some(a), Some(b)) => self.same(&def.ty, a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                })
+            }
+            (FieldsOwned::Unnamed(defs), FieldsValueOwned::Unnamed(a), FieldsValueOwned::Unnamed(b)) => {
+                a.len() == b.len()
+                    && a.len() == defs.len()
+                    && defs.iter().zip(a.iter().zip(b)).all(|(def, (a, b))| self.same(&def.ty, a, b))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether two values of a struct are the same text, as two of a quantity can be: `5 ms`.
+    fn same_quantity(&self, ty: &TypeOwned, a: &ValueOwned, b: &ValueOwned) -> bool {
+        let codec = self.codec("settings");
+        matches!((codec.to_json(a, ty), codec.to_json(b, ty)), (Ok(Json::String(a)), Ok(Json::String(b))) if a == b)
+    }
+
+    /// Puts [UNSET_TO_NONE] in place of each optional struct in `table` that did not count and that stays unset, and
+    /// moves what stood there to `unread`. `values` are the fields as the table gives them now and as wanted, `path`
+    /// is the way to `table`.
+    fn hide_unread(
+        &self,
+        table: &mut dyn TableLike,
+        defs: &[FieldOwned],
+        values: (&Named, &Named),
+        path: &mut Vec<String>,
+        unread: &mut Vec<(Vec<String>, Item)>,
+    ) -> Result<(), LayerError> {
+        if path.len() > DEPTH_MAX {
+            return Err(LayerError::TooDeep { source: Source::Program });
+        }
+        for (name, def) in known_fields(defs) {
+            let (Some(before), Some(wanted)) = (field_value(values.0, name), field_value(values.1, name)) else {
+                continue;
+            };
+            let Some(item) = table.get_mut(name).filter(|item| item.is_table_like() && Node::Toml(item).marker().is_none()) else {
+                continue;
+            };
+            path.push(name.to_owned());
+            let is_unset = matches!((before, wanted), (ValueOwned::Option(None), ValueOwned::Option(None)));
+            if is_unset && option_of(self, &def.ty).is_some_and(|inner| object_struct(self, inner).is_some()) {
+                let mut marker = InlineTable::new();
+                marker.insert(UNSET_TO_NONE, true.into());
+                unread.push((path.clone(), std::mem::replace(item, Item::Value(Toml::InlineTable(marker)))));
+            } else if let (Some(defs), Some(before), Some(wanted)) = (object_fields(self, &def.ty), named(before), named(wanted))
+                && let Some(sub) = item.as_table_like_mut()
+            {
+                self.hide_unread(sub, defs, (before, wanted), path, unread)?;
+            }
+            path.pop();
+        }
+        Ok(())
     }
 
     /// Removes the keys of `table` that are none of `defs`, in the tables of nested structs too.
@@ -259,7 +432,7 @@ fn struct_fields<'m>(model: &'m GroupModel, ty: &'m TypeOwned) -> Option<&'m [Fi
     }
 }
 
-/// What `ty` is an option of, else `ty`.
+/// What `ty` is an option of, else `ty`. A box is not looked through: an option in a box is read and written whole.
 fn without_option<'m>(model: &'m GroupModel, ty: &'m TypeOwned) -> &'m TypeOwned {
     match ty.get_in_line(model.bundle()) {
         Ok(TypeOwned::Option { some_ty }) => some_ty,
@@ -267,13 +440,41 @@ fn without_option<'m>(model: &'m GroupModel, ty: &'m TypeOwned) -> &'m TypeOwned
     }
 }
 
-/// The fields of `value`, a value of `ty`, when a layer sets them one by one: it is a struct or an option that has one,
-/// and its text is an object. A quantity is a struct too, but its text is `5 ms`.
-pub(crate) fn nested_fields<'m>(model: &'m GroupModel, ty: &'m TypeOwned, value: &ValueOwned) -> Option<&'m [FieldOwned]> {
-    let defs = struct_fields(model, without_option(model, ty))?;
-    named(value)?;
-    let is_object = model.codec("settings").to_json(value, ty).is_ok_and(|json| json.is_object());
-    is_object.then_some(defs)
+/// What `ty` is an option of, boxes looked through: a value of it can be unset.
+fn option_of<'m>(model: &'m GroupModel, ty: &'m TypeOwned) -> Option<&'m TypeOwned> {
+    match ty.get_in_line(model.bundle()).ok()? {
+        TypeOwned::Box(inner) => option_of(model, inner),
+        TypeOwned::Option { some_ty } => Some(some_ty),
+        _ => None,
+    }
+}
+
+/// The fields of `ty` when it is a struct whose text is an object. A quantity is a struct too, but its text is `5 ms`.
+fn object_struct<'m>(model: &'m GroupModel, ty: &'m TypeOwned) -> Option<&'m [FieldOwned]> {
+    let defs = struct_fields(model, ty)?;
+    match model.codec("settings").from_json(&Json::Object(Map::new()), ty) {
+        Ok(_) => Some(defs),
+        // an object is right, only not an empty one
+        Err(cause) if matches!(cause.kind, ErrorKind::MissingField { .. }) => Some(defs),
+        Err(_) => None,
+    }
+}
+
+/// The fields of `ty` when a layer sets them one by one: it is an [object_struct] or an option of one.
+pub(crate) fn object_fields<'m>(model: &'m GroupModel, ty: &'m TypeOwned) -> Option<&'m [FieldOwned]> {
+    object_struct(model, without_option(model, ty))
+}
+
+/// Sets the item at `path` in `table` again, which [GroupModel::write_toml] took out. The tables on the way are still
+/// there: only a struct that has a value before and after is on it.
+fn put_back(table: &mut dyn TableLike, path: &[String], item: Item) {
+    let Some((name, way)) = path.split_first() else { return };
+    let Some(slot) = table.get_mut(name) else { return };
+    if way.is_empty() {
+        *slot = item;
+    } else if let Some(sub) = slot.as_table_like_mut() {
+        put_back(sub, way, item);
+    }
 }
 
 /// The named fields of a struct, or of the struct an option has.
@@ -397,32 +598,83 @@ impl<'w> Walk<'w> {
 
     /// Takes `node` onto the field at `path`.
     fn field(&mut self, ty: &'w TypeOwned, value: &mut ValueOwned, node: Node<'_>, path: &str) {
-        match node.marker() {
-            Some(USE_PARENT) => return,
-            Some(_) => {
-                if matches!(ty.get_in_line(self.model.bundle()), Ok(TypeOwned::Option { .. })) {
-                    *value = ValueOwned::Option(None);
-                    self.came_from(ty, value, path);
-                } else {
-                    self.drop_field(path, "this setting always has a value, so it can't be unset");
-                }
-                return;
-            }
-            None => {}
-        }
-        if let Some(members) = node.members()
-            && let Some(defs) = nested_fields(self.model, ty, value)
+        let model: &'w GroupModel = self.model;
+        if node.marker().is_none()
+            && let Some(members) = node.members()
+            && let Some(defs) = object_fields(model, ty)
             && let Some(values) = named_mut(value)
         {
             return self.fields(defs, values, members, path);
         }
-        match self.decode(ty, node, path) {
-            Ok(new) => {
-                *value = new;
-                self.came_from(ty, value, path);
-            }
-            Err(why) => self.drop_field(path, &why),
+        if let Some(new) = self.fresh(ty, node, path) {
+            *value = new;
+            self.came_from(ty, value, path);
         }
+    }
+
+    /// The value of `ty` that `node` gives by itself, for a field that has none below. `None`: it gives none, and a wrong
+    /// one is noted.
+    fn fresh(&mut self, ty: &'w TypeOwned, node: Node<'_>, path: &str) -> Option<ValueOwned> {
+        let model: &'w GroupModel = self.model;
+        let some_ty = option_of(model, ty);
+        match node.marker() {
+            Some(USE_PARENT) => return None,
+            Some(_) if some_ty.is_some() => return Some(ValueOwned::Option(None)),
+            Some(_) => {
+                self.drop_field(path, "this setting always has a value, so it can't be unset");
+                return None;
+            }
+            None => {}
+        }
+        let read = if let Some(members) = node.members()
+            && let Some(defs) = object_struct(model, some_ty.unwrap_or(ty))
+        {
+            let fields = FieldsValueOwned::Named(self.fresh_fields(defs, members, path)?);
+            let built = ValueOwned::Struct { fields };
+            let value = if some_ty.is_some() {
+                ValueOwned::Option(Some(Box::new(built)))
+            } else {
+                built
+            };
+            model.settle(&value, ty).map(|(_, value)| value)
+        } else {
+            self.decode(ty, node, path)
+        };
+        match read {
+            Ok(value) => Some(value),
+            Err(why) => {
+                self.drop_field(path, &why);
+                None
+            }
+        }
+    }
+
+    /// The fields of a struct at `path` that `members` give, each on its own: a wrong one is dropped, the others count.
+    /// `None`: one is missing that has no default, so there is no struct.
+    fn fresh_fields(&mut self, defs: &'w [FieldOwned], members: Vec<(&str, Node<'_>)>, path: &str) -> Option<Vec<(String, ValueOwned)>> {
+        let known: BTreeMap<&str, &'w FieldOwned> = known_fields(defs).collect();
+        let mut values = vec![];
+        for (name, node) in members {
+            let path = join(path, name);
+            if let Some(def) = known.get(name) {
+                if let Some(value) = self.fresh(&def.ty, node, &path) {
+                    values.push((name.to_owned(), value));
+                }
+            } else {
+                self.drop_field(&path, "the module has no such setting");
+            }
+        }
+        for (name, def) in known_fields(defs) {
+            if def.default.is_some() || field_value(&values, name).is_some() {
+                continue;
+            }
+            if option_of(self.model, &def.ty).is_none() {
+                self.drop_field(path, &format!("`{name}` is missing or wrong, and it has no default"));
+                return None;
+            }
+            values.push((name.to_owned(), ValueOwned::Option(None)));
+        }
+        Some(values)
     }
 
     /// The value of `ty` that `node` is, or what is wrong with it. It is written and read once, so that a value the
@@ -450,7 +702,7 @@ impl<'w> Walk<'w> {
     /// Notes this layer for `path` and for every field of a struct there.
     fn note_source(&mut self, ty: &'w TypeOwned, value: &ValueOwned, path: &str) {
         self.from.insert(path.to_owned(), self.source);
-        if let Some(defs) = nested_fields(self.model, ty, value)
+        if let Some(defs) = object_fields(self.model, ty)
             && let Some(values) = named(value)
         {
             for (name, def) in known_fields(defs) {
@@ -480,11 +732,9 @@ fn join(path: &str, name: &str) -> String {
     }
 }
 
-/// `text`, which may hold anything a file has, as one line of at most `max` characters that can't steer a terminal or
-/// turn the direction of the text around it.
-fn shown(text: &str, max: usize) -> String {
-    let is_steering = |c: char| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    let mut chars = text.chars().map(|c| if is_steering(c) { ' ' } else { c });
+/// `text`, which may hold anything a file has, as one line of at most `max` characters, none of which [misleads].
+pub(crate) fn shown(text: &str, max: usize) -> String {
+    let mut chars = text.chars().map(|c| if misleads(c) { ' ' } else { c });
     let mut shown: String = chars.by_ref().take(max).collect();
     if chars.next().is_some() {
         shown.push_str("...");
@@ -691,8 +941,8 @@ impl GroupTexts {
     ///
     /// # Errors
     ///
-    /// A text that is not a JSON object, which would make the text of every other group unreadable, or one too long or
-    /// nested too deep. Nothing is changed then.
+    /// A text that is not a JSON object, which would make the text of every other group unreadable, one too long or
+    /// nested too deep, or one that makes the text of all groups too long to read. Nothing is changed then.
     pub fn set(&mut self, group: &str, text: Option<String>) -> Result<(), GroupTextsError> {
         let Some(text) = text else {
             self.groups.retain(|known| known.id != group);
@@ -705,17 +955,24 @@ impl GroupTexts {
                 why: format!("the group `{}` is not a JSON object", shown(group, FIELD_SHOWN_MAX)),
             });
         }
-        if let Some(known) = self.groups.iter_mut().find(|known| known.id == group) {
+        let mut next = self.clone();
+        if let Some(known) = next.groups.iter_mut().find(|known| known.id == group) {
             text.clone_into(&mut known.text);
         } else {
             let key = format!("{}:", Json::from(group));
-            self.groups.push(GroupText {
+            next.groups.push(GroupText {
                 id: group.to_owned(),
                 key,
                 text: text.to_owned(),
                 after: String::new(),
             });
         }
+        if next.to_text().len() > GROUPS_TEXT_MAX {
+            return Err(GroupTextsError {
+                why: format!("the settings of all modules would be longer than {} KiB", GROUPS_TEXT_MAX >> 10),
+            });
+        }
+        *self = next;
         Ok(())
     }
 }
@@ -832,6 +1089,13 @@ pub enum LayerError {
     },
     /// The value is not one of the group, with what is wrong.
     Encode(String),
+}
+
+impl LayerError {
+    /// [Self::Encode] with `why`, which can repeat a value or the names of a module, cut and made harmless.
+    fn encode(why: impl fmt::Display) -> Self {
+        Self::Encode(shown(&why.to_string(), WHY_SHOWN_MAX))
+    }
 }
 
 impl fmt::Display for LayerError {

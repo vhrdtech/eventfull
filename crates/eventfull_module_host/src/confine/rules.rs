@@ -3,14 +3,14 @@
 //! Every right this build knows is asked for, and the kernel drops those it does not have. So a program reaches only
 //! what a rule names, and [Closes](super::open::Closes) says from the kernel's version what that leaves open.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, PathBeneath, PathFd, RestrictSelf, Ruleset, RulesetAttr, RulesetCreated,
     RulesetCreatedAttr, RulesetError, RulesetStatus, Scope, make_bitflags,
 };
 
-use super::{ConfineError, Confinement};
+use super::{ConfineError, Confinement, gpu};
 
 /// The newest version whose rights are asked for.
 const ABI_NEWEST: ABI = ABI::V10;
@@ -49,11 +49,12 @@ const NETWORK_FILES: [&str; 12] = [
     "/usr/share/pki",
 ];
 
-/// What a program does with a folder it writes in. It runs nothing from there.
-const WRITE: BitFlags<AccessFs> = make_bitflags!(AccessFs::{
-    ReadFile | ReadDir | WriteFile | Truncate | RemoveFile | RemoveDir | MakeReg | MakeDir | MakeFifo | MakeSym | Refer
-});
+/// What a program does with a folder it writes in. It runs nothing from there, and removes and renames nothing: a file
+/// that is removed and still open takes room that nobody finds. It gives room back by cutting the file. Symbolic
+/// links and pipes are not made either, as the host reads this folder.
+const WRITE: BitFlags<AccessFs> = make_bitflags!(AccessFs::{ReadFile | ReadDir | WriteFile | Truncate | MakeReg | MakeDir});
 const DEVICE: BitFlags<AccessFs> = make_bitflags!(AccessFs::{ReadFile | ReadDir | WriteFile | IoctlDev});
+const NAMES: BitFlags<AccessFs> = make_bitflags!(AccessFs::{ReadDir});
 const LIST: BitFlags<AccessFs> = make_bitflags!(AccessFs::{ReadFile | ReadDir});
 
 /// The kernel's version of Landlock, as far as this build knows it.
@@ -65,8 +66,8 @@ pub(super) fn abi() -> ABI {
         .map_or(ABI::Unsupported, |status| ABI::from(status.landlock))
 }
 
-/// Restricts this thread, and what it starts from now on, to what `confinement` names. Gives the version that holds.
-pub(super) fn enforce(confinement: &Confinement) -> Result<ABI, ConfineError> {
+/// The rules that leave what `confinement` names. Nothing is restricted yet: making them takes memory and opens files.
+pub(super) fn rules(confinement: &Confinement) -> Result<RulesetCreated, ConfineError> {
     let mut rules = Ruleset::default()
         .handle_access(AccessFs::from_all(ABI_NEWEST))
         .and_then(|rules| rules.scope(Scope::from_all(ABI_NEWEST)))
@@ -88,10 +89,20 @@ pub(super) fn enforce(confinement: &Confinement) -> Result<ABI, ConfineError> {
     if confinement.network {
         rules = allow_present(rules, NETWORK_FILES.iter().map(Path::new), LIST)?;
     }
+    if confinement.gpu {
+        rules = allow_present(rules, gpu::nodes().iter().map(PathBuf::as_path), DEVICE)?;
+        rules = allow_present(rules, gpu::cards().iter().map(PathBuf::as_path), LIST)?;
+        rules = allow_present(rules, gpu::READ.iter().map(Path::new), LIST)?;
+        rules = allow_present(rules, gpu::LISTED.iter().map(Path::new), NAMES)?;
+    }
     for path in &confinement.devices {
         rules = allow(rules, PathFd::new(path).map_err(ConfineError::Path)?, path, DEVICE)?;
     }
+    Ok(rules)
+}
 
+/// Restricts this thread, and what it starts from now on, to `rules`. Gives the version that holds.
+pub(super) fn enforce(rules: RulesetCreated) -> Result<ABI, ConfineError> {
     let status = rules.restrict_self().map_err(ConfineError::Landlock)?;
     Ok(match status.ruleset {
         RulesetStatus::NotEnforced => ABI::Unsupported,

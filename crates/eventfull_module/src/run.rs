@@ -3,30 +3,30 @@
 //! The server runs on a thread of its own and a second thread reads standard input, so the main thread can always end the
 //! program: also while a call blocks the server's thread, and after a panic.
 
+use std::cell::Cell;
 use std::convert::Infallible;
 use std::error::Error;
 use std::fmt;
 use std::future::pending;
-use std::io::{self, Cursor, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver};
-use std::task::{Context, Poll, ready};
 use std::thread;
 use std::time::Duration;
 
 use eventfull_module_api::{Contract, ShapeOwned};
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::runtime::Runtime;
 use tokio_util::compat::TokioAsyncReadCompatExt;
-use wire_weaver::Peer;
+use wire_weaver::{Peer, WireWeaverAsyncApiBackend};
 use wire_weaver_client::in_process::TokioClock;
 use wire_weaver_server::byte_stream::{PreambleFraming, handed_in, listen};
-use wire_weaver_server::{MakeBackend, Server};
+use wire_weaver_server::{Connection, MakeBackend, Server};
 use ww_device::LinkConfig;
 
+use crate::long::until_a_panic;
 use crate::{Command, check_shape_file, write_shape_file};
 
 /// How long the server has to end its calls after the input closed. A module ends within 300 ms of that, so this leaves
@@ -34,20 +34,22 @@ use crate::{Command, check_shape_file, write_shape_file};
 const END_MAX: Duration = Duration::from_millis(150);
 /// The most bytes of standard input taken in one read.
 const CHUNK_MAX: usize = 64 << 10;
-/// The reads that wait for the server, 8 MiB at most: two of the largest messages. When a blocked server leaves this many
-/// waiting, the end of the input behind them is not seen, and the host has to kill the module.
-const CHUNKS_MAX: usize = 128;
+/// The most bytes of the input that wait for the server: two of the largest messages. Bytes count and not reads, so the
+/// app's pings don't fill it while a call blocks the server for days. Behind more than this, the end of the input is not
+/// seen until the call returns, and the host has to kill the module.
+const WAITING_MAX: usize = 8 << 20;
 /// How long the app may be silent: 100 years, so never the end of the link. After a long call the server has read nothing
 /// for as long as the call took, though the app is there. Only the closed input ends a module. Not [Duration::MAX],
 /// whose microseconds don't fit the 64 bits of the link's clock.
 const SILENCE_MAX: Duration = Duration::from_hours(100 * 365 * 24);
-/// The stack of the server's thread, as large as a main thread has on Linux: a module's calls run there.
+/// The stack of the server's thread and of long work, as large as a main thread has on Linux: a module's code runs there.
 const STACK_BYTES: usize = 8 << 20;
 
 /// Runs a module: does what the program's arguments ask ([Command]), and gives the program's exit code. `contract`,
 /// `link` and `make` come from [serve!](crate::serve), whose own `run` calls this.
 ///
-/// - **An error** goes to standard error with its causes, which the app shows to the person. The exit code is then 1.
+/// - **An error** goes to standard error with its causes, which the app shows to the person. The exit code is then 1. It
+///   is also an error when no app opens the link within 2 s, such as after a start by hand.
 /// - **The end.** When the app closes the input, calls that wait are dropped at their `.await`. A call that computes
 ///   or blocks has 150 ms, then the program ends without it. Return the exit code from `main` at once: what runs after it
 ///   delays the end.
@@ -56,8 +58,11 @@ const STACK_BYTES: usize = 8 << 20;
 ///   its way may be cut, and a host takes a message only whole. Standard error has the panic's text, the exit code is 1,
 ///   and the host tells the person that the module ended by itself.
 /// - **Long work.** All calls of the module and its link share one thread, so a call that computes only holds up the
-///   module's other calls. The link stays, however long the call takes. To let the others go on, hand the work to
-///   `tokio::task::spawn_blocking` and await it.
+///   module's other calls and its own cancel. The link stays, however long the call takes. To let the others go on, give
+///   the work to [Described::long](crate::Described::long): it has a thread of its own, says how far it is and hears of a
+///   cancel. A panic there ends the module too.
+/// - **The runtime** is tokio's, with its timers and its input and output on. A module that opens sockets turns on the
+///   `net` feature of tokio in its own crate, and asks for the network in its shape: without that the host refuses them.
 pub fn run(shape: &ShapeOwned, contract: &Contract, link: LinkConfig<'static>, make: impl MakeBackend + Send + 'static) -> ExitCode {
     match try_run(shape, contract, link, make) {
         Ok(()) => ExitCode::SUCCESS,
@@ -78,15 +83,15 @@ fn try_run(
     match Command::parse(std::env::args_os().skip(1))? {
         Command::Serve => Ok(serve(shape, contract, link, make)?),
         Command::WriteShape => {
-            let file = write_shape_file(&program()?, shape)?;
+            let file = write_shape_file(&program()?, shape, contract)?;
             tell(&format!("wrote {}", file.display()));
             Ok(())
         }
-        Command::CheckShape => Ok(check_shape_file(&program()?, shape)?),
+        Command::CheckShape => Ok(check_shape_file(&program()?, shape, contract)?),
     }
 }
 
-/// This program's own file.
+/// This program's own file. On Linux a link to the program is followed, so the shape file goes beside the linked file.
 fn program() -> io::Result<PathBuf> {
     std::env::current_exe()
 }
@@ -100,7 +105,8 @@ fn serve(
 ) -> Result<(), RunError> {
     let name = format!("{} {}", shape.module, shape.version);
     let message_max = contract.message_max();
-    let (chunks, input) = tokio::sync::mpsc::channel(CHUNKS_MAX);
+    let (mut waiting, input) = tokio::io::duplex(WAITING_MAX);
+    let waiter = waiter().map_err(RunError::Runtime)?;
     // one word of each thread: neither ever waits to say it
     let (server_says, says) = mpsc::sync_channel(2);
     let input_says = server_says.clone();
@@ -108,9 +114,9 @@ fn serve(
     server
         .spawn(move || {
             // nothing of what the panic left is used again
-            let served = catch_unwind(AssertUnwindSafe(|| serve_input(&name, message_max, Input::new(input), &link, make)));
+            let served = catch_unwind(AssertUnwindSafe(|| serve_input(&name, message_max, input, &link, make)));
             let served = match served {
-                Ok(served) => served.map_err(RunError::Runtime),
+                Ok(served) => served,
                 // the panic hook wrote its text to standard error
                 Err(_) => Err(RunError::Panicked),
             };
@@ -121,10 +127,10 @@ fn serve(
     let reader = thread::Builder::new().name("module input".to_owned());
     reader
         .spawn(move || {
-            read_all(io::stdin().lock(), &chunks);
-            // the server sees the end as well
-            drop(chunks);
+            read_all(io::stdin().lock(), &mut waiting, &waiter);
+            // said before the server sees the end: a server without a link then ends because the app left
             drop(input_says.send(Said::InputClosed));
+            drop(waiting);
         })
         .map_err(RunError::Thread)?;
     wait(&says)
@@ -148,14 +154,19 @@ fn wait(says: &Receiver<Said>) -> Result<(), RunError> {
         Err(mpsc::RecvError) => return Err(RunError::Panicked),
     }
     match says.recv_timeout(END_MAX) {
+        // the app left before it opened the link, or a call still runs: the app asked for the end and gets it
+        Ok(Said::Served(Err(RunError::NoLink)) | Said::InputClosed) | Err(_) => Ok(()),
         Ok(Said::Served(served)) => served,
-        // a call still runs: the app asked for the end and gets it
-        Ok(Said::InputClosed) | Err(_) => Ok(()),
     }
 }
 
-/// Reads `from` to its end, or until the server is gone.
-fn read_all(mut from: impl Read, chunks: &tokio::sync::mpsc::Sender<Vec<u8>>) {
+/// What the input thread waits on while [WAITING_MAX] bytes wait for the server: a runtime without timers or threads.
+fn waiter() -> io::Result<Runtime> {
+    tokio::runtime::Builder::new_current_thread().build()
+}
+
+/// Reads `from` into `waiting` to its end, or until the server is gone.
+fn read_all(mut from: impl Read, waiting: &mut DuplexStream, waiter: &Runtime) {
     let mut buffer = vec![0; CHUNK_MAX];
     loop {
         let len = match from.read(&mut buffer) {
@@ -167,7 +178,7 @@ fn read_all(mut from: impl Read, chunks: &tokio::sync::mpsc::Sender<Vec<u8>>) {
         match buffer.get(..len) {
             None | Some([]) => return,
             Some(read) => {
-                if chunks.blocking_send(read.to_vec()).is_err() {
+                if waiter.block_on(waiting.write_all(read)).is_err() {
                     return;
                 }
             }
@@ -175,38 +186,46 @@ fn read_all(mut from: impl Read, chunks: &tokio::sync::mpsc::Sender<Vec<u8>>) {
     }
 }
 
-/// Standard input as the server reads it: the chunks the input thread sends, then the end.
-struct Input {
-    chunks: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    /// The chunk being read.
-    chunk: Cursor<Vec<u8>>,
+/// The runtime a module's calls run on, whose blocking threads do the long work.
+fn runtime() -> io::Result<Runtime> {
+    tokio::runtime::Builder::new_multi_thread().thread_stack_size(STACK_BYTES).enable_all().build()
 }
 
-impl Input {
-    fn new(chunks: tokio::sync::mpsc::Receiver<Vec<u8>>) -> Self {
-        Self { chunks, chunk: Cursor::default() }
+/// The contract's server, which also notes that a link came up.
+struct Noted<'a, M> {
+    make: M,
+    linked: &'a Cell<bool>,
+}
+
+impl<M: MakeBackend> MakeBackend for Noted<'_, M> {
+    type Backend = M::Backend;
+    type Pumps = M::Pumps;
+
+    fn make(&self, connection: &Connection<Self::Pumps>) -> Self::Backend {
+        self.linked.set(true);
+        self.make.make(connection)
     }
-}
 
-impl AsyncRead for Input {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        while self.chunk.position() >= self.chunk.get_ref().len() as u64 {
-            match ready!(self.chunks.poll_recv(cx)) {
-                Some(chunk) => self.chunk = Cursor::new(chunk),
-                None => return Poll::Ready(Ok(())),
-            }
-        }
-        Pin::new(&mut self.chunk).poll_read(cx, buf)
+    fn medium(&self, connection: &Connection<Self::Pumps>) -> <Self::Backend as WireWeaverAsyncApiBackend>::Medium {
+        self.make.medium(connection)
     }
 }
 
 /// Serves the one client on `input` and standard output until it leaves. Runs on the server's thread.
-fn serve_input(name: &str, message_max: usize, input: Input, link: &LinkConfig<'static>, make: impl MakeBackend) -> io::Result<()> {
+fn serve_input(
+    name: &str,
+    message_max: usize,
+    input: DuplexStream,
+    link: &LinkConfig<'static>,
+    make: impl MakeBackend,
+) -> Result<(), RunError> {
     let link = LinkConfig { peer_timeout: SILENCE_MAX, ..link.clone() };
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_time().build()?;
+    let runtime = runtime().map_err(RunError::Runtime)?;
     let handle = runtime.handle().clone();
     let _shut_down = InBackground(Some(runtime));
-    let served: Result<(), Infallible> = handle.block_on(async {
+    let linked = Cell::new(false);
+    let make = Noted { make, linked: &linked };
+    let serving = async {
         let clock = TokioClock::new();
         let (mut streams, source) = handed_in(1);
         let stream = tokio::io::join(input, tokio::io::stdout()).compat();
@@ -217,12 +236,15 @@ fn serve_input(name: &str, message_max: usize, input: Input, link: &LinkConfig<'
         // no second client comes: the server ends with the first
         drop(streams);
         let listener = listen(source, PreambleFraming::new(name, message_max), clock);
-        Server::new(clock).serve(link, listener, make, pending::<()>()).await
-    });
-    match served {
-        Ok(()) => Ok(()),
-        Err(never) => match never {},
-    }
+        let served: Result<(), Infallible> = Server::new(clock).serve(link, listener, make, pending::<()>()).await;
+        match served {
+            Ok(()) if linked.get() => Ok(()),
+            Ok(()) => Err(RunError::NoLink),
+            Err(never) => match never {},
+        }
+    };
+    // the panic hook wrote its text to standard error
+    handle.block_on(until_a_panic(serving, Err(RunError::Panicked)))
 }
 
 /// A runtime that is dropped without a wait for its blocking work, also when a panic drops it.
@@ -241,8 +263,10 @@ impl Drop for InBackground {
 enum RunError {
     /// No thread for the server or the input.
     Thread(io::Error),
-    /// The server's runtime could not start.
+    /// A runtime could not start.
     Runtime(io::Error),
+    /// The input was open, but no app opened the link in time: it sent nothing, or something else.
+    NoLink,
     /// A call panicked, or the server did.
     Panicked,
 }
@@ -252,6 +276,7 @@ impl fmt::Display for RunError {
         f.write_str(match self {
             Self::Thread(_) => "the module can't start a thread",
             Self::Runtime(_) => "the module's runtime can't start",
+            Self::NoLink => "no app opened the link: a module is started by an app, not by hand",
             Self::Panicked => "the module ended after a panic: this is a fault in the module",
         })
     }
@@ -261,7 +286,7 @@ impl Error for RunError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Thread(cause) | Self::Runtime(cause) => Some(cause),
-            Self::Panicked => None,
+            Self::NoLink | Self::Panicked => None,
         }
     }
 }
@@ -286,6 +311,10 @@ fn tell(text: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use tokio::io::AsyncReadExt;
+
     use super::*;
 
     #[test]
@@ -298,7 +327,10 @@ mod tests {
     fn a_closed_input_ends_the_wait_for_a_server_that_never_answers() {
         let (server_says, says) = mpsc::sync_channel(2);
         server_says.send(Said::InputClosed).expect("the receiver is here");
+        let start = Instant::now();
         wait(&says).expect("the app asked for the end");
+        // the test of a waiting call in kit.rs takes a sooner end for a call that was dropped at its .await
+        assert!(start.elapsed() >= Duration::from_millis(150), "{:?}", start.elapsed());
         // held until here: the wait did not end because the server was gone
         drop(server_says);
     }
@@ -312,23 +344,78 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_never_came_up_is_an_error_only_while_the_input_is_open() {
+        let (server_says, says) = mpsc::sync_channel(2);
+        server_says.send(Said::Served(Err(RunError::NoLink))).expect("the receiver is here");
+        assert!(matches!(wait(&says), Err(RunError::NoLink)));
+
+        server_says.send(Said::InputClosed).expect("the receiver is here");
+        server_says.send(Said::Served(Err(RunError::NoLink))).expect("the receiver is here");
+        wait(&says).expect("the app left");
+    }
+
+    /// What arrives at the server's end of `input`, until its end.
+    fn arrived(mut input: DuplexStream) -> Vec<u8> {
+        let mut arrived = vec![];
+        let read = waiter().expect("a runtime").block_on(input.read_to_end(&mut arrived));
+        assert_eq!(read.expect("memory can be read"), arrived.len());
+        arrived
+    }
+
+    /// Longer than one read and than the bytes that may wait, so the input thread waits for the server.
+    #[test]
     fn the_input_arrives_whole_and_ends() {
         let sent: Vec<u8> = (0..CHUNK_MAX * 2 + 7).map(|n| n.to_le_bytes()[0]).collect();
-        let (chunks, mut input) = tokio::sync::mpsc::channel(CHUNKS_MAX);
-        read_all(sent.as_slice(), &chunks);
-        drop(chunks);
-        let mut arrived = vec![];
-        while let Some(chunk) = input.blocking_recv() {
-            assert!(chunk.len() <= CHUNK_MAX);
-            arrived.extend(chunk);
-        }
+        let (mut waiting, input) = tokio::io::duplex(1000);
+        let server = thread::spawn(move || arrived(input));
+        read_all(sent.as_slice(), &mut waiting, &waiter().expect("a runtime"));
+        drop(waiting);
+        let arrived = server.join().expect("the server's end");
         assert!(arrived == sent, "{} bytes of {}", arrived.len(), sent.len());
+    }
+
+    /// An app's pings: a few bytes in each read.
+    struct Pings {
+        left: usize,
+    }
+
+    impl Read for Pings {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(left) = self.left.checked_sub(1) else {
+                return Ok(0);
+            };
+            self.left = left;
+            io::repeat(1).take(PING_BYTES as u64).read(buf)
+        }
+    }
+
+    /// More than a ping has.
+    const PING_BYTES: usize = 64;
+
+    #[test]
+    fn the_end_is_seen_behind_a_day_of_pings_that_no_server_reads() {
+        // one each 3 s
+        const PINGS: usize = 24 * 60 * 60 / 3;
+        let (mut waiting, input) = tokio::io::duplex(WAITING_MAX);
+        // returns though nothing is read, so the main thread hears of the end
+        read_all(Pings { left: PINGS }, &mut waiting, &waiter().expect("a runtime"));
+        drop(waiting);
+        assert_eq!(arrived(input).len(), PINGS * PING_BYTES);
     }
 
     #[test]
     fn the_input_is_left_when_the_server_is_gone() {
-        let (chunks, input) = tokio::sync::mpsc::channel(1);
+        let (mut waiting, input) = tokio::io::duplex(1);
         drop(input);
-        read_all(io::repeat(0), &chunks);
+        read_all(io::repeat(0), &mut waiting, &waiter().expect("a runtime"));
+    }
+
+    #[test]
+    fn a_call_can_open_a_socket_and_wait_for_a_time() {
+        runtime().expect("a runtime").block_on(async {
+            // without the runtime's input and output, or its timers, these panic
+            tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a socket");
+            tokio::time::sleep(Duration::ZERO).await;
+        });
     }
 }

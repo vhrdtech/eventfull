@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 eventfull_module_api = { workspace = true, features = ["local"] }
+futures-lite = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 # the runtime a module serves on: its standard input and output, timers, threads for its calls
 tokio = { workspace = true, features = ["io-std", "io-util", "sync", "time"] }

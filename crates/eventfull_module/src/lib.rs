@@ -4,6 +4,7 @@
 //!
 //! - [serve!](crate::serve) makes the server of a contract from its local trait.
 //! - [Described] is the module level every contract mounts: it answers with the module's shape.
+//! - [Described::long] runs the work of a long call beside the link, with [reports and cancel](LongWork).
 //! - [run] is the program's `main`: it serves on standard input and output, or does what an [option](Command) asks.
 //! - [write_shape_file] and [check_shape_file] keep the file beside the program that a host reads before it starts
 //!   anything.
@@ -12,16 +13,22 @@
 //! app shows to the person.
 //!
 //! A module is one program file: the app runs a private copy of it, and nothing beside the program is found from there.
+//!
+//! A module that computes on the GPU through wgpu sets `InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER`. Without it
+//! wgpu hides drivers that have not passed Vulkan's conformance tests, and the module finds no GPU on such a PC, for
+//! example one with an Apple GPU under Linux.
 #![forbid(unsafe_code)]
 
 mod args;
 mod described;
+mod long;
 mod run;
 mod serve;
 mod shape_file;
 
 pub use args::{ArgsError, Command};
 pub use described::Described;
+pub use long::LongWork;
 pub use run::run;
 pub use shape_file::{ShapeFileError, check_shape_file, shape_file_of, write_shape_file};
 

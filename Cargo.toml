@@ -30,7 +30,9 @@ eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_dsp = { path = "crates/eventfull_dsp" }
 eventfull_export = { path = "crates/eventfull_export" }
-eventfull_export_base = { path = "crates/eventfull_export_base" }
+eventfull_export_api = { path = "crates/eventfull_export_api" }
+eventfull_export_host = { path = "crates/eventfull_export_host" }
+eventfull_export_module = { path = "crates/eventfull_export_module" }
 eventfull_export_testkit = { path = "crates/eventfull_export_testkit" }
 eventfull_field = { path = "crates/eventfull_field" }
 eventfull_filter = { path = "crates/eventfull_filter" }
@@ -81,6 +83,7 @@ ww_version = { git = "https://github.com/vhrdtech/ww_base", default-features = f
 # Numeric types as a bundle describes them: the samples' hand-made bundle
 ww_numeric = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
 # A USB device's identity, one type across WireWeaver: id, serial, port path (STD-139)
+ww_si = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
 ww_usb_id = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
 ww_self = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
 ww_quantity = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
@@ -106,6 +109,10 @@ calamine = { version = "0.40", default-features = false }
 flac-codec = { version = "1.3", default-features = false }
 # Reads the NumPy export back in its tests, as another implementation
 npyz = { version = "0.9", default-features = false }
+# Reads the value change dump back in its tests, as another implementation
+vcd = { version = "0.7", default-features = false }
+# Writes ASAM MDF 4 in pure Rust, in eventfull_export_mf4 only
+mdf4-rs = { version = "0.6", default-features = false, features = ["std"] }
 # The PNG export: the version image and egui_kittest take
 png = { version = "0.18", default-features = false }
 # Parses the SVG export in its tests, as another implementation
@@ -199,6 +206,12 @@ rmcp = { version = "3.11", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 # tokio's pipes as the futures-io streams wire_weaver_client takes (eventfull_module_host)
 tokio-util = { version = "0.7", default-features = false }
+# tests only: the name of a GPU's driver, asked without `unsafe` here
+drm = { version = "0.15", default-features = false }
+# tests only: reads and traces another program, without `unsafe` here
+nix = { version = "0.32", default-features = false, features = ["process", "ptrace", "signal", "uio"] }
+# tests only, behind a feature of eventfull_module_trial: work on the GPU from a confined program, the version egui-wgpu takes
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal", "dx12"] }
 # Confining a module (eventfull_module_host): Landlock on Linux, the job object that ends and limits it on Windows
 landlock = { version = "0.4.8", default-features = false }
 # What an app has open marked as closed on exec (MOD-8), over libc only
@@ -250,6 +263,8 @@ opt-level = 2
 [workspace.lints.rust]
 # Unsafe code only in the crates spirit_level.toml's map marks unsafe; each sets unsafe_code = "deny" in its own [lints]
 unsafe_code = "forbid"
+# cargo-llvm-cov builds with this cfg
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 } # the stricter idioms; the opt-outs below are the ones that are noise for most code

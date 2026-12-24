@@ -5,26 +5,30 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fmt, io, thread};
 
-use eventfull_module_api::{Contract, SHAPE_MAX, ShapeOwned};
+use eventfull_module_api::{Contract, GrantedOwned, Module, SHAPE_MAX, ShapeOwned, Unfit};
 use exact_units::Bytes;
 use tokio::sync::oneshot;
+use wire_weaver::CallContext;
 use wire_weaver_client::ClientConfig;
-use ww_version::WireVersion;
 
-use crate::end::{Launched, launch};
+use crate::confine::closes_files;
+use crate::end::{Launched, Limits, launch};
 use crate::folder::PrivateFolder;
+use crate::layers::shown as one_line;
 use crate::link::shown;
 use crate::shape_file::{PROGRAM_MAX, open_plain, shape_file_of};
 use crate::{
-    AllowedModule, ConfineError, Confinement, EndReason, Ended, ModuleFile, ModuleFileError, OpenPart, Relay, Running, client_config,
-    read_module, stays_open,
+    AllowedModule, Confinement, EndReason, Ended, Grants, ModuleFileError, OpenPart, Relay, Running, client_config, path_text, read_module,
+    stays_open,
 };
 
 /// The name of the wait for the shape, as [EndReason::OutOfTime] gives it.
 const SHAPE_CALL: &str = "shape";
+/// The name of the wait until the module took what it was granted.
+const GRANTED_CALL: &str = "granted";
 /// How much later than [Starter::start_max] the client itself gives up its link, so that the limit here comes first and
 /// the error says so.
 const LINK_LATER: Duration = Duration::from_secs(10);
@@ -48,10 +52,30 @@ pub struct Starter {
     /// The folder in which every started module gets a folder of its own, removed after its end. It must be there, and no
     /// other person of this PC may write in it.
     pub work: PathBuf,
-    /// The most memory a module gets, whatever its shape asks for.
+    /// The memory a module gets without asking the person.
+    pub memory_default: Bytes<u64>,
+    /// The most memory a module gets, whatever the person granted.
     pub memory_max: Bytes<u64>,
-    /// How long a module has from its start to its shape.
+    /// How long a module has from the start of its process until it said its shape and took what it was granted.
+    /// [START_MAX](Self::START_MAX) suits a PC under full load.
+    ///
+    /// The copy of the program before that has a limit of size, 1 GiB, and none of time: it takes as long as the disk
+    /// needs. Drop the future of [start] to give up earlier: the copy then ends on its own thread, and nothing is started.
     pub start_max: Duration,
+}
+
+impl Starter {
+    /// The [start_max](Self::start_max) to take where nothing asks for another. The system may check a new program for
+    /// many seconds before it runs, and a PC under full load is slow by itself.
+    pub const START_MAX: Duration = Duration::from_secs(30);
+
+    /// The memory a module with `grants` gets.
+    fn memory(&self, grants: &Grants) -> Bytes<u64> {
+        grants
+            .memory
+            .map_or(self.memory_default, |granted| granted.max(self.memory_default))
+            .min(self.memory_max)
+    }
 }
 
 /// A started module that answered with the shape it was allowed with.
@@ -65,23 +89,41 @@ pub struct Started<C> {
     pub open: Vec<OpenPart>,
 }
 
+/// The client of a contract, as the app has it generated. The host makes the calls every module answers through it.
+pub trait ModuleClient {
+    /// The module level of the contract, as its local trait gives it.
+    type Level<'a>: Module
+    where
+        Self: 'a;
+
+    /// The module level.
+    fn level(&self) -> Self::Level<'_>;
+}
+
 /// What a contract's client fails with.
 pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Starts `module` for `contract` and connects its client.
+///
+/// Where this system can't close the person's files, only [Grants::unprotected] starts it. Without that it is refused before
+/// anything is copied.
 ///
 /// The program and its shape file are first copied into a new folder that only the host writes in. The copy is hashed,
 /// compared with what was allowed, and started: a file swapped later is never run. So a module is one program file.
 /// Nothing beside it is copied or loaded, and no library can be planted there.
 ///
 /// The program gets no environment (on Windows `SystemRoot` alone), an empty working folder, a process group (a job on
-/// Windows) of its own and the [Confinement] of its shape. `connect` makes the contract's client over the config it gets
-/// and asks for the shape, within [Starter::start_max]. A module that answers with another shape than its file has is
-/// ended.
+/// Windows) of its own and the [Confinement] of its grants. `connect` makes the contract's client over the config it gets.
+/// Then the module is asked for its shape and told what the person granted, all within [Starter::start_max]. A module that
+/// answers with another shape than its file has is ended.
 ///
 /// A thread of its own copies and starts the module and lives until its end: Linux ends a module with the thread that
 /// started it. When the app itself ends without a word, the folders of its modules stay in [Starter::work] until the
 /// next [clear_work](crate::clear_work).
+///
+/// While it runs, its files are counted about ten times a second. A module whose files take more than
+/// [Grants::temporary_files], or can't be counted, is ended, whether a call waits or not. Where the system keeps it from
+/// writing anything at all, nothing is counted.
 ///
 /// The client's calls go through [Running::call], which has their limit: the client itself waits for a day.
 ///
@@ -105,7 +147,8 @@ pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 pub async fn start<C, F, Fut>(module: &AllowedModule, contract: &Contract, starter: &Starter, connect: F) -> Result<Started<C>, StartError>
 where
     F: FnOnce(ClientConfig) -> Fut,
-    Fut: Future<Output = Result<(C, ShapeOwned), ClientError>>,
+    Fut: Future<Output = Result<C, ClientError>>,
+    C: ModuleClient,
 {
     // the client's setup makes a future of 20 KB, kept out of the caller's
     Box::pin(started(module, contract, starter, connect)).await
@@ -115,34 +158,87 @@ where
 async fn started<C, F, Fut>(module: &AllowedModule, contract: &Contract, starter: &Starter, connect: F) -> Result<Started<C>, StartError>
 where
     F: FnOnce(ClientConfig) -> Fut,
-    Fut: Future<Output = Result<(C, ShapeOwned), ClientError>>,
+    Fut: Future<Output = Result<C, ClientError>>,
+    C: ModuleClient,
 {
     let file = module.file();
-    let (launched, open) = launched(file.clone(), *contract, starter.clone()).await?;
-    let (mut running, output, input) = match Running::of(launched, contract.exit_max).await {
+    let (launched, open) = launched(module.clone(), *contract, starter.clone()).await?;
+    let begun = launched.started;
+    let (running, output, input) = match Running::of(launched, contract.exit_max).await {
         Ok(connected) => connected,
         Err(cause) => return Err(StartError::Io { what: "the link", cause }),
     };
     let config = ClientConfig::new().default_timeout(CLIENT_CALL_MAX);
     let link_max = starter.start_max.saturating_add(LINK_LATER);
     let config = client_config(config, contract, &shown(&file.program), output, input, link_max);
-    match running.call(SHAPE_CALL, starter.start_max, connect(config)).await {
-        Ok(Ok((client, shape))) if shape == file.shape => Ok(Started { client, running, open }),
-        Ok(Ok((client, _))) => {
-            drop(client);
-            Err(StartError::Ended(Box::new(running.finish(EndReason::OtherShape).await)))
+    let first = Greeting { running: &running, begun, start_max: starter.start_max };
+    let (client, said) = match first.wait(SHAPE_CALL, connected(connect(config))).await {
+        Ok(Ok(connected)) => connected,
+        Ok(Err(cause)) => {
+            return Err(StartError::Connect {
+                cause: LinkError::of(cause.as_ref()),
+                ended: Box::new(running.end().await),
+            });
         }
-        Ok(Err(cause)) => Err(StartError::Connect { cause, ended: Box::new(running.end().await) }),
+        Err(ended) => return Err(StartError::Ended(ended)),
+    };
+    if said != file.shape {
+        drop(client);
+        return Err(StartError::Ended(Box::new(running.finish(EndReason::OtherShape).await)));
+    }
+    let permissions = module.grants().given(&file.shape);
+    let told = async {
+        client.level().granted(&CallContext::local(), GrantedOwned { permissions }).await?;
+        Ok::<_, ClientError>(())
+    };
+    match first.wait(GRANTED_CALL, told).await {
+        Ok(Ok(())) => Ok(Started { client, running, open }),
+        Ok(Err(cause)) => {
+            drop(client);
+            Err(StartError::Connect {
+                cause: LinkError::of(cause.as_ref()),
+                ended: Box::new(running.end().await),
+            })
+        }
         Err(ended) => Err(StartError::Ended(ended)),
     }
 }
 
-/// The started process of `file` and what stays open to it, made on a thread of its own that lives until its end.
-async fn launched(file: ModuleFile, contract: Contract, starter: Starter) -> Result<(Launched, Vec<OpenPart>), StartError> {
+/// The first calls of a module, which share one limit.
+struct Greeting<'a> {
+    running: &'a Running,
+    /// When its process was started.
+    begun: Instant,
+    start_max: Duration,
+}
+
+impl Greeting<'_> {
+    /// Waits for `call`, named `name`, in what is left of the limit. When the client lets go of the link, its error is the
+    /// reason to tell, so this is not [Running::call].
+    async fn wait<T>(
+        &self,
+        name: &'static str,
+        call: impl Future<Output = Result<T, ClientError>>,
+    ) -> Result<Result<T, ClientError>, Box<Ended>> {
+        let left = self.start_max.saturating_sub(self.begun.elapsed());
+        let late = EndReason::OutOfTime { call: name, limit: self.start_max };
+        self.running.race(async { tokio::time::timeout(left, call).await.ok() }, late).await
+    }
+}
+
+/// The client once it is connected, and the shape its module says.
+async fn connected<C: ModuleClient>(connecting: impl Future<Output = Result<C, ClientError>>) -> Result<(C, ShapeOwned), ClientError> {
+    let client = connecting.await?;
+    let shape = client.level().shape(&CallContext::local()).await?;
+    Ok((client, shape))
+}
+
+/// The started process of `module` and what stays open to it, made on a thread of its own that lives until its end.
+async fn launched(module: AllowedModule, contract: Contract, starter: Starter) -> Result<(Launched, Vec<OpenPart>), StartError> {
     let (reply, answer) = oneshot::channel();
     let watching = thread::Builder::new()
         .name("module".into())
-        .spawn(move || supervise(&file, &contract, &starter, reply));
+        .spawn(move || supervise(&module, &contract, &starter, reply));
     if let Err(cause) = watching {
         return Err(StartError::Io { what: "the thread", cause });
     }
@@ -158,17 +254,23 @@ type Reply = oneshot::Sender<Result<(Launched, Vec<OpenPart>), StartError>>;
 /// Prepares and starts the module, answers `reply`, and stays until the end of the module.
 ///
 /// An answer nobody takes any more is dropped, and with it a started module is killed.
-fn supervise(file: &ModuleFile, contract: &Contract, starter: &Starter, reply: Reply) {
-    let prepared = match prepare(file, contract, starter) {
+fn supervise(module: &AllowedModule, contract: &Contract, starter: &Starter, reply: Reply) {
+    let prepared = match prepare(module, contract, starter) {
         Ok(prepared) => prepared,
         Err(error) => return drop(reply.send(Err(error))),
     };
     if reply.is_closed() {
         return;
     }
-    let Prepared { command, confinement, folders } = prepared;
+    let Prepared { command, confinement, work, folders } = prepared;
     let open = stays_open(&confinement);
-    match launch(command, shown(&file.program), confinement.memory, folders) {
+    let limits = Limits {
+        memory: confinement.memory,
+        files: module.grants().temporary_files.unwrap_or(Bytes::new(0)),
+        work,
+        files_closed: closes_files(),
+    };
+    match launch(command, shown(&module.file().program), limits, folders) {
         Ok((launched, watched)) => {
             drop(reply.send(Ok((launched, open))));
             watched.run();
@@ -181,11 +283,18 @@ fn supervise(file: &ModuleFile, contract: &Contract, starter: &Starter, reply: R
 struct Prepared {
     command: Command,
     confinement: Confinement,
+    /// Its working folder, inside `folders`.
+    work: PathBuf,
     folders: PrivateFolder,
 }
 
-/// Copies the files of the allowed `file`, checks the copy and makes the command that starts it.
-fn prepare(file: &ModuleFile, contract: &Contract, starter: &Starter) -> Result<Prepared, StartError> {
+/// Copies the files of the allowed `module`, checks the copy and makes the command that starts it.
+fn prepare(module: &AllowedModule, contract: &Contract, starter: &Starter) -> Result<Prepared, StartError> {
+    let (file, grants) = (module.file(), module.grants());
+    if !grants.unprotected && !closes_files() {
+        let open = stays_open(&Confinement::of(file, grants, starter.work.clone(), starter.memory(grants)));
+        return Err(StartError::Unprotected { open });
+    }
     let folders = PrivateFolder::make(&starter.work).map_err(|cause| StartError::Io { what: "the private folder", cause })?;
     // apart from each other: the module writes in its working folder, and never beside its program
     let (own, work) = (folders.path().join("program"), folders.path().join("work"));
@@ -198,8 +307,8 @@ fn prepare(file: &ModuleFile, contract: &Contract, starter: &Starter) -> Result<
         Ok(_) => return Err(StartError::Changed { program: file.program.clone(), cause: None }),
         Err(cause) => return Err(StartError::Changed { program: file.program.clone(), cause: Some(Box::new(cause)) }),
     };
-    check(&copy.shape, contract)?;
-    let confinement = Confinement::of(&copy, work.clone(), starter.memory_max);
+    contract.check(&copy.shape).map_err(StartError::Unfit)?;
+    let confinement = Confinement::of(&copy, grants, work.clone(), starter.memory(grants));
     let mut command = command(starter, &confinement, &program).map_err(|cause| StartError::Io { what: "the command", cause })?;
     command
         .env_clear()
@@ -208,7 +317,7 @@ fn prepare(file: &ModuleFile, contract: &Contract, starter: &Starter) -> Result<
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    Ok(Prepared { command, confinement, folders })
+    Ok(Prepared { command, confinement, work, folders })
 }
 
 /// The command that starts `program` through the relay, which confines it.
@@ -246,36 +355,46 @@ fn copy_plain(from: &Path, to: &Path, max: u64) -> io::Result<()> {
     // one byte more tells a file that is too long
     let copied = io::copy(&mut source.take(max.saturating_add(1)), &mut target)?;
     if copied > max {
-        return Err(io::Error::new(io::ErrorKind::FileTooLarge, format!("{} has more than {max} bytes", from.display())));
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("{} has more than {max} bytes", path_text(from)),
+        ));
     }
     #[cfg(unix)]
     target.set_permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(if runs { 0o500 } else { 0o400 }))?;
     Ok(())
 }
 
-/// Whether a module of `shape` can be started for `contract`.
-fn check(shape: &ShapeOwned, contract: &Contract) -> Result<(), StartError> {
-    let wires = || {
-        shape
-            .serves
-            .iter()
-            .filter(|served| served.contract.crate_id == contract.id)
-            .map(|served| served.wire)
-    };
-    let Some(first) = wires().next() else {
-        return Err(StartError::NotServed { contract: contract.id });
-    };
-    if !wires().any(|wire| wire.same_line(&contract.wire)) {
-        return Err(StartError::WireLine { module: first, app: contract.wire });
-    }
-    if !contract.devices && !shape.needs.devices.is_empty() {
-        return Err(StartError::Devices { contract: contract.id });
-    }
-    if shape.needs.gpu {
-        return Err(StartError::Gpu);
-    }
-    Ok(())
+/// What a client failed with, as text to show: one line, cut, without the characters that mislead.
+///
+/// The error itself is not kept, for it may hold words of the module as they came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkError {
+    text: String,
 }
+
+/// The most characters of a [LinkError].
+const LINK_ERROR_MAX: usize = 500;
+
+impl LinkError {
+    /// The texts of `error` and of what caused it.
+    fn of(error: &(dyn std::error::Error + 'static)) -> Self {
+        let causes = std::iter::successors(Some(error), |error| error.source()).take(LINK_CAUSES_MAX);
+        let text = causes.map(ToString::to_string).collect::<Vec<_>>().join(": ");
+        Self { text: one_line(&text, LINK_ERROR_MAX) }
+    }
+}
+
+/// The most causes a [LinkError] tells.
+const LINK_CAUSES_MAX: usize = 8;
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for LinkError {}
 
 /// Why a module was not started, or was ended before it could be used.
 #[derive(Debug)]
@@ -288,25 +407,13 @@ pub enum StartError {
         /// Why its files are no module any more. `None`: they are another one.
         cause: Option<Box<ModuleFileError>>,
     },
-    /// The module does not serve the contract.
-    NotServed {
-        /// The contract's id.
-        contract: &'static str,
+    /// No host starts such a module for the contract.
+    Unfit(Unfit),
+    /// This system can't keep it out of the person's files, and its grants have no [Grants::unprotected].
+    Unprotected {
+        /// All that stays open to it.
+        open: Vec<OpenPart>,
     },
-    /// The module serves the contract in another wire line. The older side needs an update.
-    WireLine {
-        /// The module's.
-        module: WireVersion,
-        /// The app's.
-        app: WireVersion,
-    },
-    /// The module asks for devices, and the contract gives none.
-    Devices {
-        /// The contract's id.
-        contract: &'static str,
-    },
-    /// The module asks for the GPU, which no confinement gives yet.
-    Gpu,
     /// A folder, the copy of the files, the process or its link could not be made.
     Io {
         /// What: "the private copy", "the process".
@@ -314,36 +421,27 @@ pub enum StartError {
         /// What the system said.
         cause: io::Error,
     },
-    /// The module could not be confined.
-    Confine(ConfineError),
-    /// The client got no link or no shape. `ended` has what the module wrote.
+    /// The client got no link or no shape, or the module refused what it was granted. `ended` has what the module wrote. So
+    /// does a relay that could not confine the module: it writes why and ends, which is told here or as [Self::Ended].
     Connect {
         /// What the client said.
-        cause: ClientError,
+        cause: LinkError,
         /// How the module ended.
         ended: Box<Ended>,
     },
-    /// The module was ended before its shape came, or answered with another one.
+    /// The module was ended before its shape came or before it took what it was granted, or answered with another shape.
     Ended(Box<Ended>),
 }
 
 impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Changed { program, .. } => write!(f, "{} changed since it was allowed", program.display()),
-            Self::NotServed { contract } => write!(f, "the module does not serve {contract}"),
-            Self::WireLine { module, app } => {
-                let older = if (module.line, module.revision) < (app.line, app.revision) {
-                    "module"
-                } else {
-                    "app"
-                };
-                write!(f, "the module speaks {module} and the app {app}: update the {older}")
+            Self::Changed { program, .. } => write!(f, "{} changed since it was allowed", path_text(program)),
+            Self::Unfit(unfit) => unfit.fmt(f),
+            Self::Unprotected { .. } => {
+                f.write_str("this system can't keep the module out of your files, and you did not allow it to run so")
             }
-            Self::Devices { contract } => write!(f, "the module asks for devices, which {contract} does not give"),
-            Self::Gpu => f.write_str("the module asks for the GPU, which is not supported yet"),
             Self::Io { what, .. } => write!(f, "{what} of the module can't be made"),
-            Self::Confine(_) => f.write_str("the module can't be confined"),
             Self::Connect { ended, .. } => write!(f, "no link to the module: {ended}"),
             Self::Ended(ended) => ended.fmt(f),
         }
@@ -354,10 +452,10 @@ impl std::error::Error for StartError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { cause, .. } => Some(cause),
-            Self::Confine(cause) => Some(cause),
-            Self::Connect { cause, .. } => Some(cause.as_ref()),
+            Self::Connect { cause, .. } => Some(cause),
             Self::Changed { cause, .. } => cause.as_deref().map(|cause| cause as _),
-            Self::NotServed { .. } | Self::WireLine { .. } | Self::Devices { .. } | Self::Gpu | Self::Ended(_) => None,
+            // their own text is the message already
+            Self::Unfit(_) | Self::Unprotected { .. } | Self::Ended(_) => None,
         }
     }
 }

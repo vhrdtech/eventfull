@@ -32,11 +32,19 @@ pub enum Mode {
     Flood,
     /// Writes `started.txt` in its working folder, then serves.
     Started,
+    /// Serves, and answers what it was granted with an error.
+    GrantedRefused,
+    /// Serves, and never answers what it was granted.
+    GrantedSilent,
+    /// Serves, and answers with an error whether its long work is over.
+    SettledRefused,
+    /// Serves, and never answers whether its long work is over.
+    SettledSilent,
 }
 
 impl Mode {
     /// Every mode.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::Exit,
         Self::Silent,
         Self::Garbage,
@@ -44,6 +52,10 @@ impl Mode {
         Self::OtherShape,
         Self::Flood,
         Self::Started,
+        Self::GrantedRefused,
+        Self::GrantedSilent,
+        Self::SettledRefused,
+        Self::SettledSilent,
     ];
 
     /// Its name in the file.
@@ -56,6 +68,10 @@ impl Mode {
             Self::OtherShape => "other-shape",
             Self::Flood => "flood",
             Self::Started => "started",
+            Self::GrantedRefused => "granted-refused",
+            Self::GrantedSilent => "granted-silent",
+            Self::SettledRefused => "settled-refused",
+            Self::SettledSilent => "settled-silent",
         }
     }
 

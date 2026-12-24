@@ -1,0 +1,110 @@
+//! The checks every request passes before its format sees it.
+
+use eventfull_export_api::{
+    COLUMNS_MAX, Clock, FACTS_MAX, FactOwned, FormatInfoOwned, Kind, Place, Ratio, RequestOwned, ScalarOwned, ShapeKind, ShapeOwned,
+    Stored, TRACKS_MAX, TrackOwned,
+};
+
+use crate::{Result, unfit};
+
+/// Whether the format can take `request`: what the contract says, and the tracks `info` takes.
+pub(crate) fn check(info: &FormatInfoOwned, request: &RequestOwned) -> Result<()> {
+    let tracks = request.tracks.len();
+    if tracks == 0 || tracks > TRACKS_MAX {
+        return Err(unfit(Place::Export, format!("An export has 1 to {TRACKS_MAX} tracks, not {tracks}.")));
+    }
+    facts(&request.facts, Place::Export)?;
+    for (n, track) in (0_u16..).zip(&request.tracks) {
+        check_track(track, n)?;
+        taken(info, request, track, n)?;
+    }
+    Ok(())
+}
+
+/// Whether the format takes the kind of `track`, and as many of them.
+fn taken(info: &FormatInfoOwned, request: &RequestOwned, track: &TrackOwned, n: u16) -> Result<()> {
+    let Some(kind) = track.shape.kind() else {
+        return Err(unfit(Place::Track(n), "The module is too old for this kind of track."));
+    };
+    let Some(takes) = info.takes.iter().find(|takes| takes.shape == kind) else {
+        return Err(unfit(Place::Track(n), format!("{} does not take {}.", info.label, name(kind))));
+    };
+    let given = request.tracks.iter().filter(|track| track.shape.kind() == Some(kind)).count();
+    if given > usize::from(takes.tracks_max) {
+        let tracks = if takes.tracks_max == 1 { "track" } else { "tracks" };
+        let reason = format!("{} takes at most {} {tracks} of {}, not {given}.", info.label, takes.tracks_max, name(kind));
+        return Err(unfit(Place::Export, reason));
+    }
+    Ok(())
+}
+
+/// What the tracks of `kind` hold, for a sentence.
+const fn name(kind: ShapeKind) -> &'static str {
+    match kind {
+        ShapeKind::Table => "table rows",
+        ShapeKind::Samples => "samples",
+        ShapeKind::CanFrames => "CAN frames",
+        ShapeKind::Levels => "digital signals",
+        ShapeKind::Unknown(_) => "this kind of data",
+    }
+}
+
+fn check_track(track: &TrackOwned, n: u16) -> Result<()> {
+    let place = Place::Track(n);
+    facts(&track.facts, place)?;
+    let Clock { ticks_per_second, .. } = track.clock;
+    above_zero(ticks_per_second, place, "clock")?;
+    let parts = track.shape.parts();
+    if parts == 0 || parts > COLUMNS_MAX {
+        return Err(unfit(place, format!("A track has 1 to {COLUMNS_MAX} columns, channels or signals, not {parts}.")));
+    }
+    match &track.shape {
+        ShapeOwned::Table { columns, .. } => {
+            for (part, column) in (0_u16..).zip(columns) {
+                kind(column.kind, Place::Part { track: n, part })?;
+            }
+        }
+        ShapeOwned::Samples { channels, stored, rate, frames, missing, .. } => {
+            above_zero(*rate, place, "sample rate")?;
+            if matches!(stored, Stored::Unknown(_)) {
+                return Err(unfit(place, "The module is too old for this type of samples."));
+            }
+            if missing.zip(*frames).is_some_and(|(missing, frames)| missing > frames) {
+                return Err(unfit(place, "More frames are missing than there are."));
+            }
+            for (part, channel) in (0_u16..).zip(channels) {
+                if channel.scale.is_some_and(|scale| scale.factor_den == 0 || scale.offset_den == 0) {
+                    return Err(unfit(Place::Part { track: n, part }, "The scale has a denominator of 0."));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn facts(facts: &[FactOwned], place: Place) -> Result<()> {
+    if facts.len() > FACTS_MAX {
+        return Err(unfit(place, format!("At most {FACTS_MAX} facts, not {}.", facts.len())));
+    }
+    if facts.iter().any(|fact| matches!(fact.value, ScalarOwned::Ratio { den: 0, .. })) {
+        return Err(unfit(place, "A fact has a denominator of 0."));
+    }
+    Ok(())
+}
+
+fn above_zero(ratio: Ratio, place: Place, what: &str) -> Result<()> {
+    if ratio.num == 0 || ratio.den == 0 {
+        return Err(unfit(place, format!("The {what} is not above 0.")));
+    }
+    Ok(())
+}
+
+fn kind(kind: Kind, place: Place) -> Result<()> {
+    match kind {
+        Kind::Int { min, max } if min > max => Err(unfit(place, "The smallest value is above the largest.")),
+        Kind::Ratio { den: 0 } => Err(unfit(place, "The column has a denominator of 0.")),
+        Kind::Unknown(_) => Err(unfit(place, "The module is too old for this kind of column.")),
+        _ => Ok(()),
+    }
+}
