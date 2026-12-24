@@ -1,0 +1,22 @@
+[package]
+name = "eventfull_export_program"
+description = "The main of an export module of eventfull that is a program of its own: serves its formats to an app, and writes its shape file"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_api = { workspace = true, features = ["local"] }
+eventfull_export_module = { workspace = true }
+# serves on standard input and output
+eventfull_module = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["local"] }
+wire_weaver = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

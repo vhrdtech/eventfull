@@ -2,4 +2,5 @@
 
 // TODO(CORE-233): the format, then the program that serves it
 use eventfull_export_module as _;
+use eventfull_export_program as _;
 use mdf4_rs as _;

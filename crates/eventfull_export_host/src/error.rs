@@ -44,7 +44,7 @@ impl fmt::Display for ExportError {
         match self {
             Self::Stopped => write!(f, "the export was stopped"),
             Self::Module(e) => write!(f, "{e}"),
-            Self::Call(e) => write!(f, "the export module did not answer: {e}"),
+            Self::Call(e) => write!(f, "the export module failed: {e}"),
             Self::Answer(how) => write!(f, "the export module is faulty: {how}"),
             Self::Source(e) => write!(f, "the data was not read: {e}"),
             Self::Write(e) => write!(f, "the export was not written: {e}"),

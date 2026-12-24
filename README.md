@@ -40,6 +40,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_follow`](crates/eventfull_follow) | store | A series track's sealed samples followed for a producer: the input's facts, its samples at full scale, the run record |
 | [`eventfull_histogram`](crates/eventfull_histogram) | store | The field histogram producer: the items of an events track counted per bin of a numeric field and per time window, written as a grid track of a run of its own |
 | [`eventfull_locations`](crates/eventfull_locations) | store | Storage locations of an app's projects over several drives: markers, online state, free space, discovery, a finder by project id, crash-safe moves |
+| [`eventfull_export_program`](crates/eventfull_export_program) | store | The main of an export module of eventfull that is a program of its own: serves its formats to an app, and writes its shape file |
 | [`eventfull_module`](crates/eventfull_module) | store | The author's kit for modules of eventfull: a program that serves a contract on its input and output, and writes its shape file |
 | [`eventfull_rate`](crates/eventfull_rate) | store | The rate producer: items of an events track counted per time window, written as a series track of a run of its own |
 | [`eventfull_selfperf`](crates/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
@@ -50,6 +51,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_packets`](crates/eventfull_packets) | tape | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
 | [`eventfull_export`](crates/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
 | [`eventfull_export_can`](crates/eventfull_export_can) | view | CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng |
+| [`eventfull_export_client`](crates/eventfull_export_client) | view | Export modules of eventfull that are programs of their own, called by an app as those built in: started, each call with a limit, ended |
 | [`eventfull_export_host`](crates/eventfull_export_host) | view | The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview |
 | [`eventfull_export_json`](crates/eventfull_export_json) | view | JSON for the exports of eventfull: a table as one object with its facts and columns, written in pieces |
 | [`eventfull_export_mf4`](crates/eventfull_export_mf4) | view | ASAM MDF 4 for the exports of eventfull: tables, samples and CAN frames in one measurement file, typed, with units and times |
@@ -71,6 +73,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_datagen`](crates/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
 | [`eventfull_export_testkit`](crates/eventfull_export_testkit) | fixtures | What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files |
 | [`eventfull_headless`](crates/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |
+| [`eventfull_export_trial`](crates/eventfull_export_trial) | fixtures | Tests only: export modules as programs of their own, an honest one and one that never answers, started as an app does |
 | [`eventfull_module_trial`](crates/eventfull_module_trial) | fixtures | Tests only: the trial module, one that misbehaves on request, and the client that calls them |
 | [`eventfull_module_trial_api`](crates/eventfull_module_trial_api) | fixtures | Tests only: a small contract for the kit and the host of modules |
 | [`eventfull_sample_decoders`](crates/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source |

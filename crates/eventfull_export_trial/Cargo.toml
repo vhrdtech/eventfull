@@ -1,0 +1,30 @@
+[package]
+name = "eventfull_export_trial"
+description = "Tests only: export modules as programs of their own, an honest one and one that never answers, started as an app does"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_module = { workspace = true }
+eventfull_export_program = { workspace = true }
+eventfull_export_text = { workspace = true }
+eventfull_module_host = { workspace = true }
+
+[dev-dependencies]
+eventfull_export_client = { workspace = true }
+eventfull_export_host = { workspace = true }
+eventfull_export_testkit = { workspace = true }
+exact_units = { workspace = true, features = ["std", "information"] }
+futures-lite = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+wire_weaver = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

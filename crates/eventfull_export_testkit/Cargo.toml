@@ -11,11 +11,16 @@ include.workspace = true
 publish = false
 
 [dependencies]
+eventfull_export_client = { workspace = true }
 eventfull_export_host = { workspace = true }
 eventfull_export_module = { workspace = true }
 eventfull_module_host = { workspace = true }
 futures-lite = { workspace = true }
+tempfile = { workspace = true }
+# a module's program, called over its standard input and output
+tokio = { workspace = true, features = ["process", "rt-multi-thread", "time"] }
 wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_client = { workspace = true, features = ["byte_stream"] }
 
 [dev-dependencies]
 shrink_wrap = { workspace = true, features = ["std"] }

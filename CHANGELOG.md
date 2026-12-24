@@ -29,8 +29,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).
+- `eventfull_export_program`: the formats of an export module as a program of its own, with one line in `main` (CORE-230).
+- `eventfull_export_client`: an app starts an export program and uses it like a module built in, each call with a limit (CORE-230).
+- `eventfull_export_testkit`: `check_program` checks an export program over its input and output (CORE-230).
 - `eventfull_export_host`: exports go through a module of the contract, whose answers are checked; a preview of the first rows (CORE-222).
 - The shared settings groups of exports carry their model, so an app can build their form (CORE-230).
+- A boxed `Source` is a `Source` (CORE-222).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
 - An export ends when its module writes far more bytes than its rows can need (CORE-222).
 

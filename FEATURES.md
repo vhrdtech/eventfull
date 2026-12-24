@@ -233,15 +233,18 @@ checked against the code on 3 Dec 2026.
 - 📋 **CORE-229 export-npy**
   - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts.
   - Where: `crates/eventfull_export_npy`.
-- 🚧 **CORE-230 export-modules**
+- ✅ **CORE-230 export-modules**
   - One contract for every export format, in the app or in a program of its own: `check` names files and losses, `begin`,
     `write` a block, `finish`, `take`, `cancel`. A module answers with bytes; the app alone touches files.
     A track is a table, samples, CAN frames or levels, with exact numbers. `Formats::read` takes untrusted bytes.
     An author writes `Format` and `Writer`; the kit checks each request and block before they see it.
-  - Where: `eventfull_export_api/src/`, its limits in `limits.rs`; the kit in `eventfull_export_module/src/`.
+  - `eventfull_export_program::run` makes a program of a module. `ExportProgram` starts one the person allowed and is an
+    `ExportModule` like one built in; a call past the limit ends it, and the error holds how it ended.
+  - Where: `eventfull_export_api/src/`, its limits in `limits.rs`; the kit in `eventfull_export_module/src/`;
+    `eventfull_export_program/`, `eventfull_export_client/`.
   - Tested: `eventfull_export_api/tests/it/`, `eventfull_export_testkit/tests/it/`; `check_module` of the testkit, which
-    every format passes: all kinds and bounds, wrong blocks, a stop at each step.
-  - Open: the kit as a program, and the host that starts it.
+    every format passes: all kinds and bounds, wrong blocks, a stop at each step. `check_program` does the same over a
+    program's input and output. `eventfull_export_trial/tests/it/`: started, confined, stuck, in a panic.
 - 📋 **CORE-231 export-can**
   - Frames of one or more CAN buses as a candump log, as Vector's ASC and as pcapng for Wireshark, merged by time.
   - Where: `crates/eventfull_export_can`.
