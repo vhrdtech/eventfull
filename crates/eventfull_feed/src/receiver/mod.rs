@@ -82,7 +82,10 @@ struct Track {
     /// Whether its definition came in this attach
     defined: bool,
     part: Option<Assembly>,
+    /// Whether its end came in this attach
     ended: bool,
+    /// Whether its end was given, kept over a resume: it is news once, and nothing of the track is news after it
+    end_given: bool,
 }
 
 impl Track {
@@ -100,6 +103,7 @@ impl Track {
             defined: false,
             part: None,
             ended: false,
+            end_given: false,
         }
     }
 
@@ -203,7 +207,7 @@ impl Receiver {
             FrameOwned::Gap(gap) => self.gap(gap).map(Some),
             FrameOwned::Mark(mark) => self.mark(mark),
             FrameOwned::Late(late) => self.late(late),
-            FrameOwned::End(end) => self.end(end).map(Some),
+            FrameOwned::End(end) => self.end(end),
             FrameOwned::Finish => self.finish().map(|()| None),
             FrameOwned::Unknown(_) => Err(Fault::new(Wrong::Frame(Bad::Unknown(Part::Frame)))),
         }
@@ -326,6 +330,9 @@ impl Receiver {
         let BlockPartOwned { track, first_item, at, len, bytes } = part;
         let t = going_on(&mut self.tracks, track, Some(first_item))?;
         let fault = |why| Fault::at(track, first_item, why);
+        if t.end_given {
+            return Err(fault(Wrong::Ended));
+        }
         let Some(bytes) = self.unfinished.add((Part::Block, &mut t.part), (at, len), bytes, &self.limits).map_err(fault)? else {
             return Ok(None);
         };
@@ -343,6 +350,9 @@ impl Receiver {
     fn gap(&mut self, gap: Gap) -> Result<News, Fault> {
         let t = going_on(&mut self.tracks, gap.track, Some(gap.first_item))?;
         let fault = |why| Fault::at(gap.track, gap.first_item, why);
+        if t.end_given {
+            return Err(fault(Wrong::Ended));
+        }
         if t.part.is_some() {
             return Err(fault(Wrong::Mismatch("the block that had begun")));
         }
@@ -351,7 +361,7 @@ impl Receiver {
         Ok(News::Gap(gap))
     }
 
-    /// None for a mark that says no more than one before a resume did.
+    /// None for a mark that says no more than one before a resume did, and after an end that was given.
     fn mark(&mut self, mark: Mark) -> Result<Option<News>, Fault> {
         let t = going_on(&mut self.tracks, mark.track, None)?;
         let until = mark.until.0;
@@ -359,14 +369,14 @@ impl Receiver {
             return Err(Fault::at(mark.track, t.next_item, Wrong::Order));
         }
         t.said = Some(until);
-        if t.mark.is_some_and(|m| until <= m) {
+        if t.end_given || t.mark.is_some_and(|m| until <= m) {
             return Ok(None);
         }
         t.mark = Some(until);
         Ok(Some(News::Mark(mark)))
     }
 
-    /// None for a count that is no more than one before.
+    /// None for a count that is no more than one before, and after an end that was given.
     fn late(&mut self, late: Late) -> Result<Option<News>, Fault> {
         let t = going_on(&mut self.tracks, late.track, None)?;
         if late.items < t.late_said {
@@ -374,20 +384,22 @@ impl Receiver {
             return Err(Fault::at(late.track, t.next_item, why));
         }
         t.late_said = late.items;
-        if late.items <= t.late {
+        if t.end_given || late.items <= t.late {
             return Ok(None);
         }
         t.late = late.items;
         Ok(Some(News::Late(late)))
     }
 
-    fn end(&mut self, end: EndOwned) -> Result<News, Fault> {
+    /// None for an end that was given before a resume: how the track ended stays as it was said first.
+    fn end(&mut self, end: EndOwned) -> Result<Option<News>, Fault> {
         let t = going_on(&mut self.tracks, end.track, Some(end.items))?;
         if t.part.is_some() {
             return Err(Fault::at(end.track, end.items, Wrong::Mismatch("the block that had begun")));
         }
         t.ended = true;
-        Ok(News::End(end))
+        let again = std::mem::replace(&mut t.end_given, true);
+        Ok((!again).then(|| News::End(end)))
     }
 }
 

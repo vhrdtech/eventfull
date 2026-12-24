@@ -94,6 +94,7 @@ fn a_gap_and_an_end_are_checked() {
     };
     assert_eq!(over_the_wire(&gap(1, 0)), Err(Bad::Empty(Part::Gap)));
     assert_eq!(over_the_wire(&gap(u64::MAX, 1)), Err(Bad::ItemsOverflow(track(1))));
+    assert_eq!(over_the_wire(&gap(u64::MAX - 1, 1)), Ok(()), "up to the last number");
     let end = EndOwned {
         track: track(1),
         items: ItemNum::new(8),
@@ -103,6 +104,25 @@ fn a_gap_and_an_end_are_checked() {
         over_the_wire(&FrameOwned::End(end)),
         Err(Bad::TooLarge { part: Part::Reason, len: 301, at_most: 300 })
     );
+}
+
+#[test]
+fn what_this_version_does_not_know_is_refused() {
+    let limits = Limits::DEFAULT;
+    let gap = Gap {
+        track: track(1),
+        first_item: ItemNum::ZERO,
+        items: 1,
+        cause: GapCause::Unknown(99),
+    };
+    assert_eq!(FrameOwned::Gap(gap).check(&limits), Err(Bad::Unknown(Part::Gap)));
+    let end = EndOwned {
+        track: track(1),
+        items: ItemNum::ZERO,
+        how: HowOwned::Unknown(99),
+    };
+    assert_eq!(FrameOwned::End(end).check(&limits), Err(Bad::Unknown(Part::End)));
+    assert_eq!(FrameOwned::Unknown(99).check(&limits), Err(Bad::Unknown(Part::Frame)));
 }
 
 fn attach(inputs: impl Iterator<Item = u32>, go_on: impl Iterator<Item = u32>) -> Result<(), Bad> {

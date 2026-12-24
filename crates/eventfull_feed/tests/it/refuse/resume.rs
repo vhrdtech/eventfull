@@ -1,0 +1,296 @@
+//! How a feed begins, ends and goes on after a break.
+
+use eventfull_feed::{News, Place, Receiver, Wrong};
+use eventfull_feed_api::{FrameOwned, Gap, GapCause, Input, Late, Limits, Mark, Next, Position, RunId};
+use eventfull_time::Tick;
+use ww_tape::{DescribeOwned, ItemNum, Magnitude, SeriesGrid};
+
+use super::{CLOCK_DEF, EVENTS_DEF, RUN, define, end, events, halves, inputs, receiver, refused, samples};
+use crate::made::{EVENTS, IQ, grid_of, made, record, track};
+
+/// Every made definition, again.
+fn define_all(r: &mut Receiver) {
+    for d in &made().definitions {
+        r.take(define(record(d))).expect("a definition that is right");
+    }
+}
+
+/// The same inputs after a break, defined.
+fn resume(r: &mut Receiver) -> Vec<Position> {
+    let positions = r.begin_inputs(&inputs());
+    define_all(r);
+    positions
+}
+
+fn late(items: u64) -> Late {
+    Late { track: track(EVENTS), items }
+}
+
+fn mark(until: i64) -> Mark {
+    Mark { track: track(EVENTS), until: Tick(until) }
+}
+
+/// A receiver of the output `RUN` that has 40 of its events.
+fn output() -> Receiver {
+    let mut r = Receiver::new(Limits::DEFAULT);
+    r.begin_output(RUN);
+    define_all(&mut r);
+    r.take(FrameOwned::Block(events(0, 40))).expect("a good block");
+    r
+}
+
+#[test]
+fn nothing_is_taken_before_a_feed_begins() {
+    let clock = define(record(&made().definitions[CLOCK_DEF]));
+    let fault = refused(&mut Receiver::new(Limits::DEFAULT), clock);
+    assert!(matches!(fault.why, Wrong::Mismatch("a feed that has not begun")), "{fault}");
+}
+
+#[test]
+fn nothing_is_taken_after_a_fault_until_the_feed_begins_again() {
+    let mut r = receiver(Limits::DEFAULT);
+    refused(&mut r, FrameOwned::Block(events(3, 10)));
+    let fault = refused(&mut r, FrameOwned::Block(events(0, 10)));
+    assert!(matches!(fault.why, Wrong::Ended), "{fault}");
+    resume(&mut r);
+    assert!(r.take(FrameOwned::Block(events(0, 10))).expect("a feed that goes on").is_some(), "the items");
+}
+
+#[test]
+fn a_feed_finishes_after_all_its_tracks() {
+    let mut r = receiver(Limits::DEFAULT);
+    r.take(end(EVENTS, 0)).expect("one end");
+    r.take(end(IQ, 0)).expect("the other end");
+    assert!(!r.is_finished(), "nobody said so yet");
+    assert_eq!(r.take(FrameOwned::Finish).expect("every track has ended"), None, "no news");
+    assert!(r.is_finished(), "it is over");
+    let fault = refused(&mut r, FrameOwned::Finish);
+    assert!(matches!(fault.why, Wrong::Ended), "{fault}");
+}
+
+#[test]
+fn a_feed_that_finishes_before_its_tracks_is_refused() {
+    let mut r = receiver(Limits::DEFAULT);
+    r.take(end(EVENTS, 0)).expect("one end");
+    let fault = refused(&mut r, FrameOwned::Finish);
+    assert_eq!(fault.track, Some(track(IQ)), "the first track without an end");
+    assert!(!r.is_finished(), "a fault is no finish");
+}
+
+#[test]
+fn a_resume_goes_on_at_the_next_whole_item() {
+    let mut r = receiver(Limits::DEFAULT);
+    r.take(FrameOwned::Block(events(0, 40))).expect("a good block");
+    let [a, _] = halves(&samples(0, 10, grid_of(0)));
+    r.take(FrameOwned::Block(a)).expect("the first half");
+    let at = |n, item| Position { track: track(n), run: RUN, next_item: ItemNum::new(item) };
+    assert_eq!(resume(&mut r), [at(EVENTS, 40), at(IQ, 0)], "the half block does not count");
+    let whole = r.take(FrameOwned::Block(samples(0, 10, grid_of(0)))).expect("the block from its start");
+    assert!(whole.is_some(), "the half before the break is gone");
+}
+
+#[test]
+fn a_resume_keeps_the_times() {
+    let mut r = receiver(Limits::DEFAULT);
+    r.take(FrameOwned::Block(events(0, 40))).expect("a good block");
+    resume(&mut r);
+    let fault = refused(&mut r, FrameOwned::Block(events(40, 10)));
+    assert!(matches!(fault.why, Wrong::Order), "before the last item: {fault}");
+    let mut r = receiver(Limits::DEFAULT);
+    r.take(FrameOwned::Mark(mark(1))).expect("a mark");
+    resume(&mut r);
+    let fault = refused(&mut r, FrameOwned::Block(events(0, 10)));
+    assert!(matches!(fault.why, Wrong::Order), "before the mark: {fault}");
+    let mut r = receiver(Limits::DEFAULT);
+    r.take(FrameOwned::Block(samples(0, 10, grid_of(0)))).expect("a good block");
+    resume(&mut r);
+    let close = samples(10, 10, SeriesGrid::start(10, 75, Magnitude::ONE));
+    let fault = refused(&mut r, FrameOwned::Block(close));
+    assert!(matches!(fault.why, Wrong::Grid(_)), "another grid without a gap: {fault}");
+}
+
+#[test]
+fn an_end_is_news_once_over_a_resume() {
+    let ended = || {
+        let mut r = receiver(Limits::DEFAULT);
+        assert!(matches!(r.take(end(EVENTS, 0)), Ok(Some(News::End(_)))), "the first time");
+        resume(&mut r);
+        r
+    };
+    let mut r = ended();
+    r.take(end(IQ, 0)).expect("the other end");
+    let fault = refused(&mut r, FrameOwned::Finish);
+    assert_eq!(fault.track, Some(track(EVENTS)), "the end is still to be said again");
+    let mut r = ended();
+    assert_eq!(r.take(FrameOwned::Mark(mark(5))).expect("a mark"), None, "no news after the end");
+    assert_eq!(r.take(FrameOwned::Late(late(5))).expect("a count"), None, "no news after the end");
+    assert_eq!(r.take(end(EVENTS, 0)).expect("the end again"), None, "no news the second time");
+    r.take(end(IQ, 0)).expect("the other end");
+    r.take(FrameOwned::Finish).expect("every end came in this attach");
+    let fault = refused(&mut ended(), FrameOwned::Block(events(0, 10)));
+    assert!(matches!(fault.why, Wrong::Ended), "no items after the end: {fault}");
+    let gap = Gap {
+        track: track(EVENTS),
+        first_item: ItemNum::ZERO,
+        items: 1,
+        cause: GapCause::Removed,
+    };
+    let fault = refused(&mut ended(), FrameOwned::Gap(gap));
+    assert!(matches!(fault.why, Wrong::Ended), "no gap after the end: {fault}");
+}
+
+#[test]
+fn a_track_is_the_same_after_a_resume() {
+    let mut r = receiver(Limits::DEFAULT);
+    r.begin_inputs(&inputs());
+    let mut definitions = made().definitions;
+    r.take(define(record(&definitions[CLOCK_DEF]))).expect("the clock");
+    let DescribeOwned::Track(def) = &mut definitions[EVENTS_DEF] else {
+        panic!("the events track")
+    };
+    def.kind = ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS);
+    let fault = refused(&mut r, define(record(&definitions[EVENTS_DEF])));
+    assert!(matches!(fault.why, Wrong::Redefined), "{fault}");
+}
+
+#[test]
+fn a_resume_waits_for_the_definitions_again() {
+    let mut r = receiver(Limits::DEFAULT);
+    r.begin_inputs(&inputs());
+    let fault = refused(&mut r, FrameOwned::Block(events(0, 10)));
+    assert!(matches!(fault.why, Wrong::NoTrack), "{fault}");
+}
+
+#[test]
+fn another_run_of_an_input_starts_from_its_beginning() {
+    let mut r = receiver(Limits::DEFAULT);
+    r.take(FrameOwned::Block(events(0, 40))).expect("a good block");
+    r.take(FrameOwned::Late(late(3))).expect("a count");
+    let other = inputs().map(|i| Input { run: RunId { nonce: 2, ..RUN }, ..i });
+    assert!(r.begin_inputs(&other).is_empty(), "nothing is held of it");
+    define_all(&mut r);
+    assert!(r.take(FrameOwned::Block(events(0, 40))).expect("its first items").is_some(), "the items");
+    assert_eq!(r.take(FrameOwned::Late(late(1))).expect("its count"), Some(News::Late(late(1))), "counted anew");
+}
+
+#[test]
+fn an_output_goes_on_in_the_same_run_only() {
+    let mut r = output();
+    let at = |n, item| Next { track: track(n), item: ItemNum::new(item) };
+    assert_eq!(r.begin_output(RUN), [at(EVENTS, 40), at(IQ, 0)], "the same run goes on");
+    assert!(r.begin_output(RunId { nonce: 2, ..RUN }).is_empty(), "another run has no position");
+    define_all(&mut r);
+    assert!(r.take(FrameOwned::Block(events(0, 40))).expect("its first items").is_some(), "the items");
+}
+
+#[test]
+fn an_output_does_not_finish_without_a_track_it_had() {
+    let mut r = output();
+    r.begin_output(RUN);
+    let fault = refused(&mut r, FrameOwned::Finish);
+    assert_eq!(
+        (fault.track, fault.item),
+        (Some(track(EVENTS)), Some(ItemNum::new(40))),
+        "the track and where it is"
+    );
+}
+
+#[test]
+fn a_late_count_that_goes_back_is_refused() {
+    let mut r = receiver(Limits::DEFAULT);
+    assert_eq!(r.take(FrameOwned::Late(late(3))).expect("a count"), Some(News::Late(late(3))), "it grew");
+    assert_eq!(r.take(FrameOwned::Late(late(3))).expect("the same count"), None, "nothing new");
+    let fault = refused(&mut r, FrameOwned::Late(late(2)));
+    let back = matches!(fault.why, Wrong::OutOfPlace { what: Place::Late, expected: 3, got: 2 });
+    assert!(back, "{fault}");
+}
+
+#[test]
+fn a_late_count_of_a_track_not_defined_is_refused() {
+    let other = Late { track: track(99), items: 1 };
+    let fault = refused(&mut receiver(Limits::DEFAULT), FrameOwned::Late(other));
+    assert!(matches!(fault.why, Wrong::NoTrack), "never attached: {fault}");
+    let mut r = Receiver::new(Limits::DEFAULT);
+    r.begin_inputs(&inputs());
+    let fault = refused(&mut r, FrameOwned::Late(late(1)));
+    assert!(matches!(fault.why, Wrong::NoTrack), "not defined yet: {fault}");
+}
+
+/// Numbers by a seed (splitmix64).
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)) % n
+    }
+}
+
+/// Late counts, marks and breaks by `seed` against what they must give; how often one was news and how often refused.
+fn late_and_marks(seed: u64) -> (u32, u32) {
+    let mut numbers = Numbers(seed);
+    let mut r = receiver(Limits::DEFAULT);
+    // the last said in this attach, and the most given over all of them
+    let (mut late_said, mut late_given) = (0, 0);
+    let (mut mark_said, mut mark_given) = (None, None);
+    let (mut news, mut faults) = (0, 0);
+    for step in 0..200 {
+        let at = format!("seed {seed}, step {step}");
+        let begin_again = match numbers.below(20) {
+            0 => true,
+            1..=10 => {
+                let items = (late_said + numbers.below(40)).saturating_sub(1);
+                let got = r.take(FrameOwned::Late(late(items)));
+                if items < late_said {
+                    let fault = got.expect_err(&at);
+                    assert!(matches!(fault.why, Wrong::OutOfPlace { what: Place::Late, .. }), "{at}: {fault}");
+                    faults += 1;
+                } else {
+                    let grew = items > late_given;
+                    assert_eq!(got.expect(&at), grew.then(|| News::Late(late(items))), "{at}: news only when it grew");
+                    news += u32::from(grew);
+                    late_said = items;
+                    late_given = late_given.max(items);
+                }
+                items < late_said
+            }
+            _ => {
+                let step = i64::try_from(numbers.below(40)).expect("small");
+                let until = mark_said.unwrap_or(-100) + step - 1;
+                let got = r.take(FrameOwned::Mark(mark(until)));
+                let back = mark_said.is_some_and(|m| until < m);
+                if back {
+                    let fault = got.expect_err(&at);
+                    assert!(matches!(fault.why, Wrong::Order), "{at}: {fault}");
+                    faults += 1;
+                } else {
+                    let grew = mark_given.is_none_or(|m| until > m);
+                    assert_eq!(got.expect(&at), grew.then(|| News::Mark(mark(until))), "{at}: news only when it moved");
+                    news += u32::from(grew);
+                    mark_said = Some(until);
+                    mark_given = mark_given.max(Some(until));
+                }
+                back
+            }
+        };
+        if begin_again {
+            resume(&mut r);
+            (late_said, mark_said) = (0, None);
+        }
+    }
+    (news, faults)
+}
+
+#[test]
+fn late_counts_and_marks_only_grow_over_any_breaks() {
+    let (mut news, mut faults) = (0, 0);
+    for seed in 0..100 {
+        let (n, f) = late_and_marks(seed);
+        news += n;
+        faults += f;
+    }
+    assert!(news > 100, "{news} times news: too few to show anything");
+    assert!(faults > 100, "{faults} refused: too few to show anything");
+}
