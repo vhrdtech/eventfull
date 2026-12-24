@@ -6,16 +6,16 @@ use std::pin::pin;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
-use std::time::{Duration, Instant};
-use std::{fmt, fs, io, thread};
+use std::time::Duration;
+use std::{fmt, io};
 
 use exact_units::Bytes;
-use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::folder::PrivateFolder;
 use crate::link::{Link, ModuleInput, ModuleOutput, lock};
 
 /// The bytes of standard error kept of a module, the last ones.
@@ -34,10 +34,12 @@ const LEAVE_MAX: Duration = Duration::from_secs(1);
 /// broken disk for any time.
 const GONE_MAX: Duration = Duration::from_secs(5);
 
-/// How long the killed programs of a module's group are waited for, and how long its folders are tried to be removed.
+/// How long the killed programs of a module's group are waited for.
+#[cfg(unix)]
 const CLEAR_MAX: Duration = Duration::from_secs(1);
 
 /// The time between two looks at something the system gives no event for.
+#[cfg(unix)]
 const LOOK_AGAIN: Duration = Duration::from_millis(5);
 
 /// A started module. Dropped without [end](Self::end), it is killed with the programs it started, as [end](Self::end)
@@ -259,8 +261,10 @@ impl Group {
     /// Kills every process of the group.
     fn kill(&mut self) {
         if let Some(leader) = self.leader {
-            // an error says that there is nothing left to kill
-            drop(rustix::process::kill_process_group(leader, rustix::process::Signal::KILL));
+            match rustix::process::kill_process_group(leader, rustix::process::Signal::KILL) {
+                // an error says that there is nothing left to kill
+                Ok(()) | Err(_) => {}
+            }
         }
     }
 
@@ -285,10 +289,10 @@ impl Group {
             // the process ended, so this does not wait
             child.wait().ok()
         };
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         // the id stays the group's for as long as one of its processes is there
         while waited.is_ok() && rustix::process::test_kill_process_group(leader).is_ok() && start.elapsed() < CLEAR_MAX {
-            thread::sleep(LOOK_AGAIN);
+            std::thread::sleep(LOOK_AGAIN);
         }
         status
     }
@@ -341,7 +345,7 @@ pub(crate) struct Watched {
     child: Child,
     process: Arc<Process>,
     stage: watch::Sender<Stage>,
-    folders: TempDir,
+    folders: PrivateFolder,
 }
 
 /// Starts `command`, whose three standard streams are pipes, as the program `name` with at most `memory`. `folders`
@@ -353,7 +357,12 @@ pub(crate) struct Watched {
 /// # Errors
 ///
 /// The process can't be started. Then `folders` are gone.
-pub(crate) fn launch(mut command: Command, name: String, memory: Option<Bytes<u64>>, folders: TempDir) -> io::Result<(Launched, Watched)> {
+pub(crate) fn launch(
+    mut command: Command,
+    name: String,
+    memory: Option<Bytes<u64>>,
+    folders: PrivateFolder,
+) -> io::Result<(Launched, Watched)> {
     let (mut child, group) = Group::spawn(&mut command, memory)?;
     let process = Arc::new(Process { id: child.id(), group: Mutex::new(group) });
     let handle = Handle(Arc::clone(&process));
@@ -374,19 +383,9 @@ impl Watched {
         let Self { mut child, process, stage, folders } = self;
         let status = Group::wait(&process.group, &mut child);
         stage.send_replace(Stage::Exited(status));
-        remove(folders);
+        drop(folders);
         stage.send_replace(Stage::Gone(status));
     }
-}
-
-/// Removes `folders`. Tries for [CLEAR_MAX]: Windows keeps the files of a process for a moment after its end.
-fn remove(folders: TempDir) {
-    let start = Instant::now();
-    while fs::remove_dir_all(folders.path()).is_err() && folders.path().exists() && start.elapsed() < CLEAR_MAX {
-        thread::sleep(LOOK_AGAIN);
-    }
-    // tries once more; what the system still refuses stays
-    drop(folders);
 }
 
 /// The standard error of a module, read all the time so that the module never waits for it.

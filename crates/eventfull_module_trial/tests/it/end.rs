@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use eventfull_module_host::{EndReason, Running, Started};
-use eventfull_module_trial::shape;
+use eventfull_module_host::{EndReason, OpenPart, Running, Started};
+use eventfull_module_trial::{TrialClient, shape};
 use eventfull_module_trial_api::Trialled;
 use wire_weaver::CallContext;
 
@@ -48,6 +48,18 @@ fn is_there(id: u32) -> bool {
         .output()
         .expect("the list of processes");
     String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{id}\""))
+}
+
+/// Whether this system lets a module start a process at all. Where Linux refuses it, no child can leave the module.
+fn may_have_child(open: &[OpenPart]) -> bool {
+    !cfg!(target_os = "linux") || open.contains(&OpenPart::Detached)
+}
+
+/// Asks for a child process, and gives its id where the system lets the module have one.
+async fn child(client: &TrialClient, running: &Running, open: &[OpenPart]) -> Option<u32> {
+    let started = act(client, "child").await;
+    assert_eq!(started, may_have_child(open), "{open:?}");
+    if started { Some(id_after(running, "child").await) } else { None }
 }
 
 #[tokio::test]
@@ -148,20 +160,23 @@ async fn a_call_the_caller_gives_up_leaves_the_module_running() {
 #[tokio::test]
 async fn a_child_left_running_is_gone_after_the_end() {
     let bench = Bench::new(HOSTILE, None, &shape());
-    let Started { client, running, .. } = bench.start().await.expect("it starts");
-    assert!(act(&client, "child").await);
-    let child = id_after(&running, "child").await;
-    assert!(is_there(child));
+    let Started { client, running, open } = bench.start().await.expect("it starts");
+    let child = child(&client, &running, &open).await;
+    assert!(child.is_none_or(is_there));
     drop(client);
     end(running).await;
-    until("the child is gone", || !is_there(child)).await;
+    until("the child is gone", || !child.is_some_and(is_there)).await;
     assert_eq!(bench.left(), Vec::<PathBuf>::new());
 }
 
 #[tokio::test]
 async fn a_child_that_holds_standard_error_open_does_not_hold_up_the_end() {
     let bench = Bench::new(HOSTILE, None, &shape());
-    let Started { client, mut running, .. } = bench.start().await.expect("it starts");
+    let Started { client, mut running, open } = bench.start().await.expect("it starts");
+    if !may_have_child(&open) {
+        assert!(!act(&client, "exit-with-child").await, "it stays without its child");
+        return;
+    }
     let cx = CallContext::local();
     let exit = running.call("act", HANG_MAX, Trialled::act(&client, &cx, "exit-with-child".into()));
     let ended = tokio::time::timeout(HANG_MAX, exit).await.expect("no hang").expect_err("it ended");
@@ -177,11 +192,11 @@ async fn a_child_that_holds_standard_error_open_does_not_hold_up_the_end() {
 async fn a_child_in_a_session_of_its_own_does_not_hold_up_the_end() {
     let bench = Bench::new(HOSTILE, None, &shape());
     let Started { client, running, open } = bench.start().await.expect("it starts");
-    assert!(
-        open.contains(&eventfull_module_host::OpenPart::Detached),
-        "the host says that it may live on: {open:?}"
-    );
-    assert!(act(&client, "child-setsid").await);
+    // a child may live on only where the host says so
+    assert_eq!(act(&client, "child-setsid").await, open.contains(&OpenPart::Detached), "{open:?}");
+    if !open.contains(&OpenPart::Detached) {
+        return;
+    }
     let child = id_after(&running, "child").await;
     drop(client);
     let ended = end(running).await;
@@ -197,13 +212,13 @@ async fn a_child_in_a_session_of_its_own_does_not_hold_up_the_end() {
 #[tokio::test]
 async fn a_dropped_module_is_killed_with_its_child() {
     let bench = Bench::new(HOSTILE, None, &shape());
-    let Started { client, running, .. } = bench.start().await.expect("it starts");
+    let Started { client, running, open } = bench.start().await.expect("it starts");
     assert!(act(&client, "ignore-close").await);
     assert!(act(&client, "pid").await);
-    assert!(act(&client, "child").await);
-    let (module, child) = (id_after(&running, "module").await, id_after(&running, "child").await);
+    let module = id_after(&running, "module").await;
+    let child = child(&client, &running, &open).await;
     drop(running);
-    until("the module and its child are gone", || !is_there(module) && !is_there(child)).await;
+    until("the module and its child are gone", || !is_there(module) && !child.is_some_and(is_there)).await;
     until("its folders are gone", || bench.left().is_empty()).await;
 }
 
