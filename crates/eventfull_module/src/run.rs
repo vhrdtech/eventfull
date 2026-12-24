@@ -37,6 +37,10 @@ const CHUNK_MAX: usize = 64 << 10;
 /// The reads that wait for the server, 8 MiB at most: two of the largest messages. When a blocked server leaves this many
 /// waiting, the end of the input behind them is not seen, and the host has to kill the module.
 const CHUNKS_MAX: usize = 128;
+/// How long the app may be silent: 100 years, so never the end of the link. After a long call the server has read nothing
+/// for as long as the call took, though the app is there. Only the closed input ends a module. Not [Duration::MAX],
+/// because the link adds this to the time it has and panics on an overflow.
+const SILENCE_MAX: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 /// The stack of the server's thread, as large as a main thread has on Linux: a module's calls run there.
 const STACK_BYTES: usize = 8 << 20;
 
@@ -51,9 +55,9 @@ const STACK_BYTES: usize = 8 << 20;
 ///   beside it get no answer, because an answer is written only when its call has returned. An earlier answer still on
 ///   its way may be cut, and a host takes a message only whole. Standard error has the panic's text, the exit code is 1,
 ///   and the host tells the person that the module ended by itself.
-/// - **Long work.** All calls of the module and its link share one thread. A call that computes for more than about a
-///   second hands the work to `tokio::task::spawn_blocking` and awaits it. A host that hears nothing for 10 s, also no
-///   answer to its pings, gives the module up.
+/// - **Long work.** All calls of the module and its link share one thread, so a call that computes only holds up the
+///   module's other calls. The link stays, however long the call takes. To let the others go on, hand the work to
+///   `tokio::task::spawn_blocking` and await it.
 pub fn run(shape: &ShapeOwned, contract: &Contract, link: LinkConfig<'static>, make: impl MakeBackend + Send + 'static) -> ExitCode {
     match try_run(shape, contract, link, make) {
         Ok(()) => ExitCode::SUCCESS,
@@ -198,6 +202,7 @@ impl AsyncRead for Input {
 
 /// Serves the one client on `input` and standard output until it leaves. Runs on the server's thread.
 fn serve_input(name: &str, message_max: usize, input: Input, link: LinkConfig<'static>, make: impl MakeBackend) -> io::Result<()> {
+    let link = LinkConfig { peer_timeout: SILENCE_MAX, ..link };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_time().build()?;
     let handle = runtime.handle().clone();
     let _shut_down = InBackground(Some(runtime));
