@@ -1091,6 +1091,19 @@ fn put<K: Ord, V: PartialEq>(map: &mut BTreeMap<K, V>, key: K, value: V) -> bool
 }
 
 impl Described {
+    /// The tracks that eventfull wrote about other tracks of the run, as its notes say
+    /// ([Store::own_tracks](crate::Store::own_tracks)).
+    pub fn own_tracks(&self) -> impl Iterator<Item = TrackId> + '_ {
+        self.notes.iter().filter_map(|n| match n {
+            StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } | StoreNote::FeedNumbers { map, .. } => Some(*map),
+            StoreNote::FloatSeries { .. }
+            | StoreNote::Backfill { .. }
+            | StoreNote::Straightened { .. }
+            | StoreNote::ReadUpTo { .. }
+            | StoreNote::Unknown(_) => None,
+        })
+    }
+
     /// Take one definition or typed item; variants this reader doesn't know are skipped.
     pub fn take(&mut self, record: &[u8]) -> Result<(), StoreError> {
         let d = DescribeOwned::from_ww_bytes_owned(record).map_err(StoreError::Encode)?;

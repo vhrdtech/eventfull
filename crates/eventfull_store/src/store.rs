@@ -1114,6 +1114,14 @@ impl Store {
         self.inner.described(id)
     }
 
+    /// The tracks that eventfull wrote into run `run` about its other tracks: origin tracks
+    /// ([StoreNote::OriginMap], [StoreNote::OriginBySource]) and numbers of a feed ([StoreNote::FeedNumbers]). They are
+    /// read through the run, take no put and are no lanes. Also of a run being written. Refused as
+    /// [Self::described] refuses.
+    pub fn own_tracks(&self, run: RunId) -> Result<BTreeSet<TrackId>, StoreError> {
+        Ok(self.described(run)?.own_tracks().collect())
+    }
+
     /// The digest of track `track` of run `run` ([RunReader::track_digest]): what proves two runs, of this project or
     /// of two, hold the same data. Refused as [Self::read_run] refuses.
     pub fn track_digest(&self, run: RunId, track: TrackId) -> Result<TrackHash, StoreError> {
@@ -2088,6 +2096,7 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
             | StoreNote::OriginMap { .. }
             | StoreNote::OriginBySource { .. }
             | StoreNote::ReadUpTo { .. }
+            | StoreNote::FeedNumbers { .. }
             | StoreNote::Unknown(_) => None,
         })
     })
@@ -2106,7 +2115,12 @@ impl Inner {
     /// The tracks of run `id`: of the project file, and of its writer when this process writes it.
     pub(crate) fn tracks_of(&self, id: RunId) -> Result<BTreeSet<TrackId>, StoreError> {
         let mut tracks = self.read_checked(id, Aborted::Allow)?.tracks;
-        tracks.extend(self.live_tracks(id).unwrap_or_default());
+        if let Some(live) = self.live_tracks(id) {
+            tracks.extend(live);
+            for own in self.described(id)?.own_tracks() {
+                tracks.remove(&own);
+            }
+        }
         Ok(tracks)
     }
 
@@ -2138,6 +2152,9 @@ impl Inner {
         };
         let source: &Self = elsewhere.as_ref().map_or(self, |s| &s.inner);
         let mut r = source.read_checked(run, aborted)?;
+        if let Some(live) = source.live_of(run) {
+            r.origins.extend(live.described()?.own_tracks());
+        }
         if let Some(track) = tracks.iter().find(|t| r.origins.contains(t)) {
             return Err(StoreError::Runs(crate::RunRefused::OriginTrack { run, track: *track }));
         }
@@ -2239,15 +2256,7 @@ impl Inner {
         }
         let origins: BTreeSet<TrackId> = std::iter::once(&r.events)
             .chain(r.streams.values())
-            .flat_map(|c| c.described().notes.iter())
-            .filter_map(|n| match n {
-                StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } => Some(*map),
-                StoreNote::FloatSeries { .. }
-                | StoreNote::Backfill { .. }
-                | StoreNote::Straightened { .. }
-                | StoreNote::ReadUpTo { .. }
-                | StoreNote::Unknown(_) => None,
-            })
+            .flat_map(|c| c.described().own_tracks())
             .collect();
         // the tracks the project's entries name for the run, the manifest's in its files
         let tracks = state
