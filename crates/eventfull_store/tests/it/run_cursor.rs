@@ -571,6 +571,28 @@ fn a_fast_track_too_far_behind_leaves_a_slow_one_alone() {
     assert_eq!(run.lag(1).skipped, 0);
 }
 
+/// The writer writes as many items between two calls as the reader may be behind, on each of its tracks.
+#[test]
+fn a_reader_that_never_catches_up_gets_an_item_after_each_skip() {
+    for pressure in [behind_items(5), behind_ticks(5 * STEP - 1)] {
+        for tracks in [1, 2] {
+            let mut run = Run::of(&vec![HOST; tracks]);
+            let mut cursor = run.cursor(pressure);
+            let mut given = Vec::new();
+            for _ in 0..40 {
+                for track in &mut run.tracks {
+                    track.step(10);
+                }
+                let items = next(&mut cursor, OpenItems::Leave).expect("it is behind");
+                given.push(run.given(&items));
+            }
+            let told: Vec<(usize, &str)> = given.iter().map(|g| (g.0, g.2)).collect();
+            let turns = (0..tracks).flat_map(|t| [(t, SKIPPED), (t, OPEN)]).cycle();
+            assert_eq!(told, turns.take(40).collect::<Vec<_>>(), "{pressure:?}");
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Does {
     /// The writer writes items and leaves them open.

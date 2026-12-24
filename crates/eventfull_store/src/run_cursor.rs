@@ -44,7 +44,8 @@ const JOINED_CLOCKS_MAX: usize = 64;
 ///
 /// Under [Pressure::RealTime] each look decides anew: a track further behind than the reader may be goes on at its newest
 /// final item, wherever in a chunk or among the open items that is. So a reader that took all it was given is never
-/// further behind.
+/// further behind. The item it goes on at is given before that track skips again and before items of another track are
+/// named as left out, so a reader that never catches up still gets items of every track.
 ///
 /// Items left open with [OpenItems::Leave] count as behind too. A reader that waits for a chunk of them asks
 /// [Self::open_items_due] after each call that gave nothing and takes them once it says so. What lay open when the
@@ -69,6 +70,8 @@ pub struct RunCursor {
     clocks: Vec<Joined>,
     /// The order to look at first, so that none waits for another
     turn: usize,
+    /// The track to look at first for items nobody gets, so that none waits for another
+    gap_turn: usize,
     /// It is a backfill run, whose items come in any order
     unordered: bool,
     /// `clocks` and what each place knows of its track are of the definitions held
@@ -98,7 +101,8 @@ struct Place {
     /// A tick `next` does not start before, known without its chunk: its own start after items were left out, that of
     /// the item before it after open items were given
     start: Option<i64>,
-    /// Up to where its items were final and left open when the cursor last gave nothing: these are not skipped
+    /// Up to where its items are owed, so not skipped: those final and left open when the cursor last gave nothing, and
+    /// the one a skip went on at
     left: u64,
     /// Items that came too late for it, as of the last look at its writer
     late: u64,
@@ -264,6 +268,7 @@ impl RunCursor {
             places: tracks.iter().enumerate().map(|(at, (track, _))| (*track, at)).collect(),
             clocks: Vec::new(),
             turn: 0,
+            gap_turn: 0,
             unordered: false,
             laid_out: false,
             looked: false,
@@ -514,15 +519,21 @@ impl RunCursor {
         NotGiven { at: (at, next), why: Box::new(why) }
     }
 
-    /// The track to give from: first any with something to say that holds no items, then the earliest start in the
-    /// order whose turn it is.
+    /// The track to give from: first any with something to say that holds no items, each in turn and after the items
+    /// that are owed, then the earliest start in the order whose turn it is.
     fn earliest(&self, open: OpenItems) -> Option<usize> {
-        let orders = self.orders();
-        let mut best: Option<((usize, i64), usize)> = None;
+        let (orders, tracks) = (self.orders(), self.tracks.len().max(1));
+        let mut gap: Option<(usize, usize)> = None;
+        let mut owed: Option<((usize, i64), usize)> = None;
+        let mut best = owed;
         for (at, place) in self.tracks.iter().enumerate() {
             let Some(head) = &place.head else { continue };
             let held = match head.ahead {
-                Ahead::Gap(..) | Ahead::End => return Some(at),
+                Ahead::Gap(..) | Ahead::End => {
+                    let this = ((at + tracks - self.gap_turn % tracks) % tracks, at);
+                    gap = Some(gap.map_or(this, |g| g.min(this)));
+                    false
+                }
                 Ahead::Nothing => false,
                 Ahead::Open(_) => open == OpenItems::Take || self.written == Written::Cut,
                 Ahead::Chunk(_) | Ahead::Due(_) => true,
@@ -532,12 +543,16 @@ impl RunCursor {
             }
             let (order, start) = head.order;
             // how long until its turn
-            let wait = (order + orders - self.turn % orders) % orders;
-            if best.is_none_or(|(first, _)| (wait, start) < first) {
-                best = Some(((wait, start), at));
+            let this = (((order + orders - self.turn % orders) % orders, start), at);
+            best = Some(best.map_or(this, |b| b.min(this)));
+            if place.left > place.next {
+                owed = Some(owed.map_or(this, |o| o.min(this)));
             }
         }
-        best.map(|(_, at)| at)
+        match gap {
+            Some((_, at)) => Some(owed.map_or(at, |(_, owed)| owed)),
+            None => best.map(|(_, at)| at),
+        }
     }
 
     /// How many orders there may be: one per clock, and one per track for those without a clock. At least 1.
@@ -581,6 +596,12 @@ impl RunCursor {
             place.start = place.head.as_ref().and_then(|h| h.after);
             place.ended = matches!(items.what, CursorHeld::End);
             place.head = None;
+            if matches!(items.what, CursorHeld::Skipped) {
+                place.left = place.next + 1;
+            }
+        }
+        if !matches!(items.what, CursorHeld::Chunk(_) | CursorHeld::Events(_) | CursorHeld::Samples(_)) {
+            self.gap_turn = at + 1;
         }
         if let Some(lag) = self.stats.lock().tracks.get_mut(at) {
             lag.next_item = items.items.end;
