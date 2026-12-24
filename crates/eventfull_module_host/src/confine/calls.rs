@@ -103,6 +103,8 @@ const REFUSED: &[i64] = &[
     libc::SYS_bpf,
     libc::SYS_userfaultfd,
     libc::SYS_vmsplice,
+    // to be called by other programs and PCs: no module needs it
+    libc::SYS_listen,
     // names of files that come and go in any folder
     libc::SYS_inotify_add_watch,
     libc::SYS_fanotify_init,
@@ -208,6 +210,9 @@ const REFUSED_OLD: &[i64] = &[];
 const BECOMING: &[i64] = &[libc::SYS_execve, libc::SYS_execveat];
 
 /// Memory as a file, which the memory limit does not count. A GPU's driver shares such memory with the GPU.
+///
+/// With the GPU a module can write a program into such a file and become it: Landlock has no rule for files without a
+/// folder, and [BECOMING] stays open to a module. That program is confined as the module was, so it gains nothing.
 const MEMORY_FILE: &[i64] = &[libc::SYS_memfd_create];
 
 /// The groups of requests to file systems, by the letter in their second byte: those all share, ext4's, btrfs's, F2FS's
@@ -556,6 +561,14 @@ mod tests {
         }
         // the kernel looks at the lower half only, so the upper one hides nothing
         assert_eq!(asked(true, libc::SYS_socket, &[1 | (1 << 32), 1, 0]), REFUSE);
+    }
+
+    #[test]
+    fn with_network_it_calls_and_is_not_called() {
+        for call in [libc::SYS_connect, libc::SYS_bind, libc::SYS_sendto, libc::SYS_recvfrom] {
+            assert_eq!(asked(true, call, &[3, 0x7000, 16]), ALLOW, "{call}");
+        }
+        assert_eq!(asked(true, libc::SYS_listen, &[3, 1]), REFUSE);
     }
 
     #[test]

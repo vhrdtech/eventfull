@@ -21,13 +21,18 @@ pub enum OpenPart {
     FileDetails,
     /// Changing the permissions, times and extended attributes of the person's files.
     FileModes,
-    /// TCP connections.
+    /// TCP connections, to the internet, to the devices of the local network and to programs of this PC: some of those
+    /// ask for no password, and some start programs that are not confined. The system can't tell one from the other. The
+    /// program calls only: no other one can connect to it.
     Tcp,
-    /// UDP packets.
+    /// UDP packets, to and from the internet, the devices of the local network and programs of this PC, as with
+    /// [Tcp](Self::Tcp).
     Udp,
     /// Other network protocols. One of them, Multipath TCP, reaches TCP servers too.
     OtherNetwork,
-    /// Sockets of other programs of this PC, such as the desktop's services: some start programs that are not confined.
+    /// Sockets without a network address, by which programs of this PC reach each other, such as the desktop's services:
+    /// some start programs that are not confined. Programs that wait at a network address are reached by [Tcp](Self::Tcp)
+    /// and [Udp](Self::Udp).
     LocalSockets,
     /// Signals to the person's other programs, which can end them.
     Signals,
@@ -38,7 +43,8 @@ pub enum OpenPart {
     /// The secrets the kernel keeps for the person, such as those of network drives.
     Keys,
     /// The GPU and its driver in the kernel, which other programs draw with too. A module that computes there can slow or
-    /// stop what is on the screen, and a fault of the driver is a way out of all the other limits.
+    /// stop what is on the screen, and a fault of the driver is a way out of all the other limits. The driver also says
+    /// which GPU this is, some down to the single one, which tells this PC from others. It says nothing of the screens.
     Gpu,
     /// Devices: those given to it, or every one where the system can't tell them apart.
     Devices,
