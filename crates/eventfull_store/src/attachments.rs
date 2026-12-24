@@ -75,18 +75,20 @@ impl Store {
         Ok(blob)
     }
 
-    /// The bytes of `blob`, their length and hash checked: the project's own, or those of a project it references.
+    /// The bytes of `blob`, their length and hash checked: the project's own, or those of a project it references
+    /// where it holds none or its own don't read.
     /// [Refused::NoAttachment] when none holds them.
     pub fn attachment(&self, blob: &BlobRef) -> Result<Vec<u8>, StoreError> {
-        if let Some(bytes) = self.inner.project.inner().attachment(blob)? {
-            return Ok(bytes);
-        }
-        let mut failed = None;
+        let mut failed = match self.inner.project.inner().attachment(blob) {
+            Ok(Some(bytes)) => return Ok(bytes),
+            Ok(None) => None,
+            // another project may hold them whole
+            Err(e) => Some(e),
+        };
         for store in self.references().iter().filter_map(|r| self.referenced(r.project)) {
             match store.inner.project.inner().attachment(blob) {
                 Ok(Some(bytes)) => return Ok(bytes),
                 Ok(None) => {}
-                // another project may hold them whole
                 Err(e) => failed = failed.or(Some(e)),
             }
         }
