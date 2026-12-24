@@ -115,27 +115,27 @@ impl ExportModule for ExportProgram {
     }
 
     async fn check(&self, cx: &CallContext, request: RequestOwned) -> Answer<VerdictOwned> {
-        self.call("check", self.client.0.check(cx, request)).await
+        self.call("check", ExportModule::check(&self.client.0, cx, request)).await
     }
 
     async fn begin(&self, cx: &CallContext, request: RequestOwned) -> Answer<JobId> {
-        self.call("begin", self.client.0.begin(cx, request)).await
+        self.call("begin", ExportModule::begin(&self.client.0, cx, request)).await
     }
 
     async fn write(&self, cx: &CallContext, job: JobId, block: BlockOwned) -> Answer<StepOwned> {
-        self.call("write", self.client.0.write(cx, job, block)).await
+        self.call("write", ExportModule::write(&self.client.0, cx, job, block)).await
     }
 
     async fn finish(&self, cx: &CallContext, job: JobId) -> Answer<StepOwned> {
-        self.call("finish", self.client.0.finish(cx, job)).await
+        self.call("finish", ExportModule::finish(&self.client.0, cx, job)).await
     }
 
     async fn take(&self, cx: &CallContext, job: JobId) -> Answer<StepOwned> {
-        self.call("take", self.client.0.take(cx, job)).await
+        self.call("take", ExportModule::take(&self.client.0, cx, job)).await
     }
 
     async fn cancel(&self, cx: &CallContext, job: JobId) -> Result<(), Error> {
-        self.call("cancel", self.client.0.cancel(cx, job)).await
+        self.call("cancel", ExportModule::cancel(&self.client.0, cx, job)).await
     }
 }
 
@@ -145,18 +145,18 @@ pub struct Level<'a>(&'a ExportProgram);
 
 impl Module for Level<'_> {
     async fn shape(&self, cx: &CallContext) -> Result<ShapeOwned, Error> {
-        self.0.call("shape", self.0.client.0.level().shape(cx)).await
+        self.0.call("shape", Module::shape(&self.0.client.0.level(), cx)).await
     }
 
     async fn granted(&self, cx: &CallContext, granted: GrantedOwned) -> Result<(), Error> {
-        self.0.call("granted", self.0.client.0.level().granted(cx, granted)).await
+        self.0.call("granted", Module::granted(&self.0.client.0.level(), cx, granted)).await
     }
 
     async fn progress(&self, cx: &CallContext) -> Result<ItemStream<ReportOwned>, Error> {
-        self.0.call("progress", self.0.client.0.level().progress(cx)).await
+        self.0.call("progress", Module::progress(&self.0.client.0.level(), cx)).await
     }
 
     async fn settled(&self, cx: &CallContext) -> Result<(), Error> {
-        self.0.call("settled", self.0.client.0.level().settled(cx)).await
+        self.0.call("settled", Module::settled(&self.0.client.0.level(), cx)).await
     }
 }

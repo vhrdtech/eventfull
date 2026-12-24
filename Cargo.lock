@@ -1930,6 +1930,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_export_client"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_api",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "tokio",
+ "tokio-util",
+ "wire_weaver",
+ "wire_weaver_client",
+]
+
+[[package]]
 name = "eventfull_export_host"
 version = "0.132.0"
 dependencies = [
@@ -1953,6 +1966,7 @@ name = "eventfull_export_mf4"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_module",
+ "eventfull_export_program",
  "eventfull_export_testkit",
  "mdf4-rs",
 ]
@@ -2001,6 +2015,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_export_program"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_api",
+ "eventfull_export_module",
+ "eventfull_module",
+ "eventfull_module_api",
+ "wire_weaver",
+ "wire_weaver_server",
+ "ww_client_server",
+]
+
+[[package]]
 name = "eventfull_export_sound"
 version = "0.132.0"
 dependencies = [
@@ -2014,12 +2041,16 @@ dependencies = [
 name = "eventfull_export_testkit"
 version = "0.132.0"
 dependencies = [
+ "eventfull_export_client",
  "eventfull_export_host",
  "eventfull_export_module",
  "eventfull_module_host",
  "futures-lite",
  "shrink_wrap",
+ "tempfile",
+ "tokio",
  "wire_weaver",
+ "wire_weaver_client",
 ]
 
 [[package]]
@@ -2033,6 +2064,24 @@ dependencies = [
  "futures-lite",
  "proptest",
  "tempfile",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_export_trial"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_client",
+ "eventfull_export_host",
+ "eventfull_export_module",
+ "eventfull_export_program",
+ "eventfull_export_testkit",
+ "eventfull_export_text",
+ "eventfull_module_host",
+ "exact_units",
+ "futures-lite",
+ "tempfile",
+ "tokio",
  "wire_weaver",
 ]
 
@@ -6159,6 +6208,7 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use eventfull_export_client::{ExportClient, link};
 use eventfull_export_module::api::{CONTRACT, ExportModule as _};
-use eventfull_export_module::module_api::Module as _;
+use eventfull_export_module::module_api::Module;
 use eventfull_module_host::{client_config, read_module};
 use tokio::process::Child;
 use wire_weaver::CallContext;
@@ -38,7 +38,9 @@ pub fn check_program(program: &Path) {
     let threads = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build();
     let runtime = threads.expect("a runtime");
     let (mut child, client) = runtime.block_on(connected(&copy));
-    let said = runtime.block_on(client.module().shape(&CallContext::local())).expect("the shape of the module");
+    let said = runtime
+        .block_on(Module::shape(&client.module(), &CallContext::local()))
+        .expect("the shape of the module");
     assert_eq!(said, file.shape, "the running module says something else than its shape file");
     {
         // the calls are polled on this thread, and their timers are the runtime's
