@@ -65,6 +65,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: the command `eventfull-project` is now `ef`; `just install` puts it on PATH (QRY-1).
 - Over a wide group the hover card tells the items within 24 points of the pointer, lit (TL-55).
 - Breaking: `Spotlight` has the new field `torch`, `GroupCard` the new fields `whole` and `far` (TL-55).
 - Layouts are `w5.34`: the core types they hold are at `w4.17` (MRK-14).

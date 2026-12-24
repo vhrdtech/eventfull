@@ -60,8 +60,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
 | `eventfull_query_mcp` | Those questions as MCP tools for agents, over any byte stream: replies of a bounded size, texts of a file marked as data. |
-| `eventfull_project_args` | The command line of `eventfull-project`, a type per command with the question it asks, live completion. |
-| `eventfull_project_cli` | Binary `eventfull-project`: the questions from a terminal as tables or JSON, `check`, and the MCP server (not published). |
+| `eventfull_project_args` | The command line of `ef`, a type per command with the question it asks, live completion. |
+| `eventfull_project_cli` | Binary `ef`: the questions from a terminal as tables or JSON, `check`, and the MCP server (not published). |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
 | `eventfull_samples` | Seeded sample runs written to a store, cached once per process, for tests, the gallery and benches. |
 | `eventfull_sample_decoders` | Decoders of the samples' tracks: CAN frames as labels, colour categories and packets; generated video as a frame source. |
@@ -5014,7 +5014,7 @@ the same name was dropped (see below).
 - ✅ **QRY-1 project-questions**
   - One crate answers questions over a project file, a single tape or an open store: summary, tracks, one track, its type,
     runs, one run, made-from with the reason a result is stale, layers, clocks, storage, items, stats, check.
-    `eventfull-project` prints the answers as tables or `--json`; `eventfull-project mcp PATH...` serves them to agents.
+    `ef` prints the answers as tables or `--json`; `ef mcp PATH...` serves them to agents.
   - It only reads: no lock, no byte changed, also while another program writes. Reads, lists and texts are bounded; a cut
     list gives a cursor. An agent reaches only the paths named at the start, and texts of a file are marked as data.
   - Where: `eventfull_query/src/`, `eventfull_query_mcp/src/`, `eventfull_project_args/src/`, `eventfull_project_cli/src/`.

@@ -15,7 +15,7 @@ fn sample(shown: Shown) -> (StatusSample, PathBuf) {
 }
 
 fn binary() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_eventfull-project"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ef"));
     c.env("NO_COLOR", "1");
     c
 }
@@ -119,10 +119,7 @@ fn what_can_not_be_answered_exits_with_1_and_a_line_that_helps() {
     let (_sample, path) = sample(Shown::Done);
     let (code, out, err) = run(&path, "track", &["rx.missing"]);
     assert_eq!((code, out.as_str()), (Some(1), ""));
-    assert!(
-        err.starts_with("eventfull-project: ") && err.contains("rx.missing") && err.lines().count() == 1,
-        "{err}"
-    );
+    assert!(err.starts_with("ef: ") && err.contains("rx.missing") && err.lines().count() == 1, "{err}");
     let (code, _, err) = run(Path::new("none.wwt"), "summary", &[]);
     assert_eq!(code, Some(1));
     assert!(err.contains("none.wwt"), "{err}");
@@ -143,17 +140,17 @@ fn tracks_and_commands_complete_with_their_help() {
             .expect("the binary runs");
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
-    let commands = complete(&["eventfull-project", "made"]);
+    let commands = complete(&["ef", "made"]);
     assert!(commands.contains("made-from\tWhat a result was made from"), "{commands}");
     let path = path.to_str().expect("the path is text");
-    let tracks = complete(&["eventfull-project", "track", path, "rx."]);
+    let tracks = complete(&["ef", "track", path, "rx."]);
     assert!(tracks.contains("rx.level") && tracks.contains("rx.derived"), "{tracks}");
 }
 
 #[test]
 fn the_version_is_told() {
     let o = binary().arg("--version").output().expect("the binary runs");
-    assert!(String::from_utf8_lossy(&o.stdout).starts_with("eventfull-project "));
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("ef "));
 }
 
 #[test]

@@ -7,10 +7,10 @@ use eventfull_query_mcp::{Allowed, Face};
 use crate::registry::{Failed, Registered, parsed};
 
 const HELP: &str = "Examples:
-  eventfull-project mcp ~/captures               every project in the folder
-  eventfull-project mcp capture.wwt other.wwt    these two and no others
+  ef mcp ~/captures               every project in the folder
+  ef mcp capture.wwt other.wwt    these two and no others
 
-An agent's program starts it, for example: claude mcp add eventfull -- eventfull-project mcp ~/captures";
+An agent's program starts it, for example: claude mcp add eventfull -- ef mcp ~/captures";
 
 inventory::submit! {
     Registered {

@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_project_args"
-description = "The command-line arguments of eventfull-project and the questions they ask"
+description = "The command-line arguments of ef and the questions they ask"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

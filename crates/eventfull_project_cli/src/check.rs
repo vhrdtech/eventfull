@@ -17,9 +17,9 @@ use crate::registry::{Failed, Registered, parsed};
 use crate::report;
 
 const HELP: &str = "Examples:
-  eventfull-project check capture.wwt          whole, damaged or can't be told, and what is lacking
-  eventfull-project check --all capture.wwt    every call and object, however many
-  eventfull-project check *.wwt                several projects, a verdict each
+  ef check capture.wwt          whole, damaged or can't be told, and what is lacking
+  ef check --all capture.wwt    every call and object, however many
+  ef check *.wwt                several projects, a verdict each
 
 Exit codes:
   0  whole: the state holds every call the project ever took

@@ -1,4 +1,4 @@
-//! eventfull-project's tests: the binary run as a person runs it, on projects made here.
+//! ef's tests: the binary run as a person runs it, on projects made here.
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 mod asks;
@@ -85,7 +85,7 @@ fn lose_markers(path: &Path) {
 
 /// The binary's `check`: its exit code, stdout and stderr.
 fn check(args: &[&str], projects: &[&Path]) -> (Option<i32>, String, String) {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_eventfull-project"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ef"));
     let o: Output = c.env("NO_COLOR", "1").arg("check").args(args).args(projects).output().expect("the binary ran");
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     (o.status.code(), text(&o.stdout), text(&o.stderr))

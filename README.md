@@ -90,8 +90,8 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_coverage`](crates/eventfull_coverage) | apps | The line coverage of an lcov file per workspace crate, as a Markdown table for `just coverage` and CI |
 | [`eventfull_evolution`](crates/eventfull_evolution) | apps | The wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a release |
 | [`eventfull_gallery`](crates/eventfull_gallery) | apps | The gallery's frame: eventfull's UI elements live, a page each under global switches, in eventfull-scenarios' window |
-| [`eventfull_project_args`](crates/eventfull_project_args) | apps | The command-line arguments of eventfull-project and the questions they ask |
-| [`eventfull_project_cli`](crates/eventfull_project_cli) | apps | eventfull-project: what a project file or tape holds, why a result is stale, and an MCP server for agents |
+| [`eventfull_project_args`](crates/eventfull_project_args) | apps | The command-line arguments of ef and the questions they ask |
+| [`eventfull_project_cli`](crates/eventfull_project_cli) | apps | ef: what a project file or tape holds, why a result is stale, and an MCP server for agents |
 | [`eventfull_query_mcp`](crates/eventfull_query_mcp) | apps | eventfull_query's questions as MCP tools over any byte stream, for agents |
 | [`eventfull_scenarios_app`](crates/eventfull_scenarios_app) | apps | eventfull-scenarios: eventfull's scenarios and UI elements in a window; eventfull-scenarios-run runs them headless |
 | [`eventfull_scenarios_args`](crates/eventfull_scenarios_args) | apps | The command-line arguments eventfull-scenarios and eventfull-scenarios-run share: scenario names, size, seed, scratch |

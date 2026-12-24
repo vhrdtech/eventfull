@@ -10,7 +10,7 @@ use eventfull_query::{Answer, ClocksArgs, Question, ROWS_MAX, RunsArgs, Source, 
 fn asked() -> Option<Source> {
     // the program's own name is a file too
     let path = vc_complete::comp_words().into_iter().skip(1).map(PathBuf::from).find(|p| p.is_file())?;
-    Source::open(&path, "eventfull-project").ok()
+    Source::open(&path, "ef").ok()
 }
 
 /// The tracks, each with its kind and item type.
