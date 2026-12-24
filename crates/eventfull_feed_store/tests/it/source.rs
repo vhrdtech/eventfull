@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use eventfull_feed::{Begin, News, Receiver, Sender, Source as _};
-use eventfull_feed_api::{GapCause, HowOwned, Input, Limits};
+use eventfull_feed_api::{GapCause, HowOwned, Input, Limits, Next};
 use eventfull_feed_store::{SourceError, StoreSource, StoreTrack};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
@@ -543,6 +543,54 @@ fn a_state_track_is_refused_by_its_number() {
         assert_eq!(refused.to_string(), said, "with its number in the feed");
         assert_eq!(store.readers(), vec![], "no cursor is left behind");
     }
+}
+
+#[test]
+fn a_backfill_run_is_refused_by_the_way_out() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    write(&mut track, 100..102);
+    write(&mut track, 50..52);
+    write(&mut track, 10..12);
+    drop(track);
+    let closed = writer.close(CloseAs::Closed).expect("closes");
+    let run = closed.backfill.as_ref().expect("a run for the late items").id;
+    let late = StoreTrack { run, ..sent(&writer, 6, &def) };
+    let mut source = StoreSource::new(Arc::clone(&store), vec![late], Pressure::Everything);
+    let begin = Begin { go_on: vec![], limits: Limits::DEFAULT, delay_max: DELAY_MAX };
+    let refused = source.begin(&begin).expect_err("a backfill run");
+    assert!(matches!(refused, SourceError::Backfill(t) if t == late), "by name: {refused:?}");
+    let said = refused.to_string();
+    assert!(said.contains("track 6") && said.contains("Store::straighten"), "and what to send instead: {said}");
+    assert_eq!(store.readers(), vec![], "no cursor is left behind");
+}
+
+#[test]
+fn a_position_before_the_items_attached_is_refused() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    write(&mut add(&mut writer, &def), 0..120);
+    writer.close(CloseAs::Closed).expect("closes");
+    let track = StoreTrack { first_item: ItemNum::new(30), ..sent(&writer, 4, &def) };
+    let at = |item| Begin {
+        go_on: vec![Next { track: track.number, item: ItemNum::new(item) }],
+        limits: Limits::DEFAULT,
+        delay_max: DELAY_MAX,
+    };
+    let mut source = StoreSource::new(Arc::clone(&store), vec![track], Pressure::Everything);
+    for asked in [0, 29] {
+        let refused = source.begin(&at(asked)).expect_err("an item nobody attached");
+        let there = ItemNum::new(30)..ItemNum::new(120);
+        assert!(
+            matches!(&refused, SourceError::Position { asked: a, there: t, .. } if a.get() == asked && *t == there),
+            "item {asked}: {refused:?}"
+        );
+        assert_eq!(refused.to_string(), format!("track 4: it goes on between items 30 and 120, not at {asked}"));
+    }
+    source.begin(&at(30)).expect("the first one goes");
 }
 
 #[test]

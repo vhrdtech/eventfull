@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{RunId, StoreNote, TrackId};
 use eventfull_feed::{CutError, EventItems, SampleValues, TrackForm, TrackShape};
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark, Next, REASON_MAX};
 use eventfull_store::{CursorHeld, CursorItems, OpenChunk, OpenItems, OpenSeries, Pressure, RunCursor, RunEnd, Store, StoreError};
@@ -85,8 +85,11 @@ struct Track {
 impl Steps {
     /// Starts at the positions of `go_on`; a track not named there at its first item. Open items, marks without a
     /// block and late counts wait for others no longer than `delay_max`, open items also no longer than `pressure`
-    /// allows. A track that the store made for itself, as an origin map, is refused: it means something in its own
-    /// store only.
+    /// allows.
+    ///
+    /// Refused are a track that the store made for itself, as an origin map, which means something in its own store
+    /// only, a track of a backfill run, whose items come in no order, and a position before the first item of a track:
+    /// nobody attached those items.
     pub(crate) fn begin(
         definer: &mut Definer,
         store: &Arc<Store>,
@@ -105,6 +108,10 @@ impl Steps {
                 return Err(SourceError::NoTrack(*track));
             }
             let described = store.described(run).map_err(SourceError::Store)?;
+            let backfill = described.notes.iter().any(|note| matches!(note, StoreNote::Backfill { .. }));
+            if let Some(track) = tracks.first().filter(|_| backfill) {
+                return Err(SourceError::Backfill(*track));
+            }
             let mut forms = BTreeMap::new();
             for defined in definer.tracks(run, &tracks, &described)? {
                 ready.extend(defined.records.into_iter().map(Step::Define));
@@ -116,9 +123,11 @@ impl Steps {
             let from: Vec<(TrackId, u64)> = tracks.iter().map(position).collect();
             let cursor = RunCursor::new(Arc::clone(store), run, &from, pressure).map_err(SourceError::Store)?;
             for (track, (id, next)) in tracks.iter().zip(&from) {
-                let there = cursor.final_items(*id).map_err(SourceError::Store)?;
-                if there.is_none_or(|n| *next > n) {
-                    return Err(SourceError::Ahead { track: *track, asked: ItemNum::new(*next) });
+                let there = cursor.final_items(*id).map_err(SourceError::Store)?.unwrap_or_default();
+                let there = track.first_item..ItemNum::new(there);
+                let asked = ItemNum::new(*next);
+                if asked < there.start || asked > there.end {
+                    return Err(SourceError::Position { track: *track, asked, there });
                 }
             }
             runs.push(Run { cursor, tracks: forms, takes: 0 });

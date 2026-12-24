@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -54,12 +55,16 @@ pub enum SourceError {
     NoTrack(StoreTrack),
     /// The track holds states, each in force until the next. A feed does not carry them yet.
     StateTrack(StoreTrack),
-    /// The other side asks for an item past those there are.
-    Ahead {
+    /// The run holds late items of another, which come in no order. A run made by [Store::straighten] has them in order.
+    Backfill(StoreTrack),
+    /// The other side asks to go on at an item where the track cannot: one before those attached or past those there are.
+    Position {
         /// The track.
         track: StoreTrack,
         /// The item it asked for.
         asked: ItemNum,
+        /// From the first item that goes up to the one after the last there is: it can go on at either.
+        there: Range<ItemNum>,
     },
     /// A feed does not carry the track.
     Form(FormError),
@@ -79,7 +84,19 @@ impl fmt::Display for SourceError {
             Self::Store(_) => f.write_str("the store does not read"),
             Self::NoTrack(t) => write!(f, "track {}: its run has no such track to send", t.number.get()),
             Self::StateTrack(t) => write!(f, "track {}: a feed does not carry state tracks yet", t.number.get()),
-            Self::Ahead { track, asked } => write!(f, "track {}: item {} is not there yet", track.number.get(), asked.get()),
+            Self::Backfill(t) => {
+                let number = t.number.get();
+                write!(f, "track {number}: its run holds late items in no order; send the run that Store::straighten makes")
+            }
+            Self::Position { track, asked, there } => {
+                let (number, asked) = (track.number.get(), asked.get());
+                write!(
+                    f,
+                    "track {number}: it goes on between items {} and {}, not at {asked}",
+                    there.start.get(),
+                    there.end.get()
+                )
+            }
             Self::Form(_) => f.write_str("a feed does not carry the track"),
             Self::Map(run) => write!(f, "run {run:?}: a clock map has no form in a feed"),
             Self::Record(_) => f.write_str("a definition does not encode"),
@@ -97,7 +114,7 @@ impl Error for SourceError {
             Self::Record(e) => Some(e),
             Self::Definition(e) => Some(e),
             Self::Cut(e) => Some(e),
-            Self::NoTrack(_) | Self::StateTrack(_) | Self::Ahead { .. } | Self::Map(_) => None,
+            Self::NoTrack(_) | Self::StateTrack(_) | Self::Backfill(_) | Self::Position { .. } | Self::Map(_) => None,
         }
     }
 }

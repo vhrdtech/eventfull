@@ -222,7 +222,11 @@ fn an_item_not_there_yet_is_refused() {
     let mut source = StoreSource::new(Arc::clone(&store), tracks(&writing), Pressure::Everything);
     let ahead = Next { track: TrackNum::new(3), item: ItemNum::new(41) };
     let refused = source.begin(&begin_at(vec![ahead]));
-    assert!(matches!(refused, Err(SourceError::Ahead { .. })), "40 samples are there: {refused:?}");
+    let there = ItemNum::ZERO..ItemNum::new(40);
+    assert!(
+        matches!(&refused, Err(SourceError::Position { asked, there: t, .. }) if asked.get() == 41 && *t == there),
+        "40 samples are there: {refused:?}"
+    );
 }
 
 #[test]
