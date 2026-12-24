@@ -1,6 +1,7 @@
 //! Items of several tracks in order of time.
 
 mod clocks;
+mod moment;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -10,16 +11,18 @@ use exact_units::Bytes;
 use ww_tape::{ClockNum, DescribeOwned, ItemNum, Ratio64, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::batch::{EventBatch, News, SampleBatch};
-use crate::read::ReadItems;
+use crate::read::{NEWS_MAX, ReadItems};
 use clocks::Clocks;
+use moment::Moment;
 
 /// Reads the items of the tracks of `R` in order of time, by the marks of the tracks.
 ///
 /// - An item is given once no other track can bring an earlier one: each has an item, a mark or an end at or after it. Of
-///   items with equal ticks the one of the track with the lower number comes first.
+///   items at equal times the one of the track with the lower number comes first. Times of several clocks are compared
+///   exactly, not in whole ticks.
 /// - What is said of a track (gaps, marks, late counts, its end) keeps its place among the items of the track.
 ///   Definitions come at once.
-/// - Tracks on clocks with a map between them, over a few other clocks too, are ordered together. Tracks on clocks without one
+/// - Tracks on clocks with a map between them, over other clocks too, are ordered together. Tracks on clocks without one
 ///   have no common order and do not wait for each other.
 /// - It reads no more while it holds more than a limit. It then gives the oldest item it has and counts it as out of
 ///   order, so a track that says nothing never stops the others for ever. A single batch may take it past the limit.
@@ -34,7 +37,7 @@ pub struct ByTime<R> {
     clocks: Clocks,
     tracks: BTreeMap<TrackNum, Track>,
     /// For each group of clocks, by time: the first item of each track that has one, else the earliest its next may be
-    order: BTreeMap<ClockNum, BTreeSet<(i64, TrackNum)>>,
+    order: BTreeMap<ClockNum, BTreeSet<(Moment, TrackNum)>>,
     /// To give before all else
     out: VecDeque<News>,
     finished: bool,
@@ -51,7 +54,7 @@ struct Track {
     held: u64,
     ended: bool,
     /// Its entry in the order
-    place: Option<(ClockNum, i64)>,
+    place: Option<(ClockNum, Moment)>,
 }
 
 #[derive(Debug)]
@@ -120,8 +123,11 @@ impl<R> ByTime<R> {
         };
         let next = match &news {
             News::Events(batch) => batch.items.starts.last().copied(),
-            // two samples never share a tick
-            News::Samples(batch) => last_tick(batch, t.period()).map(|tick| tick.saturating_add(1)),
+            News::Samples(batch) => last_tick(batch, t.period()).map(|tick| {
+                // with a period below one tick the next sample may share this one
+                let apart = t.period().map(Ratio64::parts).is_some_and(|(ticks, samples)| ticks >= samples);
+                tick.saturating_add(i64::from(apart))
+            }),
             News::Mark(mark) => Some(mark.until.0),
             News::End(_) if t.ended => return, // said again after a resume
             News::End(_) => {
@@ -204,10 +210,10 @@ impl<R> ByTime<R> {
     /// Puts `track` where it stands in the order now; nowhere once it brings no more items.
     fn place(&mut self, number: TrackNum) {
         let Some(t) = self.tracks.get_mut(&number) else { return };
-        if let Some((group, tick)) = t.place.take()
+        if let Some((group, at)) = t.place.take()
             && let Some(order) = self.order.get_mut(&group)
         {
-            order.remove(&(tick, number));
+            order.remove(&(at, number));
             if order.is_empty() {
                 self.order.remove(&group);
             }
@@ -218,12 +224,12 @@ impl<R> ByTime<R> {
             None => t.from,
         };
         let clock = t.definition.clock;
-        let (group, tick) = match tick {
+        let (group, at) = match tick {
             Some(tick) => self.clocks.place(clock, tick),
-            None => (self.clocks.place(clock, 0).0, i64::MIN),
+            None => (self.clocks.place(clock, 0).0, Moment::at(i64::MIN)),
         };
-        t.place = Some((group, tick));
-        self.order.entry(group).or_default().insert((tick, number));
+        t.place = Some((group, at));
+        self.order.entry(group).or_default().insert((at, number));
     }
 
     /// The next items that no other track can bring an earlier one to.
@@ -241,8 +247,8 @@ impl<R> ByTime<R> {
 
     /// The oldest items held, of the clocks that hold the most, whatever may still come before them.
     fn oldest(&mut self) -> Option<News> {
-        let has_items = |(_, n): &&(i64, TrackNum)| self.tracks.get(n).is_some_and(|t| !t.waiting.is_empty());
-        let held = |order: &BTreeSet<(i64, TrackNum)>| -> u64 {
+        let has_items = |(_, n): &&(Moment, TrackNum)| self.tracks.get(n).is_some_and(|t| !t.waiting.is_empty());
+        let held = |order: &BTreeSet<(Moment, TrackNum)>| -> u64 {
             order.iter().filter_map(|(_, n)| self.tracks.get(n)).map(|t| t.held).fold(0, u64::saturating_add)
         };
         let order = self.order.values().max_by_key(|order| held(order))?;
@@ -257,7 +263,7 @@ impl<R> ByTime<R> {
     }
 
     /// The first items of `track`: those of its first batch that come before the place `before`. [Self::settle] follows.
-    fn give(&mut self, number: TrackNum, before: Option<(i64, TrackNum)>) -> Option<News> {
+    fn give(&mut self, number: TrackNum, before: Option<(Moment, TrackNum)>) -> Option<News> {
         let t = self.tracks.get_mut(&number)?;
         let (period, clock) = (t.period(), t.definition.clock);
         let first = t.waiting.front_mut()?;
@@ -282,7 +288,7 @@ impl<R: ReadItems> ReadItems for ByTime<R> {
     type Error = R::Error;
 
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<News>, R::Error>> {
-        loop {
+        for _ in 0..NEWS_MAX {
             if let Some(news) = self.out.pop_front().or_else(|| self.in_order()) {
                 return Poll::Ready(Ok(Some(news)));
             }
@@ -303,6 +309,8 @@ impl<R: ReadItems> ReadItems for ByTime<R> {
             self.tracks.values_mut().for_each(|t| t.ended = true);
             self.place_all();
         }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }
 

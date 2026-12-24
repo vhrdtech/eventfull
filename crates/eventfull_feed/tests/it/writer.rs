@@ -571,9 +571,12 @@ fn a_definition_again_changes_nothing_and_another_is_refused() {
     let other = DescribeOwned::Track(TrackDefOwned { label: "other".into(), ..def.clone() });
     let refused = pair.writer.define(&other);
     assert!(matches!(refused, Err(WriteError::Redefined)), "{refused:?}");
-    let bundle = |bytes: &[u8]| DescribeOwned::Bundle { hash: vec![5; 8], bytes: bytes.to_vec() };
-    pair.writer.define(&bundle(b"one")).expect("a bundle");
-    let refused = pair.writer.define(&bundle(b"two"));
+    let one = bundle(b"one");
+    pair.writer.define(&one).expect("a bundle");
+    let DescribeOwned::Bundle { hash, .. } = one else {
+        panic!("a bundle");
+    };
+    let refused = pair.writer.define(&DescribeOwned::Bundle { hash, bytes: b"two".to_vec() });
     assert!(matches!(refused, Err(WriteError::Redefined)), "other bytes by the same hash: {refused:?}");
     let nowhere = TrackDefOwned { number: track(4), clock: ClockNum::new(8), ..def };
     let refused = pair.writer.define(&DescribeOwned::Track(nowhere));
@@ -581,6 +584,14 @@ fn a_definition_again_changes_nothing_and_another_is_refused() {
     pair.push(0, &[1]).expect("the track is as it was");
     pair.read();
     assert_eq!(pair.got.payloads(), [&[1]], "the feed goes on");
+}
+
+/// A bundle of `bytes` under their hash.
+fn bundle(bytes: &[u8]) -> DescribeOwned {
+    DescribeOwned::Bundle {
+        hash: ww_self::signature::api_hash(bytes).to_vec(),
+        bytes: bytes.to_vec(),
+    }
 }
 
 /// All definitions that come now.
@@ -708,7 +719,7 @@ fn definitions_past_the_limits_of_the_other_side_are_refused() {
     let DescribeOwned::Track(def) = related() else {
         panic!("a track");
     };
-    let long = DescribeOwned::Track(TrackDefOwned { label: "a".repeat(2000), ..def.clone() });
+    let long = bundle(&[1; 2000]);
     let limits = Limits { definition: Fixed::new(1500), ..Limits::DEFAULT };
     let refused = Pair::new(limits).writer.define(&long);
     assert!(

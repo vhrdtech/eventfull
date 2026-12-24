@@ -27,7 +27,8 @@ pub enum WriteError {
     Encode(shrink_wrap::Error),
     /// The definition contradicts itself, or names what is not defined.
     Definition(Box<DescribeError>),
-    /// A text of the definition has characters that mislead who reads it. Only an output is refused for that.
+    /// A text of the definition is not one to show: too long, or with characters that mislead who reads it. Only an output
+    /// is refused for that.
     Text(Box<dyn Error + Send + Sync>),
     /// The track is of a kind that a feed does not carry.
     Form(FormError),
@@ -99,7 +100,7 @@ impl fmt::Display for WriteError {
             Self::Cut(_) => f.write_str("the items do not go into blocks"),
             Self::Encode(_) => f.write_str("the definition does not encode"),
             Self::Definition(_) => f.write_str("a bad definition"),
-            Self::Text(_) => f.write_str("a text of the definition misleads"),
+            Self::Text(_) => f.write_str("a text of the definition cannot be shown"),
             Self::Form(_) => f.write_str("a feed does not carry the track"),
             Self::Redefined => f.write_str("defined again, and otherwise"),
             Self::Track { track, item, why } => write!(f, "track {} item {}: {why}", track.get(), item.get()),

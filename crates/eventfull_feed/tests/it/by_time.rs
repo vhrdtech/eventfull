@@ -2,7 +2,9 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use eventfull_feed::{
@@ -131,6 +133,7 @@ fn after(by: &mut ByTime<Script>, more: Vec<News>) -> Vec<Said> {
         };
         all.extend(said(&news));
     }
+    assert!(by.reader_mut().news.is_empty(), "a script this long takes more than one poll");
     all
 }
 
@@ -298,6 +301,72 @@ fn news_of_a_track_nobody_defined_passes() {
     let mut by = ordered(PLENTY, vec![define(1, 1)]);
     after(&mut by, vec![]);
     assert_eq!(after(&mut by, vec![events(9, 0, &[10])]), [Item(9, 10)], "for the writer to refuse");
+}
+
+/// A map of clock `from` onto clock `to`, which has `up` ticks for `down` of it.
+fn rate(from: u32, to: u32, up: u64, down: u64) -> News {
+    let slope = Ratio64::new(up, down).expect("a rate");
+    News::Define(Box::new(DescribeOwned::Map(ClockMapOwned {
+        from: ClockNum::new(from),
+        to: ClockNum::new(to),
+        segments: vec![MapSegment::new(0, None, 0, slope, 0).expect("a segment")],
+    })))
+}
+
+#[test]
+fn times_between_the_ticks_of_a_slower_clock_keep_their_order() {
+    // the group compares on the clock with the lower number, so the slow and the fast one each get it once
+    for (slow, fast) in [(1, 2), (2, 1)] {
+        let definitions = vec![rate(fast, slow, 1, 1000), define(4, slow), define(5, fast), define(6, fast)];
+        let mut by = ordered(PLENTY, definitions);
+        after(&mut by, vec![]);
+        let news = vec![events(4, 0, &[1, 2]), events(5, 0, &[1500, 2000]), events(6, 0, &[1200, 1999])];
+        let got = after(&mut by, [news, vec![end(4, 2), end(5, 2), end(6, 2)]].concat());
+        let items: Vec<Said> = got.into_iter().filter(|s| matches!(s, Item(..))).collect();
+        let want = [Item(4, 1), Item(6, 1200), Item(5, 1500), Item(6, 1999), Item(4, 2), Item(5, 2000)];
+        assert_eq!(items, want, "the slow clock is {slow}: 1200 ns come before 1500 ns, both within microsecond 1");
+        assert_eq!(by.out_of_order(), 0, "the slow clock is {slow}: none given too early");
+    }
+}
+
+#[test]
+fn clocks_far_apart_over_many_maps_are_ordered_together() {
+    let far = 40;
+    let mut news: Vec<News> = (1..far).map(|n| rate(n + 1, n, 1, 1)).collect();
+    news.extend([define(1, 1), define(2, far)]);
+    let mut by = ordered(PLENTY, news);
+    after(&mut by, vec![]);
+    assert_eq!(after(&mut by, vec![events(1, 0, &[10])]), [], "track 2 may bring an earlier one");
+    assert_eq!(after(&mut by, vec![events(2, 0, &[5, 20])]), [Item(2, 5), Item(1, 10)], "in order of time");
+}
+
+/// Whether a task was woken.
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_long_wait_for_one_track_lets_others_run() {
+    let mut news = vec![define(1, 1), define(2, 1)];
+    news.extend((0..200).map(|n| events(1, n, &[i64::try_from(n).expect("small")])));
+    let mut by = ordered(PLENTY, news);
+    let woken = Arc::new(Woken(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut cx = Context::from_waker(&waker);
+    for _ in 0..2 {
+        assert!(matches!(by.poll_next(&mut cx), Poll::Ready(Ok(Some(News::Define(_))))), "a definition comes at once");
+    }
+    let mut turns = 0;
+    // pending without a wake: the script has no more
+    while by.poll_next(&mut cx).is_pending() && woken.0.swap(false, Ordering::Relaxed) {
+        turns += 1;
+    }
+    assert!(turns >= 2, "200 news in one poll hold the thread: {turns} turns");
+    assert_eq!(after(&mut by, vec![end(2, 0)]).len(), 201, "all of them, once track 2 has ended");
 }
 
 /// Reads the made run in order of time over a link that breaks by `seed`; how often it broke.

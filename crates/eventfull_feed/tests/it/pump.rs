@@ -5,10 +5,11 @@ use std::convert::Infallible;
 use std::task::{Context, Poll, Waker};
 
 use eventfull_feed::{
-    EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleValues, TrackForm, TrackShape, WriteItems,
+    ByTime, EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleValues, TrackForm, TrackShape, WriteItems,
 };
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late};
 use eventfull_time::Tick;
+use exact_units::Bytes;
 use ww_tape::{DescribeOwned, ItemNum, Magnitude, Ratio64, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::by_time::Script;
@@ -317,4 +318,27 @@ fn samples_after_a_gap_stay_on_the_grid_of_those_before() {
         assert_eq!(told[2].scale, scaled.scale, "{name}: the scale of the source");
         assert_eq!(told[0].tick(period, ItemNum::new(first)), Some(1), "{name}: the first sample at its time");
     }
+}
+
+#[test]
+fn a_run_after_another_goes_in_order_and_is_written_from_its_beginning() {
+    let definition = || define(made().definitions.swap_remove(1));
+    let news = vec![
+        definition(),
+        events(5, &[50, 60]),
+        end(EVENTS, 7),
+        News::Restart(track(EVENTS)),
+        definition(),
+        events(0, &[10, 20]),
+        end(EVENTS, 2),
+    ];
+    let script = Script { news: news.into(), closed: true };
+    let mut by = ByTime::new(script, Bytes::new(1 << 20));
+    let mut writer = Writer::default();
+    let mut cx = Context::from_waker(Waker::noop());
+    let pumped = Pump::default().poll(&mut cx, &mut by, &mut writer);
+    assert!(matches!(pumped, Poll::Ready(Ok(()))), "all of it is there: {pumped:?}");
+    let want = [Begin(5), Item(50), Item(60), End, Begin(0), Item(10), Item(20), End];
+    assert_eq!(writer.told, want, "two runs with equal definitions, each with its own numbers, times and end");
+    assert_eq!(by.out_of_order(), 0, "the times of the first run do not count for the second");
 }
