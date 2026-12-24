@@ -3,11 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use eventfull_module_api::{Contract, DeviceKind, DeviceOwned, ShapeOwned, Unfit};
+use eventfull_module_api::{Contract, DeviceKind, DeviceOwned, PermissionKindOwned, PermissionOwned, ShapeOwned, Unfit};
 use eventfull_module_host::{
-    AllowList, AllowedModule, EndReason, Ended, Relay, Running, Standing, StartError, Started, Starter, clear_work, read_module, start,
+    AllowList, AllowedModule, EndReason, Ended, PersonsAct, Relay, Running, Standing, StartError, Started, Starter, clear_work,
+    read_module, start,
 };
-use eventfull_module_trial::{Mode, TrialClient, connect, shape};
+use eventfull_module_trial::{Mode, TrialClient, link, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled, VERSION};
 use exact_units::Bytes;
 use shrink_wrap::SerializeShrinkWrapOwned;
@@ -15,7 +16,7 @@ use tempfile::TempDir;
 use wire_weaver::CallContext;
 use ww_version::WireVersion;
 
-use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, install, shape_file};
+use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, granted, install, shape_file, variables};
 
 /// Shorter than [HANG_MAX], for a module that is meant to be too late.
 const SHORT: Duration = Duration::from_millis(300);
@@ -42,6 +43,7 @@ impl Bench {
         let starter = Starter {
             relay: Relay { program: RELAY.into(), command: "relay".into() },
             work: work.path().to_owned(),
+            memory_default: Bytes::new(1 << 30),
             memory_max: Bytes::new(1 << 30),
             start_max: HANG_MAX,
         };
@@ -52,7 +54,7 @@ impl Bench {
     pub fn allowed(&self) -> AllowedModule {
         let file = read_module(&self.program).expect("a module");
         let mut list = AllowList::default();
-        list.allow(&file);
+        list.allow(&PersonsAct::by_the_person(), &file, granted()).expect("it can work with this");
         match list.standing(&file) {
             Standing::Allowed(module) => *module,
             other => panic!("just allowed, and yet {other:?}"),
@@ -61,7 +63,7 @@ impl Bench {
 
     /// Starts `module` for `contract`.
     pub async fn start_as(&self, module: &AllowedModule, contract: &Contract) -> Result<Started<TrialClient>, StartError> {
-        tokio::time::timeout(HANG_MAX * 2, start(module, contract, &self.starter, connect))
+        tokio::time::timeout(HANG_MAX * 2, start(module, contract, &self.starter, link))
             .await
             .expect("a start ends")
     }
@@ -130,7 +132,7 @@ async fn a_shape_changed_since_it_was_allowed_is_not_started() {
     let bench = Bench::new(TRIAL, None, &shape());
     let allowed = bench.allowed();
     let mut other = shape();
-    other.needs.network = true;
+    other.needs.permissions.clear();
     std::fs::write(shape_file(&bench.program), other.to_ww_bytes_owned().expect("a shape")).expect("the shape file");
     let error = bench.refused(&allowed, &CONTRACT).await;
     assert!(matches!(error, StartError::Changed { cause: None, .. }), "{error:?}");
@@ -209,9 +211,9 @@ async fn another_wire_line_names_the_side_to_update() {
 #[tokio::test]
 async fn devices_need_a_contract_that_gives_them() {
     let mut asks = shape();
-    asks.needs.devices = vec![DeviceOwned {
-        kind: DeviceKind::Serial,
-        label: "Printer".into(),
+    asks.needs.permissions = vec![PermissionOwned {
+        kind: PermissionKindOwned::Device(DeviceOwned { kind: DeviceKind::Serial, label: "Printer".into() }),
+        required: false,
         reason: "To print".into(),
     }];
     let bench = Bench::new(TRIAL, None, &asks);
@@ -223,15 +225,6 @@ async fn devices_need_a_contract_that_gives_them() {
     // with one, it is started: the honest program then says that it asks for none
     let error = bench.refused(&bench.allowed(), &CONTRACT.with_devices()).await;
     assert!(matches!(&error, StartError::Ended(ended) if ended.reason == EndReason::OtherShape), "{error:?}");
-}
-
-#[tokio::test]
-async fn a_module_that_asks_for_the_gpu_is_refused() {
-    let mut asks = shape();
-    asks.needs.gpu = true;
-    let bench = Bench::new(TRIAL, None, &asks);
-    let error = bench.refused(&bench.allowed(), &CONTRACT).await;
-    assert!(matches!(error, StartError::Unfit(Unfit::Gpu)), "{error:?}");
 }
 
 /// Linux ends a module with the thread that started it, so that must not be the caller's.
@@ -266,11 +259,7 @@ async fn a_module_gets_no_environment_and_an_empty_folder_of_its_own() {
     assert!(act(&client, "env").await);
     drop(client);
     let said = end(running).await.said;
-    let variables: Vec<&str> = said.lines().filter_map(|line| line.strip_prefix("variable ")).collect();
-    #[cfg(not(windows))]
-    assert_eq!(variables, Vec::<&str>::new());
-    #[cfg(windows)]
-    assert!(variables.iter().all(|name| name.eq_ignore_ascii_case("SystemRoot")), "{variables:?}");
+    assert_eq!(variables(&said), Vec::<&str>::new());
     let at = said.lines().find_map(|line| line.strip_prefix("folder ")).expect("its folder");
     assert!(Path::new(at).ends_with(work.strip_prefix(bench.work.path()).expect("inside")), "{at}");
 }
@@ -352,9 +341,9 @@ async fn a_module_that_says_something_else_than_its_file_is_ended() {
 async fn a_client_that_fails_is_told_with_the_end_of_its_module() {
     let bench = Bench::new(TRIAL, None, &shape());
     let failing = |config| async move {
-        let connected = connect(config).await?;
+        let connected = link(config).await?;
         drop(connected);
-        Err::<(TrialClient, ShapeOwned), _>("no such client".into())
+        Err::<TrialClient, _>("no such client".into())
     };
     let error = error_of(start(&bench.allowed(), &CONTRACT, &bench.starter, failing).await);
     let StartError::Connect { cause, ended } = &error else {

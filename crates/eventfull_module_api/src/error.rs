@@ -32,11 +32,11 @@ pub enum Part {
     Model,
     /// A group's defaults.
     Initial,
-    /// The devices.
-    Devices,
+    /// The permissions asked for.
+    Permissions,
     /// A device's name.
     DeviceLabel,
-    /// The reason for a device.
+    /// The reason for a permission.
     Reason,
 }
 
@@ -56,9 +56,9 @@ impl fmt::Display for Part {
             Self::GroupLabel => "settings group label",
             Self::Model => "settings group model",
             Self::Initial => "settings group defaults",
-            Self::Devices => "list of devices",
+            Self::Permissions => "list of permissions",
             Self::DeviceLabel => "device label",
-            Self::Reason => "device reason",
+            Self::Reason => "reason for a permission",
         })
     }
 }
@@ -88,6 +88,8 @@ pub enum ShapeError {
     Twice(Part),
     /// The module serves no contract.
     ServesNothing,
+    /// The module asks for something this version of the crate does not know: the app is older than the module.
+    Newer(Part),
 }
 
 impl fmt::Display for ShapeError {
@@ -100,6 +102,7 @@ impl fmt::Display for ShapeError {
             Self::Id(part) => write!(f, "the {part} is not in the form of an id"),
             Self::Twice(part) => write!(f, "the same {part} is there twice"),
             Self::ServesNothing => f.write_str("the module serves no contract"),
+            Self::Newer(part) => write!(f, "the {part} has a kind that is newer than the app: update the app"),
         }
     }
 }

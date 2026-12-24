@@ -4,10 +4,10 @@ use shrink_wrap::prelude::*;
 
 use crate::error::{Part, ShapeError};
 use crate::limits::{
-    ABOUT_MAX, DEVICES_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MODEL_MAX, REASON_MAX, SERVES_MAX, SHAPE_MAX,
+    ABOUT_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MODEL_MAX, PERMISSIONS_MAX, REASON_MAX, SERVES_MAX, SHAPE_MAX,
     VERSION_MAX,
 };
-use crate::needs::Device;
+use crate::needs::{Device, DeviceKind, Needs, Permission, PermissionKind};
 use crate::shape::{Served, SettingsGroup, Shape};
 
 impl<'i> Shape<'i> {
@@ -45,11 +45,7 @@ impl<'i> Shape<'i> {
             group.check()?;
             once(Part::GroupId, self.groups.iter().take(n).map(|g| Ok(g?.id)), group.id)?;
         }
-        at_most(Part::Devices, self.needs.devices.len(), DEVICES_MAX)?;
-        for device in self.needs.devices.iter() {
-            device?.check()?;
-        }
-        Ok(())
+        self.needs.check()
     }
 }
 
@@ -75,10 +71,38 @@ impl SettingsGroup<'_> {
     }
 }
 
+impl Needs<'_> {
+    fn check(&self) -> Result<(), ShapeError> {
+        at_most(Part::Permissions, self.permissions.len(), PERMISSIONS_MAX)?;
+        let (mut memory, mut files, mut gpu, mut network) = (false, false, false, false);
+        for permission in self.permissions.iter() {
+            let Permission { kind, required: _, reason } = permission?;
+            let again = match kind {
+                PermissionKind::Memory(_) => core::mem::replace(&mut memory, true),
+                PermissionKind::TemporaryFiles(_) => core::mem::replace(&mut files, true),
+                PermissionKind::Gpu => core::mem::replace(&mut gpu, true),
+                PermissionKind::Network => core::mem::replace(&mut network, true),
+                PermissionKind::Device(device) => {
+                    device.check()?;
+                    false
+                }
+                PermissionKind::Newer(_) => return Err(ShapeError::Newer(Part::Permissions)),
+            };
+            if again {
+                return Err(ShapeError::Twice(Part::Permissions));
+            }
+            text(Part::Reason, reason, REASON_MAX)?;
+        }
+        Ok(())
+    }
+}
+
 impl Device<'_> {
     fn check(&self) -> Result<(), ShapeError> {
-        text(Part::DeviceLabel, self.label, LABEL_MAX)?;
-        text(Part::Reason, self.reason, REASON_MAX)
+        if matches!(self.kind, DeviceKind::Newer(_)) {
+            return Err(ShapeError::Newer(Part::Permissions));
+        }
+        text(Part::DeviceLabel, self.label, LABEL_MAX)
     }
 }
 

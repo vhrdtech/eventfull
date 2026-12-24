@@ -5118,6 +5118,25 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - What the app has open in a C library is closed to a module (`confine/inherited.rs`).
   - Where: `eventfull_module_host/src/confine/{calls,inherited}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{confine,hostile}.rs`.
+- 🚧 **MOD-9 module-permissions**
+  - A shape asks for each permission with a reason: memory, temporary files, GPU, network, a device. Each is off until the person
+    grants it; a module is not started without the ones it requires. It is told once after the start what it got.
+  - `PersonsAct`: allowing and granting take one, made in one place by the app's dialog. Taking back needs none and counts from the
+    next start.
+  - The allow list keeps what was asked and granted, without the module's own texts. `Standing::Changed` says what a new version asks
+    for beyond that; asking for less memory or fewer bytes of files is not new.
+  - Without the permission for temporary files a module writes nothing. With it the host watches their size and ends a module above it.
+  - Where this system can't close the person's files, `start` refuses unless the person granted `unprotected` for that module.
+  - A permission of a newer kind refuses the shape and says that the app is older than the module.
+  - Where: `eventfull_module_api/src/needs.rs`, `eventfull_module_host/src/{grants,allow,start}.rs`; P2555#24dec-1314.
+  - Tested: `eventfull_module_trial/tests/it/{find,start,confine,hostile}.rs`.
+- 🚧 **MOD-10 module-progress**
+  - A long call reports what it does and how far it is. Its time limit counts from its last report; a call beside it keeps its own.
+  - `Running::long_call` runs one at a time; a second is refused with an error of its own.
+  - The kit runs long work on a thread of its own, so cancel arrives. Reports come from the work itself.
+  - The host trusts no report: its text is cut and cleaned, and a few a second are shown.
+  - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/described.rs`, `eventfull_module_host/src/end.rs`.
+  - Tested: `eventfull_module_trial/tests/it/{start,hostile,kit}.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

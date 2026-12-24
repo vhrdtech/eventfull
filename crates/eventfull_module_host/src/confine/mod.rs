@@ -23,7 +23,7 @@ use std::{fmt, io};
 
 use exact_units::Bytes;
 
-use crate::ModuleFile;
+use crate::{Grants, ModuleFile};
 
 pub use open::OpenPart;
 pub use room::MemoryRoom;
@@ -44,21 +44,22 @@ pub struct Confinement {
     /// there at the start: where the system replaces one later, as after joining another network, a running program may
     /// find no names any more until it is started again.
     pub network: bool,
+    /// Whether it may compute on the GPU.
+    pub gpu: bool,
     /// The devices it may open, by their paths: those the person allowed. Each must exist.
     pub devices: Vec<PathBuf>,
 }
 
 impl Confinement {
-    /// The confinement of a module: it reads its own folder, writes in `work` only, and has the memory its shape
-    /// asks for, at most `memory_max`. A shape that names no memory gets `memory_max`.
-    pub fn of(module: &ModuleFile, work: PathBuf, memory_max: Bytes<u64>) -> Self {
-        let needs = &module.shape.needs;
-        let memory = needs.memory.map_or(memory_max, |asked| asked.min(memory_max));
+    /// The confinement of a module: it reads its own folder, has `memory` and the rest as the person granted it. With temporary
+    /// files it writes in `work`, else nowhere.
+    pub fn of(module: &ModuleFile, grants: &Grants, work: PathBuf, memory: Bytes<u64>) -> Self {
         Self {
             memory: Some(memory),
             read: module.program.parent().map(PathBuf::from).into_iter().collect(),
-            write: vec![work],
-            network: needs.network,
+            write: grants.temporary_files.map(|_| work).into_iter().collect(),
+            network: grants.network,
+            gpu: grants.gpu,
             // no contract gives devices yet: the first one that does finds their paths
             devices: Vec::new(),
         }

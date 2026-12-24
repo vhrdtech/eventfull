@@ -19,6 +19,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_module`: the kit of a module's author, a contract served on standard input and output (MOD-2).
 - `eventfull_module_host`: finds, allows, confines, starts and ends modules, and merges their settings (MOD-3 to MOD-6).
 - A module on Linux is refused the system calls that Landlock has no rule for, and gets nothing the app has open (MOD-8).
+- A module asks for memory, temporary files, the GPU or the network; the person grants each, kept in the allow list (MOD-9).
+- `start` refuses a module where the system can't protect the person's files, unless the person accepted that for it (MOD-9).
+- A long call of a module reports its progress, and its time limit counts from the last report (MOD-10).
+- Listing modules reads at most 16 programs per folder, 4 GiB of programs and 64 MiB of shapes (MOD-3).
 - `clear_work`: removes the module folders a killed app left, called at the app's start (MOD-4).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).

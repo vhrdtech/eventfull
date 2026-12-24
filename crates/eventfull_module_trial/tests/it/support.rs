@@ -5,9 +5,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use eventfull_module_api::{Module, SHAPE_FILE_SUFFIX, Shape, ShapeOwned};
-use eventfull_module_host::client_config;
+use eventfull_module_host::{Grants, client_config};
 use eventfull_module_trial::{TrialClient, connect, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled};
+use exact_units::Bytes;
 use shrink_wrap::DeserializeShrinkWrapOwned;
 use tempfile::TempDir;
 use tokio::process::{Child, Command};
@@ -23,6 +24,15 @@ pub const RELAY: &str = env!("CARGO_BIN_EXE_module_relay");
 /// Longer than any test waits when all is well: only a hang reaches it.
 pub const HANG_MAX: Duration = Duration::from_secs(20);
 
+/// What the tests grant: files in the working folder, and a run also where this system protects nothing.
+pub fn granted() -> Grants {
+    Grants {
+        temporary_files: Some(Bytes::new(16 << 20)),
+        unprotected: true,
+        ..Grants::default()
+    }
+}
+
 /// A folder of modules with `program` installed as `<folder>/<name>/<program>`. No shape file is beside it yet.
 pub fn install(name: &str, program: &str) -> (TempDir, PathBuf) {
     let folder = tempfile::tempdir().expect("a temporary folder");
@@ -32,6 +42,24 @@ pub fn install(name: &str, program: &str) -> (TempDir, PathBuf) {
     let installed = own.join(file);
     std::fs::copy(program, &installed).expect("the program copied");
     (folder, installed)
+}
+
+/// The names of the variables a module `said` it has, without those that are not the host's doing.
+pub fn variables(said: &str) -> Vec<&str> {
+    let names = said.lines().filter_map(|line| line.strip_prefix("variable "));
+    names.filter(|name| !is_set_by_the_system(name)).collect()
+}
+
+/// Windows opens no socket in a program that does not know where the system is.
+#[cfg(windows)]
+fn is_set_by_the_system(name: &str) -> bool {
+    name.eq_ignore_ascii_case("SystemRoot")
+}
+
+/// The runtime of a coverage build sets this one in the module itself, once it runs.
+#[cfg(not(windows))]
+fn is_set_by_the_system(name: &str) -> bool {
+    cfg!(coverage) && name == "__LLVM_PROFILE_RT_INIT_ONCE"
 }
 
 /// The shape file of `program`.

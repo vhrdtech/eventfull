@@ -163,6 +163,7 @@ mod linux {
             memory: None,
             read: Vec::new(),
             write: Vec::new(),
+            gpu: false,
             network: false,
             devices: Vec::new(),
         };

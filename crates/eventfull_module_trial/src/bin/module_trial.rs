@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use eventfull_module::Described;
-use eventfull_module_trial::shape;
+use eventfull_module_trial::{shape, work};
 use eventfull_module_trial_api::Trialled;
 use wire_weaver::{CallContext, call::Error};
 
@@ -33,6 +33,11 @@ impl Trialled for Honest {
 
     async fn fill(&self, _cx: &CallContext, len: u32) -> Result<Vec<u8>, Error> {
         Ok(vec![0x55; usize::try_from(len).unwrap_or(0)])
+    }
+
+    async fn work(&self, _cx: &CallContext, steps: u16, pause_ms: u32) -> Result<u16, Error> {
+        work(&self.module, steps, pause_ms).await;
+        Ok(steps)
     }
 }
 

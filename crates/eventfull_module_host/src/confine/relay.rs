@@ -19,6 +19,7 @@ const MEMORY: &str = "--memory";
 const READ: &str = "--read";
 const WRITE: &str = "--write";
 const NETWORK: &str = "--network";
+const GPU: &str = "--gpu";
 const DEVICE: &str = "--device";
 /// Before the program, the last argument.
 const PROGRAM: &str = "--";
@@ -46,6 +47,9 @@ impl Confinement {
         if self.network {
             args.push(NETWORK.into());
         }
+        if self.gpu {
+            args.push(GPU.into());
+        }
         for path in &self.devices {
             args.extend([DEVICE.into(), path.into()]);
         }
@@ -70,6 +74,7 @@ impl Order {
             read: Vec::new(),
             write: Vec::new(),
             network: false,
+            gpu: false,
             devices: Vec::new(),
         };
         while let Some(arg) = args.next() {
@@ -79,6 +84,7 @@ impl Order {
                 Some(READ) => confinement.read.push(path(READ, args.next())?),
                 Some(WRITE) => confinement.write.push(path(WRITE, args.next())?),
                 Some(NETWORK) => confinement.network = true,
+                Some(GPU) => confinement.gpu = true,
                 Some(DEVICE) => confinement.devices.push(path(DEVICE, args.next())?),
                 Some(PROGRAM) => {
                     let program = path(PROGRAM, args.next())?;
@@ -179,6 +185,7 @@ mod tests {
             read: vec![odd.clone(), "/--".into()],
             write: vec!["/w".into(), odd.clone()],
             network: true,
+            gpu: true,
             devices: vec!["/dev/ttyACM0".into(), odd.clone()],
         };
         let none = Confinement {
@@ -186,6 +193,7 @@ mod tests {
             read: Vec::new(),
             write: Vec::new(),
             network: false,
+            gpu: false,
             devices: Vec::new(),
         };
         for confinement in [full, none] {
@@ -198,7 +206,7 @@ mod tests {
 
     #[test]
     fn an_unknown_argument_is_refused_by_its_name() {
-        assert_eq!(refused(&["--parent", "7", "--gpu", "--", "/m"]), Some("--gpu".into()));
+        assert_eq!(refused(&["--parent", "7", "--camera", "--", "/m"]), Some("--camera".into()));
         assert_eq!(refused(&["--parent", "7", "--", "/m", "more"]), Some("more".into()));
     }
 

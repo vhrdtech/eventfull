@@ -18,6 +18,7 @@ wire = "w0.0"
 eventfull_module_api = { workspace = true, features = ["local"] }
 wire_weaver = { workspace = true, features = ["std"] }
 ww_api = { workspace = true, features = ["std"] }
+ww_si = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
 [lints]

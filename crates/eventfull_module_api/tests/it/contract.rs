@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use eventfull_module_api::{
-    Contract, DeviceKind, DeviceOwned, NeedsOwned, SafeStop, ServedOwned, ShapeOwned, Unfit, VERSION, is_id, is_own_group,
+    Contract, DeviceKind, DeviceOwned, NeedsOwned, PermissionKindOwned, PermissionOwned, SafeStop, ServedOwned, ShapeOwned, Unfit, VERSION,
+    is_id, is_own_group,
 };
 use ww_usb_id::UsbId;
 use ww_version::{FullVersionOwned, VersionOwned, WireVersion};
@@ -14,7 +15,7 @@ fn a_contract_sets_its_own_limits() {
         .with_exit_max(Duration::from_secs(3))
         .with_devices();
 
-    assert_eq!((EXPORT.stop, EXPORT.devices, EXPORT.exit_max), (None, false, Duration::from_secs(1)));
+    assert_eq!((EXPORT.stop, EXPORT.devices, EXPORT.exit_max), (None, false, Duration::from_secs(5)));
     assert_eq!(MACHINE.answer_max, Duration::from_millis(50));
     assert_eq!(
         (MACHINE.stop.map(|s| s.call), MACHINE.devices, MACHINE.exit_max),
@@ -87,10 +88,18 @@ fn a_contract_says_which_shapes_no_host_starts() {
 
     let devices = changed(|shape| {
         let kind = DeviceKind::Usb(UsbId { vid: 1, pid: 2 });
-        shape.needs.devices = vec![DeviceOwned { kind, label: "Radio".into(), reason: "Receives.".into() }];
+        let kind = PermissionKindOwned::Device(DeviceOwned { kind, label: "Radio".into() });
+        shape.needs.permissions = vec![PermissionOwned { kind, required: false, reason: "Receives.".into() }];
     });
     assert_eq!(EXPORT.check(&devices), Err(Unfit::Devices { contract: EXPORT.id }));
     assert_eq!(MACHINE.check(&devices), Ok(()));
 
-    assert_eq!(MACHINE.check(&changed(|shape| shape.needs.gpu = true)), Err(Unfit::Gpu));
+    let gpu = changed(|shape| {
+        shape.needs.permissions = vec![PermissionOwned {
+            kind: PermissionKindOwned::Gpu,
+            required: true,
+            reason: "Fast.".into(),
+        }];
+    });
+    assert_eq!(EXPORT.check(&gpu), Ok(()), "the person decides, not the contract");
 }

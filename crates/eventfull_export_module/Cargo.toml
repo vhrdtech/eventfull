@@ -19,6 +19,7 @@ eventfull_export_api = { workspace = true, features = ["local"] }
 eventfull_module_api = { workspace = true, features = ["local"] }
 # the civil date of a day, for times written as UTC
 eventfull_time = { workspace = true, features = ["std"] }
+futures-lite = { workspace = true }
 # the shared settings groups travel as bytes
 shrink_wrap = { workspace = true, features = ["std"] }
 # the calls of the contract's local trait

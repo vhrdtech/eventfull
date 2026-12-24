@@ -85,6 +85,7 @@ macro_rules! serve {
             const fn shared_by_all_calls<T: Send + Sync + 'static>() {}
             const _: () = shared_by_all_calls::<$module>();
 
+            #[expect(clippy::unused_async_trait_impl, reason = "generated: a call without an answer waits for nothing")]
             mod api_impl {
                 ::wire_weaver::ww_codegen!($api :: $root for super::Server, server = true, serve_trait = $local,);
             }

@@ -15,6 +15,7 @@ use ww_self::{
     ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, ItemStructOwned, Length, NumericAnyType, NumericBaseType, TypeLocationOwned,
     TypeOwned, ValueOwned,
 };
+use ww_si::Second;
 use ww_version::{FullVersion, Version};
 
 /// The trial module's group.
@@ -162,6 +163,7 @@ fn the_strongest_layer_gives_each_field_and_is_named() {
         ])
         .expect("three good layers");
     let expected = TrialSettingsOwned {
+        pause: Second::milli(5u8),
         separator: "|".into(),
         digits: Some(5),
         header: false,
@@ -199,6 +201,7 @@ fn a_wrong_field_is_dropped_by_name_and_the_others_count() {
     assert_eq!(
         settings(&merged),
         TrialSettingsOwned {
+            pause: Second::milli(5u8),
             separator: ";".into(),
             digits: None,
             header: false,
@@ -443,6 +446,7 @@ fn a_value_of_another_group_is_not_written() {
 fn write_json_has_only_what_differs_in_the_order_of_the_module() {
     let model = trial();
     let wanted = TrialSettingsOwned {
+        pause: Second::milli(5u8),
         separator: ",".into(),
         digits: Some(3),
         header: true,
@@ -472,7 +476,7 @@ proptest! {
     ) {
         let model = trial();
         let random = |(separator, digits, header, is_long): (String, Option<u8>, bool, bool)| {
-            value(&model, &TrialSettingsOwned { separator, digits, header, ending: if is_long { Ending::CrLf } else { Ending::Lf } })
+            value(&model, &TrialSettingsOwned { pause: Second::milli(5u8), separator, digits, header, ending: if is_long { Ending::CrLf } else { Ending::Lf } })
         };
         let (below, above) = (random(below), random(above));
         let base = model.write_json(model.defaults(), &below).expect("of the group").unwrap_or_else(|| "{}".into());

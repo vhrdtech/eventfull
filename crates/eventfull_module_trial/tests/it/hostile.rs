@@ -6,18 +6,18 @@ use std::time::Duration;
 use eventfull_module::write_shape_file;
 use eventfull_module_api::Contract;
 use eventfull_module_host::{
-    AllowList, AllowedModule, EndReason, Ended, ModuleFolder, OpenPart, Place, Relay, SAID_MAX, Standing, StartError, Started, Starter,
-    find, start,
+    AllowList, AllowedModule, EndReason, Ended, ModuleFolder, OpenPart, PersonsAct, Place, Relay, SAID_MAX, Standing, StartError, Started,
+    Starter, find, start,
 };
 pub use eventfull_module_trial::Mode;
-use eventfull_module_trial::{Answers, Settings, TrialClient, answers, connect, settings, shape};
+use eventfull_module_trial::{Answers, Settings, TrialClient, answers, link, settings, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled};
 use exact_units::Bytes;
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use wire_weaver::CallContext;
 
-use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, connected, install};
+use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, connected, granted, install, variables};
 
 /// The most memory a module gets here.
 const MEMORY_MAX: Bytes<u64> = Bytes::new(512 << 20);
@@ -67,11 +67,12 @@ impl Host {
         let starter = Starter {
             relay: Relay { program: RELAY.into(), command: "relay".into() },
             work: self.work.path().to_owned(),
+            memory_default: MEMORY_MAX,
             memory_max: MEMORY_MAX,
             start_max,
         };
         let module = allowed(folder);
-        timeout(HANG_MAX * 2, start(&module, contract, &starter, connect))
+        timeout(HANG_MAX * 2, start(&module, contract, &starter, link))
             .await
             .expect("a start has its limit")
     }
@@ -92,7 +93,7 @@ fn allowed(folder: &Path) -> AllowedModule {
     assert_eq!(found.len(), 1, "{found:?}");
     let file = found.remove(0).module.expect("its files are fine");
     let mut list = AllowList::default();
-    list.allow(&file);
+    list.allow(&PersonsAct::by_the_person(), &file, granted()).expect("it can work with this");
     match list.standing(&file) {
         Standing::Allowed(module) => *module,
         standing => panic!("just allowed, and {standing:?}"),
@@ -457,14 +458,7 @@ async fn a_module_gets_a_folder_of_its_own_and_no_environment() {
     let work = host.work.path().file_name().expect("the work folder has a name").to_string_lossy();
     assert!(ended.said.contains("folder "), "{ended:?}");
     assert!(ended.said.contains(&*work), "{ended:?}");
-    // Windows opens no socket in a program that does not know where the system is
-    let variables: Vec<_> = ended
-        .said
-        .split("variable ")
-        .skip(1)
-        .filter(|rest| !cfg!(windows) || !rest.to_lowercase().starts_with("systemroot"))
-        .collect();
-    assert!(variables.is_empty(), "{variables:?}");
+    assert_eq!(variables(&ended.said), Vec::<&str>::new());
 }
 
 /// A session of its own takes a child out of the module's process group. Where the system can't refuse that,
@@ -585,7 +579,7 @@ fn an_edit_changes_what_the_module_says() {
 /// The link has no checksum, so another byte in the 1000 of `fill` is an answer, and not the right one.
 #[test]
 fn a_wrong_answer_is_not_counted_as_right() {
-    let wrong = (1200..1500_u16).step_by(50).any(|at| {
+    let wrong = (1000..20_000_u16).step_by(500).any(|at| {
         let [low, high] = at.to_le_bytes();
         answers(&[0, low, high, 0, b'X']).is_ok_and(|seen| (seen.answered, seen.right) == (3, 2))
     });
