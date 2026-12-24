@@ -18,7 +18,7 @@ const MEMORY: &str = "--memory";
 const READ: &str = "--read";
 const WRITE: &str = "--write";
 const NETWORK: &str = "--network";
-const DEVICES: &str = "--devices";
+const DEVICE: &str = "--device";
 /// Before the program, the last argument.
 const PROGRAM: &str = "--";
 
@@ -45,8 +45,8 @@ impl Confinement {
         if self.network {
             args.push(NETWORK.into());
         }
-        if self.devices {
-            args.push(DEVICES.into());
+        for path in &self.devices {
+            args.extend([DEVICE.into(), path.into()]);
         }
         args.extend([PROGRAM.into(), program.into()]);
         args
@@ -69,7 +69,7 @@ impl Order {
             read: Vec::new(),
             write: Vec::new(),
             network: false,
-            devices: false,
+            devices: Vec::new(),
         };
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -78,7 +78,7 @@ impl Order {
                 Some(READ) => confinement.read.push(path(READ, args.next())?),
                 Some(WRITE) => confinement.write.push(path(WRITE, args.next())?),
                 Some(NETWORK) => confinement.network = true,
-                Some(DEVICES) => confinement.devices = true,
+                Some(DEVICE) => confinement.devices.push(path(DEVICE, args.next())?),
                 Some(PROGRAM) => {
                     let program = path(PROGRAM, args.next())?;
                     if let Some(arg) = args.next() {
@@ -175,14 +175,14 @@ mod tests {
             read: vec![odd.clone(), "/--".into()],
             write: vec!["/w".into(), odd.clone()],
             network: true,
-            devices: true,
+            devices: vec!["/dev/ttyACM0".into(), odd.clone()],
         };
         let none = Confinement {
             memory: None,
             read: Vec::new(),
             write: Vec::new(),
             network: false,
-            devices: false,
+            devices: Vec::new(),
         };
         for confinement in [full, none] {
             let order = Order::read(confinement.to_relay_args(&odd).into_iter()).expect("its own arguments");

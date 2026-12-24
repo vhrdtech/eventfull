@@ -1,4 +1,4 @@
-//! What a confined program can reach (MOD-5).
+//! What a confined program can reach (MOD-5, MOD-8).
 //!
 //! What a system can't close it says itself, in [stays_open]: each refusal is asserted only where that says closed.
 #![cfg(unix)]
@@ -34,7 +34,11 @@ struct Place {
 
 impl Place {
     fn new() -> Self {
-        let (modules, program) = install("trial", HOSTILE);
+        Self::of(HOSTILE)
+    }
+
+    fn of(program: &str) -> Self {
+        let (modules, program) = install("trial", program);
         // a rule holds for the real folder, and a temporary one may be behind a link
         let program = program.canonicalize().expect("the program's path");
         let person = tempfile::tempdir().expect("the person's folder");
@@ -44,7 +48,7 @@ impl Place {
             read: vec![program.parent().expect("its folder").to_owned()],
             write: vec![work.path().to_owned()],
             network: false,
-            devices: false,
+            devices: Vec::new(),
         };
         Self { _modules: modules, program, person, work, confinement }
     }
@@ -76,8 +80,8 @@ impl Place {
         if self.confinement.network {
             args.push("--network".into());
         }
-        if self.confinement.devices {
-            args.push("--devices".into());
+        for path in &self.confinement.devices {
+            args.extend(["--device".into(), path.into()]);
         }
         args.extend(["--".into(), self.program.clone().into()]);
         args
@@ -252,8 +256,12 @@ async fn a_relay_whose_app_has_ended_starts_nothing() {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::io::{BufRead, BufReader};
+    use std::net::UdpSocket;
+    use std::os::unix::net::{UnixDatagram, UnixListener};
     use std::os::unix::process::ExitStatusExt;
     use std::sync::mpsc;
+
+    use tokio::io::AsyncWriteExt;
 
     use super::*;
 
@@ -277,18 +285,20 @@ mod linux {
         };
         assert_eq!(limit("Max core file size"), ["0", "0"]);
         assert_eq!(limit("Max open files"), ["256", "256"]);
+        assert_eq!(limit("Max file size"), ["4294967296", "4294967296"]);
     }
 
     #[tokio::test]
-    async fn a_program_it_starts_is_confined_too_in_a_session_of_its_own_as_well() {
+    async fn a_program_it_starts_is_confined_too_where_it_can_start_one() {
         let mut place = Place::new();
         let secret = place.secret();
         let try_read = format!("if read -r line < '{}'; then echo \\$0 read; else echo \\$0 refused; fi", secret.display());
-        place.script(&format!("sh -c \"{try_read}\" child\nsetsid -w sh -c \"{try_read}\" detached"));
+        place.script(&format!("echo up\nsh -c \"{try_read}\" child\nsetsid -w sh -c \"{try_read}\" detached"));
         let said = place.output().await;
-        if place.closes(OpenPart::ReadFiles) {
-            assert!(said.contains("child refused") && !said.contains("read"), "{said}");
-            assert!(place.closes(OpenPart::Detached) || said.contains("detached refused"), "{said}");
+        if place.closes(OpenPart::Detached) {
+            assert_eq!(said, "up\n");
+        } else if place.closes(OpenPart::ReadFiles) {
+            assert_eq!(said, "up\nchild refused\ndetached refused\n");
         }
     }
 
@@ -303,16 +313,137 @@ mod linux {
         }
     }
 
+    /// The program that tries one thing: what it answers under the relay.
+    async fn confined(place: &Place, order: &str) -> String {
+        answer(place.command(), order).await
+    }
+
+    /// The same without the relay, which shows that only the confinement refuses.
+    async fn free(place: &Place, order: &str) -> String {
+        let mut command = Command::new(&place.program);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+        answer(command, order).await
+    }
+
+    async fn answer(mut command: Command, order: &str) -> String {
+        let mut child = command.spawn().expect("it starts");
+        let mut input = child.stdin.take().expect("its input");
+        input.write_all(format!("{order}\n").as_bytes()).await.expect("it takes the order");
+        let output = tokio::time::timeout(HANG_MAX, child.wait_with_output()).await.expect("it ends").expect("it runs");
+        String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
+    }
+
+    /// "Operation not permitted", which the filter answers. Landlock says "permission denied", another number.
+    const REFUSED: &str = "no 1";
+    const DENIED: &str = "no 13";
+    const PROBE: &str = env!("CARGO_BIN_EXE_module_probe");
+
+    /// `order` works for a free program and is refused to a confined one, where the system closes `part`.
+    async fn assert_refused(place: &Place, part: OpenPart, order: &str) {
+        assert_eq!(free(place, order).await, "yes", "{order}");
+        if place.closes(part) {
+            assert_eq!(confined(place, order).await, REFUSED, "{order}");
+        }
+    }
+
     #[tokio::test]
-    async fn devices_do_not_open_shared_memory_of_other_programs() {
-        let mut place = Place::new();
-        place.confinement.devices = true;
+    async fn no_local_socket_is_reached_with_network_either() {
+        let mut place = Place::of(PROBE);
+        let named = place.person.path().join("named");
+        let _named = UnixListener::bind(&named).expect("a local socket");
+        let packets = place.person.path().join("packets");
+        let _packets = UnixDatagram::bind(&packets).expect("a local socket of packets");
+        for network in [false, true] {
+            place.confinement.network = network;
+            assert_refused(&place, OpenPart::LocalSockets, &format!("local {}", named.display())).await;
+            assert_refused(&place, OpenPart::LocalSockets, &format!("pair {}", packets.display())).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_services_that_start_programs_are_not_reached() {
+        let place = Place::of(PROBE);
+        let user = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        let services = user
+            .iter()
+            .flat_map(|folder| [folder.join("systemd/private"), folder.join("bus")])
+            .chain(["/run/dbus/system_bus_socket".into()]);
+        // a PC without them has nothing to reach. It connects only, and sends nothing
+        for service in services.filter(|path| path.exists()) {
+            if place.closes(OpenPart::LocalSockets) {
+                let order = format!("local {}", service.display());
+                assert_eq!(confined(&place, &order).await, REFUSED, "{order}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn network_is_tcp_and_udp_and_names_are_looked_up() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a port");
+        let multipath = format!("multipath {}", listener.local_addr().expect("its address").port());
+        let receiver = UdpSocket::bind(("127.0.0.1", 0)).expect("a port");
+        let udp = format!("udp {}", receiver.local_addr().expect("its address").port());
+        let mut place = Place::of(PROBE);
+        assert_refused(&place, OpenPart::Udp, &udp).await;
+        place.confinement.network = true;
+        assert_eq!(confined(&place, &udp).await, "yes");
+        assert_eq!(confined(&place, "lookup localhost").await, "yes");
+        for network in [false, true] {
+            place.confinement.network = network;
+            assert_refused(&place, OpenPart::OtherNetwork, "netlink").await;
+            // a kernel may be built without it, so nothing is said of a free program
+            if place.closes(OpenPart::OtherNetwork) {
+                assert_eq!(confined(&place, &multipath).await, REFUSED);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn files_of_the_person_keep_their_modes_and_times() {
+        let place = Place::of(PROBE);
+        let secret = place.secret();
+        for order in ["mode", "times"] {
+            assert_refused(&place, OpenPart::FileModes, &format!("{order} {}", secret.display())).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn it_copies_a_file_of_its_own_and_sets_its_time() {
+        let place = Place::of(PROBE);
+        let own = place.work.path().join("own");
+        std::fs::write(&own, "mine").expect("a file of its own");
+        assert_eq!(confined(&place, &format!("copy {}", own.display())).await, "yes");
+    }
+
+    #[tokio::test]
+    async fn it_starts_threads_but_no_program_and_stays_in_its_group() {
+        let place = Place::of(PROBE);
+        assert_eq!(confined(&place, "threads").await, "yes");
+        for order in ["program", "session", "group"] {
+            assert_refused(&place, OpenPart::Detached, order).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn no_memory_is_taken_as_a_file() {
+        assert_refused(&Place::of(PROBE), OpenPart::Detached, "memory-file").await;
+    }
+
+    #[tokio::test]
+    async fn only_the_devices_given_are_opened() {
+        let mut place = Place::of(PROBE);
+        // one every person may open, and which is no plain device
+        let device = "/dev/ptmx";
         let shared = tempfile::tempdir_in("/dev/shm").expect("a folder in shared memory");
         let file = shared.path().join("shared");
         std::fs::write(&file, "dear").expect("a shared file");
-        let module = place.start().await;
+        if place.closes(OpenPart::Devices) {
+            assert_eq!(confined(&place, &format!("open {device}")).await, DENIED);
+        }
+        place.confinement.devices = vec![device.into()];
+        assert_eq!(confined(&place, &format!("open {device}")).await, "yes");
         if place.closes(OpenPart::ReadFiles) {
-            assert!(!module.act_on("read", &file).await);
+            assert_eq!(confined(&place, &format!("open {}", file.display())).await, DENIED);
         }
     }
 
