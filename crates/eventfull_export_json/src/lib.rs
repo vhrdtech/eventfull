@@ -74,8 +74,9 @@ impl Format for Json {
     fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
         let table = Table::of(request.clone())?;
         let mut losses = Vec::new();
-        for (place, facts) in [(Place::Export, &table.export_facts), (Place::Track(0), &table.facts)] {
-            losses.extend(fact_losses(place, facts));
+        let of_export = (Place::Export, &table.export_facts, Wording::of_export());
+        for (place, facts, words) in [of_export, (Place::Track(0), &table.facts, table.words.exact())] {
+            losses.extend(fact_losses(place, facts, &words));
         }
         for (part, column) in (0..).zip(&table.columns) {
             losses.extend(table.losses(column.kind, Place::Part { track: 0, part }));
@@ -138,7 +139,7 @@ impl Table {
         let read = match kind {
             Kind::Int { min, max } if min < -WHOLE_MAX || max > WHOLE_MAX => Some(losses::read_rounded(place)),
             Kind::Time if self.words.time_form() == TimeForm::Ticks => Some(losses::read_rounded(place)),
-            Kind::Decimal { digits_max } if digits_max > DIGITS_KEPT_MAX && written.is_none() => Some(decimals_read_rounded(place)),
+            Kind::Decimal { digits_max } if digits_max > DIGITS_KEPT_MAX => Some(decimals_read_rounded(place)),
             Kind::F32 | Kind::F64 => Some(losses::not_finite_as_text(place)),
             _ => None,
         };
@@ -177,21 +178,56 @@ impl Table {
     }
 }
 
-/// What `facts` lose, each kind of loss once.
-fn fact_losses(place: Place, facts: &[FactOwned]) -> impl Iterator<Item = LossOwned> {
+/// What `facts` lose as `words` write them, each loss once: as text, then as numbers that programs read.
+fn fact_losses(place: Place, facts: &[FactOwned], words: &Wording) -> impl Iterator<Item = LossOwned> {
     let any = |lost: fn(Cell<'_>) -> bool| facts.iter().any(|fact| lost(Cell::from(&fact.value)));
-    let long = any(|cell| matches!(cell, Cell::Int(n) if n.unsigned_abs() > WHOLE_MAX.unsigned_abs()));
+    let beyond = |n: i128| n.unsigned_abs() > WHOLE_MAX.unsigned_abs();
+    let ticks = words.time_form() == TimeForm::Ticks;
+    let long = facts.iter().any(|fact| match Cell::from(&fact.value) {
+        Cell::Int(n) => beyond(n),
+        Cell::Time(at) => ticks && beyond(at.into()),
+        _ => false,
+    });
+    let endless = any(|cell| matches!(cell, Cell::Ratio { num, den } if !ends(num, den)));
+    let timed = any(|cell| matches!(cell, Cell::Time(_)));
+    let many_digits = any(|cell| matches!(cell, Cell::Decimal { mantissa, .. } if digits(mantissa) > u32::from(DIGITS_KEPT_MAX)));
     let not_finite = any(|cell| matches!(cell, Cell::F64(v) if !v.is_finite()));
-    let long = long.then(|| losses::read_rounded(place));
-    long.into_iter().chain(not_finite.then(|| losses::not_finite_as_text(place)))
+    let losses = [
+        endless.then(|| losses::ratio_rounded(place)),
+        if timed { words.time_loss(place) } else { None },
+        long.then(|| losses::read_rounded(place)),
+        many_digits.then(|| decimals_read_rounded(place)),
+        not_finite.then(|| losses::not_finite_as_text(place)),
+    ];
+    losses.into_iter().flatten()
 }
 
-/// Decimal numbers are exact in the file, but a double-precision number does not hold their digits.
+/// Whether the decimals of `num / den` end; so for a fraction over 0, which is written as no number.
+fn ends(num: i128, den: u64) -> bool {
+    let mut rest = u128::from(den);
+    for prime in [2, 5] {
+        while rest != 0 && rest.is_multiple_of(prime) {
+            rest /= prime;
+        }
+    }
+    rest == 0 || num.unsigned_abs().is_multiple_of(rest)
+}
+
+/// The digits of `mantissa` without the zeros at its end.
+fn digits(mantissa: i128) -> u32 {
+    let mut rest = mantissa.unsigned_abs();
+    while rest != 0 && rest.is_multiple_of(10) {
+        rest /= 10;
+    }
+    rest.checked_ilog10().map_or(0, |power| power + 1)
+}
+
+/// The file keeps the digits of decimal numbers, but a double-precision number does not hold them all.
 fn decimals_read_rounded(place: Place) -> LossOwned {
     LossOwned {
         place,
         kind: LossKind::ReadRounded,
-        text: format!("Numbers of more than {DIGITS_KEPT_MAX} digits are written in full, but many programs read them rounded."),
+        text: format!("Many programs read numbers of more than {DIGITS_KEPT_MAX} digits rounded."),
     }
 }
 
