@@ -141,7 +141,7 @@ async fn within<T>(work: impl Future<Output = T>) -> T {
 /// A receiver for the output of `lie`.
 fn receiver(lie: FeedLie) -> Receiver {
     let mut receiver = Receiver::new(SMALL);
-    assert_eq!(receiver.begin_output(lie.output()).len(), 0, "it holds nothing yet");
+    assert_eq!(receiver.begin_output(lie.output(), &[]).len(), 0, "it holds nothing yet");
     receiver
 }
 
@@ -184,7 +184,7 @@ async fn gone_on(module: &mut Module, lie: FeedLie) -> (HostCarrier, Receiver) {
     assert_eq!(within(first_items).await, 32, "the first block");
     drop(carrier);
 
-    let go_on = receiver.begin_output(lie.output());
+    let go_on = receiver.begin_output(lie.output(), &[]);
     let next = Next { track: TrackNum::new(EVENTS), item: ItemNum::new(32) };
     assert!(go_on.contains(&next), "it goes on after the first block: {go_on:?}");
     let (_, carrier) = module.attach(lie, go_on).await.expect("the module takes the feed");

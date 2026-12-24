@@ -1,7 +1,7 @@
 //! A clock's maps to the others, in words.
 
 use eventfull_core::RunId;
-use eventfull_store::{ClockGraph, MapFault, MapSource, MapUse, RouteRefused, is_store_clock};
+use eventfull_store::{ClockGraph, LeftOutWhy, MapFault, MapSource, MapUse, RouteRefused, is_store_clock};
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 
 use super::{Clocks, group_digits};
@@ -184,6 +184,15 @@ fn fault_text(why: &MapFault) -> String {
     }
 }
 
+/// Why a module's map is not used, after "is not used".
+fn left_out_text(clocks: &Clocks, why: LeftOutWhy) -> String {
+    match why {
+        LeftOutWhy::Foreign => "a module places only clocks of its own".to_owned(),
+        LeftOutWhy::Contested { clock } => format!("modules give different maps of {}", clocks.name(clock)),
+        LeftOutWhy::Track { .. } => "a module may not give maps in a track".to_owned(),
+    }
+}
+
 /// Who gave the maps of a route, and the clocks it goes over.
 fn source_text(clocks: &Clocks, used: &[MapUse]) -> String {
     let mut by: Vec<String> = Vec::new();
@@ -227,6 +236,10 @@ fn faults(graph: &ClockGraph, clocks: &Clocks, at: ClockKey) -> Vec<String> {
     for c in graph.conflicts().iter().filter(|c| c.from == at || c.to == at) {
         let runs = run_list(&c.runs);
         out.push(format!("Runs give different maps {}: {runs}. The first is used.", pair(c.from, c.to)));
+    }
+    for l in graph.left_out().iter().filter(|l| l.from == at || l.to == at) {
+        let (pair, runs) = (pair(l.from, l.to), run_list(&l.runs));
+        out.push(format!("The map {pair} of module run {runs} is not used: {}.", left_out_text(clocks, l.why)));
     }
     for l in graph.loops().iter().filter(|l| l.from == at || l.to == at) {
         out.push(format!("The map {} is not used: other maps already join these clocks.", pair(l.from, l.to)));

@@ -263,6 +263,11 @@ pub fn request_of(tracks: &[StoreTrack], output: RunId) -> AttachOwned {
     }
 }
 
+/// The runs of the inputs of `request`.
+fn input_runs(request: &AttachOwned) -> Vec<RunId> {
+    request.inputs.iter().map(|input| input.run).collect()
+}
+
 /// Where the sender begins after `answer` to `request`.
 fn begin_at(request: &AttachOwned, answer: &AttachedOwned) -> Begin {
     Begin {
@@ -290,7 +295,7 @@ impl<C: Carrier> Feed<C> {
     /// The same of what `source` supplies. The module may hold some of it, as `answer` says; the app holds nothing.
     pub fn of(source: StoreSource, into: &Store, request: AttachOwned, answer: &AttachedOwned, carrier: Halting<C>) -> Self {
         let mut receiver = Receiver::new(request.limits);
-        assert_eq!(receiver.begin_output(request.output), vec![], "nothing came back yet");
+        assert_eq!(receiver.begin_output(request.output, &input_runs(&request)), vec![], "nothing came back yet");
         // each copy is a run of its own
         let copy = format!("copy {}", request.output.nonce);
         let mut sender = Sender::new(source);
@@ -349,7 +354,7 @@ impl<C: Carrier> Feed<C> {
 
     /// Leaves the carrier, and what asks to go on with this feed: from the positions of what came back.
     pub fn again(&mut self) -> AttachOwned {
-        self.request.go_on = self.reader.resume_output(Halting::none(), self.request.output);
+        self.request.go_on = self.reader.resume_output(Halting::none(), self.request.output, &input_runs(&self.request));
         self.request.clone()
     }
 

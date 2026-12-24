@@ -37,7 +37,7 @@ fn spent<T>(f: impl FnOnce() -> T) -> (T, u64) {
 /// The receiving end of what a module sends out.
 fn receiver(limits: Limits) -> Receiver {
     let mut receiver = Receiver::new(limits);
-    assert_eq!(receiver.begin_output(RUN).len(), 0, "it holds nothing yet");
+    assert_eq!(receiver.begin_output(RUN, &[]).len(), 0, "it holds nothing yet");
     receiver
 }
 
@@ -202,7 +202,7 @@ fn parts_that_never_end_on_every_track_hold_no_more_than_allowed() {
         assert_eq!(held, most, "attach {attach}: it holds what is allowed, and no more");
         assert!(matches!(fault.why, Wrong::TooMuch { part: Part::Block, at_most } if at_most == most), "{fault:?}");
         assert!(bytes < 4 * most, "attach {attach}: {bytes} bytes to hold {most}");
-        receiver.begin_output(RUN);
+        receiver.begin_output(RUN, &[]);
         for definition in definitions(&tracks) {
             tell(&mut receiver, &definition).expect("an honest definition");
         }
@@ -516,7 +516,7 @@ fn nothing_is_taken_after_a_lie_until_a_new_attach() {
         assert!(matches!(fault.why, Wrong::Ended), "{frame:?}: {fault:?}");
     }
     assert!(!receiver.is_finished(), "a feed that broke has no good end");
-    receiver.begin_output(RUN);
+    receiver.begin_output(RUN, &[]);
     take_all(&mut receiver, honest).expect("an honest feed in a new attach");
     assert!(receiver.is_finished(), "it said that nothing follows");
 }
@@ -542,7 +542,7 @@ fn frames_of_an_earlier_attach_are_refused() {
     let resumed = || {
         let mut receiver = receiver(SMALL);
         take_all(&mut receiver, before.to_vec()).expect("an honest feed");
-        let next = receiver.begin_output(RUN);
+        let next = receiver.begin_output(RUN, &[]);
         assert_eq!(next.iter().map(|n| n.item.get()).collect::<Vec<_>>(), [32, 0], "whole blocks alone count");
         receiver
     };
@@ -571,7 +571,7 @@ fn a_part_of_a_definition_does_not_live_through_an_attach() {
     let mut parts = define(&record(&clock(1, ClockOrigin::Boot)));
     let second = parts.pop().expect("two parts");
     take_all(&mut receiver, parts).expect("the first part");
-    receiver.begin_output(RUN);
+    receiver.begin_output(RUN, &[]);
     let fault = refused(&mut receiver, second);
     assert!(matches!(fault.why, Wrong::OutOfPlace { what: Place::Byte, expected: 0, .. }), "{fault:?}");
 }
@@ -598,7 +598,7 @@ fn gone_on() -> Receiver {
     // the definitions, and the two parts of the block
     frames.truncate(8);
     take_all(&mut receiver, frames).expect("an honest feed");
-    let next = receiver.begin_output(RUN);
+    let next = receiver.begin_output(RUN, &[]);
     assert_eq!(
         next.first().map(|n| (n.track.get(), n.item.get())),
         Some((EVENTS, 32)),

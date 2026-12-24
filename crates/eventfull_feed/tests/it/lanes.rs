@@ -48,7 +48,7 @@ impl Way {
             reader.begin_inputs(inputs);
             FeedWriter::inputs(near, &Limits::DEFAULT)
         } else {
-            reader.begin_output(RUN);
+            reader.begin_output(RUN, &[]);
             FeedWriter::new(near, &Limits::DEFAULT)
         };
         Self { link, inputs, writer, reader, came: Vec::new() }
@@ -104,7 +104,7 @@ impl Way {
             let positions = self.reader.resume_inputs(far, inputs);
             positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect()
         } else {
-            self.reader.resume_output(far, RUN)
+            self.reader.resume_output(far, RUN, &[])
         };
         let limits = Limits { block: Fixed::new(block), ..Limits::DEFAULT };
         self.writer.resume(near, &Begin { go_on, limits, delay_max: Duration::ZERO })

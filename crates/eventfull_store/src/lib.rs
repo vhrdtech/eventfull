@@ -80,8 +80,8 @@ pub use chain::ClosedPiece;
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
 pub use clock_graph::{
-    ClockGraph, Conversion, CurrentMap, Estimate, MapConflict, MapFailure, MapFault, MapLoop, MapSource, MapUse, REFIT_TICKS_MAX, Route,
-    RouteRefused,
+    ClockGraph, Conversion, CurrentMap, Estimate, LeftOutWhy, MapConflict, MapFailure, MapFault, MapLeftOut, MapLoop, MapSource, MapUse,
+    REFIT_TICKS_MAX, Route, RouteRefused,
 };
 pub use compact::Compacted;
 pub use contain::Contained;
@@ -161,8 +161,8 @@ pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, 
 pub use unsaved::{UNSAVED_TOTAL_BYTES_DEFAULT, UNSAVED_WARN_PERCENT_DEFAULT, UnsavedHeld, UnsavedRuns};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
 pub use write::{
-    CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, Storage, UNSAVED_BYTES_DEFAULT, WallClock,
-    WallSource, run_id, run_id_noted,
+    CloseAs, EventsChain, EventsOptions, REPLACED_MAPS_BYTES_MAX_DEFAULT, RunClosed, RunOptions, RunWriter, SeriesChain, Storage,
+    UNSAVED_BYTES_DEFAULT, WallClock, WallSource, run_id, run_id_noted,
 };
 pub use ww_tape::TrackHash;
 /// Writes what the stores of a browser page hold queued: an app there calls it once per frame.

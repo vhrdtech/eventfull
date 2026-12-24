@@ -8,13 +8,14 @@ use eventfull_core::{CallOwned, PutMapSegment, TrackId};
 use eventfull_samples::references::AttachedPair;
 use eventfull_samples::store::{PHASE_END, PLACED_AT, SampleStore};
 use eventfull_samples::{FILE_CLOCK, hosts};
-use eventfull_store::{Aborted, Catalogue, LaneTrack, Store, StoreOptions, Tracks};
-use eventfull_time::{ClockKey, MapSegment, Tick, TickSpan};
+use eventfull_store::{Aborted, Catalogue, LaneTrack, RunOptions, Store, StoreOptions, Tracks};
+use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick, TickSpan};
 use eventfull_view::LayoutOwned;
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::time::{MapFacts, TimeFacts};
-use exact_units::Ratio64;
+use exact_units::{Magnitude, Ratio64};
 
+use crate::heatmap_levels::record;
 use crate::settings::write_stereo;
 
 const MS: i64 = 1_000_000;
@@ -327,4 +328,34 @@ fn a_clock_reached_one_way_only_is_not_no_other_clock() {
         panic!("one sentence: {:?}", t.trouble)
     };
     assert!(trouble.contains("goes one way"), "{trouble}");
+}
+
+/// A module that says how two recordings lie is not believed, and the page of either clock says so (FEED-7).
+#[test]
+fn a_map_a_module_may_not_give_is_told() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("a store");
+    let (run, track) = write_stereo(&store);
+    store.put(run, &[track], None, Aborted::Refuse).expect("shown");
+    let clock = |key, name: &str| {
+        let clock = Clock::with_tick_resolution(ClockKey(key), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), name.into());
+        clock.expect("a clock")
+    };
+    let mut device = store.begin_run(&record("device"), RunOptions::deterministic()).expect("a run");
+    device.add_clock(&clock(7, "device")).expect("added");
+
+    let mut module = store.begin_run(&record("module"), RunOptions::deterministic()).expect("a run");
+    module.mark_by_module().expect("marks");
+    module.add_clock(&clock(1, "host")).expect("added");
+    module.add_clock(&clock(7, "device")).expect("added");
+    let segment = MapSegment::new(Tick(0), None, Tick(5), Ratio64::ONE, 0).expect("a segment");
+    module
+        .add_map(&ClockMap::new(ClockKey(1), ClockKey(7), vec![segment]).expect("a map"))
+        .expect("added");
+
+    let t = time(&store, track);
+    assert_eq!(t.maps.len(), 0, "the map is not used: {:?}", t.maps);
+    let trouble = only(&t.trouble);
+    assert!(trouble.starts_with("The map from host to clock 7 of module run "), "{trouble}");
+    assert!(trouble.ends_with(" is not used: a module places only clocks of its own."), "{trouble}");
 }

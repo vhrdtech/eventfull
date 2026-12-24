@@ -151,7 +151,7 @@ fn whole_run_over(seed: u64) -> u32 {
     let (near, far) = link.connect();
     let mut writer = FeedWriter::new(near, &limits).with_waiting_max(Bytes::new(3000));
     let mut reader = FeedReader::new(far, Receiver::new(limits));
-    assert_eq!(reader.begin_output(RUN), [], "nothing is held at first");
+    assert_eq!(reader.begin_output(RUN, &[]), [], "nothing is held at first");
     let mut script = Script { news: news.into(), closed: true };
     let mut pump = Pump::default();
     let (mut got, mut written, mut breaks) = (Got::default(), false, 0);
@@ -182,7 +182,7 @@ fn whole_run_over(seed: u64) -> u32 {
         if read(&mut reader, &mut cx, &mut got) || broken {
             breaks += 1;
             let (a, b) = link.connect();
-            let go_on = reader.resume_output(b, RUN);
+            let go_on = reader.resume_output(b, RUN, &[]);
             writer
                 .resume(a, &Begin { go_on, limits, delay_max: Duration::ZERO })
                 .expect("all that was not taken is kept");
@@ -262,7 +262,7 @@ impl Pair {
             writer.define(&definition).expect("a definition");
         }
         let mut reader = FeedReader::new(far, Receiver::new(limits));
-        reader.begin_output(RUN);
+        reader.begin_output(RUN, &[]);
         Self { link, limits, writer, reader, got: Got::default() }
     }
 
@@ -291,7 +291,7 @@ impl Pair {
     /// Goes on over a new link from `items`, by track.
     fn resume(&mut self, items: &[(u32, u64)]) -> Result<(), WriteError> {
         let (near, far) = self.link.connect();
-        self.reader.resume_output(far, RUN);
+        self.reader.resume_output(far, RUN, &[]);
         self.go_on(near, items)
     }
 
@@ -430,7 +430,7 @@ fn blocks_are_cut_anew_for_a_side_that_takes_less() {
     pair.send();
     pair.limits = Limits { block: Fixed::new(3000), ..Limits::DEFAULT };
     let mut receiver = Receiver::new(pair.limits);
-    receiver.begin_output(RUN);
+    receiver.begin_output(RUN, &[]);
     pair.restart(&[], receiver).expect("everything is still kept");
     pair.read();
     let want: Vec<Vec<u8>> = (0..200).map(|i| unpackable(64, i)).collect();
@@ -671,7 +671,7 @@ fn a_map_defined_again_replaces_the_one_before() {
 /// A receiver of the output [RUN] that holds nothing.
 fn begun(limits: Limits) -> Receiver {
     let mut receiver = Receiver::new(limits);
-    receiver.begin_output(RUN);
+    receiver.begin_output(RUN, &[]);
     receiver
 }
 
@@ -899,7 +899,7 @@ fn a_reader_and_a_writer_share_one_carrier() {
         let mut writer = FeedWriter::new(writing, &Limits::DEFAULT);
         made().definitions.iter().for_each(|d| writer.define(d).expect("a definition"));
         let mut reader = FeedReader::new(reading, Receiver::new(Limits::DEFAULT));
-        reader.begin_output(RUN);
+        reader.begin_output(RUN, &[]);
         (reader, writer)
     });
     let [(mut reader_a, mut writer_a), (mut reader_b, mut writer_b)] = ends;
@@ -940,7 +940,7 @@ fn a_reader_lets_others_run_within_a_long_block() {
     assert!(!matches!(writer.poll_room(&mut quiet), Poll::Ready(Err(_))), "the link holds");
 
     let mut reader = FeedReader::new(far, Receiver::new(limits));
-    reader.begin_output(RUN);
+    reader.begin_output(RUN, &[]);
     let (woken, waker) = Woken::new();
     let mut cx = Context::from_waker(&waker);
     let (mut got, mut turns) = (Got::default(), 0);

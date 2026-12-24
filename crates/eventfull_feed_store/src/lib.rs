@@ -14,5 +14,5 @@ mod steps;
 
 pub use numbers::{FEED_DIMENSION, FeedNumbers, Missing, StoredItem};
 pub use reader::StoreReader;
-pub use sink::{ClockRefused, FeedEnd, ItemRefused, SinkError, StoreSink, TrackRefused};
+pub use sink::{ClockRefused, FeedEnd, ItemRefused, ListLimit, ORIGIN_ROWS_MAX, OUTPUT_BYTES_MAX, SinkError, StoreSink, TrackRefused};
 pub use source::{SourceError, StoreSource, StoreTrack};

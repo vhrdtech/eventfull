@@ -39,7 +39,7 @@ fn module_says(news: Vec<News>, sink: &mut StoreSink) {
     let (near, far) = link.connect();
     let mut writer = FeedWriter::new(near, &Limits::DEFAULT);
     let mut reader = FeedReader::new(far, Receiver::new(Limits::DEFAULT));
-    reader.begin_output(FeedRun { record: run.record, nonce: run.nonce });
+    reader.begin_output(FeedRun { record: run.record, nonce: run.nonce }, &[]);
     let (mut out, mut into, mut said) = (Pump::default(), Pump::default(), Said(news.into()));
     let mut cx = Context::from_waker(Waker::noop());
     let (mut written, mut sent) = (false, false);

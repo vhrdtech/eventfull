@@ -174,7 +174,7 @@ impl Module {
         let output = request.output;
         let (answer, carrier) = attach(&level, &CallContext::local(), request, links).await?;
         let mut receiver = Receiver::new(limits);
-        receiver.begin_output(output);
+        receiver.begin_output(output, &[]);
         let mut sender = Sender::new(StoreSource::new(Arc::clone(store), vec![track], Pressure::Everything));
         sender.begin(&begin(answer.limits))?;
         Ok(Feed {

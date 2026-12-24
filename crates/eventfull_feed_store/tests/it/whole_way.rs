@@ -330,12 +330,13 @@ fn a_recording_goes_whole_into_a_module() {
 #[test]
 fn an_output_counts_the_items_and_gaps_of_a_recording_itself() {
     let mut recording = recording();
+    let input = inputs(&recording.tracks(FIRST))[0].run;
     let mut came = over_a_link(
         &mut recording,
         |near| FeedWriter::new(near, &Limits::DEFAULT),
         |far| {
             let mut reader = FeedReader::new(far, Receiver::new(Limits::DEFAULT));
-            reader.begin_output(RunId { record: [6; 16], nonce: 2 });
+            reader.begin_output(RunId { record: [6; 16], nonce: 2 }, &[input]);
             reader
         },
     );

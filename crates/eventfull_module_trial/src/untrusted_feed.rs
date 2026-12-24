@@ -214,7 +214,7 @@ impl Feed {
     /// Starts the feed or goes on with it: the receiver must say where the model stands.
     fn attach(&mut self) {
         let told: Vec<(u32, u64)> = if self.output {
-            let next = self.receiver.begin_output(self.run);
+            let next = self.receiver.begin_output(self.run, &[]);
             next.iter().map(|n| (n.track.get(), n.item.get())).collect()
         } else {
             let input = |n| Input {
