@@ -132,6 +132,9 @@ pub fn confine_self(confinement: &Confinement, parent: u32) -> Result<Confined, 
 /// The relay: reads what [start](crate::start) put after [Relay::command], confines this process and becomes the
 /// module, with an empty environment and nothing open but its input, output and standard error.
 ///
+/// On Linux a module of an app that runs as root has root's files and none of root's rights over others. So it starts
+/// only where the permissions let root in, not from a folder that is closed to all but its owner.
+///
 /// Comes back only with an error. The app calls it first of all, before it opens a file or starts a thread.
 ///
 /// # Errors

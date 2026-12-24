@@ -38,6 +38,9 @@ pub(super) fn confine(confinement: &Confinement, parent: Pid, next: Next) -> Res
     let rules = super::rules::rules(confinement)?;
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     let filters = super::calls::Filters::new(confinement, next)?;
+    // before the limits, as one of these rights is to raise them, and after the files were opened
+    #[cfg(target_os = "linux")]
+    drop_capabilities().map_err(|cause| ConfineError::Limit { limit: "privileges", cause: cause.into() })?;
     limit_files(confinement)?;
     #[cfg(target_os = "linux")]
     let mut closes = super::open::Closes::on_linux(super::rules::enforce(rules)?);
@@ -51,6 +54,34 @@ pub(super) fn confine(confinement: &Confinement, parent: Pid, next: Next) -> Res
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     filters.apply()?;
     Ok(confined)
+}
+
+/// Gives up the rights a program of root has, such as raising its limits, for this thread and what it becomes.
+///
+/// The bounding set, what a later program could get at most, needs one of these rights to be made smaller. A process
+/// without it keeps the set and gains nothing from it: no new privileges are given to it any more.
+#[cfg(target_os = "linux")]
+fn drop_capabilities() -> rustix::io::Result<()> {
+    use rustix::io::Errno;
+    use rustix::thread::{
+        CapabilitySet, CapabilitySets, capabilities, capability_is_in_bounding_set, remove_capability_from_bounding_set, set_capabilities,
+    };
+
+    if capabilities(None)?.effective.contains(CapabilitySet::SETPCAP) {
+        for number in 0..u64::BITS {
+            let capability = CapabilitySet::from_bits_retain(1 << number);
+            match capability_is_in_bounding_set(capability) {
+                Ok(true) => remove_capability_from_bounding_set(capability)?,
+                Ok(false) => {}
+                // past the newest one this kernel has
+                Err(Errno::INVAL) => break,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    // the ambient set goes with these
+    let none = CapabilitySet::empty();
+    set_capabilities(None, CapabilitySets { effective: none, permitted: none, inheritable: none })
 }
 
 /// The process with the number `id`. 0 and what the system never gives are none.

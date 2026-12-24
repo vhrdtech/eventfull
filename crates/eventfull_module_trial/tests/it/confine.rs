@@ -317,6 +317,35 @@ mod linux {
         assert_eq!(limit(&place.start().await, "Max file size"), ["0", "0"]);
     }
 
+    /// The capability to make the bounding set smaller, by its bit.
+    const SETPCAP: u64 = 1 << 8;
+
+    #[tokio::test]
+    async fn it_has_none_of_the_rights_of_root() {
+        let module = Place::new().start().await;
+        let id = module.child.id().expect("it runs");
+        for set in ["CapInh:", "CapPrm:", "CapEff:", "CapAmb:"] {
+            assert_eq!(capabilities(id, set), 0, "{set}");
+        }
+        // only an app that may do so makes the last set smaller: root, as in a container
+        if capabilities(std::process::id(), "CapEff:") & SETPCAP != 0 {
+            assert_eq!(capabilities(id, "CapBnd:"), 0);
+        }
+    }
+
+    /// One of the sets of capabilities of the process `id`.
+    fn capabilities(id: u32, set: &str) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{id}/status")).expect("its status");
+        let line = status.lines().find_map(|line| line.strip_prefix(set)).expect("the set");
+        u64::from_str_radix(line.trim(), 16).expect("a number")
+    }
+
+    #[tokio::test]
+    async fn its_limits_are_not_raised_by_root_either() {
+        // to a person who is not root the system refuses this without the relay too
+        assert_eq!(confined(&Place::of(PROBE), "raise").await, REFUSED);
+    }
+
     /// The limit `name` of a running module, the one in force and the highest it may set.
     fn limit(module: &Module, name: &str) -> Vec<String> {
         limit_of(module.child.id().expect("it runs"), name)
