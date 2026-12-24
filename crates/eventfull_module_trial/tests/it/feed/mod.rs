@@ -6,19 +6,20 @@
 mod host;
 mod made;
 
+use std::cell::Cell;
 use std::process::Stdio;
 use std::sync::Arc;
 
 use eventfull_feed_api::{AttachOwned, AttachedOwned, Feed as _, FeedErrorOwned, RunId};
 use eventfull_module_host::client_config;
 use eventfull_module_host::feed::{AttachError, HostCarrier, Links, attach};
-use eventfull_module_trial::FeedTrialClient;
+use eventfull_module_trial::{FeedTrialClient, feed_link};
 use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled};
 use eventfull_store::Store;
 use exact_units::Count;
 use tokio::process::{Child, Command};
 use wire_weaver::CallContext;
-use wire_weaver_client::{PreparedConnection, WwClient};
+use wire_weaver_client::WwClient;
 
 use crate::support::HANG_MAX;
 use host::{BLOCK_BYTES, Back, Feed, Halting, Stopped, request};
@@ -44,6 +45,8 @@ async fn within<T>(work: impl Future<Output = T>) -> T {
 
 /// The module as a program of its own. Killed when it drops.
 struct Module {
+    /// The attaches so far, over all its feeds
+    attaches: Cell<u32>,
     child: Child,
     client: FeedTrialClient,
 }
@@ -68,13 +71,15 @@ impl Module {
         let output = child.stdout.take().expect("its output");
         let input = child.stdin.take().expect("its input");
         let config = client_config(FeedTrialClient::default_config(), &FEED_CONTRACT, "feed", output, input, HANG_MAX);
-        let mut client = PreparedConnection::<FeedTrialClient>::new(config).connect().await.expect("the module answers");
+        let mut client = feed_link(config).await.expect("the module answers");
         // a busy PC takes longer than the client's own limit for a call
         client.cmd.set_local_timeout(HANG_MAX);
-        Self { child, client }
+        Self { attaches: Cell::new(0), child, client }
     }
 
     async fn attach(&self, request: &AttachOwned) -> Result<(HostCarrier, AttachedOwned), AttachError> {
+        self.attaches.set(self.attaches.get() + 1);
+        let request = AttachOwned { number: self.attaches.get(), ..request.clone() };
         let level = FeedTrialled::feed(&self.client);
         within(async {
             let links = Links {
@@ -83,7 +88,7 @@ impl Module {
                 output: level.output(),
                 input_taken: level.input_taken(),
             };
-            let (answer, carrier) = attach(&level, &CallContext::local(), request.clone(), links).await?;
+            let (answer, carrier) = attach(&level, &CallContext::local(), request, links).await?;
             Ok((carrier, answer))
         })
         .await

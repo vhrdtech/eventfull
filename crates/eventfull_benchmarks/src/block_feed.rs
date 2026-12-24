@@ -27,11 +27,10 @@ use eventfull_core::TrackId;
 use eventfull_feed::{Begin, Carrier, EventRef, FeedReader, FeedSample, Pump, Receiver, Sender, Source as _, WriteItems};
 use eventfull_feed_api::{AttachOwned, DELAY_MAX, Gap, HowOwned, Input, Late, Limits, RunId};
 use eventfull_feed_store::{StoreSource, StoreTrack};
-use eventfull_module_api::Module as _;
 use eventfull_module_host::client_config;
 use eventfull_module_host::feed::{HostCarrier, Links, attach};
-use eventfull_module_trial::FeedTrialClient;
-use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled as _};
+use eventfull_module_trial::{FeedTrialClient, feed_link};
+use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{CloseAs, EventsOptions, Pressure, RunOptions, SeriesChain, Store, StoreOptions, StoreWriter, TrackLag};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
@@ -39,7 +38,7 @@ use exact_units::{Count, Magnitude};
 use tokio::process::{Child, Command};
 use tokio::time::{Instant, Sleep};
 use wire_weaver::CallContext;
-use wire_weaver_client::{PreparedConnection, WwClient as _};
+use wire_weaver_client::WwClient as _;
 use ww_tape::{Codec, DescribeOwned, Element, ElementDesc, ItemNum, SampleShape, TrackNum};
 
 use crate::series_ingest::{def, noise_i16, record};
@@ -129,6 +128,8 @@ fn median(mut rates: Vec<f64>) -> f64 {
 
 /// The module as a program of its own, killed when it drops.
 struct Module {
+    /// The attaches so far: each has a number of its own
+    attaches: u32,
     _child: Child,
     client: Arc<FeedTrialClient>,
 }
@@ -139,25 +140,27 @@ impl Module {
         let output = child.stdout.take().ok_or("the module has no output")?;
         let input = child.stdin.take().ok_or("the module has no input")?;
         let config = client_config(FeedTrialClient::default_config(), &FEED_CONTRACT, PROGRAM, output, input, HANG_MAX);
-        let client = PreparedConnection::<FeedTrialClient>::new(config).connect().await?;
-        Ok(Self { _child: child, client: Arc::new(client) })
+        let client = feed_link(config).await?;
+        Ok(Self { attaches: 0, _child: child, client: Arc::new(client) })
     }
 
     /// Attaches a feed of `track` from its start; `tracks_max` is how many tracks may come back.
-    async fn feed(&self, store: &Arc<Store>, track: StoreTrack, tracks_max: u32) -> Result<Feed, Failed> {
+    async fn feed(&mut self, store: &Arc<Store>, track: StoreTrack, tracks_max: u32) -> Result<Feed, Failed> {
         let input = Input {
             track: track.number,
             run: RunId { record: track.run.record, nonce: track.run.nonce },
             first_item: track.first_item,
         };
+        self.attaches += 1;
         let request = AttachOwned {
+            number: self.attaches,
             inputs: vec![input],
-            output: RunId { record: [0xfe; 16], nonce: 1 },
+            output: RunId { record: [0xfe; 16], nonce: self.attaches.into() },
             go_on: vec![],
             limits: Limits { tracks: Count::new(tracks_max), ..Limits::DEFAULT },
             delay_max: DELAY_MAX,
         };
-        let level = self.client.feed();
+        let level = FeedTrialled::feed(&*self.client);
         let links = Links {
             input: level.input().await?,
             output_taken: level.output_taken().await?,
@@ -324,7 +327,7 @@ async fn feed_in(scratch: &str, program: &Path) -> Result<(), Failed> {
         Ok(())
     })?;
     let recorded = recorded.ok_or("the recording has no track")?;
-    let module = Module::start(program).await?;
+    let mut module = Module::start(program).await?;
     let over = Arc::new(AtomicBool::new(false));
     let calls = tokio::spawn(calls(Arc::clone(&module.client), Arc::clone(&over)));
     let mut rates = Vec::with_capacity(ROUNDS);
@@ -355,7 +358,7 @@ async fn calls(client: Arc<FeedTrialClient>, over: Arc<AtomicBool>) -> Result<Ve
     while !over.load(Ordering::Relaxed) {
         every.tick().await;
         let start = Instant::now();
-        client.module().shape(&CallContext::local()).await?;
+        FeedTrialled::ping(&*client, &CallContext::local(), 1).await?;
         took.push(start.elapsed());
     }
     Ok(took)
@@ -368,7 +371,7 @@ async fn live_item(scratch: &str, program: &Path) -> Result<(), Failed> {
     // the producer's promise of order: each item is final at once
     let in_order = EventsOptions { window: Some(0), ..EventsOptions::default() };
     let mut handle = writer.add_events_track_with(&events, in_order)?;
-    let module = Module::start(program).await?;
+    let mut module = Module::start(program).await?;
     let mut feed = module.feed(&store, track_of(&writer, track_def_id(&events)), 1).await?;
     let mut took = Vec::with_capacity(LIVE_ITEMS);
     for i in 0..LIVE_ITEMS {

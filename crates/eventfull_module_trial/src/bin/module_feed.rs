@@ -26,12 +26,15 @@ use eventfull_feed::{
 use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Gap, HowOwned, Late, Limits, RunId};
 use eventfull_module::Described;
 use eventfull_module::feed::{FeedModule, Feeds, ModuleCarrier};
-use eventfull_module_trial::feed_shape;
-use eventfull_module_trial_api::FeedTrialled;
+use eventfull_module_api::{NeedsOwned, ServedOwned, ShapeOwned};
+use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled, VERSION};
 use eventfull_time::Tick;
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
+use wire_weaver::CallContext;
+use wire_weaver::call::Error as CallError;
 use ww_tape::{DescribeOwned, Magnitude, TrackNum};
+use ww_version::{FullVersionOwned, VersionOwned};
 
 /// The variable of the environment that says after which frame to die.
 const DIES: &str = "MODULE_FEED_DIES";
@@ -366,6 +369,10 @@ pub struct FeedTrialModule {
     feed: Feeds<GiveBack>,
 }
 
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the contract's trait is async, and the answer is at hand"
+)]
 impl FeedTrialled for FeedTrialModule {
     type Module<'a> = &'a Described;
     type Feed<'a> = &'a Feeds<GiveBack>;
@@ -376,6 +383,10 @@ impl FeedTrialled for FeedTrialModule {
 
     fn feed(&self) -> &Feeds<GiveBack> {
         &self.feed
+    }
+
+    async fn ping(&self, _cx: &CallContext, value: u32) -> Result<u32, CallError> {
+        Ok(value)
     }
 }
 
@@ -388,6 +399,26 @@ eventfull_module::serve! {
     module: crate::FeedTrialModule,
 }
 
+/// What the module says about itself.
+fn shape() -> ShapeOwned {
+    ShapeOwned {
+        module: "tech.vhrd.trial.feed".into(),
+        label: "Feed trial".into(),
+        version: "1.0.0".into(),
+        licence: "MIT OR Apache-2.0".into(),
+        serves: vec![ServedOwned {
+            contract: FullVersionOwned {
+                crate_id: FEED_CONTRACT.id.into(),
+                version: VersionOwned::new(0, 0, 0),
+            },
+            wire: VERSION,
+            about: vec![],
+        }],
+        groups: vec![],
+        needs: NeedsOwned::default(),
+    }
+}
+
 fn main() -> ExitCode {
     let dies = match std::env::var(DIES).ok().map(|text| text.parse()).transpose() {
         Ok(dies) => dies,
@@ -396,7 +427,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let shape = feed_shape();
+    let shape = shape();
     served::run(
         FeedTrialModule {
             module: Described::new(shape.clone()),
