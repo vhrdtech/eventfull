@@ -502,33 +502,73 @@ async fn act(started: &Started<TrialClient>, order: &str) -> bool {
     answer.unwrap_or_else(|ended| panic!("{order}: {ended:?}")).expect("an answer")
 }
 
+/// Starts the hostile module with nothing granted and gives it `order`. Whether it worked, what is said to be open, and how it
+/// ended: by the host's own doing where `ends` says so of what is open, else when asked.
+async fn without_grants(host: &Host, order: &str, ends: impl Fn(&[OpenPart]) -> bool) -> (bool, Vec<OpenPart>, Ended) {
+    let (folder, _) = install_serving();
+    let nothing = Grants { unprotected: true, ..Grants::default() };
+    let started = host.start_with(folder.path(), &CONTRACT, HANG_MAX, nothing).await.expect("it starts");
+    assert_closed(&started.open);
+    let open = started.open.clone();
+    let cx = CallContext::local();
+    let act = Trialled::act(&started.client, &cx, order.to_owned());
+    let (reached, ended) = match started.running.call("act", HANG_MAX, act).await {
+        // it was seen before the answer came
+        Err(ended) => (true, *ended),
+        Ok(answer) => {
+            let reached = answer.unwrap_or_else(|error| panic!("{order}: {error:?}"));
+            if ends(&open) {
+                (reached, *gone(&started).await)
+            } else {
+                (reached, end(started).await)
+            }
+        }
+    };
+    host.assert_empty(order);
+    (reached, open, ended)
+}
+
 /// The module uses each thing the person did not grant. Where the system protects, all are refused. Elsewhere it starts only with
 /// `unprotected` granted, and what it reached is named as open.
 #[tokio::test]
 async fn a_module_can_not_use_what_was_not_granted() {
     let host = Host::new();
-    let (folder, _) = install_serving();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of this PC");
     let connect = format!("connect {}", listener.local_addr().expect("its address").port());
-    let nothing = Grants { unprotected: true, ..Grants::default() };
-    let started = host.start_with(folder.path(), &CONTRACT, HANG_MAX, nothing).await.expect("it starts");
-    assert_closed(&started.open);
-    assert!(!filtered() || !started.open.contains(&OpenPart::Disk), "{:?}", started.open);
-    for (order, part) in [
-        ("write own.txt", OpenPart::Disk),
-        ("fill deleted", OpenPart::Disk),
-        (connect.as_str(), OpenPart::Tcp),
-        (ALLOCATE, OpenPart::Memory),
-    ] {
-        let reached = act(&started, order).await;
-        assert!(
-            !reached || started.open.contains(&part),
-            "{order} worked, and only {:?} is said to be open",
-            started.open
-        );
+    for (order, part) in [(connect.as_str(), OpenPart::Tcp), (ALLOCATE, OpenPart::Memory)] {
+        let (reached, open, ended) = without_grants(&host, order, |_| false).await;
+        assert!(!reached || open.contains(&part), "{order} worked, and only {open:?} is said to be open");
+        assert_eq!(ended.reason, EndReason::Asked, "{order}: {ended:?}");
     }
-    assert_eq!(end(started).await.reason, EndReason::Asked);
-    host.assert_empty("a module without grants");
+}
+
+/// Without a grant for files, one small file is too much. Where the system does not refuse it, the host sees it and ends the module.
+#[tokio::test]
+async fn a_module_that_writes_a_file_without_a_grant_is_refused_or_ended() {
+    let host = Host::new();
+    let (reached, open, ended) = without_grants(&host, "write own.txt", |open| open.contains(&OpenPart::Disk)).await;
+    if open.contains(&OpenPart::Disk) {
+        assert!(!filtered(), "{open:?}");
+        assert!(reached, "nothing refuses it here: {ended:?}");
+        assert_eq!(ended.reason, EndReason::TooMuchWritten { limit: Bytes::new(0) }, "{ended:?}");
+    } else {
+        assert!(!reached, "it wrote a file, and only {open:?} is said to be open");
+        assert_eq!(ended.reason, EndReason::Asked, "{ended:?}");
+    }
+}
+
+/// A file that is removed at once is seen only if the host looks in that moment. So the module may be ended for it, and need not be.
+#[tokio::test]
+async fn a_file_removed_at_once_without_a_grant_is_refused_or_named_as_open() {
+    let host = Host::new();
+    let (reached, open, ended) = without_grants(&host, "fill deleted", |_| false).await;
+    if open.contains(&OpenPart::Disk) {
+        let seen = EndReason::TooMuchWritten { limit: Bytes::new(0) };
+        assert!(ended.reason == EndReason::Asked || ended.reason == seen, "{ended:?}");
+    } else {
+        assert!(!reached, "it wrote files, and only {open:?} is said to be open");
+        assert_eq!(ended.reason, EndReason::Asked, "{ended:?}");
+    }
 }
 
 /// Only a GPU that the same program opens without a host proves something. The rules alone are tested beside their code.
