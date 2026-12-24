@@ -17,18 +17,27 @@ eventfull_module_host = { workspace = true }
 eventfull_module_trial_api = { workspace = true }
 exact_units = { workspace = true, features = ["std", "information"] }
 shrink_wrap = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["time"] }
+# test-util: paused time, so a hang in memory shows at once
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util", "time"] }
+tokio-util = { workspace = true, features = ["compat"] }
 wire_weaver = { workspace = true, features = ["std"] }
-wire_weaver_client = { workspace = true, features = ["byte_stream"] }
+wire_weaver_client = { workspace = true, features = ["byte_stream", "in_process"] }
 wire_weaver_server = { workspace = true }
 ww_client_server = { workspace = true, features = ["std"] }
 ww_device = { workspace = true }
 ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
+[target.'cfg(unix)'.dependencies]
+# a child in a session of its own, no core file
+rustix = { workspace = true, features = ["process"] }
+
 [dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "time"] }
+ww_json = { workspace = true }
 
 [lints]
 workspace = true
