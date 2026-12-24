@@ -128,7 +128,7 @@ impl CopiedTrack {
                 // a writer seals its chunk at each shift
                 return Err(self.unknown());
             }
-            gaps.hole(missing).ok_or_else(|| self.unknown())?;
+            gaps.hole(missing).ok_or(SourceError::UnknownCause(self.track))?;
         }
         let first = self.feed_item(items.start).filter(|first| *first == gaps.next);
         let first = first.ok_or_else(|| self.unknown())?;
@@ -151,7 +151,7 @@ impl CopiedTrack {
         let mut gaps = Gaps { number, gaps: Vec::new(), next: self.next };
         for missing in self.missing(items) {
             gaps.up_to(named_from(missing), cause);
-            gaps.hole(missing).ok_or_else(|| self.unknown())?;
+            gaps.hole(missing).ok_or(SourceError::UnknownCause(self.track))?;
         }
         let last = items.end.checked_sub(1).and_then(|last| self.feed_item(last)?.checked_add(1));
         // the last one is before what is held of the list, the next one after it

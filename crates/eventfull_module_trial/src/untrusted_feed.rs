@@ -1498,7 +1498,12 @@ mod tests {
     #[test]
     fn a_pattern_is_the_whole_text() {
         assert!(says("byte 0 came, byte 512 was next", "byte 0 came, byte # was next"), "a number for the mark");
-        for text in ["byte 0 came, byte  was next", "byte 0 came, byte 5 was next: more", "a byte 0 came, byte 5 was next", ""] {
+        for text in [
+            "byte 0 came, byte  was next",
+            "byte 0 came, byte 5 was next: more",
+            "a byte 0 came, byte 5 was next",
+            "",
+        ] {
             assert!(!says(text, "byte 0 came, byte # was next"), "{text}");
         }
         assert!(says("at most 3", "at most #"), "a number at the end");

@@ -1,8 +1,10 @@
 //! A feed between stores: what arrives is what was written, and nobody waits for a feed.
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
+mod copies;
 mod feed;
 mod made;
 mod reader;
 mod sink;
 mod source;
+mod whole_way;

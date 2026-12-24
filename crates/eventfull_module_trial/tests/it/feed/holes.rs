@@ -11,7 +11,9 @@ use eventfull_store::describe::track_def_id;
 use eventfull_store::{Behind, CloseAs, EventsOptions, EventsWriter, Placed, Pressure, Store, StoreWriter};
 use eventfull_time::Tick;
 use ww_tape::samples::Scalar;
-use ww_tape::{EventsDef, ItemNum, RelationDefOwned, RelationIndex, RelationTarget, RelationValues, TrackDefOwned, TrackKindOwned, TrackNum};
+use ww_tape::{
+    EventsDef, ItemNum, RelationDefOwned, RelationIndex, RelationTarget, RelationValues, TrackDefOwned, TrackKindOwned, TrackNum,
+};
 
 use super::host::{Back, Feed, Halting, Stopped, request_of};
 use super::made::{add_host_clock, begin, def, defined, memory};

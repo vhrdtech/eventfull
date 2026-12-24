@@ -23,7 +23,7 @@ use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 use wire_weaver::CallContext;
-use wire_weaver_client::{ConnectionEvent, GapReason, Overrun, StreamError, WwClient};
+use wire_weaver_client::{ConnectionEvent, GapReason, Overrun, WwClient};
 use ww_tape::{ClockOrigin, DescribeOwned, ItemNum, TrackNum};
 
 use crate::support::HANG_MAX;
@@ -209,10 +209,7 @@ fn cause(broken: &Broken) -> &LinkFault {
 /// `broken` says that an item of a stream does not decode.
 fn assert_garbage(broken: &Broken) {
     let fault = cause(broken);
-    assert!(
-        matches!(fault, LinkFault::Stream(e) if matches!(**e, StreamError::DeserializeError(_))),
-        "{fault:?}"
-    );
+    assert!(matches!(fault, LinkFault::Stream(e) if e.to_string().contains("deserialize")), "{fault:?}");
     assert!(said(broken).contains("a stream of the feed failed"), "{}", said(broken));
 }
 
@@ -437,7 +434,7 @@ async fn a_position_past_what_was_sent_is_refused_by_the_writer() {
     let past = Next { track: INPUT.track, item: ItemNum::new(u64::MAX) };
     assert_eq!(go_on, [past], "the lie is passed on");
     let mut writer = four_items(Nowhere, &answer.limits);
-    let begin = Begin { go_on, limits: answer.limits, delay_max: DELAY_MAX };
+    let begin = Begin { go_on, limits: answer.limits, delay_max: DELAY_MAX.into() };
     let error = writer.resume(Nowhere, &begin).expect_err("an item that was never sent");
     assert!(matches!(error, WriteError::Ahead { .. }), "{error:?}");
     assert_eq!(said(&error), "track 1: item 18446744073709551615 was asked for and never sent");
@@ -449,10 +446,7 @@ async fn an_answer_with_limits_below_the_least_is_refused() {
     let mut module = Module::start().await;
     for limit in [0, 1] {
         let error = module.no_feed(FeedLie::Limits(limit)).await;
-        assert!(
-            matches!(error, AttachError::Answer(Bad::TooSmall { part: Part::Frame, .. })),
-            "{limit}: {error:?}"
-        );
+        assert!(matches!(error, AttachError::Answer(Bad::TooSmall { part: Part::Frame, .. })), "{limit}: {error:?}");
         let text = format!("the module's answer to an attach breaks the contract: frame: {limit}, at least 1024");
         assert_eq!(said(&error), text);
     }

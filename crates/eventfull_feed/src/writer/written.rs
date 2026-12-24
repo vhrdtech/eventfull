@@ -321,7 +321,9 @@ impl Source for Written {
             return Err(WriteError::Ahead { track: *track, asked: *asked });
         }
         // all of them before any changes
-        self.lanes.iter().try_for_each(|(track, lane)| lane.can_go_on(go_on.get(track).copied().unwrap_or(lane.first_item())))?;
+        self.lanes
+            .iter()
+            .try_for_each(|(track, lane)| lane.can_go_on(go_on.get(track).copied().unwrap_or(lane.first_item())))?;
         self.asked = undefined;
         let limits = CutLimits::of(&begin.limits);
         let smaller = limits.block_max < self.limits.block_max || limits.unpacked_max < self.limits.unpacked_max;

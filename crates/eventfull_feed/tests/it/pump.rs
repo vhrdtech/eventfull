@@ -266,7 +266,9 @@ fn a_fractional_period_keeps_its_times_by_other_numbers() {
 
 /// The ticks of `count` samples from `first` on `grid`.
 fn ticks(grid: &SeriesGrid, period: Ratio64, first: u64, count: u64) -> Vec<i64> {
-    (first..first + count).map(|n| grid.tick(period, ItemNum::new(n)).expect("a tick within the run")).collect()
+    (first..first + count)
+        .map(|n| grid.tick(period, ItemNum::new(n)).expect("a tick within the run"))
+        .collect()
 }
 
 /// The grids that a writer was told, in order.

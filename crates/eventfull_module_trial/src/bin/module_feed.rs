@@ -214,7 +214,11 @@ impl Through {
         Self {
             reader: FeedReader::new(near, receiver),
             pump: Pump::default(),
-            writer: if gives_back(request) { Writer::Back(writer) } else { Writer::Nowhere(writer) },
+            writer: if gives_back(request) {
+                Writer::Back(writer)
+            } else {
+                Writer::Nowhere(writer)
+            },
             read: false,
         }
     }

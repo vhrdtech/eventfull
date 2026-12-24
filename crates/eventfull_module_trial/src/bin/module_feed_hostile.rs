@@ -13,8 +13,8 @@ use std::process::ExitCode;
 use std::sync::{Mutex, PoisonError};
 
 use eventfull_feed_api::{
-    AttachOwned, AttachedOwned, BlockPartOwned, Feed, FeedErrorOwned, FrameOwned, Late, Limits, Position, REASON_MAX, RunId,
-    TRACKS_MAX, Taken,
+    AttachOwned, AttachedOwned, BlockPartOwned, Feed, FeedErrorOwned, FrameOwned, Late, Limits, Position, REASON_MAX, RunId, TRACKS_MAX,
+    Taken,
 };
 use eventfull_module::Described;
 use eventfull_module_trial::feed_shape;
@@ -80,11 +80,7 @@ impl Feed for HostileFeed {
         let Some(lie) = FeedLie::of(request.output) else {
             return Err(CallError::Api(FeedErrorOwned::UnknownRun));
         };
-        let position = |track, run, item| Position {
-            track: TrackNum::new(track),
-            run,
-            next_item: ItemNum::new(item),
-        };
+        let position = |track, run, item| Position { track: TrackNum::new(track), run, next_item: ItemNum::new(item) };
         // where it goes on with each input, by its number, its run and its first item
         let inputs = |at: &dyn Fn(u32, RunId, u64) -> Position| {
             request.inputs.iter().map(|i| at(i.track.get(), i.run, i.first_item.get())).collect()

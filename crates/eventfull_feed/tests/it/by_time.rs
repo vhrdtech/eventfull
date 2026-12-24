@@ -358,7 +358,10 @@ fn a_long_wait_for_one_track_lets_others_run() {
     let waker = Waker::from(Arc::clone(&woken));
     let mut cx = Context::from_waker(&waker);
     for _ in 0..2 {
-        assert!(matches!(by.poll_next(&mut cx), Poll::Ready(Ok(Some(News::Define(_))))), "a definition comes at once");
+        assert!(
+            matches!(by.poll_next(&mut cx), Poll::Ready(Ok(Some(News::Define(_))))),
+            "a definition comes at once"
+        );
     }
     let mut turns = 0;
     // pending without a wake: the script has no more

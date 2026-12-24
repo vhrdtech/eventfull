@@ -229,6 +229,9 @@ mod tests {
             panic!("the map alone: {given:?}");
         };
         let map = Describe::from_ww_bytes(record).expect("a record");
-        assert!(matches!(map, Describe::Map(m) if (m.from.get(), m.to.get()) == (2, 3)), "that replaces it: {map:?}");
+        assert!(
+            matches!(map, Describe::Map(ref m) if (m.from.get(), m.to.get()) == (2, 3)),
+            "that replaces it: {map:?}"
+        );
     }
 }

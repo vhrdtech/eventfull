@@ -548,7 +548,10 @@ fn an_item_too_large_for_any_block_is_refused_and_the_rest_arrives() {
     let mut pair = Pair::new(Limits { block: Fixed::new(4000), ..Limits::DEFAULT });
     pair.push(0, &[1; 100]).expect("an event");
     let large = pair.push(1, &[2; 5000]).expect_err("larger than a block");
-    assert!(matches!(large, WriteError::Track { item, why: Misuse::TooLarge, .. } if item.get() == 1), "{large:?}");
+    assert!(
+        matches!(large, WriteError::Track { item, why: Misuse::TooLarge, .. } if item.get() == 1),
+        "{large:?}"
+    );
     pair.push(1, &[3; 100]).expect("one that fits");
     pair.read();
     assert_eq!(pair.got.payloads(), [&[1; 100], &[3; 100]], "the feed goes on");

@@ -5,6 +5,7 @@
 //! something changed, and keeps nothing in it.
 
 mod define;
+mod numbering;
 mod numbers;
 mod reader;
 mod sink;
@@ -13,5 +14,5 @@ mod steps;
 
 pub use numbers::{FEED_DIMENSION, FeedNumbers, Missing, StoredItem};
 pub use reader::StoreReader;
-pub use sink::{FeedEnd, SinkError, StoreSink};
+pub use sink::{ClockRefused, FeedEnd, ItemRefused, SinkError, StoreSink, TrackRefused};
 pub use source::{SourceError, StoreSource, StoreTrack};

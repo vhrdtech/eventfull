@@ -60,7 +60,11 @@ impl Way {
 
     /// Inputs from the first item given with each track.
     fn inputs(tracks: &[(u32, u64)]) -> Self {
-        let input = |(number, first): &(u32, u64)| Input { track: track(*number), run: RUN, first_item: ItemNum::new(*first) };
+        let input = |(number, first): &(u32, u64)| Input {
+            track: track(*number),
+            run: RUN,
+            first_item: ItemNum::new(*first),
+        };
         Self::new(Some(tracks.iter().map(input).collect()))
     }
 
@@ -119,7 +123,12 @@ impl Way {
         for news in &self.came {
             if let News::Events(b) = news {
                 let relation = |i: usize| b.items.relations.first().map(|r| r[i]);
-                events.extend((b.first_item.get()..).zip(&b.items.starts).enumerate().map(|(i, (n, start))| (n, *start, relation(i))));
+                events.extend(
+                    (b.first_item.get()..)
+                        .zip(&b.items.starts)
+                        .enumerate()
+                        .map(|(i, (n, start))| (n, *start, relation(i))),
+                );
             }
         }
         events
@@ -146,7 +155,13 @@ impl Way {
     }
 
     fn gaps(&self) -> Vec<(u64, u64, GapCause)> {
-        let gap = |n: &News| if let News::Gap(g) = n { Some((g.first_item.get(), g.items, g.cause)) } else { None };
+        let gap = |n: &News| {
+            if let News::Gap(g) = n {
+                Some((g.first_item.get(), g.items, g.cause))
+            } else {
+                None
+            }
+        };
         self.came.iter().filter_map(gap).collect()
     }
 }
@@ -189,7 +204,11 @@ fn a_scale_changes_where_the_samples_go_on() {
     way.samples(1).expect("a sample at 24");
     way.read();
     let one = Magnitude::ONE;
-    assert_eq!(way.times(period), [(0, 0, one), (1, 8, one), (2, 16, milli), (3, 24, milli)], "the other side took all");
+    assert_eq!(
+        way.times(period),
+        [(0, 0, one), (1, 8, one), (2, 16, milli), (3, 24, milli)],
+        "the other side took all"
+    );
 }
 
 #[test]
@@ -213,7 +232,11 @@ fn samples_start_on_their_grid_or_more_than_a_period_later() {
     way.start(6, 100, one).expect("at the mark");
     way.samples(1).expect("a sample at 100");
     way.read();
-    assert_eq!(way.times(period), [(0, 0, one), (1, 8, one), (2, 17, one), (5, 41, one), (6, 100, one)], "the other side took all");
+    assert_eq!(
+        way.times(period),
+        [(0, 0, one), (1, 8, one), (2, 17, one), (5, 41, one), (6, 100, one)],
+        "the other side took all"
+    );
 }
 
 #[test]
@@ -273,7 +296,11 @@ fn inputs_begin_at_their_first_item_whenever_the_link_breaks() {
         way.resume(block).unwrap_or_else(|e| panic!("{before:?}, the second time: {e:?}"));
         push(&mut way, 2);
         way.read();
-        assert_eq!(way.events(), [(100, 0, None), (101, 1, None), (102, 2, None)], "{before:?}: each item once, by its number");
+        assert_eq!(
+            way.events(),
+            [(100, 0, None), (101, 1, None), (102, 2, None)],
+            "{before:?}: each item once, by its number"
+        );
     }
 }
 
@@ -284,7 +311,10 @@ fn inputs_that_begin_elsewhere_than_the_other_side_waits_are_refused() {
     way.define_all(&[]);
     let ahead = way.writer.begin_track(track(EVENTS), ItemNum::new(99)).expect_err("before the items asked for");
     assert!(matches!(ahead, WriteError::Ahead { asked, .. } if asked.get() == 100), "{ahead:?}");
-    let gone = way.writer.begin_track(track(EVENTS), ItemNum::new(101)).expect_err("item 100 would be missing in silence");
+    let gone = way
+        .writer
+        .begin_track(track(EVENTS), ItemNum::new(101))
+        .expect_err("item 100 would be missing in silence");
     assert!(matches!(gone, WriteError::Gone { asked, .. } if asked.get() == 100), "{gone:?}");
     way.writer.begin_track(track(EVENTS), ItemNum::new(100)).expect("the item asked for");
 }
@@ -352,7 +382,10 @@ fn a_resume_says_that_an_item_not_cut_yet_does_not_fit_and_keeps_it() {
     way.writer.push(track(EVENTS), instant(0, &[1])).expect("an event");
     way.writer.push(track(EVENTS), instant(1, &unpackable(9000, 0))).expect("it fits the first link");
     let refused = way.resume(4096).expect_err("it does not fit the second");
-    assert!(matches!(refused, WriteError::Track { item, why: Misuse::TooLarge, .. } if item.get() == 1), "{refused:?}");
+    assert!(
+        matches!(refused, WriteError::Track { item, why: Misuse::TooLarge, .. } if item.get() == 1),
+        "{refused:?}"
+    );
     way.resume(Limits::DEFAULT.block.get()).expect("it fits the third");
     way.read();
     assert_eq!(way.payloads(), [vec![1], unpackable(9000, 0)], "nothing was lost");

@@ -86,9 +86,10 @@ pub enum SourceError {
     Definition(Box<DescribeError>),
     /// Items do not go into blocks.
     Cut(CutError),
-    /// The numbers that a run keeps of the feed it came through do not say which item is which, or give a cause for one left
-    /// out that this version does not know.
+    /// The numbers that a run keeps of the feed it came through do not say which item is which.
     Numbers(SinkError),
+    /// The run says why items of the track were left out before, with a cause that this version does not know.
+    UnknownCause(TrackId),
     /// An error came before, and what it was about is not given again. A new beginning goes on.
     Stopped,
 }
@@ -118,6 +119,7 @@ impl fmt::Display for SourceError {
             Self::Definition(_) => f.write_str("the definitions do not go together"),
             Self::Cut(_) => f.write_str("items do not go into blocks"),
             Self::Numbers(_) => f.write_str("the numbers of a copied run do not read"),
+            Self::UnknownCause(track) => write!(f, "track {track:?}: items were left out for a cause that this version does not know"),
             Self::Stopped => f.write_str("an earlier error stopped the reading"),
         }
     }
@@ -132,7 +134,13 @@ impl Error for SourceError {
             Self::Definition(e) => Some(e),
             Self::Cut(e) => Some(e),
             Self::Numbers(e) => Some(e),
-            Self::NoTrack(_) | Self::StateTrack(_) | Self::Backfill(_) | Self::Position { .. } | Self::Map(_) | Self::Stopped => None,
+            Self::NoTrack(_)
+            | Self::StateTrack(_)
+            | Self::Backfill(_)
+            | Self::Position { .. }
+            | Self::Map(_)
+            | Self::UnknownCause(_)
+            | Self::Stopped => None,
         }
     }
 }

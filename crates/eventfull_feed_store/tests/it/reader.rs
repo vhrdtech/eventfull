@@ -318,6 +318,11 @@ fn an_item_too_large_to_unpack_is_a_gap_and_the_others_come() {
     let news = all(&mut reader, Waker::noop());
     assert_eq!(counts(&news), (8, 0, 1), "the three before it and the five after it");
     let gaps: Vec<_> = news.iter().filter(|n| matches!(n, News::Gap(_))).collect();
-    let want = Gap { track: TRACK_EVENTS, first_item: ItemNum::new(3), items: 1, cause: GapCause::TooLarge };
+    let want = Gap {
+        track: TRACK_EVENTS,
+        first_item: ItemNum::new(3),
+        items: 1,
+        cause: GapCause::TooLarge,
+    };
     assert_eq!(gaps, [&News::Gap(want)], "it alone, and why");
 }

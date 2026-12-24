@@ -251,10 +251,7 @@ async fn again_from_the_start(
     if recording.is_open() {
         // a step is recorded once the one before is back
         let least = back_of(recording.steps().saturating_sub(1));
-        assert!(
-            back.frames >= least.frames && back.values >= least.values,
-            "seed {seed}: {back:?} came back"
-        );
+        assert!(back.frames >= least.frames && back.values >= least.values, "seed {seed}: {back:?} came back");
     }
     feed.close();
     let mut feed = module.feed((from, recording), into, output(seed, 2), u64::MAX).await;
@@ -263,7 +260,11 @@ async fn again_from_the_start(
     feed.close_whole();
     let written = held(from, recording.run, recording);
     let part = held(into, partly, recording);
-    assert_eq!((part.frames.len(), part.samples.len()), (back.frames, back.values), "seed {seed}: the copy keeps what came back");
+    assert_eq!(
+        (part.frames.len(), part.samples.len()),
+        (back.frames, back.values),
+        "seed {seed}: the copy keeps what came back"
+    );
     assert!(starts(&written, &part), "seed {seed}: what came back before the kill is wrong");
     same_as_recorded(from, recording, into, copy, seed);
     asked

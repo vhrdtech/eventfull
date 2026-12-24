@@ -212,10 +212,7 @@ impl Came {
     /// `early` ticks before those of the recording.
     fn check(&mut self, number: impl Fn(u64) -> u64, early: i64) {
         let there: Vec<u64> = (FIRST..LOST).chain(ON..ITEMS).collect();
-        let events: Vec<_> = there
-            .iter()
-            .map(|n| (number(*n), signed(n * 10), n.to_le_bytes().to_vec(), n % AGAIN))
-            .collect();
+        let events: Vec<_> = there.iter().map(|n| (number(*n), signed(n * 10), n.to_le_bytes().to_vec(), n % AGAIN)).collect();
         assert_eq!(self.events, events, "number, tick, payload and relation of each event");
         assert_eq!(self.samples.len(), there.len(), "every sample once");
         for (n, (here, tick, value, worth)) in there.iter().zip(&self.samples) {

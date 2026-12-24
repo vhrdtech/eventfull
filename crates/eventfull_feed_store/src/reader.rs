@@ -20,6 +20,7 @@ use crate::steps::{Step, Steps};
 ///   what the store lacks, marks, late counts and ends. Only where one batch ends and the next begins differs.
 /// - Items are given as soon as the store has them, before a chunk is sealed.
 /// - The writer of a run never waits for it. How far behind it may be is the [Pressure]'s to say.
+/// - A chunk over 64 MiB unpacked is left out whole, as one [Gap] ([GapCause::TooLarge]), small items in it too.
 /// - After an error it gives no more: each poll is [SourceError::Stopped], and a new reader goes on where it is told to.
 pub struct StoreReader {
     /// None after an error: the items it was about are gone, and the next ones would hide that

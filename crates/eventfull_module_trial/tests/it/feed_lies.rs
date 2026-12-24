@@ -598,7 +598,11 @@ fn gone_on() -> Receiver {
     frames.truncate(8);
     take_all(&mut receiver, frames).expect("an honest feed");
     let next = receiver.begin_output(RUN);
-    assert_eq!(next.first().map(|n| (n.track.get(), n.item.get())), Some((EVENTS, 32)), "it goes on after the block");
+    assert_eq!(
+        next.first().map(|n| (n.track.get(), n.item.get())),
+        Some((EVENTS, 32)),
+        "it goes on after the block"
+    );
     receiver
 }
 
@@ -608,14 +612,12 @@ fn a_track_defined_otherwise_after_a_resume_is_refused() {
     assert_eq!(fault, "track 1: defined again, and otherwise");
 }
 
-#[ignore = "FEED-9: a new attach forgets the clocks, so the items before and after it are on different ones"]
 #[test]
 fn a_clock_defined_otherwise_after_a_resume_is_refused() {
     let fault = refused_last(&mut gone_on(), "another clock", define(&record(&clock(1, ClockOrigin::Epoch))));
     assert!(says(&fault, "defined again, and otherwise"), "{fault}");
 }
 
-#[ignore = "FEED-9: nothing compares the bytes of a bundle with its hash"]
 #[test]
 fn a_bundle_whose_bytes_do_not_have_its_hash_is_refused() {
     let bundle = DescribeOwned::Bundle { hash: vec![7; 32], bytes: vec![1, 2, 3] };
@@ -654,7 +656,10 @@ const SEED_LIES: &[(&str, &str)] = &[
     ("finish-twice", "it comes after the end"),
     ("gap-empty", "track 1 item 0: a bad frame: gap: empty"),
     ("gap-in-a-block", "track 1 item 0: it contradicts the block that had begun"),
-    ("gap-past-the-end", "track 1 item 18446744073709551615: a bad frame: track 1: item numbers past the last one"),
+    (
+        "gap-past-the-end",
+        "track 1 item 18446744073709551615: a bad frame: track 1: item numbers past the last one",
+    ),
     ("item-ahead", "track 1 item 0: item 5 came, item 0 was next"),
     ("item-before-a-gap", "track 1 item 40: item 0 came, item 40 was next"),
     ("item-last", "track 1 item 0: item 18446744073709551615 came, item 0 was next"),
@@ -729,7 +734,10 @@ const BLOCK_LIES: &[(&str, &str)] = &[
     ("grid-tick-last", "track 2 item 0: the time grid of the samples: sample 63: tick past i64"),
     ("instants-with-ends", "track 3 item 0: it contradicts a track whose items have no end"),
     ("item-of-another-place", "track 1 item 0: it contradicts the first item of its frame"),
-    ("lz4-says-huge", "track 1 item 0: its content is refused: decoded length 4294967295 over what the column holds"),
+    (
+        "lz4-says-huge",
+        "track 1 item 0: its content is refused: decoded length 4294967295 over what the column holds",
+    ),
     (
         "lz4-says-less",
         "track 1 item 0: its content is refused: lz4 payloads column doesn't decode: malformed block, or another decoded length",

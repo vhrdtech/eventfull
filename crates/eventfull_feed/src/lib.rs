@@ -31,7 +31,7 @@ pub use answer::{AnswerError, go_on};
 pub use batch::{EventBatch, EventItems, News, SampleBatch};
 pub use by_time::ByTime;
 pub use carrier::{Broken, Carrier};
-pub use cut::{Cut, CutError, CutLimits, Cutter};
+pub use cut::{Cut, CutError, CutLimits, CutPart, Cutter, Look};
 pub use error::{Fault, Place, Wrong};
 pub use form::{FormError, TrackForm, TrackShape};
 #[cfg(feature = "fakes")]

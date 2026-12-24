@@ -487,7 +487,15 @@ impl Lane {
             }
             CutPart::TooLarge { items, .. } => {
                 let count = items.end.get().saturating_sub(items.start.get());
-                Ok(Piece::Gap(Gap { track, first_item: items.start, items: count, cause: GapCause::TooLarge }, items.end))
+                Ok(Piece::Gap(
+                    Gap {
+                        track,
+                        first_item: items.start,
+                        items: count,
+                        cause: GapCause::TooLarge,
+                    },
+                    items.end,
+                ))
             }
         };
         cut.into_iter().map(piece).collect()

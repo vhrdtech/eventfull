@@ -63,7 +63,11 @@ impl Moment {
         let (third, second) = (second.checked_div(den)?, second.checked_rem(den)?);
         // both are below `den`, their sum may be past 2^128
         let room = den.checked_sub(second)?;
-        let (carry, num) = if first >= room { (1, first.checked_sub(room)?) } else { (0, first.checked_add(second)?) };
+        let (carry, num) = if first >= room {
+            (1, first.checked_sub(room)?)
+        } else {
+            (0, first.checked_add(second)?)
+        };
         let whole = whole.checked_add(i128::try_from(more).ok()?)?.checked_add(i128::try_from(third).ok()?)?;
         Some((whole.checked_add(carry)?, num, den))
     }

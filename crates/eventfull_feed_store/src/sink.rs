@@ -29,6 +29,9 @@ const LATE_ROW: &str = "late";
 /// The run is begun by the caller, whose record says what made it. The store numbers the items it holds: after a [Gap]
 /// their numbers are not those of the feed. [stored_item](Self::stored_item) says which item a feed's number is, and
 /// [FeedNumbers](crate::FeedNumbers) says it later, from the run.
+///
+/// The store places a stretch of samples at whole ticks. With a period near or below one tick, samples that go on after a
+/// gap of one sample can be refused ([GridTooClose](ww_tape::SeriesError::GridTooClose)).
 pub struct StoreSink {
     writer: StoreWriter,
     /// Where the items come from, stated for each track
