@@ -5123,7 +5123,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `GroupTexts`: the text of a group whose module is not installed survives byte for byte.
   - Where: `eventfull_module_host/src/{layers,model}.rs`.
   - Tested: `eventfull_module_trial/tests/it/layers.rs`.
-- 🚧 **MOD-7 module-hostile**
+- ✅ **MOD-7 module-hostile**
   - `module_hostile` hangs, crashes, floods, lies about lengths, changes its shape after the start, writes files, leaves a child
     running. The host ends each with a clear reason and no process left but what `stays_open` names.
   - Fuzz targets for the shape and for a module's answers; their corpora are replayed as tests.
@@ -5139,7 +5139,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - What the app has open in a C library is closed to a module (`confine/inherited.rs`).
   - Where: `eventfull_module_host/src/confine/{calls,inherited}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{confine,hostile}.rs`.
-- 🚧 **MOD-9 module-permissions**
+- ✅ **MOD-9 module-permissions**
   - A shape asks for each permission with a reason: memory, temporary files, GPU, network, a device. Each is off until the person
     grants it; a module is not started without the ones it requires. It is told once after the start what it got.
   - `PersonsAct`: allowing and granting take one, made in one place by the app's dialog. Taking back needs none and counts from the
@@ -5154,9 +5154,10 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Where: `eventfull_module_api/src/needs.rs`, `eventfull_module_host/src/{grants,allow,start}.rs`; P2555#24dec-1314.
   - The GPU grant opens the nodes that compute and 13 named files the drivers read, not what names the screens. `module_gpu` (feature `gpu-work`, not in CI) computes
     confined on a PC with a GPU.
+  - The GPU tests passed on two PCs, one with a Radeon. Not tried: NVIDIA's driver, ROCm and Intel's OpenCL.
   - What a module or its client says with an error is cleaned and cut before it is given (`LinkError`, `Ended`).
   - Tested: `eventfull_module_trial/tests/it/{find,start,confine,hostile}.rs`.
-- 🚧 **MOD-10 module-progress**
+- ✅ **MOD-10 module-progress**
   - A long call reports what it does and how far it is. Its time limit counts from its last report; a call beside it keeps its own.
   - `Running::long_call` runs one at a time; a second is refused with an error of its own.
   - A cancelled call has the contract's `exit_max` to give up its work. The host asks `settled`, and ends a module that goes on

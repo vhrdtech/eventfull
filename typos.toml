@@ -10,6 +10,8 @@ numer = "numer"
 hda = "hda"
 # the format switch of Windows' tasklist
 FO = "FO"
+# the kernel's inheritable capabilities, CapInh in /proc/PID/status
+Inh = "Inh"
 
 [files]
 # generated data: heat map cells packed as letters, no words
