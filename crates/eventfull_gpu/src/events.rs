@@ -115,6 +115,12 @@ fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option
     for r in lit.around(f) {
         fill(b, r, 0.0, colour);
     }
+    if let Some(torch) = focus.torch {
+        let colour = theme.colors.bg.gamma_multiply(focus.torch_dim_alpha());
+        for r in lit.beside(f, torch).into_iter().flatten() {
+            fill(b, r, 0.0, colour);
+        }
+    }
 }
 
 /// The accent's outline around each mark of `lane` holding an item of `highlight`, as the mark is drawn: one search of
@@ -144,6 +150,14 @@ impl Lit {
             along: (self.along.0.min(other.along.0), self.along.1.max(other.along.1)),
             across: (self.across.0.min(other.across.0), self.across.1.max(other.across.1)),
         }
+    }
+
+    /// The rects of `f` it holds before and after the stretch `torch` along, held to the lane.
+    fn beside(self, f: &Frame, torch: (f64, f64)) -> [Option<Rect>; 2] {
+        let (a0, a1) = (self.along.0.max(0.0), self.along.1.min(f.len()));
+        let (c0, c1) = (self.across.0.max(0.0), self.across.1.min(f.thick()));
+        let part = |from: f64, to: f64| (to > from && c1 > c0).then(|| f.rect(from, to, c0, c1));
+        [part(a0, torch.0.min(a1)), part(torch.1.max(a0), a1)]
     }
 
     /// The rects of `f` around it, held to the lane: before and after it the whole way across, beside it across.
@@ -513,6 +527,20 @@ mod tests {
             let covered: f32 = veil.iter().map(area).sum();
             assert_eq!(covered, area(&f.rect) - area(&hole), "{o:?}: the veil covers the rest of the lane, once");
         }
+    }
+
+    /// Of a wide group the torch alone stays without a veil; at the group's end there is one on its other side (TL-55).
+    #[test]
+    fn the_torch_lights_its_part_of_the_group() {
+        let f = frame(Orientation::Horizontal);
+        let group = Lit { along: (40.0, 240.0), across: (35.0, 55.0) };
+        let both = [f.rect(40.0, 100.0, 35.0, 55.0), f.rect(124.0, 240.0, 35.0, 55.0)];
+        assert_eq!(group.beside(&f, (100.0, 124.0)), both.map(Some));
+        assert_eq!(group.beside(&f, (40.0, 64.0)), [None, Some(f.rect(64.0, 240.0, 35.0, 55.0))]);
+        let past = Lit { along: (-500.0, f.len() + 500.0), ..group };
+        let [before, after] = past.beside(&f, (100.0, 124.0));
+        assert_eq!(before, Some(f.rect(0.0, 100.0, 35.0, 55.0)), "held to the lane");
+        assert_eq!(after, Some(f.rect(124.0, f.len(), 35.0, 55.0)));
     }
 
     /// The beam lights every glyph it holds and what lies between them; a diamond's stroke and a group's chevron are

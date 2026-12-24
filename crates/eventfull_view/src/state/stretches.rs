@@ -105,10 +105,13 @@ impl ViewState {
         self.transport.until = self.stretches.stretch_stop(from, reverse);
     }
 
-    /// Whether a rewind to `start` would move the playhead: false also with none placed while the view begins there, where
-    /// play would start from.
+    /// Whether a rewind to `start` would move the playhead. With none placed, only back: false where the view begins at
+    /// `start` or before it.
     pub fn stands_off(&self, start: Tick) -> bool {
-        self.stands_at(false).is_ok_and(|at| at != start)
+        match self.cursor {
+            Some(at) => at != start,
+            None => self.stands_at(false).is_ok_and(|at| at > start),
+        }
     }
 
     /// Where the jump to the nearest start or end of a recorded stretch goes, the `later` one or the earlier (TL-359), in a

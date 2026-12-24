@@ -46,6 +46,8 @@ pub(super) struct Pick<K> {
     pub(super) lane: K,
     /// What of the lane it lights.
     pub(super) focus: Focus,
+    /// The part of a wide group at the pointer, in points along: it moves with the pointer, whose mark stays the same.
+    pub(super) torch: Option<(f64, f64)>,
     /// Where the lane's body lies on screen.
     pub(super) body: Rect,
 }
@@ -64,6 +66,8 @@ struct Dimmed<K> {
     lane: K,
     /// What it lights: the last marks pointed at.
     focus: Focus,
+    /// The part of it at the pointer.
+    torch: Option<(f64, f64)>,
     /// Whether it dims or goes back.
     on: bool,
     /// When the pointer left its marks; none on one.
@@ -148,7 +152,7 @@ impl<K: Copy + PartialEq> Calm<K> {
             if self.moving {
                 d.turn(false, now);
             } else if let Some(p) = here.filter(|_| d.on).or(ready.filter(|p| p.lane == d.lane)) {
-                d.focus = p.focus;
+                (d.focus, d.torch) = (p.focus, p.torch);
                 d.left = None;
                 d.turn(true, now);
             } else if d.on {
@@ -164,6 +168,7 @@ impl<K: Copy + PartialEq> Calm<K> {
             self.lanes.push(Dimmed {
                 lane: p.lane,
                 focus: p.focus,
+                torch: p.torch,
                 on: true,
                 left: None,
                 from: (0.0, now),
@@ -210,7 +215,7 @@ impl<K: Copy + PartialEq> Calm<K> {
     /// What `lane` lights and how strongly it dims the rest; none while it draws all its marks alike.
     pub(super) fn spotlight(&self, lane: K) -> Option<Spotlight> {
         let d = self.lanes.iter().find(|d| d.lane == lane && d.strength > 0.0)?;
-        Some(Spotlight { on: d.focus, strength: d.strength })
+        Some(Spotlight { on: d.focus, torch: d.torch, strength: d.strength })
     }
 }
 
@@ -269,6 +274,7 @@ mod tests {
         Some(Pick {
             lane,
             focus: Focus::beam(&(item..item + 1)),
+            torch: None,
             body: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 20.0)),
         })
     }
@@ -307,6 +313,27 @@ mod tests {
         assert_eq!(r.strength(0), 1.0, "held");
         r.rest(FRAME * 3 + MOTION.dim_ease, None);
         assert_eq!((r.strength(0), r.wake), (0.0, None), "gone, nothing due");
+    }
+
+    /// Along one wide group the torch follows the pointer at once, and a pointer that moves on it still dims (TL-55).
+    #[test]
+    fn the_torch_follows_the_pointer_and_never_blinks() {
+        let mut r = Run::new(MOTION);
+        let wide = |along: f64| {
+            on(0, 1).map(|p| Pick {
+                focus: Focus::beam(&(0..900)),
+                torch: Some((along, along + 24.0)),
+                ..p
+            })
+        };
+        for k in 0..60 {
+            r.frame(Moved::Not, wide(f64::from(k)));
+        }
+        assert_eq!(r.strength(0), 1.0, "dimmed under a moving pointer");
+        assert!(r.strengths.is_sorted(), "it only rises: {:?}", r.strengths);
+        assert_eq!(r.calm.spotlight(0).and_then(|s| s.torch), Some((59.0, 83.0)), "at the pointer in each frame");
+        r.frame(Moved::Not, None);
+        assert_eq!(r.calm.spotlight(0).and_then(|s| s.torch), Some((59.0, 83.0)), "held where it was in a gap");
     }
 
     #[test]

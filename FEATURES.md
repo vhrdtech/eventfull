@@ -1719,6 +1719,12 @@ checked against the code on 3 Dec 2026.
     its strongest and weakest item (`Decoder::level`). The nearest item follows. Count, span and rate come from the
     stored summaries, the rest from the first `GROUP_ITEMS_MAX` items or `GROUP_BYTES_MAX` bytes: past them "at least".
     Where: `eventfull_view/src/decode/group.rs`, `card/group.rs`, `eventfull_timeline/src/group_card.rs`.
+  - The torch: over a group wider than `TORCH_PX`, 24 points, the card tells the items within that reach of the pointer,
+    held to the group's ends: count, times, kinds, rate. A quiet line says the whole: "of 1 274 in 3 min 32 s". Its rows
+    are the whole group's, in their order. Its numbers change at most every `Motion::card_update`. The lane lights the
+    reach in every frame, the rest of the group a little dimmed. With nothing in reach it says how far the nearest item
+    is. P pins the items shown.
+    Where: `EventLane::torch`, `GroupCard::lit`, `Spotlight::torch`, `eventfull_timeline/src/widget/hovered.rs`.
   - Two things held against each other have a card: a value and the expected one with its limit, two runs, an item and its
     answer. The host knows what belongs together and gives it with `Timeline::set_pair_card`. A linked item's card lies
     off both lanes. Where: `eventfull_view/src/card/pair.rs` (`PairCard`), `eventfull_timeline/src/pair_card.rs`,
@@ -1730,10 +1736,10 @@ checked against the code on 3 Dec 2026.
     (`SeriesLane::scale_ends`, `row_name`).
     Where: `eventfull_timeline/src/widget/thing/`.
   - A button has `ve_theme::Tip`: its name, what it does, why it is off.
-  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, `hover.rs`, `things.rs`, `status.rs`, `head_facts.rs`,
+  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, `hover.rs`, `torch.rs`, `things.rs`, `status.rs`, `head_facts.rs`,
     `head_tools.rs`; `eventfull_view/tests/it/decode.rs`. The gallery's "Item tooltips" page shows every card.
-  - Open: the source badge, the clock's head and the project rail keep egui's tooltips; pinning and copying; the arrows
-    between linked items (TL-52).
+  - Open: the source badge, the clock's head and the project rail keep egui's tooltips; the arrows between
+    linked items (TL-52).
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule

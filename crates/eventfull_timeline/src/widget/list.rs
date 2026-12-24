@@ -19,13 +19,12 @@ use web_time::Instant;
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
-use eventfull_store::{Apart, Catalogue, ItemTimes, LayerPlace, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
-use eventfull_view::card::GroupCard;
-use eventfull_view::decode::{Decoders, Group, ItemLooks, LaneDecoder, LayerDecoders, Tooltip, listed_near};
+use eventfull_store::{Apart, Catalogue, LayerPlace, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
+use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders};
 use eventfull_view::events::{
-    BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
-    KeyOf, LaneRows, RowIndex, StateLaneInput,
+    BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph, ItemTime, KeyOf,
+    LaneRows, RowIndex, StateLaneInput,
 };
 use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelsShown};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
@@ -47,6 +46,7 @@ use super::applies::LaneKind;
 use super::clips::{ClipAsk, ClipInput, ClipLane};
 use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
+use super::hovered::{HoverAsk, HoverAt, HoverAxis, Hovered, hover, place_of};
 use super::pictures::Pictured;
 use super::quiet::Quiet;
 use super::ranges::{RangeKey, share_ranges, share_shown};
@@ -245,85 +245,6 @@ pub(crate) struct DecodersRef(pub Arc<Decoders>);
 impl PartialEq for DecodersRef {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-/// Items under the pointer: a mark of an event lane.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct HoverAsk {
-    /// The lane's track.
-    pub track: LaneTrack,
-    /// The mark's items.
-    pub ordinals: core::ops::Range<u64>,
-    /// One item picked alone: only its mark lights (TL-206). Else the beam over the mark's items.
-    pub alone: bool,
-    /// Where on a group the pointer is, in points from the lanes' start: its card lists the items there (TL-219). 0 on
-    /// a lone item.
-    pub along: f64,
-}
-
-impl HoverAsk {
-    /// The mark of `track` holding `ordinals`, the pointer `along` the lane.
-    pub fn new(track: LaneTrack, (ordinals, alone): (core::ops::Range<u64>, bool), along: f64) -> Self {
-        // a lone item's card is the same wherever the pointer is on it
-        let group = ordinals.end.saturating_sub(ordinals.start) > 1;
-        Self { track, ordinals, alone, along: if group { along } else { 0.0 } }
-    }
-
-    /// Its item where the mark holds one alone.
-    pub fn lone(&self) -> Option<u64> {
-        (self.ordinals.end.checked_sub(self.ordinals.start) == Some(1)).then_some(self.ordinals.start)
-    }
-
-    /// What its lane draws in focus.
-    pub fn focus(&self) -> Focus {
-        Focus { alone: self.alone, ..Focus::beam(&self.ordinals) }
-    }
-
-    /// What its card is about: it stays the same while the pointer moves over one mark and while a group's newest items
-    /// join it (TL-219).
-    pub fn subject(&self) -> ItemsSubject {
-        ItemsSubject {
-            track: self.track,
-            first: self.ordinals.start,
-            group: self.ordinals.end.saturating_sub(self.ordinals.start) > 1,
-        }
-    }
-}
-
-/// The mark of an event lane that a card is about, by its first item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ItemsSubject {
-    /// The lane's track.
-    pub track: LaneTrack,
-    /// The mark's first item.
-    pub first: u64,
-    /// The mark holds more items than that one.
-    pub group: bool,
-}
-
-/// The items under the pointer, read.
-#[derive(Debug, Default)]
-pub(crate) struct Hovered {
-    /// What was asked; none when nothing is under the pointer.
-    pub ask: Option<HoverAsk>,
-    /// Those of them listed: the ones nearest the pointer ([listed_near]).
-    pub items: Vec<ItemTimes>,
-    /// The item the pointer is over, or the last one before it.
-    pub near: u64,
-    /// Where each shows when its decoder says that is not its start: a packet's presentation tick (TL-142).
-    pub shown: Vec<Option<Tick>>,
-    /// Their decoded lines.
-    pub tooltip: Tooltip,
-    /// What a group holds of each kind; none for a lone item.
-    pub group: Option<GroupCard>,
-}
-
-impl Hovered {
-    /// What was read when it is about the mark that `now` names: the pointer may have moved over it and its group
-    /// may have grown since.
-    pub fn read_for(&self, now: Option<&HoverAsk>) -> Option<&HoverAsk> {
-        self.ask.as_ref().filter(|a| now.is_some_and(|n| n.subject() == a.subject()))
     }
 }
 
@@ -816,8 +737,10 @@ impl ListLayout {
         let Self { epoch, axis, own, routes, .. } = self;
         let Some(axis) = axis.as_ref() else { return };
         let tracks = &Arc::clone(&list.tracks);
-        let at = hover_tick(r, (axis, own), &list.clocks);
+        let at = HoverAxis::of(r, tracks, (axis, own), (&list.clocks, routes)).map(HoverAt::Pointer);
         epoch.with_dependent_mut(|_, readers| {
+            // its items may be others now, or decode anew
+            list.hovered.whole = None;
             hover(store, (readers, tracks), (r, r.hover_digits()), (r.hover.as_ref(), at), &mut list.hovered);
             list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
         });
@@ -834,8 +757,9 @@ impl ListLayout {
     ) -> Hovered {
         let mut out = Hovered::default();
         let ask = HoverAsk::new(track, (ordinals, false), 0.0);
+        let at = place_of(tracks, track, &r.clock, &mut self.routes).ok().map(HoverAt::Named);
         self.epoch
-            .with_dependent_mut(|_, readers| hover(store, (readers, tracks), (r, digits), (Some(&ask), None), &mut out));
+            .with_dependent_mut(|_, readers| hover(store, (readers, tracks), (r, digits), (Some(&ask), at), &mut out));
         out
     }
 }
@@ -1003,7 +927,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     list.tape = tape::laid(found, axis, &r.clock);
     let scratch = &mut list.unrecorded_scratch;
     unrecorded((readers, tracks, &list.statuses), (r, axis, found), routes, (&mut list.unrecorded, scratch));
-    let at = hover_tick(r, (axis, own), &list.clocks);
+    let at = HoverAxis::of(r, tracks, (axis, own), (&list.clocks, routes)).map(HoverAt::Pointer);
     hover(store, (readers, tracks), (r, r.hover_digits()), (r.hover.as_ref(), at), &mut list.hovered);
     list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes, r.jump);
     list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
@@ -1065,67 +989,6 @@ fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Reque
         } else {
             out.insert(t, f);
         }
-    }
-}
-
-/// The tick under the pointer of the lane `r` hovers, on the lane's clock: along the view's axis, or its group's own,
-/// whose windows `clocks` lists. None without a hover or where the axis has no tick there.
-fn hover_tick(r: &Request, (main, own): (&TimeAxis, &[OwnAxis]), clocks: &[OwnClock]) -> Option<Tick> {
-    let ask = r.hover.as_ref()?;
-    let lane = r.lanes.iter().find(|l| l.track == ask.track)?;
-    let (axis, clock, window) = match lane.clock {
-        None => (main, &r.clock, r.window),
-        Some(key) => {
-            let c = clocks.iter().find(|c| c.clock.key() == key)?;
-            (own.iter().find(|o| o.key == key)?.axis.as_ref()?, &c.clock, c.window)
-        }
-    };
-    window.tick_at(clock, axis.offset_at(ask.along), Rounding::NearestEven).ok()
-}
-
-/// The item of `ordinals` at tick `at`: the last one starting by then, the first when none does or they do not read.
-fn item_at(reads: EventLayers<'_, '_>, ordinals: &core::ops::Range<u64>, at: Option<Tick>) -> u64 {
-    let Some(past) = at.and_then(|t| t.0.checked_add(1)).filter(|_| ordinals.end - ordinals.start > 1) else {
-        return ordinals.start;
-    };
-    let after = reads.lower_bound(past).unwrap_or(ordinals.start);
-    after.saturating_sub(1).clamp(ordinals.start, ordinals.end - 1)
-}
-
-/// Reads the items `ask` names into `out`, those at tick `at` of a group, with their decoded lines as `r` decodes
-/// them, values with `digits`; nothing when they do not read.
-fn hover(
-    store: &Store,
-    (readers, tracks): (&mut Readers, &Tracks),
-    (r, digits): (&Request, Digits),
-    (ask, at): (Option<&HoverAsk>, Option<Tick>),
-    out: &mut Hovered,
-) {
-    out.items.clear();
-    out.shown.clear();
-    out.tooltip.clear();
-    out.group = None;
-    out.ask = ask.cloned();
-    let Some(ask) = ask else { return };
-    let Some(facts) = tracks.get(ask.track) else { return };
-    let Ok(decoders) = readers.decoders(store, facts, (&r.decoders.0, digits)) else {
-        return;
-    };
-    let Ok(layers) = readers.reads(store, facts) else { return };
-    let reads = EventLayers::Many(layers);
-    out.near = item_at(reads, &ask.ordinals, at);
-    // an item that does not read is left out of the list
-    out.items.extend(listed_near(&ask.ordinals, out.near).filter_map(|o| reads.times(o).ok().flatten()));
-    let lane = LaneDecoder::new(&*decoders, reads);
-    if lane.moves() {
-        out.shown.extend(out.items.iter().map(|t| lane.shown_at(t.ordinal)));
-    }
-    // lines that do not read are left out; the items' times still show
-    lane.tooltip(ask.ordinals.clone(), out.near, &mut out.tooltip).ok();
-    if ask.ordinals.end - ask.ordinals.start > 1 {
-        let mut group = Group::default();
-        lane.group(&ask.ordinals, &mut group);
-        out.group = Some(GroupCard::of(&group, &r.clock));
     }
 }
 
@@ -2109,12 +1972,12 @@ impl LayerBins {
 }
 
 /// A lane group on a clock without a map to the view's, as the layout keeps it (TL-23).
-struct OwnAxis {
-    key: ClockKey,
+pub(super) struct OwnAxis {
+    pub(super) key: ClockKey,
     /// Its first item, once found: the tick at the run's start on the view's axis.
     origin: Option<Tick>,
     /// Its axis for the request served last, kept for its room.
-    axis: Option<TimeAxis>,
+    pub(super) axis: Option<TimeAxis>,
 }
 
 /// Lays out the axis of each lane group `r` asks for on a clock of its own into `own`, and lists their windows in `out`.

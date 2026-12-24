@@ -96,6 +96,9 @@ pub struct Surface<'a> {
 pub struct Spotlight {
     /// The items lit.
     pub on: Focus,
+    /// The part of a wide group at the pointer, in points along the lane: it alone is lit in full, the rest of the group
+    /// dimmed a little (TL-55). None lights all of [Self::on] alike.
+    pub torch: Option<(f64, f64)>,
     /// How far the rest is dimmed: 0 not at all, 1 by [FOCUS_DIM_ALPHA]. Between them while the dimming comes or goes.
     pub strength: f32,
 }
@@ -103,18 +106,26 @@ pub struct Spotlight {
 impl Spotlight {
     /// `on` lit and the rest dimmed in full.
     pub const fn full(on: Focus) -> Self {
-        Self { on, strength: 1.0 }
+        Self { on, torch: None, strength: 1.0 }
     }
 
     /// Opacity of the veil over what it does not light.
     pub fn dim_alpha(self) -> f32 {
         FOCUS_DIM_ALPHA * self.strength
     }
+
+    /// Opacity of the veil over what it lights beside the torch.
+    pub fn torch_dim_alpha(self) -> f32 {
+        TORCH_DIM_ALPHA * self.strength
+    }
 }
 
 /// Opacity of the veil over an event lane outside its focused mark at full strength; the labels of its other marks
 /// lose as much.
 pub const FOCUS_DIM_ALPHA: f32 = 0.6;
+
+/// Opacity of the veil over a wide group beside its part at the pointer, at full strength: it stays readable.
+pub const TORCH_DIM_ALPHA: f32 = 0.3;
 
 /// Whether `focus` leaves the mark of `ordinals` unlit: it is drawn dimmed. Nothing is dimmed without a focus.
 pub fn dimmed(focus: Option<Spotlight>, ordinals: &core::ops::Range<u64>) -> bool {

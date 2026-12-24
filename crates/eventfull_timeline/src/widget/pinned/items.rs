@@ -14,7 +14,7 @@ use super::{SWATCH_CORNER_PX, SWATCH_PX, TEXT_GAP_PX, TITLE_GAP_PX, swatch, text
 use crate::card;
 use crate::cut::fit;
 use crate::theme::Theme;
-use crate::widget::list::Hovered;
+use crate::widget::hovered::Hovered;
 
 /// Items read at once.
 const PAGE_ITEMS: u64 = TOOLTIP_ITEMS_MAX as u64;

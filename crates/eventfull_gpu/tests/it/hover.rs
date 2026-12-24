@@ -278,11 +278,17 @@ fn zoomed_out_the_beam_lights_a_cluster() {
             .filter(|((q, before), (_, after))| away(*q) && apart(*before, *after) >= VEILED_MIN)
             .count()
     };
+    // of a wide cluster the part at the pointer, else all of it (TL-55)
+    let torch = lane.torch((f64::from(p.x - body.min.x), f64::from(p.y - body.min.y)));
+    #[expect(clippy::cast_possible_truncation, reason = "points on screen")]
+    let held = torch.map_or(body, |(from, to)| {
+        Rect::from_x_y_ranges(body.min.x + from as f32 + 1.0..=body.min.x + to as f32 - 1.0, body.y_range())
+    });
     let beam = Focus::beam(&ordinals);
     let lit_marks: Vec<&Mark> = open(&lane).filter(|n| beam.lights(&n.ordinals)).collect();
     assert!(lit_marks.len() > 1, "the beam lights every glyph holding an item of the cluster");
     for n in lit_marks {
-        let r = on_screen(body, &lane, n).shrink(1.0);
+        let r = on_screen(body, &lane, n).shrink(1.0).intersect(held);
         assert_eq!(changed(r), 0, "row {}'s glyph {:?} in the beam is lit", n.row, n.ordinals);
     }
 }

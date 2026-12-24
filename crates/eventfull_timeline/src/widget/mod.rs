@@ -27,6 +27,7 @@ mod head_facts;
 mod heads;
 mod hidden;
 mod hover;
+mod hovered;
 mod info;
 pub(crate) mod info_card;
 pub(crate) mod info_read;
@@ -104,6 +105,7 @@ pub use heads::{
     HeadExtras, LANE_ACROSS_MAX_TIMES_VIEW, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
     ViewResize,
 };
+use hovered::HoverAsk;
 pub use jump::JUMP_REACH_PX;
 use lane_card::LanePointed;
 pub use lane_id::LaneId;
@@ -111,7 +113,7 @@ pub use lane_menu::{FOLD_LANE_LABEL, LaneActionControl, LaneActionGroup, LaneInp
 use layers::{Colours, Drawn, Part};
 pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
-use list::{DrawList, HoverAsk, JumpAsk, LaneAsk, LaneBody, ListLayout, Request};
+use list::{DrawList, JumpAsk, LaneAsk, LaneBody, ListLayout, Request};
 pub use pair::PairOver;
 pub use pinned::{COPY_LABEL, GO_TO_LABEL, PINNED_CARDS_MAX, PINNED_WIDTH_PX_MAX, PastEdge, PinLine, PinnedAt, UNPIN_LABEL};
 use reads::Edge;
@@ -1674,7 +1676,7 @@ impl Timeline {
                 checked: mark.map_or(Checked::Read, Mark::checked),
                 unread: mark.map_or(0, |m| m.unread),
             };
-            hover::Under::Items(a.subject(), card)
+            hover::Under::Items((a.subject(), h.lit.clone()), card)
         } else if let Some((id, hit)) = over_zero {
             hover::Under::View(id, hit)
         } else if let Some(hit) = over_blank {
@@ -2040,8 +2042,12 @@ impl Timeline {
             _ => return None,
         };
         let at = self.request.lanes.iter().find(|l| l.track == track).map_or(0.0, |l| l.at_px);
-        let f = lane.pointed((along, f64::from(across - at)), self.pick_min_px)?;
-        Some(HoverAsk::new(track, (f.ordinals(), f.alone), along))
+        let at = (along, f64::from(across - at));
+        let f = lane.pointed(at, self.pick_min_px)?;
+        Some(HoverAsk {
+            torch: lane.torch(at),
+            ..HoverAsk::new(track, (f.ordinals(), f.alone), along)
+        })
     }
 
     /// The lane under `hit` as its jump buttons need it (TL-27), its body placed from `min`.
@@ -2072,7 +2078,7 @@ impl Timeline {
     fn calm_focus(&mut self, ctx: &egui::Context, pace: calm::Pace, theme: &Theme) {
         let pick = self.request.hover.as_ref().and_then(|h| {
             let (_, body) = self.bodies.iter().find(|(t, _)| *t == h.track)?;
-            Some(calm::Pick { lane: h.track, focus: h.focus(), body: *body })
+            Some(calm::Pick { lane: h.track, focus: h.focus(), torch: h.torch, body: *body })
         });
         if let Some(wait) = self.calm.frame(pace, pick, &theme.motion) {
             ctx.request_repaint_after(wait);

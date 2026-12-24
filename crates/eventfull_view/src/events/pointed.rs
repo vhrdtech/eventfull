@@ -15,6 +15,9 @@ pub const HOVER_REACH_PX: f64 = 3.0;
 /// The pick length a new layout has: an item alone drawn at least this long is picked alone, in points.
 pub const PICK_MIN_PX_DEFAULT: u8 = 6;
 
+/// How much of a wide group the pointer lights and its card tells, in points along (TL-55).
+pub const TORCH_PX: f64 = 24.0;
+
 /// The items the pointer points at in an event lane, and how they light: what the lane draws in focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Focus {
@@ -53,19 +56,35 @@ impl EventLane {
     /// rows among the marks of the row under it, the topmost mark drawn under the pointer, else the nearest within
     /// [HOVER_REACH_PX] along. An item alone drawn at least `pick_min_px` long is picked alone; anything else is the
     /// beam over its items. None where no mark is within reach.
-    pub fn pointed(&self, (along, across): (f64, f64), pick_min_px: f64) -> Option<Focus> {
+    pub fn pointed(&self, at: (f64, f64), pick_min_px: f64) -> Option<Focus> {
+        let m = self.mark_at(at)?;
+        let alone = m.ordinals.end.checked_sub(m.ordinals.start) == Some(1) && m.along1 - m.along0 >= pick_min_px;
+        Some(Focus { alone, ..Focus::beam(&m.ordinals) })
+    }
+
+    /// The torch over the group the pointer at `at` points at: [TORCH_PX] around the pointer, held to the group's ends,
+    /// from and to along. None on a group no wider than that and on an item alone.
+    pub fn torch(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+        let m = self.mark_at(at)?;
+        let group = m.ordinals.end.saturating_sub(m.ordinals.start) > 1;
+        if !group || m.along1 - m.along0 <= TORCH_PX {
+            return None;
+        }
+        let from = (at.0 - TORCH_PX / 2.0).clamp(m.along0, m.along1 - TORCH_PX);
+        Some((from, from + TORCH_PX))
+    }
+
+    /// The mark [Self::pointed] points at.
+    fn mark_at(&self, (along, across): (f64, f64)) -> Option<&Mark> {
         let row = self.row_at(across).map(|r| r.across);
         let in_row = |m: &Mark| self.rows.is_empty() || row.is_some_and(|(a0, a1)| m.band.0 < a1 && m.band.1 > a0);
         let gap = |m: &Mark| (m.along0 - along).max(along - m.along1).max(0.0);
         // marks are drawn in order, the last on top: of those as near, the topmost
-        let m = self
-            .marks
+        self.marks
             .iter()
             .rev()
             .filter(|m| in_row(m) && gap(m) <= HOVER_REACH_PX)
-            .min_by(|x, y| gap(x).total_cmp(&gap(y)))?;
-        let alone = m.ordinals.end.checked_sub(m.ordinals.start) == Some(1) && m.along1 - m.along0 >= pick_min_px;
-        Some(Focus { alone, ..Focus::beam(&m.ordinals) })
+            .min_by(|x, y| gap(x).total_cmp(&gap(y)))
     }
 }
 
@@ -167,5 +186,27 @@ mod tests {
         lane.errors_from = lane.marks.len();
         assert_eq!(lane.pointed((75.0, 10.0), 6.0).map(|f| f.ordinals()), Some(2..3));
         assert_eq!(lane.pointed((25.0, 10.0), 6.0).map(|f| f.ordinals()), Some(1..2));
+    }
+
+    /// The torch is centred on the pointer and stays whole at the group's ends; a narrow group and an item have none
+    /// (TL-55).
+    #[test]
+    fn a_wide_group_has_a_torch_held_to_its_ends() {
+        let marks = vec![
+            mark((10.0, 210.0), 0..500, 0),
+            mark((300.0, 324.0), 500..600, 0),
+            mark((400.0, 600.0), 600..601, 0),
+        ];
+        let lane = EventLane { marks, ..EventLane::default() };
+        let torch = |along| lane.torch((along, 10.0));
+        assert_eq!(torch(100.0), Some((88.0, 112.0)));
+        assert_eq!(torch(100.5), Some((88.5, 112.5)), "it follows the pointer by any share of a point");
+        for along in [8.0, 10.0, 15.0] {
+            assert_eq!(torch(along), Some((10.0, 34.0)), "at the group's start");
+        }
+        assert_eq!(torch(209.0), Some((186.0, 210.0)), "at its end");
+        assert_eq!(torch(310.0), None, "a group no wider than the torch");
+        assert_eq!(torch(500.0), None, "an item alone");
+        assert_eq!(torch(250.0), None, "nothing there");
     }
 }

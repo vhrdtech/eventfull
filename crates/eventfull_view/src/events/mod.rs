@@ -58,7 +58,7 @@ pub use host::{HOST_BYTES_MAX, HostEvents, HostItem, HostLaneInput, HostRows};
 pub use labels::{count_texts, error_texts, group_texts};
 pub use layer_reads::LayerReads;
 pub use layers::{DAMAGED_CHUNKS_MAX, EventLayer, EventLayers};
-pub use pointed::{Focus, HOVER_REACH_PX, PICK_MIN_PX_DEFAULT};
+pub use pointed::{Focus, HOVER_REACH_PX, PICK_MIN_PX_DEFAULT, TORCH_PX};
 pub use rows::{KEY_BYTES_MAX, KEYS_MAX, KeyOf, ROWS_MAX, ROWS_WALK_DEFAULT, RowIndex};
 pub(crate) use states::known_from;
 pub use states::{STATE_LABEL_MIN_PX, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category};
