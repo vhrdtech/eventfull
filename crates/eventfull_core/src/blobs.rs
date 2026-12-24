@@ -111,11 +111,12 @@ impl ProjectModel {
         let mut named = std::collections::BTreeSet::new();
         for c in inverse.unwrap_or(core::slice::from_ref(call)) {
             named.extend(c.attachments());
-            for id in items_changed(c) {
-                let children = self.children.get(&id).into_iter().flatten().copied();
-                let now = core::iter::once(id).chain(children).filter_map(|id| self.state.items.get(&id));
-                named.extend(now.flat_map(|i| i.attachments.iter().copied()));
-            }
+            let deleted = items_deleted(c);
+            // a delete takes the children along, an edit leaves them as they are
+            let children = deleted.iter().filter_map(|id| self.children.get(id)).flatten().copied();
+            let ids = items_of(c).into_iter().map(|i| i.id).chain(deleted.iter().copied()).chain(children);
+            let now = ids.filter_map(|id| self.state.items.get(&id));
+            named.extend(now.flat_map(|i| i.attachments.iter().copied()));
         }
         named.retain(|b| !self.state.blobs.contains_key(&b.hash));
         named
@@ -151,19 +152,20 @@ impl CallOwned {
     }
 }
 
-/// The ids of the user items `call` puts or deletes; a deleted item's children are the model's to know.
+/// The ids of the user items `call` deletes; their children are the model's to know.
 #[cfg(feature = "std")]
-fn items_changed(call: &CallOwned) -> Vec<EntryRef> {
-    let mut ids: Vec<EntryRef> = items_of(call).into_iter().map(|i| i.id).collect();
+fn items_deleted(call: &CallOwned) -> Vec<EntryRef> {
     match call {
-        CallOwned::DeleteItem(d) => ids.push(d.id),
-        CallOwned::EditItems(e) => ids.extend(e.edits.iter().filter_map(|e| match e {
-            ItemEditOwned::Delete(d) => Some(d.id),
-            _ => None,
-        })),
-        _ => {}
+        CallOwned::DeleteItem(d) => vec![d.id],
+        CallOwned::EditItems(e) => {
+            let deletes = e.edits.iter().filter_map(|e| match e {
+                ItemEditOwned::Delete(d) => Some(d.id),
+                _ => None,
+            });
+            deletes.collect()
+        }
+        _ => Vec::new(),
     }
-    ids
 }
 
 /// The user items `call` puts.

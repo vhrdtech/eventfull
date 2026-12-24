@@ -392,15 +392,18 @@ fn an_overlay_keeps_the_pictures_its_edits_and_their_undo_need() {
         for (n, blob) in (1..=3).zip(&blobs) {
             assert_eq!(store.attachment(blob).expect("the overlay's own"), picture(n), "picture {n}");
         }
-        assert_gone(store, blobs[3]);
     };
     read(&store);
+    // this open still has the base as it was before its compact: where the bytes were, nothing reads
+    store.attachment(&blobs[3]).expect_err("the base let it go");
     store.close().expect("close");
     for n in 1..=3 {
         assert_eq!(copies(&path, &picture(n)), 1, "picture {n} is stored once");
     }
     assert_eq!(copies(&path, &picture(4)), 0, "a comment the overlay never changed is the base's");
-    read(&open_over(&path, base.path(), StoreOptions::deterministic()));
+    let again = open_over(&path, base.path(), StoreOptions::deterministic());
+    read(&again);
+    assert_gone(&again, blobs[3]);
 }
 
 /// One entry that edits a base's comment and puts a new one, whose id comes from the entry's own.
