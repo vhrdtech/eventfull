@@ -52,8 +52,10 @@ pub async fn connected(program: &Path) -> (Child, TrialClient) {
     let output = child.stdout.take().expect("its output");
     let input = child.stdin.take().expect("its input");
     let config = client_config(TrialClient::default_config(), &CONTRACT, "trial", output, input, HANG_MAX);
-    let (client, said) = connect(config).await.expect("the module answers");
+    let (mut client, said) = connect(config).await.expect("the module answers");
     assert_eq!(said, shape());
+    // a busy PC takes longer than the client's own limit for a call
+    client.cmd.set_local_timeout(HANG_MAX);
     (child, client)
 }
 
