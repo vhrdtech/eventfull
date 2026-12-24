@@ -351,10 +351,11 @@ impl Open {
         }
         let first = self.written;
         self.count(length)?;
+        let full = self.gaps.len() >= GAPS_MAX;
         match self.gaps.last_mut() {
             // blocks may cut a gap in pieces
             Some((start, held)) if *start + *held == first => *held += length,
-            _ if self.gaps.len() >= GAPS_MAX => {
+            _ if full => {
                 return Err(too_large(format!("The samples have more than {GAPS_MAX} gaps. Export a shorter span.")));
             }
             _ => self.gaps.push((first, length)),

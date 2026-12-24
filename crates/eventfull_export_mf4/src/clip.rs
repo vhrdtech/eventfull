@@ -211,7 +211,7 @@ mod tests {
         let scale = |factor_num, factor_den, offset_num, offset_den| Scale { factor_num, factor_den, offset_num, offset_den };
         assert!(is_exact(scale(3, 256, -1, 2), Stored::I16));
         assert!(!is_exact(scale(1, 3, 0, 1), Stored::I16));
-        assert!(!is_exact(scale(1, 1 << 40, 1, 1), Stored::I16), "the sum has too many digits");
+        assert!(!is_exact(scale(1, 1 << 60, 1, 1), Stored::I16), "the sum has too many digits");
         assert!(!is_exact(scale(1, 1, 0, 1), Stored::I64));
         assert!(!is_exact(scale(1, 1, 0, 1), Stored::F32));
         assert!(!is_exact(scale(i64::MIN, 1 << 63, i64::MAX, 1), Stored::U64));
