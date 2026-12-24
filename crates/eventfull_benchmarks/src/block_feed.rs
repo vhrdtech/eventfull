@@ -39,7 +39,7 @@ use tokio::process::{Child, Command};
 use tokio::time::{Instant, Sleep};
 use wire_weaver::CallContext;
 use wire_weaver_client::WwClient as _;
-use ww_tape::{Codec, DescribeOwned, Element, ElementDesc, ItemNum, SampleShape, TrackNum};
+use ww_tape::{Codec, DescribeOwned, Element, ElementDesc, ItemNum, SampleShape, SeriesGrid, TrackNum};
 
 use crate::series_ingest::{def, noise_i16, record};
 use crate::store_live::events_def;
@@ -247,12 +247,16 @@ impl WriteItems for Back {
         Ok(())
     }
 
+    fn begin_track(&mut self, _: TrackNum, first_item: ItemNum) -> Result<ItemNum, Infallible> {
+        Ok(first_item)
+    }
+
     fn push(&mut self, _: TrackNum, _: EventRef<'_>) -> Result<(), Infallible> {
         self.events += 1;
         Ok(())
     }
 
-    fn start_samples(&mut self, _: TrackNum, _: Tick, _: Magnitude) -> Result<(), Infallible> {
+    fn start_samples(&mut self, _: TrackNum, _: SeriesGrid) -> Result<(), Infallible> {
         Ok(())
     }
 

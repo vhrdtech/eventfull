@@ -80,6 +80,8 @@ pub enum GapCause {
     Removed,
     /// Their block is damaged where it is kept.
     Damaged,
+    /// Each alone is larger than a block that the other side takes.
+    TooLarge,
 }
 
 /// Every item of the track that starts before `until` has come or is named by a [Gap]. It never goes back.

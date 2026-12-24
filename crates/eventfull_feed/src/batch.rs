@@ -15,6 +15,9 @@ use crate::values::SampleValues;
 pub enum News {
     /// A definition: a clock, a map, a type or a track. Those of an attach come again after a resume.
     Define(Box<DescribeOwned>),
+    /// The run that the track came from is over for this feed: the attach names another run for the track, or none. What
+    /// follows under its number is another track from its beginning, also where its definition is the same.
+    Restart(TrackNum),
     /// Items of an events track.
     Events(EventBatch),
     /// Samples of a series track.
@@ -69,6 +72,7 @@ impl News {
     pub fn track(&self) -> Option<TrackNum> {
         match self {
             Self::Define(_) => None,
+            Self::Restart(track) => Some(*track),
             Self::Events(batch) => Some(batch.track),
             Self::Samples(batch) => Some(batch.track),
             Self::Gap(gap) => Some(gap.track),

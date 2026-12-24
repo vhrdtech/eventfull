@@ -45,6 +45,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `FeedWriter` writes items over a carrier and keeps them until the other side took them (FEED-7).
 - `ByTime` gives the items of several tracks in order of time, within a limit of bytes (FEED-7).
 - `StoreReader` reads tracks of a store in the same program as a feed gives them, without blocks (FEED-7).
+- `eventfull_feed::go_on` reads where a source goes on from the answer of an attach (FEED-5).
+- `WriteItems::begin_track` says the number a track begins at; `start_samples` takes the source's time grid (FEED-7).
+- `News::Restart` says that a track's run is over (FEED-3).
+- `GapCause::TooLarge` names an item that the other side cannot take (FEED-1).
+- An attach whose limits are too small for a block is refused (FEED-1).
+- `StoreSink::close` is told how the feed ended (FEED-6).
+- `RunWriter::add_map` between the same two clocks replaces the map before (FEED-5).
 - `HostCarrier` and `ModuleCarrier`: a block feed over the link to a confined module (FEED-8).
 - `eventfull_benchmarks -- block-feed` measures a feed into a module, calls beside it and a stuck reader (FEED-10).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).

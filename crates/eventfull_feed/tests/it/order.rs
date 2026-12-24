@@ -360,6 +360,7 @@ impl Got {
     fn add(&mut self, news: News) {
         match news {
             News::Define(_) => self.defined += 1,
+            News::Restart(track) => panic!("track {track:?} has one run"),
             News::Events(batch) => self.events(&batch),
             News::Samples(batch) => self.samples(&batch),
             News::Gap(gap) => {

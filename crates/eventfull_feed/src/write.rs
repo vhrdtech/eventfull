@@ -4,7 +4,7 @@ use std::task::{Context, Poll};
 
 use eventfull_feed_api::{Gap, HowOwned, Late};
 use eventfull_time::Tick;
-use ww_tape::{DescribeOwned, Magnitude, TrackNum};
+use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
 use crate::batch::EventItems;
 use crate::values::{FeedSample, SampleValues, with_values};
@@ -34,15 +34,27 @@ pub trait WriteItems {
     /// Ready when more can be written. A writer without room takes no items until then, so no memory grows.
     fn poll_room(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
 
-    /// Defines a clock, a map, a type or a track. The same definition again changes nothing.
+    /// Defines a clock, a map, a type or a track. The same definition again changes nothing. A map between the same two
+    /// clocks as one before replaces it.
     fn define(&mut self, definition: &DescribeOwned) -> Result<(), Self::Error>;
+
+    /// Says that the first item of the track has number `first_item` where it comes from. Called at most once, before the
+    /// first item, gap or end of the track; without it the first item has number 0.
+    ///
+    /// Answers the number the item gets here. A writer that keeps the numbers of its source answers the same one, a writer
+    /// that counts its own items the number of its next item. The numbers of gaps and grids are those of the writer.
+    fn begin_track(&mut self, track: TrackNum, first_item: ItemNum) -> Result<ItemNum, Self::Error>;
 
     /// Writes one item of an events track, which starts at or after the one before.
     fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), Self::Error>;
 
-    /// Starts a stretch of samples: the next one is at `tick`, a stored number is worth `scale`. Called before the first
-    /// sample of a track, and again after a break in time or a change of the scale.
-    fn start_samples(&mut self, track: TrackNum, tick: Tick, scale: Magnitude) -> Result<(), Self::Error>;
+    /// Starts a stretch of samples on `grid`: a sample is at the tick the grid gives its number, a stored number is worth
+    /// the scale of the grid. Called before the first sample of a track, after each gap, and at a break in time or a change
+    /// of the scale. The grid begins at or before the next item; the same grid with another scale is no break.
+    ///
+    /// A grid begins at a whole tick. Where a copy starts inside a period that is no whole number of ticks, its times may
+    /// be less than one tick off those of the source.
+    fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), Self::Error>;
 
     /// Writes whole samples of a series track, the channels interleaved.
     fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), Self::Error>;

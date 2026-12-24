@@ -15,7 +15,7 @@ use eventfull_time::Tick;
 use exact_units::{Bytes, Count, Fixed};
 use ww_tape::{
     ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, DescribeOwned, ItemNum, Magnitude, MapSegment, Ratio64,
-    RelationDefOwned, RelationIndex, RelationValues, Segment, TrackDefOwned, TrackNum, track_key,
+    RelationDefOwned, RelationIndex, RelationValues, Segment, SeriesGrid, TrackDefOwned, TrackNum, track_key,
 };
 
 use crate::by_time::Script;
@@ -44,6 +44,7 @@ impl Got {
     fn add(&mut self, news: News) {
         match news {
             News::Define(_) => {}
+            News::Restart(track) => panic!("track {track:?} has one run"),
             News::Events(b) => {
                 let mark = self.marks.get(&b.track.get()).copied().unwrap_or(i64::MIN);
                 for (i, payload) in b.items.payloads().enumerate() {
@@ -455,7 +456,11 @@ fn related() -> DescribeOwned {
 fn misuse_events(w: &mut FeedWriter<MemoryEnd>, events: TrackNum, iq: TrackNum) {
     assert_eq!(misuse(w.push(track(9), instant(0, &[]))), Misuse::NotDefined, "a track nobody defined");
     assert_eq!(misuse(w.push(iq, instant(0, &[]))), Misuse::Kind, "an event into samples");
-    assert_eq!(misuse(w.start_samples(events, Tick(0), Magnitude::ONE)), Misuse::Kind, "samples into events");
+    assert_eq!(
+        misuse(w.start_samples(events, SeriesGrid::start(0, 0, Magnitude::ONE))),
+        Misuse::Kind,
+        "samples into events"
+    );
     assert_eq!(
         misuse(w.push(events, EventRef { relations: &[1], ..instant(0, &[]) })),
         Misuse::Columns,
@@ -484,13 +489,15 @@ fn misuse_events(w: &mut FeedWriter<MemoryEnd>, events: TrackNum, iq: TrackNum) 
 /// Samples that do not fit are refused.
 fn misuse_samples(w: &mut FeedWriter<MemoryEnd>, iq: TrackNum) {
     assert_eq!(misuse(w.push_samples(iq, &[1_i16, 2])), Misuse::NoStretch, "samples without a time");
-    w.start_samples(iq, Tick(0), Magnitude::ONE).expect("a stretch");
+    w.start_samples(iq, SeriesGrid::start(0, 0, Magnitude::ONE)).expect("a stretch");
     assert_eq!(misuse(w.push_samples(iq, &[1_u8, 2])), Misuse::Kind, "numbers of another type");
     assert_eq!(misuse(w.push_samples(iq, &[1_i16, 2, 3])), Misuse::Uneven, "half a sample");
     w.push_samples(iq, &[1_i16, 2, 3, 4]).expect("two samples");
-    w.start_samples(iq, Tick(8), Magnitude::ONE).expect("its place is checked with its values");
+    w.start_samples(iq, SeriesGrid::start(2, 8, Magnitude::ONE))
+        .expect("its place is checked with its values");
     assert_eq!(misuse(w.push_samples(iq, &[5_i16, 6])), Misuse::Order, "at the tick of the last sample");
-    w.start_samples(iq, Tick(i64::MAX), Magnitude::ONE).expect("its place is checked with its values");
+    w.start_samples(iq, SeriesGrid::start(2, i64::MAX, Magnitude::ONE))
+        .expect("its place is checked with its values");
     assert_eq!(misuse(w.push_samples(iq, &[5_i16, 6, 7, 8])), Misuse::Overflow, "the second is past the last tick");
 }
 
@@ -549,7 +556,7 @@ fn an_item_too_large_for_any_block_is_refused_and_the_rest_arrives() {
 
     let tight = Limits { unpacked: Fixed::new(3), ..Limits::DEFAULT };
     let mut pair = Pair::new(tight);
-    pair.writer.start_samples(track(IQ), Tick(0), Magnitude::ONE).expect("a stretch");
+    pair.writer.start_samples(track(IQ), SeriesGrid::start(0, 0, Magnitude::ONE)).expect("a stretch");
     let large = pair.writer.push_samples(track(IQ), &[1_i16, 2]).expect_err("a sample of 4 bytes");
     assert!(matches!(large, WriteError::Cut(CutError::TooLarge { .. })), "{large:?}");
 }
@@ -576,6 +583,71 @@ fn a_definition_again_changes_nothing_and_another_is_refused() {
     pair.push(0, &[1]).expect("the track is as it was");
     pair.read();
     assert_eq!(pair.got.payloads(), [&[1]], "the feed goes on");
+}
+
+/// All definitions that come now.
+fn definitions(pair: &mut Pair) -> Vec<DescribeOwned> {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut came = Vec::new();
+    // each round takes a full link
+    for _ in 0..100 {
+        pair.send();
+        while let Poll::Ready(news) = pair.reader.poll_next(&mut cx) {
+            match news.expect("the other side takes them") {
+                Some(News::Define(definition)) => came.push(*definition),
+                other => panic!("only definitions were written: {other:?}"),
+            }
+        }
+    }
+    came
+}
+
+#[test]
+fn a_map_defined_again_replaces_the_one_before() {
+    let clock = DescribeOwned::Clock(ClockDefOwned {
+        number: ClockNum::new(2),
+        key: ClockKey::new(2),
+        rate: eventfull_time::Rate::new(Magnitude::pow10(9)),
+        resolution: exact_units::MagnitudeOf::new(Magnitude::pow10(-9)),
+        origin: ClockOrigin::Boot,
+        label: "device".into(),
+    });
+    let map = |b0| {
+        DescribeOwned::Map(ClockMapOwned {
+            from: ClockNum::new(2),
+            to: ClockNum::new(1),
+            segments: vec![MapSegment::new(0, None, b0, Ratio64::ONE, 0).expect("a segment")],
+        })
+    };
+    let mut all = made().definitions;
+    all.extend([clock.clone(), map(1000)]);
+    let bytes: usize = all.iter().map(|d| record(d).len()).sum();
+    // no room for another map beside the first
+    let limits = Limits {
+        definitions: Fixed::new(u32::try_from(bytes).expect("small")),
+        ..Limits::DEFAULT
+    };
+    let mut pair = Pair::new(limits);
+    pair.writer.define(&clock).expect("a clock");
+    for b0 in [1000, 1001, 1000] {
+        pair.writer.define(&map(b0)).expect("the clocks run apart");
+        assert_eq!(definitions(&mut pair).last(), Some(&map(b0)), "each arrives");
+    }
+    pair.writer.define(&map(1000)).expect("the same again");
+    assert_eq!(definitions(&mut pair), [], "it changes nothing");
+    pair.writer.define(&map(1002)).expect("not sent yet");
+    let receiver = begun(limits);
+    pair.restart(&[], receiver).expect("goes on");
+    all.pop();
+    all.push(map(1002));
+    assert_eq!(definitions(&mut pair), all, "a new link starts with the last one only");
+}
+
+/// A receiver of the output [RUN] that holds nothing.
+fn begun(limits: Limits) -> Receiver {
+    let mut receiver = Receiver::new(limits);
+    receiver.begin_output(RUN);
+    receiver
 }
 
 /// A track whose label turns round the text that follows it.

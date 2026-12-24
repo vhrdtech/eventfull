@@ -46,10 +46,12 @@ enum Said {
     Gap(u32, u64),
     /// a time up to which it is complete,
     Mark(u32, i64),
-    /// its end.
+    /// its end,
     End(u32),
+    /// the end of its run.
+    Over(u32),
 }
-use Said::{End as Ended, Gap as Lost, Item, Mark as Until, Track as Defined};
+use Said::{End as Ended, Gap as Lost, Item, Mark as Until, Over, Track as Defined};
 
 /// What `news` says, each item on its own.
 fn said(news: &News) -> Vec<Said> {
@@ -68,6 +70,7 @@ fn said(news: &News) -> Vec<Said> {
         News::Gap(g) => vec![Lost(g.track.get(), g.first_item.get())],
         News::Mark(m) => vec![Until(m.track.get(), m.until.0)],
         News::Late(_) => vec![],
+        News::Restart(track) => vec![Over(track.get())],
         News::End(e) => vec![Ended(e.track.get())],
     }
 }
@@ -273,6 +276,21 @@ fn a_track_defined_anew_starts_without_the_old_items() {
     let all = after(&mut by, vec![define(1, 7), events(1, 0, &[3])]);
     assert_eq!(all, [Item(1, 10), Ended(1), Defined(1), Item(1, 3)], "the old items go before the new definition");
     assert_eq!(by.out_of_order(), 1, "track 2 might have brought an earlier one");
+}
+
+#[test]
+fn another_run_starts_without_the_run_before() {
+    let mut by = ordered(PLENTY, vec![define(1, 1), define(2, 1), events(1, 0, &[10, 600]), events(2, 0, &[500])]);
+    after(&mut by, vec![]);
+    let again = |number: u32| News::Restart(track(number));
+    let all = after(&mut by, vec![again(1), again(2)]);
+    assert_eq!(all, [Item(1, 600), Over(1), Over(2)], "what was held goes first");
+    let all = after(&mut by, vec![define(1, 1), define(2, 1), events(1, 0, &[3]), events(2, 0, &[4])]);
+    assert_eq!(
+        all,
+        [Defined(1), Defined(2), Item(1, 3)],
+        "the same definition is another track, from its beginning"
+    );
 }
 
 #[test]

@@ -1,9 +1,9 @@
 use eventfull_feed_api::{
-    AttachOwned, AttachedOwned, Bad, BlockPartOwned, DefinePartOwned, EndOwned, FeedErrorOwned, FrameOwned, Gap, GapCause, HowOwned, Input,
-    Late, Limits, Mark, Next, Part, Position, REASON_MAX, RunId, TRACKS_MAX,
+    AttachOwned, AttachedOwned, BLOCK_MIN, Bad, BlockPartOwned, DefinePartOwned, EndOwned, FRAME_MIN, FeedErrorOwned, FrameOwned, Gap,
+    GapCause, HowOwned, Input, Late, Limits, Mark, Next, Part, Position, REASON_MAX, RunId, TRACKS_MAX, UNFINISHED_MIN, UNPACKED_MIN,
 };
 use eventfull_time::Tick;
-use exact_units::Fixed;
+use exact_units::{Count, Fixed};
 use shrink_wrap::traits::{DeserializeShrinkWrapOwned as _, SerializeShrinkWrapOwned as _};
 use ww_tape::{ItemNum, TrackNum};
 
@@ -153,6 +153,37 @@ fn an_attach_names_each_track_once() {
     let bytes = answer.to_ww_bytes_owned().expect("encodes");
     let answer = AttachedOwned::from_ww_bytes_owned(&bytes).expect("decodes");
     assert_eq!(answer.check(), Err(Bad::Twice(track(1))));
+}
+
+#[test]
+fn an_attach_with_limits_too_small_for_a_block_is_refused() {
+    let request = |limits| AttachOwned {
+        number: 1,
+        inputs: vec![],
+        output: RUN,
+        go_on: vec![],
+        limits,
+        delay_max: eventfull_feed_api::DELAY_MAX,
+    };
+    let least = Limits {
+        frame: FRAME_MIN,
+        block: BLOCK_MIN,
+        unfinished: UNFINISHED_MIN,
+        unpacked: UNPACKED_MIN,
+        tracks: Count::new(0),
+        ..Limits::DEFAULT
+    };
+    assert_eq!(request(least).check(), Ok(()), "each at its least, and nothing wanted back");
+    let below = |part, at_least: u64| Err(Bad::TooSmall { part, len: at_least - 1, at_least });
+    for (limits, expected) in [
+        (Limits { frame: Fixed::new(1023), ..least }, below(Part::Frame, 1024)),
+        (Limits { block: Fixed::new(4095), ..least }, below(Part::Block, 4096)),
+        (Limits { unfinished: Fixed::new(4095), ..least }, below(Part::Unfinished, 4096)),
+        (Limits { unpacked: Fixed::new(65_535), ..least }, below(Part::Unpacked, 65_536)),
+    ] {
+        assert_eq!(request(limits).check(), expected, "what is asked for");
+        assert_eq!(AttachedOwned { go_on: vec![], limits }.check(), expected, "what is answered");
+    }
 }
 
 #[test]

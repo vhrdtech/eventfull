@@ -11,7 +11,7 @@ use std::time::Duration;
 use eventfull_feed_api::{Gap, HowOwned, Late, Limits, OUTPUT_WINDOW};
 use eventfull_time::Tick;
 use exact_units::Bytes;
-use ww_tape::{DescribeOwned, Magnitude, TrackNum};
+use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
 use crate::carrier::Carrier;
 use crate::sender::Sender;
@@ -111,12 +111,17 @@ impl<C: Carrier> WriteItems for FeedWriter<C> {
         self.sender.source_mut().define(definition)
     }
 
+    /// Inputs keep the numbers of their run; an output counts its own items.
+    fn begin_track(&mut self, track: TrackNum, first_item: ItemNum) -> Result<ItemNum, WriteError> {
+        self.sender.source_mut().begin_track(track, first_item)
+    }
+
     fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), WriteError> {
         self.sender.source_mut().push(track, item)
     }
 
-    fn start_samples(&mut self, track: TrackNum, tick: Tick, scale: Magnitude) -> Result<(), WriteError> {
-        self.sender.source_mut().start_samples(track, tick, scale)
+    fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), WriteError> {
+        self.sender.source_mut().start_samples(track, grid)
     }
 
     fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), WriteError> {

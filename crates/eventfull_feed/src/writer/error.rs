@@ -80,6 +80,8 @@ pub enum Misuse {
     Order,
     /// The gap does not start at the next item.
     Gap,
+    /// The track begins at another number than its next item, and items were written.
+    Begun,
     /// Item numbers or ticks go past the last one.
     Overflow,
 }
@@ -108,6 +110,7 @@ impl fmt::Display for Misuse {
         f.write_str(match self {
             Self::NotDefined => "the track is not defined",
             Self::Ended => "the track has ended",
+            Self::Begun => "the track has items, and begins at another one",
             Self::NotEnded => "the feed finishes before the track ended",
             Self::Kind => "the track is of another kind",
             Self::Columns => "the track does not keep what the item has, or keeps what it lacks",

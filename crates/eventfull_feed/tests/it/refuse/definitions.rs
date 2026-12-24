@@ -320,6 +320,28 @@ fn the_same_definition_again_is_no_news() {
 }
 
 #[test]
+fn a_map_that_comes_again_replaces_the_one_before() {
+    let [clock, other] = [1, 2].map(|n| record(&clock(n, ClockOrigin::Boot)));
+    let bytes = clock.len() + other.len() + record(&link(0)).len();
+    let limits = Limits {
+        definitions: Fixed::new(u32::try_from(bytes).expect("small")),
+        ..Limits::DEFAULT
+    };
+    let mut r = output(limits);
+    for clock in [clock, other] {
+        r.take(define(clock)).expect("a clock");
+    }
+    for b0 in [10, 11, 10] {
+        let map = link(b0);
+        let news = r.take(define(record(&map))).expect("the clocks run apart, and the maps count as one");
+        assert_eq!(news, Some(News::Define(Box::new(map.clone()))), "each is news");
+        assert_eq!(r.take(define(record(&map))).expect("the same again"), None, "nothing new");
+        let held = r.definitions().get(&Slot::Map { from: ClockNum::new(2), to: ClockNum::new(1) });
+        assert_eq!(held, Some(record(&map).as_slice()), "the last one is held");
+    }
+}
+
+#[test]
 fn a_track_written_twice_is_held_as_one_written_once() {
     // held as it came, it would make every later definition walk all that the track needs
     let twice = changed(|def| def.defined_twice = true);

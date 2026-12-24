@@ -6,9 +6,10 @@ use std::time::Duration;
 use eventfull_core::RunId;
 use eventfull_feed::{
     Begin, FeedReader, LinkOptions, MemoryEnd, MemoryLink, Pump, PumpError, ReadError, Receiver, SendError, Sender, Source as _, Supply,
+    go_on,
 };
-use eventfull_feed_api::{HowOwned, Input, Limits, Next};
-use eventfull_feed_store::{SourceError, StoreSink, StoreSource, StoreTrack};
+use eventfull_feed_api::{AttachedOwned, HowOwned, Input, Limits, Next, Position};
+use eventfull_feed_store::{FeedEnd, SourceError, StoreSink, StoreSource, StoreTrack};
 use eventfull_store::{CloseAs, Pressure, Store, TrackLag};
 use exact_units::Fixed;
 use ww_tape::{ItemNum, TrackNum};
@@ -36,6 +37,11 @@ pub fn inputs(tracks: &[StoreTrack]) -> Vec<Input> {
         .iter()
         .map(|t| Input { track: t.number, run: run(t.run), first_item: t.first_item })
         .collect()
+}
+
+/// Where a source goes on for a receiver of `inputs` at `positions`.
+pub fn next_of(inputs: &[Input], positions: Vec<Position>) -> Vec<Next> {
+    go_on(inputs, &AttachedOwned { go_on: positions, limits: Limits::DEFAULT }).expect("an answer to its attach")
 }
 
 /// A feed from one store into another over a link made by a seed.
@@ -101,7 +107,7 @@ impl Feed {
                 let (near, far) = self.link.connect();
                 self.near = near;
                 let positions = self.reader.resume_inputs(far, &self.inputs);
-                self.begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect();
+                self.begin.go_on = next_of(&self.inputs, positions);
                 self.sender.begin(&self.begin).expect("the source begins again");
                 continue;
             }
@@ -132,7 +138,7 @@ fn live(seed: u64) -> u32 {
     writing.close(CloseAs::Closed);
     assert!(feed.go(), "seed {seed}: the feed ends with the run");
     let copy = feed.sink.writer().id();
-    feed.sink.close().expect("the copy closes");
+    feed.sink.close(FeedEnd::Finished).expect("the copy closes");
     let ids = (writing.events, writing.iq);
     let (written, copied) = (held(&from, writing.run, ids), held(&into, copy, ids));
     assert_eq!(written.events.len(), 510, "the run holds what was written");
@@ -240,7 +246,7 @@ fn a_feed_that_ends_halfway_leaves_a_run_that_says_so() {
     let mut feed = Feed::new(1, &from, tracks(&writing), &into);
     assert!(!feed.go(), "the run is still written");
     let copy = feed.sink.writer().id();
-    let closed = feed.sink.close().expect("the copy closes");
+    let closed = feed.sink.close(FeedEnd::Stopped { why: "the module ended" }).expect("the copy closes");
     assert_eq!(closed.id, copy, "the run of the sink");
     let mut again = StoreSource::new(
         Arc::clone(&into),
@@ -254,7 +260,7 @@ fn a_feed_that_ends_halfway_leaves_a_run_that_says_so() {
     let mut failed = 0;
     while let Poll::Ready(Some(supply)) = next(&mut again, Duration::ZERO) {
         if let Supply::End(end) = supply {
-            assert_eq!(end.how, HowOwned::Failed("the feed ended before its tracks did".into()), "why it stopped");
+            assert_eq!(end.how, HowOwned::Failed("the module ended".into()), "why it stopped");
             failed += 1;
         }
     }

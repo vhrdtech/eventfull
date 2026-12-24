@@ -4,10 +4,11 @@ mod assemble;
 pub(crate) mod check;
 pub(crate) mod texts;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_feed_api::{
-    Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Late, Limits, Mark, Next, Part, Position, RunId, TRACKS_MAX,
+    Bad, BlockPartOwned, DEFINITIONS_MAX, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Late, Limits, Mark, Next, Part, Position,
+    RunId,
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockOrigin, Definitions, Describe, DescribeError, DescribeOwned, ItemNum, SeriesGrid, Slot, TrackDefOwned, TrackNum};
@@ -16,10 +17,6 @@ use crate::batch::News;
 use crate::error::{Fault, Place, Wrong};
 use crate::form::TrackForm;
 use assemble::{Assembly, Unfinished, size, wide};
-
-/// The most definitions of an attach: a clock, a map, a type and the track itself for each track. Without it many tiny
-/// ones would take far more memory than their bytes.
-pub(crate) const DEFINITIONS_MAX: usize = 4 * TRACKS_MAX;
 
 /// Puts frames together and checks them against what came before.
 ///
@@ -31,8 +28,10 @@ pub struct Receiver {
     limits: Limits,
     side: Side,
     tracks: BTreeMap<TrackNum, Track>,
+    /// The tracks whose run was left, not said yet
+    left: BTreeSet<TrackNum>,
     definitions: Definitions,
-    /// The bytes of the definitions of this attach
+    /// The bytes of the definitions of this attach, without maps replaced
     defined: usize,
     defining: Option<Assembly>,
     /// A clock that starts an epoch: a definition only together with its link to the epoch before, which is next
@@ -131,6 +130,7 @@ impl Receiver {
             limits,
             side: Side::Inputs,
             tracks: BTreeMap::new(),
+            left: BTreeSet::new(),
             definitions: Definitions::new(),
             defined: 0,
             defining: None,
@@ -159,13 +159,15 @@ impl Receiver {
         let mut held = std::mem::take(&mut self.tracks);
         let mut positions = Vec::new();
         for input in inputs {
-            let same = held.remove(&input.track).filter(|t| t.run == input.run);
+            let same = held.get(&input.track).is_some_and(|t| t.run == input.run);
+            let same = same.then(|| held.remove(&input.track)).flatten();
             if let Some(t) = &same {
                 positions.push(Position { track: input.track, run: input.run, next_item: t.next_item });
             }
             let track = same.map_or_else(|| Track::new(input.run, input.first_item), Track::again);
             self.tracks.insert(input.track, track);
         }
+        self.leave(held);
         positions
     }
 
@@ -174,8 +176,21 @@ impl Receiver {
     pub fn begin_output(&mut self, run: RunId) -> Vec<Next> {
         self.begin(Side::Output(run));
         let held = std::mem::take(&mut self.tracks);
-        self.tracks = held.into_iter().filter(|(_, t)| t.run == run).map(|(n, t)| (n, t.again())).collect();
+        let (same, left): (BTreeMap<_, _>, BTreeMap<_, _>) = held.into_iter().partition(|(_, t)| t.run == run);
+        self.leave(left);
+        self.tracks = same.into_iter().map(|(n, t)| (n, t.again())).collect();
         self.tracks.iter().map(|(track, t)| Next { track: *track, item: t.next_item }).collect()
+    }
+
+    /// What is to be said before the news of the next frame: a [News::Restart] for each track whose run was left since it
+    /// was asked last. None when nothing is left to say.
+    pub fn restarted(&mut self) -> Option<News> {
+        self.left.pop_first().map(News::Restart)
+    }
+
+    /// The runs of `tracks` are over. Nothing was said of a track that was never defined.
+    fn leave(&mut self, tracks: BTreeMap<TrackNum, Track>) {
+        self.left.extend(tracks.into_iter().filter(|(_, t)| t.form.is_some()).map(|(number, _)| number));
     }
 
     /// Whether the other side said that nothing follows.
@@ -183,7 +198,7 @@ impl Receiver {
         self.stage == Stage::Finished
     }
 
-    /// Takes the next frame; what it says, once that is whole.
+    /// Takes the next frame; what it says, once that is whole. After a begin, [restarted](Self::restarted) is asked first.
     pub fn take(&mut self, frame: FrameOwned) -> Result<Option<News>, Fault> {
         let taken = self.taken(frame);
         if taken.is_err() {
@@ -232,17 +247,10 @@ impl Receiver {
     /// None for a part of a definition, and for one that came before.
     fn define(&mut self, part: DefinePartOwned) -> Result<Option<News>, Fault> {
         let DefinePartOwned { at, len, bytes } = part;
-        // before its parts are held
-        let defined = self.defined.saturating_add(size(len));
-        if defined > size(self.limits.definitions) {
-            let at_most = u64::from(self.limits.definitions.get());
-            return Err(Fault::new(Wrong::TooMuch { part: Part::Definition, at_most }));
-        }
         let slot = (Part::Definition, &mut self.defining);
         let Some(record) = self.unfinished.add(slot, (at, len), bytes, &self.limits).map_err(Fault::new)? else {
             return Ok(None);
         };
-        self.defined = defined;
         let definition = DescribeOwned::from_ww_bytes_owned(&record).map_err(|e| Fault::new(Wrong::Content(Box::new(e))))?;
         let track = match &definition {
             DescribeOwned::Track(t) => Some(t.number),
@@ -271,24 +279,44 @@ impl Receiver {
 
     /// Holds `definition`, read from `record`; whether it is new.
     fn hold(&mut self, definition: &DescribeOwned, record: Vec<u8>) -> Result<bool, Wrong> {
+        let len = record.len();
         let (record, twice) = match definition {
             DescribeOwned::Track(def) if def.defined_twice => (once(def)?, true),
             _ => (record, false),
         };
+        // of the maps between two clocks only the last counts: a long feed sends them again and again
+        let before = match definition {
+            DescribeOwned::Map(_) => self.held(definition)?.map_or(0, <[u8]>::len),
+            _ => 0,
+        };
+        let defined = self.defined.saturating_sub(before).saturating_add(len);
+        if defined > size(self.limits.definitions) {
+            return Err(Wrong::TooMuch {
+                part: Part::Definition,
+                at_most: self.limits.definitions.get().into(),
+            });
+        }
+        let mut replaces = false;
         if let Some(held) = self.held(definition)? {
             let other_wish = matches!(definition, DescribeOwned::Track(def)
                 if self.tracks.get(&def.number).is_some_and(|t| t.twice != twice));
-            if other_wish || held != record.as_slice() {
+            let equal = held == record.as_slice();
+            if other_wish || !(equal || matches!(definition, DescribeOwned::Map(_))) {
                 return Err(Wrong::Redefined);
             }
-            if self.unlinked.is_some() {
+            if equal && self.unlinked.is_some() {
                 return Err(Wrong::Mismatch("the link of the clock before it"));
             }
-            return Ok(false);
+            if equal {
+                self.defined = defined;
+                return Ok(false);
+            }
+            replaces = true;
         }
-        if self.definitions.len() >= DEFINITIONS_MAX {
+        if !replaces && self.definitions.len() >= DEFINITIONS_MAX {
             return Err(Wrong::TooMuch { part: Part::Definition, at_most: wide(DEFINITIONS_MAX) });
         }
+        self.defined = defined;
         let starts_epoch = matches!(definition, DescribeOwned::Clock(c) if c.origin == ClockOrigin::Epoch);
         if starts_epoch && self.unlinked.is_none() {
             let clock = Describe::from_ww_bytes(&record).map_err(|e| Wrong::Content(Box::new(e)))?;

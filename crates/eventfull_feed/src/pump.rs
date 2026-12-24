@@ -1,25 +1,77 @@
 //! From a reader into a writer.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::task::{Context, Poll, ready};
 
-use eventfull_time::Tick;
-use ww_tape::{DescribeOwned, SeriesGrid, TrackDefOwned, TrackNum};
+use eventfull_feed_api::Gap;
+use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
-use crate::batch::News;
+use crate::batch::{News, SampleBatch};
 use crate::read::ReadItems;
 use crate::write::WriteItems;
 
 /// Writes everything a reader gives: a feed into a store, or a store into a feed.
+///
+/// A track keeps its numbers where the writer keeps them, else the numbers of its gaps follow those of the writer. It is for
+/// one reader and one writer.
 #[derive(Debug, Default)]
 pub struct Pump {
-    /// The time grid each series is on; none after a gap, where the next stretch starts anew
-    grids: BTreeMap<TrackNum, SeriesGrid>,
-    tracks: BTreeMap<TrackNum, TrackDefOwned>,
-    /// The tracks that ended: a feed that goes on over a new link says each end again
-    ended: BTreeSet<TrackNum>,
+    tracks: BTreeMap<TrackNum, Track>,
+}
+
+#[derive(Debug, Default)]
+struct Track {
+    definition: Option<TrackDefOwned>,
+    /// None until its first item, gap or end
+    shift: Option<Shift>,
+    /// The time grid the samples are on, as the reader and as the writer number it; None after a gap, where the next stretch
+    /// starts anew
+    grid: Option<(SeriesGrid, SeriesGrid)>,
+    /// A feed that goes on over a new link says the end again
+    ended: bool,
+}
+
+/// The number of one item where it comes from, and where it goes.
+#[derive(Debug, Clone, Copy)]
+struct Shift {
+    from: ItemNum,
+    to: ItemNum,
+}
+
+impl Shift {
+    /// The writer's number of `item`. One past the last number becomes the last, which no writer takes an item at.
+    fn item(self, item: ItemNum) -> ItemNum {
+        ItemNum::new(item.get().saturating_sub(self.from.get()).saturating_add(self.to.get()))
+    }
+
+    /// The grid of `batch` by the numbers of the writer: the times are the same. Where the grid begins before what the
+    /// writer can number, a later sample at a whole tick takes the place of its beginning; before the first of those the
+    /// times of a period that is no whole number of ticks may be less than one tick off.
+    fn grid(self, batch: &SampleBatch, definition: Option<&TrackDefOwned>) -> SeriesGrid {
+        let SeriesGrid { grid_index, grid_tick, scale } = batch.grid;
+        let same = || {
+            // how far the first item that the writer can number lies after the beginning of the grid
+            let before = self.from.get().saturating_sub(self.to.get()).saturating_sub(grid_index);
+            let (index, tick) = if before == 0 {
+                (grid_index, grid_tick)
+            } else {
+                let TrackKindOwned::Series(series) = &definition?.kind else {
+                    return None;
+                };
+                let (ticks, samples) = series.period.parts();
+                let times = before.div_ceil(samples);
+                let index = grid_index.checked_add(times.checked_mul(samples)?)?;
+                let ticks = i64::try_from(times).ok()?.checked_mul(i64::try_from(ticks).ok()?)?;
+                (index, grid_tick.checked_add(ticks)?)
+            };
+            let moved = i128::from(index) - i128::from(self.from.get()) + i128::from(self.to.get());
+            let begins = index <= batch.first_item.get();
+            begins.then_some(SeriesGrid { grid_index: u64::try_from(moved).ok()?, grid_tick: tick, scale })
+        };
+        same().unwrap_or_else(|| SeriesGrid::start(self.item(batch.first_item).get(), batch.first_tick, scale))
+    }
 }
 
 /// Which side of a [Pump] failed.
@@ -69,36 +121,61 @@ impl Pump {
     fn write<W: WriteItems>(&mut self, news: &News, writer: &mut W) -> Result<(), W::Error> {
         match news {
             News::Define(definition) => {
-                // defined otherwise than before, a track is another one
-                if let DescribeOwned::Track(def) = definition.as_ref()
-                    && self.tracks.insert(def.number, def.clone()).is_some_and(|before| before != *def)
-                {
-                    self.grids.remove(&def.number);
-                    self.ended.remove(&def.number);
+                if let DescribeOwned::Track(def) = definition.as_ref() {
+                    let t = self.tracks.entry(def.number).or_default();
+                    // defined otherwise than before, a track is another one
+                    if t.definition.as_ref() != Some(def) {
+                        *t = Track { definition: Some(def.clone()), ..Track::default() };
+                    }
                 }
                 writer.define(definition)
             }
-            News::Events(batch) => writer.push_items(batch.track, &batch.items),
+            News::Restart(track) => {
+                self.tracks.remove(track);
+                Ok(())
+            }
+            News::Events(batch) => {
+                self.begin(batch.track, batch.first_item, writer)?;
+                writer.push_items(batch.track, &batch.items)
+            }
             News::Samples(batch) => {
-                if self.grids.get(&batch.track) != Some(&batch.grid) {
-                    writer.start_samples(batch.track, Tick(batch.first_tick), batch.grid.scale)?;
-                    self.grids.insert(batch.track, batch.grid);
+                let (t, shift) = self.begin(batch.track, batch.first_item, writer)?;
+                let before = t.grid.filter(|(grid, _)| grid.same_grid(&batch.grid));
+                if before.is_none_or(|(grid, _)| grid != batch.grid) {
+                    let grid = match before {
+                        Some((_, moved)) => moved.rescaled(batch.grid.scale),
+                        None => shift.grid(batch, t.definition.as_ref()),
+                    };
+                    writer.start_samples(batch.track, grid)?;
+                    t.grid = Some((batch.grid, grid));
                 }
                 writer.push_values(batch.track, &batch.values)
             }
             News::Gap(gap) => {
-                self.grids.remove(&gap.track);
-                writer.gap(*gap)
+                let (t, shift) = self.begin(gap.track, gap.first_item, writer)?;
+                t.grid = None;
+                writer.gap(Gap { first_item: shift.item(gap.first_item), ..*gap })
             }
             News::Mark(mark) => writer.mark(mark.track, mark.until),
             News::Late(late) => writer.late(*late),
             News::End(end) => {
-                if self.ended.insert(end.track) {
-                    writer.end(end.track, &end.how)
-                } else {
-                    Ok(())
+                if self.tracks.get(&end.track).is_some_and(|t| t.ended) {
+                    return Ok(());
                 }
+                self.begin(end.track, end.items, writer)?.0.ended = true;
+                writer.end(end.track, &end.how)
             }
         }
+    }
+
+    /// Says to `writer` that `track` begins at `item`, the first time that an item is named.
+    fn begin<W: WriteItems>(&mut self, track: TrackNum, item: ItemNum, writer: &mut W) -> Result<(&mut Track, Shift), W::Error> {
+        let t = self.tracks.entry(track).or_default();
+        let shift = match t.shift {
+            Some(shift) => shift,
+            None => Shift { from: item, to: writer.begin_track(track, item)? },
+        };
+        t.shift = Some(shift);
+        Ok((t, shift))
     }
 }

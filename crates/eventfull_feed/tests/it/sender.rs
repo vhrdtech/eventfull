@@ -13,7 +13,7 @@ use eventfull_feed::{Begin, Carrier as _, LinkOptions, MemoryLink, SendError, Se
 use eventfull_feed_api::{Bad, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Late, Limits, Mark, Next, Part, REASON_MAX};
 use eventfull_time::Tick;
 use exact_units::{Count, Fixed};
-use ww_tape::{ItemNum, TrackNum};
+use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, MapSegment, Ratio64, TrackNum};
 
 use crate::made::{EVENTS, IQ, made, record, track};
 
@@ -377,6 +377,27 @@ fn what_just_fits_goes() {
     assert!(matches!(frame(&mut s), FrameOwned::Block(_)), "the block");
     s.begin(&begin(limits)).expect("begins again");
     assert!(matches!(frame(&mut s), FrameOwned::Define(_)), "an attach counts from nothing");
+}
+
+/// A live feed sends the maps of its clocks again as they grow, for as long as it lasts.
+#[test]
+fn of_a_map_sent_again_only_the_last_counts() {
+    let map = |b0| {
+        let segments = vec![MapSegment::new(0, None, b0, Ratio64::ONE, 0).expect("a segment")];
+        let map = ClockMapOwned { from: ClockNum::new(2), to: ClockNum::new(1), segments };
+        Supply::Define(Arc::from(record(&DescribeOwned::Map(map))))
+    };
+    let Supply::Define(bytes) = map(1000) else {
+        panic!("a definition");
+    };
+    let limits = Limits {
+        definitions: Fixed::new(u32::try_from(bytes.len()).expect("small")),
+        ..Limits::DEFAULT
+    };
+    let mut s = sender((1000..1100).map(map).collect(), Then::End, limits);
+    for _ in 1000..1100 {
+        assert!(matches!(frame(&mut s), FrameOwned::Define(_)), "each goes out");
+    }
 }
 
 /// What comes after something refused would leave a hole that nothing names.

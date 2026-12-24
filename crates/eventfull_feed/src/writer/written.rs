@@ -5,18 +5,17 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed_api::{Bad, FrameOwned, Gap, HowOwned, Limits, Part, TRACKS_MAX};
-use eventfull_time::Tick;
+use eventfull_feed_api::{Bad, DEFINITIONS_MAX, FrameOwned, Gap, HowOwned, Limits, Part, TRACKS_MAX};
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
 use ww_tape::open::check_definition;
-use ww_tape::{ClockOrigin, Definitions, Describe, DescribeError, DescribeOwned, ItemNum, Magnitude, Slot, TrackDefOwned, TrackNum};
+use ww_tape::{ClockOrigin, Definitions, Describe, DescribeError, DescribeOwned, ItemNum, SeriesGrid, Slot, TrackDefOwned, TrackNum};
 
 use super::error::{Misuse, WriteError};
 use super::lane::Lane;
 use crate::cut::{CutLimits, Cutter};
 use crate::form::{FormError, TrackForm};
-use crate::receiver::{DEFINITIONS_MAX, texts};
+use crate::receiver::texts;
 use crate::source::{Begin, Source, Supply};
 use crate::values::FeedSample;
 use crate::write::EventRef;
@@ -49,6 +48,8 @@ pub(super) struct Written {
     unlinked: Option<Arc<[u8]>>,
     /// How many were supplied over this link
     defined: usize,
+    /// Maps that took the place of one supplied over this link before
+    replaced: VecDeque<Arc<[u8]>>,
     lanes: BTreeMap<TrackNum, Lane>,
     /// The lanes with something to supply, in turn
     row: VecDeque<TrackNum>,
@@ -73,6 +74,7 @@ impl Written {
             definitions: Definitions::new(),
             unlinked: None,
             defined: 0,
+            replaced: VecDeque::new(),
             lanes: BTreeMap::new(),
             row: VecDeque::new(),
             held: 0,
@@ -103,14 +105,18 @@ impl Written {
             DescribeOwned::Schema(schema) => self.definitions.schema(&schema.hash).is_some(),
             other => slot(other)?.is_some_and(|s| self.definitions.get(&s).is_some()),
         };
-        if taken {
+        if taken && !matches!(definition, DescribeOwned::Map(_)) {
             return Err(WriteError::Redefined);
         }
         // the texts of an input are shown as those of the recording they come from
         if self.direction == Direction::Output {
             texts::check(definition).map_err(|e| WriteError::Text(Box::new(e)))?;
         }
-        self.fits(definition, record.len()).map_err(WriteError::Refused)?;
+        let before = if taken { self.record_of(definition)? } else { None };
+        self.fits(definition, record.len(), before.as_deref()).map_err(WriteError::Refused)?;
+        if taken {
+            return self.replace(before, record);
+        }
         match definition {
             // no epoch clock stands without the map to the clock before it, which comes next
             DescribeOwned::Clock(c) if c.origin == ClockOrigin::Epoch && self.unlinked.is_none() => {
@@ -133,9 +139,36 @@ impl Written {
         Ok(())
     }
 
-    /// Whether the other side takes `definition`, of `len` bytes, beside those before it. One sent past its limits would end
+    /// The record held for what `definition`, one held by its number, defines.
+    fn record_of(&self, definition: &DescribeOwned) -> Result<Option<Arc<[u8]>>, WriteError> {
+        let held = slot(definition)?.and_then(|s| self.definitions.get(&s));
+        Ok(held.and_then(|held| self.known.get(held)).cloned())
+    }
+
+    /// Holds `record`, a map, in the place of `before`: another one between the same clocks.
+    fn replace(&mut self, before: Option<Arc<[u8]>>, record: Arc<[u8]>) -> Result<(), WriteError> {
+        self.hold(&record)?;
+        let place = before.as_ref().and_then(|before| self.records.iter().position(|r| r == before));
+        let held = place.and_then(|place| Some((place, self.records.get_mut(place)?)));
+        let (Some(before), Some((place, held))) = (before, held) else {
+            // each record held is kept
+            return Err(WriteError::Redefined);
+        };
+        self.known.remove(&before);
+        self.known.insert(Arc::clone(&record));
+        self.records_len = self.records_len.saturating_sub(before.len()).saturating_add(record.len());
+        // over the next link it goes where the one before went: an epoch clock may stand by it
+        *held = Arc::clone(&record);
+        if place < self.defined {
+            self.replaced.retain(|r| *r != before);
+            self.replaced.push_back(record);
+        }
+        Ok(())
+    }
+
+    /// Whether the other side takes `definition`, of `len` bytes, beside those before it and in the place of `before`. One sent past its limits would end
     /// the feed over this link and each after it.
-    fn fits(&self, definition: &DescribeOwned, len: usize) -> Result<(), Bad> {
+    fn fits(&self, definition: &DescribeOwned, len: usize, before: Option<&[u8]>) -> Result<(), Bad> {
         let within = |part, len, at_most: u32| {
             let (len, at_most) = (u64::try_from(len).unwrap_or(u64::MAX), u64::from(at_most));
             if len > at_most {
@@ -145,8 +178,12 @@ impl Written {
             }
         };
         within(Part::Definition, len, self.takes.definition.get().min(self.takes.unfinished.get()))?;
-        within(Part::Definition, self.records_len.saturating_add(len), self.takes.definitions.get())?;
-        let (count, count_max) = (self.records.len().saturating_add(1), u32::try_from(DEFINITIONS_MAX).unwrap_or(u32::MAX));
+        let held = self.records_len.saturating_sub(before.map_or(0, <[u8]>::len));
+        within(Part::Definition, held.saturating_add(len), self.takes.definitions.get())?;
+        let (count, count_max) = (
+            self.records.len().saturating_add(usize::from(before.is_none())),
+            u32::try_from(DEFINITIONS_MAX).unwrap_or(u32::MAX),
+        );
         within(Part::Definition, count, count_max)?;
         if matches!(definition, DescribeOwned::Track(_)) {
             let tracks_max = match self.direction {
@@ -176,6 +213,16 @@ impl Written {
         })
     }
 
+    /// The number that the item `first_item` of the source gets here.
+    pub fn begin_track(&mut self, track: TrackNum, first_item: ItemNum) -> Result<ItemNum, WriteError> {
+        let direction = self.direction;
+        self.change(track, |lane, _| match direction {
+            _ if lane.has_ended() => Err(lane.misuse(Misuse::Ended)),
+            Direction::Inputs => lane.begin(first_item),
+            Direction::Output => Ok(lane.next_item()),
+        })
+    }
+
     pub fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), WriteError> {
         let limits = self.limits;
         self.write(track, |lane| lane.push(item, limits))
@@ -186,12 +233,12 @@ impl Written {
         self.write(track, |lane| lane.push_samples(values, limits))
     }
 
-    pub fn start_samples(&mut self, track: TrackNum, tick: Tick, scale: Magnitude) -> Result<(), WriteError> {
+    pub fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), WriteError> {
         self.change(track, |lane, cutter| {
             if lane.has_ended() {
                 return Err(lane.misuse(Misuse::Ended));
             }
-            lane.start_samples(tick, scale, cutter)
+            lane.start_samples(grid, cutter)
         })
     }
 
@@ -260,22 +307,24 @@ impl Source for Written {
 
     fn begin(&mut self, begin: &Begin) -> Result<(), WriteError> {
         let go_on: BTreeMap<TrackNum, ItemNum> = begin.go_on.iter().map(|n| (n.track, n.item)).collect();
-        let from = |track: TrackNum| go_on.get(&track).copied().unwrap_or(ItemNum::ZERO);
+        let from = |track: TrackNum, lane: &Lane| go_on.get(&track).copied().unwrap_or(lane.first_item());
         if let Some((track, asked)) = go_on.iter().find(|(t, item)| **item > ItemNum::ZERO && !self.lanes.contains_key(t)) {
             return Err(WriteError::Ahead { track: *track, asked: *asked });
         }
         // all of them before any changes
-        self.lanes.iter().try_for_each(|(track, lane)| lane.can_go_on(from(*track)))?;
+        self.lanes.iter().try_for_each(|(track, lane)| lane.can_go_on(from(*track, lane)))?;
         let limits = cut_limits(&begin.limits);
         let smaller = limits.block_max < self.limits.block_max || limits.unpacked_max < self.limits.unpacked_max;
         self.cutter = Cutter::new(limits);
         self.defined = 0;
+        self.replaced.clear();
         self.row.clear();
         let tracks: Vec<TrackNum> = self.lanes.keys().copied().collect();
         for track in tracks {
             self.change(track, |lane, cutter| {
                 lane.queued = false;
-                lane.go_on(from(track), cutter, smaller)
+                let from = from(track, lane);
+                lane.go_on(from, cutter, smaller)
             })?;
         }
         // last: after an error the next link has all of them cut anew
@@ -288,6 +337,9 @@ impl Source for Written {
         if let Some(record) = self.records.get(self.defined) {
             self.defined += 1;
             return Poll::Ready(Ok(Some(Supply::Define(Arc::clone(record)))));
+        }
+        if let Some(map) = self.replaced.pop_front() {
+            return Poll::Ready(Ok(Some(Supply::Define(map))));
         }
         while let Some(track) = self.row.pop_front() {
             let supply = self.change(track, |lane, cutter| {

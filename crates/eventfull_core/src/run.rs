@@ -366,6 +366,8 @@ pub enum LeftOutCause {
     Removed,
     /// Their block was damaged where it was kept.
     Damaged,
+    /// Each alone was larger than a block that the reader took.
+    TooLarge,
 }
 
 /// What a read found of one chunk's stored bytes: a store keeps verdicts in memory only and never writes them, and an

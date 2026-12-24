@@ -10,13 +10,13 @@ use eventfull_feed::{
     Begin, ByTime, EventItems, FeedReader, LinkOptions, MemoryEnd, MemoryLink, News, Pump, ReadError, ReadItems, Receiver, SendError,
     Sender,
 };
-use eventfull_feed_api::{EndOwned, GapCause, HowOwned, Input, Limits, Next};
-use eventfull_feed_store::{StoreReader, StoreSink, StoreSource, StoreTrack};
+use eventfull_feed_api::{EndOwned, GapCause, HowOwned, Input, Limits};
+use eventfull_feed_store::{FeedEnd, StoreReader, StoreSink, StoreSource, StoreTrack};
 use eventfull_store::{Behind, CloseAs, Pressure, Store};
 use exact_units::{Bytes, Fixed};
 use ww_tape::ItemNum;
 
-use crate::feed::{DELAY_MAX, inputs, tracks};
+use crate::feed::{DELAY_MAX, inputs, next_of, tracks};
 use crate::made::{Held, Writing, begin, held, memory};
 
 const STEPS: u32 = 30;
@@ -78,7 +78,7 @@ fn kernel_over<R: ReadItems<Error: Debug>>(written_before: u32, reader: impl FnO
     assert!(matches!(done, Poll::Ready(Ok(()))), "the kernel ends with the run: {done:?}");
     assert_eq!(kernel.inner.out_of_order(), 0, "every item in its order");
     let out = sink.writer().id();
-    sink.close().expect("the output closes");
+    sink.close(FeedEnd::Finished).expect("the output closes");
     held(&into, out, (writing.events, writing.iq))
 }
 
@@ -123,7 +123,7 @@ impl<'a> Linked<'a> {
         let (near, far) = self.link.connect();
         self.near = near;
         let positions = self.reader.resume_inputs(far, &self.inputs);
-        self.begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect();
+        self.begin.go_on = next_of(&self.inputs, positions);
         self.sender.begin(&self.begin).expect("the source begins again");
     }
 }

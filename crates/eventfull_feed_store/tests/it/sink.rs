@@ -5,7 +5,7 @@ use std::ops::Range;
 use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, LeftOutCause, RunId, TrackId};
 use eventfull_feed::{EventRef, WriteItems as _};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Late};
-use eventfull_feed_store::{FEED_DIMENSION, FeedNumbers, Missing, SinkError, StoreSink, StoredItem};
+use eventfull_feed_store::{FEED_DIMENSION, FeedEnd, FeedNumbers, Missing, SinkError, StoreSink, StoredItem};
 use eventfull_store::describe::{clock_to_tape, segment_to_tape, track_def_id};
 use eventfull_store::{Placed, Refused, Store, StoreError, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick};
@@ -13,7 +13,8 @@ use shrink_wrap::prelude::*;
 use ww_tape::samples::Scalar;
 use ww_tape::{
     ClockMapOwned, ClockNum, DescribeOwned, DimensionOwned, ElementDesc, Ends, EventsDef, GridDefOwned, ItemNum, ItemsOwned, Magnitude,
-    Ratio64, RelationDefOwned, RelationIndex, RelationValues, Segment, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, TypeRefOwned,
+    Ratio64, RelationDefOwned, RelationIndex, RelationValues, Segment, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat,
+    TypeRefOwned,
 };
 
 use crate::made::{begin, memory};
@@ -200,7 +201,7 @@ fn payloads_that_name_items_lead_to_them_after_a_gap() {
     let found = [59, 65, 70].map(|n| find(&meanwhile, n));
     assert_eq!(found, [here(59), StoredItem::LeftOut, here(60)], "from the run while it is written");
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let held = events(&store, run, id);
     assert_eq!(held.len(), 120, "what the feed brought");
     let numbers = FeedNumbers::read(&store, run, id).expect("the numbers read");
@@ -243,14 +244,14 @@ fn the_run_says_why_items_lack_between_two_others() {
     push_named(&mut sink, 16..20);
     sink.gap(gap_for(GapCause::Removed, 20..27)).expect("a gap");
     push_named(&mut sink, 27..28);
-    sink.gap(gap_for(GapCause::MemoryLimit, 28..30)).expect("a gap");
+    sink.gap(gap_for(GapCause::TooLarge, 28..30)).expect("a gap");
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read");
     let expected = [
         missing(10, 10..16, &[(LeftOutCause::FellBehind, 5), (LeftOutCause::Damaged, 1)]),
         missing(14, 20..27, &[(LeftOutCause::Removed, 7)]),
-        missing(15, 28..30, &[(LeftOutCause::MemoryLimit, 2)]),
+        missing(15, 28..30, &[(LeftOutCause::TooLarge, 2)]),
     ];
     assert_eq!(numbers.missing(), expected, "each hole with its causes in order, the one at the end too");
     assert_eq!(numbers.missing_before(ItemNum::new(10)), Some(&expected[0]), "between items 9 and 10");
@@ -278,7 +279,7 @@ fn a_hole_of_very_many_causes_reads_as_one() {
     push_named(&mut sink, 703..705);
     assert_eq!(find_now(&sink, EVENTS, 400), StoredItem::LeftOut, "in the middle of the hole");
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let numbers = FeedNumbers::read(&store, run, id).expect("the numbers read");
     let [hole] = numbers.missing() else {
         panic!("one hole: {:?}", numbers.missing())
@@ -313,7 +314,7 @@ fn without_a_shift_the_numbers_are_equal_and_no_list_is_kept() {
     define(&mut sink, &def);
     push_named(&mut sink, 0..5);
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     assert_eq!(lists(&store, run), [], "nothing to say");
     let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read");
     assert_eq!((find(&numbers, 4), find(&numbers, 5)), (here(4), StoredItem::Ahead), "as in the feed");
@@ -334,7 +335,7 @@ fn a_feed_that_starts_later_shifts_from_its_first_item() {
     push_named(&mut sink, 100..103);
     assert_eq!(find_now(&sink, EVENTS, 99), StoredItem::LeftOut, "never a neighbour");
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read");
     let found: Vec<_> = [0, 99, 100, 102, 103].into_iter().map(|n| find(&numbers, n)).collect();
     assert_eq!(
@@ -359,7 +360,7 @@ fn items_left_out_at_the_end_are_told_from_items_not_come() {
     sink.gap(gap(EVENTS, 7..9)).expect("a gap");
     sink.mark(EVENTS, Tick(100)).expect("a mark");
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let numbers = FeedNumbers::read(&store, run, id).expect("the numbers read");
     let found: Vec<_> = [4, 5, 8, 9].into_iter().map(|n| find(&numbers, n)).collect();
     assert_eq!(found, [here(4), StoredItem::LeftOut, StoredItem::LeftOut, StoredItem::Ahead], "4 items lack");
@@ -377,7 +378,7 @@ fn a_feed_cut_after_a_gap_keeps_the_shift() {
     define(&mut sink, &def);
     push_named(&mut sink, 0..5);
     sink.gap(gap(EVENTS, 5..9)).expect("a gap");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read");
     assert_eq!(
         (find(&numbers, 8), find(&numbers, 9)),
@@ -397,7 +398,7 @@ fn a_copy_of_a_copy_keeps_the_numbers_of_the_run_before_it() {
     one.gap(gap(EVENTS, 10..15)).expect("a gap");
     push_named(&mut one, 15..40);
     one.end(EVENTS, &HowOwned::Finished).expect("ends");
-    one.close().expect("closes");
+    one.close(FeedEnd::Finished).expect("closes");
     let (second, mut two) = sink(&far, "second");
     define(&mut two, &events_def(first));
     // items 20 to 25 of the first copy are 25 to 30 of the source
@@ -409,7 +410,7 @@ fn a_copy_of_a_copy_keeps_the_numbers_of_the_run_before_it() {
         }
     }
     two.end(EVENTS, &HowOwned::Finished).expect("ends");
-    two.close().expect("closes");
+    two.close(FeedEnd::Finished).expect("closes");
     let to_first = FeedNumbers::read(&near, first, id).expect("the numbers of the source");
     let to_second = FeedNumbers::read(&far, second, id).expect("the numbers of the first copy");
     assert_eq!((to_first.source(), to_second.source()), (Some(SOURCE), Some(first)), "whose numbers they are");
@@ -459,16 +460,17 @@ fn samples_keep_their_numbers_and_times_over_a_gap() {
     define(&mut sink, &def);
     let before: Vec<i16> = (0..20).collect();
     let after: Vec<i16> = (100..112).collect();
-    sink.start_samples(SERIES, Tick(400), Magnitude::ONE).expect("starts");
+    sink.start_samples(SERIES, SeriesGrid::start(0, 400, Magnitude::ONE)).expect("starts");
     sink.push_samples(SERIES, &before).expect("10 samples of 2 channels");
     sink.gap(gap(SERIES, 10..14)).expect("a gap");
-    sink.start_samples(SERIES, Tick(400 + 14 * PERIOD), Magnitude::ONE).expect("starts again");
+    sink.start_samples(SERIES, SeriesGrid::start(14, 400 + 14 * PERIOD, Magnitude::ONE))
+        .expect("starts again");
     sink.push_samples(SERIES, &after).expect("6 samples of 2 channels");
     assert_eq!(find_now(&sink, SERIES, 13), StoredItem::LeftOut, "samples count as the channels together");
     assert_eq!(find_now(&sink, SERIES, 14), here(10), "the first after the gap");
     assert_eq!(find_now(&sink, SERIES, 20), StoredItem::Ahead, "it has not come");
     sink.end(SERIES, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let numbers = FeedNumbers::read(&store, run, id).expect("the numbers read");
     let found: Vec<_> = [9, 10, 13, 14, 19, 20].into_iter().map(|n| find(&numbers, n)).collect();
     let expected = [
@@ -497,13 +499,13 @@ fn another_scale_without_a_break_in_time_goes_on() {
     let def = series_def(SOURCE);
     let id = track_def_id(&def);
     define(&mut sink, &def);
-    sink.start_samples(SERIES, Tick(0), Magnitude::ONE).expect("starts");
+    sink.start_samples(SERIES, SeriesGrid::start(0, 0, Magnitude::ONE)).expect("starts");
     sink.push_samples(SERIES, &[1i16, 2, 3, 4]).expect("2 samples");
-    sink.start_samples(SERIES, Tick(2 * PERIOD), Magnitude::pow10(-3))
+    sink.start_samples(SERIES, SeriesGrid::start(0, 0, Magnitude::pow10(-3)))
         .expect("the next tick, another scale");
     sink.push_samples(SERIES, &[5i16, 6]).expect("a sample");
     sink.end(SERIES, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let reader = store.read_run(run).expect("a run to read");
     let chunks = reader.chain_of(id).chunks(id).expect("chunks");
     let read: Vec<_> = chunks.iter().map(|c| (c.first_item, c.first_tick)).collect();
@@ -540,7 +542,7 @@ fn a_typed_track_brings_its_type_its_relations_and_its_label() {
         push(&mut sink, EVENTS, at, &item, &[value]).expect("an item");
     }
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let described = store.described(run).expect("described");
     let copied = described.track_by_id(id).expect("the track");
     assert_eq!(
@@ -578,7 +580,7 @@ fn clocks_and_their_maps_arrive() {
     define(&mut sink, &def);
     push_named(&mut sink, 0..3);
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let described = store.described(run).expect("described");
     let clocks: Vec<_> = described.clocks.values().filter(|c| [ClockKey(1), ClockKey(2)].contains(&c.key())).collect();
     assert_eq!(clocks, [&clock(1, "host"), &device], "both clocks");
@@ -586,6 +588,63 @@ fn clocks_and_their_maps_arrive() {
     assert!(described.maps.values().any(|m| *m == map), "the map: {:?}", described.maps);
     let own = described.track_by_id(track_def_id(&def)).expect("the track").clock.get();
     assert_eq!(described.clocks.get(&own), Some(&device), "the track is on its own clock");
+}
+
+#[test]
+fn a_map_that_comes_again_replaces_the_one_before() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    sink.define(&DescribeOwned::Clock(clock_to_tape(2, &clock(2, "device")))).expect("another clock");
+    let to = |b0| MapSegment::new(Tick(0), None, Tick(b0), Ratio64::new(1, 1).expect("a slope"), 0).expect("a segment");
+    // the third is as the first was, and it holds
+    for b0 in [50, 70, 50] {
+        let segments = vec![segment_to_tape(&to(b0)).expect("a segment")];
+        let map = DescribeOwned::Map(ClockMapOwned { from: ClockNum::new(2), to: HOST, segments });
+        sink.define(&map).expect("the map");
+        let map = ClockMap::new(ClockKey(2), ClockKey(1), vec![to(b0)]).expect("a map");
+        let described = store.described(run).expect("described");
+        assert_eq!(described.maps.values().collect::<Vec<_>>(), [&map], "only the last one");
+    }
+}
+
+#[test]
+fn a_track_begins_at_the_number_that_is_said() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    let def = events_def(SOURCE);
+    define(&mut sink, &def);
+    let first = ItemNum::new(40);
+    assert_eq!(sink.begin_track(EVENTS, first).expect("begins"), first, "the numbers of the feed go on");
+    push_named(&mut sink, 40..43);
+    assert_eq!(find_now(&sink, EVENTS, 39), StoredItem::LeftOut, "it is not in the run");
+    assert_eq!(find_now(&sink, EVENTS, 40), here(0), "the first");
+    let next = sink.begin_track(EVENTS, ItemNum::new(7)).expect("it has begun");
+    assert_eq!(next.get(), 43, "a track with items goes on where it is");
+    sink.end(EVENTS, &HowOwned::Finished).expect("ends");
+    sink.close(FeedEnd::Finished).expect("closes");
+    let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read");
+    assert_eq!([find(&numbers, 39), find(&numbers, 42)], [StoredItem::LeftOut, here(2)], "from the run");
+}
+
+#[test]
+fn a_run_whose_feed_stopped_is_closed_as_aborted() {
+    let closed = |fails: Option<&str>, end| {
+        let store = memory();
+        let (run, mut sink) = sink(&store, "copy");
+        define(&mut sink, &events_def(SOURCE));
+        let how = fails.map_or(HowOwned::Finished, |why| HowOwned::Failed(why.into()));
+        sink.end(EVENTS, &how).expect("ends");
+        sink.close(end).expect("closes");
+        aborted(&store, run)
+    };
+    let stopped = FeedEnd::Stopped { why: "the module ended" };
+    assert_eq!(closed(None, FeedEnd::Finished), None, "every track and the feed finished");
+    assert_eq!(
+        closed(None, stopped).as_deref(),
+        Some("the module ended"),
+        "each track of it ended, and more could follow"
+    );
+    assert_eq!(closed(Some("no disk left"), stopped).as_deref(), Some("no disk left"), "what went wrong first");
 }
 
 #[test]
@@ -662,7 +721,7 @@ fn every_track_states_its_origin() {
     push_named(&mut sink, 4..6);
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
     sink.end(SERIES, &HowOwned::Finished).expect("ends");
-    sink.close().expect("closes");
+    sink.close(FeedEnd::Finished).expect("closes");
     let described = store.described(run).expect("described");
     let [list] = lists(&store, run).try_into().expect("one list of numbers");
     for def in defs.iter().chain([&list]) {
@@ -707,7 +766,7 @@ fn the_run_says_how_its_feed_ended() {
         if let Some(how) = &how {
             sink.end(EVENTS, how).expect("ends");
         }
-        sink.close().expect("closes");
+        sink.close(FeedEnd::Finished).expect("closes");
         assert_eq!(aborted(&store, run).as_deref(), why, "ended as {how:?}");
         assert_eq!(events(&store, run, track_def_id(&def)).len(), 3, "what came is kept, ended as {how:?}");
     }
@@ -735,7 +794,7 @@ fn numbers_that_do_not_follow_are_refused() {
     let past = push(&mut sink, EVENTS, 500, &[], &[]);
     assert!(matches!(past, Err(SinkError::Numbers { .. })), "no number is left: {past:?}");
     sink.gap(gap(SERIES, 0..u64::MAX)).expect("up to the last number");
-    sink.start_samples(SERIES, Tick(0), Magnitude::ONE).expect("starts");
+    sink.start_samples(SERIES, SeriesGrid::start(u64::MAX, 0, Magnitude::ONE)).expect("starts");
     let past = sink.push_samples(SERIES, &[1i16, 2]);
     assert!(matches!(past, Err(SinkError::Numbers { track: SERIES, .. })), "no number is left: {past:?}");
 }
@@ -758,7 +817,7 @@ fn an_item_that_starts_too_early_is_refused() {
     assert!(matches!(early, Err(SinkError::Order { .. })), "before the mark: {early:?}");
     push(&mut sink, EVENTS, 80, &[3], &[]).expect("at the mark");
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
-    let closed = sink.close().expect("closes");
+    let closed = sink.close(FeedEnd::Finished).expect("closes");
     assert!(closed.backfill.is_none(), "no item went to another run");
     assert_eq!(events(&store, run, track_def_id(&def)).len(), 3, "those in order");
 }

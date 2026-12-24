@@ -100,6 +100,10 @@ impl<R> ByTime<R> {
 
     /// Takes what the reader gave.
     fn take(&mut self, news: News) {
+        if let News::Restart(track) = news {
+            self.restart(track);
+            return;
+        }
         if let News::Define(definition) = &news {
             match definition.as_ref() {
                 DescribeOwned::Track(def) => self.define(def),
@@ -124,7 +128,7 @@ impl<R> ByTime<R> {
                 t.ended = true;
                 None
             }
-            News::Gap(_) | News::Late(_) | News::Define(_) => None,
+            News::Gap(_) | News::Late(_) | News::Define(_) | News::Restart(_) => None,
         };
         t.from = t.from.max(next);
         let waiting = Waiting::new(news, t.period());
@@ -134,6 +138,21 @@ impl<R> ByTime<R> {
         self.settle(number);
     }
 
+    /// Forgets a track whose run is over: what is held of it goes first. Without a track no clock is known either.
+    fn restart(&mut self, number: TrackNum) {
+        self.give_all(number);
+        if let Some(t) = self.tracks.get_mut(&number) {
+            t.ended = true;
+            // out of the order
+            self.place(number);
+            self.tracks.remove(&number);
+        }
+        if self.tracks.is_empty() {
+            self.clocks = Clocks::default();
+        }
+        self.out.push_back(News::Restart(number));
+    }
+
     /// Takes the definition of a track, known or new. A track defined otherwise than before is another one: what is held
     /// of the old one goes first.
     fn define(&mut self, definition: &TrackDefOwned) {
@@ -141,12 +160,7 @@ impl<R> ByTime<R> {
         if self.tracks.get(&number).is_some_and(|t| t.definition == *definition) {
             return;
         }
-        while self.tracks.get(&number).is_some_and(|t| !t.waiting.is_empty()) {
-            let given = self.give(number, None);
-            self.out_of_order = self.out_of_order.saturating_add(given.as_ref().map_or(0, items));
-            self.out.extend(given);
-            self.settle(number);
-        }
+        self.give_all(number);
         let track = Track {
             definition: definition.clone(),
             waiting: VecDeque::new(),
@@ -157,6 +171,16 @@ impl<R> ByTime<R> {
         };
         self.tracks.insert(number, track);
         self.place(number);
+    }
+
+    /// Gives all that is held of `track`, whatever may still come before it.
+    fn give_all(&mut self, number: TrackNum) {
+        while self.tracks.get(&number).is_some_and(|t| !t.waiting.is_empty()) {
+            let given = self.give(number, None);
+            self.out_of_order = self.out_of_order.saturating_add(given.as_ref().map_or(0, items));
+            self.out.extend(given);
+            self.settle(number);
+        }
     }
 
     /// Gives what `track` says before its first item, and finds its place in the order.

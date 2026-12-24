@@ -33,7 +33,7 @@ use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 use wire_weaver::CallContext;
 use wire_weaver::call::Error as CallError;
-use ww_tape::{DescribeOwned, Magnitude, TrackNum};
+use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// The variable of the environment that says after which frame to die.
@@ -263,11 +263,15 @@ impl WriteItems for Nowhere {
         Ok(())
     }
 
+    fn begin_track(&mut self, _: TrackNum, first_item: ItemNum) -> Result<ItemNum, Infallible> {
+        Ok(first_item)
+    }
+
     fn push(&mut self, _: TrackNum, _: EventRef<'_>) -> Result<(), Infallible> {
         Ok(())
     }
 
-    fn start_samples(&mut self, _: TrackNum, _: Tick, _: Magnitude) -> Result<(), Infallible> {
+    fn start_samples(&mut self, _: TrackNum, _: SeriesGrid) -> Result<(), Infallible> {
         Ok(())
     }
 

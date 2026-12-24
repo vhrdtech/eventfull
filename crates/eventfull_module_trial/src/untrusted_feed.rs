@@ -352,6 +352,10 @@ impl Model {
                 }
                 0
             }
+            News::Restart(track) => {
+                assert!(self.tracks.remove(&track.get()).is_some(), "another run for a track that was held");
+                0
+            }
             News::Events(batch) => {
                 assert_events(batch);
                 let ticks = (batch.items.starts.first().copied(), batch.items.starts.last().copied());

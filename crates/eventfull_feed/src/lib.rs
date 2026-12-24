@@ -9,6 +9,7 @@
 //! - The other side is not trusted: [Receiver] checks each frame before it takes memory for it, and each block before an
 //!   item of it is given. A [Fault] ends the feed.
 
+mod answer;
 mod batch;
 mod by_time;
 mod carrier;
@@ -26,6 +27,7 @@ mod values;
 mod write;
 mod writer;
 
+pub use answer::{AnswerError, go_on};
 pub use batch::{EventBatch, EventItems, News, SampleBatch};
 pub use by_time::ByTime;
 pub use carrier::{Broken, Carrier};

@@ -43,7 +43,10 @@ pub use error::FeedErrorOwned;
 pub use frame::{BlockPart, DefinePart, End, Frame, Gap, GapCause, How, Late, Mark};
 #[cfg(feature = "std")]
 pub use frame::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, HowOwned};
-pub use limits::{DELAY_MAX, INPUT_CREDIT, Limits, OUTPUT_WINDOW, REASON_MAX, TRACKS_MAX};
+pub use limits::{
+    BLOCK_MIN, DEFINITIONS_MAX, DELAY_MAX, FRAME_MIN, INPUT_CREDIT, Limits, OUTPUT_WINDOW, REASON_MAX, TRACKS_MAX, UNFINISHED_MIN,
+    UNPACKED_MIN,
+};
 #[cfg(feature = "local")]
 pub use local::{Feed, FeedDyn};
 

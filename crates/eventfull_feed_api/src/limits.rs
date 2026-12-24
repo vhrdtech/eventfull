@@ -16,11 +16,25 @@ pub const OUTPUT_WINDOW: Bytes<u32> = Fixed::new(1 << 20);
 pub const DELAY_MAX: Millis<u32> = Fixed::new(20);
 /// The tracks of one direction, whatever [Limits::tracks] says: an attach names each, and it must fit one message.
 pub const TRACKS_MAX: usize = 4096;
+/// The definitions of one attach: a clock, a map, a type and the track itself for each track.
+///
+/// Without it many tiny ones
+/// would take far more memory than their bytes. A map that replaces one is not counted again.
+pub const DEFINITIONS_MAX: usize = 4 * TRACKS_MAX;
+/// The least that [Limits::frame] may be: smaller frames would cost more than what they carry.
+pub const FRAME_MIN: Bytes<u32> = Fixed::new(1 << 10);
+/// The least that [Limits::block] may be: a block holds the head of its chunk and one item of common size.
+pub const BLOCK_MIN: Bytes<u32> = Fixed::new(4 << 10);
+/// The least that [Limits::unfinished] may be: the smallest block that [Limits::block] can be set to.
+pub const UNFINISHED_MIN: Bytes<u32> = Fixed::new(4 << 10);
+/// The least that [Limits::unpacked] may be: a small block can hold many equal items.
+pub const UNPACKED_MIN: Bytes<u32> = Fixed::new(64 << 10);
 /// The reason a side gives when a track fails or an attach is refused, in bytes: a sentence or two.
 pub const REASON_MAX: usize = 300;
 
 /// The most one side takes, told to the other at the attach.
 ///
+/// Neither side takes an attach whose limits are below [FRAME_MIN], [BLOCK_MIN], [UNFINISHED_MIN] or [UNPACKED_MIN].
 /// The other side sends within them. The side that set them checks every frame against them before it takes memory.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
 pub struct Limits {
@@ -36,7 +50,7 @@ pub struct Limits {
     pub definition: Fixed<Byte, One, u32>,
     /// All definitions of an attach together.
     pub definitions: Fixed<Byte, One, u32>,
-    /// Tracks defined.
+    /// Tracks defined. 0 for a side that wants nothing back.
     pub tracks: Count<Item, u32>,
 }
 

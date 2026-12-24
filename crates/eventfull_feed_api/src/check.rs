@@ -10,7 +10,7 @@ use ww_tape::TrackNum;
 
 use crate::attach::{AttachOwned, AttachedOwned};
 use crate::frame::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned};
-use crate::limits::{Limits, REASON_MAX, TRACKS_MAX};
+use crate::limits::{BLOCK_MIN, FRAME_MIN, Limits, REASON_MAX, TRACKS_MAX, UNFINISHED_MIN, UNPACKED_MIN};
 
 /// What a message says that it may not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,15 @@ pub enum Bad {
         len: u64,
         /// How large it may be.
         at_most: u64,
+    },
+    /// Something is smaller than it may be.
+    TooSmall {
+        /// What.
+        part: Part,
+        /// How large.
+        len: u64,
+        /// How large it is at least.
+        at_least: u64,
     },
     /// Something that is never empty is.
     Empty(Part),
@@ -53,6 +62,10 @@ pub enum Part {
     Reason,
     /// The tracks of an attach, or of its answer.
     Tracks,
+    /// The columns of a block, unpacked.
+    Unpacked,
+    /// The blocks and definitions that have begun and are not whole yet.
+    Unfinished,
 }
 
 impl fmt::Display for Part {
@@ -65,6 +78,8 @@ impl fmt::Display for Part {
             Self::End => "end",
             Self::Reason => "reason",
             Self::Tracks => "tracks",
+            Self::Unpacked => "unpacked columns",
+            Self::Unfinished => "unfinished blocks and definitions",
         })
     }
 }
@@ -73,6 +88,7 @@ impl fmt::Display for Bad {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge { part, len, at_most } => write!(f, "{part}: {len}, at most {at_most}"),
+            Self::TooSmall { part, len, at_least } => write!(f, "{part}: {len}, at least {at_least}"),
             Self::Empty(part) => write!(f, "{part}: empty"),
             Self::Unknown(part) => write!(f, "{part}: of an unknown kind"),
             Self::PastEnd(part) => write!(f, "{part}: bytes past its length"),
@@ -83,6 +99,24 @@ impl fmt::Display for Bad {
 }
 
 impl std::error::Error for Bad {}
+
+impl Limits {
+    /// Checks that blocks and frames of a useful size fit. [Limits::tracks] may be 0.
+    pub fn check(&self) -> Result<(), Bad> {
+        let floors = [
+            (Part::Frame, self.frame, FRAME_MIN),
+            (Part::Block, self.block, BLOCK_MIN),
+            (Part::Unfinished, self.unfinished, UNFINISHED_MIN),
+            (Part::Unpacked, self.unpacked, UNPACKED_MIN),
+        ];
+        for (part, len, at_least) in floors {
+            if len < at_least {
+                return Err(Bad::TooSmall { part, len: len.get().into(), at_least: at_least.get().into() });
+            }
+        }
+        Ok(())
+    }
+}
 
 impl FrameOwned {
     /// Checks the frame by itself against the limits of the side it came to: its bytes, the length it says, the reason.
@@ -116,16 +150,18 @@ impl FrameOwned {
 }
 
 impl AttachOwned {
-    /// Checks the request by itself: the number of its tracks, and each named once.
+    /// Checks the request by itself: its limits, the number of its tracks, and each named once.
     pub fn check(&self) -> Result<(), Bad> {
+        self.limits.check()?;
         tracks(self.inputs.iter().map(|i| i.track))?;
         tracks(self.go_on.iter().map(|n| n.track))
     }
 }
 
 impl AttachedOwned {
-    /// Checks the answer by itself: the number of its tracks, and each named once.
+    /// Checks the answer by itself: its limits, the number of its tracks, and each named once.
     pub fn check(&self) -> Result<(), Bad> {
+        self.limits.check()?;
         tracks(self.go_on.iter().map(|p| p.track))
     }
 }

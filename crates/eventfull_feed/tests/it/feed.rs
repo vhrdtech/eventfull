@@ -30,6 +30,7 @@ impl Got {
     fn add(&mut self, news: News) {
         match news {
             News::Define(_) | News::Mark(_) => {}
+            News::Restart(track) => panic!("track {track:?} has one run"),
             News::Late(l) => {
                 assert!(l.items > self.late, "a late count is news only when it grew");
                 self.late = l.items;

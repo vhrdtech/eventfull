@@ -7,15 +7,15 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use eventfull_feed::{
-    Begin, Broken, Carrier, EventRef, FeedReader, FeedSample, Pump, PumpError, ReadError, Receiver, SendError, Sender, WriteItems,
+    Begin, Broken, Carrier, EventRef, FeedReader, FeedSample, Pump, PumpError, ReadError, Receiver, SendError, Sender, WriteItems, go_on,
 };
-use eventfull_feed_api::{AttachOwned, AttachedOwned, FrameOwned, Gap, HowOwned, Input, Late, Limits, Next, RunId};
-use eventfull_feed_store::{SinkError, StoreSink, StoreSource};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, FrameOwned, Gap, HowOwned, Input, Late, Limits, RunId};
+use eventfull_feed_store::{FeedEnd, SinkError, StoreSink, StoreSource};
 use eventfull_store::{Pressure, Store};
 use eventfull_time::Tick;
 use exact_units::Fixed;
 use tokio::time::{Instant, Sleep};
-use ww_tape::{DescribeOwned, Magnitude, TrackNum};
+use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
 use super::made::{Recording, begin};
 
@@ -102,13 +102,17 @@ impl WriteItems for Counting {
         self.sink.define(definition)
     }
 
+    fn begin_track(&mut self, track: TrackNum, first_item: ItemNum) -> Result<ItemNum, SinkError> {
+        self.sink.begin_track(track, first_item)
+    }
+
     fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), SinkError> {
         self.back.frames += 1;
         self.sink.push(track, item)
     }
 
-    fn start_samples(&mut self, track: TrackNum, tick: Tick, scale: Magnitude) -> Result<(), SinkError> {
-        self.sink.start_samples(track, tick, scale)
+    fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), SinkError> {
+        self.sink.start_samples(track, grid)
     }
 
     fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), SinkError> {
@@ -179,10 +183,10 @@ pub fn request(recording: &Recording, output: RunId) -> AttachOwned {
     }
 }
 
-/// Where the sender begins after `answer`.
-fn begin_at(answer: &AttachedOwned) -> Begin {
+/// Where the sender begins after `answer` to `request`.
+fn begin_at(request: &AttachOwned, answer: &AttachedOwned) -> Begin {
     Begin {
-        go_on: answer.go_on.iter().map(|p| Next { track: p.track, item: p.next_item }).collect(),
+        go_on: go_on(&request.inputs, answer).expect("an answer to its attach"),
         limits: answer.limits,
         delay_max: Duration::from_millis(DELAY_MAX_MS.into()),
     }
@@ -203,7 +207,7 @@ impl<C: Carrier> Feed<C> {
         // each copy is a run of its own
         let copy = format!("copy {}", request.output.nonce);
         let mut sender = Sender::new(StoreSource::new(Arc::clone(from), recording.tracks(), Pressure::Everything));
-        sender.begin(&begin_at(answer)).expect("the source begins");
+        sender.begin(&begin_at(&request, answer)).expect("the source begins");
         Self {
             request,
             sender,
@@ -229,7 +233,7 @@ impl<C: Carrier> Feed<C> {
 
     /// Closes that run.
     pub fn close(self) {
-        self.into.sink.close().expect("the copy closes");
+        self.into.sink.close(FeedEnd::Finished).expect("the copy closes");
     }
 
     /// Lets the carrier go on without an end.
@@ -248,7 +252,7 @@ impl<C: Carrier> Feed<C> {
     pub fn go_on(&mut self, answer: &AttachedOwned, carrier: Halting<C>) {
         *self.reader.carrier_mut() = carrier;
         (self.sent, self.received) = (false, false);
-        self.sender.begin(&begin_at(answer)).expect("the source begins again");
+        self.sender.begin(&begin_at(&self.request, answer)).expect("the source begins again");
     }
 
     /// Feeds until the feed is over, `wanted` came back, the carrier stands still or the link breaks.

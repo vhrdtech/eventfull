@@ -39,6 +39,30 @@ fn output() -> Receiver {
     r
 }
 
+/// The tracks whose run is over, said once.
+fn left(r: &mut Receiver) -> Vec<u32> {
+    let said = std::iter::from_fn(|| r.restarted());
+    said.map(|n| {
+        if let News::Restart(track) = n {
+            track.get()
+        } else {
+            panic!("{n:?}")
+        }
+    })
+    .collect()
+}
+
+#[test]
+fn a_track_that_is_attached_no_more_is_over() {
+    let mut r = receiver(Limits::DEFAULT);
+    r.begin_inputs(&inputs()[..1]);
+    assert_eq!(left(&mut r), [IQ], "the other one goes on");
+    // a track without a definition was never news
+    r.begin_inputs(&inputs());
+    r.begin_inputs(&inputs()[..1]);
+    assert_eq!(left(&mut r), [0_u32; 0], "nobody heard of it");
+}
+
 #[test]
 fn nothing_is_taken_before_a_feed_begins() {
     let clock = define(record(&made().definitions[CLOCK_DEF]));
@@ -191,6 +215,7 @@ fn another_run_of_an_input_starts_from_its_beginning() {
     r.take(FrameOwned::Late(late(3))).expect("a count");
     let other = inputs().map(|i| Input { run: RunId { nonce: 2, ..RUN }, ..i });
     assert!(r.begin_inputs(&other).is_empty(), "nothing is held of it");
+    assert_eq!(left(&mut r), [EVENTS, IQ], "the runs of before are over");
     define_all(&mut r);
     assert!(r.take(FrameOwned::Block(events(0, 40))).expect("its first items").is_some(), "the items");
     assert_eq!(r.take(FrameOwned::Late(late(1))).expect("its count"), Some(News::Late(late(1))), "counted anew");
@@ -201,7 +226,9 @@ fn an_output_goes_on_in_the_same_run_only() {
     let mut r = output();
     let at = |n, item| Next { track: track(n), item: ItemNum::new(item) };
     assert_eq!(r.begin_output(RUN), [at(EVENTS, 40), at(IQ, 0)], "the same run goes on");
+    assert_eq!(left(&mut r), [0_u32; 0], "no run is over");
     assert!(r.begin_output(RunId { nonce: 2, ..RUN }).is_empty(), "another run has no position");
+    assert_eq!(left(&mut r), [EVENTS, IQ], "the run of before is over");
     define_all(&mut r);
     assert!(r.take(FrameOwned::Block(events(0, 40))).expect("its first items").is_some(), "the items");
 }

@@ -1,6 +1,6 @@
 //! The sending end.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use eventfull_feed_api::{Bad, BlockPartOwned, DefinePartOwned, FrameOwned, Limits, Part};
 use exact_units::Fixed;
-use ww_tape::{ItemNum, TrackNum};
+use shrink_wrap::prelude::*;
+use ww_tape::{ClockNum, Describe, ItemNum, TrackNum};
 
 use crate::carrier::{Broken, Carrier};
 use crate::source::{Begin, Source, Supply, SupplyBlock};
@@ -29,8 +30,10 @@ pub struct Sender<S> {
     /// What the other side has once it took a frame, by the number of frames up to it
     on_the_way: VecDeque<Reached>,
     room: Room,
-    /// The bytes of the definitions since [Self::begin]
+    /// The bytes of the definitions since [Self::begin], of a map that was sent again only the last
     defined: usize,
+    /// The bytes of the last map between each two clocks
+    maps: BTreeMap<(ClockNum, ClockNum), usize>,
 }
 
 /// Whether the carrier took a frame when asked last.
@@ -124,6 +127,7 @@ impl<S: Source> Sender<S> {
             on_the_way: VecDeque::new(),
             room: Room::Free,
             defined: 0,
+            maps: BTreeMap::new(),
         }
     }
 
@@ -147,6 +151,7 @@ impl<S: Source> Sender<S> {
         self.on_the_way.clear();
         self.room = Room::Free;
         self.defined = 0;
+        self.maps.clear();
         self.source.begin(begin).map_err(SendError::Source)?;
         self.stage = Stage::Sending;
         Ok(())
@@ -286,7 +291,12 @@ impl<S: Source> Sender<S> {
 
     /// Counts the definition `record` against the most of all definitions.
     fn defines(&mut self, record: &[u8]) -> Result<(), Bad> {
-        self.defined = self.defined.saturating_add(record.len());
+        let map = match Describe::from_ww_bytes(record) {
+            Ok(Describe::Map(map)) => self.maps.insert((map.from, map.to), record.len()),
+            // the other side says what is wrong with one that does not read
+            _ => None,
+        };
+        self.defined = self.defined.saturating_sub(map.unwrap_or(0)).saturating_add(record.len());
         within(Part::Definition, self.defined, self.limits.definitions.get())
     }
 

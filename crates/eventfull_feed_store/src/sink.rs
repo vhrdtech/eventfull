@@ -144,6 +144,18 @@ fn state_origin(writer: &StoreWriter, track: TrackId, origin: &[(String, String)
     writer.origin(track, origin)
 }
 
+/// How the feed into a [StoreSink] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FeedEnd<'a> {
+    /// The other side said that nothing follows.
+    Finished,
+    /// It stopped before that.
+    Stopped {
+        /// Why, for the record of the run.
+        why: &'a str,
+    },
+}
+
 /// Why a store cannot take what a feed brings.
 #[derive(Debug)]
 pub enum SinkError {
@@ -282,8 +294,8 @@ impl StoreSink {
         self.tracks.get(&track).map(|t| t.numbers.find(item))
     }
 
-    /// Closes the run: as whole when every track finished, else as aborted, and why.
-    pub fn close(mut self) -> Result<RunClosed, SinkError> {
+    /// Closes the run: as whole when the feed and every track of it finished, else as aborted, and why.
+    pub fn close(mut self, end: FeedEnd<'_>) -> Result<RunClosed, SinkError> {
         let mut halfway = None;
         let mut settled = Ok(());
         for t in self.tracks.values_mut().filter(|t| t.items.is_some()) {
@@ -292,7 +304,12 @@ impl StoreSink {
             settled = settled.and(t.settle(&mut self.writer, &self.origin));
         }
         self.tracks.clear();
-        let how = match self.failed.as_ref().or(halfway.as_ref()) {
+        let stopped = match end {
+            FeedEnd::Finished => None,
+            FeedEnd::Stopped { why } => Some(why),
+        };
+        // what ended first is why the rest did
+        let how = match self.failed.as_deref().or(stopped).or(halfway.as_deref()) {
             Some(why) => CloseAs::Aborted { why },
             None => CloseAs::Closed,
         };
@@ -391,6 +408,10 @@ impl WriteItems for StoreSink {
         if self.defined.contains(definition) {
             return Ok(());
         }
+        if let DescribeOwned::Map(map) = definition {
+            let same = |d: &DescribeOwned| matches!(d, DescribeOwned::Map(m) if (m.from, m.to) == (map.from, map.to));
+            self.defined.retain(|d| !same(d));
+        }
         match definition {
             DescribeOwned::Clock(def) => {
                 let clock = clock_from_tape(def)?;
@@ -409,6 +430,17 @@ impl WriteItems for StoreSink {
         }
         self.defined.push(definition.clone());
         Ok(())
+    }
+
+    /// The numbers of the feed go on: [stored_item](StoreSink::stored_item) says which items of the run they are.
+    fn begin_track(&mut self, track: TrackNum, first_item: ItemNum) -> Result<ItemNum, SinkError> {
+        let t = going(&mut self.tracks, track)?;
+        let begun = t.numbers.stored() > ItemNum::ZERO || t.list.is_some() || !t.left_out.is_empty();
+        if !begun && first_item != t.numbers.feed() {
+            t.numbers = Stretches::starting(first_item);
+            t.shifted = first_item != ItemNum::ZERO;
+        }
+        Ok(t.numbers.feed())
     }
 
     fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), SinkError> {
@@ -437,11 +469,14 @@ impl WriteItems for StoreSink {
         Ok(())
     }
 
-    fn start_samples(&mut self, track: TrackNum, tick: Tick, scale: Magnitude) -> Result<(), SinkError> {
+    fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), SinkError> {
         let t = going(&mut self.tracks, track)?;
         let Some(Items::Series(series)) = &mut t.items else {
             return Err(SinkError::NoTrack(track));
         };
+        let scale = grid.scale;
+        let tick = grid.tick(series.period, t.numbers.feed()).map(Tick);
+        let tick = tick.ok_or(SinkError::Numbers { track, item: t.numbers.feed() })?;
         let next = t.numbers.stored();
         if next > ItemNum::ZERO && !t.shifted && series.tick(Some(next)) == Some(tick) {
             // no break in time, which a restart needs: the scale alone is another

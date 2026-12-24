@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use eventfull_feed_api::{EndOwned, Gap, HowOwned, Late, Mark};
 use eventfull_time::Tick;
-use ww_tape::{ItemNum, Magnitude, SeriesGrid, TrackNum};
+use ww_tape::{ItemNum, SeriesGrid, TrackNum};
 
 use super::error::{Misuse, WriteError};
 use crate::batch::{EVENT_COLUMNS, EventItems};
@@ -31,6 +31,7 @@ pub(super) struct Lane {
     /// Items not cut into blocks yet, the last ones written
     open: Open,
     open_from: ItemNum,
+    first_item: ItemNum,
     next_item: ItemNum,
     /// Items before it are not kept
     kept_from: ItemNum,
@@ -138,6 +139,7 @@ impl Lane {
             supplied: 0,
             open,
             open_from: ItemNum::ZERO,
+            first_item: ItemNum::ZERO,
             next_item: ItemNum::ZERO,
             kept_from: ItemNum::ZERO,
             sent: ItemNum::ZERO,
@@ -163,6 +165,33 @@ impl Lane {
 
     pub fn has_ended(&self) -> bool {
         self.end.now.is_some()
+    }
+
+    /// The number of its first item.
+    pub fn first_item(&self) -> ItemNum {
+        self.first_item
+    }
+
+    /// The first item gets number `first_item`, unless one was written: then `first_item` has to be the next.
+    pub fn begin(&mut self, first_item: ItemNum) -> Result<ItemNum, WriteError> {
+        if self.next_item == first_item {
+            return Ok(first_item);
+        }
+        if self.next_item != self.first_item {
+            return Err(self.misuse(Misuse::Begun));
+        }
+        self.first_item = first_item;
+        self.next_item = first_item;
+        self.open_from = first_item;
+        self.kept_from = first_item;
+        self.sent = first_item;
+        self.grid = None;
+        Ok(first_item)
+    }
+
+    /// The number of the next item.
+    pub fn next_item(&self) -> ItemNum {
+        self.next_item
     }
 
     /// Takes `item`, unless a block within `limits` cannot hold it.
@@ -202,13 +231,13 @@ impl Lane {
         Ok(())
     }
 
-    /// The next sample is at `tick`. Its place in time is checked with its values.
-    pub fn start_samples(&mut self, tick: Tick, scale: Magnitude, cutter: &mut Cutter) -> Result<(), WriteError> {
+    /// The next samples are on `grid`. Their place in time is checked with their values.
+    pub fn start_samples(&mut self, grid: SeriesGrid, cutter: &mut Cutter) -> Result<(), WriteError> {
         if matches!(self.open, Open::Events(_)) {
             return Err(self.misuse(Misuse::Kind));
         }
         self.cut(cutter)?;
-        self.grid = Some(SeriesGrid::start(self.next_item.get(), tick.0, scale));
+        self.grid = Some(grid);
         Ok(())
     }
 

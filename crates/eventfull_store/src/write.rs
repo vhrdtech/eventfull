@@ -880,7 +880,11 @@ impl Shared {
             let mut core = self.core();
             let held = core.describe.add_map(map)?;
             core.project.add_map(&held)?;
-            core.maps.push(map.clone());
+            // another map between two clocks replaces the one before
+            match core.maps.iter_mut().find(|m| (m.from(), m.to()) == (map.from(), map.to())) {
+                Some(held) => *held = map.clone(),
+                None => core.maps.push(map.clone()),
+            }
             self.describe_len.store(core.describe.len(), Ordering::Release);
         }
         if let Some(b) = slot.as_ref() {

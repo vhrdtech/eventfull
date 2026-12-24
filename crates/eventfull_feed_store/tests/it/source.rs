@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use eventfull_feed::{Begin, News, Receiver, Sender, Source as _};
-use eventfull_feed_api::{GapCause, HowOwned, Input, Limits, Next};
+use eventfull_feed_api::{GapCause, HowOwned, Input, Limits};
 use eventfull_feed_store::{SourceError, StoreSource, StoreTrack};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
@@ -23,7 +23,7 @@ use ww_tape::{
 };
 use ww_version::{FullVersionOwned, VersionOwned};
 
-use crate::feed::{DELAY_MAX, inputs, tracks};
+use crate::feed::{DELAY_MAX, inputs, next_of, tracks};
 use crate::made::{Writing, begin, held, memory};
 
 /// What a receiver that checks everything takes from a store's source, without a link between.
@@ -71,7 +71,7 @@ impl Reads {
     /// Begins again where the receiver is, as after a broken link.
     fn resume(&mut self) {
         let positions = self.receiver.begin_inputs(&self.inputs);
-        self.begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect();
+        self.begin.go_on = next_of(&self.inputs, positions);
         self.sender.begin(&self.begin).expect("the source begins again");
     }
 }
