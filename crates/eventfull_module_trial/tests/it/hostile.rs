@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use eventfull_module::write_shape_file;
 use eventfull_module_host::{
-    AllowList, AllowedModule, EndReason, Ended, ModuleFolder, OpenPart, Place, Relay, SAID_MAX, Standing, StartError, Started, Starter,
-    find, start,
+    AllowList, AllowedModule, Confinement, EndReason, Ended, ModuleFolder, OpenPart, Place, Relay, SAID_MAX, Standing, StartError, Started,
+    Starter, find, start, stays_open,
 };
 pub use eventfull_module_trial::Mode;
 use eventfull_module_trial::{Answers, Settings, TrialClient, answers, connect, settings, shape};
@@ -22,8 +22,6 @@ use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, connected, install};
 const MEMORY_MAX: Bytes<u64> = Bytes::new(512 << 20);
 /// An order for more memory than that, in MiB.
 const ALLOCATE: &str = "allocate 1024";
-/// Whether the host lets a module start no other program here.
-const CHILD_REFUSED: bool = cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")));
 /// The limit of a call that never ends.
 const CALL_LIMIT: Duration = Duration::from_millis(300);
 /// The limit of a start that never ends: long enough for the program to write its process id on a busy PC.
@@ -93,6 +91,19 @@ fn allowed(folder: &Path) -> AllowedModule {
     }
 }
 
+/// Whether a module can start no other program here. Linux closes [OpenPart::Detached] by refusing every new process, Windows
+/// by ending them with the module.
+fn child_refused() -> bool {
+    let confinement = Confinement {
+        memory: Some(MEMORY_MAX),
+        read: vec![],
+        write: vec![],
+        network: false,
+        devices: false,
+    };
+    cfg!(target_os = "linux") && !stays_open(&confinement).contains(&OpenPart::Detached)
+}
+
 /// What a module does wrong.
 #[derive(Debug, Clone, Copy)]
 enum Does {
@@ -132,7 +143,7 @@ fn table() -> Vec<(Does, Stage, Option<EndReason>)> {
         (Does::Order("panic"), Stage::Call, Some(EndReason::ByItself)),
         (Does::Order("exit"), Stage::Call, Some(EndReason::ByItself)),
         // it ends only once it has a child
-        if CHILD_REFUSED {
+        if child_refused() {
             (Does::Order("exit-with-child"), Stage::End, Some(EndReason::Asked))
         } else {
             (Does::Order("exit-with-child"), Stage::Call, Some(EndReason::ByItself))
@@ -172,7 +183,7 @@ async fn use_it(mut started: Started<TrialClient>, order: Option<&str>) -> (Stag
         let act = Trialled::act(&started.client, &cx, order.to_owned());
         match started.running.call("act", limit, act).await {
             Ok(answer) => {
-                let refused = CHILD_REFUSED && matches!(order, "child" | "exit-with-child");
+                let refused = child_refused() && matches!(order, "child" | "exit-with-child");
                 assert_eq!(answer.expect("an answer"), !refused, "whether {order} worked");
             }
             Err(ended) => return (Stage::Call, *ended),
@@ -253,7 +264,7 @@ async fn every_misbehaviour_ends_with_its_reason_and_leaves_nothing() {
         assert!(ended.said.len() <= SAID_MAX, "{what}: {} bytes kept", ended.said.len());
         let id = process_id(&ended.said, "module").unwrap_or_else(|| panic!("{what}: no process id in {:?}", ended.said));
         assert_gone(id, &what).await;
-        if !CHILD_REFUSED && matches!(does, Does::Order("child" | "exit-with-child")) {
+        if !child_refused() && matches!(does, Does::Order("child" | "exit-with-child")) {
             let id = process_id(&ended.said, "child").unwrap_or_else(|| panic!("{what}: no child in {:?}", ended.said));
             assert_gone(id, "the child of a module").await;
         }
@@ -347,6 +358,12 @@ async fn a_module_gets_a_folder_of_its_own_and_no_environment() {
     assert!(variables.is_empty(), "{variables:?}");
 }
 
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn linux_lets_a_module_start_no_program() {
+    assert!(child_refused());
+}
+
 /// A session of its own takes a child out of the module's process group. Where the system can't refuse that,
 /// [Started::open] says that a child may live on.
 #[cfg(unix)]
@@ -364,7 +381,7 @@ async fn a_child_in_a_session_of_its_own_is_gone_or_named_as_open() {
     let ended = end(started).await;
     assert_eq!(ended.reason, EndReason::Asked);
     host.assert_empty("a module with a child of its own");
-    assert_eq!(alone, !CHILD_REFUSED, "whether a child was started");
+    assert_eq!(alone, !child_refused(), "whether a child was started");
     if !alone {
         return;
     }
