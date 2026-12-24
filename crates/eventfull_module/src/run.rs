@@ -26,6 +26,7 @@ use wire_weaver_server::byte_stream::{PreambleFraming, handed_in, listen};
 use wire_weaver_server::{Connection, MakeBackend, Server};
 use ww_device::LinkConfig;
 
+use crate::long::until_a_panic;
 use crate::{Command, check_shape_file, write_shape_file};
 
 /// How long the server has to end its calls after the input closed. A module ends within 300 ms of that, so this leaves
@@ -41,7 +42,7 @@ const WAITING_MAX: usize = 8 << 20;
 /// for as long as the call took, though the app is there. Only the closed input ends a module. Not [Duration::MAX],
 /// whose microseconds don't fit the 64 bits of the link's clock.
 const SILENCE_MAX: Duration = Duration::from_hours(100 * 365 * 24);
-/// The stack of the server's thread, as large as a main thread has on Linux: a module's calls run there.
+/// The stack of the server's thread and of long work, as large as a main thread has on Linux: a module's code runs there.
 const STACK_BYTES: usize = 8 << 20;
 
 /// Runs a module: does what the program's arguments ask ([Command]), and gives the program's exit code. `contract`,
@@ -57,8 +58,9 @@ const STACK_BYTES: usize = 8 << 20;
 ///   its way may be cut, and a host takes a message only whole. Standard error has the panic's text, the exit code is 1,
 ///   and the host tells the person that the module ended by itself.
 /// - **Long work.** All calls of the module and its link share one thread, so a call that computes only holds up the
-///   module's other calls. The link stays, however long the call takes. To let the others go on, hand the work to
-///   `tokio::task::spawn_blocking` and await it.
+///   module's other calls and its own cancel. The link stays, however long the call takes. To let the others go on, give
+///   the work to [Described::long](crate::Described::long): it has a thread of its own, says how far it is and hears of a
+///   cancel. A panic there ends the module too.
 /// - **The runtime** is tokio's, with its timers and its input and output on. A module that opens sockets turns on the
 ///   `net` feature of tokio in its own crate, and asks for the network in its shape: without that the host refuses them.
 pub fn run(shape: &ShapeOwned, contract: &Contract, link: LinkConfig<'static>, make: impl MakeBackend + Send + 'static) -> ExitCode {
@@ -184,9 +186,9 @@ fn read_all(mut from: impl Read, waiting: &mut DuplexStream, waiter: &Runtime) {
     }
 }
 
-/// The runtime a module's calls run on.
+/// The runtime a module's calls run on, whose blocking threads do the long work.
 fn runtime() -> io::Result<Runtime> {
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()
+    tokio::runtime::Builder::new_multi_thread().thread_stack_size(STACK_BYTES).enable_all().build()
 }
 
 /// The contract's server, which also notes that a link came up.
@@ -223,7 +225,7 @@ fn serve_input(
     let _shut_down = InBackground(Some(runtime));
     let linked = Cell::new(false);
     let make = Noted { make, linked: &linked };
-    let served: Result<(), Infallible> = handle.block_on(async {
+    let serving = async {
         let clock = TokioClock::new();
         let (mut streams, source) = handed_in(1);
         let stream = tokio::io::join(input, tokio::io::stdout()).compat();
@@ -234,13 +236,15 @@ fn serve_input(
         // no second client comes: the server ends with the first
         drop(streams);
         let listener = listen(source, PreambleFraming::new(name, message_max), clock);
-        Server::new(clock).serve(link, listener, make, pending::<()>()).await
-    });
-    match served {
-        Ok(()) if linked.get() => Ok(()),
-        Ok(()) => Err(RunError::NoLink),
-        Err(never) => match never {},
-    }
+        let served: Result<(), Infallible> = Server::new(clock).serve(link, listener, make, pending::<()>()).await;
+        match served {
+            Ok(()) if linked.get() => Ok(()),
+            Ok(()) => Err(RunError::NoLink),
+            Err(never) => match never {},
+        }
+    };
+    // the panic hook wrote its text to standard error
+    handle.block_on(until_a_panic(serving, Err(RunError::Panicked)))
 }
 
 /// A runtime that is dropped without a wait for its blocking work, also when a panic drops it.
