@@ -12,12 +12,13 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use eventfull_core::{ProjectState, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{ChainRef, ProjectState, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{At, ClockKey, ClockMap, Ratio64, Rounding, Tick};
 use ww_tape::{ItemNum, TrackKindOwned, TrackRepeat};
 
 use crate::clock_graph::{ClockGraph, described_estimates};
-use crate::error::{Refused, StoreError};
+use crate::error::{Refused, RunRefused, StoreError};
+use crate::layout::{files_dir, stream_file};
 use crate::live::{Dropped, LiveRun, LiveTrack, OpenChunk, TrackSnapshot};
 use crate::open_series::OpenSeries;
 use crate::read::{ChunkRef, ParsedChunk, RunReader};
@@ -242,12 +243,16 @@ pub enum RunEnd {
 impl RunCursor {
     /// A cursor over `tracks` of run `run`, each from the item given, that goes on under `pressure` when it is read slowly.
     ///
-    /// Refused for a track the run does not have ([Refused::UnknownTrackId]), for a state track ([Refused::WrongKind])
+    /// Refused for a track whose stream file is gone ([RunRefused::NotWhole] names the file) or does not read, for a
+    /// track the run does not have ([Refused::UnknownTrackId]), for a state track ([Refused::WrongKind])
     /// and for a track named twice ([Refused::TrackHeld]). The last two name the track by its number in the files, as
     /// [Store::read_run] reads it: not the one its producer gave it, which a closed run no longer has.
     pub fn new(store: Arc<Store>, run: RunId, tracks: &[(TrackId, u64)], pressure: Pressure) -> Result<Self, StoreError> {
         let changes = store.subscribe();
-        let held = store.read_run(run)?;
+        let mut held = store.read_run(run)?;
+        for (track, _) in tracks {
+            has_file(&mut held, run, *track)?;
+        }
         let mut places = BTreeMap::new();
         for (at, (track, _)) in tracks.iter().enumerate() {
             let Some(def) = held.chain_of(*track).described().track_by_id(*track) else {
@@ -905,6 +910,20 @@ impl RunCursor {
     fn sealed_items(&self, track: TrackId) -> Result<u64, StoreError> {
         sealed_items(&self.held, track)
     }
+}
+
+/// Refused when `track` of `held`, run `run`, has a stream file of its own that is gone or does not read.
+fn has_file(held: &mut RunReader, run: RunId, track: TrackId) -> Result<(), StoreError> {
+    let chain = ChainRef::Stream(track);
+    if let Some(at) = held.failed.iter().position(|(c, _)| *c == chain) {
+        return Err(held.failed.swap_remove(at).1);
+    }
+    if !held.missing.contains(&chain) {
+        return Ok(());
+    }
+    let project = held.events.sources().paths().first().cloned().unwrap_or_default();
+    let path = stream_file(&files_dir(&project), run, track);
+    Err(StoreError::Runs(RunRefused::NotWhole { run, path }))
 }
 
 /// The items of `track` that `run` holds in chunks, those a memory limit dropped included.

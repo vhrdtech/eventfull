@@ -10,8 +10,8 @@ use std::time::Instant;
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::{
     Behind, Change, CloseAs, CursorHeld, CursorItems, EventsChain, EventsOptions, EventsWriter, Follow, MEMORY_BYTES_MIN, MemoryBound,
-    OpenItems, Pressure, Refused, RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions,
-    StoreWriter, TrackLag, default_codec,
+    OpenItems, Pressure, Refused, RunClosed, RunCursor, RunEnd, RunOptions, RunRefused, SeriesChain, SeriesWriter, Store, StoreError,
+    StoreOptions, StoreWriter, TrackLag, default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
 use exact_units::Ratio64;
@@ -993,17 +993,42 @@ fn a_push_after_the_writer_was_dropped_is_refused() {
 }
 
 #[test]
-fn items_whose_file_is_gone_are_named_as_missing_once_the_writer_went() {
+fn a_track_whose_file_is_gone_is_refused_by_its_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
+    let mut run = Run::begin(Arc::new(store), &[HOST], 0);
+    let def = common::track(9, 1, "own", "a", EventsDef::INSTANTS);
+    let options = EventsOptions { window: Some(0), chain: EventsChain::Own };
+    let writer = run.writer.add_events_track_with(&def, options).expect("a track");
+    let file = common::stream_path(root.path(), run.writer.id(), id(&def));
+    std::fs::remove_file(&file).expect("lose the stream file");
+    let cursor = |track| RunCursor::new(Arc::clone(&run.store), run.writer.id(), &[(track, 0)], Pressure::Everything);
+    let refused = cursor(id(&def));
+    assert!(
+        matches!(&refused, Err(StoreError::Runs(RunRefused::NotWhole { path, .. })) if *path == file),
+        "{refused:?}"
+    );
+    assert!(cursor(run.tracks[0].id).is_ok(), "the other track is in the project file");
+    drop(writer);
+}
+
+/// The stream file is put back as it was before the chunk, as after a loss of power.
+#[test]
+fn items_whose_chunk_is_lost_are_named_as_missing_once_the_writer_went() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
     let mut run = Run::begin(Arc::new(store), &[], 0);
     let def = common::track(1, 1, "own", "a", EventsDef::INSTANTS);
     let options = EventsOptions { window: Some(0), chain: EventsChain::Own };
     let writer = run.writer.add_events_track_with(&def, options).expect("a track");
+    let file = common::stream_path(root.path(), run.writer.id(), id(&def));
+    let before = root.path().join("before.wwt");
+    std::fs::copy(&file, &before).expect("the file with its definitions alone");
     run.tracks.push(Track { id: id(&def), writer: Some(writer), next: 0 });
     run.tracks[0].step_chunk();
     run.tracks[0].step(3);
-    std::fs::remove_file(common::stream_path(root.path(), run.writer.id(), id(&def))).expect("lose the stream file");
+    // the writer goes on in the file it holds, which has no name now
+    std::fs::rename(&before, &file).expect("lose the chunk");
     let mut cursor = run.cursor(Pressure::Everything);
     assert_eq!(run.drain(&mut cursor, OpenItems::Leave), NOTHING, "the writer may still say more");
     let (tracks, store, writer) = (std::mem::take(&mut run.tracks), run.store, run.writer);
