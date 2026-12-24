@@ -1,23 +1,24 @@
 //! The sending end.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
-use std::ops::Range;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use eventfull_feed_api::{Bad, BlockPartOwned, DefinePartOwned, FrameOwned, Limits, Part};
 use exact_units::Fixed;
-use ww_tape::{ItemNum, TrackNum};
+use shrink_wrap::prelude::*;
+use ww_tape::{Describe, ItemNum, TrackNum};
 
 use crate::carrier::{Broken, Carrier};
 use crate::source::{Begin, Source, Supply, SupplyBlock};
 
 /// Cuts what a [Source] supplies into frames within the limits of the other side.
 ///
-/// It takes the next thing from the source once the one before is in frames, so it holds at most one block.
+/// It takes the next thing from the source once the one before is in frames, so it holds at most one block. After an
+/// error it stands still until [begin](Self::begin): nothing goes out after something that was left out.
 #[derive(Debug)]
 pub struct Sender<S> {
     source: S,
@@ -25,25 +26,34 @@ pub struct Sender<S> {
     cutting: Option<Cutting>,
     /// Frames given since [Self::begin]
     sent: u64,
-    finish: Finish,
+    stage: Stage,
     /// What the other side has once it took a frame, by the number of frames up to it
     on_the_way: VecDeque<Reached>,
     room: Room,
+    /// The bytes of the definitions since [Self::begin]
+    defined: usize,
+    /// The tracks defined since [Self::begin]
+    tracks: BTreeSet<TrackNum>,
 }
 
 /// Whether the carrier took a frame when asked last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Room {
     Free,
-    /// The carrier wakes the task, and no time does
-    Full,
+    /// It is full and wakes the task, or it broke: no time helps
+    Closed,
 }
 
-/// Whether [FrameOwned::Finish] was sent.
+/// How far a feed is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Finish {
-    Ahead,
-    Sent,
+enum Stage {
+    /// Not begun, or it failed
+    Stopped,
+    Sending,
+    /// [FrameOwned::Finish] was given
+    Finished,
+    /// The other side took it: no break matters any more
+    Done,
 }
 
 /// A definition or a block, in part sent.
@@ -53,6 +63,14 @@ struct Cutting {
     at: usize,
     /// None for a definition
     block: Option<SupplyBlock>,
+}
+
+/// What a [Supply] is on its way out.
+enum Step {
+    /// One frame
+    Whole(FrameOwned),
+    /// As many as it takes
+    Cut(Cutting),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,6 +89,8 @@ pub enum SendError<E> {
     Supply(Bad),
     /// The link broke. The feed goes on over a new one.
     Broken(Broken),
+    /// It was not begun, or failed before. [Sender::begin] starts it.
+    Stopped,
 }
 
 impl<E> fmt::Display for SendError<E> {
@@ -79,6 +99,7 @@ impl<E> fmt::Display for SendError<E> {
             Self::Source(_) => "the source of the feed failed",
             Self::Supply(_) => "the source supplied what the other side does not take",
             Self::Broken(_) => "the feed cannot send",
+            Self::Stopped => "the sender was not begun, or failed before",
         })
     }
 }
@@ -89,6 +110,7 @@ impl<E: Error + 'static> Error for SendError<E> {
             Self::Source(e) => Some(e),
             Self::Supply(e) => Some(e),
             Self::Broken(e) => Some(e),
+            Self::Stopped => None,
         }
     }
 }
@@ -101,9 +123,11 @@ impl<S: Source> Sender<S> {
             limits: Limits::DEFAULT,
             cutting: None,
             sent: 0,
-            finish: Finish::Ahead,
+            stage: Stage::Stopped,
             on_the_way: VecDeque::new(),
             room: Room::Free,
+            defined: 0,
+            tracks: BTreeSet::new(),
         }
     }
 
@@ -112,101 +136,181 @@ impl<S: Source> Sender<S> {
         &self.source
     }
 
+    /// The source, to give it more. What it gets after it ended its feed is not sent before the next
+    /// [begin](Self::begin).
+    pub(crate) fn source_mut(&mut self) -> &mut S {
+        &mut self.source
+    }
+
     /// Starts over a new carrier, or goes on over it from the positions of the other side. A block sent in part is void.
     pub fn begin(&mut self, begin: &Begin) -> Result<(), SendError<S::Error>> {
         self.limits = begin.limits;
         self.cutting = None;
         self.sent = 0;
-        self.finish = Finish::Ahead;
+        self.stage = Stage::Stopped;
         self.on_the_way.clear();
         self.room = Room::Free;
-        self.source.begin(begin).map_err(SendError::Source)
+        self.defined = 0;
+        self.tracks.clear();
+        self.source.begin(begin).map_err(SendError::Source)?;
+        self.stage = Stage::Sending;
+        Ok(())
     }
 
-    /// When to poll again though no task is woken. None while the carrier is full, which wakes the task itself.
+    /// When to poll again though no task is woken. None while nothing can be sent then: the carrier is full and wakes the
+    /// task itself, the link is broken, or the last frame is given.
     pub fn wake_at(&self) -> Option<Duration> {
-        (self.room == Room::Free).then(|| self.source.wake_at()).flatten()
+        let can_send = self.stage == Stage::Sending && self.room == Room::Free;
+        can_send.then(|| self.source.wake_at()).flatten()
     }
 
-    /// Sends into `carrier` until it takes no more or there is no more to send. Ready once every track has ended and is
-    /// on its way.
+    /// Sends into `carrier` until it takes no more or there is no more to send. Ready once every track has ended and the
+    /// other side took all of it, the last frame included: only then may the carrier go. A link that breaks before that is
+    /// [SendError::Broken], and the next [begin](Self::begin) sends the end again.
     pub fn poll_send(&mut self, cx: &mut Context<'_>, now: Duration, carrier: &mut impl Carrier) -> Poll<Result<(), SendError<S::Error>>> {
         loop {
-            self.taken(carrier.taken());
             let room = carrier.poll_ready(cx);
-            self.room = if room.is_pending() { Room::Full } else { Room::Free };
-            ready!(room).map_err(SendError::Broken)?;
-            let Some(frame) = ready!(self.poll_frame(cx, now))? else {
-                return Poll::Ready(Ok(()));
+            self.room = if matches!(room, Poll::Ready(Ok(()))) {
+                Room::Free
+            } else {
+                Room::Closed
             };
-            carrier.send(frame).map_err(SendError::Broken)?;
+            // once the carrier knows the task: what is taken from here on wakes it
+            self.taken(carrier.taken());
+            if self.stage == Stage::Done {
+                return Poll::Ready(Ok(()));
+            }
+            match room {
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(self.broke(e))),
+                _ if self.stage == Stage::Stopped => return Poll::Ready(Err(SendError::Stopped)),
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Ok(())) => {}
+            }
+            let Some(frame) = ready!(self.poll_frame(cx, now))? else {
+                // the carrier wakes the task when the last frame is taken
+                return Poll::Pending;
+            };
+            if let Err(e) = carrier.send(frame) {
+                return Poll::Ready(Err(self.broke(e)));
+            }
         }
     }
 
     /// The next frame; None after the last, which is [FrameOwned::Finish].
     pub fn poll_frame(&mut self, cx: &mut Context<'_>, now: Duration) -> Poll<Result<Option<FrameOwned>, SendError<S::Error>>> {
-        if self.finish == Finish::Sent {
-            return Poll::Ready(Ok(None));
+        match self.stage {
+            Stage::Stopped => return Poll::Ready(Err(SendError::Stopped)),
+            Stage::Finished | Stage::Done => return Poll::Ready(Ok(None)),
+            Stage::Sending => {}
         }
-        if self.cutting.is_none() {
-            let Some(supply) = ready!(self.source.poll_next(cx, now)).map_err(SendError::Source)? else {
-                self.finish = Finish::Sent;
+        if let Some(cutting) = self.cutting.take() {
+            return Poll::Ready(Ok(Some(self.part(cutting))));
+        }
+        let supply = match ready!(self.source.poll_next(cx, now)) {
+            Ok(Some(supply)) => supply,
+            Ok(None) => {
+                self.stage = Stage::Finished;
                 self.sent += 1;
                 return Poll::Ready(Ok(Some(FrameOwned::Finish)));
-            };
-            if let Some(frame) = self.supplied(supply).map_err(SendError::Supply)? {
-                return Poll::Ready(Ok(Some(frame)));
+            }
+            Err(e) => {
+                self.stage = Stage::Stopped;
+                return Poll::Ready(Err(SendError::Source(e)));
+            }
+        };
+        match self.supplied(supply) {
+            Ok(Step::Whole(frame)) => Poll::Ready(Ok(Some(frame))),
+            Ok(Step::Cut(cutting)) => Poll::Ready(Ok(Some(self.part(cutting)))),
+            Err(bad) => {
+                self.stage = Stage::Stopped;
+                Poll::Ready(Err(SendError::Supply(bad)))
             }
         }
-        Poll::Ready(Ok(self.part()))
     }
 
-    /// The other side took `frames` frames out of the carrier since [begin](Self::begin).
+    /// The other side took `frames` frames out of the carrier since [begin](Self::begin). A number lower than one
+    /// before says nothing, and one higher than was sent stands for all that was sent.
     pub fn taken(&mut self, frames: u64) {
         while let Some(reached) = self.on_the_way.pop_front_if(|r| r.frames <= frames) {
             self.source.taken(reached.track, reached.next_item);
         }
+        if self.stage == Stage::Finished && frames >= self.sent {
+            self.stage = Stage::Done;
+        }
     }
 
-    /// What `supply` is as a frame; None for what is cut into parts.
-    fn supplied(&mut self, supply: Supply) -> Result<Option<FrameOwned>, Bad> {
+    /// The link broke: what was sent in part cannot go on.
+    fn broke(&mut self, e: Broken) -> SendError<S::Error> {
+        self.stage = Stage::Stopped;
+        self.room = Room::Closed;
+        SendError::Broken(e)
+    }
+
+    /// What `supply` is as frames, all of it within what the other side takes.
+    fn supplied(&mut self, supply: Supply) -> Result<Step, Bad> {
         let frame = match supply {
             Supply::Define(bytes) => {
-                within(Part::Definition, bytes.len(), self.limits.definition.get())?;
-                self.cutting = Some(Cutting { bytes, at: 0, block: None });
-                return Ok(None);
+                self.cuts(Part::Definition, bytes.len(), self.limits.definition.get())?;
+                self.defines(&bytes)?;
+                return Ok(Step::Cut(Cutting { bytes, at: 0, block: None }));
             }
             Supply::Block(block) => {
-                within(Part::Block, block.bytes.len(), self.limits.block.get())?;
-                self.cutting = Some(Cutting { bytes: Arc::clone(&block.bytes), at: 0, block: Some(block) });
-                return Ok(None);
+                self.cuts(Part::Block, block.bytes.len(), self.limits.block.get())?;
+                return Ok(Step::Cut(Cutting { bytes: Arc::clone(&block.bytes), at: 0, block: Some(block) }));
             }
-            Supply::Gap(gap) => {
-                let next_item = gap.first_item.checked_add(gap.items).ok_or(Bad::ItemsOverflow(gap.track))?;
-                self.sent += 1;
-                self.reaches(gap.track, next_item);
-                return Ok(Some(FrameOwned::Gap(gap)));
-            }
+            Supply::Gap(gap) => FrameOwned::Gap(gap),
             Supply::Mark(mark) => FrameOwned::Mark(mark),
             Supply::Late(late) => FrameOwned::Late(late),
             Supply::End(end) => FrameOwned::End(end),
         };
+        frame.check(&self.limits)?;
+        let reached = match &frame {
+            FrameOwned::Gap(gap) => Some((gap.track, gap.first_item.checked_add(gap.items).ok_or(Bad::ItemsOverflow(gap.track))?)),
+            _ => None,
+        };
         self.sent += 1;
-        Ok(Some(frame))
+        if let Some((track, next_item)) = reached {
+            self.reaches(track, next_item);
+        }
+        Ok(Step::Whole(frame))
     }
 
-    /// The next part of what is cut.
-    fn part(&mut self) -> Option<FrameOwned> {
-        let mut c = self.cutting.take()?;
-        let frame_max = usize::try_from(self.limits.frame.get()).unwrap_or(usize::MAX).max(1);
-        let range: Range<usize> = c.at..c.at.saturating_add(frame_max).min(c.bytes.len());
+    /// Whether `len` bytes of `part` can go: at most `at_most`, and, where they take several frames, at most what the
+    /// other side holds unfinished.
+    fn cuts(&self, part: Part, len: usize, at_most: u32) -> Result<(), Bad> {
+        within(part, len, at_most)?;
+        let frame = self.limits.frame.get();
+        if frame == 0 {
+            return Err(Bad::TooLarge { part: Part::Frame, len: 1, at_most: 0 });
+        }
+        if len > size(frame) {
+            within(part, len, self.limits.unfinished.get())?;
+        }
+        Ok(())
+    }
+
+    /// Counts the definition `record` against the most of all definitions, and of tracks.
+    fn defines(&mut self, record: &[u8]) -> Result<(), Bad> {
+        self.defined = self.defined.saturating_add(record.len());
+        within(Part::Definition, self.defined, self.limits.definitions.get())?;
+        // a record that does not read is the other side's to name, with what is wrong in it
+        if let Ok(Describe::Track(def)) = Describe::from_ww_bytes(record) {
+            self.tracks.insert(def.number);
+            within(Part::Tracks, self.tracks.len(), self.limits.tracks.get())?;
+        }
+        Ok(())
+    }
+
+    /// The next part of `c`, which holds bytes not sent yet.
+    fn part(&mut self, mut c: Cutting) -> FrameOwned {
+        let end = c.at.saturating_add(size(self.limits.frame.get())).min(c.bytes.len());
         // a length within the limits, which are u32
         let wide = |n: usize| Fixed::new(u32::try_from(n).expect("checked against a u32 limit"));
         let (at, len) = (wide(c.at), wide(c.bytes.len()));
-        let bytes = c.bytes.get(range.clone()).expect("a range of the bytes").to_vec();
+        let bytes = c.bytes.get(c.at..end).expect("a range of the bytes").to_vec();
         self.sent += 1;
-        c.at = range.end;
-        let whole = c.at == c.bytes.len();
+        c.at = end;
+        let whole = end == c.bytes.len();
         let frame = match &c.block {
             None => FrameOwned::Define(DefinePartOwned { at, len, bytes }),
             Some(b) => {
@@ -220,7 +324,7 @@ impl<S: Source> Sender<S> {
         if !whole {
             self.cutting = Some(c);
         }
-        Some(frame)
+        frame
     }
 
     /// Once the other side took the last frame given, it has `track` up to `next_item`.
@@ -229,7 +333,7 @@ impl<S: Source> Sender<S> {
     }
 }
 
-/// `len` bytes of `part`, some and at most `at_most`.
+/// `len` of `part`, some and at most `at_most`.
 fn within(part: Part, len: usize, at_most: u32) -> Result<(), Bad> {
     let (len, at_most) = (u64::try_from(len).unwrap_or(u64::MAX), u64::from(at_most));
     if len == 0 {
@@ -239,4 +343,8 @@ fn within(part: Part, len: usize, at_most: u32) -> Result<(), Bad> {
         return Err(Bad::TooLarge { part, len, at_most });
     }
     Ok(())
+}
+
+fn size(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
 }
