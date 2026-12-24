@@ -305,7 +305,10 @@ fn an_optional_struct_with_an_unknown_field_counts_and_is_not_lost() {
     model.write_toml(&mut file, model.defaults(), &wanted).expect("the value is of the group");
     let read = model.merge(&[toml_layer(Source::Program, &file)]).expect("what was written");
     assert_eq!(read.value, wanted, "{file}");
-    let text = model.write_json(model.defaults(), &wanted).expect("the value is of the group").expect("it differs");
+    let text = model
+        .write_json(None, model.defaults(), &wanted)
+        .expect("the value is of the group")
+        .expect("it differs");
     assert_eq!(over_defaults(&model, &text), wanted, "{text}");
 }
 
@@ -326,10 +329,164 @@ fn an_optional_struct_that_did_not_count_stays_in_the_file() {
 }
 
 #[test]
+fn an_optional_struct_that_did_not_count_stays_in_the_object() {
+    let model = nested();
+    for extra in [r#"{"digits":1}"#, r#"{"header":"maybe","digits":1}"#, r#"{"rows":5,"digits":1}"#] {
+        let old = format!(r#"{{"extra": {extra}, "limits": {{"digits": 2}}}}"#);
+        let merged = model.merge(&[json_layer(Source::Project, &old)]).expect("an object");
+        assert_eq!(merged.value, nested_value(",", (true, Some(2)), None));
+        assert!(dropped(&merged).contains(&(Source::Project, "extra")), "{extra}: {:?}", merged.dropped);
+
+        // the person changes something else
+        let wanted = nested_value("|", (true, Some(2)), None);
+        let text = model.write_json(Some(&old), model.defaults(), &wanted).expect("the value is of the group");
+        let expected = format!(r#"{{"separator":"|","limits":{{"digits":2}},"extra":{extra}}}"#);
+        assert_eq!(text.as_deref(), Some(expected.as_str()));
+        let read = model.merge(&[json_layer(Source::Project, &expected)]).expect("what was written");
+        assert_eq!(read.value, wanted);
+
+        // back to the defaults: the rest goes, the struct stays
+        let text = model.write_json(Some(&old), model.defaults(), model.defaults()).expect("the value is of the group");
+        assert_eq!(text, Some(format!(r#"{{"extra":{extra}}}"#)));
+
+        // the person sets the struct itself
+        let wanted = nested_value(",", (true, None), Some((false, None)));
+        let text = model.write_json(Some(&old), model.defaults(), &wanted).expect("the value is of the group");
+        assert_eq!(text.as_deref(), Some(r#"{"extra":{"header":false,"digits":null}}"#));
+    }
+}
+
+#[test]
+fn an_object_that_counted_leaves_nothing_behind() {
+    let model = nested();
+    let old = r#"{"separator": ";", "limits": {"digits": 2}, "extra": {"header": true}}"#;
+    let text = model.write_json(Some(old), model.defaults(), model.defaults()).expect("the value is of the group");
+    assert_eq!(text, None);
+    let below = over_defaults(&model, r#"{"extra": {"header": true}}"#);
+    let text = model.write_json(Some("{}"), &below, model.defaults()).expect("the value is of the group");
+    assert_eq!(text.as_deref(), Some(r#"{"extra":null}"#));
+}
+
+#[test]
+fn an_old_text_that_is_no_layer_is_not_replaced() {
+    let model = nested();
+    let refused = model.write_json(Some("{\"extra\": "), model.defaults(), model.defaults());
+    assert!(matches!(refused, Err(LayerError::NotFields { source: Source::Project, .. })), "{refused:?}");
+}
+
+#[test]
+fn what_stays_and_what_is_new_are_not_too_long_together() {
+    let model = nested();
+    let old = format!(r#"{{"extra": {{"digits": "{}"}}}}"#, "x".repeat(200 << 10));
+    let wanted = nested_value(&"x".repeat(100 << 10), (true, None), None);
+    let refused = model.write_json(Some(&old), model.defaults(), &wanted);
+    assert_eq!(refused, Err(LayerError::TooLong { source: Source::Project }));
+}
+
+#[test]
+fn a_time_is_read_with_its_unit_in_each_layer() {
+    let model = trial();
+    let times = [
+        ("7 ms", Second::milli(7u8)),
+        ("7000 µs", Second::milli(7u8)),
+        ("2 s", Second::base(2u8)),
+        // a fraction is a float
+        ("0.005 s", Second::base(0.005_f32)),
+    ];
+    for (text, expected) in times {
+        let program = toml(&format!("pause = \"{text}\"\n"));
+        let merged = model.merge(&[toml_layer(Source::Program, &program)]).expect("a good file");
+        assert_eq!(merged.dropped, [], "{text}");
+        assert_eq!(settings(&merged).pause, expected, "{text}");
+        assert_eq!(merged.from, from(&[("pause", Source::Program)]));
+
+        for source in [Source::Project, Source::Use] {
+            let json = format!(r#"{{"pause": "{text}"}}"#);
+            let merged = model.merge(&[json_layer(source, &json)]).expect("an object");
+            assert_eq!(merged.dropped, [], "{text}");
+            assert_eq!(settings(&merged).pause, expected, "{text}");
+            assert_eq!(merged.from, from(&[("pause", source)]));
+        }
+    }
+}
+
+#[test]
+fn a_time_with_a_wrong_unit_or_none_is_dropped() {
+    let model = trial();
+    // JSON and TOML write these the same
+    for wrong in ["5", "0.005", "\"5\"", "\"5 V\"", "\"5 parsec\"", "\"ms\"", "\"\"", "true", "[]"] {
+        let program = toml(&format!("separator = \";\"\npause = {wrong}\n"));
+        let project = format!(r#"{{"digits": 1, "pause": {wrong}}}"#);
+        let merged = model
+            .merge(&[toml_layer(Source::Program, &program), json_layer(Source::Project, &project)])
+            .expect("a wrong field is no error");
+        assert_eq!(dropped(&merged), [(Source::Program, "pause"), (Source::Project, "pause")], "{wrong}");
+        let read = settings(&merged);
+        assert_eq!((read.separator.as_str(), read.digits), (";", Some(1)), "{wrong}: the others count");
+        assert_eq!(read.pause, Second::milli(5u8), "{wrong}");
+    }
+}
+
+#[test]
+fn a_time_without_its_unit_says_how_to_write_it() {
+    let merged = trial().merge(&[json_layer(Source::Use, r#"{"pause": 5}"#)]).expect("an object");
+    let why = merged.dropped.first().map(|dropped| dropped.why.as_str()).expect("the time is dropped");
+    assert!(why.contains("without its unit"), "{why}");
+}
+
+#[test]
+fn write_toml_keeps_the_comment_of_a_time() {
+    let model = trial();
+    let mut file = toml("# for a slow printer\npause   =  '7000 µs' # measured\nheader = false\n");
+    let mut wanted = settings(&model.merge(&[toml_layer(Source::Program, &file)]).expect("a good file"));
+    wanted.header = true;
+    model
+        .write_toml(&mut file, model.defaults(), &value(&model, &wanted))
+        .expect("the value is of the group");
+    assert!(file.to_string().starts_with("# for a slow printer\npause   =  '7000 µs' # measured\n"), "{file}");
+
+    wanted.pause = Second::milli(20u8);
+    model
+        .write_toml(&mut file, model.defaults(), &value(&model, &wanted))
+        .expect("the value is of the group");
+    assert!(file.to_string().starts_with("# for a slow printer\npause   =  \"20 ms\" # measured\n"), "{file}");
+    assert_eq!(settings(&model.merge(&[toml_layer(Source::Program, &file)]).expect("what was written")), wanted);
+}
+
+/// An app can hold the same time in a wider number than the text reads back into.
+#[test]
+fn an_equal_time_in_another_number_type_is_not_written_again() {
+    let model = trial();
+    let mut wanted = settings(&model.merge(&[]).expect("nothing to go wrong"));
+    wanted.pause = Second::milli(5u32);
+    let wider = value(&model, &wanted);
+    assert_ne!(&wider, model.defaults(), "the bytes differ");
+    let mut file = DocumentMut::new();
+    model.write_toml(&mut file, model.defaults(), &wider).expect("the value is of the group");
+    assert_eq!(file.to_string(), "");
+    assert_eq!(model.write_json(None, model.defaults(), &wider), Ok(None));
+
+    let mut file = toml("pause = '5 ms' # slow\n");
+    model.write_toml(&mut file, model.defaults(), &wider).expect("the value is of the group");
+    assert_eq!(file.to_string(), "pause = '5 ms' # slow\n");
+}
+
+#[test]
+fn write_json_writes_a_time_with_its_unit() {
+    let model = trial();
+    let mut wanted = settings(&model.merge(&[]).expect("nothing to go wrong"));
+    wanted.pause = Second::milli(20u8);
+    let text = model
+        .write_json(None, model.defaults(), &value(&model, &wanted))
+        .expect("the value is of the group");
+    assert_eq!(text.as_deref(), Some(r#"{"pause":"20 ms"}"#));
+}
+
+#[test]
 fn an_error_does_not_repeat_a_long_value_or_steer_the_terminal() {
     let model = trial();
     let wrong = named(vec![("\u{1b}[2J\u{202e}", ValueOwned::String("\u{202e}x".repeat(100_000)))]);
-    let refused = model.write_json(model.defaults(), &wrong).expect_err("no settings").to_string();
+    let refused = model.write_json(None, model.defaults(), &wrong).expect_err("no settings").to_string();
     assert!(refused.len() < 4096, "{} bytes", refused.len());
     assert!(!refused.contains(['\u{1b}', '\u{202e}']), "{refused:?}");
 }
@@ -438,7 +595,7 @@ fn a_value_of_another_group_is_not_written() {
     let refused = model.write_toml(&mut file, model.defaults(), other.defaults());
     assert!(matches!(refused, Err(LayerError::Encode(_))), "{refused:?}");
     assert_eq!(file.to_string(), "separator = \";\" # mine\n");
-    let refused = model.write_json(model.defaults(), other.defaults());
+    let refused = model.write_json(None, model.defaults(), other.defaults());
     assert!(matches!(refused, Err(LayerError::Encode(_))), "{refused:?}");
 }
 
@@ -452,10 +609,14 @@ fn write_json_has_only_what_differs_in_the_order_of_the_module() {
         header: true,
         ending: Ending::CrLf,
     };
-    let text = model.write_json(model.defaults(), &value(&model, &wanted)).expect("the value is of the group");
+    let text = model
+        .write_json(None, model.defaults(), &value(&model, &wanted))
+        .expect("the value is of the group");
     assert_eq!(text.as_deref(), Some(r#"{"digits":3,"ending":"CrLf"}"#));
-    assert_eq!(model.write_json(model.defaults(), model.defaults()), Ok(None));
-    let back = model.write_json(&value(&model, &wanted), model.defaults()).expect("the value is of the group");
+    assert_eq!(model.write_json(None, model.defaults(), model.defaults()), Ok(None));
+    let back = model
+        .write_json(None, &value(&model, &wanted), model.defaults())
+        .expect("the value is of the group");
     assert_eq!(back.as_deref(), Some(r#"{"digits":null,"ending":"Lf"}"#));
 }
 
@@ -463,36 +624,40 @@ fn write_json_has_only_what_differs_in_the_order_of_the_module() {
 fn write_json_goes_into_nested_fields() {
     let model = nested();
     let wanted = over_defaults(&model, r#"{"limits": {"digits": 4}}"#);
-    let text = model.write_json(model.defaults(), &wanted).expect("the value is of the group");
+    let text = model.write_json(None, model.defaults(), &wanted).expect("the value is of the group");
     assert_eq!(text.as_deref(), Some(r#"{"limits":{"digits":4}}"#));
 }
 
 proptest! {
-    /// Whatever the settings below and above, what is written over the one gives the other.
+    /// Whatever the settings below and above, what is written over the one gives the other. They are compared as the module
+    /// reads them: a time is read back into the narrowest number.
     #[test]
     fn what_is_written_merges_back(
-        below in (".*", any::<Option<u8>>(), any::<bool>(), any::<bool>()),
-        above in (".*", any::<Option<u8>>(), any::<bool>(), any::<bool>()),
+        below in (".*", any::<Option<u8>>(), any::<bool>(), any::<bool>(), (any::<u32>(), any::<bool>())),
+        above in (".*", any::<Option<u8>>(), any::<bool>(), any::<bool>(), (any::<u32>(), any::<bool>())),
     ) {
         let model = trial();
-        let random = |(separator, digits, header, is_long): (String, Option<u8>, bool, bool)| {
-            value(&model, &TrialSettingsOwned { pause: Second::milli(5u8), separator, digits, header, ending: if is_long { Ending::CrLf } else { Ending::Lf } })
+        let random = |(separator, digits, header, is_long, (time, is_micro)): (String, Option<u8>, bool, bool, (u32, bool))| {
+            let ending = if is_long { Ending::CrLf } else { Ending::Lf };
+            let pause = if is_micro { Second::micro(time) } else { Second::milli(time) };
+            TrialSettingsOwned { separator, digits, header, ending, pause }
         };
-        let (below, above) = (random(below), random(above));
-        let base = model.write_json(model.defaults(), &below).expect("of the group").unwrap_or_else(|| "{}".into());
+        let (below, wanted) = (value(&model, &random(below)), random(above));
+        let above = value(&model, &wanted);
+        let base = model.write_json(None, model.defaults(), &below).expect("of the group").unwrap_or_else(|| "{}".into());
 
-        let text = model.write_json(&below, &above).expect("of the group");
+        let text = model.write_json(None, &below, &above).expect("of the group");
         prop_assert_eq!(text.is_none(), below == above);
         let text = text.unwrap_or_else(|| "{}".into());
         let merged = model.merge(&[json_layer(Source::Project, &base), json_layer(Source::Use, &text)]).expect("two objects");
-        prop_assert_eq!(&merged.value, &above);
+        prop_assert_eq!(settings(&merged), wanted);
         prop_assert!(merged.dropped.is_empty());
 
         let mut file = DocumentMut::new();
         model.write_toml(&mut file, model.defaults(), &above).expect("of the group");
         let read = toml(&file.to_string());
         let merged = model.merge(&[toml_layer(Source::Program, &read)]).expect("a table");
-        prop_assert_eq!(&merged.value, &above);
+        prop_assert_eq!(settings(&merged), wanted);
     }
 
     /// [what_is_written_merges_back] with structs in the group, one of them optional, and with line ends in a text.
@@ -503,10 +668,10 @@ proptest! {
     ) {
         let model = nested();
         let (below, above) = (nested_value(&below.0, below.1, below.2), nested_value(&above.0, above.1, above.2));
-        let base = model.write_json(model.defaults(), &below).expect("of the group").unwrap_or_else(|| "{}".into());
+        let base = model.write_json(None, model.defaults(), &below).expect("of the group").unwrap_or_else(|| "{}".into());
         let base = json_layer(Source::Program, &base);
 
-        let text = model.write_json(&below, &above).expect("of the group");
+        let text = model.write_json(None, &below, &above).expect("of the group");
         prop_assert_eq!(text.is_none(), below == above);
         let text = text.unwrap_or_else(|| "{}".into());
         let merged = model.merge(&[base, json_layer(Source::Use, &text)]).expect("two objects");
