@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use eventfull_core::{
-    AnchorOwned, BlobRef, CallOwned, ContentHash, DeleteItem, EntryRef, Missing, OnOwned, Place, ProjectRef, Refusal, TypedItemOwned,
-    UserItemOwned, WIRE_WITHOUT_BLOBS, reads_wire,
+    AnchorOwned, BlobRef, CallOwned, ContentHash, DeleteItem, EditItemsOwned, EntryRef, ItemEditOwned, Missing, OnOwned, Place, ProjectRef,
+    Refusal, TypedItemOwned, UserItemOwned, WIRE_WITHOUT_BLOBS, reads_wire,
 };
 use eventfull_store::check::{Verdict, check};
 use eventfull_store::{
@@ -87,6 +87,14 @@ fn file_len(path: &Path) -> u64 {
     std::fs::metadata(path).expect("the file").len()
 }
 
+/// Change a byte of `needle` in the file at `path`.
+fn damage(path: &Path, needle: &[u8]) {
+    let mut bytes = std::fs::read(path).expect("the file");
+    let at = find(&bytes, needle) + 100;
+    bytes[at] ^= 1;
+    std::fs::write(path, &bytes).expect("damaged");
+}
+
 /// Where `needle` lies in `bytes`.
 fn find(bytes: &[u8], needle: &[u8]) -> usize {
     bytes
@@ -153,10 +161,7 @@ fn a_damaged_attachment_is_refused_when_read_and_healed_by_a_put() {
     let store = open(&path);
     let (bad, good) = (put(&store, 1, &picture(1)), put(&store, 2, &picture(2)));
     store.close().expect("close");
-    let mut bytes = std::fs::read(&path).expect("the file");
-    let at = find(&bytes, &picture(1)) + 100;
-    bytes[at] ^= 1;
-    std::fs::write(&path, &bytes).expect("damaged");
+    damage(&path, &picture(1));
     let store = open(&path);
     assert!(matches!(store.attachment(&bad), Err(StoreError::Read(_))), "{:?}", store.attachment(&bad));
     assert_eq!(store.attachment(&good).expect("reads"), picture(2));
@@ -323,6 +328,147 @@ fn an_overlay_reads_its_bases_attachments_and_stores_its_own() {
     store.close().expect("close");
     let store = Store::open_on(&path, StoreOptions::deterministic(), Arc::new(open_base())).expect("again");
     assert_eq!(store.attachment(&own).expect("reads"), picture(3));
+}
+
+/// A closed base project under `root` with comments 1, 2, ... naming a picture each of `pictures`.
+fn base_with(root: &Path, pictures: &[Vec<u8>]) -> Vec<BlobRef> {
+    let store = open(&project_path(root));
+    let blobs = (1..).zip(pictures).map(|(n, bytes)| put(&store, n, bytes)).collect();
+    store.close().expect("close the base");
+    blobs
+}
+
+/// The overlay at `path` on the base project under `base`.
+fn open_over(path: &Path, base: &Path, options: StoreOptions) -> Store {
+    let base = Store::open_read(&project_path(base), StoreOptions::deterministic(), Follow::OnRefresh).expect("the base");
+    Store::open_on(path, options, Arc::new(base)).expect("the overlay")
+}
+
+/// The id of comment `n` of the base `over` rests on.
+fn base_item(over: &Store, n: u64) -> EntryRef {
+    let project = over.project().base().expect("a base");
+    EntryRef::Project(ProjectRef { project, ordinal: 1000 + n })
+}
+
+/// Comment `n` of the base, as it is now but at `tick`: an edit that leaves its attachments.
+fn moved(over: &Store, n: u64, tick: i64) -> UserItemOwned {
+    let mut item = over.project().state().items[&base_item(over, n)].clone();
+    item.anchors[0].place = Place::At(Tick(tick));
+    item
+}
+
+/// How often `needle` starts in the project file at `path`.
+fn copies(path: &Path, needle: &[u8]) -> usize {
+    let bytes = std::fs::read(path).expect("the file");
+    bytes.windows(64).filter(|w| *w == &needle[..64]).count()
+}
+
+/// The base's comments edited, deleted, and deleted and undone in the overlay; then the base deletes them all and lets
+/// their pictures go. The overlay reads each, also the one only an undo brings back, and holds each once.
+#[test]
+fn an_overlay_keeps_the_pictures_its_edits_and_their_undo_need() {
+    let (base, over) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let blobs = base_with(base.path(), &[picture(1), picture(2), picture(3), picture(4)]);
+    let path = project_path(over.path());
+    let store = open_over(&path, base.path(), StoreOptions::deterministic());
+    store.call(CallOwned::DeleteItem(DeleteItem { id: base_item(&store, 3) })).expect("deleted");
+    store.undo().expect("the delete undone");
+    for tick in [5, 6] {
+        store.call(CallOwned::PutItem(moved(&store, 1, tick))).expect("edited");
+    }
+    store.call(CallOwned::DeleteItem(DeleteItem { id: base_item(&store, 2) })).expect("deleted");
+
+    let below = open(&project_path(base.path()));
+    for n in 1..=4 {
+        delete(&below, n);
+    }
+    below.cut().expect("cut");
+    assert_eq!(below.compact().expect("compact").attachments.len(), 4, "the base lets all go");
+    below.close().expect("close");
+
+    store.undo().expect("the delete undone");
+    assert_eq!(store.project().state().items[&base_item(&store, 2)].attachments, [blobs[1]]);
+    let read = |store: &Store| {
+        for (n, blob) in (1..=3).zip(&blobs) {
+            assert_eq!(store.attachment(blob).expect("the overlay's own"), picture(n), "picture {n}");
+        }
+        assert_gone(store, blobs[3]);
+    };
+    read(&store);
+    store.close().expect("close");
+    for n in 1..=3 {
+        assert_eq!(copies(&path, &picture(n)), 1, "picture {n} is stored once");
+    }
+    assert_eq!(copies(&path, &picture(4)), 0, "a comment the overlay never changed is the base's");
+    read(&open_over(&path, base.path(), StoreOptions::deterministic()));
+}
+
+/// One entry that edits a base's comment and puts a new one, whose id comes from the entry's own.
+#[test]
+fn an_overlays_edit_with_a_new_item_keeps_the_pictures_too() {
+    let (base, over) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let blobs = base_with(base.path(), &[picture(1)]);
+    let path = project_path(over.path());
+    let store = open_over(&path, base.path(), StoreOptions::deterministic());
+    let actor = ProjectOptions::deterministic().actor;
+    let edited = moved(&store, 1, 5);
+    let mut new = None;
+    let at = store
+        .call_made_as(actor, |_, next| {
+            let id = next.item_id(1).expect("room for an id");
+            new = Some((next, id));
+            let added = UserItemOwned { id, attachments: Vec::new(), ..edited.clone() };
+            let edits = vec![ItemEditOwned::Put(edited), ItemEditOwned::Put(added)];
+            Ok::<_, core::convert::Infallible>(CallOwned::EditItems(EditItemsOwned { edits }))
+        })
+        .expect("both in one entry");
+    let (next, id) = new.expect("made");
+    assert_eq!(at, next, "the entry is the one its maker was told");
+    let state = store.project().state();
+    assert!(state.items.contains_key(&id));
+    assert!(state.blobs.contains_key(&blobs[0].hash), "the edited comment's picture is the overlay's");
+    store.close().expect("close");
+    assert_eq!(copies(&path, &picture(1)), 1);
+}
+
+/// A base's picture that no longer reads: its comment still takes a new text, a delete and an undo.
+#[test]
+fn a_lost_picture_of_the_base_stops_no_edit_in_the_overlay() {
+    let (base, over) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let blobs = base_with(base.path(), &[picture(1)]);
+    damage(&project_path(base.path()), &picture(1));
+    let store = open_over(&project_path(over.path()), base.path(), StoreOptions::deterministic());
+    store.call(CallOwned::PutItem(moved(&store, 1, 5))).expect("edited");
+    store.call(CallOwned::DeleteItem(DeleteItem { id: base_item(&store, 1) })).expect("deleted");
+    store.undo().expect("undone");
+    let state = store.project().state();
+    assert_eq!(state.items[&base_item(&store, 1)].attachments, [blobs[0]]);
+    assert!(state.blobs.is_empty(), "nothing wrong is stored");
+    assert!(matches!(store.attachment(&blobs[0]), Err(StoreError::Read(_))));
+}
+
+/// The limit of all attachments refuses an edit whose picture doesn't fit, and writes nothing; the limit of one doesn't
+/// apply to a base's.
+#[test]
+fn an_overlays_total_refuses_an_edit_and_its_limit_of_one_does_not() {
+    let (base, over) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let blobs = base_with(base.path(), &[picture(1), picture(2)]);
+    let mut options = StoreOptions::deterministic();
+    let max = PICTURE_LEN as u64 * 3 / 2;
+    options.project.attachments = AttachmentLimits { each: Bytes::new(100), total: Bytes::new(max) };
+    let path = project_path(over.path());
+    let store = open_over(&path, base.path(), options);
+    store.call(CallOwned::PutItem(moved(&store, 1, 5))).expect("a picture above the limit of one");
+    let before = store.project().state();
+    let len = PICTURE_LEN as u64;
+    let full = Refused::AttachmentsFull { bytes: len, held: len, max };
+    assert_eq!(refused(store.call(CallOwned::PutItem(moved(&store, 2, 5)))), full);
+    assert_eq!(refused(store.call(CallOwned::DeleteItem(DeleteItem { id: base_item(&store, 2) }))), full);
+    let after = store.project().state();
+    assert_eq!((after.items, after.blobs), (before.items, before.blobs), "a refused edit changes nothing");
+    assert_eq!(store.attachment(&blobs[1]).expect("the base's"), picture(2));
+    store.close().expect("close");
+    assert_eq!((copies(&path, &picture(1)), copies(&path, &picture(2))), (1, 0));
 }
 
 #[test]
