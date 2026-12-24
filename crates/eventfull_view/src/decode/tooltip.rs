@@ -282,6 +282,13 @@ impl Tooltip {
         }
     }
 
+    /// Moves where the last items of a kind show to the clock `to` answers ticks of; one it has no tick for is dropped.
+    pub fn place_last(&mut self, to: impl Fn(Tick) -> Option<Tick>) {
+        for item in &mut self.items {
+            item.last = item.last.and_then(|(kind, at)| Some((kind, to(at)?)));
+        }
+    }
+
     /// Starts a group of the current item under the heading `name`: the next line is its first.
     pub fn heading(&mut self, name: &str) {
         self.heading = Some(self.texts.push(name));

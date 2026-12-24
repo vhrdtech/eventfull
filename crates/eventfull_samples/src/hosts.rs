@@ -35,6 +35,9 @@ pub const STEPS_B: [(i64, i64); 1] = [(450_000_000, 850_000_000)];
 /// The label of each host's track of steps.
 pub const LABELS: [&str; 2] = ["pc-a.job", "pc-b.job"];
 
+/// The nonce of [write_beats]'s run: another than the run of host B's steps has.
+const BEATS_NONCE: u64 = 0x0BEA;
+
 /// Host A's map to the reference clock: an exact offset.
 pub fn map_a() -> ClockMap {
     ClockMap::offset(HOST_A, HOST, Tick(0), Tick(HOST_A_AT))
@@ -70,8 +73,13 @@ fn track(label: &str, clock: u32) -> TrackDefOwned {
 
 /// Writes one host's closed run: its clock, the reference clock, its map, and its steps at the host ticks the map
 /// takes them to, and makes it current. Answers the run and its track.
-fn write_run(store: &Store, (clock, map): (&Clock, &ClockMap), label: &str, steps: &[(i64, i64)]) -> Result<(RunId, TrackId), SampleError> {
-    let options = RunOptions { nonce: clock.key().0, ..RunOptions::deterministic() };
+fn write_run(
+    store: &Store,
+    (clock, map): (&Clock, &ClockMap),
+    (label, nonce): (&str, u64),
+    steps: impl Iterator<Item = (i64, i64)>,
+) -> Result<(RunId, TrackId), SampleError> {
+    let options = RunOptions { nonce, ..RunOptions::deterministic() };
     let mut w = store.begin_run(&record(), options)?;
     let number = w.add_clock(clock)?;
     w.add_clock(&ns_clock()?)?;
@@ -84,7 +92,7 @@ fn write_run(store: &Store, (clock, map): (&Clock, &ClockMap), label: &str, step
             .map_err(|_unmapped| SampleError::Empty)
     };
     let mut h = w.add_events_track(&def)?;
-    for &(start, end) in steps {
+    for (start, end) in steps {
         h.push(on_host(start)?, on_host(end)?, 0, label.as_bytes())?;
     }
     drop(h);
@@ -101,7 +109,20 @@ fn write_run(store: &Store, (clock, map): (&Clock, &ClockMap), label: &str, step
 pub fn write_runs(store: &Store) -> Result<[TrackId; 2], SampleError> {
     let a = crate::clock(HOST_A, exact_units::Magnitude::pow10(9), "pc-a")?;
     let b = crate::clock(HOST_B, exact_units::Magnitude::pow10(9), "pc-b")?;
-    let (_, ta) = write_run(store, (&a, &map_a()), LABELS[0], &STEPS_A)?;
-    let (_, tb) = write_run(store, (&b, &map_b()?), LABELS[1], &STEPS_B)?;
+    let (_, ta) = write_run(store, (&a, &map_a()), (LABELS[0], HOST_A.0), STEPS_A.into_iter())?;
+    let (_, tb) = write_run(store, (&b, &map_b()?), (LABELS[1], HOST_B.0), STEPS_B.into_iter())?;
     Ok([ta, tb])
+}
+
+/// Writes a third run, on host B's clock, into `store`: a track of `count` instants, the first at `from` of the
+/// reference clock and each next one `every` ticks of it later.
+///
+/// # Errors
+///
+/// The store refused the run.
+pub fn write_beats(store: &Store, (from, every): (i64, i64), count: usize) -> Result<TrackId, SampleError> {
+    let b = crate::clock(HOST_B, exact_units::Magnitude::pow10(9), "pc-b")?;
+    let beats = core::iter::successors(Some(from), |t| t.checked_add(every)).map(|t| (t, t)).take(count);
+    let (_, track) = write_run(store, (&b, &map_b()?), ("pc-b.beats", BEATS_NONCE), beats)?;
+    Ok(track)
 }

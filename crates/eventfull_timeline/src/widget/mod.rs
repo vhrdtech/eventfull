@@ -27,6 +27,7 @@ mod head_facts;
 mod heads;
 mod hidden;
 mod hover;
+mod hovered;
 mod info;
 pub(crate) mod info_card;
 pub(crate) mod info_read;
@@ -104,6 +105,7 @@ pub use heads::{
     HeadExtras, LANE_ACROSS_MAX_TIMES_VIEW, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
     ViewResize,
 };
+use hovered::HoverAsk;
 pub use jump::JUMP_REACH_PX;
 use lane_card::LanePointed;
 pub use lane_id::LaneId;
@@ -111,7 +113,7 @@ pub use lane_menu::{FOLD_LANE_LABEL, LaneActionControl, LaneActionGroup, LaneInp
 use layers::{Colours, Drawn, Part};
 pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
-use list::{DrawList, HoverAsk, JumpAsk, LaneAsk, LaneBody, ListLayout, Request};
+use list::{DrawList, JumpAsk, LaneAsk, LaneBody, ListLayout, Request};
 pub use pair::PairOver;
 pub use pinned::{COPY_LABEL, GO_TO_LABEL, PINNED_CARDS_MAX, PINNED_WIDTH_PX_MAX, PastEdge, PinLine, PinnedAt, UNPIN_LABEL};
 use reads::Edge;

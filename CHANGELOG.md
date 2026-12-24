@@ -69,6 +69,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 
 ## [0.132.0] - 2026-12-24

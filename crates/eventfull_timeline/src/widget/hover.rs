@@ -41,7 +41,7 @@ use ve_theme::menu::LinkButton;
 use crate::card::{self, ItemsCard};
 use crate::theme::Theme;
 use crate::widget::heads::{LaneAction, LaneActionChosen};
-use crate::widget::list::ItemsSubject;
+use crate::widget::hovered::ItemsSubject;
 use crate::widget::pair::PairOver;
 
 /// What is under the pointer this frame.

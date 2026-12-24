@@ -34,7 +34,8 @@ use eventfull_view::time_text::{clock_time, duration, duration_on};
 use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 
 use self::items::{ItemList, Line, Read};
-use super::list::{HoverAsk, Hovered, LaneBody};
+use super::hovered::{HoverAsk, Hovered};
+use super::list::LaneBody;
 use super::{Timeline, layers};
 use crate::card::{self, Card, items_text};
 use crate::cut::fit;
@@ -1020,7 +1021,7 @@ mod tests {
 
     use super::items::{COPIED_ITEMS_MAX, ItemList};
     use super::{Lone, PINNED_CARDS_MAX, PastEdge, Pin, arrow, arrow_says, arrow_text, free_place, pin_line, plain};
-    use crate::widget::list::Hovered;
+    use crate::widget::hovered::Hovered;
 
     fn lane() -> Rect {
         Rect::from_min_max(pos2(100.0, 50.0), pos2(900.0, 80.0))

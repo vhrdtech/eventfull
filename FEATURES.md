@@ -1729,8 +1729,8 @@ checked against the code on 3 Dec 2026.
   - A button has `ve_theme::Tip`: its name, what it does, why it is off.
   - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, `hover.rs`, `things.rs`, `status.rs`, `head_facts.rs`,
     `head_tools.rs`; `eventfull_view/tests/it/decode.rs`. The gallery's "Item tooltips" page shows every card.
-  - Open: the source badge, the clock's head and the project rail keep egui's tooltips; pinning and copying; the arrows
-    between linked items (TL-52).
+  - Open: the source badge, the clock's head and the project rail keep egui's tooltips; the arrows between
+    linked items (TL-52).
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule
