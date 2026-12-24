@@ -14,7 +14,7 @@ use crate::needs::NeedsOwned;
 pub struct Shape<'i> {
     /// The module's id, unique, as a reverse domain: `tech.vhrd.mf4`.
     pub module: &'i str,
-    /// Its name in a window.
+    /// Its name in a window. A dialog shows the module's id beside it: letters of other scripts can look alike.
     pub label: &'i str,
     /// Its version, only shown.
     pub version: &'i str,

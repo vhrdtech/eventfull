@@ -131,6 +131,11 @@ impl LongCalls {
         result
     }
 
+    /// Waits until no long work runs, a cancelled one neither.
+    pub(crate) async fn settled(&self) {
+        drop(self.one.lock().await);
+    }
+
     /// The reports from now on: the first at once, then the newest each [REPORT_GAP].
     pub(crate) fn reports(&self) -> ItemStream<ReportOwned> {
         let reports = Reports {

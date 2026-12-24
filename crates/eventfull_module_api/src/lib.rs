@@ -83,6 +83,11 @@ pub trait ModuleApi {
     /// What the module does during a long call. The host opens it before the call and gives the call more time with
     /// each report.
     stream!(progress: Report<'i>);
+
+    /// Answers once no long work runs any more, at once where none does. The host asks it after it cancelled a long call: a
+    /// module that does not give up its work in time is ended.
+    #[effect(read)]
+    fn settled();
 }
 
 /// `Module`, the level as an async trait, and `ModuleDyn` for trait objects.

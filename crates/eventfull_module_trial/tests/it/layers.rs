@@ -650,7 +650,7 @@ proptest! {
         prop_assert_eq!(text.is_none(), below == above);
         let text = text.unwrap_or_else(|| "{}".into());
         let merged = model.merge(&[json_layer(Source::Project, &base), json_layer(Source::Use, &text)]).expect("two objects");
-        prop_assert_eq!(settings(&merged), wanted);
+        prop_assert_eq!(settings(&merged), wanted.clone());
         prop_assert!(merged.dropped.is_empty());
 
         let mut file = DocumentMut::new();

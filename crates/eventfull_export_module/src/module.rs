@@ -321,4 +321,8 @@ impl ModuleLevel for Module {
     async fn progress(&self, _: &CallContext) -> core::result::Result<ItemStream<ReportOwned>, Error> {
         Ok(Box::pin(futures_lite::stream::pending()))
     }
+
+    async fn settled(&self, _: &CallContext) -> core::result::Result<(), Error> {
+        Ok(())
+    }
 }

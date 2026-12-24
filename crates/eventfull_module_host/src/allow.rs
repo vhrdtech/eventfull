@@ -226,7 +226,7 @@ impl AllowList {
             };
         };
         let Some(allowed) = hashes.get(&file.hash) else {
-            return Standing::Changed { new: new_in(file, hashes.values()) };
+            return Standing::Changed { new: new_in(file, hashes) };
         };
         let missing = allowed.grants.missing(&file.shape);
         if missing.is_empty() {
@@ -239,7 +239,7 @@ impl AllowList {
 
 /// What `file` asks for that none of the `allowed` versions asked for. A second device of a kind is new where each of
 /// them asked for one.
-fn new_in<'a>(file: &ModuleFile, allowed: impl Iterator<Item = &'a Allowed> + Clone) -> Vec<PermissionKindOwned> {
+fn new_in(file: &ModuleFile, allowed: &BTreeMap<ModuleHash, Allowed>) -> Vec<PermissionKindOwned> {
     let mut before = Vec::new();
     let mut new = Vec::new();
     for kind in file.shape.needs.permissions.iter().map(|one| &one.kind) {
@@ -247,7 +247,7 @@ fn new_in<'a>(file: &ModuleFile, allowed: impl Iterator<Item = &'a Allowed> + Cl
         let earlier = before.iter().filter(|one| **one == asked).count();
         let is_known = asked.is_some_and(|asked| {
             allowed
-                .clone()
+                .values()
                 .any(|version| version.asked.iter().filter(|one| one.includes(asked)).count() > earlier)
         });
         if !is_known {

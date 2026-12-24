@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use eventfull_module::{ShapeFileError, check_shape_file, shape_file_of, write_shape_file};
 use eventfull_module_api::{
-    DeviceKind, DeviceOwned, GrantedOwned, Module as _, Part, PermissionKindOwned, PermissionOwned, REASON_MAX, ReportOwned, SHAPE_MAX,
-    Shape, ShapeError, ShapeOwned, Unfit,
+    DeviceKind, DeviceOwned, GrantedOwned, Part, PermissionKindOwned, PermissionOwned, REASON_MAX, ReportOwned, SHAPE_MAX, Shape,
+    ShapeError, ShapeOwned, Unfit,
 };
 use eventfull_module_host::client_config;
 use eventfull_module_trial::{TrialClient, connect, shape};
@@ -454,7 +454,7 @@ async fn a_panic_in_a_call_ends_the_program_without_an_answer() {
 /// The reports of the module behind `client`, from now on.
 async fn progress(client: &TrialClient) -> ItemStream<ReportOwned> {
     let level = Trialled::module(client);
-    let opened = timeout(HANG_MAX, level.progress(&CallContext::local())).await;
+    let opened = timeout(HANG_MAX, eventfull_module_api::Module::progress(&level, &CallContext::local())).await;
     opened.expect("it ends").expect("the module says what it does")
 }
 
@@ -573,8 +573,8 @@ async fn the_grants_told_twice_are_an_error_and_the_module_goes_on() {
     let cx = CallContext::local();
     let level = Trialled::module(&client);
     let granted = GrantedOwned { permissions: vec![PermissionKindOwned::Gpu] };
-    level.granted(&cx, granted.clone()).await.expect("the first time");
-    let error = level.granted(&cx, granted).await.expect_err("the second time");
+    eventfull_module_api::Module::granted(&level, &cx, granted.clone()).await.expect("the first time");
+    let error = eventfull_module_api::Module::granted(&level, &cx, granted).await.expect_err("the second time");
     assert_eq!(error.kind(), ErrorKind::Denied, "{error}");
     assert_eq!(Trialled::ping(&client, &cx, 7).await.expect("ping"), 7);
 }
