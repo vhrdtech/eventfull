@@ -112,11 +112,9 @@ const CLOSED: &[OpenPart] = &[
     OpenPart::Memory,
     OpenPart::Detached,
 ];
-/// What the job object closes on Windows.
-#[cfg(windows)]
-const CLOSED: &[OpenPart] = &[OpenPart::Memory, OpenPart::Detached];
-/// Nothing is promised on a system where no test runs.
-#[cfg(not(any(windows, all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
+/// Nothing is promised elsewhere. On Windows a child started before the job object applies escapes its limits, so a hostile
+/// module can get past both the limit on memory and the end of its children.
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 const CLOSED: &[OpenPart] = &[];
 
 /// Every part of [CLOSED] is closed: a limit that got lost fails here, and is not taken for a system without it.
@@ -140,8 +138,7 @@ fn kernel() -> String {
     String::new()
 }
 
-/// Whether a module can start no other program here. Linux closes [OpenPart::Detached] by refusing every new process, Windows
-/// by ending them with the module.
+/// Whether a module can start no other program here: Linux closes [OpenPart::Detached] by refusing every new process.
 fn child_refused() -> bool {
     cfg!(target_os = "linux") && CLOSED.contains(&OpenPart::Detached)
 }
@@ -303,7 +300,27 @@ async fn assert_honest_starts(host: &Host) {
     host.assert_empty("an honest module");
 }
 
+/// The job object works on a module that starts its child only when asked, long after the job applies. This is no proof against
+/// a hostile module, which can start one before: [Started::open] names both parts for that.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_job_limits_memory_and_ends_children_of_a_module_that_does_not_race_it() {
+    let host = Host::new();
+    let (folder, _) = install_serving();
+    let mut started = host.start(folder.path(), HANG_MAX).await.expect("it starts");
+    let cx = CallContext::local();
+    for (order, works) in [("child", true), (ALLOCATE, false)] {
+        let act = Trialled::act(&started.client, &cx, order.to_owned());
+        let worked = started.running.call("act", HANG_MAX, act).await.expect("it runs").expect("an answer");
+        assert_eq!(worked, works, "whether {order} worked");
+    }
+    let ended = end(started).await;
+    let id = process_id(&ended.said, "child").expect("the child's process id");
+    assert_gone(id, "the child of a module that does not race the job").await;
+}
+
 /// Every row through `find`, `allow`, `start`, `call` and `end`, with one host. After all of them it starts an honest module.
+/// The children here are started only when asked: on Windows that says nothing of one started before the job applies.
 #[tokio::test]
 async fn every_misbehaviour_ends_with_its_reason_and_leaves_nothing() {
     let host = Host::new();
