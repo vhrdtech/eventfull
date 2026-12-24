@@ -1,7 +1,8 @@
 //! The answers of a module, checked before they are used: it may be a program nobody vouches for.
 
 use eventfull_export_api::{
-    ExportErrorOwned, FILES_MAX, FilePlanOwned, LOSSES_MAX, LossOwned, Place, RequestOwned, VerdictOwned, is_extension, is_suffix, sentence,
+    ExportErrorOwned, FILES_MAX, FilePlanOwned, LOSSES_MAX, LossOwned, Place, RequestOwned, VerdictOwned, is_extension, is_suffix,
+    opens_as_program, sentence,
 };
 
 use crate::ExportError;
@@ -19,6 +20,10 @@ fn files(files: &[FilePlanOwned]) -> Result<(), ExportError> {
     for (n, file) in files.iter().enumerate() {
         if !is_suffix(&file.suffix) || !is_extension(&file.extension) || (n == 0) != file.suffix.is_empty() {
             return Err(ExportError::Answer(format!("the name of its file {n} cannot be used")));
+        }
+        if opens_as_program(&file.extension) {
+            let extension = &file.extension;
+            return Err(ExportError::Answer(format!("its file {n} ends in .{extension}, which a system opens as a program")));
         }
         // the names of files differ in more than their case on every system
         let same = |other: &FilePlanOwned| {
