@@ -818,14 +818,14 @@ impl Shared {
                 (core.clocks.clone(), core.maps.clone())
             };
             for c in clocks.iter().filter(|c| !held_clocks.contains(c)) {
-                b.shared.add_clock(c)?;
+                b.shared.define_clock(c)?;
             }
             for m in maps.iter().filter(|m| !held_maps.contains(m)) {
-                b.shared.add_map(m)?;
+                b.shared.define_map(m)?;
             }
             for def in &bundles {
                 if let ww_tape::Describe::Bundle { hash, bytes } = ww_tape::Describe::from_ww_bytes(def).map_err(StoreError::Encode)? {
-                    b.shared.add_bundle(&hash, &bytes)?;
+                    b.shared.define_bundle(&hash, &bytes)?;
                 }
             }
             self.live.set_backfill(b.live())
@@ -838,9 +838,25 @@ impl Shared {
         Ok(Arc::clone(&b.shared))
     }
 
-    /// Add a clock to this run and to its backfill runs; returns its number. The backfill slot is held
-    /// throughout, so a backfill run made meanwhile gets the clock once.
+    /// Add a clock to this run and to its backfill runs; returns its number.
     pub(crate) fn add_clock(&self, clock: &Clock) -> Result<u32, StoreError> {
+        let n = self.define_clock(clock)?;
+        self.defined();
+        Ok(n)
+    }
+
+    /// Tell the readers of this run and of its backfill runs that it has another definition; called with no lock of
+    /// the run held.
+    fn defined(&self) {
+        self.live.defined();
+        if let Some(b) = self.backfill_now() {
+            b.defined();
+        }
+    }
+
+    /// [Self::add_clock] without telling the readers. The backfill slot is held throughout, so a backfill run made
+    /// meanwhile gets the clock once.
+    fn define_clock(&self, clock: &Clock) -> Result<u32, StoreError> {
         let slot = self.backfill.held("no panic holds the backfill slot");
         let n = {
             let mut core = self.core();
@@ -851,46 +867,69 @@ impl Shared {
             n
         };
         if let Some(b) = slot.as_ref() {
-            b.add_clock(clock)?;
+            b.define_clock(clock)?;
         }
         Ok(n)
     }
 
     /// Add an API bundle to this run and to its backfill runs, as [Self::add_clock]; one of a hash held changes nothing.
     fn add_bundle(&self, hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
-        let slot = self.backfill.held("no panic holds the backfill slot");
-        {
-            let mut core = self.core();
-            let core = &mut *core;
-            if let Some(def) = core.describe.add_bundle(hash, bytes)? {
-                core.project.add_bundle(def)?;
-                self.describe_len.store(core.describe.len(), Ordering::Release);
-            }
-        }
-        if let Some(b) = slot.as_ref() {
-            b.add_bundle(hash, bytes)?;
+        if self.define_bundle(hash, bytes)? {
+            self.defined();
         }
         Ok(())
     }
 
+    /// [Self::add_bundle] without telling the readers, as [Self::define_clock]; whether the run had none of that hash.
+    fn define_bundle(&self, hash: &[u8], bytes: &[u8]) -> Result<bool, StoreError> {
+        let slot = self.backfill.held("no panic holds the backfill slot");
+        let added = {
+            let mut core = self.core();
+            let core = &mut *core;
+            let def = core.describe.add_bundle(hash, bytes)?;
+            let added = def.is_some();
+            if let Some(def) = def {
+                core.project.add_bundle(def)?;
+                self.describe_len.store(core.describe.len(), Ordering::Release);
+            }
+            added
+        };
+        if let Some(b) = slot.as_ref() {
+            b.define_bundle(hash, bytes)?;
+        }
+        Ok(added)
+    }
+
     /// Add a map to this run and to its backfill runs, as [Self::add_clock].
     fn add_map(&self, map: &ClockMap) -> Result<(), StoreError> {
+        if self.define_map(map)? {
+            self.defined();
+        }
+        Ok(())
+    }
+
+    /// [Self::add_map] without telling the readers, as [Self::define_clock]; whether the run did not hold the same map.
+    fn define_map(&self, map: &ClockMap) -> Result<bool, StoreError> {
         let slot = self.backfill.held("no panic holds the backfill slot");
-        {
+        let changed = {
             let mut core = self.core();
             let held = core.describe.add_map(map)?;
             core.project.add_map(&held)?;
             // another map between two clocks replaces the one before
-            match core.maps.iter_mut().find(|m| (m.from(), m.to()) == (map.from(), map.to())) {
-                Some(held) => *held = map.clone(),
-                None => core.maps.push(map.clone()),
-            }
+            let before = match core.maps.iter_mut().find(|m| (m.from(), m.to()) == (map.from(), map.to())) {
+                Some(held) => Some(std::mem::replace(held, map.clone())),
+                None => {
+                    core.maps.push(map.clone());
+                    None
+                }
+            };
             self.describe_len.store(core.describe.len(), Ordering::Release);
-        }
+            before.as_ref() != Some(map)
+        };
         if let Some(b) = slot.as_ref() {
-            b.add_map(map)?;
+            b.define_map(map)?;
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// The backfill run, when there is one.

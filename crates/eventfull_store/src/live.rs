@@ -1621,8 +1621,8 @@ pub struct LiveRun {
     described: Mutex<(usize, Arc<Described>)>,
     /// Per clock, the tick up to which the writer has written every track of the run: the live edge ([Self::covered])
     covered: Mutex<BTreeMap<ClockKey, i64>>,
-    /// How often one of these ticks moved
-    covered_moves: AtomicU64,
+    /// How often one of these ticks moved or the writer added a definition
+    writer_moves: AtomicU64,
     /// Its writer went without closing it ([Self::leave])
     left: AtomicBool,
 }
@@ -1663,7 +1663,7 @@ impl LiveRun {
             writer: OnceLock::new(),
             described: Mutex::default(),
             covered: Mutex::default(),
-            covered_moves: AtomicU64::new(0),
+            writer_moves: AtomicU64::new(0),
             left: AtomicBool::new(false),
         })
     }
@@ -1691,14 +1691,20 @@ impl LiveRun {
             moved
         };
         if moved {
-            self.covered_moves.fetch_add(1, Ordering::Release);
+            self.writer_moves.fetch_add(1, Ordering::Release);
             self.notify.raise();
         }
     }
 
-    /// How often a covered tick moved.
-    pub(crate) fn covered_moves(&self) -> u64 {
-        self.covered_moves.load(Ordering::Acquire)
+    /// The writer added a clock, a map or a bundle, or changed a map: subscribers are raised.
+    pub(crate) fn defined(&self) {
+        self.writer_moves.fetch_add(1, Ordering::Release);
+        self.notify.raise();
+    }
+
+    /// How often a covered tick moved or a definition was added.
+    pub(crate) fn writer_moves(&self) -> u64 {
+        self.writer_moves.load(Ordering::Acquire)
     }
 
     /// Read the definitions from `writer` from now on.

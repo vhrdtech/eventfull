@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use eventfull_core::{EventsDef, RunId, TrackId};
 use eventfull_store::{
-    Behind, CloseAs, CursorHeld, CursorItems, EventsOptions, EventsWriter, MEMORY_BYTES_MIN, MemoryBound, OpenItems, Pressure, Refused,
-    RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions, StoreWriter, TrackLag,
+    Behind, Change, CloseAs, CursorHeld, CursorItems, EventsOptions, EventsWriter, MEMORY_BYTES_MIN, MemoryBound, OpenItems, Pressure,
+    Refused, RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions, StoreWriter, TrackLag,
     default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
@@ -965,6 +965,28 @@ fn a_cursor_goes_on_with_the_writer_that_reopened_its_run() {
     run.close(CloseAs::Closed);
     assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 2..2, END)]);
     assert_eq!(cursor.late_items(track), Some(3));
+}
+
+/// An API bundle and the hash it goes by.
+const BUNDLE: ([u8; 32], &[u8]) = ([7; 32], eventfull_core::SNAPSHOT_BUNDLE);
+
+#[test]
+fn a_definition_added_is_a_change_of_the_run_and_one_held_already_is_none() {
+    let mut run = Run::of(&[HOST, DEV]);
+    let told = Change::Covered { run: run.writer.id() };
+    let mut sub = run.store.subscribe();
+    sub.take();
+    for (held, step) in [(false, "new"), (true, "held already")] {
+        run.writer.add_map(&dev_to_host()).expect("a map");
+        assert_eq!(sub.take().contains(&told), !held, "a map {step}");
+        run.writer.add_bundle(&BUNDLE.0, BUNDLE.1).expect("a bundle");
+        assert_eq!(sub.take().contains(&told), !held, "a bundle {step}");
+    }
+    let segment = MapSegment::new(Tick(0), None, Tick(700), Ratio64::ONE, 0).expect("a segment");
+    run.writer.add_map(&ClockMap::new(DEV, HOST, vec![segment]).expect("a map")).expect("a map");
+    assert!(sub.take().contains(&told), "another map between the two");
+    run.writer.add_clock(&common::clock(ClockKey(77), "third")).expect("a clock");
+    assert!(sub.take().contains(&told), "a clock");
 }
 
 #[test]
