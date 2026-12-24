@@ -20,7 +20,8 @@ pub struct RunId {
 /// Starts a feed or goes on with one.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct Attach<'i> {
-    /// Which attach of this feed it is: the caller counts, one higher at each. [Taken] names it.
+    /// Which attach to this program it is, over all its feeds: the caller counts, one higher at each. A new feed goes on
+    /// with the next number, so a late [Taken] of the feed before never passes for its own.
     pub number: u32,
     /// The tracks that go in, each number once. At most [TRACKS_MAX](crate::TRACKS_MAX).
     pub inputs: RefVec<'i, Input>,
