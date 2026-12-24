@@ -5129,6 +5129,8 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     for beyond that; asking for less memory or fewer bytes of files is not new.
   - Without the permission for temporary files a module writes nothing. With it the host watches their size and ends a module above it.
   - Where this system can't close the person's files, `start` refuses unless the person granted `unprotected` for that module.
+  - The network grant reaches the internet, the devices of the local network and the programs of this PC, and its text says so. A
+    module can't listen. Next: only the servers it named, through the host (P2555#24dec-1449).
   - A permission of a newer kind refuses the shape and says that the app is older than the module.
   - Where: `eventfull_module_api/src/needs.rs`, `eventfull_module_host/src/{grants,allow,start}.rs`; P2555#24dec-1314.
   - The GPU grant opens the nodes that compute and what the drivers read. `module_gpu` (feature `gpu-work`, not in CI) computes
