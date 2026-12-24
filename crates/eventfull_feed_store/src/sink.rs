@@ -23,8 +23,8 @@ const LATE_ROW: &str = "late";
 
 /// Writes the items of a feed into a run of a store, which numbers clocks and tracks its own way.
 ///
-/// One sink takes the tracks of one run: tracks of several runs need a sink per source run, and one of another run than
-/// the first is refused ([TrackRefused::OtherRun]).
+/// Tracks of a feed may come from different runs. Where two runs bring the same track, by key and dimensions, each needs a
+/// sink of its own: the second is refused ([TrackRefused::OtherRun]).
 ///
 /// The run is begun by the caller, whose record says what made it. The store numbers the items it holds: after a [Gap]
 /// their numbers are not those of the feed. [stored_item](Self::stored_item) says which item a feed's number is, and
@@ -39,8 +39,6 @@ pub struct StoreSink {
     /// The last map between two clocks, by their numbers in the run
     maps: BTreeMap<(u32, u32), ClockMap>,
     tracks: BTreeMap<TrackNum, SinkTrack>,
-    /// The first track defined, and the run it comes from
-    of: Option<(TrackNum, RunId)>,
     /// Bundles and tracks taken, to know one that comes again
     defined: Vec<DescribeOwned>,
     /// Why the first track that did not finish did not
@@ -285,15 +283,15 @@ pub enum ClockRefused {
 /// Why a [StoreSink] refuses the definition of a track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrackRefused {
-    /// It is defined already, otherwise.
+    /// Its number is defined already, otherwise, or the same track is under another number.
     Twice,
     /// The owner in its definition is not a run.
     Owner,
-    /// It is of another run than the first track of the sink: each source run needs a sink of its own.
+    /// The sink has the same track from another run: each of the two runs needs a sink of its own.
     OtherRun {
         /// Its run.
         run: RunId,
-        /// The first track of the sink.
+        /// The number of the track that the sink has.
         first: TrackNum,
         /// The run of that track.
         of: RunId,
@@ -341,10 +339,10 @@ impl fmt::Display for TrackRefused {
             Self::Owner => f.write_str("its owner is not a run"),
             Self::OtherRun { run, first, of } => write!(
                 f,
-                "it is of run {}, and track {} is of run {}: each run needs a sink of its own",
+                "it comes from run {}, and the same track from run {}, as track {}: each run needs a sink of its own",
                 RunText(run),
-                first.get(),
-                RunText(of)
+                RunText(of),
+                first.get()
             ),
         }
     }
@@ -407,7 +405,6 @@ impl StoreSink {
             clocks: BTreeMap::new(),
             maps: BTreeMap::new(),
             tracks: BTreeMap::new(),
-            of: None,
             defined: Vec::new(),
             failed: None,
         }
@@ -550,8 +547,14 @@ impl StoreSink {
         let record = definition.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let form = TrackForm::read(&record).map_err(SinkError::Form)?;
         let (source, first) = self.source(def)?;
-        if let Some((first, of)) = self.of.filter(|(_, of)| *of != source) {
-            let why = TrackRefused::OtherRun { run: source, first, of };
+        let id = track_def_id(def);
+        // one that ended counts too: the run holds its items
+        if let Some((first, t)) = self.tracks.iter().find(|(_, t)| t.id == id) {
+            let why = if t.source == source {
+                TrackRefused::Twice
+            } else {
+                TrackRefused::OtherRun { run: source, first: *first, of: t.source }
+            };
             return Err(SinkError::Track { track: def.number, why });
         }
         let mut own = def.clone();
@@ -571,7 +574,6 @@ impl StoreSink {
                 period,
             })),
         };
-        let id = track_def_id(&own);
         state_origin(&self.writer, id, &self.origin)?;
         let track = SinkTrack {
             clock: def.clock,
@@ -590,7 +592,6 @@ impl StoreSink {
             late: 0,
         };
         self.tracks.insert(def.number, track);
-        self.of.get_or_insert((def.number, source));
         Ok(())
     }
 }

@@ -878,20 +878,65 @@ fn another_clock_under_a_number_or_a_key_is_refused() {
 }
 
 #[test]
-fn a_track_of_another_run_is_refused() {
+fn the_same_track_from_another_run_is_refused() {
+    const SAME: TrackNum = TrackNum::new(12);
     let store = memory();
-    let (_, mut sink) = sink(&store, "copy");
-    define(&mut sink, &events_def(SOURCE));
+    let (run, mut sink) = sink(&store, "copy");
+    let def = events_def(SOURCE);
+    define(&mut sink, &def);
+    push_named(&mut sink, 0..3);
+    let tracks = store.described(run).expect("described").tracks.len();
     let other = RunId { nonce: 42, ..SOURCE };
-    let refused = sink.define(&DescribeOwned::Track(series_def(other))).expect_err("refused");
-    let SinkError::Track { track: SERIES, why } = &refused else {
+    let same = |owner| DescribeOwned::Track(TrackDefOwned { number: SAME, ..events_def(owner) });
+    let refused = sink.define(&same(other)).expect_err("refused");
+    let SinkError::Track { track: SAME, why } = &refused else {
         panic!("it names the track: {refused:?}")
     };
     assert_eq!(*why, TrackRefused::OtherRun { run: other, first: EVENTS, of: SOURCE }, "it names both runs");
-    assert!(refused.to_string().contains("needs a sink of its own"), "it says what to do: {refused}");
-    let samples = sink.push_samples(SERIES, &[1i16, 2]);
-    assert!(matches!(samples, Err(SinkError::NoTrack(SERIES))), "it is not defined: {samples:?}");
-    define(&mut sink, &series_def(SOURCE));
+    let text = refused.to_string();
+    let runs = ["-2a,", "-29,"].map(|nonce| text.contains(nonce));
+    assert_eq!(runs, [true, true], "both runs are in the text: {text}");
+    let twice = sink.define(&same(SOURCE));
+    assert!(
+        matches!(twice, Err(SinkError::Track { track: SAME, why: TrackRefused::Twice })),
+        "the same run brings it once: {twice:?}"
+    );
+    let item = push(&mut sink, SAME, 0, &[], &[]);
+    assert!(matches!(item, Err(SinkError::NoTrack(SAME))), "it is not defined: {item:?}");
+    assert_eq!(store.described(run).expect("described").tracks.len(), tracks, "no track more");
+    push_named(&mut sink, 3..5);
+    sink.end(EVENTS, &HowOwned::Finished).expect("ends");
+    let ended = sink.define(&same(other));
+    assert!(
+        matches!(ended, Err(SinkError::Track { why: TrackRefused::OtherRun { .. }, .. })),
+        "the run still holds the items of the first: {ended:?}"
+    );
+    sink.close(FeedEnd::Finished).expect("closes");
+    assert_eq!(events(&store, run, track_def_id(&def)).len(), 5, "the first track went on");
+}
+
+#[test]
+fn tracks_of_two_runs_each_name_their_own() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    let other = RunId { nonce: 42, ..SOURCE };
+    let defs = [events_def(SOURCE), series_def(other)];
+    for def in &defs {
+        define(&mut sink, def);
+    }
+    push_named(&mut sink, 0..3);
+    sink.gap(gap(EVENTS, 3..5)).expect("a gap");
+    push_named(&mut sink, 5..6);
+    sink.gap(gap(SERIES, 0..4)).expect("a gap");
+    sink.start_samples(SERIES, SeriesGrid::start(4, 40, Magnitude::ONE)).expect("starts");
+    sink.push_samples(SERIES, &[1i16, 2]).expect("a sample");
+    sink.end(EVENTS, &HowOwned::Finished).expect("ends");
+    sink.end(SERIES, &HowOwned::Finished).expect("ends");
+    sink.close(FeedEnd::Finished).expect("closes");
+    let read = defs.map(|def| FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read"));
+    let sources = read.each_ref().map(FeedNumbers::source);
+    assert_eq!(sources, [Some(SOURCE), Some(other)], "each list names the run of its track");
+    assert_eq!((find(&read[0], 5), find(&read[1], 4)), (here(3), here(0)), "each has its own numbers");
 }
 
 #[test]
