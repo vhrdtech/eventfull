@@ -86,7 +86,8 @@ async fn check_shape_fails_on_a_cut_file_and_names_it() {
     let (_folder, installed) = install("trial", TRIAL);
     let file = write_shape_file(&installed, &shape()).expect("the shape file");
     let bytes = std::fs::read(&file).expect("its bytes");
-    std::fs::write(&file, &bytes[..bytes.len() / 2]).expect("half of them");
+    let half = bytes.get(..bytes.len() / 2).expect("half of them");
+    std::fs::write(&file, half).expect("a cut file");
     let said = failure(&output(&installed, &["--check-shape"]).await);
     assert!(said.contains(&shown(&installed)) && said.contains("out of date"), "{said}");
 }
