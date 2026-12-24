@@ -313,6 +313,7 @@ impl Receiver {
             }
             replaces = true;
         }
+        known_by_its_hash(definition)?;
         if !replaces && self.definitions.len() >= DEFINITIONS_MAX {
             return Err(Wrong::TooMuch { part: Part::Definition, at_most: wide(DEFINITIONS_MAX) });
         }
@@ -468,6 +469,17 @@ fn named(frame: &FrameOwned) -> (Option<TrackNum>, Option<ItemNum>) {
 fn once(def: &TrackDefOwned) -> Result<Vec<u8>, Wrong> {
     let def = TrackDefOwned { defined_twice: false, ..def.clone() };
     DescribeOwned::Track(def).to_ww_bytes_owned().map_err(|e| Wrong::Content(Box::new(e)))
+}
+
+/// Refuses a bundle whose bytes do not have the hash it is known by: every track that names the hash would be read by
+/// them. [Definitions] checks a schema's hash itself.
+fn known_by_its_hash(definition: &DescribeOwned) -> Result<(), Wrong> {
+    match definition {
+        DescribeOwned::Bundle { hash, bytes } if ww_self::signature::api_hash(bytes) != hash.as_slice() => {
+            Err(Wrong::Mismatch("the hash the bundle is known by"))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn refused(e: DescribeError) -> Wrong {

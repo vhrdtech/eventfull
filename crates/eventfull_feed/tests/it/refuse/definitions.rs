@@ -8,8 +8,8 @@ use exact_units::{Count, Fixed};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, Describe, DescribeError, DescribeOwned, DimensionOwned, FullVersion,
-    ItemsOwned, Layout, MapSegment, Ratio64, RelationDefOwned, RelationIndex, RelationValues, Slot, TrackDefOwned, TrackKindOwned,
-    TrackRepeat, TypeRef, TypeRefOwned, TypedItem, Version,
+    ItemsOwned, Layout, MapSegment, Ratio64, RelationDefOwned, RelationIndex, RelationValues, SchemaOwned, Slot, TrackDefOwned,
+    TrackKindOwned, TrackRepeat, TypeRef, TypeRefOwned, TypedItem, Version,
 };
 
 use super::{CLOCK_DEF, EVENTS_DEF, IQ_DEF, RUN, define, defined, end, events, receiver, refused};
@@ -299,7 +299,8 @@ fn a_feed_does_not_finish_inside_a_definition() {
 
 #[test]
 fn the_same_definition_again_is_no_news() {
-    let bundle = |bytes| DescribeOwned::Bundle { hash: vec![7; 32], bytes };
+    let hash = ww_self::signature::api_hash(&[1, 2, 3]).to_vec();
+    let bundle = |bytes| DescribeOwned::Bundle { hash: hash.clone(), bytes };
     let track_def = |label: &str| changed(|def| def.label = label.into());
     let mut renamed = clock(1, ClockOrigin::Boot);
     if let DescribeOwned::Clock(def) = &mut renamed {
@@ -316,6 +317,57 @@ fn the_same_definition_again_is_no_news() {
         assert_eq!(r.take(define(record(&definition))).expect("the same again"), None, "nothing new");
         let fault = refused(&mut r, define(record(&otherwise)));
         assert!(matches!(fault.why, Wrong::Redefined), "{otherwise:?}: {fault}");
+    }
+}
+
+#[test]
+fn a_bundle_whose_bytes_do_not_have_its_hash_is_refused() {
+    let honest: Vec<u8> = (0..40).collect();
+    let hash = ww_self::signature::api_hash(&honest).to_vec();
+    let bundle = |hash: &[u8], bytes: &[u8]| DescribeOwned::Bundle { hash: hash.to_vec(), bytes: bytes.to_vec() };
+    let good = bundle(&hash, &honest);
+    let mut bad: Vec<DescribeOwned> = (0..honest.len())
+        .map(|i| {
+            let mut bytes = honest.clone();
+            bytes[i] ^= 1;
+            bundle(&hash, &bytes)
+        })
+        .collect();
+    // no hash, a part of it, and more than it
+    bad.extend([&[][..], &hash[..4], &[hash.as_slice(), &[0]].concat()].map(|hash| bundle(hash, &honest)));
+    let sides: [fn() -> Receiver; 2] = [|| receiver(Limits::DEFAULT), || output(Limits::DEFAULT)];
+    for side in sides {
+        let news = side().take(define(record(&good))).expect("an honest bundle");
+        assert_eq!(news, Some(News::Define(Box::new(good.clone()))), "it is given");
+        for bad in &bad {
+            let mut r = side();
+            let fault = refused(&mut r, define(record(bad)));
+            assert!(matches!(fault.why, Wrong::Mismatch("the hash the bundle is known by")), "{bad:?}: {fault}");
+            assert!(r.definitions().bundle(&hash).is_none(), "{bad:?} is not held");
+        }
+    }
+}
+
+#[test]
+fn a_schema_whose_bytes_do_not_have_its_hash_is_refused() {
+    // BLAKE3 of the two bytes `{}`
+    let hash = [
+        0x6e, 0x46, 0xdd, 0x10, 0xde, 0xfc, 0x9b, 0x56, 0xc2, 0x9a, 0x6e, 0xc5, 0x6b, 0x50, 0x8c, 0x21, 0xf5, 0x4c, 0x08, 0x19, 0x21, 0x94,
+        0xe4, 0xdf, 0x25, 0xbf, 0x36, 0xf0, 0xc9, 0xc3, 0xc2, 0x79,
+    ];
+    let schema = |bytes: &[u8]| {
+        DescribeOwned::Schema(SchemaOwned {
+            hash: hash.to_vec(),
+            media_type: "application/schema+json".into(),
+            bytes: bytes.to_vec(),
+        })
+    };
+    let sides: [fn() -> Receiver; 2] = [|| receiver(Limits::DEFAULT), || output(Limits::DEFAULT)];
+    for side in sides {
+        let news = side().take(define(record(&schema(b"{}")))).expect("an honest schema");
+        assert_eq!(news, Some(News::Define(Box::new(schema(b"{}")))), "it is given");
+        let fault = refused(&mut side(), define(record(&schema(b"[]"))));
+        assert!(matches!(&fault.why, Wrong::Definition(e) if matches!(**e, DescribeError::Schema)), "{fault}");
     }
 }
 
