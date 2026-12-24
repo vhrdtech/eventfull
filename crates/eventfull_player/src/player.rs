@@ -1,7 +1,7 @@
 //! The player: its clock, the orders it gives its readers, and the frame on screen.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
 use exact_units::Millis;
 
 use crate::TICKS_PER_SECOND;
-use crate::audio::{AudioFault, AudioOut, SoundFeed};
+use crate::audio::{AudioFault, AudioOut, Heard, SoundFeed};
 use crate::extent::{Extent, ExtentSource};
 use crate::frames::PlayerFrames;
 use eventfull_picture::FrameIndex;
@@ -697,17 +697,12 @@ impl Player {
     /// never goes back by design. A device whose clock steps back holds the playhead until its clock passes it
     /// again, a stalled one holds it until it plays on or reports a fault, one that jumps ahead moves it ahead.
     fn sound_position(&mut self, base: SoundBase, last: Tick) -> Tick {
-        let SoundBase { from, generation, held, times, join } = base;
+        let SoundBase { from, generation, times, .. } = base;
         let (Some(out), Some(feed)) = (&self.out, &self.shared.feed) else {
             return from;
         };
-        let shape = feed.shape();
-        let h = out.heard();
-        // a device still playing an older generation's sound has heard none of this one
-        let heard = if h.generation == generation { h.samples.max(held) } else { held };
         let now = self.wall.now();
-        let sound = tick_of(shape, from, heard.saturating_mul(u64::from(times)));
-        let (t, join) = joined(join, Hearing { heard: heard > 0, sound, last }, now, times);
+        let (t, SoundBase { held: heard, join, .. }) = base.stand(feed.shape(), out.heard(), last, now);
         self.base = TimeBase::Sound { from, generation, heard, times, join };
         let p = feed.position();
         let fault = out.fault();
@@ -825,10 +820,25 @@ impl Player {
         }
     }
 
+    /// The clock the playhead goes by over `extent` until the next look: the sound heard, else the wall.
+    fn play_clock(&self, extent: TickSpan) -> Arc<dyn PlayClock> {
+        match (self.base, &self.out, &self.shared.feed) {
+            (TimeBase::Sound { from, generation, heard, times, join }, Some(out), Some(feed)) => Arc::new(SoundClock {
+                base: SoundBase { from, generation, held: heard, times, join },
+                out: Arc::downgrade(out),
+                shape: feed.shape(),
+                last: last_tick(extent),
+                wall: Arc::clone(&self.wall),
+            }),
+            _ => Arc::clone(&self.wall),
+        }
+    }
+
     /// Drives `view` as its host player ([PlaySource::Host]), once a frame: follows its transport (play, pause, the
     /// J / K / L speeds), seeks where the person put its cursor, loops the selection while the view loops it
     /// ([ViewState::loop_span], TL-212), pauses at the end of the recorded stretch it plays to ([ViewState::play_until],
-    /// TL-359), and puts the playhead at the clock. A stop at an end pauses the transport.
+    /// TL-359), and puts the playhead at the clock. A stop at an end pauses the transport. Views linked to it go on by
+    /// the player's own clock, the sound heard or the wall, between two calls ([ViewState::drive_by]).
     ///
     /// A linked view takes in its context first ([ViewState::sync]): a cursor put in another view is a seek, not
     /// overwritten by the playhead.
@@ -860,7 +870,9 @@ impl Player {
         if self.speed.is_none() && view.transport().playing().is_some() {
             view.transport_mut().pause();
         }
-        view.drive(t)?;
+        let extent = self.reach.extent().span;
+        let end = TickSpan::new(extent.start(), last_tick(extent));
+        view.drive_by(&self.play_clock(extent), t, end)?;
         self.driven = Some(t);
         Ok(())
     }
@@ -897,6 +909,53 @@ struct SoundBase {
     held: u64,
     times: u8,
     join: Join,
+}
+
+impl SoundBase {
+    /// The tick heard at the wall's time `now`, when the device of `shape` says it heard `h`, within the extent's `last`
+    /// tick, and the base after it.
+    fn stand(self, shape: SoundShape, h: Heard, last: Tick, now: FloatSecs) -> (Tick, Self) {
+        // a device still playing an older generation's sound has heard none of this one
+        let held = if h.generation == self.generation {
+            h.samples.max(self.held)
+        } else {
+            self.held
+        };
+        let sound = tick_of(shape, self.from, held.saturating_mul(u64::from(self.times)));
+        let (t, join) = joined(self.join, Hearing { heard: held > 0, sound, last }, now, self.times);
+        (t, Self { held, join, ..self })
+    }
+}
+
+/// The time played by the sound heard, as the player's playhead goes by it, for the views linked to the player's.
+///
+/// It goes on from the player's last look at the device. Once the player let the device go, it stands there.
+struct SoundClock {
+    base: SoundBase,
+    out: Weak<dyn AudioOut>,
+    shape: SoundShape,
+    last: Tick,
+    wall: Arc<dyn PlayClock>,
+}
+
+impl core::fmt::Debug for SoundClock {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SoundClock")
+            .field("base", &self.base)
+            .field("last", &self.last)
+            .field("wall", &self.wall)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PlayClock for SoundClock {
+    fn now(&self) -> FloatSecs {
+        let SoundBase { from, generation, held, times, .. } = self.base;
+        let heard = self.out.upgrade().map_or(Heard { generation, samples: held }, |out| out.heard());
+        let (t, _) = self.base.stand(self.shape, heard, self.last, self.wall.now());
+        let played = t.0.saturating_sub(from.0) as f64 / TICKS_PER_SECOND as f64;
+        FloatSecs::of(played / f64::from(times.max(1)))
+    }
 }
 
 /// Share of the time played by which the playhead runs faster or slower while it closes the gap to the sound heard:

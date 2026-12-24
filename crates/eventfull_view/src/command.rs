@@ -515,7 +515,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::SetLaneSymmetric(t, on) => layout.lane_mut(*t).symmetric = *on,
         Command::SetLaneSyncLock(t, on) => layout.lane_mut(*t).sync_off = !*on,
         Command::PlayPause => view.toggle_through(),
-        Command::Pause => view.transport_mut().pause(),
+        Command::Pause => view.pause(),
         Command::Stop => {
             view.stop()?;
         }

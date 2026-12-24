@@ -436,6 +436,57 @@ fn the_player_loops_a_views_selection() {
     assert_eq!((r.player.speed(), r.player.looped()), (None, None), "stopped, no loop");
 }
 
+/// Between two calls of the player a linked view goes on by the player's own clock, the sound heard and once the device is
+/// lost the wall, and stops where the player does.
+#[test]
+fn a_linked_view_goes_on_between_two_calls_of_the_player() {
+    let mut r = rig(false);
+    let ctx = ViewContext::new(ClockKey(1));
+    let mut view = view_of_media();
+    view.link(&ctx).expect("same clock");
+    view.set_cursor(Some(Tick(S)));
+    view.transport_mut().play(Speed::FORWARD);
+    for _ in 0..60 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+    }
+    let from = view.cursor().expect("a playhead").0;
+    let mut before = from;
+    for _ in 0..6 {
+        r.wall.step(FloatSecs::of(STEP_S));
+        r.out.play(STEP_SAMPLES);
+        let head = ctx.get().1.playhead();
+        let at = head.at.expect("a playhead").0;
+        assert!(at > before && head.moves, "it plays on: {head:?} after {before}");
+        before = at;
+    }
+    r.wall.step(FloatSecs::of(1.0));
+    let head = ctx.get().1.playhead();
+    assert_eq!(head.at, Some(Tick(before)), "a device that stalls holds the view too");
+    r.player.drive(&mut view).expect("driven");
+    let off = view.cursor().expect("a playhead").0 - before;
+    assert!(off.abs() <= 1_000, "the player stands {off} ns off the view, from {from}");
+
+    r.out.fail("gone");
+    r.player.drive(&mut view).expect("driven");
+    assert!(!r.player.on_sound_clock(), "the wall plays on");
+    let from = view.cursor().expect("a playhead").0;
+    r.wall.step(FloatSecs::of(0.1));
+    let head = ctx.get().1.playhead();
+    assert!((head.at.expect("a playhead").0 - from - S / 10).abs() <= 1_000, "{head:?} from {from}");
+    assert!(head.moves, "it plays on");
+
+    r.wall.step(FloatSecs::of(60.0));
+    let last = Tick(r.player.extent().end().0 - 1);
+    let head = ctx.get().1.playhead();
+    assert_eq!((head.at, head.moves), (Some(last), false), "at the last tick of the media");
+
+    view.transport_mut().pause();
+    r.player.drive(&mut view).expect("driven");
+    let head = ctx.get().1.playhead();
+    assert_eq!((head.at, head.moves), (view.cursor(), false), "paused: where the player stands");
+}
+
 fn view_of_media() -> ViewState {
     let clock =
         Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "media".to_owned()).expect("valid");

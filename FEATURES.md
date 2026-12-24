@@ -2440,6 +2440,7 @@ checked against the code on 3 Dec 2026.
     frame: three 1 h runs at 1 kHz take 4.3 ms a frame (`eventfull_benchmarks` README, XY view).
   - x, y and the heading each come from a run of their own on one clock (`XyRuns`), so two series recorded or computed
     apart draw against each other.
+  - While a play runs its cursor goes on at its own window's rate, also with the timeline hidden (API-1).
   - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_timeline/src/xy/mod.rs`
     (`XyView`); `eventfull_samples/src/xy.rs`; gallery page "Path beside the timeline", example `xy_view`; bench
     `xy-view`.
@@ -2757,7 +2758,8 @@ checked against the code on 3 Dec 2026.
     `tests/ui/expected.rs` (`an_expected_lane_s_head_carries_the_host_s_widgets`).
 - ✅ **TL-212 loop-selection**
   - Loop play of the selection's range (TL-207 range, a shape's time extent): Ctrl+L (`transport.loop`) and the
-    selection menu's "Loop it" play it from its start to its end again and again until paused or stopped there.
+    selection menu's "Loop it" play it from its start to its end again and again until paused or stopped there. The time
+    past the end counts from the start, so a slow frame loses none.
   - A changed selection loops the new range; one without a range ends the loop, play goes on. Speed steps keep it.
   - The ruler marks it: solid selection edges with an accent bar, a loop mark on the playhead's flag.
   - Hosts that play themselves read `ViewState::loop_span` and `loop_seek`. `eventfull_player` loops by them
@@ -4189,7 +4191,8 @@ that model; the new viewer starts here.
 - 🚧 **IX-15 replay-transport**
   - `Transport` in `ViewState` plays the cursor by a `PlayClock` times the speed; Space, Shift+Space, J, K, L as `transport.*`
     (speed steps: IX-22).
-  - Where: `eventfull_view/src/transport.rs`, `state/mod.rs`; `eventfull_timeline/src/widget/transport.rs`.
+  - One formula says where the playhead stands, for the view that plays and those linked to it (`RunningPlay`, API-1).
+  - Where: `eventfull_view/src/transport.rs`, `running.rs`, `state/mod.rs`; `eventfull_timeline/src/widget/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`; gallery page Transport.
   - Open: stepping, stop conditions, event-paced play (CORE-55). Looping the selection: TL-212. The bar's controls:
     TL-237.
@@ -4870,8 +4873,13 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - 🚧 **API-1 view-context**
   - `ViewContext` shares cursor, hover, skim, selection and window between views; `ViewState` links, pins and syncs to
     it, a view without a time window through a `ViewLink` of its own (TL-150).
-  - Where: `eventfull_view/src/context.rs`, `state/mod.rs`; `eventfull_timeline/src/widget/mod.rs`.
-  - Tested: `eventfull_view/tests/it/context.rs`; kittest `eventfull_timeline/tests/ui/transport.rs`.
+  - The view that plays shares a `RunningPlay`: the playhead at its start, the clock and its instant then, the speed, the
+    stop or loop. `Shared::playhead` works out from it where the playhead stands now, so a linked view moves at its own
+    frame rate, also while the one that plays is hidden. A cursor put by another view ends it.
+  - Where: `eventfull_view/src/context.rs`, `running.rs`, `state/mod.rs`; `eventfull_timeline/src/widget/mod.rs`.
+  - Tested: `eventfull_view/tests/it/{context,running}.rs`; kittest `eventfull_timeline/tests/ui/transport.rs`,
+    `tests/ui/xy.rs` `a_play_moves_the_cursor_without_a_frame_of_the_timeline`; `eventfull_player/tests/it/play.rs`
+    `a_linked_view_goes_on_between_two_calls_of_the_player` (by the sound heard, else the wall).
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.

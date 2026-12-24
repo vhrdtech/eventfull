@@ -246,6 +246,8 @@ pub struct XyView {
     link: ViewLink,
     /// The state of the context as last taken in.
     shared: Shared,
+    /// Where the last frame drew the cursor.
+    cursor: Option<Tick>,
     path: Option<XyLayer>,
     ghosts: Vec<XyLayer>,
     y_axis: YAxis,
@@ -282,6 +284,7 @@ impl XyView {
         Self {
             link,
             shared,
+            cursor: None,
             path: None,
             ghosts: Vec::new(),
             y_axis: YAxis::Up,
@@ -409,6 +412,11 @@ impl XyView {
         self.cost
     }
 
+    /// Where the last frame drew the cursor: while another view plays, where its playhead stood at that frame.
+    pub fn cursor(&self) -> Option<Tick> {
+        self.cursor
+    }
+
     /// The context's state as the view last took it in.
     pub fn shared(&self) -> &Shared {
         &self.shared
@@ -450,6 +458,12 @@ impl XyView {
         let mut frame = XyFrame { rect, transform };
         let (cursor_moved, hovered) = self.input(ui, &response, &mut frame, fitted);
         self.transform = Some(frame.transform);
+        // by the clock of the view that plays, at this window's own rate, whenever that one last drew
+        let playhead = self.shared.playhead();
+        self.cursor = playhead.at;
+        if playhead.moves {
+            ui.ctx().request_repaint();
+        }
         let painter = ui.painter_at(rect);
         let can_glow = beams.is_some();
         let screen = self.screen_theme(theme, can_glow);
@@ -677,7 +691,7 @@ impl XyView {
                     change: made.into(),
                     view: &view,
                     decay: Decay::new(self.look.persistence, self.ticks_per_s),
-                    now: self.shared.cursor,
+                    now: self.cursor,
                 };
                 // a sample alone has no time to light its way: a dot shows it
                 for line in path_trace.trace.polylines() {
@@ -723,7 +737,7 @@ impl XyView {
     /// The ghosts' poses and the cursor's at its tick, and the skim's ring.
     fn marks(&self, painter: &Painter, theme: &Theme, frame: &XyFrame) {
         let c = &theme.colors;
-        if let Some(t) = self.shared.cursor {
+        if let Some(t) = self.cursor {
             for g in &self.ghosts {
                 pose(painter, frame, (&g.path, g.path.sample_at(t)), (c.ink4, c.bg));
             }
@@ -734,7 +748,7 @@ impl XyView {
         {
             painter.circle_stroke(frame.to_screen(p), RING_PX, Stroke::new(theme.sizes.emphasis_px, c.ink));
         }
-        if let Some(t) = self.shared.cursor {
+        if let Some(t) = self.cursor {
             pose(painter, frame, (&l.path, l.path.sample_at(t)), (c.accent, c.bg));
         }
         if !self.ghosts.is_empty() {

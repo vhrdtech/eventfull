@@ -52,6 +52,7 @@ mod placement;
 mod reorder;
 mod rows;
 mod ruler;
+mod running;
 mod selection;
 mod series;
 mod series_allocs;
