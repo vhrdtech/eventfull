@@ -41,7 +41,7 @@ impl<C> Halting<C> {
     }
 
     /// Counts only from the first frame that arrives on.
-    pub fn from_first_arrival(self) -> Self {
+    pub fn counting_arrivals(self) -> Self {
         Self { awaits_first: true, ..self }
     }
 

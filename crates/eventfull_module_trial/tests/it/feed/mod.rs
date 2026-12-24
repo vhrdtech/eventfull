@@ -296,7 +296,7 @@ async fn attached_again(way: Way, seed: u64) {
     let first = request(&recording, output(seed, 1));
     let (carrier, answer) = module.attach(&first).await.expect("the module attaches");
     // a caller that got nothing begins anew: a link that always stops before that gets nowhere
-    let carrier = Halting::new(carrier, halt_at()).from_first_arrival();
+    let carrier = Halting::new(carrier, halt_at()).counting_arrivals();
     let mut feed = Feed::new((&from, &recording), &into, first, &answer, carrier);
     let mut went_on = 0;
     let mut links = 1;
@@ -312,7 +312,7 @@ async fn attached_again(way: Way, seed: u64) {
         went_on += answer.go_on.iter().filter(|p| p.next_item.get() > 0).count();
         let carrier = Halting::new(carrier, halt_at());
         let carrier = if again.go_on.is_empty() {
-            carrier.from_first_arrival()
+            carrier.counting_arrivals()
         } else {
             carrier
         };
