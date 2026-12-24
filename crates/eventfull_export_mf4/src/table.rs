@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use eventfull_export_module::api::{ColumnOwned, DataOwned, IntType, Kind, LossKind, LossOwned, Place};
+use eventfull_export_module::api::{ColumnOwned, DataOwned, IntType, Kind, LossKind, LossOwned, Place, Role};
 use eventfull_export_module::settings::{DecimalSign, ValueSettings};
 use eventfull_export_module::text::Wording;
 use eventfull_export_module::{Cell, Result, bad_block, failed, losses, unfit};
@@ -61,7 +61,9 @@ enum Written<'a> {
 
 impl Table {
     pub(crate) fn plan(draft: &mut Draft<'_>, columns: &[ColumnOwned]) -> Result<Self> {
-        let axis = columns.iter().position(|column| column.kind == Kind::Time);
+        let time = |column: &ColumnOwned| column.kind == Kind::Time;
+        let starts = columns.iter().position(|column| time(column) && column.role == Role::Start);
+        let axis = starts.or_else(|| columns.iter().position(time));
         let mut order: Vec<_> = columns.iter().enumerate().collect();
         // the time axis stands first
         order.sort_by_key(|(n, _)| Some(*n) != axis);
@@ -95,7 +97,7 @@ impl Table {
             group: Group::new(about),
             track: draft.n,
             start: draft.track.clock.start,
-            words: Wording::new(draft.track.clock, ValueSettings::default(), DecimalSign::Point),
+            words: Wording::new(draft.track.clock, ValueSettings::default(), DecimalSign::Point).exact(),
             fields,
             axis: Axis { last: None, holds: axis.is_some() },
             seen: Seen::default(),
@@ -164,7 +166,7 @@ fn form(draft: &mut Draft<'_>, kind: Kind, place: Place) -> Result<Form> {
             Form::Text
         }
         Kind::Ratio { .. } => {
-            draft.lose(place, LossKind::Rounded, "Fractions are written as doubles, rounded to about 16 digits.");
+            draft.losses.push(losses::ratio_to_double(place));
             Form::Float(8)
         }
         Kind::F32 => Form::Float(4),
@@ -204,7 +206,8 @@ impl Seen {
     /// What `cell` is in the record. Times count from `start`.
     fn write<'a>(&mut self, field: &Field, cell: Cell<'a>, start: i64, words: &Wording) -> Result<Written<'a>> {
         Ok(match (field.form, cell) {
-            (_, Cell::NotRecorded) => Written::Nothing,
+            // a fraction over 0 is no number
+            (_, Cell::NotRecorded | Cell::Ratio { den: 0, .. }) => Written::Nothing,
             (_, Cell::Empty) => {
                 self.empty = true;
                 Written::Nothing

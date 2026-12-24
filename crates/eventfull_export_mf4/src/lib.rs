@@ -9,7 +9,7 @@
 //! - **Empty** is written like one not recorded, and the end of the export tells it.
 //!
 //! A time is a whole number of ticks from the start of its track, or the number of the frame. Its conversion makes seconds
-//! of it. A table's first time column is its time axis where every row has one and none goes back.
+//! of it. The time a table's rows start at is its time axis where every row has one and none goes back.
 //!
 //! The frames of a bus stand in up to three groups: data of up to 8 bytes, longer data, and remote frames.
 
@@ -21,9 +21,6 @@ mod plan;
 mod table;
 mod writer;
 mod xml;
-
-// the program over this library uses it
-use eventfull_export_program as _;
 
 use eventfull_export_module::api::{FilePlanOwned, FormatInfoOwned, Preview, RequestOwned, ShapeKind, TRACKS_MAX, Takes, VerdictOwned};
 use eventfull_export_module::settings::{Group as _, OriginSettings};

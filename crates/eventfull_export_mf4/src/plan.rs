@@ -34,7 +34,7 @@ pub(crate) struct Plan {
 pub(crate) enum Track {
     Table(Table),
     Clip(Clip),
-    Can(Can),
+    Can(Box<Can>),
 }
 
 /// What a track of any shape is planned from.
@@ -57,9 +57,7 @@ impl Plan {
         let mut found = vec![losses::asked_as_zero(Place::Export, "the time of the export")];
         let mut tracks = Vec::with_capacity(request.tracks.len());
         for (n, (track, date)) in (0_u16..).zip(request.tracks.iter().zip(dates)) {
-            if date.is_none() {
-                found.push(without_date(Place::Track(n), &track.clock));
-            }
+            found.extend(date_loss(Place::Track(n), &track.clock, date));
             let offset = date.zip(start).map_or(0.0, |(date, start)| (date - start) as f64 / NS_PER_S as f64);
             let comment = if with_facts { origin(track) } else { String::new() };
             let mut draft = Draft { n, track, comment, offset, losses: Vec::new() };
@@ -82,13 +80,14 @@ impl Plan {
 
 impl Draft<'_> {
     fn plan(&mut self) -> Result<Track> {
-        match &self.track.shape {
+        let track = self.track;
+        match &track.shape {
             ShapeOwned::Table { columns, .. } => Ok(Track::Table(Table::plan(self, columns)?)),
             ShapeOwned::Samples { channels, stored, rate, first, missing, .. } => {
                 let of = crate::clip::Of { stored: *stored, rate: *rate, first: *first, whole: *missing == Some(0) };
                 Ok(Track::Clip(Clip::plan(self, channels, of)?))
             }
-            ShapeOwned::CanFrames { buses, .. } => Ok(Track::Can(Can::plan(self, buses))),
+            ShapeOwned::CanFrames { buses, .. } => Ok(Track::Can(Box::new(Can::plan(self, buses)))),
             ShapeOwned::Levels { .. } | ShapeOwned::Unknown(_) => {
                 Err(unfit(Place::Track(self.n), "The format takes tables, samples and CAN frames."))
             }
@@ -108,7 +107,8 @@ impl Draft<'_> {
     /// The conversion of a count of steps of `step` seconds from `first` seconds behind the start of the track.
     pub(crate) fn seconds(&mut self, place: Place, first: f64, step: Ratio) -> Linear {
         let offset = self.offset + first;
-        if offset != 0.0 || !is_double(step.num.into(), step.den) {
+        let step = lowest(step);
+        if offset != 0.0 || !is_double(step) {
             let text = "Times are whole steps in the file. Programs that read them as seconds round them to about 16 digits.";
             self.lose(place, LossKind::Rounded, text);
         }
@@ -133,7 +133,7 @@ pub(crate) struct Names {
     taken: BTreeSet<String>,
     /// The number last tried behind a name.
     tried: BTreeMap<String, u32>,
-    pub(crate) changed: bool,
+    changed: bool,
 }
 
 impl Names {
@@ -162,21 +162,26 @@ impl Names {
     /// Tells the names that were changed.
     pub(crate) fn tell(&self, draft: &mut Draft<'_>) {
         if self.changed {
-            let text = "The names in a group must differ and have a character. Some get a number.";
+            let text = "Names that are empty or stand twice in a group are changed.";
             draft.lose(Place::Track(draft.n), LossKind::Renamed, text);
         }
     }
 }
 
-/// Whether a double holds `num / den` exactly; `den` is not 0.
-fn is_double(num: i128, den: u64) -> bool {
-    let (mut a, mut b) = (num.unsigned_abs(), u128::from(den));
+/// `ratio`, whose parts are above 0, in its lowest terms.
+fn lowest(ratio: Ratio) -> Ratio {
+    let Ratio { num, den } = ratio;
+    let (mut a, mut b) = (num, den);
     while b != 0 {
         (a, b) = (b, a % b);
     }
-    // the divisor of both is at least 1, as `den` is not 0
-    let (num, den) = (num.unsigned_abs() / a, u128::from(den) / a);
-    den.is_power_of_two() && (num == 0 || num >> num.trailing_zeros() <= WHOLE_MAX)
+    Ratio { num: num / a, den: den / a }
+}
+
+/// Whether a double holds `ratio`, in its lowest terms, exactly.
+fn is_double(ratio: Ratio) -> bool {
+    let Ratio { num, den } = ratio;
+    den.is_power_of_two() && u128::from(num >> num.trailing_zeros()) <= WHOLE_MAX
 }
 
 /// The date of the start of `clock` in nanoseconds from the Unix epoch, where it has one the format holds.
@@ -189,12 +194,24 @@ fn date_ns(clock: &Clock) -> Option<u64> {
     u64::try_from(ns).ok()
 }
 
-fn without_date(place: Place, clock: &Clock) -> LossOwned {
-    if clock.wall_zero.is_none() {
-        return losses::no_date(place);
-    }
-    let text = "The format holds dates from 1970 to 2554. Times are written as seconds from the start.";
-    LossOwned { place, kind: LossKind::NotHeld, text: text.to_owned() }
+/// What `date`, the start of `clock` in the file, does not keep.
+fn date_loss(place: Place, clock: &Clock, date: Option<u64>) -> Option<LossOwned> {
+    let (kind, text) = match date {
+        None if clock.wall_zero.is_none() => return Some(losses::no_date(place)),
+        None => {
+            let text = "The format holds dates from 1970 to 2554. Times are written as seconds from the start.";
+            (LossKind::NotHeld, text)
+        }
+        Some(_) => {
+            let Ratio { num, den } = clock.ticks_per_second;
+            let past = (i128::from(clock.start) * i128::from(den)).rem_euclid(i128::from(num));
+            if (past * NS_PER_S) % i128::from(num) == 0 {
+                return None;
+            }
+            (LossKind::Rounded, "The date of the start is rounded to the nanosecond.")
+        }
+    };
+    Some(LossOwned { place, kind, text: text.to_owned() })
 }
 
 fn property(name: &str, value: &str) -> Property {
@@ -223,11 +240,11 @@ fn origin(track: &TrackOwned) -> String {
 
 /// `found`, told for whole tracks or for the whole export where there are more than a module may tell.
 pub(crate) fn folded(mut found: Vec<LossOwned>) -> Vec<LossOwned> {
-    let track = |place| match place {
+    let track = |place: Place| match place {
         Place::Track(track) | Place::Part { track, .. } => Place::Track(track),
         _ => Place::Export,
     };
-    let export = |_| Place::Export;
+    let export = |_: Place| Place::Export;
     for wider in [&track as &dyn Fn(Place) -> Place, &export] {
         if found.len() <= LOSSES_MAX {
             break;
@@ -245,15 +262,56 @@ pub(crate) fn folded(mut found: Vec<LossOwned>) -> Vec<LossOwned> {
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 mod tests {
-    use super::{Names, date_ns, folded, is_double};
-    use eventfull_export_module::api::{Clock, LOSSES_MAX, Place, Ratio};
+    use eventfull_export_module::api::{Clock, ColumnOwned, Kind, LOSSES_MAX, Place, Ratio, RequestOwned, Role, ShapeOwned, TrackOwned};
     use eventfull_export_module::losses;
+    use eventfull_export_module::settings::{OriginSettings, value};
+
+    use super::{Names, Plan, date_loss, date_ns, folded, is_double, lowest};
+    use crate::group::Linear;
 
     #[test]
     fn a_double_holds_halves_and_no_thirds() {
-        assert!(is_double(3, 8) && is_double(6, 3) && is_double(0, 7) && is_double(i128::from(i64::MIN), 1));
-        assert!(!is_double(1, 3) && !is_double(1, 1000) && !is_double((1 << 53) + 1, 1));
+        let exact = |num, den| is_double(lowest(Ratio { num, den }));
+        assert_eq!([(3, 8), (6, 3), (1 << 63, 1)].map(|(num, den)| exact(num, den)), [true; 3]);
+        assert_eq!([(1, 3), (1, 1000), ((1 << 53) + 1, 1)].map(|(num, den)| exact(num, den)), [false; 3]);
+    }
+
+    /// A table of times on a clock of milliseconds that starts at `start`.
+    fn track(start: i64, wall_zero: Option<i64>) -> TrackOwned {
+        let time = ColumnOwned {
+            name: "Time".to_owned(),
+            unit: String::new(),
+            description: String::new(),
+            role: Role::Start,
+            kind: Kind::Time,
+        };
+        TrackOwned {
+            name: "Track".to_owned(),
+            source: String::new(),
+            clock: Clock { ticks_per_second: Ratio { num: 1000, den: 1 }, start, wall_zero },
+            facts: Vec::new(),
+            shape: ShapeOwned::Table { columns: vec![time], rows: None },
+        }
+    }
+
+    #[test]
+    fn tracks_share_the_earliest_start() {
+        let request = RequestOwned {
+            format: "mf4".to_owned(),
+            title: "Test".to_owned(),
+            program: "test".to_owned(),
+            facts: Vec::new(),
+            tracks: vec![track(2500, Some(0)), track(1000, Some(0)), track(7, None)],
+            settings: vec![value(&OriginSettings::default()).unwrap()],
+        };
+        let plan = Plan::of(&request).unwrap();
+        assert_eq!(plan.start_ns, 1_000_000_000);
+        let times = plan.tracks.iter().flat_map(|track| track.groups()).map(|group| group.about.channels[0].scale);
+        let want = [1.5, 0.0, 0.0].map(|offset| Some(Linear { offset, factor: 0.001 }));
+        assert_eq!(times.collect::<Vec<_>>(), want);
+        assert!(plan.losses.contains(&losses::no_date(Place::Track(2))));
     }
 
     #[test]
@@ -262,6 +320,8 @@ mod tests {
         assert_eq!(date_ns(&clock(4, Some(10))), Some(1_333_333_343));
         assert_eq!(date_ns(&clock(-4, Some(10))), None, "before 1970");
         assert_eq!(date_ns(&clock(4, None)), None);
+        assert!(date_loss(Place::Export, &clock(4, Some(10)), Some(1)).is_some(), "a third of a second");
+        assert!(date_loss(Place::Export, &clock(3, Some(10)), Some(1)).is_none());
         let widest = Ratio { num: 1, den: u64::MAX };
         assert_eq!(date_ns(&Clock { ticks_per_second: widest, start: i64::MIN, wall_zero: Some(i64::MIN) }), None);
     }
