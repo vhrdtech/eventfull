@@ -789,3 +789,15 @@ fn follow_eases_as_it_takes_the_window() {
     let at = v.cursor().expect("a playhead").0 as f64 / 1e9;
     assert!(close(v.window().center().get(), at), "then at its place: {:?}", v.window());
 }
+
+/// TL-359: with no playhead placed, a rewind to a start the view begins before is no way back.
+#[test]
+fn a_rewind_with_no_playhead_goes_back_only() {
+    let mut v = view(10.0, 10.0);
+    let begins = v.visible().expect("it shows a span").start();
+    assert!(v.stands_off(Tick(begins.0 - S)), "the start lies before the view");
+    assert!(!v.stands_off(begins), "play would start there");
+    assert!(!v.stands_off(Tick(begins.0 + S)), "the start lies in the view");
+    v.set_cursor(Some(begins));
+    assert!(v.stands_off(Tick(begins.0 + S)), "a playhead before the start goes to it");
+}
