@@ -15,6 +15,7 @@
 //! | 4 | 0, or 1 for another run | attaches again, and the honest side goes on where it is told to |
 //! | 5 | count | the frame before, so many times again |
 //! | 6 | kind, track, a (8), b (8) | a frame made up: gap, mark, late count, end, finish, definition, block |
+//! | 7 | tick (8) | a block of [ITEMS] samples after those that came, on a grid of its own that starts at the tick |
 //!
 //! The fields of a frame: 0 track, 1 item or time, 2 `at`, 3 `len`, 4 how many bytes stay, 5 which byte is flipped.
 //!
@@ -35,7 +36,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::ops::Range;
 
-use eventfull_feed::{CutError, CutLimits, Cutter, EventBatch, EventItems, News, Receiver, SampleBatch, TrackForm};
+use eventfull_feed::{CutLimits, CutPart, Cutter, EventBatch, EventItems, News, Receiver, SampleBatch, TrackForm};
 use eventfull_feed_api::{
     BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, RunId,
 };
@@ -50,7 +51,7 @@ use ww_tape::times::EncodedTimes;
 use ww_tape::{
     BlockId, BlockKind, ChunkHead, ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, Codec, ColumnKind, ColumnSpec,
     DescribeOwned, ElementDesc, EndMode, Ends, EventsDef, GridDefOwned, ItemNum, ItemsOwned, Magnitude, MapSegment, Ratio64, SampleShape,
-    Segment, SeriesGrid, SessionTag, TileCoords, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, track_key,
+    SchemaOwned, Segment, SeriesGrid, SessionTag, TileCoords, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, track_key,
 };
 
 /// The track of spans with flags.
@@ -115,6 +116,10 @@ pub fn frames(input: &[u8]) -> Frames {
     let mut feed = Feed::new(flags & 1 != 0, limits);
     while feed.seen.refused.is_none() && feed.step(&mut input).is_some() {}
     feed.seen.finished = feed.receiver.is_finished();
+    if feed.seen.finished {
+        let open: Vec<u32> = feed.model.tracks.iter().filter(|(_, held)| !held.ended).map(|(track, _)| *track).collect();
+        assert!(open.is_empty(), "the feed is finished, and these tracks have not ended: {open:?}");
+    }
     feed.seen
 }
 
@@ -184,10 +189,22 @@ impl Feed {
                 let (kind, track, a, b) = (input.byte()?, input.byte()?, input.long()?, input.long()?);
                 self.send(made_up(kind, u32::from(track).max(1), a, b))?;
             }
+            7 => {
+                let tick = input.long()?.cast_signed();
+                self.samples_at(tick).into_iter().try_for_each(|frame| self.send(frame))?;
+            }
             // no step: passed over
             _ => {}
         }
         Some(())
+    }
+
+    /// A block of the samples after those that came, which start at `tick`. No frames when their ticks end
+    /// before they do.
+    fn samples_at(&self, tick: i64) -> Vec<FrameOwned> {
+        let next = self.model.tracks.get(&IQ).map_or(0, |held| held.next);
+        let block = Chunk::samples_at(next, tick).and_then(|chunk| chunk.write());
+        block.map_or_else(Vec::new, |block| block_parts(IQ, next, &block, place(SMALL.frame.get())))
     }
 
     /// Starts the feed or goes on with it: the receiver must say where the model stands.
@@ -331,16 +348,23 @@ struct Held {
     last_tick: Option<i64>,
     mark: Option<i64>,
     late: u64,
+    /// The ticks between its samples, by its definition. None for events
+    period: Option<Ratio64>,
+    /// Its end came: nothing more may
+    ended: bool,
 }
 
 impl Model {
     /// Track `track` starts at `next`, unless it is there.
-    fn start(&mut self, track: u32, next: u64) {
-        self.tracks.entry(track).or_insert(Held { next, ..Held::default() });
+    fn start(&mut self, track: u32, next: u64) -> &mut Held {
+        self.tracks.entry(track).or_insert(Held { next, ..Held::default() })
     }
 
+    /// What came of `track`, which says something more.
     fn held(&mut self, track: TrackNum) -> &mut Held {
-        self.tracks.get_mut(&track.get()).expect("news of a track that is attached or defined")
+        let held = self.tracks.get_mut(&track.get()).expect("news of a track that is attached or defined");
+        assert!(!held.ended, "news of track {} after its end", track.get());
+        held
     }
 
     /// Takes `news`, which must follow on what came before. How many items it has.
@@ -348,7 +372,10 @@ impl Model {
         match news {
             News::Define(definition) => {
                 if let DescribeOwned::Track(def) = &**definition {
-                    self.start(def.number.get(), 0);
+                    self.start(def.number.get(), 0).period = match &def.kind {
+                        TrackKindOwned::Series(grid) => Some(grid.period),
+                        _ => None,
+                    };
                 }
                 0
             }
@@ -358,12 +385,17 @@ impl Model {
             }
             News::Events(batch) => {
                 assert_events(batch);
-                let ticks = (batch.items.starts.first().copied(), batch.items.starts.last().copied());
+                let ticks = batch.items.starts.first().copied().zip(batch.items.starts.last().copied());
                 self.held(batch.track).follow(batch.first_item, batch.items.len(), ticks)
             }
             News::Samples(batch) => {
                 let count = samples(batch);
-                self.held(batch.track).follow(batch.first_item, count, (Some(batch.first_tick), None))
+                let held = self.held(batch.track);
+                let period = held.period.expect("samples of a track that is defined as a series");
+                let number = u32::try_from(count).expect("a count of 32 bits");
+                let ticks = batch.grid.chunk_ticks(period, batch.first_item, number).expect("samples whose ticks are times");
+                assert_eq!(ticks.0, batch.first_tick, "the first tick of samples and their grid");
+                held.follow(batch.first_item, count, Some(ticks))
             }
             News::Gap(gap) => {
                 let held = self.held(gap.track);
@@ -385,7 +417,9 @@ impl Model {
                 0
             }
             News::End(end) => {
-                assert_eq!(end.items.get(), self.held(end.track).next, "the items of a track that ended");
+                let held = self.held(end.track);
+                assert_eq!(end.items.get(), held.next, "the items of a track that ended");
+                held.ended = true;
                 0
             }
         }
@@ -393,16 +427,16 @@ impl Model {
 }
 
 impl Held {
-    /// `count` items come, the first numbered `first`, with their first tick and, where it is known, the last one.
-    fn follow(&mut self, first: ItemNum, count: usize, ticks: (Option<i64>, Option<i64>)) -> u64 {
+    /// `count` items come, the first numbered `first`, with the ticks of the first and the last one.
+    fn follow(&mut self, first: ItemNum, count: usize, ticks: Option<(i64, i64)>) -> u64 {
         assert_eq!(first.get(), self.next, "the first item of a batch");
         let count = u64::try_from(count).expect("a count of items in memory");
         assert_ne!(count, 0, "a batch of nothing");
-        let first_tick = ticks.0.expect("the first of some items");
+        let (first_tick, last_tick) = ticks.expect("the first and the last of some items");
         assert!(self.last_tick.is_none_or(|t| t <= first_tick), "times go back");
         assert!(self.mark.is_none_or(|t| t <= first_tick), "an item before the mark");
         self.next = self.next.checked_add(count).expect("item numbers that end");
-        self.last_tick = Some(ticks.1.unwrap_or(first_tick));
+        self.last_tick = Some(last_tick);
         count
     }
 }
@@ -497,7 +531,9 @@ fn through<'b>(track: u32, first: u64, blocks: impl IntoIterator<Item = &'b [u8]
     model.start(track, first);
     for definition in definitions(&[track]) {
         for frame in define(&record(&definition)) {
-            receiver.take(frame).expect("an honest definition");
+            if let Some(news) = receiver.take(frame).expect("an honest definition") {
+                model.take(&news);
+            }
         }
     }
     let mut all = Vec::new();
@@ -540,13 +576,16 @@ fn assert_cut_again(track: u32, first: u64, news: &[News]) {
         [] => return,
         other => panic!("one block gave {other:?}"),
     };
-    let cut = match cut {
-        Ok(cut) => cut,
-        // another encoder may pack one large item tighter
-        Err(CutError::TooLarge { .. }) => return,
-        Err(error) => panic!("items that were taken do not go into blocks: {}", said(&error)),
-    };
-    let again = through(track, first, cut.iter().map(|block| &*block.bytes)).expect("blocks that were just cut");
+    let cut = cut.unwrap_or_else(|error| panic!("items that were taken do not go into blocks: {}", said(&error)));
+    let mut blocks = Vec::with_capacity(cut.len());
+    for part in cut {
+        match part {
+            CutPart::Block(block) => blocks.push(block.bytes),
+            // another encoder may pack one large item tighter
+            CutPart::TooLarge { .. } => return,
+        }
+    }
+    let again = through(track, first, blocks.iter().map(|block| &**block)).expect("blocks that were just cut");
     if again.len() == 1 {
         assert_eq!(again, news, "the items after another feed");
     }
@@ -640,6 +679,20 @@ impl Chunk {
             len: bytes.len(),
         };
         Self { head, columns: vec![(spec, bytes)], starts_at: 0 }
+    }
+
+    /// The honest samples as those numbered from `next` on, on a grid that starts at `tick`. None when the ticks or the numbers
+    /// end before they do.
+    fn samples_at(next: u64, tick: i64) -> Option<Self> {
+        let mut chunk = Self::iq();
+        let grid = SeriesGrid::start(next, tick, Magnitude::ONE);
+        let head = &mut chunk.head;
+        head.first_item = ItemNum::new(next);
+        (head.first_tick, head.last_tick) = grid.chunk_ticks(period(), head.first_item, head.count).ok()?;
+        head.latest_end = head.last_tick;
+        head.grid = Some(grid);
+        chunk.starts_at = next;
+        Some(chunk)
     }
 
     /// Does `edit`. By number, first those of the head: 0 count, 1 first item (the feed starts there too when the column is not
@@ -751,7 +804,10 @@ pub fn honest(next: [u64; 2]) -> Vec<FrameOwned> {
             } else {
                 cutter.events(&form, at, &honest_events(from..block.end))
             };
-            for block in cut.expect("honest items go into blocks") {
+            for part in cut.expect("honest items go into blocks") {
+                let CutPart::Block(block) = part else {
+                    panic!("an honest item is too large: {part:?}")
+                };
                 frames.extend(block_parts(track, block.first_item.get(), &block.bytes, block.bytes.len().div_ceil(2)));
             }
         }
@@ -818,7 +874,7 @@ pub fn track_def(track: u32) -> TrackDefOwned {
         IQ => {
             let grid = GridDefOwned {
                 channels: UNib32(2),
-                period: Ratio64::new(PERIOD, 1).expect("a period"),
+                period: period(),
                 scale: Magnitude::ONE,
                 summaries: None,
                 media: None,
@@ -843,6 +899,10 @@ pub fn track_def(track: u32) -> TrackDefOwned {
         relations: vec![],
         defined_twice: false,
     }
+}
+
+fn period() -> Ratio64 {
+    Ratio64::new(PERIOD, 1).expect("a period")
 }
 
 /// The form of the blocks of `track`.
@@ -906,6 +966,23 @@ pub fn said(error: &dyn Error) -> String {
     text
 }
 
+/// Whether `text` is `pattern`, where each `#` stands for a number.
+pub fn says(text: &str, pattern: &str) -> bool {
+    let mut pieces = pattern.split('#');
+    let Some(mut rest) = pieces.next().and_then(|first| text.strip_prefix(first)) else {
+        return false;
+    };
+    for piece in pieces {
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if after.len() == rest.len() {
+            return false;
+        }
+        let Some(after) = after.strip_prefix(piece) else { return false };
+        rest = after;
+    }
+    rest.is_empty()
+}
+
 /// What `module_feed_hostile` does wrong in an attach. The caller asks for it with the run of the output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeedLie {
@@ -924,12 +1001,26 @@ pub enum FeedLie {
     OtherCounts,
     /// Its first count is of another attach.
     OtherStart,
+    /// Its first count is of this attach and not 0.
+    LateStart,
+    /// Its first attach sends the honest frames. One that goes on sends [defined_otherwise].
+    DefinesAnew,
     /// Its answer names a track twice.
     TrackTwice,
     /// Its answer names more tracks than there may be.
     TracksTooMany,
     /// It refuses with [MISLEADING] and a text far too long.
     Misleading,
+    /// Its answer goes on with an input in another run than the one attached.
+    PositionOfAnotherRun,
+    /// Its answer goes on with an input before the first item attached.
+    PositionTooEarly,
+    /// Its answer goes on with a track that was not attached.
+    PositionNotAttached,
+    /// Its answer goes on with an input past every item there is.
+    PositionPast,
+    /// Every limit of its answer is this number.
+    Limits(u32),
 }
 
 /// Turns the text after it around where it is shown.
@@ -939,19 +1030,34 @@ pub const MISLEADING: char = '\u{202e}';
 pub const FLOOD: u32 = 0xf100_d000;
 /// The same with the smallest frames.
 pub const FLOOD_SMALL: u32 = 0xf100_d001;
+/// The same with counts of the frames taken, in place of frames.
+pub const FLOOD_COUNTS: u32 = 0xf100_d002;
+/// The value that has `ping` write one item of the output that is no frame, after the frame of [FeedLie::Stops].
+pub const NO_FRAME: u32 = 0xf100_d003;
+/// The same for an item of the counts that is no count, after the first one.
+pub const NO_COUNT: u32 = 0xf100_d004;
 
 impl FeedLie {
     /// The lies that are not in frames.
-    const OTHERS: [Self; 9] = [
+    const OTHERS: [Self; 18] = [
         Self::Stops,
         Self::Closes,
         Self::CountAbove,
         Self::CountBack,
         Self::OtherCounts,
         Self::OtherStart,
+        Self::LateStart,
+        Self::DefinesAnew,
         Self::TrackTwice,
         Self::TracksTooMany,
         Self::Misleading,
+        Self::PositionOfAnotherRun,
+        Self::PositionTooEarly,
+        Self::PositionNotAttached,
+        Self::PositionPast,
+        Self::Limits(0),
+        Self::Limits(1),
+        Self::Limits(u32::MAX),
     ];
 
     /// The run of the output that asks for it.
@@ -980,9 +1086,9 @@ impl FeedLie {
 pub struct FrameLie {
     /// What is wrong.
     pub name: &'static str,
-    /// What the refusal says, or a part of it.
+    /// What the refusal [says], whole.
     pub refusal: &'static str,
-    /// The frames of the whole feed. The last one is refused, or one before it.
+    /// The frames of the feed: the last one is refused, and every one before it is taken.
     pub frames: fn() -> Vec<FrameOwned>,
 }
 
@@ -995,12 +1101,12 @@ pub const FRAME_LIES: &[FrameLie] = &[
     },
     FrameLie {
         name: "the length of a definition",
-        refusal: "definition: 4294967295, at most 4096",
+        refusal: "a bad frame: definition: 4294967295, at most 4096",
         frames: || changed_definition(0, |part| part.len = Fixed::new(u32::MAX)),
     },
     FrameLie {
         name: "a clock that is linked to itself",
-        refusal: "a bad definition",
+        refusal: "a bad definition: epoch clock 2: no epoch link (an exact offset map from it to the previous epoch's clock)",
         frames: || {
             let own = ClockNum::new(2);
             let link = ClockMapOwned { from: own, to: own, segments: vec![MapSegment::offset(0, 5)] };
@@ -1009,16 +1115,12 @@ pub const FRAME_LIES: &[FrameLie] = &[
     },
     FrameLie {
         name: "another definition of a track",
-        refusal: "defined again, and otherwise",
-        frames: || {
-            let mut other = track_def(INSTANTS);
-            other.number = TrackNum::new(EVENTS);
-            after(DEFINED, define_all(&[DescribeOwned::Track(other)]))
-        },
+        refusal: "track 1: defined again, and otherwise",
+        frames: || after(DEFINED, define_all(&[otherwise()])),
     },
     FrameLie {
         name: "more tracks than allowed",
-        refusal: "tracks: more than 4 held",
+        refusal: "track 5: tracks: more than 4 held",
         frames: || define_all(&definitions(&[1, 2, 3, 4, 5])),
     },
     FrameLie {
@@ -1028,52 +1130,52 @@ pub const FRAME_LIES: &[FrameLie] = &[
     },
     FrameLie {
         name: "a block past the next item",
-        refusal: "item 33 came, item 32 was next",
+        refusal: "track 1 item 32: item 33 came, item 32 was next",
         frames: || changed_block(SECOND_BLOCK, |part| part.first_item = ItemNum::new(BLOCK_ITEMS + 1)),
     },
     FrameLie {
         name: "a block with the last item number",
-        refusal: "item 18446744073709551615 came, item 0 was next",
+        refusal: "track 1 item 0: item 18446744073709551615 came, item 0 was next",
         frames: || changed_block(DEFINED, |part| part.first_item = ItemNum::new(u64::MAX)),
     },
     FrameLie {
         name: "a part of a block again",
-        refusal: "byte 0 came",
+        refusal: "track 1 item 0: byte 0 came, byte # was next",
         frames: || after(DEFINED + 1, first_block().into_iter().take(1)),
     },
     FrameLie {
         name: "a part of a block over the one before",
-        refusal: "was next",
+        refusal: "track 1 item 0: byte # came, byte # was next",
         frames: || changed_block(DEFINED + 1, |part| part.at = Fixed::new(part.at.get() - 1)),
     },
     FrameLie {
         name: "a part of a block past its length",
-        refusal: "block: bytes past its length",
+        refusal: "track 1 item 0: a bad frame: block: bytes past its length",
         frames: || changed_block(DEFINED + 1, |part| part.at = Fixed::new(u32::MAX)),
     },
     FrameLie {
         name: "the length of a block",
-        refusal: "block: 4294967295, at most 65536",
+        refusal: "track 1 item 0: a bad frame: block: 4294967295, at most 65536",
         frames: || changed_block(DEFINED, |part| part.len = Fixed::new(u32::MAX)),
     },
     FrameLie {
         name: "another length of a block that has begun",
-        refusal: "it contradicts the length its first part said",
+        refusal: "track 1 item 0: it contradicts the length its first part said",
         frames: || changed_block(DEFINED + 1, |part| part.len = Fixed::new(part.len.get() + 1)),
     },
     FrameLie {
         name: "a part of nothing",
-        refusal: "frame: empty",
+        refusal: "track 1 item 0: a bad frame: frame: empty",
         frames: || changed_block(DEFINED, |part| part.bytes.clear()),
     },
     FrameLie {
         name: "the bytes of a block",
-        refusal: "track 1 item 0: a bad block",
+        refusal: "track 1 item 0: a bad block: the block CRC doesn't match",
         frames: || changed_block(DEFINED + 1, |part| part.bytes.iter_mut().for_each(|byte| *byte ^= 0x55)),
     },
     FrameLie {
         name: "a block that unpacks to far more than it may",
-        refusal: "at most 262144",
+        refusal: "track 1 item 0: a bad frame: block: 1048600, at most 262144",
         frames: || {
             let mut items = honest_events(0..1);
             items.payload = vec![0; 1 << 20];
@@ -1083,7 +1185,7 @@ pub const FRAME_LIES: &[FrameLie] = &[
     },
     FrameLie {
         name: "samples that go on past the last tick",
-        refusal: "track 2 item 0: ",
+        refusal: "track 2 item 0: the time grid of the samples: sample 63: tick past i64",
         frames: || {
             let mut chunk = Chunk::honest(IQ, false);
             chunk.head.grid.as_mut().expect("samples have a grid").grid_tick = i64::MAX;
@@ -1095,58 +1197,132 @@ pub const FRAME_LIES: &[FrameLie] = &[
     },
     FrameLie {
         name: "blocks that never end on every track",
-        refusal: "block: more than 98304 held",
+        refusal: "track 1 item 0: block: more than 98304 held",
         frames: endless_blocks,
     },
     FrameLie {
         name: "a gap past the last item number",
-        refusal: "track 1: item numbers past the last one",
+        refusal: "track 1 item 18446744073709551615: a bad frame: track 1: item numbers past the last one",
         frames: || after(DEFINED, [lie_gap(0, u64::MAX), lie_gap(u64::MAX, 1)]),
     },
     FrameLie {
         name: "a gap of nothing",
-        refusal: "gap: empty",
+        refusal: "track 1 item 0: a bad frame: gap: empty",
         frames: || after(DEFINED, [lie_gap(0, 0)]),
     },
     FrameLie {
         name: "a mark that goes back",
-        refusal: "times go back",
+        refusal: "track 1 item 32: times go back",
         frames: || after(SECOND_BLOCK, [lie_mark(BLOCK_ITEMS.cast_signed() * STEP - 1)]),
     },
     FrameLie {
         name: "items before a mark at the last tick",
-        refusal: "times go back",
+        refusal: "track 1 item 0: times go back",
         frames: || after(DEFINED, std::iter::once(lie_mark(i64::MAX)).chain(first_block())),
     },
     FrameLie {
         name: "a late count that goes back",
-        refusal: "late count 0 came, late count 1 was next",
+        refusal: "track 1 item 32: late count 0 came, late count 1 was next",
         frames: || after(SECOND_BLOCK, [lie_late(0)]),
     },
     FrameLie {
         name: "an end with a wrong count",
-        refusal: "item 63 came, item 64 was next",
+        refusal: "track 1 item 64: item 63 came, item 64 was next",
         frames: || after(ENDS, [lie_end(ITEMS - 1, HowOwned::Finished)]),
     },
     FrameLie {
         name: "an end with a reason far too long",
-        refusal: "reason: 5000, at most 300",
+        refusal: "track 1 item 64: a bad frame: reason: 5000, at most 300",
         frames: || after(ENDS, [lie_end(ITEMS, HowOwned::Failed("x".repeat(5000)))]),
     },
     FrameLie {
         name: "a frame of a track that ended",
-        refusal: "it comes after the end",
+        refusal: "track 1 item 64: it comes after the end",
         frames: || after(ENDS, [lie_end(ITEMS, HowOwned::Finished), lie_late(2)]),
     },
     FrameLie {
         name: "the end of the feed before the ends of its tracks",
-        refusal: "it contradicts the end of every track",
+        refusal: "track 1 item 64: it contradicts the end of every track",
         frames: || after(ENDS, [FrameOwned::Finish]),
     },
     FrameLie {
         name: "a frame after the end of the feed",
         refusal: "it comes after the end",
         frames: || honest([0, 0]).into_iter().chain([lie_mark(i64::MAX)]).collect(),
+    },
+    FrameLie {
+        name: "another definition of a clock",
+        refusal: "defined again, and otherwise",
+        frames: || after(DEFINED, define_all(&[clock(1, ClockOrigin::Epoch)])),
+    },
+    FrameLie {
+        name: "a schema whose bytes do not have its hash",
+        refusal: "a bad definition: a schema whose hash isn't BLAKE3 of its bytes, or whose media type isn't valid",
+        frames: || {
+            let schema = SchemaOwned {
+                hash: vec![0; 32],
+                media_type: "application/schema+json".to_owned(),
+                bytes: b"{}".to_vec(),
+            };
+            after(DEFINED, define_all(&[DescribeOwned::Schema(schema)]))
+        },
+    },
+    FrameLie {
+        name: "a bundle with other bytes under the same hash",
+        refusal: "defined again, and otherwise",
+        frames: || {
+            let bundle = |byte| DescribeOwned::Bundle { hash: vec![7; 32], bytes: vec![byte] };
+            after(DEFINED, define_all(&[bundle(1), bundle(2)]))
+        },
+    },
+    FrameLie {
+        name: "a gap of a track that nobody defined",
+        refusal: "track 9 item 0: the track is not attached or not defined",
+        frames: || after(DEFINED, [made_up(0, 9, 0, 1)]),
+    },
+    FrameLie {
+        name: "a mark of a track that nobody defined",
+        refusal: "track 9: the track is not attached or not defined",
+        frames: || after(DEFINED, [made_up(1, 9, 0, 0)]),
+    },
+    FrameLie {
+        name: "a late count of a track that nobody defined",
+        refusal: "track 9: the track is not attached or not defined",
+        frames: || after(DEFINED, [made_up(2, 9, 0, 0)]),
+    },
+    FrameLie {
+        name: "an end of a track that nobody defined",
+        refusal: "track 9 item 0: the track is not attached or not defined",
+        frames: || after(DEFINED, [made_up(3, 9, 0, 0)]),
+    },
+    FrameLie {
+        name: "a gap past the next item",
+        refusal: "track 1 item 0: item 5 came, item 0 was next",
+        frames: || after(DEFINED, [lie_gap(5, 1)]),
+    },
+    FrameLie {
+        name: "a gap over items that came",
+        refusal: "track 1 item 32: item 0 came, item 32 was next",
+        frames: || after(SECOND_BLOCK, [lie_gap(0, 1)]),
+    },
+    FrameLie {
+        name: "a gap of no known cause",
+        refusal: "track 1 item 0: a bad frame: gap: of an unknown kind",
+        frames: || {
+            let (track, first_item) = (TrackNum::new(EVENTS), ItemNum::ZERO);
+            let cause = GapCause::Unknown(77);
+            after(DEFINED, [FrameOwned::Gap(Gap { track, first_item, items: 1, cause })])
+        },
+    },
+    FrameLie {
+        name: "an end of no known kind",
+        refusal: "track 1 item 64: a bad frame: end: of an unknown kind",
+        frames: || after(ENDS, [lie_end(ITEMS, HowOwned::Unknown(77))]),
+    },
+    FrameLie {
+        name: "a frame of no known kind",
+        refusal: "a bad frame: frame: of an unknown kind",
+        frames: || after(DEFINED, [FrameOwned::Unknown(77)]),
     },
 ];
 
@@ -1156,6 +1332,8 @@ const DEFINED: usize = 6;
 const SECOND_BLOCK: usize = 12;
 /// The honest frames before the ends.
 const ENDS: usize = 16;
+/// The parts of [endless_blocks] until one is over what may be held: 24 of [LIE_PART_LEN] fill it.
+const ENDLESS_PARTS: usize = 25;
 /// The bytes of a part of a lie, within the limits.
 const LIE_PART_LEN: usize = 4 << 10;
 
@@ -1198,7 +1376,19 @@ fn chunk_parts(track: u32, chunk: &Chunk) -> Vec<FrameOwned> {
     block_parts(track, 0, &chunk.write().expect("ww_tape writes the lie"), LIE_PART_LEN)
 }
 
-/// Blocks of as many tracks as allowed, a part of each in turn.
+/// The track [EVENTS] as one of instants.
+fn otherwise() -> DescribeOwned {
+    let mut other = track_def(INSTANTS);
+    other.number = TrackNum::new(EVENTS);
+    DescribeOwned::Track(other)
+}
+
+/// The definitions of a feed that goes on, in which [EVENTS] is another track than before.
+pub fn defined_otherwise() -> Vec<FrameOwned> {
+    define_all(&[clock(1, ClockOrigin::Boot), otherwise()])
+}
+
+/// Blocks of as many tracks as allowed, a part of each in turn, up to the first that is too much.
 fn endless_blocks() -> Vec<FrameOwned> {
     let tracks = [1, 2, 3, 4];
     let whole = vec![0; place(SMALL.block.get())];
@@ -1207,7 +1397,7 @@ fn endless_blocks() -> Vec<FrameOwned> {
     // stable: the tracks stay in order within a round
     parts.sort_by_key(|(round, _)| *round);
     let mut frames = define_all(&definitions(&tracks));
-    frames.extend(parts.into_iter().map(|(_, part)| part));
+    frames.extend(parts.into_iter().map(|(_, part)| part).take(ENDLESS_PARTS));
     frames
 }
 
@@ -1266,5 +1456,52 @@ impl<'i> Bytes<'i> {
         let (some, rest) = self.0.split_at(self.0.len().min(len));
         self.0 = rest;
         some
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The samples from item `next` on, which start at `tick`, as a receiver of nothing before them gives them.
+    fn samples_from(next: u64, tick: i64) -> News {
+        let block = Chunk::samples_at(next, tick).and_then(|chunk| chunk.write()).expect("a block of samples");
+        let mut news = through(IQ, next, [block.as_slice()]).expect("samples by themselves");
+        assert_eq!(news.len(), 1, "one batch: {news:?}");
+        news.remove(0)
+    }
+
+    fn model_of(track: u32) -> Model {
+        let mut model = Model::default();
+        model.take(&News::Define(Box::new(DescribeOwned::Track(track_def(track)))));
+        model
+    }
+
+    #[test]
+    #[should_panic(expected = "times go back")]
+    fn the_model_sees_samples_over_those_before() {
+        let mut model = model_of(IQ);
+        model.take(&samples_from(0, 0));
+        // after the first of them and before the last, tick 504
+        model.take(&samples_from(ITEMS, 100));
+    }
+
+    #[test]
+    #[should_panic(expected = "news of track 1 after its end")]
+    fn the_model_sees_news_after_an_end() {
+        let mut model = model_of(EVENTS);
+        let track = TrackNum::new(EVENTS);
+        model.take(&News::End(EndOwned { track, items: ItemNum::ZERO, how: HowOwned::Finished }));
+        model.take(&News::Late(Late { track, items: 1 }));
+    }
+
+    #[test]
+    fn a_pattern_is_the_whole_text() {
+        assert!(says("byte 0 came, byte 512 was next", "byte 0 came, byte # was next"), "a number for the mark");
+        for text in ["byte 0 came, byte  was next", "byte 0 came, byte 5 was next: more", "a byte 0 came, byte 5 was next", ""] {
+            assert!(!says(text, "byte 0 came, byte # was next"), "{text}");
+        }
+        assert!(says("at most 3", "at most #"), "a number at the end");
+        assert!(!says("at most", "at most #"), "no number");
     }
 }

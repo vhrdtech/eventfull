@@ -1,7 +1,10 @@
 //! A module that lies in its feed on request: the host must refuse or end it with a clear reason (FEED-9).
 //!
-//! The run of an attach's output says which [FeedLie] it does. `ping` with [FLOOD] or [FLOOD_SMALL] writes frames of the output
-//! past every window until the host closes the link, and blocks its thread meanwhile, so nothing of the host is read.
+//! The run of an attach's output says which [FeedLie] it does. `ping` writes to the link itself, past the streams of the kit:
+//!
+//! - [FLOOD], [FLOOD_SMALL] and [FLOOD_COUNTS] write items past every window until the host closes the link. They block their
+//!   thread meanwhile, so nothing of the host is read.
+//! - [NO_FRAME] and [NO_COUNT] write one item that does not decode.
 //!
 //! It serves the contract's `Feed` itself: the kit's `Feeds` keeps an author from most of these lies.
 
@@ -10,13 +13,16 @@ use std::process::ExitCode;
 use std::sync::{Mutex, PoisonError};
 
 use eventfull_feed_api::{
-    AttachOwned, AttachedOwned, BlockPartOwned, Feed, FeedErrorOwned, FrameOwned, Limits, Position, REASON_MAX, TRACKS_MAX, Taken,
+    AttachOwned, AttachedOwned, BlockPartOwned, Feed, FeedErrorOwned, FrameOwned, Late, Limits, Position, REASON_MAX, RunId,
+    TRACKS_MAX, Taken,
 };
 use eventfull_module::Described;
-use eventfull_module_trial::shape;
-use eventfull_module_trial::untrusted_feed::{EVENTS, FLOOD, FLOOD_SMALL, FRAME_LIES, FeedLie, MISLEADING, honest};
+use eventfull_module_trial::feed_shape;
+use eventfull_module_trial::untrusted_feed::{
+    EVENTS, FLOOD, FLOOD_COUNTS, FLOOD_SMALL, FRAME_LIES, FeedLie, MISLEADING, NO_COUNT, NO_FRAME, defined_otherwise, honest,
+};
 use eventfull_module_trial_api::FeedTrialled;
-use exact_units::Fixed;
+use exact_units::{Count, Fixed};
 use futures_lite::stream::{self, Stream, StreamExt};
 use shrink_wrap::tail_bytes::TailBytesOwned;
 use shrink_wrap::{SerializeShrinkWrapOwned, UVlq32};
@@ -30,6 +36,10 @@ use ww_tape::{ItemNum, TrackNum};
 
 /// The path of the feed's output in the trial contract.
 const OUTPUT: [u32; 2] = [1, 2];
+/// The path of its counts of the frames taken there.
+const INPUT_TAKEN: [u32; 2] = [1, 4];
+/// A track that no attach names.
+const NOT_ATTACHED: u32 = 9;
 /// The kind byte of a link message that holds an event.
 const DATA: u8 = 2;
 /// The bytes of a flood written at once, about.
@@ -44,6 +54,8 @@ const DEFINITIONS: usize = 6;
 struct Held {
     attach: u32,
     lie: FeedLie,
+    /// The caller goes on with tracks of the output
+    goes_on: bool,
     /// How many frames came.
     came: watch::Sender<u64>,
 }
@@ -68,19 +80,40 @@ impl Feed for HostileFeed {
         let Some(lie) = FeedLie::of(request.output) else {
             return Err(CallError::Api(FeedErrorOwned::UnknownRun));
         };
-        let position = |track| Position { track, run: request.output, next_item: ItemNum::ZERO };
+        let position = |track, run, item| Position {
+            track: TrackNum::new(track),
+            run,
+            next_item: ItemNum::new(item),
+        };
+        // where it goes on with each input, by its number, its run and its first item
+        let inputs = |at: &dyn Fn(u32, RunId, u64) -> Position| {
+            request.inputs.iter().map(|i| at(i.track.get(), i.run, i.first_item.get())).collect()
+        };
         let go_on = match lie {
-            FeedLie::TrackTwice => vec![position(TrackNum::new(EVENTS)); 2],
-            FeedLie::TracksTooMany => (1..).take(TRACKS_MAX + 1).map(|n| position(TrackNum::new(n))).collect(),
+            FeedLie::TrackTwice => vec![position(EVENTS, request.output, 0); 2],
+            FeedLie::TracksTooMany => (1..).take(TRACKS_MAX + 1).map(|n| position(n, request.output, 0)).collect(),
+            FeedLie::PositionOfAnotherRun => inputs(&|track, _, first| position(track, request.output, first.saturating_add(1))),
+            FeedLie::PositionTooEarly => inputs(&|track, run, first| position(track, run, first.saturating_sub(1))),
+            FeedLie::PositionNotAttached => inputs(&|_, run, first| position(NOT_ATTACHED, run, first)),
+            FeedLie::PositionPast => inputs(&|track, run, _| position(track, run, u64::MAX)),
             FeedLie::Misleading => {
                 let why = format!("{MISLEADING}{}", "x".repeat(10 * REASON_MAX));
                 return Err(CallError::Api(FeedErrorOwned::Refused(why)));
             }
             _ => vec![],
         };
-        let held = Held { attach: request.number, lie, came: watch::Sender::new(0) };
+        let limits = match lie {
+            FeedLie::Limits(limit) => limits_of(limit),
+            _ => Limits::DEFAULT,
+        };
+        let held = Held {
+            attach: request.number,
+            lie,
+            goes_on: !request.go_on.is_empty(),
+            came: watch::Sender::new(0),
+        };
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
-        Ok(AttachedOwned { go_on, limits: Limits::DEFAULT })
+        Ok(AttachedOwned { go_on, limits })
     }
 
     async fn input(&self, _cx: &CallContext, mut items: ItemSource<FrameOwned>) -> Result<(), Error> {
@@ -92,13 +125,14 @@ impl Feed for HostileFeed {
     }
 
     async fn output(&self, _cx: &CallContext) -> Result<ItemStream<Positioned<FrameOwned>>, Error> {
-        let Held { attach, lie, .. } = self.held()?;
+        let Held { attach, lie, goes_on, .. } = self.held()?;
         let frames = match lie {
             FeedLie::Frames(place) => {
                 let lie = usize::try_from(place).ok().and_then(|place| FRAME_LIES.get(place));
                 (lie.ok_or_else(|| Error::unavailable("no such lie"))?.frames)()
             }
-            FeedLie::OtherCounts => honest([0, 0]),
+            FeedLie::DefinesAnew if goes_on => defined_otherwise(),
+            FeedLie::OtherCounts | FeedLie::DefinesAnew => honest([0, 0]),
             FeedLie::Stops => honest([0, 0]).into_iter().take(1).collect(),
             FeedLie::Closes => {
                 let frames: Vec<FrameOwned> = honest([0, 0]).into_iter().take(DEFINITIONS).collect();
@@ -119,7 +153,7 @@ impl Feed for HostileFeed {
     }
 
     async fn input_taken(&self, _cx: &CallContext) -> Result<ItemStream<Positioned<Taken>>, Error> {
-        let Held { attach, lie, came } = self.held()?;
+        let Held { attach, lie, came, .. } = self.held()?;
         let own = |frames| Taken { attach, frames };
         let earlier = Taken { attach: attach.wrapping_sub(1), frames: 99 };
         let later = Taken { attach: attach.wrapping_add(1), frames: 99 };
@@ -129,6 +163,7 @@ impl Feed for HostileFeed {
             FeedLie::CountBack => vec![(0, own(0)), (2, own(2)), (2, own(1))],
             FeedLie::OtherCounts => vec![(0, own(0)), (0, earlier), (0, later), (2, own(2)), (2, earlier)],
             FeedLie::OtherStart => vec![(0, Taken { frames: 0, ..later })],
+            FeedLie::LateStart => vec![(0, own(1))],
             _ => vec![(0, own(0))],
         };
         let counts = stream::unfold((counts.into_iter(), came.subscribe()), |(mut counts, mut came)| async move {
@@ -151,6 +186,19 @@ impl Feed for HostileFeed {
     }
 }
 
+/// Limits that are all `limit`.
+fn limits_of(limit: u32) -> Limits {
+    Limits {
+        frame: Fixed::new(limit),
+        block: Fixed::new(limit),
+        unpacked: Fixed::new(limit),
+        unfinished: Fixed::new(limit),
+        definition: Fixed::new(limit),
+        definitions: Fixed::new(limit),
+        tracks: Count::new(limit),
+    }
+}
+
 /// `items` as a stream of the link, in a session of its own for each attach.
 fn positioned<T: Send + 'static>(
     attach: u32,
@@ -162,25 +210,42 @@ fn positioned<T: Send + 'static>(
     stream::once(Ok(Positioned::Session(Session::new(attach, 0)))).chain(items)
 }
 
-/// Writes `frame` as items of the output, one position after the other, until the host closes its end.
-fn flood(frame: &FrameOwned) {
-    let frame = frame.to_ww_bytes_owned().expect("an honest frame has a wire form");
-    let count = (BATCH_LEN / (frame.len() + 1)).max(1);
-    // the output of `FeedLie::Stops` has sent position 0
+/// Writes `data` as items of the stream at `path`, one position after the other, until the host closes its end.
+fn flood(path: [u32; 2], data: &[u8]) {
+    let count = (BATCH_LEN / (data.len() + 1)).max(1);
+    // the stream has sent position 0
     let mut positions = 1_u64..;
     loop {
-        let batch: Vec<u8> = positions.by_ref().take(count).flat_map(|pos| item(pos, &frame)).collect();
-        let mut output = io::stdout();
-        if output.write_all(&batch).and_then(|()| output.flush()).is_err() {
+        let batch: Vec<u8> = positions.by_ref().take(count).flat_map(|pos| item(path, pos, data)).collect();
+        if write(&batch).is_err() {
             return;
         }
     }
 }
 
-/// The link message with the item `data` of the output at `pos`: its length, its kind, an event that answers no request.
-fn item(pos: u64, data: &[u8]) -> Vec<u8> {
+/// Writes link messages, whole and at once.
+fn write(messages: &[u8]) -> io::Result<()> {
+    let mut output = io::stdout();
+    output.write_all(messages)?;
+    output.flush()
+}
+
+/// The first byte of `whole` alone as the second item of the stream at `path`: it does not decode.
+fn cut_short(path: [u32; 2], whole: &[u8]) -> Result<(), Error> {
+    let first = whole.get(..1).unwrap_or_default();
+    write(&item(path, 1, first)).map_err(|_gone| Error::unavailable("the link is gone"))
+}
+
+/// The bytes of `value` on the link.
+fn wire(value: &impl SerializeShrinkWrapOwned) -> Vec<u8> {
+    value.to_ww_bytes_owned().expect("an honest value has a wire form")
+}
+
+/// The link message with the item `data` of the stream at `path` and `pos`: its length, its kind, an event that answers no
+/// request.
+fn item(path: [u32; 2], pos: u64, data: &[u8]) -> Vec<u8> {
     let kind = EventKindOwned::StreamItem {
-        path: resource_path(OUTPUT).to_vec(),
+        path: resource_path(path).to_vec(),
         head: StreamHead::at(pos),
         data: TailBytesOwned(data.to_vec()),
     };
@@ -225,9 +290,15 @@ impl FeedTrialled for Hostile {
         reason = "the contract's trait is async, and a flood blocks on purpose"
     )]
     async fn ping(&self, _cx: &CallContext, value: u32) -> Result<u32, Error> {
+        // of no attach, as those are counted from 1
+        let count = Taken { attach: 0, frames: 0 };
+        let late = FrameOwned::Late(Late { track: TrackNum::new(EVENTS), items: 1 });
         match value {
-            FLOOD => flood(&large()),
-            FLOOD_SMALL => flood(&FrameOwned::Finish),
+            FLOOD => flood(OUTPUT, &wire(&large())),
+            FLOOD_SMALL => flood(OUTPUT, &wire(&FrameOwned::Finish)),
+            FLOOD_COUNTS => flood(INPUT_TAKEN, &wire(&count)),
+            NO_FRAME => cut_short(OUTPUT, &wire(&late))?,
+            NO_COUNT => cut_short(INPUT_TAKEN, &wire(&count))?,
             _ => {}
         }
         Ok(value)
@@ -244,7 +315,7 @@ eventfull_module::serve! {
 }
 
 fn main() -> ExitCode {
-    let shape = shape();
+    let shape = feed_shape();
     let module = Hostile {
         module: Described::new(shape.clone()),
         feed: HostileFeed::default(),
