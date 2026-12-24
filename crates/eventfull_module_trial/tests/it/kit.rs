@@ -605,3 +605,63 @@ async fn the_grants_told_twice_are_an_error_and_the_module_goes_on() {
     assert_eq!(error.kind(), ErrorKind::Denied, "{error}");
     assert_eq!(Trialled::ping(&client, &cx, 7).await.expect("ping"), 7);
 }
+
+/// The kit under a small limit of memory. Linux counts the whole stack of each thread.
+#[cfg(target_os = "linux")]
+mod memory {
+    use rustix::process::{Pid, Resource, Rlimit, prlimit};
+
+    use super::*;
+    use crate::support::connected_by;
+
+    /// The number in the line `name` of what the system says about `child`. A size is in KiB.
+    fn status(child: &Child, name: &str) -> u64 {
+        let id = child.id().expect("the module runs");
+        let status = std::fs::read_to_string(format!("/proc/{id}/status")).expect("the system knows it");
+        let line = status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
+        let number = line.and_then(|line| line.split_whitespace().next()).expect("the line is there");
+        number.parse().expect("a number")
+    }
+
+    /// The main thread, those of the server, the input and the output, and one for spawned tasks.
+    const THREADS: u64 = 5;
+
+    #[tokio::test]
+    async fn a_module_runs_with_48_mib_on_a_pc_with_any_number_of_cores() {
+        let mut start = Command::new("sh");
+        // in KiB
+        start.args(["-c", "ulimit -d 49152 && exec \"$0\"", TRIAL]);
+        let (child, client) = connected_by(start).await;
+        let cx = CallContext::local();
+        assert_eq!(Trialled::ping(&client, &cx, 7).await.expect("ping"), 7);
+        assert_eq!(status(&child, "Threads"), THREADS);
+        assert_eq!(Trialled::work(&client, &cx, 2, Millis::new(1)).await.expect("the work"), 2);
+        assert_eq!(status(&child, "Threads"), THREADS + 1, "one more for long work");
+    }
+
+    /// Less than the stack of one more thread, and enough for a few messages.
+    const LEFT: u64 = 4 << 20;
+
+    #[tokio::test]
+    async fn reports_and_answers_leave_when_no_thread_can_start_any_more() {
+        let (child, client) = connected(Path::new(TRIAL)).await;
+        let cx = CallContext::local();
+        // the thread for long work is there from now on
+        assert_eq!(Trialled::work(&client, &cx, 1, Millis::new(1)).await.expect("the work"), 1);
+        let id = i32::try_from(child.id().expect("the module runs")).ok().and_then(Pid::from_raw);
+        let max = Some(status(&child, "VmData") * 1024 + LEFT);
+        prlimit(id, Resource::Data, Rlimit { current: max, maximum: max }).expect("a lower limit");
+
+        let mut reports = progress(&client).await;
+        let mut work = pin!(Trialled::work(&client, &cx, u16::MAX, PAUSE));
+        let others = async {
+            next(&mut reports).await;
+            next(&mut reports).await;
+            assert_eq!(Trialled::ping(&client, &cx, 7).await.expect("ping"), 7);
+        };
+        tokio::select! {
+            answer = &mut work => panic!("the work goes on, but gave {answer:?}"),
+            () = others => {}
+        }
+    }
+}
