@@ -1,1 +1,347 @@
 //! Starting a module (MOD-4).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use eventfull_module_api::{Contract, DeviceKind, DeviceOwned, ShapeOwned};
+use eventfull_module_host::{
+    AllowList, AllowedModule, EndReason, Ended, Relay, Running, Standing, StartError, Started, Starter, read_module, start,
+};
+use eventfull_module_trial::{Mode, TrialClient, connect, shape};
+use eventfull_module_trial_api::{CONTRACT, Trialled, VERSION};
+use exact_units::Bytes;
+use shrink_wrap::SerializeShrinkWrapOwned;
+use tempfile::TempDir;
+use wire_weaver::CallContext;
+use ww_version::WireVersion;
+
+use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, install, shape_file};
+
+/// Shorter than [HANG_MAX], for a module that is meant to be too late.
+const SHORT: Duration = Duration::from_millis(300);
+
+/// An installed module, the person's list with it, and an empty folder for the started ones.
+pub struct Bench {
+    /// Holds the installed module.
+    _modules: TempDir,
+    /// The installed program.
+    pub program: PathBuf,
+    work: TempDir,
+    pub starter: Starter,
+}
+
+impl Bench {
+    /// `program` installed, `mode` put in its file, with the shape file of `shape` beside it.
+    pub fn new(program: &str, mode: Option<Mode>, shape: &ShapeOwned) -> Self {
+        let (modules, program) = install("trial", program);
+        if let Some(mode) = mode {
+            mode.append(&program).expect("the mode in the program");
+        }
+        std::fs::write(shape_file(&program), shape.to_ww_bytes_owned().expect("a shape")).expect("the shape file");
+        let work = tempfile::tempdir().expect("a folder for the started modules");
+        let starter = Starter {
+            relay: Relay { program: RELAY.into(), command: "relay".into() },
+            work: work.path().to_owned(),
+            memory_max: Bytes::new(1 << 30),
+            start_max: HANG_MAX,
+        };
+        Self { _modules: modules, program, work, starter }
+    }
+
+    /// The module as the person allows it now.
+    pub fn allowed(&self) -> AllowedModule {
+        let file = read_module(&self.program).expect("a module");
+        let mut list = AllowList::default();
+        list.allow(&file);
+        match list.standing(&file) {
+            Standing::Allowed(module) => *module,
+            other => panic!("just allowed, and yet {other:?}"),
+        }
+    }
+
+    /// Starts `module` for `contract`.
+    pub async fn start_as(&self, module: &AllowedModule, contract: &Contract) -> Result<Started<TrialClient>, StartError> {
+        tokio::time::timeout(HANG_MAX * 2, start(module, contract, &self.starter, connect))
+            .await
+            .expect("a start ends")
+    }
+
+    /// Allows and starts the module.
+    pub async fn start(&self) -> Result<Started<TrialClient>, StartError> {
+        self.start_as(&self.allowed(), &CONTRACT).await
+    }
+
+    /// The error of a start that must fail, after which nothing is left of it.
+    async fn refused(&self, module: &AllowedModule, contract: &Contract) -> StartError {
+        let error = error_of(self.start_as(module, contract).await);
+        assert_eq!(self.left(), Vec::<PathBuf>::new(), "nothing is left after {error}");
+        error
+    }
+
+    /// The folders of started modules that are there.
+    pub fn left(&self) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(self.work.path()).expect("the work folder");
+        entries.map(|entry| entry.expect("an entry").path()).collect()
+    }
+}
+
+/// The error of a start that must fail.
+fn error_of<C>(started: Result<Started<C>, StartError>) -> StartError {
+    match started {
+        Ok(started) => panic!("it must not start, and yet {:?} runs", started.running),
+        Err(error) => error,
+    }
+}
+
+/// Ends `running`, which must not hang.
+pub async fn end(running: Running) -> Ended {
+    tokio::time::timeout(HANG_MAX, running.end()).await.expect("an end ends")
+}
+
+/// Asks the module to do `order`.
+pub async fn act(client: &TrialClient, order: &str) -> bool {
+    Trialled::act(client, &CallContext::local(), order.into()).await.expect("an answer")
+}
+
+#[tokio::test]
+async fn an_allowed_module_answers() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let Started { client, mut running, .. } = bench.start().await.expect("it starts");
+    let cx = CallContext::local();
+    let answer = running.call("ping", HANG_MAX, Trialled::ping(&client, &cx, 7)).await.expect("it runs");
+    assert_eq!(answer.expect("an answer"), 7);
+}
+
+#[tokio::test]
+async fn a_program_changed_since_it_was_allowed_is_not_started() {
+    let bench = Bench::new(HOSTILE, None, &shape());
+    let allowed = bench.allowed();
+    // the same path, now with a program that would tell that it ran
+    Mode::Started.append(&bench.program).expect("another program");
+    let error = bench.refused(&allowed, &CONTRACT).await;
+    assert!(
+        matches!(&error, StartError::Changed { program, cause: None } if *program == bench.program),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_shape_changed_since_it_was_allowed_is_not_started() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let allowed = bench.allowed();
+    let mut other = shape();
+    other.needs.network = true;
+    std::fs::write(shape_file(&bench.program), other.to_ww_bytes_owned().expect("a shape")).expect("the shape file");
+    let error = bench.refused(&allowed, &CONTRACT).await;
+    assert!(matches!(error, StartError::Changed { cause: None, .. }), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_shape_file_that_is_none_any_more_is_a_change_with_its_reason() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let allowed = bench.allowed();
+    std::fs::write(shape_file(&bench.program), [0xFF; 9]).expect("the shape file");
+    let error = bench.refused(&allowed, &CONTRACT).await;
+    assert!(matches!(error, StartError::Changed { cause: Some(_), .. }), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_module_that_is_gone_is_not_started() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let allowed = bench.allowed();
+    std::fs::remove_file(&bench.program).expect("the program removed");
+    let error = bench.refused(&allowed, &CONTRACT).await;
+    assert!(
+        matches!(&error, StartError::Io { cause, .. } if cause.kind() == std::io::ErrorKind::NotFound),
+        "{error:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_in_the_place_of_the_program_is_not_followed() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let allowed = bench.allowed();
+    std::fs::remove_file(&bench.program).expect("the program removed");
+    std::os::unix::fs::symlink(TRIAL, &bench.program).expect("a link");
+    let error = bench.refused(&allowed, &CONTRACT).await;
+    assert!(matches!(error, StartError::Io { .. }), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_contract_the_module_does_not_serve_starts_nothing() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let other = Contract::new("eventfull_other_api", VERSION, CONTRACT.answer_max);
+    let error = bench.refused(&bench.allowed(), &other).await;
+    assert!(matches!(error, StartError::NotServed { contract: "eventfull_other_api" }), "{error:?}");
+}
+
+#[tokio::test]
+async fn another_wire_line_names_the_side_to_update() {
+    let line = VERSION.line.0;
+    let newer = WireVersion::new(line + 1, 0);
+    // the module is newer
+    let mut said = shape();
+    for served in &mut said.serves {
+        served.wire = newer;
+    }
+    let bench = Bench::new(TRIAL, None, &said);
+    let error = bench.refused(&bench.allowed(), &CONTRACT).await;
+    assert!(
+        matches!(error, StartError::WireLine { module, app } if module == newer && app == VERSION),
+        "{error:?}"
+    );
+    assert!(error.to_string().ends_with("update the app"), "{error}");
+    // the app is newer
+    let bench = Bench::new(TRIAL, None, &shape());
+    let contract = Contract::new(CONTRACT.id, newer, CONTRACT.answer_max);
+    let error = bench.refused(&bench.allowed(), &contract).await;
+    assert!(
+        matches!(error, StartError::WireLine { module, app } if module == VERSION && app == newer),
+        "{error:?}"
+    );
+    assert!(error.to_string().ends_with("update the module"), "{error}");
+}
+
+#[tokio::test]
+async fn devices_need_a_contract_that_gives_them() {
+    let mut asks = shape();
+    asks.needs.devices = vec![DeviceOwned {
+        kind: DeviceKind::Serial,
+        label: "Printer".into(),
+        reason: "To print".into(),
+    }];
+    let bench = Bench::new(TRIAL, None, &asks);
+    let error = bench.refused(&bench.allowed(), &CONTRACT).await;
+    assert!(matches!(error, StartError::Devices { contract } if contract == CONTRACT.id), "{error:?}");
+    // with one, it is started: the honest program then says that it asks for none
+    let error = bench.refused(&bench.allowed(), &CONTRACT.with_devices()).await;
+    assert!(matches!(&error, StartError::Ended(ended) if ended.reason == EndReason::OtherShape), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_module_that_asks_for_the_gpu_is_refused() {
+    let mut asks = shape();
+    asks.needs.gpu = true;
+    let bench = Bench::new(TRIAL, None, &asks);
+    let error = bench.refused(&bench.allowed(), &CONTRACT).await;
+    assert!(matches!(error, StartError::Gpu), "{error:?}");
+}
+
+/// Linux ends a module with the thread that started it, so that must not be the caller's.
+#[test]
+fn a_module_outlives_the_thread_that_asked_for_it() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+    let handle = runtime.handle();
+    let started = std::thread::scope(|scope| scope.spawn(|| handle.block_on(bench.start())).join());
+    let Started { client, mut running, .. } = started.expect("the thread ended well").expect("it starts");
+    runtime.block_on(async {
+        let cx = CallContext::local();
+        let answer = running.call("ping", HANG_MAX, Trialled::ping(&client, &cx, 7)).await.expect("it still runs");
+        assert_eq!(answer.expect("an answer"), 7);
+        drop(client);
+        let ended = end(running).await;
+        assert_eq!(ended.reason, EndReason::Asked);
+        assert!(ended.status.is_some_and(|status| status.success()), "no signal ended it: {ended:?}");
+    });
+}
+
+#[tokio::test]
+async fn a_module_gets_no_environment_and_an_empty_folder_of_its_own() {
+    let bench = Bench::new(HOSTILE, None, &shape());
+    let Started { client, running, .. } = bench.start().await.expect("it starts");
+    let folders = bench.left();
+    let [folder] = folders.as_slice() else {
+        panic!("one folder for one module: {folders:?}")
+    };
+    let work = folder.join("work");
+    assert_eq!(std::fs::read_dir(&work).expect("its working folder").count(), 0);
+    assert!(act(&client, "env").await);
+    drop(client);
+    let said = end(running).await.said;
+    let variables: Vec<&str> = said.lines().filter_map(|line| line.strip_prefix("variable ")).collect();
+    #[cfg(not(windows))]
+    assert_eq!(variables, Vec::<&str>::new());
+    #[cfg(windows)]
+    assert!(variables.iter().all(|name| name.eq_ignore_ascii_case("SystemRoot")), "{variables:?}");
+    let at = said.lines().find_map(|line| line.strip_prefix("folder ")).expect("its folder");
+    assert!(Path::new(at).ends_with(work.strip_prefix(bench.work.path()).expect("inside")), "{at}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_folders_of_a_module_are_closed_to_other_persons() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bench = Bench::new(TRIAL, None, &shape());
+    let started = bench.start().await.expect("it starts");
+    for folder in bench.left() {
+        let mode = std::fs::metadata(&folder).expect("its folder").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    drop(started);
+}
+
+#[tokio::test]
+async fn a_library_beside_the_program_is_not_taken_along() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let beside = bench.program.with_file_name("planted.dll");
+    std::fs::write(&beside, "a planted library").expect("a file beside the program");
+    let _started = bench.start().await.expect("it starts");
+    let folders = bench.left();
+    let [folder] = folders.as_slice() else {
+        panic!("one folder for one module: {folders:?}")
+    };
+    let mut copied: Vec<_> = std::fs::read_dir(folder.join("program"))
+        .expect("the folder of the copy")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    copied.sort();
+    let name = bench.program.file_name().expect("a name").to_owned();
+    let shape_name = shape_file(&bench.program).file_name().expect("a name").to_owned();
+    assert_eq!(copied, [name, shape_name]);
+}
+
+#[tokio::test]
+async fn a_program_that_ends_at_once_tells_why() {
+    let bench = Bench::new(HOSTILE, Some(Mode::Exit), &shape());
+    let error = bench.refused(&bench.allowed(), &CONTRACT).await;
+    let StartError::Ended(ended) = &error else { panic!("{error:?}") };
+    assert_eq!(ended.reason, EndReason::ByItself);
+    assert!(ended.status.is_some_and(|status| !status.success()), "{ended:?}");
+    assert!(ended.said.contains("asked to end before it serves"), "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_module_that_never_answers_is_ended_in_time() {
+    let mut bench = Bench::new(HOSTILE, Some(Mode::Silent), &shape());
+    bench.starter.start_max = SHORT;
+    let error = bench.refused(&bench.allowed(), &CONTRACT).await;
+    let expected = EndReason::OutOfTime { call: "shape", limit: SHORT };
+    assert!(matches!(&error, StartError::Ended(ended) if ended.reason == expected), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_module_that_says_something_else_than_its_file_is_ended() {
+    let bench = Bench::new(HOSTILE, Some(Mode::OtherShape), &shape());
+    let error = bench.refused(&bench.allowed(), &CONTRACT).await;
+    assert!(matches!(&error, StartError::Ended(ended) if ended.reason == EndReason::OtherShape), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_client_that_fails_is_told_with_the_end_of_its_module() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let failing = |config| async move {
+        let connected = connect(config).await?;
+        drop(connected);
+        Err::<(TrialClient, ShapeOwned), _>("no such client".into())
+    };
+    let error = error_of(start(&bench.allowed(), &CONTRACT, &bench.starter, failing).await);
+    let StartError::Connect { cause, ended } = &error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(cause.to_string(), "no such client");
+    assert_eq!(ended.reason, EndReason::Asked);
+    assert_eq!(bench.left(), Vec::<PathBuf>::new());
+}
