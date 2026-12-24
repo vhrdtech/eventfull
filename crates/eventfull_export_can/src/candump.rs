@@ -1,7 +1,8 @@
 //! The log of candump, which canplayer replays.
 //!
 //! Written from the text forms that `lib.h` of linux-can/can-utils describes and `candump -L` writes: a line per frame,
-//! `(SECONDS.MICROS) BUS ID#DATA`. The format has no comments: a reader takes every line for a frame.
+//! `(SECONDS.MICROS) BUS ID#DATA DIRECTION`, the direction as `candump -L -x` adds it: `T` for a frame the recording device
+//! sent, `R` for one it received. The format has no comments: a reader takes every line for a frame.
 //!
 //! A frame without data is a line that ends at its `#`. A stretch nobody recorded has no lines and cannot be told from a
 //! quiet bus, which the check says.
@@ -12,8 +13,8 @@ use std::collections::BTreeSet;
 use std::io::Write as _;
 
 use eventfull_export_module::api::{
-    BlockOwned, CanFlags, CanFramesOwned, Clock, DataOwned, ExportErrorOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview,
-    RequestOwned, ShapeKind, ShapeOwned, Takes, TrackOwned, VerdictOwned,
+    BlockOwned, CanFlags, CanFramesOwned, Clock, DataOwned, ExportErrorOwned, FilePlanOwned, FormatInfoOwned, LossKind, LossOwned, Place,
+    Preview, RequestOwned, ShapeKind, ShapeOwned, Takes, TrackOwned, VerdictOwned,
 };
 use eventfull_export_module::{End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, too_large, unfit};
 
@@ -42,7 +43,7 @@ impl Format for Candump {
         FormatInfoOwned {
             id: "candump".to_owned(),
             label: "candump log".to_owned(),
-            about: "Text, a line per frame. canplayer replays it on Linux, and SavvyCAN and python-can open it.".to_owned(),
+            about: "Text, a line per frame. canplayer replays it on Linux, and python-can opens it.".to_owned(),
             extensions: vec!["log".to_owned()],
             media_type: "text/plain".to_owned(),
             takes: vec![Takes { shape: ShapeKind::CanFrames, tracks_max: 1 }],
@@ -76,7 +77,6 @@ impl Format for Candump {
             names: interfaces(buses),
             out: files.file(0),
             text: Vec::new(),
-            any_sent: false,
         }))
     }
 }
@@ -125,8 +125,6 @@ struct Lines {
     out: OutFile,
     /// The lines of a block, kept for their room.
     text: Vec<u8>,
-    /// Whether a frame so far was sent by the recording device.
-    any_sent: bool,
 }
 
 impl Lines {
@@ -153,8 +151,7 @@ impl Lines {
         for byte in frame.data {
             write!(text, "{byte:02X}").map_err(failed)?;
         }
-        text.push(b'\n');
-        self.any_sent |= frame.flags.sent;
+        text.extend(if frame.flags.sent { b" T\n" } else { b" R\n" });
         Ok(())
     }
 }
@@ -171,10 +168,7 @@ impl Writer for Lines {
     }
 
     fn end(&mut self) -> Result<End> {
-        let sent = self
-            .any_sent
-            .then(|| losses::not_held(Place::Track(0), "which frames the recording device sent itself"));
-        Ok(End::Done { losses: sent.into_iter().collect() })
+        Ok(End::Done { losses: Vec::new() })
     }
 }
 
@@ -198,6 +192,17 @@ pub(crate) fn only_file(extension: &str) -> FilePlanOwned {
 pub(crate) fn renamed(buses: &[String], written: &[String]) -> impl Iterator<Item = LossOwned> {
     let changed = (0_u16..).zip(buses.iter().zip(written)).filter(|(_, (bus, written))| bus != written);
     changed.map(|(part, _)| losses::names_changed(Place::Part { track: 0, part }))
+}
+
+/// What is told where the settings leave the facts of `request` and its `track` out: also what was not recorded is then
+/// nowhere in the file.
+pub(crate) fn facts_left_out(request: &RequestOwned, track: &TrackOwned) -> Option<LossOwned> {
+    let any = !request.facts.is_empty() || !track.facts.is_empty();
+    any.then(|| LossOwned {
+        place: Place::Track(0),
+        kind: LossKind::NotHeld,
+        text: "Where the data is from and what was not recorded is left out, as set.".to_owned(),
+    })
 }
 
 /// The ticks of a clock as nanoseconds from the Unix epoch, or from the start where the clock has no date.

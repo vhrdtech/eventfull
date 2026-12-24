@@ -105,14 +105,16 @@ fn golden_files_of_every_kind_of_frame() {
     golden("buses.pcapng", &written(&module(), &order(&module(), "pcapng", "Test"), bus()));
 }
 
-/// Reads a line of candump, `(SECONDS.MICROS) BUS ID#DATA`, whose bus is one of `names`.
+/// Reads a line of candump, `(SECONDS.MICROS) BUS ID#DATA DIRECTION`, whose bus is one of `names`.
 fn read_candump(line: &str, names: &[&str]) -> Read {
-    let [time, bus, frame] = line.split(' ').collect::<Vec<_>>()[..] else {
-        panic!("three fields: {line}")
+    let [time, bus, frame, direction] = line.split(' ').collect::<Vec<_>>()[..] else {
+        panic!("four fields: {line}")
     };
     let (id, rest) = frame.split_once('#').unwrap();
     let mut flags = CanFlags { extended: id.len() == 8, ..CanFlags::default() };
     assert!(flags.extended || id.len() == 3, "{line}");
+    assert!(matches!(direction, "R" | "T"), "{line}");
+    flags.sent = direction == "T";
     let mut hex = rest;
     if let Some(fd) = rest.strip_prefix('#') {
         let bits = u8::from_str_radix(&fd[..1], 16).unwrap();
@@ -141,16 +143,11 @@ fn bytes(hex: &str) -> Vec<u8> {
 #[test]
 fn candump_reads_back() {
     let log = log("candump", bus());
-    let start = "(1763200001.000000) can0 123#112233\n(1763200001.000250) can0 18DAF110#02100300000000FF\n\
-        (1763200001.000500) can0 7FF#R4\n(1763200001.000500) Body_CAN 000#\n(1763200001.000750) Body_CAN 1FFFFFFF##3A5A5";
+    let start = "(1763200001.000000) can0 123#112233 R\n(1763200001.000250) can0 18DAF110#02100300000000FF R\n\
+        (1763200001.000500) can0 7FF#R4 R\n(1763200001.000500) Body_CAN 000# R\n(1763200001.000750) Body_CAN 1FFFFFFF##3A5A5";
     assert!(log.starts_with(start), "{log}");
     let read: Vec<Read> = log.lines().map(|line| read_candump(line, &["can0", "Body_CAN"])).collect();
-    let mut want = recorded(1000);
-    // the format does not say who sent a frame
-    for frame in &mut want {
-        frame.flags.sent = false;
-    }
-    assert_eq!(read, want);
+    assert_eq!(read, recorded(1000));
 }
 
 #[test]
@@ -163,9 +160,7 @@ fn candump_tells_what_it_does_not_hold() {
     ];
     assert_eq!(told("candump", bus()), expected);
     let done = done("candump", bus()).unwrap();
-    assert_eq!((done.rows, done.losses.len(), done.losses[0].kind), (6, 1, LossKind::NotHeld), "one frame was sent");
-    let plain = bus_with(&[frame(1_000_000_000, CanFlags::default(), &[1])]);
-    assert!(self::done("candump", plain).unwrap().losses.is_empty(), "no frame was sent");
+    assert_eq!((done.rows, done.losses), (6, vec![]));
 }
 
 /// [bus] with `held` as its only frames.
@@ -262,13 +257,35 @@ fn asc_counts_from_the_milliseconds_its_head_holds() {
 #[test]
 fn asc_tells_what_it_fills_in() {
     let kinds = |source| told("asc", source).into_iter().map(|loss| loss.kind).collect::<Vec<_>>();
-    assert_eq!(kinds(bus()), [LossKind::NotHeld, LossKind::Rounded, LossKind::Filled]);
+    assert_eq!(kinds(bus()), [LossKind::NotHeld, LossKind::Rounded]);
     let mut undated = bus();
     undated.track.clock.wall_zero = None;
-    assert_eq!(kinds(undated.clone()), [LossKind::Filled, LossKind::Rounded, LossKind::Filled]);
+    assert_eq!(kinds(undated.clone()), [LossKind::Filled, LossKind::Rounded]);
     let log = log("asc", undated);
     assert!(log.starts_with("date Thu Jan 01 00:00:00.000 1970\n"), "{log}");
     assert!(log.contains("\n 0.000000 1  123 "), "times count from the start: {log}");
+}
+
+#[test]
+fn asc_tells_of_can_fd_only_where_a_frame_is_one() {
+    let ends = |source| done("asc", source).unwrap().losses.into_iter().map(|loss| loss.kind).collect::<Vec<_>>();
+    assert_eq!(ends(bus()), [LossKind::Filled]);
+    assert_eq!(ends(bus_with(&[frame(1_000_000_000, CanFlags::default(), &[1])])), []);
+}
+
+#[test]
+fn asc_is_ascii_and_tells_what_it_wrote_as_codes() {
+    let mut odd = bus();
+    if let ShapeOwned::CanFrames { buses, .. } = &mut odd.track.shape {
+        buses[0] = "Mot\u{e9}r".to_owned();
+    }
+    odd.track.facts = vec![fact("Place", ScalarOwned::Text("\u{c1}rea".to_owned()), "")];
+    let losses = told("asc", odd.clone());
+    assert!(losses.contains(&losses::names_changed(Place::Part { track: 0, part: 0 })), "{losses:?}");
+    assert!(losses.iter().any(|loss| loss.text.contains("beyond ASCII")), "{losses:?}");
+    let log = log("asc", odd);
+    assert!(log.is_ascii(), "{log}");
+    assert!(log.contains("// Channel 1: Mot\\u{e9}r\n") && log.contains("// Place: \\u{c1}rea\n"), "{log}");
 }
 
 /// A block of a pcapng file.
@@ -394,12 +411,14 @@ fn pcapng_keeps_long_and_odd_texts_within_an_option() {
 }
 
 #[test]
-fn facts_are_left_out_where_set() {
+fn facts_left_out_as_set_are_told() {
     for format in ["asc", "pcapng"] {
         let order = with(order(&module(), format, "Test"), &OriginSettings { facts: false });
         let file = written(&module(), &order, bus());
         let fact = b"Not recorded";
         assert!(!file.windows(fact.len()).any(|part| part == fact), "{format}");
+        let losses = check(&module(), &order, bus()).unwrap().losses;
+        assert!(losses.iter().any(|loss| loss.text.contains("left out, as set")), "{format}: {losses:?}");
     }
 }
 

@@ -16,7 +16,7 @@ use eventfull_export_module::settings::{Group as _, OriginSettings, read};
 use eventfull_export_module::{End, Files, Format, OutFile, Result, Writer, failed, losses};
 
 use crate::asc::{facts, on_a_line};
-use crate::candump::{Frame, Times, can_frames, frames, only_file, past_zero, renamed, track};
+use crate::candump::{Frame, Times, can_frames, facts_left_out, frames, only_file, past_zero, renamed, track};
 
 /// Types of blocks.
 const SECTION: u32 = 0x0a0d_0d0a;
@@ -87,6 +87,9 @@ impl Format for Pcapng {
         if with_facts && facts(request, track).iter().any(|fact| fact.len() > OPTION_BYTES_MAX) {
             let text = format!("Facts of more than {OPTION_BYTES_MAX} bytes are cut.");
             losses.push(LossOwned { place, kind: LossKind::Cut, text });
+        }
+        if !with_facts {
+            losses.extend(facts_left_out(request, track));
         }
         losses.extend(renamed(buses, &names(buses)));
         Ok(VerdictOwned { losses, files: vec![only_file("pcapng")] })
