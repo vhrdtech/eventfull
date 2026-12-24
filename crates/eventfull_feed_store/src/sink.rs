@@ -62,7 +62,7 @@ struct SinkTrack {
 
 enum Items {
     Events(EventsWriter),
-    Series(Series),
+    Series(Box<Series>),
 }
 
 struct Series {
@@ -99,14 +99,13 @@ impl SinkTrack {
             Some(Items::Series(series)) => series.writer.seal()?,
             None => {}
         }
-        let mut list = match self.list.take() {
-            Some(list) => list,
-            None => {
-                let def = list_def(&self.def, writer.id(), TrackNum::new(writer.next_track_number()?));
-                let list = writer.add_feed_numbers_track(&def, self.id)?;
-                state_origin(writer, track_def_id(&def), origin)?;
-                list
-            }
+        let mut list = if let Some(list) = self.list.take() {
+            list
+        } else {
+            let def = list_def(&self.def, writer.id(), TrackNum::new(writer.next_track_number()?));
+            let list = writer.add_feed_numbers_track(&def, self.id)?;
+            state_origin(writer, track_def_id(&def), origin)?;
+            list
         };
         let item = ItemRef {
             run: self.source,
@@ -346,13 +345,13 @@ impl StoreSink {
         own.owner = [0; 32];
         let items = match form.shape {
             TrackShape::Events { .. } => Items::Events(self.writer.add_events_track_with(&own, in_order())?),
-            TrackShape::Series { shape, period } => Items::Series(Series {
+            TrackShape::Series { shape, period } => Items::Series(Box::new(Series {
                 lanes: shape.lanes().ok_or(SinkError::Form(FormError::Kind(def.number)))?,
                 // the first stretch says the first tick
                 writer: self.writer.add_series_track(&own, Tick(0), None, SeriesChain::Shared)?,
                 grid: SeriesGrid::start(0, 0, Magnitude::ONE),
                 period,
-            }),
+            })),
         };
         let id = track_def_id(&own);
         state_origin(&self.writer, id, &self.origin)?;

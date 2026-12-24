@@ -100,7 +100,11 @@ impl<C: Carrier> WriteItems for FeedWriter<C> {
             return Poll::Ready(Err(e));
         }
         // without room something is on the way, and the carrier wakes the task once it is taken
-        if self.sender.source().has_room() { Poll::Ready(Ok(())) } else { Poll::Pending }
+        if self.sender.source().has_room() {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
     }
 
     fn define(&mut self, definition: &DescribeOwned) -> Result<(), WriteError> {

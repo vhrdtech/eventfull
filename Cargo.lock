@@ -1781,8 +1781,14 @@ dependencies = [
  "egui-wgpu",
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_feed",
+ "eventfull_feed_api",
+ "eventfull_feed_store",
  "eventfull_ffmpeg",
  "eventfull_gpu",
+ "eventfull_module_host",
+ "eventfull_module_trial",
+ "eventfull_module_trial_api",
  "eventfull_packets",
  "eventfull_picture",
  "eventfull_sample_decoders",
@@ -1798,8 +1804,11 @@ dependencies = [
  "serde_json",
  "shrink_wrap",
  "tempfile",
+ "tokio",
  "ve_alloc_count",
  "ve_gpu",
+ "wire_weaver",
+ "wire_weaver_client",
  "ww_tape",
  "ww_tape_fs",
  "ww_tape_summary",
@@ -2295,7 +2304,10 @@ dependencies = [
 name = "eventfull_module"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
+ "exact_units",
  "futures-lite",
  "shrink_wrap",
  "tempfile",
@@ -2306,6 +2318,7 @@ dependencies = [
  "wire_weaver_server",
  "ww_client_server",
  "ww_device",
+ "ww_tape",
 ]
 
 [[package]]
@@ -2326,9 +2339,12 @@ name = "eventfull_module_host"
 version = "0.132.0"
 dependencies = [
  "close_fds",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "exact_units",
  "futures-core",
+ "futures-lite",
  "job-limits",
  "landlock",
  "libc",
@@ -2344,6 +2360,7 @@ dependencies = [
  "wire_weaver_client",
  "ww_json",
  "ww_self",
+ "ww_tape",
 ]
 
 [[package]]
@@ -2351,11 +2368,16 @@ name = "eventfull_module_trial"
 version = "0.132.0"
 dependencies = [
  "drm",
+ "eventfull_core",
+ "eventfull_feed",
  "eventfull_feed_api",
+ "eventfull_feed_store",
  "eventfull_module",
  "eventfull_module_api",
  "eventfull_module_host",
  "eventfull_module_trial_api",
+ "eventfull_store",
+ "eventfull_time",
  "exact_units",
  "futures-lite",
  "landlock",
@@ -2378,6 +2400,7 @@ dependencies = [
  "ww_self",
  "ww_si",
  "ww_stream",
+ "ww_tape",
  "ww_version",
 ]
 

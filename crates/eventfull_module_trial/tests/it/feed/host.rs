@@ -154,6 +154,8 @@ pub fn request(recording: &Recording, output: RunId) -> AttachOwned {
         first_item: t.first_item,
     });
     AttachOwned {
+        // given at the attach
+        number: 0,
         inputs: inputs.collect(),
         output,
         go_on: vec![],

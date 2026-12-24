@@ -150,10 +150,10 @@ fn here(item: u64) -> StoredItem {
 }
 
 /// Checks that each number in the payloads of the run leads to the item of that number, or to none if it was left out.
-fn assert_names_lead_to_items(held: &[(i64, Vec<u8>)], find: impl Fn(u64) -> StoredItem, left_out: &[Range<u64>]) {
+fn assert_names_lead_to_items(held: &[(i64, Vec<u8>)], find: impl Fn(u64) -> StoredItem, left_out: impl Fn(u64) -> bool) {
     for (_, payload) in held {
         for number in numbers_of(payload) {
-            if left_out.iter().any(|r| r.contains(&number)) {
+            if left_out(number) {
                 assert_eq!(find(number), StoredItem::LeftOut, "item {number} was left out");
                 continue;
             }
@@ -162,6 +162,17 @@ fn assert_names_lead_to_items(held: &[(i64, Vec<u8>)], find: impl Fn(u64) -> Sto
             assert_eq!(numbers_of(found)[0], number, "the item that the number leads to");
         }
     }
+}
+
+/// Checks that the run holds one list of numbers with one shift: ten items left out before item 70, held as item 60.
+fn assert_one_shift(store: &Store, run: RunId, id: TrackId) {
+    let [list] = lists(store, run).try_into().expect("one list of numbers");
+    let kept = events(store, run, track_def_id(&list));
+    let first = FeedStretchOwned::from_ww_bytes_owned(&kept[0].1).expect("a stretch");
+    assert_eq!((kept.len(), kept[0].0), (1, 700), "one shift, at the time of the item after the gap");
+    assert_eq!(first.item, ItemRef { run: SOURCE, track: id, ordinal: 70 }, "the item in the run it came from");
+    assert_eq!(first.left_out, [LeftOut { cause: LeftOutCause::MemoryLimit, items: 10 }], "what lacks before it");
+    assert_eq!(values(store, run, track_def_id(&list)), [60], "and its number here");
 }
 
 #[test]
@@ -198,17 +209,11 @@ fn payloads_that_name_items_lead_to_them_after_a_gap() {
         assert_eq!(find(&numbers, item), stored, "item {item}, from the run");
     }
     assert_eq!(find(&numbers, 130), StoredItem::Ahead, "past the last item");
-    assert_names_lead_to_items(&held, |n| find(&numbers, n), &[60..70]);
+    assert_names_lead_to_items(&held, |n| find(&numbers, n), |n| (60..70).contains(&n));
     let gaps = store.gaps(run, id);
     assert_eq!(gaps.len(), 1, "one hole in time: {gaps:?}");
     assert_eq!(gaps[0].end(), Tick(700), "up to the item after it");
-    let [list] = lists(&store, run).try_into().expect("one list of numbers");
-    let kept = events(&store, run, track_def_id(&list));
-    let first = FeedStretchOwned::from_ww_bytes_owned(&kept[0].1).expect("a stretch");
-    assert_eq!((kept.len(), kept[0].0), (1, 700), "one shift, at the time of the item after the gap");
-    assert_eq!(first.item, ItemRef { run: SOURCE, track: id, ordinal: 70 }, "the item in the run it came from");
-    assert_eq!(first.left_out, [LeftOut { cause: LeftOutCause::MemoryLimit, items: 10 }], "what lacks before it");
-    assert_eq!(values(&store, run, track_def_id(&list)), [60], "and its number here");
+    assert_one_shift(&store, run, id);
 }
 
 fn missing(before: u64, items: Range<u64>, why: &[(LeftOutCause, u64)]) -> Missing {
@@ -414,7 +419,7 @@ fn a_copy_of_a_copy_keeps_the_numbers_of_the_run_before_it() {
     };
     let held = events(&far, second, id);
     assert_eq!(held.len(), 30, "40 items without 10");
-    assert_names_lead_to_items(&held, both, &[10..15, 25..30]);
+    assert_names_lead_to_items(&held, both, |n| (10..15).contains(&n) || (25..30).contains(&n));
     for n in (10..15).chain(25..30) {
         assert_eq!(both(n), StoredItem::LeftOut, "item {n} of the source was left out on the way");
     }
@@ -441,7 +446,7 @@ fn a_crash_leaves_no_item_whose_number_is_unknown() {
     let held = events(&store, run, id);
     assert!(held.len() > 60, "items after the gap are among the {} held", held.len());
     let numbers = FeedNumbers::read(&store, run, id).expect("the numbers read");
-    assert_names_lead_to_items(&held, |n| find(&numbers, n), &[60..70]);
+    assert_names_lead_to_items(&held, |n| find(&numbers, n), |n| (60..70).contains(&n));
     assert_eq!(find(&numbers, 65), StoredItem::LeftOut, "the gap is known");
 }
 
@@ -503,7 +508,7 @@ fn another_scale_without_a_break_in_time_goes_on() {
     let chunks = reader.chain_of(id).chunks(id).expect("chunks");
     let read: Vec<_> = chunks.iter().map(|c| (c.first_item, c.first_tick)).collect();
     assert_eq!(read, [(0, 0), (2, 2 * PERIOD)], "at the time that follows");
-    assert!(chunks.iter().last().is_some_and(|c| c.grid_start), "with a scale of its own");
+    assert!(chunks.last().is_some_and(|c| c.grid_start), "with a scale of its own");
     assert_eq!(lists(&store, run), [], "no item was left out");
 }
 
@@ -650,7 +655,9 @@ fn every_track_states_its_origin() {
     define_host(&mut sink);
     let run = sink.writer().id();
     let defs = [events_def(SOURCE), series_def(SOURCE)];
-    defs.iter().for_each(|d| define(&mut sink, d));
+    for def in &defs {
+        define(&mut sink, def);
+    }
     sink.gap(gap(EVENTS, 0..4)).expect("a gap");
     push_named(&mut sink, 4..6);
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");

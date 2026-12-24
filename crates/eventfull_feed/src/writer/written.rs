@@ -138,7 +138,11 @@ impl Written {
     fn fits(&self, definition: &DescribeOwned, len: usize) -> Result<(), Bad> {
         let within = |part, len, at_most: u32| {
             let (len, at_most) = (u64::try_from(len).unwrap_or(u64::MAX), u64::from(at_most));
-            if len > at_most { Err(Bad::TooLarge { part, len, at_most }) } else { Ok(()) }
+            if len > at_most {
+                Err(Bad::TooLarge { part, len, at_most })
+            } else {
+                Ok(())
+            }
         };
         within(Part::Definition, len, self.takes.definition.get().min(self.takes.unfinished.get()))?;
         within(Part::Definition, self.records_len.saturating_add(len), self.takes.definitions.get())?;

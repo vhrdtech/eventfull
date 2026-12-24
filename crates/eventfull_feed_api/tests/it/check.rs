@@ -1,6 +1,6 @@
 use eventfull_feed_api::{
-    AttachOwned, AttachedOwned, Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits,
-    Mark, Next, Part, Position, REASON_MAX, RunId, TRACKS_MAX,
+    AttachOwned, AttachedOwned, Bad, BlockPartOwned, DefinePartOwned, EndOwned, FeedErrorOwned, FrameOwned, Gap, GapCause, HowOwned, Input,
+    Late, Limits, Mark, Next, Part, Position, REASON_MAX, RunId, TRACKS_MAX,
 };
 use eventfull_time::Tick;
 use exact_units::Fixed;
@@ -153,4 +153,15 @@ fn an_attach_names_each_track_once() {
     let bytes = answer.to_ww_bytes_owned().expect("encodes");
     let answer = AttachedOwned::from_ww_bytes_owned(&bytes).expect("decodes");
     assert_eq!(answer.check(), Err(Bad::Twice(track(1))));
+}
+
+#[test]
+fn what_a_module_says_of_its_refusal_is_one_plain_line() {
+    let why = |e: FeedErrorOwned| match e.shown() {
+        FeedErrorOwned::Bad(text) | FeedErrorOwned::Refused(text) => text,
+        other => panic!("another error: {other:?}"),
+    };
+    assert_eq!(why(FeedErrorOwned::Refused("no\u{202e}\u{1b}[2Jt\nnow".to_owned())), "no [2Jt now");
+    let long = why(FeedErrorOwned::Bad("ø".repeat(REASON_MAX)));
+    assert_eq!(long, "ø".repeat(REASON_MAX / 2), "cut between two characters");
 }

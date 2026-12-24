@@ -182,7 +182,11 @@ fn equal_ticks_go_by_track_number_whichever_came_first() {
     for news in [vec![one.clone(), two.clone()], vec![two, one]] {
         let mut by = ordered(PLENTY, vec![define(2, 1), define(1, 1)]);
         let mut all = after(&mut by, news);
-        assert_eq!(all, [Defined(2), Defined(1), Item(1, 10), Item(2, 10), Item(1, 20)], "track 1 may bring another at 20");
+        assert_eq!(
+            all,
+            [Defined(2), Defined(1), Item(1, 10), Item(2, 10), Item(1, 20)],
+            "track 1 may bring another at 20"
+        );
         all = after(&mut by, vec![end(1, 2), end(2, 2)]);
         assert_eq!(all, [Ended(1), Item(2, 20), Ended(2)], "none came");
     }
@@ -240,7 +244,11 @@ fn tracks_on_two_clocks_are_ordered_through_their_map() {
 fn tracks_on_clocks_without_a_map_do_not_wait_for_each_other() {
     let mut by = ordered(PLENTY, vec![define(1, 1), define(2, 2)]);
     after(&mut by, vec![]);
-    assert_eq!(after(&mut by, vec![events(1, 0, &[10, 20])]), [Item(1, 10), Item(1, 20)], "track 2 has no common time");
+    assert_eq!(
+        after(&mut by, vec![events(1, 0, &[10, 20])]),
+        [Item(1, 10), Item(1, 20)],
+        "track 2 has no common time"
+    );
     assert_eq!(by.out_of_order(), 0, "there is no order to break");
 }
 

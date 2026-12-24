@@ -348,7 +348,7 @@ fn keep(slot: &mut Option<Waker>, cx: &Context<'_>) {
 }
 
 /// Wakes `waker`.
-fn wake(waker: &Option<Waker>) {
+fn wake(waker: Option<&Waker>) {
     if let Some(waker) = waker {
         waker.wake_by_ref();
     }
@@ -356,14 +356,14 @@ fn wake(waker: &Option<Waker>) {
 
 impl Wakers {
     fn wake_carrier(&self) {
-        wake(&self.ready);
-        wake(&self.receive);
+        wake(self.ready.as_ref());
+        wake(self.receive.as_ref());
     }
 
     fn wake_all(&self) {
         self.wake_carrier();
         for waker in [&self.input, &self.output, &self.output_taken, &self.input_taken] {
-            wake(waker);
+            wake(waker.as_ref());
         }
     }
 }
@@ -389,7 +389,7 @@ impl State {
     fn close(&mut self) {
         if self.opened.contains(&Way::OutputTaken) {
             self.closing = true;
-            wake(&self.wakers.output_taken);
+            wake(self.wakers.output_taken.as_ref());
         } else {
             self.end(LinkEnd::Closed);
         }
@@ -419,7 +419,7 @@ impl Link {
         let mut s = lock(&self.state);
         if s.end.is_none() {
             s.came.push_back(frame);
-            wake(&s.wakers.receive);
+            wake(s.wakers.receive.as_ref());
         }
     }
 
@@ -506,7 +506,7 @@ impl Stream for FramesOut {
         keep(&mut s.wakers.output, cx);
         if let Some(frame) = s.going.pop_front() {
             s.left += 1;
-            wake(&s.wakers.ready);
+            wake(s.wakers.ready.as_ref());
             self.next = Some(position + 1);
             return Poll::Ready(Some(Ok(Positioned::item(position, frame))));
         }
@@ -537,7 +537,7 @@ impl Stream for CountsOut {
         keep(&mut s.wakers.input_taken, cx);
         if s.heard != s.told {
             s.heard = s.told;
-            wake(&s.wakers.receive);
+            wake(s.wakers.receive.as_ref());
         }
         // an author who dropped the carrier may have taken frames before
         let tells = matches!(s.end, None | Some(LinkEnd::Dropped));
@@ -640,7 +640,7 @@ impl Carrier for ModuleCarrier {
             return Err(broken(end));
         }
         s.going.push_back(frame);
-        wake(&s.wakers.output);
+        wake(s.wakers.output.as_ref());
         Ok(())
     }
 
@@ -654,8 +654,8 @@ impl Carrier for ModuleCarrier {
                 return s.end.map_or(Poll::Pending, |end| Poll::Ready(Err(broken(end))));
             };
             s.received += 1;
-            wake(&s.wakers.input);
-            wake(&s.wakers.input_taken);
+            wake(s.wakers.input.as_ref());
+            wake(s.wakers.input_taken.as_ref());
             if frame != FrameOwned::Finish {
                 return Poll::Ready(Ok(frame));
             }
@@ -797,10 +797,6 @@ mod tests {
         detached: AtomicUsize,
     }
 
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "the kit's trait is async, and these answers are at hand"
-    )]
     impl FeedModule for Author {
         async fn attach(&self, _request: AttachOwned, carrier: ModuleCarrier) -> Result<AttachedOwned, FeedErrorOwned> {
             let before = lock(&self.carriers).last().map(|c| lock(&c.link.state).end.is_some());

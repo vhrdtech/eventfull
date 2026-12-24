@@ -1097,7 +1097,6 @@ async fn answers_nobody_asked_for_take_no_memory_of_the_host() {
 /// Nobody reads the open stream `progress`. Data over the stream's limit is dropped, and events without data always get in:
 /// `EventSender::send` in wire_weaver_client's `event_loop/event_queue.rs`.
 #[cfg(target_os = "linux")]
-#[ignore = "MOD-7, P2401#24dec-1424: wire_weaver's client keeps every event without data of a stream nobody reads"]
 #[tokio::test]
 async fn events_of_an_unread_stream_take_no_memory_of_the_host() {
     let host = Host::new();
@@ -1114,7 +1113,6 @@ async fn events_of_an_unread_stream_take_no_memory_of_the_host() {
 /// The module reads nothing, so the client waits in a write. Meanwhile each loopback answer goes into a queue without a limit that
 /// only the waiting half empties: `mpsc::unbounded_channel` in wire_weaver_client's `event_loop/core.rs`.
 #[cfg(target_os = "linux")]
-#[ignore = "MOD-7, P2401#24dec-1424: wire_weaver's client keeps loopback answers nobody asked for while a write waits"]
 #[tokio::test]
 async fn loopback_answers_nobody_asked_for_take_no_memory_of_the_host() {
     let host = Host::new();

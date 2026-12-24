@@ -2,7 +2,7 @@
 
 mod assemble;
 pub(crate) mod check;
-mod texts;
+pub(crate) mod texts;
 
 use std::collections::BTreeMap;
 
@@ -19,7 +19,7 @@ use assemble::{Assembly, Unfinished, size, wide};
 
 /// The most definitions of an attach: a clock, a map, a type and the track itself for each track. Without it many tiny
 /// ones would take far more memory than their bytes.
-const DEFINITIONS_MAX: usize = 4 * TRACKS_MAX;
+pub(crate) const DEFINITIONS_MAX: usize = 4 * TRACKS_MAX;
 
 /// Puts frames together and checks them against what came before.
 ///

@@ -694,7 +694,6 @@ async fn a_credit_sink_takes_more_than_its_credit_beside_calls() {
 
 /// The sink takes its items to the end while a call goes on that outlasts the test.
 #[tokio::test]
-#[ignore = "MOD-12: wire_weaver takes a sink's item only while no call runs (P2401#24dec-2004)"]
 async fn a_credit_sink_goes_on_while_a_long_call_runs() {
     const ITEM: usize = 16 << 10;
     const ITEMS: usize = 100;

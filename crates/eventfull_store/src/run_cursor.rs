@@ -364,12 +364,12 @@ impl RunCursor {
                 Ok(Some(items)) => return Poll::Ready(Ok(Some(items))),
                 Ok(None) => {}
                 // dropped since the last look, which the next one sees
-                Err(NotGiven { at, why: StoreError::NoLongerHeld { .. } }) if gone != Some(at) => {
+                Err(NotGiven { at, why }) if matches!(*why, StoreError::NoLongerHeld { .. }) && gone != Some(at) => {
                     gone = Some(at);
                     self.look()?;
                     continue;
                 }
-                Err(e) => return Poll::Ready(Err(e.why)),
+                Err(e) => return Poll::Ready(Err(*e.why)),
             }
             if self.tracks.iter().all(|p| p.ended) {
                 return Poll::Ready(Ok(None));
@@ -511,7 +511,7 @@ impl RunCursor {
 
     fn not_given(&self, at: usize, why: StoreError) -> NotGiven {
         let next = self.tracks.get(at).map_or(0, |p| p.next);
-        NotGiven { at: (at, next), why }
+        NotGiven { at: (at, next), why: Box::new(why) }
     }
 
     /// The track to give from: first any with something to say that holds no items, then the earliest start in the
@@ -750,7 +750,7 @@ impl Next {
 /// Why nothing was given, and of which track and item.
 struct NotGiven {
     at: (usize, u64),
-    why: StoreError,
+    why: Box<StoreError>,
 }
 
 /// The order each of `keys` is in: clocks that maps join are in one, that of the clock most of them have a map to.

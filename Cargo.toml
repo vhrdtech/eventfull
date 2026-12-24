@@ -36,6 +36,7 @@ eventfull_export_module = { path = "crates/eventfull_export_module" }
 eventfull_export_testkit = { path = "crates/eventfull_export_testkit" }
 eventfull_feed = { path = "crates/eventfull_feed" }
 eventfull_feed_api = { path = "crates/eventfull_feed_api" }
+eventfull_feed_store = { path = "crates/eventfull_feed_store" }
 eventfull_field = { path = "crates/eventfull_field" }
 eventfull_filter = { path = "crates/eventfull_filter" }
 eventfull_follow = { path = "crates/eventfull_follow" }
@@ -54,6 +55,7 @@ eventfull_locations = { path = "crates/eventfull_locations" }
 eventfull_module = { path = "crates/eventfull_module" }
 eventfull_module_api = { path = "crates/eventfull_module_api" }
 eventfull_module_host = { path = "crates/eventfull_module_host" }
+eventfull_module_trial = { path = "crates/eventfull_module_trial" }
 eventfull_module_trial_api = { path = "crates/eventfull_module_trial_api" }
 eventfull_packets = { path = "crates/eventfull_packets" }
 eventfull_picture = { path = "crates/eventfull_picture" }

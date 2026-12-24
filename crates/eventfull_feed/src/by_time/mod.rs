@@ -103,11 +103,7 @@ impl<R> ByTime<R> {
         if let News::Define(definition) = &news {
             match definition.as_ref() {
                 DescribeOwned::Track(def) => self.define(def),
-                DescribeOwned::Map(map) => {
-                    if self.clocks.define(map) {
-                        self.place_all();
-                    }
-                }
+                DescribeOwned::Map(map) if self.clocks.define(map) => self.place_all(),
                 _ => {}
             }
             self.out.push_back(news);
@@ -176,7 +172,9 @@ impl<R> ByTime<R> {
 
     fn place_all(&mut self) {
         let tracks: Vec<TrackNum> = self.tracks.keys().copied().collect();
-        tracks.into_iter().for_each(|track| self.place(track));
+        for track in tracks {
+            self.place(track);
+        }
     }
 
     /// Puts `track` where it stands in the order now; nowhere once it brings no more items.
@@ -347,7 +345,11 @@ impl Waiting {
 
     /// All its items not given yet.
     fn rest(mut self, period: Option<Ratio64>) -> Option<News> {
-        if self.given == 0 { Some(self.news) } else { self.part(self.count, period) }
+        if self.given == 0 {
+            Some(self.news)
+        } else {
+            self.part(self.count, period)
+        }
     }
 }
 

@@ -18,7 +18,7 @@ use wire_weaver::call::Error;
 use ww_tape::TrackNum;
 
 /// Does what each attach orders, on a task of its own.
-struct Author;
+pub struct Author;
 
 #[expect(
     clippy::unused_async_trait_impl,

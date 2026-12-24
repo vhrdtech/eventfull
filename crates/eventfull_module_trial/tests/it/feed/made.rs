@@ -121,7 +121,7 @@ impl Recording {
         let in_order = EventsOptions { window: Some(0), ..EventsOptions::default() };
         let grid = GridDefOwned {
             channels: UNib32(2),
-            period: Ratio64::new(PERIOD, 1).expect("a period"),
+            period: Ratio64::new(PERIOD.unsigned_abs(), 1).expect("a period"),
             scale: Magnitude::ONE,
             summaries: None,
             media: None,

@@ -27,6 +27,8 @@ use eventfull_module_trial_api::FeedTrialled;
 use eventfull_time::Tick;
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
+use wire_weaver::CallContext;
+use wire_weaver::call::Error as CallFailed;
 use ww_tape::{DescribeOwned, Magnitude, TrackNum};
 
 /// Why a feed stopped before its end.
@@ -50,7 +52,7 @@ impl From<ReadError> for Stop {
     fn from(error: ReadError) -> Self {
         match error {
             ReadError::Broken(_) => Self::Broken,
-            other => Self::Failed(other.into()),
+            other @ ReadError::Fault(_) => Self::Failed(other.into()),
         }
     }
 }
@@ -116,7 +118,7 @@ impl<C: Carrier> Through<C> {
             delay_max: Duration::from_millis(request.delay_max.get().into()),
         };
         self.writer.feed().resume(far, &begin).map_err(|e| match e {
-            WriteError::Ahead(track) => FeedErrorOwned::Ahead(track),
+            WriteError::Ahead { track, .. } => FeedErrorOwned::Ahead(track),
             other => FeedErrorOwned::Refused(other.to_string()),
         })?;
         self.read = false;
@@ -226,6 +228,7 @@ async fn run(mut through: Through<ModuleCarrier>, mut halted: oneshot::Receiver<
     });
     match stopped.await {
         Ok(()) | Err(Stop::Broken) => {}
+        #[expect(clippy::print_stderr, reason = "a module's log is its error output")]
         Err(Stop::Failed(error)) => eprintln!("module_feed: the feed stopped: {error}"),
     }
     through
@@ -233,7 +236,7 @@ async fn run(mut through: Through<ModuleCarrier>, mut halted: oneshot::Receiver<
 
 /// The module's work: one feed at a time, kept until another begins.
 #[derive(Default)]
-struct GiveBack(Mutex<Option<Running>>);
+pub struct GiveBack(Mutex<Option<Running>>);
 
 impl FeedModule for GiveBack {
     async fn attach(&self, request: AttachOwned, carrier: ModuleCarrier) -> Result<AttachedOwned, FeedErrorOwned> {
@@ -270,6 +273,10 @@ pub struct FeedTrialModule {
     feed: Feeds<GiveBack>,
 }
 
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the contract's trait is async, and this answer is at hand"
+)]
 impl FeedTrialled for FeedTrialModule {
     type Module<'a> = &'a Described;
     type Feed<'a> = &'a Feeds<GiveBack>;
@@ -280,6 +287,10 @@ impl FeedTrialled for FeedTrialModule {
 
     fn feed(&self) -> &Feeds<GiveBack> {
         &self.feed
+    }
+
+    async fn ping(&self, _cx: &CallContext, value: u32) -> Result<u32, CallFailed> {
+        Ok(value)
     }
 }
 

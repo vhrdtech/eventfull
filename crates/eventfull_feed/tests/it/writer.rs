@@ -14,8 +14,8 @@ use eventfull_feed_api::{Bad, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Inp
 use eventfull_time::Tick;
 use exact_units::{Bytes, Count, Fixed};
 use ww_tape::{
-    ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, DescribeOwned, ItemNum, Magnitude, MapSegment, Ratio64, RelationDefOwned,
-    RelationIndex, RelationValues, Segment, TrackDefOwned, track_key,
+    ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, DescribeOwned, ItemNum, Magnitude, MapSegment, Ratio64,
+    RelationDefOwned, RelationIndex, RelationValues, Segment, TrackDefOwned, TrackNum, track_key,
 };
 
 use crate::by_time::Script;
@@ -23,11 +23,13 @@ use crate::made::{EVENTS, IQ, LOST, STRETCH, grid_of, made, record, track};
 
 const RUN: RunId = RunId { record: [3; 16], nonce: 9 };
 
+/// An event: number, start, end, flags, payload, relations.
+type Event = (u64, i64, i64, u32, Vec<u8>, Vec<u64>);
+
 /// What came of all tracks, item by item.
 #[derive(Debug, Default, PartialEq)]
 struct Got {
-    /// Number, start, end, flags, payload, relations
-    events: Vec<(u64, i64, i64, u32, Vec<u8>, Vec<u64>)>,
+    events: Vec<Event>,
     /// Number, tick, values
     samples: Vec<(u64, i64, Vec<i16>)>,
     /// First item, how many, why
@@ -48,7 +50,8 @@ impl Got {
                     assert!(b.items.starts[i] >= mark, "an item at {} after a mark at {mark}", b.items.starts[i]);
                     let number = b.first_item.get() + u64::try_from(i).expect("small");
                     let relations = b.items.relations.iter().map(|r| r[i]).collect();
-                    self.events.push((number, b.items.starts[i], b.items.ends[i], b.items.flags[i], payload.to_vec(), relations));
+                    self.events
+                        .push((number, b.items.starts[i], b.items.ends[i], b.items.flags[i], payload.to_vec(), relations));
                 }
             }
             News::Samples(b) => {
@@ -91,14 +94,23 @@ fn whole_run(step: usize) -> Vec<News> {
     let (mut event, mut sample) = (0, 0);
     while event < 1000 || sample < 2000 {
         if event == lost.start {
-            let gap = Gap { track: track(EVENTS), first_item: ItemNum::new(LOST.start), items: 40, cause: GapCause::Removed };
+            let gap = Gap {
+                track: track(EVENTS),
+                first_item: ItemNum::new(LOST.start),
+                items: 40,
+                cause: GapCause::Removed,
+            };
             news.push(News::Gap(gap));
             event = lost.end;
         }
         let until = (event + step).min(if event < lost.start { lost.start } else { 1000 });
         if event < until {
             let items = made.events.part(event..until).expect("events there are");
-            news.push(News::Events(EventBatch { track: track(EVENTS), first_item: ItemNum::new(wide(event)), items }));
+            news.push(News::Events(EventBatch {
+                track: track(EVENTS),
+                first_item: ItemNum::new(wide(event)),
+                items,
+            }));
             let until = Tick(i64::try_from(until * 10).expect("small"));
             news.push(News::Mark(Mark { track: track(EVENTS), until }));
             news.push(News::Late(Late { track: track(EVENTS), items: wide(event) + 1 }));
@@ -118,7 +130,10 @@ fn whole_run(step: usize) -> Vec<News> {
         }
         sample = until;
     }
-    for (number, items, how) in [(EVENTS, 1000, HowOwned::Failed("the cable is out".into())), (IQ, 2000, HowOwned::Finished)] {
+    for (number, items, how) in [
+        (EVENTS, 1000, HowOwned::Failed("the cable is out".into())),
+        (IQ, 2000, HowOwned::Finished),
+    ] {
         news.push(News::End(EndOwned { track: track(number), items: ItemNum::new(items), how }));
     }
     news
@@ -167,7 +182,9 @@ fn whole_run_over(seed: u64) -> u32 {
             breaks += 1;
             let (a, b) = link.connect();
             let go_on = reader.resume_output(b, RUN);
-            writer.resume(a, &Begin { go_on, limits, delay_max: Duration::ZERO }).expect("all that was not taken is kept");
+            writer
+                .resume(a, &Begin { go_on, limits, delay_max: Duration::ZERO })
+                .expect("all that was not taken is kept");
         } else if let Some(at) = link.next_arrival() {
             link.advance_to(at);
         }
@@ -231,7 +248,12 @@ impl Pair {
 
     /// One whose writer has no room while it keeps `waiting_max`.
     fn keeping(limits: Limits, waiting_max: Bytes<u64>) -> Self {
-        let options = LinkOptions { delay_max: Duration::ZERO, cut_permille: 0, break_permille: 0, ..LinkOptions::default() };
+        let options = LinkOptions {
+            delay_max: Duration::ZERO,
+            cut_permille: 0,
+            break_permille: 0,
+            ..LinkOptions::default()
+        };
         let link = MemoryLink::new(1, options);
         let (near, far) = link.connect();
         let mut writer = FeedWriter::new(near, &limits).with_waiting_max(waiting_max);
@@ -286,7 +308,13 @@ impl Pair {
 }
 
 fn instant(tick: i64, payload: &[u8]) -> EventRef<'_> {
-    EventRef { start: Tick(tick), end: Tick(tick), flags: 0, payload, relations: &[] }
+    EventRef {
+        start: Tick(tick),
+        end: Tick(tick),
+        flags: 0,
+        payload,
+        relations: &[],
+    }
 }
 
 /// `len` bytes that do not pack, others for each `i`.
@@ -327,7 +355,12 @@ fn what_was_not_taken_goes_again_over_the_next_link() {
 
 #[test]
 fn a_feed_goes_on_within_a_block_and_within_a_gap() {
-    let gap = Gap { track: track(EVENTS), first_item: ItemNum::new(5), items: 10, cause: GapCause::FellBehind };
+    let gap = Gap {
+        track: track(EVENTS),
+        first_item: ItemNum::new(5),
+        items: 10,
+        cause: GapCause::FellBehind,
+    };
     for (from, payloads, gaps) in [(2, vec![2, 3, 4, 15], (5, 10)), (8, vec![15], (8, 7))] {
         let mut pair = Pair::new(Limits::DEFAULT);
         for tick in 0..5_u8 {
@@ -343,7 +376,11 @@ fn a_feed_goes_on_within_a_block_and_within_a_gap() {
         pair.read();
         let got: Vec<u8> = pair.got.payloads().iter().map(|p| p[0]).collect();
         assert_eq!(got, payloads, "from item {from} on");
-        assert_eq!(pair.got.gaps, [(gaps.0, gaps.1, GapCause::FellBehind)], "from item {from} on: what is left of the gap");
+        assert_eq!(
+            pair.got.gaps,
+            [(gaps.0, gaps.1, GapCause::FellBehind)],
+            "from item {from} on: what is left of the gap"
+        );
     }
 }
 
@@ -414,24 +451,38 @@ fn related() -> DescribeOwned {
     })
 }
 
-#[test]
-fn a_write_that_does_not_fit_is_refused_and_the_rest_arrives() {
-    let mut pair = Pair::new(Limits::DEFAULT);
-    let (events, iq, w) = (track(EVENTS), track(IQ), &mut pair.writer);
+/// Events that do not fit are refused.
+fn misuse_events(w: &mut FeedWriter<MemoryEnd>, events: TrackNum, iq: TrackNum) {
     assert_eq!(misuse(w.push(track(9), instant(0, &[]))), Misuse::NotDefined, "a track nobody defined");
     assert_eq!(misuse(w.push(iq, instant(0, &[]))), Misuse::Kind, "an event into samples");
     assert_eq!(misuse(w.start_samples(events, Tick(0), Magnitude::ONE)), Misuse::Kind, "samples into events");
-    assert_eq!(misuse(w.push(events, EventRef { relations: &[1], ..instant(0, &[]) })), Misuse::Columns, "a value it does not keep");
+    assert_eq!(
+        misuse(w.push(events, EventRef { relations: &[1], ..instant(0, &[]) })),
+        Misuse::Columns,
+        "a value it does not keep"
+    );
     w.push(events, instant(10, &[1])).expect("an event");
     assert_eq!(misuse(w.push(events, instant(9, &[]))), Misuse::Order, "before the last one");
-    assert_eq!(misuse(w.push(events, EventRef { end: Tick(11), ..instant(12, &[]) })), Misuse::Order, "over before it starts");
+    assert_eq!(
+        misuse(w.push(events, EventRef { end: Tick(11), ..instant(12, &[]) })),
+        Misuse::Order,
+        "over before it starts"
+    );
     w.mark(events, Tick(20)).expect("a mark");
     assert_eq!(misuse(w.push(events, instant(19, &[]))), Misuse::Order, "before the mark");
-    let gap = Gap { track: events, first_item: ItemNum::new(5), items: 1, cause: GapCause::Damaged };
+    let gap = Gap {
+        track: events,
+        first_item: ItemNum::new(5),
+        items: 1,
+        cause: GapCause::Damaged,
+    };
     assert_eq!(misuse(w.gap(gap)), Misuse::Gap, "item 1 is next");
     let empty = w.gap(Gap { first_item: ItemNum::new(1), items: 0, ..gap });
     assert!(matches!(empty, Err(WriteError::Refused(Bad::Empty(Part::Gap)))), "{empty:?}");
+}
 
+/// Samples that do not fit are refused.
+fn misuse_samples(w: &mut FeedWriter<MemoryEnd>, iq: TrackNum) {
     assert_eq!(misuse(w.push_samples(iq, &[1_i16, 2])), Misuse::NoStretch, "samples without a time");
     w.start_samples(iq, Tick(0), Magnitude::ONE).expect("a stretch");
     assert_eq!(misuse(w.push_samples(iq, &[1_u8, 2])), Misuse::Kind, "numbers of another type");
@@ -441,7 +492,10 @@ fn a_write_that_does_not_fit_is_refused_and_the_rest_arrives() {
     assert_eq!(misuse(w.push_samples(iq, &[5_i16, 6])), Misuse::Order, "at the tick of the last sample");
     w.start_samples(iq, Tick(i64::MAX), Magnitude::ONE).expect("its place is checked with its values");
     assert_eq!(misuse(w.push_samples(iq, &[5_i16, 6, 7, 8])), Misuse::Overflow, "the second is past the last tick");
+}
 
+/// What comes after the end of a track is refused, and so is a finish before it.
+fn misuse_ends(w: &mut FeedWriter<MemoryEnd>, events: TrackNum) {
     let mut cx = Context::from_waker(Waker::noop());
     let Poll::Ready(unfinished) = w.poll_finish(&mut cx) else {
         panic!("a feed whose tracks go on cannot finish");
@@ -453,6 +507,15 @@ fn a_write_that_does_not_fit_is_refused_and_the_rest_arrives() {
     assert_eq!(misuse(w.end(events, &HowOwned::Cancelled)), Misuse::Ended, "another end");
     assert_eq!(misuse(w.push(events, instant(30, &[]))), Misuse::Ended, "an event after the end");
     assert_eq!(misuse(w.mark(events, Tick(30))), Misuse::Ended, "a mark after the end");
+}
+
+#[test]
+fn a_write_that_does_not_fit_is_refused_and_the_rest_arrives() {
+    let mut pair = Pair::new(Limits::DEFAULT);
+    let (events, iq) = (track(EVENTS), track(IQ));
+    misuse_events(&mut pair.writer, events, iq);
+    misuse_samples(&mut pair.writer, iq);
+    misuse_ends(&mut pair.writer, events);
 
     pair.read();
     assert_eq!(pair.got.payloads(), [&[1], &[2]], "the events that fit");
@@ -535,7 +598,12 @@ fn an_output_with_a_label_that_misleads_is_refused_and_the_feed_goes_on() {
 
 #[test]
 fn inputs_go_with_any_label_and_as_many_tracks_as_were_asked_for() {
-    let options = LinkOptions { delay_max: Duration::ZERO, cut_permille: 0, break_permille: 0, ..LinkOptions::default() };
+    let options = LinkOptions {
+        delay_max: Duration::ZERO,
+        cut_permille: 0,
+        break_permille: 0,
+        ..LinkOptions::default()
+    };
     let (near, far) = MemoryLink::new(1, options).connect();
     // the limit is on the tracks an output defines
     let limits = Limits { tracks: Count::new(1), ..Limits::DEFAULT };
@@ -571,14 +639,23 @@ fn definitions_past_the_limits_of_the_other_side_are_refused() {
     let long = DescribeOwned::Track(TrackDefOwned { label: "a".repeat(2000), ..def.clone() });
     let limits = Limits { definition: Fixed::new(1500), ..Limits::DEFAULT };
     let refused = Pair::new(limits).writer.define(&long);
-    assert!(matches!(refused, Err(WriteError::Refused(Bad::TooLarge { part: Part::Definition, .. }))), "one: {refused:?}");
+    assert!(
+        matches!(refused, Err(WriteError::Refused(Bad::TooLarge { part: Part::Definition, .. }))),
+        "one: {refused:?}"
+    );
     let limits = Limits { definitions: Fixed::new(1500), ..Limits::DEFAULT };
     let refused = Pair::new(limits).writer.define(&long);
-    assert!(matches!(refused, Err(WriteError::Refused(Bad::TooLarge { part: Part::Definition, .. }))), "all: {refused:?}");
+    assert!(
+        matches!(refused, Err(WriteError::Refused(Bad::TooLarge { part: Part::Definition, .. }))),
+        "all: {refused:?}"
+    );
 
     let mut pair = Pair::new(Limits { tracks: Count::new(2), ..Limits::DEFAULT });
     let refused = pair.writer.define(&DescribeOwned::Track(def));
-    assert!(matches!(refused, Err(WriteError::Refused(Bad::TooLarge { part: Part::Tracks, .. }))), "a third track: {refused:?}");
+    assert!(
+        matches!(refused, Err(WriteError::Refused(Bad::TooLarge { part: Part::Tracks, .. }))),
+        "a third track: {refused:?}"
+    );
     pair.push(0, &[1]).expect("the tracks there are");
     pair.read();
     assert_eq!(pair.got.payloads(), [&[1]], "the feed goes on");
@@ -591,7 +668,11 @@ fn more_definitions_than_a_side_keeps_are_refused() {
     };
     let mut pair = Pair::new(Limits::DEFAULT);
     let clock = |n: u32| {
-        let clock = ClockDefOwned { number: ClockNum::new(n), key: ClockKey::new((1 << 32) | u64::from(n)), ..host.clone() };
+        let clock = ClockDefOwned {
+            number: ClockNum::new(n),
+            key: ClockKey::new((1 << 32) | u64::from(n)),
+            ..host.clone()
+        };
         DescribeOwned::Clock(clock)
     };
     // beside the clock and the two tracks there are
@@ -600,7 +681,10 @@ fn more_definitions_than_a_side_keeps_are_refused() {
         pair.writer.define(&clock(n + 10)).expect("a clock");
     }
     let refused = pair.writer.define(&clock(most + 10));
-    assert!(matches!(refused, Err(WriteError::Refused(Bad::TooLarge { part: Part::Definition, .. }))), "{refused:?}");
+    assert!(
+        matches!(refused, Err(WriteError::Refused(Bad::TooLarge { part: Part::Definition, .. }))),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -608,7 +692,12 @@ fn an_epoch_clock_is_followed_by_the_map_to_the_clock_before_it() {
     let DescribeOwned::Clock(host) = made().definitions.swap_remove(0) else {
         panic!("the clock is defined first");
     };
-    let epoch = ClockDefOwned { number: ClockNum::new(2), key: ClockKey::new(2), origin: ClockOrigin::Epoch, ..host };
+    let epoch = ClockDefOwned {
+        number: ClockNum::new(2),
+        key: ClockKey::new(2),
+        origin: ClockOrigin::Epoch,
+        ..host
+    };
     let link = DescribeOwned::Map(ClockMapOwned {
         from: ClockNum::new(2),
         to: ClockNum::new(1),
@@ -694,7 +783,11 @@ fn a_carrier_in_two_halves_wakes_the_tasks_of_both() {
 
 #[test]
 fn a_reader_and_a_writer_share_one_carrier() {
-    let options = LinkOptions { delay_max: Duration::ZERO, break_permille: 0, ..LinkOptions::default() };
+    let options = LinkOptions {
+        delay_max: Duration::ZERO,
+        break_permille: 0,
+        ..LinkOptions::default()
+    };
     let (near, far) = MemoryLink::new(5, options).connect();
     let mut cx = Context::from_waker(Waker::noop());
     let ends = [near, far].map(|end| {
@@ -715,5 +808,9 @@ fn a_reader_and_a_writer_share_one_carrier() {
         assert!(!read(&mut reader_a, &mut cx, &mut at_a), "the link holds");
         assert!(!read(&mut reader_b, &mut cx, &mut at_b), "the link holds");
     }
-    assert_eq!((at_a.payloads(), at_b.payloads()), (vec![&[2][..]], vec![&[1][..]]), "each got what the other wrote");
+    assert_eq!(
+        (at_a.payloads(), at_b.payloads()),
+        (vec![&[2][..]], vec![&[1][..]]),
+        "each got what the other wrote"
+    );
 }

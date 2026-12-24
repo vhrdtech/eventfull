@@ -386,7 +386,7 @@ fn relations_keep_their_definitions_and_values_however_a_chunk_is_cut() {
             Some(&def.relations),
             "every relation is defined, one without values too"
         );
-        let mut relations = vec![Vec::<Option<u64>>::new(); 2];
+        let mut relations = vec![Vec::<u64>::new(); 2];
         for n in &news {
             if let News::Events(batch) = n {
                 assert_eq!(batch.items.relations.len(), 2, "a column for each relation that keeps values");
@@ -584,7 +584,7 @@ fn a_reader_that_keeps_up_misses_nothing_though_items_may_wait_longer_than_it_ma
         now += step;
         write(&mut track, i..i + 1);
         news.extend(reads.all(now));
-        let came = arrived(&news, 1).len() as i64;
+        let came = i64::try_from(arrived(&news, 1).len()).expect("200 items at most");
         assert!(i + 1 - came < 10, "{} items written, {came} came: at most half of 20 wait", i + 1);
         if i == 8 {
             assert_eq!(came, 0, "fewer wait for others");

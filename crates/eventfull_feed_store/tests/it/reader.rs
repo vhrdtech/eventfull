@@ -148,7 +148,7 @@ impl ReadItems for Linked<'_> {
                     continue;
                 }
                 Poll::Pending => {}
-                ready => return ready,
+                ready @ Poll::Ready(_) => return ready,
             }
             let due = [self.link.next_arrival(), self.sender.wake_at()].into_iter().flatten().min();
             let Some(at) = due else {
@@ -253,7 +253,10 @@ fn a_track_is_read_from_the_item_asked_for() {
         })
         .filter(|(item, _)| *item == 20)
         .collect();
-    assert!(firsts.contains(&(20, 200)) && firsts.contains(&(20, 160)), "event 20 at 200, sample 20 at 160: {firsts:?}");
+    assert!(
+        firsts.contains(&(20, 200)) && firsts.contains(&(20, 160)),
+        "event 20 at 200, sample 20 at 160: {firsts:?}"
+    );
 }
 
 #[test]

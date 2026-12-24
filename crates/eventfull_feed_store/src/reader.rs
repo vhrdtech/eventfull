@@ -27,7 +27,9 @@ impl StoreReader {
     /// Reads `tracks` of `store`, each number once, from the first item each names.
     pub fn new(store: &Arc<Store>, tracks: &[StoreTrack], pressure: Pressure) -> Result<Self, SourceError> {
         // nothing is gained by waiting: no block gets fuller
-        Ok(Self { steps: Steps::begin(store, tracks, pressure, &[], Duration::ZERO)? })
+        Ok(Self {
+            steps: Steps::begin(store, tracks, pressure, &[], Duration::ZERO)?,
+        })
     }
 }
 
@@ -51,7 +53,14 @@ fn news(step: Step) -> Result<News, SourceError> {
                 return Err(SourceError::Cut(CutError::Kind(form.number)));
             };
             let first_tick = grid.tick(*period, first_item).ok_or(SourceError::Cut(CutError::ItemsOverflow(form.number)))?;
-            News::Samples(SampleBatch { track: form.number, first_item, first_tick, grid, shape: *shape, values })
+            News::Samples(SampleBatch {
+                track: form.number,
+                first_item,
+                first_tick,
+                grid,
+                shape: *shape,
+                values,
+            })
         }
         Step::Gap(gap) => News::Gap(gap),
         Step::Mark(mark) => News::Mark(mark),
@@ -105,7 +114,12 @@ mod tests {
         let number = TrackNum::new(4);
         let form = TrackForm { id: TrackId::new(1), number, shape };
         let news = chunk(&form, (ItemNum::new(3), ItemNum::new(8)), b"no chunk").expect("the others go on");
-        let want = Gap { track: number, first_item: ItemNum::new(3), items: 5, cause: GapCause::Damaged };
+        let want = Gap {
+            track: number,
+            first_item: ItemNum::new(3),
+            items: 5,
+            cause: GapCause::Damaged,
+        };
         assert_eq!(news, News::Gap(want), "the items that the store counts in it");
     }
 }

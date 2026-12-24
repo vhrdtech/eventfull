@@ -19,19 +19,18 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use eventfull_core::TrackId;
-use eventfull_feed::{Begin, Carrier, EventRef, FeedReader, FeedSample, Pump, Receiver, Sender, Source as _, WriteItems};
+use eventfull_feed::{Begin, EventRef, FeedReader, FeedSample, Pump, Receiver, Sender, Source as _, WriteItems};
 use eventfull_feed_api::{AttachOwned, DELAY_MAX, Gap, HowOwned, Input, Late, Limits, RunId};
 use eventfull_feed_store::{StoreSource, StoreTrack};
-use eventfull_module_api::Module as _;
 use eventfull_module_host::client_config;
 use eventfull_module_host::feed::{HostCarrier, Links, attach};
 use eventfull_module_trial::FeedTrialClient;
-use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled as _};
+use eventfull_module_trial_api::FEED_CONTRACT;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{CloseAs, EventsOptions, Pressure, RunOptions, SeriesChain, Store, StoreOptions, StoreWriter, TrackLag};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
@@ -131,6 +130,8 @@ fn median(mut rates: Vec<f64>) -> f64 {
 struct Module {
     _child: Child,
     client: Arc<FeedTrialClient>,
+    /// Feeds attached so far
+    attaches: AtomicU32,
 }
 
 impl Module {
@@ -140,7 +141,11 @@ impl Module {
         let input = child.stdin.take().ok_or("the module has no input")?;
         let config = client_config(FeedTrialClient::default_config(), &FEED_CONTRACT, PROGRAM, output, input, HANG_MAX);
         let client = PreparedConnection::<FeedTrialClient>::new(config).connect().await?;
-        Ok(Self { _child: child, client: Arc::new(client) })
+        Ok(Self {
+            _child: child,
+            client: Arc::new(client),
+            attaches: AtomicU32::new(0),
+        })
     }
 
     /// Attaches a feed of `track` from its start; `tracks_max` is how many tracks may come back.
@@ -151,6 +156,7 @@ impl Module {
             first_item: track.first_item,
         };
         let request = AttachOwned {
+            number: self.attaches.fetch_add(1, Ordering::Relaxed) + 1,
             inputs: vec![input],
             output: RunId { record: [0xfe; 16], nonce: 1 },
             go_on: vec![],
@@ -355,7 +361,7 @@ async fn calls(client: Arc<FeedTrialClient>, over: Arc<AtomicBool>) -> Result<Ve
     while !over.load(Ordering::Relaxed) {
         every.tick().await;
         let start = Instant::now();
-        client.module().shape(&CallContext::local()).await?;
+        client.module().shape().call().await?;
         took.push(start.elapsed());
     }
     Ok(took)

@@ -12,5 +12,6 @@ mod source;
 mod steps;
 
 pub use numbers::{FEED_DIMENSION, FeedNumbers, Missing, StoredItem};
+pub use reader::StoreReader;
 pub use sink::{SinkError, StoreSink};
 pub use source::{SourceError, StoreSource, StoreTrack};

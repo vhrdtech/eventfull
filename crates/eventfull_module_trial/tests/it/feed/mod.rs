@@ -8,8 +8,9 @@ mod made;
 
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use eventfull_feed_api::{AttachOwned, AttachedOwned, Feed as _, FeedErrorOwned, RunId};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, RunId};
 use eventfull_module_host::client_config;
 use eventfull_module_host::feed::{AttachError, HostCarrier, Links, attach};
 use eventfull_module_trial::FeedTrialClient;
@@ -42,6 +43,8 @@ async fn within<T>(work: impl Future<Output = T>) -> T {
 struct Module {
     child: Child,
     client: FeedTrialClient,
+    /// Feeds attached so far
+    attaches: AtomicU32,
 }
 
 impl Module {
@@ -58,21 +61,23 @@ impl Module {
         let mut client = PreparedConnection::<FeedTrialClient>::new(config).connect().await.expect("the module answers");
         // a busy PC takes longer than the client's own limit for a call
         client.cmd.set_local_timeout(HANG_MAX);
-        Self { child, client }
+        Self { child, client, attaches: AtomicU32::new(0) }
     }
 
     async fn attach(&self, request: &AttachOwned) -> Result<(HostCarrier, AttachedOwned), AttachError> {
         let level = FeedTrialled::feed(&self.client);
-        within(async {
+        let number = self.attaches.fetch_add(1, Ordering::Relaxed) + 1;
+        let request = AttachOwned { number, ..request.clone() };
+        within(Box::pin(async {
             let links = Links {
                 input: level.input().await.expect("the way in opens"),
                 output_taken: level.output_taken().await.expect("the way of what was taken opens"),
                 output: level.output(),
                 input_taken: level.input_taken(),
             };
-            let (answer, carrier) = attach(&level, &CallContext::local(), request.clone(), links).await?;
+            let (answer, carrier) = attach(&level, &CallContext::local(), request, links).await?;
             Ok((carrier, answer))
-        })
+        }))
         .await
     }
 
@@ -81,6 +86,13 @@ impl Module {
         let request = request(recording, output);
         let (carrier, answer) = self.attach(&request).await.expect("the module attaches");
         Feed::new((from, recording), into, request, &answer, Halting::new(carrier, halt_at))
+    }
+
+    /// Asks the module to go on with a feed it does not hold, and checks that it says so.
+    async fn holds_nothing_of(&self, old: &AttachOwned) {
+        let refused = self.attach(old).await.map(|(_, answer)| answer);
+        let unknown = matches!(refused, Err(AttachError::Refused(FeedErrorOwned::UnknownRun)));
+        assert!(unknown, "the module holds nothing of the old output: {refused:?}");
     }
 
     /// Ends the program at once, as a crash does. No core is dumped.
@@ -162,6 +174,15 @@ fn starts(whole: &Held, part: &Held) -> bool {
     whole.frames.starts_with(&part.frames) && whole.samples.starts_with(&part.samples)
 }
 
+/// The run that comes back when `module` is fed all of `recording`.
+async fn fed_anew(module: &Module, (from, recording): (&Arc<Store>, &mut Recording), into: &Store, seed: u64) -> eventfull_core::RunId {
+    let mut feed = module.feed((from, recording), into, output(seed, 2), u64::MAX).await;
+    assert_eq!(feed_on(recording, &mut feed).await, Stopped::Over, "seed {seed}");
+    let copy = feed.copy();
+    feed.close();
+    copy
+}
+
 /// Kills the module after a random one of `frames`, then feeds the run to a new one. Whether the kill came before the end.
 async fn killed(way: Way, seed: u64, frames: u64) -> bool {
     let mut random = Random::new(seed);
@@ -182,16 +203,11 @@ async fn killed(way: Way, seed: u64, frames: u64) -> bool {
     let module = Module::start().await;
     let old = feed.again();
     if !old.go_on.is_empty() {
-        let refused = module.attach(&old).await.map(|(_, answer)| answer);
-        let unknown = matches!(refused, Err(AttachError::Refused(FeedErrorOwned::UnknownRun)));
-        assert!(unknown, "seed {seed}: a new module holds nothing of the old output: {refused:?}");
+        module.holds_nothing_of(&old).await;
     }
     let partly = feed.copy();
     feed.close();
-    let mut feed = module.feed((&from, &recording), &into, output(seed, 2), u64::MAX).await;
-    assert_eq!(feed_on(&mut recording, &mut feed).await, Stopped::Over, "seed {seed}");
-    let copy = feed.copy();
-    feed.close();
+    let copy = fed_anew(&module, (&from, &mut recording), &into, seed).await;
     let written = held(&from, recording.run, &recording);
     assert!(
         starts(&written, &held(&into, partly, &recording)),
@@ -288,10 +304,10 @@ async fn a_detached_feed_does_not_go_on() {
     let step = Back { frames: FRAMES, values: SAMPLES * 2 };
     assert_eq!(within(feed.go(Some(step))).await, Stopped::Back);
     let level = FeedTrialled::feed(&module.client);
-    within(level.detach(&CallContext::local())).await.expect("the module detaches");
+    within(eventfull_feed_api::Feed::detach(&level, &CallContext::local()))
+        .await
+        .expect("the module detaches");
     let old = feed.again();
     assert!(!old.go_on.is_empty(), "items came back");
-    let refused = module.attach(&old).await.map(|(_, answer)| answer);
-    let unknown = matches!(refused, Err(AttachError::Refused(FeedErrorOwned::UnknownRun)));
-    assert!(unknown, "the module holds nothing of a detached feed: {refused:?}");
+    module.holds_nothing_of(&old).await;
 }

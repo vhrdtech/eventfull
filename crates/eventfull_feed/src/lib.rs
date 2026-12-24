@@ -41,3 +41,4 @@ pub use sender::{SendError, Sender};
 pub use source::{Begin, Source, Supply, SupplyBlock};
 pub use values::{FeedSample, SampleValues};
 pub use write::{EventRef, WriteItems};
+pub use writer::{CarrierHalf, FeedWriter, Misuse, WriteError, halves};

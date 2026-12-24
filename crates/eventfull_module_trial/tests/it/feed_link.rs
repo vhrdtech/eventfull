@@ -37,7 +37,7 @@ async fn started() -> (Bench, FeedTrialClient, Running) {
 }
 
 /// Attach number `number`, whose output's run has `nonce`.
-const fn request(number: u32, nonce: u64) -> AttachOwned {
+fn request(number: u32, nonce: u64) -> AttachOwned {
     let (inputs, go_on, limits) = (Vec::new(), Vec::new(), Limits::DEFAULT);
     let output = RunId { record: [7; 16], nonce };
     AttachOwned { number, inputs, output, go_on, limits, delay_max: DELAY_MAX }
@@ -179,7 +179,7 @@ async fn a_count_is_made_only_when_the_one_before_was_read() {
     let (_bench, client, running) = started().await;
     let cx = CallContext::local();
     let feed = FeedTrialled::feed(&client);
-    let answer = running.call("attach", HANG_MAX, feed.attach(&cx, request(1, GIVE_BACK))).await;
+    let answer = running.call("attach", HANG_MAX, Feed::attach(&feed, &cx, request(1, GIVE_BACK))).await;
     answer.expect("it runs").expect("the module takes the feed");
     let level = client.feed();
     // the window that the app's end asks for
@@ -267,9 +267,8 @@ async fn ninety_nine_of_a_hundred_calls_take_at_most_5_ms_beside_a_full_feed() {
     let rate = f64::from(FRAMES) * f64::from(LARGE) / f64::from(1 << 20) / begin.elapsed().as_secs_f64();
     waits.sort_unstable();
     assert!(waits.len() >= 100, "only {} calls beside the feed", waits.len());
-    let at = waits[waits.len() * 99 / 100];
-    let worst = waits[waits.len() - 1];
-    #[expect(clippy::print_stderr, reason = "the figures are what this test is run for")]
+    let at = *waits.get(waits.len() * 99 / 100).expect("100 calls at least");
+    let worst = *waits.last().expect("100 calls at least");
     {
         eprintln!("a small frame there and back with its counts: {each:?}");
         eprintln!(

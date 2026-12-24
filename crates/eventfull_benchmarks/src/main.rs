@@ -66,6 +66,8 @@
 //!   4 s, 600 s and the whole: the first layout, until every frame laid out is read, warm; no read on the caller.
 //! - `packet-seek [SCRATCH]`: a seek of a closed run's packet tracks as a decoder's source, to its first packet, on
 //!   one hour and on six hours of 60 fps: median, p99 and maximum (`PAYLOAD=` bytes a packet).
+//! - `block-feed [SCRATCH] [PROGRAM]`: a block feed into a module over its pipes, calls beside it, a live item's delay,
+//!   recording with a stuck reader; PROGRAM is `module_feed`, by default the one beside this binary.
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
 #![expect(clippy::print_stdout, reason = "a bench binary: each bench prints its own report as it runs")]
@@ -497,6 +499,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             args.get(3).map(|s| s.parse()).transpose()?,
             hours_arg(args.get(4))?,
         )?,
+        Some("block-feed") => block_feed::run(args.get(2).map_or(".", String::as_str), args.get(3).map(String::as_str))?,
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("events-open") => events_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,

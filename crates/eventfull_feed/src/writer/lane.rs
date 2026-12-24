@@ -389,7 +389,9 @@ impl Lane {
         }
         self.open_from = self.next_item;
         self.held = self.held.saturating_sub(wide(size));
-        blocks.into_iter().for_each(|block| self.keep(Piece::Block(block)));
+        for block in blocks {
+            self.keep(Piece::Block(block));
+        }
         Ok(())
     }
 }

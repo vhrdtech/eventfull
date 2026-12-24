@@ -29,8 +29,7 @@ use std::task::{Context, Poll, Wake, Waker, ready};
 use std::time::Duration;
 
 use eventfull_feed::{Broken, Carrier};
-use eventfull_feed_api::{AttachOwned, AttachedOwned, Bad, Feed, FeedErrorOwned, FrameOwned, OUTPUT_WINDOW, REASON_MAX, Taken};
-use eventfull_module_api::misleads;
+use eventfull_feed_api::{AttachOwned, AttachedOwned, Bad, Feed, FeedErrorOwned, FrameOwned, OUTPUT_WINDOW, Taken};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 use tokio::time::{Instant, Sleep, sleep};
 use wire_weaver::CallContext;
@@ -108,21 +107,7 @@ pub async fn attach<F: Feed>(
 async fn ask<F: Feed>(feed: &F, cx: &CallContext, request: AttachOwned) -> Result<AttachedOwned, AttachError> {
     match feed.attach(cx, request).await {
         Ok(answer) => answer.check().map(|()| answer).map_err(AttachError::Answer),
-        Err(e) => Err(e.into_api().map_or_else(AttachError::Call, |refused| AttachError::Refused(shown(refused)))),
-    }
-}
-
-/// What the module says of its refusal, fit to be shown: at most [REASON_MAX] bytes, without characters that [mislead](misleads).
-fn shown(refused: FeedErrorOwned) -> FeedErrorOwned {
-    let clean = |text: String| {
-        let mut text: String = text.chars().map(|c| if misleads(c) { char::REPLACEMENT_CHARACTER } else { c }).collect();
-        text.truncate(text.floor_char_boundary(REASON_MAX));
-        text
-    };
-    match refused {
-        FeedErrorOwned::Bad(how) => FeedErrorOwned::Bad(clean(how)),
-        FeedErrorOwned::Refused(why) => FeedErrorOwned::Refused(clean(why)),
-        other => other,
+        Err(e) => Err(e.into_api().map_or_else(AttachError::Call, |refused| AttachError::Refused(refused.shown()))),
     }
 }
 
@@ -255,7 +240,7 @@ trait Put<T>: Send {
     fn put_answered(self: Box<Self>, item: T) -> Busy<T>;
 }
 
-impl<T: SerializeShrinkWrapOwned + Send + 'static> Put<T> for Sink<T> {
+impl<T: SerializeShrinkWrapOwned + Send + Sync + 'static> Put<T> for Sink<T> {
     fn try_put(&mut self, item: &T) -> Result<bool, StreamError> {
         self.try_send_owned(item)
     }
@@ -1265,18 +1250,6 @@ mod tests {
         module.input_taken.event(Err(LinkFault::Closed));
         let refused = block_on(HostCarrier::start(ATTACH, module.ends())).expect_err("closed before the first count");
         assert!(matches!(refused, LinkFault::Closed));
-    }
-
-    #[test]
-    fn the_modules_words_are_cleaned_and_cut() {
-        let FeedErrorOwned::Refused(why) = shown(FeedErrorOwned::Refused("no\u{202e}\u{1b}[2Jt\nnow".to_owned())) else {
-            panic!("another error");
-        };
-        assert_eq!(why, "no\u{fffd}\u{fffd}[2Jt\u{fffd}now");
-        let FeedErrorOwned::Bad(how) = shown(FeedErrorOwned::Bad("ø".repeat(REASON_MAX))) else {
-            panic!("another error");
-        };
-        assert_eq!(how, "ø".repeat(REASON_MAX / 2), "cut between two characters");
     }
 
     #[test]

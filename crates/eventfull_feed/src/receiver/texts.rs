@@ -11,7 +11,7 @@ use ww_tape::{DescribeOwned, FullVersionOwned, ItemsOwned, TrackDefOwned, TypeRe
 
 /// A text of a definition that could read as something it is not.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Misleading {
+pub(crate) struct Misleading {
     /// Which text.
     text: &'static str,
     /// The first character in it that misleads.
@@ -30,7 +30,7 @@ impl Error for Misleading {}
 ///
 /// The name of a foreign format and a media type are not looked at here: a tape takes them in plain ASCII only. The bytes
 /// of a bundle or a schema are not either: who decodes them checks the names in them.
-pub(super) fn check(definition: &DescribeOwned) -> Result<(), Misleading> {
+pub(crate) fn check(definition: &DescribeOwned) -> Result<(), Misleading> {
     match definition {
         DescribeOwned::Clock(clock) => plain("the label of a clock", &clock.label),
         DescribeOwned::Track(def) => track(def),
