@@ -219,6 +219,39 @@ fn facts_that_are_no_number_or_too_long_are_said() {
 }
 
 #[test]
+fn a_rounded_number_can_still_be_too_long_to_read() {
+    let rounded = set(&ValueSettings { decimals: Some(3), ..ValueSettings::default() });
+    let said = |digits_max| {
+        let columns = vec![column("N", "", Kind::Decimal { digits_max })];
+        let losses = check(&module(), &rounded, Table::new(columns, vec![])).unwrap().losses;
+        losses.iter().map(|loss| (loss.place, loss.kind)).collect::<Vec<_>>()
+    };
+    assert_eq!(said(15), [(part(0), LossKind::Rounded)]);
+    assert_eq!(said(16), [(part(0), LossKind::Rounded), (part(0), LossKind::ReadRounded)]);
+}
+
+#[test]
+fn a_fact_that_is_not_exact_is_said() {
+    let said = |order: &Order, value: ScalarOwned| {
+        let mut table = Table::new(vec![column("N", "", Kind::Bool)], vec![]);
+        table.track.facts = vec![fact("Fact", value, "")];
+        let losses = check(&module(), order, table).unwrap().losses;
+        losses.iter().map(|loss| (loss.place, loss.kind)).collect::<Vec<_>>()
+    };
+    let of_track = |kind| vec![(Place::Track(0), kind)];
+    let ratio = |num, den| said(&plain(), ScalarOwned::Ratio { num, den });
+    assert_eq!(ratio(1, 3), of_track(LossKind::Rounded));
+    assert_eq!(ratio(96_000, 48), vec![], "2000");
+    let decimal = |mantissa| said(&plain(), ScalarOwned::Decimal { mantissa, exponent: -9 });
+    assert_eq!(decimal(1_234_567_890_123_456), of_track(LossKind::ReadRounded));
+    assert_eq!(decimal(123_456_789_012_345_000), vec![], "zeros at the end are not written");
+    let tick = ScalarOwned::Time((1 << 53) + 1);
+    assert_eq!(said(&plain(), tick.clone()), vec![], "seconds from the start");
+    let ticks = set(&ValueSettings { time: TimeForm::Ticks, ..ValueSettings::default() });
+    assert_eq!(said(&ticks, tick), of_track(LossKind::ReadRounded));
+}
+
+#[test]
 fn the_module_keeps_the_contract() {
     eventfull_export_testkit::check_module(&module());
 }

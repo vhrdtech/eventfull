@@ -813,3 +813,61 @@ fn a_burst_reads_its_quantities() {
     assert_eq!(c.last().map(|c| c.1.as_str()), Some("flag true"));
     assert_eq!(labels(&d, &[1]), Vec::<String>::new(), "bytes that do not decode label nothing");
 }
+
+/// A crate whose item has an integer past `i64`, a long text and a long list, walked from source into a bundle.
+fn wide_bundle() -> Vec<u8> {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let manifest = "[package]\nname = \"wide_item\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    std::fs::write(dir.path().join("Cargo.toml"), manifest).expect("writes the manifest");
+    std::fs::create_dir(dir.path().join("src")).expect("makes src");
+    let source = "use ww_api::prelude::*;\n\
+        #[derive_shrink_wrap(owned)]\npub struct Wide { pub id: u64, pub note: String, pub samples: Vec<u16> }\n";
+    std::fs::write(dir.path().join("src/lib.rs"), source).expect("writes the source");
+    let bundle = wire_weaver_core::load_crate(dir.path()).expect("walks the crate");
+    ww_self::snapshot::encode(&bundle).expect("encodes")
+}
+
+/// The item of [wide_bundle], encoded the same way.
+#[shrink_wrap::prelude::derive_shrink_wrap(owned)]
+struct WideOwned {
+    id: u64,
+    note: String,
+    samples: Vec<u16>,
+}
+
+/// A cell that rounds or cuts its value keeps it in full: an integer past `i64`, a long text, a long list (AX-42).
+#[test]
+fn a_cut_or_rounded_cell_keeps_its_value_in_full() {
+    let bytes = wide_bundle();
+    let mut d = Decoders::default();
+    let added = d.add_bundle(&bytes).expect("the crate's bundle");
+    let t = TypeRefOwned {
+        bundle: added.hash.to_vec(),
+        krate: d.bundles.get(added.hash.as_slice()).and_then(|b| b.ext_crates.first()).expect("taken").clone(),
+        path: "Wide".to_owned(),
+        wire: Some(ww_tape::WireVersion::new(1, 0)),
+    };
+    let decoder = d.for_track(&ItemsOwned::ShrinkWrap(t));
+    let long = "x".repeat(500);
+    let payload = WideOwned { id: u64::MAX, note: long.clone(), samples: (0..64).collect() }
+        .to_ww_bytes_owned()
+        .expect("encodes");
+    let mut out = Cells::default();
+    decoder.cells(&payload, 0, &mut out);
+    let [id, note, samples] = <[_; 3]>::try_from(out.iter().collect::<Vec<_>>()).expect("three cells");
+    assert_eq!(id.whole, Some("18446744073709551615"));
+    assert_eq!(note.whole, Some(format!("{long:?}").as_str()));
+    assert!(matches!(note.value, CellValue::Text(s) if s.len() < 130), "the screen's text stays short");
+    let whole = samples.whole.expect("the list in full");
+    assert!(whole.ends_with("62, 63]"), "{whole}");
+    assert!(!id.cut && !note.cut && !samples.cut);
+
+    let payload = WideOwned { id: 3, note: "y".repeat(WHOLE_CHARS_MAX + 1), samples: vec![1] }
+        .to_ww_bytes_owned()
+        .expect("encodes");
+    out.clear();
+    decoder.cells(&payload, 0, &mut out);
+    let [id, note, samples] = <[_; 3]>::try_from(out.iter().collect::<Vec<_>>()).expect("three cells");
+    assert_eq!((id.whole, samples.whole), (None, None), "nothing to add to a cell that holds its value");
+    assert!(note.cut, "past the most characters kept");
+}

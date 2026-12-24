@@ -1345,7 +1345,7 @@ dependencies = [
 [[package]]
 name = "egui_tabular"
 version = "0.6.0"
-source = "git+https://github.com/romixlab/egui_tabular#1dbbb2918aae28ae762893660b9a24aa8719edfe"
+source = "git+https://github.com/romixlab/egui_tabular#4a19ec9b6e66ba1872f8056a3e93844dfc7c40bd"
 dependencies = [
  "chardetng",
  "csv",
@@ -1970,10 +1970,13 @@ dependencies = [
 name = "eventfull_export_mf4"
 version = "0.132.0"
 dependencies = [
+ "eventfull_export_host",
  "eventfull_export_module",
  "eventfull_export_program",
  "eventfull_export_testkit",
+ "futures-lite",
  "mdf4-rs",
+ "wire_weaver",
 ]
 
 [[package]]
@@ -6034,7 +6037,7 @@ dependencies = [
 [[package]]
 name = "tabular_core"
 version = "0.6.0"
-source = "git+https://github.com/romixlab/egui_tabular#1dbbb2918aae28ae762893660b9a24aa8719edfe"
+source = "git+https://github.com/romixlab/egui_tabular#4a19ec9b6e66ba1872f8056a3e93844dfc7c40bd"
 dependencies = [
  "rvariant",
  "serde",
@@ -6044,7 +6047,7 @@ dependencies = [
 [[package]]
 name = "tabular_derive"
 version = "0.6.0"
-source = "git+https://github.com/romixlab/egui_tabular#1dbbb2918aae28ae762893660b9a24aa8719edfe"
+source = "git+https://github.com/romixlab/egui_tabular#4a19ec9b6e66ba1872f8056a3e93844dfc7c40bd"
 dependencies = [
  "convert_case",
  "proc-macro2",

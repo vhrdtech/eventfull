@@ -3,10 +3,13 @@
 
 use std::fmt;
 
+use super::fields::Noted;
 use crate::texts::{Text, Texts};
 
 /// Cells one item keeps; a decoder's later ones are counted, not kept.
 pub const CELLS_MAX: usize = 64;
+/// The most characters of one value kept in full ([Cell::whole]); a longer one is cut and says so.
+pub const WHOLE_CHARS_MAX: usize = 65_536;
 
 /// One cell's value as [Cells] holds it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,6 +42,10 @@ pub struct Cell<'a> {
     pub value: CellValue<'a>,
     /// The unit of a number: `s`, `Hz`; empty for none.
     pub unit: &'a str,
+    /// The value in full, where `value` rounds or cuts it: a long text, an integer past `i64`.
+    pub whole: Option<&'a str>,
+    /// Whether `whole` is itself cut, at [WHOLE_CHARS_MAX].
+    pub cut: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +53,8 @@ struct Entry {
     name: Text,
     value: Stored,
     unit: Text,
+    whole: Option<Text>,
+    cut: bool,
 }
 
 /// An item's cells, filled by a [Decoder::cells](super::Decoder::cells) and kept across items: [Cells::clear] keeps
@@ -55,6 +64,8 @@ pub struct Cells {
     texts: Texts,
     entries: Vec<Entry>,
     dropped: usize,
+    /// Whether the last cell added was kept, so [Cells::in_full] is about it.
+    kept: bool,
 }
 
 impl Cells {
@@ -63,6 +74,7 @@ impl Cells {
         self.texts.clear();
         self.entries.clear();
         self.dropped = 0;
+        self.kept = false;
     }
 
     /// Adds integer `x` as cell `name`.
@@ -89,10 +101,27 @@ impl Cells {
         self.add(name, Stored::Text(t), "");
     }
 
+    /// Gives the cell just added its value in full, where its value rounds or cuts it; nothing where that cell was
+    /// not kept, or is this very text.
+    pub fn in_full(&mut self, value: fmt::Arguments<'_>) {
+        if !self.kept {
+            return;
+        }
+        let cut = std::cell::Cell::new(false);
+        let whole = self.texts.push_fmt(format_args!("{}", Noted(WHOLE_CHARS_MAX, value, &cut)));
+        let Some(e) = self.entries.last_mut() else { return };
+        if matches!(e.value, Stored::Text(t) if self.texts.get(t) == self.texts.get(whole)) {
+            return;
+        }
+        e.whole = Some(whole);
+        e.cut = cut.get();
+    }
+
     /// Whether it holds [CELLS_MAX] cells: a later one is counted, not kept.
     fn full(&mut self) -> bool {
         if self.entries.len() >= CELLS_MAX {
             self.dropped += 1;
+            self.kept = false;
             return true;
         }
         false
@@ -104,7 +133,12 @@ impl Cells {
         }
         let name = self.texts.push(name);
         let unit = self.texts.push(unit);
-        self.entries.push(Entry { name, value, unit });
+        self.push(name, value, unit);
+    }
+
+    fn push(&mut self, name: Text, value: Stored, unit: Text) {
+        self.entries.push(Entry { name, value, unit, whole: None, cut: false });
+        self.kept = true;
     }
 
     /// Adds the first label `labels` lists, the longest, as the text cell `label`; none when it lists none.
@@ -116,7 +150,7 @@ impl Cells {
             && !self.full()
         {
             let name = self.texts.push("label");
-            self.entries.push(Entry { name, value: Stored::Text(t), unit: Text::EMPTY });
+            self.push(name, Stored::Text(t), Text::EMPTY);
         }
     }
 
@@ -131,6 +165,8 @@ impl Cells {
                 Stored::Text(t) => CellValue::Text(self.texts.get(t)),
             },
             unit: self.texts.get(e.unit),
+            whole: e.whole.map(|t| self.texts.get(t)),
+            cut: e.cut,
         })
     }
 

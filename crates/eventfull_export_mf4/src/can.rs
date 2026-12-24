@@ -1,12 +1,12 @@
 //! CAN frames as bus events, by the associated standard for bus logging of ASAM MDF 4.1: `CAN_DataFrame` and
 //! `CAN_RemoteFrame` with their parts.
 
-use eventfull_export_module::api::{CanFramesOwned, DataOwned, LossKind, Place};
+use eventfull_export_module::api::{CanFramesOwned, DataOwned, LossKind, LossOwned, Place};
 use eventfull_export_module::{Result, bad_block, too_large};
 
 use crate::blocks::Blocks;
 use crate::group::{About, Channel, Form, Group, width};
-use crate::plan::Draft;
+use crate::plan::{Draft, Exact};
 
 /// The most bytes of data in a record of short frames, and in one of long frames.
 const SHORT_BYTES_MAX: usize = 8;
@@ -16,6 +16,7 @@ const LONG_BYTES_MAX: usize = 64;
 pub(crate) struct Can {
     /// The start of the track in ticks.
     start: i64,
+    exact: Exact,
     short: Group,
     long: Group,
     remote: Group,
@@ -55,6 +56,7 @@ impl Can {
         };
         Self {
             start: draft.track.clock.start,
+            exact: draft.exact_ticks(),
             short: group("CAN_DataFrame", Some(SHORT_BYTES_MAX)),
             long: group("CAN_DataFrame", Some(LONG_BYTES_MAX)),
             remote: group("CAN_RemoteFrame", None),
@@ -78,7 +80,9 @@ impl Can {
         Ok(())
     }
 
-    pub(crate) fn close(&mut self, blocks: &mut Blocks) -> Result<()> {
+    /// Ends the frames: none follows. What only they could show goes to `told`.
+    pub(crate) fn close(&mut self, blocks: &mut Blocks, told: &mut Vec<LossOwned>) -> Result<()> {
+        told.extend(self.exact.loss());
         [&mut self.short, &mut self.long, &mut self.remote]
             .into_iter()
             .try_for_each(|group| group.close(blocks))
@@ -89,6 +93,7 @@ impl Can {
         let at = at
             .checked_sub(self.start)
             .ok_or_else(|| too_large("A frame lies more than 2^63 ticks from the start. Export a shorter span."))?;
+        self.exact.see(at);
         let (group, room) = match data.len() {
             _ if flags.remote => (&mut self.remote, 0),
             0..=SHORT_BYTES_MAX => (&mut self.short, SHORT_BYTES_MAX),

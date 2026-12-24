@@ -2,8 +2,10 @@
 //! the view's sort and filter (AX-42).
 //!
 //! Times are the rows' own ticks: a start and an end column, and a duration and a gap as exact fractions of a second.
-//! A field of numbers keeps its type; any other field is written as text.
+//! A field of numbers keeps its type; any other field is written as text, in full where the screen rounds or cuts it.
+//! A field named as another column is renamed.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use egui_tabular::TableModel as _;
@@ -19,12 +21,13 @@ use crate::EventTableView;
 const DOUBLE_EXACT_MAX: u64 = 1 << 53;
 
 impl EventTableView {
-    /// The table as shown, to export: the columns and rows of the last frame, so none before the first one.
+    /// The table as shown, to export: the columns and rows of the last frame, so none before this table's first one.
     ///
     /// `wall_zero` is the nanoseconds from the Unix epoch to tick 0 of the table's clock, where the host knows it; a clock
-    /// that counts from the Unix epoch needs none. None without a table.
+    /// that counts from the Unix epoch needs none. None without a table shown.
     pub fn export_source(&self, wall_zero: Option<i64>) -> Option<impl Source + use<>> {
-        let rows = self.rows.as_ref()?;
+        // before its first frame the view still holds the rows and columns of the table before
+        let rows = self.rows.as_ref().filter(|_| self.drawn)?;
         let columns: Vec<Column> = self
             .view
             .visible_columns()
@@ -59,6 +62,8 @@ struct TableSource {
     track: TrackOwned,
     parts: Vec<Part>,
     rows: Vec<usize>,
+    /// Whether a column has another name than in the table.
+    renamed: bool,
     /// The first of `rows` not given yet.
     next: usize,
 }
@@ -67,23 +72,26 @@ impl TableSource {
     fn new(table: EventTable, columns: &[Column], rows: Vec<usize>, wall_zero: Option<i64>) -> Self {
         let (num, den) = table.clock().ticks_per_second().parts();
         let epoch = (table.clock().origin() == ClockOrigin::UnixEpoch).then_some(0);
+        // an epoch clock's relative times count from its first event, not from 1970, where a double has no nanoseconds
+        let start = epoch.and_then(|_| table.row(0)).map_or(0, |r| r.span.start().0);
         let mut parts = Vec::new();
         let mut owned = Vec::new();
         for &column in columns {
             describe(&table, column, &rows, num, &mut parts, &mut owned);
         }
+        let renamed = unique_names(&parts, &mut owned);
         let track = TrackOwned {
             name: table.label().to_owned(),
             source: String::new(),
             clock: Clock {
                 ticks_per_second: Ratio { num, den },
-                start: 0,
+                start,
                 wall_zero: wall_zero.or(epoch),
             },
             facts: Vec::new(),
             shape: ShapeOwned::Table { columns: owned, rows: Some(rows.len() as u64) },
         };
-        Self { table, track, parts, rows, next: 0 }
+        Self { table, track, parts, rows, renamed, next: 0 }
     }
 
     /// The cells of row `r`; `texts` holds those written as text.
@@ -96,35 +104,41 @@ impl TableSource {
         }
         let (start, end) = (row.span.start().0, row.span.end().0);
         let (num, den) = self.table.clock().ticks_per_second().parts();
-        let seconds = |ticks: i128| Cell::Ratio {
-            // two ticks are under 2^65 apart and `den` under 2^64
-            num: ticks.saturating_mul(den.into()),
-            den: num,
+        let seconds = |ticks: i128| -> Result<Cell<'a>, SourceError> {
+            let ticks = ticks
+                .checked_mul(den.into())
+                .ok_or_else(|| format!("a time of row {r} is too long for the clock's rate to write exactly"))?;
+            Ok(Cell::Ratio { num: ticks, den: num })
         };
-        let cells = self.parts.iter().zip(texts.iter()).map(|(part, text)| match *part {
-            Part::Start => Cell::Time(start),
-            Part::End => Cell::Time(end),
-            Part::Duration => seconds(i128::from(end) - i128::from(start)),
-            Part::Gap => {
-                let before = r.checked_sub(1).and_then(|b| self.table.row(b));
-                before.map_or(Cell::Empty, |b| seconds(i128::from(start) - i128::from(b.span.end().0)))
-            }
-            Part::Int(column) => match self.table.value(r, column) {
-                Some(CellValue::Int(x)) => Cell::Int(x.into()),
-                _ => Cell::Empty,
-            },
-            Part::Float(column) => match self.table.value(r, column) {
-                Some(CellValue::Number(x)) => Cell::F64(x),
-                #[expect(clippy::cast_precision_loss, reason = "a column of floats has no integer past what one holds")]
-                Some(CellValue::Int(x)) => Cell::F64(x as f64),
-                _ => Cell::Empty,
-            },
-            Part::Text(column) => match self.table.value(r, column) {
-                Some(_) => Cell::Text(text),
-                None => Cell::Empty,
-            },
+        let cells = self.parts.iter().zip(texts.iter()).map(|(part, text)| -> Result<Cell<'a>, SourceError> {
+            Ok(match *part {
+                Part::Start => Cell::Time(start),
+                Part::End => Cell::Time(end),
+                Part::Duration => seconds(i128::from(end) - i128::from(start))?,
+                Part::Gap => {
+                    let before = r.checked_sub(1).and_then(|b| self.table.row(b));
+                    match before {
+                        Some(b) => seconds(i128::from(start) - i128::from(b.span.end().0))?,
+                        None => Cell::Empty,
+                    }
+                }
+                Part::Int(column) => match self.table.value(r, column) {
+                    Some(CellValue::Int(x)) => Cell::Int(x.into()),
+                    _ => Cell::Empty,
+                },
+                Part::Float(column) => match self.table.value(r, column) {
+                    Some(CellValue::Number(x)) => Cell::F64(x),
+                    #[expect(clippy::cast_precision_loss, reason = "a column of floats has no integer past what one holds")]
+                    Some(CellValue::Int(x)) => Cell::F64(x as f64),
+                    _ => Cell::Empty,
+                },
+                Part::Text(column) => match self.table.value(r, column) {
+                    Some(_) => Cell::Text(text),
+                    None => Cell::Empty,
+                },
+            })
         });
-        Ok(cells.collect())
+        cells.collect()
     }
 }
 
@@ -167,8 +181,45 @@ impl Source for TableSource {
                 text: format!("The table holds no column for {dropped} values of further fields."),
             });
         }
+        let cut = self.table.cells_cut();
+        if cut > 0 {
+            losses.push(LossOwned {
+                place: Place::Track(0),
+                kind: LossKind::Cut,
+                text: format!("The table holds {cut} long values cut short."),
+            });
+        }
+        if self.renamed {
+            losses.push(LossOwned {
+                place: Place::Track(0),
+                kind: LossKind::Renamed,
+                text: "A field named as another column is renamed.".to_owned(),
+            });
+        }
         losses
     }
+}
+
+/// Gives each field's column a name no other column has, the time columns keeping theirs; true where one changed.
+fn unique_names(parts: &[Part], columns: &mut [ColumnOwned]) -> bool {
+    let time = |p: &Part| matches!(p, Part::Start | Part::End | Part::Duration | Part::Gap);
+    let mut taken: HashSet<String> = parts.iter().zip(columns.iter()).filter(|(p, _)| time(p)).map(|(_, c)| c.name.clone()).collect();
+    let all: HashSet<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let mut renamed = false;
+    for (_, column) in parts.iter().zip(columns.iter_mut()).filter(|(p, _)| !time(p)) {
+        if !taken.insert(column.name.clone()) {
+            let mut n = 2u32;
+            let mut name = format!("{} {n}", column.name);
+            while all.contains(&name) || taken.contains(&name) {
+                n += 1;
+                name = format!("{} {n}", column.name);
+            }
+            taken.insert(name.clone());
+            column.name = name;
+            renamed = true;
+        }
+    }
+    renamed
 }
 
 /// Adds what `column` of `table` becomes in an export of `rows`: a part and its head; nothing for a column it does not
@@ -201,26 +252,27 @@ fn describe(table: &EventTable, column: Column, rows: &[usize], ticks: u64, part
     }
 }
 
-/// The type of a field's column over `rows`: integers, numbers, or text where its cells are anything else, or where an
-/// integer among floats is too large for one.
+/// The type of a field's column over `rows`: integers from the smallest to the largest of them, numbers, or text where
+/// its cells are anything else, where the table rounds or cuts one, or where an integer among floats is too large.
 fn field(table: &EventTable, column: Column, rows: &[usize]) -> (Part, Kind) {
-    let (mut int, mut float, mut large) = (false, false, false);
+    let (mut float, mut large) = (false, false);
+    let mut ints: Option<(i64, i64)> = None;
     for &r in rows {
+        if table.whole(r, column).is_some() {
+            return (Part::Text(column), Kind::Text { chars_max: None });
+        }
         match table.value(r, column) {
             None => {}
             Some(CellValue::Int(x)) => {
-                int = true;
+                ints = Some(ints.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
                 large |= x.unsigned_abs() > DOUBLE_EXACT_MAX;
             }
             Some(CellValue::Number(_)) => float = true,
             Some(CellValue::Flag(_) | CellValue::Text(_)) => return (Part::Text(column), Kind::Text { chars_max: None }),
         }
     }
-    match (int, float) {
-        (true, false) => {
-            let kind = Kind::Int { min: i64::MIN.into(), max: i64::MAX.into() };
-            (Part::Int(column), kind)
-        }
+    match (ints, float) {
+        (Some((min, max)), false) => (Part::Int(column), Kind::Int { min: min.into(), max: max.into() }),
         (_, true) if !large => (Part::Float(column), Kind::F64),
         _ => (Part::Text(column), Kind::Text { chars_max: None }),
     }
@@ -229,6 +281,10 @@ fn field(table: &EventTable, column: Column, rows: &[usize]) -> (Part, Kind) {
 /// Writes the text of a cell of a text column into `out`: a number in full, anything else as the table shows it.
 fn write_text(table: &EventTable, r: usize, column: Column, out: &mut String) -> Result<(), SourceError> {
     out.clear();
+    if let Some(whole) = table.whole(r, column) {
+        out.push_str(whole);
+        return Ok(());
+    }
     match table.value(r, column) {
         Some(CellValue::Int(x)) => write!(out, "{x}")?,
         Some(CellValue::Number(x)) => write!(out, "{x}")?,

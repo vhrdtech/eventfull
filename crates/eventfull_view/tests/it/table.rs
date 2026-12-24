@@ -5,7 +5,7 @@ use eventfull_core::{Burst, ItemRef, RunId, TrackId};
 use eventfull_samples::ns_clock;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{Tick, TickSpan};
-use eventfull_view::decode::{CellValue, Cells, Decoders};
+use eventfull_view::decode::{CELLS_MAX, CellValue, Cells, Decoders};
 use eventfull_view::table::{Column, EventTable, EventTableBuilder, Sort, TableError, read_table};
 use exact_units::Fixed;
 
@@ -243,4 +243,37 @@ fn integers_group_their_thousands() {
     let cells = texts(&t, t.field("bytes").expect("the field"));
     assert_eq!(cells.first().map(String::as_str), Some("1\u{2009}234\u{2009}567"));
     assert_eq!(cells.iter().map(|c| c.chars().count()).collect::<Vec<_>>(), [9, 9], "one width");
+}
+
+/// A table of the rows' `cells`, the `k`th event from `k` to `k + 1` ticks.
+fn table_of(cells: &[Cells]) -> EventTable {
+    let (s, track) = bursts_store();
+    let clock = ns_clock().expect("a clock");
+    let mut b = EventTableBuilder::new(run_of(&s, track), track, "rows", clock);
+    for (k, row) in (0..).zip(cells) {
+        assert!(b.push(k, (Tick(k.cast_signed()), Tick(k.cast_signed() + 1)), row));
+    }
+    b.finish()
+}
+
+#[test]
+fn one_column_never_mixes_units() {
+    let (mut volts, mut amps) = (Cells::default(), Cells::default());
+    volts.number("value", 5.0, "V");
+    amps.number("value", 2.0, "A");
+    let t = table_of(&[volts.clone(), amps, volts]);
+    let (v, a) = (t.field("value").expect("volts"), t.field("value (A)").expect("amperes"));
+    assert_eq!((t.head(v).map(|h| h.unit), t.head(a).map(|h| h.unit)), (Some("V"), Some("A")));
+    assert_eq!(t.value(1, v), None);
+    assert_eq!(t.value(1, a), Some(CellValue::Number(2.0)));
+    assert_eq!(t.value(2, v), Some(CellValue::Number(5.0)));
+}
+
+#[test]
+fn an_items_cells_past_the_most_are_counted_as_left_out() {
+    let mut many = Cells::default();
+    for k in 0..CELLS_MAX + 3 {
+        many.int(&format!("f{k}"), 1);
+    }
+    assert_eq!(table_of(&[many]).fields_dropped(), 3);
 }

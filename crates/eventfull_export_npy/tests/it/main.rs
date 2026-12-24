@@ -4,12 +4,13 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 use std::io::{Cursor, Read as _};
+use std::path::Path;
 
 use eventfull_export_module::Module;
 use eventfull_export_module::api::{DataOwned, LossKind, LossOwned, Place, Scale, ShapeOwned, Stored, ValuesOwned};
 use eventfull_export_module::settings::OriginSettings;
-use eventfull_export_npy::Npy;
-use eventfull_export_testkit::{Recorded, channel, check, clip, order, samples, with, written};
+use eventfull_export_npy::{GAPS_MAX, Npy};
+use eventfull_export_testkit::{Recorded, channel, check, clip, golden, order, samples, with, written};
 use flate2 as _;
 use npyz::{Deserialize, NpyFile, NpyHeader};
 use zip::{CompressionMethod, ZipArchive};
@@ -193,6 +194,10 @@ fn the_scale_stands_beside_the_stored_numbers() {
     assert_eq!(got, [1, 3, u64::MAX, u64::MAX, 1, 1, 0, 1], "-1 as <i8, then the channel without a scale");
     let (_, data) = array::<i16>(&archive, "samples.npy");
     assert_eq!(data[1], i16::MAX, "stored numbers");
+    let text = facts(&archive);
+    let line = "Channel 1 value: stored * 1/3 + -1/18446744073709551615, see scale.npy";
+    assert!(text.lines().any(|l| l == line), "{text}");
+    assert!(!text.contains("Channel 2 value"), "{text}");
 }
 
 #[test]
@@ -240,4 +245,28 @@ fn a_track_without_a_count_is_refused() {
     (*frames, *missing) = (None, None);
     let refused = check(&module(), &order(&module(), "npz", "Bench run"), source).unwrap_err();
     assert!(refused.to_string().contains("number of frames"), "{refused}");
+}
+
+#[test]
+fn golden_file() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/small.npz");
+    golden(path, &npz(clip(Stored::I16)));
+}
+
+/// `gaps` gaps of one frame, each before a recorded one.
+fn gapped(gaps: usize) -> Recorded {
+    let blocks = vec![(1, ValuesOwned::I16(vec![1])); gaps];
+    samples(vec![channel("A", "V")], Stored::I16, 48_000, blocks)
+}
+
+#[test]
+fn as_many_gaps_as_the_list_holds_are_written() {
+    let (shape, _) = array::<u64>(&npz(gapped(GAPS_MAX)), "missing.npy");
+    assert_eq!(shape, [GAPS_MAX as u64, 2]);
+}
+
+#[test]
+#[should_panic(expected = "gaps")]
+fn one_gap_more_is_refused() {
+    npz(gapped(GAPS_MAX + 1));
 }

@@ -264,6 +264,11 @@ fn channel_lines(text: &mut String, n: u32, channel: &ChannelOwned) {
     if !channel.unit.is_empty() {
         line(text, &format!("Channel {n} unit"), &channel.unit, "");
     }
+    // the unit is that of the scaled value, not of the numbers in the array
+    if let Some(Scale { factor_num, factor_den, offset_num, offset_den }) = channel.scale {
+        let value = format!("stored * {factor_num}/{factor_den} + {offset_num}/{offset_den}, see scale.npy");
+        line(text, &format!("Channel {n} value"), &value, "");
+    }
     if !channel.description.is_empty() {
         line(text, &format!("Channel {n} about"), &channel.description, "");
     }
