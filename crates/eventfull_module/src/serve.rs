@@ -18,13 +18,31 @@
 /// }
 /// ```
 ///
-/// - `contract`: the crate of the contract and its API root.
-/// - `terms`: the contract's `Contract`, whose limits the module keeps to.
-/// - `local`: the contract's local trait, which `module` implements.
-/// - `id`, `wire`: the constants the contract's API root has.
-/// - `module`: the author's type. All connections share one value of it.
+/// All six are needed, in this order:
 ///
-/// The module's crate depends on the contract's crate and on `wire_weaver`, which the generated code names.
+/// - `contract`: the contract's crate, two colons, and the trait with `#[ww_api_root]` in it. The crate is written as one name.
+/// - `terms`: the constant of the contract's crate that is its `Contract`: how large a message may be, how long a call
+///   may take.
+/// - `local`: the path of the contract's local trait as text in quotes. `module` implements this trait.
+/// - `id`, `wire`: the two constants the contract's crate has for its API root, `<ROOT>_FULL_GID` and
+///   `<ROOT>_WIRE_VERSION`. A host compares them with its own.
+/// - `module`: the author's type, by a path that starts with `crate::`. All calls share one value of it, so it is
+///   `Send`, `Sync` and holds no borrow; what a call changes stands behind a lock.
+///
+/// The module's crate depends on the contract's crate, `eventfull_module_api` and `wire_weaver`, which the generated
+/// code names.
+///
+/// # The end
+///
+/// Only the open input keeps the program alive. When the app closes it, a call that waits is dropped at its `.await`,
+/// and a call that computes or blocks is cut off about 150 ms later, wherever it is. So a call that writes a file writes
+/// it beside and renames it when it is whole. [run](crate::run) says more, also about panics and long work.
+///
+/// # Errors of the compiler
+///
+/// - `the trait bound Levels: Trialled is not satisfied`, once for each item of the contract: `module` does not implement
+///   the trait of `local`.
+/// - `Levels cannot be shared between threads safely`: a field of `module` is not `Sync`, such as a `Cell`.
 #[macro_export]
 macro_rules! serve {
     (
@@ -63,6 +81,10 @@ macro_rules! serve {
 
             impl Backend for Server {}
 
+            /// All calls share the module, on a thread of its own.
+            const fn shared_by_all_calls<T: Send + Sync + 'static>() {}
+            const _: () = shared_by_all_calls::<$module>();
+
             mod api_impl {
                 ::wire_weaver::ww_codegen!($api :: $root for super::Server, server = true, serve_trait = $local,);
             }
@@ -77,5 +99,10 @@ macro_rules! serve {
                 })
             }
         }
+    };
+    ($($other:tt)*) => {
+        ::core::compile_error!(
+            "serve! takes contract, terms, local, id, wire and module, all six in this order: see the docs of eventfull_module::serve!"
+        );
     };
 }
