@@ -29,7 +29,9 @@ fn numbers(rows: i128) -> Table<'static> {
 
 fn export<'a>(source: impl Source + 'a, path: &Path, pace: Pace<'_>) -> Result<Done, ExportError> {
     let (module, cx) = (module(), CallContext::local());
-    block_on(Exporter::new(&module, &cx).export(&csv(), &mut [Box::new(source)], &[path.to_owned()], pace))
+    let target = [path.to_owned()];
+    let exporter = Exporter::new(&module, &cx).replacing(&target);
+    block_on(exporter.export(&csv(), &mut [Box::new(source)], &target, pace))
 }
 
 #[test]
@@ -48,6 +50,34 @@ fn a_finished_export_takes_the_place_of_the_old_file() {
     let told = told.into_inner();
     assert!(told.is_sorted_by_key(|p| p.rows) && told.iter().all(|p| p.total == Some(5)));
     assert_eq!(told.last().unwrap().rows, 5);
+}
+
+#[test]
+fn a_file_that_may_not_be_replaced_ends_the_export() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("n.csv");
+    let (module, cx) = (module(), CallContext::local());
+    let export = |pace: Pace<'_>| {
+        let mut sources: [Box<dyn Source>; 1] = [Box::new(numbers(5))];
+        block_on(Exporter::new(&module, &cx).export(&csv(), &mut sources, core::slice::from_ref(&path), pace))
+    };
+    // it comes while the export runs, after the first look
+    let ended = export(&|p: Progress| {
+        if p.rows == 5 && !path.exists() {
+            std::fs::write(&path, "another").unwrap();
+        }
+        ControlFlow::Continue(())
+    });
+    assert!(matches!(&ended, Err(ExportError::Exists(there)) if *there == path), "{ended:?}");
+    let asked = RefCell::new(0);
+    let ended = export(&|_| {
+        *asked.borrow_mut() += 1;
+        ControlFlow::Continue(())
+    });
+    assert!(matches!(ended, Err(ExportError::Exists(_))), "{ended:?}");
+    assert_eq!(asked.into_inner(), 0, "one that is there before is seen before anything starts");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "another");
+    assert_eq!(names(folder.path()), ["n.csv"]);
 }
 
 #[test]

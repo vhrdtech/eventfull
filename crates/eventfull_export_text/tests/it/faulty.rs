@@ -142,13 +142,15 @@ fn the_names_of_files_cannot_leave_the_folder() {
     fn plan(suffix: &str, extension: &str) -> FilePlanOwned {
         FilePlanOwned { suffix: suffix.into(), extension: extension.into() }
     }
-    let twists: [fn(&mut VerdictOwned); 7] = [
+    let twists: [fn(&mut VerdictOwned); 9] = [
         |verdict| verdict.files.clear(),
         |verdict| verdict.files = vec![plan("", "csv"); 17],
         |verdict| verdict.files = vec![plan("/../x", "csv")],
         |verdict| verdict.files = vec![plan("", "../x")],
         |verdict| verdict.files = vec![plan("-a", "csv")],
         |verdict| verdict.files.push(plan("", "txt")),
+        |verdict| verdict.files = vec![plan("", "EXE")],
+        |verdict| verdict.files.push(plan("-a", "csv.desktop")),
         |verdict| verdict.files.extend([plan("-a", "txt"), plan("-A", "TXT")]),
     ];
     for (n, twist) in twists.into_iter().enumerate() {

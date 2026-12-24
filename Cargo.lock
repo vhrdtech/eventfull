@@ -1953,6 +1953,7 @@ dependencies = [
  "eventfull_export_api",
  "eventfull_export_module",
  "eventfull_module_api",
+ "fs4",
  "wire_weaver",
 ]
 

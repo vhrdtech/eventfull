@@ -12,6 +12,8 @@ hda = "hda"
 FO = "FO"
 # the kernel's inheritable capabilities, CapInh in /proc/PID/status
 Inh = "Inh"
+# the extension of a Windows Explorer command file
+shs = "shs"
 
 [files]
 # generated data: heat map cells packed as letters, no words

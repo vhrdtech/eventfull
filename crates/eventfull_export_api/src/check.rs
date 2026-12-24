@@ -29,7 +29,7 @@ impl<'i> Formats<'i> {
     }
 
     /// The formats in `bytes`, checked: every entry decodes, counts and lengths are within the limits, ids and
-    /// extensions have their forms, and texts are safe to show.
+    /// extensions have their forms, no extension [opens as a program](opens_as_program), and texts are safe to show.
     pub fn read(bytes: &'i [u8]) -> Result<Self, FormatsError> {
         if bytes.len() > ABOUT_MAX {
             return Err(FormatsError::Malformed(shrink_wrap::Error::LenTooLong));
@@ -59,7 +59,8 @@ impl FormatInfo<'_> {
         ensure(is_text(self.about, FORMAT_ABOUT_MAX), at, FormatPart::About)?;
         ensure((1..=EXTENSIONS_MAX).contains(&self.extensions.len()), at, FormatPart::Extensions)?;
         for extension in self.extensions.iter() {
-            ensure(is_extension(extension?), at, FormatPart::Extensions)?;
+            let extension = extension?;
+            ensure(is_extension(extension) && !opens_as_program(extension), at, FormatPart::Extensions)?;
         }
         ensure(is_media_type(self.media_type), at, FormatPart::MediaType)?;
         self.check_takes(at)?;
@@ -118,6 +119,136 @@ pub fn is_format_id(id: &str) -> bool {
 /// `tar.gz`.
 pub fn is_extension(extension: &str) -> bool {
     extension.len() <= NAME_PART_MAX && extension.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// The extensions that Windows, macOS or a Linux desktop opens by running what is in the file, or by a program that runs
+/// it: programs, scripts, installers, links to them, documents with macros, and pages with scripts of their own.
+const PROGRAMS: [&str; 118] = [
+    "action",
+    "ade",
+    "adp",
+    "app",
+    "appimage",
+    "appinstaller",
+    "application",
+    "applescript",
+    "appx",
+    "appxbundle",
+    "bash",
+    "bat",
+    "chm",
+    "cmd",
+    "com",
+    "command",
+    "cpl",
+    "csh",
+    "deb",
+    "desktop",
+    "diagcab",
+    "dll",
+    "dmg",
+    "docm",
+    "dotm",
+    "dylib",
+    "elf",
+    "exe",
+    "fileloc",
+    "fish",
+    "flatpak",
+    "flatpakref",
+    "flatpakrepo",
+    "gadget",
+    "hlp",
+    "hta",
+    "htm",
+    "html",
+    "inetloc",
+    "inf",
+    "ins",
+    "iqy",
+    "isp",
+    "jar",
+    "jnlp",
+    "js",
+    "jse",
+    "ksh",
+    "lnk",
+    "mde",
+    "mht",
+    "mhtml",
+    "mobileconfig",
+    "mpkg",
+    "msc",
+    "msh",
+    "msi",
+    "msix",
+    "msixbundle",
+    "msp",
+    "mst",
+    "ocx",
+    "pif",
+    "pkg",
+    "pl",
+    "potm",
+    "ppam",
+    "ppsm",
+    "pptm",
+    "prefpane",
+    "ps1",
+    "psc1",
+    "psm1",
+    "py",
+    "pyc",
+    "pyw",
+    "pyz",
+    "pyzw",
+    "rb",
+    "rdp",
+    "reg",
+    "rpm",
+    "run",
+    "scf",
+    "scpt",
+    "scptd",
+    "scr",
+    "sct",
+    "sh",
+    "shb",
+    "shortcut",
+    "shs",
+    "shtml",
+    "slk",
+    "snap",
+    "so",
+    "svg",
+    "svgz",
+    "sys",
+    "terminal",
+    "theme",
+    "tool",
+    "url",
+    "vb",
+    "vbe",
+    "vbs",
+    "webloc",
+    "website",
+    "workflow",
+    "ws",
+    "wsc",
+    "wsf",
+    "wsh",
+    "xhtml",
+    "xlam",
+    "xlsm",
+    "xltm",
+    "zsh",
+];
+
+/// Whether a file with this `extension` is opened as a program somewhere, or by one that runs what is in it. Only the last
+/// part counts, in any case: `txt.exe` does, `exe.txt` does not.
+pub fn opens_as_program(extension: &str) -> bool {
+    let last = extension.rsplit('.').next().unwrap_or(extension);
+    PROGRAMS.iter().any(|program| last.eq_ignore_ascii_case(program))
 }
 
 /// Whether `suffix` can follow the name a person gives a file: letters, digits, `-` and `_`, or nothing. So it holds no
