@@ -10,8 +10,8 @@ use std::time::Instant;
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::{
     Behind, Change, CloseAs, CursorHeld, CursorItems, EventsChain, EventsOptions, EventsWriter, Follow, MEMORY_BYTES_MIN, MemoryBound,
-    OpenItems, Pressure, Refused, RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions,
-    StoreWriter, TrackLag, default_codec,
+    OpenItems, Pressure, Refused, RunClosed, RunCursor, RunEnd, RunOptions, RunRefused, SeriesChain, SeriesWriter, Store, StoreError,
+    StoreOptions, StoreWriter, TrackLag, default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
 use exact_units::Ratio64;
@@ -639,6 +639,29 @@ fn a_reader_that_never_catches_up_gets_an_item_after_each_skip() {
     }
 }
 
+/// Two tracks fall behind again before each has had its turn, so one of them is to be named at every call.
+#[test]
+fn a_track_not_behind_gets_its_items_beside_two_that_never_catch_up() {
+    for pressure in [behind_items(5), behind_ticks(5 * STEP - 1)] {
+        let mut run = Run::of(&[HOST; 3]);
+        run.tracks[2].chunk(&[3, 4, 5]);
+        let mut cursor = run.cursor(pressure);
+        let mut told = Vec::new();
+        for _ in 0..12 {
+            for track in &mut run.tracks[..2] {
+                track.step(10);
+            }
+            let items = next(&mut cursor, OpenItems::Leave).expect("it is behind");
+            let (track, _, what) = run.given(&items);
+            told.push((track, what));
+        }
+        let mut want: Vec<_> = (0..2).flat_map(|t| [(t, SKIPPED), (t, OPEN)]).cycle().take(11).collect();
+        want.insert(6, (2, CHUNK));
+        assert_eq!(told, want, "after three were named, as many as there are tracks: {pressure:?}");
+        assert_eq!(run.lag(2).skipped, 0);
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Does {
     /// The writer writes items and leaves them open.
@@ -993,17 +1016,42 @@ fn a_push_after_the_writer_was_dropped_is_refused() {
 }
 
 #[test]
-fn items_whose_file_is_gone_are_named_as_missing_once_the_writer_went() {
+fn a_track_whose_file_is_gone_is_refused_by_its_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
+    let mut run = Run::begin(Arc::new(store), &[HOST], 0);
+    let def = common::track(9, 1, "own", "a", EventsDef::INSTANTS);
+    let options = EventsOptions { window: Some(0), chain: EventsChain::Own };
+    let writer = run.writer.add_events_track_with(&def, options).expect("a track");
+    let file = common::stream_path(root.path(), run.writer.id(), id(&def));
+    std::fs::remove_file(&file).expect("lose the stream file");
+    let cursor = |track| RunCursor::new(Arc::clone(&run.store), run.writer.id(), &[(track, 0)], Pressure::Everything);
+    let refused = cursor(id(&def));
+    assert!(
+        matches!(&refused, Err(StoreError::Runs(RunRefused::NotWhole { path, .. })) if *path == file),
+        "{refused:?}"
+    );
+    assert!(cursor(run.tracks[0].id).is_ok(), "the other track is in the project file");
+    drop(writer);
+}
+
+/// The stream file is put back as it was before the chunk, as after a loss of power.
+#[test]
+fn items_whose_chunk_is_lost_are_named_as_missing_once_the_writer_went() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
     let mut run = Run::begin(Arc::new(store), &[], 0);
     let def = common::track(1, 1, "own", "a", EventsDef::INSTANTS);
     let options = EventsOptions { window: Some(0), chain: EventsChain::Own };
     let writer = run.writer.add_events_track_with(&def, options).expect("a track");
+    let file = common::stream_path(root.path(), run.writer.id(), id(&def));
+    let before = root.path().join("before.wwt");
+    std::fs::copy(&file, &before).expect("the file with its definitions alone");
     run.tracks.push(Track { id: id(&def), writer: Some(writer), next: 0 });
     run.tracks[0].step_chunk();
     run.tracks[0].step(3);
-    std::fs::remove_file(common::stream_path(root.path(), run.writer.id(), id(&def))).expect("lose the stream file");
+    // the writer goes on in the file it holds, which has no name now
+    std::fs::rename(&before, &file).expect("lose the chunk");
     let mut cursor = run.cursor(Pressure::Everything);
     assert_eq!(run.drain(&mut cursor, OpenItems::Leave), NOTHING, "the writer may still say more");
     let (tracks, store, writer) = (std::mem::take(&mut run.tracks), run.store, run.writer);
@@ -1114,18 +1162,19 @@ fn a_cursor_that_saw_the_end_does_not_go_on_when_the_run_is_reopened() {
     let mut cursor = run.cursor(Pressure::Everything);
     let mut one = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &tracks, Pressure::Everything).expect("a cursor");
     run.close(CloseAs::Closed);
-    // one track of two has said its end, the other not yet
-    let first = next(&mut cursor, OpenItems::Take).expect("an item or an end");
-    assert_eq!(run.drain(&mut one, OpenItems::Take), [(0, 0..1, CHUNK), (0, 1..1, END)]);
+    // the item it saw open when it was made, then the end of one track of two: the other has not said its end yet
+    let first: Vec<_> = (0..2).map(|_| next(&mut cursor, OpenItems::Take).expect("an item or an end")).collect();
+    assert_eq!(cursor.end(), Some(RunEnd::Closed));
+    assert_eq!(run.drain(&mut one, OpenItems::Take), [(0, 0..1, OPEN), (0, 1..1, END)]);
     let options = RunOptions { window: 0, ..RunOptions::deterministic() };
     run.writer = run.store.reopen(run.writer.id(), options).expect("reopened");
     let number = run.writer.track_number(run.tracks[0].id).expect("the track in the reopened run");
     run.tracks[0].writer = Some(run.writer.events(number).expect("its handle"));
     run.tracks[0].push(&[20]);
-    let mut given = vec![run.given(&first)];
+    let mut given: Vec<_> = first.iter().map(|items| run.given(items)).collect();
     given.extend(run.drain(&mut cursor, OpenItems::Take));
     given.sort_by_key(|(track, items, what)| (*track, items.start, *what));
-    assert_eq!(given, [(0, 0..1, CHUNK), (0, 1..1, END), (1, 0..0, END)], "each track ends, and once");
+    assert_eq!(given, [(0, 0..1, OPEN), (0, 1..1, END), (1, 0..0, END)], "each track ends, and once");
     assert_eq!(run.drain(&mut one, OpenItems::Take), NOTHING);
     assert_eq!((cursor.end(), one.end()), (Some(RunEnd::Closed), Some(RunEnd::Closed)));
     let mut new = run.cursor_from(&[1, 0], Pressure::Everything);
@@ -1221,8 +1270,14 @@ fn a_track_the_run_does_not_have_is_refused() {
 fn a_track_named_twice_is_refused() {
     let run = Run::of(&[HOST, HOST]);
     let tracks = [(run.tracks[1].id, 0), (run.tracks[0].id, 0), (run.tracks[1].id, 5)];
+    let held = run.store.read_run(run.writer.id()).expect("the run reads");
+    let def = held.chain_of(run.tracks[1].id).described().track_by_id(run.tracks[1].id);
+    let twice = def.expect("the track in the files").number.get();
     let cursor = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &tracks, Pressure::Everything);
-    assert!(matches!(cursor, Err(StoreError::Refused(Refused::TrackHeld { number: 2 }))), "{cursor:?}");
+    assert!(
+        matches!(cursor, Err(StoreError::Refused(Refused::TrackHeld { number })) if number == twice),
+        "track {twice} of the files: {cursor:?}"
+    );
     assert_eq!(run.store.readers(), []);
 }
 
