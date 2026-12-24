@@ -2,9 +2,80 @@
 //!
 //! `UPDATE_SNAPSHOTS=1` writes the golden files from what the export gives.
 
-// TODO(CORE-233): `check_module`, `check_program`, the golden files and the round trip
-use eventfull_export_mf4 as _;
-use eventfull_export_module as _;
-use eventfull_export_program as _;
-use eventfull_export_testkit as _;
-use mdf4_rs as _;
+#![expect(clippy::unwrap_used, reason = "a helper of a test fails the test")]
+#![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
+
+mod can;
+mod clip;
+mod first;
+mod table;
+
+use std::path::Path;
+
+use eventfull_export_mf4::module;
+use eventfull_export_module::api::{LossOwned, Stored};
+use eventfull_export_testkit::{Recorded, bus, check, check_module, check_program, clip as samples, every_kind, golden, order, written};
+use mdf4_rs::{Channel, DecodedValue, MDF};
+
+/// The file of `source`.
+fn file(source: Recorded) -> Vec<u8> {
+    written(&module(), &order(&module(), "mf4", "Test"), source)
+}
+
+/// The file of `source`, opened by the other reader; `name` is that of the test.
+fn read(name: &str, source: Recorded) -> MDF {
+    let path = format!("{}/{name}.mf4", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(&path, file(source)).unwrap();
+    MDF::from_file(&path).unwrap()
+}
+
+/// What is told of `source` before it is written.
+fn told(source: Recorded) -> Vec<LossOwned> {
+    check(&module(), &order(&module(), "mf4", "Test"), source).unwrap().losses
+}
+
+/// Compares the values of `channel`. As text, in which a NaN is like another and -0 is not 0.
+fn assert_values(channel: &Channel<'_>, want: &[Option<DecodedValue>]) {
+    let name = channel.name().unwrap();
+    assert_eq!(format!("{:?}", channel.values().unwrap()), format!("{want:?}"), "{name:?}");
+}
+
+fn float(value: f64) -> Option<DecodedValue> {
+    Some(DecodedValue::Float(value))
+}
+
+#[test]
+fn the_module_keeps_the_contract() {
+    check_module(&module());
+}
+
+#[test]
+fn the_program_keeps_the_contract() {
+    check_program(Path::new(env!("CARGO_BIN_EXE_export_mf4")));
+}
+
+#[test]
+fn files_are_those_of_before() {
+    let path = |name: &str| format!("{}/tests/golden/{name}.mf4", env!("CARGO_MANIFEST_DIR"));
+    golden(path("table"), &file(Recorded::of(every_kind())));
+    golden(path("clip"), &file(samples(Stored::I16)));
+    golden(path("can"), &file(bus()));
+}
+
+#[test]
+fn the_header_says_where_the_file_is_from() {
+    let mdf = read("header", Recorded::of(every_kind()));
+    let header = &mdf.raw().header;
+    // a second behind the date of tick 0
+    assert_eq!(header.start_time_ns, 1_763_200_001_000_000_000);
+    let groups = mdf.channel_groups();
+    let bytes = groups[0].mmap();
+    let at = usize::try_from(header.comment_addr).unwrap() + 24;
+    let comment = bytes[at..].split(|byte| *byte == 0).next().unwrap();
+    let comment = str::from_utf8(comment).unwrap();
+    assert!(comment.contains("<TX>Test</TX>"), "{comment}");
+    assert!(comment.contains("<e name=\"Program\">eventfull_export_testkit</e>"), "{comment}");
+    let track = groups[0].comment().unwrap().unwrap();
+    assert!(track.contains("<e name=\"Project\">Bench&#10;run</e>"), "{track}");
+    assert!(track.contains("<e name=\"Rate\" unit=\"Hz\">48000</e>"), "{track}");
+}
