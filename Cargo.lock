@@ -1791,9 +1791,18 @@ dependencies = [
 name = "eventfull_export_testkit"
 version = "0.132.0"
 dependencies = [
- "csv",
  "eventfull_export_host",
  "eventfull_time",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_export_text"
+version = "0.132.0"
+dependencies = [
+ "csv",
+ "eventfull_export_host",
+ "eventfull_export_testkit",
  "exact_units",
  "proptest",
  "tempfile",

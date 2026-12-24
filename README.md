@@ -53,6 +53,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_export_npy`](crates/eventfull_export_npy) | view | NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in |
 | [`eventfull_export_parquet`](crates/eventfull_export_parquet) | view | Parquet for the exports of eventfull: a table as typed columns with units and dates, compressed, in row groups |
 | [`eventfull_export_sound`](crates/eventfull_export_sound) | view | WAV and FLAC for the exports of eventfull: samples as they were recorded, with date and tags |
+| [`eventfull_export_text`](crates/eventfull_export_text) | view | CSV and tab-separated text for the exports of eventfull: a table as lines of cells, its facts above them |
 | [`eventfull_export_xlsx`](crates/eventfull_export_xlsx) | view | XLSX for the exports of eventfull: a table as a sheet of numbers, its facts on a sheet of their own, streamed |
 | [`eventfull_player`](crates/eventfull_player) | view | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_view`](crates/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |

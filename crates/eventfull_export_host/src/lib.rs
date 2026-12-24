@@ -7,7 +7,6 @@
 //!
 //! A file is written beside its target and renamed over it, so a stopped or failed export leaves no half file.
 
-mod csv;
 mod error;
 mod format;
 mod job;
@@ -19,7 +18,6 @@ mod table;
 mod text;
 mod value;
 
-pub use csv::{Csv, NOT_RECORDED, Tsv};
 pub use error::{ExportError, SourceError};
 pub use format::{Format, FormatInfo, Output, TableWriter, Uses};
 pub use job::{Done, Progress, export, export_samples, export_samples_to, export_to, to_file};
@@ -28,5 +26,5 @@ pub use options::{DECIMALS_MAX, DecimalMark, LineEnd, Options, OptionsError, Sep
 pub use sample_format::{SampleFormat, SampleWriter, Unfit};
 pub use samples::{Block, BlockError, SampleHead, SampleType, SampleValues, Samples, SamplesTable};
 pub use table::{COLUMNS_MAX, Column, FACTS_MAX, Fact, Head, HeadError, PIECE_ROWS_MAX, RowError, Rows, Source, TimeBase};
-pub use text::{RATIO_DIGITS, Wording, ratio_ends};
+pub use text::{NOT_RECORDED, RATIO_DIGITS, Wording, ratio_ends};
 pub use value::{Kind, Value};

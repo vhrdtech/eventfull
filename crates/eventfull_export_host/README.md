@@ -8,4 +8,3 @@ What every export of eventfull shares. A source gives a table, a format writes i
 - `SampleFormat`: writes samples in the type they were recorded in, and refuses before the export what it would have to convert.
 - `export`, `export_samples`: write beside the target and rename. A stop or an error leaves no half file and keeps the old one.
 - `Options`: separator, decimal mark, line end, units, times, decimals, provenance.
-- `Csv` and `Tsv`: the first formats. Heavy formats have crates of their own, such as `eventfull_export_xlsx`.

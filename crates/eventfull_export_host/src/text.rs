@@ -7,6 +7,8 @@ use eventfull_view::civil_from_days;
 
 use crate::{Column, DecimalMark, Fact, Head, Kind, LossKind, Options, TimeBase, TimeForm, Units, Value};
 
+/// The cell of a value that was not recorded. A text of the same letters is written in quotes.
+pub const NOT_RECORDED: &str = "n/a";
 /// Digits a ratio is written with when its decimals never end: enough to name any double-precision number.
 pub const RATIO_DIGITS: usize = 17;
 /// Nanoseconds a second.

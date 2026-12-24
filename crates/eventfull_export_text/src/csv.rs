@@ -2,13 +2,11 @@
 
 use std::io::Write;
 
-use crate::{
-    ExportError, Fact, Format, FormatInfo, Head, Kind, Loss, LossKind, Options, Output, Rows, Separator, TableWriter, Units, Uses, Value,
-    Wording, ratio_ends,
+use eventfull_export_host::{
+    ExportError, Fact, Format, FormatInfo, Head, Kind, Loss, LossKind, NOT_RECORDED, Options, Output, Rows, Separator, TableWriter, Units,
+    Uses, Value, Wording, ratio_ends,
 };
 
-/// The cell of a value that was not recorded. A text of the same letters is written in quotes.
-pub const NOT_RECORDED: &str = "n/a";
 /// Characters a spreadsheet may take to start a formula, and the mark that stops it.
 const FORMULA_STARTS: [char; 7] = ['=', '+', '-', '@', '\t', '\r', QUOTE];
 const QUOTE: char = '\'';
