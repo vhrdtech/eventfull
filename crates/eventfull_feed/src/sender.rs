@@ -134,6 +134,12 @@ impl<S: Source> Sender<S> {
         &self.source
     }
 
+    /// The source, to give it more. What it gets after it ended its feed is not sent before the next
+    /// [begin](Self::begin).
+    pub(crate) fn source_mut(&mut self) -> &mut S {
+        &mut self.source
+    }
+
     /// Starts over a new carrier, or goes on over it from the positions of the other side. A block sent in part is void.
     pub fn begin(&mut self, begin: &Begin) -> Result<(), SendError<S::Error>> {
         self.limits = begin.limits;
