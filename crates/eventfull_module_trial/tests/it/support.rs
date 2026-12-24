@@ -71,7 +71,12 @@ pub fn shape_file(program: &Path) -> PathBuf {
 
 /// `program` started without the host and connected, for tests of the kit. Killed when the child drops.
 pub async fn connected(program: &Path) -> (Child, TrialClient) {
-    let mut child = Command::new(program)
+    connected_by(Command::new(program)).await
+}
+
+/// The honest module that `start` starts, connected as [connected] does.
+pub async fn connected_by(mut start: Command) -> (Child, TrialClient) {
+    let mut child = start
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
