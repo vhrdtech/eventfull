@@ -5,7 +5,9 @@ use std::ops::Range;
 use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, LeftOutCause, RunId, TrackId};
 use eventfull_feed::{EventRef, WriteItems as _};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Late};
-use eventfull_feed_store::{FEED_DIMENSION, FeedEnd, FeedNumbers, Missing, SinkError, StoreSink, StoredItem};
+use eventfull_feed_store::{
+    ClockRefused, FEED_DIMENSION, FeedEnd, FeedNumbers, ItemRefused, Missing, SinkError, StoreSink, StoredItem, TrackRefused,
+};
 use eventfull_store::describe::{clock_to_tape, segment_to_tape, track_def_id};
 use eventfull_store::{MEMORY_BYTES_MIN, MemoryBound, Placed, Refused, Store, StoreError, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick};
@@ -292,6 +294,33 @@ fn a_hole_of_very_many_causes_reads_as_one() {
     assert_eq!(found, [here(2), out, out, out, here(3), here(4)], "the numbers on both sides");
     let [list] = lists(&store, run).try_into().expect("one list of numbers");
     assert_eq!(events(&store, run, track_def_id(&list)).len(), 3, "no item of the list holds all of them");
+    let reader = store.read_run(run).expect("a run to read");
+    let list = track_def_id(&list);
+    let chunks = reader.chain_of(list).chunks(list).expect("chunks");
+    assert_eq!(chunks.len(), 1, "what is told of one hole is written at once");
+}
+
+#[test]
+fn a_track_interrupted_too_often_is_refused_and_what_came_reads() {
+    // SHIFTS_MAX, which is no part of the interface
+    const TOLD: u64 = 65_536;
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    let def = events_def(SOURCE);
+    define(&mut sink, &def);
+    push_named(&mut sink, 0..1);
+    changing_gaps(&mut sink, 1..1 + TOLD).expect("as many as a list holds");
+    let refused = changing_gaps(&mut sink, 1 + TOLD..2 + TOLD);
+    assert!(
+        matches!(refused, Err(SinkError::Item { track: EVENTS, item, why: ItemRefused::Shifts }) if item.get() == 1 + TOLD),
+        "one more: {refused:?}"
+    );
+    sink.close(FeedEnd::Stopped { why: "too many gaps" }).expect("closes");
+    let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("a sink never writes a list that does not read");
+    let [hole] = numbers.missing() else {
+        panic!("one hole: {} of them", numbers.missing().len())
+    };
+    assert_eq!((hole.first_item.get(), hole.items), (1, TOLD), "all that was taken");
 }
 
 #[test]
@@ -301,7 +330,7 @@ fn very_many_causes_before_any_time_are_refused() {
     define(&mut sink, &events_def(SOURCE));
     let refused = changing_gaps(&mut sink, 0..300);
     assert!(
-        matches!(refused, Err(SinkError::Numbers { track: EVENTS, item }) if item.get() == 256),
+        matches!(refused, Err(SinkError::Item { track: EVENTS, item, why: ItemRefused::Shifts }) if item.get() == 256),
         "256 are held at most: {refused:?}"
     );
 }
@@ -587,6 +616,120 @@ fn another_scale_without_a_break_in_time_goes_on() {
     assert_eq!(lists(&store, run), [], "no item was left out");
 }
 
+/// The series track with a period of `num` / `den` ticks.
+fn series_of(num: u64, den: u64) -> TrackDefOwned {
+    let mut def = series_def(SOURCE);
+    if let TrackKindOwned::Series(grid) = &mut def.kind {
+        grid.period = Ratio64::new(num, den).expect("a period");
+    }
+    def
+}
+
+/// Each chunk of a series track: its first item, its first tick, its last tick.
+fn chunk_times(store: &Store, run: RunId, id: TrackId) -> Vec<(u64, i64, i64)> {
+    let reader = store.read_run(run).expect("a run to read");
+    let chunks = reader.chain_of(id).chunks(id).expect("chunks");
+    chunks.iter().map(|c| (c.first_item, c.first_tick, c.last_tick)).collect()
+}
+
+#[test]
+fn a_copy_that_starts_within_a_period_is_less_than_a_tick_early() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    let def = series_of(3, 2);
+    define(&mut sink, &def);
+    sink.begin_track(SERIES, ItemNum::new(1)).expect("begins");
+    sink.start_samples(SERIES, SeriesGrid::start(0, 0, Magnitude::ONE)).expect("starts");
+    sink.push_samples(SERIES, &[0i16; 8]).expect("4 samples");
+    sink.mark(SERIES, Tick(100)).expect("a mark");
+    assert_eq!(
+        store.covered(run, ClockKey(1)),
+        Some(Tick(99)),
+        "a sample at the mark in the feed can lie a tick before it here"
+    );
+    sink.end(SERIES, &HowOwned::Finished).expect("ends");
+    sink.close(FeedEnd::Finished).expect("closes");
+    // 1, 3, 4, 6 in the feed
+    assert_eq!(chunk_times(&store, run, track_def_id(&def)), [(0, 1, 5)], "1, 2, 4, 5 here");
+}
+
+#[test]
+fn times_of_a_broken_period_never_drift_over_scales_and_gaps() {
+    // the second is 44.1 kHz on nanoseconds
+    for (num, den) in [(3, 2), (10_000_000, 441)] {
+        let store = memory();
+        let (run, mut sink) = sink(&store, "copy");
+        let def = series_of(num, den);
+        let period = Ratio64::new(num, den).expect("a period");
+        define(&mut sink, &def);
+        let grid = |exponent| SeriesGrid::start(0, 0, Magnitude::pow10(exponent));
+        // the first item in the feed of each stretch of 11 samples, and what is left out before it
+        let stretches = [(0, 0), (11, 0), (22, 0), (38, 5), (49, 0), (65, 5), (76, 0)];
+        for (n, (first, left_out)) in (0..).zip(stretches) {
+            if left_out > 0 {
+                sink.gap(gap(SERIES, first - left_out..first)).expect("a gap");
+            }
+            sink.start_samples(SERIES, grid(-(n % 2))).expect("another scale each time");
+            sink.push_samples(SERIES, &[1i16; 22]).expect("11 samples");
+        }
+        sink.end(SERIES, &HowOwned::Finished).expect("ends");
+        sink.close(FeedEnd::Finished).expect("closes");
+        let times = chunk_times(&store, run, track_def_id(&def));
+        assert_eq!(times.len(), stretches.len(), "a chunk for each scale, period {num}/{den}");
+        for ((first, _), (_, from, to)) in stretches.into_iter().zip(times) {
+            for (item, here) in [(first, from), (first + 10, to)] {
+                let there = grid(0).tick(period, ItemNum::new(item)).expect("a tick");
+                assert!(
+                    here == there || here + 1 == there,
+                    "item {item}, period {num}/{den}: {here} here, {there} in the feed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn samples_without_a_grid_are_refused() {
+    let store = memory();
+    let (_, mut sink) = sink(&store, "copy");
+    define(&mut sink, &series_def(SOURCE));
+    let refused_at = |refused: Result<(), SinkError>, at: u64| {
+        assert!(
+            matches!(refused, Err(SinkError::Item { track: SERIES, item, why: ItemRefused::NoGrid }) if item.get() == at),
+            "nobody said the time of item {at}: {refused:?}"
+        );
+    };
+    refused_at(sink.push_samples(SERIES, &[1i16, 2]), 0);
+    sink.start_samples(SERIES, SeriesGrid::start(0, 0, Magnitude::ONE)).expect("starts");
+    sink.push_samples(SERIES, &[1i16, 2]).expect("a sample");
+    sink.push_samples(SERIES, &[1i16, 2]).expect("the grid goes on");
+    sink.gap(gap(SERIES, 2..5)).expect("a gap");
+    refused_at(sink.push_samples(SERIES, &[1i16, 2]), 5);
+    // said before the gap, so not about what is after it
+    sink.start_samples(SERIES, SeriesGrid::start(5, 40, Magnitude::ONE)).expect("starts");
+    sink.gap(gap(SERIES, 5..6)).expect("a gap");
+    refused_at(sink.push_samples(SERIES, &[1i16, 2]), 6);
+    sink.start_samples(SERIES, SeriesGrid::start(6, 48, Magnitude::ONE)).expect("starts");
+    sink.push_samples(SERIES, &[1i16, 2]).expect("a sample");
+    assert_eq!(find_now(&sink, SERIES, 6), here(2), "a refused sample took no number");
+}
+
+#[test]
+fn a_sample_before_the_mark_is_refused() {
+    let store = memory();
+    let (_, mut sink) = sink(&store, "copy");
+    define(&mut sink, &series_def(SOURCE));
+    sink.mark(SERIES, Tick(100)).expect("a mark");
+    sink.start_samples(SERIES, SeriesGrid::start(0, 99, Magnitude::ONE)).expect("starts");
+    let early = sink.push_samples(SERIES, &[1i16, 2]);
+    assert!(
+        matches!(early, Err(SinkError::Item { track: SERIES, item, why: ItemRefused::Order }) if item.get() == 0),
+        "the feed said that nothing comes there: {early:?}"
+    );
+    sink.start_samples(SERIES, SeriesGrid::start(0, 100, Magnitude::ONE)).expect("starts");
+    sink.push_samples(SERIES, &[1i16, 2]).expect("at the mark");
+}
+
 #[test]
 fn a_typed_track_brings_its_type_its_relations_and_its_label() {
     let store = memory();
@@ -681,6 +824,77 @@ fn a_map_that_comes_again_replaces_the_one_before() {
 }
 
 #[test]
+fn equal_clocks_are_one_clock_of_the_run() {
+    const AGAIN: ClockNum = ClockNum::new(6);
+    const DEVICE: ClockNum = ClockNum::new(2);
+    let store = memory();
+    let mut writer = begin(&store, "copy");
+    // the app has the clock of its PC in the run already
+    writer.add_clock(&clock(1, "host")).expect("a clock");
+    let run = writer.id();
+    let mut sink = StoreSink::new(writer);
+    define_host(&mut sink);
+    sink.define(&DescribeOwned::Clock(clock_to_tape(AGAIN.get(), &clock(1, "host"))))
+        .expect("the same clock, another number");
+    sink.define(&DescribeOwned::Clock(clock_to_tape(DEVICE.get(), &clock(2, "device"))))
+        .expect("another clock");
+    let segment = MapSegment::new(Tick(0), None, Tick(50), Ratio64::new(1, 1).expect("a slope"), 0).expect("a segment");
+    let map = |from, to| {
+        let segments = vec![segment_to_tape(&segment).expect("a segment")];
+        DescribeOwned::Map(ClockMapOwned { from, to, segments })
+    };
+    for to in [HOST, AGAIN] {
+        sink.define(&map(DEVICE, to)).expect("one map, said twice");
+    }
+    let own = sink.define(&map(HOST, AGAIN));
+    assert!(
+        matches!(own, Err(SinkError::Clock { clock: HOST, why: ClockRefused::ToItself })),
+        "from a clock to itself: {own:?}"
+    );
+    define(&mut sink, &events_def(SOURCE));
+    define(&mut sink, &TrackDefOwned { clock: AGAIN, ..series_def(SOURCE) });
+    sink.mark(EVENTS, Tick(90)).expect("a mark");
+    assert_eq!(store.covered(run, ClockKey(1)), None, "the series is on the same clock and said nothing");
+    sink.mark(SERIES, Tick(40)).expect("a mark");
+    assert_eq!(store.covered(run, ClockKey(1)), Some(Tick(40)), "up to the slower of both");
+    let described = store.described(run).expect("described");
+    let hosts = described.clocks.values().filter(|c| c.key() == ClockKey(1)).count();
+    assert_eq!((hosts, described.maps.len()), (1, 1), "one clock, one map");
+}
+
+#[test]
+fn another_clock_under_a_number_or_a_key_is_refused() {
+    let store = memory();
+    let (_, mut sink) = sink(&store, "copy");
+    let mut refused = |number: ClockNum, other: Clock| {
+        let refused = sink.define(&DescribeOwned::Clock(clock_to_tape(number.get(), &other)));
+        assert!(
+            matches!(refused, Err(SinkError::Clock { clock, why: ClockRefused::Other }) if clock == number),
+            "times of two clocks would mix: {refused:?}"
+        );
+    };
+    refused(HOST, clock(2, "device"));
+    refused(ClockNum::new(6), clock(1, "device"));
+}
+
+#[test]
+fn a_track_of_another_run_is_refused() {
+    let store = memory();
+    let (_, mut sink) = sink(&store, "copy");
+    define(&mut sink, &events_def(SOURCE));
+    let other = RunId { nonce: 42, ..SOURCE };
+    let refused = sink.define(&DescribeOwned::Track(series_def(other))).expect_err("refused");
+    let SinkError::Track { track: SERIES, why } = &refused else {
+        panic!("it names the track: {refused:?}")
+    };
+    assert_eq!(*why, TrackRefused::OtherRun { run: other, first: EVENTS, of: SOURCE }, "it names both runs");
+    assert!(refused.to_string().contains("needs a sink of its own"), "it says what to do: {refused}");
+    let samples = sink.push_samples(SERIES, &[1i16, 2]);
+    assert!(matches!(samples, Err(SinkError::NoTrack(SERIES))), "it is not defined: {samples:?}");
+    define(&mut sink, &series_def(SOURCE));
+}
+
+#[test]
 fn a_track_begins_at_the_number_that_is_said() {
     let store = memory();
     let (run, mut sink) = sink(&store, "copy");
@@ -717,7 +931,40 @@ fn a_run_whose_feed_stopped_is_closed_as_aborted() {
         Some("the module ended"),
         "each track of it ended, and more could follow"
     );
-    assert_eq!(closed(Some("no disk left"), stopped).as_deref(), Some("no disk left"), "what went wrong first");
+    assert_eq!(
+        closed(Some("no disk left"), stopped).as_deref(),
+        Some("events: no disk left"),
+        "what went wrong first"
+    );
+}
+
+#[test]
+fn a_feed_that_ends_before_its_first_track_says_how() {
+    let closed = |end| {
+        let store = memory();
+        let (run, sink) = sink(&store, "copy");
+        sink.close(end).expect("closes");
+        aborted(&store, run)
+    };
+    assert_eq!(closed(FeedEnd::Finished), None, "a feed may have nothing to say");
+    let stopped = closed(FeedEnd::Stopped { why: "the module ended" });
+    assert_eq!(stopped.as_deref(), Some("the module ended"), "nobody knows which tracks would have come");
+}
+
+#[test]
+fn the_first_track_that_failed_is_why_the_run_was_aborted() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    define(&mut sink, &events_def(SOURCE));
+    define(&mut sink, &series_def(SOURCE));
+    sink.end(EVENTS, &HowOwned::Failed("the cable is out".into())).expect("ends");
+    sink.end(SERIES, &HowOwned::Cancelled).expect("ends");
+    sink.close(FeedEnd::Stopped { why: "the module ended" }).expect("closes");
+    assert_eq!(
+        aborted(&store, run).as_deref(),
+        Some("events: the cable is out"),
+        "the others stopped because of it"
+    );
 }
 
 #[test]
@@ -752,7 +999,10 @@ fn a_definition_again_changes_nothing_and_another_is_refused() {
     assert_eq!(find_now(&sink, EVENTS, 2), here(2), "it goes on");
     def.label = "other".into();
     let twice = sink.define(&DescribeOwned::Track(def));
-    assert!(matches!(twice, Err(SinkError::Twice(EVENTS))), "one number for two tracks: {twice:?}");
+    assert!(
+        matches!(twice, Err(SinkError::Track { track: EVENTS, why: TrackRefused::Twice })),
+        "one number for two tracks: {twice:?}"
+    );
 }
 
 #[test]
@@ -803,6 +1053,34 @@ fn every_track_states_its_origin() {
 }
 
 #[test]
+fn a_track_that_lacks_late_items_says_so_in_its_origin() {
+    // the second has no room for a row more
+    for rows in [1, 16] {
+        let given: Vec<_> = (0..rows).map(|n| row(&format!("row {n}"), "x")).collect();
+        let store = memory();
+        let mut sink = StoreSink::new(begin(&store, "module")).with_origin(given.clone());
+        define_host(&mut sink);
+        let run = sink.writer().id();
+        let defs = [events_def(SOURCE), series_def(SOURCE)];
+        for def in &defs {
+            define(&mut sink, def);
+        }
+        sink.late(Late { track: EVENTS, items: 3 }).expect("counted");
+        sink.end(EVENTS, &HowOwned::Finished).expect("ends");
+        sink.end(SERIES, &HowOwned::Finished).expect("ends");
+        sink.close(FeedEnd::Finished).expect("closes");
+        let mut expected = given.clone();
+        if rows < 16 {
+            expected.push(row("late", "3"));
+        }
+        let described = store.described(run).expect("described");
+        let [events, series] = defs.map(|def| described.track_origins.get(&track_def_id(&def)).cloned());
+        assert_eq!(events, Some(expected), "3 items came too late, {rows} rows given");
+        assert_eq!(series, Some(given), "none of this track did, {rows} rows given");
+    }
+}
+
+#[test]
 fn an_origin_past_the_limits_is_refused() {
     let store = memory();
     let mut sink = StoreSink::new(begin(&store, "module")).with_origin(vec![row("settings", &"x".repeat(257))]);
@@ -826,8 +1104,8 @@ fn aborted(store: &Store, run: RunId) -> Option<String> {
 fn the_run_says_how_its_feed_ended() {
     let cases = [
         (Some(HowOwned::Finished), None),
-        (Some(HowOwned::Failed("the cable is out".into())), Some("the cable is out")),
-        (Some(HowOwned::Cancelled), Some("a track was stopped before its end")),
+        (Some(HowOwned::Failed("the cable is out".into())), Some("events: the cable is out")),
+        (Some(HowOwned::Cancelled), Some("events: stopped before its end")),
         (None, Some("the feed ended before its tracks did")),
     ];
     for (how, why) in cases {
@@ -856,20 +1134,26 @@ fn numbers_that_do_not_follow_are_refused() {
         let first = wrong.start;
         let refused = sink.gap(gap(EVENTS, wrong));
         assert!(
-            matches!(refused, Err(SinkError::Numbers { track: EVENTS, item }) if item.get() == first),
+            matches!(refused, Err(SinkError::Item { track: EVENTS, item, why: ItemRefused::Number }) if item.get() == first),
             "item 3 is next, and a gap has items: {refused:?}"
         );
     }
     let past = sink.gap(Gap { items: u64::MAX, ..gap(EVENTS, 3..4) });
-    assert!(matches!(past, Err(SinkError::Numbers { .. })), "past the last number: {past:?}");
+    assert!(
+        matches!(past, Err(SinkError::Item { why: ItemRefused::Number, .. })),
+        "past the last number: {past:?}"
+    );
     assert_eq!(find_now(&sink, EVENTS, 3), StoredItem::Ahead, "a refused gap changes nothing");
     sink.gap(gap(EVENTS, 3..u64::MAX)).expect("up to the last number");
     let past = push(&mut sink, EVENTS, 500, &[], &[]);
-    assert!(matches!(past, Err(SinkError::Numbers { .. })), "no number is left: {past:?}");
+    assert!(matches!(past, Err(SinkError::Item { why: ItemRefused::Number, .. })), "no number is left: {past:?}");
     sink.gap(gap(SERIES, 0..u64::MAX)).expect("up to the last number");
     sink.start_samples(SERIES, SeriesGrid::start(u64::MAX, 0, Magnitude::ONE)).expect("starts");
     let past = sink.push_samples(SERIES, &[1i16, 2]);
-    assert!(matches!(past, Err(SinkError::Numbers { track: SERIES, .. })), "no number is left: {past:?}");
+    assert!(
+        matches!(past, Err(SinkError::Item { track: SERIES, why: ItemRefused::Number, .. })),
+        "no number is left: {past:?}"
+    );
 }
 
 #[test]
@@ -882,12 +1166,12 @@ fn an_item_that_starts_too_early_is_refused() {
     push(&mut sink, EVENTS, 50, &[2], &[]).expect("at the same time");
     let early = push(&mut sink, EVENTS, 49, &[3], &[]);
     assert!(
-        matches!(early, Err(SinkError::Order { track: EVENTS, item }) if item.get() == 2),
+        matches!(early, Err(SinkError::Item { track: EVENTS, item, why: ItemRefused::Order }) if item.get() == 2),
         "before the last: {early:?}"
     );
     sink.mark(EVENTS, Tick(80)).expect("a mark");
     let early = push(&mut sink, EVENTS, 79, &[3], &[]);
-    assert!(matches!(early, Err(SinkError::Order { .. })), "before the mark: {early:?}");
+    assert!(matches!(early, Err(SinkError::Item { why: ItemRefused::Order, .. })), "before the mark: {early:?}");
     push(&mut sink, EVENTS, 80, &[3], &[]).expect("at the mark");
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
     let closed = sink.close(FeedEnd::Finished).expect("closes");
@@ -901,7 +1185,10 @@ fn definitions_that_no_feed_carries_are_refused() {
     let mut sink = StoreSink::new(begin(&store, "copy"));
     let mut refused = |d: DescribeOwned| sink.define(&d).expect_err("refused");
     let early = refused(DescribeOwned::Track(events_def(SOURCE)));
-    assert!(matches!(early, SinkError::NoClock(HOST)), "its clock is not defined: {early:?}");
+    assert!(
+        matches!(early, SinkError::Clock { clock: HOST, why: ClockRefused::Unknown }),
+        "its clock is not defined: {early:?}"
+    );
     let layout = refused(DescribeOwned::Item(ww_tape::TypedItemOwned {
         ty: eventfull_core::type_ref_owned("ItemRef"),
         value: vec![],
@@ -915,7 +1202,10 @@ fn definitions_that_no_feed_carries_are_refused() {
     assert!(matches!(list, SinkError::Definition), "the list of another run: {list:?}");
     define_host(&mut sink);
     let owner = sink.define(&DescribeOwned::Track(TrackDefOwned { owner: [1; 32], ..events_def(SOURCE) }));
-    assert!(matches!(owner, Err(SinkError::Owner(EVENTS))), "no run has this id: {owner:?}");
+    assert!(
+        matches!(owner, Err(SinkError::Track { track: EVENTS, why: TrackRefused::Owner })),
+        "no run has this id: {owner:?}"
+    );
     sink.define(&DescribeOwned::Clock(clock_to_tape(2, &clock(2, "device")))).expect("another clock");
     let segment = |a0, a1| ww_tape::MapSegment {
         a0,
@@ -926,7 +1216,10 @@ fn definitions_that_no_feed_carries_are_refused() {
     };
     let mut map = |segments| sink.define(&DescribeOwned::Map(ClockMapOwned { from: HOST, to: ClockNum::new(2), segments }));
     let empty = map(vec![segment(5, Some(5))]);
-    assert!(matches!(empty, Err(SinkError::Segment(HOST))), "a segment of no time: {empty:?}");
+    assert!(
+        matches!(empty, Err(SinkError::Clock { clock: HOST, why: ClockRefused::Segment })),
+        "a segment of no time: {empty:?}"
+    );
     let over = map(vec![segment(0, Some(10)), segment(5, None)]);
     assert!(matches!(over, Err(SinkError::Map(_))), "segments that overlap: {over:?}");
 }
