@@ -80,6 +80,8 @@ pub enum SourceError {
     Definition(Box<DescribeError>),
     /// Items do not go into blocks.
     Cut(CutError),
+    /// An error came before, and what it was about is not given again. A new beginning goes on.
+    Stopped,
 }
 
 impl fmt::Display for SourceError {
@@ -106,6 +108,7 @@ impl fmt::Display for SourceError {
             Self::Record(_) => f.write_str("a definition does not encode"),
             Self::Definition(_) => f.write_str("the definitions do not go together"),
             Self::Cut(_) => f.write_str("items do not go into blocks"),
+            Self::Stopped => f.write_str("the source stopped at an error before"),
         }
     }
 }
@@ -118,7 +121,7 @@ impl Error for SourceError {
             Self::Record(e) => Some(e),
             Self::Definition(e) => Some(e),
             Self::Cut(e) => Some(e),
-            Self::NoTrack(_) | Self::StateTrack(_) | Self::Backfill(_) | Self::Position { .. } | Self::Map(_) => None,
+            Self::NoTrack(_) | Self::StateTrack(_) | Self::Backfill(_) | Self::Position { .. } | Self::Map(_) | Self::Stopped => None,
         }
     }
 }
@@ -135,6 +138,14 @@ impl StoreSource {
             cutter: Cutter::new(CutLimits::of(&eventfull_feed_api::Limits::DEFAULT)),
             sent: BTreeMap::new(),
             ready: VecDeque::new(),
+        }
+    }
+
+    /// Gives nothing more until it begins again.
+    fn stop(&mut self) {
+        self.ready.clear();
+        if let Some(steps) = &mut self.steps {
+            steps.stop();
         }
     }
 
@@ -232,9 +243,12 @@ impl Source for StoreSource {
             let Some(steps) = &mut self.steps else {
                 return Poll::Pending;
             };
-            match ready!(steps.poll_next(cx, now))? {
-                Some(step) => self.supply(step)?,
-                None => return Poll::Ready(Ok(None)),
+            let Some(step) = ready!(steps.poll_next(cx, now))? else {
+                return Poll::Ready(Ok(None));
+            };
+            if let Err(e) = self.supply(step) {
+                self.stop();
+                return Poll::Ready(Err(e));
             }
         }
     }
@@ -382,5 +396,19 @@ mod tests {
             matches!(given.as_slice(), [Supply::Gap(g)] if *g == gap(4_000_000, GapCause::TooLarge)),
             "one gap: {given:?}"
         );
+    }
+
+    #[test]
+    fn after_an_error_nothing_comes_until_it_begins_again() {
+        let mut source = source();
+        source.stop();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        for _ in 0..2 {
+            let polled = source.poll_next(&mut cx, Duration::ZERO);
+            assert!(matches!(polled, Poll::Ready(Err(SourceError::Stopped))), "it says so each time: {polled:?}");
+        }
+        source.begin(&begin()).expect("begins again");
+        let polled = source.poll_next(&mut cx, Duration::ZERO);
+        assert!(matches!(polled, Poll::Ready(Ok(None))), "it has no tracks: {polled:?}");
     }
 }

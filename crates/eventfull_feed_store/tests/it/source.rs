@@ -233,7 +233,68 @@ fn a_track_without_items_is_marked_as_the_run_is_written_further() {
     writer.cover_to(&clock(1, "host"), Tick(6000));
     let news = reads.all(seen + DELAY_MAX);
     assert_eq!(arrived(&news, 1).len(), 50, "a chunk goes at once");
-    assert_eq!(marks(&news, 2), vec![6000], "and with it the mark of the track without items");
+    assert_eq!(marks(&news, 2), vec![], "the track without items waits for others");
+    assert_eq!(marks(&reads.all(seen + DELAY_MAX * 2), 2), vec![6000], "no longer than an item does");
+}
+
+#[test]
+fn many_blocks_bring_one_mark_of_a_track_without_items() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let (busy, quiet) = (instants(1, "busy"), instants(2, "quiet"));
+    let mut track = add(&mut writer, &busy);
+    let _open = add(&mut writer, &quiet);
+    let mut reads = Reads::new(&store, vec![sent(&writer, 1, &busy), sent(&writer, 2, &quiet)]);
+    let mut news = Vec::new();
+    for i in 0..10 {
+        write(&mut track, i * 50..(i + 1) * 50);
+        writer.cover_to(&clock(1, "host"), Tick((i + 1) * 500));
+        news.extend(reads.all(Duration::from_millis(i.unsigned_abs())));
+    }
+    assert!(blocks(&news) >= 9, "a chunk goes as it is sealed");
+    assert_eq!(marks(&news, 2), vec![], "none has waited long enough");
+    assert_eq!(marks(&reads.all(DELAY_MAX), 2), vec![5000], "the newest for all of them");
+}
+
+#[test]
+fn an_item_waits_from_its_own_time_and_not_from_that_of_one_already_given() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    let mut reads = Reads::new(&store, vec![sent(&writer, 1, &def)]);
+    write(&mut track, 0..30);
+    assert_eq!(arrived(&reads.all(Duration::ZERO), 1), vec![], "they wait for others");
+    write(&mut track, 30..60);
+    let later = DELAY_MAX / 2;
+    assert_eq!(arrived(&reads.all(later), 1).len(), 50, "a chunk goes at once");
+    assert_eq!(arrived(&reads.all(DELAY_MAX), 1), vec![], "the 10 after it came later");
+    assert_eq!(reads.sender.wake_at(), Some(later + DELAY_MAX), "and wait from then on");
+    let last = arrived(&reads.all(later + DELAY_MAX), 1);
+    assert_eq!(last, (50..60).collect::<Vec<_>>(), "no longer than that");
+}
+
+#[test]
+fn an_item_waits_no_longer_though_another_track_brings_earlier_ones() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let (lagging, ahead) = (instants(1, "lagging"), instants(2, "ahead"));
+    let (mut first, mut second) = (add(&mut writer, &lagging), add(&mut writer, &ahead));
+    // in real time the source looks at the run before each item it gives
+    let pressure = Pressure::RealTime { behind_max: Behind::Items(100_000) };
+    let sent = vec![sent(&writer, 1, &lagging), sent(&writer, 2, &ahead)];
+    let mut reads = Reads::with(&store, sent, pressure, Limits::DEFAULT);
+    write(&mut first, 0..1);
+    write(&mut second, 1_000_000..1_000_001);
+    let mut news = reads.all(Duration::ZERO);
+    assert_eq!(blocks(&news), 0, "both wait");
+    for i in 1..20 {
+        write(&mut first, i..i + 1);
+        news.extend(reads.frames(1, DELAY_MAX));
+    }
+    news.extend(reads.all(DELAY_MAX));
+    assert_eq!(arrived(&news, 1), (0..20).collect::<Vec<_>>(), "the earlier ones");
+    assert_eq!(arrived(&news, 2), vec![1_000_000], "and the one that waited as long");
 }
 
 #[test]
