@@ -10,7 +10,7 @@ use std::time::Duration;
 use eventfull_core::{RunId, TrackId};
 use eventfull_feed::{EventRef, News, Pump, ReadItems, Receiver, SendError, Source as _, WriteItems as _};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Limits, Next};
-use eventfull_feed_store::{FeedEnd, FeedNumbers, SinkError, SourceError, StoreSink, StoreSource, StoreTrack};
+use eventfull_feed_store::{FeedEnd, FeedNumbers, SourceError, StoreSink, StoreSource, StoreTrack};
 use eventfull_store::describe::{clock_to_tape, track_def_id};
 use eventfull_store::{Behind, CloseAs, Pressure, Store};
 use eventfull_time::Tick;
@@ -196,7 +196,7 @@ fn a_cause_that_no_feed_names_is_refused() {
         }
     };
     assert!(
-        matches!(refused, SendError::Source(SourceError::Numbers(SinkError::Shifts(id))) if id == track_def_id(&def)),
+        matches!(refused, SendError::Source(SourceError::UnknownCause(id)) if id == track_def_id(&def)),
         "by the track"
     );
 }

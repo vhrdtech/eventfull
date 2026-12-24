@@ -327,7 +327,7 @@ fn push_related(way: &mut Way, tick: i64, parent: u64) -> Result<(), WriteError>
 
 #[test]
 fn a_relation_of_a_recording_may_start_again() {
-    let mut way = Way::inputs(&[(RELATED, 0)]).define(&[related()]);
+    let mut way = Way::inputs(&[(EVENTS, 0), (RELATED, 0)]).define(&[related()]);
     for (tick, parent) in [(0, 5), (1, 6), (2, 1), (3, 2)] {
         push_related(&mut way, tick, parent).expect("as it was recorded");
     }

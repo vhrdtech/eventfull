@@ -1133,8 +1133,8 @@ fn a_cursor_that_saw_the_end_does_not_go_on_when_the_run_is_reopened() {
     assert_eq!(new.end(), None);
 }
 
-/// An API bundle and the hash it goes by.
-const BUNDLE: ([u8; 32], &[u8]) = ([7; 32], eventfull_core::SNAPSHOT_BUNDLE);
+/// The bytes of a bundle that no run has by itself.
+const BUNDLE: &[u8] = &[7; 64];
 
 #[test]
 fn a_definition_added_is_a_change_of_the_run_and_one_held_already_is_none() {
@@ -1145,7 +1145,7 @@ fn a_definition_added_is_a_change_of_the_run_and_one_held_already_is_none() {
     for (held, step) in [(false, "new"), (true, "held already")] {
         run.writer.add_map(&dev_to_host()).expect("a map");
         assert_eq!(sub.take().contains(&told), !held, "a map {step}");
-        run.writer.add_bundle(&BUNDLE.0, BUNDLE.1).expect("a bundle");
+        run.writer.add_bundle(&ww_self::signature::api_hash(BUNDLE), BUNDLE).expect("a bundle");
         assert_eq!(sub.take().contains(&told), !held, "a bundle {step}");
     }
     let segment = MapSegment::new(Tick(0), None, Tick(700), Ratio64::ONE, 0).expect("a segment");
@@ -1172,10 +1172,10 @@ fn a_definition_added_wakes_a_cursor_that_waits_and_is_counted() {
     assert!(grew(&mut cursor, "a clock", true));
     run.writer.add_map(&dev_to_host()).expect("a map");
     assert!(grew(&mut cursor, "a map", true));
-    run.writer.add_bundle(&BUNDLE.0, BUNDLE.1).expect("a bundle");
+    run.writer.add_bundle(&ww_self::signature::api_hash(BUNDLE), BUNDLE).expect("a bundle");
     assert!(grew(&mut cursor, "a bundle", true));
     assert!(!grew(&mut cursor, "nothing", false));
-    run.writer.add_bundle(&BUNDLE.0, BUNDLE.1).expect("held already");
+    run.writer.add_bundle(&ww_self::signature::api_hash(BUNDLE), BUNDLE).expect("held already");
     assert!(!grew(&mut cursor, "a bundle held already", false));
     let live = cursor.definitions();
     run.close(CloseAs::Closed);

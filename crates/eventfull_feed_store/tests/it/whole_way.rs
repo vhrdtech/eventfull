@@ -361,9 +361,9 @@ fn a_recording_goes_whole_into_another_store() {
     while let Poll::Ready(Some(news)) = reader.poll_next(&mut cx).map(|news| news.expect("the copy reads")) {
         came.add(news);
     }
-    // a stretch of the copy begins at a whole tick
-    came.check(stored, 1);
-    assert_eq!(came.gaps, [], "the copy lacks nothing of its own");
+    // the numbers and the gap are those of the recording; a stretch of the copy begins at a whole tick
+    came.check(|n| n, 1);
+    came.check_gaps(LOST);
 
     for id in recording.ids {
         let numbers = FeedNumbers::read(&into, run, id).expect("the numbers read");

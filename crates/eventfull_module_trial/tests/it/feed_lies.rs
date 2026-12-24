@@ -614,15 +614,21 @@ fn a_track_defined_otherwise_after_a_resume_is_refused() {
 
 #[test]
 fn a_clock_defined_otherwise_after_a_resume_is_refused() {
-    let fault = refused_last(&mut gone_on(), "another clock", define(&record(&clock(1, ClockOrigin::Epoch))));
-    assert!(says(&fault, "defined again, and otherwise"), "{fault}");
+    let DescribeOwned::Clock(mut other) = clock(1, ClockOrigin::Boot) else {
+        panic!("a clock")
+    };
+    other.label = "another".into();
+    let lie = [DescribeOwned::Clock(other), DescribeOwned::Track(track_def(EVENTS))];
+    let frames = lie.iter().flat_map(|definition| define(&record(definition))).collect();
+    let fault = refused_last(&mut gone_on(), "a track on another clock", frames);
+    assert_eq!(fault, "track 1: defined again, and otherwise");
 }
 
 #[test]
 fn a_bundle_whose_bytes_do_not_have_its_hash_is_refused() {
     let bundle = DescribeOwned::Bundle { hash: vec![7; 32], bytes: vec![1, 2, 3] };
     let fault = tell(&mut defined(&[EVENTS], SMALL), &bundle).expect_err("a bundle under a false hash");
-    assert!(matches!(fault.why, Wrong::Definition(_)), "{fault:?}");
+    assert!(matches!(fault.why, Wrong::Mismatch(_)), "{fault:?}");
 }
 
 /// The seeds in `folder` with their names, in order.

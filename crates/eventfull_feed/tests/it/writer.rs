@@ -320,7 +320,15 @@ pub(crate) fn instant(tick: i64, payload: &[u8]) -> EventRef<'_> {
 
 /// `len` bytes that do not pack, others for each `i`.
 pub(crate) fn unpackable(len: u32, i: u32) -> Vec<u8> {
-    (0..len).map(|n| (i * len + n).wrapping_mul(0x9e37_79b9).to_le_bytes()[3]).collect()
+    let mut state = u64::from(i) << 32 | u64::from(len);
+    let mut next = || {
+        // splitmix64: no byte tells the next, so nothing repeats
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (mixed ^ (mixed >> 31)).to_le_bytes()[0]
+    };
+    (0..len).map(|_| next()).collect()
 }
 
 #[test]

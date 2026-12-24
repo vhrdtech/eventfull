@@ -1271,7 +1271,8 @@ pub const FRAME_LIES: &[FrameLie] = &[
         name: "a bundle with other bytes under the same hash",
         refusal: "defined again, and otherwise",
         frames: || {
-            let bundle = |byte| DescribeOwned::Bundle { hash: vec![7; 32], bytes: vec![byte] };
+            let hash = ww_self::signature::api_hash(&[1]).to_vec();
+            let bundle = |byte| DescribeOwned::Bundle { hash: hash.clone(), bytes: vec![byte] };
             after(DEFINED, define_all(&[bundle(1), bundle(2)]))
         },
     },
