@@ -1709,13 +1709,9 @@ dependencies = [
 name = "eventfull_export_base"
 version = "0.131.0"
 dependencies = [
- "csv",
- "eventfull_export_testkit",
  "eventfull_time",
  "eventfull_view",
  "exact_units",
- "proptest",
- "tempfile",
 ]
 
 [[package]]
@@ -1770,9 +1766,12 @@ dependencies = [
 name = "eventfull_export_testkit"
 version = "0.131.0"
 dependencies = [
+ "csv",
  "eventfull_export_base",
  "eventfull_time",
  "exact_units",
+ "proptest",
+ "tempfile",
 ]
 
 [[package]]

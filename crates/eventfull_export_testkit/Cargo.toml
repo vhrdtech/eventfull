@@ -15,5 +15,11 @@ eventfull_export_base = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true }
 
+[dev-dependencies]
+# reads the CSV back, so the round trip is checked by another implementation
+csv = { workspace = true }
+proptest = { workspace = true }
+tempfile = { workspace = true }
+
 [lints]
 workspace = true
