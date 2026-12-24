@@ -6,15 +6,18 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_core::{RunId, TrackId};
-use eventfull_feed::{CutError, EventItems, SampleValues, TrackForm, TrackShape};
-use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark, Next, REASON_MAX};
+use eventfull_core::{RunId, StoreNote, TrackId};
+use eventfull_feed::{CutError, EventItems, News, SampleValues, TrackForm, TrackShape, Wrong};
+use eventfull_feed_api::{Bad, EndOwned, Gap, GapCause, HowOwned, Late, Mark, Next, REASON_MAX};
+use eventfull_store::describe::Described;
 use eventfull_store::{CursorHeld, CursorItems, OpenChunk, OpenItems, OpenSeries, Pressure, RunCursor, RunEnd, Store, StoreError};
 use eventfull_time::Tick;
 use ww_tape::samples::Scalar;
-use ww_tape::{ItemNum, SeriesGrid};
+use ww_tape::{ItemNum, SeriesGrid, TrackNum};
 
 use crate::define::Definer;
+use crate::numbering::CopiedTrack;
+use crate::sink::SinkError;
 use crate::source::{SourceError, StoreTrack};
 
 /// One thing that tracks of a store give.
@@ -55,38 +58,66 @@ pub(crate) enum Step {
 /// Goes through tracks of a store's runs: definitions first, then each track's items in order, and what is said of
 /// them. Dropping it ends its cursors.
 pub(crate) struct Steps {
+    store: Arc<Store>,
+    definer: Definer,
     runs: Vec<Run>,
     /// The run to look at first, so that none waits for another
     turn: usize,
     ready: VecDeque<Step>,
     delay_max: Duration,
-    /// Since when an open item, a mark or a late count waits
-    waits_since: Option<Duration>,
+    /// An error ended it: what it was about is not given again
+    failed: bool,
 }
 
 /// Tracks of one run, each once.
 struct Run {
     cursor: RunCursor,
+    /// What the feed calls them
+    named: Vec<StoreTrack>,
+    /// How many definitions the run had when they were given last; None when it is to be asked
+    defined: Option<u64>,
     tracks: BTreeMap<TrackId, Track>,
-    /// How many more times open items are taken. A writer that never pauses always has some: without an end to it
-    /// each would go in a block of its own.
-    takes: usize,
+    /// Since when a mark or a late count of a track waits that no step gave
+    unsaid: Option<Duration>,
 }
 
 struct Track {
     form: Arc<TrackForm>,
+    /// Where the numbers in the feed are those of another run; None where they are the run's own
+    copied: Option<CopiedTrack>,
+    /// The first item in the numbers of the feed that can go
+    start: ItemNum,
     /// The last mark said since the beginning
     mark: Option<Tick>,
     /// The last late count said since the beginning
     late: u64,
     ended: bool,
+    /// The item after the last one given, in the numbers of the run
+    next: u64,
+    /// None while no item of it lies open
+    waits: Option<Wait>,
+    /// Its open items have waited long enough: they are taken until it has given some
+    owes: bool,
+}
+
+/// How long the item that a track gives next lies open.
+#[derive(Debug, Clone, Copy)]
+struct Wait {
+    since: Duration,
+    /// Up to where the items lay open then. One after them came later.
+    seen: u64,
 }
 
 impl Steps {
-    /// Starts at the positions of `go_on`; a track not named there at its first item. Open items, marks without a
-    /// block and late counts wait for others no longer than `delay_max`, open items also no longer than `pressure`
-    /// allows. A track that the store made for itself, as an origin map, is refused: it means something in its own
-    /// store only.
+    /// Starts at the positions of `go_on`; a track not named there at its first item. Open items, marks without a block
+    /// and late counts wait for others no longer than `delay_max`, open items also no longer than `pressure` allows.
+    /// Takes `definer`, which [into_definer](Self::into_definer) gives back.
+    ///
+    /// Refused are a track that the store made for itself, as an origin map, which means something in its own store
+    /// only, a track of a backfill run, whose items come in no order, and a position before the first item of a track:
+    /// nobody attached those items.
+    ///
+    /// Positions and steps have the numbers of the feed: for a track of a copy, those of the run that numbered it first.
     pub(crate) fn begin(
         definer: &mut Definer,
         store: &Arc<Store>,
@@ -105,57 +136,112 @@ impl Steps {
                 return Err(SourceError::NoTrack(*track));
             }
             let described = store.described(run).map_err(SourceError::Store)?;
+            let backfill = described.notes.iter().any(|note| matches!(note, StoreNote::Backfill { .. }));
+            if let Some(track) = tracks.first().filter(|_| backfill) {
+                return Err(SourceError::Backfill(*track));
+            }
+            let mut numberings = BTreeMap::new();
+            for track in &tracks {
+                numberings.insert(track.id, definer.numbering(store, track, &described)?);
+            }
             let mut forms = BTreeMap::new();
             for defined in definer.tracks(run, &tracks, &described)? {
                 ready.extend(defined.records.into_iter().map(Step::Define));
                 let form = TrackForm::read(&defined.track).map_err(SourceError::Form)?;
                 let form = Arc::new(form);
-                forms.insert(defined.id, Track { form, mark: None, late: 0, ended: false });
+                let (start, copied) = match numberings.get(&defined.id).copied().flatten() {
+                    Some(numbering) => (numbering.start, Some(read_copied(store, (run, defined.id), &described)?)),
+                    None => (ItemNum::ZERO, None),
+                };
+                forms.insert(
+                    defined.id,
+                    Track {
+                        form,
+                        copied,
+                        start,
+                        mark: None,
+                        late: 0,
+                        ended: false,
+                        next: 0,
+                        waits: None,
+                        owes: false,
+                    },
+                );
             }
-            let position = |t: &StoreTrack| (t.id, go_on.get(&t.number).copied().unwrap_or(t.first_item).get());
-            let from: Vec<(TrackId, u64)> = tracks.iter().map(position).collect();
-            let cursor = RunCursor::new(Arc::clone(store), run, &from, pressure).map_err(SourceError::Store)?;
-            for (track, (id, next)) in tracks.iter().zip(&from) {
-                let there = cursor.final_items(*id).map_err(SourceError::Store)?;
-                if there.is_none_or(|n| *next > n) {
-                    return Err(SourceError::Ahead { track: *track, asked: ItemNum::new(*next) });
-                }
-            }
-            runs.push(Run { cursor, tracks: forms, takes: 0 });
+            let cursor = open(store, (run, &tracks), pressure, &go_on, &mut forms)?;
+            runs.push(Run {
+                cursor,
+                named: tracks,
+                defined: None,
+                tracks: forms,
+                unsaid: None,
+            });
         }
         for run in &mut runs {
-            run.say(&mut ready);
+            run.say_all(&mut ready);
         }
-        Ok(Self { runs, turn: 0, ready, delay_max, waits_since: None })
+        Ok(Self {
+            store: Arc::clone(store),
+            definer: std::mem::take(definer),
+            runs,
+            turn: 0,
+            ready,
+            delay_max,
+            failed: false,
+        })
+    }
+
+    /// What numbers the clocks and the items.
+    pub(crate) fn definer(&mut self) -> &mut Definer {
+        &mut self.definer
+    }
+
+    /// Ends the cursors and gives back what numbers the clocks, for the next beginning.
+    pub(crate) fn into_definer(self) -> Definer {
+        self.definer
     }
 
     /// The next step; None once every track has ended. Pending wakes the task when there is more, except for what only
-    /// waits for [wake_at](Self::wake_at).
+    /// waits for [wake_at](Self::wake_at). After an error, [SourceError::Stopped] and no step more.
     pub(crate) fn poll_next(&mut self, cx: &mut Context<'_>, now: Duration) -> Poll<Result<Option<Step>, SourceError>> {
+        if self.failed {
+            return Poll::Ready(Err(SourceError::Stopped));
+        }
+        let step = self.poll_step(cx, now);
+        self.failed = matches!(step, Poll::Ready(Err(_)));
+        step
+    }
+
+    /// Nothing more comes: a step given could not be used, and those after it would hide that.
+    pub(crate) fn stop(&mut self) {
+        self.failed = true;
+    }
+
+    fn poll_step(&mut self, cx: &mut Context<'_>, now: Duration) -> Poll<Result<Option<Step>, SourceError>> {
         loop {
             if let Some(step) = self.ready.pop_front() {
                 return Poll::Ready(Ok(Some(step)));
             }
-            if self.is_due(now) {
-                self.waits_since = None;
-                for run in &mut self.runs {
-                    run.takes = run.tracks.len();
-                    run.say(&mut self.ready);
-                }
-                if !self.ready.is_empty() {
-                    continue;
-                }
+            for run in &mut self.runs {
+                run.end_waits(now, self.delay_max, &mut self.ready);
             }
-            match self.poll_runs(cx) {
+            if !self.ready.is_empty() {
+                continue;
+            }
+            let polled = self.poll_runs(cx);
+            // before the items: they may be the last of their track
+            self.define()?;
+            match polled {
                 Poll::Ready(Ok(Some((at, items)))) => {
                     self.give(at, items)?;
-                    self.wait(now);
+                    self.wait(now)?;
                 }
-                Poll::Ready(Ok(None)) => return Poll::Ready(Ok(None)),
+                Poll::Ready(Ok(None)) if self.ready.is_empty() => return Poll::Ready(Ok(None)),
+                Poll::Ready(Ok(None)) => {}
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => {
-                    self.wait(now);
-                    if !self.is_due(now) {
+                    self.wait(now)?;
+                    if self.ready.is_empty() && self.wake_at().is_none_or(|at| at > now) {
                         return Poll::Pending;
                     }
                 }
@@ -165,17 +251,31 @@ impl Steps {
 
     /// When to poll again though no task is woken: something has then waited long enough.
     pub(crate) fn wake_at(&self) -> Option<Duration> {
-        self.waits_since.map(|since| since.saturating_add(self.delay_max))
-    }
-
-    fn is_due(&self, now: Duration) -> bool {
-        self.wake_at().is_some_and(|at| at <= now)
+        let since = self.runs.iter().filter_map(Run::waits_since).min()?;
+        Some(since.saturating_add(self.delay_max))
     }
 
     /// Notes since when something waits.
-    fn wait(&mut self, now: Duration) {
-        let waits = self.runs.iter().any(|r| r.cursor.has_open() || r.has_unsaid());
-        self.waits_since = waits.then(|| self.waits_since.unwrap_or(now));
+    fn wait(&mut self, now: Duration) -> Result<(), SourceError> {
+        self.runs.iter_mut().try_for_each(|run| run.wait(now)).map_err(SourceError::Store)
+    }
+
+    /// Makes ready what the runs define since they were asked last: a clock, a map or a type that came later, or a map in
+    /// place of one given before.
+    fn define(&mut self) -> Result<(), SourceError> {
+        for run in &mut self.runs {
+            // counted before the definitions are read, so what comes between is asked for again
+            let count = run.cursor.definitions();
+            if run.defined == Some(count) {
+                continue;
+            }
+            let described = self.store.described(run.cursor.run()).map_err(SourceError::Store)?;
+            for defined in self.definer.tracks(run.cursor.run(), &run.named, &described)? {
+                self.ready.extend(defined.records.into_iter().map(Step::Define));
+            }
+            run.defined = Some(count);
+        }
+        Ok(())
     }
 
     /// The next items of any run; None once every run has ended.
@@ -192,8 +292,7 @@ impl Steps {
                 }
                 Poll::Ready(Ok(None)) => ended += 1,
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(SourceError::Store(e))),
-                // none is open now
-                Poll::Pending => run.takes = 0,
+                Poll::Pending => {}
             }
         }
         if ended == count { Poll::Ready(Ok(None)) } else { Poll::Pending }
@@ -203,81 +302,239 @@ impl Steps {
     fn give(&mut self, at: usize, items: CursorItems) -> Result<(), SourceError> {
         let run = self.runs.get_mut(at).expect("a run that gave items");
         let track = run.tracks.get_mut(&items.track).expect("each track of the cursor is one of the run");
-        let form = Arc::clone(&track.form);
-        let first_item = ItemNum::new(items.items.start);
-        let gap = |cause| {
-            let count = items.items.end - items.items.start;
-            Step::Gap(Gap { track: form.number, first_item, items: count, cause })
+        let id = items.track;
+        track.next = items.items.end;
+        track.owes = false;
+        let left_out = match &items.what {
+            CursorHeld::Skipped => Some(GapCause::FellBehind),
+            CursorHeld::Dropped => Some(GapCause::MemoryLimit),
+            CursorHeld::Missing => Some(GapCause::Damaged),
+            CursorHeld::End | CursorHeld::Chunk(_) | CursorHeld::Events(_) | CursorHeld::Samples(_) => None,
         };
-        let step = match items.what {
-            CursorHeld::End => {
+        if let Some(cause) = left_out {
+            let gaps = track.leave_out(&self.store, &items.items, cause)?;
+            self.ready.extend(gaps.into_iter().map(Step::Gap));
+        } else {
+            let (gaps, first_item) = track.place(&self.store, &items.items)?;
+            self.ready.extend(gaps.into_iter().map(Step::Gap));
+            if matches!(items.what, CursorHeld::End) {
                 // a mark or a count after the end would be refused
-                run.say(&mut self.ready);
+                track.say(&run.cursor, id, &mut self.ready);
+                track.ended = true;
                 let how = how(run.cursor.end());
-                self.ready.push_back(Step::End(EndOwned { track: form.number, items: first_item, how }));
-                if let Some(track) = run.tracks.get_mut(&items.track) {
-                    track.ended = true;
-                }
+                self.ready.push_back(Step::End(EndOwned { track: track.form.number, items: first_item, how }));
                 return Ok(());
             }
-            CursorHeld::Skipped => gap(GapCause::FellBehind),
-            CursorHeld::Dropped => gap(GapCause::MemoryLimit),
-            CursorHeld::Missing => gap(GapCause::Damaged),
-            CursorHeld::Chunk(bytes) => Step::Chunk {
-                form,
-                from: first_item,
-                next_item: ItemNum::new(items.items.end),
-                bytes,
-            },
-            CursorHeld::Events(open) => {
-                run.takes = run.takes.saturating_sub(1);
-                Step::Events { form, first_item, items: events(open) }
-            }
-            CursorHeld::Samples(open) => {
-                run.takes = run.takes.saturating_sub(1);
-                let values = samples(&open, &form, items.items)?;
-                Step::Samples { form, first_item, grid: open.grid(), values }
-            }
-        };
-        self.ready.push_back(step);
-        // of every track: a quiet one must not hold a reader that puts them in one order of time
-        run.say(&mut self.ready);
+            self.ready.push_back(held(&track.form, items, first_item)?);
+        }
+        // the others are said once they have waited: with many tracks each block would bring a mark of all
+        track.say(&run.cursor, id, &mut self.ready);
         Ok(())
     }
+}
+
+/// The numbers of track `track` of `run`, which has a list of them.
+fn read_copied(store: &Store, (run, track): (RunId, TrackId), described: &Described) -> Result<CopiedTrack, SourceError> {
+    let copied = CopiedTrack::read(store, (run, track), described)?;
+    // it was read when the numbering was told
+    copied.ok_or(SourceError::Numbers(SinkError::Shifts(track)))
+}
+
+/// A cursor over `tracks` of `run` from where each goes on: at its position in `go_on`, else at its first item. Notes that
+/// in `of`, what is known of each.
+fn open(
+    store: &Arc<Store>,
+    (run, tracks): (RunId, &[StoreTrack]),
+    pressure: Pressure,
+    go_on: &BTreeMap<TrackNum, ItemNum>,
+    of: &mut BTreeMap<TrackId, Track>,
+) -> Result<RunCursor, SourceError> {
+    let mut from: Vec<(TrackId, u64)> = Vec::new();
+    for track in tracks {
+        let of = of.get_mut(&track.id).ok_or(SourceError::NoTrack(*track))?;
+        of.start = of.start.max(track.first_item);
+        let asked = go_on.get(&track.number).copied().unwrap_or(of.start);
+        // one before the start is refused below, where the cursor says up to where it could be
+        of.next = of.go_on(track, asked.max(of.start))?;
+        from.push((track.id, of.next));
+    }
+    let cursor = RunCursor::new(Arc::clone(store), run, &from, pressure).map_err(SourceError::Store)?;
+    for track in tracks {
+        let there = cursor.final_items(track.id).map_err(SourceError::Store)?.unwrap_or_default();
+        let of = of.get(&track.id).ok_or(SourceError::NoTrack(*track))?;
+        let asked = go_on.get(&track.number).copied().unwrap_or(of.start);
+        if asked < of.start || of.next > there {
+            let end = of.copied.as_ref().map_or(Some(there), |c| c.feed_item(there));
+            // a number past the last one there can be is of no item
+            let there = of.start..ItemNum::new(end.unwrap_or(u64::MAX));
+            return Err(SourceError::Position { track: *track, asked, there });
+        }
+    }
+    Ok(cursor)
+}
+
+/// `items`, which the store holds, as a step, the first of them under number `first_item` in the feed.
+fn held(form: &Arc<TrackForm>, items: CursorItems, first_item: ItemNum) -> Result<Step, SourceError> {
+    let form = Arc::clone(form);
+    let from = items.items.start;
+    let by = first_item.get().checked_sub(from).ok_or(SourceError::Cut(CutError::ItemsOverflow(form.number)))?;
+    Ok(match items.what {
+        CursorHeld::Chunk(bytes) if by == 0 => Step::Chunk {
+            form,
+            from: first_item,
+            next_item: ItemNum::new(items.items.end),
+            bytes,
+        },
+        CursorHeld::Chunk(bytes) => moved(form, &items.items, first_item, &bytes)?,
+        CursorHeld::Events(open) => Step::Events { form, first_item, items: events(open) },
+        CursorHeld::Samples(open) => {
+            let values = samples(&open, &form, items.items)?;
+            let grid = move_grid(open.grid(), by, &form)?;
+            Step::Samples { form, first_item, grid, values }
+        }
+        CursorHeld::End | CursorHeld::Skipped | CursorHeld::Dropped | CursorHeld::Missing => {
+            unreachable!("they hold no items, and were given before")
+        }
+    })
+}
+
+/// The items `items` of a sealed chunk, whose numbers in the feed are others, from `first_item` on; a gap where the chunk
+/// does not read.
+fn moved(form: Arc<TrackForm>, items: &Range<u64>, first_item: ItemNum, bytes: &[u8]) -> Result<Step, SourceError> {
+    let count = items.end - items.start;
+    let is_all = |len: usize| u64::try_from(len).is_ok_and(|len| len == count);
+    let cause = match News::of_chunk(&form, ItemNum::new(items.start), bytes) {
+        Ok(News::Events(batch)) if is_all(batch.items.len()) => {
+            return Ok(Step::Events { form, first_item, items: batch.items });
+        }
+        Ok(News::Samples(batch)) if is_all(batch.len()) => {
+            let grid = move_grid(batch.grid, first_item.get() - items.start, &form)?;
+            return Ok(Step::Samples { form, first_item, grid, values: batch.values });
+        }
+        Err(Wrong::Frame(Bad::TooLarge { .. })) => GapCause::TooLarge,
+        Ok(_) | Err(_) => GapCause::Damaged,
+    };
+    Ok(Step::Gap(Gap { track: form.number, first_item, items: count, cause }))
+}
+
+/// `grid` for samples whose numbers are `by` higher: each keeps its tick.
+fn move_grid(grid: SeriesGrid, by: u64, form: &TrackForm) -> Result<SeriesGrid, SourceError> {
+    let grid_index = grid.grid_index.checked_add(by).ok_or(SourceError::Cut(CutError::ItemsOverflow(form.number)))?;
+    Ok(SeriesGrid { grid_index, ..grid })
 }
 
 impl Run {
     /// The next items. Open ones are left while they may wait for others, but no longer than the pressure allows: items
     /// left open count as behind, so a wait could make the cursor skip some.
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<CursorItems>, StoreError>> {
-        if self.takes == 0 && !self.cursor.open_items_due() {
+        let owes = self.tracks.values().any(|t| t.owes);
+        if !owes && !self.cursor.open_items_due() {
             let left = self.cursor.poll_next(cx, OpenItems::Leave);
             // the call looked at the run anew
             if left.is_ready() || !self.cursor.open_items_due() {
                 return left;
             }
         }
-        self.cursor.poll_next(cx, OpenItems::Take)
+        let taken = self.cursor.poll_next(cx, OpenItems::Take);
+        if taken.is_pending() {
+            // none is open now
+            self.tracks.values_mut().for_each(|t| t.owes = false);
+        }
+        taken
     }
 
-    /// Says what is new of each track: up to when it is complete, and how many items came too late.
-    fn say(&mut self, ready: &mut VecDeque<Step>) {
-        for (id, track) in self.tracks.iter_mut().filter(|(_, t)| !t.ended) {
-            let number = track.form.number;
-            if let Some(until) = new_mark(&self.cursor, *id, track) {
-                track.mark = Some(until);
-                ready.push_back(Step::Mark(Mark { track: number, until }));
-            }
-            if let Some(items) = new_late(&self.cursor, *id, track) {
-                track.late = items;
-                ready.push_back(Step::Late(Late { track: number, items }));
-            }
+    /// Says what is new of each track.
+    fn say_all(&mut self, ready: &mut VecDeque<Step>) {
+        self.unsaid = None;
+        for (id, track) in &mut self.tracks {
+            track.say(&self.cursor, *id, ready);
         }
     }
 
-    fn has_unsaid(&self) -> bool {
-        let mut going = self.tracks.iter().filter(|(_, t)| !t.ended);
-        going.any(|(id, t)| new_mark(&self.cursor, *id, t).is_some() || new_late(&self.cursor, *id, t).is_some())
+    /// Notes since when something waits. What waits already keeps its time.
+    fn wait(&mut self, now: Duration) -> Result<(), StoreError> {
+        let open = self.cursor.has_open();
+        for (id, track) in &mut self.tracks {
+            let there = if open {
+                self.cursor.final_items(*id)?.unwrap_or_default()
+            } else {
+                0
+            };
+            let waits = track.waits.filter(|w| w.seen > track.next).unwrap_or(Wait { since: now, seen: there });
+            track.waits = (there > track.next).then_some(waits);
+        }
+        let unsaid = self.tracks.iter().any(|(id, t)| t.has_unsaid(&self.cursor, *id));
+        self.unsaid = unsaid.then(|| self.unsaid.unwrap_or(now));
+        Ok(())
+    }
+
+    /// Since when the first thing waits.
+    fn waits_since(&self) -> Option<Duration> {
+        let open = self.tracks.values().filter_map(|t| t.waits).map(|w| w.since);
+        open.chain(self.unsaid).min()
+    }
+
+    /// Ends each wait that began `delay_max` ago: its items are to be taken, what is unsaid is said.
+    fn end_waits(&mut self, now: Duration, delay_max: Duration, ready: &mut VecDeque<Step>) {
+        let is_due = |since: Duration| since.saturating_add(delay_max) <= now;
+        for track in self.tracks.values_mut().filter(|t| t.waits.is_some_and(|w| is_due(w.since))) {
+            track.owes = true;
+        }
+        if self.unsaid.is_some_and(is_due) {
+            self.say_all(ready);
+        }
+    }
+}
+
+impl Track {
+    /// Goes on at item `asked` of the feed: the item of the run to read from.
+    fn go_on(&mut self, track: &StoreTrack, asked: ItemNum) -> Result<u64, SourceError> {
+        let Some(copied) = &mut self.copied else {
+            return Ok(asked.get());
+        };
+        let there = self.start..copied.known_end().unwrap_or(self.start);
+        copied.go_on(asked).ok_or(SourceError::Position { track: *track, asked, there })
+    }
+
+    /// Gaps of the run's `items`, which do not go for `cause`.
+    fn leave_out(&mut self, store: &Store, items: &Range<u64>, cause: GapCause) -> Result<Vec<Gap>, SourceError> {
+        if let Some(copied) = &mut self.copied {
+            return copied.leave_out(store, self.form.number, items, cause);
+        }
+        Ok(vec![Gap {
+            track: self.form.number,
+            first_item: ItemNum::new(items.start),
+            items: items.end - items.start,
+            cause,
+        }])
+    }
+
+    /// The number in the feed of the first of the run's `items`, or of its end where they are none, and the gaps before.
+    fn place(&mut self, store: &Store, items: &Range<u64>) -> Result<(Vec<Gap>, ItemNum), SourceError> {
+        match &mut self.copied {
+            Some(copied) => copied.place(store, self.form.number, items),
+            None => Ok((vec![], ItemNum::new(items.start))),
+        }
+    }
+
+    /// Says what is new of it: up to when it is complete, and how many items came too late.
+    fn say(&mut self, cursor: &RunCursor, id: TrackId, ready: &mut VecDeque<Step>) {
+        if self.ended {
+            return;
+        }
+        let number = self.form.number;
+        if let Some(until) = new_mark(cursor, id, self) {
+            self.mark = Some(until);
+            ready.push_back(Step::Mark(Mark { track: number, until }));
+        }
+        if let Some(items) = new_late(cursor, id, self) {
+            self.late = items;
+            ready.push_back(Step::Late(Late { track: number, items }));
+        }
+    }
+
+    fn has_unsaid(&self, cursor: &RunCursor, id: TrackId) -> bool {
+        !self.ended && (new_mark(cursor, id, self).is_some() || new_late(cursor, id, self).is_some())
     }
 }
 

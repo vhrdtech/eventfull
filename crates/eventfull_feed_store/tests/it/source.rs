@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use eventfull_feed::{Begin, News, Receiver, Sender, Source as _};
-use eventfull_feed_api::{GapCause, HowOwned, Input, Limits};
+use eventfull_feed_api::{GapCause, HowOwned, Input, Limits, Next};
 use eventfull_feed_store::{SourceError, StoreSource, StoreTrack};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
@@ -23,28 +23,29 @@ use ww_tape::{
 };
 use ww_version::{FullVersionOwned, VersionOwned};
 
-use crate::feed::{DELAY_MAX, inputs, next_of, tracks};
+use crate::feed::{DELAY_MAX, next_of, tracks};
 use crate::made::{Writing, begin, held, memory};
 
 /// What a receiver that checks everything takes from a store's source, without a link between.
-struct Reads {
-    sender: Sender<StoreSource>,
-    receiver: Receiver,
-    inputs: Vec<Input>,
-    begin: Begin,
+pub struct Reads {
+    pub sender: Sender<StoreSource>,
+    pub receiver: Receiver,
+    pub inputs: Vec<Input>,
+    pub begin: Begin,
 }
 
 impl Reads {
-    fn new(store: &Arc<Store>, tracks: Vec<StoreTrack>) -> Self {
+    pub fn new(store: &Arc<Store>, tracks: Vec<StoreTrack>) -> Self {
         Self::with(store, tracks, Pressure::Everything, Limits::DEFAULT)
     }
 
-    fn with(store: &Arc<Store>, tracks: Vec<StoreTrack>, pressure: Pressure, limits: Limits) -> Self {
-        let inputs = inputs(&tracks);
+    pub fn with(store: &Arc<Store>, tracks: Vec<StoreTrack>, pressure: Pressure, limits: Limits) -> Self {
+        let mut source = StoreSource::new(Arc::clone(store), tracks, pressure);
+        let inputs = source.inputs().expect("what the other side attaches");
         let begin = Begin { go_on: vec![], limits, delay_max: DELAY_MAX };
         let mut receiver = Receiver::new(limits);
         receiver.begin_inputs(&inputs);
-        let mut sender = Sender::new(StoreSource::new(Arc::clone(store), tracks, pressure));
+        let mut sender = Sender::new(source);
         sender.begin(&begin).expect("the source begins");
         Self { sender, receiver, inputs, begin }
     }
@@ -64,31 +65,31 @@ impl Reads {
     }
 
     /// All there is at `now`.
-    fn all(&mut self, now: Duration) -> Vec<News> {
+    pub fn all(&mut self, now: Duration) -> Vec<News> {
         self.frames(usize::MAX, now)
     }
 
     /// Begins again where the receiver is, as after a broken link.
-    fn resume(&mut self) {
+    pub fn resume(&mut self) {
         let positions = self.receiver.begin_inputs(&self.inputs);
         self.begin.go_on = next_of(&self.inputs, positions);
         self.sender.begin(&self.begin).expect("the source begins again");
     }
 }
 
-fn clock(key: u64, label: &str) -> Clock {
+pub fn clock(key: u64, label: &str) -> Clock {
     Clock::with_tick_resolution(ClockKey(key), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), label.into()).expect("a clock")
 }
 
 /// A run with one clock, number 1.
-fn recorder(store: &Store, name: &str) -> StoreWriter {
+pub fn recorder(store: &Store, name: &str) -> StoreWriter {
     let mut writer = begin(store, name);
     assert_eq!(writer.add_clock(&clock(1, "host")).expect("a clock"), 1, "the number the tracks name");
     writer
 }
 
 /// An events track of instants on clock 1.
-fn instants(number: u32, name: &str) -> TrackDefOwned {
+pub fn instants(number: u32, name: &str) -> TrackDefOwned {
     TrackDefOwned {
         number: TrackNum::new(number),
         key: ww_tape::track_key(0xfeed, &[Segment::Name(name)]),
@@ -105,13 +106,13 @@ fn instants(number: u32, name: &str) -> TrackDefOwned {
 }
 
 /// The track, whose items are final as they come: one before the newest is late.
-fn add(writer: &mut StoreWriter, def: &TrackDefOwned) -> EventsWriter {
+pub fn add(writer: &mut StoreWriter, def: &TrackDefOwned) -> EventsWriter {
     let options = EventsOptions { window: Some(0), ..Default::default() };
     writer.add_events_track_with(def, options).expect("a track")
 }
 
 /// Track `def` of the run of `writer`, from its first item on, as track `number` of a feed.
-fn sent(writer: &StoreWriter, number: u32, def: &TrackDefOwned) -> StoreTrack {
+pub fn sent(writer: &StoreWriter, number: u32, def: &TrackDefOwned) -> StoreTrack {
     StoreTrack {
         number: TrackNum::new(number),
         run: writer.id(),
@@ -128,7 +129,7 @@ fn write(track: &mut EventsWriter, items: Range<i64>) {
 }
 
 /// The numbers [write] gave as payloads that arrived on track `number`.
-fn arrived(news: &[News], number: u32) -> Vec<i64> {
+pub fn arrived(news: &[News], number: u32) -> Vec<i64> {
     let mut all = Vec::new();
     for n in news {
         if let News::Events(batch) = n
@@ -150,7 +151,7 @@ fn marks(news: &[News], number: u32) -> Vec<i64> {
 }
 
 /// The gaps of track `number`: first item, how many, why.
-fn gaps(news: &[News], number: u32) -> Vec<(u64, u64, GapCause)> {
+pub fn gaps(news: &[News], number: u32) -> Vec<(u64, u64, GapCause)> {
     let of = |n: &News| match n {
         News::Gap(g) if g.track.get() == number => Some((g.first_item.get(), g.items, g.cause)),
         _ => None,
@@ -233,7 +234,68 @@ fn a_track_without_items_is_marked_as_the_run_is_written_further() {
     writer.cover_to(&clock(1, "host"), Tick(6000));
     let news = reads.all(seen + DELAY_MAX);
     assert_eq!(arrived(&news, 1).len(), 50, "a chunk goes at once");
-    assert_eq!(marks(&news, 2), vec![6000], "and with it the mark of the track without items");
+    assert_eq!(marks(&news, 2), vec![], "the track without items waits for others");
+    assert_eq!(marks(&reads.all(seen + DELAY_MAX * 2), 2), vec![6000], "no longer than an item does");
+}
+
+#[test]
+fn many_blocks_bring_one_mark_of_a_track_without_items() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let (busy, quiet) = (instants(1, "busy"), instants(2, "quiet"));
+    let mut track = add(&mut writer, &busy);
+    let _open = add(&mut writer, &quiet);
+    let mut reads = Reads::new(&store, vec![sent(&writer, 1, &busy), sent(&writer, 2, &quiet)]);
+    let mut news = Vec::new();
+    for i in 0..10 {
+        write(&mut track, i * 50..(i + 1) * 50);
+        writer.cover_to(&clock(1, "host"), Tick((i + 1) * 500));
+        news.extend(reads.all(Duration::from_millis(i.unsigned_abs())));
+    }
+    assert!(blocks(&news) >= 9, "a chunk goes as it is sealed");
+    assert_eq!(marks(&news, 2), vec![], "none has waited long enough");
+    assert_eq!(marks(&reads.all(DELAY_MAX), 2), vec![5000], "the newest for all of them");
+}
+
+#[test]
+fn an_item_waits_from_its_own_time_and_not_from_that_of_one_already_given() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    let mut reads = Reads::new(&store, vec![sent(&writer, 1, &def)]);
+    write(&mut track, 0..30);
+    assert_eq!(arrived(&reads.all(Duration::ZERO), 1), vec![], "they wait for others");
+    write(&mut track, 30..60);
+    let later = DELAY_MAX / 2;
+    assert_eq!(arrived(&reads.all(later), 1).len(), 50, "a chunk goes at once");
+    assert_eq!(arrived(&reads.all(DELAY_MAX), 1), vec![], "the 10 after it came later");
+    assert_eq!(reads.sender.wake_at(), Some(later + DELAY_MAX), "and wait from then on");
+    let last = arrived(&reads.all(later + DELAY_MAX), 1);
+    assert_eq!(last, (50..60).collect::<Vec<_>>(), "no longer than that");
+}
+
+#[test]
+fn an_item_waits_no_longer_though_another_track_brings_earlier_ones() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let (lagging, ahead) = (instants(1, "lagging"), instants(2, "ahead"));
+    let (mut first, mut second) = (add(&mut writer, &lagging), add(&mut writer, &ahead));
+    // in real time the source looks at the run before each item it gives
+    let pressure = Pressure::RealTime { behind_max: Behind::Items(100_000) };
+    let sent = vec![sent(&writer, 1, &lagging), sent(&writer, 2, &ahead)];
+    let mut reads = Reads::with(&store, sent, pressure, Limits::DEFAULT);
+    write(&mut first, 0..1);
+    write(&mut second, 1_000_000..1_000_001);
+    let mut news = reads.all(Duration::ZERO);
+    assert_eq!(blocks(&news), 0, "both wait");
+    for i in 1..20 {
+        write(&mut first, i..i + 1);
+        news.extend(reads.frames(1, DELAY_MAX));
+    }
+    news.extend(reads.all(DELAY_MAX));
+    assert_eq!(arrived(&news, 1), (0..20).collect::<Vec<_>>(), "the earlier ones");
+    assert_eq!(arrived(&news, 2), vec![1_000_000], "and the one that waited as long");
 }
 
 #[test]
@@ -441,6 +503,45 @@ fn a_track_brings_the_clocks_its_clock_maps_to_and_no_others() {
 }
 
 #[test]
+fn a_clock_and_a_map_that_come_while_the_run_is_written_are_sent() {
+    let store = memory();
+    let mut writer = begin(&store, "recorder");
+    writer.add_clock(&clock(2, "device")).expect("a clock");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    let mut reads = Reads::new(&store, vec![sent(&writer, 4, &def)]);
+    write(&mut track, 0..60);
+    let first = reads.all(Duration::ZERO);
+    let of = |news: &[News]| -> Vec<String> {
+        let name = |d: &DescribeOwned| match d {
+            DescribeOwned::Clock(c) => c.label.clone(),
+            DescribeOwned::Map(m) => format!("map to {}", m.segments.first().expect("a segment").b0),
+            DescribeOwned::Track(t) => t.label.clone(),
+            other => panic!("not needed: {other:?}"),
+        };
+        definitions(news).into_iter().map(name).collect()
+    };
+    assert_eq!(of(&first), ["device", "events"], "what the run had");
+
+    // as a recorder that knows its host clock at the end
+    let map = |to| {
+        let segment = MapSegment::new(Tick(0), None, Tick(to), Ratio64::ONE, 3).expect("a segment");
+        ClockMap::new(ClockKey(2), ClockKey(1), vec![segment]).expect("a map")
+    };
+    writer.add_clock(&clock(1, "host")).expect("a clock");
+    writer.add_map(&map(500)).expect("a map of two clocks of the run");
+    assert_eq!(of(&reads.all(Duration::ZERO)), ["host", "map to 500"], "without an item more");
+    writer.add_map(&map(700)).expect("a better one");
+    drop(track);
+    writer.close(CloseAs::Closed).expect("closes");
+    let last = reads.all(Duration::ZERO);
+    assert_eq!(of(&last), ["map to 700"], "it replaces the first");
+    let place = |what: &dyn Fn(&News) -> bool| last.iter().position(|n| what(n));
+    let map = place(&|n| matches!(n, News::Define(_)));
+    assert!(map.is_some() && map < place(&|n| matches!(n, News::End(_))), "before the track ends: {last:?}");
+}
+
+#[test]
 fn runs_with_equal_tracks_and_clocks_stay_apart() {
     let store = memory();
     let def = instants(1, "events");
@@ -475,6 +576,53 @@ fn runs_with_equal_tracks_and_clocks_stay_apart() {
         }
     }
     assert_eq!((clocks.len(), owners.len()), (2, 2), "a clock and an owner of each run");
+}
+
+#[test]
+fn clocks_keep_their_numbers_though_a_closed_run_has_others() {
+    let store = memory();
+    let mut writers = Vec::new();
+    let mut sending = Vec::new();
+    for (number, name) in [(1, "one"), (2, "two")] {
+        let mut writer = begin(&store, name);
+        // not in the order of their keys
+        assert_eq!(writer.add_clock(&clock(9, "device")).expect("a clock"), 1, "the first");
+        assert_eq!(writer.add_clock(&clock(1, "host")).expect("a clock"), 2, "the second");
+        let def = TrackDefOwned { clock: ClockNum::new(number), ..instants(1, name) };
+        write(&mut add(&mut writer, &def), 0..60);
+        sending.push(sent(&writer, number, &def));
+        writers.push(writer);
+    }
+    let clocks_of = |t: &StoreTrack| store.described(t.run).expect("the definitions").clocks.clone();
+    let written: Vec<_> = sending.iter().map(clocks_of).collect();
+    let mut reads = Reads::new(&store, sending.clone());
+    let numbers = |news: &[News]| -> BTreeMap<u32, (u32, String)> {
+        let mut labels = BTreeMap::new();
+        let mut tracks = BTreeMap::new();
+        for d in definitions(news) {
+            match d {
+                DescribeOwned::Clock(c) => {
+                    labels.insert(c.number, c.label.clone());
+                }
+                DescribeOwned::Track(t) => {
+                    let label = labels.get(&t.clock).expect("the clock comes before the track");
+                    tracks.insert(t.number.get(), (t.clock.get(), label.clone()));
+                }
+                other => panic!("not needed: {other:?}"),
+            }
+        }
+        tracks
+    };
+    let before = numbers(&reads.all(Duration::ZERO));
+    let labels: Vec<_> = before.values().map(|(_, label)| label.as_str()).collect();
+    assert_eq!(labels, ["device", "host"], "each track on its clock");
+    for mut writer in writers {
+        writer.close(CloseAs::Closed).expect("closes");
+    }
+    let closed: Vec<_> = sending.iter().map(clocks_of).collect();
+    assert_ne!(closed, written, "the store numbers clocks anew, else this shows nothing");
+    reads.resume();
+    assert_eq!(numbers(&reads.all(DELAY_MAX)), before, "the feed does not");
 }
 
 #[test]
@@ -546,6 +694,54 @@ fn a_state_track_is_refused_by_its_number() {
 }
 
 #[test]
+fn a_backfill_run_is_refused_by_the_way_out() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    write(&mut track, 100..102);
+    write(&mut track, 50..52);
+    write(&mut track, 10..12);
+    drop(track);
+    let closed = writer.close(CloseAs::Closed).expect("closes");
+    let run = closed.backfill.as_ref().expect("a run for the late items").id;
+    let late = StoreTrack { run, ..sent(&writer, 6, &def) };
+    let mut source = StoreSource::new(Arc::clone(&store), vec![late], Pressure::Everything);
+    let begin = Begin { go_on: vec![], limits: Limits::DEFAULT, delay_max: DELAY_MAX };
+    let refused = source.begin(&begin).expect_err("a backfill run");
+    assert!(matches!(refused, SourceError::Backfill(t) if t == late), "by name: {refused:?}");
+    let said = refused.to_string();
+    assert!(said.contains("track 6") && said.contains("Store::straighten"), "and what to send instead: {said}");
+    assert_eq!(store.readers(), vec![], "no cursor is left behind");
+}
+
+#[test]
+fn a_position_before_the_items_attached_is_refused() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    write(&mut add(&mut writer, &def), 0..120);
+    writer.close(CloseAs::Closed).expect("closes");
+    let track = StoreTrack { first_item: ItemNum::new(30), ..sent(&writer, 4, &def) };
+    let at = |item| Begin {
+        go_on: vec![Next { track: track.number, item: ItemNum::new(item) }],
+        limits: Limits::DEFAULT,
+        delay_max: DELAY_MAX,
+    };
+    let mut source = StoreSource::new(Arc::clone(&store), vec![track], Pressure::Everything);
+    for asked in [0, 29] {
+        let refused = source.begin(&at(asked)).expect_err("an item nobody attached");
+        let there = ItemNum::new(30)..ItemNum::new(120);
+        assert!(
+            matches!(&refused, SourceError::Position { asked: a, there: t, .. } if a.get() == asked && *t == there),
+            "item {asked}: {refused:?}"
+        );
+        assert_eq!(refused.to_string(), format!("track 4: it goes on between items 30 and 120, not at {asked}"));
+    }
+    source.begin(&at(30)).expect("the first one goes");
+}
+
+#[test]
 fn a_reader_too_far_behind_is_told_which_items_it_missed() {
     let store = memory();
     let mut writer = recorder(&store, "recorder");
@@ -566,6 +762,34 @@ fn a_reader_too_far_behind_is_told_which_items_it_missed() {
     let missed: u64 = missed.iter().map(|(_, items, _)| items).sum();
     assert_eq!(came.len() as u64 + missed, 500, "each item came or is named");
     assert_eq!(came.last(), Some(&499), "it goes on at the newest");
+}
+
+#[test]
+fn a_reader_that_resumes_far_behind_goes_on_at_the_newest() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    let pressure = Pressure::RealTime { behind_max: Behind::Items(20) };
+    let mut reads = Reads::with(&store, vec![sent(&writer, 1, &def)], pressure, Limits::DEFAULT);
+    write(&mut track, 0..10);
+    let first = [reads.all(Duration::ZERO), reads.all(DELAY_MAX)].concat();
+    assert_eq!((arrived(&first, 1), gaps(&first, 1)), ((0..10).collect(), vec![]), "it keeps up");
+
+    // the link is down meanwhile
+    write(&mut track, 10..500);
+    reads.resume();
+    let mut news = reads.all(DELAY_MAX);
+    drop(track);
+    writer.close(CloseAs::Closed).expect("closes");
+    news.extend(reads.all(DELAY_MAX));
+    let missed = gaps(&news, 1);
+    let [(10, items, GapCause::FellBehind)] = missed.as_slice() else {
+        panic!("one gap from where it was: {missed:?}");
+    };
+    let from = 10 + i64::try_from(*items).expect("500 items at most");
+    assert!(from >= 480, "20 items behind at most, not {}", 500 - from);
+    assert_eq!(arrived(&news, 1), (from..500).collect::<Vec<_>>(), "the newest, each once");
 }
 
 #[test]
@@ -650,6 +874,40 @@ fn items_the_memory_limit_dropped_are_a_gap() {
     let starts: Vec<i64> = news.iter().flat_map(of).collect();
     let first = i64::try_from(dropped).expect("small");
     assert_eq!(starts, (first..count).map(|i| i * 10).collect::<Vec<_>>(), "the others came");
+}
+
+#[test]
+fn an_item_larger_than_a_block_may_be_is_a_gap_and_the_others_come() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    let mut random = Random(2);
+    // bytes that do not compress, 100 KB
+    let large: Vec<u8> = (0..12_500).flat_map(|_| random.next().to_le_bytes()).collect();
+    write(&mut track, 0..60);
+    track.push(Tick(600), Tick(600), 0, &large).expect("an event");
+    write(&mut track, 61..70);
+
+    let limits = Limits {
+        block: Fixed::new(8 << 10),
+        unpacked: Fixed::new(64 << 10),
+        ..Limits::DEFAULT
+    };
+    let want: Vec<i64> = (0..70).filter(|i| *i != 60).collect();
+    let sent = vec![sent(&writer, 1, &def)];
+    let check = |closed: bool| {
+        let mut reads = Reads::with(&store, sent.clone(), Pressure::Everything, limits);
+        let mut news = reads.all(Duration::ZERO);
+        news.extend(reads.all(DELAY_MAX));
+        assert_eq!(gaps(&news, 1), vec![(60, 1, GapCause::TooLarge)], "it is named, closed: {closed}");
+        assert_eq!(arrived(&news, 1), want, "the others came, closed: {closed}");
+        assert_eq!(reads.receiver.is_finished(), closed, "and the feed goes on");
+    };
+    check(false);
+    drop(track);
+    writer.close(CloseAs::Closed).expect("closes");
+    check(true);
 }
 
 #[test]

@@ -1,19 +1,21 @@
 //! Tracks of a store's runs as the source of a feed.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_feed::{Begin, CutError, CutLimits, Cutter, FormError, Source, Supply};
-use eventfull_feed_api::{Gap, GapCause};
+use eventfull_feed::{Begin, CutError, CutLimits, CutPart, Cutter, FormError, Look, Source, Supply, TrackForm};
+use eventfull_feed_api::{Gap, GapCause, Input};
 use eventfull_store::{Pressure, Store, StoreError};
 use ww_tape::{DescribeError, ItemNum, TrackNum};
 
 use crate::define::Definer;
+use crate::sink::SinkError;
 use crate::steps::{Step, Steps};
 
 /// A track of a run to send.
@@ -25,23 +27,32 @@ pub struct StoreTrack {
     pub run: RunId,
     /// The track of the run.
     pub id: TrackId,
-    /// Its first item in the feed.
+    /// Its first item in the feed, by the numbers that [StoreSource::inputs] tells of.
     pub first_item: ItemNum,
 }
 
 /// Sends tracks of a store's runs, written now or closed.
 ///
 /// How far behind the other side may be is the [Pressure]'s to say. A [Gap] names each item that does not go: one the
-/// policy left out, or one the store no longer has. A mark says up to when each track is complete, after each block and
+/// policy left out, one the store no longer has, or one larger than a
+/// block may be. A mark says up to when each track is complete, after each block and
 /// whenever the store says that a run is written further, so a track without items holds nobody up.
+///
+/// A run that itself came through a feed holds other numbers where items were left out, and a list of them
+/// ([FeedNumbers](crate::FeedNumbers)). Its tracks go under the numbers of the run they came from first, with a gap and its
+/// cause for each item that was left out before: a copy of a copy is numbered as the first run.
+/// [inputs](Self::inputs) says whose numbers each track has.
 pub struct StoreSource {
     store: Arc<Store>,
     tracks: Vec<StoreTrack>,
     pressure: Pressure,
+    /// While it has begun, the steps have it
     definer: Definer,
     /// None before it begins
     steps: Option<Steps>,
     cutter: Cutter,
+    /// Up to where the sealed chunks of each track have gone out, since the source was made
+    sent: BTreeMap<TrackNum, ItemNum>,
     ready: VecDeque<Supply>,
 }
 
@@ -54,12 +65,16 @@ pub enum SourceError {
     NoTrack(StoreTrack),
     /// The track holds states, each in force until the next. A feed does not carry them yet.
     StateTrack(StoreTrack),
-    /// The other side asks for an item past those there are.
-    Ahead {
+    /// The run holds late items of another, which come in no order. A run made by [Store::straighten] has them in order.
+    Backfill(StoreTrack),
+    /// The other side asks to go on at an item where the track cannot: one before those attached or past those there are.
+    Position {
         /// The track.
         track: StoreTrack,
         /// The item it asked for.
         asked: ItemNum,
+        /// From the first item that goes up to the one after the last there is: it can go on at either.
+        there: Range<ItemNum>,
     },
     /// A feed does not carry the track.
     Form(FormError),
@@ -71,6 +86,11 @@ pub enum SourceError {
     Definition(Box<DescribeError>),
     /// Items do not go into blocks.
     Cut(CutError),
+    /// The numbers that a run keeps of the feed it came through do not say which item is which, or give a cause for one left
+    /// out that this version does not know.
+    Numbers(SinkError),
+    /// An error came before, and what it was about is not given again. A new beginning goes on.
+    Stopped,
 }
 
 impl fmt::Display for SourceError {
@@ -79,12 +99,26 @@ impl fmt::Display for SourceError {
             Self::Store(_) => f.write_str("the store does not read"),
             Self::NoTrack(t) => write!(f, "track {}: its run has no such track to send", t.number.get()),
             Self::StateTrack(t) => write!(f, "track {}: a feed does not carry state tracks yet", t.number.get()),
-            Self::Ahead { track, asked } => write!(f, "track {}: item {} is not there yet", track.number.get(), asked.get()),
+            Self::Backfill(t) => {
+                let number = t.number.get();
+                write!(f, "track {number}: its run holds late items in no order; send the run that Store::straighten makes")
+            }
+            Self::Position { track, asked, there } => {
+                let (number, asked) = (track.number.get(), asked.get());
+                write!(
+                    f,
+                    "track {number}: it goes on between items {} and {}, not at {asked}",
+                    there.start.get(),
+                    there.end.get()
+                )
+            }
             Self::Form(_) => f.write_str("a feed does not carry the track"),
             Self::Map(run) => write!(f, "run {run:?}: a clock map has no form in a feed"),
             Self::Record(_) => f.write_str("a definition does not encode"),
             Self::Definition(_) => f.write_str("the definitions do not go together"),
             Self::Cut(_) => f.write_str("items do not go into blocks"),
+            Self::Numbers(_) => f.write_str("the numbers of a copied run do not read"),
+            Self::Stopped => f.write_str("an earlier error stopped the reading"),
         }
     }
 }
@@ -97,7 +131,8 @@ impl Error for SourceError {
             Self::Record(e) => Some(e),
             Self::Definition(e) => Some(e),
             Self::Cut(e) => Some(e),
-            Self::NoTrack(_) | Self::StateTrack(_) | Self::Ahead { .. } | Self::Map(_) => None,
+            Self::Numbers(e) => Some(e),
+            Self::NoTrack(_) | Self::StateTrack(_) | Self::Backfill(_) | Self::Position { .. } | Self::Map(_) | Self::Stopped => None,
         }
     }
 }
@@ -112,52 +147,105 @@ impl StoreSource {
             definer: Definer::default(),
             steps: None,
             cutter: Cutter::new(CutLimits::of(&eventfull_feed_api::Limits::DEFAULT)),
+            sent: BTreeMap::new(),
             ready: VecDeque::new(),
+        }
+    }
+
+    /// What the other side attaches to get the tracks: whose numbers each has, and its first item in them.
+    ///
+    /// - A track goes under the numbers of its run, or of the first run where its run is a copy with a list of numbers.
+    /// - Items that the first run had before the copy began are not in the feed: the first item is after them.
+    /// - It is the same at every call and every attach of this source. A track whose list came only later goes on under the
+    ///   numbers of its run; a new source then names the first run, and the other side starts anew.
+    pub fn inputs(&mut self) -> Result<Vec<Input>, SourceError> {
+        let definer = match &mut self.steps {
+            Some(steps) => steps.definer(),
+            None => &mut self.definer,
+        };
+        let mut inputs = Vec::new();
+        for track in &self.tracks {
+            let described = self.store.described(track.run).map_err(SourceError::Store)?;
+            let numbering = definer.numbering(&self.store, track, &described)?;
+            let (run, start) = numbering.map_or((track.run, ItemNum::ZERO), |n| (n.source, n.start));
+            inputs.push(Input {
+                track: track.number,
+                run: eventfull_feed_api::RunId { record: run.record, nonce: run.nonce },
+                first_item: track.first_item.max(start),
+            });
+        }
+        Ok(inputs)
+    }
+
+    /// Gives nothing more until it begins again.
+    fn stop(&mut self) {
+        self.ready.clear();
+        if let Some(steps) = &mut self.steps {
+            steps.stop();
         }
     }
 
     /// Makes `step` ready to send.
     fn supply(&mut self, step: Step) -> Result<(), SourceError> {
-        let blocks = match step {
-            Step::Chunk { form, from, next_item, bytes } => match self.cutter.chunk(&form, from, &bytes) {
-                Err(CutError::Chunk(_)) => {
-                    let items = next_item.get().saturating_sub(from.get());
-                    let gap = Gap {
-                        track: form.number,
-                        first_item: from,
-                        items,
-                        cause: GapCause::Damaged,
-                    };
-                    self.ready.push_back(Supply::Gap(gap));
-                    return Ok(());
-                }
-                cut => cut,
-            },
-            Step::Events { form, first_item, items } => self.cutter.events(&form, first_item, &items),
-            Step::Samples { form, first_item, grid, values } => self.cutter.values(&form, (first_item, grid), &values, 0),
-            Step::Define(record) => {
-                self.ready.push_back(Supply::Define(record));
+        let one = match step {
+            Step::Chunk { form, from, next_item, bytes } => return self.chunk(&form, from..next_item, &bytes),
+            Step::Events { form, first_item, items } => {
+                let cut = self.cutter.events(&form, first_item, &items).map_err(SourceError::Cut)?;
+                self.ready.extend(cut.into_iter().map(supply_of));
                 return Ok(());
             }
-            Step::Gap(gap) => {
-                self.ready.push_back(Supply::Gap(gap));
+            Step::Samples { form, first_item, grid, values } => {
+                let cut = self.cutter.values(&form, (first_item, grid), &values, 0).map_err(SourceError::Cut)?;
+                self.ready.extend(cut.into_iter().map(supply_of));
                 return Ok(());
             }
-            Step::Mark(mark) => {
-                self.ready.push_back(Supply::Mark(mark));
-                return Ok(());
-            }
-            Step::Late(late) => {
-                self.ready.push_back(Supply::Late(late));
-                return Ok(());
-            }
-            Step::End(end) => {
-                self.ready.push_back(Supply::End(end));
-                return Ok(());
-            }
+            Step::Define(record) => Supply::Define(record),
+            Step::Gap(gap) => Supply::Gap(gap),
+            Step::Mark(mark) => Supply::Mark(mark),
+            Step::Late(late) => Supply::Late(late),
+            Step::End(end) => Supply::End(end),
         };
-        self.ready.extend(blocks.map_err(SourceError::Cut)?.into_iter().map(Supply::Block));
+        self.ready.push_back(one);
         Ok(())
+    }
+
+    /// Makes `items` of a sealed chunk ready to send, or a gap in their place where it does not read or nobody could
+    /// take it.
+    ///
+    /// A chunk goes out without a look at its items, which costs the most. One that a faulty writer sealed is refused by
+    /// the other side, which then asks for it again: a chunk that goes a second time is looked at.
+    fn chunk(&mut self, form: &TrackForm, items: Range<ItemNum>, bytes: &[u8]) -> Result<(), SourceError> {
+        let sent = self.sent.entry(form.number).or_insert(ItemNum::ZERO);
+        let look = if items.start < *sent { Look::Items } else { Look::Head };
+        *sent = items.end.max(*sent);
+        let cause = match self.cutter.chunk(form, items.clone(), bytes, look) {
+            Ok(cut) => {
+                self.ready.extend(cut.into_iter().map(supply_of));
+                return Ok(());
+            }
+            Err(CutError::Chunk(_)) => GapCause::Damaged,
+            Err(CutError::ChunkTooLarge { .. }) => GapCause::TooLarge,
+            Err(e) => return Err(SourceError::Cut(e)),
+        };
+        self.ready.push_back(Supply::Gap(gap_of(form.number, &items, cause)));
+        Ok(())
+    }
+}
+
+/// What was cut, as it goes: a block, or a gap where an item alone is larger than a block may be.
+fn supply_of(part: CutPart) -> Supply {
+    match part {
+        CutPart::Block(block) => Supply::Block(block),
+        CutPart::TooLarge { track, items } => Supply::Gap(gap_of(track, &items, GapCause::TooLarge)),
+    }
+}
+
+fn gap_of(track: TrackNum, items: &Range<ItemNum>, cause: GapCause) -> Gap {
+    Gap {
+        track,
+        first_item: items.start,
+        items: items.end.get().saturating_sub(items.start.get()),
+        cause,
     }
 }
 
@@ -167,7 +255,9 @@ impl Source for StoreSource {
     fn begin(&mut self, begin: &Begin) -> Result<(), SourceError> {
         self.ready.clear();
         // the cursors before go first, so the store lists each reader once
-        self.steps = None;
+        if let Some(steps) = self.steps.take() {
+            self.definer = steps.into_definer();
+        }
         self.cutter = Cutter::new(CutLimits::of(&begin.limits));
         self.steps = Some(Steps::begin(
             &mut self.definer,
@@ -189,9 +279,12 @@ impl Source for StoreSource {
             let Some(steps) = &mut self.steps else {
                 return Poll::Pending;
             };
-            match ready!(steps.poll_next(cx, now))? {
-                Some(step) => self.supply(step)?,
-                None => return Poll::Ready(Ok(None)),
+            let Some(step) = ready!(steps.poll_next(cx, now))? else {
+                return Poll::Ready(Ok(None));
+            };
+            if let Err(e) = self.supply(step) {
+                self.stop();
+                return Poll::Ready(Err(e));
             }
         }
     }
@@ -206,17 +299,20 @@ impl Source for StoreSource {
 
 #[cfg(test)]
 mod tests {
-    use eventfull_feed::TrackForm;
     use eventfull_feed_api::Limits;
     use eventfull_store::{MemoryBound, StoreOptions};
     use shrink_wrap::prelude::*;
+    use ww_tape::chunk::{chunk_len, write_chunk};
     use ww_tape::samples::Scalar;
-    use ww_tape::{ClockNum, DescribeOwned, ElementDesc, EventsDef, ItemsOwned, Segment, TrackDefOwned, TrackKindOwned, TrackRepeat};
+    use ww_tape::{
+        BlockId, BlockKind, ChunkHead, ClockNum, Codec, ColumnKind, ColumnSpec, DescribeOwned, ElementDesc, EndMode, EventsDef, ItemsOwned,
+        Segment, SessionTag, TileCoords, TrackDefOwned, TrackKindOwned, TrackRepeat,
+    };
 
     use super::*;
 
-    #[test]
-    fn a_chunk_that_does_not_read_is_a_gap_of_its_items() {
+    /// Track 4 of instants.
+    fn form() -> Arc<TrackForm> {
         let def = TrackDefOwned {
             number: TrackNum::new(4),
             key: ww_tape::track_key(0xfeed, &[Segment::Name("events")]),
@@ -231,24 +327,124 @@ mod tests {
             defined_twice: false,
         };
         let record = DescribeOwned::Track(def).to_ww_bytes_owned().expect("a record");
-        let form = Arc::new(TrackForm::read(&record).expect("a track of events"));
+        Arc::new(TrackForm::read(&record).expect("a track of events"))
+    }
+
+    /// A source without tracks that has begun.
+    fn source() -> StoreSource {
         let store = Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a store");
         let mut source = StoreSource::new(Arc::new(store), vec![], Pressure::Everything);
-        source.cutter = Cutter::new(CutLimits::of(&Limits::DEFAULT));
+        source.begin(&begin()).expect("nothing to begin");
+        source
+    }
+
+    fn begin() -> Begin {
+        Begin {
+            go_on: vec![],
+            limits: Limits::DEFAULT,
+            delay_max: Duration::ZERO,
+        }
+    }
+
+    /// `count` items from item 30 on, in a chunk whose head and checksums are good and that holds no times.
+    fn faulty(form: &TrackForm, count: u32) -> Arc<[u8]> {
+        let head = ChunkHead {
+            kind: BlockKind::Events,
+            track_id: form.id,
+            track_number: form.number,
+            first_item: ItemNum::new(30),
+            count,
+            first_tick: 0,
+            last_tick: 10,
+            latest_end: 10,
+            time_mode: 0,
+            end_mode: EndMode::Absent,
+            grid: None,
+            tile: TileCoords::NONE,
+            level: 0,
+        };
+        let payloads = ColumnSpec { kind: ColumnKind::Payloads, codec: Codec::RAW, param: 0, len: 4 };
+        let mut bytes = vec![0; chunk_len(&head, &[payloads], 0)];
+        let id = BlockId::new(SessionTag::writable(1), 0);
+        let len = write_chunk(&mut bytes, id, &head, &[(payloads, &[1, 2, 3, 4])], 0).expect("a head that a writer takes");
+        bytes.truncate(len);
+        Arc::from(bytes)
+    }
+
+    /// What goes for the `count` items of chunk `bytes`.
+    fn sent(source: &mut StoreSource, count: u64, bytes: &Arc<[u8]>) -> Vec<Supply> {
         let chunk = Step::Chunk {
-            form,
+            form: form(),
             from: ItemNum::new(30),
-            next_item: ItemNum::new(50),
-            bytes: Arc::from([0xff; 40]),
+            next_item: ItemNum::new(30 + count),
+            bytes: Arc::clone(bytes),
         };
         source.supply(chunk).expect("the feed goes on");
-        let want = Gap {
+        source.ready.drain(..).collect()
+    }
+
+    /// The gap of `items` items from item 30 on.
+    fn gap(items: u64, cause: GapCause) -> Gap {
+        Gap {
             track: TrackNum::new(4),
             first_item: ItemNum::new(30),
-            items: 20,
-            cause: GapCause::Damaged,
-        };
-        let given: Vec<Supply> = source.ready.into();
-        assert!(matches!(given.as_slice(), [Supply::Gap(gap)] if *gap == want), "one gap: {given:?}");
+            items,
+            cause,
+        }
+    }
+
+    #[test]
+    fn a_chunk_that_does_not_read_is_a_gap_of_its_items() {
+        let given = sent(&mut source(), 20, &Arc::from([0xff; 40]));
+        assert!(
+            matches!(given.as_slice(), [Supply::Gap(g)] if *g == gap(20, GapCause::Damaged)),
+            "one gap: {given:?}"
+        );
+    }
+
+    #[test]
+    fn a_chunk_that_the_other_side_refused_is_looked_at_and_becomes_a_gap() {
+        let (mut source, chunk) = (source(), faulty(&form(), 20));
+        let first = sent(&mut source, 20, &chunk);
+        assert!(matches!(first.as_slice(), [Supply::Block(_)]), "its checksums are good: {first:?}");
+        source.begin(&begin()).expect("begins again");
+        let again = sent(&mut source, 20, &chunk);
+        assert!(
+            matches!(again.as_slice(), [Supply::Gap(g)] if *g == gap(20, GapCause::Damaged)),
+            "the feed gets past it: {again:?}"
+        );
+    }
+
+    #[test]
+    fn a_chunk_with_other_items_than_its_directory_says_is_a_gap() {
+        let given = sent(&mut source(), 25, &faulty(&form(), 20));
+        assert!(
+            matches!(given.as_slice(), [Supply::Gap(g)] if *g == gap(25, GapCause::Damaged)),
+            "one gap: {given:?}"
+        );
+    }
+
+    #[test]
+    fn a_chunk_too_large_to_cut_is_a_gap() {
+        // 24 bytes for each item: 96 MB, more than any side takes
+        let given = sent(&mut source(), 4_000_000, &faulty(&form(), 4_000_000));
+        assert!(
+            matches!(given.as_slice(), [Supply::Gap(g)] if *g == gap(4_000_000, GapCause::TooLarge)),
+            "one gap: {given:?}"
+        );
+    }
+
+    #[test]
+    fn after_an_error_nothing_comes_until_it_begins_again() {
+        let mut source = source();
+        source.stop();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        for _ in 0..2 {
+            let polled = source.poll_next(&mut cx, Duration::ZERO);
+            assert!(matches!(polled, Poll::Ready(Err(SourceError::Stopped))), "it says so each time: {polled:?}");
+        }
+        source.begin(&begin()).expect("begins again");
+        let polled = source.poll_next(&mut cx, Duration::ZERO);
+        assert!(matches!(polled, Poll::Ready(Ok(None))), "it has no tracks: {polled:?}");
     }
 }

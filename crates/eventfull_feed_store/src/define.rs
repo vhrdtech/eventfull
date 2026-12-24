@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
+use eventfull_store::Store;
 use eventfull_store::describe::{Described, clock_to_tape, segment_to_tape, track_def_id};
 use eventfull_time::{Clock, ClockKey};
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockMapOwned, ClockNum, Definitions, Describe, DescribeOwned, Slot, TrackRepeat};
 
+use crate::numbering::Numbering;
 use crate::source::{SourceError, StoreTrack};
 
 /// Numbers the clocks of the runs of a feed: each clock of each run is one of its own, and keeps its number at every
@@ -16,13 +18,16 @@ use crate::source::{SourceError, StoreTrack};
 #[derive(Debug, Default)]
 pub(crate) struct Definer {
     clocks: BTreeMap<(RunId, ClockKey), ClockNum>,
-    given: BTreeSet<Slot>,
+    /// What was given of each since the beginning: a run may replace a map
+    given: BTreeMap<Slot, Arc<[u8]>>,
+    /// Whose numbers each track has, None for those of its run: once told, a feed keeps them at every attach
+    numberings: BTreeMap<(RunId, TrackId), Option<Numbering>>,
 }
 
 /// What defines a track.
 pub(crate) struct Defined {
     pub(crate) id: TrackId,
-    /// The records not given before, in an order in which each can be taken: see [in_order]
+    /// The records not given before as they are now, in an order in which each can be taken: see [in_order]
     pub(crate) records: Vec<Arc<[u8]>>,
     /// The track's own
     pub(crate) track: Arc<[u8]>,
@@ -32,6 +37,18 @@ impl Definer {
     /// Every definition is to be given again, under the numbers it had.
     pub(crate) fn begin_again(&mut self) {
         self.given.clear();
+    }
+
+    /// Whose numbers `track`, which `described` defines, has in the feed; None for those of its run.
+    pub(crate) fn numbering(&mut self, store: &Store, track: &StoreTrack, described: &Described) -> Result<Option<Numbering>, SourceError> {
+        let of = (track.run, track.id);
+        if let Some(told) = self.numberings.get(&of) {
+            return Ok(*told);
+        }
+        described.track_by_id(track.id).ok_or(SourceError::NoTrack(*track))?;
+        let numbering = Numbering::of(store, of, described)?;
+        self.numberings.insert(of, numbering);
+        Ok(numbering)
     }
 
     /// What each of `tracks`, all of `run`, needs of `described`, the run's definitions.
@@ -46,13 +63,16 @@ impl Definer {
         let mut out = Vec::new();
         for track in tracks {
             let own = definitions.get(&Slot::Track { number: track.number }).ok_or(SourceError::NoTrack(*track))?;
-            let needed = in_order(&definitions, definitions.needs(track.number))?;
-            let given = needed.iter().filter(|slot| self.given.insert(**slot)).filter_map(|slot| definitions.get(slot));
-            out.push(Defined {
-                id: track.id,
-                records: given.map(Arc::from).collect(),
-                track: Arc::from(own),
-            });
+            let mut records = Vec::new();
+            for slot in in_order(&definitions, definitions.needs(track.number))? {
+                let Some(record) = definitions.get(&slot) else { continue };
+                if self.given.get(&slot).is_none_or(|given| **given != *record) {
+                    let record: Arc<[u8]> = Arc::from(record);
+                    self.given.insert(slot, Arc::clone(&record));
+                    records.push(record);
+                }
+            }
+            out.push(Defined { id: track.id, records, track: Arc::from(own) });
         }
         Ok(out)
     }
@@ -82,8 +102,9 @@ impl Definer {
                 return Err(SourceError::StateTrack(*track));
             }
             def.number = track.number;
-            // tracks of two runs may have one id
-            def.owner = run.to_tape().0;
+            // tracks of two runs may have one id, and the numbers may be those of a run before
+            let first = self.numberings.get(&(run, track.id)).copied().flatten();
+            def.owner = first.map_or(run, |n| n.source).to_tape().0;
             let clock = key(def.clock.get()).ok_or(SourceError::NoTrack(*track))?;
             def.clock = self.clock(run, clock);
             records.push(DescribeOwned::Track(def));
@@ -200,5 +221,14 @@ mod tests {
         assert_eq!(order, ["clock 3", "clock 2", "2 to 3", "clock 1", "1 to 2", "track 9"], "each after those it needs");
         let again = definer.tracks(run, &[track], &described).expect("the same definitions");
         assert!(again.iter().all(|d| d.records.is_empty()), "what was given is not given again");
+
+        described.maps.insert((2, 3), ClockMap::offset(ClockKey(2), ClockKey(3), Tick(0), Tick(101)));
+        let again = definer.tracks(run, &[track], &described).expect("another map of the same clocks");
+        let given: Vec<_> = again.iter().flat_map(|d| &d.records).collect();
+        let [record] = given.as_slice() else {
+            panic!("the map alone: {given:?}");
+        };
+        let map = Describe::from_ww_bytes(record).expect("a record");
+        assert!(matches!(map, Describe::Map(m) if (m.from.get(), m.to.get()) == (2, 3)), "that replaces it: {map:?}");
     }
 }
