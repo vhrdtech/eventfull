@@ -128,3 +128,64 @@ fn in_order(definitions: &Definitions, needed: Vec<Slot>) -> Result<Vec<Slot>, S
     out.extend(needed.into_iter().filter(|slot| !there.contains(slot)));
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, Rate, Tick};
+    use ww_tape::samples::Scalar;
+    use ww_tape::{ElementDesc, EventsDef, ItemNum, ItemsOwned, Magnitude, Segment, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat};
+
+    use super::*;
+
+    /// A store cannot hold an epoch clock yet, so the order is tested here and not through a feed.
+    #[test]
+    fn an_epoch_clock_follows_the_clock_it_links_to_and_its_link_follows_it() {
+        let clock = |key: u64, origin| {
+            Clock::with_tick_resolution(ClockKey(key), origin, Rate::new(Magnitude::pow10(9)), format!("clock {key}")).expect("a clock")
+        };
+        let def = TrackDefOwned {
+            number: TrackNum::new(1),
+            key: ww_tape::track_key(0xfeed, &[Segment::Name("events")]),
+            clock: ClockNum::new(1),
+            dimensions: vec![],
+            items: ItemsOwned::Numbers { element: ElementDesc::of_scalar(Scalar::U8, 1), unit: None },
+            label: "events".into(),
+            repeat: TrackRepeat::Stream,
+            kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: vec![],
+            defined_twice: false,
+        };
+        let id = track_def_id(&def);
+        let link = |from, to| ClockMap::offset(ClockKey(from), ClockKey(to), Tick(0), Tick(100));
+        // the newest epoch has the lowest number: the order of the numbers is the wrong one
+        let mut described = Described::default();
+        described.clocks = BTreeMap::from([
+            (1, clock(1, ClockOrigin::Epoch)),
+            (2, clock(2, ClockOrigin::Epoch)),
+            (3, clock(3, ClockOrigin::Boot)),
+        ]);
+        described.maps = BTreeMap::from([((1, 2), link(1, 2)), ((2, 3), link(2, 3))]);
+        described.tracks = BTreeMap::from([(1, def)]);
+
+        let run = RunId { record: [1; 16], nonce: 0 };
+        let track = StoreTrack { number: TrackNum::new(9), run, id, first_item: ItemNum::ZERO };
+        let mut definer = Definer::default();
+        let defined = definer.tracks(run, &[track], &described).expect("definitions that go together");
+        let [defined] = defined.as_slice() else {
+            panic!("one track");
+        };
+        let mut order = Vec::new();
+        for record in &defined.records {
+            order.push(match Describe::from_ww_bytes(record).expect("a record") {
+                Describe::Clock(c) => c.label.to_owned(),
+                Describe::Map(m) => format!("{} to {}", m.from.get(), m.to.get()),
+                Describe::Track(t) => format!("track {}", t.number.get()),
+                other => panic!("not needed: {other:?}"),
+            });
+        }
+        assert_eq!(order, ["clock 3", "clock 2", "2 to 3", "clock 1", "1 to 2", "track 9"], "each after those it needs");
+        let again = definer.tracks(run, &[track], &described).expect("the same definitions");
+        assert!(again.iter().all(|d| d.records.is_empty()), "what was given is not given again");
+    }
+}
