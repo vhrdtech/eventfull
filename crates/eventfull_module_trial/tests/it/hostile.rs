@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use eventfull_module::write_shape_file;
 use eventfull_module_host::{
-    AllowList, AllowedModule, Confinement, EndReason, Ended, ModuleFolder, OpenPart, Place, Relay, SAID_MAX, Standing, StartError, Started,
-    Starter, find, start, stays_open,
+    AllowList, AllowedModule, EndReason, Ended, ModuleFolder, OpenPart, Place, Relay, SAID_MAX, Standing, StartError, Started, Starter,
+    find, start,
 };
 pub use eventfull_module_trial::Mode;
 use eventfull_module_trial::{Answers, Settings, TrialClient, answers, connect, settings, shape};
@@ -91,17 +91,59 @@ fn allowed(folder: &Path) -> AllowedModule {
     }
 }
 
+/// What Linux closes to a module that asks for nothing: all but file details and scheduling. It takes the filter of system
+/// calls, which only these processors have, and Landlock 6.
+///
+/// GitHub's runners have Linux 7.0 with Landlock 8, on x86_64 only. They can't prove Landlock's own rules on sockets with a
+/// name (version 9) and on UDP (version 10), which stand behind the filter, nor the filter on aarch64.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+const CLOSED: &[OpenPart] = &[
+    OpenPart::ReadFiles,
+    OpenPart::WriteFiles,
+    OpenPart::FileModes,
+    OpenPart::Tcp,
+    OpenPart::Udp,
+    OpenPart::OtherNetwork,
+    OpenPart::LocalSockets,
+    OpenPart::Signals,
+    OpenPart::SharedMemory,
+    OpenPart::Keys,
+    OpenPart::Devices,
+    OpenPart::Memory,
+    OpenPart::Detached,
+];
+/// What the job object closes on Windows.
+#[cfg(windows)]
+const CLOSED: &[OpenPart] = &[OpenPart::Memory, OpenPart::Detached];
+/// Nothing is promised on a system where no test runs.
+#[cfg(not(any(windows, all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
+const CLOSED: &[OpenPart] = &[];
+
+/// Every part of [CLOSED] is closed: a limit that got lost fails here, and is not taken for a system without it.
+fn assert_closed(open: &[OpenPart]) {
+    let lost: Vec<_> = CLOSED.iter().filter(|part| open.contains(part)).collect();
+    assert!(lost.is_empty(), "{lost:?} must be closed on this system. {}", kernel());
+}
+
+/// The kernel's version of Landlock, for the text of a failure.
+#[cfg(target_os = "linux")]
+fn kernel() -> String {
+    // with no flag set and the privileges left alone this only asks: nothing is restricted
+    let asked = landlock::RestrictSelf::default().no_new_privs(false).apply();
+    let version = asked.map_or(landlock::ABI::Unsupported, |status| landlock::ABI::from(status.landlock));
+    format!("This kernel has Landlock {version:?}, and version 6 or newer is needed")
+}
+
+/// Nothing to say of another system.
+#[cfg(not(target_os = "linux"))]
+fn kernel() -> String {
+    String::new()
+}
+
 /// Whether a module can start no other program here. Linux closes [OpenPart::Detached] by refusing every new process, Windows
 /// by ending them with the module.
 fn child_refused() -> bool {
-    let confinement = Confinement {
-        memory: Some(MEMORY_MAX),
-        read: vec![],
-        write: vec![],
-        network: false,
-        devices: false,
-    };
-    cfg!(target_os = "linux") && !stays_open(&confinement).contains(&OpenPart::Detached)
+    cfg!(target_os = "linux") && CLOSED.contains(&OpenPart::Detached)
 }
 
 /// What a module does wrong.
@@ -249,6 +291,18 @@ fn is_running(id: u32) -> bool {
     String::from_utf8_lossy(&output.stdout).contains(&format!("\"{id}\""))
 }
 
+/// The host still starts an honest module, which answers and ends.
+async fn assert_honest_starts(host: &Host) {
+    let (folder, program) = install("trial", TRIAL);
+    write_shape_file(&program, &shape()).expect("the shape file");
+    let mut honest = host.start(folder.path(), HANG_MAX).await.expect("the host still starts an honest module");
+    let cx = CallContext::local();
+    let ping = Trialled::ping(&honest.client, &cx, 7);
+    assert_eq!(honest.running.call("ping", HANG_MAX, ping).await.expect("it runs").expect("an answer"), 7);
+    assert_eq!(end(honest).await.reason, EndReason::Asked);
+    host.assert_empty("an honest module");
+}
+
 /// Every row through `find`, `allow`, `start`, `call` and `end`, with one host. After all of them it starts an honest module.
 #[tokio::test]
 async fn every_misbehaviour_ends_with_its_reason_and_leaves_nothing() {
@@ -269,16 +323,13 @@ async fn every_misbehaviour_ends_with_its_reason_and_leaves_nothing() {
             assert_gone(id, "the child of a module").await;
         }
         host.assert_empty(&what);
+        // the reason stays open where there was no link: the client and the end of the process race
+        if stage == Stage::Link {
+            assert_honest_starts(&host).await;
+        }
     }
 
-    let (folder, program) = install("trial", TRIAL);
-    write_shape_file(&program, &shape()).expect("the shape file");
-    let mut honest = host.start(folder.path(), HANG_MAX).await.expect("the host still starts an honest module");
-    let cx = CallContext::local();
-    let ping = Trialled::ping(&honest.client, &cx, 7);
-    assert_eq!(honest.running.call("ping", HANG_MAX, ping).await.expect("it runs").expect("an answer"), 7);
-    assert_eq!(end(honest).await.reason, EndReason::Asked);
-    host.assert_empty("an honest module");
+    assert_honest_starts(&host).await;
 }
 
 #[tokio::test]
@@ -328,6 +379,7 @@ async fn what_a_module_reaches_is_named_as_open() {
     let host = Host::new();
     let (folder, _) = install_serving();
     let mut started = host.start(folder.path(), HANG_MAX).await.expect("it starts");
+    assert_closed(&started.open);
     for (order, part) in orders {
         let act = Trialled::act(&started.client, &cx, order.clone());
         let reached = started.running.call("act", HANG_MAX, act).await.expect("it runs").expect("an answer");
@@ -358,12 +410,6 @@ async fn a_module_gets_a_folder_of_its_own_and_no_environment() {
     assert!(variables.is_empty(), "{variables:?}");
 }
 
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-#[test]
-fn linux_lets_a_module_start_no_program() {
-    assert!(child_refused());
-}
-
 /// A session of its own takes a child out of the module's process group. Where the system can't refuse that,
 /// [Started::open] says that a child may live on.
 #[cfg(unix)]
@@ -374,6 +420,7 @@ async fn a_child_in_a_session_of_its_own_is_gone_or_named_as_open() {
     let host = Host::new();
     let (folder, _) = install_serving();
     let mut started = host.start(folder.path(), HANG_MAX).await.expect("it starts");
+    assert_closed(&started.open);
     let open = started.open.clone();
     let cx = CallContext::local();
     let act = Trialled::act(&started.client, &cx, "child-setsid".to_owned());
