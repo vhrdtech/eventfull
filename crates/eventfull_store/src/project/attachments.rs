@@ -109,12 +109,13 @@ impl ProjectInner {
         self.check_room()?;
         let blob = BlobRef { hash: ContentHash(*blake3::hash(bytes).as_bytes()), len };
         let mux = self.mux()?;
+        // before the lock: every stored value is synced before its entry's lock is let go
+        mux.flush().map_err(StoreError::Mux)?;
         let mut w = self.lock();
         if w.unwritten {
             return refused(Refused::EntryUnwritten);
         }
         if let Some(stored) = w.model.state.blobs.get(&blob.hash) {
-            mux.flush().map_err(StoreError::Mux)?;
             // a copy that no longer reads is stored again
             if self.pieces().and_then(|p| read_stored(&p, stored)).is_ok() {
                 w.fresh.insert(blob.hash);
@@ -214,11 +215,11 @@ impl ProjectInner {
     /// again, those nothing needs dropped by an entry. Durable when it returns. Refused when a needed one doesn't read.
     pub(super) fn attachments_before_trim(&self, mux: &TapeMux<RunTapes>, folder: &FolderPieces, seq: u64) -> Result<(), StoreError> {
         let unneeded: BTreeSet<ContentHash> = self.attachments_unneeded().iter().map(|b| b.hash).collect();
+        mux.flush().map_err(StoreError::Mux)?;
         let mut w = self.lock();
         if w.model.state.blobs.is_empty() {
             return Ok(());
         }
-        mux.flush().map_err(StoreError::Mux)?;
         let kept = FolderChain::within(folder.dir().to_path_buf(), default_open_files(), None, seq..=u64::MAX)?;
         let kept = items_in(&ProjectPieces::Folder(kept))?;
         let leaves = |s: &&StoredBlob| !s.items().all(|n| kept.contains(&n));

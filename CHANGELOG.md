@@ -41,7 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- Core wire `w4.17`, stated only by files with attachments: older readers refuse those; other files stay readable both ways (MRK-14).
+- Core wire `w4.17`, stated only by files with attachments: older readers refuse those and read all others (MRK-14).
 - `UserItemOwned` has the new field `attachments`: write an empty list for an item without any (MRK-14).
 - `eventfull_export_base` is `eventfull_export_host`; `Format`, options, losses and text moved to `eventfull_export_module` (CORE-222).
 - CSV and tab-separated text live in `eventfull_export_text`; `Csv`, `Tsv` and `Xlsx` are formats of an export module (CORE-222).
