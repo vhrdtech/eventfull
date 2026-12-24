@@ -4,6 +4,14 @@
 //! by `exec`: no `unsafe` and no window in which the module runs free. On Windows the job object limits it a moment
 //! after its start.
 
+#[cfg(unix)]
+mod limits;
+mod open;
+#[cfg(unix)]
+mod relay;
+#[cfg(target_os = "linux")]
+mod rules;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::{fmt, io};
@@ -12,19 +20,21 @@ use exact_units::Bytes;
 
 use crate::ModuleFile;
 
+pub use open::OpenPart;
+
 /// What a program may reach. A function of its own, so a program that is no module, such as a worker of the app, is
 /// confined the same way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confinement {
-    /// The most memory it may have. `None`: as much as the system gives.
+    /// The most memory it may have, and each program it starts for itself. `None`: as much as the system gives.
     pub memory: Option<Bytes<u64>>,
-    /// Files and folders it may read and run, besides the system's libraries.
+    /// Files and folders it may read and run, besides the system's libraries. Each must exist.
     pub read: Vec<PathBuf>,
-    /// Folders it may write in, such as its own working folder.
+    /// Folders it may read and write in, such as its own working folder, but run nothing from. Each must exist.
     pub write: Vec<PathBuf>,
     /// Whether it may use the network.
     pub network: bool,
-    /// Whether it may open devices.
+    /// Whether it may open devices: USB, serial ports, cameras and sound, each kind as a whole.
     pub devices: bool,
 }
 
@@ -55,17 +65,27 @@ pub struct Relay {
 
 /// Limits this process as `confinement` says, for good, and gives what stays open.
 ///
+/// Call it before the first thread: on Linux the rules hold for the calling thread and what it starts from then on. The
+/// process also ends with the thread that started it.
+///
 /// # Errors
 ///
-/// A limit this system has and could not set: the caller must not go on.
+/// A limit this system has and could not set: the caller must not go on, as some limits may be set and others not.
 pub fn confine_self(confinement: &Confinement) -> Result<Confined, ConfineError> {
-    // TODO(MOD-5): rustix's limits, Landlock on Linux
-    let _ = confinement;
-    Err(ConfineError::Unsupported)
+    #[cfg(unix)]
+    {
+        limits::confine(confinement, rustix::process::getppid())
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows limits a process from outside: the job object the host puts it in
+        let _ = confinement;
+        Err(ConfineError::Unsupported)
+    }
 }
 
 /// The relay: reads what [start](crate::start) put after [Relay::command], confines this process and becomes the
-/// module.
+/// module, with an empty environment.
 ///
 /// Comes back only with an error. The app calls it first of all, before it opens a file or starts a thread.
 ///
@@ -73,48 +93,28 @@ pub fn confine_self(confinement: &Confinement) -> Result<Confined, ConfineError>
 ///
 /// Arguments no host wrote, a limit that could not be set, or a program that can't be started.
 pub fn relay_main(args: impl IntoIterator<Item = OsString>) -> ConfineError {
-    // TODO(MOD-5): the confinement and the program from args, confine_self, exec
-    drop(args.into_iter());
-    ConfineError::Unsupported
+    #[cfg(unix)]
+    {
+        relay::run(args.into_iter())
+    }
+    #[cfg(not(unix))]
+    {
+        drop(args.into_iter());
+        ConfineError::Unsupported
+    }
 }
 
-/// What stays open to a program confined as `confinement` says on this system: the dialog that allows a module says
-/// so before anything is started.
+/// What stays open to a program confined as `confinement` says on this system, what it asked for included: the dialog
+/// that allows a module says so before anything is started.
 pub fn stays_open(confinement: &Confinement) -> Vec<OpenPart> {
-    // TODO(MOD-5): asks the kernel for its Landlock version
-    let _ = confinement;
-    vec![
-        OpenPart::ReadFiles,
-        OpenPart::WriteFiles,
-        OpenPart::Tcp,
-        OpenPart::Udp,
-        OpenPart::Memory,
-    ]
+    open::parts(&open::Closes::here(), confinement)
 }
 
 /// A process that limited itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confined {
-    /// What this system could not close.
+    /// What this system could not close, and what was asked for.
     pub open: Vec<OpenPart>,
-}
-
-/// Something a confined program can still reach, with the person's own rights.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum OpenPart {
-    /// Reading the person's files.
-    ReadFiles,
-    /// Writing the person's files.
-    WriteFiles,
-    /// TCP connections.
-    Tcp,
-    /// UDP packets.
-    Udp,
-    /// Sockets of other programs of this PC, named without a file.
-    LocalSockets,
-    /// Memory without a limit.
-    Memory,
 }
 
 /// Why a process could not be confined.
@@ -128,6 +128,13 @@ pub enum ConfineError {
         /// The first wrong one.
         arg: OsString,
     },
+    /// An argument the relay needs is not there.
+    MissingArg {
+        /// Which: `--parent`.
+        option: &'static str,
+    },
+    /// The app ended before the module was started.
+    ParentEnded,
     /// A limit could not be set.
     Limit {
         /// Which: "memory", "open files".
@@ -138,6 +145,9 @@ pub enum ConfineError {
     /// The rules on files and network could not be set.
     #[cfg(target_os = "linux")]
     Landlock(landlock::RulesetError),
+    /// A file or folder the program may reach can't be opened, so no rule can name it.
+    #[cfg(target_os = "linux")]
+    Path(landlock::PathFdError),
     /// The module's program could not be started.
     Exec {
         /// The program.
@@ -152,9 +162,13 @@ impl fmt::Display for ConfineError {
         match self {
             Self::Unsupported => f.write_str("this system can't confine a program"),
             Self::Args { arg } => write!(f, "unexpected argument {arg:?} for the relay of a module"),
+            Self::MissingArg { option } => write!(f, "the relay of a module needs the argument {option}"),
+            Self::ParentEnded => f.write_str("the app that started this module has ended"),
             Self::Limit { limit, .. } => write!(f, "the limit of {limit} can't be set"),
             #[cfg(target_os = "linux")]
             Self::Landlock(_) => f.write_str("the rules on files and network can't be set"),
+            #[cfg(target_os = "linux")]
+            Self::Path(_) => f.write_str("a folder the module may use can't be opened"),
             Self::Exec { program, .. } => write!(f, "{} can't be started", program.display()),
         }
     }
@@ -163,10 +177,12 @@ impl fmt::Display for ConfineError {
 impl std::error::Error for ConfineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Unsupported | Self::Args { .. } => None,
+            Self::Unsupported | Self::Args { .. } | Self::MissingArg { .. } | Self::ParentEnded => None,
             Self::Limit { cause, .. } | Self::Exec { cause, .. } => Some(cause),
             #[cfg(target_os = "linux")]
             Self::Landlock(cause) => Some(cause),
+            #[cfg(target_os = "linux")]
+            Self::Path(cause) => Some(cause),
         }
     }
 }
