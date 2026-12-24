@@ -562,14 +562,24 @@ mod tests {
         use rustix::fs::{Mode, mkdirat, openat};
 
         const DEPTH: usize = 5_000;
+        // more folders than a program may usually have open at once, 1024
+        const LEAST: usize = 1_100;
         let work = work();
         let folder = PrivateFolder::make(work.path()).expect("a folder");
         let path = folder.path().to_owned();
         let mut at = rustix::fs::open(&path, FOLDER, Mode::empty()).expect("the folder");
-        for _ in 0..DEPTH {
-            mkdirat(&at, "deeper", Mode::RWXU).expect("a folder in it");
-            at = openat(&at, "deeper", FOLDER, Mode::empty()).expect("the new folder");
+        let mut depth = 0;
+        while depth < DEPTH {
+            match mkdirat(&at, "d", Mode::RWXU) {
+                Ok(()) => {}
+                // the files of a container limit the whole path, which a short name keeps long enough
+                Err(rustix::io::Errno::NAMETOOLONG) => break,
+                Err(error) => panic!("a folder at {depth}: {error}"),
+            }
+            at = openat(&at, "d", FOLDER, Mode::empty()).expect("the new folder");
+            depth += 1;
         }
+        assert!(depth >= LEAST, "only {depth} deep");
         drop(at);
         drop(folder);
         assert!(!path.exists());

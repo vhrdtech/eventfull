@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use wire_weaver::CallContext;
 
-use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, connected, install};
+use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, connected, install, variables};
 
 /// The most memory a module gets here.
 const MEMORY_MAX: Bytes<u64> = Bytes::new(512 << 20);
@@ -457,14 +457,7 @@ async fn a_module_gets_a_folder_of_its_own_and_no_environment() {
     let work = host.work.path().file_name().expect("the work folder has a name").to_string_lossy();
     assert!(ended.said.contains("folder "), "{ended:?}");
     assert!(ended.said.contains(&*work), "{ended:?}");
-    // Windows opens no socket in a program that does not know where the system is
-    let variables: Vec<_> = ended
-        .said
-        .split("variable ")
-        .skip(1)
-        .filter(|rest| !cfg!(windows) || !rest.to_lowercase().starts_with("systemroot"))
-        .collect();
-    assert!(variables.is_empty(), "{variables:?}");
+    assert_eq!(variables(&ended.said), Vec::<&str>::new());
 }
 
 /// A session of its own takes a child out of the module's process group. Where the system can't refuse that,

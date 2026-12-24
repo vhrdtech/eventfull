@@ -34,6 +34,24 @@ pub fn install(name: &str, program: &str) -> (TempDir, PathBuf) {
     (folder, installed)
 }
 
+/// The names of the variables a module `said` it has, without those that are not the host's doing.
+pub fn variables(said: &str) -> Vec<&str> {
+    let names = said.lines().filter_map(|line| line.strip_prefix("variable "));
+    names.filter(|name| !is_set_by_the_system(name)).collect()
+}
+
+/// Windows opens no socket in a program that does not know where the system is.
+#[cfg(windows)]
+fn is_set_by_the_system(name: &str) -> bool {
+    name.eq_ignore_ascii_case("SystemRoot")
+}
+
+/// The runtime of a coverage build sets this one in the module itself, once it runs.
+#[cfg(not(windows))]
+fn is_set_by_the_system(name: &str) -> bool {
+    cfg!(coverage) && name == "__LLVM_PROFILE_RT_INIT_ONCE"
+}
+
 /// The shape file of `program`.
 pub fn shape_file(program: &Path) -> PathBuf {
     let mut name = program.as_os_str().to_owned();

@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use wire_weaver::CallContext;
 use ww_version::WireVersion;
 
-use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, install, shape_file};
+use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, install, shape_file, variables};
 
 /// Shorter than [HANG_MAX], for a module that is meant to be too late.
 const SHORT: Duration = Duration::from_millis(300);
@@ -266,11 +266,7 @@ async fn a_module_gets_no_environment_and_an_empty_folder_of_its_own() {
     assert!(act(&client, "env").await);
     drop(client);
     let said = end(running).await.said;
-    let variables: Vec<&str> = said.lines().filter_map(|line| line.strip_prefix("variable ")).collect();
-    #[cfg(not(windows))]
-    assert_eq!(variables, Vec::<&str>::new());
-    #[cfg(windows)]
-    assert!(variables.iter().all(|name| name.eq_ignore_ascii_case("SystemRoot")), "{variables:?}");
+    assert_eq!(variables(&said), Vec::<&str>::new());
     let at = said.lines().find_map(|line| line.strip_prefix("folder ")).expect("its folder");
     assert!(Path::new(at).ends_with(work.strip_prefix(bench.work.path()).expect("inside")), "{at}");
 }
