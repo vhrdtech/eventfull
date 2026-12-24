@@ -403,31 +403,46 @@ async fn live_item(scratch: &str, program: &Path) -> Result<(), Failed> {
 fn stuck_reader(scratch: &str) -> Result<(), Failed> {
     let batch = noise_i16(2 * BATCH_FRAMES);
     let (mut without, mut with) = (Vec::new(), Vec::new());
-    for _ in 0..ROUNDS {
-        let (_dir, _store, writer) = store(scratch, RunOptions::deterministic())?;
-        without.push(rate(record_iq(writer, &batch, |_| Ok(()))?));
-
-        let (_dir, store, writer) = store(scratch, RunOptions::deterministic())?;
-        let reads = Arc::clone(&store);
-        let mut source = None;
-        let took = record_iq(writer, &batch, |track| {
-            let mut stuck = StoreSource::new(reads, vec![track], Pressure::Everything);
-            stuck.begin(&begin(Limits::DEFAULT))?;
-            // it looks until it waits for the first samples, as a sender does before its link fills up, and never again
-            while let Poll::Ready(first) = stuck.poll_next(&mut Context::from_waker(Waker::noop()), Duration::ZERO) {
-                first?;
-            }
-            source = Some(stuck);
-            Ok(())
-        })?;
-        with.push(rate(took));
-        still_behind(&store, source)?;
+    for round in 0..ROUNDS {
+        // each goes first in turn; its folder is gone before the next begins, so none pays for the other's dirty pages
+        if round % 2 == 0 {
+            without.push(record_alone(scratch, &batch)?);
+            with.push(record_beside_stuck(scratch, &batch)?);
+        } else {
+            with.push(record_beside_stuck(scratch, &batch)?);
+            without.push(record_alone(scratch, &batch)?);
+        }
     }
     let (without, with) = (median(without), median(with));
     let part = with / without;
     let number = format!("{with:.0} MB/s beside it, {without:.0} MB/s without: {part:.2}");
     report("stuck-reader", &number, &format!("at least {STUCK_MIN:.2}"), part >= STUCK_MIN);
     Ok(())
+}
+
+/// The rate of a recording that nobody reads.
+fn record_alone(scratch: &str, batch: &[i16]) -> Result<f64, Failed> {
+    let (_dir, _store, writer) = store(scratch, RunOptions::deterministic())?;
+    Ok(rate(record_iq(writer, batch, |_| Ok(()))?))
+}
+
+/// The rate of a recording beside a source that is stuck.
+fn record_beside_stuck(scratch: &str, batch: &[i16]) -> Result<f64, Failed> {
+    let (_dir, store, writer) = store(scratch, RunOptions::deterministic())?;
+    let reads = Arc::clone(&store);
+    let mut source = None;
+    let took = record_iq(writer, batch, |track| {
+        let mut stuck = StoreSource::new(reads, vec![track], Pressure::Everything);
+        stuck.begin(&begin(Limits::DEFAULT))?;
+        // it looks until it waits for the first samples, as a sender does before its link fills up, and never again
+        while let Poll::Ready(first) = stuck.poll_next(&mut Context::from_waker(Waker::noop()), Duration::ZERO) {
+            first?;
+        }
+        source = Some(stuck);
+        Ok(())
+    })?;
+    still_behind(&store, source)?;
+    Ok(rate(took))
 }
 
 /// Checks that `source` was there for the whole recording and read none of it, else its round shows nothing.
