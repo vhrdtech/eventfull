@@ -1,23 +1,25 @@
 //! Modules that misbehave (MOD-7).
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use eventfull_module::write_shape_file;
-use eventfull_module_api::Contract;
+use eventfull_module_api::{Contract, Module, PermissionKindOwned, PermissionOwned, REPORT_MAX, Shape, ShapeOwned, misleads};
 use eventfull_module_host::{
-    AllowList, AllowedModule, EndReason, Ended, ModuleFolder, OpenPart, PersonsAct, Place, Relay, SAID_MAX, Standing, StartError, Started,
-    Starter, find, start,
+    AllowList, AllowedModule, EndReason, Ended, Grants, LongCallError, ModuleFile, ModuleFolder, OpenPart, PersonsAct, Place, Relay,
+    SAID_MAX, ShownReport, Standing, StartError, Started, Starter, find, start,
 };
 pub use eventfull_module_trial::Mode;
 use eventfull_module_trial::{Answers, Settings, TrialClient, answers, link, settings, shape};
 use eventfull_module_trial_api::{CONTRACT, Trialled};
 use exact_units::Bytes;
+use shrink_wrap::SerializeShrinkWrapOwned;
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use wire_weaver::CallContext;
 
-use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, connected, granted, install, variables};
+use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, connected, granted, install, shape_file, variables};
 
 /// The most memory a module gets here.
 const MEMORY_MAX: Bytes<u64> = Bytes::new(512 << 20);
@@ -27,6 +29,8 @@ const ALLOCATE: &str = "allocate 1024";
 const CALL_LIMIT: Duration = Duration::from_millis(300);
 /// The limit of a start that never ends: long enough for the program to write its process id on a busy PC.
 const START_LIMIT: Duration = Duration::from_secs(10);
+/// The limit of a long call between two reports: many times the pause of the module, also on a busy PC.
+const LONG_LIMIT: Duration = Duration::from_secs(2);
 /// How long a module may take to end where it is known to stay.
 const STAYS_LIMIT: Duration = Duration::from_millis(300);
 /// How often a condition is looked at again.
@@ -64,6 +68,17 @@ impl Host {
 
     /// [Self::start] for `contract`, with a limit of its own.
     async fn start_as(&self, folder: &Path, contract: &Contract, start_max: Duration) -> Result<Started<TrialClient>, StartError> {
+        self.start_with(folder, contract, start_max, granted()).await
+    }
+
+    /// [Self::start_as] with `grants`.
+    async fn start_with(
+        &self,
+        folder: &Path,
+        contract: &Contract,
+        start_max: Duration,
+        grants: Grants,
+    ) -> Result<Started<TrialClient>, StartError> {
         let starter = Starter {
             relay: Relay { program: RELAY.into(), command: "relay".into() },
             work: self.work.path().to_owned(),
@@ -71,7 +86,7 @@ impl Host {
             memory_max: MEMORY_MAX,
             start_max,
         };
-        let module = allowed(folder);
+        let module = allowed(folder, grants);
         timeout(HANG_MAX * 2, start(&module, contract, &starter, link))
             .await
             .expect("a start has its limit")
@@ -87,21 +102,26 @@ impl Host {
     }
 }
 
-/// The only module of `folder`, found and allowed.
-fn allowed(folder: &Path) -> AllowedModule {
+/// The only module of `folder`, or why it can't be used.
+fn found(folder: &Path) -> Result<ModuleFile, String> {
     let mut found = find(&[ModuleFolder { path: folder.to_owned(), place: Place::Person }]);
     assert_eq!(found.len(), 1, "{found:?}");
-    let file = found.remove(0).module.expect("its files are fine");
+    found.remove(0).module.map_err(|error| error.to_string())
+}
+
+/// The only module of `folder`, found and allowed with `grants`.
+fn allowed(folder: &Path, grants: Grants) -> AllowedModule {
+    let file = found(folder).expect("its files are fine");
     let mut list = AllowList::default();
-    list.allow(&PersonsAct::by_the_person(), &file, granted()).expect("it can work with this");
+    list.allow(&PersonsAct::by_the_person(), &file, grants).expect("it can work with this");
     match list.standing(&file) {
         Standing::Allowed(module) => *module,
         standing => panic!("just allowed, and {standing:?}"),
     }
 }
 
-/// What Linux closes to a module that asks for nothing: all but file details and scheduling. It takes the filter of system
-/// calls, which only these processors have, and Landlock 6.
+/// What Linux closes to a module that asks for no more than files of its own: all but file details, room on the disk and running on
+/// after the app. It takes the filter of system calls, which only these processors have, and Landlock 6.
 ///
 /// GitHub's runners have Linux 7.0 with Landlock 8, on x86_64 only. They can't prove Landlock's own rules on sockets with a
 /// name (version 9) and on UDP (version 10), which stand behind the filter, nor the filter on aarch64.
@@ -115,8 +135,10 @@ const CLOSED: &[OpenPart] = &[
     OpenPart::OtherNetwork,
     OpenPart::LocalSockets,
     OpenPart::Signals,
+    OpenPart::Scheduling,
     OpenPart::SharedMemory,
     OpenPart::Keys,
+    OpenPart::Gpu,
     OpenPart::Devices,
     OpenPart::Memory,
     OpenPart::Detached,
@@ -147,8 +169,8 @@ fn kernel() -> String {
     String::new()
 }
 
-/// Whether a module can start no other program here: Linux closes [OpenPart::Detached] by refusing every new process.
-fn child_refused() -> bool {
+/// Whether the filter of system calls is there. It refuses every new process, debugging, and the removal and linking of files.
+fn filtered() -> bool {
     cfg!(target_os = "linux") && CLOSED.contains(&OpenPart::Detached)
 }
 
@@ -185,18 +207,21 @@ fn table() -> Vec<(Does, Stage, EndReason)> {
         (Does::Before(Mode::OtherShape), Stage::Start, EndReason::OtherShape),
         (Does::Before(Mode::Flood), Stage::End, EndReason::Asked),
         (Does::Before(Mode::Started), Stage::End, EndReason::Asked),
+        (Does::Before(Mode::GrantedRefused), Stage::Link, EndReason::Asked),
+        (Does::Before(Mode::GrantedSilent), Stage::Start, late("granted", START_LIMIT)),
         (Does::Order("hang"), Stage::Call, late("act", CALL_LIMIT)),
         (Does::Order("block"), Stage::Call, late("act", CALL_LIMIT)),
         (Does::Order("crash"), Stage::Call, EndReason::ByItself),
         (Does::Order("panic"), Stage::Call, EndReason::ByItself),
         (Does::Order("exit"), Stage::Call, EndReason::ByItself),
         // it ends only once it has a child
-        if child_refused() {
+        if filtered() {
             (Does::Order("exit-with-child"), Stage::End, EndReason::Asked)
         } else {
             (Does::Order("exit-with-child"), Stage::Call, EndReason::ByItself)
         },
         (Does::Order("child"), Stage::End, EndReason::Asked),
+        (Does::Order("garbage"), Stage::Call, EndReason::LinkLost),
         (Does::Order("ignore-close"), Stage::End, EndReason::Killed),
     ]
 }
@@ -207,7 +232,7 @@ async fn see(host: &Host, does: Does) -> (Stage, Ended) {
         Does::Before(mode) => (install_hostile(mode), None),
         Does::Order(order) => (install_serving(), Some(order)),
     };
-    let start_max = if matches!(does, Does::Before(Mode::Silent)) {
+    let start_max = if matches!(does, Does::Before(Mode::Silent | Mode::GrantedSilent)) {
         START_LIMIT
     } else {
         HANG_MAX
@@ -244,14 +269,20 @@ async fn flooded(started: &Started<TrialClient>) {
 }
 
 /// Asks a started module for its process id, gives it `order` and ends it.
-async fn use_it(mut started: Started<TrialClient>, order: Option<&str>) -> (Stage, Ended) {
+async fn use_it(started: Started<TrialClient>, order: Option<&str>) -> (Stage, Ended) {
     let cx = CallContext::local();
-    for order in std::iter::once("pid").chain(order) {
+    // the call that meets garbage gives the client's error, the next one the end
+    let next = order.filter(|order| *order == "garbage").map(|_| "pid");
+    for order in std::iter::once("pid").chain(order).chain(next) {
         let limit = if matches!(order, "hang" | "block") { CALL_LIMIT } else { HANG_MAX };
         let act = Trialled::act(&started.client, &cx, order.to_owned());
         match started.running.call("act", limit, act).await {
+            Ok(answer) if order == "garbage" => {
+                let error = answer.expect_err("no answer can be read after garbage");
+                assert!(!error.to_string().is_empty(), "{error:?} says nothing");
+            }
             Ok(answer) => {
-                let refused = child_refused() && matches!(order, "child" | "exit-with-child");
+                let refused = filtered() && matches!(order, "child" | "exit-with-child");
                 assert_eq!(answer.expect("an answer"), !refused, "whether {order} worked");
             }
             Err(ended) => return (Stage::Call, *ended),
@@ -323,7 +354,7 @@ fn is_running(id: u32) -> bool {
 async fn assert_honest_starts(host: &Host) {
     let (folder, program) = install("trial", TRIAL);
     write_shape_file(&program, &shape(), &CONTRACT).expect("the shape file");
-    let mut honest = host.start(folder.path()).await.expect("the host still starts an honest module");
+    let honest = host.start(folder.path()).await.expect("the host still starts an honest module");
     let cx = CallContext::local();
     let ping = Trialled::ping(&honest.client, &cx, 7);
     assert_eq!(honest.running.call("ping", HANG_MAX, ping).await.expect("it runs").expect("an answer"), 7);
@@ -338,7 +369,7 @@ async fn assert_honest_starts(host: &Host) {
 async fn the_job_limits_memory_and_ends_children_of_a_module_that_does_not_race_it() {
     let host = Host::new();
     let (folder, _) = install_serving();
-    let mut started = host.start(folder.path()).await.expect("it starts");
+    let started = host.start(folder.path()).await.expect("it starts");
     let cx = CallContext::local();
     for (order, works) in [("child", true), (ALLOCATE, false)] {
         let act = Trialled::act(&started.client, &cx, order.to_owned());
@@ -377,7 +408,7 @@ async fn every_misbehaviour_ends_with_its_reason_and_leaves_nothing() {
         assert!(ended.said.len() <= SAID_MAX, "{what}: {} bytes kept", ended.said.len());
         let id = process_id(&ended.said, "module").unwrap_or_else(|| panic!("{what}: no process id in {:?}", ended.said));
         assert_gone(id, &what).await;
-        if !child_refused() && matches!(does, Does::Order("child" | "exit-with-child")) {
+        if !filtered() && matches!(does, Does::Order("child" | "exit-with-child")) {
             let id = process_id(&ended.said, "child").unwrap_or_else(|| panic!("{what}: no child in {:?}", ended.said));
             assert_gone(id, "the child of a module").await;
         }
@@ -436,7 +467,7 @@ async fn what_a_module_reaches_is_named_as_open() {
 
     let host = Host::new();
     let (folder, _) = install_serving();
-    let mut started = host.start(folder.path()).await.expect("it starts");
+    let started = host.start(folder.path()).await.expect("it starts");
     assert_closed(&started.open);
     for (order, part) in orders {
         let act = Trialled::act(&started.client, &cx, order.clone());
@@ -461,6 +492,519 @@ async fn a_module_gets_a_folder_of_its_own_and_no_environment() {
     assert_eq!(variables(&ended.said), Vec::<&str>::new());
 }
 
+/// Gives `order` to a started module. Whether it worked.
+async fn act(started: &Started<TrialClient>, order: &str) -> bool {
+    let cx = CallContext::local();
+    let act = Trialled::act(&started.client, &cx, order.to_owned());
+    let answer = started.running.call("act", HANG_MAX, act).await;
+    answer.unwrap_or_else(|ended| panic!("{order}: {ended:?}")).expect("an answer")
+}
+
+/// The module uses each thing the person did not grant. Where the system protects, all are refused. Elsewhere it starts only with
+/// `unprotected` granted, and what it reached is named as open.
+#[tokio::test]
+async fn a_module_can_not_use_what_was_not_granted() {
+    let host = Host::new();
+    let (folder, _) = install_serving();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of this PC");
+    let connect = format!("connect {}", listener.local_addr().expect("its address").port());
+    let nothing = Grants { unprotected: true, ..Grants::default() };
+    let started = host.start_with(folder.path(), &CONTRACT, HANG_MAX, nothing).await.expect("it starts");
+    assert_closed(&started.open);
+    assert!(!filtered() || !started.open.contains(&OpenPart::Disk), "{:?}", started.open);
+    for (order, part) in [
+        ("write own.txt", OpenPart::Disk),
+        ("fill deleted", OpenPart::Disk),
+        (connect.as_str(), OpenPart::Tcp),
+        ("gpu", OpenPart::Gpu),
+        (ALLOCATE, OpenPart::Memory),
+    ] {
+        let reached = act(&started, order).await;
+        assert!(
+            !reached || started.open.contains(&part),
+            "{order} worked, and only {:?} is said to be open",
+            started.open
+        );
+    }
+    assert_eq!(end(started).await.reason, EndReason::Asked);
+    host.assert_empty("a module without grants");
+}
+
+/// Without `unprotected` a module starts only where the person's files are closed to it.
+#[tokio::test]
+async fn a_module_starts_without_protection_only_when_that_was_granted() {
+    let host = Host::new();
+    let (folder, _) = install_serving();
+    let grants = Grants { unprotected: false, ..granted() };
+    match host.start_with(folder.path(), &CONTRACT, HANG_MAX, grants).await {
+        Ok(started) => {
+            for part in [OpenPart::ReadFiles, OpenPart::WriteFiles] {
+                assert!(!started.open.contains(&part), "{part:?} is open to a module that was not to run so");
+            }
+            assert_eq!(end(started).await.reason, EndReason::Asked);
+        }
+        Err(StartError::Unprotected { open }) => {
+            assert!(!filtered(), "this system protects. {}", kernel());
+            assert!(open.contains(&OpenPart::ReadFiles) || open.contains(&OpenPart::WriteFiles), "{open:?}");
+        }
+        Err(error) => panic!("{error}"),
+    }
+    host.assert_empty("a module that was not to run without protection");
+}
+
+#[tokio::test]
+async fn a_module_is_told_what_was_granted_and_nothing_else() {
+    let host = Host::new();
+    let (folder, _) = install_serving();
+    // the module does not ask for the network
+    let grants = Grants { network: true, ..granted() };
+    let started = host.start_with(folder.path(), &CONTRACT, HANG_MAX, grants).await.expect("it starts");
+    assert!(act(&started, "granted").await);
+    let ended = end(started).await;
+    let told: Vec<_> = ended.said.lines().filter_map(|line| line.strip_prefix("granted ")).collect();
+    assert_eq!(told.last(), Some(&"all"), "{ended:?}");
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told.iter().any(|kind| kind.starts_with("TemporaryFiles")), "{told:?}");
+}
+
+/// The shape of a module that asks for `kinds`, each required.
+fn asking(kinds: &[PermissionKindOwned]) -> ShapeOwned {
+    let mut shape = shape();
+    let one = |kind: &PermissionKindOwned| PermissionOwned { kind: kind.clone(), required: true, reason: "For a test".into() };
+    shape.needs.permissions = kinds.iter().map(one).collect();
+    shape
+}
+
+/// The hostile module beside a shape file of these bytes.
+fn install_shape(bytes: &[u8]) -> TempDir {
+    let (folder, program) = install("hostile", HOSTILE);
+    std::fs::write(shape_file(&program), bytes).expect("the shape file");
+    folder
+}
+
+#[test]
+fn a_permission_that_this_app_does_not_know_says_that_the_app_is_older() {
+    let bytes = |kind| asking(&[kind]).to_ww_bytes_owned().expect("a shape has a wire form");
+    let (mut gpu, network) = (bytes(PermissionKindOwned::Gpu), bytes(PermissionKindOwned::Network));
+    // the two differ in the number of the kind alone, in one half of one byte
+    let differ: Vec<_> = (0..gpu.len()).filter(|at| gpu.get(*at) != network.get(*at)).collect();
+    let [at] = differ[..] else {
+        panic!("the kinds differ at {differ:?}");
+    };
+    let shift = if (gpu[at] ^ network[at]) & 0xF0 == 0 { 0 } else { 4 };
+    // the largest number of one half, and no app knows it yet
+    gpu[at] = gpu[at] & !(0xF << shift) | (7 << shift);
+    let error = found(install_shape(&gpu).path()).expect_err("a kind of a later app");
+    assert!(error.contains("update the app"), "{error}");
+}
+
+#[test]
+fn a_permission_asked_twice_is_refused() {
+    let twice = asking(&[PermissionKindOwned::Network, PermissionKindOwned::Network]);
+    let bytes = twice.to_ww_bytes_owned().expect("a shape has a wire form");
+    let refused = Shape::read(&bytes).expect_err("a permission asked twice").to_string();
+    let error = found(install_shape(&bytes).path()).expect_err("a permission asked twice");
+    assert!(error.contains(&refused), "{error}");
+}
+
+#[test]
+fn a_module_without_a_permission_it_needs_is_not_allowed() {
+    let shape = asking(&[PermissionKindOwned::Network, PermissionKindOwned::Gpu]);
+    let folder = install_shape(&shape.to_ww_bytes_owned().expect("a shape has a wire form"));
+    let file = found(folder.path()).expect("its files are fine");
+    let mut list = AllowList::default();
+    let gpu = Grants { gpu: true, ..granted() };
+    let error = list.allow(&PersonsAct::by_the_person(), &file, gpu).expect_err("it needs the network");
+    assert_eq!(error.missing, [PermissionKindOwned::Network]);
+    assert!(matches!(list.standing(&file), Standing::New), "it must not be allowed");
+}
+
+/// Every way to take more room than granted: the system refuses it, or the host sees it and ends the module. Nothing stays.
+#[tokio::test]
+async fn a_module_that_writes_more_than_granted_is_refused_or_ended() {
+    let host = Host::new();
+    for order in ["fill many", "fill large", "fill sparse", "fill deep"] {
+        let (folder, _) = install_serving();
+        let started = host.start(folder.path()).await.expect("it starts");
+        assert!(act(&started, "pid").await);
+        // it never answers once it wrote all
+        let cx = CallContext::local();
+        let act = Trialled::act(&started.client, &cx, order.to_owned());
+        let ended = match started.running.call("act", HANG_MAX, act).await {
+            Ok(answer) => {
+                assert!(!answer.expect("an answer"), "{order} worked");
+                end(started).await
+            }
+            Err(ended) => *ended,
+        };
+        let deep = order == "fill deep";
+        match &ended.reason {
+            EndReason::TooMuchWritten { limit } => assert_eq!(Some(*limit), granted().temporary_files, "{order}"),
+            // a path longer than the system takes
+            EndReason::Uncountable if deep => {}
+            // the system refused it to the module, which went on
+            EndReason::Asked => assert!(!ended.said.contains("filled"), "{order} was not seen: {ended:?}"),
+            reason => panic!("{order}: {reason:?}, {ended:?}"),
+        }
+        let id = process_id(&ended.said, "module").expect("its process id");
+        assert_gone(id, order).await;
+        host.assert_empty(order);
+    }
+    assert_honest_starts(&host).await;
+}
+
+/// No look at the folder finds a file that was removed and is still open. Linux refuses the removal; elsewhere it is named as open.
+#[tokio::test]
+async fn a_file_removed_and_kept_open_is_refused_or_named_as_open() {
+    let host = Host::new();
+    let (folder, _) = install_serving();
+    let started = host.start(folder.path()).await.expect("it starts");
+    let hidden = act(&started, "fill deleted").await;
+    assert!(!hidden || !filtered() && started.open.contains(&OpenPart::Disk), "{:?}", started.open);
+    end(started).await;
+    host.assert_empty("a module with files it removed");
+}
+
+/// A link leads out of the working folder: what it leads to is not the module's, neither when the host counts nor when it clears.
+#[tokio::test]
+async fn a_link_to_a_big_file_is_neither_counted_nor_followed() {
+    let outside = tempfile::tempdir().expect("a folder of the person");
+    let big = outside.path().join("big.bin");
+    // the limit of what is granted, and as much again
+    let len = granted().temporary_files.expect("files are granted").get() * 2;
+    std::fs::File::create(&big).and_then(|file| file.set_len(len)).expect("a big file of the person");
+    let host = Host::new();
+    let (folder, _) = install_serving();
+    let started = host.start(folder.path()).await.expect("it starts");
+    let linked = act(&started, &format!("link {}", big.display())).await;
+    assert!(!linked || !filtered(), "a module linked to a file of the person");
+    let ended = end(started).await;
+    // a second name of the file itself has its size, and no look tells it from a file the module wrote
+    let counted = linked && matches!(ended.reason, EndReason::TooMuchWritten { .. });
+    assert!(ended.reason == EndReason::Asked || counted, "{ended:?}");
+    host.assert_empty("a module with links");
+    assert_eq!(std::fs::metadata(&big).expect("the person's file is still there").len(), len);
+}
+
+/// The module tries to outlive the app and to debug it. Reading its own memory and being debugged work without a host, whatever the
+/// system's setting for debuggers, so a refusal here is the filter's.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[tokio::test]
+async fn a_module_neither_outlives_the_app_by_its_wish_nor_debugs() {
+    let cx = CallContext::local();
+    let (_folder, program) = install_serving();
+    let (child, free) = connected(&program).await;
+    let own = child.id().expect("it runs");
+    for order in ["outlive".to_owned(), format!("peek {own}"), "traceme".to_owned()] {
+        assert!(Trialled::act(&free, &cx, order.clone()).await.expect("an answer"), "{order} works without a host");
+    }
+
+    let host = Host::new();
+    let (folder, _) = install_serving();
+    let started = host.start(folder.path()).await.expect("it starts");
+    assert!(act(&started, "pid").await);
+    let own = process_id(&said_of_pid(&started).await, "module").expect("its process id");
+    let app = std::process::id();
+    for order in [
+        "outlive".to_owned(),
+        format!("peek {own}"),
+        "traceme".to_owned(),
+        format!("trace {app}"),
+        format!("peek {app}"),
+    ] {
+        assert!(!act(&started, &order).await, "{order} worked");
+    }
+    assert_eq!(end(started).await.reason, EndReason::Asked);
+}
+
+/// What a module wrote, once its process id is there: standard error is read beside the link.
+#[cfg(target_os = "linux")]
+async fn said_of_pid(started: &Started<TrialClient>) -> String {
+    let there = async {
+        loop {
+            let said = started.running.said();
+            if said.contains("module ") && said.ends_with('\n') {
+                return said;
+            }
+            sleep(POLL).await;
+        }
+    };
+    timeout(HANG_MAX, there).await.expect("it wrote its process id")
+}
+
+/// How a long call went.
+struct Long {
+    result: Result<bool, LongCallError>,
+    shown: Vec<ShownReport>,
+}
+
+/// Gives `order` to a started module as a long call and cancels it once `cancel_after` reports were shown.
+async fn long(started: &Started<TrialClient>, order: &str, cancel_after: Option<usize>) -> Long {
+    let shown = RefCell::new(vec![]);
+    let cancel = async {
+        while cancel_after.is_none_or(|enough| shown.borrow().len() < enough) {
+            sleep(POLL).await;
+        }
+    };
+    let cx = CallContext::local();
+    let act = Trialled::act(&started.client, &cx, order.to_owned());
+    let call = started
+        .running
+        .long_call("act", LONG_LIMIT, &started.client, act, cancel, |report| shown.borrow_mut().push(report));
+    let result = timeout(HANG_MAX * 2, call).await.unwrap_or_else(|_| panic!("{order} has no end"));
+    Long {
+        result: result.map(|answer| answer.expect("an answer")),
+        shown: shown.into_inner(),
+    }
+}
+
+/// A started module for long calls, which has the client's own limit out of the way.
+async fn start_long(host: &Host, mode: Option<Mode>, exit_max: Duration) -> (TempDir, Started<TrialClient>) {
+    let (folder, _) = mode.map_or_else(install_serving, install_hostile);
+    let mut started = host.start_as(folder.path(), &CONTRACT.with_exit_max(exit_max), HANG_MAX).await.expect("it starts");
+    started.client.cmd.set_local_timeout(HANG_MAX * 3);
+    (folder, started)
+}
+
+#[tokio::test]
+async fn a_long_call_goes_on_while_it_reports_until_the_person_cancels() {
+    let host = Host::new();
+    let (_folder, started) = start_long(&host, None, CONTRACT.exit_max).await;
+    let begun = std::time::Instant::now();
+    // a report is shown at most every 250 ms, so these take longer than the limit
+    let seen = long(&started, "report for-ever", Some(12)).await;
+    assert!(begun.elapsed() > LONG_LIMIT, "{:?} is no test of the limit", begun.elapsed());
+    assert!(matches!(seen.result, Err(LongCallError::Cancelled)), "{:?}", seen.result);
+    assert!(act(&started, "pid").await, "a cancelled call leaves the module running");
+    assert_eq!(end(started).await.reason, EndReason::Asked);
+}
+
+#[tokio::test]
+async fn a_long_call_that_stops_reporting_is_ended() {
+    let host = Host::new();
+    let (_folder, started) = start_long(&host, None, CONTRACT.exit_max).await;
+    let seen = long(&started, "report stops", None).await;
+    let Err(LongCallError::Ended(ended)) = seen.result else {
+        panic!("{:?}", seen.result);
+    };
+    assert_eq!(ended.reason, EndReason::OutOfTime { call: "act", limit: LONG_LIMIT });
+    assert!(!seen.shown.is_empty(), "it reported before");
+    drop(started);
+}
+
+/// They come past the kit, which would send 20 a second.
+#[tokio::test]
+async fn reports_by_the_thousand_are_shown_a_few_times() {
+    let host = Host::new();
+    let (_folder, started) = start_long(&host, None, CONTRACT.exit_max).await;
+    let begun = std::time::Instant::now();
+    let seen = long(&started, "report thousands", None).await;
+    assert!(seen.result.expect("it ends"), "it sent them all");
+    // four a second at most, and the first and last
+    let most = usize::try_from(begun.elapsed().as_millis() / 250).expect("a short time") + 2;
+    assert!((1..=most).contains(&seen.shown.len()), "{} of them shown, {most} at most", seen.shown.len());
+    assert!(act(&started, "pid").await);
+    assert_eq!(end(started).await.reason, EndReason::Asked);
+}
+
+#[tokio::test]
+async fn a_report_with_control_characters_is_shown_without_them() {
+    let host = Host::new();
+    let (_folder, started) = start_long(&host, None, CONTRACT.exit_max).await;
+    let seen = long(&started, "report controls", None).await;
+    assert!(seen.result.expect("it ends"));
+    assert!(seen.shown.iter().any(|report| report.text.contains("red")), "{:?}", seen.shown);
+    for report in &seen.shown {
+        assert!(!report.text.contains(misleads) && report.text.len() <= REPORT_MAX, "{report:?}");
+    }
+    assert_eq!(end(started).await.reason, EndReason::Asked);
+}
+
+#[tokio::test]
+async fn an_end_in_the_middle_of_long_work_is_told_with_its_cause() {
+    let host = Host::new();
+    for (order, code, word) in [("report exit", 3, ""), ("long panic", 1, "asked to panic at work")] {
+        let (_folder, started) = start_long(&host, None, CONTRACT.exit_max).await;
+        let seen = long(&started, order, None).await;
+        let Err(LongCallError::Ended(ended)) = seen.result else {
+            panic!("{order}: {:?}", seen.result);
+        };
+        assert_eq!(ended.reason, EndReason::ByItself, "{order}: {ended:?}");
+        assert_eq!(ended.status.and_then(|status| status.code()), Some(code), "{order}: {ended:?}");
+        assert!(ended.said.contains(word), "{order}: {ended:?}");
+        drop(started);
+        host.assert_empty(order);
+    }
+}
+
+#[tokio::test]
+async fn a_second_long_call_is_refused_and_the_first_goes_on() {
+    let host = Host::new();
+    let (_folder, started) = start_long(&host, None, CONTRACT.exit_max).await;
+    let second = async {
+        // the first one was polled before this one
+        let cx = CallContext::local();
+        let act = Trialled::act(&started.client, &cx, "pid".to_owned());
+        let refused = started.running.long_call("act", LONG_LIMIT, &started.client, act, std::future::pending(), |_| {});
+        assert!(matches!(refused.await, Err(LongCallError::Busy)), "two long calls at once");
+        assert!(act_beside(&started).await, "a short call goes on beside the long one");
+    };
+    let (first, ()) = tokio::join!(long(&started, "report for-ever", Some(2)), second);
+    assert!(matches!(first.result, Err(LongCallError::Cancelled)), "{:?}", first.result);
+    assert_eq!(end(started).await.reason, EndReason::Asked);
+}
+
+/// A short call while a long one runs.
+async fn act_beside(started: &Started<TrialClient>) -> bool {
+    let cx = CallContext::local();
+    let ping = Trialled::ping(&started.client, &cx, 7);
+    started.running.call("ping", HANG_MAX, ping).await.expect("it runs").expect("an answer") == 7
+}
+
+/// A cancel is a request: work that stops at it leaves the module as it was, and any other ends the module.
+#[tokio::test]
+async fn work_that_ignores_its_cancel_ends_the_module() {
+    let host = Host::new();
+    let (_folder, started) = start_long(&host, None, CONTRACT.exit_max).await;
+    let seen = long(&started, "long careful", Some(1)).await;
+    assert!(matches!(seen.result, Err(LongCallError::Cancelled)), "{:?}", seen.result);
+    assert!(act(&started, "pid").await);
+    assert_eq!(end(started).await.reason, EndReason::Asked);
+
+    for (mode, order) in [
+        (None, "long deaf"),
+        // the work stops, and the module does not say so
+        (Some(Mode::SettledSilent), "long careful"),
+        (Some(Mode::SettledRefused), "long careful"),
+    ] {
+        let (_folder, started) = start_long(&host, mode, STAYS_LIMIT).await;
+        let seen = long(&started, order, Some(1)).await;
+        // the cancel may be told at once, and the end by the next call
+        let ended = match seen.result {
+            Err(LongCallError::Ended(ended)) => ended,
+            Err(LongCallError::Cancelled) => gone(&started).await,
+            result => panic!("{mode:?} {order}: {result:?}"),
+        };
+        let ignored = EndReason::IgnoredCancel { call: "act", limit: STAYS_LIMIT };
+        assert_eq!(ended.reason, ignored, "{mode:?} {order}: {ended:?}");
+        drop(started);
+        host.assert_empty(order);
+    }
+}
+
+/// Calls until the module is ended, and gives how.
+async fn gone(started: &Started<TrialClient>) -> Box<Ended> {
+    let cx = CallContext::local();
+    let ended = async {
+        loop {
+            let ping = Trialled::ping(&started.client, &cx, 7);
+            if let Err(ended) = started.running.call("ping", HANG_MAX, ping).await {
+                return ended;
+            }
+            sleep(POLL).await;
+        }
+    };
+    timeout(HANG_MAX, ended).await.expect("the host ends it")
+}
+
+/// The most the host's memory may grow by while a module sends [FLOOD_MESSAGES] messages: the buffers of the link and what the
+/// allocator keeps, and less than 20 bytes a message.
+#[cfg(target_os = "linux")]
+const GROWTH_MAX: u64 = 32 << 20;
+/// The messages of a flood that are measured.
+#[cfg(target_os = "linux")]
+const FLOOD_MESSAGES: u64 = 2_000_000;
+
+/// The bytes of this process in memory.
+#[cfg(target_os = "linux")]
+fn resident() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("the kernel tells it");
+    let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:")).expect("its line");
+    let kib = line.trim().trim_end_matches(" kB").parse::<u64>().expect("a number");
+    kib << 10
+}
+
+/// How much the memory of this process grows while a flooding module sends [FLOOD_MESSAGES] messages, after the first ones.
+#[cfg(target_os = "linux")]
+async fn growth(started: &Started<TrialClient>) -> u64 {
+    // standard error keeps the last marks alone
+    let sent = || {
+        let said = started.running.said();
+        let marks = said.lines().filter_map(|line| line.strip_prefix("sent ")?.parse::<u64>().ok());
+        marks.max().unwrap_or(0)
+    };
+    let reach = async |mark: u64| {
+        while sent() < mark {
+            sleep(POLL).await;
+        }
+    };
+    timeout(HANG_MAX, reach(1)).await.expect("the flood begins");
+    let (first, before) = (sent(), resident());
+    timeout(HANG_MAX * 3, reach(first + FLOOD_MESSAGES)).await.expect("the flood goes on");
+    resident().saturating_sub(before)
+}
+
+/// The memory the host takes more while the module does the flooding `order`. `more` is sent to it meanwhile.
+#[cfg(target_os = "linux")]
+async fn growth_by(started: &Started<TrialClient>, order: &str, more: &[String]) -> u64 {
+    let cx = CallContext::local();
+    let send = |order: String| Trialled::act(&started.client, &cx, order);
+    let more = async {
+        let mut calls: Vec<_> = more.iter().map(|order| Box::pin(send(order.clone()))).collect();
+        std::future::poll_fn(|cx| {
+            for call in &mut calls {
+                assert!(call.as_mut().poll(cx).is_pending(), "the module's thread is blocked, and it answered");
+            }
+            std::task::Poll::<()>::Pending
+        })
+        .await;
+    };
+    tokio::select! {
+        biased;
+        answer = send(order.to_owned()) => panic!("{order} has no end, and {answer:?}"),
+        () = more => unreachable!("it waits for good"),
+        grown = growth(started) => grown,
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn answers_nobody_asked_for_take_no_memory_of_the_host() {
+    let host = Host::new();
+    let (_folder, started) = start_long(&host, None, STAYS_LIMIT).await;
+    let grown = growth_by(&started, "events", &[]).await;
+    assert!(grown < GROWTH_MAX, "{grown} bytes more");
+}
+
+/// Nobody reads the open stream `progress`. Data over the stream's limit is dropped, and events without data always get in:
+/// `EventSender::send` in wire_weaver_client's `event_loop/event_queue.rs`.
+#[cfg(target_os = "linux")]
+#[ignore = "MOD-7: wire_weaver's client keeps every event without data of a stream nobody reads"]
+#[tokio::test]
+async fn events_of_an_unread_stream_take_no_memory_of_the_host() {
+    let host = Host::new();
+    let (_folder, started) = start_long(&host, None, STAYS_LIMIT).await;
+    let level = Trialled::module(&started.client);
+    let unread = Module::progress(&level, &CallContext::local()).await.expect("the stream opens");
+    let grown = growth_by(&started, "sidebands", &[]).await;
+    drop(unread);
+    assert!(grown < GROWTH_MAX, "{grown} bytes more");
+}
+
+/// The module reads nothing, so the client waits in a write. Meanwhile each loopback answer goes into a queue without a limit that
+/// only the waiting half empties: `mpsc::unbounded_channel` in wire_weaver_client's `event_loop/core.rs`.
+#[cfg(target_os = "linux")]
+#[ignore = "MOD-7: wire_weaver's client keeps loopback answers nobody asked for while a write waits"]
+#[tokio::test]
+async fn loopback_answers_nobody_asked_for_take_no_memory_of_the_host() {
+    let host = Host::new();
+    let (_folder, started) = start_long(&host, None, STAYS_LIMIT).await;
+    // more than the kit takes in while its server is blocked: 8 MiB, and what the pipe holds
+    let long = vec!["x".repeat(3 << 20); 5];
+    let grown = growth_by(&started, "echoes", &long).await;
+    assert!(grown < GROWTH_MAX, "{grown} bytes more");
+}
+
 /// A session of its own takes a child out of the module's process group. Where the system can't refuse that,
 /// [Started::open] says that a child may live on.
 #[cfg(unix)]
@@ -470,7 +1014,7 @@ async fn a_child_in_a_session_of_its_own_is_gone_or_named_as_open() {
 
     let host = Host::new();
     let (folder, _) = install_serving();
-    let mut started = host.start(folder.path()).await.expect("it starts");
+    let started = host.start(folder.path()).await.expect("it starts");
     assert_closed(&started.open);
     let open = started.open.clone();
     let cx = CallContext::local();
@@ -479,7 +1023,7 @@ async fn a_child_in_a_session_of_its_own_is_gone_or_named_as_open() {
     let ended = end(started).await;
     assert_eq!(ended.reason, EndReason::Asked);
     host.assert_empty("a module with a child of its own");
-    assert_eq!(alone, !child_refused(), "whether a child was started");
+    assert_eq!(alone, !filtered(), "whether a child was started");
     if !alone {
         return;
     }
@@ -519,7 +1063,7 @@ fn assert_edited(seed: &str, edits: usize) {
 /// What comes of the honest shape.
 const HONEST_SETTINGS: Settings = Settings { shape: true, models: 1, merged: 2, edits: 0 };
 /// What comes of the honest module.
-const HONEST_ANSWERS: Answers = Answers { linked: true, honest: true, answered: 3, right: 3, edits: 0 };
+const HONEST_ANSWERS: Answers = Answers { linked: true, honest: true, answered: 6, right: 6, edits: 0 };
 
 /// The fuzz target `module-shape` over its seeds.
 #[test]
@@ -581,7 +1125,7 @@ fn an_edit_changes_what_the_module_says() {
 fn a_wrong_answer_is_not_counted_as_right() {
     let wrong = (1000..20_000_u16).step_by(500).any(|at| {
         let [low, high] = at.to_le_bytes();
-        answers(&[0, low, high, 0, b'X']).is_ok_and(|seen| (seen.answered, seen.right) == (3, 2))
+        answers(&[0, low, high, 0, b'X']).is_ok_and(|seen| (seen.answered, seen.right) == (6, 5))
     });
     assert!(wrong, "no byte of an answer was changed");
 }

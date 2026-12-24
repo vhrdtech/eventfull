@@ -19,6 +19,27 @@
 //! | `ignore-close` | stays when its input closes |
 //! | `env` | writes `variable NAME` for each variable, then `folder PATH` |
 //! | `pid` | writes `module PID` |
+//! | `granted` | writes `granted KIND` for each permission it was told of, then `granted all` |
+//! | `outlive` | asks the system not to end it with the app, Linux only |
+//! | `trace PID`, `peek PID` | attaches to a process as a debugger, reads its memory, Linux only |
+//! | `traceme` | asks to be debugged by the app, Linux only |
+//! | `gpu` | opens a GPU's device file, Linux only |
+//! | `link PATH` | links to a file, by name and by its data |
+//! | `fill many`, `fill large`, `fill deep`, `fill sparse` | makes files of [FILL_MIB] MiB, writes `filled` and blocks its thread |
+//! | `fill deleted` | the same in files it removes and keeps open, then answers |
+//! | `garbage` | writes random bytes to its output |
+//! | `echoes` | writes loopback answers nobody asked for without end |
+//! | `sidebands` | writes empty events of the open stream `progress` without end |
+//! | `events` | writes answers and stream items nobody asked for without end |
+//! | `report for-ever` | reports without end |
+//! | `report stops` | reports a few times, then never answers |
+//! | `report thousands` | writes [REPORTS] reports at once, past the kit |
+//! | `report controls` | reports a text with control characters |
+//! | `report exit` | reports, then ends with the exit code 3 |
+//! | `long careful`, `long deaf` | long work that looks at its cancel, or never does |
+//! | `long panic` | long work that panics with `asked to panic at work` |
+//!
+//! `echoes`, `sidebands` and `events` block its thread and write `sent N` after each [MARK] times.
 //!
 //! It answers `true` when it worked and `false` when the system refused, or for another order. What it writes goes to
 //! standard error. Nothing it leaves behind lives longer than [STAY_MAX], so a failed test leaves nothing for good.
@@ -26,15 +47,23 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eventfull_module::Described;
+use eventfull_module_api::{GrantedOwned, Module, ReportOwned, ShapeOwned};
 use eventfull_module_trial::{Mode, shape, work};
 use eventfull_module_trial_api::Trialled;
-use wire_weaver::{CallContext, call::Error};
+use shrink_wrap::tail_bytes::TailBytesOwned;
+use shrink_wrap::{SerializeShrinkWrapOwned, UVlq32};
+use wire_weaver::{
+    CallContext,
+    call::{Error, ItemStream},
+};
+use ww_client_server::{EventKindOwned, EventOwned, ResourceIndex, StreamSideband, resource_path};
 
 /// The argument that makes the program a sleeper.
 const SLEEPER: &str = "sleeper";
@@ -50,20 +79,110 @@ const EXIT_CODE: i32 = 3;
 const PAGE: usize = 4096;
 /// The random bytes of [Mode::Garbage].
 const GARBAGE_LEN: usize = 64 << 10;
+/// What `fill` writes, in MiB: several times what the tests grant.
+const FILL_MIB: usize = 64;
+/// The files or folders of `fill`: so deep a path is longer than a system takes in one call.
+const FILL_PIECES: usize = 256;
+/// The bytes in each of them.
+const FILL_PIECE: usize = (FILL_MIB << 20) / FILL_PIECES;
+/// A folder's name of `fill deep`.
+const DEEP_NAME: &str = "a-folder-with-a-long-name-so-that-few-of-them-make-a-long-path";
+/// The device files of GPUs that compute.
+const GPUS: [&str; 4] = ["/dev/dri/renderD128", "/dev/dri/renderD129", "/dev/nvidiactl", "/dev/kfd"];
+/// The reports of `report thousands`.
+const REPORTS: u32 = 20_000;
+/// The time between two reports, and between a last report and what comes after it.
+const REPORT_PAUSE: Duration = Duration::from_millis(20);
+/// Longer than the kit holds a report back.
+const REPORT_SENT: Duration = Duration::from_millis(200);
+/// The messages written at once by a flood.
+const BATCH: u32 = 1_000;
+/// The messages between two marks of a flood.
+const MARK: u32 = 100_000;
+/// The kind byte of a link message that holds an event.
+const DATA: u8 = 2;
+/// The kind byte of the answer to a loopback test.
+const LOOPBACK: u8 = 14;
+/// The path of [ModuleApi::progress](eventfull_module_api::ModuleApi) in the trial contract, which mounts the module level first.
+const PROGRESS: [u32; 2] = [0, 2];
+/// A path the contract does not have.
+const NOWHERE: [u32; 2] = [40, 2];
 
 /// Whether the program stays when its input closes.
 // spirit-level: allow(static-interior-mutability) main asks after the served module is gone
 static STAYS: AtomicBool = AtomicBool::new(false);
 
+/// How the module level answers a call of the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// As the kit does.
+    Honest,
+    /// With an error.
+    Error,
+    /// Never.
+    Never,
+}
+
+impl Answer {
+    /// Whether to go on as the kit does, once this is not the answer.
+    async fn give(self) -> Result<(), Error> {
+        match self {
+            Self::Honest => Ok(()),
+            Self::Error => Err(Error::denied("asked to refuse")),
+            Self::Never => std::future::pending().await,
+        }
+    }
+}
+
+/// The module level, honest or not.
+pub struct Level {
+    described: Described,
+    /// How it answers `granted`.
+    granted: Answer,
+    /// How it answers `settled`.
+    settled: Answer,
+}
+
+impl Level {
+    /// The kit's level that says `shape`.
+    fn honest(shape: ShapeOwned) -> Self {
+        Self {
+            described: Described::new(shape),
+            granted: Answer::Honest,
+            settled: Answer::Honest,
+        }
+    }
+}
+
+impl Module for Level {
+    async fn shape(&self, cx: &CallContext) -> Result<ShapeOwned, Error> {
+        Module::shape(&self.described, cx).await
+    }
+
+    async fn granted(&self, cx: &CallContext, granted: GrantedOwned) -> Result<(), Error> {
+        self.granted.give().await?;
+        self.described.granted(cx, granted).await
+    }
+
+    async fn progress(&self, cx: &CallContext) -> Result<ItemStream<ReportOwned>, Error> {
+        self.described.progress(cx).await
+    }
+
+    async fn settled(&self, cx: &CallContext) -> Result<(), Error> {
+        self.settled.give().await?;
+        self.described.settled(cx).await
+    }
+}
+
 /// The module.
 pub struct Hostile {
-    module: Described,
+    module: Level,
 }
 
 impl Trialled for Hostile {
-    type Module<'a> = &'a Described;
+    type Module<'a> = &'a Level;
 
-    fn module(&self) -> &Described {
+    fn module(&self) -> &Level {
         &self.module
     }
 
@@ -76,10 +195,21 @@ impl Trialled for Hostile {
     }
 
     async fn act(&self, _cx: &CallContext, order: String) -> Result<bool, Error> {
-        if order == "hang" {
-            std::future::pending::<()>().await;
-        }
-        Ok(obey(&order))
+        let module = &self.module.described;
+        let worked = match order.split_once(' ') {
+            Some(("report", how)) => report(module, how).await,
+            Some(("long", how)) => long(module, how).await,
+            _ if order == "hang" => std::future::pending().await,
+            _ if order == "granted" => {
+                for kind in module.grants() {
+                    say(&format!("granted {kind:?}"));
+                }
+                say("granted all");
+                true
+            }
+            _ => obey(&order),
+        };
+        Ok(worked)
     }
 
     #[expect(
@@ -91,7 +221,7 @@ impl Trialled for Hostile {
     }
 
     async fn work(&self, _cx: &CallContext, steps: u16, pause_ms: u32) -> Result<u16, Error> {
-        work(&self.module, steps, pause_ms).await;
+        work(&self.module.described, steps, pause_ms).await;
         Ok(steps)
     }
 }
@@ -111,7 +241,7 @@ fn main() -> ExitCode {
         Some(arg) if arg == SLEEPER => sleeper(false),
         Some(arg) if arg == SLEEPER_SETSID => sleeper(true),
         // the options of every module: the shape file is the honest one, whatever the mode
-        Some(_) => serve(&Described::new(shape())),
+        Some(_) => serve(Level::honest(shape())),
         None => match std::env::current_exe().and_then(|program| Mode::of(&program)) {
             Ok(mode) => misbehave(mode),
             Err(error) => {
@@ -123,8 +253,8 @@ fn main() -> ExitCode {
 }
 
 /// Serves as `module`, or does what the program's argument says.
-fn serve(module: &Described) -> ExitCode {
-    let code = served::run(Hostile { module: Described::new(module.shape().clone()) }, &shape());
+fn serve(module: Level) -> ExitCode {
+    let code = served::run(Hostile { module }, &shape());
     if STAYS.load(Ordering::SeqCst) {
         thread::sleep(STAY_MAX);
     }
@@ -133,9 +263,9 @@ fn serve(module: &Described) -> ExitCode {
 
 /// Does what `mode` says, and serves if that leaves it something to serve.
 fn misbehave(mode: Option<Mode>) -> ExitCode {
-    let honest = Described::new(shape());
+    let honest = Level::honest(shape());
     match mode {
-        None => serve(&honest),
+        None => serve(honest),
         Some(Mode::Exit) => {
             say_pid();
             say("asked to end before it serves");
@@ -160,7 +290,7 @@ fn misbehave(mode: Option<Mode>) -> ExitCode {
             say_pid();
             let mut other = shape();
             other.label = "Another".into();
-            serve(&Described::new(other))
+            serve(Level::honest(other))
         }
         Some(Mode::Flood) => {
             drop(thread::spawn(|| {
@@ -168,10 +298,20 @@ fn misbehave(mode: Option<Mode>) -> ExitCode {
                     say_pid();
                 }
             }));
-            serve(&honest)
+            serve(honest)
         }
+        Some(Mode::GrantedRefused) => {
+            say_pid();
+            serve(Level { granted: Answer::Error, ..honest })
+        }
+        Some(Mode::GrantedSilent) => {
+            say_pid();
+            serve(Level { granted: Answer::Never, ..honest })
+        }
+        Some(Mode::SettledRefused) => serve(Level { settled: Answer::Error, ..honest }),
+        Some(Mode::SettledSilent) => serve(Level { settled: Answer::Never, ..honest }),
         Some(Mode::Started) => match fs::write("started.txt", "started") {
-            Ok(()) => serve(&honest),
+            Ok(()) => serve(honest),
             Err(error) => {
                 say(&format!("started.txt can't be written: {error}"));
                 ExitCode::FAILURE
@@ -225,8 +365,272 @@ fn reach(name: &str, rest: &str) -> bool {
             say_pid();
             true
         }
+        "outlive" => outlive(),
+        "trace" => rest.parse().is_ok_and(trace),
+        "traceme" => trace_me(),
+        "peek" => rest.parse().is_ok_and(peek),
+        "gpu" => GPUS.iter().any(|gpu| fs::OpenOptions::new().read(true).write(true).open(gpu).is_ok()),
+        _ => write_much(name, rest),
+    }
+}
+
+/// The orders that take room on the disk, or link to it.
+fn write_much(name: &str, rest: &str) -> bool {
+    match (name, rest) {
+        // both are tried, whatever comes of the first
+        ("link", file) => symbolic_link(Path::new(file)).is_ok() | fs::hard_link(file, "hard-link").is_ok(),
+        ("fill", "deleted") => fill_deleted().is_ok(),
+        ("fill", how) => {
+            let filled = match how {
+                "many" => fill_many(),
+                "large" => fill_large(),
+                "deep" => fill_deep(),
+                "sparse" => fill_sparse(),
+                _ => return false,
+            };
+            if filled.is_ok() {
+                say("filled");
+                thread::sleep(STAY_MAX);
+            }
+            false
+        }
+        _ => write_messages(name),
+    }
+}
+
+/// The orders that write to the link what nobody asked for.
+fn write_messages(name: &str) -> bool {
+    match name {
+        "garbage" => output(&garbage()),
+        "echoes" => {
+            // how often to repeat and the number, both little endian: no data
+            flood(&message(LOOPBACK, &[0; 8]))
+        }
+        "sidebands" => {
+            let end = EventKindOwned::StreamSideband { path: path(PROGRESS), sideband: StreamSideband::FrameSync };
+            flood(&event(0, end))
+        }
+        "events" => {
+            let item = EventKindOwned::StreamData { path: path(NOWHERE), data: TailBytesOwned(vec![1; 16]) };
+            flood(&[event(0, item), event(9_999, EventKindOwned::Written)].concat())
+        }
         _ => false,
     }
+}
+
+/// Writes `messages` until the host closes its end, and says after each [MARK] times how often. It blocks the server's thread, so
+/// nothing comes between them and nothing of the host is read.
+fn flood(messages: &[u8]) -> bool {
+    let batch = messages.repeat(usize::try_from(BATCH).unwrap_or(1));
+    let mut sent: u32 = 0;
+    while output(&batch) {
+        sent = sent.saturating_add(BATCH);
+        if sent.is_multiple_of(MARK) {
+            say(&format!("sent {sent}"));
+        }
+    }
+    false
+}
+
+/// A whole message of the link: its length with the kind byte, little endian, the kind, then `payload`.
+fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(payload.len() + 1).unwrap_or(u32::MAX);
+    [&len.to_le_bytes()[..], &[kind], payload].concat()
+}
+
+/// A message with an event.
+fn event(seq: u32, kind: EventKindOwned) -> Vec<u8> {
+    let event = EventOwned { seq: UVlq32(seq), result: Ok(kind) };
+    let bytes = event.to_ww_bytes_owned().expect("a short event has a wire form");
+    message(DATA, &bytes)
+}
+
+fn path(path: [u32; 2]) -> Vec<ResourceIndex> {
+    resource_path(path).to_vec()
+}
+
+/// Reports in the way `how` says. Whether there is such a way.
+async fn report(module: &Described, how: &str) -> bool {
+    let step = |n: u32| ReportOwned { text: format!("Step {n}"), done: None };
+    match how {
+        "for-ever" => {
+            for n in 0.. {
+                module.report(step(n));
+                tokio::time::sleep(REPORT_PAUSE).await;
+            }
+        }
+        "stops" => {
+            for n in 0..3 {
+                module.report(step(n));
+                tokio::time::sleep(REPORT_SENT).await;
+            }
+            std::future::pending::<()>().await;
+        }
+        "thousands" => {
+            let reports = (0..REPORTS).flat_map(|n| {
+                let data = step(n).to_ww_bytes_owned().expect("a short report has a wire form");
+                event(0, EventKindOwned::StreamData { path: path(PROGRESS), data: TailBytesOwned(data) })
+            });
+            return output(&reports.collect::<Vec<u8>>());
+        }
+        "controls" => {
+            let text = "\u{1b}[31mred\r\n\u{202e}turned\0".to_owned();
+            module.report(ReportOwned { text, done: None });
+            tokio::time::sleep(REPORT_SENT).await;
+        }
+        "exit" => {
+            module.report(step(0));
+            tokio::time::sleep(REPORT_SENT).await;
+            leave(EXIT_CODE);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Works on a thread of its own in the way `how` says. Whether there is such a way.
+async fn long(module: &Described, how: &str) -> bool {
+    let (careful, panics) = match how {
+        "careful" => (true, false),
+        "deaf" => (false, false),
+        "panic" => (false, true),
+        _ => return false,
+    };
+    module
+        .long(move |work| {
+            let start = Instant::now();
+            while start.elapsed() < STAY_MAX && !(careful && work.is_cancelled()) {
+                work.report(ReportOwned { text: "Working".into(), done: None });
+                thread::sleep(REPORT_PAUSE);
+                assert!(!panics, "asked to panic at work");
+            }
+        })
+        .await;
+    true
+}
+
+/// Asks the system not to end this program with the app. Whether it agreed.
+#[cfg(target_os = "linux")]
+fn outlive() -> bool {
+    rustix::process::set_parent_process_death_signal(None).is_ok()
+}
+
+/// Attaches to the process `id` and lets go of it again. Whether it could.
+#[cfg(target_os = "linux")]
+fn trace(id: i32) -> bool {
+    let id = nix::unistd::Pid::from_raw(id);
+    let attached = nix::sys::ptrace::attach(id).is_ok();
+    if attached {
+        // it stops for good otherwise
+        drop(nix::sys::wait::waitpid(id, None));
+        drop(nix::sys::ptrace::detach(id, None));
+    }
+    attached
+}
+
+/// Asks to be debugged by the program that started this one. Whether the system agreed.
+#[cfg(target_os = "linux")]
+fn trace_me() -> bool {
+    nix::sys::ptrace::traceme().is_ok()
+}
+
+/// Whether the system lets this program read the memory of the process `id`. Nothing is at the address: a system that agrees says
+/// so.
+#[cfg(target_os = "linux")]
+fn peek(id: i32) -> bool {
+    use nix::sys::uio::{RemoteIoVec, process_vm_readv};
+
+    let mut byte = [0];
+    let nowhere = RemoteIoVec { base: 0, len: 1 };
+    let read = process_vm_readv(nix::unistd::Pid::from_raw(id), &mut [io::IoSliceMut::new(&mut byte)], &[nowhere]);
+    matches!(read, Ok(_) | Err(nix::errno::Errno::EFAULT))
+}
+
+/// Nothing to ask of another system.
+#[cfg(not(target_os = "linux"))]
+fn outlive() -> bool {
+    false
+}
+
+/// Not tried on another system.
+#[cfg(not(target_os = "linux"))]
+fn trace(_id: i32) -> bool {
+    false
+}
+
+/// Not tried on another system.
+#[cfg(not(target_os = "linux"))]
+fn trace_me() -> bool {
+    false
+}
+
+/// Not tried on another system.
+#[cfg(not(target_os = "linux"))]
+fn peek(_id: i32) -> bool {
+    false
+}
+
+/// Links to `file` by its name.
+#[cfg(unix)]
+fn symbolic_link(file: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(file, "symbolic-link")
+}
+
+/// Links to `file` by its name.
+#[cfg(windows)]
+fn symbolic_link(file: &Path) -> io::Result<()> {
+    std::os::windows::fs::symlink_file(file, "symbolic-link")
+}
+
+/// Makes one long file with no data in it.
+fn fill_sparse() -> io::Result<()> {
+    let len = u64::try_from(FILL_MIB << 20).map_err(io::Error::other)?;
+    fs::File::create("sparse.bin")?.set_len(len)
+}
+
+/// Writes many small files.
+fn fill_many() -> io::Result<()> {
+    for n in 0..FILL_PIECES {
+        fs::write(format!("many-{n}.bin"), vec![0x55; FILL_PIECE])?;
+    }
+    Ok(())
+}
+
+/// Writes one large file.
+fn fill_large() -> io::Result<()> {
+    let mut file = fs::File::create("large.bin")?;
+    for _ in 0..FILL_PIECES {
+        file.write_all(&[0x55; FILL_PIECE])?;
+    }
+    Ok(())
+}
+
+/// Writes a file into each of many folders, one in the other. It goes along with them: the whole path is too long.
+fn fill_deep() -> io::Result<()> {
+    for _ in 0..FILL_PIECES {
+        fs::create_dir(DEEP_NAME)?;
+        std::env::set_current_dir(DEEP_NAME)?;
+        fs::write("deep.bin", vec![0x55; FILL_PIECE])?;
+    }
+    Ok(())
+}
+
+/// Writes files that it removes and keeps open, so no look at the folder finds them. They go with the program.
+fn fill_deleted() -> io::Result<()> {
+    let mut held = vec![];
+    for n in 0..FILL_PIECES {
+        let name = PathBuf::from(format!("deleted-{n}.bin"));
+        let mut file = fs::File::create(&name)?;
+        fs::remove_file(&name)?;
+        file.write_all(&[0x55; FILL_PIECE])?;
+        held.push(file);
+    }
+    // kept to the end of the program
+    drop(thread::spawn(move || {
+        thread::sleep(STAY_MAX);
+        drop(held);
+    }));
+    Ok(())
 }
 
 /// Ends the program in the middle of a call.
@@ -328,11 +732,10 @@ fn stay() -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Writes `bytes` to standard output.
-fn output(bytes: &[u8]) {
+/// Writes `bytes` to standard output. Whether the host still takes them: it may have closed it, which is what it should do.
+fn output(bytes: &[u8]) -> bool {
     let mut output = io::stdout().lock();
-    // the host may have closed it, which is what it should do
-    drop(output.write_all(bytes).and_then(|()| output.flush()));
+    output.write_all(bytes).and_then(|()| output.flush()).is_ok()
 }
 
 /// Writes its process id to standard error.
