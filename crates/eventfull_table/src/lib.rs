@@ -56,6 +56,8 @@ pub struct EventTableView {
     cells: EventCells,
     /// Counts the tables set, each a new revision of the model.
     tables: u64,
+    /// Whether the view has drawn the table set, so its rows and columns are of it.
+    drawn: bool,
     /// The selected event last given to the view, so a selection made elsewhere selects and scrolls once.
     shown: Option<ItemRef>,
     /// The event this view last gave the context as hovered.
@@ -97,6 +99,7 @@ impl EventTableView {
             config,
             cells: EventCells::default(),
             tables: 0,
+            drawn: false,
             shown: None,
             hovered: None,
         }
@@ -105,6 +108,7 @@ impl EventTableView {
     /// Shows `table`, or none; its rows start in time order.
     pub fn set_table(&mut self, table: Option<EventTable>) {
         self.tables += 1;
+        self.drawn = false;
         self.rows = table.map(|t| EventRows::new(t, self.tables));
         self.config.sort.clear();
         self.shown = None;
@@ -164,6 +168,7 @@ impl EventTableView {
         }
         out.hovered = shown.hovered_row.and_then(EventRows::index).and_then(|r| rows.table().row(r)).map(|r| r.item);
         out.response = Some(shown.response);
+        self.drawn = true;
         self.rows = Some(rows);
         self.hover(ui, out.hovered);
         out

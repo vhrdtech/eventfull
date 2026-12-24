@@ -16,6 +16,9 @@ pub trait Group: SerializeShrinkWrapOwned + DeserializeShrinkWrapOwned + Default
     const ID: &'static str;
     /// Its name in a window.
     const LABEL: &'static str;
+    /// Its fields and their docs, from which an app builds the form: `ww_api::type_bundle!(crate::MySettings)`, in a crate
+    /// whose manifest has `[package.metadata.wire_weaver]` with its `wire` version.
+    const MODEL: &'static [u8];
 
     /// Checks what the types cannot say.
     ///
@@ -36,8 +39,7 @@ pub fn describe<G: Group>() -> Result<SettingsGroupOwned, shrink_wrap::Error> {
     Ok(SettingsGroupOwned {
         id: G::ID.to_owned(),
         label: G::LABEL.to_owned(),
-        // TODO(CORE-230): the model of one struct as bytes, once wire_weaver makes it; until then a form cannot be built
-        model: Vec::new(),
+        model: G::MODEL.to_vec(),
         initial: G::default().to_ww_bytes_owned()?,
     })
 }
@@ -112,6 +114,7 @@ impl Separator {
 impl Group for CsvSettings {
     const ID: &'static str = "eventfull.csv";
     const LABEL: &'static str = "CSV";
+    const MODEL: &'static [u8] = ww_api::type_bundle!(crate::settings::CsvSettings);
 
     fn check(&self) -> Result<(), (&'static str, String)> {
         match self.separator {
@@ -163,6 +166,7 @@ impl LineEnd {
 impl Group for TextSettings {
     const ID: &'static str = "eventfull.text";
     const LABEL: &'static str = "Text";
+    const MODEL: &'static [u8] = ww_api::type_bundle!(crate::settings::TextSettings);
 
     fn check(&self) -> Result<(), (&'static str, String)> {
         match (self.decimal_sign, self.line_end) {
@@ -211,6 +215,7 @@ pub enum TimeForm {
 impl Group for ValueSettings {
     const ID: &'static str = "eventfull.values";
     const LABEL: &'static str = "Values";
+    const MODEL: &'static [u8] = ww_api::type_bundle!(crate::settings::ValueSettings);
 
     fn check(&self) -> Result<(), (&'static str, String)> {
         match self {
@@ -238,6 +243,7 @@ impl Default for OriginSettings {
 impl Group for OriginSettings {
     const ID: &'static str = "eventfull.origin";
     const LABEL: &'static str = "Origin";
+    const MODEL: &'static [u8] = ww_api::type_bundle!(crate::settings::OriginSettings);
 }
 
 /// Every group of this crate, with its description.

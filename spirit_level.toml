@@ -256,14 +256,15 @@ eventfull_query = { layer = "questions", wasm = true }
 eventfull_export_api = { layer = "model", no_std = true, wasm = true }
 eventfull_export_module = { layer = "model", wasm = true }
 eventfull_export_host = { layer = "view", wasm = true }
+eventfull_export_client = { layer = "view" }
+eventfull_export_program = { layer = "store" }
 eventfull_export_vcd = { layer = "view", wasm = true }
 eventfull_export_xlsx = { layer = "view", wasm = true }
 eventfull_export_text = { layer = "view", wasm = true }
 eventfull_export_can = { layer = "view", wasm = true }
 eventfull_export_json = { layer = "view", wasm = true }
-eventfull_export_mf4 = { layer = "view", wasm = true }
+eventfull_export_mf4 = { layer = "view" }
 eventfull_export_npy = { layer = "view", wasm = true }
-eventfull_export_parquet = { layer = "view", wasm = true }
 eventfull_export_picture = { layer = "ui", wasm = true }
 eventfull_export_sound = { layer = "view", wasm = true }
 eventfull_view = { layer = "view" }
@@ -282,6 +283,7 @@ eventfull_headless = { layer = "fixtures" }
 eventfull_export_testkit = { layer = "fixtures" }
 eventfull_testalloc = { layer = "fixtures", unsafe = true }
 eventfull_testfork = { layer = "fixtures", unsafe = true }
+eventfull_export_trial = { layer = "fixtures" }
 eventfull_module_trial = { layer = "fixtures" }
 eventfull_module_trial_api = { layer = "fixtures" }
 eventfull_store_ops = { layer = "fixtures" }

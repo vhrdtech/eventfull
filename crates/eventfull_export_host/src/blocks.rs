@@ -1,6 +1,6 @@
 //! Blocks counted and split.
 
-use eventfull_export_api::{CellsOwned, DataOwned, ShapeOwned, ValuesOwned};
+use eventfull_export_api::{BLOCK_BYTES_MAX, CellsOwned, DataOwned, ShapeOwned, ValuesOwned};
 
 /// How many rows, frames or changes `data` of a track of `shape` holds, frames not recorded left out.
 pub fn held(shape: &ShapeOwned, data: &DataOwned) -> usize {
@@ -11,6 +11,24 @@ pub fn held(shape: &ShapeOwned, data: &DataOwned) -> usize {
         DataOwned::Levels(levels) => levels.ticks.len(),
         DataOwned::Unknown(_) => 0,
     }
+}
+
+/// Takes the first part of a gap in `data` that is too long for one block; the rest comes back.
+///
+/// A format may write a sample for every missing frame, so a gap counts as if its samples were there.
+pub fn split_gap(shape: &ShapeOwned, mut data: DataOwned) -> (DataOwned, Option<DataOwned>) {
+    let most = (BLOCK_BYTES_MAX / size_of::<u64>() / shape.parts().max(1)).max(1) as u64;
+    let DataOwned::Samples { missing: all, .. } = data else {
+        return (data, None);
+    };
+    if all <= most {
+        return (data, None);
+    }
+    let mut rest = split_off(shape, &mut data, 0);
+    if let (DataOwned::Samples { missing: first, .. }, DataOwned::Samples { missing: left, .. }) = (&mut data, &mut rest) {
+        (*first, *left) = (most, all - most);
+    }
+    (data, Some(rest))
 }
 
 /// Splits `data` of a track of `shape` behind its first `at` rows, frames or changes: it keeps those, the rest comes back.

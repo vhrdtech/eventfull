@@ -10,6 +10,10 @@ license.workspace = true
 include.workspace = true
 publish = false
 
+# The shared settings groups are wire types: their models go into a module's shape
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
 [dependencies]
 eventfull_export_api = { workspace = true, features = ["local"] }
 eventfull_module_api = { workspace = true, features = ["local"] }
@@ -20,6 +24,8 @@ futures-lite = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 # the calls of the contract's local trait
 wire_weaver = { workspace = true, features = ["std"] }
+# the models of the shared settings groups
+ww_api = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
 [lints]

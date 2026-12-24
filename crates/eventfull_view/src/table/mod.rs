@@ -32,6 +32,8 @@ pub use read::{TableError, read_table};
 pub const ROWS_MAX: usize = 1_000_000;
 /// The most field columns a table holds: a field first seen after them is left out.
 pub const FIELDS_MAX: usize = 64;
+/// The most bytes of values in full ([EventTable::whole]) a table holds; later ones are counted as cut.
+pub const WHOLE_BYTES_MAX: usize = 256 << 20;
 
 /// One column of an [EventTable].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,11 +72,17 @@ enum Value {
     Text(u32),
 }
 
-/// One field's column: its name, the unit of its first number, its cells by row and its texts, each kept once.
+/// One field's column in one unit: its name, the unit of its numbers, its cells by row and its texts, each kept once.
 #[derive(Debug, Clone, PartialEq)]
 struct Field {
+    /// The name its decoder gives.
     name: String,
-    unit: String,
+    /// The name over the column: with the unit where an earlier column has the name in another one.
+    label: String,
+    /// The unit of its numbers; None before the first number.
+    unit: Option<String>,
+    /// The values in full by row, as indices of `texts`, where a cell rounds or cuts its value.
+    whole: BTreeMap<u32, u32>,
     /// What it measures, in words; empty for not described.
     about: String,
     values: Vec<Value>,
@@ -88,13 +96,19 @@ impl Field {
     fn new(name: &str, rows: usize) -> Self {
         Self {
             name: name.to_owned(),
-            unit: String::new(),
+            label: name.to_owned(),
+            unit: None,
+            whole: BTreeMap::new(),
             about: String::new(),
             values: vec![Value::Missing; rows],
             texts: Vec::new(),
             known: BTreeMap::new(),
             form: Form::EMPTY,
         }
+    }
+
+    fn unit(&self) -> &str {
+        self.unit.as_deref().unwrap_or_default()
     }
 
     fn text(&mut self, s: &str) -> u32 {
@@ -145,6 +159,10 @@ pub struct EventTable {
     fields: Vec<Field>,
     /// Fields first seen past [FIELDS_MAX], left out.
     fields_dropped: usize,
+    /// The bytes of the values in full kept so far.
+    whole_bytes: usize,
+    /// Cells whose value is not held in full.
+    cells_cut: usize,
     /// The events of the track, rows or not.
     events: u64,
     digits: Digits,
@@ -174,6 +192,8 @@ impl EventTableBuilder {
                 ends: Vec::new(),
                 fields: Vec::new(),
                 fields_dropped: 0,
+                whole_bytes: 0,
+                cells_cut: 0,
                 events: 0,
                 digits: Digits::DEFAULT,
             },
@@ -195,11 +215,20 @@ impl EventTableBuilder {
         for f in &mut t.fields {
             f.values.push(Value::Missing);
         }
+        t.fields_dropped += cells.dropped();
         for c in cells.iter() {
-            let k = match t.fields.iter().position(|f| f.name == c.name) {
+            // a number goes to the column of its name in its unit: one column never mixes units
+            let measured = matches!(c.value, CellValue::Int(_) | CellValue::Number(_));
+            let fits = |f: &Field| f.name == c.name && (!measured || f.unit.as_deref().is_none_or(|u| u == c.unit));
+            let k = match t.fields.iter().position(fits) {
                 Some(k) => k,
                 None if t.fields.len() < FIELDS_MAX => {
-                    t.fields.push(Field::new(c.name, row + 1));
+                    let mut field = Field::new(c.name, row + 1);
+                    if t.fields.iter().any(|f| f.name == c.name) {
+                        let unit = if c.unit.is_empty() { "no unit" } else { c.unit };
+                        field.label = format!("{} ({unit})", c.name);
+                    }
+                    t.fields.push(field);
                     t.fields.len() - 1
                 }
                 None => {
@@ -208,8 +237,8 @@ impl EventTableBuilder {
                 }
             };
             let Some(f) = t.fields.get_mut(k) else { continue };
-            if f.unit.is_empty() && matches!(c.value, CellValue::Number(_)) {
-                c.unit.clone_into(&mut f.unit);
+            if measured && f.unit.is_none() {
+                f.unit = Some(c.unit.to_owned());
             }
             let value = match c.value {
                 CellValue::Int(x) => Value::Int(x),
@@ -220,6 +249,17 @@ impl EventTableBuilder {
             if let Some(v) = f.values.get_mut(row) {
                 *v = value;
             }
+            let mut cut = c.cut;
+            if let Some(whole) = c.whole {
+                if t.whole_bytes.saturating_add(whole.len()) <= WHOLE_BYTES_MAX {
+                    t.whole_bytes += whole.len();
+                    let text = f.text(whole);
+                    f.whole.insert(row_u32(row), text);
+                } else {
+                    cut = true;
+                }
+            }
+            t.cells_cut += usize::from(cut);
         }
         true
     }
@@ -241,7 +281,7 @@ impl EventTableBuilder {
         let mut table = self.table;
         let digits = table.digits.readout();
         for f in &mut table.fields {
-            f.form = Form::of(&f.values, &f.unit, digits);
+            f.form = Form::of(&f.values, f.unit.as_deref().unwrap_or_default(), digits);
         }
         table
     }
@@ -289,6 +329,20 @@ impl EventTable {
         self.fields_dropped
     }
 
+    /// Cells whose value is not held in full, cut at [WHOLE_CHARS_MAX](crate::decode::WHOLE_CHARS_MAX) or past
+    /// [WHOLE_BYTES_MAX].
+    pub fn cells_cut(&self) -> usize {
+        self.cells_cut
+    }
+
+    /// The value in `column` of row `r` in full, where [Self::value] rounds or cuts it; None where it does not.
+    pub fn whole(&self, r: usize, column: Column) -> Option<&str> {
+        let Column::Field(k) = column else { return None };
+        let f = self.fields.get(k)?;
+        let text = f.whole.get(&u32::try_from(r).ok()?)?;
+        f.texts.get(*text as usize).map(|s| &**s)
+    }
+
     /// Its columns, left to right: start, duration, gap, then each field.
     pub fn columns(&self) -> impl ExactSizeIterator<Item = Column> + '_ {
         (0..3 + self.fields.len()).map(|k| match k {
@@ -313,13 +367,13 @@ impl EventTable {
                 "How long it was quiet before the event: from the end of the event before to this one's start. Negative \
                  where the two overlap, empty for the first.",
             ),
-            Column::Field(k) => self.fields.get(k).map(|f| ColumnHead { name: &f.name, unit: &f.unit, about: &f.about }),
+            Column::Field(k) => self.fields.get(k).map(|f| ColumnHead { name: &f.label, unit: f.unit(), about: &f.about }),
         }
     }
 
     /// The column of the field named `name`.
     pub fn field(&self, name: &str) -> Option<Column> {
-        self.fields.iter().position(|f| f.name == name).map(Column::Field)
+        self.fields.iter().position(|f| f.label == name).map(Column::Field)
     }
 
     /// Whether `column` holds numbers or times, written aligned to the right: every cell of it that is not missing.
@@ -460,7 +514,7 @@ impl EventTable {
         match f.values.get(r) {
             None | Some(Value::Missing) => Ok(()),
             Some(Value::Int(x)) => f.form.write_int(*x, out),
-            Some(Value::Number(x)) => f.form.write_number(*x, &f.unit, out),
+            Some(Value::Number(x)) => f.form.write_number(*x, f.unit(), out),
             Some(Value::Flag(b)) => write!(out, "{}", if *b { "yes" } else { "no" }),
             Some(Value::Text(t)) => out.write_str(f.texts.get(*t as usize).map_or("", |s| s)),
         }

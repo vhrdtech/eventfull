@@ -1,6 +1,6 @@
 use eventfull_export_api::{
     CONTRACT, FORMATS_MAX, FormatInfoOwned, FormatPart, Formats, FormatsError, FormatsOwned, IntType, Preview, ShapeKind, Takes, VERSION,
-    is_extension, is_format_id, is_suffix,
+    is_extension, is_format_id, is_suffix, opens_as_program,
 };
 use eventfull_module_api::{NeedsOwned, ServedOwned, SettingsGroupOwned, Shape, ShapeOwned};
 use shrink_wrap::SerializeShrinkWrapOwned;
@@ -67,8 +67,6 @@ fn every_part_is_checked() {
     assert_eq!(refused(|f| f.label = " ".into()), part(FormatPart::Label));
     assert_eq!(refused(|f| f.label = "a\u{202e}b".into()), part(FormatPart::Label));
     assert_eq!(refused(|f| f.about = "x".repeat(301)), part(FormatPart::About));
-    assert_eq!(refused(|f| f.extensions.clear()), part(FormatPart::Extensions));
-    assert_eq!(refused(|f| f.extensions = vec!["../txt".into()]), part(FormatPart::Extensions));
     assert_eq!(refused(|f| f.media_type = "text".into()), part(FormatPart::MediaType));
     assert_eq!(refused(|f| f.takes.clear()), part(FormatPart::Takes));
     assert_eq!(refused(|f| f.takes.extend(f.takes.clone())), part(FormatPart::Takes));
@@ -79,6 +77,35 @@ fn every_part_is_checked() {
     assert_eq!(refused(|f| f.settings.push("eventfull.text".into())), part(FormatPart::Settings));
     assert_eq!(refused(|f| f.settings.push("text".into())), part(FormatPart::Settings));
     assert_eq!(refused(|f| f.label.clear()).to_string(), "the label of format 2 cannot be used");
+}
+
+#[test]
+fn every_extension_is_checked() {
+    let extensions = FormatsError::Format { at: 1, part: FormatPart::Extensions };
+    assert_eq!(refused(|f| f.extensions.clear()), extensions);
+    assert_eq!(refused(|f| f.extensions = vec!["../txt".into()]), extensions);
+    for program in ["exe", "LNK", "txt.html", "desktop"] {
+        assert_eq!(refused(|f| f.extensions.push(program.into())), extensions, "{program}");
+    }
+}
+
+#[test]
+fn only_the_last_part_of_an_extension_opens_as_a_program() {
+    for program in ["exe", "Bat", "ps1", "tar.sh", "csv.JS"] {
+        assert!(is_extension(program) && opens_as_program(program), "{program}");
+    }
+    // disk images, and the older documents, which may hold macros
+    for program in ["iso", "img", "vhd", "VHDX", "doc", "xls", "xlsb", "ppt", "mdb", "accdb"] {
+        assert!(opens_as_program(program), "{program}");
+    }
+    for program in [
+        "xll", "xla", "xlt", "xlm", "dot", "pps", "accde", "mda", "wsb", "osd", "msu", "ps1xml", "mjs",
+    ] {
+        assert!(opens_as_program(program), "{program}");
+    }
+    for data in ["csv", "exe.csv", "tar.gz", "xlsx", "mf4", "txt", ""] {
+        assert!(!opens_as_program(data), "{data}");
+    }
 }
 
 #[test]

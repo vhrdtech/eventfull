@@ -2,4 +2,6 @@
 
 A table as one JSON object: `title`, `facts`, `columns` and `rows`, written in pieces, whole numbers digit for digit.
 
-Planned: see CORE-226 in FEATURES.md.
+- A value not recorded is the text `n/a`, an empty cell is `null`.
+- NaN and the infinities are the texts `NaN`, `inf` and `-inf`: JSON has no number for them.
+- A row stands on a line of its own.

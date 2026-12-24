@@ -10,13 +10,23 @@ license.workspace = true
 include.workspace = true
 publish = false
 
+[[bin]]
+name = "export_mf4"
+path = "src/main.rs"
+
 [dependencies]
+exact_units = { workspace = true }
 eventfull_export_module = { workspace = true }
-# writes the blocks of the file
-mdf4-rs = { workspace = true }
+# the format is a program of its own, not built into an app
+eventfull_export_program = { workspace = true }
 
 [dev-dependencies]
+eventfull_export_host = { workspace = true }
 eventfull_export_testkit = { workspace = true }
+futures-lite = { workspace = true }
+# reads the files back; the crate writes the blocks by hand
+mdf4-rs = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

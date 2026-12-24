@@ -1,10 +1,272 @@
 //! NumPy archives, read back by another implementation.
-//!
-//! `UPDATE_SNAPSHOTS=1` writes the golden files from what the export gives.
 
-// TODO(CORE-229): the golden file and the round trip
-use eventfull_export_npy as _;
-use eventfull_export_testkit as _;
+#![expect(clippy::unwrap_used, reason = "a helper of a test fails the test")]
+#![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
+
+use std::io::{Cursor, Read as _};
+use std::path::Path;
+
+use eventfull_export_module::Module;
+use eventfull_export_module::api::{DataOwned, LossKind, LossOwned, Place, Scale, ShapeOwned, Stored, ValuesOwned};
+use eventfull_export_module::settings::OriginSettings;
+use eventfull_export_npy::{GAPS_MAX, Npy};
+use eventfull_export_testkit::{Recorded, channel, check, clip, golden, order, samples, with, written};
 use flate2 as _;
-use npyz as _;
-use zip as _;
+use npyz::{Deserialize, NpyFile, NpyHeader};
+use zip::{CompressionMethod, ZipArchive};
+
+fn module() -> Module {
+    Module::new("tech.vhrd.npy", "NumPy", "1.0.0", "MIT").format(Npy)
+}
+
+/// The archive of `source` with the default settings.
+fn npz(source: Recorded) -> Vec<u8> {
+    written(&module(), &order(&module(), "npz", "Bench run"), source)
+}
+
+/// The bytes of the entry `name`, and where its data starts.
+fn entry(archive: &[u8], name: &str) -> Option<(Vec<u8>, u64)> {
+    let mut zip = ZipArchive::new(Cursor::new(archive)).unwrap();
+    let mut file = zip.by_name(name).ok()?;
+    assert_eq!(file.compression(), CompressionMethod::Stored, "{name} is stored");
+    let start = file.data_start().unwrap();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    Some((bytes, start))
+}
+
+fn array<T: Deserialize>(archive: &[u8], name: &str) -> (Vec<u64>, Vec<T>) {
+    let (bytes, _) = entry(archive, name).unwrap();
+    let file = NpyFile::new(&bytes[..]).unwrap();
+    let shape = file.shape().to_vec();
+    (shape, file.into_vec().unwrap())
+}
+
+fn facts(archive: &[u8]) -> String {
+    let (shape, mut texts) = array::<String>(archive, "facts.npy");
+    assert_eq!(shape, [0u64; 0]);
+    texts.pop().unwrap()
+}
+
+#[test]
+fn the_module_keeps_the_contract() {
+    eventfull_export_testkit::check_module(&module());
+}
+
+#[test]
+fn the_header_is_as_numpy_writes_it_and_the_data_is_aligned() {
+    let archive = npz(clip(Stored::I16));
+    let (bytes, start) = entry(&archive, "samples.npy").unwrap();
+    let dict = "{'descr': '<i2', 'fortran_order': False, 'shape': (10, 2), }";
+    let golden = [&b"\x93NUMPY\x01\x00\x76\x00"[..], format!("{dict:<117}\n").as_bytes()].concat();
+    assert_eq!(&bytes[..golden.len()], golden);
+    assert_eq!((start + golden.len() as u64) % 64, 0);
+}
+
+#[test]
+fn a_gap_is_filled_with_zeros_and_listed() {
+    let archive = npz(clip(Stored::I16));
+    let (shape, data) = array::<i16>(&archive, "samples.npy");
+    assert_eq!(shape, [10, 2]);
+    let mut expected = vec![i16::MIN, i16::MAX, 0, -1, 1, 2];
+    expected.extend([0; 10]);
+    expected.extend([3, 4, 5, 6]);
+    assert_eq!(data, expected);
+    assert_eq!(array::<u64>(&archive, "rate.npy"), (vec![2], vec![48_000, 1]));
+    assert_eq!(array::<u64>(&archive, "missing.npy"), (vec![1, 2], vec![3, 5]));
+    assert!(entry(&archive, "scale.npy").is_none(), "no channel is scaled");
+}
+
+/// Reads the clip of `stored` back as `T` and compares it with the values of its blocks, 0 in the gap.
+fn round_trip<T: Deserialize + Copy + Default>(stored: Stored, descr: &str, of: fn(&ValuesOwned) -> Vec<T>, bits: fn(T) -> Vec<u8>) {
+    let source = clip(stored);
+    let mut expected = Vec::new();
+    for block in source.blocks.clone() {
+        let DataOwned::Samples { missing, values } = block else {
+            panic!("samples")
+        };
+        expected.extend(std::iter::repeat_n(T::default(), usize::try_from(missing * 2).unwrap()));
+        expected.extend(of(&values));
+    }
+    let archive = npz(source);
+    let (bytes, _) = entry(&archive, "samples.npy").unwrap();
+    assert!(bytes.windows(descr.len()).any(|w| w == descr.as_bytes()), "{stored:?}: {descr}");
+    let (_, got) = array::<T>(&archive, "samples.npy");
+    let gap = 6..16;
+    for (n, (got, expected)) in got.iter().zip(&expected).enumerate() {
+        if !(gap.contains(&n) && matches!(stored, Stored::F32 | Stored::F64)) {
+            assert_eq!(bits(*got), bits(*expected), "{stored:?} at {n}");
+        }
+    }
+    assert_eq!(got.len(), expected.len());
+}
+
+macro_rules! whole {
+    ($stored:expr, $descr:literal, $variant:ident, $t:ty) => {
+        round_trip::<$t>(
+            $stored,
+            $descr,
+            |values| {
+                let ValuesOwned::$variant(v) = values else { panic!("another type") };
+                v.clone()
+            },
+            |x| x.to_le_bytes().to_vec(),
+        )
+    };
+}
+
+#[test]
+fn every_type_is_read_back_bit_for_bit() {
+    whole!(Stored::I8, "|i1", I8, i8);
+    whole!(Stored::U8, "|u1", U8, u8);
+    whole!(Stored::I16, "<i2", I16, i16);
+    whole!(Stored::U16, "<u2", U16, u16);
+    whole!(Stored::I24, "<i4", I32, i32);
+    whole!(Stored::I32, "<i4", I32, i32);
+    whole!(Stored::U32, "<u4", U32, u32);
+    whole!(Stored::I64, "<i8", I64, i64);
+    whole!(Stored::U64, "<u8", U64, u64);
+    round_trip::<f32>(
+        Stored::F32,
+        "<f4",
+        |values| {
+            let ValuesOwned::F32(v) = values else { panic!("another type") };
+            v.clone()
+        },
+        |x| x.to_le_bytes().to_vec(),
+    );
+    round_trip::<f64>(
+        Stored::F64,
+        "<f8",
+        |values| {
+            let ValuesOwned::F64(v) = values else { panic!("another type") };
+            v.clone()
+        },
+        |x| x.to_le_bytes().to_vec(),
+    );
+}
+
+#[test]
+fn a_gap_in_floats_is_nan() {
+    let (_, data) = array::<f32>(&npz(clip(Stored::F32)), "samples.npy");
+    assert!(data[6..16].iter().all(|v| v.is_nan()));
+}
+
+#[test]
+fn pieces_of_one_gap_are_one_gap() {
+    let values = |v: &[i16]| ValuesOwned::I16(v.to_vec());
+    let source = samples(vec![channel("A", "V")], Stored::I16, 1000, vec![(3, values(&[])), (4, values(&[7]))]);
+    let archive = npz(source);
+    assert_eq!(array::<i16>(&archive, "samples.npy"), (vec![8, 1], vec![0, 0, 0, 0, 0, 0, 0, 7]));
+    assert_eq!(array::<u64>(&archive, "missing.npy"), (vec![1, 2], vec![0, 7]));
+}
+
+#[test]
+fn an_empty_span_is_an_empty_array() {
+    let source = samples(vec![channel("A", "V")], Stored::I16, 1000, vec![]);
+    let archive = npz(source);
+    assert_eq!(array::<i16>(&archive, "samples.npy"), (vec![0, 1], vec![]));
+    assert_eq!(array::<u64>(&archive, "missing.npy"), (vec![0, 2], vec![]));
+}
+
+#[test]
+fn the_scale_stands_beside_the_stored_numbers() {
+    let mut source = clip(Stored::I16);
+    let ShapeOwned::Samples { channels, .. } = &mut source.track.shape else {
+        panic!("samples")
+    };
+    channels[0].scale = Some(Scale {
+        factor_num: 1,
+        factor_den: 3,
+        offset_num: -1,
+        offset_den: u64::MAX,
+    });
+    let archive = npz(source);
+    let (bytes, _) = entry(&archive, "scale.npy").unwrap();
+    let mut rest = &bytes[..];
+    let header = NpyHeader::from_reader(&mut rest).unwrap();
+    assert_eq!(header.shape(), [2]);
+    let descr = header.dtype().descr();
+    for name in ["factor_num", "factor_den", "offset_num", "offset_den"] {
+        assert!(descr.contains(name), "{descr}");
+    }
+    let got: Vec<u64> = rest.as_chunks().0.iter().map(|b| u64::from_le_bytes(*b)).collect();
+    assert_eq!(got, [1, 3, u64::MAX, u64::MAX, 1, 1, 0, 1], "-1 as <i8, then the channel without a scale");
+    let (_, data) = array::<i16>(&archive, "samples.npy");
+    assert_eq!(data[1], i16::MAX, "stored numbers");
+    let text = facts(&archive);
+    let line = "Channel 1 value: stored * 1/3 + -1/18446744073709551615, see scale.npy";
+    assert!(text.lines().any(|l| l == line), "{text}");
+    assert!(!text.contains("Channel 2 value"), "{text}");
+}
+
+#[test]
+fn names_units_dates_and_facts_are_text() {
+    let text = facts(&npz(clip(Stored::I24)));
+    for line in [
+        "Title: Bench run",
+        "Track: Tone & \"gap\"",
+        "Stored as: 24-bit signed integer, held in 32 bits",
+        "Rate: 48000 Hz",
+        "First frame: 2025-11-15T09:46:40Z UTC",
+        "Channel 1: Left",
+        "Channel 2 unit: V",
+        "Artist: Znahar",
+        "Gain: -6 dB",
+        "Note: n/a",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line:?} not in {text}");
+    }
+    let off = with(order(&module(), "npz", "Bench run"), &OriginSettings { facts: false });
+    let text = facts(&written(&module(), &off, clip(Stored::I24)));
+    assert!(!text.contains("Znahar") && text.contains("Channel 1: Left"), "{text}");
+}
+
+#[test]
+fn a_gap_is_told_before() {
+    let order = order(&module(), "npz", "Bench run");
+    let losses = check(&module(), &order, clip(Stored::I16)).unwrap().losses;
+    let filled = LossOwned {
+        place: Place::Track(0),
+        kind: LossKind::Filled,
+        text: "5 frames that were not recorded are written as 0; missing.npy says where.".to_owned(),
+    };
+    assert_eq!(losses, [filled]);
+    let whole = samples(vec![channel("A", "V")], Stored::I16, 1000, vec![(0, ValuesOwned::I16(vec![1]))]);
+    assert_eq!(check(&module(), &order, whole).unwrap().losses, []);
+}
+
+#[test]
+fn a_track_without_a_count_is_refused() {
+    let mut source = clip(Stored::I16);
+    let ShapeOwned::Samples { frames, missing, .. } = &mut source.track.shape else {
+        panic!("samples")
+    };
+    (*frames, *missing) = (None, None);
+    let refused = check(&module(), &order(&module(), "npz", "Bench run"), source).unwrap_err();
+    assert!(refused.to_string().contains("number of frames"), "{refused}");
+}
+
+#[test]
+fn golden_file() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/small.npz");
+    golden(path, &npz(clip(Stored::I16)));
+}
+
+/// `gaps` gaps of one frame, each before a recorded one.
+fn gapped(gaps: usize) -> Recorded {
+    let blocks = vec![(1, ValuesOwned::I16(vec![1])); gaps];
+    samples(vec![channel("A", "V")], Stored::I16, 48_000, blocks)
+}
+
+#[test]
+fn as_many_gaps_as_the_list_holds_are_written() {
+    let (shape, _) = array::<u64>(&npz(gapped(GAPS_MAX)), "missing.npy");
+    assert_eq!(shape, [GAPS_MAX as u64, 2]);
+}
+
+#[test]
+#[should_panic(expected = "gaps")]
+fn one_gap_more_is_refused() {
+    npz(gapped(GAPS_MAX + 1));
+}

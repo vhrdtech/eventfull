@@ -10,6 +10,7 @@ use eventfull_export_api::VerdictOwned;
 
 use crate::ExportError;
 use crate::job::{Pace, Told};
+use crate::keep::{beside, keep};
 
 /// Names tried for the file beside the target before giving up.
 const PART_TRIES_MAX: u32 = 64;
@@ -59,8 +60,8 @@ fn stem(name: &std::ffi::OsStr, extension: &str) -> OsString {
     }
 }
 
-/// Writes a file at `path` through `write`: beside, then renamed, as an export does. For what no module makes, such as a
-/// picture. `pace` is asked at each write to the disk.
+/// Writes a file at `path` through `write`: beside, then renamed, over the one that is there. For what no module makes,
+/// such as a picture. `pace` is asked at each write to the disk.
 ///
 /// # Errors
 ///
@@ -81,7 +82,8 @@ pub fn to_file(
     }
     written?;
     told.go_on()?;
-    keep(vec![part], &[path.to_owned()])
+    let target = [path.to_owned()];
+    keep(&[part], &target, &target)
 }
 
 /// An output that asks at each write whether to go on.
@@ -111,25 +113,23 @@ impl Seek for Paced<'_> {
     }
 }
 
-/// A file beside its target, removed when it is dropped before [keep].
+/// A file beside its target. Dropped, its hidden name goes; the file stays where [keep] gave it the target's.
 pub(crate) struct Part {
     file: File,
     path: PathBuf,
-    kept: bool,
 }
 
 impl Part {
     /// A new file beside `target`, hidden, with a name no file has.
     pub(crate) fn create(target: &Path) -> Result<Self, ExportError> {
-        let name = target.file_name().ok_or_else(|| ExportError::NoFileName(target.to_owned()))?;
+        if target.file_name().is_none() {
+            return Err(ExportError::NoFileName(target.to_owned()));
+        }
         let mut tried = 0;
         loop {
-            let mut part = OsString::from(".");
-            part.push(name);
-            part.push(format!(".part-{}-{tried}", std::process::id()));
-            let path = target.with_file_name(part);
+            let path = beside(target, "part", tried);
             match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(file) => return Ok(Self { file, path, kept: false }),
+                Ok(file) => return Ok(Self { file, path }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && tried < PART_TRIES_MAX => tried += 1,
                 Err(error) => return Err(ExportError::File { doing: "created", path, error }),
             }
@@ -140,26 +140,16 @@ impl Part {
     pub(crate) const fn file(&self) -> &File {
         &self.file
     }
-}
 
-/// Puts each of `parts` in the place of its target once the disk has all of them. The first, which the person named, comes
-/// last: while it is the old one, the export has not happened.
-pub(crate) fn keep(mut parts: Vec<Part>, targets: &[PathBuf]) -> Result<(), ExportError> {
-    for part in &parts {
-        part.file.sync_all()?;
+    /// Where it is.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
-    for (part, target) in parts.iter_mut().zip(targets).rev() {
-        std::fs::rename(&part.path, target).map_err(|error| ExportError::File { doing: "put in place", path: target.clone(), error })?;
-        part.kept = true;
-    }
-    Ok(())
 }
 
 impl Drop for Part {
     fn drop(&mut self) {
-        if !self.kept {
-            // The export already ends with the error that matters; a file that cannot be removed is hidden and named a part.
-            drop(std::fs::remove_file(&self.path));
-        }
+        // The name is gone where the file moved to its target. One that cannot be removed is hidden and named a part.
+        drop(std::fs::remove_file(&self.path));
     }
 }

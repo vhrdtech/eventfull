@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A long call of a module reports its progress, and its time limit counts from the last report (MOD-10).
 - A module that goes on with its work after a cancel is ended, with a reason of its own (MOD-10).
 - Listing modules reads at most 16 programs per folder, 4 GiB of programs and 64 MiB of shapes (MOD-3).
+- An exporter gives a module a long gap in parts, each no longer than one block (CORE-222).
 - `AllowList::take_back` takes back one permission; `Standing::Overlapping` and `Standing::Lacking` tell two more cases (MOD-9).
 - A setting's name has at most 128 bytes, a group's settings 64 KiB, one merge 16 MiB (MOD-6).
 - `start` asks the allow list itself; `StartError::NotAllowed` and `TooLittle` are new (MOD-9).
@@ -34,8 +35,26 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).
+- `eventfull_export_program`: the formats of an export module as a program of its own, with one line in `main` (CORE-230).
+- `eventfull_export_client`: an app uses an export program like a module built in, each call with a limit (CORE-230).
+- `eventfull_export_testkit`: `check_program` checks an export program over its input and output (CORE-230).
 - `eventfull_export_host`: exports go through a module of the contract, whose answers are checked; a preview of the first rows (CORE-222).
+- The shared settings groups of exports carry their model, so an app can build their form (CORE-230).
+- NumPy export: samples as `.npz` with rate, gaps, scale and facts (CORE-229).
+- WAV and FLAC export of samples as they are stored; WAV past 4 GiB, FLAC up to 24 bits (CORE-227).
+- Export of digital levels as VCD (CORE-232).
+- Export to ASAM MDF 4: tables, samples and CAN frames in one file, by a program of its own (CORE-233).
+- Export of CAN frames as a candump log, Vector ASC or pcapng for Wireshark (CORE-231).
+- Export of a table as JSON (CORE-226).
+- The event table is a source of an export, its rows and columns as shown (AX-42).
+- `decode::Cell` keeps a cut or rounded value in full for exports; mixed units get a column each (AX-42).
+- `eventfull_export_picture`: a view laid out without a window and written as PNG or SVG (TL-61).
+- A boxed `Source` is a `Source` (CORE-222).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
+- An export ends when its module writes far more bytes than its rows can need (CORE-222).
+- Exports refuse disk images and old macro document formats (CORE-230).
+- Exports leave free 1 % of the disk, at most 2 GiB (CORE-222).
+- Exported files can be marked on Windows as files from outside (CORE-222).
 - `Timeline::path_shape` gives the shape a path in window points draws on the lanes, or the part on them (TL-365).
 - `ToolButtons` draws the selection tools without a timeline, the time range off with the host's reason (TL-365).
 - `Timeline::set_own_tools(false)` leaves the tool buttons and their keys to the host (TL-365).

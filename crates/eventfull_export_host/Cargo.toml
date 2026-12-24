@@ -18,5 +18,9 @@ eventfull_module_api = { workspace = true, features = ["std"] }
 # the calls of the contract's local trait
 wire_weaver = { workspace = true, features = ["std"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# the free space of the disk an export goes to
+fs4 = { workspace = true }
+
 [lints]
 workspace = true

@@ -5,6 +5,7 @@ use core::ops::ControlFlow;
 use std::cell::RefCell;
 use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use eventfull_export_host::{ExportError, Exporter, Progress, Source, targets};
 use eventfull_export_module::api::{
@@ -81,6 +82,16 @@ fn bytes(values: &ValuesOwned) -> Vec<u8> {
     }
 }
 
+/// The bytes of one sample.
+fn width(values: &ValuesOwned) -> usize {
+    match values {
+        ValuesOwned::I8(_) | ValuesOwned::U8(_) => 1,
+        ValuesOwned::I16(_) | ValuesOwned::U16(_) => 2,
+        ValuesOwned::I32(_) | ValuesOwned::U32(_) | ValuesOwned::F32(_) => 4,
+        _ => 8,
+    }
+}
+
 impl Writer for Writing {
     fn block(&mut self, block: BlockOwned) -> Result<()> {
         let DataOwned::Samples { missing, values } = block.data else {
@@ -91,9 +102,8 @@ impl Writer for Writing {
         if missing > 0 {
             writeln!(self.gaps, "{} {missing}", self.frames).map_err(failed)?;
         }
-        self.out
-            .write_all(&vec![0; usize::try_from(missing).unwrap() * written.len() / frames])
-            .map_err(failed)?;
+        let silence = usize::try_from(missing).unwrap() * self.channels * width(&values);
+        self.out.write_all(&vec![0; silence]).map_err(failed)?;
         self.out.write_all(&written).map_err(failed)?;
         self.frames += missing + frames as u64;
         Ok(())
@@ -157,6 +167,26 @@ fn a_block_too_large_for_the_contract_is_split() {
 }
 
 #[test]
+fn a_gap_longer_than_a_module_may_hold_comes_in_parts() {
+    let module = module();
+    let missing = 70_000_000;
+    let source = samples(vec![channel("Left", "")], Stored::U8, 48_000, vec![(missing, ValuesOwned::U8(vec![7, 9]))]);
+    let [raw, gaps] = <[Vec<u8>; 2]>::try_from(files(&module, &order(&module, "raw", "Tone"), source)).unwrap();
+    assert_eq!(raw.len() as u64, 8 + missing + 2);
+    assert_eq!(raw[..8], (missing + 2).to_le_bytes());
+    assert_eq!(raw[raw.len() - 3..], [0, 7, 9]);
+    let gaps = String::from_utf8(gaps).unwrap();
+    let mut at = 0;
+    for line in gaps.lines() {
+        let (from, frames) = line.split_once(' ').unwrap();
+        assert_eq!(from.parse::<u64>().unwrap(), at, "the parts lie one behind the other");
+        at += frames.parse::<u64>().unwrap();
+    }
+    assert_eq!(at, missing);
+    assert!(gaps.lines().count() > 1);
+}
+
+#[test]
 fn both_files_come_together_and_the_progress_counts_frames() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("tone.RAW");
@@ -189,6 +219,71 @@ fn both_files_come_together_and_the_progress_counts_frames() {
     let ended = block_on(exporter.export(&order, &mut sources(), &paths, &stop));
     assert!(matches!(ended, Err(ExportError::Stopped)), "{ended:?}");
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn files_come_back_when_one_cannot_take_its_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let (module, cx) = (module(), CallContext::local());
+    let order = order(&module, "raw", "Tone");
+    let paths = [folder.path().join("tone.raw"), folder.path().join("tone-gaps.txt")];
+    let export = || {
+        let mut sources: [Box<dyn Source>; 1] = [Box::new(clip(Stored::I16))];
+        block_on(Exporter::new(&module, &cx).replacing(&paths).export(&order, &mut sources, &paths, &on))
+    };
+    let count = || std::fs::read_dir(folder.path()).unwrap().count();
+    // the first file, which comes last, finds a folder in its place
+    std::fs::create_dir(&paths[0]).unwrap();
+    let ended = export();
+    assert!(matches!(&ended, Err(ExportError::File { path, .. }) if *path == paths[0]), "{ended:?}");
+    assert_eq!(count(), 1, "the other file, which was not there, is gone again");
+    std::fs::write(&paths[1], "old").unwrap();
+    let ended = export();
+    assert!(matches!(ended, Err(ExportError::File { .. })), "{ended:?}");
+    assert_eq!(std::fs::read(&paths[1]).unwrap(), b"old");
+    assert_eq!(count(), 2, "and nothing else stays");
+
+    std::fs::remove_dir(&paths[0]).unwrap();
+    std::fs::write(&paths[0], "old").unwrap();
+    export().unwrap();
+    assert!(paths.iter().all(|path| std::fs::read(path).unwrap() != b"old"));
+    assert_eq!(count(), 2, "the old files are gone");
+}
+
+/// Keeps the title and the facts of each request to `check`.
+#[derive(Clone, Default)]
+struct Heard(Arc<Mutex<Vec<(String, usize)>>>);
+
+impl Format for Heard {
+    fn info(&self) -> FormatInfoOwned {
+        Raw.info()
+    }
+
+    fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
+        let facts = request.facts.len() + request.tracks[0].facts.len();
+        self.0.lock().unwrap().push((request.title.clone(), facts));
+        Raw.check(request)
+    }
+
+    fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {
+        Raw.begin(request, files)
+    }
+}
+
+#[test]
+fn a_check_can_go_without_the_origin() {
+    let heard = Heard::default();
+    let module = Module::new("tech.vhrd.heard", "Heard", "1.0.0", "MIT").format(heard.clone());
+    let cx = CallContext::local();
+    let order = order(&module, "raw", "Tone");
+    let source = clip(Stored::I16);
+    let facts = order.facts.len() + source.track.facts.len();
+    assert!(facts > 0, "there is an origin to keep back");
+    let sources: [Box<dyn Source>; 1] = [Box::new(source)];
+    let exporter = Exporter::new(&module, &cx);
+    block_on(exporter.check(&order, &sources)).unwrap();
+    block_on(exporter.keeping_origin_back().check(&order, &sources)).unwrap();
+    assert_eq!(*heard.0.lock().unwrap(), [("Tone".to_owned(), facts), (String::new(), 0)]);
 }
 
 #[test]

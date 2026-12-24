@@ -19,6 +19,8 @@ pub enum Data<'i> {
     /// Frames of samples.
     Samples {
         /// How many frames before the first of these were not recorded.
+        ///
+        /// A long gap comes as several blocks without values, each for no more frames than would fit in a block.
         missing: u64,
         /// The channels of each frame side by side.
         values: Values<'i>,

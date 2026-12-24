@@ -16,7 +16,10 @@ eventfull_export_module = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+eventfull_export_host = { workspace = true }
 eventfull_export_testkit = { workspace = true }
+# reads the files back, floats to the last bit
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

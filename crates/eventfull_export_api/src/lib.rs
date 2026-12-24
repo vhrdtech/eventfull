@@ -20,6 +20,7 @@
 //! - **Numbers are exact.** Integers, decimals, fractions and ticks never pass through a float on the way to a module.
 //! - **Not recorded** is neither 0 nor empty.
 //! - **Times are whole ticks** of the track's [Clock]. Tracks with several buses or signals come merged by time.
+//! - **Files are data.** An extension that a system opens as a program is refused: [opens_as_program].
 //! - **The limits** are constants of this crate, and both sides check them.
 //!
 //! Feature `std` adds the owned types. Feature `local` adds `ExportModule`, the contract as an async trait.
@@ -43,7 +44,7 @@ use ww_api::prelude::*;
 pub use answer::{ExportError, FilePlan, JobId, Loss, LossKind, Next, Piece, Place, Step, Verdict};
 #[cfg(feature = "std")]
 pub use answer::{ExportErrorOwned, FilePlanOwned, LossOwned, NextOwned, PieceOwned, StepOwned, VerdictOwned};
-pub use check::{IntType, is_extension, is_format_id, is_suffix};
+pub use check::{IntType, is_extension, is_format_id, is_suffix, opens_as_program};
 pub use data::{Block, CanFlags, CanFrames, CellState, Cells, Data, Level, Levels, Values};
 #[cfg(feature = "std")]
 pub use data::{BlockOwned, CanFramesOwned, CellsOwned, DataOwned, LevelsOwned, ValuesOwned};

@@ -1345,7 +1345,7 @@ dependencies = [
 [[package]]
 name = "egui_tabular"
 version = "0.6.0"
-source = "git+https://github.com/romixlab/egui_tabular#1dbbb2918aae28ae762893660b9a24aa8719edfe"
+source = "git+https://github.com/romixlab/egui_tabular#ebd0ba29edfc1381d6c463fd8cda496bdec26078"
 dependencies = [
  "chardetng",
  "csv",
@@ -1925,8 +1925,26 @@ dependencies = [
 name = "eventfull_export_can"
 version = "0.132.0"
 dependencies = [
+ "eventfull_export_host",
  "eventfull_export_module",
  "eventfull_export_testkit",
+ "eventfull_time",
+ "exact_units",
+ "futures-lite",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_export_client"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_api",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "tokio",
+ "tokio-util",
+ "wire_weaver",
+ "wire_weaver_client",
 ]
 
 [[package]]
@@ -1936,6 +1954,7 @@ dependencies = [
  "eventfull_export_api",
  "eventfull_export_module",
  "eventfull_module_api",
+ "fs4",
  "wire_weaver",
 ]
 
@@ -1943,6 +1962,7 @@ dependencies = [
 name = "eventfull_export_json"
 version = "0.132.0"
 dependencies = [
+ "eventfull_export_host",
  "eventfull_export_module",
  "eventfull_export_testkit",
  "serde_json",
@@ -1952,9 +1972,14 @@ dependencies = [
 name = "eventfull_export_mf4"
 version = "0.132.0"
 dependencies = [
+ "eventfull_export_host",
  "eventfull_export_module",
+ "eventfull_export_program",
  "eventfull_export_testkit",
+ "exact_units",
+ "futures-lite",
  "mdf4-rs",
+ "wire_weaver",
 ]
 
 [[package]]
@@ -1967,6 +1992,7 @@ dependencies = [
  "futures-lite",
  "shrink_wrap",
  "wire_weaver",
+ "ww_api",
  "ww_version",
 ]
 
@@ -1982,21 +2008,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "eventfull_export_parquet"
-version = "0.132.0"
-dependencies = [
- "eventfull_export_module",
- "eventfull_export_testkit",
-]
-
-[[package]]
 name = "eventfull_export_picture"
 version = "0.132.0"
 dependencies = [
  "egui",
+ "egui-wgpu",
  "eventfull_export_host",
+ "eventfull_export_testkit",
+ "eventfull_headless",
  "png",
  "usvg",
+ "wgpu",
+]
+
+[[package]]
+name = "eventfull_export_program"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_api",
+ "eventfull_export_module",
+ "eventfull_module",
+ "eventfull_module_api",
+ "wire_weaver",
+ "wire_weaver_server",
+ "ww_client_server",
 ]
 
 [[package]]
@@ -2006,6 +2041,7 @@ dependencies = [
  "eventfull_export_module",
  "eventfull_export_testkit",
  "eventfull_symphonia",
+ "exact_units",
  "flac-codec",
 ]
 
@@ -2013,11 +2049,16 @@ dependencies = [
 name = "eventfull_export_testkit"
 version = "0.132.0"
 dependencies = [
+ "eventfull_export_client",
  "eventfull_export_host",
  "eventfull_export_module",
+ "eventfull_module_host",
  "futures-lite",
  "shrink_wrap",
+ "tempfile",
+ "tokio",
  "wire_weaver",
+ "wire_weaver_client",
 ]
 
 [[package]]
@@ -2031,6 +2072,24 @@ dependencies = [
  "futures-lite",
  "proptest",
  "tempfile",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_export_trial"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_client",
+ "eventfull_export_host",
+ "eventfull_export_module",
+ "eventfull_export_program",
+ "eventfull_export_testkit",
+ "eventfull_export_text",
+ "eventfull_module_host",
+ "exact_units",
+ "futures-lite",
+ "tempfile",
+ "tokio",
  "wire_weaver",
 ]
 
@@ -5982,7 +6041,7 @@ dependencies = [
 [[package]]
 name = "tabular_core"
 version = "0.6.0"
-source = "git+https://github.com/romixlab/egui_tabular#1dbbb2918aae28ae762893660b9a24aa8719edfe"
+source = "git+https://github.com/romixlab/egui_tabular#ebd0ba29edfc1381d6c463fd8cda496bdec26078"
 dependencies = [
  "rvariant",
  "serde",
@@ -5992,7 +6051,7 @@ dependencies = [
 [[package]]
 name = "tabular_derive"
 version = "0.6.0"
-source = "git+https://github.com/romixlab/egui_tabular#1dbbb2918aae28ae762893660b9a24aa8719edfe"
+source = "git+https://github.com/romixlab/egui_tabular#ebd0ba29edfc1381d6c463fd8cda496bdec26078"
 dependencies = [
  "convert_case",
  "proc-macro2",
@@ -6164,6 +6223,7 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

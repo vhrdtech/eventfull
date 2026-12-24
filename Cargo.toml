@@ -31,9 +31,12 @@ eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_dsp = { path = "crates/eventfull_dsp" }
 eventfull_export = { path = "crates/eventfull_export" }
 eventfull_export_api = { path = "crates/eventfull_export_api" }
+eventfull_export_client = { path = "crates/eventfull_export_client" }
 eventfull_export_host = { path = "crates/eventfull_export_host" }
 eventfull_export_module = { path = "crates/eventfull_export_module" }
+eventfull_export_program = { path = "crates/eventfull_export_program" }
 eventfull_export_testkit = { path = "crates/eventfull_export_testkit" }
+eventfull_export_text = { path = "crates/eventfull_export_text" }
 eventfull_field = { path = "crates/eventfull_field" }
 eventfull_filter = { path = "crates/eventfull_filter" }
 eventfull_follow = { path = "crates/eventfull_follow" }
@@ -111,7 +114,7 @@ flac-codec = { version = "1.3", default-features = false }
 npyz = { version = "0.9", default-features = false }
 # Reads the value change dump back in its tests, as another implementation
 vcd = { version = "0.7", default-features = false }
-# Writes ASAM MDF 4 in pure Rust, in eventfull_export_mf4 only
+# Reads ASAM MDF 4 back in the tests of eventfull_export_mf4 only
 mdf4-rs = { version = "0.6", default-features = false, features = ["std"] }
 # The PNG export: the version image and egui_kittest take
 png = { version = "0.18", default-features = false }
@@ -210,7 +213,7 @@ tokio-util = { version = "0.7", default-features = false }
 drm = { version = "0.15", default-features = false }
 # tests only: reads and traces another program, without `unsafe` here
 nix = { version = "0.32", default-features = false, features = ["process", "ptrace", "signal", "uio"] }
-# tests only, behind a feature of eventfull_module_trial: work on the GPU from a confined program, the version egui-wgpu takes
+# the version egui-wgpu takes: its web backend (eventfull_export_picture), and tests of a confined program on the GPU
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal", "dx12"] }
 # Confining a module (eventfull_module_host): Landlock on Linux, the job object that ends and limits it on Windows
 landlock = { version = "0.4.8", default-features = false }
