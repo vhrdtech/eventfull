@@ -34,14 +34,12 @@ pub(crate) struct Through {
     context: Clock,
     to_context: ClockMap,
     from_context: ClockMap,
-    /// None until the view first takes in the context's state, which it then takes whole.
-    pub(crate) seen: Option<Seen>,
 }
 
 impl Through {
     /// The way through `to_context`, a map from the view's clock to `context`, and its inverse.
     pub(crate) fn new(context: Clock, to_context: ClockMap, from_context: ClockMap) -> Self {
-        Self { context, to_context, from_context, seen: None }
+        Self { context, to_context, from_context }
     }
 
     /// `t` of the view's clock on the context's, none where the map has no segment or the image leaves `i64`.

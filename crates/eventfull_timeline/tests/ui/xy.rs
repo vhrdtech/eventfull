@@ -11,7 +11,7 @@ use eventfull_timeline::phosphor::{BeamFrame, BeamProvider, GlassFrame};
 use eventfull_timeline::theme::{Mode, Theme, contrast};
 use eventfull_timeline::xy::{POINTS_MAX, XyFrame, XyLayer, XyView};
 use eventfull_view::xy::{XyGrid, XyGridLook, XyLook, XyModulation, XyPath, XyScreen, XyStyle, XyTransform, XyTube, YAxis};
-use eventfull_view::{Selection, Skim, ViewContext, ViewState, Window};
+use eventfull_view::{ManualPlayClock, PlayClock, Selection, Skim, Speed, ViewContext, ViewState, Window};
 
 use exact_units::Nanos;
 
@@ -488,6 +488,30 @@ fn a_tube_brings_its_dark_screen_to_the_light_theme() {
         light,
         "without a GPU the path draws as lines on the theme"
     );
+}
+
+/// While the timeline's view plays and draws nothing, the XY view moves its cursor at each frame of its own and asks for
+/// the next, until play stops.
+#[test]
+fn a_play_moves_the_cursor_without_a_frame_of_the_timeline() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    let time = ManualPlayClock::new();
+    let clock: Arc<dyn PlayClock> = Arc::new(time.clone());
+    let run = TickSpan::new(tick(0), tick(3000)).expect("a span");
+    let view = &mut h.state_mut().view;
+    view.set_cursor(Some(tick(1000)));
+    view.transport_mut().play(Speed::FORWARD);
+    view.advance(&clock, Some(run)).expect("plays");
+    h.step();
+    for k in [1250, 1500] {
+        time.step(FloatSecs::of(0.25));
+        h.step();
+        assert_eq!(h.state().xy.cursor(), Some(tick(k)));
+        assert!(h.ctx.has_requested_repaint(), "the next frame follows");
+    }
+    time.step(FloatSecs::of(60.0));
+    h.run();
+    assert_eq!(h.state().xy.cursor(), Some(tick(3000)), "at rest where play stops");
 }
 
 /// Switched off, the outline of the selected stretch goes; the selection and the cursor's dot stay (TL-361).

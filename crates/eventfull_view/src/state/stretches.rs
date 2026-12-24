@@ -45,7 +45,7 @@ impl ViewState {
     /// The window holds no time of the clock to play from.
     pub fn play_stretch(&mut self) -> Result<bool, WindowError> {
         if self.transport.plays_stretch() {
-            self.transport.pause();
+            self.pause();
             return Ok(true);
         }
         let speed = self.transport.playing().unwrap_or(Speed::FORWARD);
@@ -74,7 +74,7 @@ impl ViewState {
         if self.transport.playing().is_none() {
             return self.play_stretch();
         }
-        self.transport.pause();
+        self.pause();
         Ok(true)
     }
 
@@ -82,7 +82,7 @@ impl ViewState {
     /// ([Transport::play_through](crate::Transport::play_through)), or pauses while it does.
     pub fn toggle_through(&mut self) {
         if self.transport.plays_through() {
-            self.transport.pause();
+            self.pause();
         } else {
             self.transport.play_through();
         }

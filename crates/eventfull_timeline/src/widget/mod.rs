@@ -1099,7 +1099,7 @@ impl Timeline {
         follow_layout(view, layout);
         let dt = glide(ui.ctx(), view)?;
         let stop = self.play_stop(view, frame.run);
-        let played = view.advance(&*self.play_clock, stop)?;
+        let played = view.advance(&self.play_clock, stop)?;
         self.lane_motion.set_length(theme.motion.lanes);
         self.upkeep(layout, view.clock().key());
         self.step_lanes(ui.ctx(), dt);
@@ -1469,7 +1469,7 @@ impl Timeline {
             .or((linked && view.cursor() != first).then_some(CursorBy::Linked));
         let cursor_moved = by.map(|by| CursorMove { to: view.cursor(), by });
         // a jump this frame glides from the next on
-        if view.transport().playing().is_some() || view.gliding() {
+        if view.transport().playing().is_some() || view.watches_play() || view.gliding() {
             ui.ctx().request_repaint();
         }
         switches(&w, layout);

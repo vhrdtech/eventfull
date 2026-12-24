@@ -14,6 +14,7 @@ use crate::exact::Grid;
 use crate::glide::{Glide, TakeOver};
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
+use crate::running::{Course, RunningPlay};
 use crate::selection::Selection;
 use crate::spans::Spans;
 use crate::stretches::LaneEdges;
@@ -90,7 +91,7 @@ impl core::error::Error for LinkError {
 /// API-7), the times cross the map both ways.
 #[derive(Debug, Clone)]
 pub struct ViewState {
-    clock: Clock,
+    clock: Arc<Clock>,
     settings: ViewSettings,
     window: Window,
     cursor: Option<Tick>,
@@ -121,7 +122,16 @@ pub struct ViewState {
     /// with it.
     link: Option<ViewLink>,
     /// The way to a context on another clock (API-7); none on the context's clock.
-    through: Option<Through>,
+    through: Option<Arc<Through>>,
+    /// Through a map: the context's times this view last took in or pushed. None until it first takes in the context's
+    /// state, which it then takes whole.
+    seen: Option<Seen>,
+    /// The clock the playhead goes on by.
+    play_clock: Option<Arc<dyn PlayClock>>,
+    /// Whether the context may hold this view's play.
+    shares_play: bool,
+    /// The play of another view that moves the cursor.
+    watched: Option<RunningPlay>,
     /// What the context holds that the map does not reach.
     off: OffMap,
     /// The move of the window under way (TL-60).
@@ -147,7 +157,7 @@ impl ViewState {
     pub fn new(clock: Clock, window: Window) -> Result<Self, WindowError> {
         let mut v = Self {
             window: Window::new(window.anchor(), FloatSecs::of(0.0), FloatSecs::of(1.0))?,
-            clock,
+            clock: Arc::new(clock),
             settings: ViewSettings::default(),
             cursor: None,
             hover: None,
@@ -167,6 +177,10 @@ impl ViewState {
             card_acts: Vec::new(),
             link: None,
             through: None,
+            seen: None,
+            play_clock: None,
+            shares_play: false,
+            watched: None,
             off: OffMap::default(),
             glide: None,
             glide_length: Duration::ZERO,
@@ -816,7 +830,7 @@ impl ViewState {
     /// Sets the cursor; while playing on the view's own clock, play goes on from there. Paused, Stop forgets where the
     /// last play began ([Self::stop_to]).
     pub fn set_cursor(&mut self, cursor: Option<Tick>) {
-        self.transport.origin = None;
+        self.transport.course = None;
         self.transport.from = None;
         self.transport.until = None;
         if self.transport.playing().is_none() {
@@ -862,9 +876,41 @@ impl ViewState {
         if !self.leads() {
             return;
         }
+        self.watched = None;
         let out = self.tick_out(cursor);
-        self.push(|s| s.cursor = out);
+        let play = self.link.as_ref().and_then(|l| self.running(l.id()));
+        self.shares_play = play.is_some();
+        self.push(|s| {
+            s.cursor = out;
+            s.play = play;
+        });
         self.seen(|v| v.cursor = out);
+    }
+
+    /// This view's play under way for the context, as view `id` there.
+    fn running(&self, id: ViewId) -> Option<RunningPlay> {
+        let course = self.transport.course.filter(|_| self.transport.playing().is_some())?;
+        let clocks = (&self.clock, self.play_clock.as_ref()?);
+        Some(RunningPlay::new(course, clocks, self.through.as_ref(), (self.tick_out(self.cursor), id)))
+    }
+
+    /// Ends the play this view shares, once it plays no more.
+    fn unshare_play(&mut self) {
+        if !core::mem::take(&mut self.shares_play) {
+            return;
+        }
+        let Some(id) = self.link.as_ref().map(ViewLink::id) else { return };
+        self.push(|s| {
+            if s.play.as_ref().is_some_and(|p| p.by() == id) {
+                s.play = None;
+            }
+        });
+    }
+
+    /// Whether the cursor is the playhead of a play under way in another view: it moves at each [Self::sync], so the
+    /// view draws again.
+    pub fn watches_play(&self) -> bool {
+        self.watched.as_ref().is_some_and(|play| play.now().moves)
     }
 
     /// The replay transport (IX-15): playing or paused, the speed, the source of time and follow.
@@ -927,7 +973,7 @@ impl ViewState {
     /// ([Self::play_loop]). True when the transport changed.
     pub fn toggle_loop(&mut self) -> bool {
         if self.transport.is_looping() {
-            self.transport.pause();
+            self.pause();
             return true;
         }
         self.play_loop()
@@ -968,7 +1014,7 @@ impl ViewState {
     /// The window could not move to the play start; the transport is paused and the cursor there all the same.
     pub fn stop(&mut self) -> Result<bool, WindowError> {
         let played = self.transport.playing().is_some();
-        self.transport.pause();
+        self.pause();
         let Some(t) = self.transport.started.filter(|&t| self.cursor != Some(t)) else {
             return Ok(played);
         };
@@ -995,52 +1041,80 @@ impl ViewState {
     /// Without a cursor, a play forward starts at the window's start and a play back at its end. While looping
     /// ([Self::play_loop]) the playhead wraps within [Self::loop_span] in place of stopping. A play to a stretch's end
     /// ([Self::play_stretch]) stops there.
-    pub fn advance(&mut self, clock: &dyn PlayClock, stop: Option<TickSpan>) -> Result<bool, WindowError> {
+    ///
+    /// Linked, the play is shared ([Shared::play]): the other views go on by the same formula at their own frames,
+    /// however seldom this one is called.
+    pub fn advance(&mut self, clock: &Arc<dyn PlayClock>, stop: Option<TickSpan>) -> Result<bool, WindowError> {
         self.end_lost_loop();
-        let Some(speed) = self.transport.playing() else { return Ok(false) };
+        let Some(speed) = self.transport.playing() else {
+            self.unshare_play();
+            return Ok(false);
+        };
         if self.transport.source() != PlaySource::Own {
+            if self.transport.course.is_none() {
+                // the host holds the playhead, as while its sound device opens
+                self.unshare_play();
+            }
             return Ok(false);
         }
         let now = clock.now();
-        let Some((t0, s0)) = self.transport.origin else {
+        self.play_clock = Some(Arc::clone(clock));
+        let loops = self.loop_span();
+        let Some(mut course) = self.transport.course else {
             let t = self.play_start(speed.is_reverse(), stop)?;
             let t = self.loop_seek(t).unwrap_or(t);
             self.transport.started = Some(*self.transport.from.get_or_insert(t));
             let moved = self.cursor != Some(t);
-            self.transport.origin = Some((t, now));
             self.aim(t);
+            let stop = self.stop_of(speed, stop);
+            self.transport.course = Some(Course { from: t, since: now, speed, loops, stop });
             self.place_playhead(t)?;
             return Ok(moved);
         };
-        let d = FloatSecs::of((now - s0).get().max(0.0) * f64::from(speed.times()));
-        let at = AxisAnchor::new(self.clock.key(), t0).tick_at(&self.clock, d, Rounding::NearestEven);
-        let edge = if speed.is_reverse() { Tick(i64::MIN) } else { Tick(i64::MAX) };
-        let mut t = at.unwrap_or(edge);
-        if let Some(back) = self.loop_seek(t) {
-            self.transport.origin = Some((back, now));
-            let moved = self.cursor != Some(back);
-            self.place_playhead(back)?;
-            return Ok(moved);
+        if course.loops != loops {
+            // from where the old loop stands, into the new one
+            let t = course.stand(&self.clock, now).at;
+            course = Course {
+                from: self.loop_seek(t).unwrap_or(t),
+                since: now,
+                loops,
+                ..course
+            };
         }
-        let mut ended = at.is_none();
-        if let Some(stop) = stop {
-            if !speed.is_reverse() && t >= stop.end() {
-                (t, ended) = (stop.end(), true);
-            } else if speed.is_reverse() && t <= stop.start() {
-                (t, ended) = (stop.start(), true);
-            }
-        }
-        if let Some(until) = self.transport.until
-            && (if speed.is_reverse() { t <= until } else { t >= until })
-        {
-            (t, ended) = (until, true);
-        }
-        let moved = self.cursor != Some(t);
-        self.place_playhead(t)?;
-        if ended {
-            self.transport.pause();
+        course.stop = self.stop_of(speed, stop);
+        self.transport.course = Some(course);
+        let stand = course.stand(&self.clock, now);
+        let moved = self.cursor != Some(stand.at);
+        if stand.ended {
+            self.end_play(stand.at)?;
+        } else {
+            self.place_playhead(stand.at)?;
         }
         Ok(moved)
+    }
+
+    /// Puts the playhead at `t`, the end of play, and pauses.
+    fn end_play(&mut self, t: Tick) -> Result<(), WindowError> {
+        self.transport.course = None;
+        let placed = self.place_playhead(t);
+        self.pause();
+        placed
+    }
+
+    /// Pauses where the playhead stands, for the views linked to this one too: at once, not at this view's next frame.
+    pub fn pause(&mut self) {
+        self.transport.pause();
+        self.unshare_play();
+    }
+
+    /// Where a play at `speed` ends: at the end of its recorded stretch or of `run`, whichever comes first.
+    fn stop_of(&self, speed: Speed, run: Option<TickSpan>) -> Option<Tick> {
+        let until = self.transport.until;
+        if speed.is_reverse() {
+            until.into_iter().chain(run.map(|r| r.start())).max()
+        } else {
+            until.into_iter().chain(run.map(|r| r.end())).min()
+        }
     }
 
     /// Where a play starts: the cursor, else the window's edge it plays from; from an end of `stop` it plays away from,
@@ -1059,7 +1133,27 @@ impl ViewState {
     /// goes on from `t`.
     pub fn drive(&mut self, t: Tick) -> Result<(), WindowError> {
         self.end_lost_loop();
-        self.transport.origin = None;
+        self.transport.course = None;
+        self.place_playhead(t)
+    }
+
+    /// Puts the playhead at `t` as [Self::drive] does, for a player whose position goes on by `clock` at the
+    /// transport's speed: the views linked to this one go on from `t` by it until the next call, never past `end`,
+    /// where the player ends, nor a recorded stretch's end it plays to.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::drive].
+    pub fn drive_by(&mut self, clock: &Arc<dyn PlayClock>, t: Tick, end: Option<TickSpan>) -> Result<(), WindowError> {
+        self.end_lost_loop();
+        self.play_clock = Some(Arc::clone(clock));
+        self.transport.course = self.transport.playing().map(|speed| Course {
+            from: t,
+            since: clock.now(),
+            speed,
+            loops: self.loop_span(),
+            stop: self.stop_of(speed, end),
+        });
         self.place_playhead(t)
     }
 
@@ -1261,7 +1355,9 @@ impl ViewState {
         let (link, version, shared) = ViewLink::joined(ctx);
         let id = link.id();
         self.link = Some(link);
-        self.through = through;
+        self.through = through.map(Arc::new);
+        self.seen = None;
+        self.watched = None;
         self.off = OffMap::default();
         if version == 0 {
             let mine = self.shared(id);
@@ -1271,9 +1367,8 @@ impl ViewState {
                 range: mine.selection.range(),
                 window: mine.window,
             };
-            if let Some(th) = &mut self.through {
-                th.seen = Some(seen);
-            }
+            self.seen = self.through.is_some().then_some(seen);
+            self.shares_play = mine.play.is_some();
             self.push(|s| *s = mine);
         } else {
             let has_window = shared.window.is_some();
@@ -1292,6 +1387,9 @@ impl ViewState {
     pub fn unlink(&mut self) {
         self.link = None;
         self.through = None;
+        self.seen = None;
+        self.shares_play = false;
+        self.watched = None;
         self.off = OffMap::default();
     }
 
@@ -1304,30 +1402,45 @@ impl ViewState {
     /// Takes in what others changed in the context since the last call; true when anything did, so the widget
     /// repaints.
     pub fn sync(&mut self) -> bool {
-        let Some(shared) = self.link.as_mut().and_then(ViewLink::take) else {
-            return false;
-        };
-        let leads = !self.own_place || self.link.as_ref().is_some_and(|l| shared.lead == Some(l.id()));
-        self.adopt(shared, leads);
-        true
+        let taken = self.link.as_mut().and_then(ViewLink::take);
+        let changed = taken.is_some();
+        if let Some(shared) = taken {
+            let leads = !self.own_place || self.link.as_ref().is_some_and(|l| shared.lead == Some(l.id()));
+            self.adopt(shared, leads);
+        }
+        self.watch() || changed
+    }
+
+    /// Moves the cursor on with the play of another view; true when it moved.
+    fn watch(&mut self) -> bool {
+        let Some(play) = &self.watched else { return false };
+        let (cursor, off) = self.tick_in(play.now().at);
+        self.off.cursor = off;
+        core::mem::replace(&mut self.cursor, cursor) != cursor
     }
 
     /// Takes in the context's state `s`, its cursor and window only for a view that `leads` or shares them. Through a
     /// map, a time the context still holds as this view last saw it keeps this view's own value, so a round trip
     /// through the map never moves it by a rounding.
     fn adopt(&mut self, s: Shared, leads: bool) {
-        let seen = self.through.as_ref().and_then(|th| th.seen.clone());
+        let seen = self.seen.clone();
         // without a map, or at the link, every time is new
         let fresh = seen.is_none();
         let seen = seen.unwrap_or_default();
-        if leads && (fresh || seen.cursor != s.cursor) {
+        // a watched play moved the cursor on from where the context holds it
+        let watched = core::mem::take(&mut self.watched).is_some();
+        if leads && (fresh || watched || seen.cursor != s.cursor) {
             let (cursor, off) = self.tick_in(s.cursor);
             if self.cursor != cursor {
-                self.transport.origin = None;
+                self.transport.course = None;
                 self.transport.until = None;
             }
             self.cursor = cursor;
             self.off.cursor = off;
+        }
+        if leads {
+            let mine = self.link.as_ref().map(ViewLink::id);
+            self.watched = s.play.filter(|p| p.holds(s.cursor) && Some(p.by()) != mine);
         }
         self.hover = s.hover.map(|h| h.item);
         self.highlight = s.highlight;
@@ -1354,8 +1467,8 @@ impl ViewState {
         {
             self.take_window(w);
         }
-        if let Some(th) = &mut self.through {
-            th.seen = Some(Seen { cursor: s.cursor, skim: s.skim, range, window: s.window });
+        if self.through.is_some() {
+            self.seen = Some(Seen { cursor: s.cursor, skim: s.skim, range, window: s.window });
         }
     }
 
@@ -1379,6 +1492,7 @@ impl ViewState {
     fn shared(&self, id: ViewId) -> Shared {
         Shared {
             cursor: self.tick_out(self.cursor),
+            play: self.running(id),
             hover: self.hover.map(|item| Hover { item, by: Some(id) }),
             skim: self.skim.and_then(|s| Some(Skim { at: self.tick_out(Some(s.at))?, by: Some(id) })),
             selection: self.selection_out(&self.selection),
@@ -1432,7 +1546,7 @@ impl ViewState {
 
     /// Changes what this view last saw of the context, while linked through a map.
     fn seen(&mut self, f: impl FnOnce(&mut Seen)) {
-        if let Some(seen) = self.through.as_mut().and_then(|th| th.seen.as_mut()) {
+        if let Some(seen) = &mut self.seen {
             f(seen);
         }
     }

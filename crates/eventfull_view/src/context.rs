@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{ClockKey, Tick};
 
+use crate::running::{Playhead, RunningPlay};
 use crate::selection::Selection;
 use crate::window::{Window, WindowError};
 
@@ -68,8 +69,11 @@ impl Highlight {
 /// The state views linked to one [ViewContext] share, all on its clock.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shared {
-    /// The cursor (playhead).
+    /// The cursor (playhead), where the view that plays last put it: [Self::playhead] says where it stands now.
     pub cursor: Option<Tick>,
+    /// The play under way in the view that moves the cursor; none while nothing plays. A cursor put by another view or
+    /// the host ends it, until the view that plays goes on from there.
+    pub play: Option<RunningPlay>,
     /// The item under the pointer in any linked view.
     pub hover: Option<Hover>,
     /// The time under the pointer in any linked view.
@@ -88,6 +92,15 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Where the playhead stands now: by the play under way, else the cursor. A view that shows it asks each frame, and
+    /// draws again while it moves.
+    pub fn playhead(&self) -> Playhead {
+        match &self.play {
+            Some(play) if play.holds(self.cursor) => play.now(),
+            _ => Playhead { at: self.cursor, moves: false },
+        }
+    }
+
     /// Drops the selected and the hovered item `keep` refuses; true when anything went.
     pub fn retain_items(&mut self, mut keep: impl FnMut(&ItemRef) -> bool) -> bool {
         let mut changed = self.selection.retain(&mut keep);
@@ -219,7 +232,7 @@ impl ViewContext {
         (g.version, current)
     }
 
-    /// Drops the hover and the skim view `id` set, as the view unlinks or goes away.
+    /// Drops the hover and the skim view `id` set and its play, as the view unlinks or goes away.
     fn leave(&self, id: ViewId) {
         let mut g = self.lock();
         let hover = g.shared.hover.is_some_and(|h| h.by == Some(id));
@@ -230,7 +243,11 @@ impl ViewContext {
         if skim {
             g.shared.skim = None;
         }
-        if hover || skim {
+        let play = g.shared.play.as_ref().is_some_and(|p| p.by() == id);
+        if play {
+            g.shared.play = None;
+        }
+        if hover || skim || play {
             g.version += 1;
         }
     }
@@ -246,7 +263,7 @@ impl ViewContext {
 ///
 /// [ViewState](crate::ViewState) links through one; a view without a time window of its own, such as the XY view
 /// (TL-150), holds one itself. A clone is another view with a number of its own, so it never clears what the view it
-/// was copied from set. Dropped, it takes the hover and the skim it set with it.
+/// was copied from set. Dropped, it takes the hover and the skim it set and its play with it.
 #[derive(Debug)]
 pub struct ViewLink {
     ctx: ViewContext,
