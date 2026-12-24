@@ -23,7 +23,7 @@ use std::time::Duration;
 use eventfull_module::Described;
 use eventfull_module_api::{GrantedOwned, Module, REPORT_MAX, ReportOwned, Shape, ShapeOwned, misleads};
 use eventfull_module_host::{GroupModel, Layer, LayerText, ShownReport, Source, client_config};
-use eventfull_module_trial_api::{CONTRACT, TRIAL_FULL_GID, TRIAL_WIRE_VERSION, Trialled};
+use eventfull_module_trial_api::{CONTRACT, TRIAL_FULL_GID, TRIAL_WIRE_VERSION, Taken, Trialled};
 use exact_units::{Millis, Ppm};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
@@ -31,17 +31,18 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 use toml_edit::{DocumentMut, Table};
 use wire_weaver::{
     CallContext, Peer,
-    call::{Error, ItemStream, next_item},
+    call::{Error, ItemSource, ItemStream, next_item},
+    shrink_wrap::tail_bytes::TailBytesOwned,
 };
 use wire_weaver_client::in_process::TokioClock;
 use wire_weaver_client::{ClientConfig, WwClient};
 use wire_weaver_server::byte_stream::{PreambleFraming, handed_in, listen};
-use wire_weaver_server::{Backend, Connection, Pumps, Server, Serves};
+use wire_weaver_server::{Backend, Connection, Pumps, Server, Serves, ServesSinks};
 use ww_client_server::COMPACT_VERSION;
 use ww_device::LinkConfig;
 use ww_self::ValueOwned;
 
-use crate::{TrialClient, connect, shape, work};
+use crate::{Counted, TrialClient, connect, shape, work};
 
 /// The calls made of a module.
 const CALLS: usize = 8;
@@ -362,7 +363,7 @@ async fn serve(input: DuplexStream, output: DuplexStream) {
     let clock = TokioClock::new();
     let listener = listen(incoming, PreambleFraming::new("fuzz", CONTRACT.message_max()), clock);
     let link = LinkConfig::new(TRIAL_FULL_GID, TRIAL_WIRE_VERSION, api_impl::api_hash(), api_impl::image_facts(), COMPACT_VERSION);
-    let module = Arc::new(Honest { module: Described::new(shape()) });
+    let module = Arc::new(Honest { module: Described::new(shape()), counted: Counted::default() });
     let make = move |connection: &Connection| Served { module: Arc::clone(&module), pumps: connection.pumps.clone() };
     let Ok(()) = Server::new(clock).serve(link, listener, make, pending::<()>()).await;
 }
@@ -370,6 +371,7 @@ async fn serve(input: DuplexStream, output: DuplexStream) {
 /// A module that does what it should.
 pub struct Honest {
     module: Described,
+    counted: Counted,
 }
 
 #[expect(
@@ -402,6 +404,15 @@ impl Trialled for Honest {
         work(&self.module, steps, pause).await;
         Ok(steps)
     }
+
+    async fn take(&self, _cx: &CallContext, items: ItemSource<TailBytesOwned>) -> Result<(), Error> {
+        self.counted.take(items).await;
+        Ok(())
+    }
+
+    async fn taken(&self, _cx: &CallContext) -> Result<Taken, Error> {
+        Ok(self.counted.taken())
+    }
 }
 
 /// The server of the one connection.
@@ -420,6 +431,14 @@ impl Serves for Served {
 
     fn pumps(&self) -> &Pumps {
         &self.pumps
+    }
+}
+
+impl ServesSinks for Served {
+    type Handle = Arc<Honest>;
+
+    fn service_handle(&self) -> Arc<Honest> {
+        Arc::clone(&self.module)
     }
 }
 

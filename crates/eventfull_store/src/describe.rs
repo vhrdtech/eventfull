@@ -186,11 +186,13 @@ pub fn clock_from_tape(c: &ClockDefOwned) -> Result<Clock, StoreError> {
     Clock::new(ClockKey(c.key.get()), origin, c.rate, c.resolution, c.label.clone()).map_err(StoreError::Clock)
 }
 
-fn segment_to_tape(s: &MapSegment) -> Option<ww_tape::MapSegment> {
+/// A segment of a clock map as ww_tape describes it; None where ww_tape refuses it.
+pub fn segment_to_tape(s: &MapSegment) -> Option<ww_tape::MapSegment> {
     ww_tape::MapSegment::new(s.a0().0, s.a1().map(|t| t.0), s.b0().0, s.slope(), s.error())
 }
 
-fn segment_from_tape(s: &ww_tape::MapSegment) -> Option<MapSegment> {
+/// The segment of a ww_tape clock map; None where `eventfull_time` refuses it.
+pub fn segment_from_tape(s: &ww_tape::MapSegment) -> Option<MapSegment> {
     MapSegment::new(Tick(s.a0), s.a1.map(Tick), Tick(s.b0), s.slope, s.error)
 }
 

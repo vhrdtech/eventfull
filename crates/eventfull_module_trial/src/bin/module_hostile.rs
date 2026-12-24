@@ -57,14 +57,14 @@ use std::time::{Duration, Instant};
 
 use eventfull_module::Described;
 use eventfull_module_api::{GrantedOwned, Module, ReportOwned, ShapeOwned};
-use eventfull_module_trial::{Mode, shape, work};
-use eventfull_module_trial_api::Trialled;
+use eventfull_module_trial::{Counted, Mode, shape, work};
+use eventfull_module_trial_api::{Taken, Trialled};
 use exact_units::Millis;
 use shrink_wrap::tail_bytes::TailBytesOwned;
 use shrink_wrap::{SerializeShrinkWrapOwned, UVlq32};
 use wire_weaver::{
     CallContext,
-    call::{Error, ItemStream},
+    call::{Error, ItemSource, ItemStream},
 };
 use ww_client_server::{EventKindOwned, EventOwned, ResourceIndex, StreamSideband, resource_path};
 
@@ -181,6 +181,7 @@ impl Module for Level {
 /// The module.
 pub struct Hostile {
     module: Level,
+    counted: Counted,
 }
 
 impl Trialled for Hostile {
@@ -228,6 +229,19 @@ impl Trialled for Hostile {
         work(&self.module.described, steps, pause).await;
         Ok(steps)
     }
+
+    async fn take(&self, _cx: &CallContext, items: ItemSource<TailBytesOwned>) -> Result<(), Error> {
+        self.counted.take(items).await;
+        Ok(())
+    }
+
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the contract's trait is async, and the answer is at hand"
+    )]
+    async fn taken(&self, _cx: &CallContext) -> Result<Taken, Error> {
+        Ok(self.counted.taken())
+    }
 }
 
 eventfull_module::serve! {
@@ -258,7 +272,7 @@ fn main() -> ExitCode {
 
 /// Serves as `module`, or does what the program's argument says.
 fn serve(module: Level) -> ExitCode {
-    let code = served::run(Hostile { module }, &shape());
+    let code = served::run(Hostile { module, counted: Counted::default() }, &shape());
     if STAYS.load(Ordering::SeqCst) {
         thread::sleep(STAY_MAX);
     }

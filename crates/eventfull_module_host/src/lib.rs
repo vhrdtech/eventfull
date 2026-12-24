@@ -19,6 +19,8 @@ mod allow;
 mod confine;
 #[cfg(not(target_family = "wasm"))]
 mod end;
+#[cfg(not(target_family = "wasm"))]
+pub mod feed;
 mod find;
 #[cfg(not(target_family = "wasm"))]
 mod folder;

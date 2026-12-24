@@ -118,7 +118,7 @@ lint: && evolution windows
 # The Windows-only crates and the module crates built and linted for x86_64-pc-windows-msvc through cargo-xwin (it fetches the MSVC CRT and
 # Windows SDK once); a part of `lint`
 windows:
-    cargo xwin clippy --target x86_64-pc-windows-msvc -p eventfull_audio_wasapi -p eventfull_audio_check_cli -p eventfull_module_api -p eventfull_module -p eventfull_module_host -p eventfull_module_trial --all-targets -- -D warnings
+    cargo xwin clippy --target x86_64-pc-windows-msvc -p eventfull_audio_wasapi -p eventfull_audio_check_cli -p eventfull_module_api -p eventfull_feed_api -p eventfull_feed -p eventfull_module -p eventfull_module_host -p eventfull_module_trial --all-targets -- -D warnings
 
 # The evolution check of saved data, then main's snapshots left as they are (a part of `lint`, a CI job of its own)
 evolution:

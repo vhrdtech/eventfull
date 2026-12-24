@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use eventfull_module::{ShapeFileError, check_shape_file, shape_file_of, write_shape_file};
 use eventfull_module_api::{
-    DeviceKind, DeviceOwned, GrantedOwned, Part, PermissionKindOwned, PermissionOwned, REASON_MAX, ReportOwned, SHAPE_MAX, Shape,
+    Contract, DeviceKind, DeviceOwned, GrantedOwned, Part, PermissionKindOwned, PermissionOwned, REASON_MAX, ReportOwned, SHAPE_MAX, Shape,
     ShapeError, ShapeOwned, Unfit,
 };
 use eventfull_module_host::client_config;
 use eventfull_module_trial::{TrialClient, connect, shape};
-use eventfull_module_trial_api::{CONTRACT, Trialled};
+use eventfull_module_trial_api::{CONTRACT, Taken, Trialled};
 use exact_units::Millis;
 use futures_lite::{StreamExt, future};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -21,7 +21,8 @@ use tokio::process::{Child, ChildStderr, Command};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use wire_weaver::CallContext;
-use wire_weaver::call::{ErrorKind, ItemStream};
+use wire_weaver::call::{ErrorKind, ItemStream, item_source};
+use wire_weaver::shrink_wrap::tail_bytes::TailBytesOwned;
 use wire_weaver_client::WwClient;
 use ww_version::WireVersion;
 
@@ -664,4 +665,59 @@ mod memory {
             () = others => {}
         }
     }
+}
+
+/// Items larger than the credit a sink has by itself, many times what the contract gives.
+#[tokio::test]
+async fn a_credit_sink_takes_more_than_its_credit_beside_calls() {
+    const ITEM: usize = 40 << 10;
+    const ITEMS: usize = 100;
+    let by_itself = Contract::new("other", CONTRACT.wire, CONTRACT.answer_max).credit;
+    assert!(ITEM as u64 > by_itself.get().into(), "an item fits without the contract's credit");
+    assert!((ITEM as u64) < CONTRACT.credit.get().into(), "an item never fits");
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    let items = futures_lite::stream::iter((0..ITEMS).map(|n| TailBytesOwned(vec![n.to_le_bytes()[0]; ITEM])));
+    let sent = async { Trialled::take(&client, &cx, item_source(items)).await.expect("the sink takes all") };
+    let bytes = (ITEM * ITEMS) as u64;
+    let counted = async {
+        loop {
+            let taken = Trialled::taken(&client, &cx).await.expect("a call beside the sink");
+            if taken.bytes >= bytes {
+                return taken;
+            }
+        }
+    };
+    let ((), taken) = timeout(HANG_MAX, future::zip(sent, counted)).await.expect("the credit comes back");
+    assert_eq!(taken, Taken { bytes, sum: (ITEM * (0..ITEMS).sum::<usize>()) as u64 });
+}
+
+/// The sink takes its items to the end while a call goes on that outlasts the test.
+#[tokio::test]
+#[ignore = "MOD-12: wire_weaver takes a sink's item only while no call runs (P2401#24dec-2004)"]
+async fn a_credit_sink_goes_on_while_a_long_call_runs() {
+    const ITEM: usize = 16 << 10;
+    const ITEMS: usize = 100;
+    assert!((ITEM * ITEMS) as u64 > CONTRACT.credit.get().into(), "all fits without credit that comes back");
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    let mut long = pin!(Trialled::work(&client, &cx, 1, Millis::new(3_600_000)));
+    // the call is on its way before the first item
+    assert!(future::poll_once(long.as_mut()).await.is_none(), "the long call ended at once");
+    let items = futures_lite::stream::repeat_with(|| TailBytesOwned(vec![1; ITEM])).take(ITEMS);
+    let sent = async {
+        Trialled::take(&client, &cx, item_source(items)).await.expect("the sink takes all");
+        true
+    };
+    let ended = async {
+        let end = long.as_mut().await;
+        panic!("the long call ended before the sink: {end:?}")
+    };
+    assert!(timeout(HANG_MAX, future::or(sent, ended)).await.expect("the credit comes back beside a call"));
+}
+
+#[tokio::test]
+async fn a_module_asks_the_host_to_gather_no_messages() {
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    assert_eq!(client.cmd.info().accumulation_time, Duration::ZERO);
 }

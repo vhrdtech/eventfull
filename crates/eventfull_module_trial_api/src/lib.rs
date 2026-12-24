@@ -3,7 +3,7 @@
 use core::time::Duration;
 
 use eventfull_module_api::Contract;
-use exact_units::Millis;
+use exact_units::{Bytes, Millis};
 use ww_api::prelude::*;
 use ww_si::Quantity;
 use ww_si::units::Second;
@@ -11,8 +11,9 @@ use ww_si::units::Second;
 /// How a host treats the modules of this contract.
 ///
 /// An honest module ends at once, and the time it may take is long enough for a busy PC. A test that has a module killed for staying sets a shorter one with [Contract::with_exit_max].
-pub const CONTRACT: Contract =
-    Contract::new("eventfull_module_trial_api", VERSION, Duration::from_millis(500)).with_exit_max(Duration::from_secs(10));
+pub const CONTRACT: Contract = Contract::new("eventfull_module_trial_api", VERSION, Duration::from_millis(500))
+    .with_exit_max(Duration::from_secs(10))
+    .with_credit(Bytes::new(64 << 10));
 
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
@@ -69,6 +70,24 @@ pub trait Trial {
     /// A long call: waits `pause` and reports, `steps` times. Gives the reports it made.
     #[effect(read)]
     fn work(steps: u16, pause: Millis<u32>) -> u16;
+
+    /// Takes bytes under the credit of the contract.
+    #[credit]
+    #[effect(edit)]
+    sink!(take: [u8]);
+
+    /// What `take` had so far.
+    #[effect(read)]
+    fn taken() -> Taken;
+}
+
+/// What the sink had so far.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, Default, PartialEq, Eq))]
+pub struct Taken {
+    /// Its bytes.
+    pub bytes: u64,
+    /// The sum of their values.
+    pub sum: u64,
 }
 
 /// The contract as an async trait.

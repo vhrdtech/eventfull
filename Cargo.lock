@@ -2059,6 +2059,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_feed"
+version = "0.132.0"
+dependencies = [
+ "eventfull_feed",
+ "eventfull_feed_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_tape",
+]
+
+[[package]]
+name = "eventfull_feed_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_feed_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_feed_store"
+version = "0.132.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_feed",
+ "eventfull_feed_api",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_ffmpeg"
 version = "0.132.0"
 dependencies = [
@@ -2332,6 +2373,7 @@ dependencies = [
  "ww_json",
  "ww_self",
  "ww_si",
+ "ww_stream",
  "ww_version",
 ]
 
