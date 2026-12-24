@@ -575,7 +575,7 @@ fn padded_group(pad_bytes: u32) -> SettingsGroupOwned {
     row.fields = FieldsOwned::Named(vec![pad]);
     bundle.types.push(TypeLocationOwned::InLine { ty: TypeOwned::Struct(row), crate_idx });
 
-    let mut initial = nested().defaults().clone();
+    let mut initial = self::nested().defaults().clone();
     let ValueOwned::Struct { fields: FieldsValueOwned::Named(fields) } = &mut initial else {
         panic!("the defaults are a struct")
     };
