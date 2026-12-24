@@ -39,7 +39,7 @@ const CHUNK_MAX: usize = 64 << 10;
 const CHUNKS_MAX: usize = 128;
 /// How long the app may be silent: 100 years, so never the end of the link. After a long call the server has read nothing
 /// for as long as the call took, though the app is there. Only the closed input ends a module. Not [Duration::MAX],
-/// because the link adds this to the time it has and panics on an overflow.
+/// whose microseconds don't fit the 64 bits of the link's clock.
 const SILENCE_MAX: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 /// The stack of the server's thread, as large as a main thread has on Linux: a module's calls run there.
 const STACK_BYTES: usize = 8 << 20;
