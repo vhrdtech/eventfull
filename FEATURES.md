@@ -209,7 +209,25 @@ checked against the code on 3 Dec 2026.
   - Values are exact: integers, decimals, ratios and ticks never pass through a float. What a format cannot hold it
     names before, as a `Loss`. Not recorded differs from empty and from 0.
   - Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `Samples` become a table.
-  - Where: `crates/eventfull_export_base`, `crates/eventfull_export_xlsx`.
+  - `SampleFormat` writes samples at a rate as they were recorded, `export_samples` carries them: a format that would
+    have to convert them refuses, and says why.
+  - Where: `crates/eventfull_export_base`, `crates/eventfull_export_xlsx`; its tests' tables and samples in
+    `crates/eventfull_export_testkit`.
+- 📋 **CORE-226 export-json**
+  - A table as one JSON object: title, facts, columns, and a line per row. Whole numbers digit for digit, written in
+    pieces.
+  - Where: `crates/eventfull_export_json`.
+- 📋 **CORE-227 export-sound**
+  - Samples as WAV (RF64 past 4 GiB, `bext`, `LIST INFO`) and FLAC (Vorbis comments), in the type they were recorded in.
+  - Frames missing are silence, told before with how many.
+  - Where: `crates/eventfull_export_sound`.
+- 📋 **CORE-228 export-parquet**
+  - A table as typed Parquet columns with units and dates, Snappy, without arrow.
+  - Open: the crate `parquet` needs chrono, which is unmaintained (RUSTSEC-2026-0543), so it is not in the tree yet.
+  - Where: `crates/eventfull_export_parquet`.
+- 📋 **CORE-229 export-npy**
+  - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts.
+  - Where: `crates/eventfull_export_npy`.
 - 📋 **CORE-49 import-export-formats**
   - Export tracks to CSV, XLS, JSON, RON and Matlab; import VCD and others; generic parts of IOWeaver's importers move
     here.
@@ -1690,8 +1708,9 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view` `tests/it/window.rs`, `eventfull_timeline` `tests/ui/window.rs`.
   - Open: animate the wheel zoom, draw the last result stretched while computing, and give handles drag
     thresholds and hit zones.
-- 💡 **TL-61 export-view-image**
-  - Will export the timeline as an image, for a report or a bug.
+- 📋 **TL-61 export-view-image**
+  - Will export the timeline, the spectrum or the XY view as PNG or SVG, for a report or a bug.
+  - Where: `crates/eventfull_export_picture`.
 - 💡 **TL-62 log-text-details**
   - Will add coloured saved searches, in-line match highlights, a severity filter and a log marker lane, two-way hover.
   - Open: details for TL-39 and TL-28.
@@ -4667,6 +4686,9 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_store/src/read/numbers.rs`; `eventfull_follow/src/values.rs`, `input.rs` (`SeriesInput`).
   - Tested: `eventfull_follow/tests/it/` (every element, bits refused), `eventfull_spectrogram` and `eventfull_bursts`,
     `eventfull_view/tests/it/xy.rs`.
+- 📋 **AX-42 instance-table-export**
+  - The instance table (AX-1) as a source of an export: its columns, its rows in the order shown.
+  - Where: `eventfull_table/src/export.rs`.
 - ✅ **AX-41 runs-define-their-types**
   - A run holds the definition of every type its tracks name, so its file alone says what they are. The spectrogram names
     hertz and decibels by their types (`units::Hertz`, `units::Decibel`) and gives its run the bundle that defines them;

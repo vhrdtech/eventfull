@@ -1,0 +1,19 @@
+[package]
+name = "eventfull_export_testkit"
+description = "What the export formats of eventfull are tested with: a table with a column of every kind, samples of every type with a gap, golden files"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_base = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true }
+
+[lints]
+workspace = true

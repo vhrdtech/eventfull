@@ -19,6 +19,7 @@ exact_units = { workspace = true }
 [dev-dependencies]
 # reads the CSV back, so the round trip is checked by another implementation
 csv = { workspace = true }
+eventfull_export_testkit = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 

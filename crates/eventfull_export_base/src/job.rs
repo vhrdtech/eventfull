@@ -7,7 +7,7 @@ use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::{ExportError, Format, Options, Output, Rows, Source};
+use crate::{ExportError, Format, Options, Output, Rows, SampleFormat, Samples, Source};
 
 /// Names tried for the file beside the target before giving up.
 const PART_TRIES_MAX: u32 = 64;
@@ -17,16 +17,16 @@ const BUFFER: usize = 1 << 16;
 /// How far an export got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
-    /// Rows written.
+    /// Rows written; for samples the frames, those missing included.
     pub rows: u64,
-    /// Rows in all, where the source knows.
+    /// Rows or frames in all, where the source knows.
     pub total: Option<u64>,
 }
 
 /// What an export wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Done {
-    /// Rows written.
+    /// Rows written; for samples the frames, those missing included.
     pub rows: u64,
 }
 
@@ -71,8 +71,42 @@ pub fn export_to(
     told.named(written)
 }
 
+/// Writes `samples` as `format` to the file at `path`, over one that is there, as [export()] does. The progress counts
+/// frames.
+///
+/// # Errors
+///
+/// [ExportError::Unfit] before any file is made, for samples the format does not take; else as [export()].
+pub fn export_samples(samples: &mut dyn Samples, format: &dyn SampleFormat, path: &Path, pace: Pace<'_>) -> Result<Done, ExportError> {
+    format.fits(samples.head())?;
+    let told = Told::new(samples.head().frames, pace);
+    let mut done = Done { rows: 0 };
+    beside(path, &told, |out| {
+        done = pump_samples(samples, format, out, &told)?;
+        Ok(())
+    })?;
+    Ok(done)
+}
+
+/// Writes `samples` as `format` to `out`, such as a buffer, with `pace` as [export_samples] has it.
+///
+/// # Errors
+///
+/// As [export_samples].
+pub fn export_samples_to(
+    samples: &mut dyn Samples,
+    format: &dyn SampleFormat,
+    out: impl Output,
+    pace: Pace<'_>,
+) -> Result<Done, ExportError> {
+    format.fits(samples.head())?;
+    let told = Told::new(samples.head().frames, pace);
+    let written = pump_samples(samples, format, Box::new(Paced { out, told: &told }), &told);
+    told.named(written)
+}
+
 /// Writes a file at `path` through `write` as [export()] does: beside, then renamed. For a format of its own shape,
-/// such as sound, which is no table.
+/// such as a picture, which is neither a table nor samples.
 ///
 /// # Errors
 ///
@@ -105,7 +139,30 @@ fn pump(
             break;
         }
         writer.rows(&rows)?;
-        told.add(rows.len());
+        told.add(rows.len() as u64);
+    }
+    writer.finish()?;
+    Ok(Done { rows: told.rows.load(Ordering::Relaxed) })
+}
+
+/// Carries the blocks of `samples` to `out`, each checked against the head, so that a format need not.
+fn pump_samples(
+    samples: &mut dyn Samples,
+    format: &dyn SampleFormat,
+    out: Box<dyn Output + '_>,
+    told: &Told<'_>,
+) -> Result<Done, ExportError> {
+    // The writer borrows the head while the source reads on.
+    let head = samples.head().clone();
+    let mut writer = format.begin(&head, out)?;
+    loop {
+        told.go_on()?;
+        let Some(block) = samples.next().map_err(ExportError::Source)? else {
+            break;
+        };
+        let frames = block.frames(&head)?;
+        writer.block(&block)?;
+        told.add(block.missing.saturating_add(frames));
     }
     writer.finish()?;
     Ok(Done { rows: told.rows.load(Ordering::Relaxed) })
@@ -139,8 +196,8 @@ impl<'a> Told<'a> {
         }
     }
 
-    fn add(&self, rows: usize) {
-        self.rows.fetch_add(rows as u64, Ordering::Relaxed);
+    fn add(&self, rows: u64) {
+        self.rows.fetch_add(rows, Ordering::Relaxed);
     }
 
     /// Tells the progress; an error once the export is to stop.

@@ -10,7 +10,7 @@ use eventfull_export_base::{
     Csv, ExportError, Head, Kind, Options, Progress, Rows, Source, SourceError, Value, export, export_to, to_file,
 };
 
-use crate::sample::{Table, column, every_kind, on};
+use eventfull_export_testkit::{Table, column, every_kind, on};
 
 /// The names in `folder`.
 fn names(folder: &Path) -> Vec<String> {

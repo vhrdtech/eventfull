@@ -8,5 +8,5 @@
 mod golden;
 mod job;
 mod round_trip;
-mod sample;
+mod sample_format;
 mod samples;

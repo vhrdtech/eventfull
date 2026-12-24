@@ -4,16 +4,11 @@ use std::path::Path;
 
 use eventfull_export_base::{Csv, DecimalMark, Format, LineEnd, Loss, LossKind, Options, OptionsError, Separator, TimeForm, Tsv, Units};
 
-use crate::sample::{every_kind, text};
+use eventfull_export_testkit::{every_kind, text};
 
-/// Compares `got` with the golden file `name`, or writes it under `UPDATE_SNAPSHOTS=1`.
+/// Compares `got` with the golden file `name`.
 fn golden(name: &str, got: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name);
-    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
-        std::fs::write(&path, got).unwrap();
-    }
-    let want = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    assert_eq!(got, want, "{name}");
+    eventfull_export_testkit::golden(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name), got.as_bytes());
 }
 
 #[test]
