@@ -2,9 +2,14 @@
 
 use eventfull_feed::{News, Place, Receiver, Wrong};
 use eventfull_feed_api::{EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Next, Position, RunId};
-use eventfull_time::Tick;
-use ww_tape::{DescribeOwned, ItemNum, Magnitude, SeriesGrid};
+use eventfull_time::{Rate, Tick};
+use ww_tape::samples::Scalar;
+use ww_tape::{
+    ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, DescribeOwned, ElementDesc, EventsDef, ItemNum, ItemsOwned, Magnitude, MapSegment,
+    Ratio64, SeriesGrid, TrackDefOwned, TrackKindOwned,
+};
 
+use super::definitions::type_ref;
 use super::{CLOCK_DEF, EVENTS_DEF, RUN, define, end, events, halves, inputs, receiver, refused, samples};
 use crate::made::{EVENTS, IQ, grid_of, made, record, track};
 
@@ -186,18 +191,82 @@ fn the_reason_of_an_input_is_given_as_it_is() {
     assert_eq!(news, Some(News::End(said)), "unchanged");
 }
 
+/// The clock and the events track, with `change` made to them.
+fn otherwise(change: impl FnOnce(&mut ClockDefOwned, &mut TrackDefOwned)) -> [DescribeOwned; 2] {
+    let mut definitions = made().definitions;
+    let (DescribeOwned::Track(mut def), DescribeOwned::Clock(mut clock)) = (definitions.remove(EVENTS_DEF), definitions.remove(CLOCK_DEF))
+    else {
+        panic!("a clock and the events track")
+    };
+    change(&mut clock, &mut def);
+    [DescribeOwned::Clock(clock), DescribeOwned::Track(def)]
+}
+
 #[test]
 fn a_track_is_the_same_after_a_resume() {
-    let mut r = receiver(Limits::DEFAULT);
-    r.begin_inputs(&inputs());
-    let mut definitions = made().definitions;
-    r.take(define(record(&definitions[CLOCK_DEF]))).expect("the clock");
-    let DescribeOwned::Track(def) = &mut definitions[EVENTS_DEF] else {
-        panic!("the events track")
-    };
-    def.kind = ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS);
-    let fault = refused(&mut r, define(record(&definitions[EVENTS_DEF])));
+    let numbers = |scalar, unit| ItemsOwned::Numbers { element: ElementDesc::of_scalar(scalar, 1), unit };
+    let others = [
+        ("the kind", otherwise(|_, t| t.kind = TrackKindOwned::Events(EventsDef::INSTANTS))),
+        ("the item type", otherwise(|_, t| t.items = numbers(Scalar::I8, None))),
+        ("the unit", otherwise(|_, t| t.items = numbers(Scalar::U8, Some(type_ref("units", "Volt"))))),
+        ("the label", otherwise(|_, t| t.label = "other".into())),
+        ("the wish to be written twice", otherwise(|_, t| t.defined_twice = true)),
+        (
+            "the number of the clock",
+            otherwise(|c, t| (c.number, t.clock) = (ClockNum::new(2), ClockNum::new(2))),
+        ),
+        ("the key of the clock", otherwise(|c, _| c.key = ClockKey::new(2))),
+        ("the rate of the clock", otherwise(|c, _| c.rate = Rate::new(Magnitude::pow10(6)))),
+    ];
+    for (what, [clock, events]) in others {
+        // the second resume shows that the first one kept what it compares with
+        for resumes in [1, 2] {
+            let mut r = receiver(Limits::DEFAULT);
+            for _ in 1..resumes {
+                resume(&mut r);
+            }
+            r.begin_inputs(&inputs());
+            r.take(define(record(&clock))).expect("a clock alone says nothing of a track");
+            let fault = refused(&mut r, define(record(&events)));
+            assert!(matches!(fault.why, Wrong::Redefined), "{what}, resume {resumes}: {fault}");
+            assert_eq!(fault.track, Some(track(EVENTS)), "{what}: the track is named");
+        }
+    }
+}
+
+#[test]
+fn a_track_of_an_output_is_the_same_after_a_resume() {
+    let [clock, events] = otherwise(|c, _| c.rate = Rate::new(Magnitude::pow10(6)));
+    let mut r = output();
+    r.begin_output(RUN);
+    r.take(define(record(&clock))).expect("a clock alone says nothing of a track");
+    let fault = refused(&mut r, define(record(&events)));
     assert!(matches!(fault.why, Wrong::Redefined), "{fault}");
+    // another run may define it otherwise
+    let mut r = output();
+    r.begin_output(RunId { nonce: 2, ..RUN });
+    for definition in [clock, events] {
+        assert!(r.take(define(record(&definition))).expect("a new run").is_some(), "it is news");
+    }
+}
+
+#[test]
+fn the_maps_of_a_clock_may_grow_over_a_resume() {
+    let [clock, events] = otherwise(|_, _| ());
+    let [other, _] = otherwise(|c, _| (c.number, c.key) = (ClockNum::new(2), ClockKey::new(2)));
+    let one = Ratio64::new(1, 1).expect("a ratio");
+    let mut r = receiver(Limits::DEFAULT);
+    for after in [10, 11] {
+        r.begin_inputs(&inputs());
+        let map = DescribeOwned::Map(ClockMapOwned {
+            from: ClockNum::new(1),
+            to: ClockNum::new(2),
+            segments: vec![MapSegment::new(0, None, after, one, 0).expect("a segment")],
+        });
+        for definition in [&clock, &other, &map, &events] {
+            r.take(define(record(definition))).expect("the track is what it was");
+        }
+    }
 }
 
 #[test]
