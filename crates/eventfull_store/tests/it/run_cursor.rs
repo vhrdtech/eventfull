@@ -1216,7 +1216,19 @@ fn a_stuck_cursor_is_as_far_behind_once_its_run_is_closed() {
     drop(cursor);
 }
 
-/// Items the writer of the two tests below pushes.
+#[test]
+fn every_item_of_a_run_whose_writer_went_counts_as_final() {
+    let mut run = Run::begin(memory(), &[HOST], 3);
+    let cursor = run.cursor(Pressure::Everything);
+    run.tracks[0].step(5);
+    assert_eq!(run.lag(0).behind(), 2, "three may still move");
+    let Run { store, writer, tracks } = run;
+    drop(writer);
+    assert_eq!(store.readers()[0].tracks[0].behind(), 5);
+    drop((cursor, tracks));
+}
+
+/// Items the writer of the tests below pushes.
 const PUSHES: i64 = 20_000;
 
 /// Allocations and nanoseconds per item of a writer whose run is read by nobody, or by a cursor that is stuck.

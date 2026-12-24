@@ -1921,9 +1921,11 @@ impl LiveRun {
     }
 
     /// How many items of track `id` are final, samples of a series all of them; None when this run writes none of it.
+    /// Once its writer went all are, as nothing comes any more that could move one.
     pub(crate) fn final_items(&self, id: TrackId) -> Option<u64> {
         if let Some(track) = self.track(id) {
-            return Some(track.counts().stable);
+            let left = self.is_left();
+            return Some(if left { track.snapshot().len() } else { track.counts().stable });
         }
         let frames = self.series_open.held("no panic holds the series' open frames").get(&id).cloned();
         frames.map(|f| f.end())
