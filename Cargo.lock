@@ -1925,6 +1925,7 @@ dependencies = [
  "eventfull_time",
  "shrink_wrap",
  "wire_weaver",
+ "ww_api",
  "ww_version",
 ]
 
@@ -1973,6 +1974,7 @@ version = "0.132.0"
 dependencies = [
  "eventfull_export_host",
  "eventfull_export_module",
+ "eventfull_module_host",
  "futures-lite",
  "shrink_wrap",
  "wire_weaver",

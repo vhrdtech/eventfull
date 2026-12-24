@@ -10,6 +10,7 @@ use eventfull_export_module::api::{
     Takes,
 };
 use eventfull_export_module::module_api::{GroupValueOwned, Shape, ShapeOwned as ModuleShape};
+use eventfull_module_host::GroupModel;
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
@@ -26,7 +27,7 @@ const STOPS_MAX: usize = 200;
 
 /// Checks that `module` keeps the contract, with every format it has and every shape each of them takes:
 ///
-/// - What it says about itself is what an app accepts.
+/// - What it says about itself is what an app accepts, and an app can read the model of every settings group.
 /// - A plain track of the shape is written; one at the bounds of the contract is written, or refused with a reason.
 ///   `check` and `begin` agree.
 /// - Texts can be shown, files have no holes, and steps are not larger than allowed.
@@ -45,6 +46,9 @@ pub fn check_module(module: &dyn ExportModuleDyn) {
     let bytes = shape.to_ww_bytes_owned().expect("the shape as bytes");
     let read = Shape::read(&bytes).expect("a shape an app accepts");
     Formats::of(&read).expect("formats an app accepts");
+    for group in &shape.groups {
+        GroupModel::read(group).unwrap_or_else(|e| panic!("the settings group {}: {e}: {e:?}", group.id));
+    }
     let served = shape.serves.iter().find(|served| served.contract.crate_id == CONTRACT.id).expect("the contract");
     let formats = FormatsOwned::from_ww_bytes_owned(&served.about).expect("the formats, read before");
     for info in &formats.formats {

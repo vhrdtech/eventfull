@@ -13,6 +13,7 @@ publish = false
 [dependencies]
 eventfull_export_host = { workspace = true }
 eventfull_export_module = { workspace = true }
+eventfull_module_host = { workspace = true }
 futures-lite = { workspace = true }
 wire_weaver = { workspace = true, features = ["std"] }
 
