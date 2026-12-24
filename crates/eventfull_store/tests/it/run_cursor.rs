@@ -3,7 +3,8 @@
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Instant;
 
 use eventfull_core::{EventsDef, RunId, TrackId};
@@ -340,48 +341,92 @@ fn after_five_chunks(pressure: Pressure) -> (Vec<Given>, TrackLag) {
 }
 
 #[test]
-fn a_reader_too_many_items_behind_skips_to_the_newest_and_counts_them() {
-    // the chunk before the newest ends 10 items behind
-    let (given, lag) = after_five_chunks(behind_items(9));
-    assert_eq!(given, [(0, 0..40, SKIPPED), (0, 40..50, CHUNK)]);
-    assert_eq!((lag.skipped, lag.next_item, lag.behind()), (40, 50, 0));
-    let (given, lag) = after_five_chunks(behind_items(10));
-    assert_eq!(given, [(0, 0..30, SKIPPED), (0, 30..40, CHUNK), (0, 40..50, CHUNK)]);
-    assert_eq!(lag.skipped, 30);
+fn a_reader_too_many_items_behind_goes_on_at_the_newest_and_counts_the_rest() {
+    let all: Vec<Given> = (0..5).map(|i| (0, i * 10..(i + 1) * 10, CHUNK)).collect();
+    let (given, lag) = after_five_chunks(behind_items(50));
+    assert_eq!((given, lag.skipped), (all, 0));
+    for max in [49, 1, 0] {
+        let (given, lag) = after_five_chunks(behind_items(max));
+        assert_eq!(given, [(0, 0..49, SKIPPED), (0, 49..50, CHUNK)], "{max}");
+        assert_eq!((lag.skipped, lag.next_item, lag.behind()), (49, 50, 0));
+    }
 }
 
 #[test]
-fn a_reader_too_many_ticks_behind_skips_to_the_newest_and_counts_them() {
-    // the newest item is at 490, the last of the chunk before it at 390
-    let (given, _) = after_five_chunks(behind_ticks(99));
-    assert_eq!(given, [(0, 0..40, SKIPPED), (0, 40..50, CHUNK)]);
-    let (given, _) = after_five_chunks(behind_ticks(100));
-    assert_eq!(given, [(0, 0..30, SKIPPED), (0, 30..40, CHUNK), (0, 40..50, CHUNK)]);
-    let (given, _) = after_five_chunks(behind_ticks(i64::MIN));
-    assert_eq!(given, [(0, 0..40, SKIPPED), (0, 40..50, CHUNK)], "a negative number is 0");
+fn a_reader_too_many_ticks_behind_goes_on_at_the_newest_and_counts_the_rest() {
+    // the first item is at 0, the newest at 490
+    let (given, lag) = after_five_chunks(behind_ticks(490));
+    assert_eq!((given.len(), lag.skipped), (5, 0));
+    for max in [489, 0, i64::MIN] {
+        let (given, lag) = after_five_chunks(behind_ticks(max));
+        assert_eq!(given, [(0, 0..49, SKIPPED), (0, 49..50, CHUNK)], "{max}");
+        assert_eq!(lag.skipped, 49);
+    }
 }
 
 #[test]
-fn open_items_are_never_left_out() {
+fn a_reader_behind_within_a_chunk_leaves_out_part_of_it() {
+    let mut run = Run::of(&[HOST]);
+    for _ in 0..3 {
+        run.tracks[0].step_chunk();
+    }
+    // 15 items to give, the first 5 of them in the middle of the second chunk
+    let mut near = run.cursor_from(&[15], behind_items(15));
+    assert_eq!(run.drain(&mut near, OpenItems::Leave), [(0, 15..20, CHUNK), (0, 20..30, CHUNK)]);
+    drop(near);
+    let mut far = run.cursor_from(&[15], behind_items(14));
+    assert_eq!(run.drain(&mut far, OpenItems::Leave), [(0, 15..29, SKIPPED), (0, 29..30, CHUNK)]);
+}
+
+/// The item it goes on at is the last of a chunk that began 90 ticks before: it is behind by its own start.
+#[test]
+fn a_reader_that_goes_on_within_a_chunk_is_behind_by_the_item_there() {
+    let mut run = Run::of(&[HOST]);
+    let mut cursor = run.cursor(behind_ticks(100));
+    for _ in 0..5 {
+        run.tracks[0].step_chunk();
+    }
+    let gap = next(&mut cursor, OpenItems::Leave).expect("it is behind");
+    assert_eq!(run.given(&gap), (0, 0..49, SKIPPED));
+    assert_eq!(cursor.complete_to(run.tracks[0].id), Some(Tick(490)));
+    // the newest is at 590 now, 100 after the next to give
+    run.tracks[0].step_chunk();
+    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 49..50, CHUNK), (0, 50..60, CHUNK)]);
+}
+
+#[test]
+fn a_reader_behind_within_the_open_items_goes_on_at_the_newest_of_them() {
+    for pressure in [behind_items(5), behind_ticks(50)] {
+        let mut run = Run::of(&[HOST]);
+        run.tracks[0].step(30);
+        let mut cursor = run.cursor(pressure);
+        assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 0..29, SKIPPED)], "{pressure:?}");
+        assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 29..30, OPEN)], "{pressure:?}");
+        run.tracks[0].step(5);
+        assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 30..35, OPEN)], "{pressure:?}");
+    }
+}
+
+#[test]
+fn chunks_and_open_items_are_left_out_as_one_gap() {
     let mut run = Run::of(&[HOST]);
     run.tracks[0].step_chunk();
     run.tracks[0].step_chunk();
     run.tracks[0].step(30);
     let mut cursor = run.cursor(behind_items(5));
-    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 0..20, SKIPPED)]);
-    assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 20..50, OPEN)]);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 0..49, SKIPPED), (0, 49..50, OPEN)]);
 }
 
 #[test]
-fn a_prompt_reader_loses_nothing_of_chunks_longer_than_it_may_be_behind() {
+fn a_prompt_reader_that_takes_open_items_loses_nothing() {
     let mut run = Run::of(&[HOST]);
     let mut cursor = run.cursor(behind_items(1));
-    for i in 0..5u64 {
-        run.tracks[0].step(9);
-        assert_eq!(run.drain(&mut cursor, OpenItems::Leave), NOTHING);
+    for i in 0..50u64 {
         run.tracks[0].step(1);
-        run.tracks[0].writer.seal().expect("sealed");
-        assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, i * 10..(i + 1) * 10, CHUNK)]);
+        assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, i..i + 1, OPEN)]);
+        if i % 10 == 9 {
+            run.tracks[0].writer.seal().expect("sealed");
+        }
     }
     assert_eq!(run.lag(0).skipped, 0);
 }
@@ -395,7 +440,7 @@ fn a_cursor_that_was_stuck_decides_by_what_there_is_now() {
     for _ in 0..4 {
         run.tracks[0].step_chunk();
     }
-    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 0..40, SKIPPED), (0, 40..50, CHUNK)]);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 0..49, SKIPPED), (0, 49..50, CHUNK)]);
 }
 
 #[test]
@@ -407,7 +452,7 @@ fn a_fast_track_too_far_behind_leaves_a_slow_one_alone() {
         run.tracks[0].step_chunk();
     }
     let given = run.drain(&mut cursor, OpenItems::Leave);
-    assert_eq!(given, [(0, 0..40, SKIPPED), (1, 0..1, CHUNK), (0, 40..50, CHUNK)]);
+    assert_eq!(given, [(0, 0..49, SKIPPED), (1, 0..1, CHUNK), (0, 49..50, CHUNK)]);
     assert_eq!(run.lag(1).skipped, 0);
 }
 
@@ -475,6 +520,8 @@ proptest! {
                         let Some(items) = next(&mut cursor, open) else { break };
                         check_given(&cursor, track, &items, (&mut at, &mut skipped));
                     }
+                    let lag = run.lag(0).behind();
+                    prop_assert!(n == 0 || behind.is_none_or(|max| lag <= max.max(1)), "{lag} behind after a look");
                     check_complete(&cursor, track, at);
                     prop_assert!(cursor.complete_to(track) >= complete, "it goes back");
                     complete = cursor.complete_to(track);
@@ -602,6 +649,65 @@ fn a_run_whose_writer_stopped_ends_as_cut() {
     assert_eq!(cursor.end(), Some(RunEnd::Cut));
 }
 
+/// Whether its task was woken.
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[test]
+fn a_writer_whose_thread_panics_ends_the_run_as_cut() {
+    let mut run = Run::begin(memory(), &[HOST], 3);
+    let mut cursor = run.cursor(Pressure::Everything);
+    run.tracks[0].step_chunk();
+    // three of these are not final, and no chunk of them comes
+    run.tracks[0].step(5);
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut cx = Context::from_waker(&waker);
+    let mut given = Vec::new();
+    while let Poll::Ready(items) = cursor.poll_next(&mut cx, OpenItems::Leave) {
+        let items = items.expect("the cursor reads").expect("the run is written");
+        given.push((items.items, kind(&items.what)));
+    }
+    assert_eq!(given, [(0..10, CHUNK)]);
+    assert_eq!(cursor.end(), None);
+    let writes = std::thread::spawn(move || {
+        let _run = run;
+        panic!("the source of the test's run is gone");
+    });
+    assert!(writes.join().is_err());
+    assert!(woken.0.load(Ordering::Acquire), "the drop wakes who waits");
+    given.clear();
+    while let Some(items) = next(&mut cursor, OpenItems::Leave) {
+        given.push((items.items, kind(&items.what)));
+    }
+    assert_eq!(given, [(10..15, OPEN), (15..15, END)]);
+    assert_eq!(cursor.end(), Some(RunEnd::Cut));
+}
+
+/// The cursor saw the end of the run in the process that wrote it; the files still have none.
+#[test]
+fn a_run_ended_by_a_dropped_writer_is_recovered_as_before() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let store = Arc::new(Store::open(&path, StoreOptions::deterministic()).expect("a store"));
+    let mut run = Run::begin(Arc::clone(&store), &[HOST], 0);
+    run.tracks[0].step_chunk();
+    let (id, mut cursor) = (run.writer.id(), run.cursor(Pressure::Everything));
+    drop(run);
+    let given: Vec<&str> = std::iter::from_fn(|| next(&mut cursor, OpenItems::Leave)).map(|i| kind(&i.what)).collect();
+    assert_eq!((given, cursor.end()), (vec![CHUNK, END], Some(RunEnd::Cut)));
+    assert_eq!(store.project().state().runs[&id].closes, 0, "nothing is written of the end");
+    drop((cursor, store));
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("the run is recovered");
+    assert!(store.project().state().runs[&id].recovered);
+}
+
 #[test]
 fn late_items_are_counted_up_to_the_close_and_not_given() {
     let mut run = Run::of(&[HOST]);
@@ -650,6 +756,22 @@ fn a_track_the_run_does_not_have_is_refused() {
     let run = Run::of(&[HOST]);
     let cursor = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &[(TrackId(1), 0)], Pressure::Everything);
     assert!(matches!(cursor, Err(StoreError::Refused(Refused::UnknownTrackId { id: TrackId(1) }))), "{cursor:?}");
+}
+
+#[test]
+fn a_state_track_is_refused() {
+    let mut run = Run::of(&[HOST]);
+    let def = common::state_track();
+    let state = run.writer.add_events_track(&def).expect("a state track");
+    let tracks = [(run.tracks[0].id, 0), (common::state_id(), 0)];
+    let cursor = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &tracks, Pressure::Everything);
+    let number = def.number.get();
+    assert!(
+        matches!(cursor, Err(StoreError::Refused(Refused::WrongKind { number: n })) if n == number),
+        "{cursor:?}"
+    );
+    assert!(run.store.readers().is_empty());
+    drop(state);
 }
 
 #[test]

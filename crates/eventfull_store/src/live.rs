@@ -1621,6 +1621,8 @@ pub struct LiveRun {
     described: Mutex<(usize, Arc<Described>)>,
     /// Per clock, the tick up to which the writer has written every track of the run: the live edge ([Self::covered])
     covered: Mutex<BTreeMap<ClockKey, i64>>,
+    /// Its writer went without closing it ([Self::leave])
+    left: AtomicBool,
 }
 
 /// When a run being written is on the timeline.
@@ -1659,6 +1661,7 @@ impl LiveRun {
             writer: OnceLock::new(),
             described: Mutex::default(),
             covered: Mutex::default(),
+            left: AtomicBool::new(false),
         })
     }
 
@@ -1757,6 +1760,21 @@ impl LiveRun {
                 t.waits.log_written(|| t.counts());
             }
         }
+    }
+
+    /// The run's writer went without closing it, and its backfill runs' with it: readers of this process find the run
+    /// at its end. Nothing is written, so the next open of the project recovers the run.
+    pub(crate) fn leave(&self) {
+        if let Some(b) = self.backfill() {
+            b.leave();
+        }
+        self.left.store(true, Ordering::Release);
+        self.notify.raise();
+    }
+
+    /// Whether the run's writer went without closing it.
+    pub(crate) fn is_left(&self) -> bool {
+        self.left.load(Ordering::Acquire)
     }
 
     /// End the item waits on this run's tracks and its backfill runs', now and to come: `how` from each track's

@@ -12,8 +12,7 @@ pub enum Pressure {
     /// It gives every item the store still has, however late.
     #[default]
     Everything,
-    /// It goes on at the newest items once it is too far behind, and says which it left out. A sealed chunk is left out
-    /// whole, once its last item is too far behind, or given whole; open items are always given.
+    /// It goes on at the newest final item once it is too far behind, and says which it left out.
     RealTime {
         /// How far it may be behind.
         behind_max: Behind,
@@ -23,7 +22,7 @@ pub enum Pressure {
 /// How far a reader is behind the newest final item of a track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Behind {
-    /// By so many items.
+    /// By so many items, the newest one counted: 0 is as 1.
     Items(u64),
     /// By so many ticks of the track's clock, a negative number as 0.
     Ticks(i64),

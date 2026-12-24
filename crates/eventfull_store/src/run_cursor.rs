@@ -42,10 +42,15 @@ const JOINED_CLOCKS_MAX: usize = 64;
 /// maps that are items of a map track or segments put by hand do not. Tracks of clocks without a map between them take
 /// turns.
 ///
-/// Under [Pressure::RealTime] each look decides anew what is too old: a chunk is left out whole or given whole, and the
-/// open items are never left out, so a reader may be behind by one chunk more than it asked.
+/// Under [Pressure::RealTime] each look decides anew: a track further behind than the reader may be goes on at its newest
+/// final item, wherever in a chunk or among the open items that is. So no look leaves a reader further behind, and
+/// items it leaves open with [OpenItems::Leave] count as behind too.
 ///
-/// The puts of a state track are in no chunk and never final: of such a track it gives the end only.
+/// Where the run is kept in memory, a cursor nobody polls keeps the pieces of its last look from being freed: at most
+/// what the memory bound of the project allowed then ([MemoryBound](crate::MemoryBound)), once per such cursor and
+/// however long it is stuck.
+///
+/// State tracks are refused: their puts are in no chunk and never final.
 pub struct RunCursor {
     store: Arc<Store>,
     run: RunId,
@@ -76,6 +81,8 @@ enum Written {
     Still,
     /// What the files hold is all there is
     Ended,
+    /// Its writer went without closing it: what the files and the open items hold is all there is
+    Cut,
 }
 
 /// Where a track is read.
@@ -83,6 +90,8 @@ enum Written {
 struct Place {
     track: TrackId,
     next: u64,
+    /// The start of `next` where it is known without its chunk: after items were left out
+    start: Option<i64>,
     /// Items that came too late for it, as of the last look at its writer
     late: u64,
     /// Those of them that writers before `writing` counted
@@ -96,8 +105,6 @@ struct Place {
     clock: Option<usize>,
     /// The period of a series
     period: Option<Ratio64>,
-    /// Items come in order of their starts and become final
-    ordered: bool,
     /// Up to where its writer said that every track is written, read before the open items
     covered: Option<i64>,
     /// Every item before this tick is given; only ever moves on
@@ -112,6 +119,8 @@ struct Head {
     ahead: Ahead,
     /// The order it is in, and its start there
     order: (usize, i64),
+    /// The start of the item after it, where that is known
+    after: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,7 +130,7 @@ enum Ahead {
     /// Items nobody gets, and why: [CursorHeld::Dropped], [CursorHeld::Skipped] or [CursorHeld::Missing]
     Gap(Range<u64>, CursorHeld),
     Chunk(ChunkRef),
-    /// Open items whose numbers are final
+    /// Open items whose numbers change no more
     Open(Range<u64>),
     End,
 }
@@ -139,14 +148,16 @@ struct Joined {
 #[derive(Debug)]
 enum Open {
     None,
-    Events(Box<TrackSnapshot>),
+    /// The items up to the number given change their numbers no more
+    Events(Box<TrackSnapshot>, u64),
     Series(Box<OpenSeries>),
 }
 
 /// Whether [RunCursor::poll_next] gives items that are not in a chunk yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenItems {
-    /// They stay until their chunk is sealed or a call takes them.
+    /// They stay until their chunk is sealed or a call takes them. Those of a writer that went are given: no chunk of
+    /// them comes.
     Leave,
     /// Those there are now.
     Take,
@@ -166,8 +177,8 @@ pub struct CursorItems {
 /// What holds the items a [RunCursor] gives.
 #[derive(Debug, Clone)]
 pub enum CursorHeld {
-    /// A sealed chunk as the store holds it, not checked. It may begin before the items, when the cursor started
-    /// within it.
+    /// A sealed chunk as the store holds it, not checked. It may begin before the items: the cursor started within it,
+    /// or left out its first items.
     Chunk(Arc<[u8]>),
     /// Items of an events track that no chunk holds yet: these and no others.
     Events(OpenChunk),
@@ -196,17 +207,24 @@ pub enum RunEnd {
 
 impl RunCursor {
     /// A cursor over `tracks` of run `run`, each from the item given, that goes on under `pressure` when it is read slowly.
+    ///
+    /// Refused for a track the run does not have ([Refused::UnknownTrackId]) and for a state track
+    /// ([Refused::WrongKind]).
     pub fn new(store: Arc<Store>, run: RunId, tracks: &[(TrackId, u64)], pressure: Pressure) -> Result<Self, StoreError> {
         let changes = store.subscribe();
         let held = store.read_run(run)?;
         for (track, _) in tracks {
-            if held.chain_of(*track).described().track_by_id(*track).is_none() {
+            let Some(def) = held.chain_of(*track).described().track_by_id(*track) else {
                 return Err(StoreError::Refused(Refused::UnknownTrackId { id: *track }));
+            };
+            if def.repeat != TrackRepeat::Stream {
+                return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
             }
         }
         let place = |(track, next): &(TrackId, u64)| Place {
             track: *track,
             next: *next,
+            start: None,
             late: 0,
             late_before: 0,
             writing: None,
@@ -214,7 +232,6 @@ impl RunCursor {
             ended: false,
             clock: None,
             period: None,
-            ordered: false,
             covered: None,
             complete: None,
             head: None,
@@ -277,16 +294,17 @@ impl RunCursor {
     /// or was named as left out. It only moves on, with the items given and with what the writer says it has written
     /// ([crate::RunWriter::cover_to]). Late items are not of this run and not counted.
     ///
-    /// None while nothing is known, for a track it does not read, for a state track and for a backfill run, whose
-    /// items come in any order.
+    /// None while nothing is known, for a track it does not read and for a backfill run, whose items come in any order.
     pub fn complete_to(&self, track: TrackId) -> Option<Tick> {
         self.place(track).and_then(|p| p.complete).map(Tick)
     }
 
     /// How the run ended; None while it is written.
     pub fn end(&self) -> Option<RunEnd> {
-        if self.written == Written::Still {
-            return None;
+        match self.written {
+            Written::Still => return None,
+            Written::Cut => return Some(RunEnd::Cut),
+            Written::Ended => {}
         }
         let end = self.store.inner.with_run_state(self.run, |r| match &r.abort {
             Some(why) if r.aborted => RunEnd::Aborted(why.clone()),
@@ -355,8 +373,12 @@ impl RunCursor {
         // the open items before the chains, so a seal between leaves none out; the end before both, so none comes after
         let inner = &self.store.inner;
         let live = inner.live_of(self.run);
-        let written = live.is_some() || inner.shows_as_written(self.run);
-        self.written = if written { Written::Still } else { Written::Ended };
+        self.written = match &live {
+            Some(live) if live.is_left() => Written::Cut,
+            Some(_) => Written::Still,
+            None if inner.shows_as_written(self.run) => Written::Still,
+            None => Written::Ended,
+        };
         self.take_open(live.as_deref());
         self.stats.follow(live.as_ref());
         let refreshed = self.store.refresh_held(&mut self.held);
@@ -381,6 +403,7 @@ impl RunCursor {
 
     /// The open items of each track, and before them up to where the writer said it has written.
     fn take_open(&mut self, live: Option<&LiveRun>) {
+        let cut = self.written == Written::Cut;
         for place in &mut self.tracks {
             let clock = place.clock.and_then(|c| self.clocks.get(c));
             // the writer says it after it wrote the items, so what is taken after it holds them all
@@ -394,7 +417,11 @@ impl RunCursor {
                 Open::Series(Box::new(s))
             } else {
                 let events = place.writing.as_ref().map(|t| t.snapshot());
-                events.map_or(Open::None, |s| Open::Events(Box::new(s)))
+                events.map_or(Open::None, |s| {
+                    // nothing comes any more that could move an item
+                    let end = if cut { s.len() } else { s.stable_items() };
+                    Open::Events(Box::new(s), end)
+                })
             };
         }
     }
@@ -406,7 +433,6 @@ impl RunCursor {
         for place in &mut self.tracks {
             let described = self.held.chain_of(place.track).described();
             let Some(def) = described.track_by_id(place.track) else { continue };
-            place.ordered = def.repeat == TrackRepeat::Stream;
             place.period = match &def.kind {
                 TrackKindOwned::Series(s) => Some(s.period),
                 _ => None,
@@ -464,7 +490,7 @@ impl RunCursor {
             let held = match head.ahead {
                 Ahead::Gap(..) | Ahead::End => return Some(at),
                 Ahead::Nothing => false,
-                Ahead::Open(_) => open == OpenItems::Take,
+                Ahead::Open(_) => open == OpenItems::Take || self.written == Written::Cut,
                 Ahead::Chunk(_) => true,
             };
             if !held {
@@ -502,7 +528,7 @@ impl RunCursor {
             }
             Ahead::Open(items) => {
                 let what = match &place.open {
-                    Open::Events(s) => {
+                    Open::Events(s, _) => {
                         let index = |item: u64| usize::try_from(item - s.sealed_items()).expect("open items are in memory");
                         CursorHeld::Events(s.open.part(index(items.start)..index(items.end)))
                     }
@@ -518,6 +544,7 @@ impl RunCursor {
     fn went_on(&mut self, at: usize, items: &CursorItems) {
         if let Some(place) = self.tracks.get_mut(at) {
             place.next = items.items.end;
+            place.start = place.head.as_ref().and_then(|h| h.after);
             place.ended = matches!(items.what, CursorHeld::End);
             place.head = None;
         }
@@ -535,9 +562,9 @@ impl RunCursor {
     /// Finds what comes next of track `at`, and up to where it is complete.
     fn find_head(&mut self, at: usize) -> Result<(), StoreError> {
         let Some(place) = self.tracks.get(at) else { return Ok(()) };
-        let Next { ahead, start, complete } = self.ahead(place)?;
-        let head = Head { ahead, order: self.order_of(at, place.clock, start) };
-        let complete = complete.filter(|_| place.ordered && !self.unordered);
+        let Next { ahead, start, complete, after } = self.ahead(place)?;
+        let head = Head { ahead, order: self.order_of(at, place.clock, start), after };
+        let complete = complete.filter(|_| !self.unordered);
         if let Some(place) = self.tracks.get_mut(at) {
             place.head = Some(head);
             place.complete = place.complete.max(complete);
@@ -567,62 +594,69 @@ impl RunCursor {
             return Ok(Next::of(Ahead::Gap(next..items.end, CursorHeld::Dropped)));
         }
         let sealed = self.sealed_items(track)?;
+        let mut first = None;
         if next < sealed {
-            return self.ahead_sealed(place, sealed);
+            first = chain.chunks_in(track, next..next + 1)?.first().copied();
+            if first.is_none() {
+                first = chain.chunks_in(track, next..sealed)?.first().copied();
+            }
+        }
+        // of an item within a chunk the start is not known without decoding it: the first of the chunk is not after it
+        let in_chunk = first.filter(|c| c.first_item <= next).map(|c| c.first_tick);
+        let start = place.start.or(in_chunk).or_else(|| place.start_of(next));
+        if let Some((newest, after)) = self.goes_on_at(place, start)? {
+            let ahead = Ahead::Gap(next..newest, CursorHeld::Skipped);
+            return Ok(Next { ahead, start, complete: start, after });
+        }
+        if next < sealed {
+            let missing = |to| Ok(Next::of(Ahead::Gap(next..to, CursorHeld::Missing)));
+            return match first {
+                None => missing(sealed),
+                Some(chunk) if chunk.first_item > next => missing(chunk.first_item),
+                Some(chunk) => Ok(Next { ahead: Ahead::Chunk(chunk), start, complete: start, after: None }),
+            };
         }
         if let Some(items) = place.open.items().filter(|i| next < i.end) {
             if next < items.start {
                 // the chunks before the open items are not listed yet: a later look sees them
                 return Ok(Next::of(Ahead::Nothing));
             }
-            let start = place.start_of(next);
-            return Ok(Next { ahead: Ahead::Open(next..items.end), start, complete: start });
-        }
-        let ahead = if self.written == Written::Ended {
-            Ahead::End
-        } else {
-            Ahead::Nothing
-        };
-        Ok(Next { ahead, start: None, complete: self.nothing_before(place)? })
-    }
-
-    /// What comes next of a track with items before `sealed`, the end of its chunks, still to be given.
-    fn ahead_sealed(&self, place: &Place, sealed: u64) -> Result<Next, StoreError> {
-        let (track, next) = (place.track, place.next);
-        let chain = self.held.chain_of(track);
-        let mut first = chain.chunks_in(track, next..next + 1)?.first().copied();
-        if first.is_none() {
-            first = chain.chunks_in(track, next..sealed)?.first().copied();
-        }
-        let missing = |to| Ok(Next::of(Ahead::Gap(next..to, CursorHeld::Missing)));
-        let Some(first) = first else { return missing(sealed) };
-        if first.first_item > next {
-            return missing(first.first_item);
-        }
-        let start = Some(first.first_tick);
-        let newest = (self.final_of(place)?, self.newest(place)?);
-        if self.too_old(&first, newest) {
-            let after = chain.chunks_in(track, first.end_item()..sealed)?;
-            let to = after.iter().find(|c| !self.too_old(c, newest)).map_or(sealed, |c| c.first_item);
             return Ok(Next {
-                ahead: Ahead::Gap(next..to, CursorHeld::Skipped),
+                ahead: Ahead::Open(next..items.end),
                 start,
                 complete: start,
+                after: None,
             });
         }
-        Ok(Next { ahead: Ahead::Chunk(first), start, complete: start })
+        let ahead = if self.written == Written::Still {
+            Ahead::Nothing
+        } else {
+            Ahead::End
+        };
+        Ok(Next {
+            ahead,
+            start: None,
+            complete: self.nothing_before(place)?,
+            after: None,
+        })
     }
 
-    /// Whether the last item of `chunk` is further behind than the reader may be; `newest` is one past the newest final
-    /// item and its start.
-    fn too_old(&self, chunk: &ChunkRef, newest: (u64, Option<i64>)) -> bool {
+    /// The newest final item and its start, when the reader is too far behind it and goes on there; `start` is that of
+    /// the next item.
+    fn goes_on_at(&self, place: &Place, start: Option<i64>) -> Result<Option<(u64, Option<i64>)>, StoreError> {
         let Pressure::RealTime { behind_max } = self.pressure else {
-            return false;
+            return Ok(None);
         };
-        match behind_max {
-            Behind::Items(max) => newest.0.saturating_sub(chunk.end_item()) > max,
-            Behind::Ticks(max) => newest.1.is_some_and(|t| t.saturating_sub(chunk.last_tick) > max.max(0)),
-        }
+        let Some(newest) = self.final_of(place)?.checked_sub(1).filter(|n| *n > place.next) else {
+            return Ok(None);
+        };
+        let newest_start = self.newest(place)?;
+        let too_far = match behind_max {
+            // the newest is to be given too, so there is one item more to give than lies between
+            Behind::Items(max) => newest - place.next >= max,
+            Behind::Ticks(max) => newest_start.zip(start).is_some_and(|(n, s)| n.saturating_sub(s) > max.max(0)),
+        };
+        Ok(too_far.then_some((newest, newest_start)))
     }
 
     /// The start of the newest final item of a track.
@@ -662,11 +696,13 @@ struct Next {
     start: Option<i64>,
     /// Nothing before this tick is to come; None when that is not known from what comes next
     complete: Option<i64>,
+    /// The start of the item after it, where that is known
+    after: Option<i64>,
 }
 
 impl Next {
     const fn of(ahead: Ahead) -> Self {
-        Self { ahead, start: None, complete: None }
+        Self { ahead, start: None, complete: None, after: None }
     }
 }
 
@@ -722,7 +758,7 @@ impl Place {
     fn start_of(&self, item: u64) -> Option<i64> {
         match &self.open {
             Open::None => None,
-            Open::Events(s) => s.open.starts.get(usize::try_from(item.checked_sub(s.sealed_items())?).ok()?).copied(),
+            Open::Events(s, _) => s.open.starts.get(usize::try_from(item.checked_sub(s.sealed_items())?).ok()?).copied(),
             Open::Series(s) => s.grid().tick(self.period?, ItemNum::new(item)),
         }
     }
@@ -731,16 +767,16 @@ impl Place {
 impl Open {
     /// The start of the first open item whose number may still change.
     fn first_not_final(&self) -> Option<i64> {
-        let Self::Events(s) = self else { return None };
-        let first = s.stable_items().checked_sub(s.sealed_items())?;
+        let Self::Events(s, end) = self else { return None };
+        let first = end.checked_sub(s.sealed_items())?;
         s.open.starts.get(usize::try_from(first).ok()?).copied()
     }
 
-    /// The open items whose numbers are final.
+    /// The open items whose numbers change no more.
     fn items(&self) -> Option<Range<u64>> {
         match self {
             Self::None => None,
-            Self::Events(s) => Some(s.sealed_items()..s.stable_items()),
+            Self::Events(s, end) => Some(s.sealed_items()..*end),
             Self::Series(s) => Some(s.samples()),
         }
     }
