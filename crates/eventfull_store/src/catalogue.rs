@@ -236,6 +236,7 @@ impl Catalogue {
     pub fn structural(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match *c {
             Change::Run { .. } | Change::Project { .. } => true,
+            Change::Covered { .. } => false,
             Change::Track { run, track, .. } => !self.seen.contains(&(run, track)) || self.map_tracks.contains(&track),
         })
     }
@@ -251,7 +252,7 @@ impl Catalogue {
                 // reopened, closed or gone: read again
                 Change::Run { run, .. } => _ = self.runs.remove(&run),
                 Change::Track { run, track, .. } => _ = self.seen.insert((run, track)),
-                Change::Project { .. } => {}
+                Change::Project { .. } | Change::Covered { .. } => {}
             }
         }
         let snap = store.snapshot()?;

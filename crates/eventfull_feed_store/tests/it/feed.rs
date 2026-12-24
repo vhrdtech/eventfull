@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -171,12 +172,13 @@ fn open_items_wait_no_longer_than_asked() {
     assert_eq!(source.wake_at(), None, "nothing waits");
     writing.step();
     let seen = Duration::from_millis(5);
-    assert!(next(&mut source, seen).is_pending(), "the open samples wait for more");
+    assert!(next(&mut source, seen).is_pending(), "the open items wait for more");
     assert_eq!(source.wake_at(), Some(seen + DELAY_MAX), "until they have waited long enough");
-    let Poll::Ready(Some(Supply::Block(block))) = next(&mut source, seen + DELAY_MAX) else {
-        panic!("the samples are due");
-    };
-    assert_eq!((block.track.get(), block.next_item.get()), (3, 40), "the samples written");
+    let mut due = BTreeSet::new();
+    while let Poll::Ready(Some(Supply::Block(block))) = next(&mut source, seen + DELAY_MAX) {
+        due.insert((block.track.get(), block.next_item.get()));
+    }
+    assert_eq!(due, BTreeSet::from([(3, 40), (7, 17)]), "the samples and the events written");
     assert!(next(&mut source, seen + DELAY_MAX).is_pending(), "no more is there");
     assert_eq!(source.wake_at(), None, "nothing waits any more");
 }

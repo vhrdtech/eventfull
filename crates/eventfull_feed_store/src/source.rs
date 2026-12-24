@@ -13,6 +13,7 @@ use eventfull_feed_api::{Gap, GapCause};
 use eventfull_store::{Pressure, Store, StoreError};
 use ww_tape::{DescribeError, ItemNum, TrackNum};
 
+use crate::define::Definer;
 use crate::steps::{Step, Steps};
 
 /// A track of a run to send.
@@ -37,6 +38,7 @@ pub struct StoreSource {
     store: Arc<Store>,
     tracks: Vec<StoreTrack>,
     pressure: Pressure,
+    definer: Definer,
     /// None before it begins
     steps: Option<Steps>,
     cutter: Cutter,
@@ -107,6 +109,7 @@ impl StoreSource {
             store,
             tracks,
             pressure,
+            definer: Definer::default(),
             steps: None,
             cutter: Cutter::new(CutLimits::of(&eventfull_feed_api::Limits::DEFAULT)),
             ready: VecDeque::new(),
@@ -166,7 +169,14 @@ impl Source for StoreSource {
         // the cursors before go first, so the store lists each reader once
         self.steps = None;
         self.cutter = Cutter::new(CutLimits::of(&begin.limits));
-        self.steps = Some(Steps::begin(&self.store, &self.tracks, self.pressure, &begin.go_on, begin.delay_max)?);
+        self.steps = Some(Steps::begin(
+            &mut self.definer,
+            &self.store,
+            &self.tracks,
+            self.pressure,
+            &begin.go_on,
+            begin.delay_max,
+        )?);
         Ok(())
     }
 

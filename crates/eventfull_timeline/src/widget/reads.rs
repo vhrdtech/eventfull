@@ -481,6 +481,7 @@ impl Runs {
             Change::Track { run, track, .. } => self.open.contains_key(run) || self.waits.contains(&(*run, *track)),
             Change::Run { run, .. } => self.open.contains_key(run),
             Change::Project { .. } => true,
+            Change::Covered { .. } => false,
         })
     }
 }

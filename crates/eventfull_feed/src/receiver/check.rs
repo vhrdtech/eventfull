@@ -6,8 +6,8 @@ use eventfull_feed_api::{Limits, Part};
 use ww_tape::payloads::Payloads;
 use ww_tape::times::{EventTimes, RelationColumn, StoredRelations};
 use ww_tape::{
-    Block, Checked, Chunk, ChunkHead, Codec, ColumnKind, Definitions, DescribeError, EndMode, ItemNum, Ratio64, SampleShape, Samples, SeriesError,
-    SeriesGrid, TileCoords,
+    Block, Checked, Chunk, ChunkHead, Codec, ColumnKind, Definitions, DescribeError, EndMode, ItemNum, Ratio64, SampleShape, Samples,
+    SeriesError, SeriesGrid, TileCoords,
 };
 
 use super::assemble::{size, wide};

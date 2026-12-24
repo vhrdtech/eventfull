@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{CloseAs, EventsWriter, MemoryBound, RunOptions, SeriesChain, SeriesWriter, Store, StoreOptions, StoreWriter};
+use eventfull_store::{
+    CloseAs, EventsOptions, EventsWriter, MemoryBound, RunOptions, SeriesChain, SeriesWriter, Store, StoreOptions, StoreWriter,
+};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::samples::Scalar;
@@ -85,12 +87,14 @@ impl Writing {
             axes: vec![],
         };
         let iq = def(2, "iq", Scalar::I16, TrackKindOwned::Series(grid));
+        // the events come in order, so each is final at once
+        let in_order = EventsOptions { window: Some(0), ..EventsOptions::default() };
         Self {
             run: writer.id(),
             events: track_def_id(&events),
             iq: track_def_id(&iq),
             handles: Some((
-                writer.add_events_track(&events).expect("a track"),
+                writer.add_events_track_with(&events, in_order).expect("a track"),
                 writer.add_series_track(&iq, Tick(0), None, SeriesChain::Shared).expect("a track"),
             )),
             writer,

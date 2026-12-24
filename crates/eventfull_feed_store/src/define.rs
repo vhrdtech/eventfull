@@ -5,15 +5,17 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::describe::{Described, clock_to_tape, segment_to_tape, track_def_id};
+use eventfull_time::{Clock, ClockKey};
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockMapOwned, ClockNum, Definitions, Describe, DescribeOwned, Slot, TrackRepeat};
 
 use crate::source::{SourceError, StoreTrack};
 
-/// Numbers the clocks of the runs of a feed: each clock of each run is one of its own.
+/// Numbers the clocks of the runs of a feed: each clock of each run is one of its own, and keeps its number at every
+/// attach. The numbers a store gives are no guide: a run has others once it is closed.
 #[derive(Debug, Default)]
 pub(crate) struct Definer {
-    clocks: BTreeMap<(RunId, u32), ClockNum>,
+    clocks: BTreeMap<(RunId, ClockKey), ClockNum>,
     given: BTreeSet<Slot>,
 }
 
@@ -27,6 +29,11 @@ pub(crate) struct Defined {
 }
 
 impl Definer {
+    /// Every definition is to be given again, under the numbers it had.
+    pub(crate) fn begin_again(&mut self) {
+        self.given.clear();
+    }
+
     /// What each of `tracks`, all of `run`, needs of `described`, the run's definitions.
     pub(crate) fn tracks(&mut self, run: RunId, tracks: &[StoreTrack], described: &Described) -> Result<Vec<Defined>, SourceError> {
         let records = self.records(run, tracks, described)?;
@@ -53,14 +60,16 @@ impl Definer {
     /// The clocks, maps and bundles of `run` and its `tracks`, with the numbers of the feed.
     fn records(&mut self, run: RunId, tracks: &[StoreTrack], described: &Described) -> Result<Vec<DescribeOwned>, SourceError> {
         let mut records = Vec::new();
-        for (number, clock) in &described.clocks {
-            let number = self.clock(run, *number);
+        let key = |number: u32| described.clocks.get(&number).map(Clock::key);
+        for clock in described.clocks.values() {
+            let number = self.clock(run, clock.key());
             records.push(DescribeOwned::Clock(clock_to_tape(number.get(), clock)));
         }
         for ((from, to), map) in &described.maps {
             let segments: Option<Vec<_>> = map.segments().iter().map(segment_to_tape).collect();
             let segments = segments.ok_or(SourceError::Map(run))?;
-            let (from, to) = (self.clock(run, *from), self.clock(run, *to));
+            let (from, to) = key(*from).zip(key(*to)).ok_or(SourceError::Map(run))?;
+            let (from, to) = (self.clock(run, from), self.clock(run, to));
             records.push(DescribeOwned::Map(ClockMapOwned { from, to, segments }));
         }
         for (hash, bytes) in &described.bundles {
@@ -75,16 +84,17 @@ impl Definer {
             def.number = track.number;
             // tracks of two runs may have one id
             def.owner = run.to_tape().0;
-            def.clock = self.clock(run, def.clock.get());
+            let clock = key(def.clock.get()).ok_or(SourceError::NoTrack(*track))?;
+            def.clock = self.clock(run, clock);
             records.push(DescribeOwned::Track(def));
         }
         Ok(records)
     }
 
-    /// The number in the feed of clock `number` of `run`.
-    fn clock(&mut self, run: RunId, number: u32) -> ClockNum {
+    /// The number in the feed of clock `key` of `run`.
+    fn clock(&mut self, run: RunId, key: ClockKey) -> ClockNum {
         let next = u32::try_from(self.clocks.len()).unwrap_or(u32::MAX).saturating_add(1);
-        *self.clocks.entry((run, number)).or_insert(ClockNum::new(next))
+        *self.clocks.entry((run, key)).or_insert(ClockNum::new(next))
     }
 }
 
@@ -134,7 +144,7 @@ fn in_order(definitions: &Definitions, needed: Vec<Slot>) -> Result<Vec<Slot>, S
 
 #[cfg(test)]
 mod tests {
-    use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, Rate, Tick};
+    use eventfull_time::{ClockMap, ClockOrigin, Rate, Tick};
     use ww_tape::samples::Scalar;
     use ww_tape::{ElementDesc, EventsDef, ItemNum, ItemsOwned, Magnitude, Segment, TrackDefOwned, TrackKindOwned, TrackNum};
 

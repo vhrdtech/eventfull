@@ -88,13 +88,14 @@ impl Steps {
     /// allows. A track that the store made for itself, as an origin map, is refused: it means something in its own
     /// store only.
     pub(crate) fn begin(
+        definer: &mut Definer,
         store: &Arc<Store>,
         tracks: &[StoreTrack],
         pressure: Pressure,
         go_on: &[Next],
         delay_max: Duration,
     ) -> Result<Self, SourceError> {
-        let mut definer = Definer::default();
+        definer.begin_again();
         let mut ready = VecDeque::new();
         let mut runs = Vec::new();
         let go_on: BTreeMap<_, _> = go_on.iter().map(|n| (n.track, n.item)).collect();

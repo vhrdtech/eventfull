@@ -1057,6 +1057,7 @@ impl Store {
             inner: Arc::downgrade(&self.inner),
             tracks: BTreeMap::new(),
             runs: BTreeMap::new(),
+            covered: BTreeMap::new(),
             // calls before the subscription are no change to it
             project: (self.inner.project.inner().version(), self.inner.unsaved.moves()),
         }
@@ -2299,6 +2300,8 @@ pub enum Change {
     /// A track was seen for the first time, or got items or chunks; `version` counts its changes. A track first seen
     /// may hold no item yet. A wait for items waits for them, not for the first change.
     Track { run: RunId, track: TrackId, version: u64 },
+    /// The writer of a run said that it has written further ([RunWriter::cover_to]).
+    Covered { run: RunId },
     /// The project took a call: a put, a withdrawal, a run begun or closed; `version` counts these changes. An
     /// unsaved run put, or discarded and its puts gone, is heard so too, `version` as it was (CORE-188, CORE-203).
     Project { version: u64 },
@@ -2369,6 +2372,8 @@ pub struct Subscription {
     inner: Weak<Inner>,
     tracks: BTreeMap<(RunId, TrackId), u64>,
     runs: BTreeMap<RunId, bool>,
+    /// How often the covered ticks of each run being written had moved
+    covered: BTreeMap<RunId, u64>,
     /// The project's version and the unsaved runs discarded at the last look
     project: (u64, u64),
 }
@@ -2559,6 +2564,10 @@ impl Subscription {
             versions.clear();
             match &entry {
                 Entry::Live(l) => {
+                    let moves = l.covered_moves();
+                    if self.covered.insert(run, moves).unwrap_or(0) != moves {
+                        out.push(Change::Covered { run });
+                    }
                     l.versions(&mut versions);
                     if let Some(b) = l.backfill()
                         && !entries.iter().any(|(id, _)| *id == b.run)

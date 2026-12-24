@@ -10,6 +10,7 @@ use eventfull_store::{Pressure, Store};
 use shrink_wrap::prelude::*;
 use ww_tape::{DescribeOwned, ItemNum};
 
+use crate::define::Definer;
 use crate::source::{SourceError, StoreTrack};
 use crate::steps::{Step, Steps};
 
@@ -28,7 +29,7 @@ impl StoreReader {
     pub fn new(store: &Arc<Store>, tracks: &[StoreTrack], pressure: Pressure) -> Result<Self, SourceError> {
         // nothing is gained by waiting: no block gets fuller
         Ok(Self {
-            steps: Steps::begin(store, tracks, pressure, &[], Duration::ZERO)?,
+            steps: Steps::begin(&mut Definer::default(), store, tracks, pressure, &[], Duration::ZERO)?,
         })
     }
 }

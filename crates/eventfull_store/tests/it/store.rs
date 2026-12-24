@@ -247,7 +247,7 @@ fn a_run_s_live_edge_is_what_its_writer_said(b) {
     assert_eq!(store.covered(id, host.key()), Some(Tick(12)), "past the newest item: nothing newer comes up to it");
     assert_eq!(w.live().covered(host.key()), Some(12));
     assert!(woken.load(Ordering::Relaxed) > before + 1, "a move raises subscribers");
-    sub.take();
+    assert_eq!(sub.take(), [Change::Covered { run: id }], "and they find what moved");
     let moved = woken.load(Ordering::Relaxed);
     w.cover_to(&host, Tick(9));
     assert_eq!(store.covered(id, host.key()), Some(Tick(12)), "it never goes back");
