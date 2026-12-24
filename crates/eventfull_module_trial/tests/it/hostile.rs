@@ -679,7 +679,7 @@ fn a_module_without_a_permission_it_needs_is_not_allowed() {
 }
 
 /// Every way to take more room than granted ends the module, by the host's count or by the system's limit on one file. Nothing
-/// stays. Only so deep folders end otherwise: the host can't count them, and Windows refuses their long path.
+/// stays. Only so deep folders end otherwise: the host can't count them, and Windows refuses their long path before that.
 #[tokio::test]
 async fn a_module_that_writes_more_than_granted_is_ended() {
     let host = Host::new();
@@ -701,7 +701,13 @@ async fn a_module_that_writes_more_than_granted_is_ended() {
         match &ended.reason {
             EndReason::TooMuchWritten { limit } => assert_eq!(Some(*limit), granted().temporary_files, "{order}"),
             EndReason::Uncountable { .. } if deep => {}
-            EndReason::Asked if deep && cfg!(windows) => assert!(!ended.said.contains("filled"), "{order} was not seen: {ended:?}"),
+            // it says `filled` too when it came deeper than the host counts
+            EndReason::Asked if deep && cfg!(windows) => {
+                assert!(
+                    ended.said.contains("refused after") && !ended.said.contains("filled"),
+                    "{order} was not seen: {ended:?}"
+                );
+            }
             reason => panic!("{order}: {reason:?}, {ended:?}"),
         }
         let id = process_id(&ended.said, "module").expect("its process id");
