@@ -2231,7 +2231,8 @@ checked against the code on 3 Dec 2026.
     span, `VideoReader` and `SoundReader`. A capture stopped inside a frame leaves such a packet. Other errors still
     end the read.
   - `FrameSink::skipped` and the readers' `on_skipped` tell each `SkippedPacket`: its stream, its span (none without a
-    presentation time) and the cause. `Threaded`, `Filtered` and `SoundEdit` pass it on.
+    presentation time) and the cause. `Threaded`, `Filtered` and `SoundEdit` pass it on. `Pumped::skipped` counts them
+    per kind, also those a read over ranges tells no sink of.
   - A read from a file's start to its end of which a stream decodes nothing is an error. A span of which nothing
     decodes is not: it may hold only the broken packet.
   - A device's refusal within its first packets still gives it up for the fallback, which decides.

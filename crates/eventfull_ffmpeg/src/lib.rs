@@ -105,7 +105,7 @@ pub use crate::sinks::{
     RawVideoFile, Remux, SampleOut, Setup, SoundEdit, SoundEncoder, SoundEncoderOptions, Threaded, VideoEncoder, VideoEncoderOptions,
     to_s16,
 };
-pub use crate::skip::SkippedPacket;
+pub use crate::skip::{SkippedPacket, SkippedPackets};
 pub use crate::sound::{SoundReader, SoundSpan};
 pub use crate::source::{SourceInfo, probe};
 pub use crate::video::{

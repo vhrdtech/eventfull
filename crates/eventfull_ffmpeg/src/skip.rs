@@ -29,6 +29,27 @@ pub struct SkippedPacket {
     pub cause: FfmpegCause,
 }
 
+/// How many packets a read skipped, per kind of stream.
+///
+/// Each refusal counts: a packet decoded twice, for two ranges or after a step back, counts twice.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SkippedPackets {
+    /// Packets of the video.
+    pub video: u64,
+    /// Packets of the sound.
+    pub sound: u64,
+}
+
+impl SkippedPackets {
+    /// One more, of a stream of `kind`.
+    pub(crate) fn count(&mut self, kind: PacketKind) {
+        match kind {
+            PacketKind::Sound => self.sound += 1,
+            PacketKind::Video | PacketKind::Other(_) => self.video += 1,
+        }
+    }
+}
+
 /// What a decoder answered when asked for a frame.
 pub(crate) enum Received {
     /// A frame, in the frame given.

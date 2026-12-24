@@ -11,8 +11,8 @@ use std::time::Duration;
 use eventfull_ffmpeg::synth::{self, Recording, WriteOptions};
 use eventfull_ffmpeg::{
     DecodeThreads, DecodedSound, DecodedVideo, FfmpegError, Filtered, FrameSink, HeldPacket, MediaSource, MemoryPackets, Next,
-    PACKET_PADDING, PacketBytes, PacketKind, PacketSource, Pump, PumpOptions, Pumped, SkippedPacket, SoundEdit, SoundReader, SourceError,
-    SpanEnd, StreamParams, Threaded, VideoOptions, VideoReader,
+    PACKET_PADDING, PacketBytes, PacketKind, PacketSource, Pump, PumpOptions, Pumped, SkippedPacket, SkippedPackets, SoundEdit,
+    SoundReader, SourceError, SpanEnd, StreamParams, Threaded, VideoOptions, VideoReader,
 };
 use eventfull_picture::{FrameShape, HwDecode, Step};
 use eventfull_sound::SoundShape;
@@ -436,4 +436,60 @@ fn the_first_packet_on_changed_parameters_may_be_broken() {
     assert!(last.0 > 3 * SECOND, "the next keyframe decodes: {last:?}");
     let skipped = taken(&list_of_video);
     assert_eq!(skipped.first(), Some(&(PacketKind::Video, Some(video.span))), "{skipped:?}");
+}
+
+/// A sink that takes the frames and ignores what was skipped.
+struct Deaf;
+
+impl FrameSink for Deaf {
+    fn finish(&mut self, _pumped: &Pumped) -> Result<(), FfmpegError> {
+        Ok(())
+    }
+}
+
+/// Recording packets with the video's packet 40 and the sound's packets 20 and 60 broken.
+fn three_broken() -> (MemoryPackets, [Place; 3]) {
+    let packets = one(0);
+    let (video, sound) = (places(&packets, PacketKind::Video), places(&packets, PacketKind::Sound));
+    let broken = [nth(&video, 40), nth(&sound, 20), nth(&sound, 60)];
+    (packets, broken)
+}
+
+#[test]
+fn a_whole_read_counts_what_it_skipped() {
+    let (packets, broken) = three_broken();
+    for threads in [1, 4] {
+        let pumped = open(Broken::source(&packets, &broken, false), threads)
+            .run(&mut [], &mut [&mut Deaf], &AtomicBool::new(false))
+            .expect("the read goes on");
+        assert_eq!(pumped.skipped, SkippedPackets { video: 1, sound: 2 }, "{threads} threads");
+    }
+    let pumped = open(Broken::source(&packets, &[], false), 1)
+        .run(&mut [], &mut [&mut Deaf], &AtomicBool::new(false))
+        .expect("the read");
+    assert_eq!(pumped.skipped, SkippedPackets::default(), "nothing broken");
+}
+
+#[test]
+fn a_read_over_ranges_counts_a_packet_it_tells_no_sink_of() {
+    let (packets, [video, ..]) = three_broken();
+    // the range starts past the broken packet, whose group of pictures it decodes from the keyframe before
+    let from = video.span.end().0 + SECOND / 20;
+    let range = TickSpan::new(Tick(from), Tick(from + SECOND / 20)).expect("ordered");
+    let mut told = Told::default();
+    let pumped = open(Broken::source(&packets, &[video], false), 1)
+        .run_ranges(&[range], &mut [&mut told], &AtomicBool::new(false))
+        .expect("the read goes on");
+    assert_eq!(told.skipped, [], "outside the range");
+    assert_eq!(pumped.skipped, SkippedPackets { video: 1, sound: 0 });
+}
+
+#[test]
+fn a_read_from_a_keyframe_counts_what_it_skipped() {
+    let (packets, broken) = three_broken();
+    let end = SpanEnd::new(Tick(10 * SECOND));
+    let pumped = open(Broken::source(&packets, &broken, false), 1)
+        .run_from(Tick(0), &end, &mut [&mut Deaf], &AtomicBool::new(false))
+        .expect("the read goes on");
+    assert_eq!(pumped.skipped, SkippedPackets { video: 1, sound: 2 });
 }

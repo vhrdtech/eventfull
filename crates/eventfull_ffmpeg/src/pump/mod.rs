@@ -14,7 +14,7 @@ use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, decoder, frame};
 use crate::error::{FfmpegError, ff};
 use crate::held::share;
 use crate::params::{Ratio, StreamParams};
-use crate::skip::{Received, Sent, SkippedPacket, refused, span_of};
+use crate::skip::{Received, Sent, SkippedPacket, SkippedPackets, refused, span_of};
 use crate::source::{Clock, Follow, Input, NS_PER_S, frame_end, frame_rate, open_audio, seek_target};
 use crate::video::frames::{passed, planes, set_matrix};
 use crate::video::{Device, Fallback, VideoOptions, open_video};
@@ -257,6 +257,8 @@ pub struct Pumped {
     pub decode_threads: Option<u16>,
     /// Where a read from a keyframe stopped: its span's end. `None` where the read reached the file's end.
     pub until: Option<Tick>,
+    /// The packets the decoders refused as invalid data and the read went on past, told to the sinks or not.
+    pub skipped: SkippedPackets,
 }
 
 /// Where a pump's packets go: each packet read, in the file's order, each stream's parameters before its first
@@ -366,6 +368,7 @@ struct State {
     video_frames: u64,
     /// Video frames the device decoded.
     on_device: u64,
+    skipped: SkippedPackets,
     /// The range being read, for a read over ranges.
     window: Option<Window>,
     /// The span being read, for a read from a keyframe.
@@ -383,6 +386,7 @@ impl State {
             sound_end: None,
             video_frames: 0,
             on_device: 0,
+            skipped: SkippedPackets::default(),
             window: None,
             span: None,
         }
@@ -397,6 +401,7 @@ impl State {
             fallback: video.and_then(|v| v.fallback),
             decode_threads: video.map(|v| u16::try_from(v.decoder.threading().count).unwrap_or(u16::MAX)),
             until: None,
+            skipped: self.skipped,
         }
     }
 }
@@ -665,7 +670,7 @@ impl Pump {
             }
             let span = span_of(packet, s.tb, clock, None);
             if let Some(skipped) = s.sent.send(&mut s.decoder, packet, span).map_err(ff("decode the audio"))? {
-                give_skipped(state.window.as_ref(), &skipped, frames)?;
+                give_skipped(state, &skipped, frames)?;
             }
             drain_sound(s, clock, state, frames)?;
         }
@@ -783,17 +788,19 @@ fn feed_video(
 }
 
 /// Tell the sinks of a video packet the decoder refused; an error where a fallback may take over instead.
-fn skip_video(v: &VideoDecoding, skipped: &SkippedPacket, state: &State, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
+fn skip_video(v: &VideoDecoding, skipped: &SkippedPacket, state: &mut State, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
     if v.replay.is_some() {
         return Err(refused(skipped.kind, skipped.cause));
     }
-    give_skipped(state.window.as_ref(), skipped, sinks)
+    give_skipped(state, skipped, sinks)
 }
 
-/// Tell the sinks of a packet a decoder refused: in a read over ranges, its part of the range on the output clock.
-fn give_skipped(window: Option<&Window>, skipped: &SkippedPacket, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
+/// Count a packet a decoder refused and tell the sinks: in a read over ranges, its part of the range on the output clock,
+/// and nothing of a packet outside it.
+fn give_skipped(state: &mut State, skipped: &SkippedPacket, sinks: &mut [&mut dyn FrameSink]) -> Result<(), FfmpegError> {
+    state.skipped.count(skipped.kind);
     let mut told = *skipped;
-    if let (Some(w), Some(span)) = (window, skipped.span) {
+    if let (Some(w), Some(span)) = (state.window.as_ref(), skipped.span) {
         let (start, end) = (span.start().0, span.end().0);
         if start >= w.end || end < w.start || (end == w.start && start < end) {
             return Ok(());
@@ -884,7 +891,7 @@ fn drain_sound(s: &mut SoundDecoding, clock: Clock, state: &mut State, sinks: &m
         match s.sent.receive(&mut s.decoder, &mut state.audio) {
             Received::Frame => {}
             Received::Skipped(skipped) => {
-                give_skipped(state.window.as_ref(), &skipped, sinks)?;
+                give_skipped(state, &skipped, sinks)?;
                 continue;
             }
             Received::Empty => break,
