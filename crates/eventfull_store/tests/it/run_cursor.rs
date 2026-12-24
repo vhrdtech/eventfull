@@ -1103,6 +1103,15 @@ fn a_track_the_run_does_not_have_is_refused() {
 }
 
 #[test]
+fn a_track_named_twice_is_refused() {
+    let run = Run::of(&[HOST, HOST]);
+    let tracks = [(run.tracks[1].id, 0), (run.tracks[0].id, 0), (run.tracks[1].id, 5)];
+    let cursor = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &tracks, Pressure::Everything);
+    assert!(matches!(cursor, Err(StoreError::Refused(Refused::TrackHeld { number: 2 }))), "{cursor:?}");
+    assert_eq!(run.store.readers(), []);
+}
+
+#[test]
 fn a_state_track_is_refused() {
     let mut run = Run::of(&[HOST]);
     let def = common::state_track();

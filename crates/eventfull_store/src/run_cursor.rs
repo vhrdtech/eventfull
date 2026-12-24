@@ -242,17 +242,21 @@ pub enum RunEnd {
 impl RunCursor {
     /// A cursor over `tracks` of run `run`, each from the item given, that goes on under `pressure` when it is read slowly.
     ///
-    /// Refused for a track the run does not have ([Refused::UnknownTrackId]) and for a state track
-    /// ([Refused::WrongKind]).
+    /// Refused for a track the run does not have ([Refused::UnknownTrackId]), for a state track ([Refused::WrongKind])
+    /// and for a track named twice ([Refused::TrackHeld]).
     pub fn new(store: Arc<Store>, run: RunId, tracks: &[(TrackId, u64)], pressure: Pressure) -> Result<Self, StoreError> {
         let changes = store.subscribe();
         let held = store.read_run(run)?;
-        for (track, _) in tracks {
+        let mut places = BTreeMap::new();
+        for (at, (track, _)) in tracks.iter().enumerate() {
             let Some(def) = held.chain_of(*track).described().track_by_id(*track) else {
                 return Err(StoreError::Refused(Refused::UnknownTrackId { id: *track }));
             };
             if def.repeat != TrackRepeat::Stream {
                 return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
+            }
+            if places.insert(*track, at).is_some() {
+                return Err(StoreError::Refused(Refused::TrackHeld { number: def.number.get() }));
             }
         }
         let place = |(track, next): &(TrackId, u64)| Place {
@@ -285,7 +289,7 @@ impl RunCursor {
             changes,
             pressure,
             tracks: tracks.iter().map(place).collect(),
-            places: tracks.iter().enumerate().map(|(at, (track, _))| (*track, at)).collect(),
+            places,
             clocks: Vec::new(),
             turn: 0,
             gap_turn: 0,
