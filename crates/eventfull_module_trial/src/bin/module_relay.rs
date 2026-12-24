@@ -12,7 +12,14 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let error = eventfull_module_host::relay_main(args);
+    let mut said = error.to_string();
+    let mut cause = std::error::Error::source(&error);
+    while let Some(error) = cause {
+        said.push_str(": ");
+        said.push_str(&error.to_string());
+        cause = error.source();
+    }
     // nobody listens: the exit code still says it
-    drop(writeln!(std::io::stderr(), "{error}"));
+    drop(writeln!(std::io::stderr(), "{said}"));
     ExitCode::FAILURE
 }
