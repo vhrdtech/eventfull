@@ -471,7 +471,13 @@ impl AudioInput for FakeInput {
     }
 
     fn endpoints(&self) -> Result<Vec<EndpointOwned>, RefusalOwned> {
-        Ok(self.endpoints.iter().map(|e| e.endpoint.clone()).collect())
+        // an endpoint made away stays away
+        let presence = |e: &FakeEndpoint| match e.endpoint.presence {
+            Presence::Active => self.state_of(e).presence,
+            away => away,
+        };
+        let listed = |e| EndpointOwned { presence: presence(e), ..e.endpoint.clone() };
+        Ok(self.endpoints.iter().map(listed).collect())
     }
 
     fn probe(&self, id: &str) -> Result<ProbeOwned, RefusalOwned> {
