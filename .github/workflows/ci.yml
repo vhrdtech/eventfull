@@ -3,7 +3,8 @@ name: CI
 # The standard workflow, the same in every repository: `lint` runs `just lint`, `test` runs `just test`, so a PC and
 # CI run the same recipe. The toolchain is rust-toolchain.toml's; tools are prebuilt binaries at the versions named
 # here. The jobs run in an Arch Linux container: eventfull_ffmpeg builds against FFmpeg 9, which Ubuntu's runners do
-# not ship. The setup they share is .github/actions/arch; its cargo cache is saved from main and next only.
+# not ship. The setup they share is .github/actions/arch; its cargo cache is saved from main and next only. The module
+# crates are also tested on Windows and built on macOS, on GitHub's own runners.
 
 on:
   push:
@@ -89,3 +90,34 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/coverage/lcov.info
           fail_ci_if_error: false
+
+  # The module crates alone: how a module is started, confined and ended differs per system, and only a run shows it. The
+  # rest of the workspace needs FFmpeg. The tests of links need the right to make them, which the runner's user has.
+  modules-windows:
+    name: module tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-nextest@0.9.151
+      - run: cargo nextest run --locked -p eventfull_module_api -p eventfull_module_host -p eventfull_module -p eventfull_module_trial
+
+  modules-macos:
+    name: module crates build on macOS (no test runs)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
+      - run: cargo build --locked --all-targets -p eventfull_module_api -p eventfull_module_host -p eventfull_module -p eventfull_module_trial
