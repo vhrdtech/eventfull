@@ -23,6 +23,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `start` refuses a module where the system can't protect the person's files, unless the person accepted that for it (MOD-9).
 - A long call of a module reports its progress, and its time limit counts from the last report (MOD-10).
 - Listing modules reads at most 16 programs per folder, 4 GiB of programs and 64 MiB of shapes (MOD-3).
+- `AllowList::take_back` takes back one permission; `Standing::Overlapping` and `Standing::Lacking` tell two more cases (MOD-9).
 - `clear_work`: removes the module folders a killed app left, called at the app's start (MOD-4).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).

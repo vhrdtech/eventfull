@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use eventfull_module::{ShapeFileError, check_shape_file, shape_file_of, write_shape_file};
 use eventfull_module_api::{
-    DeviceKind, DeviceOwned, GrantedOwned, Module as _, Part, PermissionKindOwned, PermissionOwned, REASON_MAX, ReportOwned, SHAPE_MAX,
-    Shape, ShapeError, ShapeOwned, Unfit,
+    DeviceKind, DeviceOwned, GrantedOwned, Part, PermissionKindOwned, PermissionOwned, REASON_MAX, ReportOwned, SHAPE_MAX, Shape,
+    ShapeError, ShapeOwned, Unfit,
 };
 use eventfull_module_host::client_config;
 use eventfull_module_trial::{TrialClient, connect, shape};
@@ -454,7 +454,7 @@ async fn a_panic_in_a_call_ends_the_program_without_an_answer() {
 /// The reports of the module behind `client`, from now on.
 async fn progress(client: &TrialClient) -> ItemStream<ReportOwned> {
     let level = Trialled::module(client);
-    let opened = timeout(HANG_MAX, level.progress(&CallContext::local())).await;
+    let opened = timeout(HANG_MAX, eventfull_module_api::Module::progress(&level, &CallContext::local())).await;
     opened.expect("it ends").expect("the module says what it does")
 }
 
@@ -534,6 +534,32 @@ async fn cancelled_work_stops_and_the_next_call_shows_only_its_own_reports() {
 }
 
 #[tokio::test]
+async fn settled_answers_once_the_cancelled_work_returned() {
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    let level = Trialled::module(&client);
+    let at_once = timeout(HANG_MAX, eventfull_module_api::Module::settled(&level, &cx)).await;
+    at_once.expect("no work runs").expect("settled");
+    let mut reports = progress(&client).await;
+    let mut settled = pin!(eventfull_module_api::Module::settled(&level, &cx));
+    let others = async {
+        next(&mut reports).await;
+        tokio::select! {
+            biased;
+            answer = &mut settled => panic!("the work goes on, but settled gave {answer:?}"),
+            // asked after it, and answered before it
+            pong = Trialled::ping(&client, &cx, 7) => assert_eq!(pong.expect("ping"), 7),
+        }
+    };
+    tokio::select! {
+        answer = Trialled::work(&client, &cx, u16::MAX, PAUSE_MS) => panic!("the work goes on, but gave {answer:?}"),
+        () = others => {}
+    }
+    // the work was cancelled with its call, and had an hour to go
+    timeout(HANG_MAX, settled).await.expect("the work returns").expect("settled");
+}
+
+#[tokio::test]
 async fn progress_asked_twice_gives_both_the_reports_from_then_on() {
     let (_child, client) = connected(Path::new(TRIAL)).await;
     let cx = CallContext::local();
@@ -573,8 +599,8 @@ async fn the_grants_told_twice_are_an_error_and_the_module_goes_on() {
     let cx = CallContext::local();
     let level = Trialled::module(&client);
     let granted = GrantedOwned { permissions: vec![PermissionKindOwned::Gpu] };
-    level.granted(&cx, granted.clone()).await.expect("the first time");
-    let error = level.granted(&cx, granted).await.expect_err("the second time");
+    eventfull_module_api::Module::granted(&level, &cx, granted.clone()).await.expect("the first time");
+    let error = eventfull_module_api::Module::granted(&level, &cx, granted).await.expect_err("the second time");
     assert_eq!(error.kind(), ErrorKind::Denied, "{error}");
     assert_eq!(Trialled::ping(&client, &cx, 7).await.expect("ping"), 7);
 }

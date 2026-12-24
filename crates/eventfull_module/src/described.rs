@@ -121,6 +121,11 @@ impl Module for Described {
     async fn progress(&self, _cx: &CallContext) -> Result<ItemStream<ReportOwned>, Error> {
         Ok(self.long.reports())
     }
+
+    async fn settled(&self, _cx: &CallContext) -> Result<(), Error> {
+        self.long.settled().await;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

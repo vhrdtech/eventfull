@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use eventfull_module_api::{REPORT_MAX, ReportOwned};
 use futures_lite::{future, stream};
-use tokio::sync::{Mutex, Notify, OwnedMutexGuard, watch};
+use tokio::sync::{Mutex, Notify, watch};
 use wire_weaver::call::ItemStream;
 
 /// The least time between two reports on the link: 20 a second. An app shows a few a second, so more of them would only take the
@@ -89,8 +89,6 @@ pub(crate) struct LongCalls {
     /// Changes when the work of a call is done, so its last report does not wait for [REPORT_GAP]. A listener that looks later
     /// sees the change too.
     done: watch::Sender<()>,
-    /// Whether a thread works, for a cancelled call too.
-    busy: watch::Sender<bool>,
 }
 
 impl LongCalls {
@@ -99,7 +97,6 @@ impl LongCalls {
             one: Arc::default(),
             latest: watch::Sender::new(None),
             done: watch::Sender::new(()),
-            busy: watch::Sender::new(false),
         }
     }
 
@@ -111,15 +108,13 @@ impl LongCalls {
     /// Runs `work` on a thread of its own, once no other long work runs.
     pub(crate) async fn run<T: Send + 'static>(&self, work: impl FnOnce(&LongWork) -> T + Send + 'static) -> T {
         let one = Arc::clone(&self.one).lock_owned().await;
-        self.busy.send_replace(true);
-        let thread = Thread { busy: self.busy.clone(), _one: one };
         let handle = LongWork { over: Arc::default(), latest: self.latest.clone() };
         // dropped with this future, wherever it waits
         let _over = Over(Arc::clone(&handle.over));
         let panicked = PANICKED.try_with(Arc::clone).ok();
         let working = tokio::task::spawn_blocking(move || {
             // the next call starts when this thread is done, not when this call is dropped
-            let _thread = thread;
+            let _one = one;
             let _told = TellPanic(panicked);
             work(&handle)
         });
@@ -136,10 +131,9 @@ impl LongCalls {
         result
     }
 
-    /// Waits until no thread works: the work of a cancelled call has returned too. At once when none does.
+    /// Waits until no long work runs, a cancelled one neither.
     pub(crate) async fn settled(&self) {
-        let mut busy = self.busy.subscribe();
-        busy.wait_for(|busy| !*busy).await.expect("self has a sender");
+        drop(self.one.lock().await);
     }
 
     /// The reports from now on: the first at once, then the newest each [REPORT_GAP].
@@ -176,34 +170,17 @@ impl Reports {
             };
             future::or(tokio::time::sleep(REPORT_GAP), done).await;
         }
-        let report = newest(&mut self.latest).await?;
-        self.sent = true;
-        Some(report)
-    }
-}
-
-/// The next report whose call is not over: that one would show at the next call. `None`: the module is gone.
-async fn newest(latest: &mut watch::Receiver<Option<Kept>>) -> Option<ReportOwned> {
-    loop {
-        latest.changed().await.ok()?;
-        let kept = latest.borrow_and_update().clone();
-        if let Some(Kept { report, over }) = kept
-            && !over.is_some_and(|over| over.load(Ordering::Acquire))
-        {
-            return Some(report);
+        loop {
+            self.latest.changed().await.ok()?;
+            let kept = self.latest.borrow_and_update().clone();
+            // a report of a call that is over would show at the next one
+            if let Some(Kept { report, over }) = kept
+                && !over.is_some_and(|over| over.load(Ordering::Acquire))
+            {
+                self.sent = true;
+                return Some(report);
+            }
         }
-    }
-}
-
-/// The one thread that works. Dropped when the work has returned: first it says so, then the next call gets it.
-struct Thread {
-    busy: watch::Sender<bool>,
-    _one: OwnedMutexGuard<()>,
-}
-
-impl Drop for Thread {
-    fn drop(&mut self) {
-        self.busy.send_replace(false);
     }
 }
 
