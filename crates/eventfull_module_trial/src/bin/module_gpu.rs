@@ -15,7 +15,7 @@ use futures_lite::future::block_on;
 use wgpu::{
     Adapter, Backends, BindGroupDescriptor, BindGroupEntry, Buffer, BufferDescriptor, BufferUsages, CommandEncoderDescriptor,
     ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor, Device, DeviceDescriptor, DeviceType, Instance, InstanceDescriptor,
-    MapMode, PipelineCompilationOptions, PollType, Queue, ShaderModuleDescriptor, ShaderSource,
+    InstanceFlags, MapMode, PipelineCompilationOptions, PollType, Queue, ShaderModuleDescriptor, ShaderSource,
 };
 
 /// How many numbers are multiplied: 256 rows of 65536. An `f32` holds every whole number up to here exactly.
@@ -71,8 +71,12 @@ fn run(order: &str) -> Result<bool, Box<dyn Error>> {
 
 /// The GPU of this PC, one with memory of its own first.
 fn adapter() -> Option<Adapter> {
+    let mut flags = InstanceFlags::default();
+    // wgpu hides a driver that has not passed Vulkan's conformance tests, as Mesa's for Apple's GPUs, though it computes
+    flags.insert(InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER);
     let instance = Instance::new(InstanceDescriptor {
         backends: Backends::PRIMARY,
+        flags,
         ..InstanceDescriptor::new_without_display_handle()
     });
     let adapters = block_on(instance.enumerate_adapters(Backends::PRIMARY));

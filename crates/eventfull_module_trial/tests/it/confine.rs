@@ -659,16 +659,18 @@ mod linux {
         /// Room for the numbers, the driver and the shaders it compiles, twice what the buffers take.
         const GPU_MEMORY: Bytes<u64> = Bytes::new(1 << 30);
 
-        /// The program with room to work, where this PC has a GPU that the person may use.
+        /// The program with room to work, where the person may open a GPU of this PC. One that opens and is not found by
+        /// the program is a failure: a skip would hide it.
         async fn place() -> Option<Place> {
+            let opens = |node: &PathBuf| std::fs::File::options().read(true).write(true).open(node).is_ok();
+            if !render_nodes().iter().any(opens) {
+                println!("skipped: this PC has no render node that this person may open");
+                return None;
+            }
             let mut place = Place::of(GPU);
             place.confinement.memory = Some(GPU_MEMORY);
             let found = free(&place, "adapter").await;
-            if last(&found) == "no adapter" {
-                println!("skipped: no real GPU that this person may use");
-                return None;
-            }
-            assert_eq!(last(&found), "yes", "{found}");
+            assert_eq!(last(&found), "yes", "a render node opens: {found}");
             Some(place)
         }
 
