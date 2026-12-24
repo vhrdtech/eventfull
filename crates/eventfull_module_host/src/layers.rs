@@ -12,6 +12,9 @@ use ww_self::{FieldOwned, FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
 use crate::GroupModel;
 use crate::model::{UNSET_TO_NONE, USE_PARENT};
 
+/// The fields of a struct's value, by name.
+type Named = [(String, ValueOwned)];
+
 /// The longest text of one layer, in bytes.
 const LAYER_MAX: usize = 256 << 10;
 /// The most levels of objects and lists in one layer, its own object counted.
@@ -283,7 +286,7 @@ impl GroupModel {
         &self,
         table: &mut dyn TableLike,
         defs: &[FieldOwned],
-        values: (&[(String, ValueOwned)], &[(String, ValueOwned)]),
+        values: (&Named, &Named),
         path: &mut Vec<String>,
         unread: &mut Vec<(Vec<String>, Item)>,
     ) -> Result<(), LayerError> {
