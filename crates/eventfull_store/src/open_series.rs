@@ -121,6 +121,8 @@ impl<T: Sample + Send + Sync + 'static> FrameBits for Frames<T> {
 pub(crate) trait AnyFrames: Send + Sync + core::fmt::Debug {
     /// The open frames now.
     fn open_series(&self) -> OpenSeries;
+    /// One past the last sample written, sealed or open.
+    fn end(&self) -> u64;
 }
 
 impl<T: Sample + Send + Sync + 'static> AnyFrames for Mutex<Frames<T>> {
@@ -137,6 +139,11 @@ impl<T: Sample + Send + Sync + 'static> AnyFrames for Mutex<Frames<T>> {
             scalar: T::SCALAR,
             values: Arc::new(f.clone()),
         }
+    }
+
+    fn end(&self) -> u64 {
+        let f = self.held("no panic holds a series' open frames");
+        f.first_item + (f.len() / f.lanes.max(1)) as u64
     }
 }
 

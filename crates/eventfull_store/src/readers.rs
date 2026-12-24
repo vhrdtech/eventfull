@@ -47,8 +47,8 @@ pub struct TrackLag {
     pub track: TrackId,
     /// The next item it gives.
     pub next_item: u64,
-    /// How many items are final: now, for a run this process writes, so a cursor that nobody reads shows how far it
-    /// falls behind; else when it looked last.
+    /// How many items are final: now, for a run this process writes or wrote since the cursor's last look, so a cursor
+    /// that nobody reads shows how far it is behind; else when it looked last.
     pub final_items: u64,
     /// Items it left out because it was too far behind.
     pub skipped: u64,
@@ -91,13 +91,24 @@ impl Reader {
         let live = self.live().upgrade();
         let mut stats = self.lock().clone();
         let Some(live) = live else { return stats };
-        let series = live.series_snapshot();
-        for lag in &mut stats.tracks {
-            let events = live.track(lag.track).map(|t| t.counts().stable);
-            let samples = series.get(&lag.track).map(|s| s.samples().end);
-            lag.final_items = lag.final_items.max(events.or(samples).unwrap_or(0));
-        }
+        count(&mut stats, &live);
         stats
+    }
+
+    /// Keeps the items `run` ends with, when it follows that one: nobody can ask the run later.
+    fn ended(&self, run: &Arc<LiveRun>) {
+        let mut live = self.live();
+        if Weak::as_ptr(&live) == Arc::as_ptr(run) {
+            count(&mut self.lock(), run);
+            *live = Weak::new();
+        }
+    }
+}
+
+/// The items that are final in `live`, into `stats`.
+fn count(stats: &mut ReaderStats, live: &LiveRun) {
+    for lag in &mut stats.tracks {
+        lag.final_items = lag.final_items.max(live.final_items(lag.track).unwrap_or(0));
     }
 }
 
@@ -119,6 +130,14 @@ impl Cursors {
     pub(crate) fn stats(&self) -> Vec<ReaderStats> {
         let there: Vec<Arc<Reader>> = self.lock().iter().filter_map(Weak::upgrade).collect();
         there.iter().map(|r| r.now()).collect()
+    }
+
+    /// `run` is closed: each cursor that follows it keeps how many items it has.
+    pub(crate) fn ended(&self, run: &Arc<LiveRun>) {
+        let there: Vec<Arc<Reader>> = self.lock().iter().filter_map(Weak::upgrade).collect();
+        for reader in there {
+            reader.ended(run);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Weak<Reader>>> {

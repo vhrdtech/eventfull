@@ -1907,6 +1907,15 @@ impl LiveRun {
         open.into_iter().map(|(t, f)| (t, f.open_series())).filter(|(_, o)| !o.is_empty()).collect()
     }
 
+    /// How many items of track `id` are final, samples of a series all of them; None when this run writes none of it.
+    pub(crate) fn final_items(&self, id: TrackId) -> Option<u64> {
+        if let Some(track) = self.track(id) {
+            return Some(track.counts().stable);
+        }
+        let frames = self.series_open.held("no panic holds the series' open frames").get(&id).cloned();
+        frames.map(|f| f.end())
+    }
+
     /// Events track `id` of this run, None when it has none.
     pub(crate) fn track(&self, id: TrackId) -> Option<Arc<LiveTrack>> {
         self.tracks.held("no panic holds the track map").get(&id).cloned()

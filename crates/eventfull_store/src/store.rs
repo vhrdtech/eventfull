@@ -2057,6 +2057,7 @@ impl Inner {
             let mut closed = self.lock_closed();
             for l in &lives {
                 self.lock_sessions().entry(l.run).or_insert_with(Session::begin).end();
+                self.cursors.ended(l);
                 closed.insert(l.run, l.tracks().iter().map(|t| (t.id, t.counts())).collect());
             }
         }

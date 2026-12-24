@@ -962,6 +962,26 @@ fn the_list_shows_a_stuck_cursor_falling_behind() {
     drop(cursor);
 }
 
+#[test]
+fn a_stuck_cursor_is_as_far_behind_once_its_run_is_closed() {
+    let mut run = Run::of(&[HOST]);
+    let def = voltage();
+    let codec = default_codec(ElementDesc::of(Element::I32));
+    let mut samples = run.writer.add_series_track(&def, Tick(0), Some(codec), SeriesChain::Shared).expect("a series");
+    let tracks = [(run.tracks[0].id, 0), (id(&def), 0)];
+    let cursor = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &tracks, Pressure::Everything).expect("a cursor");
+    run.tracks[0].step(4);
+    samples.push_samples(&[1_i32; 30]).expect("samples");
+    samples.seal().expect("sealed");
+    let behind = |run: &Run| [run.lag(0).behind(), run.lag(1).behind()];
+    assert_eq!(behind(&run), [4, 30], "all sealed or open, nothing read");
+    drop(samples);
+    run.tracks[0].writer = None;
+    run.writer.close(CloseAs::Closed).expect("closed");
+    assert_eq!(behind(&run), [4, 30], "the run is closed, nothing read");
+    drop(cursor);
+}
+
 /// Items the writer of the two tests below pushes.
 const PUSHES: i64 = 20_000;
 
