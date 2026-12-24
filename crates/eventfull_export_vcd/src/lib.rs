@@ -122,7 +122,11 @@ fn word(name: &str) -> String {
 
 /// The name of the scope for `source`.
 fn scope(source: &str) -> String {
-    if source.is_empty() { SCOPE_UNNAMED.to_owned() } else { word(source) }
+    if source.is_empty() {
+        SCOPE_UNNAMED.to_owned()
+    } else {
+        word(source)
+    }
 }
 
 /// The references of `signals`, at most [LEVEL_SIGNALS_MAX]: each a [word] that no signal before it has.

@@ -22,7 +22,9 @@ pub use wav::Wav;
 #[cfg(test)]
 use {eventfull_export_testkit as _, eventfull_symphonia as _};
 
-use eventfull_export_module::api::{ChannelOwned, FactOwned, LossKind, LossOwned, Place, Ratio, RequestOwned, ShapeOwned, Stored, TrackOwned};
+use eventfull_export_module::api::{
+    ChannelOwned, FactOwned, LossKind, LossOwned, Place, Ratio, RequestOwned, ShapeOwned, Stored, TrackOwned,
+};
 use eventfull_export_module::settings::{DecimalSign, OriginSettings, ValueSettings, read};
 use eventfull_export_module::text::{NOT_RECORDED, Wording};
 use eventfull_export_module::{Cell, Result, unfit};

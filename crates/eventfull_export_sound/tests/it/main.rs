@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use eventfull_export_module::Module;
-use eventfull_export_module::api::{DataOwned, Ratio, Scale, ScalarOwned, ShapeOwned, Stored, ValuesOwned};
+use eventfull_export_module::api::{DataOwned, Ratio, ScalarOwned, Scale, ShapeOwned, Stored, ValuesOwned};
 use eventfull_export_module::settings::OriginSettings;
 use eventfull_export_sound::{Flac, Wav};
 use eventfull_export_testkit::{Recorded, channel, check, check_module, clip, fact, golden, order, samples, with, written};
