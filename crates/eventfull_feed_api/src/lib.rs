@@ -4,11 +4,15 @@
 //!
 //! 1. `attach` names the runs that go in, the run that comes out, and where each side goes on.
 //! 2. Frames go into the sink `input` under its credit, and come out of the stream `output`.
-//! 3. Every track ends with an [End], each direction with [Frame::Finish]. `detach` stops both directions at any point.
+//! 3. Each side says how many frames it has taken: the caller in `output_taken`, the module in `input_taken`.
+//! 4. Every track ends with an [End], each direction with [Frame::Finish]. `detach` stops both directions at any point.
 //!
 //! What the types cannot say:
 //!
 //! - **A position is an item's number** in its track of one run. Nothing depends on how the items are cut into blocks.
+//! - **Frames of an earlier attach are void.** The caller opens `input`, `output` and the two counts after the answer to
+//!   `attach`, and again after each attach. The module takes nothing more from what was opened before: old frames may
+//!   still wait there.
 //! - **Definitions come first.** Each track, clock, map and type is defined in the feed before the first block needing it.
 //!   An `attach` starts anew: everything needed is defined again.
 //! - **Nothing is left out in silence.** Items that don't come are named by a [Gap] with their count and the cause.
@@ -28,7 +32,7 @@ mod limits;
 
 use ww_api::prelude::*;
 
-pub use attach::{Attach, Attached, Input, Next, Position, RunId};
+pub use attach::{Attach, Attached, Input, Next, Position, RunId, Taken};
 #[cfg(feature = "std")]
 pub use attach::{AttachOwned, AttachedOwned};
 #[cfg(feature = "std")]
@@ -46,8 +50,8 @@ pub use local::{Feed, FeedDyn};
 /// The wire version of the contract, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
 
-/// Tape blocks between two programs, both ways.
-#[ww_api_root]
+/// Tape blocks between two programs, both ways. A contract mounts it by `ww_impl!(feed: eventfull_feed_api::FeedApi)`.
+#[ww_trait(local = "Feed")]
 pub trait FeedApi {
     /// Starts a feed, or goes on with one after its link broke. The frames of an earlier attach are void.
     #[effect(edit)]
@@ -59,6 +63,13 @@ pub trait FeedApi {
     /// Frames out of the module.
     #[reliable]
     stream!(output: Frame<'i>);
+    /// How much of `output` the caller has taken. A new count replaces the one before, so at most one is on the way.
+    #[credit]
+    #[effect(edit)]
+    sink!(output_taken: Taken);
+    /// How much of `input` the module has taken. A new count replaces the one before, so at most one is on the way.
+    #[reliable]
+    stream!(input_taken: Taken);
     /// Stops the feed at any point. No feed running is no error.
     #[effect(edit)]
     fn detach();

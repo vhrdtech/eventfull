@@ -15,6 +15,7 @@ publish = false
 wire = "w0.0"
 
 [dependencies]
+eventfull_feed_api = { workspace = true, features = ["local"] }
 eventfull_module_api = { workspace = true, features = ["local"] }
 exact_units = { workspace = true, features = ["std", "shrink_wrap"] }
 wire_weaver = { workspace = true, features = ["std"] }

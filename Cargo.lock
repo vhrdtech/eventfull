@@ -2348,6 +2348,7 @@ name = "eventfull_module_trial"
 version = "0.132.0"
 dependencies = [
  "drm",
+ "eventfull_feed_api",
  "eventfull_module",
  "eventfull_module_api",
  "eventfull_module_host",
@@ -2381,6 +2382,7 @@ dependencies = [
 name = "eventfull_module_trial_api"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed_api",
  "eventfull_module_api",
  "exact_units",
  "wire_weaver",
