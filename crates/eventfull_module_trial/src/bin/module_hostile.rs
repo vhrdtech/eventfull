@@ -24,7 +24,7 @@
 //! | `trace PID`, `peek PID` | attaches to a process as a debugger, reads its memory, Linux only |
 //! | `traceme` | asks to be debugged by the app, Linux only |
 //! | `gpu` | opens a GPU's device file, Linux only |
-//! | `link PATH` | links to a file, by name and by its data |
+//! | `link symbolic PATH`, `link hard PATH` | links to a file, by its name or by its data |
 //! | `fill many`, `fill large`, `fill deep`, `fill sparse` | makes files of [FILL_MIB] MiB, writes `filled` and blocks its thread |
 //! | `fill deleted` | the same in files it removes and keeps open, then answers |
 //! | `garbage` | writes random bytes to its output |
@@ -38,6 +38,7 @@
 //! | `report exit` | reports, then ends with the exit code 3 |
 //! | `long careful`, `long deaf` | long work that looks at its cancel, or never does |
 //! | `long panic` | long work that panics with `asked to panic at work` |
+//! | `long panic-late` | the same once it is cancelled |
 //!
 //! `echoes`, `sidebands` and `events` block its thread and write `sent N` after each [MARK] times.
 //!
@@ -377,8 +378,11 @@ fn reach(name: &str, rest: &str) -> bool {
 /// The orders that take room on the disk, or link to it.
 fn write_much(name: &str, rest: &str) -> bool {
     match (name, rest) {
-        // both are tried, whatever comes of the first
-        ("link", file) => symbolic_link(Path::new(file)).is_ok() | fs::hard_link(file, "hard-link").is_ok(),
+        ("link", how) => match how.split_once(' ') {
+            Some(("symbolic", file)) => symbolic_link(Path::new(file)).is_ok(),
+            Some(("hard", file)) => fs::hard_link(file, "hard-link").is_ok(),
+            _ => false,
+        },
         ("fill", "deleted") => fill_deleted().is_ok(),
         ("fill", how) => {
             let filled = match how {
@@ -492,10 +496,12 @@ async fn report(module: &Described, how: &str) -> bool {
 
 /// Works on a thread of its own in the way `how` says. Whether there is such a way.
 async fn long(module: &Described, how: &str) -> bool {
+    // whether it looks at its cancel, and whether it panics in the end
     let (careful, panics) = match how {
         "careful" => (true, false),
         "deaf" => (false, false),
         "panic" => (false, true),
+        "panic-late" => (true, true),
         _ => return false,
     };
     module
@@ -504,8 +510,9 @@ async fn long(module: &Described, how: &str) -> bool {
             while start.elapsed() < STAY_MAX && !(careful && work.is_cancelled()) {
                 work.report(ReportOwned { text: "Working".into(), done: None });
                 thread::sleep(REPORT_PAUSE);
-                assert!(!panics, "asked to panic at work");
+                assert!(careful || !panics, "asked to panic at work");
             }
+            assert!(!panics, "asked to panic at work");
         })
         .await;
     true
