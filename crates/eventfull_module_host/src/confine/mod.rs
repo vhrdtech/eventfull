@@ -56,9 +56,12 @@ pub struct Confinement {
     /// ends a program that writes more into a file, by the signal SIGXFSZ. With [gpu](Self::gpu) one file may have as
     /// many bytes as [memory](Self::memory), as the system limits shared memory the same way.
     pub written: Option<Bytes<u64>>,
-    /// Whether it may use the network. The files that name the servers for names, such as `/etc/resolv.conf`, are those
-    /// there at the start: where the system replaces one later, as after joining another network, a running program may
-    /// find no names any more until it is started again.
+    /// Whether it may use the network: TCP and UDP, to the internet, to the devices of the local network and to programs of
+    /// this PC that wait at a network address. It waits for no connection itself.
+    ///
+    /// The files that name the servers for names, such as `/etc/resolv.conf`, are those there at the start: where the
+    /// system replaces one later, as after joining another network, a running program may find no names any more until it
+    /// is started again.
     pub network: bool,
     /// Whether it may compute on the GPU: the nodes that compute, never those that set the mode of a screen, and the files
     /// the drivers read. The person trusts the program far more with it: [OpenPart::Gpu] and [OpenPart::Memory] say why.
@@ -107,9 +110,19 @@ pub struct Relay {
 /// process also ends with the thread that started it. Memory can be limited later, once the threads run: [MemoryRoom].
 ///
 /// On Linux the program starts threads but no other program and does not become one. A thread changes its own share of the
-/// processors, not that of another thread. The program reaches no socket of this PC's other programs, not even the
+/// processors, not that of another thread. The program reaches no socket without a network address, not even the
 /// desktop's, and can't watch folders for changes. A worker that needs one of these can't be confined this way. In turn
 /// it can't outlive the app, which [stays_open] has to say of a module: [Confined::open] is what holds here.
+///
+/// With [Confinement::network] it reaches programs of this PC and the devices of the local network too, by their network
+/// addresses.
+///
+/// What the program has open already stays open and usable, whatever the limits say, and [Confined::open] does not name
+/// it: files, sockets and pipes that it opened or that the app left open for it. The app closes them when it starts the
+/// worker. A module gets none of them, as the relay closes them.
+///
+/// On Linux it also gives up the rights that a program of root has over others, for good. It then opens only what the
+/// permissions of a file give to its user.
 ///
 /// # Errors
 ///

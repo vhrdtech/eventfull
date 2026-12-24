@@ -564,6 +564,16 @@ mod linux {
     }
 
     #[tokio::test]
+    async fn no_program_connects_to_it_with_network_either() {
+        let mut place = Place::of(PROBE);
+        for network in [false, true] {
+            place.confinement.network = network;
+            // the filter that refuses this is the one that closes OtherNetwork
+            assert_refused(&place, OpenPart::OtherNetwork, "listen").await;
+        }
+    }
+
+    #[tokio::test]
     async fn files_of_the_person_keep_their_modes_and_times() {
         let place = Place::of(PROBE);
         let secret = place.secret();

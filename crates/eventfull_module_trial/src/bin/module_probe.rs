@@ -36,7 +36,7 @@ mod linux {
 mod linux {
     use std::fs::{File, Permissions};
     use std::io::{self, Write};
-    use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
     use std::os::unix::process::CommandExt;
@@ -77,6 +77,8 @@ mod linux {
                 Ok(connect(&socket, &here(argument)?)?)
             }
             "udp" => UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?.send_to(b"hello", here(argument)?).map(drop),
+            // waits for other programs to connect
+            "listen" => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map(drop),
             "netlink" => socket(AddressFamily::NETLINK, SocketType::RAW, None).map(drop),
             "lookup" => (argument, 80).to_socket_addrs()?.next().map(drop).ok_or(io::ErrorKind::NotFound.into()),
             "open" => File::open(argument).map(drop),
