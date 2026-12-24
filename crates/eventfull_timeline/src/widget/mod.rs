@@ -2078,8 +2078,9 @@ impl Timeline {
     /// This frame's time and how it moved the lanes' content on screen; `swept` while a sweep draws it standing.
     fn pace(&self, ctx: &egui::Context, view: &ViewState, swept: bool) -> calm::Pace {
         let moved = match (self.motion.stepped(swept), view.transport().moves()) {
-            (false, _) => calm::Moved::Not,
             (true, true) => calm::Moved::Live,
+            _ if hover::in_hand(ctx) => calm::Moved::InHand,
+            (false, _) => calm::Moved::Not,
             (true, false) => calm::Moved::Window,
         };
         // a time egui cannot tell (not finite, below zero) stands

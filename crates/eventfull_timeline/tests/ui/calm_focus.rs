@@ -230,3 +230,112 @@ fn without_motion_the_dimming_steps() {
     let changes = all.windows(2).filter(|w| w[0].to_bits() != w[1].to_bits()).count();
     assert_eq!((changes, all.last()), (2, Some(&0.0)), "on once, off once: {all:?}");
 }
+
+/// Whether the card is up and whether `track`'s lane is dimmed, in the last frame.
+fn told(h: &Harness<'_, State>, track: TrackId) -> (bool, bool) {
+    let card = h.state().timeline.as_ref().and_then(eventfull_timeline::widget::Timeline::hover_popup);
+    (card.is_some(), strength(h, track) > 0.0)
+}
+
+/// [told] in each of the next `n` frames.
+fn told_over(h: &mut Harness<'_, State>, track: TrackId, n: usize) -> Vec<(bool, bool)> {
+    (0..n)
+        .map(|_| {
+            h.step();
+            told(h, track)
+        })
+        .collect()
+}
+
+/// The primary button at `pos`, pressed or let go of, for the next frame.
+fn button(h: &Harness<'_, State>, pos: Pos2, pressed: bool) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+}
+
+/// The frames lane with its card up and its light on, long after the window was set; its marks.
+fn lit() -> (Harness<'static, State>, TrackId, Vec<Pos2>) {
+    let (mut h, track, mut marks, _) = pointed(Motion::DEFAULT);
+    // the first ones lie under the lane's jump button, which takes the hover
+    marks.drain(..CROSSED / 2);
+    h.hover_at(marks[0]);
+    let last = told_over(&mut h, track, 40);
+    assert_eq!(last.last(), Some(&(true, true)), "a card and the light");
+    (h, track, marks)
+}
+
+/// Asserts that after a drop or a release card and light come once, together or one after the other, and stay.
+fn assert_come_back(all: &[(bool, bool)]) {
+    let (cards, lights): (Vec<_>, Vec<_>) = all.iter().copied().unzip();
+    assert!(cards.is_sorted() && lights.is_sorted(), "each comes once: {all:?}");
+    assert_eq!(all.last(), Some(&(true, true)), "the normal rule again");
+}
+
+/// A file dragged over a lane takes card and light away in its first frame, and none comes until it is dropped.
+#[test]
+fn a_file_dragged_over_a_lane_has_no_card_and_no_light() {
+    let (mut h, track, marks) = lit();
+    let file = egui::HoveredFile { path: Some("a.wav".into()), mime: String::new() };
+    h.input_mut().hovered_files = vec![file];
+    for at in marks.iter().flat_map(|m| [*m; 6]) {
+        h.hover_at(at);
+        h.step();
+        assert_eq!(told(&h, track), (false, false), "at {at:?}");
+    }
+    // at rest too
+    let rest = told_over(&mut h, track, 60);
+    assert!(rest.iter().all(|t| *t == (false, false)), "{rest:?}");
+    h.input_mut().hovered_files.clear();
+    let after = told_over(&mut h, track, 40);
+    assert_come_back(&after);
+}
+
+/// A selection dragged along the lane and a head dragged over it: no card, no light while the button is held.
+#[test]
+fn a_drag_over_a_lane_has_no_card_and_no_light() {
+    for from_head in [false, true] {
+        let (mut h, track, marks) = lit();
+        let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(track)).expect("on screen").center();
+        let start = if from_head { head } else { marks[0] };
+        button(&h, start, true);
+        h.step();
+        if !from_head {
+            assert_eq!(told(&h, track), (false, false), "gone with the press");
+        }
+        for at in marks.iter().flat_map(|m| [*m; 6]) {
+            h.hover_at(at);
+            h.step();
+            assert_eq!(told(&h, track), (false, false), "from head {from_head}, at {at:?}");
+        }
+        let rest = told_over(&mut h, track, 60);
+        assert!(rest.iter().all(|t| *t == (false, false)), "from head {from_head}: {rest:?}");
+        button(&h, *marks.last().expect("marks"), false);
+        let after = told_over(&mut h, track, 60);
+        assert_come_back(&after);
+    }
+}
+
+/// A click takes card and light away once and brings them back once; a press that arrives with the pointer shows
+/// neither for a frame.
+#[test]
+fn a_click_flashes_neither_card_nor_light() {
+    let (mut h, track, marks) = lit();
+    button(&h, marks[0], true);
+    let mut all = told_over(&mut h, track, 5);
+    button(&h, marks[0], false);
+    all.extend(told_over(&mut h, track, 40));
+    assert_eq!(all[..6], [(false, false); 6], "from the press to the release");
+    assert_come_back(&all);
+
+    h.hover_at(pos2(marks[0].x, 4.0));
+    let gone = told_over(&mut h, track, 40);
+    assert_eq!(gone.last(), Some(&(false, false)));
+    button(&h, marks[1], true);
+    let held = told_over(&mut h, track, 5);
+    assert_eq!(held, [(false, false); 5], "a press on arrival");
+}

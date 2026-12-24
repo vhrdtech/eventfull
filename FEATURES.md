@@ -3232,6 +3232,8 @@ checked against the code on 3 Dec 2026.
     the topmost drawn is picked; in a lane of rows, only the row under the pointer (TL-199).
   - The rest of the lane dims in the frame the pointer reaches an item, and the light follows it at once.
     `Timeline::set_spotlight(false)` leaves every lane as it is; the card tells the same.
+  - While a button is held or a file is dragged over the window, no lane dims and no card opens or stays. Both come back
+    `Motion::still` after the release or the drop.
   - Content that moves (follow, playback, pan, zoom, glide, scroll) dims nothing. The pick and `Timeline::hovered`
     answer at once all the same.
   - The delays left, all in `Motion`:
@@ -3240,7 +3242,7 @@ checked against the code on 3 Dec 2026.
     |---|---|---|
     | `dim_settle`, `dim_ease`, `card_rest` | 0 ms | A wait or an ease reads as slow work; `Motion::eased` sets `dim_ease`. |
     | `dim_hold` | 100 ms | Crossing the few points between two marks does not flash. Another lane's light ends it at once. |
-    | `still` | 200 ms | After a pan, a zoom or a scroll the content counts as moving: a lane does not blink between steps. |
+    | `still` | 200 ms | After a pan, a zoom, a scroll, a release or a drop the content counts as moving: a lane does not blink. |
     | `dim_live` | 2 000 ms | A live edge that steps about once a second does not blink. |
     | `card_update` | 200 ms | Numbers over one thing stay readable while they change. |
     | `hover_grace` | 150 ms | The card does not blink between neighbours, and the pointer can reach its buttons. |

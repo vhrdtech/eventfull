@@ -8,6 +8,8 @@
 //! - Content that moves takes the dimming off and keeps it off until it stood for
 //!   [Motion::still](crate::theme::Motion::still), or for [Motion::dim_live](crate::theme::Motion::dim_live) after a step
 //!   of a live edge.
+//! - A held button or a dragged file counts as content that moves: nothing dims, till [Motion::still](crate::theme::Motion::still)
+//!   after the release or the drop.
 //! - Every change eases over [Motion::dim_ease](crate::theme::Motion::dim_ease), at once by default.
 //!
 //! No clock of its own: a frame passes the time since any fixed start, and gets how long until the next change.
@@ -28,6 +30,8 @@ pub(super) enum Moved {
     Not,
     /// A person or the host moved the window: a pan, a zoom, a glide.
     Window,
+    /// It may have stood, but a button is held or a file dragged over it.
+    InHand,
     /// Follow moved it to a live edge or a playhead, which moves it again soon.
     Live,
 }
@@ -205,7 +209,7 @@ impl<K: Copy + PartialEq> Calm<K> {
         };
         let quiet = match pace.moved {
             Moved::Live => Some(motion.dim_live),
-            Moved::Window => Some(motion.still),
+            Moved::Window | Moved::InHand => Some(motion.still),
             Moved::Not => shifted.then_some(motion.still),
         };
         if let Some(quiet) = quiet {

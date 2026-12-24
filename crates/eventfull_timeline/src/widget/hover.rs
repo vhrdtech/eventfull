@@ -8,8 +8,8 @@
 //!   default; over content that moves, for [Motion::still](crate::theme::Motion::still).
 //! - It never hides and shows again between neighbours: over nothing it keeps what it showed last for
 //!   [Motion::hover_grace](crate::theme::Motion::hover_grace), then goes, or says that nothing happened there.
-//! - A press, the wheel, a key that moves the view and an open menu put it away at once, till the pointer
-//!   rests anew, for [Motion::still](crate::theme::Motion::still) at least.
+//! - A held button, a file dragged over the window ([in_hand]), the wheel, a key that moves the view and an open menu
+//!   put it away at once, till the pointer rests anew, for [Motion::still](crate::theme::Motion::still) at least.
 //! - Under a resting pointer, or one that moves over one mark, it changes at most every [Motion::card_update](crate::theme::Motion::card_update), and while
 //!   the lanes scroll on it keeps its item until that leaves the window.
 //!
@@ -132,10 +132,28 @@ pub(super) struct Input {
     pub(super) rested: FloatSecs,
     /// A button is down, or went up in this frame.
     pressed: bool,
+    /// A file is dragged over the window, or was dropped in this frame.
+    dragged: bool,
     /// The wheel or a pinch turns.
     wheeled: bool,
     /// A key went down.
     key: bool,
+}
+
+/// Whether something is in the pointer's hand: a button held or let go of in this frame, or a file dragged over the
+/// window. No card opens or stays then, and no lane dims (TL-206).
+pub(super) fn in_hand(ctx: &egui::Context) -> bool {
+    ctx.input(|i| pressed(i) || file_dragged(i))
+}
+
+/// Whether a button is held or was let go of in this frame.
+fn pressed(i: &egui::InputState) -> bool {
+    i.pointer.any_down() || i.pointer.any_released()
+}
+
+/// Whether a file from outside is dragged over the window or was dropped in this frame.
+fn file_dragged(i: &egui::InputState) -> bool {
+    !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty()
 }
 
 impl Input {
@@ -144,7 +162,8 @@ impl Input {
             now: FloatSecs::of(i.time),
             pointer: i.pointer.hover_pos(),
             rested: FloatSecs::of(f64::from(i.pointer.time_since_last_movement())),
-            pressed: i.pointer.any_down() || i.pointer.any_released(),
+            pressed: pressed(i),
+            dragged: file_dragged(i),
             wheeled: i.smooth_scroll_delta != Vec2::ZERO
                 || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. } | egui::Event::Zoom(_))),
             key: i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
@@ -153,7 +172,7 @@ impl Input {
 
     /// Whether a person put the card away: a press, the wheel, or a key in a frame whose view `moved`.
     pub(super) fn puts_away(&self, moved: bool) -> bool {
-        self.pressed || self.wheeled || (moved && self.key)
+        self.pressed || self.dragged || self.wheeled || (moved && self.key)
     }
 }
 
@@ -267,7 +286,7 @@ impl HoverPopup {
         let input = Input::read(ctx);
         let motion = &scene.theme.motion;
         let moved = self.stand.replace(scene.stand).is_some_and(|s| s != scene.stand);
-        if !input.wheeled && !scene.gliding && input.pointer.is_some_and(|p| self.takes(p)) {
+        if !input.wheeled && !input.dragged && !scene.gliding && input.pointer.is_some_and(|p| self.takes(p)) {
             self.over = input.now;
             let chosen = self.show((ctx, card), scene);
             if chosen.is_some() {

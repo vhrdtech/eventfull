@@ -562,7 +562,8 @@ pub struct Motion {
     /// 0 by default: the lane dims in the frame the pointer reaches an item.
     pub dim_settle: Duration,
     /// Content that a person or the host moved (a pan, a zoom, a scroll) counts as moving for this long after it, and dims
-    /// nothing (TL-206). Over moving content, and once put away, a card waits as long for the pointer to rest (TL-182).
+    /// nothing (TL-206). A button let go of or a file dropped counts the same. Over moving content, and once put away, a
+    /// card waits as long for the pointer to rest (TL-182).
     ///
     /// 0.2 s by default: longer than the pause between two steps of a wheel, so lanes and card do not blink at each.
     pub still: Duration,
