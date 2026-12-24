@@ -26,7 +26,7 @@ pub enum News {
     Gap(Gap),
     /// A track is complete up to a time.
     Mark(Mark),
-    /// More items came too late for a track than were said before.
+    /// More items came too late for a track than were said before. It says the total by now, not what was added.
     Late(Late),
     /// A track has ended.
     End(EndOwned),

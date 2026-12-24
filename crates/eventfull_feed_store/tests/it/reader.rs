@@ -10,7 +10,7 @@ use eventfull_feed::{
     Begin, ByTime, EventItems, FeedReader, LinkOptions, MemoryEnd, MemoryLink, News, Pump, ReadError, ReadItems, Receiver, SendError,
     Sender,
 };
-use eventfull_feed_api::{EndOwned, GapCause, HowOwned, Input, Limits};
+use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Input, Limits};
 use eventfull_feed_store::{FeedEnd, StoreReader, StoreSink, StoreSource, StoreTrack};
 use eventfull_store::{Behind, CloseAs, Pressure, Store};
 use exact_units::{Bytes, Fixed};
@@ -18,6 +18,7 @@ use ww_tape::ItemNum;
 
 use crate::feed::{DELAY_MAX, inputs, next_of, tracks};
 use crate::made::{Held, Writing, begin, held, memory};
+use crate::whole_way::{Recording, TRACK_EVENTS};
 
 const STEPS: u32 = 30;
 /// The samples before their second stretch, which starts after the last event.
@@ -74,7 +75,9 @@ fn kernel_over<R: ReadItems<Error: Debug>>(written_before: u32, reader: impl FnO
     }
     assert!(pump.poll(&mut cx, &mut kernel, &mut sink).is_pending(), "the run is still written");
     writing.close(CloseAs::Closed);
-    let done = pump.poll(&mut cx, &mut kernel, &mut sink);
+    // one poll takes a bounded number of news
+    let mut polls = (0..10_000).map(|_| pump.poll(&mut cx, &mut kernel, &mut sink));
+    let done = polls.find(Poll::is_ready).expect("the kernel ends with the run");
     assert!(matches!(done, Poll::Ready(Ok(()))), "the kernel ends with the run: {done:?}");
     assert_eq!(kernel.inner.out_of_order(), 0, "every item in its order");
     let out = sink.writer().id();
@@ -301,4 +304,20 @@ fn a_reader_too_far_behind_goes_on_after_a_gap() {
     let (events, samples, lost) = counts(&news);
     let there = u64::try_from(events + samples).expect("small");
     assert_eq!(there + lost, 1710, "each item came or is named by a gap");
+}
+
+#[test]
+fn an_item_too_large_to_unpack_is_a_gap_and_the_others_come() {
+    let mut recording = Recording::new();
+    recording.write(3);
+    // the most bytes the store packs, equal so that the block is small: with its times they are more than a feed unpacks
+    recording.large_event(64 << 20);
+    recording.write(8);
+    recording.close();
+    let mut reader = StoreReader::new(&recording.store, &recording.tracks(0)[..1], Pressure::Everything).expect("begins");
+    let news = all(&mut reader, Waker::noop());
+    assert_eq!(counts(&news), (8, 0, 1), "the three before it and the five after it");
+    let gaps: Vec<_> = news.iter().filter(|n| matches!(n, News::Gap(_))).collect();
+    let want = Gap { track: TRACK_EVENTS, first_item: ItemNum::new(3), items: 1, cause: GapCause::TooLarge };
+    assert_eq!(gaps, [&News::Gap(want)], "it alone, and why");
 }

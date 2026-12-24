@@ -51,6 +51,8 @@ pub(super) struct Written {
     /// Maps that took the place of one supplied over this link before
     replaced: VecDeque<Arc<[u8]>>,
     lanes: BTreeMap<TrackNum, Lane>,
+    /// Where the other side waits for the first item of inputs not defined yet
+    asked: BTreeMap<TrackNum, ItemNum>,
     /// The lanes with something to supply, in turn
     row: VecDeque<TrackNum>,
     /// The bytes that the lanes keep
@@ -64,7 +66,7 @@ pub(super) struct Written {
 
 impl Written {
     pub fn new(waiting_max: Bytes<u64>, direction: Direction) -> Self {
-        let limits = cut_limits(&Limits::DEFAULT);
+        let limits = CutLimits::of(&Limits::DEFAULT);
         Self {
             waiting_max,
             direction,
@@ -76,6 +78,7 @@ impl Written {
             defined: 0,
             replaced: VecDeque::new(),
             lanes: BTreeMap::new(),
+            asked: BTreeMap::new(),
             row: VecDeque::new(),
             held: 0,
             limits,
@@ -129,7 +132,8 @@ impl Written {
                 let once = encoded(&DescribeOwned::Track(TrackDefOwned { defined_twice: false, ..def.clone() }))?;
                 let form = TrackForm::read(&once).map_err(WriteError::Form)?;
                 self.hold(&once)?;
-                self.lanes.insert(form.number, Lane::new(form));
+                let asked = self.asked.remove(&form.number);
+                self.lanes.insert(form.number, Lane::new(form, self.direction, asked));
             }
             _ => self.hold(&record)?,
         }
@@ -166,8 +170,9 @@ impl Written {
         Ok(())
     }
 
-    /// Whether the other side takes `definition`, of `len` bytes, beside those before it and in the place of `before`. One sent past its limits would end
-    /// the feed over this link and each after it.
+    /// Whether the other side takes `definition`, of `len` bytes, beside those before it and in the place of `before`.
+    ///
+    /// One sent past its limits would end the feed over this link and each after it.
     fn fits(&self, definition: &DescribeOwned, len: usize, before: Option<&[u8]>) -> Result<(), Bad> {
         let within = |part, len, at_most: u32| {
             let (len, at_most) = (u64::try_from(len).unwrap_or(u64::MAX), u64::from(at_most));
@@ -307,13 +312,18 @@ impl Source for Written {
 
     fn begin(&mut self, begin: &Begin) -> Result<(), WriteError> {
         let go_on: BTreeMap<TrackNum, ItemNum> = begin.go_on.iter().map(|n| (n.track, n.item)).collect();
-        let from = |track: TrackNum, lane: &Lane| go_on.get(&track).copied().unwrap_or(lane.first_item());
-        if let Some((track, asked)) = go_on.iter().find(|(t, item)| **item > ItemNum::ZERO && !self.lanes.contains_key(t)) {
+        let undefined: BTreeMap<TrackNum, ItemNum> =
+            go_on.iter().filter(|(t, _)| !self.lanes.contains_key(t)).map(|(t, item)| (*t, *item)).collect();
+        // an input may begin at any item, an output counts from 0
+        if self.direction == Direction::Output
+            && let Some((track, asked)) = undefined.iter().find(|(_, item)| **item > ItemNum::ZERO)
+        {
             return Err(WriteError::Ahead { track: *track, asked: *asked });
         }
         // all of them before any changes
-        self.lanes.iter().try_for_each(|(track, lane)| lane.can_go_on(from(*track, lane)))?;
-        let limits = cut_limits(&begin.limits);
+        self.lanes.iter().try_for_each(|(track, lane)| lane.can_go_on(go_on.get(track).copied().unwrap_or(lane.first_item())))?;
+        self.asked = undefined;
+        let limits = CutLimits::of(&begin.limits);
         let smaller = limits.block_max < self.limits.block_max || limits.unpacked_max < self.limits.unpacked_max;
         self.cutter = Cutter::new(limits);
         self.defined = 0;
@@ -323,8 +333,7 @@ impl Source for Written {
         for track in tracks {
             self.change(track, |lane, cutter| {
                 lane.queued = false;
-                let from = from(track, lane);
-                lane.go_on(from, cutter, smaller)
+                lane.go_on(go_on.get(&track).copied(), cutter, smaller)
             })?;
         }
         // last: after an error the next link has all of them cut anew
@@ -378,15 +387,4 @@ fn slot(definition: &DescribeOwned) -> Result<Option<Slot>, WriteError> {
 
 fn refused(e: DescribeError) -> WriteError {
     WriteError::Definition(Box::new(e))
-}
-
-/// The most a block may be for a side with `limits`: it also has to hold the block unfinished, and this side to take it
-/// apart again where a feed goes on within it.
-fn cut_limits(limits: &Limits) -> CutLimits {
-    let CutLimits { block_max, unpacked_max } = CutLimits::of(limits);
-    let unfinished = usize::try_from(limits.unfinished.get()).unwrap_or(usize::MAX);
-    CutLimits {
-        block_max: block_max.min(unfinished),
-        unpacked_max: unpacked_max.min(CutLimits::of(&Limits::DEFAULT).unpacked_max),
-    }
 }

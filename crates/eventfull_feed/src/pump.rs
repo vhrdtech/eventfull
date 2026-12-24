@@ -9,13 +9,17 @@ use eventfull_feed_api::Gap;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::batch::{News, SampleBatch};
-use crate::read::ReadItems;
+use crate::read::{NEWS_MAX, ReadItems};
 use crate::write::WriteItems;
 
 /// Writes everything a reader gives: a feed into a store, or a store into a feed.
 ///
-/// A track keeps its numbers where the writer keeps them, else the numbers of its gaps follow those of the writer. It is for
-/// one reader and one writer.
+/// - A writer that keeps the numbers of its source gets each item, gap and grid under the number it has at the reader:
+///   [FeedWriter::inputs](crate::FeedWriter::inputs).
+/// - A writer that counts its own items answers with its next number, and what follows is counted from there: the first
+///   item read is its item 0, a gap 40 items later its item 40. [FeedWriter::new](crate::FeedWriter::new) is one.
+///
+/// It is for one reader and one writer.
 #[derive(Debug, Default)]
 pub struct Pump {
     tracks: BTreeMap<TrackNum, Track>,
@@ -26,9 +30,11 @@ struct Track {
     definition: Option<TrackDefOwned>,
     /// None until its first item, gap or end
     shift: Option<Shift>,
-    /// The time grid the samples are on, as the reader and as the writer number it; None after a gap, where the next stretch
-    /// starts anew
+    /// The time grid the samples are on, as the reader and as the writer number it. It holds over a gap: samples after it
+    /// on the same grid keep their distance to those before
     grid: Option<(SeriesGrid, SeriesGrid)>,
+    /// A gap came after the last samples: the writer is told where the next ones start
+    anew: bool,
     /// A feed that goes on over a new link says the end again
     ended: bool,
 }
@@ -107,15 +113,18 @@ pub type PumpResult<R, W> = Result<(), PumpError<<R as ReadItems>::Error, <W as 
 impl Pump {
     /// Writes what `reader` has into `writer`. Ready once every track has ended.
     ///
-    /// Nothing is read while the writer has no room, so nothing is held here between two calls.
+    /// Nothing is read while the writer has no room, so nothing is held here between two calls. After a bounded number of
+    /// them it wakes its own task and is pending, so others run.
     pub fn poll<R: ReadItems, W: WriteItems>(&mut self, cx: &mut Context<'_>, reader: &mut R, writer: &mut W) -> Poll<PumpResult<R, W>> {
-        loop {
+        for _ in 0..NEWS_MAX {
             ready!(writer.poll_room(cx)).map_err(PumpError::Write)?;
             let Some(news) = ready!(reader.poll_next(cx)).map_err(PumpError::Read)? else {
                 return Poll::Ready(Ok(()));
             };
             self.write(&news, writer).map_err(PumpError::Write)?;
         }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 
     fn write<W: WriteItems>(&mut self, news: &News, writer: &mut W) -> Result<(), W::Error> {
@@ -141,19 +150,20 @@ impl Pump {
             News::Samples(batch) => {
                 let (t, shift) = self.begin(batch.track, batch.first_item, writer)?;
                 let before = t.grid.filter(|(grid, _)| grid.same_grid(&batch.grid));
-                if before.is_none_or(|(grid, _)| grid != batch.grid) {
+                if t.anew || before.is_none_or(|(grid, _)| grid != batch.grid) {
                     let grid = match before {
                         Some((_, moved)) => moved.rescaled(batch.grid.scale),
                         None => shift.grid(batch, t.definition.as_ref()),
                     };
                     writer.start_samples(batch.track, grid)?;
                     t.grid = Some((batch.grid, grid));
+                    t.anew = false;
                 }
                 writer.push_values(batch.track, &batch.values)
             }
             News::Gap(gap) => {
                 let (t, shift) = self.begin(gap.track, gap.first_item, writer)?;
-                t.grid = None;
+                t.anew = true;
                 writer.gap(Gap { first_item: shift.item(gap.first_item), ..*gap })
             }
             News::Mark(mark) => writer.mark(mark.track, mark.until),

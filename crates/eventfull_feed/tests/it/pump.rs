@@ -5,10 +5,11 @@ use std::convert::Infallible;
 use std::task::{Context, Poll, Waker};
 
 use eventfull_feed::{
-    EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleValues, TrackForm, TrackShape, WriteItems,
+    ByTime, EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleValues, TrackForm, TrackShape, WriteItems,
 };
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late};
 use eventfull_time::Tick;
+use exact_units::Bytes;
 use ww_tape::{DescribeOwned, ItemNum, Magnitude, Ratio64, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::by_time::Script;
@@ -261,4 +262,83 @@ fn a_fractional_period_keeps_its_times_by_other_numbers() {
         }
         assert_eq!(tick(own, 0), tick(&grid, first), "from {first}: the first sample is at its time");
     }
+}
+
+/// The ticks of `count` samples from `first` on `grid`.
+fn ticks(grid: &SeriesGrid, period: Ratio64, first: u64, count: u64) -> Vec<i64> {
+    (first..first + count).map(|n| grid.tick(period, ItemNum::new(n)).expect("a tick within the run")).collect()
+}
+
+/// The grids that a writer was told, in order.
+fn grids(told: &[Told]) -> Vec<SeriesGrid> {
+    told.iter().filter_map(|t| if let Grid(grid) = t { Some(**grid) } else { None }).collect()
+}
+
+#[test]
+fn a_writer_that_keeps_the_numbers_keeps_the_times_of_a_fractional_period() {
+    let def = samples_def(1000, 3);
+    let period = Ratio64::new(1000, 3).expect("a period");
+    let grid = SeriesGrid::start(0, 0, Magnitude::ONE);
+    let source = vec![define(DescribeOwned::Track(def.clone())), samples(&def, 1, 3, grid)];
+    let kept = grids(&told(&mut Pump::default(), Writer::default(), source));
+    assert_eq!(kept.len(), 1, "one stretch");
+    assert_eq!(ticks(&kept[0], period, 1, 3), [333, 666, 1000], "from sample 1 on");
+
+    // sample 1 is lost, those after it are on the same grid
+    let source = vec![
+        define(DescribeOwned::Track(def.clone())),
+        samples(&def, 0, 1, grid),
+        gap(IQ, 1, 1),
+        samples(&def, 2, 2, grid),
+    ];
+    let kept = grids(&told(&mut Pump::default(), Writer::default(), source));
+    assert_eq!(kept.len(), 2, "the writer is told after the gap where the samples go on");
+    assert_eq!(ticks(&kept[1], period, 2, 2), [666, 1000], "after the gap");
+}
+
+#[test]
+fn samples_after_a_gap_stay_on_the_grid_of_those_before() {
+    // one sample lost at a period of 1 to 1.5 ticks leaves no gap in time: only the same grid can go on there
+    let def = samples_def(4, 3);
+    let period = Ratio64::new(4, 3).expect("a period");
+    let grid = SeriesGrid::start(0, 0, Magnitude::ONE);
+    let scaled = grid.rescaled(Magnitude::pow10(-3));
+    for (name, writer, first) in [("kept", Writer::default(), 1), ("counted", Writer::counting(), 0)] {
+        let source = vec![
+            define(DescribeOwned::Track(def.clone())),
+            samples(&def, 1, 1, grid),
+            gap(IQ, 2, 1),
+            samples(&def, 3, 3, grid),
+            gap(IQ, 6, 1),
+            samples(&def, 7, 1, scaled),
+        ];
+        let told = grids(&told(&mut Pump::default(), writer, source));
+        assert_eq!(told.len(), 3, "{name}: one after each gap");
+        assert!(told.iter().all(|g| g.same_grid(&told[0])), "{name}: {told:?}");
+        assert_eq!(told[2].scale, scaled.scale, "{name}: the scale of the source");
+        assert_eq!(told[0].tick(period, ItemNum::new(first)), Some(1), "{name}: the first sample at its time");
+    }
+}
+
+#[test]
+fn a_run_after_another_goes_in_order_and_is_written_from_its_beginning() {
+    let definition = || define(made().definitions.swap_remove(1));
+    let news = vec![
+        definition(),
+        events(5, &[50, 60]),
+        end(EVENTS, 7),
+        News::Restart(track(EVENTS)),
+        definition(),
+        events(0, &[10, 20]),
+        end(EVENTS, 2),
+    ];
+    let script = Script { news: news.into(), closed: true };
+    let mut by = ByTime::new(script, Bytes::new(1 << 20));
+    let mut writer = Writer::default();
+    let mut cx = Context::from_waker(Waker::noop());
+    let pumped = Pump::default().poll(&mut cx, &mut by, &mut writer);
+    assert!(matches!(pumped, Poll::Ready(Ok(()))), "all of it is there: {pumped:?}");
+    let want = [Begin(5), Item(50), Item(60), End, Begin(0), Item(10), Item(20), End];
+    assert_eq!(writer.told, want, "two runs with equal definitions, each with its own numbers, times and end");
+    assert_eq!(by.out_of_order(), 0, "the times of the first run do not count for the second");
 }

@@ -2,13 +2,15 @@
 
 use std::collections::VecDeque;
 
-use eventfull_feed_api::{EndOwned, Gap, HowOwned, Late, Mark};
+use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
 use eventfull_time::Tick;
-use ww_tape::{ItemNum, SeriesGrid, TrackNum};
+use ww_tape::series::is_gap;
+use ww_tape::{ItemNum, Ratio64, SeriesGrid, TrackNum};
 
 use super::error::{Misuse, WriteError};
+use super::written::Direction;
 use crate::batch::{EVENT_COLUMNS, EventItems};
-use crate::cut::{CutError, CutLimits, Cutter};
+use crate::cut::{Cut, CutLimits, CutPart, Cutter, Look};
 use crate::form::{TrackForm, TrackShape};
 use crate::source::{Supply, SupplyBlock};
 use crate::values::{FeedSample, SampleValues};
@@ -24,6 +26,7 @@ const BLOCK_HEAD_MAX: usize = 1024;
 #[derive(Debug)]
 pub(super) struct Lane {
     pub form: TrackForm,
+    direction: Direction,
     /// Blocks and gaps, in order without a hole
     pieces: VecDeque<Piece>,
     /// How many of them were supplied over this link
@@ -32,15 +35,22 @@ pub(super) struct Lane {
     open: Open,
     open_from: ItemNum,
     first_item: ItemNum,
+    /// The author said where it begins
+    begun: bool,
+    /// Where the other side waits for its first item, before the author began it
+    asked: Option<ItemNum>,
     next_item: ItemNum,
     /// Items before it are not kept
     kept_from: ItemNum,
     /// Items before it were supplied, over any link
     sent: ItemNum,
     last_tick: Option<i64>,
-    /// The relation values of the last event
+    /// The relation values of the last event of an output, empty after a gap
     last_relations: Vec<u64>,
+    /// The grid of the next samples
     grid: Option<SeriesGrid>,
+    /// The grid of the last sample
+    last_grid: Option<SeriesGrid>,
     mark: Said<Option<i64>>,
     late: Said<u64>,
     end: Said<Option<EndOwned>>,
@@ -103,7 +113,7 @@ impl Here {
         if size <= limits.unpacked_max.min(limits.block_max.saturating_sub(BLOCK_HEAD_MAX)) {
             return Ok(());
         }
-        Err(WriteError::Cut(CutError::TooLarge { track: self.track, item: self.item }))
+        Err(self.misuse(Misuse::TooLarge))
     }
 }
 
@@ -125,7 +135,8 @@ impl Piece {
 }
 
 impl Lane {
-    pub fn new(form: TrackForm) -> Self {
+    /// A track that begins where the other side `asked`, or at item 0.
+    pub fn new(form: TrackForm, direction: Direction, asked: Option<ItemNum>) -> Self {
         let open = match &form.shape {
             TrackShape::Events { stored, .. } => Open::Events(EventItems {
                 relations: vec![Vec::new(); stored.iter().count()],
@@ -133,19 +144,24 @@ impl Lane {
             }),
             TrackShape::Series { .. } => Open::Samples(None),
         };
+        let first_item = asked.unwrap_or(ItemNum::ZERO);
         Self {
             form,
+            direction,
             pieces: VecDeque::new(),
             supplied: 0,
             open,
-            open_from: ItemNum::ZERO,
-            first_item: ItemNum::ZERO,
-            next_item: ItemNum::ZERO,
-            kept_from: ItemNum::ZERO,
-            sent: ItemNum::ZERO,
+            open_from: first_item,
+            first_item,
+            begun: false,
+            asked,
+            next_item: first_item,
+            kept_from: first_item,
+            sent: first_item,
             last_tick: None,
             last_relations: Vec::new(),
             grid: None,
+            last_grid: None,
             mark: Said::default(),
             late: Said::default(),
             end: Said::default(),
@@ -172,21 +188,38 @@ impl Lane {
         self.first_item
     }
 
-    /// The first item gets number `first_item`, unless one was written: then `first_item` has to be the next.
+    /// The first item gets number `first_item`, unless one was written: then `first_item` has to be the next. Where the
+    /// other side waits for the first item already, it has to be that one.
     pub fn begin(&mut self, first_item: ItemNum) -> Result<ItemNum, WriteError> {
-        if self.next_item == first_item {
-            return Ok(first_item);
+        let track = self.form.number;
+        match self.asked {
+            Some(asked) if asked > first_item => return Err(WriteError::Ahead { track, asked }),
+            Some(asked) if asked < first_item => return Err(WriteError::Gone { track, asked }),
+            _ => {}
         }
-        if self.next_item != self.first_item {
-            return Err(self.misuse(Misuse::Begun));
+        if self.next_item != first_item {
+            if self.next_item != self.first_item {
+                return Err(self.misuse(Misuse::Begun));
+            }
+            self.start_at(first_item);
         }
+        self.begun = true;
+        Ok(first_item)
+    }
+
+    /// Nothing was written yet, and the first item gets number `first_item`.
+    fn start_at(&mut self, first_item: ItemNum) {
         self.first_item = first_item;
         self.next_item = first_item;
         self.open_from = first_item;
         self.kept_from = first_item;
         self.sent = first_item;
         self.grid = None;
-        Ok(first_item)
+    }
+
+    /// Whether it begins where the other side says: an input of which the author said and wrote nothing.
+    fn begins_as_asked(&self) -> bool {
+        self.direction == Direction::Inputs && !self.begun && self.next_item == self.first_item
     }
 
     /// The number of the next item.
@@ -194,7 +227,7 @@ impl Lane {
         self.next_item
     }
 
-    /// Takes `item`, unless a block within `limits` cannot hold it.
+    /// Takes `item`. An output has to keep it within a block of `limits`, and to keep the order of its relations.
     pub fn push(&mut self, item: EventRef<'_>, limits: CutLimits) -> Result<(), WriteError> {
         let here = self.here();
         let (TrackShape::Events { spans, flags, stored, monotone }, Open::Events(open)) = (&self.form.shape, &mut self.open) else {
@@ -208,12 +241,16 @@ impl Lane {
         if item.end < item.start || self.last_tick.is_some_and(|last| start < last) || self.mark.now.is_some_and(|m| start < m) {
             return Err(here.misuse(Misuse::Order));
         }
+        // an input goes as it was recorded: its relations may start again
+        let made = self.direction == Direction::Output;
         let mut relations = stored.iter().zip(item.relations.iter().zip(&self.last_relations));
-        if relations.any(|(relation, (value, last))| value < last && monotone.contains(relation)) {
+        if made && relations.any(|(relation, (value, last))| value < last && monotone.contains(relation)) {
             return Err(here.misuse(Misuse::Order));
         }
         let size = EVENT_COLUMNS.saturating_add(size_of_val(item.relations)).saturating_add(item.payload.len());
-        here.fits(size, limits)?;
+        if made {
+            here.fits(size, limits)?;
+        }
         let (Some(next), Ok(length)) = (self.next_item.checked_add(1), u32::try_from(item.payload.len())) else {
             return Err(here.misuse(Misuse::Overflow));
         };
@@ -225,23 +262,47 @@ impl Lane {
         open.relations.iter_mut().zip(item.relations).for_each(|(column, value)| column.push(*value));
         self.next_item = next;
         self.last_tick = Some(start);
-        self.last_relations.clear();
-        self.last_relations.extend_from_slice(item.relations);
+        if made {
+            self.last_relations.clear();
+            self.last_relations.extend_from_slice(item.relations);
+        }
         self.held = self.held.saturating_add(wide(size));
         Ok(())
     }
 
-    /// The next samples are on `grid`. Their place in time is checked with their values.
+    /// The next samples are on `grid`: on the one before where it goes on at the same tick, else more than a period after
+    /// the last sample. The other side takes no other start.
     pub fn start_samples(&mut self, grid: SeriesGrid, cutter: &mut Cutter) -> Result<(), WriteError> {
-        if matches!(self.open, Open::Events(_)) {
+        let TrackShape::Series { period, .. } = self.form.shape else {
             return Err(self.misuse(Misuse::Kind));
-        }
+        };
+        let grid = self.next_grid(period, grid)?;
         self.cut(cutter)?;
         self.grid = Some(grid);
         Ok(())
     }
 
-    /// Takes `values`, unless a block within `limits` cannot hold one sample.
+    /// The grid that the samples from the next one on get for `grid`.
+    fn next_grid(&self, period: Ratio64, grid: SeriesGrid) -> Result<SeriesGrid, WriteError> {
+        let tick = grid.tick(period, self.next_item).ok_or_else(|| self.misuse(Misuse::Overflow))?;
+        if self.mark.now.is_some_and(|mark| tick < mark) {
+            return Err(self.misuse(Misuse::Order));
+        }
+        let (Some(before), Some(last_tick)) = (self.last_grid, self.last_tick) else {
+            return Ok(grid);
+        };
+        if before.same_grid(&grid) {
+            Ok(grid)
+        } else if before.tick(period, self.next_item) == Some(tick) {
+            Ok(before.rescaled(grid.scale))
+        } else if is_gap(period, last_tick, tick) {
+            Ok(grid)
+        } else {
+            Err(self.misuse(Misuse::Order))
+        }
+    }
+
+    /// Takes `values`. One sample of an output has to go into a block of `limits`.
     pub fn push_samples<T: FeedSample>(&mut self, values: &[T], limits: CutLimits) -> Result<(), WriteError> {
         let here = self.here();
         let (TrackShape::Series { shape, period }, Open::Samples(open)) = (&self.form.shape, &mut self.open) else {
@@ -254,7 +315,9 @@ impl Lane {
         if !values.len().is_multiple_of(lanes) {
             return Err(here.misuse(Misuse::Uneven));
         }
-        here.fits(lanes.saturating_mul(size_of::<T>()), limits)?;
+        if self.direction == Direction::Output {
+            here.fits(lanes.saturating_mul(size_of::<T>()), limits)?;
+        }
         let Some(before_last) = (values.len() / lanes).checked_sub(1) else {
             return Ok(());
         };
@@ -266,7 +329,8 @@ impl Lane {
         let (Some(first_tick), Some((next, last_tick))) = (grid.tick(*period, self.next_item), ends) else {
             return Err(here.misuse(Misuse::Overflow));
         };
-        if self.last_tick.is_some_and(|last| first_tick <= last) || self.mark.now.is_some_and(|m| first_tick < m) {
+        // with a period below one tick two samples share one
+        if self.last_tick.is_some_and(|last| first_tick < last) || self.mark.now.is_some_and(|m| first_tick < m) {
             return Err(here.misuse(Misuse::Order));
         }
         match open.as_mut().map(T::of_mut) {
@@ -277,6 +341,7 @@ impl Lane {
         }
         self.next_item = next;
         self.last_tick = Some(last_tick);
+        self.last_grid = Some(grid);
         self.held = self.held.saturating_add(wide(size_of_val(values)));
         Ok(())
     }
@@ -290,6 +355,8 @@ impl Lane {
         self.keep(Piece::Gap(gap, next));
         self.next_item = next;
         self.open_from = next;
+        // what comes after items that are lost need not go on from those before them
+        self.last_relations.clear();
         Ok(())
     }
 
@@ -356,6 +423,9 @@ impl Lane {
     /// Whether the feed can go on at item `asked`.
     pub fn can_go_on(&self, asked: ItemNum) -> Result<(), WriteError> {
         let track = self.form.number;
+        if self.begins_as_asked() {
+            return Ok(());
+        }
         if asked > self.sent {
             return Err(WriteError::Ahead { track, asked });
         }
@@ -365,20 +435,32 @@ impl Lane {
         Ok(())
     }
 
-    /// Goes on over a new link at item `from`, checked before. With `smaller` the blocks are cut anew, to fit. After an
-    /// error every item from `from` on is still kept.
-    pub fn go_on(&mut self, from: ItemNum, cutter: &mut Cutter, smaller: bool) -> Result<(), WriteError> {
+    /// Goes on over a new link at item `asked`, checked before, or at the first item.
+    ///
+    /// With `smaller` everything kept is cut anew, to fit: an item that does not is an error of an output. After an error
+    /// every item from there on is still kept.
+    pub fn go_on(&mut self, asked: Option<ItemNum>, cutter: &mut Cutter, smaller: bool) -> Result<(), WriteError> {
+        let from = asked.unwrap_or(self.first_item);
+        self.asked = asked.filter(|_| self.begins_as_asked());
+        if self.asked.is_some() {
+            self.start_at(from);
+        }
         self.taken(from);
         self.supplied = 0;
         self.mark.again();
         self.late.again();
         self.end.again();
+        let cut_before = self.pieces.len();
+        if smaller {
+            self.cut(cutter)?;
+        }
         let mut pieces = VecDeque::with_capacity(self.pieces.len());
-        for piece in &self.pieces {
+        for (place, piece) in self.pieces.iter().enumerate() {
             match piece {
-                Piece::Block(block) if smaller || block.first_item < from => {
-                    let blocks = cutter.chunk(&self.form, block.first_item.max(from), &block.bytes);
-                    pieces.extend(blocks.map_err(WriteError::Cut)?.into_iter().map(Piece::Block));
+                Piece::Block(block) if (smaller && place < cut_before) || block.first_item < from => {
+                    let items = block.first_item.max(from)..block.next_item;
+                    let cut = cutter.chunk(&self.form, items, &block.bytes, Look::Head).map_err(WriteError::Cut)?;
+                    pieces.extend(self.pieces_of(cut)?);
                 }
                 Piece::Gap(gap, next) if gap.first_item < from => {
                     // the gap goes past `from`, else it was taken
@@ -395,31 +477,47 @@ impl Lane {
         Ok(())
     }
 
+    /// The pieces of `cut`. Items too large for the other side are a gap in an input, and an error in an output.
+    fn pieces_of(&self, cut: Cut) -> Result<Vec<Piece>, WriteError> {
+        let track = self.form.number;
+        let piece = |part| match part {
+            CutPart::Block(block) => Ok(Piece::Block(block)),
+            CutPart::TooLarge { items, .. } if self.direction == Direction::Output => {
+                Err(Here { track, item: items.start }.misuse(Misuse::TooLarge))
+            }
+            CutPart::TooLarge { items, .. } => {
+                let count = items.end.get().saturating_sub(items.start.get());
+                Ok(Piece::Gap(Gap { track, first_item: items.start, items: count, cause: GapCause::TooLarge }, items.end))
+            }
+        };
+        cut.into_iter().map(piece).collect()
+    }
+
     fn keep(&mut self, piece: Piece) {
         self.held = self.held.saturating_add(piece.size());
         self.pieces.push_back(piece);
     }
 
-    /// Cuts the open items into blocks. After an error they are still open.
+    /// Cuts the open items into pieces. After an error they are still open.
     fn cut(&mut self, cutter: &mut Cutter) -> Result<(), WriteError> {
         if self.open_from == self.next_item {
             return Ok(());
         }
-        let (blocks, size) = match (&self.open, self.grid) {
+        let (cut, size) = match (&self.open, self.grid) {
             (Open::Events(items), _) => (cutter.events(&self.form, self.open_from, items), items.size()),
             (Open::Samples(Some(values)), Some(grid)) => (cutter.values(&self.form, (self.open_from, grid), values, 0), values.size()),
             // no sample is open without values and a grid
             (Open::Samples(_), _) => return Err(self.misuse(Misuse::NoStretch)),
         };
-        let blocks = blocks.map_err(WriteError::Cut)?;
+        let pieces = self.pieces_of(cut.map_err(WriteError::Cut)?)?;
         match &mut self.open {
             Open::Events(items) => items.clear(),
             Open::Samples(values) => *values = None,
         }
         self.open_from = self.next_item;
         self.held = self.held.saturating_sub(wide(size));
-        for block in blocks {
-            self.keep(Piece::Block(block));
+        for piece in pieces {
+            self.keep(piece);
         }
         Ok(())
     }

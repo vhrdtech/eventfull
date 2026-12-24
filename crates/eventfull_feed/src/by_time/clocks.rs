@@ -3,15 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use eventfull_time::{ClockKey, ClockMap, MapSegment, Rounding, Tick};
+use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
 use ww_tape::{ClockMapOwned, ClockNum};
+
+use super::moment::Moment;
 
 /// The clock maps of a feed that order its tracks, both ways of one counted as two. A run has a map for each clock beside
 /// the first and one for each epoch; the groups are found anew at each map, so more would only cost time.
 const MAPS_MAX: usize = 1024;
-
-/// The maps between a clock and the one its group compares in: a device's clock over its host's, with some to spare.
-const PATH_MAX: usize = 8;
 
 /// The clocks that have maps between them, in groups: ticks within a group compare, those of two groups do not.
 #[derive(Debug, Default)]
@@ -59,15 +58,16 @@ impl Clocks {
         true
     }
 
-    /// The group of `clock`, and its tick `tick` as the group compares it.
-    pub(super) fn place(&self, clock: ClockNum, tick: i64) -> (ClockNum, i64) {
+    /// The group of `clock`, and the time of its tick `tick` as the group compares it.
+    pub(super) fn place(&self, clock: ClockNum, tick: i64) -> (ClockNum, Moment) {
         match self.places.get(&clock) {
-            Some(place) => (place.group, place.path.iter().fold(tick, |t, map| through(map, t))),
-            None => (clock, tick),
+            Some(place) => (place.group, place.path.iter().fold(Moment::at(tick), |at, map| through(map, at))),
+            None => (clock, Moment::at(tick)),
         }
     }
 
-    /// Finds the groups anew, each from its lowest clock on by the shortest paths. A clock past [PATH_MAX] begins another.
+    /// Finds the groups anew, each from its lowest clock on by the shortest paths. Each clock is reached
+    /// once, however far it is.
     fn group(&mut self) {
         self.places.clear();
         let mut left: BTreeSet<ClockNum> = self.maps.keys().copied().collect();
@@ -75,9 +75,6 @@ impl Clocks {
             self.places.insert(group, Place { group, path: Vec::new() });
             let mut reached = VecDeque::from([group]);
             while let Some(near) = reached.pop_front() {
-                if self.places.get(&near).is_none_or(|p| p.path.len() >= PATH_MAX) {
-                    continue;
-                }
                 for far in self.maps.get(&near).into_iter().flat_map(BTreeMap::keys) {
                     let Some(map) = self.maps.get(far).and_then(|m| m.get(&near)).filter(|_| left.remove(far)) else {
                         continue;
@@ -92,18 +89,18 @@ impl Clocks {
     }
 }
 
-/// `tick` through `map`, never decreasing over all ticks: only for order. A tick that no segment maps goes by the line of
-/// the segment before it, else of the first, and stays below the segment after it.
-fn through(map: &ClockMap, tick: i64) -> i64 {
+/// `at` through `map`, never decreasing over all times: only for order. A time that no segment maps goes by the line of the
+/// segment before it, else of the first, and stays below the segment after it.
+fn through(map: &ClockMap, at: Moment) -> Moment {
     let segments = map.segments();
-    let after = segments.partition_point(|s| s.a0().0 <= tick);
+    // a segment starts at a whole tick, so a part of one more changes nothing
+    let after = segments.partition_point(|s| s.a0().0 <= at.whole());
     let Some(segment) = segments.get(after.saturating_sub(1)) else {
-        return tick;
+        return at;
     };
-    let past = if tick < segment.a0().0 { i64::MIN } else { i64::MAX };
-    let mapped = segment.map_line(Tick(tick), Rounding::Floor).map_or(past, |t| t.0);
+    let mapped = at.along(segment);
     match segments.get(after) {
-        Some(next) => mapped.min(next.b0().0),
+        Some(next) => mapped.min(Moment::at(next.b0().0)),
         None => mapped,
     }
 }
