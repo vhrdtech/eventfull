@@ -202,6 +202,12 @@ fn otherwise(change: impl FnOnce(&mut ClockDefOwned, &mut TrackDefOwned)) -> [De
     [DescribeOwned::Clock(clock), DescribeOwned::Track(def)]
 }
 
+/// A clock of 1 MHz, whose resolution is a tick.
+fn slower(clock: &mut ClockDefOwned) {
+    clock.rate = Rate::new(Magnitude::pow10(6));
+    clock.resolution = exact_units::MagnitudeOf::new(Magnitude::pow10(-6));
+}
+
 #[test]
 fn a_track_is_the_same_after_a_resume() {
     let numbers = |scalar, unit| ItemsOwned::Numbers { element: ElementDesc::of_scalar(scalar, 1), unit };
@@ -216,7 +222,7 @@ fn a_track_is_the_same_after_a_resume() {
             otherwise(|c, t| (c.number, t.clock) = (ClockNum::new(2), ClockNum::new(2))),
         ),
         ("the key of the clock", otherwise(|c, _| c.key = ClockKey::new(2))),
-        ("the rate of the clock", otherwise(|c, _| c.rate = Rate::new(Magnitude::pow10(6)))),
+        ("the rate of the clock", otherwise(|c, _| slower(c))),
     ];
     for (what, [clock, events]) in others {
         // the second resume shows that the first one kept what it compares with
@@ -236,7 +242,7 @@ fn a_track_is_the_same_after_a_resume() {
 
 #[test]
 fn a_track_of_an_output_is_the_same_after_a_resume() {
-    let [clock, events] = otherwise(|c, _| c.rate = Rate::new(Magnitude::pow10(6)));
+    let [clock, events] = otherwise(|c, _| slower(c));
     let mut r = output();
     r.begin_output(RUN);
     r.take(define(record(&clock))).expect("a clock alone says nothing of a track");
