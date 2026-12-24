@@ -44,6 +44,6 @@ pub use layers::{Dropped, GroupTexts, GroupTextsError, Layer, LayerError, LayerT
 #[cfg(not(target_family = "wasm"))]
 pub use link::client_config;
 pub use model::{GroupModel, ModelError};
-pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, read_module};
+pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, path_text, read_module};
 #[cfg(not(target_family = "wasm"))]
 pub use start::{ClientError, StartError, Started, Starter, start};
