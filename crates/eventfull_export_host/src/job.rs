@@ -15,7 +15,9 @@ use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
 
 use crate::blocks::split_gap;
-use crate::file::{Part, keep};
+use crate::disk::Disk;
+use crate::file::Part;
+use crate::keep::{keep, refuse_others};
 use crate::{ExportError, Output, Source, answer, held, split_off};
 
 /// The bytes a module may write for no row at all: heads, facts, tables of contents.
@@ -68,6 +70,8 @@ pub type Pace<'a> = &'a dyn Fn(Progress) -> ControlFlow<()>;
 pub struct Exporter<'a> {
     module: &'a dyn ExportModuleDyn,
     cx: &'a CallContext,
+    replace: &'a [PathBuf],
+    is_origin_kept_back: bool,
 }
 
 impl Order {
@@ -86,7 +90,20 @@ impl Order {
 impl<'a> Exporter<'a> {
     /// Exports through `module`, called with `cx`.
     pub const fn new(module: &'a dyn ExportModuleDyn, cx: &'a CallContext) -> Self {
-        Self { module, cx }
+        Self { module, cx, replace: &[], is_origin_kept_back: false }
+    }
+
+    /// The same, writing over the files `replace` where they are targets. Any other file that is there ends the export.
+    #[must_use]
+    pub const fn replacing(self, replace: &'a [PathBuf]) -> Self {
+        Self { replace, ..self }
+    }
+
+    /// The same, asking the module for its verdict without the title and the facts: it learns them once the export begins.
+    /// What the format loses of them is then not in the verdict.
+    #[must_use]
+    pub const fn keeping_origin_back(self) -> Self {
+        Self { is_origin_kept_back: true, ..self }
     }
 
     /// Whether `sources` can be exported as `order` says, what the files would not keep and which files there are; see
@@ -96,7 +113,12 @@ impl<'a> Exporter<'a> {
     ///
     /// [ExportError::Module] with why the format does not take them; else what failed.
     pub async fn check(&self, order: &Order, sources: &[Box<dyn Source + '_>]) -> Result<VerdictOwned, ExportError> {
-        let request = order.request(sources);
+        let mut request = order.request(sources);
+        if self.is_origin_kept_back {
+            request.title.clear();
+            request.facts.clear();
+            request.tracks.iter_mut().for_each(|track| track.facts.clear());
+        }
         let answered = self.module.check(self.cx, request.clone()).await;
         let mut verdict = answer::verdict(answered.map_err(|e| refused(e, &request))?, &request)?;
         let own = (0_u16..)
@@ -106,11 +128,13 @@ impl<'a> Exporter<'a> {
         Ok(verdict)
     }
 
-    /// Writes `sources` as `order` says to the files `targets`, over those that are there. They are the ones
-    /// [targets](crate::targets) made of a verdict and the person agreed to; the module can write no other.
+    /// Writes `sources` as `order` says to the files `targets`, over those that are there only where
+    /// [replacing](Self::replacing) names them. They are the ones [targets](crate::targets) made of a verdict and the person
+    /// agreed to; the module can write no other.
     ///
     /// The files are written beside their targets and renamed over them at the end. An export that fails or stops leaves no
-    /// file of its own and keeps the old ones. `pace` is told the progress at each step and stops the export with `Break`.
+    /// file of its own and keeps the old ones, or names what it could not put back. It leaves a share of the disk free, and
+    /// stops where it would not. `pace` is told the progress at each step and stops the export with `Break`.
     /// Await it to its end: dropped before, it leaves the export open in the module.
     ///
     /// # Errors
@@ -123,11 +147,14 @@ impl<'a> Exporter<'a> {
         targets: &[PathBuf],
         pace: Pace<'_>,
     ) -> Result<Done, ExportError> {
+        refuse_others(targets, self.replace)?;
         let told = Told::new(total(sources), pace);
         let running = self.begin(order, sources, &told).await?;
         let written = match targets.iter().map(|target| Part::create(target)).collect::<Result<Vec<_>, _>>() {
             Ok(parts) => {
-                let mut files = Files::new(parts.iter().map(|part| -> Box<dyn Output + '_> { Box::new(part.file()) }));
+                let outputs = parts.iter().map(|part| -> Box<dyn Output + '_> { Box::new(part.file()) });
+                // the targets are in one folder, so on one disk
+                let mut files = Files::new(outputs, targets.first().map(|target| Disk::of(target)));
                 let done = self.carry(&running, sources, &mut files, &told).await;
                 drop(files);
                 done.map(|done| (parts, done))
@@ -136,7 +163,7 @@ impl<'a> Exporter<'a> {
         };
         let (parts, done) = self.ended(&running, written).await?;
         told.go_on()?;
-        keep(parts, targets)?;
+        keep(&parts, targets, self.replace)?;
         Ok(done)
     }
 
@@ -155,7 +182,7 @@ impl<'a> Exporter<'a> {
     ) -> Result<Done, ExportError> {
         let told = Told::new(total(sources), pace);
         let running = self.begin(order, sources, &told).await?;
-        let written = self.carry(&running, sources, &mut Files::new(outputs.into_iter()), &told).await;
+        let written = self.carry(&running, sources, &mut Files::new(outputs.into_iter(), None), &told).await;
         self.ended(&running, written).await
     }
 
@@ -302,6 +329,8 @@ struct Files<'a> {
     files: Vec<OutFile<'a>>,
     /// The bytes the module may still write. A faulty one that never ends would fill the disk.
     room: u64,
+    /// The disk they are on; `None` for outputs that are none of the host's files.
+    disk: Option<Disk<'a>>,
 }
 
 struct OutFile<'a> {
@@ -312,10 +341,11 @@ struct OutFile<'a> {
 }
 
 impl<'a> Files<'a> {
-    fn new(outputs: impl Iterator<Item = Box<dyn Output + 'a>>) -> Self {
+    fn new(outputs: impl Iterator<Item = Box<dyn Output + 'a>>, disk: Option<Disk<'a>>) -> Self {
         Self {
             files: outputs.map(|out| OutFile { out, at: 0, len: 0 }).collect(),
             room: ROOM_BYTES,
+            disk,
         }
     }
 
@@ -335,6 +365,9 @@ impl<'a> Files<'a> {
             }
             let room = self.room.checked_sub(piece.bytes.len() as u64);
             self.room = room.ok_or_else(|| ExportError::Answer("it writes far more than its rows can need".into()))?;
+            if let Some(disk) = &mut self.disk {
+                disk.take(piece.bytes.len() as u64)?;
+            }
             if piece.at != file.at {
                 file.out.seek(SeekFrom::Start(piece.at))?;
             }

@@ -2,16 +2,19 @@
 //! [eventfull_export_api] turns them into bytes, and an [Exporter] carries both and writes the files.
 //!
 //! What a format cannot keep exactly it names in [Exporter::check], before anything is written. A file is written beside
-//! its target and renamed over it, so a stopped or failed export leaves no half file.
+//! its target and renamed over it, so a stopped or failed export leaves no half file. Only the files named by
+//! [Exporter::replacing] are written over.
 //!
 //! The calls are async, as the contract is. A module in the app answers at once; block on them on a thread of the export's
 //! own.
 
 mod answer;
 mod blocks;
+mod disk;
 mod error;
 mod file;
 mod job;
+mod keep;
 mod preview;
 mod rows;
 mod samples;
@@ -23,9 +26,10 @@ pub use eventfull_export_api as api;
 pub use eventfull_export_module::Cell;
 
 pub use blocks::{held, split_off};
-pub use error::{ExportError, SourceError};
+pub use error::{ExportError, Left, SourceError};
 pub use file::{Output, targets, to_file};
 pub use job::{Done, Exporter, Order, Pace, Progress};
+pub use keep::is_there;
 pub use preview::PREVIEW_BYTES_MAX;
 pub use rows::{PIECE_ROWS_MAX, ROW_BYTES_MAX, RowError, Rows};
 pub use samples::{SamplesError, SamplesTable};

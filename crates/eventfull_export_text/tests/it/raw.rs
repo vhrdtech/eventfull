@@ -5,6 +5,7 @@ use core::ops::ControlFlow;
 use std::cell::RefCell;
 use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use eventfull_export_host::{ExportError, Exporter, Progress, Source, targets};
 use eventfull_export_module::api::{
@@ -218,6 +219,71 @@ fn both_files_come_together_and_the_progress_counts_frames() {
     let ended = block_on(exporter.export(&order, &mut sources(), &paths, &stop));
     assert!(matches!(ended, Err(ExportError::Stopped)), "{ended:?}");
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn files_come_back_when_one_cannot_take_its_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let (module, cx) = (module(), CallContext::local());
+    let order = order(&module, "raw", "Tone");
+    let paths = [folder.path().join("tone.raw"), folder.path().join("tone-gaps.txt")];
+    let export = || {
+        let mut sources: [Box<dyn Source>; 1] = [Box::new(clip(Stored::I16))];
+        block_on(Exporter::new(&module, &cx).replacing(&paths).export(&order, &mut sources, &paths, &on))
+    };
+    let count = || std::fs::read_dir(folder.path()).unwrap().count();
+    // the first file, which comes last, finds a folder in its place
+    std::fs::create_dir(&paths[0]).unwrap();
+    let ended = export();
+    assert!(matches!(&ended, Err(ExportError::File { path, .. }) if *path == paths[0]), "{ended:?}");
+    assert_eq!(count(), 1, "the other file, which was not there, is gone again");
+    std::fs::write(&paths[1], "old").unwrap();
+    let ended = export();
+    assert!(matches!(ended, Err(ExportError::File { .. })), "{ended:?}");
+    assert_eq!(std::fs::read(&paths[1]).unwrap(), b"old");
+    assert_eq!(count(), 2, "and nothing else stays");
+
+    std::fs::remove_dir(&paths[0]).unwrap();
+    std::fs::write(&paths[0], "old").unwrap();
+    export().unwrap();
+    assert!(paths.iter().all(|path| std::fs::read(path).unwrap() != b"old"));
+    assert_eq!(count(), 2, "the old files are gone");
+}
+
+/// Keeps the title and the facts of each request to `check`.
+#[derive(Clone, Default)]
+struct Heard(Arc<Mutex<Vec<(String, usize)>>>);
+
+impl Format for Heard {
+    fn info(&self) -> FormatInfoOwned {
+        Raw.info()
+    }
+
+    fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
+        let facts = request.facts.len() + request.tracks[0].facts.len();
+        self.0.lock().unwrap().push((request.title.clone(), facts));
+        Raw.check(request)
+    }
+
+    fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {
+        Raw.begin(request, files)
+    }
+}
+
+#[test]
+fn a_check_can_go_without_the_origin() {
+    let heard = Heard::default();
+    let module = Module::new("tech.vhrd.heard", "Heard", "1.0.0", "MIT").format(heard.clone());
+    let cx = CallContext::local();
+    let order = order(&module, "raw", "Tone");
+    let source = clip(Stored::I16);
+    let facts = order.facts.len() + source.track.facts.len();
+    assert!(facts > 0, "there is an origin to keep back");
+    let sources: [Box<dyn Source>; 1] = [Box::new(source)];
+    let exporter = Exporter::new(&module, &cx);
+    block_on(exporter.check(&order, &sources)).unwrap();
+    block_on(exporter.keeping_origin_back().check(&order, &sources)).unwrap();
+    assert_eq!(*heard.0.lock().unwrap(), [("Tone".to_owned(), facts), (String::new(), 0)]);
 }
 
 #[test]
