@@ -242,3 +242,20 @@ fn a_character_that_shows_as_nothing_or_turns_a_text_misleads() {
         assert!(!misleads(c), "{c:?}");
     }
 }
+
+/// Letters that look like other letters are not refused: a label of Cyrillic look-alikes of "Export files" reads back whole. The
+/// filter removes characters that hide or turn text, never confusable letters, so the trust shown to the person is the ASCII module
+/// id, never the label. A reader that ever started to refuse scripts would break here and have to choose it on purpose.
+#[test]
+fn a_label_of_look_alike_letters_is_taken_so_trust_rests_on_the_id() {
+    // "Ехрогt fілеѕ": Cyrillic Е х р о г, і л е ѕ among Latin, every one a letter and none misleading.
+    let fake = "\u{415}\u{445}\u{440}\u{43e}\u{433}t f\u{456}\u{43b}\u{435}\u{455}";
+    assert!(fake.chars().all(|c| !misleads(c)), "{fake:?}");
+    let mut shape = shape();
+    shape.module = "org.evil.lookalike".into();
+    shape.label = fake.into();
+    let encoded = bytes(&shape);
+    let read = Shape::read(&encoded).expect("a look-alike label is taken");
+    assert_eq!(read.label, fake, "the label is kept as written");
+    assert!(is_id(read.module), "the id the person is shown stays an ascii id");
+}
