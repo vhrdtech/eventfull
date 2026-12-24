@@ -613,6 +613,7 @@ name = "eventfull_module_trial_api"
 version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
+ "exact_units",
  "wire_weaver",
  "ww_api",
  "ww_si",
