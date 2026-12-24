@@ -1,6 +1,9 @@
 //! FLAC, by RFC 9639, through `flac-codec`.
 //!
 //! The header's length, MD5 and seek points are completed at the end.
+//!
+//! 32-bit tracks are refused. RFC 9639 §9.2.7.3 forbids a residual of -2^31, which 32-bit samples can give, and
+//! `flac-codec` 1.3 writes it (or panics with overflow checks on). Residuals of up to 24 bits stay far from it.
 
 use eventfull_export_module::api::{
     BlockOwned, DataOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview, RequestOwned, ShapeKind, Stored, Takes,
@@ -77,9 +80,9 @@ fn bits(sound: &Sound) -> Result<u32> {
         Stored::I8 => 8,
         Stored::I16 => 16,
         Stored::I24 => 24,
-        Stored::I32 => 32,
+        Stored::I32 => return refuse("32-bit samples cannot always be written to FLAC: WAV takes them as they are.".to_owned()),
         Stored::F32 | Stored::F64 => return refuse("FLAC has no float samples: WAV takes them as they are.".to_owned()),
-        other => return refuse(format!("FLAC takes signed integers of up to 32 bits, not {other:?}.")),
+        other => return refuse(format!("FLAC takes signed integers of up to 24 bits, not {other:?}.")),
     };
     if sound.channels.len() > CHANNELS_MAX {
         return refuse(format!("FLAC takes at most {CHANNELS_MAX} channels; the track has {}.", sound.channels.len()));
@@ -145,7 +148,7 @@ fn widened(stored: Stored, values: ValuesOwned) -> Option<Vec<i32>> {
     Some(match (stored, values) {
         (Stored::I8, ValuesOwned::I8(v)) => v.into_iter().map(i32::from).collect(),
         (Stored::I16, ValuesOwned::I16(v)) => v.into_iter().map(i32::from).collect(),
-        (Stored::I24 | Stored::I32, ValuesOwned::I32(v)) => v,
+        (Stored::I24, ValuesOwned::I32(v)) => v,
         _ => return None,
     })
 }

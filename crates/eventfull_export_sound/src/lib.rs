@@ -6,6 +6,7 @@
 //!   does not tell such silence from recorded silence.
 //! - A fact that was not recorded is written as `n/a`.
 //! - A track of no frames is a WAV file with an empty `data` chunk; FLAC refuses it.
+//! - FLAC takes signed integers of 8 to 24 bits; 32-bit and float tracks go to WAV.
 //! - A scaled channel is written as its stored numbers, and its scale goes into the comment.
 //!
 //! The facts go into the file unless `eventfull.origin` turns them off; the title, the date, the program and what each

@@ -97,7 +97,6 @@ fn integers_come_back_from_wav_and_flac() {
         ("flac", Stored::I8),
         ("flac", Stored::I16),
         ("flac", Stored::I24),
-        ("flac", Stored::I32),
     ] {
         let file = open(export(format, clip(stored)), format);
         assert_eq!(file.info().rate.get(), 48_000, "{format} {stored:?}");
@@ -158,8 +157,11 @@ fn the_gap_is_told_and_facts_can_be_left_out() {
 }
 
 #[test]
-fn flac_refuses_floats_and_names_wav() {
+fn flac_refuses_floats_and_32_bits_and_names_wav() {
     let module = module();
-    let refused = check(&module, &order(&module, "flac", "Tone"), clip(Stored::F32)).expect_err("no floats in FLAC");
-    assert!(format!("{refused:?}").contains("WAV"), "{refused:?}");
+    // the 32-bit clip holds -2^31, whose residual FLAC does not allow
+    for stored in [Stored::F32, Stored::I32] {
+        let refused = check(&module, &order(&module, "flac", "Tone"), clip(stored)).expect_err("not in FLAC");
+        assert!(format!("{refused:?}").contains("WAV"), "{stored:?}: {refused:?}");
+    }
 }
