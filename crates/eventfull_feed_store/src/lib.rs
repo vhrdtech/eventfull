@@ -5,9 +5,12 @@
 //! something changed, and keeps nothing in it.
 
 mod define;
+mod numbers;
 mod reader;
 mod sink;
 mod source;
+mod steps;
 
+pub use numbers::{FEED_DIMENSION, FeedNumbers, Missing, StoredItem};
 pub use sink::{SinkError, StoreSink};
 pub use source::{SourceError, StoreSource, StoreTrack};

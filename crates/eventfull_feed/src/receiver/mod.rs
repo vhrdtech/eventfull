@@ -419,7 +419,7 @@ impl Receiver {
         }
         t.ended = true;
         let again = std::mem::replace(&mut t.end_given, true);
-        Ok((!again).then(|| News::End(end)))
+        Ok((!again).then_some(News::End(end)))
     }
 }
 

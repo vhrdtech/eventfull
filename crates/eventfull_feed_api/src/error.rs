@@ -36,3 +36,18 @@ impl core::fmt::Display for FeedError<'_> {
 }
 
 impl core::error::Error for FeedError<'_> {}
+
+#[cfg(feature = "std")]
+impl FeedErrorOwned {
+    /// The error with texts fit to be shown: each one line of at most [REASON_MAX](crate::REASON_MAX) bytes, without
+    /// characters that mislead. For the caller, which trusts nothing a module says.
+    #[must_use]
+    pub fn shown(self) -> Self {
+        let shown = |text| eventfull_module_api::one_line(text, crate::REASON_MAX);
+        match self {
+            Self::Bad(how) => Self::Bad(shown(how)),
+            Self::Refused(why) => Self::Refused(shown(why)),
+            other => other,
+        }
+    }
+}

@@ -165,7 +165,7 @@ impl Recording {
             0..14 => line.items += random.of(1..25),
             14..17 if line.items > 0 => {
                 let from = random.of(0..line.items);
-                line.lost.extend(from..random.of(from..line.items) + 1);
+                line.lost.extend(from..=random.of(from..line.items));
             }
             19 if random.chance(20) => line.end(random),
             _ => line.late += random.of(1..4),

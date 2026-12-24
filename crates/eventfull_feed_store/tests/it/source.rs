@@ -386,7 +386,7 @@ fn relations_keep_their_definitions_and_values_however_a_chunk_is_cut() {
             Some(&def.relations),
             "every relation is defined, one without values too"
         );
-        let mut relations = vec![Vec::new(); 2];
+        let mut relations = vec![Vec::<Option<u64>>::new(); 2];
         for n in &news {
             if let News::Events(batch) = n {
                 assert_eq!(batch.items.relations.len(), 2, "a column for each relation that keeps values");

@@ -22,6 +22,7 @@ ww_tape = { workspace = true, features = ["std"] }
 [dev-dependencies]
 eventfull_feed = { workspace = true, features = ["fakes"] }
 exact_units = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [lints]

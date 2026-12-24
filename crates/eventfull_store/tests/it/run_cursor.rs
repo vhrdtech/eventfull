@@ -299,7 +299,7 @@ fn samples_are_ordered_by_the_tick_of_the_next_one() {
     let mut run = Run::of(&[HOST]);
     let def = voltage();
     let codec = default_codec(ElementDesc::of(Element::I32));
-    let mut samples = run.writer.add_series_track(&def, Tick(0), codec, SeriesChain::Shared).expect("a series");
+    let mut samples = run.writer.add_series_track(&def, Tick(0), Some(codec), SeriesChain::Shared).expect("a series");
     samples.push_samples(&(0..480).collect::<Vec<i32>>()).expect("samples");
     run.tracks[0].chunk(&[5_000_000]);
     run.tracks[0].chunk(&[12_000_000]);
@@ -881,7 +881,7 @@ fn a_state_track_is_refused() {
         matches!(cursor, Err(StoreError::Refused(Refused::WrongKind { number: n })) if n == number),
         "{cursor:?}"
     );
-    assert!(run.store.readers().is_empty());
+    assert_eq!(run.store.readers(), []);
     drop(state);
 }
 
@@ -935,13 +935,13 @@ fn a_backfill_run_is_never_complete_before_its_end() {
 #[test]
 fn a_store_lists_its_cursors_for_as_long_as_they_are_there() {
     let run = Run::of(&[HOST]);
-    assert!(run.store.readers().is_empty());
+    assert_eq!(run.store.readers(), []);
     let cursor = run.cursor(behind_items(5));
     let readers = run.store.readers();
     assert_eq!(readers.len(), 1);
     assert_eq!((readers[0].run, readers[0].pressure), (run.writer.id(), behind_items(5)));
     drop(cursor);
-    assert!(run.store.readers().is_empty());
+    assert_eq!(run.store.readers(), []);
 }
 
 /// Nobody polls the cursor after it is made, and the list still tells how far behind it is.

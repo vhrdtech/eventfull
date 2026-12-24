@@ -16,11 +16,13 @@ wire = "w0.0"
 
 [features]
 # The owned types (FrameOwned and the others), for whoever sends and receives
-std = ["eventfull_time/std", "exact_units/std", "shrink_wrap/std", "ww_api/std", "ww_tape/std", "ww_version/std"]
+std = ["dep:eventfull_module_api", "eventfull_time/std", "exact_units/std", "shrink_wrap/std", "ww_api/std", "ww_tape/std", "ww_version/std"]
 # `Feed`, the contract as an async trait
 local = ["std", "dep:wire_weaver"]
 
 [dependencies]
+# its rule for texts shown to a person
+eventfull_module_api = { workspace = true, features = ["std"], optional = true }
 # ticks, as every other contract writes them
 eventfull_time = { workspace = true, features = ["shrink_wrap"] }
 exact_units = { workspace = true, features = ["shrink_wrap", "information", "dimensionless"] }

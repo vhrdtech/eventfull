@@ -266,7 +266,7 @@ fn a_sealed_chunk_goes_as_it_is_but_for_its_number() {
     let chunk = cutter(60_000).events(&form(&stored), first, &items).expect("events that cut").remove(0);
     let mut cutter = cutter(60_000);
     let same = cutter.chunk(&form(&stored), first, &chunk.bytes).expect("a chunk that goes");
-    assert_eq!(same, [chunk.clone()], "with its own number nothing changes");
+    assert_eq!(same, std::slice::from_ref(&chunk), "with its own number nothing changes");
     let other = cutter.chunk(&form(&sent), first, &chunk.bytes).expect("a chunk that goes");
     assert_eq!(other.len(), 1, "one block");
     assert_eq!(other[0].bytes.len(), chunk.bytes.len(), "as long as the chunk");

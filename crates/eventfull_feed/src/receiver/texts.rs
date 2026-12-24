@@ -6,7 +6,7 @@ use std::error::Error;
 use std::fmt;
 
 use eventfull_feed_api::{HowOwned, REASON_MAX};
-use eventfull_module_api::misleads;
+use eventfull_module_api::{misleads, one_line};
 use ww_tape::{DescribeOwned, FullVersionOwned, ItemsOwned, TrackDefOwned, TypeRefOwned};
 
 /// A text of a definition that could read as something it is not.
@@ -75,39 +75,7 @@ fn plain(text: &'static str, said: &str) -> Result<(), Misleading> {
 /// `how` with a reason fit to be shown.
 pub(super) fn shown(how: HowOwned) -> HowOwned {
     match how {
-        HowOwned::Failed(why) => HowOwned::Failed(reason(why)),
+        HowOwned::Failed(why) => HowOwned::Failed(one_line(why, REASON_MAX)),
         other => other,
-    }
-}
-
-/// `said` as one line of at most [REASON_MAX] bytes, without characters that mislead.
-fn reason(mut said: String) -> String {
-    said.truncate(said.floor_char_boundary(REASON_MAX));
-    let mut text = String::with_capacity(said.len());
-    for c in said.chars() {
-        if c.is_whitespace() || c.is_control() {
-            // one space for a run of them, none at the start
-            if !text.is_empty() && !text.ends_with(' ') {
-                text.push(' ');
-            }
-        } else if !misleads(c) {
-            text.push(c);
-        }
-    }
-    text.truncate(text.trim_end().len());
-    text
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_reason_is_cut_at_a_whole_character() {
-        // the frame check refuses a longer one before it comes here
-        let cut = reason("é".repeat(REASON_MAX));
-        assert_eq!(cut, "é".repeat(REASON_MAX / 2), "no more than the limit");
-        let odd = reason(format!("a{}", "é".repeat(REASON_MAX)));
-        assert_eq!(odd.len(), REASON_MAX - 1, "no half character");
     }
 }

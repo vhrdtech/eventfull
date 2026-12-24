@@ -73,6 +73,7 @@ pub(crate) fn kept_cause(cause: GapCause) -> LeftOutCause {
         GapCause::MemoryLimit => LeftOutCause::MemoryLimit,
         GapCause::Removed => LeftOutCause::Removed,
         GapCause::Damaged => LeftOutCause::Damaged,
+        GapCause::Unknown(cause) => LeftOutCause::Unknown(cause),
     }
 }
 
