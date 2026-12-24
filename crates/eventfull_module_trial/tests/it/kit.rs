@@ -534,6 +534,32 @@ async fn cancelled_work_stops_and_the_next_call_shows_only_its_own_reports() {
 }
 
 #[tokio::test]
+async fn settled_answers_once_the_cancelled_work_returned() {
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    let level = Trialled::module(&client);
+    let at_once = timeout(HANG_MAX, eventfull_module_api::Module::settled(&level, &cx)).await;
+    at_once.expect("no work runs").expect("settled");
+    let mut reports = progress(&client).await;
+    let mut settled = pin!(eventfull_module_api::Module::settled(&level, &cx));
+    let others = async {
+        next(&mut reports).await;
+        tokio::select! {
+            biased;
+            answer = &mut settled => panic!("the work goes on, but settled gave {answer:?}"),
+            // asked after it, and answered before it
+            pong = Trialled::ping(&client, &cx, 7) => assert_eq!(pong.expect("ping"), 7),
+        }
+    };
+    tokio::select! {
+        answer = Trialled::work(&client, &cx, u16::MAX, PAUSE_MS) => panic!("the work goes on, but gave {answer:?}"),
+        () = others => {}
+    }
+    // the work was cancelled with its call, and had an hour to go
+    timeout(HANG_MAX, settled).await.expect("the work returns").expect("settled");
+}
+
+#[tokio::test]
 async fn progress_asked_twice_gives_both_the_reports_from_then_on() {
     let (_child, client) = connected(Path::new(TRIAL)).await;
     let cx = CallContext::local();

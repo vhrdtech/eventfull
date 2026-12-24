@@ -277,6 +277,27 @@ mod tests {
     }
 
     #[test]
+    fn the_module_is_settled_once_the_work_of_a_cancelled_call_returned() {
+        run(async {
+            let calls = LongCalls::new();
+            calls.settled().await;
+            let (started, starts) = tokio::sync::oneshot::channel();
+            let (go_on, goes_on) = mpsc::channel::<()>();
+            {
+                let call = pin!(calls.run(move |_| {
+                    started.send(()).expect("the test listens");
+                    goes_on.recv().expect("the test says when");
+                }));
+                future::or(call, async { starts.await.expect("the work runs") }).await;
+            }
+            let mut settled = pin!(calls.settled());
+            assert!(waits(settled.as_mut()).await, "the work still holds the thread");
+            go_on.send(()).expect("the work waits");
+            settled.await;
+        });
+    }
+
+    #[test]
     fn a_dropped_call_reports_no_more_and_its_last_report_is_gone() {
         run(async {
             let calls = LongCalls::new();
