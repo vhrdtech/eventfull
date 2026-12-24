@@ -65,16 +65,32 @@ impl<C: Carrier> FeedReader<C> {
         &mut self.carrier
     }
 
-    /// Goes on over `carrier` with `inputs` ([Receiver::begin_inputs]).
-    pub fn resume_inputs(&mut self, carrier: C, inputs: &[Input]) -> Vec<Position> {
+    /// Reads from `carrier` from now on.
+    pub fn set_carrier(&mut self, carrier: C) {
         self.carrier = carrier;
+    }
+
+    /// Begins or goes on with `inputs` ([Receiver::begin_inputs]), over a carrier set before or after.
+    pub fn begin_inputs(&mut self, inputs: &[Input]) -> Vec<Position> {
         self.receiver.begin_inputs(inputs)
     }
 
-    /// Goes on over `carrier` with the output `run` ([Receiver::begin_output]).
-    pub fn resume_output(&mut self, carrier: C, run: RunId) -> Vec<Next> {
-        self.carrier = carrier;
+    /// Begins or goes on with the output `run` ([Receiver::begin_output]), over a carrier set before or after: the
+    /// positions belong in the request that brings the carrier.
+    pub fn begin_output(&mut self, run: RunId) -> Vec<Next> {
         self.receiver.begin_output(run)
+    }
+
+    /// Goes on over `carrier` with `inputs`.
+    pub fn resume_inputs(&mut self, carrier: C, inputs: &[Input]) -> Vec<Position> {
+        self.set_carrier(carrier);
+        self.begin_inputs(inputs)
+    }
+
+    /// Goes on over `carrier` with the output `run`.
+    pub fn resume_output(&mut self, carrier: C, run: RunId) -> Vec<Next> {
+        self.set_carrier(carrier);
+        self.begin_output(run)
     }
 }
 

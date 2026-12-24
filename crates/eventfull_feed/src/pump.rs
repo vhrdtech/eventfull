@@ -1,12 +1,12 @@
 //! From a reader into a writer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::task::{Context, Poll, ready};
 
 use eventfull_time::Tick;
-use ww_tape::{SeriesGrid, TrackNum};
+use ww_tape::{DescribeOwned, SeriesGrid, TrackDefOwned, TrackNum};
 
 use crate::batch::News;
 use crate::read::ReadItems;
@@ -17,6 +17,9 @@ use crate::write::WriteItems;
 pub struct Pump {
     /// The time grid each series is on; none after a gap, where the next stretch starts anew
     grids: BTreeMap<TrackNum, SeriesGrid>,
+    tracks: BTreeMap<TrackNum, TrackDefOwned>,
+    /// The tracks that ended: a feed that goes on over a new link says each end again
+    ended: BTreeSet<TrackNum>,
 }
 
 /// Which side of a [Pump] failed.
@@ -65,7 +68,16 @@ impl Pump {
 
     fn write<W: WriteItems>(&mut self, news: &News, writer: &mut W) -> Result<(), W::Error> {
         match news {
-            News::Define(definition) => writer.define(definition),
+            News::Define(definition) => {
+                // defined otherwise than before, a track is another one
+                if let DescribeOwned::Track(def) = definition.as_ref()
+                    && self.tracks.insert(def.number, def.clone()).is_some_and(|before| before != *def)
+                {
+                    self.grids.remove(&def.number);
+                    self.ended.remove(&def.number);
+                }
+                writer.define(definition)
+            }
             News::Events(batch) => writer.push_items(batch.track, &batch.items),
             News::Samples(batch) => {
                 if self.grids.get(&batch.track) != Some(&batch.grid) {
@@ -80,7 +92,13 @@ impl Pump {
             }
             News::Mark(mark) => writer.mark(mark.track, mark.until),
             News::Late(late) => writer.late(*late),
-            News::End(end) => writer.end(end.track, &end.how),
+            News::End(end) => {
+                if self.ended.insert(end.track) {
+                    writer.end(end.track, &end.how)
+                } else {
+                    Ok(())
+                }
+            }
         }
     }
 }

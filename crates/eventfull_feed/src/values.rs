@@ -1,5 +1,7 @@
 //! Samples of any element.
 
+use std::ops::Range;
+
 use ww_tape::samples::Scalar;
 use ww_tape::{Sample, SampleError, Samples};
 
@@ -9,6 +11,8 @@ pub trait FeedSample: Sample + Send + Sync + 'static {
     fn wrap(values: Vec<Self>) -> SampleValues;
     /// The values, when they are of this type.
     fn of(values: &SampleValues) -> Option<&[Self]>;
+    /// The values to add more to, when they are of this type.
+    fn of_mut(values: &mut SampleValues) -> Option<&mut Vec<Self>>;
 }
 
 macro_rules! sample_values {
@@ -53,6 +57,13 @@ macro_rules! sample_values {
                     _ => None,
                 }
             }
+
+            fn of_mut(values: &mut SampleValues) -> Option<&mut Vec<Self>> {
+                match values {
+                    SampleValues::$name(v) => Some(v),
+                    _ => None,
+                }
+            }
         })*
 
         /// Runs `$body` with the slice of `$values`, whatever its type.
@@ -76,6 +87,16 @@ impl SampleValues {
     /// The numbers, when they are of type `T`.
     pub fn get<T: FeedSample>(&self) -> Option<&[T]> {
         T::of(self)
+    }
+
+    /// Numbers `range`; None when there are not as many.
+    pub(crate) fn part(&self, range: Range<usize>) -> Option<Self> {
+        with_values!(self, v => v.get(range).map(|part| Self::from(part.to_vec())))
+    }
+
+    /// The bytes that the numbers take.
+    pub(crate) fn size(&self) -> usize {
+        with_values!(self, v => size_of_val(v.as_slice()))
     }
 }
 
