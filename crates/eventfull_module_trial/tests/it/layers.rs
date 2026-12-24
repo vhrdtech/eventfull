@@ -11,6 +11,8 @@ use eventfull_module_trial_api::{Ending, TrialSettingsOwned};
 use proptest::prelude::*;
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned, UNib32};
 use toml_edit::{DocumentMut, Table};
+#[cfg(target_os = "linux")]
+use ww_self::Length;
 use ww_self::{ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, TypeLocationOwned, TypeOwned, ValueOwned};
 
 /// The trial module's group.
@@ -454,6 +456,84 @@ fn a_field_name_that_makes_paths_ambiguous_is_refused() {
         });
         assert!(matches!(refused, ModelError::FieldName(_)), "{name:?}: {refused:?}");
     }
+}
+
+/// The type `u8`, as the field `digits` is an option of it.
+#[cfg(target_os = "linux")]
+fn group_byte(bundle: &ApiBundleOwned) -> Box<TypeOwned> {
+    let structs = bundle.types.iter().filter_map(|location| match location {
+        TypeLocationOwned::InLine { ty: TypeOwned::Struct(item), .. } => Some(&item.fields),
+        _ => None,
+    });
+    let mut fields = structs.filter_map(|fields| if let FieldsOwned::Named(fields) = fields { Some(fields) } else { None }).flatten();
+    let digits = fields.find_map(|field| match &field.ty {
+        TypeOwned::Option { some_ty } if field.ident.as_deref() == Some("digits") => Some(some_ty.clone()),
+        _ => None,
+    });
+    digits.expect("the trial has the field")
+}
+
+/// [nested_group] with a list, `rows`, of structs whose one field is an array of `pad_bytes` that has a default.
+#[cfg(target_os = "linux")]
+fn padded_group(pad_bytes: u32) -> SettingsGroupOwned {
+    let mut group = nested_group();
+    let mut bundle = ApiBundleOwned::from_ww_bytes_owned(&group.model).expect("the nested model is a bundle");
+    let at = UNib32(u32::try_from(bundle.types.len()).expect("a bundle has few types"));
+    let Some(TypeLocationOwned::InLine { ty: TypeOwned::Struct(nested), crate_idx }) = bundle.types.last().cloned() else {
+        panic!("the group's struct is the last type")
+    };
+    let flag = last_fields(&mut bundle).first().expect("the group has fields").clone();
+    let byte = group_byte(&bundle);
+    let pad = FieldOwned {
+        ident: Some("pad".into()),
+        default: Some(ValueOwned::Bool(false)),
+        ty: TypeOwned::Array { len: Length::Fixed(UNib32(pad_bytes)), ty: byte },
+        ..flag.clone()
+    };
+    let rows = TypeOwned::Vec(Box::new(TypeOwned::OutOfLine { type_idx: at }));
+    last_fields(&mut bundle).push(FieldOwned { ident: Some("rows".into()), ty: rows, ..flag });
+    let Some(TypeLocationOwned::InLine { ty: group_ty, .. }) = bundle.types.last().cloned() else {
+        panic!("the group's struct is still the last type")
+    };
+    let mut row = nested;
+    row.ident = "Row".into();
+    row.fields = FieldsOwned::Named(vec![pad]);
+    bundle.types.push(TypeLocationOwned::InLine { ty: TypeOwned::Struct(row), crate_idx });
+
+    let mut initial = nested().defaults().clone();
+    let ValueOwned::Struct { fields: FieldsValueOwned::Named(fields) } = &mut initial else {
+        panic!("the defaults are a struct")
+    };
+    fields.push(("rows".into(), ValueOwned::Vec(vec![])));
+    group.initial = initial.ser_shrink_wrap_dyn(&group_ty, &bundle).expect("the defaults are of the struct");
+    group.model = bundle.to_ww_bytes_owned().expect("a bundle is written");
+    group
+}
+
+/// The most memory this process had resident so far, in KiB.
+#[cfg(target_os = "linux")]
+fn peak_kib() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("Linux has the file");
+    let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).expect("the peak is there");
+    line.trim().trim_end_matches("kB").trim().parse().expect("the peak is a number")
+}
+
+/// A few KiB of empty objects times a large default would be 256 MiB: the field is refused before it takes them.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "P2401#24dec-1251: ww_self fills in defaults without a total budget"]
+fn many_empty_objects_times_a_large_default_end_in_an_error_not_in_memory() {
+    const PEAK_KIB_MAX: u64 = 192 << 10;
+    let model = GroupModel::read(&padded_group(64 << 10)).expect("the padded group has a good model");
+    let one = model.merge(&[json_layer(Source::Use, r#"{"rows": [{}]}"#)]).expect("an object");
+    assert_eq!(one.dropped, [], "a single default is taken");
+
+    let text = format!(r#"{{"rows": [{}{{}}]}}"#, "{},".repeat(4095));
+    let merged = model.merge(&[json_layer(Source::Use, &text)]).expect("an object");
+    assert_eq!(dropped(&merged), [(Source::Use, "rows")]);
+    assert_eq!(&merged.value, model.defaults());
+    let peak = peak_kib();
+    assert!(peak < PEAK_KIB_MAX, "{peak} KiB");
 }
 
 /// Two groups as a person may have formatted them, one of a module that is not installed.
