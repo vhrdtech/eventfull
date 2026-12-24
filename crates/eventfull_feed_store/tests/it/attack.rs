@@ -249,7 +249,6 @@ fn gap_of(first_item: u64, items: u64) -> News {
 }
 
 #[test]
-#[ignore = "FEED-7: one run has two numberings, and a position does not say which"]
 fn a_reader_goes_on_where_it_was_with_a_new_source() {
     let store = memory();
     let def = instants(1, "events");

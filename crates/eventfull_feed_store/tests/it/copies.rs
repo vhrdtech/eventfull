@@ -160,8 +160,8 @@ fn a_copy_of_a_copy_names_the_items_of_the_first_run() {
     let mut reads = Reads::new(&near, vec![track(first, 1, &def), track(first, 2, &whole)]);
     assert_eq!(
         reads.inputs,
-        vec![input_of(1, FIRST, 0), input_of(2, first, 0)],
-        "the first run by its list; without one nothing says it"
+        vec![input_of(1, FIRST, 0), input_of(2, FIRST, 0)],
+        "the first run, also of the track that lacks nothing"
     );
     let news = reads.all(Duration::ZERO);
     assert_eq!(arrived(&news, 1), (0..60).chain(70..130).collect::<Vec<_>>(), "what the copy holds");
@@ -303,14 +303,14 @@ fn a_reader_far_behind_a_copy_is_told_of_items_and_holes() {
 }
 
 #[test]
-fn a_list_that_comes_later_changes_no_number_already_given() {
+fn a_shift_that_comes_later_changes_no_number_already_given() {
     let store = memory();
     let def = instants(1, "events");
     let mut sink = sink(&store, &[&def]);
     let run = sink.writer().id();
     write(&mut sink, 1, 0..10);
     let mut reads = Reads::new(&store, vec![track(run, 1, &def)]);
-    assert_eq!(reads.inputs, vec![input_of(1, run, 0)], "nothing says another run");
+    assert_eq!(reads.inputs, vec![input_of(1, FIRST, 0)], "the first run, before anything was left out");
     let mut news = reads.all(Duration::ZERO);
     news.extend(reads.all(DELAY_MAX));
     leave_out(&mut sink, 10..15, GapCause::Removed);
@@ -318,12 +318,11 @@ fn a_list_that_comes_later_changes_no_number_already_given() {
     end(sink, 1);
     reads.resume();
     news.extend(reads.all(DELAY_MAX));
-    let batches = news.iter().filter_map(|n| if let News::Events(b) = n { Some(b) } else { None });
-    let given: Vec<u64> = batches.flat_map(|b| (b.first_item.get()..).take(b.items.len())).collect();
-    assert_eq!(given, (0..25).collect::<Vec<_>>(), "the numbers of the copy, as it was named");
-    assert_eq!(gaps(&news, 1), vec![], "it holds each of them");
+    assert_numbered(&news);
+    assert_eq!(arrived(&news, 1), (0..10).chain(15..30).collect::<Vec<_>>(), "each item once");
+    assert_eq!(gaps(&news, 1), vec![(10, 5, GapCause::Removed)], "and the hole");
     let again = Reads::new(&store, vec![track(run, 1, &def)]);
-    assert_eq!(again.inputs, vec![input_of(1, FIRST, 0)], "a new source has the list");
+    assert_eq!(again.inputs, reads.inputs, "a new source says the same");
 }
 
 #[test]

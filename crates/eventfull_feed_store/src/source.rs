@@ -15,6 +15,7 @@ use eventfull_store::{Pressure, Store, StoreError};
 use ww_tape::{DescribeError, ItemNum, TrackNum};
 
 use crate::define::Definer;
+use crate::numbering::CopiedRun;
 use crate::sink::SinkError;
 use crate::steps::{Step, Steps};
 
@@ -87,7 +88,14 @@ pub enum SourceError {
     /// Items do not go into blocks.
     Cut(CutError),
     /// The numbers that a run keeps of the feed it came through do not say which item is which.
-    Numbers(SinkError),
+    Numbers {
+        /// The run.
+        run: RunId,
+        /// Its track.
+        track: TrackId,
+        /// Why.
+        why: SinkError,
+    },
     /// The run says why items of the track were left out before, with a cause that this version does not know.
     UnknownCause(TrackId),
     /// An error came before, and what it was about is not given again. A new beginning goes on.
@@ -118,7 +126,13 @@ impl fmt::Display for SourceError {
             Self::Record(_) => f.write_str("a definition does not encode"),
             Self::Definition(_) => f.write_str("the definitions do not go together"),
             Self::Cut(_) => f.write_str("items do not go into blocks"),
-            Self::Numbers(_) => f.write_str("the numbers of a copied run do not read"),
+            Self::Numbers { run, track, .. } => {
+                write!(
+                    f,
+                    "track {:016x} of run {run:?}: the numbers it had in the feed it came through do not read",
+                    track.0
+                )
+            }
             Self::UnknownCause(track) => write!(f, "track {track:?}: items were left out for a cause that this version does not know"),
             Self::Stopped => f.write_str("an earlier error stopped the reading"),
         }
@@ -133,7 +147,7 @@ impl Error for SourceError {
             Self::Record(e) => Some(e),
             Self::Definition(e) => Some(e),
             Self::Cut(e) => Some(e),
-            Self::Numbers(e) => Some(e),
+            Self::Numbers { why, .. } => Some(why),
             Self::NoTrack(_)
             | Self::StateTrack(_)
             | Self::Backfill(_)
@@ -162,10 +176,11 @@ impl StoreSource {
 
     /// What the other side attaches to get the tracks: whose numbers each has, and its first item in them.
     ///
-    /// - A track goes under the numbers of its run, or of the first run where its run is a copy with a list of numbers.
+    /// - A track that came through a feed goes under the numbers it had there, and names the run that gave them. Any other
+    ///   goes under the numbers of its run. That holds from its definition on, for every source of the run.
     /// - Items that the first run had before the copy began are not in the feed: the first item is after them.
-    /// - It is the same at every call and every attach of this source. A track whose list came only later goes on under the
-    ///   numbers of its run; a new source then names the first run, and the other side starts anew.
+    /// - It is the same at every call and every attach of this source. For a copy that has no item yet the first item is 0:
+    ///   where it turns out to begin later, a [Gap](eventfull_feed_api::Gap) names those before as removed.
     pub fn inputs(&mut self) -> Result<Vec<Input>, SourceError> {
         let definer = match &mut self.steps {
             Some(steps) => steps.definer(),
@@ -174,7 +189,16 @@ impl StoreSource {
         let mut inputs = Vec::new();
         for track in &self.tracks {
             let described = self.store.described(track.run).map_err(SourceError::Store)?;
-            let numbering = definer.numbering(&self.store, track, &described)?;
+            let numbering = match definer.told(track) {
+                Some(told) => told,
+                None => {
+                    described.track_by_id(track.id).ok_or(SourceError::NoTrack(*track))?;
+                    let copied = CopiedRun::read(&self.store, track.run, [track.id], &described)?;
+                    let numbering = copied.and_then(|c| c.numbering(track.id));
+                    definer.tell(track, numbering);
+                    numbering
+                }
+            };
             let (run, start) = numbering.map_or((track.run, ItemNum::ZERO), |n| (n.source, n.start));
             inputs.push(Input {
                 track: track.number,

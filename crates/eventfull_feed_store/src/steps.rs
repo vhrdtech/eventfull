@@ -9,15 +9,13 @@ use std::time::Duration;
 use eventfull_core::{RunId, StoreNote, TrackId};
 use eventfull_feed::{CutError, EventItems, News, SampleValues, TrackForm, TrackShape, Wrong};
 use eventfull_feed_api::{Bad, EndOwned, Gap, GapCause, HowOwned, Late, Mark, Next, REASON_MAX};
-use eventfull_store::describe::Described;
 use eventfull_store::{CursorHeld, CursorItems, OpenChunk, OpenItems, OpenSeries, Pressure, RunCursor, RunEnd, Store, StoreError};
 use eventfull_time::Tick;
 use ww_tape::samples::Scalar;
 use ww_tape::{ItemNum, SeriesGrid, TrackNum};
 
 use crate::define::Definer;
-use crate::numbering::CopiedTrack;
-use crate::sink::SinkError;
+use crate::numbering::CopiedRun;
 use crate::source::{SourceError, StoreTrack};
 
 /// One thing that tracks of a store give.
@@ -77,14 +75,14 @@ struct Run {
     /// How many definitions the run had when they were given last; None when it is to be asked
     defined: Option<u64>,
     tracks: BTreeMap<TrackId, Track>,
+    /// The tracks whose numbers in the feed are those of the run they came from; None where none is
+    copied: Option<CopiedRun>,
     /// Since when a mark or a late count of a track waits that no step gave
     unsaid: Option<Duration>,
 }
 
 struct Track {
     form: Arc<TrackForm>,
-    /// Where the numbers in the feed are those of another run; None where they are the run's own
-    copied: Option<CopiedTrack>,
     /// The first item in the numbers of the feed that can go
     start: ItemNum,
     /// The last mark said since the beginning
@@ -140,24 +138,28 @@ impl Steps {
             if let Some(track) = tracks.first().filter(|_| backfill) {
                 return Err(SourceError::Backfill(*track));
             }
-            let mut numberings = BTreeMap::new();
+            if let Some(track) = tracks.iter().find(|t| described.track_by_id(t.id).is_none()) {
+                return Err(SourceError::NoTrack(*track));
+            }
+            // one that was told to go under the numbers of its run stays so
+            let ids = tracks.iter().filter(|t| definer.told(t) != Some(None)).map(|t| t.id);
+            let mut copied = CopiedRun::read(store, run, ids, &described)?;
+            let mut starts = BTreeMap::new();
             for track in &tracks {
-                numberings.insert(track.id, definer.numbering(store, track, &described)?);
+                let numbering = definer.told(track).unwrap_or_else(|| copied.as_ref()?.numbering(track.id));
+                definer.tell(track, numbering);
+                starts.insert(track.id, numbering.map_or(ItemNum::ZERO, |n| n.start));
             }
             let mut forms = BTreeMap::new();
             for defined in definer.tracks(run, &tracks, &described)? {
                 ready.extend(defined.records.into_iter().map(Step::Define));
                 let form = TrackForm::read(&defined.track).map_err(SourceError::Form)?;
                 let form = Arc::new(form);
-                let (start, copied) = match numberings.get(&defined.id).copied().flatten() {
-                    Some(numbering) => (numbering.start, Some(read_copied(store, (run, defined.id), &described)?)),
-                    None => (ItemNum::ZERO, None),
-                };
+                let start = starts.get(&defined.id).copied().unwrap_or(ItemNum::ZERO);
                 forms.insert(
                     defined.id,
                     Track {
                         form,
-                        copied,
                         start,
                         mark: None,
                         late: 0,
@@ -168,12 +170,13 @@ impl Steps {
                     },
                 );
             }
-            let cursor = open(store, (run, &tracks), pressure, &go_on, &mut forms)?;
+            let cursor = open(store, (run, &tracks), pressure, &go_on, (&mut forms, copied.as_mut()))?;
             runs.push(Run {
                 cursor,
                 named: tracks,
                 defined: None,
                 tracks: forms,
+                copied,
                 unsaid: None,
             });
         }
@@ -303,6 +306,8 @@ impl Steps {
         let run = self.runs.get_mut(at).expect("a run that gave items");
         let track = run.tracks.get_mut(&items.track).expect("each track of the cursor is one of the run");
         let id = items.track;
+        let copied = run.copied.as_mut().filter(|c| c.has(id));
+        let named = (id, track.form.number);
         track.next = items.items.end;
         track.owes = false;
         let left_out = match &items.what {
@@ -312,10 +317,21 @@ impl Steps {
             CursorHeld::End | CursorHeld::Chunk(_) | CursorHeld::Events(_) | CursorHeld::Samples(_) => None,
         };
         if let Some(cause) = left_out {
-            let gaps = track.leave_out(&self.store, &items.items, cause)?;
+            let gaps = match copied {
+                Some(copied) => copied.leave_out(&self.store, named, &items.items, cause)?,
+                None => vec![Gap {
+                    track: track.form.number,
+                    first_item: ItemNum::new(items.items.start),
+                    items: items.items.end - items.items.start,
+                    cause,
+                }],
+            };
             self.ready.extend(gaps.into_iter().map(Step::Gap));
         } else {
-            let (gaps, first_item) = track.place(&self.store, &items.items)?;
+            let (gaps, first_item) = match copied {
+                Some(copied) => copied.place(&self.store, named, &items.items)?,
+                None => (vec![], ItemNum::new(items.items.start)),
+            };
             self.ready.extend(gaps.into_iter().map(Step::Gap));
             if matches!(items.what, CursorHeld::End) {
                 // a mark or a count after the end would be refused
@@ -333,21 +349,14 @@ impl Steps {
     }
 }
 
-/// The numbers of track `track` of `run`, which has a list of them.
-fn read_copied(store: &Store, (run, track): (RunId, TrackId), described: &Described) -> Result<CopiedTrack, SourceError> {
-    let copied = CopiedTrack::read(store, (run, track), described)?;
-    // it was read when the numbering was told
-    copied.ok_or(SourceError::Numbers(SinkError::Shifts(track)))
-}
-
 /// A cursor over `tracks` of `run` from where each goes on: at its position in `go_on`, else at its first item. Notes that
-/// in `of`, what is known of each.
+/// in `of`, what is known of each, and in `copied`, the tracks that have the numbers of a feed.
 fn open(
     store: &Arc<Store>,
     (run, tracks): (RunId, &[StoreTrack]),
     pressure: Pressure,
     go_on: &BTreeMap<TrackNum, ItemNum>,
-    of: &mut BTreeMap<TrackId, Track>,
+    (of, mut copied): (&mut BTreeMap<TrackId, Track>, Option<&mut CopiedRun>),
 ) -> Result<RunCursor, SourceError> {
     let mut from: Vec<(TrackId, u64)> = Vec::new();
     for track in tracks {
@@ -355,7 +364,15 @@ fn open(
         of.start = of.start.max(track.first_item);
         let asked = go_on.get(&track.number).copied().unwrap_or(of.start);
         // one before the start is refused below, where the cursor says up to where it could be
-        of.next = of.go_on(track, asked.max(of.start))?;
+        let from_item = asked.max(of.start);
+        of.next = match copied.as_deref_mut().filter(|c| c.has(track.id)) {
+            Some(copied) => {
+                let there = of.start..copied.known_end(track.id).unwrap_or(of.start);
+                let next = copied.go_on(track.id, from_item);
+                next.ok_or(SourceError::Position { track: *track, asked, there })?
+            }
+            None => from_item.get(),
+        };
         from.push((track.id, of.next));
     }
     let cursor = RunCursor::new(Arc::clone(store), run, &from, pressure).map_err(SourceError::Store)?;
@@ -364,7 +381,8 @@ fn open(
         let of = of.get(&track.id).ok_or(SourceError::NoTrack(*track))?;
         let asked = go_on.get(&track.number).copied().unwrap_or(of.start);
         if asked < of.start || of.next > there {
-            let end = of.copied.as_ref().map_or(Some(there), |c| c.feed_item(there));
+            let copied = copied.as_deref().filter(|c| c.has(track.id));
+            let end = copied.map_or(Some(there), |c| c.feed_item(track.id, there));
             // a number past the last one there can be is of no item
             let there = of.start..ItemNum::new(end.unwrap_or(u64::MAX));
             return Err(SourceError::Position { track: *track, asked, there });
@@ -487,36 +505,6 @@ impl Run {
 }
 
 impl Track {
-    /// Goes on at item `asked` of the feed: the item of the run to read from.
-    fn go_on(&mut self, track: &StoreTrack, asked: ItemNum) -> Result<u64, SourceError> {
-        let Some(copied) = &mut self.copied else {
-            return Ok(asked.get());
-        };
-        let there = self.start..copied.known_end().unwrap_or(self.start);
-        copied.go_on(asked).ok_or(SourceError::Position { track: *track, asked, there })
-    }
-
-    /// Gaps of the run's `items`, which do not go for `cause`.
-    fn leave_out(&mut self, store: &Store, items: &Range<u64>, cause: GapCause) -> Result<Vec<Gap>, SourceError> {
-        if let Some(copied) = &mut self.copied {
-            return copied.leave_out(store, self.form.number, items, cause);
-        }
-        Ok(vec![Gap {
-            track: self.form.number,
-            first_item: ItemNum::new(items.start),
-            items: items.end - items.start,
-            cause,
-        }])
-    }
-
-    /// The number in the feed of the first of the run's `items`, or of its end where they are none, and the gaps before.
-    fn place(&mut self, store: &Store, items: &Range<u64>) -> Result<(Vec<Gap>, ItemNum), SourceError> {
-        match &mut self.copied {
-            Some(copied) => copied.place(store, self.form.number, items),
-            None => Ok((vec![], ItemNum::new(items.start))),
-        }
-    }
-
     /// Says what is new of it: up to when it is complete, and how many items came too late.
     fn say(&mut self, cursor: &RunCursor, id: TrackId, ready: &mut VecDeque<Step>) {
         if self.ended {
