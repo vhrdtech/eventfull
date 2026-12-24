@@ -39,7 +39,9 @@ fn read<T: eventfull_symphonia::FileSample>(mut file: SoundFile) -> Vec<T> {
 fn integers(clip: &Recorded) -> Vec<i32> {
     let mut all = Vec::new();
     for block in clip.blocks.clone() {
-        let DataOwned::Samples { missing, values } = block else { panic!("samples") };
+        let DataOwned::Samples { missing, values } = block else {
+            panic!("samples")
+        };
         all.extend(std::iter::repeat_n(0, missing as usize * 2));
         match values {
             ValuesOwned::U8(v) => all.extend(v.iter().map(|s| (i32::from(*s) - 128) << 24)),
@@ -57,7 +59,9 @@ fn integers(clip: &Recorded) -> Vec<i32> {
 }
 
 fn shape_of(clip: &Recorded) -> Stored {
-    let eventfull_export_module::api::ShapeOwned::Samples { stored, .. } = clip.track.shape else { panic!("samples") };
+    let eventfull_export_module::api::ShapeOwned::Samples { stored, .. } = clip.track.shape else {
+        panic!("samples")
+    };
     stored
 }
 
@@ -111,7 +115,9 @@ fn floats_come_back_from_wav_bit_for_bit() {
         let file = export("wav", clip(stored));
         let mut want = Vec::new();
         for block in clip(stored).blocks {
-            let DataOwned::Samples { missing, values } = block else { panic!("samples") };
+            let DataOwned::Samples { missing, values } = block else {
+                panic!("samples")
+            };
             let width = if matches!(stored, Stored::F32) { 4 } else { 8 };
             want.resize(want.len() + missing as usize * 2 * width, 0);
             match values {

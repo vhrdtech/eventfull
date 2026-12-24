@@ -41,8 +41,8 @@
 use std::io::Write as _;
 
 use eventfull_export_module::api::{
-    BlockOwned, ColumnOwned, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Kind, LossKind, LossOwned, Place, Preview,
-    RequestOwned, ShapeKind, ShapeOwned, Takes, VerdictOwned,
+    BlockOwned, ColumnOwned, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Kind, LossKind, LossOwned, Place, Preview, RequestOwned,
+    ShapeKind, ShapeOwned, Takes, VerdictOwned,
 };
 use eventfull_export_module::settings::{DecimalSign, Group as _, OriginSettings, TimeForm, Units, ValueSettings, read};
 use eventfull_export_module::text::{NOT_RECORDED, Wording};
@@ -121,7 +121,11 @@ impl Table {
         let ShapeOwned::Table { columns, .. } = track.shape else {
             return Err(unfit(Place::Track(0), "The track is no table."));
         };
-        let (export_facts, facts) = if origin.facts { (request.facts, track.facts) } else { (Vec::new(), Vec::new()) };
+        let (export_facts, facts) = if origin.facts {
+            (request.facts, track.facts)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Ok(Self {
             title: request.title,
             export_facts,
@@ -207,7 +211,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Text { .. } => "text",
         Kind::Bytes { .. } => "hexadecimal",
         Kind::Time => "time",
-        _ => "unknown",
+        Kind::Unknown(_) => "unknown",
     }
 }
 

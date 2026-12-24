@@ -189,7 +189,7 @@ fn the_scale_stands_beside_the_stored_numbers() {
     for name in ["factor_num", "factor_den", "offset_num", "offset_den"] {
         assert!(descr.contains(name), "{descr}");
     }
-    let got: Vec<u64> = rest.chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
+    let got: Vec<u64> = rest.as_chunks().0.iter().map(|b| u64::from_le_bytes(*b)).collect();
     assert_eq!(got, [1, 3, u64::MAX, u64::MAX, 1, 1, 0, 1], "-1 as <i8, then the channel without a scale");
     let (_, data) = array::<i16>(&archive, "samples.npy");
     assert_eq!(data[1], i16::MAX, "stored numbers");

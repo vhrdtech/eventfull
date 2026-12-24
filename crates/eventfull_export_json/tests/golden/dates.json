@@ -1,0 +1,23 @@
+{
+"title": "Test",
+"facts": [
+],
+"columns": [
+{"name": "Time", "unit": "", "description": "The Time.", "kind": "time", "not_recorded": "n/a"},
+{"name": "Frame", "unit": "", "description": "The Frame.", "kind": "integer", "not_recorded": "n/a"},
+{"name": "Voltage", "unit": "", "description": "The Voltage.", "kind": "decimal", "not_recorded": "n/a"},
+{"name": "Step", "unit": "", "description": "The Step.", "kind": "ratio", "not_recorded": "n/a"},
+{"name": "Level", "unit": "", "description": "The Level.", "kind": "float32", "not_recorded": "n/a"},
+{"name": "Mean", "unit": "", "description": "The Mean.", "kind": "float64", "not_recorded": "n/a"},
+{"name": "Ack", "unit": "", "description": "The Ack.", "kind": "boolean", "not_recorded": "n/a"},
+{"name": "Note", "unit": "", "description": "The Note.", "kind": "text", "not_recorded": "n/a"},
+{"name": "Data", "unit": "", "description": "The Data.", "kind": "hexadecimal", "not_recorded": "n/a"}
+],
+"rows": [
+["2025-11-15T09:46:41Z", 1, 3.300, 11.719, -60.100, 0.100, true, "plain", "0aff"],
+["2025-11-15T09:46:41.250001Z", 18446744073709551615, -12345678901234.568, 0.333, "-inf", 0.000, false, "=SUM(A1;\"B, C\")\nnext", ""],
+["2025-11-15T09:46:42Z", "n/a", "n/a", "n/a", "n/a", "n/a", "n/a", "n/a", "n/a"],
+[null, null, null, null, "NaN", -0.000, null, "n/a", null],
+[null, null, null, null, null, null, null, "", null]
+]
+}

@@ -79,7 +79,10 @@ impl Sound {
 fn whole(rate: Ratio) -> Result<u64> {
     match (rate.num.checked_div(rate.den), rate.num.checked_rem(rate.den)) {
         (Some(whole @ 1..), Some(0)) => Ok(whole),
-        _ => Err(unfit(Place::Track(0), format!("A sound file takes a whole rate, not {}/{} Hz.", rate.num, rate.den))),
+        _ => Err(unfit(
+            Place::Track(0),
+            format!("A sound file takes a whole rate, not {}/{} Hz.", rate.num, rate.den),
+        )),
     }
 }
 

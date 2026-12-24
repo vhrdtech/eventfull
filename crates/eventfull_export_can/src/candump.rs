@@ -225,13 +225,11 @@ impl Times {
             from,
             offset,
         };
-        match times.cut(clock.start) {
-            Ok(0..) => Ok(times),
-            _ => {
-                let reason = "The recording starts at a date the format cannot write. Export it as a table, such as CSV.";
-                Err(unfit(Place::Track(0), reason))
-            }
+        if matches!(times.cut(clock.start), Ok(0..)) {
+            return Ok(times);
         }
+        let reason = "The recording starts at a date the format cannot write. Export it as a table, such as CSV.";
+        Err(unfit(Place::Track(0), reason))
     }
 
     /// Whether every time is a whole number of steps of `step` nanoseconds.

@@ -68,7 +68,17 @@ fn every_value_reads_back() {
     let third = 1.0 / 3.0;
     let rows = json!([
         [0, 1, 3.3, 11.71875, -60.1, 0.1, true, "plain", "0aff"],
-        [0.250_001, u64::MAX, -12_345_678_901_234.568, third, "-inf", 5e-324, false, "=SUM(A1;\"B, C\")\nnext", ""],
+        [
+            0.250_001,
+            u64::MAX,
+            -12_345_678_901_234.568,
+            third,
+            "-inf",
+            5e-324,
+            false,
+            "=SUM(A1;\"B, C\")\nnext",
+            ""
+        ],
         [1, "n/a", "n/a", "n/a", "n/a", "n/a", "n/a", "n/a", "n/a"],
         [null, null, null, null, "NaN", -0.0, null, "n/a", null],
         [null, null, null, null, null, null, null, "", null],
@@ -91,7 +101,17 @@ fn the_columns_say_what_they_hold() {
     let read = read(&plain(), every_kind());
     let columns = read["columns"].as_array().unwrap();
     let kinds: Vec<&str> = columns.iter().map(|column| column["kind"].as_str().unwrap()).collect();
-    let all = ["time", "integer", "decimal", "ratio", "float32", "float64", "boolean", "text", "hexadecimal"];
+    let all = [
+        "time",
+        "integer",
+        "decimal",
+        "ratio",
+        "float32",
+        "float64",
+        "boolean",
+        "text",
+        "hexadecimal",
+    ];
     assert_eq!(kinds, all);
     let voltage = json!({
         "name": "Voltage",
@@ -178,7 +198,7 @@ fn whole_numbers_are_exact_up_to_two_to_the_53() {
         let columns = vec![column("N", "", Kind::Int { min: 0, max })];
         check(&module(), &plain(), Table::new(columns, vec![])).unwrap().losses
     };
-    assert!(said((1 << 53) - 1).is_empty());
+    assert_eq!(said((1 << 53) - 1), []);
     assert_eq!(said(1 << 53), [losses::read_rounded(part(0))]);
 }
 
@@ -189,7 +209,10 @@ fn facts_that_are_no_number_or_too_long_are_said() {
         table.track.facts = facts;
         check(&module(), order, table).unwrap().losses
     };
-    let facts = vec![fact("Mean", ScalarOwned::F64(f64::NAN), ""), fact("Count", ScalarOwned::Int(i128::MAX), "")];
+    let facts = vec![
+        fact("Mean", ScalarOwned::F64(f64::NAN), ""),
+        fact("Count", ScalarOwned::Int(i128::MAX), ""),
+    ];
     let place = Place::Track(0);
     assert_eq!(odd(&plain(), facts.clone()), [losses::read_rounded(place), losses::not_finite_as_text(place)]);
     assert!(odd(&set(&OriginSettings { facts: false }), facts).is_empty(), "a fact left out loses nothing");

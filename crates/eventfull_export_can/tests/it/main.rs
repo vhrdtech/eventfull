@@ -147,7 +147,9 @@ fn candump_reads_back() {
     let read: Vec<Read> = log.lines().map(|line| read_candump(line, &["can0", "Body_CAN"])).collect();
     let mut want = recorded(1000);
     // the format does not say who sent a frame
-    want.iter_mut().for_each(|frame| frame.flags.sent = false);
+    for frame in &mut want {
+        frame.flags.sent = false;
+    }
     assert_eq!(read, want);
 }
 

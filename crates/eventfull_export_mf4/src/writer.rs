@@ -81,12 +81,11 @@ impl Writer for Measurement {
     fn end(&mut self) -> Result<End> {
         let from = self.blocks.len();
         let tracks = self.plan.tracks.len();
-        let mut end = match self.end {
-            Some(end) => end,
-            None => {
-                self.close()?;
-                Ending { left: tracks, first: 0 }
-            }
+        let mut end = if let Some(end) = self.end {
+            end
+        } else {
+            self.close()?;
+            Ending { left: tracks, first: 0 }
         };
         while let Some(track) = end.left.checked_sub(1).and_then(|n| self.plan.tracks.get(n)) {
             if self.blocks.len() - from > STEP_BYTES {

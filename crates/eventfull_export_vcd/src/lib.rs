@@ -9,17 +9,16 @@
 //! says. The timescale is the coarsest of 1, 10 or 100 of s to fs that holds every tick exactly; where there is
 //! none, one at least a thousand times finer than a tick, with times rounded to it.
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 
 use eventfull_export_module::api::{
-    BlockOwned, Clock, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Level, Place, Preview,
-    RequestOwned, ShapeKind, ShapeOwned, Takes, TrackOwned, VerdictOwned,
+    BlockOwned, Clock, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Level, Place, Preview, RequestOwned, ShapeKind, ShapeOwned,
+    Takes, TrackOwned, VerdictOwned,
 };
 use eventfull_export_module::settings::{DecimalSign, Group as _, OriginSettings, TimeForm, ValueSettings};
 use eventfull_export_module::text::Wording;
-use eventfull_export_module::{
-    Cell, End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, unfit,
-};
+use eventfull_export_module::{Cell, End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, unfit};
 
 /// The signals of one dump.
 pub const LEVEL_SIGNALS_MAX: usize = 64;
@@ -50,9 +49,7 @@ impl Timescale {
         let per_second = u128::from(clock.ticks_per_second.num);
         // Units per tick as a fraction, for a unit of `10^exponent` fs.
         let fraction = |exponent: u32| per_second.checked_mul(10_u128.pow(exponent)).map(|den| (tick, den));
-        let exact = (0..=SCALE_EXPONENT_MAX)
-            .rev()
-            .find(|e| fraction(*e).is_some_and(|(num, den)| num % den == 0));
+        let exact = (0..=SCALE_EXPONENT_MAX).rev().find(|e| fraction(*e).is_some_and(|(num, den)| num % den == 0));
         let fine = || {
             (0..=SCALE_EXPONENT_MAX)
                 .rev()
@@ -65,7 +62,7 @@ impl Timescale {
 
     /// Whether every tick is a whole number of units.
     fn is_exact(self) -> bool {
-        self.num % self.den == 0
+        self.num.is_multiple_of(self.den)
     }
 
     /// The unit, such as `10 ns`.
@@ -109,7 +106,13 @@ fn track_of(request: &RequestOwned) -> Result<(&TrackOwned, &[String], i64)> {
 fn word(name: &str) -> String {
     let word: String = name
         .chars()
-        .map(|c| if c.is_ascii_graphic() && !matches!(c, '[' | ']' | '$') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_graphic() && !matches!(c, '[' | ']' | '$') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if word.is_empty() { "_".to_owned() } else { word }
 }
@@ -139,7 +142,8 @@ fn value(level: Level) -> char {
 
 /// Adds the command `name` with `text`.
 fn command(out: &mut String, name: &str, text: &str) {
-    out.push_str(&format!("${name} {} $end\n", body(text)));
+    let text = body(text);
+    let _written = writeln!(out, "${name} {text} $end");
 }
 
 /// Adds a comment for `fact`.
@@ -287,7 +291,7 @@ impl Dump {
         let origin = first.min(0);
         header(&mut self.text, &self.request, self.scale, self.facts, origin)?;
         let last = self.scale.time(first, origin)?;
-        self.text.push_str(&format!("#{last}\n$dumpvars\n"));
+        let _written = writeln!(self.text, "#{last}\n$dumpvars");
         for (at, level) in self.levels.iter().enumerate() {
             self.text.push(value(*level));
             self.text.push(code(at));
@@ -304,7 +308,7 @@ impl Dump {
         let mut opened = self.open()?;
         let time = self.scale.time(tick, opened.origin)?;
         if time > opened.last {
-            self.text.push_str(&format!("#{time}\n"));
+            let _written = writeln!(self.text, "#{time}");
             opened.last = time;
             self.opened = Some(opened);
         }

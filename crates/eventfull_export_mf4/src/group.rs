@@ -208,7 +208,9 @@ impl Group {
             self.write_rows(blocks)?;
         }
         while self.waiting > STREAMS_BYTES_MAX {
-            let Some(longest) = self.streams.iter_mut().max_by_key(|stream| stream.bytes.len()) else { break };
+            let Some(longest) = self.streams.iter_mut().max_by_key(|stream| stream.bytes.len()) else {
+                break;
+            };
             self.waiting -= longest.write(blocks)?;
         }
         Ok(())
@@ -267,7 +269,11 @@ impl Group {
             let place = Place {
                 next,
                 at: end,
-                data: if channel.form.is_beside() { streams.pop().unwrap_or_default() } else { 0 },
+                data: if channel.form.is_beside() {
+                    streams.pop().unwrap_or_default()
+                } else {
+                    0
+                },
                 master,
                 mark: (self.about.marked && !master).then_some(n as u32),
                 bus: self.about.bus && !master,

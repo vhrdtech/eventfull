@@ -5,9 +5,7 @@
 use std::path::Path;
 
 use eventfull_export_module::Module;
-use eventfull_export_module::api::{
-    Clock, DataOwned, Level, LevelsOwned, LossKind, Ratio, ShapeOwned, TrackOwned,
-};
+use eventfull_export_module::api::{Clock, DataOwned, Level, LevelsOwned, LossKind, Ratio, ShapeOwned, TrackOwned};
 use eventfull_export_module::settings::OriginSettings;
 use eventfull_export_testkit::{Recorded, check, check_module, clock, order, pins, text, with};
 use eventfull_export_vcd::{LEVEL_SIGNALS_MAX, Vcd};

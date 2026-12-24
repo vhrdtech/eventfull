@@ -8,12 +8,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use egui::epaint::ClippedShape;
 use egui::epaint::{PaintCallback, PathShape, PathStroke};
 use egui::text::FontDefinitions;
-use egui::{
-    Align2, ClippedShape, Color32, Context, FontId, Mesh, Painter, Pos2, RawInput, Rect, Shape, Stroke, StrokeKind, Theme, Ui, Vec2,
-    pos2, vec2,
-};
+use egui::{Align2, Color32, Context, FontId, Mesh, Painter, Pos2, RawInput, Rect, Shape, Stroke, StrokeKind, Theme, Ui, Vec2, pos2, vec2};
 use egui_wgpu::wgpu;
 use eventfull_export_picture::{
     Drawing, ExportError, MissingPixels, Offscreen, PICTURE_REGIONS_MAX, PICTURE_SIDE_MAX, PictureError, PictureFact, PictureSize,
@@ -42,7 +40,10 @@ fn facts() -> Vec<PictureFact> {
 /// What `paint` paints on a page, with the fonts it is painted with.
 fn painted(paint: impl Fn(&Painter)) -> (Vec<ClippedShape>, FontDefinitions) {
     let ctx = Context::default();
-    let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PAGE)), ..RawInput::default() };
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PAGE)),
+        ..RawInput::default()
+    };
     let mut output = ctx.run_ui(input, |ui| paint(ui.painter()));
     let shapes = std::mem::take(&mut output.shapes);
     output.drop_without_applying_deltas();
@@ -96,7 +97,7 @@ fn count(group: &usvg::Group) -> (usize, usize) {
 }
 
 fn parsed(svg: &str) -> usvg::Tree {
-    usvg::Tree::from_str(svg, &usvg::Options::default()).expect("usvg reads the SVG")
+    usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).expect("usvg reads the SVG")
 }
 
 #[test]
@@ -137,17 +138,33 @@ fn text_stands_where_the_view_put_it() {
     let text = document.descendants().find(|node| node.has_tag_name("text")).expect("the text is an element");
     let number = |name: &str| text.attribute(name).and_then(|value| value.parse::<f32>().ok()).expect("a number");
     assert_eq!(number("x"), at.x);
-    assert!((at.y + 5.0..at.y + 14.0).contains(&number("y")), "y is the baseline, below the top: {}", number("y"));
-    assert!((20.0..30.0).contains(&number("textLength")), "four characters of 10 points: {}", number("textLength"));
+    assert!(
+        (at.y + 5.0..at.y + 14.0).contains(&number("y")),
+        "y is the baseline, below the top: {}",
+        number("y")
+    );
+    assert!(
+        (20.0..30.0).contains(&number("textLength")),
+        "four characters of 10 points: {}",
+        number("textLength")
+    );
     assert_eq!(text.attribute("fill"), Some("#ff0000"));
-    assert!(text.attribute("font-family").is_some_and(|family| family.ends_with("monospace")), "a PC without the font finds one");
+    assert!(
+        text.attribute("font-family").is_some_and(|family| family.ends_with("monospace")),
+        "a PC without the font finds one"
+    );
 }
 
 #[test]
 fn a_curve_keeps_only_the_points_that_differ() {
     let points: Vec<Pos2> = (0u16..1000).map(|at| pos2(10.0 + f32::from(at / 100), 20.0)).collect();
     let drawing = drawing(move |painter| {
-        painter.add(PathShape { points: points.clone(), closed: false, fill: Color32::TRANSPARENT, stroke: PathStroke::new(1.0, Color32::BLACK) });
+        painter.add(PathShape {
+            points: points.clone(),
+            closed: false,
+            fill: Color32::TRANSPARENT,
+            stroke: PathStroke::new(1.0, Color32::BLACK),
+        });
     });
     let svg = svg(&drawing.expect("one curve"), None);
     let document = Document::parse(&svg).expect("the SVG is XML");
@@ -232,7 +249,11 @@ fn a_size_over_a_limit_is_refused() {
     for (points, scale) in [(vec2(0.0, 10.0), 1.0), (PAGE, 0.0), (PAGE, -1.0), (PAGE, f32::NAN), (-PAGE, -1.0)] {
         assert!(matches!(PictureSize::new(points, scale), Err(PictureError::Empty)), "{points:?} at {scale}");
     }
-    let limits = wgpu::Limits { max_texture_dimension_2d: 8_192, max_buffer_size: 1 << 20, ..wgpu::Limits::default() };
+    let limits = wgpu::Limits {
+        max_texture_dimension_2d: 8_192,
+        max_buffer_size: 1 << 20,
+        ..wgpu::Limits::default()
+    };
     let side = size(vec2(9_000.0, 10.0), 1.0).fits(&limits).expect_err("over the GPU's side");
     assert!(matches!(side, PictureError::GpuSide { side_max: 8_192, .. }), "{side}");
     let memory = size(vec2(1_000.0, 1_000.0), 1.0).fits(&limits).expect_err("over the GPU's memory");
@@ -255,7 +276,11 @@ fn a_png_tells_where_it_is_from() {
         (chunk.keyword.as_str(), chunk.translated_keyword.as_str(), text)
     });
     let texts: Vec<_> = texts.collect();
-    let want = [("Track", "", TRACK), ("Größe ? ?", "Größe → Ω", "3 µs\nand more"), ("Comment", "", "nameless")];
+    let want = [
+        ("Track", "", TRACK),
+        ("Größe ? ?", "Größe → Ω", "3 µs\nand more"),
+        ("Comment", "", "nameless"),
+    ];
     assert_eq!(texts, want.map(|(keyword, whole, text)| (keyword, whole, text.to_owned())));
     let dims = info.pixel_dims.expect("the scale is told");
     // 96 points to an inch, two pixels to a point.
@@ -268,7 +293,13 @@ fn a_stopped_picture_leaves_no_file() {
     let folder = std::env::temp_dir().join(format!("eventfull_export_picture-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder for the test");
     let path = folder.join("stopped.png");
-    let stop = |progress: Progress| if progress.rows > 0 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) };
+    let stop = |progress: Progress| {
+        if progress.rows > 0 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
     let stopped = save_png(&path, &plain([1, 2, 3, 255]), 1.0, &[], &stop);
     let left = std::fs::read_dir(&folder).expect("the folder is read").count();
     std::fs::remove_dir_all(&folder).expect("the folder is the test's own");
@@ -288,13 +319,15 @@ fn a_view_is_laid_out_again_and_read_back() {
     let mut view = |ui: &mut Ui, _: &egui_wgpu::RenderState| {
         passes += 1;
         body = ui.max_rect();
-        ui.painter().rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(20.0, 20.0)), 0.0, Color32::from_rgb(200, 10, 30));
+        ui.painter()
+            .rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(20.0, 20.0)), 0.0, Color32::from_rgb(200, 10, 30));
         if passes < 5 { Readiness::Waiting } else { Readiness::Ready }
     };
     let painted = (0u8..10).find_map(|at| offscreen.layout(f64::from(at), &mut view).expect("the view is laid out"));
     let painted = painted.expect("the view gets ready");
     assert_eq!(passes, 5, "it is asked until it is ready, and no longer");
-    assert!(body.height() < PAGE.y && body.width() == PAGE.x, "the line below the view has room: {body:?}");
+    assert!(body.height() < PAGE.y, "the line below the view has room: {body:?}");
+    assert!((body.width() - PAGE.x).abs() < f32::EPSILON, "the view keeps its width: {body:?}");
     let mut readback = offscreen.render(painted.shapes, painted.ground);
     let pixels = (0u16..2_000).find_map(|_| {
         let pixels = readback.poll().expect("the GPU draws the picture");

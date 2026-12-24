@@ -86,7 +86,7 @@ impl Clip {
             return Err(bad_block("The block holds no samples."));
         };
         self.gap = self.gap.checked_add(*missing).ok_or_else(long)?;
-        if values.len() == 0 {
+        if values.is_empty() {
             return Ok(());
         }
         self.write_gap(blocks)?;

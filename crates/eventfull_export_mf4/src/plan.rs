@@ -84,7 +84,12 @@ impl Draft<'_> {
         match &track.shape {
             ShapeOwned::Table { columns, .. } => Ok(Track::Table(Table::plan(self, columns)?)),
             ShapeOwned::Samples { channels, stored, rate, first, missing, .. } => {
-                let of = crate::clip::Of { stored: *stored, rate: *rate, first: *first, whole: *missing == Some(0) };
+                let of = crate::clip::Of {
+                    stored: *stored,
+                    rate: *rate,
+                    first: *first,
+                    whole: *missing == Some(0),
+                };
                 Ok(Track::Clip(Clip::plan(self, channels, of)?))
             }
             ShapeOwned::CanFrames { buses, .. } => Ok(Track::Can(Box::new(Can::plan(self, buses)))),
@@ -215,7 +220,11 @@ fn date_loss(place: Place, clock: &Clock, date: Option<u64>) -> Option<LossOwned
 }
 
 fn property(name: &str, value: &str) -> Property {
-    Property { name: name.to_owned(), unit: String::new(), value: value.to_owned() }
+    Property {
+        name: name.to_owned(),
+        unit: String::new(),
+        value: value.to_owned(),
+    }
 }
 
 /// `facts` as properties of a comment, times as `words` has them.
@@ -323,7 +332,14 @@ mod tests {
         assert!(date_loss(Place::Export, &clock(4, Some(10)), Some(1)).is_some(), "a third of a second");
         assert!(date_loss(Place::Export, &clock(3, Some(10)), Some(1)).is_none());
         let widest = Ratio { num: 1, den: u64::MAX };
-        assert_eq!(date_ns(&Clock { ticks_per_second: widest, start: i64::MIN, wall_zero: Some(i64::MIN) }), None);
+        assert_eq!(
+            date_ns(&Clock {
+                ticks_per_second: widest,
+                start: i64::MIN,
+                wall_zero: Some(i64::MIN)
+            }),
+            None
+        );
     }
 
     #[test]

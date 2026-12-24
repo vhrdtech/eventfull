@@ -133,7 +133,10 @@ impl Table {
             (empty, "Empty cells are written like ones that were not recorded."),
             (far, "Times of more than 2^63 ticks from the start are written like ones that were not recorded."),
             (nul, "The character NUL ends a text in this format. It is written as \u{2400}."),
-            (had_axis && !self.axis.holds, "The table has no time axis: a row has no time, or one before the row above."),
+            (
+                had_axis && !self.axis.holds,
+                "The table has no time axis: a row has no time, or one before the row above.",
+            ),
         ];
         let place = Place::Track(self.track);
         let found = losses.into_iter().filter(|(found, _)| *found);
@@ -218,13 +221,14 @@ impl Seen {
                 Written::Beside(ended(shown(text).into_owned()))
             }
             (Form::Text, cell) => Written::Beside(ended(words.text(cell).ok_or_else(foreign)?)),
-            (Form::Signed(8), Cell::Time(at)) => match at.checked_sub(start) {
-                Some(at) => Written::Bytes(i128::from(at).to_le_bytes()),
-                None => {
+            (Form::Signed(8), Cell::Time(at)) => {
+                if let Some(at) = at.checked_sub(start) {
+                    Written::Bytes(i128::from(at).to_le_bytes())
+                } else {
                     self.far = true;
                     Written::Nothing
                 }
-            },
+            }
             // the low bytes of a number that fits are the number
             (Form::Unsigned(_) | Form::Signed(_), Cell::Int(n)) => Written::Bytes(n.to_le_bytes()),
             (Form::Unsigned(_), Cell::Bool(yes)) => Written::Bytes(u128::from(yes).to_le_bytes()),

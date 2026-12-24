@@ -6,8 +6,8 @@
 //! `flac-codec` 1.3 writes it (or panics with overflow checks on). Residuals of up to 24 bits stay far from it.
 
 use eventfull_export_module::api::{
-    BlockOwned, DataOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview, RequestOwned, ShapeKind, Stored, Takes,
-    ValuesOwned, VerdictOwned,
+    BlockOwned, DataOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview, RequestOwned, ShapeKind, Stored, Takes, ValuesOwned,
+    VerdictOwned,
 };
 use eventfull_export_module::settings::{Group as _, OriginSettings};
 use eventfull_export_module::{End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, unfit};
@@ -59,9 +59,14 @@ impl Format for Flac {
         let bits = bits(&sound)?;
         let channels = sound.channels.len();
         let samples = sound.frames.map(|frames| {
-            frames.checked_mul(channels as u64).ok_or_else(|| unfit(Place::Track(0), "The track is too long for FLAC."))
+            frames
+                .checked_mul(channels as u64)
+                .ok_or_else(|| unfit(Place::Track(0), "The track is too long for FLAC."))
         });
-        let options = comments(&sound).0.into_iter().fold(Options::default(), |options, (name, value)| options.tag(&name, value));
+        let options = comments(&sound)
+            .0
+            .into_iter()
+            .fold(Options::default(), |options, (name, value)| options.tag(&name, value));
         let rate = u32::try_from(sound.rate).map_err(|e| failed(format!("The rate does not fit: {e}")))?;
         let channels = u8::try_from(channels).map_err(|e| failed(format!("Too many channels: {e}")))?;
         let out = FlacSampleWriter::new(files.file(0), options, rate, bits, channels, samples.transpose()?).map_err(encoding)?;
@@ -121,10 +126,17 @@ fn comments(sound: &Sound) -> (Vec<(String, String)>, bool) {
 
 /// `name` as a field name: printable ASCII without `=`, in capitals.
 fn field_name(name: &str) -> String {
-    let held = |c: char| if matches!(c, ' '..='}') && c != '=' { c.to_ascii_uppercase() } else { '_' };
+    let held = |c: char| {
+        if matches!(c, ' '..='}') && c != '=' {
+            c.to_ascii_uppercase()
+        } else {
+            '_'
+        }
+    };
     name.chars().map(held).collect()
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "handed to map_err")]
 fn encoding(error: flac_codec::Error) -> eventfull_export_module::api::ExportErrorOwned {
     failed(format!("The FLAC file cannot be written: {error}"))
 }

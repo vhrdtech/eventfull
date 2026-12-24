@@ -38,6 +38,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_export_testkit`: `check_program` checks an export program over its input and output (CORE-230).
 - `eventfull_export_host`: exports go through a module of the contract, whose answers are checked; a preview of the first rows (CORE-222).
 - The shared settings groups of exports carry their model, so an app can build their form (CORE-230).
+- NumPy export: samples as `.npz` with rate, gaps, scale and facts (CORE-229).
+- WAV and FLAC export of samples as they are stored; WAV past 4 GiB, FLAC up to 24 bits (CORE-227).
+- Export of digital levels as VCD (CORE-232).
+- Export to ASAM MDF 4: tables, samples and CAN frames in one file, by a program of its own (CORE-233).
+- Export of CAN frames as a candump log, Vector ASC or pcapng for Wireshark (CORE-231).
+- Export of a table as JSON (CORE-226).
+- The event table is a source of an export, its rows and columns as shown (AX-42).
+- `eventfull_export_picture`: a view laid out without a window and written as PNG or SVG (TL-61).
 - A boxed `Source` is a `Source` (CORE-222).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
 - An export ends when its module writes far more bytes than its rows can need (CORE-222).

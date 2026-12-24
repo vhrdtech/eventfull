@@ -13,10 +13,14 @@ publish = false
 [dependencies]
 eventfull_export_host = { workspace = true }
 egui = { workspace = true }
+# reads the pixels of a view drawn off screen
+egui-wgpu = { workspace = true }
 # PNG in pure Rust, with text chunks and a physical size
 png = { workspace = true }
 
 [dev-dependencies]
+eventfull_export_testkit = { workspace = true }
+eventfull_headless = { workspace = true }
 # parses the SVG, so it is checked by another implementation
 usvg = { workspace = true }
 

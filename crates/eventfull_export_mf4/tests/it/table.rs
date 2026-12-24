@@ -12,14 +12,17 @@ const MASTER: u8 = 2;
 /// The flag of a channel with an invalidation bit.
 const HAS_MARK: u32 = 1 << 1;
 
+#[expect(clippy::unnecessary_wraps, reason = "compared with values that may be not recorded")]
 fn whole(n: u64) -> Option<DecodedValue> {
     Some(DecodedValue::UnsignedInteger(n))
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "compared with values that may be not recorded")]
 fn text(text: &str) -> Option<DecodedValue> {
     Some(DecodedValue::String(text.to_owned()))
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "compared with values that may be not recorded")]
 fn bytes(bytes: &[u8]) -> Option<DecodedValue> {
     Some(DecodedValue::ByteArray(bytes.to_vec()))
 }
@@ -31,7 +34,10 @@ fn a_column_of_every_kind_is_read_back() {
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].name().unwrap().unwrap(), "Table");
     let channels = groups[0].channels();
-    let named: Vec<_> = channels.iter().map(|c| (c.name().unwrap().unwrap(), c.unit().unwrap().unwrap_or_default())).collect();
+    let named: Vec<_> = channels
+        .iter()
+        .map(|c| (c.name().unwrap().unwrap(), c.unit().unwrap().unwrap_or_default()))
+        .collect();
     let want = [
         ("Time", "s"),
         ("Frame", ""),

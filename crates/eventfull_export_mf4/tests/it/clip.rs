@@ -6,6 +6,7 @@ use mdf4_rs::DecodedValue;
 
 use crate::{assert_values, float, read};
 
+#[expect(clippy::unnecessary_wraps, reason = "compared with values that may be not recorded")]
 fn signed(n: i64) -> Option<DecodedValue> {
     Some(DecodedValue::SignedInteger(n))
 }

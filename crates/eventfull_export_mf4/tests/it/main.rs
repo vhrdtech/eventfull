@@ -40,6 +40,7 @@ fn assert_values(channel: &Channel<'_>, want: &[Option<DecodedValue>]) {
     assert_eq!(format!("{:?}", channel.values().unwrap()), format!("{want:?}"), "{name:?}");
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "compared with values that may be not recorded")]
 fn float(value: f64) -> Option<DecodedValue> {
     Some(DecodedValue::Float(value))
 }

@@ -7,8 +7,8 @@
 use std::io::{Seek, SeekFrom, Write};
 
 use eventfull_export_module::api::{
-    BlockOwned, DataOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview, RequestOwned, ShapeKind, Stored, Takes,
-    ValuesOwned, VerdictOwned,
+    BlockOwned, DataOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview, RequestOwned, ShapeKind, Stored, Takes, ValuesOwned,
+    VerdictOwned,
 };
 use eventfull_export_module::settings::{Group as _, OriginSettings};
 use eventfull_export_module::{End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, unfit};
@@ -100,7 +100,14 @@ impl Form {
         let align = channels.checked_mul(bits / 8).ok_or_else(too_wide)?;
         let rate = u32::try_from(sound.rate).ok().ok_or_else(too_wide)?;
         let bytes_per_second = rate.checked_mul(u32::from(align)).ok_or_else(too_wide)?;
-        Ok(Self { stored: sound.stored, channels, rate, bits, align, bytes_per_second })
+        Ok(Self {
+            stored: sound.stored,
+            channels,
+            rate,
+            bits,
+            align,
+            bytes_per_second,
+        })
     }
 
     fn is_float(self) -> bool {
@@ -244,7 +251,9 @@ impl<W: Write + Seek> Riff<W> {
     }
 
     fn patch(&mut self, at: u64, bytes: &[u8]) -> Result<()> {
-        self.out.seek(SeekFrom::Start(at)).map_err(|e| failed(format!("The WAV header cannot be completed: {e}")))?;
+        self.out
+            .seek(SeekFrom::Start(at))
+            .map_err(|e| failed(format!("The WAV header cannot be completed: {e}")))?;
         self.put(bytes)
     }
 
@@ -363,7 +372,9 @@ mod tests {
 
     impl Seek for Head {
         fn seek(&mut self, to: SeekFrom) -> Result<u64> {
-            let SeekFrom::Start(at) = to else { panic!("the writer seeks from the start") };
+            let SeekFrom::Start(at) = to else {
+                panic!("the writer seeks from the start")
+            };
             self.at = at;
             Ok(at)
         }
@@ -372,7 +383,12 @@ mod tests {
     #[test]
     fn a_file_past_4_gib_is_rf64() {
         let rate = Ratio { num: 48_000, den: 1 };
-        let channel = ChannelOwned { name: "A".to_owned(), unit: String::new(), description: String::new(), scale: None };
+        let channel = ChannelOwned {
+            name: "A".to_owned(),
+            unit: String::new(),
+            description: String::new(),
+            scale: None,
+        };
         let clock = Clock { ticks_per_second: rate, start: 0, wall_zero: None };
         let shape = ShapeOwned::Samples {
             channels: vec![channel.clone()],
@@ -386,7 +402,13 @@ mod tests {
             title: "Long".to_owned(),
             program: "test".to_owned(),
             export_facts: Vec::new(),
-            track: TrackOwned { name: "Long".to_owned(), source: String::new(), clock, facts: Vec::new(), shape },
+            track: TrackOwned {
+                name: "Long".to_owned(),
+                source: String::new(),
+                clock,
+                facts: Vec::new(),
+                shape,
+            },
             channels: vec![channel],
             stored: Stored::I16,
             rate: 48_000,

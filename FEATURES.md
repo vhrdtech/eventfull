@@ -218,21 +218,24 @@ checked against the code on 3 Dec 2026.
   - Where: `crates/eventfull_export_host`, `crates/eventfull_export_text`, `crates/eventfull_export_xlsx`; their tests'
     tables and samples in `crates/eventfull_export_testkit`.
   - Tested: `eventfull_export_text/tests/it/`, `eventfull_export_xlsx/tests/it/`.
-- 📋 **CORE-226 export-json**
+- ✅ **CORE-226 export-json**
   - A table as one JSON object: title, facts, columns, and a line per row. Whole numbers digit for digit, written in
     pieces.
   - Where: `crates/eventfull_export_json`.
-- 📋 **CORE-227 export-sound**
+  - Tested: `eventfull_export_json/tests/it/`, read back by serde_json.
+- ✅ **CORE-227 export-sound**
   - Samples as WAV (RF64 past 4 GiB, `bext`, `LIST INFO`) and FLAC (Vorbis comments), in the type they were recorded in.
   - Frames missing are silence, told before with how many.
   - Where: `crates/eventfull_export_sound`.
+  - Tested: `eventfull_export_sound/tests/it/`, read back by symphonia.
 - 📋 **CORE-228 export-parquet**
   - A table as typed Parquet columns with units and dates, Snappy, without arrow.
   - Waits for a release of the crate `parquet` without chrono, which is unmaintained (RUSTSEC-2026-0543).
   - Where: `crates/eventfull_export_parquet`.
-- 📋 **CORE-229 export-npy**
+- ✅ **CORE-229 export-npy**
   - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts.
   - Where: `crates/eventfull_export_npy`.
+  - Tested: `eventfull_export_npy/tests/it/`, read back by another parser.
 - ✅ **CORE-230 export-modules**
   - One contract for every export format, in the app or in a program of its own: `check` names files and losses, `begin`,
     `write` a block, `finish`, `take`, `cancel`. A module answers with bytes; the app alone touches files.
@@ -245,16 +248,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_export_api/tests/it/`, `eventfull_export_testkit/tests/it/`; `check_module` of the testkit, which
     every format passes: all kinds and bounds, wrong blocks, a stop at each step. `check_program` does the same over a
     program's input and output. `eventfull_export_trial/tests/it/`: started, confined, stuck, in a panic.
-- 📋 **CORE-231 export-can**
+- ✅ **CORE-231 export-can**
   - Frames of one or more CAN buses as a candump log, as Vector's ASC and as pcapng for Wireshark, merged by time.
   - Where: `crates/eventfull_export_can`.
-- 📋 **CORE-232 export-vcd**
+  - Tested: `eventfull_export_can/tests/it/`, each format read back.
+- ✅ **CORE-232 export-vcd**
   - Levels of digital signals as a value change dump for GTKWave, Surfer and PulseView. Not recorded is `x`, and the last
     time of the file is the end of the span.
   - Where: `crates/eventfull_export_vcd`.
-- 📋 **CORE-233 export-mf4**
+  - Tested: `eventfull_export_vcd/tests/it/`.
+- ✅ **CORE-233 export-mf4**
   - Tables, samples and CAN frames in one ASAM MDF 4 file, typed, with units and times; a program of its own.
   - Where: `crates/eventfull_export_mf4`.
+  - Tested: `eventfull_export_mf4/tests/it/`, read back by `mdf4-rs`.
 - 📋 **CORE-49 import-export-formats**
   - Export tracks to CSV, XLS, JSON, RON and Matlab; import VCD and others; generic parts of IOWeaver's importers move
     here.
@@ -1747,9 +1753,11 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view` `tests/it/window.rs`, `eventfull_timeline` `tests/ui/window.rs`.
   - Open: animate the wheel zoom, draw the last result stretched while computing, and give handles drag
     thresholds and hit zones.
-- 📋 **TL-61 export-view-image**
+- 🚧 **TL-61 export-view-image**
   - Will export the timeline, the spectrum or the XY view as PNG or SVG, for a report or a bug.
   - Where: `crates/eventfull_export_picture`.
+  - Open: no view offers it yet.
+  - Tested: `eventfull_export_picture/tests/it/`, read back by a PNG and an SVG parser.
 - 💡 **TL-62 log-text-details**
   - Will add coloured saved searches, in-line match highlights, a severity filter and a log marker lane, two-way hover.
   - Open: details for TL-39 and TL-28.
@@ -4725,9 +4733,10 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_store/src/read/numbers.rs`; `eventfull_follow/src/values.rs`, `input.rs` (`SeriesInput`).
   - Tested: `eventfull_follow/tests/it/` (every element, bits refused), `eventfull_spectrogram` and `eventfull_bursts`,
     `eventfull_view/tests/it/xy.rs`.
-- 📋 **AX-42 instance-table-export**
+- ✅ **AX-42 instance-table-export**
   - The instance table (AX-1) as a source of an export: its columns, its rows in the order shown.
   - Where: `eventfull_table/src/export.rs`.
+  - Tested: `eventfull_table/tests/it/export.rs`.
 - ✅ **AX-41 runs-define-their-types**
   - A run holds the definition of every type its tracks name, so its file alone says what they are. The spectrogram names
     hertz and decibels by their types (`units::Hertz`, `units::Decibel`) and gives its run the bundle that defines them;

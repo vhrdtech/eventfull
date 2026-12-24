@@ -64,7 +64,11 @@ fn table(mdf: &mut Mdf) -> Result<()> {
     mdf.set_channel_unit(&level, "dB")?;
     let rows = [(5, 3, -60.5), (1_500_000_000, u64::from(u32::MAX), 0.1)];
     let rows = rows.map(|(ns, count, level)| {
-        vec![DecodedValue::SignedInteger(ns), DecodedValue::UnsignedInteger(count), DecodedValue::Float(level)]
+        vec![
+            DecodedValue::SignedInteger(ns),
+            DecodedValue::UnsignedInteger(count),
+            DecodedValue::Float(level),
+        ]
     });
     records(mdf, &group, &rows)
 }
@@ -96,7 +100,14 @@ fn frames(mdf: &mut Mdf) -> Result<()> {
     let rows = rows.map(|(ns, bus, id, extended, data)| {
         let len = data.len() as u64;
         let head = [DecodedValue::SignedInteger(ns), DecodedValue::ByteArray(Vec::new())];
-        let parts = [number(bus), number(id), number(extended), number(len), number(len), DecodedValue::ByteArray(data)];
+        let parts = [
+            number(bus),
+            number(id),
+            number(extended),
+            number(len),
+            number(len),
+            DecodedValue::ByteArray(data),
+        ];
         head.into_iter().chain(parts).collect()
     });
     records(mdf, &group, &rows)

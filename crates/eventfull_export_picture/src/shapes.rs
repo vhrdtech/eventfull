@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use egui::epaint::text::{ByteRangeExt as _, FontDefinitions, Galley, LayoutSection};
 use egui::epaint::{
-    CircleShape, ColorMode, CornerRadius, CubicBezierShape, EllipseShape, Mesh, PathShape, PathStroke, QuadraticBezierShape,
+    CircleShape, ClippedShape, ColorMode, CornerRadius, CubicBezierShape, EllipseShape, Mesh, PathShape, PathStroke, QuadraticBezierShape,
     RectShape, TextShape, WHITE_UV,
 };
-use egui::{ClippedShape, Color32, FontFamily, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, pos2, vec2};
+use egui::{Color32, FontFamily, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, pos2, vec2};
 
 use crate::{PictureError, PictureSize};
 
@@ -114,7 +114,10 @@ pub(crate) enum Step {
     Quadratic(Pos2, Pos2),
     Cubic(Pos2, Pos2, Pos2),
     /// A quarter of a circle, clockwise on the screen.
-    Corner { radius: f32, to: Pos2 },
+    Corner {
+        radius: f32,
+        to: Pos2,
+    },
     Close,
 }
 
@@ -137,10 +140,27 @@ pub(crate) struct TextRun {
 /// What an element draws.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Mark {
-    Line { points: [Pos2; 2], line: Line },
-    Path { steps: Vec<Step>, fill: Option<Paint>, line: Option<Line> },
-    Rect { rect: Rect, radius: f32, fill: Option<Paint>, line: Option<Line> },
-    Ellipse { center: Pos2, radius: egui::Vec2, fill: Option<Paint>, line: Option<Line> },
+    Line {
+        points: [Pos2; 2],
+        line: Line,
+    },
+    Path {
+        steps: Vec<Step>,
+        fill: Option<Paint>,
+        line: Option<Line>,
+    },
+    Rect {
+        rect: Rect,
+        radius: f32,
+        fill: Option<Paint>,
+        line: Option<Line>,
+    },
+    Ellipse {
+        center: Pos2,
+        radius: egui::Vec2,
+        fill: Option<Paint>,
+        line: Option<Line>,
+    },
     Text(TextRun),
     /// The embedded picture at this place of [Drawing::regions].
     Picture(usize),
@@ -247,7 +267,12 @@ impl Drawing {
             }
             Shape::Ellipse(EllipseShape { center, radius, fill, stroke, angle }) => {
                 let turn = turned(center, angle);
-                self.filled(cut, turn, Paint::of(fill), Line::of(stroke), |fill, line| Mark::Ellipse { center, radius, fill, line });
+                self.filled(cut, turn, Paint::of(fill), Line::of(stroke), |fill, line| Mark::Ellipse {
+                    center,
+                    radius,
+                    fill,
+                    line,
+                });
             }
             Shape::LineSegment { points, stroke } => {
                 if let Some(line) = Line::of(stroke) {
@@ -313,7 +338,11 @@ impl Drawing {
             steps.push(Step::Close);
         }
         if steps.len() > 1 {
-            self.filled(clip, None, Paint::of(path.fill), Line::of_path(&path.stroke), |fill, line| Mark::Path { steps, fill, line });
+            self.filled(clip, None, Paint::of(path.fill), Line::of_path(&path.stroke), |fill, line| Mark::Path {
+                steps,
+                fill,
+                line,
+            });
         }
     }
 
@@ -348,9 +377,10 @@ impl Drawing {
         };
         let at = |index: &u32| mesh.vertices.get(*index as usize).map(|vertex| vertex.pos).filter(|pos| pos.is_finite());
         let mut steps = Vec::new();
-        for triangle in mesh.indices.chunks_exact(3) {
-            let [a, b, c] = triangle else { continue };
-            let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) else { continue };
+        for [a, b, c] in mesh.indices.as_chunks::<3>().0 {
+            let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) else {
+                continue;
+            };
             // All run the same way round: where two that run against each other overlap, SVG would leave a hole.
             let (ab, ac) = (b - a, c - a);
             let (b, c) = if ab.x * ac.y < ab.y * ac.x { (c, b) } else { (b, c) };
@@ -378,11 +408,21 @@ impl Drawing {
         }
         let turn = turned(shape.pos, shape.angle);
         let seen = |color: Color32| {
-            let color = if color == Color32::PLACEHOLDER { shape.fallback_color } else { color };
-            Paint::of(if shape.opacity_factor < 1.0 { color.gamma_multiply(shape.opacity_factor) } else { color })
+            let color = if color == Color32::PLACEHOLDER {
+                shape.fallback_color
+            } else {
+                color
+            };
+            Paint::of(if shape.opacity_factor < 1.0 {
+                color.gamma_multiply(shape.opacity_factor)
+            } else {
+                color
+            })
         };
         for run in runs {
-            let Some(LayoutSection { format, .. }) = galley.job.sections.get(run.section) else { continue };
+            let Some(LayoutSection { format, .. }) = galley.job.sections.get(run.section) else {
+                continue;
+            };
             let at = shape.pos + run.start.to_vec2();
             if let Some(ground) = Paint::of(format.background) {
                 let min = pos2(at.x, shape.pos.y + run.rows.min);
@@ -394,19 +434,25 @@ impl Drawing {
             if run.text.trim().is_empty() && !underline && !strikethrough {
                 continue;
             }
-            let Some(paint) = seen(shape.override_text_color.unwrap_or(format.color)) else { continue };
+            let Some(paint) = seen(shape.override_text_color.unwrap_or(format.color)) else {
+                continue;
+            };
             let family = self.families.get(&format.font_id.family).cloned();
-            self.push(cut, turn, Mark::Text(TextRun {
-                text: run.text,
-                at,
-                width: run.end - run.start.x,
-                size: format.font_id.size,
-                family: family.unwrap_or_else(|| css(&format.font_id.family, None)),
-                paint,
-                italics: format.italics,
-                underline,
-                strikethrough,
-            }));
+            self.push(
+                cut,
+                turn,
+                Mark::Text(TextRun {
+                    text: run.text,
+                    at,
+                    width: run.end - run.start.x,
+                    size: format.font_id.size,
+                    family: family.unwrap_or_else(|| css(&format.font_id.family, None)),
+                    paint,
+                    italics: format.italics,
+                    underline,
+                    strikethrough,
+                }),
+            );
         }
     }
 
@@ -460,8 +506,16 @@ impl Drawing {
 fn css(family: &FontFamily, font: Option<&String>) -> Arc<str> {
     let mono = *family == FontFamily::Monospace || font.is_some_and(|font| font.contains("Mono"));
     let generic = if mono { "monospace" } else { "sans-serif" };
-    let name: String = font.into_iter().flat_map(|font| font.chars()).filter(|c| !(c.is_control() || matches!(c, '\'' | '"' | '\\'))).collect();
-    if name.is_empty() { generic.into() } else { format!("'{name}', {generic}").into() }
+    let name: String = font
+        .into_iter()
+        .flat_map(|font| font.chars())
+        .filter(|c| !(c.is_control() || matches!(c, '\'' | '"' | '\\')))
+        .collect();
+    if name.is_empty() {
+        generic.into()
+    } else {
+        format!("'{name}', {generic}").into()
+    }
 }
 
 /// Why `shape` is no element, where it is none.
@@ -498,7 +552,13 @@ fn rounded(rect: Rect, corners: CornerRadius, grow: f32, (fill, line): (Option<P
     let rect = rect.expand(grow);
     let most = (rect.width().min(rect.height()) / 2.0).max(0.0);
     // A sharp corner stays sharp, however the rectangle grows.
-    let radius = |corner: u8| if corner == 0 { 0.0 } else { (f32::from(corner) + grow).clamp(0.0, most) };
+    let radius = |corner: u8| {
+        if corner == 0 {
+            0.0
+        } else {
+            (f32::from(corner) + grow).clamp(0.0, most)
+        }
+    };
     if corners.is_same() {
         return Mark::Rect { rect, radius: radius(corners.nw), fill, line };
     }
@@ -534,7 +594,12 @@ struct Run {
 /// The runs of `galley`, and the places of its icons.
 fn runs(galley: &Galley) -> (Vec<Run>, Vec<Rect>) {
     let (mut runs, mut icons) = (Vec::new(), Vec::new());
-    let mut reader = Reader { text: &galley.job.text, sections: &galley.job.sections, next: 0, section: 0 };
+    let mut reader = Reader {
+        text: &galley.job.text,
+        sections: &galley.job.sections,
+        next: 0,
+        section: 0,
+    };
     for row in &galley.rows {
         let mut open: Option<Run> = None;
         let rows = egui::Rangef::new(row.pos.y, row.pos.y + row.size.y);

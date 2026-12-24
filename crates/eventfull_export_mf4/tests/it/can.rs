@@ -19,7 +19,9 @@ fn text(file: &[u8], at: u64) -> String {
 fn parts(group: &ChannelGroup<'_>) -> (String, BTreeMap<String, Vec<Vec<u8>>>) {
     let file = group.mmap();
     let channels = group.channels();
-    let [_, frame] = channels.as_slice() else { panic!("a time and a frame, not {}", channels.len()) };
+    let [_, frame] = channels.as_slice() else {
+        panic!("a time and a frame, not {}", channels.len())
+    };
     let frames = frame.values().unwrap().into_iter().map(|value| match value {
         Some(DecodedValue::ByteArray(bytes)) => bytes,
         other => panic!("a frame is bytes, not {other:?}"),
@@ -48,7 +50,7 @@ fn numbers(parts: &BTreeMap<String, Vec<Vec<u8>>>, name: &str) -> Vec<u64> {
 }
 
 #[test]
-fn frames_are_read_back() {
+fn frames_stand_in_groups_by_length() {
     let mdf = read("bus", bus());
     let groups = mdf.channel_groups();
     assert_eq!(groups.len(), 3, "short, long and remote frames");
@@ -57,7 +59,12 @@ fn frames_are_read_back() {
         assert_eq!(group.raw_channel_group().block.flags, 0b110, "bus events");
         assert!(group.source().unwrap().is_some());
     }
+}
 
+#[test]
+fn short_frames_are_read_back() {
+    let mdf = read("bus_short", bus());
+    let groups = mdf.channel_groups();
     let (name, short) = parts(&groups[0]);
     assert_eq!(name, "CAN_DataFrame");
     assert_values(&groups[0].channels()[0], &[0.0, 250_001.0, 500_000.0].map(|ns| float(ns * 1e-9)));
@@ -68,7 +75,12 @@ fn frames_are_read_back() {
     assert_eq!(numbers(&short, "DataLength"), [3, 8, 0]);
     let data = [[0x11, 0x22, 0x33, 0, 0, 0, 0, 0], [0x02, 0x10, 0x03, 0, 0, 0, 0, 0xff], [0; 8]];
     assert_eq!(short["DataBytes"], data);
+}
 
+#[test]
+fn long_frames_are_read_back() {
+    let mdf = read("bus_long", bus());
+    let groups = mdf.channel_groups();
     let (name, long) = parts(&groups[1]);
     assert_eq!(name, "CAN_DataFrame");
     assert_values(&groups[1].channels()[0], &[750_999.0, 2_000_000_000.0].map(|ns| float(ns * 1e-9)));
@@ -82,8 +94,12 @@ fn frames_are_read_back() {
     assert_eq!(numbers(&long, "ESI"), [1, 0]);
     assert_eq!(long["DataBytes"][0][..13], [&[0xa5; 12][..], &[0]].concat());
     assert_eq!(long["DataBytes"][1][63], 252);
+}
 
-    let (name, remote) = parts(&groups[2]);
+#[test]
+fn remote_frames_are_read_back() {
+    let mdf = read("bus_remote", bus());
+    let (name, remote) = parts(&mdf.channel_groups()[2]);
     assert_eq!(name, "CAN_RemoteFrame");
     assert_eq!(numbers(&remote, "ID"), [0x7ff]);
     assert_eq!(numbers(&remote, "DataLength"), [4]);

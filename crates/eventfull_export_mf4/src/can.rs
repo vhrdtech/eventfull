@@ -79,7 +79,9 @@ impl Can {
     }
 
     pub(crate) fn close(&mut self, blocks: &mut Blocks) -> Result<()> {
-        [&mut self.short, &mut self.long, &mut self.remote].into_iter().try_for_each(|group| group.close(blocks))
+        [&mut self.short, &mut self.long, &mut self.remote]
+            .into_iter()
+            .try_for_each(|group| group.close(blocks))
     }
 
     fn write(&mut self, frame: &Frame<'_>, blocks: &mut Blocks) -> Result<()> {
@@ -92,7 +94,9 @@ impl Can {
             0..=SHORT_BYTES_MAX => (&mut self.short, SHORT_BYTES_MAX),
             _ => (&mut self.long, LONG_BYTES_MAX),
         };
-        let free = room.checked_sub(data.len()).ok_or_else(|| bad_block("A frame has more data than its kind can have."))?;
+        let free = room
+            .checked_sub(data.len())
+            .ok_or_else(|| bad_block("A frame has more data than its kind can have."))?;
         group.put(&at.to_le_bytes());
         // buses count from 1
         let bus = bus.checked_add(1).ok_or_else(|| bad_block("A frame has a bus the track does not have."))?;

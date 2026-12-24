@@ -103,7 +103,9 @@ impl Blocks {
     /// Writes the next part of `list` as the block `id`.
     pub(crate) fn data(&mut self, id: [u8; 4], list: &mut DataList, data: &[u8]) -> Result<()> {
         if self.data_blocks == DATA_BLOCKS_MAX {
-            return Err(too_large("The file would have more blocks of data than this format can list. Export a shorter span."));
+            return Err(too_large(
+                "The file would have more blocks of data than this format can list. Export a shorter span.",
+            ));
         }
         self.data_blocks += 1;
         let at = self.block(id, &[], data)?;

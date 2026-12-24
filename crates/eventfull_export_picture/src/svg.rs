@@ -298,7 +298,10 @@ struct Fill(Option<Paint>);
 
 impl Display for Fill {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        self.0.map_or_else(|| f.write_str(r#" fill="none""#), |paint| painted(f, "fill", paint))
+        match self.0 {
+            Some(paint) => painted(f, "fill", paint),
+            None => f.write_str(r#" fill="none""#),
+        }
     }
 }
 
@@ -368,7 +371,14 @@ mod tests {
     #[test]
     fn base64_is_that_of_the_rfc() {
         // RFC 4648, section 10
-        for (plain, coded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("foobar", "Zm9vYmFy")] {
+        for (plain, coded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             let mut out = Vec::new();
             base64(&mut out, plain.as_bytes()).expect("a Vec takes every write");
             assert_eq!(String::from_utf8_lossy(&out), coded, "{plain:?}");
@@ -380,7 +390,14 @@ mod tests {
 
     #[test]
     fn numbers_are_short_and_always_numbers() {
-        for (value, text) in [(1.0, "1"), (0.12345, "0.123"), (-0.0001, "0"), (1e7, "10000000"), (f32::NAN, "0"), (f32::INFINITY, "0")] {
+        for (value, text) in [
+            (1.0, "1"),
+            (0.12345, "0.123"),
+            (-0.0001, "0"),
+            (1e7, "10000000"),
+            (f32::NAN, "0"),
+            (f32::INFINITY, "0"),
+        ] {
             assert_eq!(Num(value).to_string(), text);
         }
     }
@@ -388,6 +405,10 @@ mod tests {
     #[test]
     fn text_never_leaves_its_place() {
         assert_eq!(Xml(r#"<b>&"'"#).to_string(), "&lt;b&gt;&amp;&quot;&apos;");
-        assert_eq!(Xml("a\0b\u{1b}\u{ffff}\r").to_string(), "a\u{fffd}b\u{fffd}\u{fffd}&#13;", "XML has no place for a control character");
+        assert_eq!(
+            Xml("a\0b\u{1b}\u{ffff}\r").to_string(),
+            "a\u{fffd}b\u{fffd}\u{fffd}&#13;",
+            "XML has no place for a control character"
+        );
     }
 }

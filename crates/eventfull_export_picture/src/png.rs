@@ -10,12 +10,13 @@ use std::task::{Poll, Waker};
 
 use ::png::text_metadata::ITXtChunk;
 use ::png::{BitDepth, ColorType, Encoder, EncodingError, PixelDimensions, SrgbRenderingIntent, Unit};
+use egui::epaint::ClippedShape;
 use egui::epaint::text::{FontDefinitions, TextWrapping};
 use egui::mutex::RwLock;
 use egui::text::LayoutJob;
 use egui::{
-    Align2, ClippedShape, Color32, Context, FullOutput, Pos2, RawInput, Rect, TextFormat, TextStyle, TextureId, Theme, Ui, UiBuilder,
-    ViewportId, ViewportInfo, vec2,
+    Align2, Color32, Context, FullOutput, Pos2, RawInput, Rect, TextFormat, TextStyle, TextureId, Theme, Ui, UiBuilder, ViewportId,
+    ViewportInfo, vec2,
 };
 use egui_wgpu::{RenderState, Renderer, RendererOptions, ScreenDescriptor, wgpu};
 use eventfull_export_host::{ExportError, Pace, Progress, to_file};
@@ -145,7 +146,10 @@ impl Offscreen {
             return Err(PictureError::NotReady);
         }
         self.passes += 1;
-        let viewport = ViewportInfo { native_pixels_per_point: Some(self.size.scale()), ..ViewportInfo::default() };
+        let viewport = ViewportInfo {
+            native_pixels_per_point: Some(self.size.scale()),
+            ..ViewportInfo::default()
+        };
         let input = RawInput {
             viewports: std::iter::once((ViewportId::ROOT, viewport)).collect(),
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size.points())),
@@ -211,7 +215,10 @@ impl Offscreen {
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let screen = ScreenDescriptor { size_in_pixels: [width, height], pixels_per_point: self.size.scale() };
+        let screen = ScreenDescriptor {
+            size_in_pixels: [width, height],
+            pixels_per_point: self.size.scale(),
+        };
         let jobs = self.ctx.tessellate(shapes, self.size.scale());
         let mut renderer = renderer.write();
         let mut commands = renderer.update_buffers(device, queue, &mut encoder, &jobs, &screen);
@@ -223,7 +230,10 @@ impl Offscreen {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &view,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(cleared(ground)), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(cleared(ground)),
+                            store: wgpu::StoreOp::Store,
+                        },
                         depth_slice: None,
                     })],
                     ..Default::default()
@@ -240,7 +250,14 @@ impl Offscreen {
         // A readback that was dropped has nobody who waits.
         buffer.map_async(wgpu::MapMode::Read, .., move |answer| drop(sender.send(answer)));
         let failures: Vec<Failure> = vec![Box::pin(validation.pop()), Box::pin(memory.pop())];
-        Readback { device: device.clone(), buffer, size: [width, height], row_bytes, mapped, failures }
+        Readback {
+            device: device.clone(),
+            buffer,
+            size: [width, height],
+            row_bytes,
+            mapped,
+            failures,
+        }
     }
 }
 
@@ -253,7 +270,12 @@ fn caption(ui: &Ui, text: &str) -> Rect {
     let format = TextFormat::simple(TextStyle::Small.resolve(ui.style()), ui.visuals().weak_text_color());
     let mut job = LayoutJob::single_section(text.to_owned(), format);
     let width = (page.width() - 2.0 * CAPTION_MARGIN).max(0.0);
-    job.wrap = TextWrapping { max_width: width, max_rows: CAPTION_ROWS_MAX, break_anywhere: false, ..TextWrapping::default() };
+    job.wrap = TextWrapping {
+        max_width: width,
+        max_rows: CAPTION_ROWS_MAX,
+        break_anywhere: false,
+        ..TextWrapping::default()
+    };
     let galley = ui.painter().layout_job(job);
     let height = galley.size().y + 2.0 * CAPTION_MARGIN;
     let place = Align2::LEFT_BOTTOM.align_size_within_rect(galley.size(), page.shrink(CAPTION_MARGIN));
@@ -312,7 +334,11 @@ impl Readback {
             Err(TryRecvError::Disconnected) => return Err(PictureError::Lost),
         }
         let view = self.buffer.get_mapped_range(..).map_err(PictureError::Reach)?;
-        Ok(Some(Pixels { size: self.size, row_bytes: self.row_bytes as usize, bytes: Bytes::Mapped(view) }))
+        Ok(Some(Pixels {
+            size: self.size,
+            row_bytes: self.row_bytes as usize,
+            bytes: Bytes::Mapped(view),
+        }))
     }
 }
 
@@ -351,7 +377,10 @@ impl Pixels {
             Bytes::Held(bytes) => bytes,
         };
         let row = width as usize * PIXEL_BYTES as usize;
-        bytes.chunks_exact(self.row_bytes).take(height as usize).map(move |padded| padded.get(..row).unwrap_or(padded))
+        bytes
+            .chunks_exact(self.row_bytes)
+            .take(height as usize)
+            .map(move |padded| padded.get(..row).unwrap_or(padded))
     }
 
     /// The part of `size` from `min`, cut to the picture; `None` where nothing is left.
@@ -466,7 +495,18 @@ fn text_chunk(fact: &PictureFact) -> ITXtChunk {
 /// `name` as a keyword: printable Latin-1, 1 to 79 characters, no space at an end and no two in a row (section 11.3.3.1).
 fn keyword(name: &str) -> String {
     let allowed = |c: char| matches!(c, '!'..='~' | '\u{a1}'..='\u{ff}');
-    let kept: String = name.chars().map(|c| if allowed(c) { c } else if c.is_whitespace() { ' ' } else { '?' }).collect();
+    let kept: String = name
+        .chars()
+        .map(|c| {
+            if allowed(c) {
+                c
+            } else if c.is_whitespace() {
+                ' '
+            } else {
+                '?'
+            }
+        })
+        .collect();
     let spaced = kept.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
     let cut: String = spaced.chars().take(KEYWORD_BYTES_MAX).collect();
     match cut.trim_end() {
