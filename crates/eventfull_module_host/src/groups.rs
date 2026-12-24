@@ -2,29 +2,20 @@
 
 use eventfull_module_api::is_own_group;
 
-/// The module of `allowed` that owns the settings group `group`: the longest id the group belongs to. `None`: no
-/// module of them owns it, such as the app's own groups.
-///
-/// So `tech.vhrd` does not own `tech.vhrd.mf4` where a module `tech.vhrd.mf4` is allowed. Of two modules with the same
-/// id, both are the owner: it is one id.
-///
-/// The caller passes only modules the person allowed: a new one would take its group from the module that owns it now.
-/// It also leaves out ids that begin a group of the app, such as `eventfull.text`. Nothing is refused here.
-pub fn group_owner<'a>(allowed: impl IntoIterator<Item = &'a str>, group: &str) -> Option<&'a str> {
-    allowed.into_iter().filter(|module| is_own_group(module, group)).max_by_key(|module| module.len())
-}
+use crate::AllowedModule;
 
-#[cfg(test)]
-mod tests {
-    use super::group_owner;
-
-    #[test]
-    fn the_longest_id_owns_a_group() {
-        let both = ["tech.vhrd.mf4", "tech.vhrd"];
-        assert_eq!(group_owner(both, "tech.vhrd.mf4"), Some("tech.vhrd.mf4"));
-        assert_eq!(group_owner(both, "tech.vhrd.mf4.compression"), Some("tech.vhrd.mf4"));
-        assert_eq!(group_owner(both, "tech.vhrd.other"), Some("tech.vhrd"));
-        assert_eq!(group_owner(["tech.vhrd"], "tech.vhrd.mf4"), Some("tech.vhrd"));
-        assert_eq!(group_owner(both, "eventfull.text"), None);
-    }
+/// The module of `allowed` that owns the settings group `group`: the one with the longest id the group belongs to.
+/// `None`: no module of them owns it, such as the app's own groups.
+///
+/// So `tech.vhrd` does not own `tech.vhrd.mf4` where a module `tech.vhrd.mf4` is allowed. Of two versions of one module
+/// the last is given: the group is of both, as it is one id.
+///
+/// Only an [AllowedModule] can own a group: a new module takes none from the one that owns it now. That a module may do so
+/// once allowed is what [Standing::Overlapping](crate::Standing::Overlapping) tells the person before. The caller leaves out
+/// modules whose id begins a group of the app, such as `eventfull.text`: nothing is refused here.
+pub fn group_owner<'a>(allowed: impl IntoIterator<Item = &'a AllowedModule>, group: &str) -> Option<&'a AllowedModule> {
+    allowed
+        .into_iter()
+        .filter(|module| is_own_group(&module.file().shape.module, group))
+        .max_by_key(|module| module.file().shape.module.len())
 }

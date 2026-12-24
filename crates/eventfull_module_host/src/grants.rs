@@ -38,7 +38,51 @@ pub struct Grants {
     pub unprotected: bool,
 }
 
+/// One of the [Grants], to take it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Grant {
+    /// [Grants::memory].
+    Memory,
+    /// [Grants::temporary_files].
+    TemporaryFiles,
+    /// [Grants::gpu].
+    Gpu,
+    /// [Grants::network].
+    Network,
+    /// [Grants::unprotected].
+    Unprotected,
+}
+
 impl Grants {
+    /// What of these `shape` asks for, and no more of it than that. [Self::unprotected] stays: no shape asks for it.
+    pub(crate) fn within(&self, shape: &ShapeOwned) -> Self {
+        let mut within = Self { unprotected: self.unprotected, ..Self::default() };
+        for permission in &shape.needs.permissions {
+            match &permission.kind {
+                PermissionKindOwned::Memory(asked) => within.memory = self.memory.map(|granted| granted.min(*asked)),
+                PermissionKindOwned::TemporaryFiles(asked) => {
+                    within.temporary_files = self.temporary_files.map(|granted| granted.min(*asked));
+                }
+                PermissionKindOwned::Gpu => within.gpu = self.gpu,
+                PermissionKindOwned::Network => within.network = self.network,
+                PermissionKindOwned::Device(_) | PermissionKindOwned::Newer(_) => {}
+            }
+        }
+        within
+    }
+
+    /// Takes one back.
+    pub(crate) const fn take_back(&mut self, grant: Grant) {
+        match grant {
+            Grant::Memory => self.memory = None,
+            Grant::TemporaryFiles => self.temporary_files = None,
+            Grant::Gpu => self.gpu = false,
+            Grant::Network => self.network = false,
+            Grant::Unprotected => self.unprotected = false,
+        }
+    }
+
     /// Whether `kind` is granted. Memory and files are with the amount asked for or more. A device never is, nor a kind that this
     /// app does not know.
     pub fn covers(&self, kind: &PermissionKindOwned) -> bool {

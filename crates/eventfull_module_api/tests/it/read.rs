@@ -1,7 +1,7 @@
 use eventfull_module_api::{
     ABOUT_MAX, DeviceKind, DeviceOwned, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, MODEL_MAX, NeedsOwned, PERMISSIONS_MAX, Part,
     PermissionKindOwned, PermissionOwned, SERVES_MAX, SHAPE_MAX, ServedOwned, SettingsGroupOwned, Shape, ShapeError, ShapeOwned, VERSION,
-    is_id,
+    is_id, misleads,
 };
 use exact_units::{Bytes, Count};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -182,4 +182,63 @@ fn a_permission_is_asked_once_and_known() {
     let mut two = shape();
     two.needs.permissions.push(device("a second radio"));
     Shape::read(&bytes(&two)).expect("devices may repeat");
+}
+
+#[test]
+fn an_id_is_ascii_and_has_no_other_characters() {
+    for c in '\0'..=char::MAX {
+        let is_letter = c.is_ascii_lowercase();
+        assert_eq!(is_id(&format!("tech.{c}")), is_letter, "{c:?} first");
+        let is_inside = is_letter || c.is_ascii_digit() || matches!(c, '-' | '_');
+        assert_eq!(is_id(&format!("tech.a{c}")), is_inside, "{c:?} inside");
+    }
+}
+
+#[test]
+fn a_character_that_shows_as_nothing_or_turns_a_text_misleads() {
+    for c in [
+        '\n',
+        '\u{1b}',
+        '\u{7f}',
+        '\u{9b}',
+        '\u{ad}',
+        '\u{34f}',
+        '\u{61c}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{17b4}',
+        '\u{180b}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{200d}',
+        '\u{200f}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{202e}',
+        '\u{2060}',
+        '\u{2066}',
+        '\u{2069}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{feff}',
+        '\u{ffa0}',
+        '\u{fff9}',
+        '\u{fffc}',
+        '\u{1d159}',
+        '\u{1d173}',
+        '\u{e0001}',
+        '\u{e0041}',
+        '\u{e007f}',
+        '\u{e0100}',
+        '\u{e01ef}',
+    ] {
+        assert!(misleads(c), "{c:?}");
+        assert_eq!(refused(|s| s.label = format!("MF4{c}")), ShapeError::Text(Part::Label), "{c:?}");
+    }
+    // what stands for a character that was taken out is one to show
+    for c in [' ', 'a', 'é', 'Ж', 'ع', 'ש', 'अ', '日', '한', '\u{fffd}', '🙂'] {
+        assert!(!misleads(c), "{c:?}");
+    }
 }
