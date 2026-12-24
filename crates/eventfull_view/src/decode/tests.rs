@@ -829,7 +829,7 @@ fn wide_bundle() -> Vec<u8> {
 
 /// The item of [wide_bundle], encoded the same way.
 #[shrink_wrap::prelude::derive_shrink_wrap(owned)]
-struct Wide {
+struct WideOwned {
     id: u64,
     note: String,
     samples: Vec<u16>,
@@ -849,7 +849,7 @@ fn a_cut_or_rounded_cell_keeps_its_value_in_full() {
     };
     let decoder = d.for_track(&ItemsOwned::ShrinkWrap(t));
     let long = "x".repeat(500);
-    let payload = Wide { id: u64::MAX, note: long.clone(), samples: (0..64).collect() }
+    let payload = WideOwned { id: u64::MAX, note: long.clone(), samples: (0..64).collect() }
         .to_ww_bytes_owned()
         .expect("encodes");
     let mut out = Cells::default();
@@ -862,7 +862,7 @@ fn a_cut_or_rounded_cell_keeps_its_value_in_full() {
     assert!(whole.ends_with("62, 63]"), "{whole}");
     assert!(!id.cut && !note.cut && !samples.cut);
 
-    let payload = Wide { id: 3, note: "y".repeat(WHOLE_CHARS_MAX + 1), samples: vec![1] }
+    let payload = WideOwned { id: 3, note: "y".repeat(WHOLE_CHARS_MAX + 1), samples: vec![1] }
         .to_ww_bytes_owned()
         .expect("encodes");
     out.clear();

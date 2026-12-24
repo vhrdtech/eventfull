@@ -46,6 +46,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Export of CAN frames as a candump log, Vector ASC or pcapng for Wireshark (CORE-231).
 - Export of a table as JSON (CORE-226).
 - The event table is a source of an export, its rows and columns as shown (AX-42).
+- `decode::Cell` keeps a value that was cut or rounded in full, for exports; a field of mixed units gets a column each (AX-42).
 - `eventfull_export_picture`: a view laid out without a window and written as PNG or SVG (TL-61).
 - A boxed `Source` is a `Source` (CORE-222).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).

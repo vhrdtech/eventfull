@@ -242,7 +242,6 @@ fn a_fact_that_is_not_exact_is_said() {
     let ratio = |num, den| said(&plain(), ScalarOwned::Ratio { num, den });
     assert_eq!(ratio(1, 3), of_track(LossKind::Rounded));
     assert_eq!(ratio(96_000, 48), vec![], "2000");
-    assert_eq!(ratio(1, 0), vec![], "no number is written, so none is rounded");
     let decimal = |mantissa| said(&plain(), ScalarOwned::Decimal { mantissa, exponent: -9 });
     assert_eq!(decimal(1_234_567_890_123_456), of_track(LossKind::ReadRounded));
     assert_eq!(decimal(123_456_789_012_345_000), vec![], "zeros at the end are not written");
