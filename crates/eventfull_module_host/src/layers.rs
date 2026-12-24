@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use eventfull_module_api::misleads;
 use serde_json::{Map, Value as Json};
 use ww_json::toml_edit::{InlineTable, Item, Table, TableLike, Value as Toml};
 use ww_json::{Codec, ErrorKind, JsonError};
@@ -122,13 +123,15 @@ impl GroupModel {
         let source = Source::Program;
         measure(source, table)?;
         let (_, below) = self.settle(below, self.ty()).map_err(LayerError::encode)?;
-        let (_, value) = self.settle(value, self.ty()).map_err(LayerError::encode)?;
+        let (_, mut value) = self.settle(value, self.ty()).map_err(LayerError::encode)?;
         let mut next = table.clone();
         let mut unread = vec![];
         if let Some(defs) = struct_fields(self, self.ty()) {
             let mut before = below.clone();
             let layer = Layer { source, text: LayerText::Toml(table) };
             self.take(&layer, &mut before, &mut BTreeMap::new(), &mut vec![])?;
+            // the codec compares bytes, and would write a field again whose number only has another type
+            self.keep_same(self.ty(), &before, &mut value);
             if let (Some(before), Some(value)) = (named(&before), named(&value)) {
                 self.hide_unread(&mut next, defs, (before, value), &mut vec![], &mut unread)?;
             }
@@ -147,19 +150,34 @@ impl GroupModel {
     }
 
     /// The JSON object that gives `value` over `below`: only the fields that differ, in the order of the module.
-    /// `None`: none does.
+    /// `None`: there is nothing to write.
+    ///
+    /// `text` is the object that this one replaces, `None` for a new one. An optional struct in it that did not count, as
+    /// one without a field it needs, stays with the same content while the setting stays unset. The other fields that [merge](Self::merge) names
+    /// as [Dropped] are left out.
     ///
     /// # Errors
     ///
-    /// A `value` or `below` that is not of the group, or a value whose text would be too long or nested too deep.
-    pub fn write_json(&self, below: &ValueOwned, value: &ValueOwned) -> Result<Option<String>, LayerError> {
+    /// A `value` or `below` that is not of the group, or a `text` or a new object that is no layer: too long or nested
+    /// too deep.
+    pub fn write_json(&self, text: Option<&str>, below: &ValueOwned, value: &ValueOwned) -> Result<Option<String>, LayerError> {
+        let source = Source::Project;
         let (_, below) = self.settle(below, self.ty()).map_err(LayerError::encode)?;
         let (_, value) = self.settle(value, self.ty()).map_err(LayerError::encode)?;
-        let Some(json) = self.difference(self.ty(), &below, &value)? else {
-            return Ok(None);
-        };
+        let mut written = self.difference(self.ty(), &below, &value)?;
+        if let Some(json) = &written {
+            let text = json.to_string();
+            self.check_back(&below, &Layer { source, text: LayerText::Json(&text) }, &value)?;
+        }
+        if let Some(text) = text {
+            let mut before = below;
+            self.take(&Layer { source, text: LayerText::Json(text) }, &mut before, &mut BTreeMap::new(), &mut vec![])?;
+            written = self.with_unread(self.ty(), &json_object(source, text)?, (&before, &value), written);
+        }
+        let Some(json) = written else { return Ok(None) };
         let text = json.to_string();
-        self.check_back(&below, &Layer { source: Source::Project, text: LayerText::Json(&text) }, &value)?;
+        // what stays and what is new can be too long together
+        json_object(source, &text)?;
         Ok(Some(text))
     }
 
@@ -220,6 +238,59 @@ impl GroupModel {
             }
         }
         Ok(Some(Json::Object(object)))
+    }
+
+    /// `written`, the new JSON of a value of `ty`, with the optional structs of `old`, its JSON so far, that did not count
+    /// and that stay unset. `values` are the value as `old` gives it and as wanted.
+    fn with_unread(
+        &self,
+        ty: &TypeOwned,
+        old: &Map<String, Json>,
+        values: (&ValueOwned, &ValueOwned),
+        written: Option<Json>,
+    ) -> Option<Json> {
+        if matches!(values, (ValueOwned::Option(None), ValueOwned::Option(None))) {
+            let is_struct = option_of(self, ty).is_some_and(|inner| object_struct(self, inner).is_some());
+            return if is_struct { Some(Json::Object(old.clone())) } else { written };
+        }
+        let (Some(defs), Some(before), Some(wanted)) = (object_fields(self, ty), named(values.0), named(values.1)) else {
+            return written;
+        };
+        let is_new = written.is_none();
+        let mut fields = match written {
+            None => Map::new(),
+            Some(Json::Object(fields)) => fields,
+            other => return other,
+        };
+        // made anew, so that all fields are in the order of the module
+        let mut object = Map::new();
+        for (name, def) in known_fields(defs) {
+            let mut json = fields.remove(name);
+            if let (Some(Json::Object(old)), Some(before), Some(wanted)) =
+                (old.get(name), field_value(before, name), field_value(wanted, name))
+            {
+                json = self.with_unread(&def.ty, old, (before, wanted), json);
+            }
+            if let Some(json) = json {
+                object.insert(name.to_owned(), json);
+            }
+        }
+        (!is_new || !object.is_empty()).then_some(Json::Object(object))
+    }
+
+    /// Gives each field of `value` that means [the same](Self::same) as in `known` the very value it has there.
+    fn keep_same(&self, ty: &TypeOwned, known: &ValueOwned, value: &mut ValueOwned) {
+        if self.same(ty, known, value) {
+            value.clone_from(known);
+        } else if let (Some(defs), Some(known), Some(values)) = (object_fields(self, ty), named(known), named_mut(value)) {
+            for (name, def) in known_fields(defs) {
+                if let Some(known) = field_value(known, name)
+                    && let Some((_, value)) = values.iter_mut().find(|(field, _)| field == name)
+                {
+                    self.keep_same(&def.ty, known, value);
+                }
+            }
+        }
     }
 
     /// Whether two values of `ty` mean the same. Their bytes may differ: a quantity carries the type of its number, and
@@ -661,12 +732,9 @@ fn join(path: &str, name: &str) -> String {
     }
 }
 
-/// `text`, which may hold anything a file has, as one line of at most `max` characters that can't steer a terminal or
-/// turn the direction of the text around it.
+/// `text`, which may hold anything a file has, as one line of at most `max` characters, none of which [misleads].
 fn shown(text: &str, max: usize) -> String {
-    let is_steering =
-        |c: char| c.is_control() || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    let mut chars = text.chars().map(|c| if is_steering(c) { ' ' } else { c });
+    let mut chars = text.chars().map(|c| if misleads(c) { ' ' } else { c });
     let mut shown: String = chars.by_ref().take(max).collect();
     if chars.next().is_some() {
         shown.push_str("...");
