@@ -34,7 +34,7 @@ pub enum OpenPart {
     Devices,
     /// Memory without a limit.
     Memory,
-    /// Programs it starts that outlive it. They stay confined, each with a memory limit of its own.
+    /// Programs it starts that outlive it. On Unix they stay confined, each with a memory limit of its own.
     Detached,
 }
 
@@ -62,16 +62,12 @@ impl Closes {
         Self::on_linux(super::rules::abi())
     }
 
-    /// What this system closes. Nothing was run on a Mac: its limits are set, but memory is not said to be closed.
-    #[cfg(all(unix, not(target_os = "linux")))]
+    /// What this system closes: nothing for sure. Nothing was run on a Mac: its limits are set, but memory is not said to
+    /// be closed. Windows puts a module into its job a moment after the start, and a program the module starts before
+    /// that is outside: it has no memory limit and can outlive the module.
+    #[cfg(not(target_os = "linux"))]
     pub(super) fn here() -> Self {
         Self::default()
-    }
-
-    /// What this system closes: the host's job object limits memory and ends every program the module starts.
-    #[cfg(not(unix))]
-    pub(super) fn here() -> Self {
-        Self { memory: true, detached: true, ..Self::default() }
     }
 
     /// What Linux closes with this version of Landlock, and with the filter of system calls where this build has it. A
