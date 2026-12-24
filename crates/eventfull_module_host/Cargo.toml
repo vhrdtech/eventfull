@@ -21,7 +21,6 @@ shrink_wrap = { workspace = true, features = ["std"] }
 # the settings of a group, read and written by the model a module gives
 ww_json = { workspace = true }
 ww_self = { workspace = true }
-ww_version = { workspace = true, features = ["std"] }
 
 # a browser starts no process
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

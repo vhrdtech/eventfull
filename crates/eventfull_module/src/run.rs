@@ -152,11 +152,9 @@ fn wait(says: &Receiver<Said>) -> Result<(), RunError> {
         Err(mpsc::RecvError) => return Err(RunError::Panicked),
     }
     match says.recv_timeout(END_MAX) {
-        // the app left before it opened the link
-        Ok(Said::Served(Err(RunError::NoLink))) => Ok(()),
+        // the app left before it opened the link, or a call still runs: the app asked for the end and gets it
+        Ok(Said::Served(Err(RunError::NoLink)) | Said::InputClosed) | Err(_) => Ok(()),
         Ok(Said::Served(served)) => served,
-        // a call still runs: the app asked for the end and gets it
-        Ok(Said::InputClosed) | Err(_) => Ok(()),
     }
 }
 

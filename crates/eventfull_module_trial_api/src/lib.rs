@@ -5,8 +5,9 @@ use core::time::Duration;
 use eventfull_module_api::Contract;
 use ww_api::prelude::*;
 
-/// How a host treats the modules of this contract. An honest module ends at once, and the time it may take is long enough for a
-/// busy PC. A test that has a module killed for staying sets a shorter one with [Contract::with_exit_max].
+/// How a host treats the modules of this contract.
+///
+/// An honest module ends at once, and the time it may take is long enough for a busy PC. A test that has a module killed for staying sets a shorter one with [Contract::with_exit_max].
 pub const CONTRACT: Contract =
     Contract::new("eventfull_module_trial_api", VERSION, Duration::from_millis(500)).with_exit_max(Duration::from_secs(10));
 
