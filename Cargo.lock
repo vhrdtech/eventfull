@@ -2059,6 +2059,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_feed_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_feed_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_ffmpeg"
 version = "0.132.0"
 dependencies = [

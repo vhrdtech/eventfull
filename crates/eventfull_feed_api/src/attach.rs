@@ -1,0 +1,74 @@
+//! What a feed carries and where it goes on.
+
+use exact_units::Fixed;
+use exact_units::prefix::Milli;
+use exact_units::units::Second;
+use shrink_wrap::prelude::*;
+use ww_tape::{ItemNum, TrackNum};
+
+use crate::limits::Limits;
+
+/// A run's id: `eventfull_core`'s `RunId`, which needs `std` as this crate does not.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct RunId {
+    /// The hash of its record.
+    pub record: [u8; 16],
+    /// What tells two runs of one record apart.
+    pub nonce: u64,
+}
+
+/// Starts a feed or goes on with one.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct Attach<'i> {
+    /// The tracks that go in, each number once. At most [TRACKS_MAX](crate::TRACKS_MAX).
+    pub inputs: RefVec<'i, Input>,
+    /// The run that everything coming out belongs to. The caller names it, so a module needs no source of ids.
+    pub output: RunId,
+    /// Where each track of [output](Self::output) goes on. A track not named starts at item 0; all do at the first attach.
+    pub go_on: RefVec<'i, Next>,
+    /// The most the caller takes of what comes out.
+    pub limits: Limits,
+    /// How long a live item of the output may wait for others before it goes out.
+    pub delay_max: Fixed<Second, Milli, u32>,
+}
+
+/// A track that goes in.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Input {
+    /// Its number in this feed, the same at every attach.
+    pub track: TrackNum,
+    /// The run it belongs to. Another run than at the attach before starts from [first_item](Self::first_item).
+    pub run: RunId,
+    /// Its first item in the feed, for a side that holds nothing of it yet.
+    pub first_item: ItemNum,
+}
+
+/// Where a track of a run goes on.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Next {
+    /// Its number in this feed.
+    pub track: TrackNum,
+    /// The item after the last one that arrived.
+    pub item: ItemNum,
+}
+
+/// Where a side goes on with a track of a run it names.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Position {
+    /// Its number in this feed.
+    pub track: TrackNum,
+    /// The run whose items arrived.
+    pub run: RunId,
+    /// The item after the last one that arrived.
+    pub next_item: ItemNum,
+}
+
+/// The answer to an [Attach].
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct Attached<'i> {
+    /// What the module holds of the inputs. A track not named, or named with another run, starts at its
+    /// [first_item](Input::first_item).
+    pub go_on: RefVec<'i, Position>,
+    /// The most the module takes of what goes in.
+    pub limits: Limits,
+}
