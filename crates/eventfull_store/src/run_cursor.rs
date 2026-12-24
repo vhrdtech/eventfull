@@ -243,7 +243,8 @@ impl RunCursor {
     /// A cursor over `tracks` of run `run`, each from the item given, that goes on under `pressure` when it is read slowly.
     ///
     /// Refused for a track the run does not have ([Refused::UnknownTrackId]), for a state track ([Refused::WrongKind])
-    /// and for a track named twice ([Refused::TrackHeld]).
+    /// and for a track named twice ([Refused::TrackHeld]). The last two name the track by its number in the files, as
+    /// [Store::read_run] reads it: not the one its producer gave it, which a closed run no longer has.
     pub fn new(store: Arc<Store>, run: RunId, tracks: &[(TrackId, u64)], pressure: Pressure) -> Result<Self, StoreError> {
         let changes = store.subscribe();
         let held = store.read_run(run)?;

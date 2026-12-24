@@ -1222,8 +1222,14 @@ fn a_track_the_run_does_not_have_is_refused() {
 fn a_track_named_twice_is_refused() {
     let run = Run::of(&[HOST, HOST]);
     let tracks = [(run.tracks[1].id, 0), (run.tracks[0].id, 0), (run.tracks[1].id, 5)];
+    let held = run.store.read_run(run.writer.id()).expect("the run reads");
+    let def = held.chain_of(run.tracks[1].id).described().track_by_id(run.tracks[1].id);
+    let twice = def.expect("the track in the files").number.get();
     let cursor = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &tracks, Pressure::Everything);
-    assert!(matches!(cursor, Err(StoreError::Refused(Refused::TrackHeld { number: 2 }))), "{cursor:?}");
+    assert!(
+        matches!(cursor, Err(StoreError::Refused(Refused::TrackHeld { number })) if number == twice),
+        "track {twice} of the files: {cursor:?}"
+    );
     assert_eq!(run.store.readers(), []);
 }
 
