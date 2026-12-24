@@ -18,6 +18,10 @@ const FLOOR_NODES: u64 = 64;
 /// raises to the floor a grid of the same powers gives ([range_of]). An average of frames spreads less: its floor
 /// lies up to this much higher than its powers' would.
 const MEAN_LEVEL_BELOW_POWER_DB: f64 = 2.506_8;
+/// Tiles read cell by cell at most, where every node of a grid holds silence, for the floor of the levels between it.
+const SILENT_TILES_MAX: usize = 64;
+/// 2^64 over the golden ratio: the factor of a multiplicative hash that spreads numbers in a row evenly.
+const HASH_FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Where a heat-map lane's levels' range starts.
 ///
@@ -53,12 +57,74 @@ pub(super) struct RangeFold {
     level: Option<u8>,
     lo: f64,
     hi: f64,
-    /// The lowest value that has a level: of the nodes and chunks without a cell of no power
+    /// The lowest value that has a level: of the nodes and chunks without a cell of no level
     lowest: f64,
-    /// Each node's or chunk's mean by the first cell of its tile and its first step, and whether its tile is whole
-    means: BTreeMap<(u32, u64), (f64, bool)>,
+    /// Each node's or chunk's mean, by the first cell of its tile and its first step
+    means: BTreeMap<(u32, u64), Mean>,
+    /// The nodes with cells of no level beside others, by the same: their stored mean takes those in
+    silent: BTreeMap<(u32, u64), Silent>,
     /// The first step of each tile's last node or chunk, by the tile's first cell: a refresh may make it longer
     last: BTreeMap<u32, u64>,
+}
+
+/// The mean of a node's or a chunk's cells that hold a level.
+#[derive(Debug, Clone, Copy)]
+struct Mean {
+    value: f64,
+    /// Its weight among the others: the share of the cells it is of, so one faint step beside silence says little
+    share: f64,
+    /// Its tile is whole, not cut by the grid's edge
+    whole: bool,
+}
+
+/// A node with cells of no level beside others.
+#[derive(Debug, Clone)]
+struct Silent {
+    /// The cells of its tile, and its time steps
+    cells: Range<u32>,
+    items: Range<u64>,
+    whole: bool,
+    /// Its cells were read, and the mean of those that hold a level
+    read: bool,
+    mean: Option<Mean>,
+}
+
+/// The cells that hold a level, those over a value of none: their sum and how many of how many.
+#[derive(Debug, Clone, Copy, Default)]
+struct Held {
+    sum: f64,
+    held: usize,
+    cells: usize,
+}
+
+impl Held {
+    fn add(&mut self, values: &[f64], none: f64) {
+        for v in values.iter().filter(|v| **v > none) {
+            self.sum += v;
+            self.held += 1;
+        }
+        self.cells += values.len();
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]
+    fn mean(self, scale: f64, whole: bool) -> Option<Mean> {
+        (self.held > 0).then(|| Mean {
+            value: self.sum * scale / self.held as f64,
+            share: self.held as f64 / self.cells as f64,
+            whole,
+        })
+    }
+}
+
+/// How a grid's values are folded: what they are worth, and the value at and under which a cell holds no level.
+#[derive(Debug, Clone, Copy)]
+struct Values {
+    scale: f64,
+    /// Digital silence: an i16 grid of levels' least value (eventfull_spectrogram's `level_of`), read as a level it gave
+    /// the range -3277.8 to -3276.8 dB; minus infinity of other levels; 0 of a power
+    none: f64,
+    /// Cells across a whole tile
+    tile: u32,
 }
 
 impl RangeFold {
@@ -80,6 +146,90 @@ impl RangeFold {
         self.items = items.clone();
         self.last.values().min().copied().unwrap_or(items.start)
     }
+
+    /// Takes in the node or chunk of `items` of the tile of `cells`, its values from `min` to `max`; false where none has a level.
+    fn bounds(&mut self, (min, max): (f64, f64), (cells, items): (&Range<u32>, &Range<u64>), of: Values) -> bool {
+        let last = self.last.entry(cells.start).or_insert(items.start);
+        *last = (*last).max(items.start);
+        // a grid of zeros still spans from 0: a power without a level, no level of an i16
+        if max > of.none || of.none == 0.0 {
+            self.lo = self.lo.min(min * of.scale);
+            self.hi = self.hi.max(max * of.scale);
+        }
+        if min > of.none {
+            self.lowest = self.lowest.min(min * of.scale);
+        }
+        max > of.none
+    }
+
+    /// Takes in a summary node, its cells summing to `sum`.
+    fn node(&mut self, bounds: (f64, f64), sum: f64, (cells, items): (Range<u32>, Range<u64>), of: Values) {
+        if !self.bounds(bounds, (&cells, &items), of) {
+            return;
+        }
+        let (key, whole) = ((cells.start, items.start), cells.end - cells.start >= of.tile);
+        // a refresh may have made it longer, by silence too
+        self.means.remove(&key);
+        self.silent.remove(&key);
+        if bounds.0 > of.none {
+            #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]
+            let count = u64::from(cells.end - cells.start).saturating_mul(items.end - items.start) as f64;
+            let value = sum * of.scale / count;
+            self.means.insert(key, Mean { value, share: 1.0, whole });
+        } else {
+            self.silent.insert(key, Silent { cells, items, whole, read: false, mean: None });
+        }
+    }
+
+    /// Takes in a chunk's `values`.
+    fn chunk(&mut self, values: &[f64], (cells, items): (Range<u32>, Range<u64>), of: Values) {
+        let bounds = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
+        self.bounds(bounds, (&cells, &items), of);
+        let mut held = Held::default();
+        held.add(values, of.none);
+        if let Some(mean) = held.mean(of.scale, cells.end - cells.start >= of.tile) {
+            self.means.insert((cells.start, items.start), mean);
+        }
+    }
+
+    /// Reads the cells of nodes that hold silence where no whole tile's node is free of it: [SILENT_TILES_MAX] of them at
+    /// most, picked by a hash of where they lie, so they spread over the grid and a grown one keeps most of those read.
+    /// The blocks read.
+    fn read_silent<P: PieceSources>(&mut self, chain: &ChainReader<P>, index: &GridIndex, of: Values) -> Result<usize, HeatmapError> {
+        if self.means.values().any(|m| m.whole) {
+            return Ok(0);
+        }
+        let whole = self.silent.values().any(|s| s.whole);
+        let mut picked: Vec<_> = self.silent.iter_mut().filter(|(_, s)| s.whole == whole).collect();
+        picked.sort_by_key(|((cell, step), _)| ((u64::from(*cell) << 32) ^ step).wrapping_mul(HASH_FACTOR));
+        let mut blocks = 0;
+        for (_, node) in picked.into_iter().take(SILENT_TILES_MAX).filter(|(_, s)| !s.read) {
+            let Silent { cells, items, .. } = node.clone();
+            let ticks = index.tick_of(items.start).zip(index.tick_of(items.end.saturating_sub(1)));
+            let Some((from, to)) = ticks else { continue };
+            let mut held = Held::default();
+            let time = from..to.saturating_add(1);
+            let visit = strip::read_cells(chain, index, (time, std::slice::from_ref(&cells), 0), &mut |(first, _), across, values| {
+                let steps = values.chunks(across.len().max(1)).zip(first..);
+                for (step, _) in steps.filter(|(_, at)| items.contains(at)) {
+                    held.add(step, of.none);
+                }
+            })?;
+            blocks += visit.blocks;
+            (node.read, node.mean) = (true, held.mean(of.scale, node.whole));
+        }
+        Ok(blocks)
+    }
+
+    /// The means the floor is a percentile of, each with its weight: of nodes free of silence where a whole tile has
+    /// one, else those read cell by cell too; of whole tiles where one is among them.
+    fn floor_means(&self) -> Vec<(f64, f64)> {
+        let clean = self.means.values().any(|m| m.whole);
+        let read = self.silent.values().filter(|_| !clean).filter_map(|s| s.mean.as_ref());
+        let means: Vec<&Mean> = self.means.values().chain(read).collect();
+        let whole = means.iter().any(|m| m.whole);
+        means.iter().filter(|m| m.whole == whole).map(|m| (m.value, m.share)).collect()
+    }
 }
 
 /// The levels' range of grid `index`, kept in `lane` while the grid's index and `floor` are the same: up to its
@@ -87,9 +237,10 @@ impl RangeFold {
 /// levels; down to its minimum where a value is below zero; of a grid of counts, from none. The means are those of the
 /// coarsest summary level with [FLOOR_NODES] nodes along the grid's time: a mean over a longer stretch takes in every transient's power, never the floor's. Of a grid
 /// of levels a tile's mean level is raised by [MEAN_LEVEL_BELOW_POWER_DB]: the level of the mean power of the same
-/// cells; a node or block whose maximum is an i16 grid's least value, no power (eventfull_spectrogram's `level_of`),
-/// holds no level and is left out, and one whose minimum is it doesn't say its lowest level. A grid without a summary
-/// level yet takes the means of its chunks' tiles; one without a cell or a level, [LevelRange::default]'s span in its own scale.
+/// cells. Digital silence is no level: a cell of it ([Values::none]) stays out of the bounds, the means and the
+/// percentile. A summary node holding some keeps no count of it, so only nodes free of it count where one is, else some
+/// of the others are read cell by cell ([RangeFold::read_silent]). A grid without a summary level yet takes the means of
+/// its chunks' tiles; one without a cell or a level, [LevelRange::default]'s span in its own scale.
 pub(super) fn range_of<P: PieceSources>(
     chain: &ChainReader<P>,
     (track, index): (TrackId, &Arc<GridIndex>),
@@ -114,7 +265,13 @@ pub(super) fn range_of<P: PieceSources>(
     let steps = index.items().end.saturating_sub(index.items().start);
     let levels = || index.summary_levels();
     let (axis, _) = axis_of(index)?;
-    let (extent, tile) = (axis.extent.0, axis.tile_extent.0);
+    let scale = index.shape().scale.to_f64();
+    let none_at = match (holds_levels, index.shape().shape.element == ElementDesc::of(Element::I16)) {
+        (true, true) => f64::from(i16::MIN),
+        (true, false) => f64::NEG_INFINITY,
+        (false, _) => 0.0,
+    };
+    let of = Values { scale, none: none_at, tile: axis.tile_extent.0 };
     // the minimum and the maximum are the same at every level
     let level = levels()
         .filter(|(_, shift)| steps >> shift >= FLOOR_NODES)
@@ -125,41 +282,19 @@ pub(super) fn range_of<P: PieceSources>(
     let from = fold.renew((track, chain.described().id), index, level);
     // the nodes and chunks from the first step of each tile's last: one a refresh made longer replaces its mean
     let time = index.tick_of(from).unwrap_or(i64::MIN)..i64::MAX;
-    let scale = index.shape().scale.to_f64();
-    // the value of no power: digital silence, read as it is, gave the range -3277.8 to -3276.8 dB
-    let no_power = (holds_levels && index.shape().shape.element == ElementDesc::of(Element::I16)).then_some(f64::from(i16::MIN));
-    let mut add = |(min, max, sum): (f64, f64, f64), (first_cell, across): (u32, u32), (first, items): (u64, u64)| {
-        let last = fold.last.entry(first_cell).or_insert(first);
-        *last = (*last).max(first);
-        if no_power == Some(max) {
-            return;
-        }
-        fold.lo = fold.lo.min(min * scale);
-        fold.hi = fold.hi.max(max * scale);
-        // no power has no level: of a node holding some, the lowest level is not known
-        if no_power != Some(min) && (holds_levels || min > 0.0) {
-            fold.lowest = fold.lowest.min(min * scale);
-        }
-        #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]
-        let cells = u64::from(across).saturating_mul(items) as f64;
-        if cells > 0.0 {
-            fold.means.insert((first_cell, first), (sum * scale / cells, across >= tile));
-        }
-    };
-    let all = 0..extent;
+    let all = 0..axis.extent.0;
     let box_ = std::slice::from_ref(&all);
     let visit = if let Some(level) = level {
         chain.grid_nodes(index, time, box_, level, |n| {
-            if let (Some(c), Some(cells)) = (n.stats.channels.first(), n.cells.first()) {
-                let across = n.cells.iter().map(|r| r.end - r.start).product::<u32>();
-                add((c.min[0].as_f64(), c.max[0].as_f64(), c.sum[0]), (cells.start, across), (n.first_item, n.items));
+            if let (Some(c), [cells]) = (n.stats.channels.first(), n.cells) {
+                let place = (cells.clone(), n.first_item..n.first_item.saturating_add(n.items));
+                fold.node((c.min[0].as_f64(), c.max[0].as_f64()), c.sum[0], place, of);
             }
         })?
     } else {
         // no summary tree is placed before a piece's cut or the run's close: a live grid's first piece
         strip::read_cells(chain, index, (time, box_, 0), &mut |(first, count), cells, values| {
-            let (min, max) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
-            add((min, max, values.iter().sum()), (cells.start, cells.end - cells.start), (first, count));
+            fold.chunk(values, (cells, first..first.saturating_add(count)), of);
         })?
     };
     lane.range_blocks = visit.blocks;
@@ -167,11 +302,12 @@ pub(super) fn range_of<P: PieceSources>(
     if counts {
         return Ok(LevelRange::of_counts(fold.hi).unwrap_or(none));
     }
-    // the mean of each whole tile's node or block, then of each where no tile is whole
-    let any_whole = fold.means.values().any(|(_, whole)| *whole);
-    let mut means: Vec<f64> = fold.means.values().filter(|(_, whole)| *whole == any_whole).map(|(m, _)| *m).collect();
+    if holds_levels || fold.lo >= 0.0 {
+        lane.range_blocks += lane.fold.read_silent(chain, index, of)?;
+    }
+    let fold = &lane.fold;
     let (all, span) = (floor.levels == LevelsShown::All, floor.levels.span());
-    let floor = percentile(&mut means, floor.percentile);
+    let floor = percentile(&mut fold.floor_means(), floor.percentile);
     if holds_levels {
         let lo = if all { fold.lowest } else { floor + MEAN_LEVEL_BELOW_POWER_DB };
         return Ok(LevelRange::of_levels(lo, fold.hi, span).unwrap_or(none));
@@ -188,23 +324,18 @@ pub(super) fn range_of<P: PieceSources>(
     Ok(LevelRange::of_stats(lo, fold.hi, span).unwrap_or(none))
 }
 
-/// The `p`th percentile of `values`, by nearest rank, NaN left out: the least value at least `p` percent of them are
-/// no greater than. NaN without one.
-fn percentile(values: &mut Vec<f64>, p: f64) -> f64 {
-    values.retain(|v| !v.is_nan());
-    let n = values.len();
-    if n == 0 {
-        return f64::NAN;
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss,
-        reason = "a rank among the values"
-    )]
-    let rank = ((p.clamp(0.0, 100.0) / 100.0 * n as f64).ceil() as usize).clamp(1, n);
-    let (_, v, _) = values.select_nth_unstable_by(rank - 1, f64::total_cmp);
-    *v
+/// The `p`th percentile of `values`, each with its weight, by nearest rank, NaN left out: the least value at least `p`
+/// percent of the weight is no greater than. NaN without one.
+fn percentile(values: &mut Vec<(f64, f64)>, p: f64) -> f64 {
+    values.retain(|(v, _)| !v.is_nan());
+    values.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let rank = p.clamp(0.0, 100.0) / 100.0 * values.iter().map(|(_, w)| w).sum::<f64>();
+    let mut held = 0.0;
+    let at = values.iter().find(|(_, w)| {
+        held += w;
+        held >= rank
+    });
+    at.or(values.last()).map_or(f64::NAN, |(v, _)| *v)
 }
 
 #[cfg(test)]
@@ -213,11 +344,12 @@ mod tests {
 
     #[test]
     fn a_percentile_is_a_value_by_nearest_rank() {
-        let mut v: Vec<f64> = (1..=20).rev().map(f64::from).chain([f64::NAN]).collect();
+        let mut v: Vec<(f64, f64)> = (1..=20).rev().map(f64::from).chain([f64::NAN]).map(|v| (v, 1.0)).collect();
         assert_eq!(percentile(&mut v, 5.0), 1.0, "the 1st of 20");
         assert_eq!(percentile(&mut v, 6.0), 2.0, "the 2nd: 1.2 rounds up");
         assert_eq!(percentile(&mut v, 50.0), 10.0);
         assert_eq!((percentile(&mut v, 0.0), percentile(&mut v, 100.0), percentile(&mut v, 250.0)), (1.0, 20.0, 20.0));
-        assert!(percentile(&mut vec![f64::NAN], 5.0).is_nan(), "none");
+        assert!(percentile(&mut vec![(f64::NAN, 1.0)], 5.0).is_nan(), "none");
+        assert_eq!(percentile(&mut vec![(1.0, 0.2), (2.0, 4.0), (3.0, 1.0)], 5.0), 2.0, "a light value is passed over");
     }
 }

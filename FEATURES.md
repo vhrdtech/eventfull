@@ -3660,9 +3660,16 @@ checked against the code on 3 Dec 2026.
   - A heat-map lane of levels leaves the nodes and blocks of no power, an i16 grid's least value, out of its range.
     Before, a spectrogram whose computed part was digital silence read the range -3277.8 to -3276.8 dB and drew a
     pale block. Scopewright showed it while its analysis ran.
-  - Where: `eventfull_view/src/heatmap/mod.rs` (`range_of`).
+  - Where: `eventfull_view/src/heatmap/range.rs` (`range_of`).
   - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` `a_spectrogram_of_silence_so_far_reads_a_range_below_0_db`,
     over `eventfull_samples/src/sound.rs` (`SoundSpectrogram`: 45 s at 192 kHz computed a batch at a time).
+- ✅ **TL-367 silence-no-level**
+  - Digital silence is no level: its cells stay out of the average the colours start at, and out of its percentile.
+    A summary node holding some silence keeps no count of it: it is left out while a node free of silence is there;
+    where every node holds some, 64 of them at most, spread over the grid, are read cell by cell. The files stay as
+    they are, and an old file shows the same. A grid of silence alone keeps the range -120 to 0 dB.
+  - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold`).
+  - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `silence_between_noise_leaves_the_floor_at_the_noise`.
 - ✅ **TL-265 heatmap-keep-grown-rows**
   - A heat-map lane of a growing grid keeps the levels of a unit read past the steps every tile held, and reads it
     again from a new index past the steps it holds whole. Before, each sealed batch dropped the unit, 256 columns, and

@@ -569,3 +569,46 @@ fn a_growing_grids_range_folds_only_the_chunks_it_grew_by() {
     w.close(CloseAs::Closed).expect("closed");
     project.close().expect("project closed");
 }
+
+/// White noise at about `peak` of 32768, repeatable, silent, all zeros, wherever `silent` says so of a time in seconds.
+fn noise((rate_hz, seconds): (u32, u32), peak: f64, silent: impl Fn(f64) -> bool) -> Vec<i16> {
+    let mut x: u32 = 0x2545_f491;
+    (0..rate_hz * seconds)
+        .map(|k| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = peak * (f64::from(x >> 16) / 32_768.0 - 1.0);
+            if silent(f64::from(k) / f64::from(rate_hz)) { 0 } else { v as i16 }
+        })
+        .collect()
+}
+
+/// Digital silence is no level (TL-367): noise cut by stretches of zeros gives the floor the noise gives alone, of a
+/// grid read by its chunks and by its summary nodes, and of one whose every node holds some silence.
+#[test]
+fn silence_between_noise_leaves_the_floor_at_the_noise() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = ns_clock().expect("a clock");
+    let ax = axis(&clock, 0.0, f64::from(SHORT.1), 200.0);
+    let floor_of = |precision, name: &str, samples: &[i16]| {
+        let quietest = |reader: &RunReader, grid| layout_showing(reader, (grid, LevelsShown::Quietest), &clock, (&ax, 128.0)).range.lo;
+        let mut live = f64::NAN;
+        let path = root.path().join(format!("{name}, {precision:?}.wwt"));
+        let settings = Settings { precision, ..Settings::stft(FFT, FFT / 2) };
+        let (reader, grid) = spectrogram(&path, &clock, settings, (SHORT.0, samples), |r, grid| live = quietest(&r, grid));
+        [live, quietest(&reader, grid)]
+    };
+    let cuts: [(&str, fn(f64) -> bool); 3] = [
+        ("a silent start", |t| t < 8.0),
+        ("a silent half of each second", |t| t % 1.0 < 0.5),
+        ("silence but for a second in five", |t| t % 5.0 > 1.0),
+    ];
+    for precision in [Settings::stft(FFT, FFT / 2).precision, Precision::Power] {
+        let alone = floor_of(precision, "alone", &noise(SHORT, 3_000.0, |_| false));
+        for (what, silent) in cuts {
+            let cut = floor_of(precision, what, &noise(SHORT, 3_000.0, silent));
+            for ((form, a), c) in ["live", "closed"].into_iter().zip(alone).zip(cut) {
+                assert!((a - c).abs() < 3.0, "{what}, {precision:?}, {form}: the floor at {c} dB, of the noise alone {a} dB");
+            }
+        }
+    }
+}
