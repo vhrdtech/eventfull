@@ -39,6 +39,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::own_tracks`: the tracks of a run that eventfull wrote about its other tracks (FEED-5).
 - `eventfull_feed_api`: each side says how many frames it has taken, and `Attach` carries a number (FEED-8).
 - `Store::readers` lists the cursors that read a store's runs and how far each is behind (FEED-4).
+- `StoreSink::stored_item` says which stored item a feed's number is after a gap; `FeedNumbers` reads it from the run (FEED-6).
+- Each track of a `StoreSink` states its origin: what the app gives and the feed's inputs (FEED-6).
+- `StoreSource` marks where a track is complete, counts late items, skips items for a slow reader (FEED-5).
+- `FeedWriter` writes items over a carrier and keeps them until the other side took them (FEED-7).
+- `ByTime` gives the items of several tracks in order of time, within a limit of bytes (FEED-7).
+- `StoreReader` reads tracks of a store in the same program as a feed gives them, without blocks (FEED-7).
+- `HostCarrier` and `ModuleCarrier`: a block feed over the link to a confined module (FEED-8).
+- `eventfull_benchmarks -- block-feed` measures a feed into a module, calls beside it and a stuck reader (FEED-10).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).
@@ -55,6 +63,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `Change` has the new variant `Covered`, sent when a run's writer moves on the time it covers (FEED-5).
 - Over a wide group the hover card tells the items within 24 points of the pointer, lit (TL-55).
 - Breaking: `Spotlight` has the new field `torch`, `GroupCard` the new fields `whole` and `far` (TL-55).
 - Layouts are `w5.34`: the core types they hold are at `w4.17` (MRK-14).
@@ -81,6 +90,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
+- Subscribers and readers of a run hear when its writer is dropped without closing it (FEED-4).
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 
 ## [0.132.0] - 2026-12-24
