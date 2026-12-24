@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
-use eventfull_module_api::{MODEL_MAX, SettingsGroupOwned};
+use eventfull_module_api::{INITIAL_MAX, MODEL_MAX, SettingsGroupOwned, misleads};
 use eventfull_module_host::{GroupModel, GroupTexts, Layer, LayerError, LayerText, Merged, ModelError, Source};
 use eventfull_module_trial::group;
 use eventfull_module_trial_api::bundle::SOURCE_BUNDLE;
@@ -378,7 +378,7 @@ fn an_old_text_that_is_no_layer_is_not_replaced() {
 fn what_stays_and_what_is_new_are_not_too_long_together() {
     let model = nested();
     let old = format!(r#"{{"extra": {{"digits": "{}"}}}}"#, "x".repeat(200 << 10));
-    let wanted = nested_value(&"x".repeat(100 << 10), (true, None), None);
+    let wanted = nested_value(&"x".repeat(60 << 10), (true, None), None);
     let refused = model.write_json(Some(&old), model.defaults(), &wanted);
     assert_eq!(refused, Err(LayerError::TooLong { source: Source::Project }));
 }
@@ -533,6 +533,27 @@ fn a_layer_past_the_limits_is_refused() {
         model.merge(&[toml_layer(Source::Program, &table)]),
         Err(LayerError::TooDeep { source: Source::Program })
     );
+}
+
+#[test]
+fn settings_too_long_for_a_request_are_refused() {
+    let model = trial();
+    let long = "x".repeat(INITIAL_MAX);
+    let json = format!(r#"{{"separator": "{long}"}}"#);
+    let project = json_layer(Source::Project, &json);
+    assert_eq!(model.merge(&[project]), Err(LayerError::ValuesTooLong));
+    let shorter = model
+        .merge(&[project, json_layer(Source::Use, r#"{"separator": ";"}"#)])
+        .expect("the long text is replaced");
+    assert_eq!(settings(&shorter).separator, ";");
+
+    let mut wanted = settings(&shorter);
+    wanted.separator = long;
+    let wanted = value(&model, &wanted);
+    assert_eq!(model.write_json(None, model.defaults(), &wanted), Err(LayerError::ValuesTooLong));
+    let mut file = toml("separator = \";\" # mine\n");
+    assert_eq!(model.write_toml(&mut file, model.defaults(), &wanted), Err(LayerError::ValuesTooLong));
+    assert_eq!(file.to_string(), "separator = \";\" # mine\n");
 }
 
 #[test]
@@ -751,12 +772,17 @@ fn defaults_of_another_type_are_refused_with_their_cause() {
 }
 
 /// [nested_group] with its types changed.
-fn changed_types(change: impl FnOnce(&mut ApiBundleOwned)) -> ModelError {
+fn changed_group(change: impl FnOnce(&mut ApiBundleOwned)) -> SettingsGroupOwned {
     let mut group = nested_group();
     let mut bundle = ApiBundleOwned::from_ww_bytes_owned(&group.model).expect("the nested model is a bundle");
     change(&mut bundle);
     group.model = bundle.to_ww_bytes_owned().expect("a bundle is written");
-    GroupModel::read(&group).expect_err("the model is wrong")
+    group
+}
+
+/// What is wrong with a [changed_group].
+fn changed_types(change: impl FnOnce(&mut ApiBundleOwned)) -> ModelError {
+    GroupModel::read(&changed_group(change)).expect_err("the model is wrong")
 }
 
 /// The struct `name` of `bundle`.
@@ -886,15 +912,69 @@ fn a_model_that_refers_to_no_type_is_refused() {
     assert!(matches!(refused, ModelError::Types(_)), "{refused:?}");
 }
 
+/// An app may print the whole chain of causes.
 #[test]
-fn a_field_name_that_makes_paths_ambiguous_is_refused() {
-    for name in ["", "limits.header", "unset_to_none", "use_parent", "separator", "a\u{1b}b"] {
+fn the_causes_of_a_refused_model_can_not_steer_the_terminal() {
+    let refused = changed_types(|bundle| {
+        let at = bundle
+            .types
+            .iter()
+            .position(
+                |location| matches!(location, TypeLocationOwned::InLine { ty: TypeOwned::Struct(item), .. } if item.ident == "Limits"),
+            )
+            .expect("the group has the struct");
+        let limits = struct_mut(bundle, "Limits");
+        limits.ident = format!("\u{1b}[2J\u{202e}{}", "x".repeat(10_000));
+        // a type that contains itself is refused by its name
+        let type_idx = UNib32(u32::try_from(at).expect("a bundle has few types"));
+        fields_mut(limits).first_mut().expect("the struct has fields").ty = TypeOwned::OutOfLine { type_idx };
+    });
+    assert!(matches!(refused, ModelError::Types(_)), "{refused}");
+    let mut cause: Option<&dyn Error> = Some(&refused);
+    let mut said = vec![];
+    while let Some(error) = cause {
+        said.push(error.to_string());
+        cause = error.source();
+    }
+    assert!(said.iter().any(|text| text.contains("[2J")), "the name is in no cause: {said:?}");
+    assert!(said.iter().all(|text| text.len() < 2048 && !text.contains(misleads)), "{said:?}");
+}
+
+#[test]
+fn a_field_name_that_makes_paths_ambiguous_or_misleads_is_refused() {
+    let long = "x".repeat(129);
+    let hidden = ["a\u{1b}b", "rows\u{3164}", "\u{115f}", "rows\u{ffa0}", long.as_str()];
+    for name in ["", "limits.header", "unset_to_none", "use_parent", "separator"].into_iter().chain(hidden) {
         let refused = changed_types(|bundle| {
             if let Some(field) = own_fields(bundle).last_mut() {
                 field.ident = Some(name.to_owned());
             }
         });
         assert!(matches!(refused, ModelError::FieldName(_)), "{name:?}: {refused:?}");
+    }
+}
+
+#[test]
+fn a_field_name_of_128_bytes_or_in_another_script_is_taken() {
+    for name in ["x".repeat(128), "größe_列".to_owned()] {
+        let group = changed_group(|bundle| own_fields(bundle).last_mut().expect("the group has fields").ident = Some(name.clone()));
+        GroupModel::read(&group).expect("a good name");
+    }
+}
+
+#[test]
+fn a_variant_name_that_misleads_or_is_too_long_is_refused() {
+    for name in [String::new(), "Lf\u{3164}".into(), "Lf\u{202e}".into(), "x".repeat(129)] {
+        let refused = changed_types(|bundle| {
+            let ending = bundle.types.iter_mut().find_map(|location| match location {
+                TypeLocationOwned::InLine { ty: TypeOwned::Enum(item), .. } if item.ident == "Ending" => Some(item),
+                _ => None,
+            });
+            let variants = &mut ending.expect("the bundle has the enum").variants;
+            variants.first_mut().expect("the enum has variants").ident.clone_from(&name);
+        });
+        assert!(matches!(refused, ModelError::VariantName(_)), "{name:?}: {refused:?}");
+        assert!(!refused.to_string().contains(misleads), "{refused}");
     }
 }
 
@@ -936,9 +1016,14 @@ fn group_byte(bundle: &ApiBundleOwned) -> Box<TypeOwned> {
     digits.expect("the trial has the field")
 }
 
-/// [nested_group] with a list, `rows`, of structs whose one field is an array of `pad_bytes` that has a default.
-#[cfg(target_os = "linux")]
-fn padded_group(pad_bytes: u32) -> SettingsGroupOwned {
+/// [nested_group] with more fields, which `fields` makes of the type `Row`: each a name, its type and its default.
+///
+/// `Row` is a struct whose one field is an array of `len` items of the type that `item` gives, and has a default.
+fn row_group(
+    len: u32,
+    item: impl FnOnce(&ApiBundleOwned) -> Box<TypeOwned>,
+    fields: impl FnOnce(TypeOwned) -> Vec<(String, TypeOwned, ValueOwned)>,
+) -> SettingsGroupOwned {
     let mut group = nested_group();
     let mut bundle = ApiBundleOwned::from_ww_bytes_owned(&group.model).expect("the nested model is a bundle");
     let at = UNib32(u32::try_from(bundle.types.len()).expect("a bundle has few types"));
@@ -946,15 +1031,20 @@ fn padded_group(pad_bytes: u32) -> SettingsGroupOwned {
         panic!("the group's struct is the last type")
     };
     let flag = own_fields(&mut bundle).first().expect("the group has fields").clone();
-    let byte = group_byte(&bundle);
     let pad = FieldOwned {
         ident: Some("pad".into()),
         default: Some(ValueOwned::Bool(false)),
-        ty: TypeOwned::Array { len: Length::Fixed(UNib32(pad_bytes)), ty: byte },
+        ty: TypeOwned::Array { len: Length::Fixed(UNib32(len)), ty: item(&bundle) },
         ..flag.clone()
     };
-    let rows = TypeOwned::Vec(Box::new(TypeOwned::OutOfLine { type_idx: at }));
-    own_fields(&mut bundle).push(FieldOwned { ident: Some("rows".into()), ty: rows, ..flag });
+    let mut initial = self::nested().defaults().clone();
+    let ValueOwned::Struct { fields: FieldsValueOwned::Named(defaults) } = &mut initial else {
+        panic!("the defaults are a struct")
+    };
+    for (name, ty, default) in fields(TypeOwned::OutOfLine { type_idx: at }) {
+        own_fields(&mut bundle).push(FieldOwned { ident: Some(name.clone()), ty, ..flag.clone() });
+        defaults.push((name, default));
+    }
     let Some(TypeLocationOwned::InLine { ty: group_ty, .. }) = bundle.types.last().cloned() else {
         panic!("the group's struct is still the last type")
     };
@@ -963,14 +1053,72 @@ fn padded_group(pad_bytes: u32) -> SettingsGroupOwned {
     row.fields = FieldsOwned::Named(vec![pad]);
     bundle.types.push(TypeLocationOwned::InLine { ty: TypeOwned::Struct(row), crate_idx });
 
-    let mut initial = self::nested().defaults().clone();
-    let ValueOwned::Struct { fields: FieldsValueOwned::Named(fields) } = &mut initial else {
-        panic!("the defaults are a struct")
-    };
-    fields.push(("rows".into(), ValueOwned::Vec(vec![])));
     group.initial = initial.ser_shrink_wrap_dyn(&group_ty, &bundle).expect("the defaults are of the struct");
     group.model = bundle.to_ww_bytes_owned().expect("a bundle is written");
     group
+}
+
+/// The names `a0`, `a1` and so on of the optional rows of [large_rows].
+fn row_names(count: usize) -> Vec<String> {
+    (0..count).map(|at| format!("a{at}")).collect()
+}
+
+/// A group with `count` optional rows. One that is set takes 4 KiB in a request and 1.5 MiB of memory or more: a truth
+/// value is one bit there and at least 48 bytes here.
+fn large_rows(count: usize) -> GroupModel {
+    let fields = |row: TypeOwned| {
+        let optional = |name| (name, TypeOwned::Option { some_ty: Box::new(row.clone()) }, ValueOwned::Option(None));
+        row_names(count).into_iter().map(optional).collect()
+    };
+    let group = row_group(32 << 10, |_| Box::new(TypeOwned::Bool), fields);
+    GroupModel::read(&group).expect("a group with rows has a good model")
+}
+
+/// A layer that sets the first `count` rows of [large_rows].
+fn set_rows(count: usize) -> String {
+    let set: Vec<_> = row_names(count).iter().map(|name| format!(r#""{name}": {{}}"#)).collect();
+    format!("{{{}}}", set.join(", "))
+}
+
+/// Each field is within the limit of one decode, and all of them are within the length of a request.
+#[test]
+fn fields_that_take_too_much_memory_together_are_dropped() {
+    const COUNT: usize = 15;
+    let model = large_rows(COUNT);
+    let merged = model.merge(&[json_layer(Source::Project, &set_rows(COUNT))]).expect("the rest counts");
+    let names = row_names(COUNT);
+    let (kept, left_out) = names.split_at(COUNT - merged.dropped.len());
+    assert!(!kept.is_empty() && !left_out.is_empty(), "{:?}", merged.dropped);
+    assert!(kept.iter().all(|name| merged.from.contains_key(name)), "{:?}", merged.from);
+    assert!(left_out.iter().all(|name| !merged.from.contains_key(name)), "{:?}", merged.from);
+    let expected: Vec<_> = left_out.iter().map(|name| (Source::Project, name.as_str())).collect();
+    assert_eq!(dropped(&merged), expected);
+    assert!(merged.dropped.iter().all(|dropped| dropped.why.contains("memory")), "{:?}", merged.dropped);
+}
+
+/// Two layers that set the same rows, with one between that unsets them, take the memory of one.
+#[test]
+fn a_replaced_value_does_not_count_for_the_memory() {
+    // three quarters of what there is room for
+    let count = (16 << 20) / ((32 << 10) * size_of::<ValueOwned>()) * 3 / 4;
+    let model = large_rows(count);
+    let set = set_rows(count);
+    let merged = model
+        .merge(&[
+            json_layer(Source::Program, &set),
+            json_layer(Source::Project, &set.replace("{}", "null")),
+            json_layer(Source::Use, &set),
+        ])
+        .expect("three objects");
+    assert_eq!(merged.dropped, []);
+    assert!(row_names(count).iter().all(|name| merged.from.get(name) == Some(&Source::Use)), "{:?}", merged.from);
+}
+
+/// [row_group] with a list, `rows`, of rows of `pad_bytes`.
+#[cfg(target_os = "linux")]
+fn padded_group(pad_bytes: u32) -> SettingsGroupOwned {
+    let rows = |row| vec![("rows".to_owned(), TypeOwned::Vec(Box::new(row)), ValueOwned::Vec(vec![]))];
+    row_group(pad_bytes, group_byte, rows)
 }
 
 /// The most memory this process had resident so far, in KiB.
@@ -981,17 +1129,17 @@ fn peak_kib() -> u64 {
     line.trim().trim_end_matches("kB").trim().parse().expect("the peak is a number")
 }
 
-/// A few KiB of empty objects times a large default would be 256 MiB: the field is refused before it takes them.
+/// Some KiB of empty objects times a large default would be 256 MiB in a request, and more here: the field is refused before it takes them.
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "MOD-6: needs a bound on defaults in wire_weaver"]
 fn many_empty_objects_times_a_large_default_end_in_an_error_not_in_memory() {
     const PEAK_KIB_MAX: u64 = 192 << 10;
-    let model = GroupModel::read(&padded_group(64 << 10)).expect("the padded group has a good model");
+    let model = GroupModel::read(&padded_group(32 << 10)).expect("the padded group has a good model");
     let one = model.merge(&[json_layer(Source::Use, r#"{"rows": [{}]}"#)]).expect("an object");
     assert_eq!(one.dropped, [], "a single default is taken");
 
-    let text = format!(r#"{{"rows": [{}{{}}]}}"#, "{},".repeat(4095));
+    let text = format!(r#"{{"rows": [{}{{}}]}}"#, "{},".repeat(8191));
     let merged = model.merge(&[json_layer(Source::Use, &text)]).expect("an object");
     assert_eq!(dropped(&merged), [(Source::Use, "rows")]);
     assert_eq!(&merged.value, model.defaults());
