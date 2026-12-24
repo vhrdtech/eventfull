@@ -33,18 +33,23 @@ use eventfull_feed_api::{AttachOwned, AttachedOwned, Bad, Feed, FeedErrorOwned, 
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 use tokio::time::{Instant, Sleep, sleep};
 use wire_weaver::CallContext;
-use wire_weaver::call::Error as CallFailed;
 use wire_weaver_client::{CreditConfig, PositionedStream, PreparedStreamOpen, Run, Sink, StreamError, StreamEvent};
 
 use crate::link::lock;
+use crate::start::LinkError;
 
 /// The window of the counts from the module, in bytes.
 ///
-/// The smallest there is: the module sends a count only when the one before was read here, so at most one is on the way
-/// and the next is the newest. A test over the pipes of a module holds wire_weaver to it.
+/// The smallest there is: an honest module sends a count only when the one before was read here, so at most one is on the
+/// way and the next is the newest. A test over the pipes of a module holds wire_weaver to it.
+///
+/// The client does not hold a module to it. It ends the link only past the largest first grant a module may choose, which
+/// is 4 MiB, so what bounds a module that floods is how its counts are read: each has to rise.
 const COUNTS_WINDOW: u32 = 1;
 /// The most counts read in one poll. An honest module has one on the way.
 const COUNTS_AT_ONCE: usize = 16;
+/// The most counts of other attaches in one attach. An honest module sends none, as each attach has streams of its own.
+const OTHER_COUNTS_MAX: usize = 16;
 /// How long [FrameOwned::Finish] is held back for the other side to have its count.
 ///
 /// This side has every item by then. A second is far more than a count needs over a pipe.
@@ -66,8 +71,11 @@ pub struct Links {
 ///
 /// The number of `request` counts over all attaches to one module: a new feed in a living module goes on with the next one.
 ///
-/// Drop the carrier of an earlier attach first, as its streams have the same places on the link. After an error other than
-/// [AttachError::Refused] the module may have a feed that nobody reads: attach again or detach.
+/// Attaches to one module never overlap: wait for the end of this one, or drop it, before the next. The streams of all
+/// attaches have the same places on the link and carry no number, so those of one would open in the feed of the other.
+/// Drop the carrier of an earlier attach first for the same reason.
+///
+/// After an error other than [AttachError::Refused] the module may have a feed that nobody reads: attach again or detach.
 ///
 /// It waits for the module without a limit of its own: call it through `Running::call`.
 ///
@@ -87,17 +95,17 @@ pub async fn attach<F: Feed>(
     let patient = CreditConfig { stall_timeout: None, ..CreditConfig::default() };
     input.set_credit_config(patient);
     output_taken.set_credit_config(patient);
-    output_taken.open().await.map_err(AttachError::Open)?;
+    output_taken.open().await.map_err(|e| AttachError::Open(LinkError::of(&e)))?;
     let input_taken = input_taken.window(COUNTS_WINDOW).with_call_context(cx).call().await;
-    let input_taken = input_taken.map_err(|e| AttachError::Open(e.into()))?;
+    let input_taken = input_taken.map_err(|e| AttachError::Open(LinkError::of(&e)))?;
     let output = output.window(OUTPUT_WINDOW.get()).with_call_context(cx).call().await;
-    let output = output.map_err(|e| AttachError::Open(e.into()))?;
-    input.open().await.map_err(AttachError::Open)?;
+    let output = output.map_err(|e| AttachError::Open(LinkError::of(&e)))?;
+    input.open().await.map_err(|e| AttachError::Open(LinkError::of(&e)))?;
     let ends = Ends {
         input: Box::new(input),
-        output: Arrivals::new(output),
+        output: Arrivals::over(Box::new(output)),
         output_taken: Box::new(output_taken),
-        input_taken: Arrivals::new(input_taken),
+        input_taken: Arrivals::over(Box::new(input_taken)),
     };
     let carrier = HostCarrier::start(number, ends).await.map_err(AttachError::Link)?;
     Ok((answer, carrier))
@@ -107,21 +115,24 @@ pub async fn attach<F: Feed>(
 async fn ask<F: Feed>(feed: &F, cx: &CallContext, request: AttachOwned) -> Result<AttachedOwned, AttachError> {
     match feed.attach(cx, request).await {
         Ok(answer) => answer.check().map(|()| answer).map_err(AttachError::Answer),
-        Err(e) => Err(e.into_api().map_or_else(AttachError::Call, |refused| AttachError::Refused(refused.shown()))),
+        Err(e) => Err(match e.into_api() {
+            Ok(refused) => AttachError::Refused(refused.shown()),
+            Err(failed) => AttachError::Call(LinkError::of(&failed)),
+        }),
     }
 }
 
-/// Why a feed did not start.
+/// Why a feed did not start. Words of the module are cleaned and cut in each of them.
 #[derive(Debug)]
 pub enum AttachError {
-    /// The module refuses, and why. Its words are cleaned and cut.
+    /// The module refuses, and why.
     Refused(FeedErrorOwned),
     /// The module's answer breaks the contract.
     Answer(Bad),
     /// The call failed.
-    Call(CallFailed),
+    Call(LinkError),
     /// A stream did not open.
-    Open(StreamError),
+    Open(LinkError),
     /// The streams opened and did not start as they must.
     Link(LinkFault),
 }
@@ -166,8 +177,8 @@ pub enum LinkFault {
     Closed,
     /// The link to the module is gone.
     Disconnected,
-    /// A stream failed.
-    Stream(Arc<StreamError>),
+    /// A stream failed. Words of the module in it are cleaned and cut.
+    Stream(LinkError),
     /// Something of a stream is missing or comes again, which this kind of stream never does by itself.
     OutOfOrder {
         /// The position that comes next.
@@ -181,11 +192,13 @@ pub enum LinkFault {
     WrongCount {
         /// What it said.
         said: u64,
-        /// What it had said before: a count never goes down.
+        /// What it had said before: each count is higher than the one before.
         before: u64,
         /// How many frames were sent: a count is never above it.
         sent: u64,
     },
+    /// The module went on with counts of other attaches.
+    OtherCounts,
     /// The module's first count is not of this attach, or not 0.
     WrongStart,
     /// This program sent a frame while the carrier was not ready.
@@ -203,6 +216,7 @@ impl fmt::Display for LinkFault {
             Self::WrongCount { said, before, sent } => {
                 write!(f, "the module says it took {said} frames, after {before} and of {sent} sent")
             }
+            Self::OtherCounts => f.write_str("the module goes on with counts of other attaches"),
             Self::WrongStart => f.write_str("the module's counts do not start with this attach"),
             Self::NotReady => f.write_str("a frame was sent before the carrier was ready for it"),
         }
@@ -212,7 +226,7 @@ impl fmt::Display for LinkFault {
 impl StdError for LinkFault {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::Stream(e) => Some(e.as_ref()),
+            Self::Stream(e) => Some(e),
             _ => None,
         }
     }
@@ -220,7 +234,7 @@ impl StdError for LinkFault {
 
 impl From<StreamError> for LinkFault {
     fn from(e: StreamError) -> Self {
-        Self::Stream(Arc::new(e))
+        Self::Stream(LinkError::of(&e))
     }
 }
 
@@ -302,20 +316,19 @@ fn plain<T>(event: StreamEvent<T>) -> Result<Came<T>, LinkFault> {
 /// A stream read item by item, each position once and in order.
 struct Arrivals<T> {
     next: u64,
-    /// None once it failed.
+    /// None once it failed or was let go.
     waiting: Option<Waiting<T>>,
 }
 
-impl<T: DeserializeShrinkWrapOwned + Send + 'static> Arrivals<T> {
-    fn new(stream: PositionedStream<T>) -> Self {
-        let next = stream.opened().map_or(0, |s| s.live_from);
-        Self::over(next, Box::new(stream))
-    }
-}
-
 impl<T> Arrivals<T> {
-    fn over(next: u64, stream: Box<dyn Get<T>>) -> Self {
-        Self { next, waiting: Some(stream.get()) }
+    /// The items of `stream` from position 0 on, wherever the module says that it starts: an attach has streams of its own.
+    fn over(stream: Box<dyn Get<T>>) -> Self {
+        Self { next: 0, waiting: Some(stream.get()) }
+    }
+
+    /// Lets go of the stream. Nothing comes any more.
+    fn stop(&mut self) {
+        self.waiting = None;
     }
 
     /// The next item. Pending for ever after an error, which is given once.
@@ -376,25 +389,38 @@ struct Ends {
 struct Tasks(Mutex<Both>);
 
 /// The wakers of the last [Carrier::poll_ready] and the last [Carrier::poll_receive]. They stay after they are woken.
+///
+/// A waker may run anything when it is cloned, woken or dropped, so none of that happens under the lock. That is why each
+/// is shared: a clone of the [Arc] runs nothing.
 #[derive(Default)]
 struct Both {
-    ready: Option<Waker>,
-    receive: Option<Waker>,
+    ready: Option<Arc<Waker>>,
+    receive: Option<Arc<Waker>>,
 }
 
 impl Tasks {
+    /// Keeps the waker of `cx` in the place that `of` names.
+    fn keep(&self, of: fn(&mut Both) -> &mut Option<Arc<Waker>>, cx: &Context<'_>) {
+        let is_kept = of(&mut lock(&self.0)).as_ref().is_some_and(|kept| kept.will_wake(cx.waker()));
+        if !is_kept {
+            let waker = Arc::new(cx.waker().clone());
+            let earlier = of(&mut lock(&self.0)).replace(waker);
+            // the lock is free again by now
+            drop(earlier);
+        }
+    }
+
     fn wake_ready(&self) {
-        // woken without the lock: a waker may run anything
         let waker = lock(&self.0).ready.clone();
         if let Some(waker) = waker {
-            waker.wake();
+            waker.wake_by_ref();
         }
     }
 
     fn wake_receive(&self) {
         let waker = lock(&self.0).receive.clone();
         if let Some(waker) = waker {
-            waker.wake();
+            waker.wake_by_ref();
         }
     }
 }
@@ -412,7 +438,8 @@ impl Wake for Tasks {
 
 /// The app's end of a feed's link to a module, for one attach.
 ///
-/// Dropping it closes the module's end. Then detach, or attach again.
+/// Dropping it asks the module to close its end, which it may never hear: the request is left out when the link's queue is
+/// full, and nothing waits for it. Only a detach or a new attach surely ends the module's side, so call one of them after.
 ///
 /// A link that is torn exactly while the last count is on its way shows a complete feed as broken to the side that sent
 /// it. No protocol can rule that out: attach again, and the other side answers that it has everything.
@@ -430,6 +457,8 @@ pub struct HostCarrier {
     /// The count that [Carrier::taken] gave last. A break waits until the newest was seen.
     seen: AtomicU64,
     input_taken: Arrivals<Taken>,
+    /// How many counts of other attaches came.
+    other_counts: usize,
     send_fault: Option<LinkFault>,
 
     output: Arrivals<FrameOwned>,
@@ -480,6 +509,7 @@ impl HostCarrier {
             taken: 0,
             seen: AtomicU64::new(0),
             input_taken: ends.input_taken,
+            other_counts: 0,
             send_fault: None,
             output: ends.output,
             came: None,
@@ -537,23 +567,37 @@ impl HostCarrier {
     /// Reads how many frames the module's program has taken.
     fn read_counts(&mut self, cx: &mut Context<'_>) {
         for _ in 0..COUNTS_AT_ONCE {
-            match self.input_taken.poll_next(cx) {
+            let taken = match self.input_taken.poll_next(cx) {
                 Poll::Pending => return,
                 Poll::Ready(Err(fault)) => return self.fail_send(&fault),
-                // a late count of an earlier attach says nothing about this one
-                Poll::Ready(Ok(taken)) if taken.attach != self.attach => {}
-                Poll::Ready(Ok(Taken { frames, .. })) => {
-                    if frames < self.taken || frames > self.sent {
-                        return self.fail(&LinkFault::WrongCount { said: frames, before: self.taken, sent: self.sent });
-                    }
-                    if frames > self.taken {
-                        self.taken = frames;
-                        self.tasks.wake_ready();
-                    }
-                }
+                Poll::Ready(Ok(taken)) => taken,
+            };
+            if let Err(fault) = self.count(taken) {
+                // after a lie no count is believed. After any other fault the last one may still be on its way
+                self.input_taken.stop();
+                return self.fail(&fault);
             }
         }
         cx.waker().wake_by_ref();
+    }
+
+    /// Takes a count of the module. Each has to say something new, so there are no more of them than frames sent.
+    fn count(&mut self, taken: Taken) -> Result<(), LinkFault> {
+        if taken.attach != self.attach {
+            // it says nothing about this attach
+            self.other_counts += 1;
+            return if self.other_counts > OTHER_COUNTS_MAX {
+                Err(LinkFault::OtherCounts)
+            } else {
+                Ok(())
+            };
+        }
+        if taken.frames <= self.taken || taken.frames > self.sent {
+            return Err(LinkFault::WrongCount { said: taken.frames, before: self.taken, sent: self.sent });
+        }
+        self.taken = taken.frames;
+        self.tasks.wake_ready();
+        Ok(())
     }
 
     /// Tells the module how many frames this program has taken: the newest count, once the one before has arrived.
@@ -587,7 +631,7 @@ fn broken(fault: &LinkFault) -> Broken {
 
 impl Carrier for HostCarrier {
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>> {
-        lock(&self.tasks.0).ready = Some(cx.waker().clone());
+        self.tasks.keep(|both| &mut both.ready, cx);
         self.drive();
         if let Some(fault) = &self.send_fault {
             // the sender looks at the count first: with it, the feed may be complete
@@ -631,7 +675,7 @@ impl Carrier for HostCarrier {
     /// The next frame from the module. [FrameOwned::Finish] comes once the module has its count or is gone, and at the
     /// latest after [FINISH_HOLD_MAX].
     fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
-        lock(&self.tasks.0).receive = Some(cx.waker().clone());
+        self.tasks.keep(|both| &mut both.receive, cx);
         self.drive();
         if !self.finish {
             let Some(frame) = self.came.take() else {
@@ -668,7 +712,7 @@ mod tests {
     use eventfull_feed_api::{DELAY_MAX, Late, Limits, Position, RunId};
     use futures_lite::future::block_on;
     use tokio::runtime::{Builder, EnterGuard, Handle, Runtime};
-    use wire_weaver::call::{CallError, ItemSource, ItemStream};
+    use wire_weaver::call::{CallError, Error as CallFailed, ItemSource, ItemStream};
     use wire_weaver::stream::{Cursor, Positioned};
     use ww_tape::{ItemNum, TrackNum};
 
@@ -894,9 +938,9 @@ mod tests {
         fn ends(&self) -> Ends {
             Ends {
                 input: Box::new(self.input.clone()),
-                output: Arrivals::over(0, Box::new(self.output.clone())),
+                output: Arrivals::over(Box::new(self.output.clone())),
                 output_taken: Box::new(self.output_taken.clone()),
-                input_taken: Arrivals::over(0, Box::new(self.input_taken.clone())),
+                input_taken: Arrivals::over(Box::new(self.input_taken.clone())),
             }
         }
 
@@ -1056,14 +1100,126 @@ mod tests {
 
     #[test]
     fn a_flood_of_counts_does_not_hold_the_task() {
-        let (module, mut carrier) = Module::start(10);
+        let (module, mut carrier) = Module::start(usize::MAX);
         let task = Task::new();
-        for _ in 0..=COUNTS_AT_ONCE {
-            module.took(ATTACH, 0);
+        for n in 0..=COUNTS_AT_ONCE {
+            carrier.send(frame(0)).expect("there is room");
+            module.took(ATTACH, u64::try_from(n).expect("a small number") + 1);
         }
         assert!(ready(&mut carrier, &task).is_ready());
         assert_eq!(module.input_taken.waiting(), 1, "the rest waits for the next poll");
         assert!(task.was_woken(), "which comes at once");
+    }
+
+    #[test]
+    fn a_count_that_says_nothing_new_breaks_the_link() {
+        for (counts, before) in [(&[0_u64][..], 0), (&[1, 1][..], 1)] {
+            let (module, mut carrier) = Module::start(10);
+            for n in 0..2 {
+                carrier.send(frame(n)).expect("there is room");
+            }
+            for count in counts {
+                module.took(ATTACH, *count);
+            }
+            assert!(receive(&mut carrier, &Task::new()).is_ready(), "both ways break");
+            assert_eq!(carrier.taken(), before);
+            let fault = send_fault(&mut carrier);
+            assert!(
+                matches!(fault, LinkFault::WrongCount { said, before: b, sent: 2 } if said == before && b == before),
+                "{fault}"
+            );
+        }
+    }
+
+    #[test]
+    fn counts_of_other_attaches_without_end_break_the_link() {
+        let (module, mut carrier) = Module::start(10);
+        let task = Task::new();
+        for _ in 0..OTHER_COUNTS_MAX {
+            module.took(ATTACH + 1, 0);
+        }
+        while task.was_woken() || module.input_taken.waiting() > 0 {
+            assert!(ready(&mut carrier, &task).is_ready(), "a few are left out");
+        }
+        module.took(ATTACH + 1, 0);
+        assert!(matches!(send_fault(&mut carrier), LinkFault::OtherCounts));
+        assert!(matches!(receive_fault(&mut carrier), LinkFault::OtherCounts), "both ways break");
+    }
+
+    #[test]
+    fn no_count_is_believed_after_a_wrong_one() {
+        let (module, mut carrier) = Module::start(10);
+        for n in 0..3 {
+            carrier.send(frame(n)).expect("there is room");
+        }
+        module.took(ATTACH, 1);
+        module.took(ATTACH, 9);
+        module.took(ATTACH, 3);
+        for _ in 0..3 {
+            assert!(receive(&mut carrier, &Task::new()).is_ready(), "both ways break");
+        }
+        assert_eq!(carrier.taken(), 1, "what it said before the lie");
+        assert_eq!(module.input_taken.waiting(), 1, "the rest is not read");
+        assert!(matches!(send_fault(&mut carrier), LinkFault::WrongCount { said: 9, .. }));
+    }
+
+    #[test]
+    fn a_stream_that_does_not_start_at_0_breaks_the_link() {
+        let (module, mut carrier) = Module::start(10);
+        module.output.event(Ok(Came { position: 3, units: 1, item: frame(0) }));
+        assert!(matches!(receive_fault(&mut carrier), LinkFault::OutOfOrder { expected: 0, came: 3 }));
+
+        let module = Module::new(1);
+        let item = Taken { attach: ATTACH, frames: 0 };
+        module.input_taken.event(Ok(Came { position: 3, units: 1, item }));
+        let refused = block_on(HostCarrier::start(ATTACH, module.ends())).expect_err("counts are missing");
+        assert!(matches!(refused, LinkFault::OutOfOrder { expected: 0, came: 3 }));
+    }
+
+    /// Counts how often it is woken or dropped while the lock of the tasks is held.
+    struct Looks {
+        tasks: std::sync::Weak<Tasks>,
+        held: Arc<AtomicUsize>,
+    }
+
+    impl Looks {
+        fn waker(carrier: &HostCarrier, held: &Arc<AtomicUsize>) -> Waker {
+            Waker::from(Arc::new(Self { tasks: Arc::downgrade(&carrier.tasks), held: Arc::clone(held) }))
+        }
+
+        fn look(&self) {
+            if self.tasks.upgrade().is_some_and(|tasks| tasks.0.try_lock().is_err()) {
+                self.held.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    impl Wake for Looks {
+        fn wake(self: Arc<Self>) {
+            self.look();
+        }
+    }
+
+    impl Drop for Looks {
+        fn drop(&mut self) {
+            self.look();
+        }
+    }
+
+    #[test]
+    fn a_waker_runs_without_the_lock() {
+        let (module, mut carrier) = Module::start(10);
+        let held = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            // the second round drops the wakers of the first
+            let waker = Looks::waker(&carrier, &held);
+            assert!(carrier.poll_ready(&mut Context::from_waker(&waker)).is_ready());
+            let waker = Looks::waker(&carrier, &held);
+            assert!(carrier.poll_receive(&mut Context::from_waker(&waker)).is_pending());
+        }
+        module.output.event(Err(LinkFault::Disconnected));
+        assert!(carrier.poll_ready(&mut Context::from_waker(Waker::noop())).is_ready(), "it breaks");
+        assert_eq!(held.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -1260,7 +1416,7 @@ mod tests {
         for n in 0..100 {
             module.output.put(frame(n));
         }
-        let (mut sent, mut got) = (0_u32, 0_u32);
+        let (mut sent, mut got, mut said) = (0_u32, 0_u32, 0);
         while sent < 100 || got < 100 {
             if sent < 100 && ready(&mut carrier, &sender).is_ready() {
                 carrier.send(frame(sent)).expect("the link is there");
@@ -1271,19 +1427,27 @@ mod tests {
                 got += 1;
             }
             let read = module.input.items().len();
-            module.took(ATTACH, u64::try_from(read).expect("a small number"));
+            if read > said {
+                said = read;
+                module.took(ATTACH, u64::try_from(read).expect("a small number"));
+            }
             module.input.set(|p| p.room = 3);
         }
         while ready(&mut carrier, &sender).is_pending() {}
         assert_eq!(module.input.items().len(), 100);
         assert_eq!(module.told().last(), Some(&100));
-        module.took(ATTACH, 100);
+        if said < 100 {
+            module.took(ATTACH, 100);
+        }
         assert!(ready(&mut carrier, &sender).is_ready());
         assert_eq!(carrier.taken(), 100);
     }
 
+    /// What a module answers to an attach.
+    type Answer = Result<AttachedOwned, CallError<FeedErrorOwned>>;
+
     /// A module that only answers an attach.
-    struct Answers(Result<AttachedOwned, FeedErrorOwned>);
+    struct Answers<A>(A);
 
     fn no_stream() -> CallFailed {
         CallFailed::unimplemented("only an attach is answered")
@@ -1293,9 +1457,9 @@ mod tests {
         clippy::unused_async_trait_impl,
         reason = "the contract's trait is async, and these answers are at hand"
     )]
-    impl Feed for Answers {
-        async fn attach(&self, _cx: &CallContext, _request: AttachOwned) -> Result<AttachedOwned, CallError<FeedErrorOwned>> {
-            self.0.clone().map_err(CallError::Api)
+    impl<A: Fn() -> Answer + Send + Sync + 'static> Feed for Answers<A> {
+        async fn attach(&self, _cx: &CallContext, _request: AttachOwned) -> Answer {
+            (self.0)()
         }
 
         async fn input(&self, _cx: &CallContext, _items: ItemSource<FrameOwned>) -> Result<(), CallFailed> {
@@ -1327,7 +1491,7 @@ mod tests {
         }
     }
 
-    fn asked(answer: Result<AttachedOwned, FeedErrorOwned>) -> Result<AttachedOwned, AttachError> {
+    fn asked(answer: impl Fn() -> Answer + Send + Sync + 'static) -> Result<AttachedOwned, AttachError> {
         let (inputs, go_on, limits) = (Vec::new(), Vec::new(), Limits::DEFAULT);
         let request = AttachOwned {
             number: ATTACH,
@@ -1344,16 +1508,48 @@ mod tests {
     fn an_answer_that_breaks_the_contract_is_refused() {
         let go_on = Position { track: TrackNum::new(3), run: OUTPUT, next_item: ItemNum::ZERO };
         let twice = AttachedOwned { go_on: vec![go_on, go_on], limits: Limits::DEFAULT };
-        assert!(matches!(asked(Ok(twice)), Err(AttachError::Answer(_))));
+        assert!(matches!(asked(move || Ok(twice.clone())), Err(AttachError::Answer(_))));
         let once = AttachedOwned { go_on: vec![go_on], limits: Limits::DEFAULT };
-        assert_eq!(asked(Ok(once.clone())).expect("a plain answer"), once);
+        let answer = once.clone();
+        assert_eq!(asked(move || Ok(answer.clone())).expect("a plain answer"), once);
     }
 
     #[test]
     fn a_refusal_keeps_what_the_module_says() {
         assert!(matches!(
-            asked(Err(FeedErrorOwned::UnknownRun)),
+            asked(|| Err(CallError::Api(FeedErrorOwned::UnknownRun))),
             Err(AttachError::Refused(FeedErrorOwned::UnknownRun))
         ));
+    }
+
+    /// Words of a module that turn a text around, go to another line and do not end.
+    fn misleading() -> String {
+        format!("\u{202e}no\nyes{}", "x".repeat(100_000))
+    }
+
+    /// Checks the texts of `error` and all its causes: a person may read each.
+    fn assert_plain(error: &(dyn StdError + 'static)) {
+        let texts: Vec<String> = std::iter::successors(Some(error), |e| e.source()).map(ToString::to_string).collect();
+        assert!(texts.iter().any(|t| t.contains("yesx")), "the words themselves stay: {texts:?}");
+        for text in texts {
+            assert!(!text.contains(['\u{202e}', '\n']), "{text:?}");
+            assert!(text.len() < 1000, "{} bytes", text.len());
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_failed_call_are_cleaned_and_cut() {
+        let failed = asked(|| Err(CallFailed::internal(misleading()).into())).expect_err("the call failed");
+        assert!(matches!(failed, AttachError::Call(_)));
+        assert_plain(&failed);
+    }
+
+    #[test]
+    fn the_words_of_a_failed_stream_are_cleaned_and_cut() {
+        let words = || StreamError::Other(wire_weaver_client::Error::Other(misleading()));
+        assert_plain(&LinkFault::from(words()));
+        let (module, mut carrier) = Module::start(10);
+        module.output.event(Err(words().into()));
+        assert_plain(&receive_fault(&mut carrier));
     }
 }
