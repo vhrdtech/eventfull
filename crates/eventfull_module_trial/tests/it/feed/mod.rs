@@ -289,11 +289,15 @@ async fn attached_again(way: Way, seed: u64) {
     let mut random = Random::new(seed);
     let (from, into) = (memory(), memory());
     let mut recording = way.begin(&from, seed);
-    // fewer frames than a whole feed has, so no link carries one from its start to its end
-    let most = sure(way, Frames::Taken, &from, &recording);
-    let mut halt_at = || 1 + random.below(most);
+    // fewer frames than come back in a whole feed, so no link carries one from its start to its end
+    let most = sure(way, Frames::Sent, &from, &recording);
+    let mut halt_at = || 1 + random.below(most - 1);
     let module = Module::start().await;
-    let mut feed = module.feed((&from, &recording), &into, output(seed, 1), halt_at()).await;
+    let first = request(&recording, output(seed, 1));
+    let (carrier, answer) = module.attach(&first).await.expect("the module attaches");
+    // a caller that got nothing begins anew: a link that always stops before that gets nowhere
+    let carrier = Halting::new(carrier, halt_at()).from_first_arrival();
+    let mut feed = Feed::new((&from, &recording), &into, first, &answer, carrier);
     let mut went_on = 0;
     let mut links = 1;
     loop {
@@ -303,9 +307,16 @@ async fn attached_again(way: Way, seed: u64) {
         }
         links += 1;
         assert!(links <= LINKS_MAX, "seed {seed}: the feed does not move on");
-        let (carrier, answer) = module.attach(&feed.again()).await.expect("the module goes on");
+        let again = feed.again();
+        let (carrier, answer) = module.attach(&again).await.expect("the module goes on");
         went_on += answer.go_on.iter().filter(|p| p.next_item.get() > 0).count();
-        feed.go_on(&answer, Halting::new(carrier, halt_at()));
+        let carrier = Halting::new(carrier, halt_at());
+        let carrier = if again.go_on.is_empty() {
+            carrier.from_first_arrival()
+        } else {
+            carrier
+        };
+        feed.go_on(&answer, carrier);
     }
     assert!(went_on > 0, "seed {seed}: no track went on past its start");
     let copy = feed.copy();

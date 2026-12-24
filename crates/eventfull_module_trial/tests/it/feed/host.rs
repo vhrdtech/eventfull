@@ -29,13 +29,20 @@ pub const BLOCK_BYTES: u32 = 4096;
 pub struct Halting<C> {
     /// None between a feed that stopped and its next link
     carrier: Option<C>,
+    /// The first frame that arrives begins the count
+    awaits_first: bool,
     frames: u64,
     halt_at: u64,
 }
 
 impl<C> Halting<C> {
     pub fn new(carrier: C, halt_at: u64) -> Self {
-        Self { carrier: Some(carrier), frames: 0, halt_at }
+        Self { carrier: Some(carrier), awaits_first: false, frames: 0, halt_at }
+    }
+
+    /// Counts only from the first frame that arrives on.
+    pub fn from_first_arrival(self) -> Self {
+        Self { awaits_first: true, ..self }
     }
 
     fn halted(&self) -> bool {
@@ -54,12 +61,13 @@ impl<C: Carrier> Carrier for Halting<C> {
     }
 
     fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
-        self.frames += 1;
+        self.frames += u64::from(!self.awaits_first);
         self.carrier.as_mut().ok_or_else(Broken::default)?.send(frame)
     }
 
     fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
         let frame = ready!(self.going().map_or(Poll::Pending, |c| c.poll_receive(cx)));
+        self.awaits_first = false;
         self.frames += 1;
         Poll::Ready(frame)
     }
@@ -192,6 +200,8 @@ impl<C: Carrier> Feed<C> {
         assert_eq!(answer.go_on, vec![], "a module holds nothing of a new feed");
         let mut receiver = Receiver::new(request.limits);
         assert_eq!(receiver.begin_output(request.output), vec![], "nothing came back yet");
+        // each copy is a run of its own
+        let copy = format!("copy {}", request.output.nonce);
         let mut sender = Sender::new(StoreSource::new(Arc::clone(from), recording.tracks(), Pressure::Everything));
         sender.begin(&begin_at(answer)).expect("the source begins");
         Self {
@@ -199,7 +209,7 @@ impl<C: Carrier> Feed<C> {
             sender,
             reader: FeedReader::new(carrier, receiver),
             pump: Pump::default(),
-            into: Counting { sink: StoreSink::new(begin(into, "copy")), back: Back::default() },
+            into: Counting { sink: StoreSink::new(begin(into, &copy)), back: Back::default() },
             sent: false,
             received: false,
             started: Instant::now(),
@@ -229,7 +239,7 @@ impl<C: Carrier> Feed<C> {
 
     /// Leaves the carrier, and what asks to go on with this feed: from the positions of what came back.
     pub fn again(&mut self) -> AttachOwned {
-        let none = Halting { carrier: None, frames: 0, halt_at: 0 };
+        let none = Halting { carrier: None, awaits_first: false, frames: 0, halt_at: 0 };
         self.request.go_on = self.reader.resume_output(none, self.request.output);
         self.request.clone()
     }

@@ -6,7 +6,8 @@ use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_feed_store::StoreTrack;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
-    CloseAs, EventsOptions, EventsWriter, MemoryBound, RunOptions, SeriesChain, SeriesWriter, Store, StoreOptions, StoreWriter,
+    CloseAs, EventsOptions, EventsWriter, MemoryBound, Refused, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions,
+    StoreWriter,
 };
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use shrink_wrap::prelude::UNib32;
@@ -219,24 +220,32 @@ pub struct Held {
     pub stretches: Vec<(i64, i64)>,
 }
 
+/// What `read` gives; None of a track that a copy cut short got nothing of.
+fn there<T>(read: Result<T, StoreError>) -> Option<T> {
+    match read {
+        Err(StoreError::Refused(Refused::UnknownTrackId { .. })) => None,
+        read => Some(read.expect("the track reads")),
+    }
+}
+
 /// What run `run` of `store` holds of the tracks of `recording`.
 pub fn held(store: &Store, run: RunId, recording: &Recording) -> Held {
     let (can, iq) = (recording.can, recording.iq);
     let reader = store.read_run(run).expect("a run to read");
-    let read = reader.chain_of(can).items(can, None).expect("frames");
-    assert!(read.stopped.is_none(), "every frame reads");
-    let samples = reader.chain_of(iq).samples::<i16>(iq, None).expect("samples");
-    assert!(samples.stopped.is_none(), "every sample reads");
+    let read = there(reader.chain_of(can).items(can, None));
+    assert!(read.iter().all(|r| r.stopped.is_none()), "every frame reads");
+    let samples = there(reader.chain_of(iq).samples::<i16>(iq, None));
+    assert!(samples.iter().all(|s| s.stopped.is_none()), "every sample reads");
     let mut stretches: Vec<(i64, i64)> = Vec::new();
-    for chunk in reader.chain_of(iq).chunks(iq).expect("chunks") {
+    for chunk in there(reader.chain_of(iq).chunks(iq)).into_iter().flatten() {
         match stretches.last_mut() {
             Some((_, last)) if chunk.first_tick - *last == PERIOD => *last = chunk.last_tick,
             _ => stretches.push((chunk.first_tick, chunk.last_tick)),
         }
     }
     Held {
-        frames: read.items.into_iter().map(|i| (i.start, i.end, i.flags, i.payload)).collect(),
-        samples: samples.runs.into_iter().flat_map(|r| r.values).collect(),
+        frames: read.into_iter().flat_map(|r| r.items).map(|i| (i.start, i.end, i.flags, i.payload)).collect(),
+        samples: samples.into_iter().flat_map(|s| s.runs).flat_map(|r| r.values).collect(),
         stretches,
     }
 }
