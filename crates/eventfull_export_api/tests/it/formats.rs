@@ -89,6 +89,13 @@ fn only_the_last_part_of_an_extension_opens_as_a_program() {
     for program in ["exe", "Bat", "ps1", "tar.sh", "csv.JS"] {
         assert!(is_extension(program) && opens_as_program(program), "{program}");
     }
+    // disk images, and the older documents, which may hold macros
+    for program in ["iso", "img", "vhd", "VHDX", "doc", "xls", "xlsb", "ppt", "mdb", "accdb"] {
+        assert!(opens_as_program(program), "{program}");
+    }
+    for program in ["xll", "xla", "accde", "wsb", "osd", "msu", "ps1xml", "mjs"] {
+        assert!(opens_as_program(program), "{program}");
+    }
     for data in ["csv", "exe.csv", "tar.gz", "xlsx", "mf4", "txt", ""] {
         assert!(!opens_as_program(data), "{data}");
     }
