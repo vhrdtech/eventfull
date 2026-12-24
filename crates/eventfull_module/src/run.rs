@@ -1,39 +1,81 @@
 //! A module's `main`.
+//!
+//! The server runs on a thread of its own and a second thread reads standard input, so the main thread can always end the
+//! program: also while a call blocks the server's thread, and after a panic.
 
+use std::convert::Infallible;
 use std::error::Error;
+use std::fmt;
 use std::future::pending;
-use std::io::{self, Write};
+use std::io::{self, Cursor, ErrorKind, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::ExitCode;
+use std::sync::mpsc::{self, Receiver};
+use std::task::{Context, Poll, ready};
+use std::thread;
+use std::time::Duration;
 
 use eventfull_module_api::{Contract, ShapeOwned};
+use tokio::io::{AsyncRead, ReadBuf};
+use tokio::runtime::Runtime;
+use tokio_util::compat::TokioAsyncReadCompatExt;
+use wire_weaver::Peer;
 use wire_weaver_client::in_process::TokioClock;
-use wire_weaver_server::byte_stream::{PreambleFraming, listen, stdio};
+use wire_weaver_server::byte_stream::{PreambleFraming, handed_in, listen};
 use wire_weaver_server::{MakeBackend, Server};
 use ww_device::LinkConfig;
 
 use crate::{Command, check_shape_file, write_shape_file};
 
+/// How long the server has to end its calls after the input closed. A module ends within 300 ms of that, so this leaves
+/// room for a busy PC.
+const END_MAX: Duration = Duration::from_millis(150);
+/// The most bytes of standard input taken in one read.
+const CHUNK_MAX: usize = 64 << 10;
+/// The reads that wait for the server, 8 MiB at most: two of the largest messages. When a blocked server leaves this many
+/// waiting, the end of the input behind them is not seen, and the host has to kill the module.
+const CHUNKS_MAX: usize = 128;
+/// The stack of the server's thread, as large as a main thread has on Linux: a module's calls run there.
+const STACK_BYTES: usize = 8 << 20;
+
 /// Runs a module: does what the program's arguments ask ([Command]), and gives the program's exit code. `contract`,
 /// `link` and `make` come from [serve!](crate::serve), whose own `run` calls this.
 ///
-/// An error goes to standard error with its causes, which the app shows to the person.
-pub fn run(shape: &ShapeOwned, contract: &Contract, link: LinkConfig<'_>, make: impl MakeBackend) -> ExitCode {
+/// - **An error** goes to standard error with its causes, which the app shows to the person. The exit code is then 1.
+/// - **The end.** When the app closes the input, calls that wait are dropped at their `.await`. A call that computes
+///   or blocks has 150 ms, then the program ends without it. Return the exit code from `main` at once: what runs after it
+///   delays the end.
+/// - **A panic** in a call ends the module, because the value all calls share may be half changed. The call and those
+///   beside it get no answer, because an answer is written only when its call has returned. An earlier answer still on
+///   its way may be cut, and a host takes a message only whole. Standard error has the panic's text, the exit code is 1,
+///   and the host tells the person that the module ended by itself.
+/// - **Long work.** All calls of the module and its link share one thread. A call that computes for more than about a
+///   second hands the work to `tokio::task::spawn_blocking` and awaits it. A host that hears nothing for 10 s, also no
+///   answer to its pings, gives the module up.
+pub fn run(shape: &ShapeOwned, contract: &Contract, link: LinkConfig<'static>, make: impl MakeBackend + Send + 'static) -> ExitCode {
     match try_run(shape, contract, link, make) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            tell(error.as_ref());
+            tell(&with_causes(error.as_ref()));
             ExitCode::FAILURE
         }
     }
 }
 
 /// [run] with its error.
-fn try_run(shape: &ShapeOwned, contract: &Contract, link: LinkConfig<'_>, make: impl MakeBackend) -> Result<(), Box<dyn Error>> {
+fn try_run(
+    shape: &ShapeOwned,
+    contract: &Contract,
+    link: LinkConfig<'static>,
+    make: impl MakeBackend + Send + 'static,
+) -> Result<(), Box<dyn Error>> {
     match Command::parse(std::env::args_os().skip(1))? {
-        Command::Serve => serve(shape, contract, link, make),
+        Command::Serve => Ok(serve(shape, contract, link, make)?),
         Command::WriteShape => {
-            write_shape_file(&program()?, shape)?;
+            let file = write_shape_file(&program()?, shape)?;
+            tell(&format!("wrote {}", file.display()));
             Ok(())
         }
         Command::CheckShape => Ok(check_shape_file(&program()?, shape)?),
@@ -46,24 +88,181 @@ fn program() -> io::Result<PathBuf> {
 }
 
 /// Serves on standard input and output until the app closes them.
-fn serve(shape: &ShapeOwned, contract: &Contract, link: LinkConfig<'_>, make: impl MakeBackend) -> Result<(), Box<dyn Error>> {
+fn serve(
+    shape: &ShapeOwned,
+    contract: &Contract,
+    link: LinkConfig<'static>,
+    make: impl MakeBackend + Send + 'static,
+) -> Result<(), RunError> {
+    let name = format!("{} {}", shape.module, shape.version);
+    let message_max = contract.message_max();
+    let (chunks, input) = tokio::sync::mpsc::channel(CHUNKS_MAX);
+    // one word of each thread: neither ever waits to say it
+    let (server_says, says) = mpsc::sync_channel(2);
+    let input_says = server_says.clone();
+    let server = thread::Builder::new().name("module".to_owned()).stack_size(STACK_BYTES);
+    server
+        .spawn(move || {
+            // nothing of what the panic left is used again
+            let served = catch_unwind(AssertUnwindSafe(|| serve_input(&name, message_max, Input::new(input), link, make)));
+            let served = match served {
+                Ok(served) => served.map_err(RunError::Runtime),
+                // the panic hook wrote its text to standard error
+                Err(_) => Err(RunError::Panicked),
+            };
+            // the main thread is gone only when the program ends
+            drop(server_says.send(Said::Served(served)));
+        })
+        .map_err(RunError::Thread)?;
+    let reader = thread::Builder::new().name("module input".to_owned());
+    reader
+        .spawn(move || {
+            read_all(io::stdin().lock(), &chunks);
+            // the server sees the end as well
+            drop(chunks);
+            drop(input_says.send(Said::InputClosed));
+        })
+        .map_err(RunError::Thread)?;
+    wait(&says)
+}
+
+/// What a thread of the module tells the main thread.
+#[derive(Debug)]
+enum Said {
+    /// The server is done.
+    Served(Result<(), RunError>),
+    /// The app closed the input.
+    InputClosed,
+}
+
+/// Waits until the server is done, or the input closed and the server had its time.
+fn wait(says: &Receiver<Said>) -> Result<(), RunError> {
+    match says.recv() {
+        Ok(Said::Served(served)) => return served,
+        Ok(Said::InputClosed) => {}
+        // each thread says its word also after a panic
+        Err(mpsc::RecvError) => return Err(RunError::Panicked),
+    }
+    match says.recv_timeout(END_MAX) {
+        Ok(Said::Served(served)) => served,
+        // a call still runs: the app asked for the end and gets it
+        Ok(Said::InputClosed) | Err(_) => Ok(()),
+    }
+}
+
+/// Reads `from` to its end, or until the server is gone.
+fn read_all(mut from: impl Read, chunks: &tokio::sync::mpsc::Sender<Vec<u8>>) {
+    let mut buffer = vec![0; CHUNK_MAX];
+    loop {
+        let len = match from.read(&mut buffer) {
+            Ok(len) => len,
+            Err(cause) if cause.kind() == ErrorKind::Interrupted => continue,
+            // an input that can't be read is closed: nothing more comes from the app
+            Err(_) => return,
+        };
+        match buffer.get(..len) {
+            None | Some([]) => return,
+            Some(read) => {
+                if chunks.blocking_send(read.to_vec()).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Standard input as the server reads it: the chunks the input thread sends, then the end.
+struct Input {
+    chunks: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    /// The chunk being read.
+    chunk: Cursor<Vec<u8>>,
+}
+
+impl Input {
+    fn new(chunks: tokio::sync::mpsc::Receiver<Vec<u8>>) -> Self {
+        Self { chunks, chunk: Cursor::default() }
+    }
+}
+
+impl AsyncRead for Input {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        while self.chunk.position() >= self.chunk.get_ref().len() as u64 {
+            match ready!(self.chunks.poll_recv(cx)) {
+                Some(chunk) => self.chunk = Cursor::new(chunk),
+                None => return Poll::Ready(Ok(())),
+            }
+        }
+        Pin::new(&mut self.chunk).poll_read(cx, buf)
+    }
+}
+
+/// Serves the one client on `input` and standard output until it leaves. Runs on the server's thread.
+fn serve_input(name: &str, message_max: usize, input: Input, link: LinkConfig<'static>, make: impl MakeBackend) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_time().build()?;
-    let served = runtime.block_on(async {
+    let handle = runtime.handle().clone();
+    let _shut_down = InBackground(Some(runtime));
+    let served: Result<(), Infallible> = handle.block_on(async {
         let clock = TokioClock::new();
-        let name = format!("{} {}", shape.module, shape.version);
-        let listener = listen(stdio(), PreambleFraming::new(&name, contract.message_max()), clock);
+        let (mut streams, source) = handed_in(1);
+        let stream = tokio::io::join(input, tokio::io::stdout()).compat();
+        streams
+            .serve_stream(stream, Peer::Unknown)
+            .await
+            .expect("the source is held here, with room for one stream");
+        // no second client comes: the server ends with the first
+        drop(streams);
+        let listener = listen(source, PreambleFraming::new(name, message_max), clock);
         Server::new(clock).serve(link, listener, make, pending::<()>()).await
     });
-    // a read of standard input that never ends must not hold the program
-    runtime.shutdown_background();
     match served {
         Ok(()) => Ok(()),
         Err(never) => match never {},
     }
 }
 
-/// Writes `error` and its causes to standard error.
-fn tell(error: &dyn Error) {
+/// A runtime that is dropped without a wait for its blocking work, also when a panic drops it.
+struct InBackground(Option<Runtime>);
+
+impl Drop for InBackground {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// Why a module stopped serving.
+#[derive(Debug)]
+enum RunError {
+    /// No thread for the server or the input.
+    Thread(io::Error),
+    /// The server's runtime could not start.
+    Runtime(io::Error),
+    /// A call panicked, or the server did.
+    Panicked,
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Thread(_) => "the module can't start a thread",
+            Self::Runtime(_) => "the module's runtime can't start",
+            Self::Panicked => "the module ended after a panic: this is a fault in the module",
+        })
+    }
+}
+
+impl Error for RunError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Thread(cause) | Self::Runtime(cause) => Some(cause),
+            Self::Panicked => None,
+        }
+    }
+}
+
+/// `error` and its causes in one line.
+fn with_causes(error: &dyn Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(next) = cause {
@@ -71,6 +270,60 @@ fn tell(error: &dyn Error) {
         text.push_str(&next.to_string());
         cause = next.source();
     }
-    // nobody listens: the exit code still says it
+    text
+}
+
+/// Writes `text` as a line to standard error.
+fn tell(text: &str) {
+    // nobody listens: the exit code still says how it went
     drop(writeln!(io::stderr(), "{text}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_is_told_with_all_its_causes() {
+        let error = RunError::Runtime(io::Error::other("no more threads"));
+        assert_eq!(with_causes(&error), "the module's runtime can't start: no more threads");
+    }
+
+    #[test]
+    fn a_closed_input_ends_the_wait_for_a_server_that_never_answers() {
+        let (server_says, says) = mpsc::sync_channel(2);
+        server_says.send(Said::InputClosed).expect("the receiver is here");
+        wait(&says).expect("the app asked for the end");
+        // held until here: the wait did not end because the server was gone
+        drop(server_says);
+    }
+
+    #[test]
+    fn a_panic_is_the_result_also_after_the_input_closed() {
+        let (server_says, says) = mpsc::sync_channel(2);
+        server_says.send(Said::InputClosed).expect("the receiver is here");
+        server_says.send(Said::Served(Err(RunError::Panicked))).expect("the receiver is here");
+        assert!(matches!(wait(&says), Err(RunError::Panicked)));
+    }
+
+    #[test]
+    fn the_input_arrives_whole_and_ends() {
+        let sent: Vec<u8> = (0..CHUNK_MAX * 2 + 7).map(|n| n.to_le_bytes()[0]).collect();
+        let (chunks, mut input) = tokio::sync::mpsc::channel(CHUNKS_MAX);
+        read_all(sent.as_slice(), &chunks);
+        drop(chunks);
+        let mut arrived = vec![];
+        while let Some(chunk) = input.blocking_recv() {
+            assert!(chunk.len() <= CHUNK_MAX);
+            arrived.extend(chunk);
+        }
+        assert!(arrived == sent, "{} bytes of {}", arrived.len(), sent.len());
+    }
+
+    #[test]
+    fn the_input_is_left_when_the_server_is_gone() {
+        let (chunks, input) = tokio::sync::mpsc::channel(1);
+        drop(input);
+        read_all(io::repeat(0), &chunks);
+    }
 }
