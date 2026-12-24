@@ -21,6 +21,8 @@ eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["information", "std"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
+# the hash of an API bundle
+ww_self = { workspace = true }
 
 [dev-dependencies]
 eventfull_feed = { workspace = true, features = ["fakes"] }

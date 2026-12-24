@@ -308,7 +308,7 @@ fn late_items_are_counted_and_neither_sent_nor_a_gap() {
 fn a_typed_track_brings_its_types_and_an_untyped_one_brings_none() {
     let store = memory();
     let mut writer = recorder(&store, "recorder");
-    let hash = vec![7; 32];
+    let hash = eventfull_core::SNAPSHOT_API_HASH.to_vec();
     writer.add_bundle(&hash, eventfull_core::SNAPSHOT_BUNDLE).expect("a bundle");
     let plain = instants(1, "plain");
     let typed = |number, name| TrackDefOwned {

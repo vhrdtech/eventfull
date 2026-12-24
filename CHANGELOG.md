@@ -70,6 +70,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
 - Breaking: `Change` has the new variant `Covered`, sent when a run's writer moves on the time it covers (FEED-5).
 - Over a wide group the hover card tells the items within 24 points of the pointer, lit (TL-55).
 - Breaking: `Spotlight` has the new field `torch`, `GroupCard` the new fields `whole` and `far` (TL-55).

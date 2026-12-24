@@ -182,6 +182,9 @@ pub enum Refused {
     UnknownClockNumber { number: u32 },
     /// A map with an empty segment or one ww_tape can't hold.
     BadMap,
+    /// An API bundle whose bytes don't have the hash it was given under, wire_weaver's ApiHash of them. Kept, it would take
+    /// the place of the bundle of that hash for every run of the project.
+    BundleHash,
     /// Track number 0, or a number or identity already used.
     TrackNumberTaken { number: u32 },
     /// No track of the kind the call is for has this number.

@@ -54,6 +54,7 @@ ve_gpu = { workspace = true }
 wire_weaver = { workspace = true, features = ["std"] }
 wire_weaver_client = { workspace = true, features = ["byte_stream"] }
 ww_tape = { workspace = true, features = ["std"] }
+ww_self = { workspace = true }
 # store-open-file: each file of a project walked as its follower walks it
 ww_tape_fs = { workspace = true }
 ww_tape_summary = { workspace = true, features = ["std"] }

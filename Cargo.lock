@@ -1809,6 +1809,7 @@ dependencies = [
  "ve_gpu",
  "wire_weaver",
  "wire_weaver_client",
+ "ww_self",
  "ww_tape",
  "ww_tape_fs",
  "ww_tape_summary",
@@ -2077,6 +2078,7 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
+ "ww_self",
  "ww_tape",
 ]
 
@@ -2772,6 +2774,7 @@ dependencies = [
  "shrink_wrap",
  "tempfile",
  "web-time",
+ "ww_self",
  "ww_tape",
  "ww_tape_codecs",
  "ww_tape_fs",

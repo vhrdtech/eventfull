@@ -114,7 +114,7 @@ pub struct RunOptions {
     /// [REORDER_WINDOW_MAX].
     pub window: u32,
     /// API bundles of the item types and of the run record's settings, as (hash, bytes), written with `eventfull_core`'s
-    /// own.
+    /// own. The hash is wire_weaver's ApiHash of the bytes, else [Refused::BundleHash].
     pub bundles: Vec<(Vec<u8>, Vec<u8>)>,
     /// Write the bundles into every piece's describe set; without them a reader looks the types up by hash.
     pub embed_bundles: bool,
@@ -348,7 +348,19 @@ fn remove_unread(path: &std::path::Path) -> Result<(), StoreError> {
     }
 }
 
-/// Refused for a reorder window above [REORDER_WINDOW_MAX] or summary blocks above [SUMMARY_BLOCK_BYTES_MAX].
+/// Refused when `hash` is not the ApiHash of `bytes`.
+///
+/// One mux holds the bundles of all runs of a project by their hash: another run's types would be read by these bytes.
+fn check_bundle(hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
+    if ww_self::signature::api_hash(bytes) == hash {
+        Ok(())
+    } else {
+        Err(StoreError::Refused(Refused::BundleHash))
+    }
+}
+
+/// Refused for a reorder window above [REORDER_WINDOW_MAX], summary blocks above [SUMMARY_BLOCK_BYTES_MAX] or a bundle
+/// to write that is not of its hash.
 fn check_options(options: &RunOptions) -> Result<(), StoreError> {
     check_window(options.window)?;
     let bytes = options.summary_block_bytes;
@@ -357,6 +369,11 @@ fn check_options(options: &RunOptions) -> Result<(), StoreError> {
     }
     if let Some(l) = options.lineage.as_ref() {
         l.check()?;
+    }
+    if options.embed_bundles {
+        for (hash, bytes) in &options.bundles {
+            check_bundle(hash, bytes)?;
+        }
     }
     Ok(())
 }
@@ -1510,14 +1527,16 @@ impl RunWriter {
         crate::input::open(&self.shared, source, track, options, cache)
     }
 
-    /// Add the API bundle `bytes` of hash `hash`, as those of [RunOptions::bundles]: for a track whose types the run
+    /// Add the API bundle `bytes` of hash `hash`, wire_weaver's ApiHash of them, as those of [RunOptions::bundles]: for a track whose types the run
     /// did not know at its start, before the track is added. One of a hash held changes nothing, and none is written
     /// without [RunOptions::embed_bundles]. A backfill run gets it too.
     ///
     /// # Errors
     ///
-    /// [StoreError::Describe] for a definition a file refuses, [StoreError::Mux] when it cannot be written.
+    /// [Refused::BundleHash] for bytes of another hash, [StoreError::Describe] for a definition a file refuses,
+    /// [StoreError::Mux] when it cannot be written.
     pub fn add_bundle(&mut self, hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
+        check_bundle(hash, bytes)?;
         if !self.shared.options.embed_bundles {
             return Ok(());
         }

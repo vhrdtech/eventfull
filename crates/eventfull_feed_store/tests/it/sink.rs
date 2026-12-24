@@ -518,7 +518,7 @@ fn another_scale_without_a_break_in_time_goes_on() {
 fn a_typed_track_brings_its_type_its_relations_and_its_label() {
     let store = memory();
     let (run, mut sink) = sink(&store, "copy");
-    let hash = vec![7; 32];
+    let hash = eventfull_core::SNAPSHOT_API_HASH.to_vec();
     let bytes = eventfull_core::SNAPSHOT_BUNDLE.to_vec();
     sink.define(&DescribeOwned::Bundle { hash: hash.clone(), bytes: bytes.clone() })
         .expect("the type's bundle");
