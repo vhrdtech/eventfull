@@ -19,11 +19,12 @@ const MAKE_TRIES: usize = 16;
 /// How long a removal is tried again after it first failed: Windows keeps the files of a process for a moment after its end.
 const RETRY_MAX: Duration = Duration::from_secs(1);
 /// The time between two such tries, and between two looks at what was refused.
-const TRY_AGAIN: Duration = Duration::from_millis(5);
+pub(crate) const TRY_AGAIN: Duration = Duration::from_millis(5);
 /// How often one folder is looked at again when the system refuses access, a second in all.
 const LOOKS_MAX: usize = 200;
-/// The same for one whole count of a module's files. Few, so a module that forbids access is not counted for long.
-const COUNT_LOOKS_MAX: usize = 20;
+/// The same for one whole count of a module's files on Windows, elsewhere none: only Windows refuses what is being deleted.
+/// Few, so a module that forbids access is ended soon.
+pub(crate) const COUNT_LOOKS_MAX: usize = 10;
 /// How long one folder is emptied. A program that still writes in it could go on for ever.
 const EMPTY_MAX: Duration = Duration::from_secs(60);
 /// How many entries of the work folder may be unreadable before the rest is left: a broken disk could give errors for ever.
@@ -199,17 +200,19 @@ pub(crate) enum Taken {
 /// A folder can't be read. Or there are more than [ENTRIES_MAX] entries or [DEPTH_MAX] levels, always as
 /// [QuotaExceeded](io::ErrorKind::QuotaExceeded): what comes after them was not counted, and no later count gets further.
 pub(crate) fn taken(folder: &Path, max: Bytes<u64>) -> io::Result<Taken> {
-    taken_with(folder, max, look, list)
+    let looks = if cfg!(windows) { COUNT_LOOKS_MAX } else { 0 };
+    taken_with(folder, max, looks, look, list)
 }
 
-/// [taken], where `look` says what an entry is and `list` reads a folder.
+/// [taken], where what is refused is looked at `looks` times again, `look` says what an entry is and `list` reads a folder.
 fn taken_with(
     folder: &Path,
     max: Bytes<u64>,
+    looks: usize,
     look: impl Fn(&Path) -> io::Result<fs::Metadata>,
     list: impl Fn(&Path) -> io::Result<fs::ReadDir>,
 ) -> io::Result<Taken> {
-    let mut patience = Patience(COUNT_LOOKS_MAX);
+    let mut patience = Patience(looks);
     let (mut sum, mut count) = (0_u64, 0_usize);
     let top = patience.ask(|| list(folder))?.ok_or(io::ErrorKind::NotFound)?;
     let mut open = vec![(folder.to_owned(), top)];
@@ -912,21 +915,27 @@ mod tests {
     #[test]
     fn what_is_refused_for_a_moment_is_counted() {
         let (work, _) = nested();
-        let looked = taken_with(work.path(), PAST, refusing(1, look), list);
+        let looked = taken_with(work.path(), PAST, COUNT_LOOKS_MAX, refusing(1, look), list);
         assert_eq!(looked.expect("no error"), Taken::TooMuch);
-        let listed = taken_with(work.path(), PAST, look, refusing(1, list));
+        let listed = taken_with(work.path(), PAST, COUNT_LOOKS_MAX, look, refusing(1, list));
         assert_eq!(listed.expect("no error"), Taken::TooMuch);
     }
 
     #[test]
     fn what_a_module_is_deleting_is_not_counted() {
         let (work, inner) = nested();
-        let looked = taken_with(work.path(), Bytes::new(0), refusing_the_last_time(&inner, look), list);
+        let looked = taken_with(work.path(), Bytes::new(0), COUNT_LOOKS_MAX, refusing_the_last_time(&inner, look), list);
         assert_eq!(looked.expect("no error"), Taken::Within);
         // its place was counted before it was read
         let (work, inner) = nested();
         let list_inner = refusing_the_last_time(&inner, list);
-        let listed = taken_with(work.path(), PAST, look, |path| if path == inner { list_inner(path) } else { list(path) });
+        let listed = taken_with(
+            work.path(),
+            PAST,
+            COUNT_LOOKS_MAX,
+            look,
+            |path| if path == inner { list_inner(path) } else { list(path) },
+        );
         assert_eq!(listed.expect("no error"), Taken::Within);
     }
 
@@ -934,10 +943,10 @@ mod tests {
     fn a_count_waits_for_all_refusals_together_only_so_long() {
         let (work, _) = nested();
         let refused = [
-            taken_with(work.path(), PAST, refusing(usize::MAX, look), list),
-            taken_with(work.path(), PAST, look, refusing(usize::MAX, list)),
+            taken_with(work.path(), PAST, COUNT_LOOKS_MAX, refusing(usize::MAX, look), list),
+            taken_with(work.path(), PAST, COUNT_LOOKS_MAX, look, refusing(usize::MAX, list)),
             // neither alone is too much
-            taken_with(work.path(), PAST, refusing(COUNT_LOOKS_MAX, look), refusing(1, list)),
+            taken_with(work.path(), PAST, COUNT_LOOKS_MAX, refusing(COUNT_LOOKS_MAX, look), refusing(1, list)),
         ];
         for counted in refused {
             assert_eq!(counted.expect_err("refused").kind(), io::ErrorKind::PermissionDenied);

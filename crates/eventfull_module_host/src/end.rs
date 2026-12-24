@@ -823,7 +823,9 @@ fn count(work: &std::path::Path, max: Bytes<u64>, ends: &Receiver<()>) -> Option
     let mut uncounted = 0;
     loop {
         let start = Instant::now();
-        match taken(work, max) {
+        let counted = taken(work, max);
+        let rest = rest(start.elapsed(), counted.is_ok());
+        match counted {
             Ok(Taken::Within) => uncounted = 0,
             Ok(Taken::TooMuch) => return Some(EndReason::TooMuchWritten { limit: max }),
             Err(cause) => {
@@ -833,10 +835,19 @@ fn count(work: &std::path::Path, max: Bytes<u64>, ends: &Receiver<()>) -> Option
                 }
             }
         }
-        let rest = COUNT_EVERY.max(start.elapsed().saturating_mul(COUNT_REST));
         if ends.recv_timeout(rest) != Err(RecvTimeoutError::Timeout) {
             return None;
         }
+    }
+}
+
+/// The time between a count that took `took` and the next. One that failed waited more than it worked, and is no reason to let
+/// the module go on for longer.
+fn rest(took: Duration, counted: bool) -> Duration {
+    if counted {
+        COUNT_EVERY.max(took.saturating_mul(COUNT_REST))
+    } else {
+        COUNT_EVERY
     }
 }
 
@@ -1130,6 +1141,7 @@ impl std::error::Error for LongCallError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folder::{COUNT_LOOKS_MAX, TRY_AGAIN};
     use futures_core::Stream;
 
     fn text_of(pieces: &[&[u8]]) -> String {
@@ -1728,6 +1740,16 @@ mod tests {
         let deep = (0..64).fold(work.path().to_owned(), |path, _| path.join("d"));
         std::fs::create_dir_all(deep).expect("folders");
         assert_eq!(once(work.path()), Some(EndReason::Uncountable { cause: io::ErrorKind::QuotaExceeded }));
+    }
+
+    #[test]
+    fn a_module_that_forbids_access_to_its_files_is_ended_in_two_seconds() {
+        let looks = u32::try_from(COUNT_LOOKS_MAX).expect("a few");
+        // on Windows, where a count waits for what is being deleted
+        let took = TRY_AGAIN * looks;
+        assert!((took + rest(took, false)) * UNCOUNTED_MAX <= Duration::from_secs(2));
+        assert_eq!(rest(took, true), took * COUNT_REST, "a slow count that worked");
+        assert_eq!(rest(Duration::ZERO, true), COUNT_EVERY);
     }
 
     #[cfg(unix)]

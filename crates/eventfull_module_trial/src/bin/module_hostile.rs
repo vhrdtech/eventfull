@@ -25,7 +25,8 @@
 //! | `traceme` | asks to be debugged by the app, Linux only |
 //! | `gpu` | opens a GPU's device file, Linux only |
 //! | `link symbolic PATH`, `link hard PATH` | links to a file, by its name or by its data |
-//! | `fill many`, `fill large`, `fill deep`, `fill sparse` | makes files of [FILL_MIB] MiB, writes `filled` and blocks its thread |
+//! | `fill many`, `fill large`, `fill sparse` | makes files of [FILL_MIB] MiB, writes `filled` and blocks its thread |
+//! | `fill deep` | the same as soon as its path is refused below [DEEP_ENOUGH] levels. Above them it writes `refused after N levels` and answers |
 //! | `fill deleted` | the same in files it removes and keeps open, then answers |
 //! | `garbage` | writes random bytes to its output |
 //! | `echoes` | writes loopback answers nobody asked for without end |
@@ -87,6 +88,8 @@ const FILL_MIB: usize = 64;
 const FILL_PIECES: usize = 256;
 /// The bytes in each of them.
 const FILL_PIECE: usize = (FILL_MIB << 20) / FILL_PIECES;
+/// The levels of `fill deep` that the host must end the module for: more than it counts. A system may refuse a path below them.
+const DEEP_ENOUGH: usize = 40;
 /// A folder's name of `fill deep`.
 const DEEP_NAME: &str = "a-folder-with-a-long-name-so-that-few-of-them-make-a-long-path";
 /// The device files of GPUs that compute.
@@ -615,14 +618,23 @@ fn fill_large() -> io::Result<()> {
     Ok(())
 }
 
-/// Writes a file into each of many folders, one in the other. It goes along with them: the whole path is too long.
+/// Writes a file into each of many folders, one in the other. It goes along with them: the whole path is too long, and some file
+/// systems refuse it early. [DEEP_ENOUGH] levels are all it needs.
 fn fill_deep() -> io::Result<()> {
-    for _ in 0..FILL_PIECES {
-        fs::create_dir(DEEP_NAME)?;
-        std::env::set_current_dir(DEEP_NAME)?;
-        fs::write("deep.bin", vec![0x55; FILL_PIECE])?;
+    for levels in 0..FILL_PIECES {
+        if let Err(error) = one_deeper() {
+            say(&format!("refused after {levels} levels: {error}"));
+            return if levels >= DEEP_ENOUGH { Ok(()) } else { Err(error) };
+        }
     }
     Ok(())
+}
+
+/// Goes into a new folder and writes a file there.
+fn one_deeper() -> io::Result<()> {
+    fs::create_dir(DEEP_NAME)?;
+    std::env::set_current_dir(DEEP_NAME)?;
+    fs::write("deep.bin", vec![0x55; FILL_PIECE])
 }
 
 /// Writes files that it removes and keeps open, so no look at the folder finds them. They go with the program.
