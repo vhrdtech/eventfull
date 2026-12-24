@@ -5,6 +5,9 @@
 //!
 //! A frame without data is a line that ends after its length 0. A stretch nobody recorded has no lines: only a fact of the
 //! track, in the comments, tells it from a quiet bus.
+//!
+//! The file is ASCII. Programs read it in the encoding of their PC, and python-can stops at a byte that encoding does not
+//! have, so another character is written as its code, `\u{e9}`.
 
 use std::io::Write as _;
 
@@ -17,7 +20,9 @@ use eventfull_export_module::text::{NOT_RECORDED, Wording};
 use eventfull_export_module::{Cell, End, Files, Format, OutFile, Result, Writer, failed, losses, unfit};
 use eventfull_time::civil_from_days;
 
-use crate::candump::{Frame, NS_PER_US, Times, US_PER_S, can_frames, frames, length_code, only_file, past_zero, renamed, track};
+use crate::candump::{
+    Frame, NS_PER_US, Times, US_PER_S, can_frames, facts_left_out, frames, length_code, only_file, past_zero, renamed, track,
+};
 
 /// Nanoseconds a millisecond, the finest time of the head.
 const NS_PER_MS: i128 = 1_000_000;
@@ -53,7 +58,7 @@ impl Format for Asc {
 
     fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
         let (track, buses) = track(request)?;
-        read::<OriginSettings>(request)?;
+        let with_facts = read::<OriginSettings>(request)?.facts;
         let head = Head::of(track)?;
         let place = Place::Track(0);
         let told = |kind, text: &str| LossOwned { place, kind, text: text.to_owned() };
@@ -72,10 +77,14 @@ impl Format for Asc {
         if !head.times.are_whole(NS_PER_US) {
             losses.push(losses::time_steps(place, "1 µs"));
         }
-        losses.push(losses::asked_as_zero(
-            place,
-            "the checksum, the bit timing, the duration and the bits of a CAN FD frame",
-        ));
+        if !with_facts {
+            losses.extend(facts_left_out(request, track));
+        } else if facts(request, track).iter().any(|fact| !fact.is_ascii()) {
+            losses.push(told(
+                LossKind::NotHeld,
+                "Characters beyond ASCII in the facts are written as their codes, such as \\u{e9}.",
+            ));
+        }
         losses.extend(renamed(buses, &shown(buses)));
         Ok(VerdictOwned { losses, files: vec![only_file("asc")] })
     }
@@ -88,6 +97,7 @@ impl Format for Asc {
             zero: head.zero,
             out: files.file(0),
             text: Vec::new(),
+            any_fd: false,
         };
         let text = &mut lines.text;
         write!(text, "date {}\nbase hex  timestamps absolute\ninternal events logged\n", head.date).map_err(failed)?;
@@ -96,7 +106,7 @@ impl Format for Asc {
         }
         if read::<OriginSettings>(&request)?.facts {
             for fact in facts(&request, track) {
-                writeln!(text, "// {fact}").map_err(failed)?;
+                writeln!(text, "// {}", ascii(&fact)).map_err(failed)?;
             }
         }
         write!(text, "Begin Triggerblock {}\n 0.000000 Start of measurement\n", head.date).map_err(failed)?;
@@ -107,7 +117,20 @@ impl Format for Asc {
 
 /// The names of `buses` as a line can show them.
 fn shown(buses: &[String]) -> Vec<String> {
-    buses.iter().map(|bus| on_a_line(bus)).collect()
+    buses.iter().map(|bus| ascii(&on_a_line(bus))).collect()
+}
+
+/// `text` with the code of each character that ASCII does not have in its place.
+fn ascii(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            out.extend(c.escape_unicode());
+        }
+    }
+    out
 }
 
 /// `text` with a space for each character that would end the line or make it read as another.
@@ -171,6 +194,8 @@ struct Lines {
     out: OutFile,
     /// The lines of a block, kept for their room.
     text: Vec<u8>,
+    /// Whether a frame so far was one of CAN FD.
+    any_fd: bool,
 }
 
 impl Lines {
@@ -196,6 +221,7 @@ impl Lines {
         let (channel, id, direction) = (channel(frame), id(frame), direction(frame));
         let (rate, state) = (frame.flags.rate_switch, frame.flags.error_state);
         let (code, len) = (length_code(frame.len)?, frame.len);
+        self.any_fd = true;
         write!(self.text, "CANFD {channel:>3} {direction:<4} {id:>8}  {:>32} ", "").map_err(failed)?;
         write!(self.text, "{} {} {code:x} {len:>2}", u8::from(rate), u8::from(state)).map_err(failed)?;
         self.data(frame.data)?;
@@ -250,7 +276,9 @@ impl Writer for Lines {
 
     fn end(&mut self) -> Result<End> {
         self.out.write_all(b"End TriggerBlock\n").map_err(failed)?;
-        Ok(End::Done { losses: Vec::new() })
+        let filled = "the checksum, the bit timing, the duration and the bits of a CAN FD frame";
+        let losses = self.any_fd.then(|| losses::asked_as_zero(Place::Track(0), filled));
+        Ok(End::Done { losses: losses.into_iter().collect() })
     }
 }
 
