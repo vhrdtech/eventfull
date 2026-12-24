@@ -26,7 +26,7 @@ use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph, ItemTime, KeyOf,
     LaneRows, RowIndex, StateLaneInput,
 };
-use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelsShown};
+use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::{Neighbours, Step, StepClock};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
@@ -87,8 +87,8 @@ pub(crate) struct LaneAsk {
     pub scale: CountScale,
     /// Which way a heat-map lane's fixed axis runs across it (TL-270).
     pub direction: AxisDirection,
-    /// Which of its levels a heat-map lane of a power or of levels shows (TL-294).
-    pub levels: LevelsShown,
+    /// Where a heat-map lane's colours start and how wide they span (TL-294, TL-368).
+    pub floor: HeatmapFloor,
     /// How a growing series track's value range follows its samples.
     pub follow: RangeRule,
     /// Whether a series lane's value range follows the samples the window shows (TL-308).
@@ -123,8 +123,8 @@ pub(crate) struct LaneAsk {
 
 impl LaneAsk {
     /// The lane of `track` drawn as its entry of the layout `def` says, no size given yet; a power's or a level's heat
-    /// map without a choice shows `levels`.
-    pub(crate) fn of(track: LaneTrack, def: Option<&LaneDef>, levels: LevelsShown) -> Self {
+    /// map without a choice shows what `floor` says, one with a choice that choice alone, however narrow.
+    pub(crate) fn of(track: LaneTrack, def: Option<&LaneDef>, floor: HeatmapFloor) -> Self {
         Self {
             track,
             across_px: 0.0,
@@ -135,7 +135,7 @@ impl LaneAsk {
             glyph: def.map_or_else(GroupGlyph::default, |d| d.glyph),
             scale: def.map_or_else(CountScale::default, |d| d.scale),
             direction: def.map_or_else(AxisDirection::default, |d| d.fixed_axis),
-            levels: def.and_then(LaneDef::levels).unwrap_or(levels),
+            floor: def.and_then(LaneDef::levels).map_or(floor, |levels| HeatmapFloor { levels, least: None, ..floor }),
             follow: def.map_or_else(RangeRule::default, |d| d.range),
             auto: def.map_or(AutoRange::Off, |d| d.auto_range),
             symmetric: def.is_some_and(|d| d.symmetric),
@@ -1085,7 +1085,7 @@ pub(super) fn lay_out_alone(
         look: LaneLook::Glyphs,
         channels: Channels::Overlay,
         fold: (1, false),
-        ..LaneAsk::of(facts.lane(), None, LevelsShown::default())
+        ..LaneAsk::of(facts.lane(), None, HeatmapFloor::default())
     };
     let common = Common {
         main,
@@ -1231,7 +1231,7 @@ fn lay_out_lane(
                 across_px,
                 pixels_per_point: c.r.pixels_per_point,
                 budget: HeatmapBudget::default(),
-                floor: HeatmapFloor { levels: ask.levels, ..HeatmapFloor::default() },
+                floor: ask.floor,
             };
             readers.heatmap(store, facts, &input, lane)
         }

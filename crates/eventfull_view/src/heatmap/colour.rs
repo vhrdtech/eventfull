@@ -60,6 +60,10 @@ fn lowest(floor: f64, hi: f64, span: Option<LevelSpan>) -> f64 {
     }
 }
 
+/// The share of the greatest value, below zero or above, that a range off decibels spans at least (TL-368): 60 dB of an
+/// amplitude. Values around a constant far from zero, -5 V to a rounding step, are no picture of their rounding.
+const LINEAR_LEAST_SHARE: f64 = 1e-3;
+
 /// How values become levels: a power in decibels, levels in decibels as they are, or the values themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LevelScale {
@@ -152,6 +156,26 @@ impl LevelRange {
         // a grid of one value still spans a colour
         let lo = if lo < max { lo } else { max - 1.0 };
         Some(Self { scale: LevelScale::Levels, lo, hi: max })
+    }
+
+    /// The range, at least so wide that its lowest levels stay dark (TL-368): in decibels up from its low end by `least`,
+    /// or by `span` where that is narrower; off decibels around its middle by a thousandth of its greatest value.
+    #[must_use]
+    pub fn at_least(self, least: Option<LevelSpan>, span: Option<LevelSpan>) -> Self {
+        if self.scale == LevelScale::Linear {
+            let half = self.lo.abs().max(self.hi.abs()) * LINEAR_LEAST_SHARE / 2.0;
+            let middle = f64::midpoint(self.lo, self.hi);
+            return Self {
+                lo: self.lo.min(middle - half),
+                hi: self.hi.max(middle + half),
+                ..self
+            };
+        }
+        let least = least.map(|l| span.map_or(l, |s| l.min(s)));
+        Self {
+            hi: least.map_or(self.hi, |l| self.hi.max(self.lo + f64::from(l.get()))),
+            ..self
+        }
     }
 
     /// The range over `self` and `other`, in `self`'s scale: from the lower low end to the higher high end, at
@@ -442,6 +466,24 @@ mod tests {
         assert_eq!((counts.scale, counts.lo, counts.hi), (LevelScale::Linear, 0.0, 7.0));
         assert_eq!(LevelRange::of_counts(0.0).map(|r| (r.lo, r.hi)), Some((0.0, 1.0)), "no count spans a colour");
         assert_eq!(LevelRange::of_counts(-1.0), None);
+    }
+
+    /// Noise alone 13 dB wide goes up to 60 dB, its low end where it was (TL-368); a wider range, one the person narrowed
+    /// and one without a least span stay; -5 V to a rounding step is one colour.
+    #[test]
+    fn a_narrow_range_goes_on_above_its_top() {
+        let sixty = Some(LevelSpan::new(60));
+        let noise = LevelRange::of_levels(-110.0, -97.0, WIDE).expect("a range");
+        let of = |r: LevelRange| (r.lo, r.hi);
+        assert_eq!(of(noise.at_least(sixty, WIDE)), (-110.0, -50.0));
+        assert_eq!(of(noise.at_least(sixty, Some(LevelSpan::new(40)))), (-110.0, -70.0), "a narrower span set");
+        assert_eq!(noise.at_least(None, WIDE), noise);
+        let sound = LevelRange::of_levels(-110.0, -20.0, WIDE).expect("a range");
+        assert_eq!(sound.at_least(sixty, WIDE), sound);
+        let volts = LevelRange::of_stats(-5.000_001, -4.999_999, None).expect("a range").at_least(sixty, None);
+        assert!((volts.lo - -5.0025).abs() < 1e-5 && (volts.hi - -4.9975).abs() < 1e-5, "{volts:?}");
+        let swing = LevelRange::of_stats(-2.0, 3.0, None).expect("a range");
+        assert_eq!(swing.at_least(sixty, None), swing);
     }
 
     /// A map's luma, three parts red, six green, one blue, at 21 points along it.

@@ -51,6 +51,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- While recording, a heat map's colours open at once to a louder sound and otherwise move slowly (TL-369).
+- A heat map in decibels spans 60 dB at least, so noise alone stays dark; `set_least_level_span` sets another (TL-368).
+- `HeatmapFloor` has a new field, `least`: the least span of a heat map's colours (TL-368).
 - The light, the dimming and the hover card show in the frame the pointer reaches an item (TL-206, TL-182).
 - During a drag, of a button or a file, no hover card shows and no lane dims (TL-206, TL-182).
 - The hover card's numbers change up to five times a second, before four (TL-182).
@@ -84,6 +87,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A heat map's colours no longer start hundreds of decibels too low where digital silence lies between the sound (TL-367).
 - A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 
