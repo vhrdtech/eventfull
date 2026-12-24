@@ -66,8 +66,16 @@ fn nested_group() -> SettingsGroupOwned {
             _ => None,
         })
         .expect("the bundle has the settings");
-    let FieldsOwned::Named(fields) = &settings.fields else { panic!("the settings have named fields") };
-    let field = |name: &str| fields.iter().find(|field| field.ident.as_deref() == Some(name)).expect("a field of the trial").clone();
+    let FieldsOwned::Named(fields) = &settings.fields else {
+        panic!("the settings have named fields")
+    };
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|field| field.ident.as_deref() == Some(name))
+            .expect("a field of the trial")
+            .clone()
+    };
     let renamed = |name: &str, ty: TypeOwned| FieldOwned { ident: Some(name.to_owned()), ty, ..field("header") };
 
     let mut limits = settings.clone();
@@ -77,7 +85,7 @@ fn nested_group() -> SettingsGroupOwned {
     let limits_ty = TypeOwned::OutOfLine { type_idx: at };
     bundle.types.push(TypeLocationOwned::InLine { ty: TypeOwned::Struct(limits), crate_idx });
 
-    let mut nested = settings;
+    let mut nested = settings.clone();
     nested.ident = "Nested".into();
     nested.fields = FieldsOwned::Named(vec![
         field("separator"),
@@ -136,10 +144,19 @@ fn the_strongest_layer_gives_each_field_and_is_named() {
             json_layer(Source::Use, r#"{"digits": 5}"#),
         ])
         .expect("three good layers");
-    let expected = TrialSettingsOwned { separator: "|".into(), digits: Some(5), header: false, ending: Ending::CrLf };
+    let expected = TrialSettingsOwned {
+        separator: "|".into(),
+        digits: Some(5),
+        header: false,
+        ending: Ending::CrLf,
+    };
     assert_eq!(settings(&merged), expected);
-    let sources =
-        [("separator", Source::Project), ("digits", Source::Use), ("header", Source::Program), ("ending", Source::Program)];
+    let sources = [
+        ("separator", Source::Project),
+        ("digits", Source::Use),
+        ("header", Source::Program),
+        ("ending", Source::Program),
+    ];
     assert_eq!(merged.from, from(&sources));
     assert_eq!(merged.dropped, []);
 }
@@ -162,10 +179,23 @@ fn a_wrong_field_is_dropped_by_name_and_the_others_count() {
             json_layer(Source::Project, r#"{"digits": 300, "ending": "Cr", "header": false}"#),
         ])
         .expect("wrong fields are no error");
-    assert_eq!(settings(&merged), TrialSettingsOwned { separator: ";".into(), digits: None, header: false, ending: Ending::Lf });
+    assert_eq!(
+        settings(&merged),
+        TrialSettingsOwned {
+            separator: ";".into(),
+            digits: None,
+            header: false,
+            ending: Ending::Lf
+        }
+    );
     let mut names = dropped(&merged);
     names.sort_unstable();
-    let expected = [(Source::Program, "header"), (Source::Program, "rows"), (Source::Project, "digits"), (Source::Project, "ending")];
+    let expected = [
+        (Source::Program, "header"),
+        (Source::Program, "rows"),
+        (Source::Project, "digits"),
+        (Source::Project, "ending"),
+    ];
     assert_eq!(names, expected);
     assert!(merged.dropped.iter().all(|dropped| !dropped.why.is_empty()));
     assert_eq!(merged.from, from(&[("separator", Source::Program), ("header", Source::Project)]));
@@ -181,7 +211,10 @@ fn a_dropped_name_can_not_steer_the_terminal() {
 #[test]
 fn null_unsets_an_optional_field_only() {
     let merged = trial()
-        .merge(&[json_layer(Source::Project, r#"{"digits": 3}"#), json_layer(Source::Use, r#"{"digits": null, "header": null}"#)])
+        .merge(&[
+            json_layer(Source::Project, r#"{"digits": 3}"#),
+            json_layer(Source::Use, r#"{"digits": null, "header": null}"#),
+        ])
         .expect("two objects");
     assert_eq!(settings(&merged).digits, None);
     assert!(settings(&merged).header);
@@ -193,7 +226,9 @@ fn null_unsets_an_optional_field_only() {
 fn a_toml_marker_unsets_an_optional_field_only() {
     let base = toml("digits = 3\n");
     let above = toml("digits = { unset_to_none = true }\nheader = { unset_to_none = true }\nseparator = { use_parent = true }\n");
-    let merged = trial().merge(&[toml_layer(Source::Program, &base), toml_layer(Source::Project, &above)]).expect("two tables");
+    let merged = trial()
+        .merge(&[toml_layer(Source::Program, &base), toml_layer(Source::Project, &above)])
+        .expect("two tables");
     assert_eq!(settings(&merged).digits, None);
     assert_eq!(merged.from, from(&[("digits", Source::Project)]));
     assert_eq!(dropped(&merged), [(Source::Project, "header")]);
@@ -204,7 +239,10 @@ fn nested_fields_merge_key_by_key() {
     let model = nested();
     let program = toml("[limits]\nheader = false\ndigits = 1\n");
     let merged = model
-        .merge(&[toml_layer(Source::Program, &program), json_layer(Source::Use, r#"{"limits": {"digits": 2, "rows": 1}}"#)])
+        .merge(&[
+            toml_layer(Source::Program, &program),
+            json_layer(Source::Use, r#"{"limits": {"digits": 2, "rows": 1}}"#),
+        ])
         .expect("two good layers");
     assert_eq!(merged.value, over_defaults(&model, r#"{"limits": {"header": false, "digits": 2}}"#));
     assert_eq!(merged.from, from(&[("limits.header", Source::Program), ("limits.digits", Source::Use)]));
@@ -218,7 +256,11 @@ fn an_optional_struct_is_set_whole_then_key_by_key_then_unset() {
     let digits = json_layer(Source::Use, r#"{"extra": {"digits": 2}}"#);
     let merged = model.merge(&[project, digits]).expect("two good layers");
     assert_eq!(merged.value, over_defaults(&model, r#"{"extra": {"header": true, "digits": 2}}"#));
-    let sources = [("extra", Source::Project), ("extra.header", Source::Project), ("extra.digits", Source::Use)];
+    let sources = [
+        ("extra", Source::Project),
+        ("extra.header", Source::Project),
+        ("extra.digits", Source::Use),
+    ];
     assert_eq!(merged.from, from(&sources));
 
     let merged = model.merge(&[project, json_layer(Source::Use, r#"{"extra": null}"#)]).expect("two good layers");
@@ -241,11 +283,17 @@ fn a_layer_past_the_limits_is_refused() {
     let json = format!(r#"{{"separator": "{long}"}}"#);
     assert_eq!(model.merge(&[json_layer(Source::Use, &json)]), Err(LayerError::TooLong { source: Source::Use }));
     let table = toml(&format!("separator = \"{long}\"\n"));
-    assert_eq!(model.merge(&[toml_layer(Source::Program, &table)]), Err(LayerError::TooLong { source: Source::Program }));
+    assert_eq!(
+        model.merge(&[toml_layer(Source::Program, &table)]),
+        Err(LayerError::TooLong { source: Source::Program })
+    );
 
     let lists = |count: usize| format!("{}{}", "[".repeat(count), "]".repeat(count));
     let json = format!(r#"{{"x": {}}}"#, lists(31));
-    assert_eq!(dropped(&model.merge(&[json_layer(Source::Use, &json)]).expect("32 levels are taken")), [(Source::Use, "x")]);
+    assert_eq!(
+        dropped(&model.merge(&[json_layer(Source::Use, &json)]).expect("32 levels are taken")),
+        [(Source::Use, "x")]
+    );
     let json = format!(r#"{{"x": {}}}"#, lists(32));
     assert_eq!(model.merge(&[json_layer(Source::Use, &json)]), Err(LayerError::TooDeep { source: Source::Use }));
     // far past what a parser that calls itself could take
@@ -253,15 +301,23 @@ fn a_layer_past_the_limits_is_refused() {
     assert_eq!(model.merge(&[json_layer(Source::Use, &json)]), Err(LayerError::TooDeep { source: Source::Use }));
 
     let table = toml(&format!("x = {}\n", lists(31)));
-    assert_eq!(dropped(&model.merge(&[toml_layer(Source::Program, &table)]).expect("32 levels are taken")), [(Source::Program, "x")]);
+    assert_eq!(
+        dropped(&model.merge(&[toml_layer(Source::Program, &table)]).expect("32 levels are taken")),
+        [(Source::Program, "x")]
+    );
     let table = toml(&format!("x = {}\n", lists(32)));
-    assert_eq!(model.merge(&[toml_layer(Source::Program, &table)]), Err(LayerError::TooDeep { source: Source::Program }));
+    assert_eq!(
+        model.merge(&[toml_layer(Source::Program, &table)]),
+        Err(LayerError::TooDeep { source: Source::Program })
+    );
 }
 
 #[test]
 fn brackets_in_a_string_are_no_levels() {
     let brackets = format!(r#"\"{}"#, "[".repeat(40));
-    let merged = trial().merge(&[json_layer(Source::Use, &format!(r#"{{"separator": "{brackets}"}}"#))]).expect("one level");
+    let merged = trial()
+        .merge(&[json_layer(Source::Use, &format!(r#"{{"separator": "{brackets}"}}"#))])
+        .expect("one level");
     assert_eq!(settings(&merged).separator, format!("\"{}", "[".repeat(40)));
 }
 
@@ -272,9 +328,14 @@ fn write_toml_keeps_comments_and_unchanged_fields() {
     let mut wanted = settings(&model.merge(&[toml_layer(Source::Program, &file)]).expect("a good file"));
     wanted.header = true;
     wanted.digits = Some(2);
-    model.write_toml(&mut file, model.defaults(), &value(&model, &wanted)).expect("the value is of the group");
+    model
+        .write_toml(&mut file, model.defaults(), &value(&model, &wanted))
+        .expect("the value is of the group");
     let text = file.to_string();
-    assert!(text.starts_with("# how it looks\nseparator   =  ';' # a semicolon\n\n# lines\nheader = true # none\n"), "{text}");
+    assert!(
+        text.starts_with("# how it looks\nseparator   =  ';' # a semicolon\n\n# lines\nheader = true # none\n"),
+        "{text}"
+    );
     assert_eq!(settings(&model.merge(&[toml_layer(Source::Program, &file)]).expect("what was written")), wanted);
     assert!(!text.contains("ending"), "a field like the one below is not added: {text}");
 }
@@ -318,7 +379,12 @@ fn a_value_of_another_group_is_not_written() {
 #[test]
 fn write_json_has_only_what_differs_in_the_order_of_the_module() {
     let model = trial();
-    let wanted = TrialSettingsOwned { separator: ",".into(), digits: Some(3), header: true, ending: Ending::CrLf };
+    let wanted = TrialSettingsOwned {
+        separator: ",".into(),
+        digits: Some(3),
+        header: true,
+        ending: Ending::CrLf,
+    };
     let text = model.write_json(model.defaults(), &value(&model, &wanted)).expect("the value is of the group");
     assert_eq!(text.as_deref(), Some(r#"{"digits":3,"ending":"CrLf"}"#));
     assert_eq!(model.write_json(model.defaults(), model.defaults()), Ok(None));
@@ -365,7 +431,8 @@ proptest! {
     /// Bytes nobody vouches for are an error or a model, never a panic.
     #[test]
     fn a_model_of_random_bytes_does_no_harm(model in prop::collection::vec(any::<u8>(), 0..512)) {
-        prop_assert!(GroupModel::read(&SettingsGroupOwned { model, ..group() }).is_err());
+        let group = SettingsGroupOwned { model, ..group() };
+        prop_assert!(GroupModel::read(&group).is_err());
     }
 
     /// A model with bytes changed gives an error or a model that merges.
@@ -465,7 +532,15 @@ fn group_byte(bundle: &ApiBundleOwned) -> Box<TypeOwned> {
         TypeLocationOwned::InLine { ty: TypeOwned::Struct(item), .. } => Some(&item.fields),
         _ => None,
     });
-    let mut fields = structs.filter_map(|fields| if let FieldsOwned::Named(fields) = fields { Some(fields) } else { None }).flatten();
+    let mut fields = structs
+        .filter_map(|fields| {
+            if let FieldsOwned::Named(fields) = fields {
+                Some(fields)
+            } else {
+                None
+            }
+        })
+        .flatten();
     let digits = fields.find_map(|field| match &field.ty {
         TypeOwned::Option { some_ty } if field.ident.as_deref() == Some("digits") => Some(some_ty.clone()),
         _ => None,
@@ -555,7 +630,10 @@ fn a_new_group_goes_to_the_end_and_a_removed_one_leaves_the_others() {
     groups.set("a.first", Some("{}".into())).expect("an object");
     let text = groups.to_text();
     let place = |id: &str| text.find(id).unwrap_or_else(|| panic!("{id} is in {text}"));
-    assert!(place("org.gone") < place("tech.vhrd.trial") && place("tech.vhrd.trial") < place("a.first"), "{text}");
+    assert!(
+        place("org.gone") < place("tech.vhrd.trial") && place("tech.vhrd.trial") < place("a.first"),
+        "{text}"
+    );
     assert_eq!(GroupTexts::parse(&text), Ok(groups.clone()));
 
     groups.set("tech.vhrd.trial", None).expect("nothing to refuse");
