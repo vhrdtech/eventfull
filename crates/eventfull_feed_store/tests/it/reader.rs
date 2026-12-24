@@ -310,8 +310,8 @@ fn a_reader_too_far_behind_goes_on_after_a_gap() {
 fn an_item_too_large_to_unpack_is_a_gap_and_the_others_come() {
     let mut recording = Recording::new();
     recording.write(3);
-    // equal bytes, so that the store packs into a small block what no feed unpacks
-    recording.large_event(65 << 20);
+    // the most bytes the store packs, equal so that the block is small: with its times they are more than a feed unpacks
+    recording.large_event(64 << 20);
     recording.write(8);
     recording.close();
     let mut reader = StoreReader::new(&recording.store, &recording.tracks(0)[..1], Pressure::Everything).expect("begins");
