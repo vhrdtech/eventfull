@@ -161,7 +161,11 @@ impl<S: Source> Sender<S> {
     pub fn poll_send(&mut self, cx: &mut Context<'_>, now: Duration, carrier: &mut impl Carrier) -> Poll<Result<(), SendError<S::Error>>> {
         loop {
             let room = carrier.poll_ready(cx);
-            self.room = if matches!(room, Poll::Ready(Ok(()))) { Room::Free } else { Room::Closed };
+            self.room = if matches!(room, Poll::Ready(Ok(()))) {
+                Room::Free
+            } else {
+                Room::Closed
+            };
             // once the carrier knows the task: what is taken from here on wakes it
             self.taken(carrier.taken());
             match room {
