@@ -81,6 +81,16 @@ fn bytes(values: &ValuesOwned) -> Vec<u8> {
     }
 }
 
+/// The bytes of one sample.
+fn width(values: &ValuesOwned) -> usize {
+    match values {
+        ValuesOwned::I8(_) | ValuesOwned::U8(_) => 1,
+        ValuesOwned::I16(_) | ValuesOwned::U16(_) => 2,
+        ValuesOwned::I32(_) | ValuesOwned::U32(_) | ValuesOwned::F32(_) => 4,
+        _ => 8,
+    }
+}
+
 impl Writer for Writing {
     fn block(&mut self, block: BlockOwned) -> Result<()> {
         let DataOwned::Samples { missing, values } = block.data else {
@@ -91,9 +101,8 @@ impl Writer for Writing {
         if missing > 0 {
             writeln!(self.gaps, "{} {missing}", self.frames).map_err(failed)?;
         }
-        self.out
-            .write_all(&vec![0; usize::try_from(missing).unwrap() * written.len() / frames])
-            .map_err(failed)?;
+        let silence = usize::try_from(missing).unwrap() * self.channels * width(&values);
+        self.out.write_all(&vec![0; silence]).map_err(failed)?;
         self.out.write_all(&written).map_err(failed)?;
         self.frames += missing + frames as u64;
         Ok(())
@@ -154,6 +163,26 @@ fn a_block_too_large_for_the_contract_is_split() {
     let channels = vec![channel("Left", ""), channel("Right", "")];
     let source = samples(channels, Stored::F64, 48_000, vec![(7, ValuesOwned::F64(values))]);
     assert_eq!(files(&module, &order(&module, "raw", "Tone"), source), [want, b"0 7\n".to_vec()]);
+}
+
+#[test]
+fn a_gap_longer_than_a_module_may_hold_comes_in_parts() {
+    let module = module();
+    let missing = 70_000_000;
+    let source = samples(vec![channel("Left", "")], Stored::U8, 48_000, vec![(missing, ValuesOwned::U8(vec![7, 9]))]);
+    let [raw, gaps] = <[Vec<u8>; 2]>::try_from(files(&module, &order(&module, "raw", "Tone"), source)).unwrap();
+    assert_eq!(raw.len() as u64, 8 + missing + 2);
+    assert_eq!(raw[..8], (missing + 2).to_le_bytes());
+    assert_eq!(raw[raw.len() - 3..], [0, 7, 9]);
+    let gaps = String::from_utf8(gaps).unwrap();
+    let mut at = 0;
+    for line in gaps.lines() {
+        let (from, frames) = line.split_once(' ').unwrap();
+        assert_eq!(from.parse::<u64>().unwrap(), at, "the parts lie one behind the other");
+        at += frames.parse::<u64>().unwrap();
+    }
+    assert_eq!(at, missing);
+    assert!(gaps.lines().count() > 1);
 }
 
 #[test]

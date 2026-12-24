@@ -14,6 +14,7 @@ use eventfull_module_api::GroupValueOwned;
 use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
 
+use crate::blocks::split_gap;
 use crate::file::{Part, keep};
 use crate::{ExportError, Output, Source, answer, held, split_off};
 
@@ -191,6 +192,10 @@ impl<'a> Exporter<'a> {
                         waiting.push(data);
                         continue;
                     }
+                    let (gap, rest) = split_gap(shape, data);
+                    data = gap;
+                    waiting.extend(rest);
+                    let rows = held(shape, &data);
                     let missing = if let DataOwned::Samples { missing, .. } = &data {
                         *missing
                     } else {

@@ -24,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A long call of a module reports its progress, and its time limit counts from the last report (MOD-10).
 - A module that goes on with its work after a cancel is ended, with a reason of its own (MOD-10).
 - Listing modules reads at most 16 programs per folder, 4 GiB of programs and 64 MiB of shapes (MOD-3).
+- An exporter gives a module a long gap in parts, each no longer than one block (CORE-222).
 - `AllowList::take_back` takes back one permission; `Standing::Overlapping` and `Standing::Lacking` tell two more cases (MOD-9).
 - A setting's name has at most 128 bytes, a group's settings 64 KiB, one merge 16 MiB (MOD-6).
 - `start` asks the allow list itself; `StartError::NotAllowed` and `TooLittle` are new (MOD-9).
