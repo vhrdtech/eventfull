@@ -40,6 +40,7 @@ pub struct StoreSource {
     store: Arc<Store>,
     tracks: Vec<StoreTrack>,
     pressure: Pressure,
+    /// While it has begun, the steps have it
     definer: Definer,
     /// None before it begins
     steps: Option<Steps>,
@@ -207,7 +208,9 @@ impl Source for StoreSource {
     fn begin(&mut self, begin: &Begin) -> Result<(), SourceError> {
         self.ready.clear();
         // the cursors before go first, so the store lists each reader once
-        self.steps = None;
+        if let Some(steps) = self.steps.take() {
+            self.definer = steps.into_definer();
+        }
         self.cutter = Cutter::new(CutLimits::of(&begin.limits));
         self.steps = Some(Steps::begin(
             &mut self.definer,

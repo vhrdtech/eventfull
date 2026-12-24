@@ -55,6 +55,8 @@ pub(crate) enum Step {
 /// Goes through tracks of a store's runs: definitions first, then each track's items in order, and what is said of
 /// them. Dropping it ends its cursors.
 pub(crate) struct Steps {
+    store: Arc<Store>,
+    definer: Definer,
     runs: Vec<Run>,
     /// The run to look at first, so that none waits for another
     turn: usize,
@@ -67,6 +69,10 @@ pub(crate) struct Steps {
 /// Tracks of one run, each once.
 struct Run {
     cursor: RunCursor,
+    /// What the feed calls them
+    named: Vec<StoreTrack>,
+    /// How many definitions the run had when they were given last; None when it is to be asked
+    defined: Option<u64>,
     tracks: BTreeMap<TrackId, Track>,
     /// How many more times open items are taken. A writer that never pauses always has some: without an end to it
     /// each would go in a block of its own.
@@ -83,7 +89,7 @@ struct Track {
 }
 
 impl Steps {
-    /// Starts at the positions of `go_on`; a track not named there at its first item. Open items, marks without a
+    /// Takes `definer`, which [into_definer](Self::into_definer) gives back. Starts at the positions of `go_on`; a track not named there at its first item. Open items, marks without a
     /// block and late counts wait for others no longer than `delay_max`, open items also no longer than `pressure`
     /// allows.
     ///
@@ -130,12 +136,25 @@ impl Steps {
                     return Err(SourceError::Position { track: *track, asked, there });
                 }
             }
-            runs.push(Run { cursor, tracks: forms, takes: 0 });
+            runs.push(Run { cursor, named: tracks, defined: None, tracks: forms, takes: 0 });
         }
         for run in &mut runs {
             run.say(&mut ready);
         }
-        Ok(Self { runs, turn: 0, ready, delay_max, waits_since: None })
+        Ok(Self {
+            store: Arc::clone(store),
+            definer: std::mem::take(definer),
+            runs,
+            turn: 0,
+            ready,
+            delay_max,
+            waits_since: None,
+        })
+    }
+
+    /// Ends the cursors and gives back what numbers the clocks, for the next beginning.
+    pub(crate) fn into_definer(self) -> Definer {
+        self.definer
     }
 
     /// The next step; None once every track has ended. Pending wakes the task when there is more, except for what only
@@ -155,7 +174,10 @@ impl Steps {
                     continue;
                 }
             }
-            match self.poll_runs(cx) {
+            let polled = self.poll_runs(cx);
+            // before the items: they may be the last of their track
+            self.define()?;
+            match polled {
                 Poll::Ready(Ok(Some((at, items)))) => {
                     self.give(at, items)?;
                     self.wait(now);
@@ -164,7 +186,7 @@ impl Steps {
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => {
                     self.wait(now);
-                    if !self.is_due(now) {
+                    if self.ready.is_empty() && !self.is_due(now) {
                         return Poll::Pending;
                     }
                 }
@@ -185,6 +207,24 @@ impl Steps {
     fn wait(&mut self, now: Duration) {
         let waits = self.runs.iter().any(|r| r.cursor.has_open() || r.has_unsaid());
         self.waits_since = waits.then(|| self.waits_since.unwrap_or(now));
+    }
+
+    /// Makes ready what the runs define since they were asked last: a clock, a map or a type that came later, or a map in
+    /// place of one given before.
+    fn define(&mut self) -> Result<(), SourceError> {
+        for run in &mut self.runs {
+            // counted before the definitions are read, so what comes between is asked for again
+            let count = run.cursor.definitions();
+            if run.defined == Some(count) {
+                continue;
+            }
+            let described = self.store.described(run.cursor.run()).map_err(SourceError::Store)?;
+            for defined in self.definer.tracks(run.cursor.run(), &run.named, &described)? {
+                self.ready.extend(defined.records.into_iter().map(Step::Define));
+            }
+            run.defined = Some(count);
+        }
+        Ok(())
     }
 
     /// The next items of any run; None once every run has ended.

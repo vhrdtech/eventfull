@@ -441,6 +441,45 @@ fn a_track_brings_the_clocks_its_clock_maps_to_and_no_others() {
 }
 
 #[test]
+fn a_clock_and_a_map_that_come_while_the_run_is_written_are_sent() {
+    let store = memory();
+    let mut writer = begin(&store, "recorder");
+    writer.add_clock(&clock(2, "device")).expect("a clock");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    let mut reads = Reads::new(&store, vec![sent(&writer, 4, &def)]);
+    write(&mut track, 0..60);
+    let first = reads.all(Duration::ZERO);
+    let of = |news: &[News]| -> Vec<String> {
+        let name = |d: &DescribeOwned| match d {
+            DescribeOwned::Clock(c) => c.label.clone(),
+            DescribeOwned::Map(m) => format!("map to {}", m.segments.first().expect("a segment").b0),
+            DescribeOwned::Track(t) => t.label.clone(),
+            other => panic!("not needed: {other:?}"),
+        };
+        definitions(news).into_iter().map(name).collect()
+    };
+    assert_eq!(of(&first), ["device", "events"], "what the run had");
+
+    // as a recorder that knows its host clock at the end
+    let map = |to| {
+        let segment = MapSegment::new(Tick(0), None, Tick(to), Ratio64::ONE, 3).expect("a segment");
+        ClockMap::new(ClockKey(2), ClockKey(1), vec![segment]).expect("a map")
+    };
+    writer.add_clock(&clock(1, "host")).expect("a clock");
+    writer.add_map(&map(500)).expect("a map of two clocks of the run");
+    assert_eq!(of(&reads.all(Duration::ZERO)), ["host", "map to 500"], "without an item more");
+    writer.add_map(&map(700)).expect("a better one");
+    drop(track);
+    writer.close(CloseAs::Closed).expect("closes");
+    let last = reads.all(Duration::ZERO);
+    assert_eq!(of(&last), ["map to 700"], "it replaces the first");
+    let place = |what: &dyn Fn(&News) -> bool| last.iter().position(|n| what(n));
+    let map = place(&|n| matches!(n, News::Define(_)));
+    assert!(map.is_some() && map < place(&|n| matches!(n, News::End(_))), "before the track ends: {last:?}");
+}
+
+#[test]
 fn runs_with_equal_tracks_and_clocks_stay_apart() {
     let store = memory();
     let def = instants(1, "events");

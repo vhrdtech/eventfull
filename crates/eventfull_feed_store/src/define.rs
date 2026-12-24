@@ -16,13 +16,14 @@ use crate::source::{SourceError, StoreTrack};
 #[derive(Debug, Default)]
 pub(crate) struct Definer {
     clocks: BTreeMap<(RunId, ClockKey), ClockNum>,
-    given: BTreeSet<Slot>,
+    /// What was given of each since the beginning: a run may replace a map
+    given: BTreeMap<Slot, Arc<[u8]>>,
 }
 
 /// What defines a track.
 pub(crate) struct Defined {
     pub(crate) id: TrackId,
-    /// The records not given before, in an order in which each can be taken: see [in_order]
+    /// The records not given before as they are now, in an order in which each can be taken: see [in_order]
     pub(crate) records: Vec<Arc<[u8]>>,
     /// The track's own
     pub(crate) track: Arc<[u8]>,
@@ -46,13 +47,16 @@ impl Definer {
         let mut out = Vec::new();
         for track in tracks {
             let own = definitions.get(&Slot::Track { number: track.number }).ok_or(SourceError::NoTrack(*track))?;
-            let needed = in_order(&definitions, definitions.needs(track.number))?;
-            let given = needed.iter().filter(|slot| self.given.insert(**slot)).filter_map(|slot| definitions.get(slot));
-            out.push(Defined {
-                id: track.id,
-                records: given.map(Arc::from).collect(),
-                track: Arc::from(own),
-            });
+            let mut records = Vec::new();
+            for slot in in_order(&definitions, definitions.needs(track.number))? {
+                let Some(record) = definitions.get(&slot) else { continue };
+                if self.given.get(&slot).is_none_or(|given| **given != *record) {
+                    let record: Arc<[u8]> = Arc::from(record);
+                    self.given.insert(slot, Arc::clone(&record));
+                    records.push(record);
+                }
+            }
+            out.push(Defined { id: track.id, records, track: Arc::from(own) });
         }
         Ok(out)
     }
@@ -200,5 +204,14 @@ mod tests {
         assert_eq!(order, ["clock 3", "clock 2", "2 to 3", "clock 1", "1 to 2", "track 9"], "each after those it needs");
         let again = definer.tracks(run, &[track], &described).expect("the same definitions");
         assert!(again.iter().all(|d| d.records.is_empty()), "what was given is not given again");
+
+        described.maps.insert((2, 3), ClockMap::offset(ClockKey(2), ClockKey(3), Tick(0), Tick(101)));
+        let again = definer.tracks(run, &[track], &described).expect("another map of the same clocks");
+        let given: Vec<_> = again.iter().flat_map(|d| &d.records).collect();
+        let [record] = given.as_slice() else {
+            panic!("the map alone: {given:?}");
+        };
+        let map = Describe::from_ww_bytes(record).expect("a record");
+        assert!(matches!(map, Describe::Map(m) if (m.from.get(), m.to.get()) == (2, 3)), "that replaces it: {map:?}");
     }
 }
