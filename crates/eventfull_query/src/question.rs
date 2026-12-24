@@ -58,7 +58,7 @@ pub enum Question {
     Search(SearchArgs),
     /// Two ranges, takes or tracks side by side.
     Compare(CompareArgs),
-    /// Whether the project's state holds every call.
+    /// Whether the project's state holds every call, and whether its recorded data is damaged: every block is read.
     Check(NoArgs),
 }
 
@@ -356,7 +356,7 @@ pub const fn questions() -> &'static [QuestionInfo] {
         ),
         QuestionInfo {
             name: "check",
-            about: "Whether the project's state holds every call its file took",
+            about: "Whether the project's state holds every call its file took, and where recorded data is damaged; reads the whole file",
             project_only: true,
             args: &[],
         },

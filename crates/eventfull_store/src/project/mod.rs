@@ -37,9 +37,10 @@ use ww_tape_mux::{MuxOptions, TapeMux};
 
 use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
+use crate::read::project_index::{self, ProjectIndex};
 use crate::read::{ChainReader, ReadMode};
 use crate::sink::{MemTapes, RunTapes};
-use crate::sources::{OpenFiles, PieceFiles};
+use crate::sources::{OpenFiles, PieceFiles, PieceSources};
 use crate::sync::{Guarded, Shared};
 use crate::write::WallClock;
 pub use memory::{
@@ -1009,9 +1010,23 @@ impl ProjectInner {
 
     /// The project file read as an open to write reads it, nothing written: what it passes over is
     /// [ProjectFile::lost] from now on. Whether that changed, and the model the read made when anything is lost.
-    pub(crate) fn read_lost(&self, path: &Path) -> Result<(bool, Option<ProjectModel>), StoreError> {
+    /// The entries are taken from `held`, the project file and its index, when it is given: read just now.
+    pub(crate) fn read_lost(
+        &self,
+        path: &Path,
+        held: Option<(&PieceFiles, &Arc<ProjectIndex>)>,
+    ) -> Result<(bool, Option<ProjectModel>), StoreError> {
         // a project the entries name and that isn't found is the walk's to say
-        let read = read_entries(path, None, self.resolver.as_deref(), ReadFor::State)?;
+        let resolver = self.resolver.as_deref();
+        let read = match held {
+            Some((files, index)) => {
+                let pieces = crate::sources::ProjectPieces::File(files.clone());
+                let indexes = [Some(Arc::clone(index))];
+                let r = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &indexes)?;
+                read_chain(&r, None, None, resolver, ReadFor::State)?
+            }
+            None => read_entries(path, None, resolver, ReadFor::State)?,
+        };
         let (model, lost) = read.map_or((None, EntriesLost::default()), |(r, _)| (Some(r.model), r.lost));
         let any = !lost.is_empty();
         let mut held = self.lost.held("no panic holds what the read passed over");
@@ -1691,10 +1706,7 @@ pub(crate) enum ReadFor {
 /// A reader of the entries of the project in folder `path`, of id `project`, from its newest piece holding one, with
 /// where an open starts there: the pieces before it are not read, the slots stand for them (CORE-165). None for a
 /// project in one file, and where that piece can't start from whole slots: then the whole chain is read.
-fn newest_entries(
-    path: &Path,
-    project: ProjectId,
-) -> Result<Option<(ChainReader<crate::sources::ProjectPieces>, state::Start)>, StoreError> {
+fn newest_entries(path: &Path, project: ProjectId) -> Result<Option<(HeldEntries, state::Start)>, StoreError> {
     use crate::sources::{FolderChain, ProjectPieces};
     if !path.is_dir() {
         return Ok(None);
@@ -1703,22 +1715,22 @@ fn newest_entries(
     let open = OpenFiles::new(crate::sources::OPEN_FILES_MAX);
     let reader = |seqs| -> Result<_, StoreError> {
         let chain = FolderChain::within(path.to_path_buf(), Arc::clone(&open), None, seqs)?;
-        ChainReader::open_as(ProjectPieces::Folder(chain), ReadMode::Prefix, TrackOwner::Entries)
+        entries_held(ProjectPieces::Folder(chain))
     };
     for f in files.iter().rev() {
         // the pieces after this one hold no entry; one that doesn't read is left to the read of the whole chain
         let Ok(r) = reader(f.seq..=u64::MAX) else { return Ok(None) };
-        if r.entry_order().is_empty() {
+        if r.reader.entry_order().is_empty() {
             continue;
         }
-        return Ok(state::start(&r, project)?.map(|s| (r, s)));
+        return Ok(state::start(&r.reader, project)?.map(|s| (r, s)));
     }
     Ok(None)
 }
 
 /// A reader of the entries of the project at `path` and where an open starts in them: from the newest piece of a
 /// folder holding one when its slots are whole, else the whole chain, the start then still to find.
-fn entries_reader(path: &Path) -> Result<(ChainReader<crate::sources::ProjectPieces>, Option<state::Start>), StoreError> {
+fn entries_reader(path: &Path) -> Result<(HeldEntries, Option<state::Start>), StoreError> {
     let newest = if path.is_dir() {
         newest_entries(path, file_project(path)?)?
     } else {
@@ -1726,7 +1738,7 @@ fn entries_reader(path: &Path) -> Result<(ChainReader<crate::sources::ProjectPie
     };
     Ok(match newest {
         Some((r, s)) => (r, Some(s)),
-        None => (ChainReader::open_as(entry_pieces(path)?, ReadMode::Prefix, TrackOwner::Entries)?, None),
+        None => (entries_held(entry_pieces(path)?)?, None),
     })
 }
 
@@ -1759,9 +1771,10 @@ fn read_entries(
     resolver: Option<&dyn Resolve>,
     read_for: ReadFor,
 ) -> Result<Option<(ModelRead, Failed)>, StoreError> {
-    let (r, newest) = entries_reader(path)?;
-    let newest_piece = if path.is_dir() { pieces::newest_start(&r) } else { None };
-    let read = read_chain(&r, newest, given, resolver, read_for)?;
+    let (held, newest) = entries_reader(path)?;
+    let r = &held.reader;
+    let newest_piece = if path.is_dir() { pieces::newest_start(r) } else { None };
+    let read = read_chain(r, newest, given, resolver, read_for)?;
     Ok(read.map(|(read, failed)| (ModelRead { newest: newest_piece, ..read }, failed)))
 }
 
@@ -1909,7 +1922,8 @@ fn replay(
 /// ([Absorb](eventfull_core::Absorb)), the newest of a project in force. Read before its entries are applied: the
 /// references they make are looked for in the copies first.
 pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<RunId>>, StoreError> {
-    let (r, newest) = entries_reader(path)?;
+    let (held, newest) = entries_reader(path)?;
+    let r = &held.reader;
     let mut copies = BTreeMap::new();
     let Some(track) = r.described().entry_track(PROJECT_TRACK) else {
         return Ok(copies);
@@ -1921,7 +1935,7 @@ pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<R
         .and_then(|o| ProjectId::from_tape(&o));
     let start = match newest {
         Some(s) => Some(s),
-        None => id.map(|id| state::start(&r, id)).transpose()?.flatten(),
+        None => id.map(|id| state::start(r, id)).transpose()?.flatten(),
     };
     let applied = match start {
         Some(s) => {
@@ -1944,7 +1958,7 @@ pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<R
 /// The hash of each entry of the project file at `path`, in file order: a copy of a project is one of another when
 /// the other's entries are the first of its own ([Store::transfer](crate::Store::transfer)).
 pub(crate) fn entry_digests(path: &Path) -> Result<Vec<[u8; 32]>, StoreError> {
-    let r = ChainReader::open_as(entry_pieces(path)?, ReadMode::Prefix, TrackOwner::Entries)?;
+    let r = entries_at(path)?;
     let mut next: BTreeMap<u32, usize> = BTreeMap::new();
     let mut out = Vec::with_capacity(r.entry_order().len());
     for &track in r.entry_order() {
@@ -1970,6 +1984,43 @@ pub(crate) fn home_at(path: &Path) -> Home {
     } else {
         Home::File(path.to_path_buf())
     }
+}
+
+/// A reader of the entries of the project at `path`.
+pub(crate) fn entries_at(path: &Path) -> Result<ChainReader<crate::sources::ProjectPieces>, StoreError> {
+    entries_in(entry_pieces(path)?)
+}
+
+/// A reader of the entries in `pieces`, a project's, their indexes shared with the process's other readers.
+fn entries_in(pieces: crate::sources::ProjectPieces) -> Result<ChainReader<crate::sources::ProjectPieces>, StoreError> {
+    let only = only_file(&pieces);
+    let _hold = only.as_ref().map(|f| f.hold());
+    let indexes = project_index::indexes_of(&pieces, false);
+    ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &indexes)
+}
+
+/// The file of `pieces` when they are one file: held from its index on, a reader takes the blocks the index read.
+fn only_file(pieces: &crate::sources::ProjectPieces) -> Option<Arc<crate::sources::PieceFile>> {
+    (pieces.paths().len() == 1).then(|| pieces.file(pieces.first())).flatten()
+}
+
+/// A reader of a project's entries for a read of its state too: the blocks of the entries and slots of a project in one
+/// file are read before it, in file order, and kept while it lives.
+struct HeldEntries {
+    reader: ChainReader<crate::sources::ProjectPieces>,
+    _hold: Option<crate::file_hold::Hold>,
+}
+
+/// [entries_in] with the blocks of the state kept too.
+fn entries_held(pieces: crate::sources::ProjectPieces) -> Result<HeldEntries, StoreError> {
+    let only = only_file(&pieces);
+    let hold = only.as_ref().map(|f| f.hold());
+    let indexes = project_index::indexes_of(&pieces, false);
+    if let (Some(file), [Some(index)]) = (&only, indexes.as_slice()) {
+        file.read_ahead(index.shared_blocks());
+    }
+    let reader = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &indexes)?;
+    Ok(HeldEntries { reader, _hold: hold })
 }
 
 /// The pieces of the project at `path`, read for its entries: its file, or the piece files of its folder held now.

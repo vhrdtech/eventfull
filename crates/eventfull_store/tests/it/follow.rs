@@ -297,9 +297,69 @@ fn a_watched_store_raises_its_subscription_as_the_file_grows() {
     r.close().expect("close");
 }
 
-/// A track's last chunk lost to the follower: the walk stops there and the rest of the file is damage no block is
-/// known to own. The count never says fewer items without saying so: it names that damage after the track's end, as
-/// a reader of the files does (CORE-89).
+/// The closed project file `bytes`, of the project at `path`, cut inside the index of its last close, and written there.
+fn not_closed(path: &Path, bytes: &mut Vec<u8>) {
+    std::fs::write(path, &bytes[..bytes.len() - 1]).expect("write");
+    let r = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+    let index_end = r.follow_start().expect("the index of the close is a checkpoint");
+    bytes.truncate(usize::try_from(index_end).expect("a small file") - 1);
+    std::fs::write(path, bytes).expect("write");
+}
+
+/// In the closed project under `root` the chunk `lost` of the track of `run`, its last, doesn't read: an open says
+/// nothing of it and counts its items as the index lists them, and every read that touches it says which chunk and items
+/// are lost, one that doesn't nothing.
+fn the_first_read_names_the_lost_chunk(root: &Path, run: RunId, lost: &eventfull_store::ChunkRef) {
+    let r = reading(root);
+    let len = std::fs::metadata(common::project_path(root)).expect("the file").len();
+    assert_eq!(r.follow_start(), Some(len), "a closed file is not walked");
+    assert!(r.follow_damage().is_empty(), "{:?}", r.follow_damage());
+    let held = r.read_run(run).expect("the run");
+    let events = &held.events;
+    let all = eventfull_time::TickSpan::new(Tick(0), Tick(600)).expect("a span");
+    let count = events.event_reads(track_id()).expect("reads").count(all).expect("count");
+    assert_eq!(count.items, 200, "no item is missing without a word");
+    let read = events.items(track_id(), None).expect("items");
+    let stopped = read.stopped.expect("the read says where it stopped");
+    assert_eq!((stopped.offset, stopped.len), (lost.offset, u64::from(lost.len)), "the place");
+    let ordinals = stopped.ordinals.expect("the items lost");
+    assert_eq!((ordinals.first, ordinals.past), (read.items.len() as u64, 200), "the items");
+    let early = eventfull_time::TickSpan::new(Tick(0), Tick(30)).expect("a span");
+    assert_eq!(events.items(track_id(), Some(early)).expect("items").stopped, None, "a read before it");
+}
+
+/// A closed file cut short or with bytes after its last close is not taken as closed: it is walked as a file still
+/// written is, from its last piece's checkpoint where the cut left one, else from its first block, and shows what the
+/// whole file shows.
+#[test]
+fn a_file_that_does_not_end_at_its_close_is_not_taken_as_closed() {
+    let root = tempfile::tempdir().expect("scratch");
+    let run = written(root.path(), 14, 4);
+    let path = common::project_path(root.path());
+    let whole = std::fs::read(&path).expect("read");
+    let want = followed(&reading(root.path()), run);
+    assert_eq!(want.len(), 200, "every item");
+    let starts = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).expect("write");
+        let r = reading(root.path());
+        assert_eq!(followed(&r, run), want, "{} of {} bytes", bytes.len(), whole.len());
+        r.follow_start()
+    };
+    // the index before the close whole: a checkpoint, as in a file still written
+    let checkpoint = starts(&whole[..whole.len() - 1]).expect("the index of the close");
+    for more in [&[0u8; 1][..], &[0x5a; 100]] {
+        assert_eq!(starts(&[&whole, more].concat()), Some(checkpoint), "{} bytes after the close", more.len());
+    }
+    let mut torn = whole.clone();
+    not_closed(&path, &mut torn);
+    assert_eq!(starts(&torn), None, "the index torn too");
+    assert_eq!(starts(&[&torn[..], &[0x5a; 100]].concat()), None, "bytes after it");
+}
+
+/// A track's last chunk lost to the follower of a file that is not closed: the walk stops there and the rest of the
+/// file is damage no block is known to own. The count never says fewer items without saying so: it names that damage
+/// after the track's end, as a reader of the files does (CORE-89). A closed file is not walked: the count says every
+/// item its index lists, and the first read that touches the chunk names it (CORE-225).
 #[test]
 fn a_followers_count_says_the_damage_after_a_lost_last_chunk() {
     let root = tempfile::tempdir().expect("scratch");
@@ -310,7 +370,11 @@ fn a_followers_count_says_the_damage_after_a_lost_last_chunk() {
     let mut bytes = std::fs::read(&path).expect("read");
     bytes[(last.offset + 12) as usize] ^= 0x5a;
     std::fs::write(&path, &bytes).expect("write");
+    the_first_read_names_the_lost_chunk(root.path(), run, &last);
+    // the writer ended before its close: neither it nor the index written with it is there
+    not_closed(&path, &mut bytes);
     let r = reading(root.path());
+    assert_eq!(r.follow_start(), None, "walked from its first block");
     assert_eq!(r.follow_damage().len(), 1, "{:?}", r.follow_damage());
     let snap = r.snapshot().expect("snapshot");
     let reads = snap.runs[&run].tracks[&track_id()].reads(cache()).expect("reads");

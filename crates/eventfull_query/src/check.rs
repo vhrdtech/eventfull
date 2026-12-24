@@ -25,7 +25,8 @@ pub struct CheckAnswer {
     pub pieces: u64,
     /// Calls no index lists: older programs pass over them.
     pub calls_unlisted: u64,
-    /// Places with damaged recorded data, where no call is missing.
+    /// Places with damaged recorded data, where no call is missing: found in every track of the project file,
+    /// read before or not, not in the stream files beside it. The verdict is about the calls alone.
     pub damaged_data: u64,
     /// How many objects of each kind the calls make and the states hold.
     pub kinds: Vec<CheckedKind>,

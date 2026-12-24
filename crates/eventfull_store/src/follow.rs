@@ -59,6 +59,7 @@ use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart,
 
 use crate::describe::{Described, Passed, TrackOwner, track_def_id};
 use crate::error::{Refused, StoreError};
+use crate::file_hold::Hold;
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::project::ProjectInner;
@@ -66,7 +67,7 @@ use crate::read::project_index::{self, ProjectIndex};
 use crate::read::{Damage, LostStates, TrackRecords, is_state_block, state_items, state_part, unowned_after};
 use crate::relations::StoredValues;
 use crate::sources::{PieceFiles, PieceSources};
-use crate::verdicts::VerdictTable;
+use crate::verdicts::{PieceId, VerdictTable};
 
 /// What one [ProjectFollower::refresh] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -643,8 +644,20 @@ struct Seed {
     index: Arc<ProjectIndex>,
     /// The project file, pinned, its blocks read through it
     files: PieceFiles,
-    /// Where the walk starts in the file
-    at: u64,
+    /// The file when its index was looked for
+    id: PieceId,
+    /// Where the walk starts in the file; None at its first block, nothing being taken from the index then
+    at: Option<u64>,
+    /// What the open reads of the file, each place once
+    _hold: Hold,
+}
+
+impl Seed {
+    /// The file and its index for another read of it; None when it was written since.
+    fn unchanged(&self) -> Option<(&PieceFiles, &Arc<ProjectIndex>)> {
+        let same = self.files.pinned_id(false).is_some_and(|now| now.same_bytes(&self.id));
+        same.then_some((&self.files, &self.index))
+    }
 }
 
 /// The records of a block a follow takes.
@@ -687,11 +700,7 @@ impl ProjectFollower {
         let tapes = if folder { PieceTapes::Each } else { PieceTapes::One };
         let options = FollowOptions { start: FollowStart::First, poll, tapes };
         // a folder is walked from its first piece file: the project file's index is of one file
-        let seed = if folder {
-            None
-        } else {
-            seed_of(path)?.filter(|s| s.index.follow_from().is_some())
-        };
+        let seed = if folder { None } else { seed_of(path)? };
         let chain = match seed.as_ref().and_then(|s| s.index.follow_from()) {
             Some(from) => ChainFollower::from_checkpoint(path, options, from.clone()),
             None => ChainFollower::new(path, options),
@@ -726,10 +735,7 @@ impl ProjectFollower {
             identity,
             refused: None,
             start: seed.as_ref().and_then(|s| s.index.follow_from()).map(ww_tape_fs::follow::FollowFrom::offset),
-            seed: seed.map(|s| Seed {
-                at: s.index.follow_from().map_or(0, ww_tape_fs::follow::FollowFrom::offset),
-                ..s
-            }),
+            seed,
             block: 0,
             unread: BTreeSet::new(),
             seeded: false,
@@ -761,12 +767,14 @@ impl ProjectFollower {
                 self.seed(model, &mut out);
             }
         }
-        if let Some(seed) = self.seed.take() {
-            // a seed that failed is taken again at the next refresh
-            if let Err(e) = self.take_seed(&seed, &mut out) {
-                self.seed = Some(seed);
-                return Err(e);
-            }
+        let seed = self.seed.take();
+        if let Some(taken) = &seed
+            && let Some(at) = taken.at
+            && let Err(e) = self.take_seed(taken, at, &mut out)
+        {
+            // taken again at the next refresh
+            self.seed = seed;
+            return Err(e);
         }
         loop {
             if let Some(refused) = self.refused {
@@ -785,7 +793,7 @@ impl ProjectFollower {
         }
         self.note_damage(&mut out)?;
         self.look |= out.damage;
-        self.look_for_lost(&mut out)?;
+        self.look_for_lost(seed.as_ref(), &mut out)?;
         self.let_trimmed_go(&mut out)?;
         for run in self.runs.values_mut().filter(|r| !r.closed) {
             self.settled += run.settle(&self.common);
@@ -802,13 +810,14 @@ impl ProjectFollower {
 
     /// Read the project file's entries once more as an open to write reads them, when the walk met a sign that some
     /// are lost: the project says what is ([ProjectFile::lost](crate::ProjectFile::lost)), and its state is the one
-    /// that open shows. A read that failed is made again at the next refresh.
-    fn look_for_lost(&mut self, out: &mut Refreshed) -> Result<(), StoreError> {
+    /// that open shows. A read that failed is made again at the next refresh. The file and its index as `seed` read them
+    /// are read again only when the file was written since.
+    fn look_for_lost(&mut self, seed: Option<&Seed>, out: &mut Refreshed) -> Result<(), StoreError> {
         self.look |= self.slots_at.take().is_some_and(|at| at > self.project.followed_place()) || self.passed != self.looked_passed;
         if !self.look {
             return Ok(());
         }
-        let (changed, model) = self.project.read_lost(&self.path)?;
+        let (changed, model) = self.project.read_lost(&self.path, seed.and_then(Seed::unchanged))?;
         self.look = false;
         self.looked_passed = self.passed;
         out.project |= changed;
@@ -921,20 +930,20 @@ impl ProjectFollower {
 
     /// Take the blocks before the walk's start from the index: those of definitions and entries in file order, then
     /// those of the runs not closed there.
-    fn take_seed(&mut self, seed: &Seed, out: &mut Refreshed) -> Result<(), StoreError> {
-        let shared = seed.index.shared_before(seed.at);
+    fn take_seed(&mut self, seed: &Seed, at: u64, out: &mut Refreshed) -> Result<(), StoreError> {
+        let shared = seed.index.shared_before(at);
         self.take_indexed((&seed.index, &seed.files), &shared, Part::Shared, out)?;
         let (open, closed): (Vec<_>, Vec<_>) = self.runs.iter().partition(|(_, r)| !r.closed);
         let open: BTreeSet<[u8; 32]> = open.into_iter().map(|(o, _)| o.0).collect();
         self.unread = closed.into_iter().map(|(o, _)| o.0).collect();
-        let (owned, unread) = seed.index.owned_before(&*seed.files.open(0)?, &open, seed.at)?;
+        let (owned, unread) = seed.index.owned_before(&*seed.files.open(0)?, &open, at)?;
         self.passed += unread;
         self.take_indexed((&seed.index, &seed.files), &owned, Part::Data(&open), out)?;
         // a run closed at the walk's start keeps no definitions: a reopen takes them from the index
         for f in self.runs.values_mut().filter(|f| f.closed) {
             f.forget_described(self.owner);
         }
-        self.end = seed.at;
+        self.end = at;
         Ok(())
     }
 
@@ -1002,7 +1011,7 @@ impl ProjectFollower {
             for (path, before) in files {
                 let files = PieceFiles::pinned(path, crate::sources::default_open_files())?;
                 let Some(id) = files.pinned_id(true) else { return Ok(false) };
-                let index = project_index::kept(&id, || ProjectIndex::read(&*files.open(0)?))?;
+                let index = project_index::kept(&id, || ProjectIndex::read_file(&files.open(0)?))?;
                 indexed.push((files, index, before));
             }
             if let Some(f) = self.runs.get_mut(&owner) {
@@ -1257,8 +1266,13 @@ impl ProjectFollower {
 fn seed_of(path: &Path) -> Result<Option<Seed>, StoreError> {
     let files = PieceFiles::pinned(path.to_path_buf(), crate::sources::default_open_files())?;
     let Some(id) = files.pinned_id(false) else { return Ok(None) };
-    let index = project_index::kept(&id, || ProjectIndex::read(&*files.open(0)?))?;
-    Ok(Some(Seed { index, files, at: 0 }))
+    let file = files.open(0)?;
+    let hold = file.hold();
+    let index = project_index::kept(&id, || ProjectIndex::read_file(&files.open(0)?))?;
+    // an index the process held read no block now
+    file.read_ahead(index.shared_blocks());
+    let at = index.follow_from().map(ww_tape_fs::follow::FollowFrom::offset);
+    Ok(Some(Seed { index, files, id, at, _hold: hold }))
 }
 
 /// Where a follower of the stream file at `path` starts, right after the newest checkpoint or close of its newest piece
@@ -1288,7 +1302,7 @@ fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seede
     let mut records_at = None;
     let starts: Vec<u64> = t.pieces().iter().map(|p| p.start).take_while(|start| *start < at).collect();
     for (piece, start) in starts.into_iter().enumerate() {
-        let found = crate::read::piece_found(&mut t, (piece, 0), false, (&mut known, &mut damage)).ok()??;
+        let found = crate::read::piece_found(&mut t, (piece, 0), false, &crate::read::not_ahead, (&mut known, &mut damage)).ok()??;
         if !damage.is_empty() {
             return None;
         }

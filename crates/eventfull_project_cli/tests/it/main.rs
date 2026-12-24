@@ -113,6 +113,33 @@ fn a_damaged_project_exits_with_1_and_names_every_call() {
     assert_eq!(out.matches("Z  PutItem call").count(), 25, "{out}");
 }
 
+/// Damage the first chunk of recorded data in the project file at `path`.
+fn damage_data(path: &Path) {
+    let mut bytes = std::fs::read(path).expect("read");
+    let mut blocks = FileBlocks::new(&bytes[..]);
+    let at = loop {
+        let block = blocks.next_block().expect("a chunk in the file").expect("a good block");
+        if matches!(block.kind, BlockKind::Events | BlockKind::Series) {
+            break usize::try_from(blocks.offset()).expect("in memory");
+        }
+    };
+    bytes[at + 20] ^= 0xff;
+    std::fs::write(path, bytes).expect("write");
+}
+
+#[test]
+fn damaged_data_is_told_and_no_call_is_missing() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, options()).expect("open");
+    eventfull_samples::streams::write_run(&store).expect("written");
+    store.close().expect("close");
+    damage_data(&path);
+    let (code, out, err) = check(&[], &[&path]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("recorded data is damaged in 1 place; no call is missing there"), "{out}");
+}
+
 #[test]
 fn a_trimmed_project_exits_with_2() {
     let root = tempfile::tempdir().expect("scratch");

@@ -257,6 +257,7 @@ command! {
 
 /// Say whether a project's state holds every call its entries make.
 ///
+/// Reads every block of the project file, and says where recorded data is damaged. Opening a project does not.
 /// Only reads: takes no lock and changes no byte, also while another program writes the project.
 #[derive(clap::Args, Debug, Clone)]
 pub struct CheckCommand {

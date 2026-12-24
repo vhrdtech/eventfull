@@ -60,11 +60,12 @@ pub(crate) struct PagesFound {
 /// whose pages are given unread: the tracks a definition in force at the piece's end names; and the lists of its state
 /// tracks' puts, given unread too. Other records and the lists of tracks no definition names are read, each page
 /// checked against its row as [TapeReader::entries] checks a piece's. The definitions in force at its end as `known`
-/// gives them ([KnownDefinitions::at_end]).
+/// gives them ([KnownDefinitions::at_end]), `ahead` told of the entries before their blocks are read.
 pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
     t: &TapeReader<&S>,
     piece: usize,
     known: &mut KnownDefinitions,
+    ahead: super::Ahead<'_>,
 ) -> Result<FoundEntries, Found<S::Error>> {
     let pages = t.piece_pages(piece).map_err(Found::Read)?;
     let listed = |p: &IndexPage| matches!(p.key.kind, BlockKind::Events | BlockKind::Series | BlockKind::Summary);
@@ -79,6 +80,9 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
         }
     }
     entries.sort_by_key(|e| e.offset);
+    if let Some(info) = t.pieces().get(piece) {
+        ahead(info, &entries);
+    }
     let definitions = known.at_end(t, piece, &entries).map_err(Found::Definitions)?;
     // each track id defined: whether any definition makes it a series, and the numbers it goes by
     let mut kinds: BTreeMap<u64, (bool, BTreeSet<u32>)> = BTreeMap::new();

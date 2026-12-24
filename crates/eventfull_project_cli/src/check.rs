@@ -26,7 +26,10 @@ Exit codes:
   1  damaged: the state lacks calls, or differs from what the calls make
   2  can't be told: the first pieces are gone (trimmed, pruned), entries are damaged or written by a newer eventfull
   3  not checked: no such file, or no project
-Of several projects the worst counts: 1, then 3, then 2.";
+Of several projects the worst counts: 1, then 3, then 2.
+
+This is the check of the whole project file; stream files beside it are not read. Opening a project reads no recorded data, so damage in it shows there only when
+it is read; here it is told as \"recorded data is damaged\". It changes no exit code: no call is missing.";
 
 inventory::submit! {
     Registered {

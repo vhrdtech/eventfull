@@ -217,7 +217,7 @@ fn model_at<P: PieceSources>(r: &ChainReader<P>, project: ProjectId, at: i64) ->
 /// no whole slots there: refused ([Refused::StateNotHeld](crate::Refused::StateNotHeld)) unless the first piece is
 /// held, whose entries hold the state but for the lost ones.
 pub(crate) fn model_before(path: &std::path::Path, project: ProjectId, place: u64) -> Result<Option<ProjectModel>, StoreError> {
-    let r = ChainReader::open_as(super::entry_pieces(path)?, crate::ReadMode::Prefix, crate::describe::TrackOwner::Entries)?;
+    let r = super::entries_at(path)?;
     let before = place.checked_sub(1).ok_or(StoreError::Refused(crate::Refused::StateNotHeld))?;
     match model_at(&r, project, ticks(before))? {
         Some((model, applied)) if applied == place => Ok(Some(model)),
@@ -230,7 +230,7 @@ pub(crate) fn model_before(path: &std::path::Path, project: ProjectId, place: u6
 /// of the newest slots before the entries held. None when the first piece is held; refused
 /// ([Refused::StateNotHeld](crate::Refused::StateNotHeld)) when no whole slots are.
 pub(crate) fn model_held(path: &std::path::Path, project: ProjectId) -> Result<Option<ProjectModel>, StoreError> {
-    let r = ChainReader::open_as(super::entry_pieces(path)?, crate::ReadMode::Prefix, crate::describe::TrackOwner::Entries)?;
+    let r = super::entries_at(path)?;
     if r.holds_first_piece() {
         return Ok(None);
     }

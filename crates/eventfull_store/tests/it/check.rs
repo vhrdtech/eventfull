@@ -9,7 +9,7 @@ use eventfull_core::{
     TypedItemOwned, UserItemOwned,
 };
 use eventfull_store::check::{Check, ObjectKind, Undecided, Verdict, check};
-use eventfull_store::{Aborted, CloseAs, ProjectLayout, ProjectOptions, RunOptions, Store, StoreOptions};
+use eventfull_store::{Aborted, CloseAs, ProjectFile, ProjectLayout, ProjectOptions, RunOptions, Store, StoreOptions};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::index::{IndexBlock, IndexHead, IndexKind, index_len, write_index};
@@ -169,6 +169,37 @@ pub(crate) fn unseen_in<T>(path: &Path, is: impl Fn(&CallOwned) -> bool, session
 fn lacking(c: &Check) -> Vec<(Option<RunId>, &str)> {
     assert!(c.lacks.iter().all(|l| l.known()), "{:#?}", c.lacks);
     c.lacks.iter().flat_map(|l| &l.among).map(|a| (a.run, a.call.as_str())).collect()
+}
+
+/// Damage the first chunk of recorded data in the project file at `path`.
+fn damage_data(path: &Path) {
+    let mut bytes = std::fs::read(path).expect("read");
+    let mut blocks = FileBlocks::new(&bytes[..]);
+    let at = loop {
+        let block = blocks.next_block().expect("a chunk in the file").expect("a good block");
+        if matches!(block.kind, BlockKind::Events | BlockKind::Series) {
+            break usize::try_from(blocks.offset()).expect("in memory");
+        }
+    };
+    bytes[at + 20] ^= 0xff;
+    std::fs::write(path, bytes).expect("write");
+}
+
+/// An open of a closed project passes no recorded data and says nothing of a damaged chunk (CORE-225); the check of the
+/// whole file counts it, with no one reading the track.
+#[test]
+fn damaged_data_no_one_read_is_counted() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
+    crate::open_reads::add_run(&project, 1);
+    project.close().expect("closed");
+    assert_eq!(checked(&path).damaged_data, 0);
+    damage_data(&path);
+    let store = Store::open_read(&path, options(), eventfull_store::Follow::OnRefresh).expect("open to read");
+    assert!(store.follow_damage().is_empty(), "the open passes no data");
+    let c = checked(&path);
+    assert_eq!((c.damaged_data, c.verdict()), (1, Verdict::Whole), "no call is missing");
 }
 
 #[test]

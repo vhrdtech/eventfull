@@ -19,6 +19,7 @@ use ww_tape_fs::{FileSource, FsError};
 use eventfull_core::RunId;
 
 use crate::error::{StoreError, fs_err};
+use crate::file_hold::{self, HeldBytes, Hold};
 use crate::head::{HeadError, HeadImage};
 use crate::sink::{Found, MemTapes};
 use crate::spill_file::SpilledPiece;
@@ -71,6 +72,19 @@ pub trait PieceSources {
     /// RAM. Files are not.
     fn in_memory(&self) -> bool {
         false
+    }
+
+    /// Source `i` when it is a piece file, opened: an open keeps what it reads of it until it is done. None for bytes read
+    /// another way.
+    fn file(&self, i: usize) -> Option<Arc<PieceFile>> {
+        let _ = i;
+        None
+    }
+
+    /// The path of source `i` when it is a piece file: with [Self::file], its index is read once for all its readers.
+    fn path(&self, i: usize) -> Option<&Path> {
+        let _ = i;
+        None
     }
 
     /// Look for sources again, for a reader that follows a chain still being written
@@ -365,6 +379,14 @@ impl PieceSources for FolderChain {
         i as u64
     }
 
+    fn file(&self, i: usize) -> Option<Arc<PieceFile>> {
+        self.open(i).ok()
+    }
+
+    fn path(&self, i: usize) -> Option<&Path> {
+        self.held.get(i.checked_sub(self.first())?).map(PathBuf::as_path)
+    }
+
     fn place(&self) -> Option<ChainPlace> {
         self.place
     }
@@ -553,6 +575,22 @@ impl PieceSources for ProjectPieces {
         }
     }
 
+    fn file(&self, i: usize) -> Option<Arc<PieceFile>> {
+        match self {
+            Self::File(f) => f.file(i),
+            Self::Folder(f) => f.file(i),
+            Self::Memory(_) | Self::Head(_) => None,
+        }
+    }
+
+    fn path(&self, i: usize) -> Option<&Path> {
+        match self {
+            Self::File(f) => f.path(i),
+            Self::Folder(f) => f.path(i),
+            Self::Memory(_) | Self::Head(_) => None,
+        }
+    }
+
     fn place(&self) -> Option<ChainPlace> {
         match self {
             Self::File(f) => f.place(),
@@ -587,11 +625,109 @@ impl PieceSources for ProjectPieces {
 pub struct PieceFile {
     source: FileSource,
     live: Arc<AtomicUsize>,
+    /// What is kept of its bytes while an open holds it
+    held: Mutex<HeldBytes>,
 }
 
 impl Drop for PieceFile {
     fn drop(&mut self) {
         self.live.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl PieceFile {
+    /// Keep what is read of the file until every hold is dropped, so an open reads each place once
+    /// ([crate::file_hold]). The bytes are the file's when read: a caller holds only a file that is as it was.
+    pub(crate) fn hold(self: &Arc<Self>) -> Hold {
+        Hold::new(Arc::clone(self))
+    }
+
+    pub(crate) fn held_bytes(&self) -> std::sync::MutexGuard<'_, HeldBytes> {
+        self.held.held("no panic holds the bytes kept of a file")
+    }
+
+    /// The file as it is now, opened as `path`; None when it can't be looked at.
+    pub(crate) fn id_now(&self, path: &Path, newest: bool) -> Option<PieceId> {
+        PieceId::of_open(path, &self.source.metadata().ok()?, newest)
+    }
+
+    /// Read `blocks` of the file in file order, neighbours together, and keep them for the reads to come. Nothing without
+    /// a [hold](Self::hold). Bytes that don't read are left to the read that asks for them, which says so.
+    pub(crate) fn read_ahead(&self, blocks: Vec<std::ops::Range<u64>>) {
+        if !self.held_bytes().is_on() {
+            return;
+        }
+        let Ok(size) = self.source.size() else { return };
+        let missing = self.held_bytes().missing(blocks, size);
+        let mut buf = Vec::new();
+        for together in file_hold::reads_of(&missing) {
+            let (Some(first), Some(last)) = (together.first(), together.last()) else {
+                continue;
+            };
+            let Ok(len) = usize::try_from(last.end - first.start) else {
+                continue;
+            };
+            buf.resize(len, 0);
+            if self.read_file(first.start, &mut buf).is_ok() {
+                self.held_bytes().keep_blocks(first.start, &buf, together);
+            }
+        }
+    }
+
+    /// Fill `buf` from the bytes kept, reading the windows it lies in that are not; false when it is to be read as asked:
+    /// no hold, a longer read than a window, or a window that doesn't read.
+    fn read_held(&self, offset: u64, buf: &mut [u8]) -> bool {
+        {
+            let held = self.held_bytes();
+            if !held.is_on() {
+                return false;
+            }
+            if held.copy_block(offset, buf) {
+                return true;
+            }
+        }
+        if buf.len() as u64 > file_hold::WINDOW {
+            return false;
+        }
+        let mut done = 0;
+        while let Some(rest) = buf.get_mut(done..).filter(|r| !r.is_empty()) {
+            let at = offset + done as u64;
+            let window = at - at % file_hold::WINDOW;
+            let len = usize::try_from(window + file_hold::WINDOW - at).map_or(rest.len(), |n| n.min(rest.len()));
+            let part = rest.split_at_mut(len).0;
+            let kept = self.held_bytes().copy_window(window, at, part);
+            if !kept && !self.read_window(window, at, part) {
+                return false;
+            }
+            done += len;
+        }
+        true
+    }
+
+    /// Read window `window` of the file and keep it, and fill `part` from `at` in it; false when it doesn't reach that far.
+    fn read_window(&self, window: u64, at: u64, part: &mut [u8]) -> bool {
+        let Ok(size) = self.source.size() else { return false };
+        let Ok(len) = usize::try_from(size.saturating_sub(window).min(file_hold::WINDOW)) else {
+            return false;
+        };
+        let skip = (at - window) as usize;
+        let mut bytes = vec![0; len];
+        if len < skip + part.len() || self.read_file(window, &mut bytes).is_err() {
+            return false;
+        }
+        if let Some(from) = bytes.get(skip..skip + part.len()) {
+            part.copy_from_slice(from);
+        }
+        self.held_bytes().keep_window(window, bytes.into());
+        true
+    }
+
+    /// One read of the file.
+    fn read_file(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        let t = crate::read_times::Timer::start();
+        let read = self.source.read_at(offset, buf);
+        t.read(buf.len());
+        read
     }
 }
 
@@ -603,10 +739,10 @@ impl ByteSource for PieceFile {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
-        let t = crate::read_times::Timer::start();
-        let read = self.source.read_at(offset, buf);
-        t.read(buf.len());
-        read
+        if self.read_held(offset, buf) {
+            return Ok(());
+        }
+        self.read_file(offset, buf)
     }
 }
 
@@ -667,7 +803,7 @@ impl OpenFiles {
         drop(evicted);
         let source = FileSource::open(path)?;
         self.live.fetch_add(1, Ordering::Relaxed);
-        let file = Arc::new(PieceFile { source, live: Arc::clone(&self.live) });
+        let file = Arc::new(PieceFile { source, live: Arc::clone(&self.live), held: Mutex::default() });
         self.peak.fetch_max(self.live.load(Ordering::Relaxed), Ordering::Relaxed);
         let evicted = {
             let mut open = self.lock();
@@ -745,7 +881,7 @@ impl PieceFiles {
     /// files not pinned, or one that can't be looked at.
     pub(crate) fn pinned_id(&self, newest: bool) -> Option<crate::verdicts::PieceId> {
         let (file, path) = (self.pinned.as_ref()?, self.paths.first()?);
-        crate::verdicts::PieceId::of_open(path, &file.source.metadata().ok()?, newest)
+        file.id_now(path, newest)
     }
 
     /// The files' paths, by source.
@@ -767,6 +903,14 @@ impl PieceSources for PieceFiles {
             return Ok(Arc::clone(file));
         }
         self.open.get(self.paths.get(i).expect("the reader asks only for sources below the count"))
+    }
+
+    fn file(&self, i: usize) -> Option<Arc<PieceFile>> {
+        self.open(i).ok()
+    }
+
+    fn path(&self, i: usize) -> Option<&Path> {
+        self.paths.get(i).map(PathBuf::as_path)
     }
 }
 
