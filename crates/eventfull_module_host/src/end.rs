@@ -152,7 +152,8 @@ impl Running {
     ///
     /// On Unix this reaches the module's process group. A program that left the group with `setsid` or `setpgid` may
     /// live on, in the module's confinement: [OpenPart::Detached](crate::OpenPart::Detached). On Windows the job holds
-    /// every program the module started.
+    /// every program the module started, but for one started in the moment before the module itself is put into the
+    /// job: that one may live on, without the limit of memory.
     ///
     /// It takes the contract's time and at most a few seconds more. A process the system can't end by then, or a folder
     /// it can't remove, stays, and [Ended::status] may be `None`.

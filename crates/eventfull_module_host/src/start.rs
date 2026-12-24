@@ -88,6 +88,11 @@ pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 /// macOS does not keep a module out of the folder of its own copy, so there it can change that copy while it runs. The
 /// next start copies and checks the allowed file again.
 ///
+/// On Windows the module also gets every handle of the app that is marked to be inherited, whoever made it: the
+/// standard library starts a program with all of them, and has no stable way to name only some. What the standard
+/// library opens is not marked, so these are mostly handles of C libraries. The app's ends of the pipes are not marked
+/// either: no module holds the input of another one open.
+///
 /// This future dropped, the module is killed.
 ///
 /// # Errors

@@ -74,6 +74,27 @@ async fn an_honest_module_ends_by_itself_when_asked() {
     assert_eq!(bench.left(), Vec::<PathBuf>::new(), "its folders are gone");
 }
 
+/// A module that had the app's end of another one's input would keep that one running past its end.
+#[tokio::test]
+async fn modules_started_at_once_do_not_hold_the_input_of_each_other() {
+    let bench = Bench::new(TRIAL, None, &shape());
+    let started = tokio::join!(bench.start(), bench.start(), bench.start(), bench.start());
+    let mut modules: Vec<_> = [started.0, started.1, started.2, started.3]
+        .into_iter()
+        .map(|started| started.expect("it starts"))
+        .collect();
+    while let Some(Started { client, running, .. }) = modules.pop() {
+        drop(client);
+        assert_eq!(end(running).await.reason, EndReason::Asked, "with {} others running", modules.len());
+        // the others still run, or they could hold nothing
+        for Started { client, running, .. } in &mut modules {
+            let cx = CallContext::local();
+            let answer = running.call("ping", HANG_MAX, Trialled::ping(client, &cx, 7)).await.expect("it runs");
+            assert_eq!(answer.expect("an answer"), 7);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_client_that_is_kept_does_not_hold_up_the_end() {
     let bench = Bench::new(TRIAL, None, &shape());
