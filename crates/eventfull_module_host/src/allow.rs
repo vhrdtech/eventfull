@@ -75,7 +75,7 @@ pub enum Standing {
         /// What it can't work without.
         missing: Vec<PermissionKindOwned>,
     },
-    /// These very bytes were allowed, with these grants. It holds for now: [start](crate::start) asks the list again.
+    /// These very bytes were allowed, with these grants. [start](crate::start) asks the list again.
     Allowed(Grants),
 }
 

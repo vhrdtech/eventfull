@@ -486,7 +486,7 @@ mod tests {
     fn the_server_sees_that_nobody_reads_its_answers() {
         let (mut output, answers) = tokio::io::duplex(1);
         let writer = thread::spawn(move || write_all(answers, Closed, &waiter().expect("a runtime")));
-        // more than may wait, so it ends only because the output thread is gone
+        // longer than the pipe, so it ends only because the output thread is gone
         let error = waiter().expect("a runtime").block_on(output.write_all(&[0; 1000])).expect_err("nobody reads");
         assert_eq!(error.kind(), ErrorKind::BrokenPipe);
         writer.join().expect("the output's end");
