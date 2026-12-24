@@ -9,7 +9,7 @@ use eventfull_export_module::{Cell, Result, bad_block, failed, losses, unfit};
 
 use crate::blocks::{Blocks, shown};
 use crate::group::{About, Channel, Form, Group};
-use crate::plan::{Draft, Names, WHOLE_MAX};
+use crate::plan::{Draft, Exact, Names, WHOLE_MAX};
 
 /// The most digits of a decimal number that every double keeps.
 const DIGITS_MAX: u8 = 15;
@@ -24,6 +24,7 @@ pub(crate) struct Table {
     fields: Vec<Field>,
     axis: Axis,
     seen: Seen,
+    exact: Exact,
 }
 
 /// The column behind a channel.
@@ -101,6 +102,7 @@ impl Table {
             fields,
             axis: Axis { last: None, holds: axis.is_some() },
             seen: Seen::default(),
+            exact: draft.exact_ticks(),
         })
     }
 
@@ -114,6 +116,9 @@ impl Table {
                 let cells = columns.get(field.column).ok_or_else(|| bad_block("The block has fewer columns than the table."))?;
                 let cell = Cell::of(field.kind, cells, row);
                 let written = self.seen.write(field, cell, self.start, &self.words)?;
+                if let (Cell::Time(at), Written::Bytes(_)) = (cell, &written) {
+                    self.exact.see(at - self.start);
+                }
                 if n == 0 && self.axis.holds {
                     self.axis.see(cell, &written);
                 }
@@ -141,6 +146,7 @@ impl Table {
         let place = Place::Track(self.track);
         let found = losses.into_iter().filter(|(found, _)| *found);
         told.extend(found.map(|(_, text)| LossOwned { place, kind: LossKind::NotHeld, text: text.to_owned() }));
+        told.extend(self.exact.loss());
         Ok(())
     }
 }

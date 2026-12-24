@@ -1,11 +1,11 @@
 //! Samples as a group: the number of the frame as its time, and a channel for each of theirs.
 
-use eventfull_export_module::api::{ChannelOwned, DataOwned, LossKind, Place, Ratio, Scale, Stored, ValuesOwned};
+use eventfull_export_module::api::{ChannelOwned, DataOwned, LossKind, LossOwned, Place, Ratio, Scale, Stored, ValuesOwned};
 use eventfull_export_module::{Result, bad_block, losses, too_large, unfit};
 
 use crate::blocks::Blocks;
 use crate::group::{About, Channel, Form, Group, Linear};
-use crate::plan::{Draft, Names, WHOLE_MAX};
+use crate::plan::{Draft, Exact, Names, WHOLE_MAX};
 
 /// Samples being written.
 pub(crate) struct Clip {
@@ -17,6 +17,7 @@ pub(crate) struct Clip {
     next: u64,
     /// Frames missing right before it that are not written yet.
     gap: u64,
+    exact: Exact,
 }
 
 /// What samples of a track are.
@@ -39,7 +40,8 @@ impl Clip {
         let ticks = i128::from(of.first) - i128::from(clock.start);
         let Ratio { num, den } = clock.ticks_per_second;
         let first = ticks as f64 * den as f64 / num as f64;
-        let time = draft.seconds(track, first, Ratio { num: of.rate.den, den: of.rate.num });
+        let step = Ratio { num: of.rate.den, den: of.rate.num };
+        let (time, exact) = (draft.seconds(track, first, step), draft.exact(first, step));
 
         let mut names = Names::with_time();
         let mut described = vec![Channel::time(time)];
@@ -78,6 +80,7 @@ impl Clip {
             width: form.width() as usize,
             next: 0,
             gap: 0,
+            exact,
         })
     }
 
@@ -103,9 +106,10 @@ impl Clip {
         Ok(())
     }
 
-    /// Ends the samples: no frame follows.
-    pub(crate) fn close(&mut self, blocks: &mut Blocks) -> Result<()> {
+    /// Ends the samples: no frame follows. What only they could show goes to `told`.
+    pub(crate) fn close(&mut self, blocks: &mut Blocks, told: &mut Vec<LossOwned>) -> Result<()> {
         self.write_gap(blocks)?;
+        told.extend(self.exact.loss());
         self.group.close(blocks)
     }
 
@@ -133,6 +137,7 @@ impl Clip {
 
     fn time(&mut self, frame: u64) -> Result<()> {
         let frame = i64::try_from(frame).map_err(|e| too_large(format!("A frame has a number of 2^63 or more ({e}).")))?;
+        self.exact.see(frame);
         self.group.put(&frame.to_le_bytes());
         Ok(())
     }

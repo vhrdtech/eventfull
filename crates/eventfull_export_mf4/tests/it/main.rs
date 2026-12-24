@@ -7,15 +7,22 @@
 
 mod can;
 mod clip;
+mod end;
 mod first;
 mod table;
 
+use std::io::Cursor;
 use std::path::Path;
 
+use eventfull_export_host::{Exporter, Output, Source};
 use eventfull_export_mf4::module;
 use eventfull_export_module::api::{LossOwned, Stored};
-use eventfull_export_testkit::{Recorded, bus, check, check_module, check_program, clip as samples, every_kind, golden, order, written};
+use eventfull_export_testkit::{
+    Recorded, bus, check, check_module, check_program, clip as samples, every_kind, golden, on, order, written,
+};
+use futures_lite::future::block_on;
 use mdf4_rs::{Channel, DecodedValue, MDF};
+use wire_weaver::CallContext;
 
 /// The file of `source`.
 fn file(source: Recorded) -> Vec<u8> {
@@ -27,6 +34,17 @@ fn read(name: &str, source: Recorded) -> MDF {
     let path = format!("{}/{name}.mf4", env!("CARGO_TARGET_TMPDIR"));
     std::fs::write(&path, file(source)).unwrap();
     MDF::from_file(&path).unwrap()
+}
+
+/// The file of all `tracks`, and what is told once it is written.
+fn export(tracks: Vec<Recorded>) -> (Vec<u8>, Vec<LossOwned>) {
+    let (module, cx) = (module(), CallContext::local());
+    let mut sources: Vec<Box<dyn Source>> = tracks.into_iter().map(|track| -> Box<dyn Source> { Box::new(track) }).collect();
+    let mut file = Cursor::new(Vec::new());
+    let outputs: Vec<Box<dyn Output + '_>> = vec![Box::new(&mut file)];
+    let done = block_on(Exporter::new(&module, &cx).export_to(&order(&module, "mf4", "Test"), &mut sources, outputs, &on));
+    let losses = done.unwrap().losses;
+    (file.into_inner(), losses)
 }
 
 /// What is told of `source` before it is written.
@@ -79,4 +97,5 @@ fn the_header_says_where_the_file_is_from() {
     let track = groups[0].comment().unwrap().unwrap();
     assert!(track.contains("<e name=\"Project\">Bench&#10;run</e>"), "{track}");
     assert!(track.contains("<e name=\"Rate\" unit=\"Hz\">48000</e>"), "{track}");
+    assert!(track.contains("<e name=\"Span from\" unit=\"UTC\">2025-11-15T09:46:41.5Z</e>"), "{track}");
 }

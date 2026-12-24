@@ -30,16 +30,26 @@ pub(crate) fn comment(root: &str, text: &str, properties: &[Property]) -> String
     out
 }
 
-/// The comment of the file's history: the program that wrote it, and the version of this format.
+/// Whether a comment holds `text` only with characters replaced.
+pub(crate) fn is_changed(text: &str) -> bool {
+    text.chars().any(is_foreign)
+}
+
+/// Whether XML 1.0 (2.2, `Char`) does not allow `c`.
+const fn is_foreign(c: char) -> bool {
+    matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
+/// The comment of the file's history: this module as the tool that wrote it, and the `program` that asked for it.
 pub(crate) fn history(program: &str, version: &str) -> String {
-    let (program, version) = (escaped(program), escaped(version));
+    let (program, tool, version) = (escaped(program), env!("CARGO_PKG_NAME"), escaped(version));
     format!(
-        "<FHcomment xmlns=\"{NAMESPACE}\"><TX>Exported</TX><tool_id>{program}</tool_id><tool_vendor>vhrd.tech</tool_vendor>\
+        "<FHcomment xmlns=\"{NAMESPACE}\"><TX>Exported for {program}</TX><tool_id>{tool}</tool_id><tool_vendor>vhrd.tech</tool_vendor>\
          <tool_version>{version}</tool_version></FHcomment>"
     )
 }
 
-/// `text` for the inside of an element or an attribute. What XML 1.0 (2.2, `Char`) does not allow becomes U+FFFD.
+/// `text` for the inside of an element or an attribute. What XML does not allow becomes U+FFFD.
 fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -50,7 +60,7 @@ fn escaped(text: &str) -> String {
             '"' => out.push_str("&quot;"),
             // a reader would make a space or a line feed of them
             '\t' | '\n' | '\r' => write!(out, "&#{};", u32::from(c)).expect("a String takes every write"),
-            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => out.push('\u{fffd}'),
+            c if is_foreign(c) => out.push('\u{fffd}'),
             c => out.push(c),
         }
     }
@@ -59,7 +69,7 @@ fn escaped(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Property, comment};
+    use super::{Property, comment, is_changed};
 
     #[test]
     fn every_text_is_escaped() {
@@ -72,5 +82,11 @@ mod tests {
         let want = "<HDcomment xmlns=\"http://www.asam.net/mdf/v4\"><TX>R&amp;D</TX><common_properties>\
                     <e name=\"a&quot;b\">1 &lt; 2&#10;]]&gt;\u{fffd}</e></common_properties></HDcomment>";
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn only_what_xml_does_not_allow_is_changed() {
+        assert!(!is_changed("a < \"b\" & c\t\r\n\u{fffd}"));
+        assert!(["\0", "\u{1b}[1m", "\u{b}", "\u{ffff}"].into_iter().all(is_changed));
     }
 }
