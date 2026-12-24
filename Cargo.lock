@@ -2377,6 +2377,7 @@ dependencies = [
  "eventfull_module_host",
  "eventfull_module_trial_api",
  "eventfull_store",
+ "eventfull_testalloc",
  "eventfull_time",
  "exact_units",
  "futures-lite",

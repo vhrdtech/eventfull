@@ -70,6 +70,10 @@ fuzz-smoke:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape smoke-shape ../crates/eventfull_module_trial/seeds-shape -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-answers && mkdir smoke-answers
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers smoke-answers ../crates/eventfull_module_trial/seeds-answers -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    rm -rf smoke-frames && mkdir smoke-frames
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-frames smoke-frames ../crates/eventfull_module_trial/seeds-frames -- -runs=300 -max_len=512 {{ fuzz_limits }}
+    rm -rf smoke-blocks && mkdir smoke-blocks
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-blocks smoke-blocks ../crates/eventfull_module_trial/seeds-blocks -- -runs=300 -max_len=512 {{ fuzz_limits }}
 
 # Fuzz the store: a memory store and a file store against the model, operations from bytes (CORE-129). The corpus
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
@@ -96,6 +100,20 @@ fuzz-module-shape *args:
 fuzz-module-answers *args:
     mkdir -p corpus-answers
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers corpus-answers ../crates/eventfull_module_trial/seeds-answers -- -max_len=4096 {{ fuzz_limits }} {{ args }}
+
+# Fuzz the frames of a feed: the receiver against a naive model of its tracks (FEED-9). The corpus grows in
+# fuzz/corpus-frames, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-feed-frames *args:
+    mkdir -p corpus-frames
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-frames corpus-frames ../crates/eventfull_module_trial/seeds-frames -- -max_len=2048 {{ fuzz_limits }} {{ args }}
+
+# Fuzz the blocks of a feed: honest blocks taken apart and changed, taken whole or refused by name (FEED-9). The corpus grows in
+# fuzz/corpus-blocks, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-feed-blocks *args:
+    mkdir -p corpus-blocks
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-blocks corpus-blocks ../crates/eventfull_module_trial/seeds-blocks -- -max_len=2048 {{ fuzz_limits }} {{ args }}
 
 # Where the coverage build goes; the CLI tests find their binaries there by CARGO_TARGET_DIR
 cov_target := justfile_directory() / "target/llvm-cov-target"

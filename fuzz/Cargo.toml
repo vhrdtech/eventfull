@@ -44,3 +44,17 @@ path = "src/module_answers.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "feed-frames"
+path = "src/feed_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feed-blocks"
+path = "src/feed_blocks.rs"
+test = false
+doc = false
+bench = false

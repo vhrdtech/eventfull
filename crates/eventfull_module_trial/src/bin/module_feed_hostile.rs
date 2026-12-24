@@ -24,7 +24,8 @@ use tokio::sync::watch;
 use wire_weaver::CallContext;
 use wire_weaver::call::{CallError, Error, ItemSource, ItemStream, item_stream, next_item};
 use wire_weaver::stream::{Cursor, Positioned, Session};
-use ww_client_server::{EventKindOwned, EventOwned, StreamHead, resource_path};
+use ww_client_server::stream::StreamHead;
+use ww_client_server::{EventKindOwned, EventOwned, resource_path};
 use ww_tape::{ItemNum, TrackNum};
 
 /// The path of the feed's output in the trial contract.

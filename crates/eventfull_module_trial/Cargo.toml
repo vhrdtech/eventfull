@@ -12,7 +12,7 @@ publish = false
 
 [features]
 # module_gpu and its tests: a confined program that computes on a real GPU. wgpu is much to build, so only on request
-gpu-work = ["dep:futures-lite", "dep:wgpu"]
+gpu-work = ["dep:wgpu"]
 
 [[bin]]
 name = "module_gpu"
@@ -28,7 +28,7 @@ eventfull_module_host = { workspace = true }
 eventfull_module_trial_api = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["std", "information"] }
-futures-lite = { workspace = true, optional = true }
+futures-lite = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 # test-util: paused time, so a hang in memory shows at once
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "test-util", "time"] }
@@ -55,7 +55,7 @@ rustix = { workspace = true, features = ["net", "process"] }
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_feed_store = { workspace = true }
 eventfull_store = { workspace = true }
-futures-lite = { workspace = true }
+eventfull_testalloc = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

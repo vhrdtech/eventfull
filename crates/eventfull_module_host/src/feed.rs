@@ -922,7 +922,7 @@ mod tests {
 
     /// A frame that differs from others by `n`.
     fn frame(n: u32) -> FrameOwned {
-        FrameOwned::Late(Late { track: TrackNum::new(n), items: 1 })
+        FrameOwned::Late(Late { track: TrackNum::new(n + 1), items: 1 })
     }
 
     fn ready(carrier: &mut HostCarrier, task: &Task) -> Poll<Result<(), Broken>> {

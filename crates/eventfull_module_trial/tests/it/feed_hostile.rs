@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::task::Poll;
 
 use eventfull_feed::{Carrier, FeedReader, News, ReadError, ReadItems, Receiver, Wrong};
-use eventfull_feed_api::{AttachOwned, AttachedOwned, Bad, DELAY_MAX, Feed as _, FeedErrorOwned, FrameOwned, Late, Next, REASON_MAX};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, Bad, DELAY_MAX, FeedErrorOwned, FrameOwned, Late, Next, REASON_MAX};
 use eventfull_module_host::client_config;
 use eventfull_module_host::feed::{AttachError, HostCarrier, LinkFault, Links, attach};
 use eventfull_module_trial::untrusted_feed::{EVENTS, FLOOD, FRAME_LIES, FeedLie, MISLEADING, SMALL, said};
@@ -65,7 +65,7 @@ impl Module {
             delay_max: DELAY_MAX,
         };
         let level = FeedTrialled::feed(&self.client);
-        within(async {
+        within(Box::pin(async {
             let links = Links {
                 input: level.input().await.expect("the way in opens"),
                 output: level.output(),
@@ -73,7 +73,7 @@ impl Module {
                 input_taken: level.input_taken(),
             };
             attach(&level, &CallContext::local(), request, links).await
-        })
+        }))
         .await
     }
 

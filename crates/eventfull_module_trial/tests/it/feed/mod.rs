@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::process::Stdio;
 use std::sync::Arc;
 
-use eventfull_feed_api::{AttachOwned, AttachedOwned, Feed as _, FeedErrorOwned, RunId};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, RunId};
 use eventfull_module_host::client_config;
 use eventfull_module_host::feed::{AttachError, HostCarrier, Links, attach};
 use eventfull_module_trial::{FeedTrialClient, feed_link};
@@ -81,7 +81,7 @@ impl Module {
         self.attaches.set(self.attaches.get() + 1);
         let request = AttachOwned { number: self.attaches.get(), ..request.clone() };
         let level = FeedTrialled::feed(&self.client);
-        within(async {
+        within(Box::pin(async {
             let links = Links {
                 input: level.input().await.expect("the way in opens"),
                 output_taken: level.output_taken().await.expect("the way of what was taken opens"),
@@ -90,7 +90,7 @@ impl Module {
             };
             let (answer, carrier) = attach(&level, &CallContext::local(), request, links).await?;
             Ok((carrier, answer))
-        })
+        }))
         .await
     }
 
@@ -236,7 +236,7 @@ async fn dies(way: Way, seed: u64) {
     let mut random = Random::new(seed);
     let (from, into) = (memory(), memory());
     let mut recording = way.begin(&from, seed);
-    let frames = if seed % 2 == 0 { Frames::Taken } else { Frames::Sent };
+    let frames = if seed.is_multiple_of(2) { Frames::Taken } else { Frames::Sent };
     let last = 1 + random.below(sure(way, frames, &from, &recording));
     let place = match frames {
         Frames::Taken => format!("taken:{last}"),
@@ -346,7 +346,9 @@ async fn a_detached_feed_does_not_go_on() {
     let step = Back { frames: FRAMES, values: SAMPLES * 2 };
     assert_eq!(within(feed.go(Some(step))).await, Stopped::Back);
     let level = FeedTrialled::feed(&module.client);
-    within(level.detach(&CallContext::local())).await.expect("the module detaches");
+    within(eventfull_feed_api::Feed::detach(&level, &CallContext::local()))
+        .await
+        .expect("the module detaches");
     let old = feed.again();
     assert!(!old.go_on.is_empty(), "items came back");
     let refused = module.attach(&old).await.map(|(_, answer)| answer);

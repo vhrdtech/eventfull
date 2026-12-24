@@ -43,5 +43,5 @@ impl ModuleClient for FeedTrialClient {
 ///
 /// No link.
 pub async fn feed_link(config: ClientConfig) -> Result<FeedTrialClient, ClientError> {
-    Ok(PreparedConnection::<FeedTrialClient>::new(config).connect().await?)
+    Ok(Box::pin(PreparedConnection::<FeedTrialClient>::new(config).connect()).await?)
 }

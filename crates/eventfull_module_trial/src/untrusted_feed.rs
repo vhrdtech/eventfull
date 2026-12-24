@@ -26,6 +26,11 @@
 //!
 //! [FeedLie] and [FRAME_LIES] are what `module_feed_hostile` does wrong, as its tests ask for it.
 
+#![expect(
+    clippy::missing_panics_doc,
+    reason = "tests only: a panic here is a finding or a fault of the test"
+)]
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::ops::Range;
@@ -154,13 +159,7 @@ impl Feed {
             }
             1 => {
                 let len = input.short()?;
-                match FrameOwned::from_ww_bytes_owned(input.some(len.into())) {
-                    Ok(frame) => self.send(frame)?,
-                    Err(error) => {
-                        said(&error);
-                        self.seen.unread += 1;
-                    }
-                }
+                self.send_bytes(input.some(len.into()))?;
             }
             2 => {
                 let (field, value) = (input.byte()?, input.long()?);
@@ -168,11 +167,7 @@ impl Feed {
                 change(&mut frame, field, value);
                 self.send(frame)?;
             }
-            3 => {
-                for _ in 0..input.byte()? {
-                    self.honest.next()?;
-                }
-            }
+            3 => (0..input.byte()?).try_for_each(|_| self.honest.next().map(drop))?,
             4 => {
                 if input.byte()? & 1 != 0 {
                     self.run.nonce += 1;
@@ -182,10 +177,8 @@ impl Feed {
                 self.seen.again += 1;
             }
             5 => {
-                for _ in 0..input.byte()? {
-                    let frame = self.last.clone()?;
-                    self.send(frame)?;
-                }
+                let (times, frame) = (input.byte()?, self.last.clone()?);
+                (0..times).try_for_each(|_| self.send(frame.clone()))?;
             }
             6 => {
                 let (kind, track, a, b) = (input.byte()?, input.byte()?, input.long()?, input.long()?);
@@ -220,6 +213,18 @@ impl Feed {
         }
         let next = [EVENTS, IQ].map(|track| self.model.tracks.get(&track).map_or(0, |held| held.next));
         self.honest = honest(next).into_iter();
+    }
+
+    /// Has the receiver take the frame that `bytes` are, if they are one. None when it is refused.
+    fn send_bytes(&mut self, bytes: &[u8]) -> Option<()> {
+        match FrameOwned::from_ww_bytes_owned(bytes) {
+            Ok(frame) => self.send(frame),
+            Err(error) => {
+                said(&error);
+                self.seen.unread += 1;
+                Some(())
+            }
+        }
     }
 
     /// Has the receiver take `frame`. None when it is refused.
@@ -722,7 +727,9 @@ impl Chunk {
     }
 }
 
-/// The frames of an honest feed of [EVENTS] and [IQ], which go on at the items `next`: the definitions (6 frames from the start),
+/// The frames of an honest feed of [EVENTS] and [IQ], which go on at the items `next`.
+///
+/// They are the definitions (6 frames from the start),
 /// a block of each track (4), a mark and a late count (2), another block of each (4), the ends (2), `Finish`. Each definition and
 /// block comes in two parts.
 pub fn honest(next: [u64; 2]) -> Vec<FrameOwned> {

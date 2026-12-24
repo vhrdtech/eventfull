@@ -24,7 +24,7 @@ use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use eventfull_core::TrackId;
-use eventfull_feed::{Begin, Carrier, EventRef, FeedReader, FeedSample, Pump, Receiver, Sender, Source as _, WriteItems};
+use eventfull_feed::{Begin, EventRef, FeedReader, FeedSample, Pump, Receiver, Sender, Source as _, WriteItems};
 use eventfull_feed_api::{AttachOwned, DELAY_MAX, Gap, HowOwned, Input, Late, Limits, RunId};
 use eventfull_feed_store::{StoreSource, StoreTrack};
 use eventfull_module_host::client_config;
@@ -76,7 +76,7 @@ const LIVE_OVER_MAX: Duration = Duration::from_millis(5);
 /// case differ on a quiet PC.
 const STUCK_MIN: f64 = 0.95;
 
-type Failed = Box<dyn Error>;
+type Failed = Box<dyn Error + Send + Sync>;
 
 /// Runs the four cases in folder `scratch` with the module's `program`, by default the one beside this binary.
 pub(crate) fn run(scratch: &str, program: Option<&str>) -> Result<(), Failed> {

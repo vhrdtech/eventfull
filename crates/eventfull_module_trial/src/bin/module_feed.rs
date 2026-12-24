@@ -112,6 +112,12 @@ impl<C: Carrier> Carrier for Mortal<C> {
     }
 }
 
+/// Says `line` on the error output, a module's log.
+#[expect(clippy::print_stderr, reason = "the error output is a module's log")]
+fn log(line: &str) {
+    eprintln!("{line}");
+}
+
 /// Aborts, and leaves no core file.
 fn die() -> ! {
     #[cfg(unix)]
@@ -119,7 +125,7 @@ fn die() -> ! {
         use rustix::process::{Resource, Rlimit, setrlimit};
         let none = Rlimit { current: Some(0), maximum: Some(0) };
         if let Err(error) = setrlimit(Resource::Core, none) {
-            eprintln!("module_feed: a core file may be written: {error}");
+            log(&format!("module_feed: a core file may be written: {error}"));
         }
     }
     std::process::abort()
@@ -146,7 +152,7 @@ impl From<ReadError> for Stop {
     fn from(error: ReadError) -> Self {
         match error {
             ReadError::Broken(_) => Self::Broken,
-            other => Self::Failed(other.into()),
+            other @ ReadError::Fault(_) => Self::Failed(other.into()),
         }
     }
 }
@@ -322,13 +328,13 @@ async fn run(mut through: Through<Mortal<ModuleCarrier>>, mut halted: oneshot::R
     });
     match stopped.await {
         Ok(()) | Err(Stop::Broken) => {}
-        Err(Stop::Failed(error)) => eprintln!("module_feed: the feed stopped: {error}"),
+        Err(Stop::Failed(error)) => log(&format!("module_feed: the feed stopped: {error}")),
     }
     through
 }
 
 /// The module's work: one feed at a time, kept until another begins.
-struct GiveBack {
+pub struct GiveBack {
     running: Mutex<Option<Running>>,
     dies: Option<Dies>,
 }
@@ -423,7 +429,7 @@ fn main() -> ExitCode {
     let dies = match std::env::var(DIES).ok().map(|text| text.parse()).transpose() {
         Ok(dies) => dies,
         Err(error) => {
-            eprintln!("module_feed: {DIES}: {error}");
+            log(&format!("module_feed: {DIES}: {error}"));
             return ExitCode::FAILURE;
         }
     };

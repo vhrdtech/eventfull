@@ -60,14 +60,3 @@ pub fn shape() -> ShapeOwned {
         },
     }
 }
-
-/// The shape of a module whose contract is a block feed: the trial module's, without settings or permissions.
-pub fn feed_shape() -> ShapeOwned {
-    ShapeOwned {
-        module: "tech.vhrd.trial-feed".into(),
-        label: "Trial feed".into(),
-        groups: Vec::new(),
-        needs: NeedsOwned::default(),
-        ..shape()
-    }
-}

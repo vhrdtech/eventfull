@@ -499,7 +499,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             args.get(3).map(|s| s.parse()).transpose()?,
             hours_arg(args.get(4))?,
         )?,
-        Some("block-feed") => block_feed::run(args.get(2).map_or(".", String::as_str), args.get(3).map(String::as_str))?,
+        Some("block-feed") => block_feed::run(args.get(2).map_or(".", String::as_str), args.get(3).map(String::as_str))
+            .map_err(|e| e as Box<dyn std::error::Error>)?,
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("events-open") => events_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
