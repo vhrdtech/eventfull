@@ -29,6 +29,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_audio_wasapi`](crates/eventfull_audio_wasapi) | devices | WASAPI exclusive capture behind eventfull's audio input contract: probes format by format, device state, an MMCSS capture thread (Windows) |
 | [`eventfull_audio_in`](crates/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
 | [`eventfull_core`](crates/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
+| [`eventfull_module_api`](crates/eventfull_module_api) | model | What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use |
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_audio_record`](crates/eventfull_audio_record) | store | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back |
 | [`eventfull_bursts`](crates/eventfull_bursts) | store | The burst detector: bursts of a series (cracks, clicks, hits) as events with peak, energy, rise time and spectral centroid |

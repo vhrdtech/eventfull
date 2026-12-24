@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
+
 ## [0.132.0] - 2026-12-24
 
 ### Added

@@ -1977,6 +1977,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_module_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_usb_id",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_packets"
 version = "0.132.0"
 dependencies = [

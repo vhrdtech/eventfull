@@ -1,0 +1,74 @@
+//! What a module of eventfull says about itself, and what a contract asks of the host that runs it.
+//!
+//! A module is a separate program that serves one or more contracts: an export format, a decoder, a machine. Finding,
+//! trusting, starting and ending one is the same for every kind, and needs only what is here:
+//!
+//! - A [Shape] names the module, the contracts it [serves](Served), its [groups of settings](SettingsGroup) and its
+//!   [needs](Needs). It is read from the module's file, before anything is started.
+//! - [Shape::read] takes bytes nobody vouches for. It gives a shape only when every length, count, id and text is
+//!   within the limits of this crate, else a [ShapeError] that names what is wrong.
+//! - [ModuleApi] is mounted in the API root of every contract. A started module must give the same shape again.
+//!   Feature `local` adds its async trait, which the local trait of a contract hands out.
+//! - A [Contract] is the host's side: time limits, a safe stop, whether devices may be used. It never crosses the wire.
+//!
+//! ```
+//! use eventfull_module_api::{NeedsOwned, Shape, ShapeOwned};
+//! use shrink_wrap::SerializeShrinkWrapOwned;
+//!
+//! let shape = ShapeOwned {
+//!     module: "tech.vhrd.levels".into(),
+//!     label: "Level changes".into(),
+//!     version: "1.0.0".into(),
+//!     licence: "MIT".into(),
+//!     serves: vec![],
+//!     groups: vec![],
+//!     needs: NeedsOwned::default(),
+//! };
+//! let bytes = shape.to_ww_bytes_owned().unwrap();
+//! // no contract served: nothing an app could use it for
+//! assert_eq!(Shape::read(&bytes).unwrap_err().to_string(), "the module serves no contract");
+//! ```
+#![cfg_attr(not(feature = "std"), no_std)]
+
+mod check;
+mod contract;
+mod error;
+mod limits;
+mod needs;
+mod shape;
+
+use ww_api::prelude::*;
+
+pub use check::{is_id, is_own_group};
+pub use contract::{Contract, SafeStop};
+pub use error::{Part, ShapeError};
+pub use limits::{
+    ABOUT_MAX, DEVICES_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MODEL_MAX, REASON_MAX, SERVES_MAX, SHAPE_MAX,
+    VERSION_MAX,
+};
+#[cfg(feature = "local")]
+pub use local::{Module, ModuleDyn};
+pub use needs::{Device, DeviceKind, Needs};
+#[cfg(feature = "std")]
+pub use needs::{DeviceOwned, NeedsOwned};
+pub use shape::{GroupValue, Served, SettingsGroup, Shape};
+#[cfg(feature = "std")]
+pub use shape::{GroupValueOwned, ServedOwned, SettingsGroupOwned, ShapeOwned};
+
+/// The wire version of the types, from `Cargo.toml`.
+pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
+
+/// What every module answers, whatever contract it serves. A contract mounts it in its API root, by
+/// `ww_impl!(module: eventfull_module_api::ModuleApi)`.
+#[ww_trait(local = "Module")]
+pub trait ModuleApi {
+    /// The module's shape, the same bytes its file holds. A host refuses a module that answers with others.
+    #[effect(read)]
+    fn shape() -> Shape<'i>;
+}
+
+/// `Module`, the level as an async trait, and `ModuleDyn` for trait objects.
+#[cfg(feature = "local")]
+mod local {
+    wire_weaver::ww_codegen!(crate::ModuleApi, local_trait = "Module");
+}

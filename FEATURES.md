@@ -50,6 +50,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_audio_out` | Sound out for the player through cpal: the device's play position as the player's clock, a lost device. |
 | `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
 | `eventfull_locations` | Storage locations of an app's projects over several drives: markers, online state, free space, the new-projects target, discovery at mount points, a finder by project id. |
+| `eventfull_module_api` | What a module (a separate program that serves a contract) says about itself: shape, contracts, settings groups, needs, checked before use. no_std, builds for WASM. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
@@ -5028,6 +5029,18 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Open: `eventfull-audio-check listen` on a real card (UMC202HD), listening, recording, stop and unplug.
 - 📋 **AUD-16 pipewire-client-names**
   - The program that records through PipeWire, named from PipeWire's own list of clients; until then `in_use` says "Another program (through pipewire)".
+
+## Modules (`MOD`)
+
+A module is a separate program that serves a contract to an app: an export format, a decoder, a machine. One core finds,
+trusts, starts, confines and ends them all; what differs is a contract's own.
+
+- ✅ **MOD-1 module-shape**
+  - `Shape`: id, label, version, licence, contracts served with their own description as bytes, settings groups, needs (memory,
+    threads, GPU, network, devices). `ModuleApi` gives it again from a started module. `Contract`: time limits, safe stop, devices.
+  - `Shape::read` takes untrusted bytes: lengths, counts, ids, doubles and misleading characters are refused by name.
+  - Where: `eventfull_module_api/src/`; P2555#24dec-1139.
+  - Tested: `eventfull_module_api/tests/it/` (`read.rs`, `contract.rs`).
 
 ## Survey of other timelines (13 Oct 2026)
 

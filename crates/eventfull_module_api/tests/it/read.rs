@@ -1,0 +1,163 @@
+use eventfull_module_api::{
+    ABOUT_MAX, DEVICES_MAX, DeviceKind, DeviceOwned, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, MODEL_MAX, NeedsOwned, Part, SERVES_MAX,
+    SHAPE_MAX, ServedOwned, SettingsGroupOwned, Shape, ShapeError, ShapeOwned, VERSION, is_id,
+};
+use exact_units::{Bytes, Count};
+use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
+use ww_usb_id::UsbId;
+use ww_version::{FullVersionOwned, VersionOwned};
+
+fn served(id: &str) -> ServedOwned {
+    let version = VersionOwned::new(0, 1, 0);
+    ServedOwned {
+        contract: FullVersionOwned { crate_id: id.into(), version },
+        wire: VERSION,
+        about: vec![1, 2, 3],
+    }
+}
+
+fn group(id: &str) -> SettingsGroupOwned {
+    SettingsGroupOwned {
+        id: id.into(),
+        label: "File".into(),
+        model: vec![4; 300],
+        initial: vec![5, 6],
+    }
+}
+
+fn device(label: &str) -> DeviceOwned {
+    let kind = DeviceKind::Usb(UsbId { vid: 0x0456, pid: 0xb673 });
+    DeviceOwned { kind, label: label.into(), reason: "Receives the signal.".into() }
+}
+
+fn shape() -> ShapeOwned {
+    ShapeOwned {
+        module: "tech.vhrd.mf4".into(),
+        label: "MF4 measurement files".into(),
+        version: "1.2.0".into(),
+        licence: "MIT OR Apache-2.0".into(),
+        serves: vec![served("eventfull_export_api"), served("eventfull_pipeline_api")],
+        groups: vec![group("tech.vhrd.mf4"), group("eventfull.text")],
+        needs: NeedsOwned {
+            memory: Some(Bytes::new(512 << 20)),
+            threads: Some(Count::new(4)),
+            gpu: false,
+            network: true,
+            devices: vec![device("ADALM-Pluto radio")],
+        },
+    }
+}
+
+fn bytes(shape: &ShapeOwned) -> Vec<u8> {
+    shape.to_ww_bytes_owned().expect("encodes")
+}
+
+/// The error of the good shape after `change`.
+fn refused(change: impl FnOnce(&mut ShapeOwned)) -> ShapeError {
+    let mut changed = shape();
+    change(&mut changed);
+    Shape::read(&bytes(&changed)).expect_err("refused")
+}
+
+#[test]
+fn a_good_shape_reads_back_whole() {
+    let bytes = bytes(&shape());
+    let read = Shape::read(&bytes).expect("reads");
+    assert_eq!(read.module, "tech.vhrd.mf4");
+    let first = read.serves.iter().next().expect("one contract").expect("decodes");
+    assert_eq!(
+        (first.contract.crate_id, first.wire, first.about.as_slice()),
+        ("eventfull_export_api", VERSION, &[1_u8, 2, 3][..])
+    );
+    assert_eq!(ShapeOwned::from_ww_bytes_owned(&bytes).expect("decodes"), shape());
+}
+
+#[test]
+fn a_shape_at_its_limits_is_taken() {
+    let mut full = shape();
+    full.label = "x".repeat(LABEL_MAX);
+    full.serves = (0..SERVES_MAX).map(|n| served(&format!("contract_{n}"))).collect();
+    full.groups = (0..GROUPS_MAX).map(|n| group(&format!("tech.vhrd.mf4.g{n}"))).collect();
+    full.needs.devices = (0..DEVICES_MAX).map(|n| device(&format!("Radio {n}"))).collect();
+    Shape::read(&bytes(&full)).expect("reads");
+}
+
+#[test]
+fn what_is_too_long_is_named() {
+    let too_long = |part, len, max| ShapeError::TooLong { part, len, max };
+    assert_eq!(refused(|s| s.label = "x".repeat(LABEL_MAX + 1)), too_long(Part::Label, LABEL_MAX + 1, LABEL_MAX));
+    assert_eq!(refused(|s| s.module = "a.".repeat(ID_MAX)), too_long(Part::Module, 2 * ID_MAX, ID_MAX));
+    assert_eq!(
+        refused(|s| s.serves = vec![served("a"); SERVES_MAX + 1]),
+        too_long(Part::Serves, SERVES_MAX + 1, SERVES_MAX)
+    );
+    assert_eq!(
+        refused(|s| s.groups = vec![group("a.b"); GROUPS_MAX + 1]),
+        too_long(Part::Groups, GROUPS_MAX + 1, GROUPS_MAX)
+    );
+    assert_eq!(
+        refused(|s| s.needs.devices = vec![device("a"); DEVICES_MAX + 1]),
+        too_long(Part::Devices, DEVICES_MAX + 1, DEVICES_MAX)
+    );
+    assert_eq!(
+        refused(|s| s.serves[0].about = vec![0; ABOUT_MAX + 1]),
+        too_long(Part::About, ABOUT_MAX + 1, ABOUT_MAX)
+    );
+    assert_eq!(
+        refused(|s| s.groups[1].model = vec![0; MODEL_MAX + 1]),
+        too_long(Part::Model, MODEL_MAX + 1, MODEL_MAX)
+    );
+    assert_eq!(
+        refused(|s| s.groups[1].initial = vec![0; INITIAL_MAX + 1]),
+        too_long(Part::Initial, INITIAL_MAX + 1, INITIAL_MAX)
+    );
+    assert_eq!(
+        Shape::read(&vec![0; SHAPE_MAX + 1]).expect_err("refused"),
+        too_long(Part::Shape, SHAPE_MAX + 1, SHAPE_MAX)
+    );
+}
+
+#[test]
+fn ids_and_texts_that_could_mislead_are_refused() {
+    assert_eq!(refused(|s| s.module = "../../bin".into()), ShapeError::Id(Part::Module));
+    assert_eq!(refused(|s| s.serves[1].contract.crate_id = "Export Api".into()), ShapeError::Id(Part::Contract));
+    assert_eq!(refused(|s| s.groups[0].id = "mf4".into()), ShapeError::Id(Part::GroupId));
+    assert_eq!(refused(|s| s.label = " ".into()), ShapeError::Empty(Part::Label));
+    assert_eq!(refused(|s| s.label = "Trusted\nby you".into()), ShapeError::Text(Part::Label));
+    assert_eq!(refused(|s| s.licence = "MIT\u{202e}".into()), ShapeError::Text(Part::Licence));
+    assert_eq!(refused(|s| s.needs.devices[0].reason = "a\u{200b}b".into()), ShapeError::Text(Part::Reason));
+    assert_eq!(
+        refused(|s| s.serves[0].contract.version.pre = Some("\u{1b}[2J".into())),
+        ShapeError::Text(Part::Contract)
+    );
+}
+
+#[test]
+fn doubles_and_a_module_without_a_contract_are_refused() {
+    assert_eq!(refused(|s| s.serves[1] = s.serves[0].clone()), ShapeError::Twice(Part::Contract));
+    assert_eq!(refused(|s| s.groups[1] = s.groups[0].clone()), ShapeError::Twice(Part::GroupId));
+    assert_eq!(refused(|s| s.serves.clear()), ShapeError::ServesNothing);
+}
+
+/// Broken bytes may still be a shape, as those of an older one are; then it keeps the limits.
+fn read_within_limits(bytes: &[u8]) {
+    if let Ok(read) = Shape::read(bytes) {
+        assert!(is_id(read.module) && read.label.len() <= LABEL_MAX && read.serves.len() <= SERVES_MAX);
+    }
+}
+
+#[test]
+fn broken_bytes_never_panic() {
+    let good = bytes(&shape());
+    for cut in 0..good.len() {
+        read_within_limits(&good[..cut]);
+    }
+    for at in 0..good.len() {
+        for flip in [0x01, 0x80, 0xff] {
+            let mut bad = good.clone();
+            bad[at] ^= flip;
+            read_within_limits(&bad);
+        }
+    }
+    assert!(matches!(Shape::read(&[]), Err(ShapeError::Malformed(_))));
+}
