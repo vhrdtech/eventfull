@@ -1067,7 +1067,9 @@ impl Timeline {
         self.list_layout.follow(&self.store, &mut self.shown);
         view.set_quiet(self.list_layout.quiet(view.clock().key()));
         let picked = self.picked_tracks();
-        view.set_stretches(self.list_layout.stretches(layout, &picked, frame.run));
+        let (stretches, edges) = self.list_layout.stretches(layout, &picked, frame.run);
+        view.set_stretches(stretches);
+        view.set_lane_edges(edges);
         // every jump of the window this frame glides by the theme's length (TL-60)
         view.set_glide_length(theme.motion.glide);
         let ui = &mut self.stand(ui, rect, view);

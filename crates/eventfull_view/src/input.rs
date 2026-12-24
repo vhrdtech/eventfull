@@ -422,6 +422,18 @@ pub const WIDGET_KEYS: &[WidgetKey] = &[
         TRANSPORT_KEYS,
         Some("Shift+CloseBracket"),
     ),
+    key(
+        "transport.previous_lane_edge",
+        "Back to a start or end on any lane",
+        TRANSPORT_KEYS,
+        Some("Ctrl+Shift+OpenBracket"),
+    ),
+    key(
+        "transport.next_lane_edge",
+        "Forward to a start or end on any lane",
+        TRANSPORT_KEYS,
+        Some("Ctrl+Shift+CloseBracket"),
+    ),
     key("lanes.jump_before", "Step to the previous item", LANE_KEYS, Some("OpenBracket")),
     key("lanes.jump_after", "Step to the next item", LANE_KEYS, Some("CloseBracket")),
     key("select.range", "Select a time range", LANE_KEYS, Some("Alt+1")),

@@ -35,11 +35,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).
 - `eventfull_export_host`: exports go through a module of the contract, whose answers are checked; a preview of the first rows (CORE-222).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
+- Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
 
 ### Changed
 
 - `eventfull_export_base` is `eventfull_export_host`; `Format`, options, losses and text moved to `eventfull_export_module` (CORE-222).
 - CSV and tab-separated text live in `eventfull_export_text`; `Csv`, `Tsv` and `Xlsx` are formats of an export module (CORE-222).
+- **Breaking:** `ViewState::stretch_edge` and `jump_stretch` take `EdgesOf`: all lanes together or any one (TL-359).
 
 ### Removed
 

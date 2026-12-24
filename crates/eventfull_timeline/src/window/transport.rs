@@ -11,8 +11,8 @@ use egui::{Painter, Rect, Ui};
 use eventfull_time::{AxisAnchor, TickSpan};
 use eventfull_view::arrange::{RunPlace, run_place};
 use eventfull_view::shape::SelectTool;
-use eventfull_view::{PlaySource, Speed, ViewState};
-use ve_theme::transport::{KeyText, Playhead, Transport, TransportAsk as Asked, TransportState, TransportWords, player_clock};
+use eventfull_view::{EdgesOf, PlaySource, Speed, ViewState};
+use ve_theme::transport::{JumpKey, KeyText, Playhead, Transport, TransportAsk as Asked, TransportState, TransportWords, player_clock};
 
 use crate::theme::Theme;
 
@@ -40,10 +40,14 @@ pub const POSITION_LABEL: &str = "playhead";
 const STRETCH_TEXT: &str = "Plays the recording under the playhead, or the next one, and pauses at the end of the recording. It goes by the lanes selected, else by all shown.";
 /// What the second play button does while it does not play all the way.
 const THROUGH_TEXT: &str = "Plays on through the gaps to the end of the run.";
-/// What the jump back does.
-const BACK_TEXT: &str = "Puts the playhead at the start or end of a recording before it. Again: further back, to the run's start in the end. With Shift: there at once.";
-/// What the jump on does.
-const NEXT_TEXT: &str = "Puts the playhead at the start or end of a recording after it.";
+/// What a click on the jump back does.
+const BACK_TEXT: &str = "back to where recording starts or ends on all lanes.";
+/// What a click on the jump on does.
+const NEXT_TEXT: &str = "on to where recording starts or ends on all lanes.";
+/// What a click with Shift on either jump does.
+const LANE_TEXT: &str = "to the nearest start or end on any one lane.";
+/// Why a click with Shift goes nowhere, where another click does.
+const NO_LANE_TEXT: &str = "no lane starts or ends there.";
 
 /// The forward speeds the speed menu offers up to the top speed, in times real time; the top speed joins them.
 const SPEED_STEPS: [u8; 7] = [1, 2, 4, 8, 16, 32, 64];
@@ -72,6 +76,12 @@ pub struct TransportBar {
     back_why: Option<&'static str>,
     /// Why the jump on does nothing now.
     next_why: Option<&'static str>,
+    /// Whether the jump back finds a start or end of any one lane.
+    back_lane: bool,
+    /// Whether the jump on finds one.
+    next_lane: bool,
+    /// Whether the run's start is another place than the playhead's.
+    rewinds: bool,
     /// Whether the selection has a range to loop.
     has_range: bool,
     /// The playhead's place in the run.
@@ -93,6 +103,10 @@ pub enum TransportAsk {
     Back,
     /// Put the playhead at the start or end of a recorded stretch after it (TL-359).
     Next,
+    /// Put the playhead at the start or end of any one lane's recording before it (TL-359).
+    BackLane,
+    /// Put the playhead at the start or end of any one lane's recording after it (TL-359).
+    NextLane,
     /// Put the playhead at the run's start; play goes on from there.
     Rewind,
     /// Loop the selection's range, or stop the loop.
@@ -119,12 +133,13 @@ impl TransportBar {
             .is_empty()
             .then_some("nothing is recorded on the lanes selected, or on those shown while none is.");
         let edge = |later, why| {
-            if view.stretch_edge(later, run).is_some() {
+            if view.stretch_edge(later, EdgesOf::Together, run).is_some() {
                 None
             } else {
                 none.or(Some(why))
             }
         };
+        let lane = |later| view.stretch_edge(later, EdgesOf::AnyLane, run).is_some();
         let from_start = |run: TickSpan, t| AxisAnchor::new(view.clock().key(), run.start()).offset_of(view.clock(), t);
         let stop_to = run.zip(view.stop_to()).and_then(|(r, t)| from_start(r, t)).map(|s| player_clock(s.get()));
         Self {
@@ -138,6 +153,9 @@ impl TransportBar {
             stretch_why: none,
             back_why: edge(false, "nothing starts or ends before the playhead."),
             next_why: edge(true, "nothing starts or ends after the playhead."),
+            back_lane: lane(false),
+            next_lane: lane(true),
+            rewinds: run.is_some_and(|r| view.stands_off(r.start())),
             has_range: view.selection().range().is_some_and(|s| s.start() < s.end()),
             place: run.and_then(|r| run_place(view, r)),
         }
@@ -166,6 +184,8 @@ impl TransportBar {
             Asked::Pause => Some(TransportAsk::Pause),
             Asked::Back => Some(TransportAsk::Back),
             Asked::Next => Some(TransportAsk::Next),
+            Asked::BackFine => Some(TransportAsk::BackLane),
+            Asked::NextFine => Some(TransportAsk::NextLane),
             Asked::Rewind => Some(TransportAsk::Rewind),
             Asked::Loop => Some(TransportAsk::Loop),
             Asked::Speed(times) => Speed::new(times).map(TransportAsk::Speed),
@@ -213,6 +233,8 @@ impl TransportBar {
             ("Plays the selected range again and again.", why)
         };
         let speed = format!("Plays at the speed picked, in times real time; minus is backward.{change}");
+        let by_lane = |goes: bool, id: &str| KeyText::new(LANE_TEXT).key(keys(&[id])).off_because((!goes).then_some(NO_LANE_TEXT));
+        let rewind = KeyText::new("to the run's start.").off_because((!self.rewinds).then_some("the playhead is at the run's start."));
         let display_tip = if self.place.is_some() {
             "The playhead's time from the run's start, and the run's length; the cursor field gives its time on the clock"
         } else {
@@ -225,8 +247,15 @@ impl TransportBar {
             stop: KeyText::new(self.stop_text()).key(keys(&["transport.stop"])).off_because(self.stop_why),
             through: self.through,
             through_key: through,
-            back: KeyText::new(BACK_TEXT).key(keys(&["transport.previous_edge"])).off_because(self.back_why),
-            next: KeyText::new(NEXT_TEXT).key(keys(&["transport.next_edge"])).off_because(self.next_why),
+            back: JumpKey::new(
+                KeyText::new(BACK_TEXT).key(keys(&["transport.previous_edge"])).off_because(self.back_why),
+                by_lane(self.back_lane, "transport.previous_lane_edge"),
+            )
+            .command(rewind),
+            next: JumpKey::new(
+                KeyText::new(NEXT_TEXT).key(keys(&["transport.next_edge"])).off_because(self.next_why),
+                by_lane(self.next_lane, "transport.next_lane_edge"),
+            ),
             looping: self.looping,
             loop_key: KeyText::new(looped).key(keys(&["transport.loop"])).off_because(loop_why),
             speed: self.playing.unwrap_or(Speed::FORWARD).times(),

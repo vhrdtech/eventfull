@@ -39,8 +39,8 @@ use eventfull_view::status::StoreFacts;
 use eventfull_view::tape::Tape;
 use eventfull_view::unrecorded::UnrecordedMark;
 use eventfull_view::{
-    IdleMode, LaneDef, LaneMap, LayoutOwned, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport, Window,
-    WindowError,
+    IdleMode, LaneDef, LaneEdges, LaneMap, LayoutOwned, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport,
+    Window, WindowError,
 };
 
 use super::applies::LaneKind;
@@ -737,9 +737,15 @@ impl ListLayout {
         self.quiet.spans((self.epoch.borrow_owner(), self.catalogue.tracks()), &mut self.routes, to)
     }
 
-    /// The stretches where a lane of `picked`, else a lane `layout` shows, has data (TL-359), on the clock [Self::quiet]
-    /// was last asked for; `run`, the frame's, where nothing of the shown lanes is known.
-    pub(crate) fn stretches(&mut self, layout: &LayoutOwned, picked: &[LaneTrack], run: Option<TickSpan>) -> &Arc<Spans> {
+    /// The stretches where a lane of `picked`, else a lane `layout` shows, has data (TL-359), and where any one of
+    /// them starts and ends, on the clock [Self::quiet] was last asked for; `run`, the frame's, where nothing of the shown
+    /// lanes is known.
+    pub(crate) fn stretches(
+        &mut self,
+        layout: &LayoutOwned,
+        picked: &[LaneTrack],
+        run: Option<TickSpan>,
+    ) -> (&Arc<Spans>, &Arc<LaneEdges>) {
         self.quiet.stretches(self.catalogue.tracks(), layout, (picked, run))
     }
 

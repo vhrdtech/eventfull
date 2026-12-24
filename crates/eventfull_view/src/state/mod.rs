@@ -16,6 +16,7 @@ use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
 use crate::selection::Selection;
 use crate::spans::Spans;
+use crate::stretches::LaneEdges;
 use crate::sweep::Sweep;
 use crate::through::{OffMap, Seen, Through};
 use crate::time_text::{HeldExtent, HeldLength, WIDTH_DIGITS};
@@ -131,6 +132,8 @@ pub struct ViewState {
     take_over: TakeOver,
     /// The recorded stretches of the lanes selected, else of all shown, as the host last set them (TL-359).
     stretches: Arc<Spans>,
+    /// Where those of any one of the lanes start and end, as the host last set them (TL-359).
+    lane_edges: Arc<LaneEdges>,
     /// The UTC of the clock's tick 0 in nanoseconds since the Unix epoch, as the host set it (TL-262).
     wall_zero: Option<Tick>,
     /// What the readouts of the selected range keep while it is dragged (TL-201).
@@ -169,6 +172,7 @@ impl ViewState {
             glide_length: Duration::ZERO,
             take_over: TakeOver::default(),
             stretches: Arc::default(),
+            lane_edges: Arc::default(),
             wall_zero: None,
             held_extent: HeldExtent::default(),
             held_width: HeldLength::default(),

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use eventfull_store::{LaneTrack, LayerPlace, TrackFacts, Tracks};
 use eventfull_time::{ClockKey, Tick, TickSpan};
-use eventfull_view::{LayoutOwned, Spans};
+use eventfull_view::{LaneEdges, LayoutOwned, Spans};
 
 use super::reads::{Reach, Runs};
 use super::routes::Routes;
@@ -41,6 +41,8 @@ struct Merged {
     /// The lanes' stretches were found again since.
     due: bool,
     spans: Arc<Spans>,
+    /// Where any one of the lanes starts and ends.
+    edges: Arc<LaneEdges>,
 }
 
 /// Where the data of every track on the view's clock lies, from the first tick a layer owns to the last.
@@ -91,14 +93,14 @@ impl Quiet {
     }
 
     /// Where some lane of `picked`, else some lane of `tracks` that `layout` shows, has data, as last found, those that
-    /// overlap or touch merged; found again only when the lanes or their data changed. `run`, the frame's, stands for
-    /// the shown lanes where nothing is known of them.
+    /// overlap or touch merged, and where any one of them starts and ends; found again only when the lanes or their data
+    /// changed. `run`, the frame's, stands for the shown lanes where nothing is known of them.
     pub(crate) fn stretches(
         &mut self,
         tracks: &Tracks,
         layout: &LayoutOwned,
         (picked, run): (&[LaneTrack], Option<TickSpan>),
-    ) -> &Arc<Spans> {
+    ) -> (&Arc<Spans>, &Arc<LaneEdges>) {
         let of: Vec<LaneTrack> = if picked.is_empty() {
             tracks.facts().filter(|f| !layout.hides(f.lane(), &f.hints)).map(|f| f.lane()).collect()
         } else {
@@ -109,14 +111,20 @@ impl Quiet {
         let known = !picked.is_empty() || self.lanes.iter().any(|(lane, s)| of.contains(lane) && !s.is_empty());
         let run = run.filter(|_| !known);
         if merged.due || merged.of != of || merged.run != run {
-            let on = self.lanes.iter().filter(|(lane, _)| of.contains(lane));
-            let spans: Spans = on.flat_map(|(_, s)| s.as_slice().iter().copied()).chain(run).collect();
+            let run_span = Spans::new(run);
+            let on = self.lanes.iter().filter(|(lane, _)| of.contains(lane)).map(|(_, s)| s);
+            let on = on.chain(std::iter::once(&run_span));
+            let spans: Spans = on.clone().flat_map(|s| s.as_slice().iter().copied()).collect();
+            let edges = LaneEdges::new(on, &spans);
+            if edges != *merged.edges {
+                merged.edges = Arc::new(edges);
+            }
             if spans != *merged.spans {
                 merged.spans = Arc::new(spans);
             }
             (merged.of, merged.run, merged.due) = (of, run, false);
         }
-        &merged.spans
+        (&merged.spans, &merged.edges)
     }
 
     /// The whole span of the data as last found, a run being written reaching on to the end of `run`, the frame's; None

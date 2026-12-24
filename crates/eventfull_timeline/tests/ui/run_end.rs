@@ -3,6 +3,8 @@
 //! shows one and the cursor and the pointer read no data. The runs are written as a recorder writes one: put over
 //! every tick from their start on, the frame's run end far past them.
 
+use egui::{Key, Modifiers};
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::hosts::STEPS_A;
@@ -11,6 +13,8 @@ use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::Timeline;
+use eventfull_timeline::window::transport::{BACK_LABEL, NEXT_LABEL};
+use eventfull_view::EdgesOf;
 use eventfull_view::icons::LaneForm;
 use eventfull_view::series::CursorSample;
 
@@ -375,7 +379,7 @@ fn quiet_lanes_were_recorded_until_the_stop() {
         assert_eq!(unrecorded(timeline(&h), track), [(END, PROJECT_END)], "{track:?}: from the stop on");
     }
     assert_eq!(bands(timeline(&h), tracks[1]), [(100 * MS, END)], "the last state to the stop");
-    assert_eq!(h.state().view.stretch_edge(true, None), Some(Tick(END)), "the jump goes there");
+    assert_eq!(h.state().view.stretch_edge(true, EdgesOf::Together, None), Some(Tick(END)), "the jump goes there");
 }
 
 /// A run closed without a stop, its put open as a recorder that crashed leaves it, was recorded up to its last tick: the
@@ -387,9 +391,48 @@ fn an_open_put_ends_where_its_run_does() {
     let tracks = [rec.series_track, rec.state_track];
     rec.close().expect("closed");
     let h = only(sample, tracks);
-    let to = h.state().view.stretch_edge(true, None).expect("an end").0;
+    let to = h.state().view.stretch_edge(true, EdgesOf::Together, None).expect("an end").0;
     for track in tracks {
         assert_eq!(unrecorded(timeline(&h), track), [(to, PROJECT_END)], "{track:?}: from where the jump goes");
     }
     assert!((END - RECORDING_PERIOD.0..=END).contains(&to), "the run's end: {to}");
+}
+
+/// Two recordings, one stopped while the other goes on: a click on the jumps and Shift+[ and Shift+] pass that stop,
+/// a click with Shift and Ctrl+Shift+[ and ] go to it, and Ctrl+click on the jump back goes to the run's start (TL-359).
+#[test]
+fn a_jump_with_shift_stops_where_one_lane_does() {
+    const STOP: i64 = 300 * MS;
+    let sample = SampleStore::short(9).expect("sample store");
+    let mut tracks = Vec::new();
+    for (name, samples, end) in [("one", 3_000, STOP), ("other", SAMPLES, END)] {
+        let mut rec = sample.live_recording(name, 0).expect("a recording");
+        rec.push(samples).expect("samples");
+        tracks.push(rec.series_track);
+        sample.stop_recording(rec, Tick(end)).expect("stopped");
+    }
+    let mut h = only(sample, [tracks[0], tracks[1]]);
+    let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (from, label, key, held, keys, to) in [
+        (100 * MS, NEXT_LABEL, Key::CloseBracket, Modifiers::NONE, Modifiers::SHIFT, END),
+        (100 * MS, NEXT_LABEL, Key::CloseBracket, Modifiers::SHIFT, ctrl_shift, STOP),
+        (STOP, NEXT_LABEL, Key::CloseBracket, Modifiers::SHIFT, ctrl_shift, END),
+        (END, BACK_LABEL, Key::OpenBracket, Modifiers::NONE, Modifiers::SHIFT, 0),
+        (END, BACK_LABEL, Key::OpenBracket, Modifiers::SHIFT, ctrl_shift, STOP),
+    ] {
+        let mut goes = |act: &dyn Fn(&mut Harness<'static, State>), what: &str| {
+            h.state_mut().view.set_cursor(Some(Tick(from)));
+            settle(&mut h, 2);
+            act(&mut h);
+            settle(&mut h, 40);
+            assert_eq!(h.state().view.cursor(), Some(Tick(to)), "{what} {label} with {held:?} from {from}");
+        };
+        goes(&|h| h.get_by_label(label).click_modifiers(held), "a click on");
+        goes(&|h| h.key_press_modifiers(keys, key), "the key of");
+    }
+    h.state_mut().view.set_cursor(Some(Tick(END)));
+    settle(&mut h, 2);
+    h.get_by_label(BACK_LABEL).click_modifiers(Modifiers::COMMAND);
+    settle(&mut h, 40);
+    assert_eq!(h.state().view.cursor(), Some(Tick(0)), "at once at the run's start");
 }
