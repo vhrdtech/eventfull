@@ -243,13 +243,13 @@ async fn call(config: ClientConfig) -> Answers {
         Trialled::act(&client, &cx, "nothing".into()).await.ok().map(|worked| !worked),
         async {
             // one stream for all calls that report
-            let reports = reports.insert(Module::progress(&module, &cx).await.ok()?);
-            reported(&client, &cx, reports).await
+            reports = Some(Module::progress(&module, &cx).await.ok()?);
+            reported(&client, &cx, &mut reports).await
         }
         .await,
         Module::settled(&module, &cx).await.ok().map(|()| true),
-        async { worked(&client, &cx, reports.as_mut()?).await }.await,
-        async { given_up(&client, &cx, reports.as_mut()?).await }.await,
+        async { worked(&client, &cx, &mut reports).await }.await,
+        async { given_up(&client, &cx, &mut reports).await }.await,
     ];
     Answers {
         linked: true,
@@ -261,13 +261,13 @@ async fn call(config: ClientConfig) -> Answers {
 }
 
 /// Has the module report once beside a call. Whether the report is the right one. `None` when the call or the report fails.
-async fn reported(client: &TrialClient, cx: &CallContext, reports: &mut ItemStream<ReportOwned>) -> Option<bool> {
+async fn reported(client: &TrialClient, cx: &CallContext, reports: &mut Option<ItemStream<ReportOwned>>) -> Option<bool> {
     Trialled::act(client, cx, REPORTS.into()).await.ok()?;
     Some(next_shown(reports).await? == ShownReport { text: REPORT.to_owned(), done: None })
 }
 
 /// Has the module do long work of one step. Whether its answer and its report are the right ones. `None` when one of them fails.
-async fn worked(client: &TrialClient, cx: &CallContext, reports: &mut ItemStream<ReportOwned>) -> Option<bool> {
+async fn worked(client: &TrialClient, cx: &CallContext, reports: &mut Option<ItemStream<ReportOwned>>) -> Option<bool> {
     let steps = Trialled::work(client, cx, 1, Millis::new(0)).await.ok()?;
     let right = ShownReport { text: "Step 1 of 1".into(), done: Some(Ppm::new(1_000_000)) };
     Some(next_shown(reports).await? == right && steps == 1)
@@ -275,7 +275,7 @@ async fn worked(client: &TrialClient, cx: &CallContext, reports: &mut ItemStream
 
 /// Gives up long work after its first report, and asks whether it is over. Whether the report is one of that work. `None` when the
 /// report or that answer fails.
-async fn given_up(client: &TrialClient, cx: &CallContext, reports: &mut ItemStream<ReportOwned>) -> Option<bool> {
+async fn given_up(client: &TrialClient, cx: &CallContext, reports: &mut Option<ItemStream<ReportOwned>>) -> Option<bool> {
     // so that the first report goes out at once
     tokio::time::sleep(REPORT_HELD_MAX).await;
     let (steps, pause) = GIVEN_UP;
@@ -284,7 +284,7 @@ async fn given_up(client: &TrialClient, cx: &CallContext, reports: &mut ItemStre
         let mut work = pin!(Trialled::work(client, cx, steps, pause));
         tokio::select! {
             biased;
-            report = next_item(reports) => shown(report?.ok()?),
+            report = next_report(reports) => shown(report?),
             // the report was lost
             _ = &mut work => return None,
         }
@@ -294,9 +294,19 @@ async fn given_up(client: &TrialClient, cx: &CallContext, reports: &mut ItemStre
 }
 
 /// The next report as the host shows it. `None` when none comes.
-async fn next_shown(reports: &mut ItemStream<ReportOwned>) -> Option<ShownReport> {
-    let report = tokio::time::timeout(REPORT_WAIT_MAX, next_item(reports)).await;
-    Some(shown(report.ok()??.ok()?))
+async fn next_shown(reports: &mut Option<ItemStream<ReportOwned>>) -> Option<ShownReport> {
+    let report = tokio::time::timeout(REPORT_WAIT_MAX, next_report(reports)).await;
+    Some(shown(report.ok()??))
+}
+
+/// The next report. `None` once the stream ended or failed: as in the host it is dropped then, for it must not be asked again.
+async fn next_report(reports: &mut Option<ItemStream<ReportOwned>>) -> Option<ReportOwned> {
+    let report = next_item(reports.as_mut()?).await;
+    if let Some(Ok(report)) = report {
+        return Some(report);
+    }
+    *reports = None;
+    None
 }
 
 /// `report` as the host shows it.
