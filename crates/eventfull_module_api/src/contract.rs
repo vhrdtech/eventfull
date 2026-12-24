@@ -3,6 +3,7 @@
 use core::fmt;
 use core::time::Duration;
 
+use exact_units::Bytes;
 use ww_version::WireVersion;
 
 use crate::MESSAGE_MAX;
@@ -26,6 +27,9 @@ pub struct Contract {
     pub stop: Option<SafeStop>,
     /// Whether its modules may ask for devices. A shape with devices is refused where not.
     pub devices: bool,
+    /// The buffer a module has for each credit sink of the contract: the most bytes a host has on the way into it. An item
+    /// larger than this never leaves the host.
+    pub credit: Bytes<u32>,
 }
 
 /// The call that brings a module to rest before it is ended, such as a machine that must stand still.
@@ -38,7 +42,8 @@ pub struct SafeStop {
 }
 
 impl Contract {
-    /// A contract without a safe stop and without devices, whose modules have 5 s to end by themselves.
+    /// A contract without a safe stop and without devices, whose modules have 5 s to end by themselves and 16 KiB for each credit
+    /// sink.
     pub const fn new(id: &'static str, wire: WireVersion, answer_max: Duration) -> Self {
         Self {
             id,
@@ -47,6 +52,7 @@ impl Contract {
             exit_max: Duration::from_secs(5),
             stop: None,
             devices: false,
+            credit: Bytes::new(16 << 10),
         }
     }
 
@@ -88,6 +94,13 @@ impl Contract {
     #[must_use]
     pub const fn with_stop(mut self, stop: SafeStop) -> Self {
         self.stop = Some(stop);
+        self
+    }
+
+    /// With another buffer for each credit sink.
+    #[must_use]
+    pub const fn with_credit(mut self, credit: Bytes<u32>) -> Self {
+        self.credit = credit;
         self
     }
 

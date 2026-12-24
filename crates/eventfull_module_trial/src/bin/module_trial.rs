@@ -3,14 +3,16 @@
 use std::process::ExitCode;
 
 use eventfull_module::Described;
-use eventfull_module_trial::{shape, work};
-use eventfull_module_trial_api::Trialled;
+use eventfull_module_trial::{Counted, shape, work};
+use eventfull_module_trial_api::{Taken, Trialled};
 use exact_units::Millis;
-use wire_weaver::{CallContext, call::Error};
+use wire_weaver::call::{Error, ItemSource};
+use wire_weaver::{CallContext, shrink_wrap::tail_bytes::TailBytesOwned};
 
 /// The module.
 pub struct Honest {
     module: Described,
+    counted: Counted,
 }
 
 #[expect(
@@ -40,6 +42,15 @@ impl Trialled for Honest {
         work(&self.module, steps, pause).await;
         Ok(steps)
     }
+
+    async fn take(&self, _cx: &CallContext, items: ItemSource<TailBytesOwned>) -> Result<(), Error> {
+        self.counted.take(items).await;
+        Ok(())
+    }
+
+    async fn taken(&self, _cx: &CallContext) -> Result<Taken, Error> {
+        Ok(self.counted.taken())
+    }
 }
 
 eventfull_module::serve! {
@@ -53,5 +64,11 @@ eventfull_module::serve! {
 
 fn main() -> ExitCode {
     let shape = shape();
-    served::run(Honest { module: Described::new(shape.clone()) }, &shape)
+    served::run(
+        Honest {
+            module: Described::new(shape.clone()),
+            counted: Counted::default(),
+        },
+        &shape,
+    )
 }
