@@ -54,7 +54,7 @@ const DEFINITIONS: usize = 6;
 struct Held {
     attach: u32,
     lie: FeedLie,
-    /// The caller goes on with tracks of the output
+    /// The caller goes on with tracks of the output.
     goes_on: bool,
     /// How many frames came.
     came: watch::Sender<u64>,
@@ -223,9 +223,9 @@ fn flood(path: [u32; 2], data: &[u8]) {
     }
 }
 
-/// Writes link messages, whole and at once.
+/// Writes link messages, whole and at once: the kit writes its own from another thread.
 fn write(messages: &[u8]) -> io::Result<()> {
-    let mut output = io::stdout();
+    let mut output = io::stdout().lock();
     output.write_all(messages)?;
     output.flush()
 }
