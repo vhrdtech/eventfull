@@ -4,6 +4,7 @@
 use core::ops::ControlFlow;
 use std::cell::RefCell;
 use std::io::{Seek as _, SeekFrom, Write as _};
+use std::path::Path;
 
 use eventfull_export_host::{ExportError, Exporter, Progress, Source, targets};
 use eventfull_export_module::api::{
@@ -202,10 +203,10 @@ fn a_file_without_the_extension_keeps_its_whole_name() {
             settings: vec![],
         })
         .unwrap();
-    let names = |path: &str| targets(path.as_ref(), &verdict)[1].to_str().unwrap().to_owned();
-    assert_eq!(names("a/tone.v2"), "a/tone.v2-gaps.txt");
-    assert_eq!(names("a/.raw"), "a/.raw-gaps.txt", "a name that is only an extension is no extension");
-    assert_eq!(names("a/tön.raw"), "a/tön-gaps.txt");
+    let names = |path: &str| targets(path.as_ref(), &verdict).remove(1);
+    assert_eq!(names("a/tone.v2"), Path::new("a/tone.v2-gaps.txt"));
+    assert_eq!(names("a/.raw"), Path::new("a/.raw-gaps.txt"), "a name that is only an extension is no extension");
+    assert_eq!(names("a/tön.raw"), Path::new("a/tön-gaps.txt"));
 }
 
 #[test]
