@@ -145,3 +145,35 @@ fn another_run_starts_from_its_beginning() {
     let other = Input { run: RunId { nonce: 2, ..first }, ..input };
     assert!(receiver.begin_inputs(&[other]).is_empty(), "another run has no position");
 }
+
+/// Blocks above what the other side holds unfinished would be refused, and again at each resume.
+#[test]
+fn every_item_arrives_where_little_may_be_unfinished() {
+    let limits = Limits {
+        frame: Fixed::new(500),
+        unfinished: Fixed::new(1500),
+        ..Limits::DEFAULT
+    };
+    let mut sender = Sender::new(MadeSource::new(1000));
+    sender
+        .begin(&Begin { go_on: vec![], limits, delay_max: Duration::ZERO })
+        .expect("the source begins");
+    let mut receiver = Receiver::new(limits);
+    let run = RunId { record: [7; 16], nonce: 1 };
+    receiver.begin_inputs(&[EVENTS, IQ].map(|n| Input { track: track(n), run, first_item: ItemNum::ZERO }));
+    let mut got = Got::default();
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        let Poll::Ready(frame) = sender.poll_frame(&mut cx, Duration::ZERO) else {
+            panic!("the source never waits")
+        };
+        let Some(frame) = frame.expect("the other side takes each block") else {
+            break;
+        };
+        if let Some(news) = receiver.take(frame).expect("a frame within the limits") {
+            got.add(news);
+        }
+    }
+    assert!(receiver.is_finished(), "to the end");
+    assert_eq!((got.next, got.gaps, got.ends), ([1000, 2000], 1, 2), "every event and every sample");
+}

@@ -101,6 +101,30 @@ fn blocks_keep_the_limit_and_hold_every_item() {
     assert!(counts[0] > counts[1] && counts[1] > counts[2], "a smaller limit takes more blocks: {counts:?}");
 }
 
+/// A block in several frames is unfinished until its last one, so the smaller limit holds.
+#[test]
+fn a_block_is_at_most_what_may_be_unfinished() {
+    let d = Limits::DEFAULT;
+    let cases = [
+        ("the block's own limit", d, 16 << 20),
+        ("less may be unfinished", Limits { unfinished: Fixed::new(512 << 10), ..d }, 512 << 10),
+        ("one frame is never unfinished", Limits { unfinished: Fixed::new(4 << 10), ..d }, 64 << 10),
+        (
+            "no frame is larger than the default",
+            Limits {
+                unfinished: Fixed::new(4 << 10),
+                frame: Fixed::new(u32::MAX),
+                ..d
+            },
+            64 << 10,
+        ),
+        ("a small block", Limits { block: Fixed::new(4 << 10), ..d }, 4 << 10),
+    ];
+    for (what, limits, block_max) in cases {
+        assert_eq!(CutLimits::of(&limits).block_max, block_max, "{what}");
+    }
+}
+
 #[test]
 fn an_item_too_large_for_a_block_is_named() {
     let mut items = some_events(0..8);

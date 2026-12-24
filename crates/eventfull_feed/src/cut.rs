@@ -19,6 +19,7 @@ use crate::batch::{EventItems, News};
 use crate::error::Wrong;
 use crate::form::{TrackForm, TrackShape};
 use crate::receiver::check;
+use crate::sender::frame_max;
 use crate::source::SupplyBlock;
 use crate::values::{FeedSample, SampleValues, with_values};
 
@@ -37,10 +38,13 @@ pub struct CutLimits {
 
 impl CutLimits {
     /// What a side with `limits` takes.
+    ///
+    /// A block that goes in several frames is unfinished until the last one, so it is also at most
+    /// [unfinished](Limits::unfinished). One that fits one frame is never unfinished.
     pub fn of(limits: &Limits) -> Self {
-        let wide = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
+        let block_max = limits.block.get().min(limits.unfinished.get().max(frame_max(limits)));
         Self {
-            block_max: wide(limits.block.get()),
+            block_max: wide(block_max),
             unpacked_max: wide(limits.unpacked.get()),
         }
     }
@@ -381,6 +385,10 @@ impl EventCut<'_> {
         let number = u64::try_from(item).ok().and_then(|i| self.first_item.checked_add(i));
         number.ok_or(CutError::ItemsOverflow(self.form.number))
     }
+}
+
+fn wide(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
 }
 
 /// The items at which a relation of `monotone` is below its value of the item before, ascending.

@@ -24,6 +24,8 @@ pub const IQ: u32 = 2;
 pub const LOST: Range<u64> = 300..340;
 /// The sample at which a new stretch starts
 pub const STRETCH: u64 = 700;
+/// What a block of a [MadeSource] is at most, whatever the other side takes
+const CUT_MAX: CutLimits = CutLimits { block_max: 4096, unpacked_max: 1 << 20 };
 
 pub struct Made {
     pub definitions: Vec<DescribeOwned>,
@@ -121,7 +123,7 @@ impl MadeSource {
         Self {
             made: made(),
             step,
-            cutter: Cutter::new(CutLimits { block_max: 4096, unpacked_max: 1 << 20 }),
+            cutter: Cutter::new(CUT_MAX),
             next: [None; 2],
             ready: VecDeque::new(),
             taken: [0; 2],
@@ -202,6 +204,11 @@ impl Source for MadeSource {
     fn begin(&mut self, begin: &Begin) -> Result<(), Infallible> {
         let next = |n| begin.go_on.iter().find(|p| p.track == track(n)).map_or(0, |p| p.item.get());
         self.next = [Some(next(EVENTS)), Some(next(IQ))];
+        let takes = CutLimits::of(&begin.limits);
+        self.cutter = Cutter::new(CutLimits {
+            block_max: takes.block_max.min(CUT_MAX.block_max),
+            unpacked_max: takes.unpacked_max.min(CUT_MAX.unpacked_max),
+        });
         self.ready = self.made.definitions.iter().map(|d| Supply::Define(Arc::from(record(d)))).collect();
         Ok(())
     }
