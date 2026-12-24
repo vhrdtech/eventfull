@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use eventfull_core::{LeftOut, LeftOutCause, TrackId};
+use eventfull_core::{LeftOut, LeftOutCause, RunId, TrackId};
 use eventfull_feed_store::{FeedNumbers, StoreSource, StoreTrack, StoredItem};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Behind, CloseAs, EventsOptions, EventsWriter, Placed, Pressure, Store, StoreWriter};
+use eventfull_store::{Behind, CloseAs, EventItem, EventsOptions, EventsWriter, Placed, Pressure, Store, StoreWriter};
 use eventfull_time::Tick;
 use ww_tape::samples::Scalar;
 use ww_tape::{
@@ -89,6 +89,25 @@ impl Numbered {
     }
 }
 
+/// The numbers of the items in track `id` of `copy`, whose first is item `first` of the run. Each has its time, its
+/// relation and its place in `numbers`.
+fn came_back(store: &Store, copy: RunId, id: TrackId, numbers: &FeedNumbers, first: u64) -> Vec<u64> {
+    let held = store.read_relations(copy).expect("a run to read");
+    let read = held.run().chain_of(id).items(id, None).expect("the track reads");
+    assert!(read.stopped.is_none(), "every item reads");
+    let relations = held.relations(id).expect("the relations read");
+    let check = |item: &EventItem| {
+        let number = u64::from_le_bytes(item.payload.as_slice().try_into().expect("8 bytes"));
+        assert_eq!(item.start, i64::try_from(1000 + number * 10).expect("small"), "item {number} has its time");
+        let stored = StoredItem::Here(ItemNum::new(item.ordinal));
+        assert_eq!(numbers.stored_item(ItemNum::new(number - first)), stored, "where item {number} is");
+        let name = relations.name(Placed::Run(item.ordinal)).expect("the item is there");
+        assert_eq!(relations.value(&name, 0).expect("it reads"), Some(related(number)), "item {number}");
+        number
+    };
+    read.items.iter().map(check).collect()
+}
+
 /// Feeds a run from item `first` on. The reader keeps up at first, then falls behind once.
 async fn with_a_hole(first: u64) {
     let (from, into) = (memory(), memory());
@@ -121,20 +140,7 @@ async fn with_a_hole(first: u64) {
 
     // the output counts from 0, whatever item the input begins at
     let numbers = FeedNumbers::read(&into, copy, run.id).expect("the numbers of the copy");
-    let held = into.read_relations(copy).expect("a run to read");
-    let read = held.run().chain_of(run.id).items(run.id, None).expect("the track reads");
-    assert!(read.stopped.is_none(), "every item reads");
-    let relations = held.relations(run.id).expect("the relations read");
-    let mut came = Vec::new();
-    for item in &read.items {
-        let number = u64::from_le_bytes(item.payload.as_slice().try_into().expect("8 bytes"));
-        assert_eq!(item.start, i64::try_from(1000 + number * 10).expect("small"), "item {number} has its time");
-        let stored = StoredItem::Here(ItemNum::new(item.ordinal));
-        assert_eq!(numbers.stored_item(ItemNum::new(number - first)), stored, "where item {number} is");
-        let name = relations.name(Placed::Run(item.ordinal)).expect("the item is there");
-        assert_eq!(relations.value(&name, 0).expect("it reads"), Some(related(number)), "item {number}");
-        came.push(number);
-    }
+    let mut came = came_back(&into, copy, run.id, &numbers, first);
     let last = first + KEPT_UP + BURST - 1;
     let after = came.split_off(came.len().min(kept_up.frames));
     assert_eq!(came, (first..first + KEPT_UP).collect::<Vec<_>>(), "all of it while the reader kept up");

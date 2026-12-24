@@ -107,21 +107,18 @@ impl Series {
             return Ok(());
         };
         // Compared in the feed: the run's own grid begins at a whole tick, so its times can be less than one tick before.
-        match self.given.filter(|given| given.tick(self.period, feed) == Some(at.0)) {
-            Some(given) => {
-                // no break in time, which a restart needs: at most the scale is another
-                if given.scale != wanted.scale {
-                    self.writer.rescale(wanted.scale)?;
-                    self.grid = self.grid.rescaled(wanted.scale);
-                }
-                // the first grid stays, else small differences would add up
-                self.given = Some(given.rescaled(wanted.scale));
+        if let Some(given) = self.given.filter(|given| given.tick(self.period, feed) == Some(at.0)) {
+            // no break in time, which a restart needs: at most the scale is another
+            if given.scale != wanted.scale {
+                self.writer.rescale(wanted.scale)?;
+                self.grid = self.grid.rescaled(wanted.scale);
             }
-            None => {
-                self.writer.restart(at, wanted.scale)?;
-                self.grid = SeriesGrid::start(stored.get(), at.0, wanted.scale);
-                self.given = Some(wanted);
-            }
+            // the first grid stays, else small differences would add up
+            self.given = Some(given.rescaled(wanted.scale));
+        } else {
+            self.writer.restart(at, wanted.scale)?;
+            self.grid = SeriesGrid::start(stored.get(), at.0, wanted.scale);
+            self.given = Some(wanted);
         }
         self.wanted = None;
         Ok(())

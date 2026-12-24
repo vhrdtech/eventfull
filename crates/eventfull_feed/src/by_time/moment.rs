@@ -89,7 +89,7 @@ impl Rest {
 
     /// The same with `den` below 2^64, `num` rounded down.
     fn coarse(num: u128, den: u128, up: u128) -> Self {
-        let excess = (u128::BITS - den.leading_zeros()).saturating_sub(u64::BITS);
+        let excess = den.bit_width().saturating_sub(u64::BITS);
         let den = (den >> excess).max(1);
         Self::new((num >> excess).min(den - 1), den, up)
     }

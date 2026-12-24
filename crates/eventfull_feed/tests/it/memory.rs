@@ -178,7 +178,7 @@ fn only_the_task_that_waits_for_it_is_woken() {
     near.send(mark(1)).expect("the link holds");
     assert_eq!((sends.woken(), receives.woken()), ((false, false), (false, false)), "it is on the way");
     let at = link.next_arrival().expect("the seed gives it a delay");
-    link.advance_to(at - Duration::from_nanos(1));
+    link.advance_to(at.checked_sub(Duration::from_nanos(1)).expect("the seed gives it a delay"));
     assert_eq!((sends.woken(), receives.woken()), ((false, false), (false, false)), "not there yet");
     link.advance_to(at);
     assert_eq!((sends.woken(), receives.woken()), ((false, false), (false, true)), "it arrives");

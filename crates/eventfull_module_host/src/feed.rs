@@ -163,8 +163,7 @@ impl StdError for AttachError {
         match self {
             Self::Refused(_) => None,
             Self::Answer(e) => Some(e),
-            Self::Call(e) => Some(e),
-            Self::Open(e) => Some(e),
+            Self::Call(e) | Self::Open(e) => Some(e),
             Self::Link(e) => Some(e),
         }
     }

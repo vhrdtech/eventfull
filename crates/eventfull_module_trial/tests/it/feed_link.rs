@@ -309,7 +309,7 @@ async fn an_attach_given_up_halfway_leaves_the_next_feed_whole() {
 async fn two_attaches_at_once_leave_the_next_feed_whole() {
     let (_bench, client, running) = started().await;
     let both = async { tokio::join!(asked(&client, 1, GIVE_BACK), asked(&client, 2, GIVE_BACK)) };
-    drop(timeout(HANG_MAX, both).await.expect("both end"));
+    drop(timeout(HANG_MAX, Box::pin(both)).await.expect("both end"));
     let mut third = attached(&client, &running, 3, GIVE_BACK).await;
     let whole = there_and_back(&mut third, 20, |n| small(n.into()));
     timeout(HANG_MAX, whole).await.expect("it is whole");

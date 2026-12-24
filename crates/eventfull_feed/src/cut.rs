@@ -195,7 +195,7 @@ impl Cutter {
         if !even {
             return Err(CutError::Uneven(form.number));
         }
-        if let Some((at, column)) = not_kept(items, *spans, *flags) {
+        if let Some((at, column)) = not_kept(items, &form.shape) {
             let item = numbered(form, first_item, at)?;
             return Err(CutError::Column { track: form.number, item, column });
         }
@@ -446,9 +446,12 @@ fn numbered(form: &TrackForm, first_item: ItemNum, at: usize) -> Result<ItemNum,
     number.ok_or(CutError::ItemsOverflow(form.number))
 }
 
-/// The first of `items` with an end apart from its start or with flags, where the track keeps no `spans` or no `flags`,
+/// The first of `items` with an end apart from its start or with flags, where a track of `shape` keeps none,
 /// and which of the two it is.
-fn not_kept(items: &EventItems, spans: bool, flags: bool) -> Option<(usize, &'static str)> {
+fn not_kept(items: &EventItems, shape: &TrackShape) -> Option<(usize, &'static str)> {
+    let TrackShape::Events { spans, flags, .. } = *shape else {
+        return None;
+    };
     let end = || items.ends.iter().zip(&items.starts).position(|(end, start)| end != start);
     let flag = || items.flags.iter().position(|f| *f != 0);
     let end = (!spans).then(end).flatten().map(|at| (at, "an end"));

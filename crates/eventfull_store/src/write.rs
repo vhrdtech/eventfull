@@ -943,12 +943,12 @@ impl Shared {
             let held = core.describe.add_map(map)?;
             core.project.add_map(&held)?;
             // another map between two clocks replaces the one before
-            let before = match core.maps.iter_mut().find(|m| (m.from(), m.to()) == (map.from(), map.to())) {
-                Some(held) => Some(std::mem::replace(held, map.clone())),
-                None => {
-                    core.maps.push(map.clone());
-                    None
-                }
+            let same_clocks = core.maps.iter_mut().find(|m| (m.from(), m.to()) == (map.from(), map.to()));
+            let before = if let Some(held) = same_clocks {
+                Some(std::mem::replace(held, map.clone()))
+            } else {
+                core.maps.push(map.clone());
+                None
             };
             self.describe_len.store(core.describe.len(), Ordering::Release);
             before.as_ref() != Some(map)

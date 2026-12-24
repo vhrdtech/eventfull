@@ -536,7 +536,7 @@ fn a_clock_and_a_map_that_come_while_the_run_is_written_are_sent() {
     writer.close(CloseAs::Closed).expect("closes");
     let last = reads.all(Duration::ZERO);
     assert_eq!(of(&last), ["map to 700"], "it replaces the first");
-    let place = |what: &dyn Fn(&News) -> bool| last.iter().position(|n| what(n));
+    let place = |what: &dyn Fn(&News) -> bool| last.iter().position(what);
     let map = place(&|n| matches!(n, News::Define(_)));
     assert!(map.is_some() && map < place(&|n| matches!(n, News::End(_))), "before the track ends: {last:?}");
 }

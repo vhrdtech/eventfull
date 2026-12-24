@@ -367,10 +367,11 @@ impl Wakers {
             &self.output,
             &self.output_taken,
             &self.input_taken,
-        ] {
-            if let Some(waker) = waker {
-                waker.wake_by_ref();
-            }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            waker.wake_by_ref();
         }
     }
 }

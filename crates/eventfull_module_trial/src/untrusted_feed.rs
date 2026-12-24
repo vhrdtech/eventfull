@@ -153,6 +153,16 @@ impl Feed {
         feed
     }
 
+    /// Attaches again, with another run where `anew`.
+    fn again(&mut self, anew: bool) {
+        if anew {
+            self.run.nonce += 1;
+            self.model = Model::default();
+        }
+        self.attach();
+        self.seen.again += 1;
+    }
+
     /// The next step of `input`. None at its end.
     fn step(&mut self, input: &mut Bytes<'_>) -> Option<()> {
         match input.byte()? {
@@ -173,14 +183,7 @@ impl Feed {
                 self.send(frame)?;
             }
             3 => (0..input.byte()?).try_for_each(|_| self.honest.next().map(drop))?,
-            4 => {
-                if input.byte()? & 1 != 0 {
-                    self.run.nonce += 1;
-                    self.model = Model::default();
-                }
-                self.attach();
-                self.seen.again += 1;
-            }
+            4 => self.again(input.byte()? & 1 != 0),
             5 => {
                 let (times, frame) = (input.byte()?, self.last.clone()?);
                 (0..times).try_for_each(|_| self.send(frame.clone()))?;
