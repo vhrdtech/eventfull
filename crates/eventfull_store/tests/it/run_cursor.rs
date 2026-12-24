@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Instant;
 
-use eventfull_core::{EventsDef, RunId, TrackId};
+use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::{
-    Behind, Change, CloseAs, CursorHeld, CursorItems, EventsChain, EventsOptions, EventsWriter, MEMORY_BYTES_MIN, MemoryBound, OpenItems,
-    Pressure, Refused, RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions, StoreWriter,
-    TrackLag, default_codec,
+    Behind, Change, CloseAs, CursorHeld, CursorItems, EventsChain, EventsOptions, EventsWriter, Follow, MEMORY_BYTES_MIN, MemoryBound,
+    OpenItems, Pressure, Refused, RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions,
+    StoreWriter, TrackLag, default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
 use exact_units::Ratio64;
@@ -878,6 +878,94 @@ fn a_writer_whose_thread_panics_ends_the_run_as_cut() {
 }
 
 #[test]
+fn a_run_another_store_writes_is_given_as_its_file_grows() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("a store");
+    let mut run = Run::begin(Arc::new(store), &[HOST], 0);
+    run.tracks[0].step_chunk();
+    run.store.project().flush().expect("flushed");
+    let reads = Arc::new(Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read"));
+    let tracks = [(run.tracks[0].id, 0)];
+    let mut cursor = RunCursor::new(Arc::clone(&reads), run.writer.id(), &tracks, Pressure::Everything).expect("a cursor");
+    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 0..10, CHUNK)]);
+    assert_eq!(cursor.end(), None, "it is written still");
+    run.tracks[0].step_chunk();
+    run.store.project().flush().expect("flushed");
+    reads.refresh().expect("refreshed");
+    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 10..20, CHUNK)]);
+    run.close(CloseAs::Closed);
+    reads.refresh().expect("refreshed");
+    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 20..20, END)]);
+    assert_eq!(cursor.end(), Some(RunEnd::Closed));
+}
+
+#[test]
+fn tracks_in_stream_files_of_their_own_are_given_too() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
+    let Run { store, mut writer, .. } = Run::begin(Arc::new(store), &[], 0);
+    let def = common::track(1, 1, "packets", "a", EventsDef { ends: Ends::Spans, flags: true });
+    let options = EventsOptions { window: Some(0), chain: EventsChain::Own };
+    let mut events = writer.add_events_track_with(&def, options).expect("a track");
+    let codec = default_codec(ElementDesc::of(Element::I32));
+    let mut samples = writer.add_series_track(&voltage(), Tick(0), Some(codec), SeriesChain::Own).expect("a series");
+    let (packets, volts) = (id(&def), id(&voltage()));
+    // made before the first chunk of either file
+    let mut cursor = RunCursor::new(Arc::clone(&store), writer.id(), &[(packets, 0), (volts, 0)], Pressure::Everything).expect("a cursor");
+    for sealed in [true, false] {
+        events.push(Tick(100), Tick(900), 1, b"long").expect("a span");
+        samples.push_samples(&[1_i32, 2]).expect("samples");
+        if sealed {
+            events.seal().expect("sealed");
+            samples.seal().expect("sealed");
+        }
+    }
+    let mut given = Vec::new();
+    while let Some(items) = next(&mut cursor, OpenItems::Take) {
+        given.push((items.track == volts, items.items, kind(&items.what)));
+    }
+    given.sort_by_key(|(series, items, _)| (*series, items.start));
+    assert_eq!(given, [(false, 0..1, CHUNK), (false, 1..2, OPEN), (true, 0..2, CHUNK), (true, 2..4, OPEN)]);
+    drop((events, samples));
+    writer.close(CloseAs::Closed).expect("the run closes");
+    let ends = std::iter::from_fn(|| next(&mut cursor, OpenItems::Take)).map(|i| kind(&i.what));
+    assert_eq!(ends.collect::<Vec<_>>(), [END, END]);
+}
+
+#[test]
+fn an_item_with_a_length_is_in_order_and_complete_by_its_start() {
+    let Run { store, mut writer, .. } = Run::of(&[]);
+    let spans = common::track(1, 1, "spans", "a", EventsDef { ends: Ends::Spans, flags: false });
+    let instants = common::track(2, 1, "instants", "a", EventsDef::INSTANTS);
+    let options = EventsOptions { window: Some(0), ..EventsOptions::default() };
+    let mut long = writer.add_events_track_with(&spans, options).expect("a track");
+    let mut short = writer.add_events_track_with(&instants, options).expect("a track");
+    long.push(Tick(10), Tick(500), 0, b"long").expect("a span");
+    long.seal().expect("sealed");
+    short.push(Tick(20), Tick(20), 0, b"x").expect("an item");
+    short.seal().expect("sealed");
+    long.push(Tick(30), Tick(40), 0, b"next").expect("a span");
+    let tracks = [(id(&instants), 0), (id(&spans), 0)];
+    let mut cursor = RunCursor::new(store, writer.id(), &tracks, Pressure::Everything).expect("a cursor");
+    let mut given = Vec::new();
+    let mut lengths = Vec::new();
+    while let Some(items) = next(&mut cursor, OpenItems::Take) {
+        given.push((items.track == id(&spans), kind(&items.what)));
+        if let CursorHeld::Events(open) = &items.what {
+            lengths.extend(open.starts.iter().zip(&open.ends).map(|(start, end)| end - start));
+        }
+    }
+    assert_eq!(given, [(true, CHUNK), (false, CHUNK), (true, OPEN)]);
+    assert_eq!(lengths, [10]);
+    assert_eq!(
+        cursor.complete_to(id(&spans)),
+        Some(Tick(30)),
+        "one that starts before the end of the last may come"
+    );
+}
+
+#[test]
 fn a_push_after_the_writer_was_dropped_is_refused() {
     let (run, series, mut samples) = with_samples(2);
     let Run { store, mut writer, .. } = run;
@@ -1278,6 +1366,50 @@ fn a_stuck_cursor_makes_its_writer_allocate_nothing_more() {
     let (alone, _) = cost_of_writing(None);
     for pressure in [Pressure::Everything, behind_items(5)] {
         assert_eq!(cost_of_writing(Some(pressure)).0, alone, "allocations and their bytes, {pressure:?}");
+    }
+}
+
+/// Allocations of a writer of a series (`series`) or an events track whose items a cursor over it took a copy of and
+/// left open before it got stuck, or that nobody reads.
+fn cost_beside_items_left_open(stuck: Option<Pressure>, series: bool) -> (u64, u64) {
+    const PUSHES: i64 = 1000;
+    let (mut run, samples_id, mut samples) = with_samples(3);
+    let def = common::track(1, 1, "rx", "a", EventsDef::INSTANTS);
+    let options = EventsOptions { window: Some(0), ..EventsOptions::default() };
+    let mut events = run.writer.add_events_track_with(&def, options).expect("a track");
+    let mut push = |n: i64| {
+        if series {
+            samples.push_samples(&[1_i32]).expect("a sample");
+        } else {
+            events.push(Tick(n), Tick(n), 0, &[1; 16]).expect("an item");
+        }
+    };
+    (0..3).for_each(&mut push);
+    let track = if series { samples_id } else { id(&def) };
+    let cursor = stuck.map(|pressure| {
+        let store = Arc::clone(&run.store);
+        let mut cursor = RunCursor::new(store, run.writer.id(), &[(track, 0)], pressure).expect("a cursor");
+        assert!(next(&mut cursor, OpenItems::Leave).is_none(), "no chunk is sealed");
+        assert!(cursor.has_open(), "it holds what lies open");
+        cursor
+    });
+    // the first push tells the cursor that something changed; nothing is told until it looks
+    push(3);
+    let before = crate::alloc::counts();
+    (4..4 + PUSHES).for_each(&mut push);
+    let after = crate::alloc::counts();
+    drop(cursor);
+    (after.0 - before.0, after.1 - before.1)
+}
+
+#[test]
+fn a_cursor_stuck_on_items_left_open_makes_its_writer_allocate_nothing_more() {
+    for series in [false, true] {
+        let alone = cost_beside_items_left_open(None, series);
+        for pressure in [Pressure::Everything, behind_items(10)] {
+            let beside = cost_beside_items_left_open(Some(pressure), series);
+            assert_eq!(beside, alone, "allocations and their bytes, {pressure:?}, a series: {series}");
+        }
     }
 }
 
