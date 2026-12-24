@@ -411,11 +411,14 @@ impl Group {
         self.job.is_none()
     }
 
-    /// Waits for the end of `child` and ends what it left in its job.
+    /// Waits for the end of `child` and ends what it left in its job. A closed job ends its processes with the exit code
+    /// 0, which reads as a success, so a module the host killed has no status.
     fn wait(group: &Mutex<Self>, child: &mut Child) -> Option<ExitStatus> {
         let status = child.wait().ok();
-        lock(group).kill();
-        status
+        let mut group = lock(group);
+        let killed = group.has_ended();
+        group.kill();
+        if killed { None } else { status }
     }
 }
 
@@ -581,7 +584,8 @@ fn harmless(c: char) -> char {
 pub struct Ended {
     /// Why.
     pub reason: EndReason,
-    /// What the system says of the process. `None`: it could not be asked, or did not tell in time.
+    /// What the system says of the process. `None`: it could not be asked, did not tell in time, or is Windows and the
+    /// host killed the module, which has no status of its own there.
     pub status: Option<ExitStatus>,
     /// What it wrote to standard error, as [Running::said].
     pub said: String,
