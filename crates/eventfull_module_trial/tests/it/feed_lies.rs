@@ -7,8 +7,8 @@ use eventfull_feed_api::{
     Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Part, RunId,
 };
 use eventfull_module_trial::untrusted_feed::{
-    Blocks, Chunk, EVENTS, Frames, INSTANTS, IQ, ITEMS, SMALL, block_parts, blocks, clock, define, definitions, form, frames, honest,
-    honest_events, record, said, track_def,
+    Blocks, Chunk, EVENTS, FRAME_LIES, Frames, INSTANTS, IQ, ITEMS, SMALL, block_parts, blocks, clock, define, definitions, form, frames,
+    honest, honest_events, record, said, track_def,
 };
 use eventfull_testalloc::{Counting, counts};
 use eventfull_time::Tick;
@@ -88,11 +88,20 @@ fn late(track: u32, items: u64) -> FrameOwned {
 }
 
 fn gap(track: u32, first: u64, items: u64) -> FrameOwned {
-    FrameOwned::Gap(Gap { track: TrackNum::new(track), first_item: ItemNum::new(first), items, cause: GapCause::Damaged })
+    FrameOwned::Gap(Gap {
+        track: TrackNum::new(track),
+        first_item: ItemNum::new(first),
+        items,
+        cause: GapCause::Damaged,
+    })
 }
 
 fn end(track: u32, items: u64) -> FrameOwned {
-    FrameOwned::End(EndOwned { track: TrackNum::new(track), items: ItemNum::new(items), how: HowOwned::Finished })
+    FrameOwned::End(EndOwned {
+        track: TrackNum::new(track),
+        items: ItemNum::new(items),
+        how: HowOwned::Finished,
+    })
 }
 
 /// Sends `chunk` of `track`: why it is refused, and the bytes that took beside the frames.
@@ -150,7 +159,11 @@ fn a_count_beyond_the_columns_takes_no_memory() {
 #[test]
 fn parts_that_never_end_on_every_track_hold_no_more_than_allowed() {
     let tracks: Vec<u32> = (1..=64).collect();
-    let limits = Limits { tracks: Count::new(64), definitions: Fixed::new(64 << 10), ..SMALL };
+    let limits = Limits {
+        tracks: Count::new(64),
+        definitions: Fixed::new(64 << 10),
+        ..SMALL
+    };
     let mut receiver = defined(&tracks, limits);
     let size = 1 << 10;
     let whole = limits.block.get();
@@ -229,7 +242,11 @@ fn a_track_more_than_allowed_is_refused() {
 #[test]
 fn a_track_nobody_attached_is_refused() {
     let mut receiver = Receiver::new(SMALL);
-    let input = Input { track: TrackNum::new(EVENTS), run: RUN, first_item: ItemNum::ZERO };
+    let input = Input {
+        track: TrackNum::new(EVENTS),
+        run: RUN,
+        first_item: ItemNum::ZERO,
+    };
     assert_eq!(receiver.begin_inputs(&[input]).len(), 0, "it holds nothing yet");
     tell(&mut receiver, &clock(1, ClockOrigin::Boot)).expect("an honest definition");
     let fault = tell(&mut receiver, &DescribeOwned::Track(track_def(IQ))).expect_err("a track of its own");
@@ -244,7 +261,9 @@ fn times_over_the_whole_range_are_taken() {
     let block = Chunk::events(EVENTS, &items, true).write().expect("a block");
     let mut receiver = defined(&[EVENTS], SMALL);
     let news = take_all(&mut receiver, block_parts(EVENTS, 0, &block, 4 << 10)).expect("times of 64 bits");
-    let Some(News::Events(batch)) = news else { panic!("no events: {news:?}") };
+    let Some(News::Events(batch)) = news else {
+        panic!("no events: {news:?}")
+    };
     assert_eq!(batch.items, items, "the items as they were sent");
     // nothing starts after the last tick there is, so an earlier one goes back
     let mut earlier = Chunk::events(EVENTS, &honest_events(0..1), true);
@@ -272,14 +291,23 @@ fn samples_past_the_last_tick_are_refused() {
 fn item_numbers_end_at_the_last_one() {
     let at_the_last = || {
         let mut receiver = defined(&[EVENTS], SMALL);
-        assert!(matches!(receiver.take(gap(EVENTS, 0, u64::MAX)), Ok(Some(News::Gap(_)))), "a gap to the last number");
+        assert!(
+            matches!(receiver.take(gap(EVENTS, 0, u64::MAX)), Ok(Some(News::Gap(_)))),
+            "a gap to the last number"
+        );
         receiver
     };
     let fault = refused(&mut at_the_last(), gap(EVENTS, u64::MAX, 1));
     assert!(matches!(fault.why, Wrong::Frame(Bad::ItemsOverflow(_))), "{fault:?}");
     let fault = refused(&mut at_the_last(), gap(EVENTS, 0, 1));
-    assert!(matches!(fault.why, Wrong::OutOfPlace { what: Place::Item, expected: u64::MAX, got: 0 }), "{fault:?}");
-    assert!(matches!(at_the_last().take(end(EVENTS, u64::MAX)), Ok(Some(News::End(_)))), "the end at the last number");
+    assert!(
+        matches!(fault.why, Wrong::OutOfPlace { what: Place::Item, expected: u64::MAX, got: 0 }),
+        "{fault:?}"
+    );
+    assert!(
+        matches!(at_the_last().take(end(EVENTS, u64::MAX)), Ok(Some(News::End(_)))),
+        "the end at the last number"
+    );
 }
 
 /// A map between two clocks, `offset` apart.
@@ -317,7 +345,11 @@ fn epoch_clock_comes_with_its_link() {
     let mut receiver = defined(&[EVENTS], SMALL);
     tell(&mut receiver, &clock(2, ClockOrigin::Epoch)).expect("the clock, its link comes next");
     tell(&mut receiver, &map(2, 1, 5)).expect("the link");
-    assert_eq!(receiver.definitions().needs(TrackNum::new(EVENTS)).len(), 2, "the track still needs its clock alone");
+    assert_eq!(
+        receiver.definitions().needs(TrackNum::new(EVENTS)).len(),
+        2,
+        "the track still needs its clock alone"
+    );
 }
 
 #[test]
@@ -440,7 +472,13 @@ fn an_end_with_a_wrong_count_is_refused() {
 fn nothing_comes_after_finish() {
     let finished = honest([0, 0]);
     let definition = finished.first().cloned().expect("a definition");
-    let after = [definition, part(EVENTS, 0, 10, 1), gap(EVENTS, ITEMS, 1), mark(EVENTS, 1 << 40), late(EVENTS, 9)];
+    let after = [
+        definition,
+        part(EVENTS, 0, 10, 1),
+        gap(EVENTS, ITEMS, 1),
+        mark(EVENTS, 1 << 40),
+        late(EVENTS, 9),
+    ];
     let after = after.into_iter().chain([end(EVENTS, ITEMS), FrameOwned::Finish]);
     for frame in after {
         let mut receiver = receiver(SMALL);
@@ -471,7 +509,12 @@ fn nothing_is_taken_after_a_lie_until_a_new_attach() {
 #[test]
 fn a_gap_of_no_known_cause_is_refused() {
     let mut receiver = defined(&[EVENTS], SMALL);
-    let gap = Gap { track: TrackNum::new(EVENTS), first_item: ItemNum::ZERO, items: 1, cause: GapCause::Unknown(77) };
+    let gap = Gap {
+        track: TrackNum::new(EVENTS),
+        first_item: ItemNum::ZERO,
+        items: 1,
+        cause: GapCause::Unknown(77),
+    };
     let fault = refused(&mut receiver, FrameOwned::Gap(gap));
     assert!(matches!(fault.why, Wrong::Frame(Bad::Unknown(Part::Gap))), "{fault:?}");
 }
@@ -525,7 +568,10 @@ fn a_definition_of_no_kind_is_refused() {
     let frame = FrameOwned::Define(DefinePartOwned { at: Fixed::new(0), len: Fixed::new(64), bytes });
     // bytes that read as a definition of a later version say nothing; they must not become a track
     if let Ok(news) = receiver.take(frame) {
-        assert!(!matches!(news, Some(News::Define(d)) if matches!(*d, DescribeOwned::Track(_))), "a track of garbage");
+        assert!(
+            !matches!(news, Some(News::Define(d)) if matches!(*d, DescribeOwned::Track(_))),
+            "a track of garbage"
+        );
     }
     assert!(receiver.definitions().tracks().next().is_none(), "no track is held");
 }
@@ -545,7 +591,7 @@ fn seeds(folder: &str) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Each lie among the seeds of the frames, and what the refusal says.
-const FRAME_LIES: &[(&str, &str)] = &[
+const SEED_LIES: &[(&str, &str)] = &[
     ("after-finish", "it comes after the end"),
     ("attach-before-item", "item 0 came, item 32 was next"),
     ("attach-before-part", "the track is not attached or not defined"),
@@ -597,10 +643,10 @@ fn assert_all_there(seeds: &[(String, Vec<u8>)], lies: &[(&str, &str)]) {
 #[test]
 fn the_corpus_of_frames_replays() {
     let seeds = seeds("seeds-frames");
-    assert_all_there(&seeds, FRAME_LIES);
+    assert_all_there(&seeds, SEED_LIES);
     for (name, seed) in &seeds {
         let came = frames(seed);
-        assert_refusal(name, came.refused.as_deref(), FRAME_LIES);
+        assert_refusal(name, came.refused.as_deref(), SEED_LIES);
         assert_eq!(came, frames(seed), "{name}: the same twice");
         let whole = |taken, again, items| Frames { taken, again, items, finished: true, ..Frames::default() };
         match name.as_str() {
@@ -652,5 +698,23 @@ fn the_corpus_of_blocks_replays() {
         if BLOCK_LIES.iter().any(|(lie, _)| lie == name) {
             assert!(came.written, "{name}: ww_tape writes it");
         }
+    }
+}
+
+/// What a whole feed with a lie may allocate: less than its largest block becomes when it is unpacked.
+const LIE_MAX: u64 = 1 << 20;
+
+#[test]
+fn every_lie_of_the_hostile_module_is_refused_by_name() {
+    for lie in FRAME_LIES {
+        let mut receiver = receiver(SMALL);
+        let frames = (lie.frames)();
+        let (taken, bytes) = spent(|| take_all(&mut receiver, frames));
+        let fault = said(&taken.expect_err(lie.name));
+        assert!(fault.contains(lie.refusal), "{}: {fault}, not {}", lie.name, lie.refusal);
+        assert!(bytes < LIE_MAX, "{}: {bytes} bytes for a feed that is refused", lie.name);
+        let next = honest([0, 0]).into_iter().next().expect("a frame");
+        let after = refused(&mut receiver, next);
+        assert!(matches!(after.why, Wrong::Ended), "{}: the feed goes on: {after:?}", lie.name);
     }
 }
