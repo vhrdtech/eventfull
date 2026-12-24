@@ -9,7 +9,7 @@ use exact_units::Bytes;
 use ww_tape::TrackNum;
 
 use crate::attach::{AttachOwned, AttachedOwned};
-use crate::frame::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, HowOwned};
+use crate::frame::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned};
 use crate::limits::{Limits, REASON_MAX, TRACKS_MAX};
 
 /// What a message says that it may not.
@@ -95,9 +95,12 @@ impl FrameOwned {
             Self::Block(BlockPartOwned { track: _, first_item: _, at, len, bytes }) => {
                 part(Part::Block, bytes.len(), (*at, *len), (limits.frame, limits.block))
             }
-            Self::Gap(Gap { track, first_item, items, cause: _ }) => {
+            Self::Gap(Gap { track, first_item, items, cause }) => {
                 if *items == 0 {
                     return Err(Bad::Empty(Part::Gap));
+                }
+                if matches!(cause, GapCause::Unknown(_)) {
+                    return Err(Bad::Unknown(Part::Gap));
                 }
                 first_item.checked_add(*items).ok_or(Bad::ItemsOverflow(*track)).map(|_| ())
             }
