@@ -5,7 +5,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use eventfull_feed::{Broken, Carrier};
-use eventfull_feed_api::{AttachOwned, BlockPartOwned, DELAY_MAX, FrameOwned, Late, Limits, RunId};
+use eventfull_feed_api::{AttachOwned, BlockPartOwned, DELAY_MAX, Feed, FrameOwned, Late, Limits, OUTPUT_WINDOW, RunId, Taken};
 use eventfull_module_host::feed::{HostCarrier, LinkFault, Links, attach};
 use eventfull_module_host::{AllowList, PersonsAct, Running, Started, read_module, start};
 use eventfull_module_trial::{FeedTrialClient, feed_link, shape};
@@ -36,11 +36,16 @@ async fn started() -> (Bench, FeedTrialClient, Running) {
     (bench, client, running)
 }
 
-/// The app's end of a feed, attached as number `number`, whose output's run has `nonce`.
-async fn attached(client: &FeedTrialClient, running: &Running, number: u32, nonce: u64) -> HostCarrier {
+/// Attach number `number`, whose output's run has `nonce`.
+const fn request(number: u32, nonce: u64) -> AttachOwned {
     let (inputs, go_on, limits) = (Vec::new(), Vec::new(), Limits::DEFAULT);
     let output = RunId { record: [7; 16], nonce };
-    let request = AttachOwned { number, inputs, output, go_on, limits, delay_max: DELAY_MAX };
+    AttachOwned { number, inputs, output, go_on, limits, delay_max: DELAY_MAX }
+}
+
+/// The app's end of a feed, attached as number `number`, whose output's run has `nonce`.
+async fn attached(client: &FeedTrialClient, running: &Running, number: u32, nonce: u64) -> HostCarrier {
+    let request = request(number, nonce);
     let level = client.feed();
     let links = Links {
         input: level.input().await.expect("the input"),
@@ -162,6 +167,38 @@ async fn nothing_is_lost_when_the_module_exits_right_after_its_sender_is_done() 
         let cause = broken.cause.expect("a break has its cause");
         assert!(cause.downcast_ref::<LinkFault>().is_some(), "{cause}");
     }
+}
+
+/// Both ends rest on this: a count is made only when the one before was read, so one is on the way and the next is the newest.
+///
+/// The streams are opened by hand, so that the counts wait unread. Were the module asked for its next count any earlier, it
+/// would say 1, not 10.
+#[tokio::test]
+async fn a_count_is_made_only_when_the_one_before_was_read() {
+    const FRAMES: u64 = 10;
+    let (_bench, client, running) = started().await;
+    let cx = CallContext::local();
+    let feed = FeedTrialled::feed(&client);
+    let answer = running.call("attach", HANG_MAX, feed.attach(&cx, request(1, GIVE_BACK))).await;
+    answer.expect("it runs").expect("the module takes the feed");
+    let level = client.feed();
+    // the window that the app's end asks for
+    let mut counts = level.input_taken().window(1).call().await.expect("the counts open");
+    let mut output = level.output().window(OUTPUT_WINDOW.get()).call().await.expect("the output opens");
+    let mut input = level.input().await.expect("the input");
+    input.open().await.expect("the input opens");
+    let all = async {
+        for n in 1..=FRAMES {
+            input.send_owned(small(n)).await.expect("the link is there");
+            // back again, so the module took it before the next one goes in
+            assert_eq!(output.recv().await.expect("the link is there"), small(n));
+        }
+        // a call there and back: whatever the module had to say by now has arrived
+        ask(&client).await;
+        assert_eq!(counts.recv().await.expect("the first count"), Taken { attach: 1, frames: 0 });
+        assert_eq!(counts.recv().await.expect("the next count"), Taken { attach: 1, frames: FRAMES });
+    };
+    timeout(HANG_MAX, all).await.expect("the counts come");
 }
 
 /// A small call.

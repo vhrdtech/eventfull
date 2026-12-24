@@ -23,11 +23,13 @@ use std::fmt;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Waker, ready};
+use std::time::Duration;
 
 use eventfull_feed::{Broken, Carrier};
 use eventfull_feed_api::{AttachOwned, AttachedOwned, Feed, FeedErrorOwned, FrameOwned, REASON_MAX, Taken};
 use futures_lite::Stream;
+use tokio::time::{Instant, Sleep, sleep};
 use wire_weaver::CallContext;
 use wire_weaver::call::{CallError, Error, ItemSource, ItemStream, next_item};
 use wire_weaver::stream::{Cursor, Positioned, Session};
@@ -36,6 +38,10 @@ use wire_weaver::stream::{Cursor, Positioned, Session};
 ///
 /// A task wakes once for several frames, and at 64 KiB a frame they hold 512 KiB.
 const WAITING_MAX: usize = 8;
+/// How long [FrameOwned::Finish] is held back for the other side to have its count.
+///
+/// This side has every item by then. A second is far more than a count needs over a pipe.
+const FINISH_HOLD_MAX: Duration = Duration::from_secs(1);
 
 /// What the author of a module with a feed writes.
 pub trait FeedModule: Send + Sync + 'static {
@@ -86,6 +92,7 @@ impl<A> Feeds<A> {
     }
 
     /// A link for the attach `number` in place of the one before, which ends. None if that one had the same number.
+    /// An app counts over all attaches to one module, also of another feed.
     fn renewed(&self, number: u32) -> Option<Arc<Link>> {
         let (link, earlier) = {
             let mut newest = lock(&self.newest);
@@ -116,7 +123,12 @@ impl<A: FeedModule> Feed for Feeds<A> {
             return Err(bad(&format_args!("the attach has the number {} of the one before", request.number)));
         };
         let mut answering = Answering { link: &link, end: Some(LinkEnd::Abandoned) };
-        let carrier = ModuleCarrier { link: Arc::clone(&link), seen: AtomicU64::new(0) };
+        let carrier = ModuleCarrier {
+            link: Arc::clone(&link),
+            seen: AtomicU64::new(0),
+            // made here, on the runtime of the module: an author may poll the carrier from anywhere
+            hold: Box::pin(sleep(FINISH_HOLD_MAX)),
+        };
         match self.author.attach(request, carrier).await {
             Ok(answer) => {
                 if let Err(e) = answer.check() {
@@ -587,11 +599,16 @@ impl Drop for CountsIn {
 /// The module's end of a feed's link, for one attach.
 ///
 /// Dropping it ends the feed for the host too. What was sent before still goes out.
+///
+/// A link that is torn exactly while the last count is on its way shows a complete feed as broken to the side that sent
+/// it. No protocol can rule that out: the host attaches again, and the two sides tell each other that they have everything.
 #[derive(Debug)]
 pub struct ModuleCarrier {
     link: Arc<Link>,
     /// The count that [Carrier::taken] gave last. A break waits until the newest was seen.
     seen: AtomicU64,
+    /// Until when [FrameOwned::Finish] waits for the host to have its count.
+    hold: Pin<Box<Sleep>>,
 }
 
 impl Carrier for ModuleCarrier {
@@ -627,7 +644,8 @@ impl Carrier for ModuleCarrier {
         Ok(())
     }
 
-    /// The next frame from the host. [FrameOwned::Finish] comes once the host's program has its count, or is gone.
+    /// The next frame from the host. [FrameOwned::Finish] comes once the host's program has its count or is gone, and at
+    /// the latest after [FINISH_HOLD_MAX].
     fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
         let mut s = lock(&self.link.state);
         keep(&mut s.wakers.receive, cx);
@@ -642,13 +660,16 @@ impl Carrier for ModuleCarrier {
                 return Poll::Ready(Ok(frame));
             }
             s.finish = true;
+            self.hold.as_mut().reset(Instant::now() + FINISH_HOLD_MAX);
         }
-        if s.heard == Some(s.received) || s.end.is_some() {
-            s.finish = false;
-            Poll::Ready(Ok(FrameOwned::Finish))
-        } else {
-            Poll::Pending
+        let is_told = s.heard == Some(s.received) || s.end.is_some();
+        drop(s);
+        if !is_told {
+            // a host that never takes the count does not keep the end of a complete feed from the author
+            ready!(self.hold.as_mut().poll(cx));
         }
+        lock(&self.link.state).finish = false;
+        Poll::Ready(Ok(FrameOwned::Finish))
     }
 
     fn taken(&self) -> u64 {
@@ -675,11 +696,28 @@ mod tests {
 
     use eventfull_feed_api::{DELAY_MAX, Input, Late, Limits, RunId};
     use futures_lite::future::block_on;
+    use tokio::runtime::{Builder, EnterGuard, Handle, Runtime};
     use ww_tape::{ItemNum, TrackNum};
 
     use super::*;
 
     const RUN: RunId = RunId { record: [7; 16], nonce: 1 };
+
+    /// A runtime whose timers never fire, as nobody drives it: these tests poll by hand.
+    fn undriven() -> &'static Runtime {
+        static RUNTIME: std::sync::OnceLock<Runtime> = std::sync::OnceLock::new();
+        RUNTIME.get_or_init(|| Builder::new_current_thread().enable_time().build().expect("a runtime"))
+    }
+
+    /// Enters a runtime for the timer of a new carrier, unless the test runs in one.
+    fn timers() -> Option<EnterGuard<'static>> {
+        Handle::try_current().is_err().then(|| undriven().enter())
+    }
+
+    /// A runtime whose time stands until every task waits for a timer.
+    fn paused() -> Runtime {
+        Builder::new_current_thread().enable_time().start_paused(true).build().expect("a runtime")
+    }
 
     /// Counts how often it is woken.
     #[derive(Default)]
@@ -814,6 +852,7 @@ mod tests {
     }
 
     fn attach(feeds: &Feeds<Author>, number: u32) -> ModuleCarrier {
+        let _timers = timers();
         block_on(Feed::attach(feeds, cx(), request(number))).expect("the author takes it");
         lock(&feeds.author().carriers).pop().expect("the author has its carrier")
     }
@@ -1069,6 +1108,29 @@ mod tests {
     }
 
     #[test]
+    fn finish_is_held_for_a_limited_time_when_the_host_never_takes_its_count() {
+        let runtime = paused();
+        let _timers = runtime.enter();
+        let feeds = feeds();
+        let mut carrier = attach(&feeds, 1);
+        let mut host = Host::open(&feeds);
+        assert_eq!(host.count(), Some(0));
+        host.input.put(FrameOwned::Finish);
+        host.run();
+        runtime.block_on(async {
+            // the time counts from the end of the feed, not from its start
+            sleep(FINISH_HOLD_MAX * 3).await;
+            let begin = Instant::now();
+            let last = std::future::poll_fn(|cx| carrier.poll_receive(cx)).await.expect("the link is there");
+            assert_eq!(last, FrameOwned::Finish);
+            // a timer fires at the next whole millisecond
+            let held = begin.elapsed();
+            assert!(held >= FINISH_HOLD_MAX, "held for {held:?}");
+            assert!(held <= FINISH_HOLD_MAX + Duration::from_millis(1), "held for {held:?}");
+        });
+    }
+
+    #[test]
     fn finish_is_given_also_when_the_host_is_gone() {
         let feeds = feeds();
         let (mut carrier, task) = (attach(&feeds, 1), Task::new());
@@ -1200,6 +1262,7 @@ mod tests {
     fn an_author_who_refuses_has_a_broken_carrier_and_a_short_reason() {
         let feeds = feeds();
         *lock(&feeds.author().refuses) = Some(FeedErrorOwned::Refused("ø".repeat(REASON_MAX)));
+        let _timers = timers();
         let refused = block_on(Feed::attach(&feeds, cx(), request(1))).expect_err("the author refuses");
         let CallError::Api(FeedErrorOwned::Refused(why)) = refused else {
             panic!("another error")
@@ -1212,6 +1275,7 @@ mod tests {
     #[test]
     fn an_attach_given_up_before_its_answer_breaks_the_carrier() {
         let feeds = Feeds::new(Author { never_answers: true, ..Author::default() });
+        let _timers = timers();
         let mut call = Box::pin(Feed::attach(&feeds, cx(), request(1)));
         assert!(call.as_mut().poll(&mut Task::new().cx()).is_pending());
         drop(call);

@@ -26,11 +26,13 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker, ready};
+use std::time::Duration;
 
 use eventfull_feed::{Broken, Carrier};
 use eventfull_feed_api::{AttachOwned, AttachedOwned, Bad, Feed, FeedErrorOwned, FrameOwned, OUTPUT_WINDOW, REASON_MAX, Taken};
 use eventfull_module_api::misleads;
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
+use tokio::time::{Instant, Sleep, sleep};
 use wire_weaver::CallContext;
 use wire_weaver::call::Error as CallFailed;
 use wire_weaver_client::{CreditConfig, PositionedStream, PreparedStreamOpen, Run, Sink, StreamError, StreamEvent};
@@ -40,10 +42,14 @@ use crate::link::lock;
 /// The window of the counts from the module, in bytes.
 ///
 /// The smallest there is: the module sends a count only when the one before was read here, so at most one is on the way
-/// and the next is the newest.
+/// and the next is the newest. A test over the pipes of a module holds wire_weaver to it.
 const COUNTS_WINDOW: u32 = 1;
 /// The most counts read in one poll. An honest module has one on the way.
 const COUNTS_AT_ONCE: usize = 16;
+/// How long [FrameOwned::Finish] is held back for the other side to have its count.
+///
+/// This side has every item by then. A second is far more than a count needs over a pipe.
+const FINISH_HOLD_MAX: Duration = Duration::from_secs(1);
 
 /// The four streams of a feed level, from the module's generated client. Not open yet.
 pub struct Links {
@@ -58,6 +64,8 @@ pub struct Links {
 }
 
 /// Starts a feed over `links`, or goes on with one: the module's answer, checked by itself, and this end of the link.
+///
+/// The number of `request` counts over all attaches to one module: a new feed in a living module goes on with the next one.
 ///
 /// Drop the carrier of an earlier attach first, as its streams have the same places on the link. After an error other than
 /// [AttachError::Refused] the module may have a feed that nobody reads: attach again or detach.
@@ -420,6 +428,9 @@ impl Wake for Tasks {
 /// The app's end of a feed's link to a module, for one attach.
 ///
 /// Dropping it closes the module's end. Then detach, or attach again.
+///
+/// A link that is torn exactly while the last count is on its way shows a complete feed as broken to the side that sent
+/// it. No protocol can rule that out: attach again, and the other side answers that it has everything.
 pub struct HostCarrier {
     /// The number of the attach.
     attach: u32,
@@ -446,6 +457,8 @@ pub struct HostCarrier {
     output_taken: Way<Taken>,
     /// [FrameOwned::Finish] is taken and counted, and waits until the module has the count.
     finish: bool,
+    /// Until when it waits.
+    hold: Pin<Box<Sleep>>,
     receive_fault: Option<LinkFault>,
 }
 
@@ -489,6 +502,8 @@ impl HostCarrier {
             told: 0,
             output_taken: Way::Free(ends.output_taken),
             finish: false,
+            // made here, on the runtime of the link: a carrier may be polled from anywhere
+            hold: Box::pin(sleep(FINISH_HOLD_MAX)),
             receive_fault: None,
         })
     }
@@ -628,7 +643,8 @@ impl Carrier for HostCarrier {
         Ok(())
     }
 
-    /// The next frame from the module. [FrameOwned::Finish] comes once the module has its count, or is gone.
+    /// The next frame from the module. [FrameOwned::Finish] comes once the module has its count or is gone, and at the
+    /// latest after [FINISH_HOLD_MAX].
     fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
         lock(&self.tasks.0).receive = Some(cx.waker().clone());
         self.drive();
@@ -643,13 +659,14 @@ impl Carrier for HostCarrier {
             if !self.finish {
                 return Poll::Ready(Ok(frame));
             }
+            self.hold.as_mut().reset(Instant::now() + FINISH_HOLD_MAX);
         }
-        if self.is_told() || self.receive_fault.is_some() {
-            self.finish = false;
-            Poll::Ready(Ok(FrameOwned::Finish))
-        } else {
-            Poll::Pending
+        if !self.is_told() && self.receive_fault.is_none() {
+            // a module that never takes the count does not keep the end of a complete feed from the app
+            ready!(self.hold.as_mut().poll(cx));
         }
+        self.finish = false;
+        Poll::Ready(Ok(FrameOwned::Finish))
     }
 
     fn taken(&self) -> u64 {
@@ -665,6 +682,7 @@ mod tests {
 
     use eventfull_feed_api::{DELAY_MAX, Late, Limits, Position, RunId};
     use futures_lite::future::block_on;
+    use tokio::runtime::{Builder, EnterGuard, Handle, Runtime};
     use wire_weaver::call::{CallError, ItemSource, ItemStream};
     use wire_weaver::stream::{Cursor, Positioned};
     use ww_tape::{ItemNum, TrackNum};
@@ -674,6 +692,22 @@ mod tests {
     /// The number of the attach that the tests run.
     const ATTACH: u32 = 5;
     const OUTPUT: RunId = RunId { record: [7; 16], nonce: 1 };
+
+    /// A runtime whose timers never fire, as nobody drives it: these tests poll by hand.
+    fn undriven() -> &'static Runtime {
+        static RUNTIME: std::sync::OnceLock<Runtime> = std::sync::OnceLock::new();
+        RUNTIME.get_or_init(|| Builder::new_current_thread().enable_time().build().expect("a runtime"))
+    }
+
+    /// Enters a runtime for the timer of a new carrier, unless the test runs in one.
+    fn timers() -> Option<EnterGuard<'static>> {
+        Handle::try_current().is_err().then(|| undriven().enter())
+    }
+
+    /// A runtime whose time stands until every task waits for a timer.
+    fn paused() -> Runtime {
+        Builder::new_current_thread().enable_time().start_paused(true).build().expect("a runtime")
+    }
 
     /// Counts how often it is woken.
     #[derive(Default)]
@@ -884,6 +918,7 @@ mod tests {
         fn start(room: usize) -> (Self, HostCarrier) {
             let module = Self::new(room);
             module.took(ATTACH, 0);
+            let _timers = timers();
             let carrier = block_on(HostCarrier::start(ATTACH, module.ends())).expect("it starts");
             (module, carrier)
         }
@@ -1080,6 +1115,29 @@ mod tests {
         assert!(task.was_woken(), "the receiver is woken");
         assert!(matches!(receive(&mut carrier, &task), Poll::Ready(Ok(FrameOwned::Finish))));
         assert!(receive(&mut carrier, &task).is_pending(), "once");
+    }
+
+    #[test]
+    fn finish_is_held_for_a_limited_time_when_the_module_never_takes_its_count() {
+        let runtime = paused();
+        let _timers = runtime.enter();
+        let (module, mut carrier) = Module::start(10);
+        module.output_taken.set(|p| p.answers = false);
+        module.output.put(frame(1));
+        module.output.put(FrameOwned::Finish);
+        runtime.block_on(async {
+            // the time counts from the end of the feed, not from its start
+            sleep(FINISH_HOLD_MAX * 3).await;
+            let begin = Instant::now();
+            let mut next = async || std::future::poll_fn(|cx| carrier.poll_receive(cx)).await.expect("the link is there");
+            assert_eq!(next().await, frame(1));
+            assert_eq!(begin.elapsed(), Duration::ZERO, "only the end is held");
+            assert_eq!(next().await, FrameOwned::Finish);
+            // a timer fires at the next whole millisecond
+            let held = begin.elapsed();
+            assert!(held >= FINISH_HOLD_MAX, "held for {held:?}");
+            assert!(held <= FINISH_HOLD_MAX + Duration::from_millis(1), "held for {held:?}");
+        });
     }
 
     #[test]
