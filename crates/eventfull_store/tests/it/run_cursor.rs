@@ -431,6 +431,94 @@ fn a_prompt_reader_that_takes_open_items_loses_nothing() {
     assert_eq!(run.lag(0).skipped, 0);
 }
 
+/// It waits for chunks for as long as it may, and takes open items only when it is told to.
+#[test]
+fn a_reader_that_polls_as_told_never_skips() {
+    for apart in [1, 10, 49, 50, 51, 1_000] {
+        for pressure in [
+            behind_items(0),
+            behind_items(1),
+            behind_items(7),
+            behind_ticks(0),
+            behind_ticks(100),
+        ] {
+            for seals_every in [3, 1_000] {
+                let mut run = Run::of(&[HOST]);
+                let mut cursor = run.cursor(pressure);
+                let mut given = Vec::new();
+                for i in 0..100 {
+                    run.tracks[0].push(&[i * apart]);
+                    if i % seals_every == seals_every - 1 {
+                        run.tracks[0].writer.seal().expect("sealed");
+                    }
+                    given.extend(run.drain(&mut cursor, OpenItems::Leave));
+                    if cursor.open_items_due() {
+                        given.extend(run.drain(&mut cursor, OpenItems::Take));
+                    }
+                }
+                given.extend(run.drain(&mut cursor, OpenItems::Take));
+                let case = format!("{apart} apart, sealed every {seals_every}, {pressure:?}");
+                assert!(given.iter().all(|g| g.2 != SKIPPED), "{case}: {given:?}");
+                assert_eq!((run.lag(0).skipped, run.lag(0).next_item), (0, 100), "{case}");
+            }
+        }
+    }
+}
+
+/// The chunk began 600 ticks before what is left of it.
+#[test]
+fn a_reader_that_took_the_first_items_of_a_chunk_is_not_behind_by_them() {
+    let mut run = Run::of(&[HOST]);
+    let mut cursor = run.cursor(behind_ticks(100));
+    for i in 0..10 {
+        run.tracks[0].step(6);
+        assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, i * 6..(i + 1) * 6, OPEN)]);
+    }
+    run.tracks[0].step(3);
+    run.tracks[0].writer.seal().expect("sealed");
+    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 60..63, CHUNK)]);
+}
+
+#[test]
+fn open_items_are_due_at_half_of_what_the_reader_may_be_behind() {
+    // items are 10 ticks apart: the sixth is 50 after the first
+    for (pressure, due_at) in [(behind_items(10), 5), (behind_items(9), 5), (behind_ticks(100), 6)] {
+        let mut run = Run::of(&[HOST]);
+        let mut cursor = run.cursor(pressure);
+        assert!(!cursor.open_items_due(), "nothing is there");
+        for n in 1..=due_at {
+            run.tracks[0].step(1);
+            assert_eq!(run.drain(&mut cursor, OpenItems::Leave), NOTHING);
+            assert_eq!(cursor.open_items_due(), n == due_at, "{n} items, {pressure:?}");
+        }
+        assert_eq!(run.drain(&mut cursor, OpenItems::Take).len(), 1);
+        assert!(!cursor.open_items_due(), "they are taken");
+    }
+    let mut run = Run::of(&[HOST]);
+    let mut cursor = run.cursor(Pressure::Everything);
+    run.tracks[0].step(1_000);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), NOTHING);
+    assert!(!cursor.open_items_due(), "it may wait for ever");
+}
+
+/// The three were left open on purpose; what came after them is what it is too slow for.
+#[test]
+fn items_left_open_are_given_before_a_skip() {
+    for sealed in [false, true] {
+        let mut run = Run::of(&[HOST]);
+        let mut cursor = run.cursor(behind_items(10));
+        run.tracks[0].step(3);
+        assert_eq!(run.drain(&mut cursor, OpenItems::Leave), NOTHING);
+        if sealed {
+            run.tracks[0].writer.seal().expect("sealed");
+        }
+        run.tracks[0].step(50);
+        let first = (0, 0..3, if sealed { CHUNK } else { OPEN });
+        assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [first, (0, 3..52, SKIPPED)]);
+        assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 52..53, OPEN)]);
+    }
+}
+
 /// The chunk it saw when it looked last was the newest then; it is given only if it still may be.
 #[test]
 fn a_cursor_that_was_stuck_decides_by_what_there_is_now() {
@@ -515,13 +603,17 @@ proptest! {
                 }
                 Does::Seals => run.tracks[0].writer.seal().expect("sealed"),
                 Does::Reads(n, take) => {
+                    let mut waits = false;
                     for _ in 0..n {
                         let open = if take { OpenItems::Take } else { OpenItems::Leave };
-                        let Some(items) = next(&mut cursor, open) else { break };
+                        let Some(items) = next(&mut cursor, open) else {
+                            waits = true;
+                            break;
+                        };
                         check_given(&cursor, track, &items, (&mut at, &mut skipped));
                     }
                     let lag = run.lag(0).behind();
-                    prop_assert!(n == 0 || behind.is_none_or(|max| lag <= max.max(1)), "{lag} behind after a look");
+                    prop_assert!(!waits || behind.is_none_or(|max| lag <= max.max(1)), "{lag} behind and it waits");
                     check_complete(&cursor, track, at);
                     prop_assert!(cursor.complete_to(track) >= complete, "it goes back");
                     complete = cursor.complete_to(track);

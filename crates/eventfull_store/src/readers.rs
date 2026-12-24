@@ -12,7 +12,8 @@ pub enum Pressure {
     /// It gives every item the store still has, however late.
     #[default]
     Everything,
-    /// It goes on at the newest final item once it is too far behind, and says which it left out.
+    /// It goes on at the newest final item once it is too far behind, and says which it left out. Items the reader left
+    /// open on purpose are given first ([RunCursor::open_items_due](crate::RunCursor::open_items_due)).
     RealTime {
         /// How far it may be behind.
         behind_max: Behind,

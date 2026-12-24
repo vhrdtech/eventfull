@@ -43,8 +43,13 @@ const JOINED_CLOCKS_MAX: usize = 64;
 /// turns.
 ///
 /// Under [Pressure::RealTime] each look decides anew: a track further behind than the reader may be goes on at its newest
-/// final item, wherever in a chunk or among the open items that is. So no look leaves a reader further behind, and
-/// items it leaves open with [OpenItems::Leave] count as behind too.
+/// final item, wherever in a chunk or among the open items that is. So a reader that took all it was given is never
+/// further behind.
+///
+/// Items left open with [OpenItems::Leave] count as behind too. A reader that waits for a chunk of them asks
+/// [Self::open_items_due] after each call that gave nothing and takes them once it says so. What lay open when the
+/// cursor last gave nothing is never left out for what came after: too far behind, those items come first, even with
+/// [OpenItems::Leave].
 ///
 /// Where the run is kept in memory, a cursor nobody polls keeps the pieces of its last look from being freed: at most
 /// what the memory bound of the project allowed then ([MemoryBound](crate::MemoryBound)), once per such cursor and
@@ -90,8 +95,11 @@ enum Written {
 struct Place {
     track: TrackId,
     next: u64,
-    /// The start of `next` where it is known without its chunk: after items were left out
+    /// A tick `next` does not start before, known without its chunk: its own start after items were left out, that of
+    /// the item before it after open items were given
     start: Option<i64>,
+    /// Up to where its items were final and left open when the cursor last gave nothing: these are not skipped
+    left: u64,
     /// Items that came too late for it, as of the last look at its writer
     late: u64,
     /// Those of them that writers before `writing` counted
@@ -119,7 +127,7 @@ struct Head {
     ahead: Ahead,
     /// The order it is in, and its start there
     order: (usize, i64),
-    /// The start of the item after it, where that is known
+    /// A tick the item after it does not start before, where one is known
     after: Option<i64>,
 }
 
@@ -132,6 +140,8 @@ enum Ahead {
     Chunk(ChunkRef),
     /// Open items whose numbers change no more
     Open(Range<u64>),
+    /// The same, given though the reader leaves open items: it is too far behind to leave them longer
+    Due(Range<u64>),
     End,
 }
 
@@ -156,8 +166,8 @@ enum Open {
 /// Whether [RunCursor::poll_next] gives items that are not in a chunk yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenItems {
-    /// They stay until their chunk is sealed or a call takes them. Those of a writer that went are given: no chunk of
-    /// them comes.
+    /// They stay until their chunk is sealed or a call takes them. Two kinds are given all the same: those of a writer
+    /// that went, as no chunk of them comes, and those that [Pressure::RealTime] would else skip.
     Leave,
     /// Those there are now.
     Take,
@@ -225,6 +235,7 @@ impl RunCursor {
             track: *track,
             next: *next,
             start: None,
+            left: *next,
             late: 0,
             late_before: 0,
             writing: None,
@@ -319,6 +330,27 @@ impl RunCursor {
         self.tracks.iter().any(|p| p.open.items().is_some_and(|i| i.end > p.next))
     }
 
+    /// Whether the items that lie open use up half of what [Pressure::RealTime] lets the reader be behind, on any track
+    /// as of the last look: it is to take them now ([OpenItems::Take]), however long it meant to wait for their chunk.
+    /// Never under [Pressure::Everything].
+    pub fn open_items_due(&self) -> bool {
+        let Pressure::RealTime { behind_max } = self.pressure else {
+            return false;
+        };
+        self.tracks.iter().any(|place| {
+            let Some(end) = place.open.items().map(|i| i.end).filter(|end| *end > place.next) else {
+                return false;
+            };
+            match behind_max {
+                Behind::Items(max) => end - place.next >= max.div_ceil(2),
+                Behind::Ticks(max) => {
+                    let starts = place.start_of(end - 1).zip(place.start_of(place.next));
+                    starts.is_some_and(|(newest, next)| newest.saturating_sub(next) >= max.max(0) / 2)
+                }
+            }
+        })
+    }
+
     /// The next items: of the track whose next item starts earliest, as the type says. None once every track has ended.
     /// Pending wakes the task when the store changes.
     pub fn poll_next(&mut self, cx: &mut Context<'_>, open: OpenItems) -> Poll<Result<Option<CursorItems>, StoreError>> {
@@ -342,6 +374,9 @@ impl RunCursor {
             }
             if self.tracks.iter().all(|p| p.ended) {
                 return Poll::Ready(Ok(None));
+            }
+            for place in &mut self.tracks {
+                place.left = place.open.items().map_or(place.next, |i| i.end);
             }
             // the cursor holds the store, so it is never gone here
             let (Look::Changed(_) | Look::StoreGone) = ready!(self.changes.poll_changed(cx));
@@ -491,7 +526,7 @@ impl RunCursor {
                 Ahead::Gap(..) | Ahead::End => return Some(at),
                 Ahead::Nothing => false,
                 Ahead::Open(_) => open == OpenItems::Take || self.written == Written::Cut,
-                Ahead::Chunk(_) => true,
+                Ahead::Chunk(_) | Ahead::Due(_) => true,
             };
             if !held {
                 continue;
@@ -526,7 +561,7 @@ impl RunCursor {
                 self.held.chain_of(place.track).chunk_bytes(chunk, &mut bytes)?;
                 Some((give(place.next..chunk.end_item(), CursorHeld::Chunk(Arc::from(bytes))), order))
             }
-            Ahead::Open(items) => {
+            Ahead::Open(items) | Ahead::Due(items) => {
                 let what = match &place.open {
                     Open::Events(s, _) => {
                         let index = |item: u64| usize::try_from(item - s.sealed_items()).expect("open items are in memory");
@@ -601,10 +636,15 @@ impl RunCursor {
                 first = chain.chunks_in(track, next..sealed)?.first().copied();
             }
         }
-        // of an item within a chunk the start is not known without decoding it: the first of the chunk is not after it
+        // of an item within a chunk the start is not known without decoding it: the first of the chunk is not after it,
+        // nor is the item given last
         let in_chunk = first.filter(|c| c.first_item <= next).map(|c| c.first_tick);
-        let start = place.start.or(in_chunk).or_else(|| place.start_of(next));
-        if let Some((newest, after)) = self.goes_on_at(place, start)? {
+        let is_open = if next < sealed { None } else { place.start_of(next) };
+        let start = is_open.or(place.start.max(in_chunk));
+        let skips = self.goes_on_at(place, start)?;
+        if let Some((newest, after)) = skips
+            && place.left <= next
+        {
             let ahead = Ahead::Gap(next..newest, CursorHeld::Skipped);
             return Ok(Next { ahead, start, complete: start, after });
         }
@@ -621,12 +661,14 @@ impl RunCursor {
                 // the chunks before the open items are not listed yet: a later look sees them
                 return Ok(Next::of(Ahead::Nothing));
             }
-            return Ok(Next {
-                ahead: Ahead::Open(next..items.end),
-                start,
-                complete: start,
-                after: None,
-            });
+            let end = if skips.is_some() { items.end.min(place.left) } else { items.end };
+            let ahead = if skips.is_some() {
+                Ahead::Due(next..end)
+            } else {
+                Ahead::Open(next..end)
+            };
+            let after = place.start_of(end - 1);
+            return Ok(Next { ahead, start, complete: start, after });
         }
         let ahead = if self.written == Written::Still {
             Ahead::Nothing
@@ -696,7 +738,7 @@ struct Next {
     start: Option<i64>,
     /// Nothing before this tick is to come; None when that is not known from what comes next
     complete: Option<i64>,
-    /// The start of the item after it, where that is known
+    /// A tick the item after it does not start before, where one is known
     after: Option<i64>,
 }
 
