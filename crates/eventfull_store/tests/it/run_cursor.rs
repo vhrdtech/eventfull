@@ -1076,6 +1076,59 @@ fn a_stuck_cursor_makes_its_writer_allocate_nothing_more() {
     }
 }
 
+/// Bytes a cursor over the first of two series allocates in one poll that finds nothing to give, after its own series
+/// got a sample if `own`, else after another run got an item; `open` samples lie open in each series.
+fn bytes_of_a_poll(open: [i32; 2], own: bool) -> u64 {
+    let (mut run, first, mut samples) = with_samples(open[0]);
+    let codec = default_codec(ElementDesc::of(Element::I32));
+    let mut unread = run
+        .writer
+        .add_series_track(&other_series(), Tick(0), Some(codec), SeriesChain::Shared)
+        .expect("a series");
+    if open[1] > 0 {
+        unread.push_samples(&(0..open[1]).collect::<Vec<i32>>()).expect("samples");
+    }
+    let mut elsewhere = run.store.begin_run(&common::run_record(2), RunOptions::deterministic()).expect("another run");
+    elsewhere.add_clock(&common::clock(HOST, "host")).expect("a clock");
+    let mut item = elsewhere.add_events_track(&common::track(1, 1, "far", "a", EventsDef::INSTANTS)).expect("a track");
+    let mut cursor = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &[(first, 0)], Pressure::Everything).expect("a cursor");
+    assert_eq!(std::iter::from_fn(|| next(&mut cursor, OpenItems::Leave)).count(), 0, "nothing is sealed");
+    if own {
+        samples.push_samples(&[1_i32]).expect("a sample");
+    } else {
+        item.push(Tick(1), Tick(1), 0, b"x").expect("an item");
+    }
+    let before = crate::alloc::counts().1;
+    assert!(next(&mut cursor, OpenItems::Leave).is_none());
+    crate::alloc::counts().1 - before
+}
+
+/// A second series of a run beside [voltage].
+fn other_series() -> ww_tape::TrackDefOwned {
+    let shape = ww_tape::SampleShape::scalar(ElementDesc::of(Element::I32));
+    let period = Ratio64::new(1000, 1).expect("positive");
+    crate::series::series_track(20, 1, "adc.other", shape, period, exact_units::Magnitude::ONE)
+}
+
+/// Samples [bytes_of_a_poll] leaves open, and the bytes a copy of them takes at least.
+const MANY: i32 = 4000;
+const MANY_BYTES: u64 = 16_000;
+
+/// A look copies the samples that lie open, so how much a poll allocates tells whether it looked.
+#[test]
+fn what_another_run_gets_makes_a_cursor_look_at_nothing() {
+    let (few, many) = (bytes_of_a_poll([1, 0], false), bytes_of_a_poll([MANY, 0], false));
+    assert!(many < few + MANY_BYTES / 2, "{few} bytes with 1 sample open, {many} with {MANY}");
+    let looked = bytes_of_a_poll([MANY, 0], true);
+    assert!(looked >= MANY_BYTES, "its own run makes it look: {looked} bytes");
+}
+
+#[test]
+fn a_cursor_takes_no_open_samples_of_a_series_it_does_not_read() {
+    let (few, many) = (bytes_of_a_poll([1, 0], true), bytes_of_a_poll([1, MANY], true));
+    assert!(many < few + MANY_BYTES / 2, "{few} bytes without samples in the other series, {many} with {MANY}");
+}
+
 /// The time a push takes beside a stuck cursor and without one: read it, it decides nothing.
 #[test]
 #[ignore = "FEED-4: a measurement, run it in a release build with --no-capture"]

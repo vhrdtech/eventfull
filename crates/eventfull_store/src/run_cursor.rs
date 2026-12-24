@@ -22,7 +22,7 @@ use crate::live::{Dropped, LiveRun, LiveTrack, OpenChunk, TrackSnapshot};
 use crate::open_series::OpenSeries;
 use crate::read::{ChunkRef, ParsedChunk};
 use crate::readers::{Behind, Pressure, Reader, ReaderStats, TrackLag};
-use crate::store::{HeldRun, Look, Store, Subscription, backfill_of};
+use crate::store::{Change, HeldRun, Look, Store, Subscription, backfill_of};
 
 /// Most times a look begins again because the memory limit of the run dropped a piece while it read: each time the
 /// writer has written a piece more, so more than a few in a row is a fault.
@@ -365,7 +365,7 @@ impl RunCursor {
         let mut gone = None;
         loop {
             // in real time an old look decides nothing: a reader that was stuck goes on from what there is now
-            if !self.looked || (self.pressure != Pressure::Everything && self.changes.poll_changed(cx).is_ready()) {
+            if !self.looked || (self.pressure != Pressure::Everything && self.poll_grown(cx).is_ready()) {
                 self.look()?;
             }
             match self.next_held(open) {
@@ -385,9 +385,26 @@ impl RunCursor {
             for place in &mut self.tracks {
                 place.left = place.open.items().map_or(place.next, |i| i.end);
             }
-            // the cursor holds the store, so it is never gone here
-            let (Look::Changed(_) | Look::StoreGone) = ready!(self.changes.poll_changed(cx));
+            ready!(self.poll_grown(cx));
             self.look()?;
+        }
+    }
+
+    /// Ready once the store says that the run or the project changed, which a look may find something in; a change of
+    /// another run is none.
+    fn poll_grown(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        loop {
+            // the cursor holds the store, so it is never gone here
+            let Look::Changed(changes) = ready!(self.changes.poll_changed(cx)) else {
+                return Poll::Ready(());
+            };
+            let here = changes.iter().any(|c| match c {
+                Change::Run { run, .. } | Change::Track { run, .. } | Change::Covered { run } => *run == self.run,
+                Change::Project { .. } => true,
+            });
+            if here {
+                return Poll::Ready(());
+            }
         }
     }
 
@@ -423,7 +440,7 @@ impl RunCursor {
         };
         self.take_open(live.as_deref());
         self.stats.follow(live.as_ref());
-        let refreshed = self.store.refresh_held(&mut self.held);
+        let refreshed = self.store.refresh_chains(&mut self.held);
         if refreshed.shared_stale || !refreshed.stale.is_empty() {
             self.laid_out = false;
         }
@@ -444,6 +461,7 @@ impl RunCursor {
     }
 
     /// The open items of each track, and before them up to where the writer said it has written.
+    /// Only the frames of the series read are taken.
     fn take_open(&mut self, live: Option<&LiveRun>) {
         let cut = self.written == Written::Cut;
         for place in &mut self.tracks {
@@ -451,19 +469,17 @@ impl RunCursor {
             // the writer says it after it wrote the items, so what is taken after it holds them all
             place.covered = clock.and_then(|c| live.and_then(|l| l.covered(c.clock)));
         }
-        let mut series = live.map_or_else(BTreeMap::new, LiveRun::series_snapshot);
         for place in &mut self.tracks {
             place.head = None;
             place.count_late(live.and_then(|l| l.track(place.track)));
-            place.open = if let Some(s) = series.remove(&place.track) {
-                Open::Series(Box::new(s))
+            place.open = if let Some(track) = &place.writing {
+                let s = track.snapshot();
+                // nothing comes any more that could move an item
+                let end = if cut { s.len() } else { s.stable_items() };
+                Open::Events(Box::new(s), end)
             } else {
-                let events = place.writing.as_ref().map(|t| t.snapshot());
-                events.map_or(Open::None, |s| {
-                    // nothing comes any more that could move an item
-                    let end = if cut { s.len() } else { s.stable_items() };
-                    Open::Events(Box::new(s), end)
-                })
+                let frames = live.and_then(|l| l.series_open_of(place.track));
+                frames.map_or(Open::None, |s| Open::Series(Box::new(s)))
             };
         }
     }
