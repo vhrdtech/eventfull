@@ -35,3 +35,17 @@ impl<S: Source + ?Sized> Source for &mut S {
         (**self).losses()
     }
 }
+
+impl<S: Source + ?Sized> Source for Box<S> {
+    fn track(&self) -> &TrackOwned {
+        (**self).track()
+    }
+
+    fn next(&mut self) -> Result<Option<DataOwned>, SourceError> {
+        (**self).next()
+    }
+
+    fn losses(&self) -> Vec<LossOwned> {
+        (**self).losses()
+    }
+}
