@@ -5070,17 +5070,21 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     out of date, for the module's own CI.
   - A shape no host would take is refused before it is written. Errors go to standard error with their causes.
   - The program ends when the app closes its input.
+  - Five threads on every PC. Output has one of its own, so reports leave also when long work has used up the memory.
   - Where: `eventfull_module/src/`; P2555#24dec-1139.
   - Tested: `eventfull_module_trial/tests/it/kit.rs`, `support.rs`.
 - ✅ **MOD-3 module-finding**
   - `find`: the programs of the module folders (`<folder>/<name>/<program>`), each with its shape or why it has none. Starts nothing.
   - `read_module`: the shape file read up to its limit; the SHA-256 of program and shape file together.
-  - `AllowList`: new, changed or allowed; only an allowed module can be started. Kept as text by the app.
-  - `group_owner`: of two installed ids that begin alike, the longer one owns a settings group.
+  - `AllowList`: new, overlapping, changed, lacking or allowed. Kept as text by the app; an entry it can't read allows nothing
+    and its id stays known.
+  - `AllowList::group_owner`: of two ids of the list that begin alike, the longer one owns a settings group, also while its module
+    can't be started.
   - Where: `eventfull_module_host/src/{find,shape_file,allow,groups}.rs`.
   - Tested: `eventfull_module_trial/tests/it/find.rs`.
 - ✅ **MOD-4 module-running**
-  - `start`: program and shape file copied to a private folder, the copy hashed again and run: a file swapped after the check changes
+  - `start` asks the allow list itself when it is called: nothing an app keeps starts a module any more.
+  - Program and shape file are copied to a private folder, the copy is hashed again and run: a file swapped after the check changes
     nothing. A module is one program file, nothing beside it is loaded.
   - Contract, wire line and devices checked, no environment, an empty working folder, own process group or job; another shape than its
     file has ends it.
@@ -5093,6 +5097,8 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
 - ✅ **MOD-5 module-confining**
   - `confine_self`: memory, open files, written file size and core dumps limited on Unix; Landlock rules on files, TCP, UDP and local
     sockets on Linux as far as the kernel has them. A limit that fails is an error.
+  - The host gives 32 MiB on top of a module's memory on Linux, which counts whole stacks of threads. An idle module uses under 1 MiB.
+  - The rights of root are dropped before the module runs. What a worker's app has open stays open to the worker.
   - `relay_main`: the app's own program confines itself, then becomes the module. On Windows a job limits memory and ends children.
   - `stays_open`: what this system leaves open, for the dialog that allows a module.
   - Where: `eventfull_module_host/src/confine/`.
@@ -5101,6 +5107,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `GroupModel::merge`: this use over project over program over the module's defaults, field by field, with the source of each field.
   - A field the module does not have or take is dropped by name, and stays in its text until the person changes that group.
   - `write_toml` keeps comments and unchanged fields; `write_json` holds only what differs.
+  - Limits: 128 bytes for a name, 64 KiB for a group's settings, 16 MiB for one merge. No name or error has misleading characters.
   - `GroupTexts`: the text of a group whose module is not installed survives byte for byte.
   - Where: `eventfull_module_host/src/{layers,model}.rs`.
   - Tested: `eventfull_module_trial/tests/it/layers.rs`.
@@ -5114,7 +5121,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Tested: `eventfull_module_trial/tests/it/hostile.rs`.
 - ✅ **MOD-8 module-call-filter**
   - A seccomp filter on a confined module on Linux refuses what Landlock leaves open: local sockets, so no service of the system
-    starts a program for it, new processes and programs in memory.
+    starts a program for it, new processes, programs in memory and listening for connections.
   - With the GPU grant a module can make a program in memory, as the drivers need the call; it stays confined.
   - A refused call gives the module an error. The filter covers x86_64 and aarch64; elsewhere `stays_open` names what is open.
   - What the app has open in a C library is closed to a module (`confine/inherited.rs`).
@@ -5133,7 +5140,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     module can't listen. Next: only the servers it named, through the host (P2555#24dec-1449).
   - A permission of a newer kind refuses the shape and says that the app is older than the module.
   - Where: `eventfull_module_api/src/needs.rs`, `eventfull_module_host/src/{grants,allow,start}.rs`; P2555#24dec-1314.
-  - The GPU grant opens the nodes that compute and what the drivers read. `module_gpu` (feature `gpu-work`, not in CI) computes
+  - The GPU grant opens the nodes that compute and 13 named files the drivers read, not what names the screens. `module_gpu` (feature `gpu-work`, not in CI) computes
     confined on a PC with a GPU.
   - What a module or its client says with an error is cleaned and cut before it is given (`LinkError`, `Ended`).
   - Tested: `eventfull_module_trial/tests/it/{find,start,confine,hostile}.rs`.
@@ -5141,7 +5148,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - A long call reports what it does and how far it is. Its time limit counts from its last report; a call beside it keeps its own.
   - `Running::long_call` runs one at a time; a second is refused with an error of its own.
   - A cancelled call has the contract's `exit_max` to give up its work. The host asks `settled`, and ends a module that goes on
-    (`EndReason::IgnoredCancel`).
+    (`EndReason::IgnoredCancel`) or does not answer that (`EndReason::Unsettled`).
   - The kit runs long work on a thread of its own, so cancel arrives. Reports come from the work itself.
   - The host trusts no report: its text is cut and cleaned, and a few a second are shown.
   - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/long.rs`, `eventfull_module_host/src/{end,reports}.rs`.
