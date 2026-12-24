@@ -1,83 +1,59 @@
 //! Samples of every type, with a gap.
 
-use eventfull_export_base::{Block, Kind, SampleHead, SampleType, SampleValues, Samples, SourceError, Value};
-use exact_units::Ratio64;
+use eventfull_export_module::api::{ChannelOwned, Clock, DataOwned, Ratio, ScalarOwned, ShapeOwned, Stored, TrackOwned, ValuesOwned};
 
-use crate::table::{column, fact};
+use crate::recorded::Recorded;
+use crate::table::fact;
 
-/// Samples held in memory, given block by block.
-#[derive(Debug, Clone)]
-pub struct Clip {
-    /// What they are.
-    pub head: SampleHead,
-    /// The blocks not given yet.
-    pub blocks: std::vec::IntoIter<Block>,
-}
-
-impl Clip {
-    /// `blocks` under `head`, whose frames and missing frames are counted from them.
-    pub fn new(mut head: SampleHead, blocks: Vec<Block>) -> Self {
-        let channels = head.channels.len().max(1) as u64;
-        let missing: u64 = blocks.iter().map(|b| b.missing).sum();
-        let held: u64 = blocks.iter().map(|b| b.values.len() as u64 / channels).sum();
-        head.missing = Some(missing);
-        head.frames = Some(missing + held);
-        Self { head, blocks: blocks.into_iter() }
-    }
-}
-
-impl Samples for Clip {
-    fn head(&self) -> &SampleHead {
-        &self.head
-    }
-
-    fn next(&mut self) -> Result<Option<Block>, SourceError> {
-        Ok(self.blocks.next())
-    }
+/// `stored` samples of `channels` at `rate` frames a second, whose first frame is tick 0 of a clock of that rate. Each of
+/// `blocks` is the frames missing before it and its samples.
+pub fn samples(channels: Vec<ChannelOwned>, stored: Stored, rate: u64, blocks: Vec<(u64, ValuesOwned)>) -> Recorded {
+    let parts = channels.len().max(1) as u64;
+    let missing: u64 = blocks.iter().map(|(missing, _)| missing).sum();
+    let held: u64 = blocks.iter().map(|(_, values)| values.len() as u64 / parts).sum();
+    let rate = Ratio { num: rate, den: 1 };
+    let track = TrackOwned {
+        name: "Clip".to_owned(),
+        source: String::new(),
+        clock: Clock { ticks_per_second: rate, start: 0, wall_zero: None },
+        facts: Vec::new(),
+        shape: ShapeOwned::Samples {
+            channels,
+            stored,
+            rate,
+            first: 0,
+            frames: Some(missing + held),
+            missing: Some(missing),
+        },
+    };
+    let blocks = blocks.into_iter().map(|(missing, values)| DataOwned::Samples { missing, values });
+    Recorded::new(track, blocks.collect())
 }
 
 /// Two channels of `stored` samples at 48 kHz with a date and facts: 3 frames, 5 missing, 2 frames. The first frame
 /// holds the ends of the type's range, a float's a NaN and an infinity among the rest.
-///
-/// # Panics
-///
-/// Never: its rate is a constant.
-pub fn clip(stored: SampleType) -> Clip {
-    let kind = kind(stored);
-    let head = SampleHead {
-        title: "Tone & \"gap\"".to_owned(),
-        channels: vec![column("Left", "V", kind), column("Right", "V", kind)],
-        stored,
-        rate: Ratio64::int(48_000).expect("a whole rate"),
-        wall_zero: Some(1_763_200_000_000_000_000),
-        frames: None,
-        missing: None,
-        facts: vec![
-            fact("Artist", Value::Text("Znahar".to_owned()), ""),
-            fact("Gain", Value::Int(-6), "dB"),
-            fact("Note", Value::NotRecorded, ""),
-        ],
-    };
+pub fn clip(stored: Stored) -> Recorded {
     let (first, second) = values(stored);
-    Clip::new(head, vec![Block { missing: 0, values: first }, Block { missing: 5, values: second }])
+    let channels = vec![channel("Left", "V"), channel("Right", "V")];
+    let mut clip = samples(channels, stored, 48_000, vec![(0, first), (5, second)]);
+    clip.track.name = "Tone & \"gap\"".to_owned();
+    clip.track.clock.wall_zero = Some(1_763_200_000_000_000_000);
+    clip.track.facts = vec![
+        fact("Artist", ScalarOwned::Text("Znahar".to_owned()), ""),
+        fact("Gain", ScalarOwned::Int(-6), "dB"),
+        fact("Note", ScalarOwned::NotRecorded, ""),
+    ];
+    clip
 }
 
-/// What a column of `stored` samples holds.
-fn kind(stored: SampleType) -> Kind {
-    let (min, max) = match stored {
-        SampleType::I8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
-        SampleType::U8 => (0, i128::from(u8::MAX)),
-        SampleType::I16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
-        SampleType::U16 => (0, i128::from(u16::MAX)),
-        SampleType::I24 => (i128::from(I24_MIN), i128::from(I24_MAX)),
-        SampleType::I32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
-        SampleType::U32 => (0, i128::from(u32::MAX)),
-        SampleType::I64 => (i128::from(i64::MIN), i128::from(i64::MAX)),
-        SampleType::U64 => (0, i128::from(u64::MAX)),
-        SampleType::F32 => return Kind::F32,
-        SampleType::F64 => return Kind::F64,
-    };
-    Kind::Int { min, max }
+/// A channel with its unit, whose samples are its values; its description names it.
+pub fn channel(name: &str, unit: &str) -> ChannelOwned {
+    ChannelOwned {
+        name: name.to_owned(),
+        unit: unit.to_owned(),
+        description: format!("The {name}."),
+        scale: None,
+    }
 }
 
 /// The ends of a signed 24-bit integer.
@@ -85,24 +61,25 @@ const I24_MIN: i32 = -(1 << 23);
 const I24_MAX: i32 = (1 << 23) - 1;
 
 /// The samples before the gap and behind it.
-fn values(stored: SampleType) -> (SampleValues, SampleValues) {
+fn values(stored: Stored) -> (ValuesOwned, ValuesOwned) {
     match stored {
-        SampleType::I8 => (SampleValues::I8(vec![i8::MIN, i8::MAX, 0, -1, 1, 2]), SampleValues::I8(vec![3, 4, 5, 6])),
-        SampleType::U8 => (SampleValues::U8(vec![0, u8::MAX, 128, 127, 1, 2]), SampleValues::U8(vec![3, 4, 5, 6])),
-        SampleType::I16 => (SampleValues::I16(vec![i16::MIN, i16::MAX, 0, -1, 1, 2]), SampleValues::I16(vec![3, 4, 5, 6])),
-        SampleType::U16 => (SampleValues::U16(vec![0, u16::MAX, 32768, 32767, 1, 2]), SampleValues::U16(vec![3, 4, 5, 6])),
-        SampleType::I24 => (SampleValues::I32(vec![I24_MIN, I24_MAX, 0, -1, 1, 2]), SampleValues::I32(vec![3, 4, 5, 6])),
-        SampleType::I32 => (SampleValues::I32(vec![i32::MIN, i32::MAX, 0, -1, 1, 2]), SampleValues::I32(vec![3, 4, 5, 6])),
-        SampleType::U32 => (SampleValues::U32(vec![0, u32::MAX, 1 << 31, 7, 1, 2]), SampleValues::U32(vec![3, 4, 5, 6])),
-        SampleType::I64 => (SampleValues::I64(vec![i64::MIN, i64::MAX, 0, -1, 1, 2]), SampleValues::I64(vec![3, 4, 5, 6])),
-        SampleType::U64 => (SampleValues::U64(vec![0, u64::MAX, 1 << 63, 7, 1, 2]), SampleValues::U64(vec![3, 4, 5, 6])),
-        SampleType::F32 => (
-            SampleValues::F32(vec![-1.0, 1.0, -0.0, f32::NAN, 0.1, f32::INFINITY]),
-            SampleValues::F32(vec![0.3, 0.4, 0.5, f32::MIN_POSITIVE]),
+        Stored::I8 => (ValuesOwned::I8(vec![i8::MIN, i8::MAX, 0, -1, 1, 2]), ValuesOwned::I8(vec![3, 4, 5, 6])),
+        Stored::U8 => (ValuesOwned::U8(vec![0, u8::MAX, 128, 127, 1, 2]), ValuesOwned::U8(vec![3, 4, 5, 6])),
+        Stored::I16 => (ValuesOwned::I16(vec![i16::MIN, i16::MAX, 0, -1, 1, 2]), ValuesOwned::I16(vec![3, 4, 5, 6])),
+        Stored::U16 => (ValuesOwned::U16(vec![0, u16::MAX, 32768, 32767, 1, 2]), ValuesOwned::U16(vec![3, 4, 5, 6])),
+        Stored::I24 => (ValuesOwned::I32(vec![I24_MIN, I24_MAX, 0, -1, 1, 2]), ValuesOwned::I32(vec![3, 4, 5, 6])),
+        Stored::I32 => (ValuesOwned::I32(vec![i32::MIN, i32::MAX, 0, -1, 1, 2]), ValuesOwned::I32(vec![3, 4, 5, 6])),
+        Stored::U32 => (ValuesOwned::U32(vec![0, u32::MAX, 1 << 31, 7, 1, 2]), ValuesOwned::U32(vec![3, 4, 5, 6])),
+        Stored::I64 => (ValuesOwned::I64(vec![i64::MIN, i64::MAX, 0, -1, 1, 2]), ValuesOwned::I64(vec![3, 4, 5, 6])),
+        Stored::U64 => (ValuesOwned::U64(vec![0, u64::MAX, 1 << 63, 7, 1, 2]), ValuesOwned::U64(vec![3, 4, 5, 6])),
+        Stored::F32 => (
+            ValuesOwned::F32(vec![-1.0, 1.0, -0.0, f32::NAN, 0.1, f32::INFINITY]),
+            ValuesOwned::F32(vec![0.3, 0.4, 0.5, f32::MIN_POSITIVE]),
         ),
-        SampleType::F64 => (
-            SampleValues::F64(vec![-1.0, 1.0, -0.0, f64::NAN, 0.1, f64::INFINITY]),
-            SampleValues::F64(vec![0.3, 0.4, 0.5, f64::MIN_POSITIVE]),
+        Stored::F64 => (
+            ValuesOwned::F64(vec![-1.0, 1.0, -0.0, f64::NAN, 0.1, f64::INFINITY]),
+            ValuesOwned::F64(vec![0.3, 0.4, 0.5, f64::MIN_POSITIVE]),
         ),
+        Stored::Unknown(n) => (ValuesOwned::Unknown(n), ValuesOwned::Unknown(n)),
     }
 }

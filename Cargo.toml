@@ -30,7 +30,9 @@ eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_dsp = { path = "crates/eventfull_dsp" }
 eventfull_export = { path = "crates/eventfull_export" }
-eventfull_export_base = { path = "crates/eventfull_export_base" }
+eventfull_export_api = { path = "crates/eventfull_export_api" }
+eventfull_export_host = { path = "crates/eventfull_export_host" }
+eventfull_export_module = { path = "crates/eventfull_export_module" }
 eventfull_export_testkit = { path = "crates/eventfull_export_testkit" }
 eventfull_field = { path = "crates/eventfull_field" }
 eventfull_filter = { path = "crates/eventfull_filter" }
@@ -106,6 +108,10 @@ calamine = { version = "0.40", default-features = false }
 flac-codec = { version = "1.3", default-features = false }
 # Reads the NumPy export back in its tests, as another implementation
 npyz = { version = "0.9", default-features = false }
+# Reads the value change dump back in its tests, as another implementation
+vcd = { version = "0.7", default-features = false }
+# Writes ASAM MDF 4 in pure Rust, in eventfull_export_mf4 only
+mdf4-rs = { version = "0.6", default-features = false, features = ["std"] }
 # The PNG export: the version image and egui_kittest take
 png = { version = "0.18", default-features = false }
 # Parses the SVG export in its tests, as another implementation

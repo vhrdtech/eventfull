@@ -54,6 +54,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_module` | The kit of a module's author: a contract served on standard input and output, the shape file. |
 | `eventfull_module_host` | The host of modules: finds, allows, confines, starts and ends them, merges their settings. Settings and shapes build for WASM. |
 | `eventfull_module_trial_api`, `eventfull_module_trial` | Tests only: a small contract, an honest and a hostile module of it. |
+| `eventfull_export_api` | The contract of the export modules: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back. no_std, builds for WASM. |
+| `eventfull_export_module` | The kit of an export format: `Format`, `Writer`, `Files`, the shared settings, exact values as text; checks every request and block. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
@@ -208,15 +210,14 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/write.rs`; CORE-71, CORE-85.
   - Open: the app side: reload after a lost connection, SD card pulls, ranges not pulled yet (TL-26).
 - ✅ **CORE-222 export-base**
-  - A `Source` gives typed columns and rows in pieces, a `Format` writes them, `export` carries them to a file off the
-    UI thread: progress, stop, no half file, typed errors.
-  - Values are exact: integers, decimals, ratios and ticks never pass through a float. What a format cannot hold it
+  - A `Source` gives a track in blocks, `Exporter` takes them to a module (CORE-230) and its bytes to files off the UI
+    thread: progress, stop, no half file, typed errors, a preview of the first rows. The module's answers are checked.
+    Values are exact: integers, decimals, ratios and ticks never pass through a float. What a format cannot hold it
     names before, as a `Loss`. Not recorded differs from empty and from 0.
-  - Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `Samples` become a table.
-  - `SampleFormat` writes samples at a rate as they were recorded, `export_samples` carries them: a format that would
-    have to convert them refuses, and says why.
-  - Where: `crates/eventfull_export_base`, `crates/eventfull_export_xlsx`; its tests' tables and samples in
-    `crates/eventfull_export_testkit`.
+    Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `SamplesTable` shows samples as a table.
+  - Where: `crates/eventfull_export_host`, `crates/eventfull_export_text`, `crates/eventfull_export_xlsx`; their tests'
+    tables and samples in `crates/eventfull_export_testkit`.
+  - Tested: `eventfull_export_text/tests/it/`, `eventfull_export_xlsx/tests/it/`.
 - 📋 **CORE-226 export-json**
   - A table as one JSON object: title, facts, columns, and a line per row. Whole numbers digit for digit, written in
     pieces.
@@ -232,6 +233,25 @@ checked against the code on 3 Dec 2026.
 - 📋 **CORE-229 export-npy**
   - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts.
   - Where: `crates/eventfull_export_npy`.
+- 🚧 **CORE-230 export-modules**
+  - One contract for every export format, in the app or in a program of its own: `check` names files and losses, `begin`,
+    `write` a block, `finish`, `take`, `cancel`. A module answers with bytes; the app alone touches files.
+    A track is a table, samples, CAN frames or levels, with exact numbers. `Formats::read` takes untrusted bytes.
+    An author writes `Format` and `Writer`; the kit checks each request and block before they see it.
+  - Where: `eventfull_export_api/src/`, its limits in `limits.rs`; the kit in `eventfull_export_module/src/`.
+  - Tested: `eventfull_export_api/tests/it/`, `eventfull_export_testkit/tests/it/`; `check_module` of the testkit, which
+    every format passes: all kinds and bounds, wrong blocks, a stop at each step.
+  - Open: the kit as a program, and the host that starts it.
+- 📋 **CORE-231 export-can**
+  - Frames of one or more CAN buses as a candump log, as Vector's ASC and as pcapng for Wireshark, merged by time.
+  - Where: `crates/eventfull_export_can`.
+- 📋 **CORE-232 export-vcd**
+  - Levels of digital signals as a value change dump for GTKWave, Surfer and PulseView. Not recorded is `x`, and the last
+    time of the file is the end of the span.
+  - Where: `crates/eventfull_export_vcd`.
+- 📋 **CORE-233 export-mf4**
+  - Tables, samples and CAN frames in one ASAM MDF 4 file, typed, with units and times; a program of its own.
+  - Where: `crates/eventfull_export_mf4`.
 - 📋 **CORE-49 import-export-formats**
   - Export tracks to CSV, XLS, JSON, RON and Matlab; import VCD and others; generic parts of IOWeaver's importers move
     here.

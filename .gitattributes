@@ -1,3 +1,5 @@
 # CHANGELOG entries are only ever added under [Unreleased]: the union driver keeps both branches' new lines, so
 # branches in flight together merge without a conflict there
 CHANGELOG.md merge=union
+# Compared byte for byte, so a checkout on Windows leaves their line ends alone
+crates/*/tests/golden/** -text

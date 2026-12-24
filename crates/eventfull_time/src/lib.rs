@@ -38,6 +38,7 @@ extern crate alloc;
 mod arith;
 mod axis;
 mod clock;
+mod date;
 mod epoch;
 mod map;
 mod period;
@@ -48,6 +49,7 @@ mod wire;
 
 pub use axis::{ANCHOR_DISTANCE_SPANS_MAX, Affine, AxisAnchor, FloatSecs};
 pub use clock::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Resolution};
+pub use date::{civil_from_days, days_from_civil};
 pub use epoch::{Epoch, EpochChain, EpochError, WideTick};
 pub use exact_units::{Ratio64, Rounding};
 pub use map::{

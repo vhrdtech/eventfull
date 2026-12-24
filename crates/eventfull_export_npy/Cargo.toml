@@ -11,7 +11,7 @@ include.workspace = true
 publish = false
 
 [dependencies]
-eventfull_export_base = { workspace = true }
+eventfull_export_module = { workspace = true }
 # picks the backend of zip's deflate
 flate2 = { workspace = true }
 # the archive; the arrays are stored, not deflated

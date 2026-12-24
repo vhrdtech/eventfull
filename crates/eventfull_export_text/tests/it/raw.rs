@@ -1,0 +1,227 @@
+//! Samples through a small format of two files: the samples little endian, frames missing as zeros and the count of frames
+//! filled in at the start, and a list of the gaps beside it.
+
+use core::ops::ControlFlow;
+use std::cell::RefCell;
+use std::io::{Seek as _, SeekFrom, Write as _};
+
+use eventfull_export_host::{ExportError, Exporter, Progress, Source, targets};
+use eventfull_export_module::api::{
+    BlockOwned, DataOwned, ExportErrorOwned, FilePlanOwned, FormatInfoOwned, Place, Preview, RequestOwned, ShapeKind, ShapeOwned, Stored,
+    Takes, ValuesOwned, VerdictOwned,
+};
+use eventfull_export_module::{End, Files, Format, Module, OutFile, Result, Writer, bad_block, failed, losses};
+use eventfull_export_testkit::{channel, clip, files, on, order, samples};
+use futures_lite::future::block_on;
+use wire_weaver::CallContext;
+
+struct Raw;
+
+impl Format for Raw {
+    fn info(&self) -> FormatInfoOwned {
+        FormatInfoOwned {
+            id: "raw".into(),
+            label: "Raw".into(),
+            about: "Bare samples.".into(),
+            extensions: vec!["raw".into()],
+            media_type: "application/octet-stream".into(),
+            takes: vec![Takes { shape: ShapeKind::Samples, tracks_max: 1 }],
+            preview: Preview::Rows,
+            settings: vec![],
+        }
+    }
+
+    fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
+        let ShapeOwned::Samples { missing, .. } = request.tracks[0].shape else {
+            return Err(bad_block("Not samples."));
+        };
+        let file = |suffix: &str, extension: &str| FilePlanOwned { suffix: suffix.into(), extension: extension.into() };
+        Ok(VerdictOwned {
+            losses: (missing != Some(0))
+                .then(|| losses::missing_as_silence(Place::Track(0), missing))
+                .into_iter()
+                .collect(),
+            files: vec![file("", "raw"), file("-gaps", "txt")],
+        })
+    }
+
+    fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {
+        let mut out = files.file(0);
+        out.write_all(&[0; 8]).map_err(failed)?;
+        Ok(Box::new(Writing {
+            channels: request.tracks[0].shape.parts(),
+            out,
+            gaps: files.file(1),
+            frames: 0,
+        }))
+    }
+}
+
+struct Writing {
+    channels: usize,
+    out: OutFile,
+    gaps: OutFile,
+    frames: u64,
+}
+
+fn bytes(values: &ValuesOwned) -> Vec<u8> {
+    match values {
+        ValuesOwned::I8(v) => v.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ValuesOwned::U8(v) => v.clone(),
+        ValuesOwned::I16(v) => v.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ValuesOwned::U16(v) => v.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ValuesOwned::I32(v) => v.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ValuesOwned::U32(v) => v.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ValuesOwned::I64(v) => v.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ValuesOwned::U64(v) => v.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ValuesOwned::F32(v) => v.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ValuesOwned::F64(v) => v.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        _ => panic!("no samples: {values:?}"),
+    }
+}
+
+impl Writer for Writing {
+    fn block(&mut self, block: BlockOwned) -> Result<()> {
+        let DataOwned::Samples { missing, values } = block.data else {
+            return Err(bad_block("Not samples."));
+        };
+        let frames = values.len() / self.channels;
+        let written = bytes(&values);
+        if missing > 0 {
+            writeln!(self.gaps, "{} {missing}", self.frames).map_err(failed)?;
+        }
+        self.out
+            .write_all(&vec![0; usize::try_from(missing).unwrap() * written.len() / frames])
+            .map_err(failed)?;
+        self.out.write_all(&written).map_err(failed)?;
+        self.frames += missing + frames as u64;
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<End> {
+        self.out.seek(SeekFrom::Start(0)).map_err(failed)?;
+        self.out.write_all(&self.frames.to_le_bytes()).map_err(failed)?;
+        Ok(End::Done { losses: vec![] })
+    }
+}
+
+pub(crate) fn module() -> Module {
+    Module::new("tech.vhrd.raw", "Raw", "1.0.0", "MIT").format(Raw)
+}
+
+const STORED: [Stored; 11] = [
+    Stored::I8,
+    Stored::U8,
+    Stored::I16,
+    Stored::U16,
+    Stored::I24,
+    Stored::I32,
+    Stored::U32,
+    Stored::I64,
+    Stored::U64,
+    Stored::F32,
+    Stored::F64,
+];
+
+#[test]
+fn every_type_goes_through_bit_for_bit_with_its_gap() {
+    let module = module();
+    for stored in STORED {
+        let source = clip(stored);
+        assert!(matches!(source.track.shape, ShapeOwned::Samples { frames: Some(10), missing: Some(5), .. }));
+        let blocks = source.blocks.clone().map(|data| match data {
+            DataOwned::Samples { values, .. } => bytes(&values),
+            _ => panic!("no samples"),
+        });
+        let [first, second] = <[Vec<u8>; 2]>::try_from(blocks.collect::<Vec<_>>()).unwrap();
+        let gap = vec![0; first.len() / 3 * 5];
+        let want = [&10_u64.to_le_bytes()[..], &first, &gap, &second].concat();
+        assert_eq!(files(&module, &order(&module, "raw", "Tone"), source), [want, b"3 5\n".to_vec()], "{stored:?}");
+    }
+}
+
+#[test]
+fn a_block_too_large_for_the_contract_is_split() {
+    let module = module();
+    let values: Vec<f64> = (0..400_000).map(f64::from).collect();
+    let want = [
+        &200_007_u64.to_le_bytes()[..],
+        &[0; 7 * 16],
+        &bytes(&ValuesOwned::F64(values.clone())),
+    ]
+    .concat();
+    let channels = vec![channel("Left", ""), channel("Right", "")];
+    let source = samples(channels, Stored::F64, 48_000, vec![(7, ValuesOwned::F64(values))]);
+    assert_eq!(files(&module, &order(&module, "raw", "Tone"), source), [want, b"0 7\n".to_vec()]);
+}
+
+#[test]
+fn both_files_come_together_and_the_progress_counts_frames() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("tone.RAW");
+    let (module, cx) = (module(), CallContext::local());
+    let (exporter, order) = (Exporter::new(&module, &cx), order(&module, "raw", "Tone"));
+    let sources = || -> [Box<dyn Source>; 1] { [Box::new(clip(Stored::I16))] };
+    let verdict = block_on(exporter.check(&order, &sources())).unwrap();
+    assert_eq!(verdict.losses[0].text, "5 frames that were not recorded are written as silence.");
+    let paths = targets(&path, &verdict);
+    assert_eq!(paths, [path, folder.path().join("tone-gaps.txt")]);
+    let told = RefCell::new(Vec::new());
+    let done = block_on(exporter.export(&order, &mut sources(), &paths, &|p: Progress| {
+        told.borrow_mut().push((p.rows, p.total));
+        ControlFlow::Continue(())
+    }));
+    assert_eq!(done.unwrap().rows, 10);
+    let mut told = told.into_inner();
+    told.dedup();
+    assert_eq!(told, [(0, Some(10)), (3, Some(10)), (10, Some(10))]);
+    for path in &paths {
+        std::fs::remove_file(path).unwrap();
+    }
+    let stop = |p: Progress| {
+        if p.rows >= 3 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let ended = block_on(exporter.export(&order, &mut sources(), &paths, &stop));
+    assert!(matches!(ended, Err(ExportError::Stopped)), "{ended:?}");
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_file_without_the_extension_keeps_its_whole_name() {
+    let verdict = Raw
+        .check(&RequestOwned {
+            format: "raw".into(),
+            title: String::new(),
+            program: String::new(),
+            facts: vec![],
+            tracks: vec![clip(Stored::I8).track],
+            settings: vec![],
+        })
+        .unwrap();
+    let names = |path: &str| targets(path.as_ref(), &verdict)[1].to_str().unwrap().to_owned();
+    assert_eq!(names("a/tone.v2"), "a/tone.v2-gaps.txt");
+    assert_eq!(names("a/.raw"), "a/.raw-gaps.txt", "a name that is only an extension is no extension");
+    assert_eq!(names("a/tön.raw"), "a/tön-gaps.txt");
+}
+
+#[test]
+fn what_does_not_fit_is_refused_before_a_file_is_made() {
+    let folder = tempfile::tempdir().unwrap();
+    let (module, cx) = (module(), CallContext::local());
+    let clip = samples(vec![], Stored::F32, 48_000, vec![]);
+    let paths = [
+        folder.path().join("no-folder").join("x.raw"),
+        folder.path().join("no-folder").join("x.txt"),
+    ];
+    let mut sources: [Box<dyn Source>; 1] = [Box::new(clip)];
+    let ended = block_on(Exporter::new(&module, &cx).export(&order(&module, "raw", "Tone"), &mut sources, &paths, &on));
+    let error = ended.unwrap_err();
+    assert!(
+        matches!(error, ExportError::Module(ExportErrorOwned::Unfit { place: Place::Track(0), .. })),
+        "{error:?}"
+    );
+}

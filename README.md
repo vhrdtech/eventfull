@@ -29,6 +29,8 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_audio_wasapi`](crates/eventfull_audio_wasapi) | devices | WASAPI exclusive capture behind eventfull's audio input contract: probes format by format, device state, an MMCSS capture thread (Windows) |
 | [`eventfull_audio_in`](crates/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
 | [`eventfull_core`](crates/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
+| [`eventfull_export_api`](crates/eventfull_export_api) | model | The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back |
+| [`eventfull_export_module`](crates/eventfull_export_module) | model | The author's kit for export modules of eventfull: a format and its writer as two plain traits, output files to write and seek in, shared settings, exact numbers as text |
 | [`eventfull_module_api`](crates/eventfull_module_api) | model | What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use |
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_audio_record`](crates/eventfull_audio_record) | store | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back |
@@ -47,11 +49,15 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
 | [`eventfull_packets`](crates/eventfull_packets) | tape | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
 | [`eventfull_export`](crates/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
-| [`eventfull_export_base`](crates/eventfull_export_base) | view | The base of every export of eventfull: typed columns with exact values read in pieces, formats, the losses told before, the job that writes the file, CSV |
+| [`eventfull_export_can`](crates/eventfull_export_can) | view | CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng |
+| [`eventfull_export_host`](crates/eventfull_export_host) | view | The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview |
 | [`eventfull_export_json`](crates/eventfull_export_json) | view | JSON for the exports of eventfull: a table as one object with its facts and columns, written in pieces |
+| [`eventfull_export_mf4`](crates/eventfull_export_mf4) | view | ASAM MDF 4 for the exports of eventfull: tables, samples and CAN frames in one measurement file, typed, with units and times |
 | [`eventfull_export_npy`](crates/eventfull_export_npy) | view | NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in |
 | [`eventfull_export_parquet`](crates/eventfull_export_parquet) | view | Parquet for the exports of eventfull: a table as typed columns with units and dates, compressed, in row groups |
 | [`eventfull_export_sound`](crates/eventfull_export_sound) | view | WAV and FLAC for the exports of eventfull: samples as they were recorded, with date and tags |
+| [`eventfull_export_text`](crates/eventfull_export_text) | view | CSV and tab-separated text for the exports of eventfull: a table as lines of cells, its facts above them |
+| [`eventfull_export_vcd`](crates/eventfull_export_vcd) | view | A value change dump for the exports of eventfull: the levels of digital signals for waveform viewers |
 | [`eventfull_export_xlsx`](crates/eventfull_export_xlsx) | view | XLSX for the exports of eventfull: a table as a sheet of numbers, its facts on a sheet of their own, streamed |
 | [`eventfull_module_host`](crates/eventfull_module_host) | view | The host of modules of eventfull: finds them, starts only what the person allowed, confines and ends them, merges their settings |
 | [`eventfull_player`](crates/eventfull_player) | view | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
@@ -63,7 +69,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_table`](crates/eventfull_table) | ui | The instance table of eventfull: an events track's rows and their fields, shown by egui_tabular and linked to the timeline |
 | [`eventfull_timeline`](crates/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
 | [`eventfull_datagen`](crates/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
-| [`eventfull_export_testkit`](crates/eventfull_export_testkit) | fixtures | What the export formats of eventfull are tested with: a table with a column of every kind, samples of every type with a gap, golden files |
+| [`eventfull_export_testkit`](crates/eventfull_export_testkit) | fixtures | What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files |
 | [`eventfull_headless`](crates/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |
 | [`eventfull_module_trial`](crates/eventfull_module_trial) | fixtures | Tests only: the trial module, one that misbehaves on request, and the client that calls them |
 | [`eventfull_module_trial_api`](crates/eventfull_module_trial_api) | fixtures | Tests only: a small contract for the kit and the host of modules |

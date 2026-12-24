@@ -11,7 +11,7 @@ include.workspace = true
 publish = false
 
 [dependencies]
-eventfull_export_base = { workspace = true }
+eventfull_export_module = { workspace = true }
 # picks the backend of zip's deflate
 flate2 = { workspace = true }
 zip = { workspace = true }
@@ -19,9 +19,11 @@ zip = { workspace = true }
 [dev-dependencies]
 # reads the file back, so the round trip is checked by another implementation
 calamine = { workspace = true }
-eventfull_time = { workspace = true, features = ["std"] }
-exact_units = { workspace = true }
+eventfull_export_host = { workspace = true }
+eventfull_export_testkit = { workspace = true }
+futures-lite = { workspace = true }
 tempfile = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

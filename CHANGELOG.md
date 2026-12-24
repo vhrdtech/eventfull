@@ -20,6 +20,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_module_host`: finds, allows, confines, starts and ends modules, and merges their settings (MOD-3 to MOD-6).
 - A module on Linux is refused the system calls that Landlock has no rule for, and gets nothing the app has open (MOD-8).
 - `clear_work`: removes the module folders a killed app left, called at the app's start (MOD-4).
+- `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
+- `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
+- `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).
+- `eventfull_export_host`: exports go through a module of the contract, whose answers are checked; a preview of the first rows (CORE-222).
+- An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
+
+### Changed
+
+- `eventfull_export_base` is `eventfull_export_host`; `Format`, options, losses and text moved to `eventfull_export_module` (CORE-222).
+- CSV and tab-separated text live in `eventfull_export_text`; `Csv`, `Tsv` and `Xlsx` are formats of an export module (CORE-222).
+
+### Removed
+
+- `SampleFormat` and `export_samples`: a format takes samples through the contract, like tables (CORE-222).
 
 ## [0.132.0] - 2026-12-24
 
