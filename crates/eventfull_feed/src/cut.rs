@@ -57,8 +57,22 @@ pub struct Cutter {
     next: BlockId,
 }
 
-/// The blocks cut.
-pub type Cut = Vec<SupplyBlock>;
+/// What items were cut into, in their order and without a hole.
+pub type Cut = Vec<CutPart>;
+
+/// A part of what was cut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CutPart {
+    /// A block to send.
+    Block(SupplyBlock),
+    /// Items of which each alone is larger than a block may be: a gap, and what follows it goes on.
+    TooLarge {
+        /// Their track.
+        track: TrackNum,
+        /// Their numbers.
+        items: Range<ItemNum>,
+    },
+}
 
 /// Why items do not go into blocks.
 #[derive(Debug)]
@@ -67,13 +81,6 @@ pub enum CutError {
     Kind(TrackNum),
     /// The columns of the items have different lengths, or the samples end within a sample.
     Uneven(TrackNum),
-    /// One item alone is larger than a block may be.
-    TooLarge {
-        /// Its track.
-        track: TrackNum,
-        /// Its number.
-        item: ItemNum,
-    },
     /// A chunk that has to be cut is larger unpacked than any side takes at once.
     ChunkTooLarge {
         /// Its track.
@@ -104,7 +111,6 @@ impl fmt::Display for CutError {
         match self {
             Self::Kind(track) => write!(f, "track {}: items of another kind", track.get()),
             Self::Uneven(track) => write!(f, "track {}: the columns do not hold the same number of items", track.get()),
-            Self::TooLarge { track, item } => write!(f, "track {} item {}: larger than a block may be", track.get(), item.get()),
             Self::ChunkTooLarge { track, item, unpacked } => {
                 let (track, item) = (track.get(), item.get());
                 write!(f, "track {track} item {item}: its chunk of {unpacked} bytes unpacked is too large to cut")
@@ -123,12 +129,7 @@ impl fmt::Display for CutError {
 impl Error for CutError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Kind(_)
-            | Self::Uneven(_)
-            | Self::TooLarge { .. }
-            | Self::ChunkTooLarge { .. }
-            | Self::ItemsOverflow(_)
-            | Self::Grid(_) => None,
+            Self::Kind(_) | Self::Uneven(_) | Self::ChunkTooLarge { .. } | Self::ItemsOverflow(_) | Self::Grid(_) => None,
             Self::Times(e) => Some(e),
             Self::Payloads(e) => Some(e),
             Self::Samples(e) => Some(e),
@@ -210,7 +211,8 @@ impl Cutter {
         let sample = lanes.saturating_mul(size_of::<T>()).max(1);
         let most = (self.limits.block_max.saturating_sub(1024).min(self.limits.unpacked_max) / sample).min(BLOCK_ITEMS_MAX);
         if most == 0 && !values.is_empty() {
-            return Err(CutError::TooLarge { track: form.number, item: first_item });
+            let items = first_item..numbered(form, first_item, values.len() / lanes)?;
+            return Ok(vec![CutPart::TooLarge { track: form.number, items }]);
         }
         let mut out = Vec::new();
         let mut at = first_item;
@@ -238,7 +240,7 @@ impl Cutter {
             let spec = ColumnSpec { kind: ColumnKind::Samples, codec: Codec::RAW, param: 0, len };
             let block = self.block(&head, &[(spec, &column)])?;
             at = block.next_item;
-            out.push(block);
+            out.push(CutPart::Block(block));
         }
         Ok(out)
     }
@@ -266,7 +268,7 @@ impl Cutter {
                 next_item,
                 bytes: Arc::from(bytes),
             };
-            return Ok(vec![block]);
+            return Ok(vec![CutPart::Block(block)]);
         }
         if unpacked > CutLimits::of(&Limits::DEFAULT).unpacked_max {
             return Err(CutError::ChunkTooLarge { track: form.number, item: head.first_item, unpacked });
@@ -327,12 +329,16 @@ impl EventCut<'_> {
     /// Items `range` as one block, or as halves where one would be too large.
     fn range(&mut self, range: Range<usize>) -> Result<(), CutError> {
         if let Some(block) = self.whole(range.clone())? {
-            self.out.push(block);
+            self.out.push(CutPart::Block(block));
             return Ok(());
         }
         if range.len() < 2 {
-            let item = self.number(range.start)?;
-            return Err(CutError::TooLarge { track: self.form.number, item });
+            let (item, next) = (self.number(range.start)?, self.number(range.end)?);
+            match self.out.last_mut() {
+                Some(CutPart::TooLarge { items, .. }) => items.end = next,
+                _ => self.out.push(CutPart::TooLarge { track: self.form.number, items: item..next }),
+            }
+            return Ok(());
         }
         let mid = range.start + range.len() / 2;
         self.range(range.start..mid)?;
@@ -382,9 +388,14 @@ impl EventCut<'_> {
     }
 
     fn number(&self, item: usize) -> Result<ItemNum, CutError> {
-        let number = u64::try_from(item).ok().and_then(|i| self.first_item.checked_add(i));
-        number.ok_or(CutError::ItemsOverflow(self.form.number))
+        numbered(self.form, self.first_item, item)
     }
+}
+
+/// The number of item `at` of those from `first_item` on.
+fn numbered(form: &TrackForm, first_item: ItemNum, at: usize) -> Result<ItemNum, CutError> {
+    let number = u64::try_from(at).ok().and_then(|i| first_item.checked_add(i));
+    number.ok_or(CutError::ItemsOverflow(form.number))
 }
 
 fn wide(n: u32) -> usize {
@@ -499,12 +510,17 @@ mod tests {
         };
         let mut cutter = Cutter::new(CutLimits::of(&Limits::DEFAULT));
         let cut = cutter.events(&form, ItemNum::ZERO, &items).expect("items that cut");
-        let firsts: Vec<u64> = cut.iter().map(|b| b.first_item.get()).collect();
+        let blocks = cut.into_iter().map(|part| match part {
+            CutPart::Block(block) => block,
+            CutPart::TooLarge { items, .. } => panic!("no item is too large: {items:?}"),
+        });
+        let blocks: Vec<SupplyBlock> = blocks.collect();
+        let firsts: Vec<u64> = blocks.iter().map(|b| b.first_item.get()).collect();
         assert_eq!(firsts, [0, 40, 65, 80], "a block starts where a relation does, and nowhere else");
 
         let track = TrackNum::new(1);
         let mut supplies: VecDeque<Supply> = records.into_iter().map(|r| Supply::Define(Arc::from(r))).collect();
-        supplies.extend(cut.into_iter().map(Supply::Block));
+        supplies.extend(blocks.into_iter().map(Supply::Block));
         supplies.push_back(Supply::End(EndOwned { track, items: ItemNum::new(100), how: HowOwned::Finished }));
         let mut sender = Sender::new(Listed(supplies));
         let begin = Begin {

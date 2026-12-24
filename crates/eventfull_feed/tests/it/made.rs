@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed::{Begin, CutLimits, Cutter, EventItems, Source, Supply, SupplyBlock, TrackForm};
+use eventfull_feed::{Begin, Cut, CutLimits, CutPart, Cutter, EventItems, Source, Supply, SupplyBlock, TrackForm};
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
 use eventfull_time::Tick;
 use exact_units::MagnitudeOf;
@@ -97,6 +97,15 @@ pub fn record(definition: &DescribeOwned) -> Vec<u8> {
     definition.to_ww_bytes_owned().expect("a definition encodes")
 }
 
+/// The blocks of `cut`, in which no item is too large for one.
+pub fn blocks_of(cut: Cut) -> Vec<SupplyBlock> {
+    let block = |part| match part {
+        CutPart::Block(block) => block,
+        CutPart::TooLarge { track, items } => panic!("track {track:?}: items {items:?} are too large"),
+    };
+    cut.into_iter().map(block).collect()
+}
+
 /// The grid that sample `item` lies on.
 pub fn grid_of(item: u64) -> SeriesGrid {
     if item < STRETCH {
@@ -134,8 +143,8 @@ impl MadeSource {
         TrackForm::read(&record(&self.made.definitions[at])).expect("a track that a feed carries")
     }
 
-    fn blocks(&mut self, blocks: Vec<SupplyBlock>) {
-        self.ready.extend(blocks.into_iter().map(Supply::Block));
+    fn blocks(&mut self, cut: Cut) {
+        self.ready.extend(blocks_of(cut).into_iter().map(Supply::Block));
     }
 
     fn some_events(&mut self) {

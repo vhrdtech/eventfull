@@ -11,8 +11,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use eventfull_feed::{
-    Begin, CutLimits, Cutter, EventBatch, EventItems, FeedReader, LinkOptions, MemoryEnd, MemoryLink, News, ReadError, ReadItems as _,
-    Receiver, SampleBatch, SendError, Sender, Source, Supply, SupplyBlock, TrackForm,
+    Begin, CutLimits, CutPart, Cutter, EventBatch, EventItems, FeedReader, LinkOptions, MemoryEnd, MemoryLink, News, ReadError,
+    ReadItems as _, Receiver, SampleBatch, SendError, Sender, Source, Supply, SupplyBlock, TrackForm,
 };
 use eventfull_feed_api::{EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Next, RunId};
 use eventfull_time::Tick;
@@ -280,12 +280,15 @@ impl LiveSource {
     fn cut(&mut self, at: usize, range: Range<u64>) {
         let form = TrackForm::read(&record(&self.definitions[at + 1])).expect("a track that a feed carries");
         let first = ItemNum::new(range.start);
-        let blocks = if is_events(at) {
+        let cut = if is_events(at) {
             self.cutter.events(&form, first, &events_of(at, range))
         } else {
             self.cutter.samples(&form, (first, grid_of(range.start)), &samples_of(at, range))
         };
-        self.ready.extend(blocks.expect("items that cut").into_iter().map(Supply::Block));
+        self.ready.extend(cut.expect("items that cut").into_iter().map(|part| match part {
+            CutPart::Block(block) => Supply::Block(block),
+            CutPart::TooLarge { track, items } => panic!("track {track:?}: items {items:?} are small"),
+        }));
     }
 }
 
