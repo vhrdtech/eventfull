@@ -4,7 +4,7 @@
 //!
 //! 1. `attach` names the runs that go in, the run that comes out, and where each side goes on.
 //! 2. Frames go into the sink `input` under its credit, and come out of the stream `output`.
-//! 3. Every track ends with an [End]. `detach` stops both directions at any point.
+//! 3. Every track ends with an [End], each direction with [Frame::Finish]. `detach` stops both directions at any point.
 //!
 //! What the types cannot say:
 //!

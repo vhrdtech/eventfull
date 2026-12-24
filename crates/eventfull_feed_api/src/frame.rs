@@ -20,6 +20,9 @@ pub enum Frame<'i> {
     Mark(Mark),
     /// A track has ended.
     End(End<'i>),
+    /// Every track has ended, and no other is defined: nothing follows. The one who reads cannot know it otherwise, as
+    /// a module says its tracks only when it defines them.
+    Finish,
 }
 
 /// Bytes of a definition: one of ww_tape's `Describe` records, as a tape holds it.
