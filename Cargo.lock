@@ -1345,7 +1345,7 @@ dependencies = [
 [[package]]
 name = "egui_tabular"
 version = "0.6.0"
-source = "git+https://github.com/romixlab/egui_tabular#4a19ec9b6e66ba1872f8056a3e93844dfc7c40bd"
+source = "git+https://github.com/romixlab/egui_tabular#ebd0ba29edfc1381d6c463fd8cda496bdec26078"
 dependencies = [
  "chardetng",
  "csv",
@@ -6041,7 +6041,7 @@ dependencies = [
 [[package]]
 name = "tabular_core"
 version = "0.6.0"
-source = "git+https://github.com/romixlab/egui_tabular#4a19ec9b6e66ba1872f8056a3e93844dfc7c40bd"
+source = "git+https://github.com/romixlab/egui_tabular#ebd0ba29edfc1381d6c463fd8cda496bdec26078"
 dependencies = [
  "rvariant",
  "serde",
@@ -6051,7 +6051,7 @@ dependencies = [
 [[package]]
 name = "tabular_derive"
 version = "0.6.0"
-source = "git+https://github.com/romixlab/egui_tabular#4a19ec9b6e66ba1872f8056a3e93844dfc7c40bd"
+source = "git+https://github.com/romixlab/egui_tabular#ebd0ba29edfc1381d6c463fd8cda496bdec26078"
 dependencies = [
  "convert_case",
  "proc-macro2",
