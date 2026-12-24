@@ -713,8 +713,8 @@ fn supplies(random: &mut Random) -> VecDeque<Supply> {
     out
 }
 
-/// Acknowledgements in any order, late, twice or too high: the source hears of a block or a gap once, when the frame that
-/// completes it is taken.
+/// Acknowledgements in any order, late or twice: the source hears of a block or a gap once, when the frame that completes
+/// it is taken. It hears nothing of one that is too high.
 #[test]
 fn any_acknowledgements_tell_the_source_what_is_whole() {
     let mut cx = Context::from_waker(Waker::noop());
@@ -751,14 +751,21 @@ fn any_acknowledgements_tell_the_source_what_is_whole() {
                 });
             } else {
                 let frames = random.of(0..wide(complete.len()) + 1);
-                sender.taken(frames);
+                sender.taken(frames).expect("so many were sent");
                 most = most.max(usize::try_from(frames).expect("small"));
             }
             let expected: Vec<u64> = complete[..most].iter().flatten().copied().collect();
             assert_eq!(sender.source().told, expected, "after {most} of {} frames", complete.len());
         }
-        sender.taken(u64::MAX);
-        let all: Vec<u64> = complete.iter().flatten().copied().collect();
-        assert_eq!(sender.source().told, all, "all that was sent, and no more");
+        let sent = wide(complete.len());
+        if random.chance(50) {
+            sender.taken(sent).expect("so many were sent");
+            most = complete.len();
+        }
+        let told: Vec<u64> = complete[..most].iter().flatten().copied().collect();
+        assert_eq!(sender.source().told, told, "what is whole");
+        let more = sender.taken(sent + random.of(1..1000));
+        assert!(matches!(more, Err(SendError::Broken(_))), "more than was sent: {more:?}");
+        assert_eq!(sender.source().told, told, "and nothing more");
     }
 }

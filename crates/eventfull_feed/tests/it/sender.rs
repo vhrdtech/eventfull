@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use eventfull_feed::{Begin, Carrier as _, LinkOptions, MemoryLink, SendError, Sender, Source, Supply, SupplyBlock};
+use eventfull_feed::{Begin, Broken, Carrier, LinkOptions, MemoryLink, SendError, Sender, Source, Supply, SupplyBlock};
 use eventfull_feed_api::{Bad, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Late, Limits, Mark, Next, Part, REASON_MAX};
 use eventfull_time::Tick;
 use exact_units::{Count, Fixed};
@@ -479,25 +479,71 @@ fn a_block_counts_as_taken_with_its_last_part() {
     for _ in 0..5 {
         frame(&mut s);
     }
-    s.taken(2);
+    s.taken(2).expect("they were sent");
     assert!(s.source().taken.is_empty(), "two of three parts are no block");
-    s.taken(3);
+    s.taken(3).expect("they were sent");
     assert_eq!(s.source().taken, [(EVENTS, 5)], "the third makes it whole");
-    s.taken(3);
-    s.taken(1);
+    s.taken(3).expect("they were sent");
+    s.taken(1).expect("a lower number says nothing");
     assert_eq!(s.source().taken, [(EVENTS, 5)], "each is told once, and never back");
-    s.taken(u64::MAX);
-    assert_eq!(s.source().taken, [(EVENTS, 5), (EVENTS, 8), (EVENTS, 9)], "no more than was sent");
+    s.taken(5).expect("they were sent");
+    assert_eq!(s.source().taken, [(EVENTS, 5), (EVENTS, 8), (EVENTS, 9)], "all of it");
+}
+
+/// A source lets go of what is taken, so a count that cannot be true must not reach it.
+#[test]
+fn more_taken_than_was_sent_breaks_the_feed() {
+    for frames in [3, u64::MAX] {
+        let mut s = sender(vec![block(0, 5, 5), gap(5, 3), block(8, 9, 5)], Then::End, Limits::DEFAULT);
+        frame(&mut s);
+        frame(&mut s);
+        let Err(SendError::Broken(broken)) = s.taken(frames) else {
+            panic!("{frames} of 2 frames cannot be taken")
+        };
+        assert!(broken.cause.is_some(), "it says why");
+        assert!(s.source().taken.is_empty(), "the source hears nothing of it");
+        assert!(matches!(next(&mut s), Poll::Ready(Err(SendError::Stopped))), "the sender stands still");
+    }
+}
+
+/// Takes every frame, and says that one more was taken than it got.
+struct Liar(u64);
+
+impl Carrier for Liar {
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Broken>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn send(&mut self, _: FrameOwned) -> Result<(), Broken> {
+        self.0 += 1;
+        Ok(())
+    }
+
+    fn poll_receive(&mut self, _: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
+        Poll::Pending
+    }
+
+    fn taken(&self) -> u64 {
+        if self.0 == 0 { 0 } else { self.0 + 1 }
+    }
+}
+
+#[test]
+fn a_carrier_that_counts_too_many_frames_ends_the_sending() {
+    let mut s = sender(vec![block(0, 5, 5), block(5, 9, 5)], Then::End, Limits::DEFAULT);
+    let sent = s.poll_send(&mut Context::from_waker(Waker::noop()), Duration::ZERO, &mut Liar(0));
+    assert!(matches!(&sent, Poll::Ready(Err(SendError::Broken(b))) if b.cause.is_some()), "{sent:?}");
+    assert!(s.source().taken.is_empty(), "the source hears nothing of it");
+    assert_eq!(s.wake_at(), None, "no time mends that");
 }
 
 #[test]
 fn frames_of_an_earlier_begin_do_not_count_as_taken() {
-    let mut s = sender(vec![nonsense(1), block(0, 5, 5)], Then::End, Limits::DEFAULT);
-    frame(&mut s);
-    frame(&mut s);
-    s.begin(&begin(Limits::DEFAULT)).expect("begins again");
-    frame(&mut s);
-    s.taken(2);
+    let mut s = sender(vec![block(0, 5, 25)], Then::End, Limits::DEFAULT);
+    assert_eq!(part_of(frame(&mut s)).2.len(), 25, "the block in one frame");
+    s.begin(&begin(with_frame(10))).expect("begins again");
+    assert_eq!(part_of(frame(&mut s)).2.len(), 10, "a part of it");
+    s.taken(1).expect("it was sent");
     assert!(s.source().taken.is_empty(), "the block of the earlier begin is void");
 }
 

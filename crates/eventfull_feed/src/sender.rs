@@ -117,6 +117,21 @@ impl<E: Error + 'static> Error for SendError<E> {
     }
 }
 
+/// The carrier says that more was taken than was sent.
+#[derive(Debug)]
+struct Miscount {
+    taken: u64,
+    sent: u64,
+}
+
+impl fmt::Display for Miscount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} frames taken of {} sent", self.taken, self.sent)
+    }
+}
+
+impl Error for Miscount {}
+
 impl<S: Source> Sender<S> {
     /// A sender of `source`, to be started by [begin](Self::begin).
     pub fn new(source: S) -> Self {
@@ -178,12 +193,13 @@ impl<S: Source> Sender<S> {
                 Room::Closed
             };
             // once the carrier knows the task: what is taken from here on wakes it
-            self.taken(carrier.taken());
+            let taken = self.taken(carrier.taken());
             if self.stage == Stage::Done {
                 return Poll::Ready(Ok(()));
             }
             match room {
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(self.broke(e))),
+                _ if taken.is_err() => return Poll::Ready(taken),
                 _ if self.stage == Stage::Stopped => return Poll::Ready(Err(SendError::Stopped)),
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
@@ -231,14 +247,20 @@ impl<S: Source> Sender<S> {
     }
 
     /// The other side took `frames` frames out of the carrier since [begin](Self::begin). A number lower than one
-    /// before says nothing, and one higher than was sent stands for all that was sent.
-    pub fn taken(&mut self, frames: u64) {
+    /// before says nothing. One higher than was sent is a lie: the feed is [broken](SendError::Broken), and the source
+    /// hears nothing of it.
+    pub fn taken(&mut self, frames: u64) -> Result<(), SendError<S::Error>> {
+        if frames > self.sent {
+            let miscount = Miscount { taken: frames, sent: self.sent };
+            return Err(self.broke(Broken { cause: Some(Box::new(miscount)) }));
+        }
         while let Some(reached) = self.on_the_way.pop_front_if(|r| r.frames <= frames) {
             self.source.taken(reached.track, reached.next_item);
         }
-        if self.stage == Stage::Finished && frames >= self.sent {
+        if self.stage == Stage::Finished && frames == self.sent {
             self.stage = Stage::Done;
         }
+        Ok(())
     }
 
     /// The link broke: what was sent in part cannot go on.
