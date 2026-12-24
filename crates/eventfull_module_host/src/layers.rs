@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use eventfull_module_api::misleads;
+use eventfull_module_api::{INITIAL_MAX, misleads};
 use serde_json::{Map, Value as Json};
 use ww_json::toml_edit::{InlineTable, Item, Table, TableLike, Value as Toml};
 use ww_json::{Codec, ErrorKind, JsonError};
 use ww_self::{FieldOwned, FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
 
 use crate::GroupModel;
-use crate::model::{UNSET_TO_NONE, USE_PARENT};
+use crate::model::{UNSET_TO_NONE, USE_PARENT, memory};
 
 /// The fields of a struct's value, by name.
 type Named = [(String, ValueOwned)];
@@ -20,12 +20,16 @@ type Named = [(String, ValueOwned)];
 const LAYER_MAX: usize = 256 << 10;
 /// The most levels of objects and lists in one layer, its own object counted.
 const DEPTH_MAX: usize = 32;
+/// The most memory the values of one group take while its layers are merged, in bytes.
+///
+/// A few bytes of a layer can ask for a large default, and each field is within the limit of one decode by itself.
+const VALUES_MAX: usize = 16 << 20;
 /// The longest text of all groups, in bytes.
 const GROUPS_TEXT_MAX: usize = 4 << 20;
 /// The most characters of [Dropped::field].
 const FIELD_SHOWN_MAX: usize = 256;
 /// The most characters of [Dropped::why]: a codec's error lists every variant of an enum.
-const WHY_SHOWN_MAX: usize = 512;
+pub(crate) const WHY_SHOWN_MAX: usize = 512;
 /// What a number, a date or a truth value counts for in the length of a TOML layer, in bytes.
 const SCALAR_BYTES: usize = 8;
 
@@ -92,8 +96,9 @@ impl GroupModel {
     ///
     /// # Errors
     ///
-    /// A layer that is not an object of fields, is too long or nested too deep, or layers out of order. A single wrong
-    /// field is [Dropped] instead.
+    /// A layer that is not an object of fields, is too long or nested too deep, layers out of order, or settings that are
+    /// longer than [INITIAL_MAX] together. A single wrong field is [Dropped] instead, and so is one that would take the
+    /// values past 16 MiB of memory.
     pub fn merge(&self, layers: &[Layer<'_>]) -> Result<Merged, LayerError> {
         for pair in layers.windows(2) {
             if let [below, above] = pair
@@ -108,7 +113,7 @@ impl GroupModel {
         for layer in layers {
             self.take(layer, &mut value, &mut from, &mut dropped)?;
         }
-        let (bytes, value) = self.settle(&value, self.ty()).map_err(LayerError::encode)?;
+        let (bytes, value) = self.settle_group(&value)?;
         Ok(Merged { value, bytes, from, dropped })
     }
 
@@ -118,12 +123,13 @@ impl GroupModel {
     ///
     /// # Errors
     ///
-    /// A `value` or `below` that is not of the group, or a table too long or nested too deep. `table` is unchanged then.
+    /// A `value` or `below` that is not of the group or longer than [INITIAL_MAX], or a table too long or nested too
+    /// deep. `table` is unchanged then.
     pub fn write_toml(&self, table: &mut Table, below: &ValueOwned, value: &ValueOwned) -> Result<(), LayerError> {
         let source = Source::Program;
         measure(source, table)?;
-        let (_, below) = self.settle(below, self.ty()).map_err(LayerError::encode)?;
-        let (_, mut value) = self.settle(value, self.ty()).map_err(LayerError::encode)?;
+        let (_, below) = self.settle_group(below)?;
+        let (_, mut value) = self.settle_group(value)?;
         let mut next = table.clone();
         let mut unread = vec![];
         if let Some(defs) = struct_fields(self, self.ty()) {
@@ -158,12 +164,12 @@ impl GroupModel {
     ///
     /// # Errors
     ///
-    /// A `value` or `below` that is not of the group, or a `text` or a new object that is no layer: too long or nested
-    /// too deep.
+    /// A `value` or `below` that is not of the group or longer than [INITIAL_MAX], or a `text` or a new object that is no
+    /// layer: too long or nested too deep.
     pub fn write_json(&self, text: Option<&str>, below: &ValueOwned, value: &ValueOwned) -> Result<Option<String>, LayerError> {
         let source = Source::Project;
-        let (_, below) = self.settle(below, self.ty()).map_err(LayerError::encode)?;
-        let (_, value) = self.settle(value, self.ty()).map_err(LayerError::encode)?;
+        let (_, below) = self.settle_group(below)?;
+        let (_, value) = self.settle_group(value)?;
         let mut written = self.difference(self.ty(), &below, &value)?;
         if let Some(json) = &written {
             let text = json.to_string();
@@ -190,7 +196,8 @@ impl GroupModel {
         dropped: &mut Vec<Dropped>,
     ) -> Result<(), LayerError> {
         let source = layer.source;
-        let mut walk = Walk { model: self, source, from, dropped };
+        let left = VALUES_MAX.saturating_sub(memory(value));
+        let mut walk = Walk { model: self, source, left, from, dropped };
         match layer.text {
             LayerText::Toml(table) => {
                 measure(source, table)?;
@@ -213,7 +220,7 @@ impl GroupModel {
         if let Some(dropped) = dropped.first() {
             return Err(LayerError::encode(format!("`{}` can't be written: {}", dropped.field, dropped.why)));
         }
-        let (_, read) = self.settle(&value, self.ty()).map_err(LayerError::encode)?;
+        let (_, read) = self.settle_group(&value)?;
         if self.same(self.ty(), &read, wanted) {
             Ok(())
         } else {
@@ -411,6 +418,15 @@ impl GroupModel {
         Codec::new(self.bundle()).strict_units().root(root)
     }
 
+    /// [Self::settle] of the whole group, whose bytes a request to the module has room for.
+    fn settle_group(&self, value: &ValueOwned) -> Result<(Vec<u8>, ValueOwned), LayerError> {
+        let settled = self.settle(value, self.ty()).map_err(LayerError::encode)?;
+        if settled.0.len() > INITIAL_MAX {
+            return Err(LayerError::ValuesTooLong);
+        }
+        Ok(settled)
+    }
+
     /// The wire bytes of a value of `ty`, and the value as the module reads it: every field there, those left out with
     /// their defaults.
     fn settle(&self, value: &ValueOwned, ty: &TypeOwned) -> Result<(Vec<u8>, ValueOwned), String> {
@@ -555,6 +571,8 @@ struct Walk<'w> {
     model: &'w GroupModel,
     /// The layer.
     source: Source,
+    /// What the values may still take of [VALUES_MAX].
+    left: usize,
     /// See [Merged::from].
     from: &'w mut BTreeMap<String, Source>,
     /// See [Merged::dropped].
@@ -606,9 +624,14 @@ impl<'w> Walk<'w> {
         {
             return self.fields(defs, values, members, path);
         }
+        let left = self.left;
+        // the new value takes the place of this one
+        self.left = left.saturating_add(memory(value));
         if let Some(new) = self.fresh(ty, node, path) {
             *value = new;
             self.came_from(ty, value, path);
+        } else {
+            self.left = left;
         }
     }
 
@@ -619,7 +642,7 @@ impl<'w> Walk<'w> {
         let some_ty = option_of(model, ty);
         match node.marker() {
             Some(USE_PARENT) => return None,
-            Some(_) if some_ty.is_some() => return Some(ValueOwned::Option(None)),
+            Some(_) if some_ty.is_some() => return self.keep(ValueOwned::Option(None), path),
             Some(_) => {
                 self.drop_field(path, "this setting always has a value, so it can't be unset");
                 return None;
@@ -629,7 +652,11 @@ impl<'w> Walk<'w> {
         let read = if let Some(members) = node.members()
             && let Some(defs) = object_struct(model, some_ty.unwrap_or(ty))
         {
-            let fields = FieldsValueOwned::Named(self.fresh_fields(defs, members, path)?);
+            let left = self.left;
+            let fields = self.fresh_fields(defs, members, path);
+            // the struct is counted as a whole, its fields with it
+            self.left = left;
+            let fields = FieldsValueOwned::Named(fields?);
             let built = ValueOwned::Struct { fields };
             let value = if some_ty.is_some() {
                 ValueOwned::Option(Some(Box::new(built)))
@@ -641,12 +668,22 @@ impl<'w> Walk<'w> {
             self.decode(ty, node, path)
         };
         match read {
-            Ok(value) => Some(value),
+            Ok(value) => self.keep(value, path),
             Err(why) => {
                 self.drop_field(path, &why);
                 None
             }
         }
+    }
+
+    /// `value` with its memory counted. `None`: there is no room for it, which is noted.
+    fn keep(&mut self, value: ValueOwned, path: &str) -> Option<ValueOwned> {
+        if let Some(left) = self.left.checked_sub(memory(&value)) {
+            self.left = left;
+            return Some(value);
+        }
+        self.drop_field(path, &format!("the settings would take more than {} MiB of memory", VALUES_MAX >> 20));
+        None
     }
 
     /// The fields of a struct at `path` that `members` give, each on its own: a wrong one is dropped, the others count.
@@ -1087,6 +1124,8 @@ pub enum LayerError {
         /// The layer.
         source: Source,
     },
+    /// The settings of all layers together are longer than [INITIAL_MAX], the most that a request to the module carries.
+    ValuesTooLong,
     /// The value is not one of the group, with what is wrong.
     Encode(String),
 }
@@ -1105,6 +1144,7 @@ impl fmt::Display for LayerError {
             Self::TooLong { source } => write!(f, "the settings of the {source} are longer than {} KiB", LAYER_MAX >> 10),
             Self::TooDeep { source } => write!(f, "the settings of the {source} are nested deeper than {DEPTH_MAX} levels"),
             Self::Order { source } => write!(f, "the settings of the {source} are out of order"),
+            Self::ValuesTooLong => write!(f, "the settings of the group are longer than {} KiB together", INITIAL_MAX >> 10),
             Self::Encode(why) => write!(f, "the settings don't fit their group: {why}"),
         }
     }
