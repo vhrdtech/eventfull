@@ -66,6 +66,28 @@ fn an_item_names_only_bytes_the_project_holds_or_those_it_named() {
     assert_eq!(m.check_attachments(&names(1)), Ok(()), "an item whose bytes are lost still takes an edit");
 }
 
+/// What a call or its undo names and the project doesn't hold: the version an edit takes away, a deleted item's
+/// children, and what the entry an undo names would bring back.
+#[test]
+fn blobs_a_call_or_its_undo_names_are_told_until_held() {
+    let mut m = ProjectModel::new(PROJECT);
+    let unheld = |m: &ProjectModel, call: &CallOwned| m.unheld_blobs(call).iter().map(|b| b.hash.0[0]).collect::<Vec<_>>();
+    let id = item(Vec::new()).id;
+    let reply = EntryRef::Project(ProjectRef { project: PROJECT, ordinal: 101 });
+    apply(&mut m, &CallOwned::PutItem(item(vec![blob(1)])));
+    apply(&mut m, &CallOwned::PutItem(UserItemOwned { id: reply, parent: Some(id), ..item(vec![blob(2)]) }));
+    let edit = CallOwned::PutItem(item(vec![blob(3)]));
+    let delete = CallOwned::DeleteItem(DeleteItem { id });
+    assert_eq!(unheld(&m, &edit), [1, 3]);
+    assert_eq!(unheld(&m, &delete), [1, 2]);
+    let edits = vec![ItemEditOwned::Delete(DeleteItem { id: reply })];
+    assert_eq!(unheld(&m, &CallOwned::EditItems(EditItemsOwned { edits })), [2]);
+    let (of, _) = m.apply(Tick(0), ACTOR, &delete).expect("deleted");
+    assert_eq!(unheld(&m, &CallOwned::Undo(Undo { of })), [1, 2]);
+    apply(&mut m, &put_blob(1));
+    assert_eq!(unheld(&m, &CallOwned::Undo(Undo { of })), [2]);
+}
+
 #[test]
 fn too_many_or_too_large_attachments_are_refused() {
     let mut m = ProjectModel::new(PROJECT);

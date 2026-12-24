@@ -59,6 +59,11 @@ impl ProjectModel {
         Ok(())
     }
 
+    /// The bytes of the blobs the project holds, together.
+    pub fn attachment_bytes(&self) -> u64 {
+        self.state.blobs.values().fold(0, |sum, s| sum.saturating_add(s.blob.len))
+    }
+
     /// Bytes stored, new or again at another place. Refused as [Self::check_blob] says.
     pub(crate) fn put_blob(&mut self, put: &StoredBlob) -> Applied {
         self.check_blob(&put.blob)?;
@@ -98,6 +103,24 @@ impl ProjectModel {
         Ok(())
     }
 
+    /// The blobs `call` or what undoes it names that the project doesn't hold, each once: those of the items it puts and
+    /// of the versions it takes away, a deleted item's children among them. An undo, a redo or a revert puts what
+    /// undoes the entry it names. In a project resting on another they may be that one's.
+    pub fn unheld_blobs(&self, call: &CallOwned) -> std::collections::BTreeSet<BlobRef> {
+        let inverse = call.of().and_then(|of| self.call_and_inverse(of)).map(|(_, inverse)| inverse);
+        let mut named = std::collections::BTreeSet::new();
+        for c in inverse.unwrap_or(core::slice::from_ref(call)) {
+            named.extend(c.attachments());
+            for id in items_changed(c) {
+                let children = self.children.get(&id).into_iter().flatten().copied();
+                let now = core::iter::once(id).chain(children).filter_map(|id| self.state.items.get(&id));
+                named.extend(now.flat_map(|i| i.attachments.iter().copied()));
+            }
+        }
+        named.retain(|b| !self.state.blobs.contains_key(&b.hash));
+        named
+    }
+
     /// The wire version a file of this model states on its project track: [VERSION] once it holds a call or an item an
     /// older reader would lose bytes by, else [WIRE_WITHOUT_BLOBS].
     pub fn wire(&self) -> WireVersion {
@@ -126,6 +149,21 @@ impl CallOwned {
     pub fn is_of_blobs(&self) -> bool {
         matches!(self, Self::PutBlob(_) | Self::DropBlobs(_)) || self.attachments().next().is_some()
     }
+}
+
+/// The ids of the user items `call` puts or deletes; a deleted item's children are the model's to know.
+#[cfg(feature = "std")]
+fn items_changed(call: &CallOwned) -> Vec<EntryRef> {
+    let mut ids: Vec<EntryRef> = items_of(call).into_iter().map(|i| i.id).collect();
+    match call {
+        CallOwned::DeleteItem(d) => ids.push(d.id),
+        CallOwned::EditItems(e) => ids.extend(e.edits.iter().filter_map(|e| match e {
+            ItemEditOwned::Delete(d) => Some(d.id),
+            _ => None,
+        })),
+        _ => {}
+    }
+    ids
 }
 
 /// The user items `call` puts.

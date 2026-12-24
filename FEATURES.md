@@ -4447,6 +4447,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - `ProjectOptions::attachments` limits each (256 KiB) and all of a project (64 MiB), refused with a typed error;
     `BLOB_BYTES_MAX` bounds every host.
   - A save as, a self-contained copy and a spill take them along. An overlay reads its base's and stores its own.
+  - A call that changes a base's comment copies the pictures it or its undo names into the overlay, so the base may
+    drop them. The limit of all refuses such a call, the limit of one does not; a picture that is lost stops no edit.
     A memory project that drops its oldest pieces refuses them.
   - Core wire `w4.17`, stated by a project file from its first attachment on: an older build reads files without one
     and refuses the others (`Refused::WireLine`).

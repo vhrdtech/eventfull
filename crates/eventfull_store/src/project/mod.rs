@@ -305,6 +305,9 @@ pub(crate) trait Resolve: Send + Sync + core::fmt::Debug {
     /// The model of `project`, which project `of` names, its reference recording `recorded`: None when it is not
     /// found and the open goes on without it.
     fn resolve(&self, of: ProjectId, project: ProjectId, recorded: &str) -> Result<Option<Arc<ProjectModel>>, StoreError>;
+
+    /// The bytes of `blob` from a project resolved, checked; None when none holds them or no copy reads.
+    fn attachment(&self, blob: &eventfull_core::BlobRef) -> Option<Vec<u8>>;
 }
 
 /// The base given to [ProjectFile::open_on] and [ProjectFile::create_on]; no other project is found.
@@ -324,6 +327,10 @@ impl Resolve for GivenBase {
         }
         let missing = crate::references::ReferenceError::Missing { project, recorded: recorded.to_owned(), looked: Vec::new() };
         Err(StoreError::Reference(missing))
+    }
+
+    fn attachment(&self, blob: &eventfull_core::BlobRef) -> Option<Vec<u8>> {
+        self.0.attachment(blob).ok().flatten()
     }
 }
 
@@ -671,7 +678,8 @@ impl ProjectFile {
     /// The call `make` makes from the project's model as it is, made by `actor` as [ProjectFile::call_as] makes it,
     /// with no other call between: an edit checked against the version of the item it changes, or one whose new item
     /// takes the id of its own entry. `make` is given the entry the call becomes on the project track, after the
-    /// open's [Opened](eventfull_core::Call::Opened) entry when that is still to be written.
+    /// open's [Opened](eventfull_core::Call::Opened) entry when that is still to be written. A call that puts no item
+    /// under an id of that entry may become a later one: the entries of the attachments copied for it go first.
     pub fn call_made_as<E>(
         &self,
         actor: Actor,
@@ -1299,7 +1307,11 @@ impl ProjectInner {
             _ => {}
         }
         w.model.check_attachments(&call).map_err(StoreError::Project)?;
-        self.call_unchecked(mux, w, actor, call)
+        let copies = self.attachments_to_copy(mux, w, actor, &call)?;
+        if copies.is_empty() {
+            return self.call_unchecked(mux, w, actor, call);
+        }
+        self.call_with_copies(mux, w, (actor, call), &copies)
     }
 
     /// [ProjectInner::call_locked] of any call, those of the store's own API among them.

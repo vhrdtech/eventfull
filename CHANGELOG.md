@@ -38,6 +38,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::put_attachment` and `Store::attachment`: bytes such as a comment's picture, stored once by hash in the project file (MRK-14).
 - `UserItem::attachments` names them; they stay while an item or an undo needs them, then go at a compact (MRK-14).
 - `ProjectOptions::attachments` limits each attachment (256 KiB) and all of a project (64 MiB) (MRK-14).
+- An edit of a base's comment copies its pictures into the overlay, which keeps them when the base drops them (MRK-14).
 
 ### Changed
 

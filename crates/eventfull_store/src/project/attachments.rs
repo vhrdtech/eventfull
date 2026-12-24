@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use eventfull_core::{BlobRef, CallOwned, ContentHash, DropBlobsOwned, StoredBlob, VERSION};
+use eventfull_core::{Actor, BlobRef, CallOwned, ContentHash, DropBlobsOwned, EntryRef, EntryTrack, ItemEditOwned, StoredBlob, VERSION};
 use shrink_wrap::prelude::*;
 use ww_tape::bytes_track::{BytesOptions, ValueError, ValueId};
 use ww_tape::{BlockKind, ClockNum, ItemNum, Items, TapeReader, TrackDefOwned, TrackKind, TrackRepeat, TrackSpec};
@@ -94,6 +94,13 @@ fn items_in(project: &ProjectPieces) -> Result<BTreeSet<u64>, StoreError> {
     Ok(items)
 }
 
+/// Whether `call`, made as the entry at `at`, puts an item under an id that entry gives.
+fn ids_of_entry(call: &CallOwned, at: EntryRef) -> bool {
+    let CallOwned::EditItems(e) = call else { return false };
+    let own = |(k, e): (usize, &ItemEditOwned)| matches!(e, ItemEditOwned::Put(i) if at.item_id(k) == Some(i.id));
+    e.edits.iter().enumerate().any(own)
+}
+
 impl ProjectInner {
     /// Store `bytes` as an attachment, once: see [Store::put_attachment](crate::Store::put_attachment).
     pub(crate) fn put_attachment(&self, bytes: &[u8]) -> Result<BlobRef, StoreError> {
@@ -103,7 +110,7 @@ impl ProjectInner {
         if len > each.get() {
             return refused(Refused::AttachmentAboveMax { bytes: len, max: each.get() });
         }
-        if self.memory_bound().is_some_and(|b| b.when_full == WhenFull::DropOldest) {
+        if self.drops_attachments() {
             return refused(Refused::InMemory { what: "an attachment in a project that drops its oldest" });
         }
         self.check_room()?;
@@ -122,7 +129,7 @@ impl ProjectInner {
                 return Ok(blob);
             }
         } else {
-            let held = w.model.state.blobs.values().fold(0_u64, |sum, s| sum.saturating_add(s.blob.len));
+            let held = w.model.attachment_bytes();
             if held.saturating_add(len) > total.get() {
                 return refused(Refused::AttachmentsFull { bytes: len, held, max: total.get() });
             }
@@ -133,9 +140,97 @@ impl ProjectInner {
         Ok(blob)
     }
 
+    /// The attachments `call` or its undo names that only a project beneath this one holds, with their bytes: that
+    /// project doesn't know this one needs them, and lets them go at a compact of its own. One that no longer reads is
+    /// left out, so a lost picture stops no edit.
+    ///
+    /// Refused with nothing written, but for this open's first entry, where they go above the limit of all together or
+    /// `call` itself is refused. The limit of one is not asked: the project beneath holds them already.
+    pub(super) fn attachments_to_copy(
+        &self,
+        mux: &TapeMux<RunTapes>,
+        w: &mut Written,
+        actor: Actor,
+        call: &CallOwned,
+    ) -> Result<Vec<(BlobRef, Vec<u8>)>, StoreError> {
+        let Some(beneath) = self.resolver.as_deref().filter(|_| !self.drops_attachments()) else {
+            return Ok(Vec::new());
+        };
+        let max = self.options.attachments.total.get();
+        let mut held = w.model.attachment_bytes();
+        let mut copies = Vec::new();
+        for blob in w.model.unheld_blobs(call) {
+            let Some(bytes) = beneath.attachment(&blob) else { continue };
+            if held.saturating_add(blob.len) > max {
+                return Err(StoreError::Refused(Refused::AttachmentsFull { bytes: blob.len, held, max }));
+            }
+            held = held.saturating_add(blob.len);
+            copies.push((blob, bytes));
+        }
+        if !copies.is_empty() {
+            self.check_room()?;
+            if w.unwritten {
+                return Err(StoreError::Refused(Refused::EntryUnwritten));
+            }
+            if !w.opened {
+                self.write_opened(mux, w)?;
+            }
+            // asked of a copy of the model: a refused call stores no bytes
+            let mut asked = w.model.clone();
+            let wall = self.options.wall_now();
+            asked.apply(wall, actor, call).map_err(StoreError::Project)?;
+            for (blob, _) in &copies {
+                let put = CallOwned::PutBlob(StoredBlob { blob: *blob, value: 0, parts: 0 });
+                asked.apply(wall, self.options.actor, &put).map_err(StoreError::Project)?;
+            }
+        }
+        Ok(copies)
+    }
+
+    /// Write `call` with the attachments copied for it: their bytes first, synced, then their entries and its own.
+    ///
+    /// Their entries go before the call's, but after it where it puts an item under an id of its own entry, which must
+    /// keep its number. A crash between the two then leaves the item as one of a project beneath has it: its bytes
+    /// are read from there, and copied by the next call that changes it.
+    pub(super) fn call_with_copies(
+        &self,
+        mux: &TapeMux<RunTapes>,
+        w: &mut Written,
+        (actor, call): (Actor, CallOwned),
+        copies: &[(BlobRef, Vec<u8>)],
+    ) -> Result<EntryRef, StoreError> {
+        let mut stored = Vec::with_capacity(copies.len());
+        for (blob, bytes) in copies {
+            stored.push(CallOwned::PutBlob(self.store_value(mux, w, *blob, bytes)?));
+        }
+        let at = w.model.next_ref(EntryTrack::Project);
+        let (before, after) = if ids_of_entry(&call, at) {
+            (Vec::new(), stored)
+        } else {
+            (stored, Vec::new())
+        };
+        for put in before {
+            self.call_unchecked(mux, w, self.options.actor, put)?;
+        }
+        let made = self.call_unchecked(mux, w, actor, call)?;
+        for put in after {
+            self.call_unchecked(mux, w, self.options.actor, put)?;
+        }
+        mux.sync().map_err(StoreError::Mux)?;
+        Ok(made)
+    }
+
     /// Write `bytes`, which are `blob`, as the next value of the attachments track, synced, then the entry that says
     /// so, synced.
     fn store_blob(&self, mux: &TapeMux<RunTapes>, w: &mut Written, blob: BlobRef, bytes: &[u8]) -> Result<(), StoreError> {
+        let put = self.store_value(mux, w, blob, bytes)?;
+        self.call_unchecked(mux, w, self.options.actor, CallOwned::PutBlob(put))?;
+        mux.sync().map_err(StoreError::Mux)
+    }
+
+    /// Write `bytes`, which are `blob`, as the next value of the attachments track, synced: where they lie, for the
+    /// entry that says so.
+    fn store_value(&self, mux: &TapeMux<RunTapes>, w: &mut Written, blob: BlobRef, bytes: &[u8]) -> Result<StoredBlob, StoreError> {
         let tracks = self.tracks.ok_or(StoreError::Refused(Refused::ReadOnly))?;
         self.state_blob_wire(mux, w)?;
         let track = mux.define_track(attachments_track(tracks.clock)).map_err(StoreError::Mux)?;
@@ -150,9 +245,12 @@ impl ProjectInner {
             (id, blob.len, blob.hash),
             "the value holds the bytes hashed"
         );
-        let put = StoredBlob { blob, value: id.0.get(), parts: seal.parts };
-        self.call_unchecked(mux, w, self.options.actor, CallOwned::PutBlob(put))?;
-        mux.sync().map_err(StoreError::Mux)
+        Ok(StoredBlob { blob, value: id.0.get(), parts: seal.parts })
+    }
+
+    /// Whether a memory bound would drop attachments with the project's oldest pieces.
+    fn drops_attachments(&self) -> bool {
+        self.memory_bound().is_some_and(|b| b.when_full == WhenFull::DropOldest)
     }
 
     /// State this build's wire version on the project track, once, before the first thing an older reader would lose

@@ -9,8 +9,11 @@
 //! project of one file the undo history ends only at a [cut](crate::ProjectFile::cut), so a deleted picture's bytes stay
 //! until one. An older version of a comment, once its edit can't be undone, may name bytes that are gone.
 //!
-//! A project laid over another reads its base's attachments. An item new in it names only bytes put in it: put again,
-//! they are stored in it, and stay when the base lets them go.
+//! A project laid over another reads its base's attachments. An item new in it names only bytes put in it. A call that
+//! changes an item of the base copies the attachments it or its undo names into the project, each once: the base
+//! doesn't know what lies over it, and lets its own go. The project's limit of all attachments refuses such a call
+//! ([Refused::AttachmentsFull]), that of one doesn't apply. A picture of the base that no longer reads stops no edit.
+//! An item no call of the project changed stays the base's, with its attachments.
 //!
 //! A file that never held an attachment reads in builds before them. From the first on, those refuse it
 //! ([Refused::WireLine]).
