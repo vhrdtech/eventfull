@@ -6,7 +6,7 @@ use eventfull_feed::{CutError, CutLimits, CutPart, Cutter, EventItems, News, Rec
 use eventfull_feed_api::{BlockPartOwned, DefinePartOwned, FrameOwned, Input, Limits, RunId};
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
-use ww_tape::{DescribeOwned, ItemNum, TrackKindOwned};
+use ww_tape::{DescribeOwned, Ends, EventsDef, ItemNum, TrackKindOwned};
 
 use crate::made::{EVENTS, IQ, STRETCH, blocks_of, grid_of, made, record, track};
 
@@ -185,6 +185,37 @@ fn samples_too_wide_for_a_block_are_named() {
     let cut = cutter(4096).samples(&form(&wide), (ItemNum::new(5), grid_of(0)), &[0_i16; 6000]);
     let expected = CutPart::TooLarge { track: track(IQ), items: numbers(5, 7) };
     assert_eq!(cut.expect("samples that are named"), [expected], "both samples");
+}
+
+/// Left out, they would be lost without a word: the other side gets instants, and none marked.
+#[test]
+fn values_that_the_track_does_not_keep_are_refused() {
+    let events = |kind| {
+        let mut definition = definition(EVENTS, EVENTS);
+        let DescribeOwned::Track(def) = &mut definition else {
+            panic!("a track")
+        };
+        def.kind = TrackKindOwned::Events(kind);
+        form(&definition)
+    };
+    let (instants, plain) = (
+        events(EventsDef { ends: Ends::Instants, flags: true }),
+        events(EventsDef { ends: Ends::Spans, flags: false }),
+    );
+    let mut items = some_events(0..20);
+    items.ends = items.starts.clone();
+    items.flags = vec![0; 20];
+    for form in [&instants, &plain] {
+        cutter(4096).events(form, ItemNum::new(100), &items).expect("nothing is lost");
+    }
+    items.ends[3] += 1;
+    items.flags[5] = 1;
+    for (form, number, column) in [(&instants, 103, "an end"), (&plain, 105, "flags")] {
+        let refused = cutter(4096).events(form, ItemNum::new(100), &items);
+        let named = matches!(&refused, Err(CutError::Column { track: of, item, column: c })
+            if (*of, item.get(), *c) == (track(EVENTS), number, column));
+        assert!(named, "{column}: {refused:?}");
+    }
 }
 
 /// `items` of the track that `definition` says in one chunk, the first numbered `first`.

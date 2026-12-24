@@ -81,6 +81,15 @@ pub enum CutError {
     Kind(TrackNum),
     /// The columns of the items have different lengths, or the samples end within a sample.
     Uneven(TrackNum),
+    /// An item has a value in a column that its track does not keep.
+    Column {
+        /// Its track.
+        track: TrackNum,
+        /// Its number.
+        item: ItemNum,
+        /// The column.
+        column: &'static str,
+    },
     /// A chunk that has to be cut is larger unpacked than any side takes at once.
     ChunkTooLarge {
         /// Its track.
@@ -111,6 +120,9 @@ impl fmt::Display for CutError {
         match self {
             Self::Kind(track) => write!(f, "track {}: items of another kind", track.get()),
             Self::Uneven(track) => write!(f, "track {}: the columns do not hold the same number of items", track.get()),
+            Self::Column { track, item, column } => {
+                write!(f, "track {} item {}: {column}, which its track does not keep", track.get(), item.get())
+            }
             Self::ChunkTooLarge { track, item, unpacked } => {
                 let (track, item) = (track.get(), item.get());
                 write!(f, "track {track} item {item}: its chunk of {unpacked} bytes unpacked is too large to cut")
@@ -129,7 +141,9 @@ impl fmt::Display for CutError {
 impl Error for CutError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Kind(_) | Self::Uneven(_) | Self::ChunkTooLarge { .. } | Self::ItemsOverflow(_) | Self::Grid(_) => None,
+            Self::Kind(_) | Self::Uneven(_) | Self::Column { .. } | Self::ChunkTooLarge { .. } | Self::ItemsOverflow(_) | Self::Grid(_) => {
+                None
+            }
             Self::Times(e) => Some(e),
             Self::Payloads(e) => Some(e),
             Self::Samples(e) => Some(e),
@@ -148,7 +162,8 @@ impl Cutter {
     /// `items` of the track of `form`, the first numbered `first_item`, as blocks.
     ///
     /// A relation that never decreases may start again, as in a recording of another program that did: a new block
-    /// starts there, as within a block its values must be in order.
+    /// starts there, as within a block its values must be in order. An end apart from the start and flags are refused
+    /// where the track keeps none: they would be lost without a word.
     pub fn events(&mut self, form: &TrackForm, first_item: ItemNum, items: &EventItems) -> Result<Cut, CutError> {
         let TrackShape::Events { spans, flags, stored, monotone } = &form.shape else {
             return Err(CutError::Kind(form.number));
@@ -167,6 +182,10 @@ impl Cutter {
             && items.relations.iter().all(|r| r.len() == count);
         if !even {
             return Err(CutError::Uneven(form.number));
+        }
+        if let Some((at, column)) = not_kept(items, *spans, *flags) {
+            let item = numbered(form, first_item, at)?;
+            return Err(CutError::Column { track: form.number, item, column });
         }
         let mut cutting = EventCut {
             cutter: self,
@@ -396,6 +415,15 @@ impl EventCut<'_> {
 fn numbered(form: &TrackForm, first_item: ItemNum, at: usize) -> Result<ItemNum, CutError> {
     let number = u64::try_from(at).ok().and_then(|i| first_item.checked_add(i));
     number.ok_or(CutError::ItemsOverflow(form.number))
+}
+
+/// The first of `items` with an end apart from its start or with flags, where the track keeps no `spans` or no `flags`,
+/// and which of the two it is.
+fn not_kept(items: &EventItems, spans: bool, flags: bool) -> Option<(usize, &'static str)> {
+    let end = || items.ends.iter().zip(&items.starts).position(|(end, start)| end != start);
+    let flag = || items.flags.iter().position(|f| *f != 0);
+    let end = (!spans).then(end).flatten().map(|at| (at, "an end"));
+    end.or_else(|| (!flags).then(flag).flatten().map(|at| (at, "flags")))
 }
 
 fn wide(n: u32) -> usize {
