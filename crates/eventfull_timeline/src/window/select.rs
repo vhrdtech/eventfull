@@ -3,10 +3,10 @@
 //! moves it along time, one from an end of its range moves that end (TL-295).
 
 use egui::{CursorIcon, Modifiers, PointerButton, Pos2, Rect, Ui};
-use eventfull_time::{Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{Arrangement, Slot};
 use eventfull_view::shape::{Band, Shape, ShapeKind, ShapePath, meets_rect, shifted};
-use eventfull_view::{Orientation, Selection, ViewState, WindowError};
+use eventfull_view::{Orientation, Selection, TimeAxis, ViewState, Window, WindowError};
 
 use super::{CURSOR_GRAB_PX, WindowInput, along_cursor, hover_pos, rect};
 
@@ -29,6 +29,8 @@ pub(super) enum Does {
     Scrub,
     /// It selects a range.
     Select,
+    /// It draws this shape: the tool as the drag began, whatever the host sets while it lasts.
+    Draw(ShapeKind),
     /// It moves the selection along time.
     Move,
     /// It moves the start of the selected range.
@@ -73,12 +75,56 @@ struct Drag {
     base: Selection,
 }
 
+/// A window's lanes as drawn: where a point on the screen lies in time and across them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ground<'a> {
+    /// Where the window is drawn.
+    pub(crate) origin: Pos2,
+    /// Where its parts sit.
+    pub(crate) a: &'a Arrangement,
+    /// The axis along the lanes.
+    pub(crate) axis: &'a TimeAxis,
+    /// The window of time the axis shows.
+    pub(crate) window: Window,
+    /// The view's clock.
+    pub(crate) clock: &'a Clock,
+}
+
+impl<'a> Ground<'a> {
+    fn of(origin: Pos2, view: &'a ViewState, input: &WindowInput<'a>) -> Self {
+        Self {
+            origin,
+            a: input.arrangement,
+            axis: input.axis,
+            window: view.window(),
+            clock: view.clock(),
+        }
+    }
+
+    /// The tick under `p`, held to the lanes' ends.
+    fn tick_at(&self, p: Pos2) -> Result<Tick, WindowError> {
+        let len = f64::from(self.a.along_len());
+        let along = f64::from(self.a.along_at(p.x - self.origin.x, p.y - self.origin.y)).clamp(0.0, len);
+        self.window.tick_at(self.clock, self.axis.offset_at(along), Rounding::NearestEven)
+    }
+
+    /// The shape a drag of the `kind` tool through `points` draws, in fractions of each lane; none where it crosses
+    /// none.
+    pub(crate) fn shape(&self, kind: ShapeKind, points: &[Pos2]) -> Result<Option<Shape>, WindowError> {
+        let Some((first, rest)) = points.split_first() else {
+            return Ok(None);
+        };
+        let mut path = ShapePath::new(kind, self.tick_at(*first)?, content_across(self.a, self.origin, *first));
+        for p in rest {
+            path.to(self.tick_at(*p)?, content_across(self.a, self.origin, *p));
+        }
+        Ok(path.shape(bands(self.a)))
+    }
+}
+
 /// The tick under `p` on the view's clock.
-fn tick_at(origin: Pos2, view: &ViewState, input: &WindowInput, p: Pos2) -> Result<Tick, WindowError> {
-    let a = input.arrangement;
-    let len = f64::from(a.along_len());
-    let along = f64::from(a.along_at(p.x - origin.x, p.y - origin.y)).clamp(0.0, len);
-    view.window().tick_at(view.clock(), input.axis.offset_at(along), Rounding::NearestEven)
+pub(super) fn tick_at(origin: Pos2, view: &ViewState, input: &WindowInput, p: Pos2) -> Result<Tick, WindowError> {
+    Ground::of(origin, view, input).tick_at(p)
 }
 
 /// What a drag from `p` takes of the selection: an end of its range, else the whole of it; none beside it. A selected
@@ -128,6 +174,7 @@ fn does_at(origin: Pos2, view: &ViewState, input: &WindowInput, (p, modifiers): 
     let a = input.arrangement;
     let selects = (plain == LaneDrag::Select) != modifiers.command;
     let taken = (selects && !modifiers.shift).then(|| taken(origin, view, input, p)).flatten();
+    let select = input.tool.kind().map_or(Does::Select, Does::Draw);
     let near_line = || {
         along_cursor(view, input)
             .is_some_and(|c| (c - f64::from(a.along_at(p.x - origin.x, p.y - origin.y))).abs() <= f64::from(CURSOR_GRAB_PX))
@@ -137,7 +184,7 @@ fn does_at(origin: Pos2, view: &ViewState, input: &WindowInput, (p, modifiers): 
         Some(end @ (Does::MoveStart | Does::MoveEnd)) => end,
         _ if near_line() => Does::Scrub,
         Some(whole) => whole,
-        None if selects => Does::Select,
+        None if selects => select,
         None => Does::Scrub,
     }
 }
@@ -172,7 +219,7 @@ pub(super) fn does(ui: &Ui, origin: Pos2, view: &ViewState, input: &WindowInput,
             Orientation::Horizontal => CursorIcon::ResizeHorizontal,
             Orientation::Vertical => CursorIcon::ResizeVertical,
         }),
-        Does::Scrub | Does::Select | Does::Nothing => {}
+        Does::Scrub | Does::Select | Does::Draw(_) | Does::Nothing => {}
     }
     does
 }
