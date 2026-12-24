@@ -134,7 +134,7 @@ fn once<'a>(part: Part, mut before: impl Iterator<Item = Result<&'a str, ShapeEr
 
 /// Whether a character could make a text in a dialog read as something it is not: controls, line and paragraph
 /// separators, marks and overrides of direction, and characters without a width.
-fn misleads(c: char) -> bool {
+pub fn misleads(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
