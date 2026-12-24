@@ -692,27 +692,38 @@ async fn a_credit_sink_takes_more_than_its_credit_beside_calls() {
     assert_eq!(taken, Taken { bytes, sum: (ITEM * (0..ITEMS).sum::<usize>()) as u64 });
 }
 
-/// The sink takes its items to the end while a call goes on that outlasts the test.
+/// An open sink takes its items to the end while a call goes on that outlasts the test. Opening one waits for the calls before.
 #[tokio::test]
-async fn a_credit_sink_goes_on_while_a_long_call_runs() {
+async fn an_open_credit_sink_goes_on_while_a_long_call_runs() {
     const ITEM: usize = 16 << 10;
     const ITEMS: usize = 100;
     assert!((ITEM * ITEMS) as u64 > CONTRACT.credit.get().into(), "all fits without credit that comes back");
     let (_child, client) = connected(Path::new(TRIAL)).await;
     let cx = CallContext::local();
-    let mut long = pin!(Trialled::work(&client, &cx, 1, Millis::new(3_600_000)));
-    // the call is on its way before the first item
-    assert!(future::poll_once(long.as_mut()).await.is_none(), "the long call ended at once");
-    let items = futures_lite::stream::repeat_with(|| TailBytesOwned(vec![1; ITEM])).take(ITEMS);
+    let (call_runs, runs) = tokio::sync::oneshot::channel::<()>();
+    let items = futures_lite::stream::unfold((0, Some(runs)), |(sent, mut runs)| async move {
+        // the first item opens the sink, the others come beside the call
+        if sent == 1
+            && let Some(runs) = runs.take()
+        {
+            runs.await.expect("the call starts");
+        }
+        (sent < ITEMS).then(|| (TailBytesOwned(vec![1; ITEM]), (sent + 1, runs)))
+    });
     let sent = async {
         Trialled::take(&client, &cx, item_source(items)).await.expect("the sink takes all");
         true
     };
-    let ended = async {
-        let end = long.as_mut().await;
+    let called = async {
+        while Trialled::taken(&client, &cx).await.expect("a call beside the sink").bytes == 0 {}
+        let mut long = pin!(Trialled::work(&client, &cx, 1, Millis::new(3_600_000)));
+        // the call is on its way before the second item
+        assert!(future::poll_once(long.as_mut()).await.is_none(), "the long call ended at once");
+        call_runs.send(()).expect("the items wait for it");
+        let end = long.await;
         panic!("the long call ended before the sink: {end:?}")
     };
-    assert!(timeout(HANG_MAX, future::or(sent, ended)).await.expect("the credit comes back beside a call"));
+    assert!(timeout(HANG_MAX, future::or(sent, called)).await.expect("the credit comes back beside a call"));
 }
 
 #[tokio::test]

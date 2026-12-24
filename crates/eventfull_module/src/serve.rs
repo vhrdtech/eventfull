@@ -30,8 +30,8 @@
 ///   `Send`, `Sync` and holds no borrow; what a call changes stands behind a lock.
 ///
 /// A sink of the contract is a method of the local trait that reads its items to their end. It runs beside the calls, on
-/// their thread: work between two items that takes long holds them up. While any call runs, a new item waits: a contract
-/// with a sink has no long calls beside it.
+/// their thread: work between two items that takes long holds them up. The items of an open credit sink also come while a
+/// call runs, but opening any sink or stream waits for the calls before it: a host opens them before a long call.
 ///
 /// The module's crate depends on the contract's crate, `eventfull_module_api` and `wire_weaver`, which the generated
 /// code names, and on `ww_stream` where the contract has a credit sink.
