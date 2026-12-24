@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{ChainReader, GridIndex, PieceSources};
@@ -22,9 +23,9 @@ const FLOOR_NODES: u64 = 64;
 const MEAN_LEVEL_BELOW_POWER_DB: f64 = 2.506_8;
 /// Tiles read cell by cell at most, where every node of a grid holds silence, for the floor of the levels between it.
 const SILENT_TILES_MAX: usize = 64;
-/// Share of its width a growing grid's range moves by at most for a second of data: 3 dB of 60 dB, a drift the eye
-/// doesn't take for a jump.
-const MOVE_SHARE_PER_S: f64 = 0.05;
+/// The least data a growing grid's range moves its own width in: 3 dB a second of 60 dB, a drift the eye doesn't take
+/// for a jump.
+const MOVE_TIME: Duration = Duration::from_secs(20);
 /// 2^64 over the golden ratio: the factor of a multiplicative hash that spreads numbers in a row evenly.
 const HASH_FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -154,6 +155,19 @@ struct Values {
     tile: u32,
 }
 
+impl Values {
+    /// How the values of grid `index` read, its tiles `tile` cells.
+    fn of(index: &GridIndex, tile: u32) -> Self {
+        let scale = index.shape().scale.to_f64();
+        let none_at = match (holds_levels(index.shape()), index.shape().shape.element == ElementDesc::of(Element::I16)) {
+            (true, true) => f64::from(i16::MIN),
+            (true, false) => f64::NEG_INFINITY,
+            (false, _) => 0.0,
+        };
+        Self { scale, none: none_at, tile }
+    }
+}
+
 impl RangeFold {
     /// Ready to fold grid `grid` over `index` at summary level `level`: on from the steps folded before where `index`
     /// holds more of them at the same level, else from none. The first step whose nodes or chunks are read.
@@ -252,13 +266,13 @@ impl RangeFold {
 
     /// The range `bare` as its lane shows it: at least as wide as `floor` asks, and of a grid still `growing` near the
     /// range shown before (TL-369). It opens at once to a value past its ends where its ends are the grid's; a floor
-    /// that is an average, and an end drawing in, move by [MOVE_SHARE_PER_S] for a second of data past the last range's.
+    /// that is an average, and an end drawing in, move at most their width in [MOVE_TIME] of data.
     fn shown(&mut self, bare: LevelRange, floor: HeatmapFloor, (to, clock, growing): (i64, &Clock, bool)) -> LevelRange {
         let mut range = bare;
         let before = self.shown.filter(|s| growing && s.floor == floor && s.range.scale == bare.scale);
         if let Some(Shown { range: was, to: then, .. }) = before {
             let seconds = clock.seconds(Ticks(to.saturating_sub(then))).map_or(0.0, |s| s.get().to_f64());
-            let step = (seconds.max(0.0) * MOVE_SHARE_PER_S).min(1.0) * (was.hi - was.lo);
+            let step = (seconds / MOVE_TIME.as_secs_f64()).clamp(0.0, 1.0) * (was.hi - was.lo);
             // every level the grid holds, or a grid's least value: the end is a value held
             let held = floor.levels == LevelsShown::All || bare.scale == LevelScale::Linear;
             range.lo = if held {
@@ -333,32 +347,52 @@ pub(super) fn range_of<P: PieceSources>(
     {
         return Ok(k.range);
     }
-    let holds_levels = holds_levels(index.shape());
-    let counts = holds_counts(index.shape());
-    let none = if holds_levels {
+    let (of, blocks) = fold_grid(chain, (track, index), &mut lane.fold)?;
+    lane.range_blocks = blocks;
+    let (holds_levels, counts) = (holds_levels(index.shape()), holds_counts(index.shape()));
+    if holds_levels || lane.fold.lo >= 0.0 {
+        lane.range_blocks += lane.fold.read_silent(chain, index, of)?;
+    }
+    let bare = match (holds_levels, counts) {
+        (_, true) => LevelRange::of_counts(lane.fold.hi),
+        (true, _) => lane.fold.levels(floor),
+        (false, _) => lane.fold.powers(floor),
+    };
+    let Some((bare, (_, to))) = bare.zip(index.ticks()) else {
+        return Ok(empty_range(index));
+    };
+    let growing = chain.end() == ChainEnd::Unclosed;
+    Ok(lane.fold.shown(bare, floor, (to, clock, growing)))
+}
+
+/// The range of grid `index` while it holds no cell or no level.
+fn empty_range(index: &GridIndex) -> LevelRange {
+    if holds_levels(index.shape()) {
         LevelRange { scale: LevelScale::Levels, ..LevelRange::default() }
-    } else if counts {
+    } else if holds_counts(index.shape()) {
         LevelRange { scale: LevelScale::Linear, lo: 0.0, hi: 1.0 }
     } else {
         LevelRange::default()
-    };
+    }
+}
+
+/// Folds what grid `index` holds past `fold`'s: its nodes, or its chunks where it has no summary level yet. Answers how
+/// its values read and the blocks fetched.
+fn fold_grid<P: PieceSources>(
+    chain: &ChainReader<P>,
+    (track, index): (TrackId, &Arc<GridIndex>),
+    fold: &mut RangeFold,
+) -> Result<(Values, usize), HeatmapError> {
     let steps = index.items().end.saturating_sub(index.items().start);
     let levels = || index.summary_levels();
     let (axis, _) = axis_of(index)?;
-    let scale = index.shape().scale.to_f64();
-    let none_at = match (holds_levels, index.shape().shape.element == ElementDesc::of(Element::I16)) {
-        (true, true) => f64::from(i16::MIN),
-        (true, false) => f64::NEG_INFINITY,
-        (false, _) => 0.0,
-    };
-    let of = Values { scale, none: none_at, tile: axis.tile_extent.0 };
+    let of = Values::of(index, axis.tile_extent.0);
     // the minimum and the maximum are the same at every level
     let level = levels()
         .filter(|(_, shift)| steps >> shift >= FLOOR_NODES)
         .last()
         .or_else(|| levels().next())
         .map(|(l, _)| l);
-    let fold = &mut lane.fold;
     let from = fold.renew((track, chain.described().id), index, level);
     // the nodes and chunks from the first step of each tile's last: one a refresh made longer replaces its mean
     let time = index.tick_of(from).unwrap_or(i64::MIN)..i64::MAX;
@@ -377,20 +411,7 @@ pub(super) fn range_of<P: PieceSources>(
             fold.chunk(values, (cells, first..first.saturating_add(count)), of);
         })?
     };
-    lane.range_blocks = visit.blocks;
-    if holds_levels || lane.fold.lo >= 0.0 {
-        lane.range_blocks += lane.fold.read_silent(chain, index, of)?;
-    }
-    let bare = match (holds_levels, counts) {
-        (_, true) => LevelRange::of_counts(lane.fold.hi),
-        (true, _) => lane.fold.levels(floor),
-        (false, _) => lane.fold.powers(floor),
-    };
-    let Some((bare, (_, to))) = bare.zip(index.ticks()) else {
-        return Ok(none);
-    };
-    let growing = chain.end() == ChainEnd::Unclosed;
-    Ok(lane.fold.shown(bare, floor, (to, clock, growing)))
+    Ok((of, visit.blocks))
 }
 
 /// The `p`th percentile of `values`, each with its weight, by nearest rank, NaN left out: the least value at least `p`
