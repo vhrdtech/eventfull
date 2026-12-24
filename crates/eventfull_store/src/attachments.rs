@@ -15,6 +15,10 @@
 //! ([Refused::AttachmentsFull]), that of one doesn't apply. A picture of the base that no longer reads stops no edit.
 //! An item no call of the project changed stays the base's, with its attachments.
 //!
+//! A trim stores the needed attachments of the pieces it removes again, so it is refused while one of them doesn't
+//! read: nothing is lost, and putting the same bytes again heals it. A read opens every piece of the project, as does a
+//! put of bytes held already: for a click, not for every frame.
+//!
 //! A file that never held an attachment reads in builds before them. From the first on, those refuse it
 //! ([Refused::WireLine]).
 
@@ -30,7 +34,8 @@ pub const ATTACHMENT_BYTES_DEFAULT: Bytes<u64> = Bytes::new(256 << 10);
 /// Bytes of a project's attachments together, unless the host says another limit: 64 MiB.
 pub const ATTACHMENTS_BYTES_DEFAULT: Bytes<u64> = Bytes::new(64 << 20);
 
-/// The most a project's attachments may take. Asked of a put only: what a project holds above them stays.
+/// The most a project's attachments may take. Asked of a put, and the total of a call that copies a
+/// base's: what a project holds above them stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttachmentLimits {
     /// One attachment; [BLOB_BYTES_MAX](eventfull_core::BLOB_BYTES_MAX) at most, whatever is set

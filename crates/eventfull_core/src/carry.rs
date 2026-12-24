@@ -397,7 +397,7 @@ impl ProjectModel {
             }
             (SlotKey::Item(id), SlotOwned::Item(i)) => self.take_item(id, i),
             (SlotKey::Blob(hash), SlotOwned::Blob(b)) if b.blob.hash == hash && self.check_blob(&b.blob).is_ok() => {
-                _ = self.state.blobs.insert(hash, b)
+                _ = self.state.blobs.insert(hash, b);
             }
             (SlotKey::Segment(k), SlotOwned::Segment(s)) => {
                 self.touched.entry(Subject::Segment(k.from, k.to, k.a0)).or_default();

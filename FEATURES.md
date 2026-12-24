@@ -4450,6 +4450,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     A memory project that drops its oldest pieces refuses them until it is spilled.
   - A call that changes a base's comment copies the pictures it or its undo names into the overlay, so the base may
     drop them. The limit of all refuses such a call, the limit of one does not; a picture that is lost stops no edit.
+  - A trim is refused while a needed picture in its pieces doesn't read, until the same bytes are put again. A read
+    opens every piece of a folder project.
   - Core wire `w4.17`, stated by a project file from its first attachment on: an older build reads files without one
     and refuses the others (`Refused::WireLine`).
   - Where: `eventfull_core/src/blobs.rs`, `eventfull_store/src/attachments.rs`,
