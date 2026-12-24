@@ -46,6 +46,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Over a wide group the hover card tells the items within 24 points of the pointer, lit on the lane (TL-55).
+- Breaking: `Spotlight` has the new field `torch`, `GroupCard` the new fields `whole` and `far` (TL-55).
 - Layouts are `w5.34`: the core types they hold are at `w4.17` (MRK-14).
 - Breaking: `WindowInput` has the new fields `tool_buttons` and `pin` (TL-365).
 - A tool set during a drag takes effect with the next drag (TL-365).

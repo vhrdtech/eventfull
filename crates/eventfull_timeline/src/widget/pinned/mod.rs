@@ -34,6 +34,7 @@ use eventfull_view::time_text::{clock_time, duration, duration_on};
 use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 
 use self::items::{ItemList, Line, Read};
+use super::hover::Told;
 use super::hovered::{HoverAsk, Hovered};
 use super::list::LaneBody;
 use super::{Timeline, layers};
@@ -419,29 +420,45 @@ impl Timeline {
 
     /// Pins the card of the items read for `ask`; one pinned already comes to the front.
     fn pin(&mut self, ui: &Ui, ask: &HoverAsk, view: &ViewState) {
-        let same = |p: &&Pin| p.track == ask.track && p.ordinals == ask.ordinals;
+        let h = &self.shown.hovered;
+        let Some(first) = h.items.first() else { return };
+        // the card on screen may stand a moment behind the pointer: what it says is what is pinned
+        let told = h.group.as_ref().map(|g| {
+            let read = || Told { lit: h.lit.clone(), near: h.near, time: g.time };
+            self.popup.told(ask.subject()).unwrap_or_else(read)
+        });
+        let ordinals = told.as_ref().map_or(&ask.ordinals, |t| &t.lit).clone();
+        let same = |p: &&Pin| p.track == ask.track && p.ordinals == ordinals;
         if let Some(p) = self.pinned.cards.iter().find(same) {
             ui.ctx().move_to_top(LayerId::new(Order::Tooltip, self.card_id(p.number)));
             return;
         }
-        let h = &self.shown.hovered;
-        let Some(first) = h.items.first() else { return };
         let spans = || h.items.iter().zip(h.shown.iter().copied().chain(core::iter::repeat(None)));
-        let span = match &h.group {
-            Some(g) => g.time,
+        let digits = self.request.digits_of(ask.track);
+        let mut span = match &told {
+            Some(t) => t.time,
             None => spans().next().and_then(|(it, shown)| span_of(it, shown)),
         };
-        let digits = self.request.digits_of(ask.track);
-        let (lone, list, last) = if ask.lone().is_some() {
+        let (lone, list, last) = if told.is_none() {
             let lone = Lone { times: *first, tooltip: h.tooltip.clone() };
             (Some(lone), None, Some(Tick(first.start)))
         } else {
-            let end = ask.ordinals.end;
+            let end = ordinals.end;
             let last =
                 self.list_layout
                     .items(&self.store, (&self.request, &self.shown.tracks), (ask.track, end.saturating_sub(1)..end, digits));
-            let list = ItemList::new(ask.ordinals.clone(), h.near);
-            (None, Some(list), last.items.first().map(|i| Tick(i.start)))
+            let at = last.items.first().map(|i| Tick(i.start));
+            match last.items.first() {
+                // one item of the group has the card it has alone
+                Some(it) if end.saturating_sub(ordinals.start) == 1 => {
+                    span = span_of(it, last.shown.first().copied().flatten());
+                    (Some(Lone { times: *it, tooltip: last.tooltip }), None, at)
+                }
+                _ => {
+                    let near = told.as_ref().map_or(ordinals.start, |t| t.near);
+                    (None, Some(ItemList::new(ordinals.clone(), near)), at)
+                }
+            }
         };
         let mark = match self.shown.lanes.get(&ask.track) {
             Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals.start == ask.ordinals.start),
@@ -458,7 +475,7 @@ impl Timeline {
             track: ask.track,
             run: self.shown.tracks.get(ask.track).map(|f| f.run),
             clock: view.clock().clone(),
-            ordinals: ask.ordinals.clone(),
+            ordinals,
             digits,
             span,
             last,

@@ -739,6 +739,8 @@ impl ListLayout {
         let tracks = &Arc::clone(&list.tracks);
         let at = HoverAxis::of(r, tracks, (axis, own), (&list.clocks, routes)).map(HoverAt::Pointer);
         epoch.with_dependent_mut(|_, readers| {
+            // its items may be others now, or decode anew
+            list.hovered.whole = None;
             hover(store, (readers, tracks), (r, r.hover_digits()), (r.hover.as_ref(), at), &mut list.hovered);
             list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
         });
@@ -755,7 +757,7 @@ impl ListLayout {
     ) -> Hovered {
         let mut out = Hovered::default();
         let ask = HoverAsk::new(track, (ordinals, false), 0.0);
-        let at = place_of(tracks, track, &r.clock, &mut self.routes).map(HoverAt::Named);
+        let at = place_of(tracks, track, &r.clock, &mut self.routes).ok().map(HoverAt::Named);
         self.epoch
             .with_dependent_mut(|_, readers| hover(store, (readers, tracks), (r, digits), (Some(&ask), at), &mut out));
         out

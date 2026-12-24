@@ -27,6 +27,8 @@ pub(crate) struct HoverAsk {
     /// Where on a group the pointer is, in points from the lanes' start: its card lists the items there (TL-219). 0 on
     /// a lone item.
     pub along: f64,
+    /// The part of a wide group at the pointer that its card tells, in points from the lanes' start (TL-55).
+    pub torch: Option<(f64, f64)>,
 }
 
 impl HoverAsk {
@@ -34,7 +36,13 @@ impl HoverAsk {
     pub fn new(track: LaneTrack, (ordinals, alone): (Range<u64>, bool), along: f64) -> Self {
         // a lone item's card is the same wherever the pointer is on it
         let group = ordinals.end.saturating_sub(ordinals.start) > 1;
-        Self { track, ordinals, alone, along: if group { along } else { 0.0 } }
+        Self {
+            track,
+            ordinals,
+            alone,
+            along: if group { along } else { 0.0 },
+            torch: None,
+        }
     }
 
     /// Its item where the mark holds one alone.
@@ -69,6 +77,14 @@ pub(crate) struct ItemsSubject {
     pub group: bool,
 }
 
+/// What all the items of a group are, kept while the pointer moves over it.
+#[derive(Debug)]
+pub(super) struct WholeRead {
+    track: LaneTrack,
+    ordinals: Range<u64>,
+    group: Group,
+}
+
 /// The items under the pointer, read.
 #[derive(Debug, Default)]
 pub(crate) struct Hovered {
@@ -84,6 +100,10 @@ pub(crate) struct Hovered {
     pub tooltip: Tooltip,
     /// What a group holds of each kind; none for a lone item.
     pub group: Option<GroupCard>,
+    /// The items its card tells: all of them, or those of a wide group in reach of the pointer (TL-55).
+    pub lit: Range<u64>,
+    /// What all the items of the group are.
+    pub(super) whole: Option<WholeRead>,
 }
 
 impl Hovered {
@@ -121,7 +141,7 @@ impl<'a> HoverAxis<'a> {
             let axis = own.iter().find(|o| o.key == key)?.axis.as_ref()?;
             return Some(Self { axis, clock: &c.clock, window: c.window, place: None });
         }
-        let place = place_of(tracks, track, &r.clock, routes)?;
+        let place = place_of(tracks, track, &r.clock, routes).ok()?;
         Some(Self { axis: main, clock: &r.clock, window: r.window, place })
     }
 
@@ -132,10 +152,17 @@ impl<'a> HoverAxis<'a> {
     }
 }
 
-/// Where the clock of `track` lies on `view`, the view's clock: none for the view's own. None where no map leads there.
-pub(super) fn place_of(tracks: &Tracks, track: LaneTrack, view: &Clock, routes: &mut Routes) -> Option<Option<LayerPlace>> {
-    let map = routes.get(tracks.clock_graph(), tracks.get(track)?.clock, view.key()).ok()?;
-    Some(map.map(|m| LayerPlace::new(Arc::clone(m))))
+/// No map leads from a track's clock to the view's, or the track is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NoPlace;
+
+/// Where the clock of `track` lies on `view`, the view's clock: none for the view's own.
+pub(super) fn place_of(tracks: &Tracks, track: LaneTrack, view: &Clock, routes: &mut Routes) -> Result<Option<LayerPlace>, NoPlace> {
+    let facts = tracks.get(track).ok_or(NoPlace)?;
+    let Ok(map) = routes.get(tracks.clock_graph(), facts.clock, view.key()) else {
+        return Err(NoPlace);
+    };
+    Ok(map.map(|m| LayerPlace::new(Arc::clone(m))))
 }
 
 /// The times of an item on the clock `place` leads to; none where no segment of it holds the item.
@@ -210,26 +237,94 @@ pub(super) fn hover(
     };
     let near = tick.filter(|_| group).and_then(|t| nearest(reads, &ask.ordinals, place, t));
     out.near = near.unwrap_or(ask.ordinals.start);
+    let reach = match &at {
+        HoverAt::Pointer(axis) => ask.torch.and_then(|torch| Reach::of(reads, &ask.ordinals, axis, torch)),
+        HoverAt::Named(_) => None,
+    };
+    // nothing in reach leaves the item nearest it
+    out.lit = match &reach {
+        Some(r) if r.ordinals.is_empty() => out.near..out.near.saturating_add(1),
+        Some(r) => r.ordinals.clone(),
+        None => ask.ordinals.clone(),
+    };
     // an item that does not read is left out of the list
     out.items
-        .extend(listed_near(&ask.ordinals, out.near).filter_map(|o| placed(place, reads.times(o).ok().flatten()?)));
+        .extend(listed_near(&out.lit, out.near).filter_map(|o| placed(place, reads.times(o).ok().flatten()?)));
     let lane = LaneDecoder::new(&*decoders, reads);
     let on_axis = |t: Tick| place.map_or(Some(t), |p| p.start(t.0).map(Tick));
     if lane.moves() {
         out.shown.extend(out.items.iter().map(|t| lane.shown_at(t.ordinal).and_then(on_axis)));
     }
     // lines that do not read are left out; the items' times still show
-    lane.tooltip(ask.ordinals.clone(), out.near, &mut out.tooltip).ok();
+    lane.tooltip(out.lit.clone(), out.near, &mut out.tooltip).ok();
     out.tooltip.place_last(on_axis);
-    if group {
+    if !group {
+        return;
+    }
+    let span_on = |t: TickSpan| {
+        let ends = ItemTimes { ordinal: 0, start: t.start().0, end: t.end().0, flags: 0 };
+        placed(place, ends).and_then(|t| TickSpan::new(Tick(t.start), Tick(t.end)))
+    };
+    let whole = out.whole.take().filter(|w| w.track == ask.track && w.ordinals == ask.ordinals);
+    let whole = whole.unwrap_or_else(|| {
         let mut group = Group::default();
         lane.group(&ask.ordinals, &mut group);
-        // rates and gaps count the track's own ticks
-        let card = GroupCard::of(&group, &clock);
-        let time = card.time.and_then(|t| {
-            let ends = ItemTimes { ordinal: 0, start: t.start().0, end: t.end().0, flags: 0 };
-            placed(place, ends).and_then(|t| TickSpan::new(Tick(t.start), Tick(t.end)))
-        });
-        out.group = Some(GroupCard { time, ..card });
+        WholeRead { track: ask.track, ordinals: ask.ordinals.clone(), group }
+    });
+    // rates and gaps count the track's own ticks
+    let mut card = if let Some(reach) = &reach {
+        let mut part = Group::default();
+        if !reach.ordinals.is_empty() {
+            lane.group(&reach.ordinals, &mut part);
+        }
+        GroupCard::lit(&part, &whole.group, &clock)
+    } else {
+        GroupCard::of(&whole.group, &clock)
+    };
+    card.time = card.time.and_then(span_on);
+    if let Some(w) = &mut card.whole {
+        w.time = w.time.and_then(span_on);
+    }
+    if let (Some(reach), HoverAt::Pointer(axis), Some(at)) = (reach.filter(|r| r.ordinals.is_empty()), &at, tick)
+        && let Some(near) = out.items.iter().find(|i| i.ordinal == out.near)
+    {
+        let off = if near.start > at {
+            near.start.saturating_sub(at)
+        } else {
+            near.end.saturating_sub(at).min(0)
+        };
+        card.set_far(reach.time, (axis.clock, off));
+    }
+    out.group = Some(card);
+    out.whole = Some(whole);
+}
+
+/// The items of a group in the torch.
+#[derive(Debug)]
+struct Reach {
+    /// Those that lie in it; empty where none does.
+    ordinals: Range<u64>,
+    /// Its stretch, on the axis' clock.
+    time: Option<TickSpan>,
+}
+
+impl Reach {
+    /// The items of `group` in the stretch `from` to `to` along `axis`; none where it has no ticks or they do not read.
+    fn of(reads: EventLayers<'_, '_>, group: &Range<u64>, axis: &HoverAxis<'_>, (from, to): (f64, f64)) -> Option<Self> {
+        let place = axis.place.as_ref();
+        let (t0, t1) = (axis.tick(from)?, axis.tick(to)?);
+        let mut first = first_from(reads, group, place, t0).ok()?;
+        let end = first_from(reads, group, place, t1.saturating_add(1)).ok()?;
+        // the item before them may still last into it
+        if let Some(before) = first.checked_sub(1).filter(|o| group.contains(o))
+            && let Some(t) = reads.times(before).ok().flatten().and_then(|t| placed(place, t))
+            && t.end > t0
+        {
+            first = before;
+        }
+        Some(Self {
+            ordinals: first..end.max(first),
+            time: TickSpan::new(Tick(t0), Tick(t1)),
+        })
     }
 }

@@ -8,7 +8,7 @@
 //! - It never hides and shows again between neighbours: over nothing it keeps what it showed last for
 //!   [Motion::hover_grace](crate::theme::Motion::hover_grace), then goes, or says that nothing happened there.
 //! - A press, the wheel, a key that moves the view and an open menu put it away at once, till the pointer rests anew.
-//! - Under a resting pointer it changes at most every [Motion::card_update](crate::theme::Motion::card_update), and while
+//! - Under a resting pointer, or one that moves over one mark, it changes at most every [Motion::card_update](crate::theme::Motion::card_update), and while
 //!   the lanes scroll on it keeps its item until that leaves the window.
 //!
 //! - While the lanes' content moves, a moving pointer meets another mark in every frame: the card keeps its item until the
@@ -20,6 +20,8 @@
 //! one with the host's entries (TL-363): that one stays while the pointer is on it, and outlasts what the pointer passes
 //! on its way there for the grace time. Its size only grows while one subject stays under the pointer, so a shorter value does not make
 //! it jump; another lane or other items start it again at their own size.
+
+use core::ops::Range;
 
 use eventfull_store::ItemTimes;
 use eventfull_store::LaneTrack;
@@ -50,8 +52,8 @@ pub(crate) enum Under<'a> {
     Nothing,
     /// Something whose card the layout has not read yet: the card shows what it showed while it is up.
     Pending,
-    /// The items of an event lane's mark, read, and which mark it is.
-    Items(ItemsSubject, ItemsCard<'a>),
+    /// The items of an event lane's mark, read, which mark it is and which of its items the card tells.
+    Items((ItemsSubject, Range<u64>), ItemsCard<'a>),
     /// What a lane of values holds at the pointer: its track and the card, its ticks on the scene's clock.
     Lane(LaneTrack, &'a LaneCard),
     /// What a view lane's hit names (TL-202): the view's id, then the card's title and lines.
@@ -87,7 +89,7 @@ impl Under<'_> {
     fn subject(&self) -> Option<Subject> {
         match self {
             Self::Nothing | Self::Pending => None,
-            Self::Items(mark, _) => Some(Subject::Items(*mark)),
+            Self::Items((mark, _), _) => Some(Subject::Items(*mark)),
             Self::Lane(track, _) => Some(Subject::Lane(*track)),
             Self::View(id, hit) => Some(Subject::View((*id).to_owned(), hit.title.clone())),
             Self::NoData(hit) => Some(Subject::NoData(hit.track, hit.card.title, hit.stretch)),
@@ -169,6 +171,8 @@ enum Subject {
 /// The items of [ItemsCard], kept while the card is up.
 #[derive(Debug)]
 struct Items {
+    /// The items it tells: all of the mark's, or those of a wide group at the pointer.
+    lit: Range<u64>,
     cursor: Option<Tick>,
     count: u64,
     group: Option<GroupCard>,
@@ -193,6 +197,17 @@ enum Content {
     },
     NoData(Box<NoDataHit>),
     Pair(Box<PairCard>),
+}
+
+/// What a group's card tells: the pinned card takes it over.
+#[derive(Debug, Clone)]
+pub(super) struct Told {
+    /// The items.
+    pub(super) lit: Range<u64>,
+    /// The item nearest the pointer.
+    pub(super) near: u64,
+    /// From the first item's start to the latest end.
+    pub(super) time: Option<TickSpan>,
 }
 
 /// The card under the pointer, kept between frames.
@@ -228,6 +243,14 @@ impl HoverPopup {
     /// Where the card is on screen as last drawn; None while it is down.
     pub(crate) fn rect(&self) -> Option<Rect> {
         self.rect
+    }
+
+    /// What the card shows of the group `of`: its items told, the nearest of them, and when they are. None while it shows
+    /// anything else.
+    pub(super) fn told(&self, of: ItemsSubject) -> Option<Told> {
+        let Content::Items(it) = &self.content else { return None };
+        let group = it.group.as_ref().filter(|_| self.open && self.subject == Some(Subject::Items(of)))?;
+        Some(Told { lit: it.lit.clone(), near: it.near, time: group.time })
     }
 
     /// Shows the card, egui's area `card`, over `area`, the timeline's response, for what is `under` the pointer in `lane`.
@@ -337,6 +360,11 @@ impl HoverPopup {
         let (at, from, stand) = self.taken?;
         let subject = under.subject();
         if from != pointer {
+            // over one group its numbers change as rarely as under a pointer at rest: they can be read (TL-55)
+            if matches!(self.subject, Some(Subject::Items(_))) && subject == self.subject {
+                let left = secs(scene.theme.motion.card_update) - (input.now - at);
+                return (left.get() > 0.0).then_some(left);
+            }
             // marks slide past a pointer that moves too: none of them is what it went to
             let left = secs(scene.theme.motion.card_rest) - self.rested(input);
             let on_lane = self.lane.is_some_and(|(r, _)| r.contains(pointer));
@@ -359,7 +387,7 @@ impl HoverPopup {
             return t.start() < visible.end() && t.end() >= visible.start();
         }
         let Content::Items(it) = &self.content else { return false };
-        if let Some(span) = it.group.as_ref().and_then(|g| g.time) {
+        if let Some(span) = it.group.as_ref().and_then(|g| g.whole.as_ref().map_or(g.time, |w| w.time)) {
             return span.start() < visible.end() && span.end() >= visible.start();
         }
         let shown = it.shown.iter().copied().chain(core::iter::repeat(None));
@@ -391,7 +419,7 @@ impl HoverPopup {
     fn take_content(&mut self, under: &Under<'_>) {
         match under {
             Under::Nothing | Under::Pending => {}
-            Under::Items(_, card) => self.take_items(card),
+            Under::Items((_, lit), card) => self.take_items(lit, card),
             Under::Lane(_, card) => {
                 if !matches!(&self.content, Content::Lane(kept) if **kept == **card) {
                     self.content = Content::Lane(Box::new((*card).clone()));
@@ -428,9 +456,10 @@ impl HoverPopup {
     }
 
     /// Takes `card` as the content, copying only what changed.
-    fn take_items(&mut self, card: &ItemsCard<'_>) {
+    fn take_items(&mut self, lit: &Range<u64>, card: &ItemsCard<'_>) {
         if !matches!(self.content, Content::Items(_)) {
             self.content = Content::Items(Box::new(Items {
+                lit: 0..0,
                 cursor: None,
                 count: 0,
                 group: None,
@@ -443,6 +472,7 @@ impl HoverPopup {
             }));
         }
         let Content::Items(it) = &mut self.content else { return };
+        it.lit.clone_from(lit);
         (it.cursor, it.count, it.near) = (card.cursor, card.count, card.near);
         if it.group.as_ref() != card.group {
             it.group = card.group.cloned();

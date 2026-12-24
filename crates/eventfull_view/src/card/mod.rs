@@ -18,7 +18,7 @@ use eventfull_time::{Tick, TickSpan};
 
 use crate::colour::LaneColour;
 
-pub use group::{GROUP_KINDS_MAX, GroupCard, GroupField, KindRow};
+pub use group::{GROUP_KINDS_MAX, GroupCard, GroupField, KindRow, WholeGroup};
 pub use pair::{Answered, ComparedRun, ComparedRuns, Judged, PairCard, PairRow, PairTime};
 pub use text::{CardClock, Distance, WhenText};
 

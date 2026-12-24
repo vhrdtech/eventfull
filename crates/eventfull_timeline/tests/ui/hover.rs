@@ -17,6 +17,7 @@ use eventfull_timeline::widget::{AroundLayout, PairOver, Timeline, TimelineOptio
 use eventfull_view::card::{Answered, Judged, Mark, PairCard, Tone};
 use eventfull_view::card_place::{CARD_COLUMN_GAP_PX, CARD_GAP_PX};
 use eventfull_view::colour::LaneColour;
+use eventfull_view::events::TORCH_PX;
 use eventfull_view::group_digits;
 use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
@@ -398,7 +399,7 @@ fn on_item(h: &Harness<'_, State>, track: TrackId) -> Pos2 {
 }
 
 /// The card's size once the pointer rests at `at` and what is there has been read and drawn.
-fn size_at(h: &mut Harness<'_, State>, at: Pos2) -> Vec2 {
+pub(crate) fn size_at(h: &mut Harness<'_, State>, at: Pos2) -> Vec2 {
     h.hover_at(at);
     until(h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
     for _ in 0..10 {
@@ -552,14 +553,13 @@ fn a_group_s_card_lists_the_items_at_the_pointer() {
     assert!(lists.windows(2).all(|w| w[0] == w[1]), "the lanes stay as they were laid out: {lists:?}");
 }
 
-/// The count of items the card's title says, of the counts `drawn` so far.
+/// The count of the whole group's items the card says, of the counts `drawn` so far.
 fn count_shown(h: &Harness<'_, State>, drawn: &[u64]) -> u64 {
-    let shown = |n: &&u64| h.query_by_label(&format!("{} items", group_digits(**n))).is_some();
+    let shown = |n: &&u64| h.query_by_label_contains(&format!("of {} in ", group_digits(**n))).is_some();
     *drawn.iter().rev().find(shown).unwrap_or_else(|| panic!("the card shows one of {drawn:?}"))
 }
 
-/// Q265: a group's card counts its items by kind and names the one nearest the pointer, whose items change along the
-/// group while the counts stay.
+/// Q265: a group's card counts its items by kind and names the one nearest the pointer.
 #[test]
 fn a_group_s_card_counts_by_kind() {
     let mut h = harness_of(state_of(SampleStore::new(5).expect("sample store")));
@@ -573,10 +573,12 @@ fn a_group_s_card_counts_by_kind() {
     let at = at_along(&h, frames, f64::midpoint(a, b));
     size_at(&mut h, at);
     let has = |text: &str| h.query_all_by_label_contains(text).next().is_some();
-    assert!(
-        has(&format!("{} items", group_digits(n))) || has(&format!("{} \u{d7} ", group_digits(n))),
-        "all {n} counted"
-    );
+    let whole = if b - a > TORCH_PX {
+        format!("of {} in ", group_digits(n))
+    } else {
+        group_digits(n)
+    };
+    assert!(has(&whole), "all {n} counted");
     assert!(has("nearest"), "the item at the pointer");
     assert!(!has("more after") && !has("more before"), "nothing listed in part");
 }

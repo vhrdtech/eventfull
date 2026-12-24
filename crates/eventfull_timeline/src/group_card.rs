@@ -31,6 +31,9 @@ pub(crate) fn group(ui: &mut Ui, theme: &Theme, group: &GroupCard, card: &ItemsC
         if let Some(t) = group.time {
             c.time(CardClock { clock: card.clock, point: card.point }.stretch(t));
         }
+        if let Some(whole) = &group.whole {
+            quiet(c, &whole.says);
+        }
         if !group.kinds.is_empty() {
             kinds(c.ui, theme, &group.kinds);
         }
@@ -46,7 +49,7 @@ pub(crate) fn group(ui: &mut Ui, theme: &Theme, group: &GroupCard, card: &ItemsC
             })
             .collect();
         c.fields(&fields);
-        nearest(c, card);
+        nearest(c, card, &group.far);
         if let Some(read) = read_note(card.checked, card.unread) {
             c.text(&read, NOTE_LINES_MAX);
         }
@@ -83,7 +86,8 @@ fn kinds(ui: &mut Ui, theme: &Theme, kinds: &[KindRow]) {
             let (rect, _) = ui.allocate_exact_size(vec2(SHARE_PX.0, SHARE_PX.1), Sense::hover());
             let mut filled = rect;
             // a kind that is there shows, however few it holds
-            filled.set_width((rect.width() * f32::from(k.fill_permille) / 1000.0).max(1.0));
+            let least = if k.fill_permille == 0 { 0.0 } else { 1.0 };
+            filled.set_width((rect.width() * f32::from(k.fill_permille) / 1000.0).max(least));
             ui.painter().rect_filled(filled, GLYPH_CORNER_PX, bar);
         });
     }
@@ -95,8 +99,15 @@ fn swatch(ui: &mut Ui, colour: Color32) {
     ui.painter().rect_filled(rect, GLYPH_CORNER_PX, colour);
 }
 
-/// The line of the item nearest the pointer: its time in full and its title; none where it does not read.
-fn nearest(c: &mut Quick<'_>, card: &ItemsCard<'_>) {
+/// A line in the quiet ink of notes.
+fn quiet(c: &mut Quick<'_>, says: &str) {
+    c.parts(None, |ui, theme, _| {
+        ui.label(RichText::new(says).font(small_font(theme)).color(theme.colors.ink3));
+    });
+}
+
+/// The line of the item nearest the pointer: its time in full, how `far` it is where that is said, and its title; none where it does not read.
+fn nearest(c: &mut Quick<'_>, card: &ItemsCard<'_>, far: &str) {
     let Some((at, it)) = card.items.iter().enumerate().find(|(_, it)| it.ordinal == card.near) else {
         return;
     };
@@ -108,6 +119,10 @@ fn nearest(c: &mut Quick<'_>, card: &ItemsCard<'_>) {
         ui.label(RichText::new("nearest").font(small_font(theme)).color(colors.ink3));
         ui.add_space(VALUE_GAP_PX);
         ui.label(RichText::new(time).font(theme.label_font()).color(colors.ink2));
+        if !far.is_empty() {
+            ui.add_space(VALUE_GAP_PX);
+            ui.label(RichText::new(far).font(small_font(theme)).color(colors.ink3));
+        }
         ui.add_space(COLUMN_GAP_PX);
         let ink = mark_ink(theme, mark).unwrap_or(colors.ink);
         let (says, _) = fit(ui.painter(), &says, &theme.label_font(), end - ui.cursor().min.x);

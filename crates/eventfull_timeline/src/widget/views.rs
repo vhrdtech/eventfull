@@ -48,7 +48,7 @@ fn calm_view(
         lanes.push((id.to_owned(), Calm::default()));
     }
     let (_, calm) = lanes.iter_mut().find(|(l, _)| l == id)?;
-    let pick = focus.map(|focus| Pick { lane: (), focus, body: rect });
+    let pick = focus.map(|focus| Pick { lane: (), focus, torch: None, body: rect });
     if let Some(wait) = calm.frame(pace, pick, &theme.motion) {
         ctx.request_repaint_after(wait);
     }

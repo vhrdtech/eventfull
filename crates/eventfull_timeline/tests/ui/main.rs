@@ -67,6 +67,7 @@ mod status;
 mod tape;
 mod theme;
 mod things;
+mod torch;
 mod transport;
 mod under;
 mod unsaved;
