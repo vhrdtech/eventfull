@@ -5158,7 +5158,8 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
 - ✅ **MOD-12 module-credit-sinks**
   - A contract may have credit sinks: `serve!` hands each to the module as a method that reads its items.
   - `Contract::credit` is the buffer of each, 16 KiB unless the contract says more; the host never has more on the way.
-  - An item of a sink is taken only while no call runs, so a contract with a sink has no long calls beside it.
+  - An item of a sink is taken only while no call runs, so a contract with a sink has no long calls beside it (P2401#24dec-2004). The ignored test
+    `a_credit_sink_goes_on_while_a_long_call_runs` shows it.
   - A module's link holds no message back to gather more. Credit comes back at once, which more than doubled the rate into a module.
   - Where: `eventfull_module/src/{serve,run}.rs`, `eventfull_module_api/src/contract.rs`.
   - Tested: `eventfull_module_trial/tests/it/kit.rs`.

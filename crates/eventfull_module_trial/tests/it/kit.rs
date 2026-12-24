@@ -692,6 +692,30 @@ async fn a_credit_sink_takes_more_than_its_credit_beside_calls() {
     assert_eq!(taken, Taken { bytes, sum: (ITEM * (0..ITEMS).sum::<usize>()) as u64 });
 }
 
+/// The sink takes its items to the end while a call goes on that outlasts the test.
+#[tokio::test]
+#[ignore = "MOD-12: wire_weaver takes a sink's item only while no call runs (P2401#24dec-2004)"]
+async fn a_credit_sink_goes_on_while_a_long_call_runs() {
+    const ITEM: usize = 16 << 10;
+    const ITEMS: usize = 100;
+    assert!((ITEM * ITEMS) as u64 > CONTRACT.credit.get().into(), "all fits without credit that comes back");
+    let (_child, client) = connected(Path::new(TRIAL)).await;
+    let cx = CallContext::local();
+    let mut long = pin!(Trialled::work(&client, &cx, 1, Millis::new(3_600_000)));
+    // the call is on its way before the first item
+    assert!(future::poll_once(long.as_mut()).await.is_none(), "the long call ended at once");
+    let items = futures_lite::stream::repeat_with(|| TailBytesOwned(vec![1; ITEM])).take(ITEMS);
+    let sent = async {
+        Trialled::take(&client, &cx, item_source(items)).await.expect("the sink takes all");
+        true
+    };
+    let ended = async {
+        let end = long.as_mut().await;
+        panic!("the long call ended before the sink: {end:?}")
+    };
+    assert!(timeout(HANG_MAX, future::or(sent, ended)).await.expect("the credit comes back beside a call"));
+}
+
 #[tokio::test]
 async fn a_module_asks_the_host_to_gather_no_messages() {
     let (_child, client) = connected(Path::new(TRIAL)).await;
