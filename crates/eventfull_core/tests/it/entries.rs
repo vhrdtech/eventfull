@@ -127,6 +127,12 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
             bytes_max: exact_units::Bytes::new(1 << 20),
         }),
         CallOwned::GapFrom(GapFrom { run: run(1), track: TrackId(5), from: Tick(20) }),
+        CallOwned::PutBlob(StoredBlob {
+            blob: BlobRef { hash: ContentHash([8; 32]), len: 40 },
+            value: 2,
+            parts: 2,
+        }),
+        CallOwned::DropBlobs(DropBlobsOwned { hashes: vec![ContentHash([8; 32])] }),
     ]
 }
 
@@ -179,6 +185,8 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::PieceCut(_) => "piece_cut",
         CallOwned::Evicted(_) => "evicted",
         CallOwned::GapFrom(_) => "gap_from",
+        CallOwned::PutBlob(_) => "put_blob",
+        CallOwned::DropBlobs(_) => "drop_blobs",
         CallOwned::Unknown(_) => "",
     }
 }

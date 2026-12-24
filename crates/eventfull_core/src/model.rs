@@ -20,6 +20,7 @@ use std::vec::Vec;
 
 use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, TickSpan};
 
+use crate::blobs::{ATTACHMENTS_MAX, StoredBlob};
 use crate::carry::CarriedItem;
 use crate::entry::Actor;
 use crate::entry::{
@@ -27,7 +28,7 @@ use crate::entry::{
     Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned,
     PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
 };
-use crate::ids::{RunId, TrackId};
+use crate::ids::{ContentHash, RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
@@ -71,6 +72,8 @@ pub struct ProjectState {
     pub references: BTreeMap<ProjectId, ReferenceState>,
     /// The copies of referenced projects' files beside this one's, by project ([Absorb](crate::Absorb)).
     pub absorbed: BTreeMap<ProjectId, AbsorbedState>,
+    /// The bytes in the project's own file, by hash ([PutBlob](crate::Call::PutBlob)).
+    pub blobs: BTreeMap<ContentHash, StoredBlob>,
 }
 
 /// One run of a [ProjectState].
@@ -296,7 +299,7 @@ pub struct ProjectModel {
 }
 
 /// The result of one call: the inverse, or a refusal.
-type Applied = Result<Vec<CallOwned>, Refusal>;
+pub(crate) type Applied = Result<Vec<CallOwned>, Refusal>;
 
 impl ProjectModel {
     /// An empty project.
@@ -350,6 +353,11 @@ impl ProjectModel {
     /// The call and inverse of entry `at`, applied by this model.
     pub(crate) fn call_and_inverse(&self, at: EntryRef) -> Option<(&CallOwned, &[CallOwned])> {
         self.entries.get(&at).map(|a| (&a.call, a.inverse.as_slice()))
+    }
+
+    /// The call of every entry this model holds, and the calls that undo it.
+    pub(crate) fn held_calls(&self) -> impl Iterator<Item = &CallOwned> {
+        self.entries.values().flat_map(|a| std::iter::once(&a.call).chain(&a.inverse))
     }
 
     /// Apply `call`, written at `wall` by `actor`, as the next entry of its track: the entry and the calls that undo
@@ -599,6 +607,8 @@ impl ProjectModel {
             CallOwned::Reference(r) => return self.reference(r),
             CallOwned::Dereference(d) => return self.dereference(d.project),
             CallOwned::Absorb(a) => return self.absorb(a),
+            CallOwned::PutBlob(p) => return self.put_blob(p),
+            CallOwned::DropBlobs(d) => return self.drop_blobs(d),
             _ => {}
         }
         // create, opened, saved as, store transactions, restore points, combine: recorded, nothing undoes them
@@ -1238,6 +1248,9 @@ fn over(limit: Limit) -> Refusal {
 fn check_item(item: &UserItemOwned) -> Result<(), Refusal> {
     if item.anchors.len() > ANCHORS_MAX {
         return Err(over(Limit::Anchors));
+    }
+    if item.attachments.len() > ATTACHMENTS_MAX {
+        return Err(over(Limit::Attachments));
     }
     // a refusal is a wire value: the decode error's detail does not cross it
     match item.clip() {

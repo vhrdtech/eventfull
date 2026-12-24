@@ -35,6 +35,7 @@ use ww_tape::{
 };
 use ww_tape_mux::{MuxOptions, TapeMux};
 
+use crate::attachments::AttachmentLimits;
 use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
 use crate::read::project_index::{self, ProjectIndex};
@@ -101,6 +102,8 @@ pub struct ProjectOptions {
     /// until [ProjectFile::cut_labelled] sets another; None for none. An open takes the label of the newest piece
     /// file. A create in one file refuses one ([Refused::Layout]).
     pub label: Option<String>,
+    /// The most attachments may take ([crate::attachments]).
+    pub attachments: AttachmentLimits,
 }
 
 /// What the files of a project outlast ([ProjectOptions::outlasts], [RunOptions::outlasts](crate::RunOptions::outlasts)).
@@ -164,6 +167,7 @@ impl ProjectOptions {
             outlasts: Outlasts::PowerFailure,
             layout: ProjectLayout::File,
             label: None,
+            attachments: AttachmentLimits::default(),
         }
     }
 
@@ -202,10 +206,11 @@ struct EntryTracks {
 }
 
 impl EntryTracks {
-    /// Define the entry tracks in `mux`: their numbers, the same again after a resume.
-    fn define(mux: &TapeMux<RunTapes>) -> Result<Self, StoreError> {
+    /// Define the entry tracks in `mux`: their numbers, the same again after a resume. The project track states `wire`
+    /// ([ProjectModel::wire]).
+    fn define(mux: &TapeMux<RunTapes>, wire: eventfull_core::WireVersion) -> Result<Self, StoreError> {
         let clock = mux.define_clock(entry_clock()).map_err(StoreError::Mux)?;
-        let project = mux.define_track(entry_track(clock, PROJECT_TRACK, [0; 32])).map_err(StoreError::Mux)?;
+        let project = mux.define_track(project_track(clock, wire)).map_err(StoreError::Mux)?;
         let heads = mux.define_track(crate::head::heads_track(clock)).map_err(StoreError::Mux)?;
         let places = mux.define_clock(state::place_clock()).map_err(StoreError::Mux)?;
         let state = mux.define_track(state::state_track(places)).map_err(StoreError::Mux)?;
@@ -231,6 +236,10 @@ struct Written {
     shown_at: u64,
     /// The slots in the file, as this open wrote or found them; None in a project open to read
     slots: Option<state::SlotsWritten>,
+    /// The wire version the project track states, raised by the first call of blobs
+    wire: eventfull_core::WireVersion,
+    /// The blobs put in this open that no item named since: kept by a compact
+    fresh: BTreeSet<eventfull_core::ContentHash>,
 }
 
 /// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
@@ -936,6 +945,8 @@ impl ProjectInner {
                 unwritten: false,
                 shown_at: 0,
                 slots: None,
+                wire: eventfull_core::VERSION,
+                fresh: BTreeSet::new(),
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -1067,7 +1078,8 @@ impl ProjectInner {
         mux: TapeMux<RunTapes>,
         (model, known): (ProjectModel, state::Known),
     ) -> Result<Self, StoreError> {
-        let tracks = EntryTracks::define(&mux)?;
+        let wire = model.wire();
+        let tracks = EntryTracks::define(&mux, wire)?;
         let slots = state::SlotsWritten::new(&mux, tracks.state, known)?;
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         let wall = options.wall.clone();
@@ -1089,6 +1101,8 @@ impl ProjectInner {
                 shown: None,
                 shown_at: 0,
                 slots: Some(slots),
+                wire,
+                fresh: BTreeSet::new(),
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -1281,8 +1295,11 @@ impl ProjectInner {
             CallOwned::PieceCut(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::cut" })),
             CallOwned::Evicted(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "a memory project's bound" })),
             CallOwned::GapFrom(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "EventsWriter::gap_from" })),
+            CallOwned::PutBlob(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::put_attachment" })),
+            CallOwned::DropBlobs(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" })),
             _ => {}
         }
+        w.model.check_attachments(&call).map_err(StoreError::Project)?;
         self.call_unchecked(mux, w, actor, call)
     }
 
@@ -1422,6 +1439,9 @@ impl ProjectInner {
         }
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
+        if call.is_of_blobs() {
+            self.state_blob_wire(mux, w)?;
+        }
         let place = w.model.next_place();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
         let (at, inverse) = w.model.apply(wall, actor, &call).map_err(StoreError::Project)?;
@@ -1429,6 +1449,9 @@ impl ProjectInner {
         let written = self.write_entry(mux, w, at, &entry);
         w.unwritten = written.is_err();
         written?;
+        for blob in entry.call.attachments() {
+            w.fresh.remove(&blob.hash);
+        }
         if let Some(slots) = w.slots.as_mut() {
             slots.after_entry(&w.model, at, place);
         }
@@ -1649,6 +1672,15 @@ fn entry_track(clock: ClockNum, name: &'static str, owner: [u8; 32]) -> TrackSpe
         relations: RefVec::Slice { slice: &[] },
         owner,
         defined_twice: false,
+    }
+}
+
+/// The project track, on `clock`, stating wire version `wire`.
+fn project_track(clock: ClockNum, wire: eventfull_core::WireVersion) -> TrackSpec<'static> {
+    let entry = ww_tape::TypeRef { wire: Some(wire), ..eventfull_core::type_ref(ENTRY_PATH) };
+    TrackSpec {
+        items: Items::ShrinkWrap(entry),
+        ..entry_track(clock, PROJECT_TRACK, [0; 32])
     }
 }
 
@@ -2185,6 +2217,7 @@ fn random_id() -> [u8; 16] {
     b
 }
 
+pub(crate) mod attachments;
 mod bytes;
 pub(crate) mod compact;
 mod held;

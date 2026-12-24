@@ -4418,7 +4418,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_view/tests/it/edit.rs` (`flags_notes_labels_and_grades_land_on_the_target`),
     `eventfull_core/tests/it/thread.rs` (`new_types_round_trip`),
     `eventfull_store/tests/it/threads.rs` (`anchors_resolve_exact_then_older_result_gone_and_without_a_map`).
-  - Open: an anchor on a value, a pin when zoomed out, attachments, the capture's own notes.
+  - Open: an anchor on a value, a pin when zoomed out, the capture's own notes. Attachments are MRK-14.
 - 💡 **MRK-8 tagging-panel**
   - Hotkey tag buttons with lead and lag put user events (TL-25) on a track per tag; feeds CORE-44.
 - 💡 **MRK-9 saved-views**
@@ -4432,6 +4432,25 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Fixed trigger-hit lines with a jump key; the trigger as t = 0; widget side of CORE-43.
 - 💡 **MRK-13 saved-searches**
   - A named saved search is a live collection shown as a track (CORE-47).
+- ✅ **MRK-14 item-attachments**
+  - Bytes kept in the project file beside the items that name them, first a comment's pictures. `Store::put_attachment`
+    stores them and gives a `BlobRef` (BLAKE3 hash and length); `Store::attachment` reads them, both checked.
+  - Equal bytes are stored once. An open reads none; a damaged one fails its own read alone and a put heals it.
+  - `UserItem::attachments` names them, at most `ATTACHMENTS_MAX`; an item naming bytes the project lacks is refused.
+  - They stay while an item names them or an undo can bring such an item back; the first compact or trim after that
+    drops them. Undo ends at a cut, so a one-file project gives a deleted picture's bytes back at a cut and a compact.
+  - An older version of a comment, once it can't be undone to, may name bytes that are gone.
+  - Bytes put in this open and not named yet stay until it ends; those of a crash go at the next compact.
+  - `ProjectOptions::attachments` limits each (256 KiB) and all of a project (64 MiB), refused with a typed error;
+    `BLOB_BYTES_MAX` bounds every host.
+  - A save as, a self-contained copy and a spill take them along. An overlay reads its base's and stores its own.
+    A memory project that drops its oldest pieces refuses them.
+  - Core wire `w4.17`, stated by a project file from its first attachment on: an older build reads files without one
+    and refuses the others (`Refused::WireLine`).
+  - Where: `eventfull_core/src/blobs.rs`, `eventfull_store/src/attachments.rs`,
+    `eventfull_store/src/project/attachments.rs`.
+  - Tested: `eventfull_store/tests/it/attachments.rs` (cut at every block of a put, damage, limits, undo over a
+    compact, trim, spill, copy, overlay, a w4.8 file), `eventfull_core/tests/it/blobs.rs`.
 
 ## Analysis (`AX`)
 

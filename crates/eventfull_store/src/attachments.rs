@@ -1,0 +1,92 @@
+//! Attachments (MRK-14): bytes kept beside the items that name them, a comment's picture.
+//!
+//! [Store::put_attachment] stores bytes once, whatever number of items name them, and gives the [BlobRef] an item
+//! lists in [UserItem::attachments](eventfull_core::UserItem::attachments); [Store::attachment] reads them back, checked. Opening
+//! a project reads none.
+//!
+//! Bytes stay while an item names them, or an entry an undo or redo can reach would bring back one that does. Past that
+//! the next [Store::compact] lets them go, or the [trim](crate::ProjectFile::trim) of the pieces they lie in. In a
+//! project of one file the undo history ends only at a [cut](crate::ProjectFile::cut), so a deleted picture's bytes stay
+//! until one. An older version of a comment, once its edit can't be undone, may name bytes that are gone.
+//!
+//! A project laid over another reads its base's attachments. An item new in it names only bytes put in it: put again,
+//! they are stored in it, and stay when the base lets them go.
+//!
+//! A file that never held an attachment reads in builds before them. From the first on, those refuse it
+//! ([Refused::WireLine]).
+
+use eventfull_core::BlobRef;
+use exact_units::Bytes;
+
+use crate::Store;
+use crate::error::{Refused, StoreError};
+pub use crate::project::attachments::ATTACHMENTS_TRACK;
+
+/// Bytes of one attachment, unless the host says another limit: 256 KiB.
+pub const ATTACHMENT_BYTES_DEFAULT: Bytes<u64> = Bytes::new(256 << 10);
+/// Bytes of a project's attachments together, unless the host says another limit: 64 MiB.
+pub const ATTACHMENTS_BYTES_DEFAULT: Bytes<u64> = Bytes::new(64 << 20);
+
+/// The most a project's attachments may take. Asked of a put only: what a project holds above them stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachmentLimits {
+    /// One attachment; [BLOB_BYTES_MAX](eventfull_core::BLOB_BYTES_MAX) at most, whatever is set
+    pub each: Bytes<u64>,
+    /// Those a project holds together, each once
+    pub total: Bytes<u64>,
+}
+
+impl Default for AttachmentLimits {
+    fn default() -> Self {
+        Self { each: ATTACHMENT_BYTES_DEFAULT, total: ATTACHMENTS_BYTES_DEFAULT }
+    }
+}
+
+/// Why an attachment's bytes read back are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentError {
+    /// The value holds bytes of another length or hash.
+    Changed { blob: BlobRef },
+}
+
+impl core::fmt::Display for AttachmentError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Changed { blob } => write!(f, "an attachment of {} bytes is not the bytes it was put as", blob.len),
+        }
+    }
+}
+
+impl core::error::Error for AttachmentError {}
+
+impl Store {
+    /// Store `bytes` in the project, durable when it returns: what an item names them by. Bytes it holds already are
+    /// not stored again, and those that no longer read are. The bytes stay in this open until an item names them.
+    ///
+    /// Refused above the host's limits ([Refused::AttachmentAboveMax], [Refused::AttachmentsFull]), and in a memory
+    /// project that drops its oldest pieces, which would drop them too ([Refused::InMemory]). The host's hook is asked
+    /// of the item that names them, not of the bytes.
+    pub fn put_attachment(&self, bytes: &[u8]) -> Result<BlobRef, StoreError> {
+        let blob = self.inner.project.inner().put_attachment(bytes)?;
+        self.inner.raise();
+        Ok(blob)
+    }
+
+    /// The bytes of `blob`, their length and hash checked: the project's own, or those of a project it references.
+    /// [Refused::NoAttachment] when none holds them.
+    pub fn attachment(&self, blob: &BlobRef) -> Result<Vec<u8>, StoreError> {
+        if let Some(bytes) = self.inner.project.inner().attachment(blob)? {
+            return Ok(bytes);
+        }
+        let mut failed = None;
+        for store in self.references().iter().filter_map(|r| self.referenced(r.project)) {
+            match store.inner.project.inner().attachment(blob) {
+                Ok(Some(bytes)) => return Ok(bytes),
+                Ok(None) => {}
+                // another project may hold them whole
+                Err(e) => failed = failed.or(Some(e)),
+            }
+        }
+        Err(failed.unwrap_or(StoreError::Refused(Refused::NoAttachment { blob: *blob })))
+    }
+}

@@ -139,6 +139,8 @@ impl ProjectFile {
         if !fresh.is_empty() {
             self.inner.trim_loses_no_call(&mux, folder)?;
         }
+        // a crash before the pieces are removed leaves an attachment stored twice, the newest read
+        self.inner.attachments_before_trim(&mux, folder, seq)?;
         let left = mux.remove(&seqs).map_err(StoreError::Mux)?;
         let left_seqs: Vec<u64> = left.iter().flat_map(|l| &l.pieces).filter_map(|c| c.piece.ident.map(|i| i.seq)).collect();
         folder.set_left(left_seqs.clone());

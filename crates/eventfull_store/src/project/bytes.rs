@@ -119,16 +119,20 @@ fn list(tapes: &MemTapes) -> Result<Vec<(u64, Found, u64)>, StoreError> {
     Ok(out)
 }
 
-/// The entries in `tapes` read as an open to write reads a file's; None when torn before the first.
-fn read_tapes(tapes: &MemTapes, resolver: &dyn Resolve) -> Result<Option<ModelRead>, StoreError> {
-    // the entries are no run's: the chunks of a run are read through its own readers
+/// The pieces of `tapes` read for what is no run's: entries, attachments.
+pub(super) fn entry_chain(tapes: &MemTapes) -> Result<MemoryChain, StoreError> {
+    // the chunks of a run are read through its own readers
     let place = ChainPlace {
         run: RunId { record: [0; 16], nonce: 0 },
         chain: 0,
         files: crate::verdicts::VerdictTable::new().id(),
     };
-    let chain = MemoryChain::new(tapes.clone(), place, OpenFiles::new(crate::sources::OPEN_FILES_MAX))?;
-    let r = ChainReader::open_as(ProjectPieces::Memory(chain), ReadMode::Prefix, super::TrackOwner::Entries)?;
+    MemoryChain::new(tapes.clone(), place, OpenFiles::new(crate::sources::OPEN_FILES_MAX))
+}
+
+/// The entries in `tapes` read as an open to write reads a file's; None when torn before the first.
+fn read_tapes(tapes: &MemTapes, resolver: &dyn Resolve) -> Result<Option<ModelRead>, StoreError> {
+    let r = ChainReader::open_as(ProjectPieces::Memory(entry_chain(tapes)?), ReadMode::Prefix, super::TrackOwner::Entries)?;
     super::whole(super::read_chain(&r, None, None, Some(resolver), ReadFor::Writing)?)
 }
 
