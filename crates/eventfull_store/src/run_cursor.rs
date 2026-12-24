@@ -20,7 +20,7 @@ use crate::clock_graph::{ClockGraph, described_estimates};
 use crate::error::{Refused, StoreError};
 use crate::live::{Dropped, LiveRun, LiveTrack, OpenChunk, TrackSnapshot};
 use crate::open_series::OpenSeries;
-use crate::read::ChunkRef;
+use crate::read::{ChunkRef, ParsedChunk};
 use crate::readers::{Behind, Pressure, Reader, ReaderStats, TrackLag};
 use crate::store::{HeldRun, Look, Store, Subscription, backfill_of};
 
@@ -101,6 +101,8 @@ struct Place {
     /// A tick `next` does not start before, known without its chunk: its own start after items were left out, that of
     /// the item before it after open items were given
     start: Option<i64>,
+    /// The start of `next` itself, read from the chunk it lies within where `start` could not tell how far behind it is
+    within: Option<i64>,
     /// Up to where its items are owed, so not skipped: those final and left open when the cursor last gave nothing, and
     /// the one a skip went on at
     left: u64,
@@ -239,6 +241,7 @@ impl RunCursor {
             track: *track,
             next: *next,
             start: None,
+            within: None,
             left: *next,
             late: 0,
             late_before: 0,
@@ -594,6 +597,7 @@ impl RunCursor {
         if let Some(place) = self.tracks.get_mut(at) {
             place.next = items.items.end;
             place.start = place.head.as_ref().and_then(|h| h.after);
+            place.within = None;
             place.ended = matches!(items.what, CursorHeld::End);
             place.head = None;
             if matches!(items.what, CursorHeld::Skipped) {
@@ -616,6 +620,10 @@ impl RunCursor {
 
     /// Finds what comes next of track `at`, and up to where it is complete.
     fn find_head(&mut self, at: usize) -> Result<(), StoreError> {
+        let Some(place) = self.tracks.get(at) else { return Ok(()) };
+        let within = self.start_within(place)?;
+        let Some(place) = self.tracks.get_mut(at) else { return Ok(()) };
+        place.within = within;
         let Some(place) = self.tracks.get(at) else { return Ok(()) };
         let Next { ahead, start, complete, after } = self.ahead(place)?;
         let head = Head { ahead, order: self.order_of(at, place.clock, start), after };
@@ -656,11 +664,11 @@ impl RunCursor {
                 first = chain.chunks_in(track, next..sealed)?.first().copied();
             }
         }
-        // of an item within a chunk the start is not known without decoding it: the first of the chunk is not after it,
-        // nor is the item given last
+        // of an item within a chunk the start is not known without decoding it ([Self::start_within]): the first of the
+        // chunk is not after it, nor is the item given last
         let in_chunk = first.filter(|c| c.first_item <= next).map(|c| c.first_tick);
-        let is_open = if next < sealed { None } else { place.start_of(next) };
-        let start = is_open.or(place.start.max(in_chunk));
+        let known = if next < sealed { place.within } else { place.start_of(next) };
+        let start = known.or(place.start.max(in_chunk));
         let skips = self.goes_on_at(place, start)?;
         if let Some((newest, after)) = skips
             && place.left <= next
@@ -703,6 +711,41 @@ impl RunCursor {
         })
     }
 
+    /// The start of the next item of a track, read from the chunk it lies within: only under [Behind::Ticks], and only
+    /// where the first item of the chunk or the one given last started so long ago that the reader would count as too
+    /// far behind. None elsewhere, and for a chunk that does not read, whose reader finds that out.
+    fn start_within(&self, place: &Place) -> Result<Option<i64>, StoreError> {
+        let Pressure::RealTime { behind_max: Behind::Ticks(max) } = self.pressure else {
+            return Ok(None);
+        };
+        if place.ended || place.within.is_some() {
+            return Ok(place.within);
+        }
+        let (chain, next) = (self.held.chain_of(place.track), place.next);
+        let chunks = chain.chunks_in(place.track, next..next.saturating_add(1))?;
+        let Some(chunk) = chunks.first().filter(|c| c.first_item < next && next < c.end_item()) else {
+            return Ok(None);
+        };
+        let known = place.start.map_or(chunk.first_tick, |s| s.max(chunk.first_tick));
+        if !self.newest(place)?.is_some_and(|newest| too_long(newest, known, max)) {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        match chain.chunk_bytes(chunk, &mut bytes) {
+            Ok(()) => {}
+            Err(gone @ StoreError::NoLongerHeld { .. }) => return Err(gone),
+            Err(_unread) => return Ok(None),
+        }
+        Ok(ParsedChunk::parse(Arc::from(bytes), false).and_then(|parsed| {
+            if let Some(period) = place.period {
+                return parsed.head()?.grid?.tick(period, ItemNum::new(next));
+            }
+            let times = parsed.times()?.ok()?;
+            let index = usize::try_from(next - chunk.first_item).ok().filter(|i| *i < times.len())?;
+            Some(times.start(index))
+        }))
+    }
+
     /// The newest final item and its start, when the reader is too far behind it and goes on there; `start` is that of
     /// the next item.
     fn goes_on_at(&self, place: &Place, start: Option<i64>) -> Result<Option<(u64, Option<i64>)>, StoreError> {
@@ -716,7 +759,7 @@ impl RunCursor {
         let too_far = match behind_max {
             // the newest is to be given too, so there is one item more to give than lies between
             Behind::Items(max) => newest - place.next >= max,
-            Behind::Ticks(max) => newest_start.zip(start).is_some_and(|(n, s)| n.saturating_sub(s) > max.max(0)),
+            Behind::Ticks(max) => newest_start.zip(start).is_some_and(|(n, s)| too_long(n, s, max)),
         };
         Ok(too_far.then_some((newest, newest_start)))
     }
@@ -749,6 +792,11 @@ impl RunCursor {
         let dropped = chain.dropped(track)?.map_or(0, |d| d.items.end);
         Ok(chain.last_chunk(track)?.map_or(dropped, |c| c.end_item()))
     }
+}
+
+/// Whether a reader whose next item starts at `start` is further behind an item at `newest` than `max` ticks.
+fn too_long(newest: i64, start: i64, max: i64) -> bool {
+    newest.saturating_sub(start) > max.max(0)
 }
 
 /// What a look finds next of a track.

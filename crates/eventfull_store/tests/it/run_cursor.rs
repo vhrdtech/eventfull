@@ -10,7 +10,8 @@ use std::time::Instant;
 use eventfull_core::{EventsDef, RunId, TrackId};
 use eventfull_store::{
     Behind, CloseAs, CursorHeld, CursorItems, EventsOptions, EventsWriter, MEMORY_BYTES_MIN, MemoryBound, OpenItems, Pressure, Refused,
-    RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, Store, StoreError, StoreOptions, StoreWriter, TrackLag, default_codec,
+    RunClosed, RunCursor, RunEnd, RunOptions, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions, StoreWriter, TrackLag,
+    default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
 use exact_units::Ratio64;
@@ -322,6 +323,16 @@ fn samples_are_ordered_by_the_tick_of_the_next_one() {
     assert_eq!(cursor.complete_to(id(&def)), Some(Tick(9_979_167)));
 }
 
+/// A run with a series of `count` samples left open, and the series.
+fn with_samples(count: i32) -> (Run, TrackId, SeriesWriter) {
+    let mut run = Run::of(&[]);
+    let def = voltage();
+    let codec = default_codec(ElementDesc::of(Element::I32));
+    let mut samples = run.writer.add_series_track(&def, Tick(0), Some(codec), SeriesChain::Shared).expect("a series");
+    samples.push_samples(&(0..count).collect::<Vec<i32>>()).expect("samples");
+    (run, id(&def), samples)
+}
+
 #[test]
 fn a_cursor_that_was_stuck_loses_nothing_when_it_gives_everything() {
     let mut run = Run::of(&[HOST]);
@@ -485,6 +496,41 @@ fn a_reader_that_took_the_first_items_of_a_chunk_is_not_behind_by_them() {
     run.tracks[0].step(3);
     run.tracks[0].writer().seal().expect("sealed");
     assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 60..63, CHUNK)]);
+}
+
+/// The chunk spans 10 000 ticks; what is left of it for a cursor that starts at item 96 spans 400.
+#[test]
+fn a_cursor_that_starts_within_a_chunk_is_behind_by_its_next_item() {
+    let mut run = Run::of(&[HOST]);
+    run.tracks[0].chunk(&(0..=100).map(|i| i * 100).collect::<Vec<i64>>());
+    let mut near = run.cursor_from(&[96], behind_ticks(400));
+    assert_eq!(run.drain(&mut near, OpenItems::Leave), [(0, 96..101, CHUNK)]);
+    drop(near);
+    let mut far = run.cursor_from(&[96], behind_ticks(399));
+    assert_eq!(run.drain(&mut far, OpenItems::Leave), [(0, 96..100, SKIPPED), (0, 100..101, CHUNK)]);
+}
+
+/// The item it took last, from the open ones, started long before the next of the same chunk.
+#[test]
+fn a_pause_within_a_chunk_does_not_put_a_reader_behind() {
+    let mut run = Run::of(&[HOST]);
+    let mut cursor = run.cursor(behind_ticks(1_000));
+    run.tracks[0].push(&[0]);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Take), [(0, 0..1, OPEN)]);
+    run.tracks[0].chunk(&[10_000, 10_100]);
+    assert_eq!(run.drain(&mut cursor, OpenItems::Leave), [(0, 1..3, CHUNK)]);
+}
+
+/// 480 samples at 48 kHz are 10 ms, the last ten of them 0.2 ms.
+#[test]
+fn a_cursor_that_starts_within_a_chunk_of_samples_is_behind_by_its_next_one() {
+    let (run, track, mut samples) = with_samples(480);
+    samples.seal().expect("sealed");
+    for (max, first) in [(200_000, (470..480, CHUNK)), (100_000, (470..479, SKIPPED))] {
+        let mut cursor = RunCursor::new(Arc::clone(&run.store), run.writer.id(), &[(track, 470)], behind_ticks(max)).expect("a cursor");
+        let given = next(&mut cursor, OpenItems::Leave).expect("samples are left");
+        assert_eq!((given.items, kind(&given.what)), first, "{max}");
+    }
 }
 
 #[test]
