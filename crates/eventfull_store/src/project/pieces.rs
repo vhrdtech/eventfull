@@ -12,12 +12,11 @@ use eventfull_core::{CallOwned, EntryOwned, EntryTrack, PruneOwned, RunId};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 
-use super::{ProjectFile, ProjectInner, entry_pieces};
+use super::{ProjectFile, ProjectInner, entries_at, entries_in};
 use crate::check::{CallAt, Lacks, StateRefused, taken};
-use crate::describe::TrackOwner;
 use crate::error::{Refused, StoreError, fs_err};
 use crate::live::FolderPieces;
-use crate::read::{ChainReader, ReadMode};
+use crate::read::ChainReader;
 use crate::sources::{FolderChain, ProjectPieces, default_open_files};
 
 /// One piece of a project ([ProjectFile::pieces]).
@@ -85,7 +84,7 @@ impl ProjectFile {
             Some((seq, wall)) if seq == file.seq => wall,
             _ => {
                 let chain = FolderChain::within(folder.dir().to_path_buf(), default_open_files(), None, file.seq..=file.seq)?;
-                let r = ChainReader::open_as(ProjectPieces::Folder(chain), ReadMode::Prefix, TrackOwner::Entries)?;
+                let r = entries_in(ProjectPieces::Folder(chain))?;
                 newest_start(&r).and_then(|(_, wall)| wall)
             }
         };
@@ -174,7 +173,7 @@ impl ProjectInner {
         // pieces taken off whose files a delete left are no part of the project
         let first = folder.left().last().map_or(0, |s| s + 1);
         let chain = FolderChain::within(folder.dir().to_path_buf(), default_open_files(), None, first..=u64::MAX)?;
-        let r = ChainReader::open_as(ProjectPieces::Folder(chain), ReadMode::Prefix, TrackOwner::Entries)?;
+        let r = entries_in(ProjectPieces::Folder(chain))?;
         let held = self.calls_held(&r)?;
         let lacks: Vec<Lacks> = self.with_model(|state| {
             let short = held.into_iter().filter_map(|(track, taken_by_all, among)| {
@@ -243,7 +242,7 @@ impl ProjectInner {
     /// The closed runs of the project in `folder` that left with its trimmed pieces: closed before the oldest piece
     /// held starts, its own, with no stream file of their own.
     fn runs_trimmed(&self, folder: &Path) -> Result<Vec<RunId>, StoreError> {
-        let r = ChainReader::open_as(entry_pieces(folder)?, ReadMode::Prefix, TrackOwner::Entries)?;
+        let r = entries_at(folder)?;
         let tracks: std::collections::BTreeSet<u32> = r.entry_order().iter().copied().collect();
         // the place of the first entry held: those before it were in the pieces trimmed, and with none held, all were
         let held = r.pieces().first()..r.pieces().end();
@@ -285,7 +284,7 @@ pub(crate) fn list(path: &Path, now: Option<Tick>) -> Result<Vec<PieceListed>, S
     } else {
         Vec::new()
     };
-    let r = ChainReader::open_as(entry_pieces(path)?, ReadMode::Prefix, TrackOwner::Entries)?;
+    let r = entries_at(path)?;
     let mut tracks: Vec<u32> = r.entry_order().to_vec();
     tracks.sort_unstable();
     tracks.dedup();

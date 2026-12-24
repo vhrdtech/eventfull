@@ -696,7 +696,13 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if t.pieces().len() > from {
             // only the new pieces' indexes are read: those before were taken
             for piece in from..t.pieces().len() {
-                found.push(super::piece_found(&mut t, (piece, source), true, (&mut self.known, &mut self.damage))?);
+                found.push(super::piece_found(
+                    &mut t,
+                    (piece, source),
+                    true,
+                    &super::not_ahead,
+                    (&mut self.known, &mut self.damage),
+                )?);
             }
         }
         let len = self.lens.get(source).copied();
@@ -709,7 +715,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             *l = t.len();
         }
         let walked = match walked {
-            Some(piece) => super::piece_found(&mut t, (piece, source), true, (&mut self.known, &mut self.damage))?,
+            Some(piece) => super::piece_found(&mut t, (piece, source), true, &super::not_ahead, (&mut self.known, &mut self.damage))?,
             None => None,
         };
         let again = if found.is_empty() {
@@ -739,7 +745,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         // a source that doesn't open fails the refresh: the next one looks at it again
         for i in from..self.sources.count() {
             // a series track's entries of a closed piece stay on disk, paged as an open pages them
-            let (infos, len, f) = self.find(i, true)?;
+            let (infos, len, f) = self.find(i, true, None)?;
             self.infos.push(infos);
             self.lens.push(len);
             found.push(f);

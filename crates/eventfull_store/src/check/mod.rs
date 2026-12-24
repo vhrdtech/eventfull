@@ -8,6 +8,10 @@
 //! [check] finds the entries by reading the file block after block, no index asked, applies all of them from the
 //! project's first, and holds the state in the file and the state an open reads against the result. How many entries
 //! of each track a state took is counted in its slots, so a call lacking shows however little it changed.
+//!
+//! It is also where a whole project file is checked, the stream files beside it left out: every block is read, so recorded data that is damaged is counted
+//! ([Check::damaged_data]) with no one reading its track. An open starts after a closed file's last close and passes no
+//! data block (CORE-225): there, damage is told by the first read that touches it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -247,7 +251,8 @@ impl Check {
 /// It is opened to read alone: no lock is taken, nothing is written. The projects it references are found as `options` say, and opened to read;
 /// one not found is no error ([Undecided::OtherProjects]).
 ///
-/// Every block is read once, a buffer at a time; the entries and the state they make are held in memory, no data is.
+/// Every block is read once, also those of recorded data, a buffer at a time; the entries and the state they make are held in
+/// memory, no data is.
 pub fn check(path: &Path, options: &StoreOptions) -> Result<Check, StoreError> {
     check_told(path, options, &mut |_| {})
 }

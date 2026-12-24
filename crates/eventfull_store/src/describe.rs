@@ -915,6 +915,30 @@ pub(crate) fn own_wire(d: &DescribeOwned) -> Result<Option<WireVersion>, Refused
     }
 }
 
+/// The wire versions a piece's definitions state ([own_wire]), read once for every reader of the file: a reader passes over
+/// other owners' definitions, and refuses a file for theirs too.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Wires {
+    /// The newest this build reads
+    newest: Option<WireVersion>,
+    /// Why it refuses the first it doesn't read
+    refused: Option<Refused>,
+}
+
+impl Wires {
+    /// What `definitions` state; one that doesn't decode states nothing.
+    pub(crate) fn of<'a>(definitions: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let mut out = Self::default();
+        for d in definitions.into_iter().filter_map(|d| DescribeOwned::from_ww_bytes_owned(d).ok()) {
+            match own_wire(&d) {
+                Ok(file) => out.newest = out.newest.max(file),
+                Err(refused) => out.refused = out.refused.or(Some(refused)),
+            }
+        }
+        out
+    }
+}
+
 /// Why this build refuses values of `eventfull_core`'s types stored on wire `file`, by [eventfull_core::reads_wire].
 /// None for a wire this build reads.
 fn wire_refusal(file: Option<WireVersion>) -> Option<Refused> {
@@ -1195,6 +1219,12 @@ impl Described {
             // a run's facts track is the project's record of it, read on the project's open
             TrackOwner::Of(o) => (o.0 == *owner || (unnamed && self.piece == Some(o))) && !entry,
         }
+    }
+
+    /// Take what the definitions of a piece state of their wires, those it passes over among them.
+    pub(crate) fn take_wires(&mut self, wires: &Wires) {
+        self.wire = self.wire.max(wires.newest);
+        self.refused = self.refused.or(wires.refused);
     }
 
     /// Take a definition read once for many readers ([Passed]) when it is not of the tracks it takes, as [Self::take]

@@ -1,10 +1,13 @@
 //! The facts: what a project holds, how it was made, what is stale and why.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use eventfull_query::{Question, Source, questions};
 use eventfull_samples::status::{INPUT_SAMPLES, Shown};
+use eventfull_store::{Store, StoreOptions};
 use serde_json::json;
+use ww_tape::{BlockKind, FileBlocks};
 
 use crate::support::{ask, opened, question, refused, rows, sample};
 
@@ -171,6 +174,32 @@ fn the_type_clocks_storage_and_check_are_told() {
     assert!(storage["bytes"].as_u64() > Some(0));
     assert!(storage["parts"].as_array().is_some_and(|p| !p.is_empty()));
     assert_eq!(ask(&source, r#"{"question": "check"}"#)["verdict"], "whole");
+}
+
+/// Damage the first chunk of recorded data in the project file at `path`.
+fn damage_data(path: &Path) {
+    let mut bytes = std::fs::read(path).expect("read");
+    let mut blocks = FileBlocks::new(&bytes[..]);
+    let at = loop {
+        let block = blocks.next_block().expect("a chunk in the file").expect("a good block");
+        if matches!(block.kind, BlockKind::Events | BlockKind::Series) {
+            break usize::try_from(blocks.offset()).expect("in memory");
+        }
+    };
+    bytes[at + 20] ^= 0xff;
+    std::fs::write(path, bytes).expect("write");
+}
+
+#[test]
+fn the_check_finds_damaged_data_no_question_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
+    eventfull_samples::streams::write_run(&store).expect("written");
+    store.close().expect("close");
+    damage_data(&path);
+    let answer = ask(&Source::open(&path, "eventfull_query tests").expect("opens"), r#"{"question": "check"}"#);
+    assert_eq!((&answer["damaged_data"], &answer["verdict"]), (&1.into(), &"whole".into()), "{answer}");
 }
 
 #[test]

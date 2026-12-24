@@ -165,6 +165,31 @@ fn a_file_of_a_newer_revision_is_refused_with_a_message() {
     assert!(message.contains("open it with a newer eventfull"), "{message}");
 }
 
+/// A reader of one run takes the project's index, which gives it that run's definitions alone: the file is refused for
+/// what another owner's state too, and tells the newest wire of them all (CORE-225).
+#[test]
+fn a_runs_reader_goes_by_the_wires_of_the_whole_file() {
+    let read = |wire| {
+        let dir = tempfile::tempdir().expect("a folder");
+        project_of_wire(dir.path(), wire);
+        let path = common::project_path(dir.path());
+        let same = tempfile::tempdir().expect("a folder");
+        let run = common::write(same.path(), 20, 3, RunOptions::deterministic()).0.id;
+        eventfull_store::RunReader::open(&path, run, ReadMode::Prefix).map(|r| r.events.described().wire())
+    };
+    assert_eq!(read(eventfull_core::VERSION).expect("reads"), Some(eventfull_core::VERSION));
+    let newer = eventfull_core::VERSION.next_revision();
+    let want = Refused::WireLine {
+        krate: "eventfull_core",
+        file: Some(newer),
+        reads: eventfull_core::VERSION,
+    };
+    match read(newer) {
+        Err(StoreError::Refused(r)) => assert_eq!(r, want),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_file_of_another_line_is_refused() {
     let dir = tempfile::tempdir().expect("a folder");

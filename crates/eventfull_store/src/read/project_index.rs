@@ -22,11 +22,13 @@
 //! does.
 //!
 //! A store open to read follows the file as it grows ([ProjectFollower](crate::follow::ProjectFollower)). Its follow
-//! starts right after the newest checkpoint of the file's last piece ([FollowFrom]); what lies before is taken from
+//! starts right after the newest checkpoint of the file's last piece, or the close the file ends with ([FollowFrom]):
+//! what lies before is taken from
 //! the index: the blocks of definitions and entries ([ProjectIndex::shared_before]), and the blocks of the runs not
 //! closed there ([ProjectIndex::owned_before]), their events pages read then.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use shrink_wrap::prelude::*;
@@ -34,14 +36,24 @@ use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
 use ww_tape::{Block, BlockKind, ByteSource, DescribeOwned, ItemHash, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
 use ww_tape_fs::follow::FollowFrom;
 
-use super::{Damage, KeptPiece, PieceFound, SourceFound, kept_pieces, piece_found, piece_owner, read_err, source_err};
-use crate::describe::{Described, Passed, tracks_defined};
+use super::{
+    Ahead, Damage, KeptPiece, PieceFound, SourceFound, kept_pieces, opened_blocks, piece_found, piece_owner, read_err, source_err,
+};
+use crate::describe::{Described, Passed, TrackOwner, Wires, tracks_defined};
 use crate::error::StoreError;
+use crate::sources::{PieceFile, PieceSources};
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
 
-/// Project files whose indexes the process keeps, the least recently used let go past it.
-pub const PROJECT_INDEXES_MAX: usize = 4;
+/// Project files and piece files whose indexes the process keeps, the least recently used let go past it.
+pub const PROJECT_INDEXES_MAX: usize = 256;
+
+/// Bytes of the indexes the process keeps, about: past it the least recently used are let go, down to
+/// [PROJECT_INDEXES_KEPT].
+pub const PROJECT_INDEXES_BYTES_MAX: usize = 64 << 20;
+
+/// Indexes kept whatever their size: those of the projects open together.
+const PROJECT_INDEXES_KEPT: usize = 4;
 
 /// A project file's pieces as [find_pieces] finds them, each piece's entries filed by owner.
 #[derive(Debug)]
@@ -52,8 +64,26 @@ pub(crate) struct ProjectIndex {
     damage: Vec<Damage>,
     /// Each piece's entries and definitions, None where its index doesn't read
     pieces: Vec<Option<Filed>>,
-    /// Where a follower of the file starts: right after the newest checkpoint of its last piece
+    /// Where a follower of the file starts: right after its last piece's newest checkpoint, or its last close
     from: Option<FollowFrom>,
+}
+
+/// Where a follower of the project file `t` reads may start: right after the newest checkpoint of its last piece, or
+/// after its last close in a file that ends there. A file cut short, or with bytes after its last close, is not closed:
+/// its last piece's checkpoint is all that bounds the walk.
+fn start_of<S: ByteSource>(t: &TapeReader<S>) -> Result<Option<FollowFrom>, ReadError<S::Error>> {
+    // a project file is one file: its pieces follow each other in it
+    let Some(last) = t.pieces().len().checked_sub(1) else {
+        return Ok(None);
+    };
+    if let Some(from) = FollowFrom::checkpoint(t, last, 0)? {
+        return Ok(Some(from));
+    }
+    let closed = t.pieces().get(last).is_some_and(|p| {
+        let tail = p.tail.as_ref().filter(|tail| tail.next.is_none());
+        tail.and_then(|tail| p.start.checked_add(tail.piece_len)) == Some(t.len())
+    });
+    if closed { FollowFrom::after_close(t, last) } else { Ok(None) }
 }
 
 /// Whether the scans that found `infos` passed over nothing before byte `at` of the file: no gap, no run dropped, no
@@ -148,8 +178,15 @@ enum Whose {
 }
 
 impl ProjectIndex {
-    /// Read the index of the project file `src`, its source 0.
-    pub(crate) fn read<S: ByteSource + ?Sized>(src: &S) -> Result<Self, StoreError>
+    /// Read the index of the project file or piece file `file`: its blocks in file order, each once.
+    pub(crate) fn read_file(file: &Arc<PieceFile>) -> Result<Self, StoreError> {
+        let _hold = file.hold();
+        Self::read_with(&**file, &|info, entries| file.read_ahead(opened_blocks(info, entries)))
+    }
+
+    /// Read the index of the project file `src`, its source 0, `ahead` told of each piece's entries before their blocks
+    /// are read.
+    pub(crate) fn read_with<S: ByteSource + ?Sized>(src: &S, ahead: Ahead<'_>) -> Result<Self, StoreError>
     where
         S::Error: core::fmt::Debug + Send + Sync + 'static,
     {
@@ -160,7 +197,7 @@ impl ProjectIndex {
         let mut numbers = Numbers::new();
         let mut found = Vec::with_capacity(t.pieces().len());
         for piece in 0..t.pieces().len() {
-            found.push(piece_found(&mut t, (piece, 0), true, (&mut known, &mut damage))?);
+            found.push(piece_found(&mut t, (piece, 0), true, ahead, (&mut known, &mut damage))?);
         }
         // the entries are filed in `pieces`: a reader keeps the pieces without them
         let infos = kept_pieces(&t)?;
@@ -173,12 +210,22 @@ impl ProjectIndex {
                 f.file_shared(piece_owner(info), &numbers);
             }
         }
-        let from = match t.pieces().len().checked_sub(1) {
-            // a project file is one file: its pieces follow each other in it
-            Some(last) => FollowFrom::checkpoint(&t, last, 0).map_err(read_err)?,
-            None => None,
-        };
+        let from = start_of(&t).map_err(read_err)?;
         Ok(Self { infos, len: t.len(), damage, pieces, from })
+    }
+
+    /// [Self::read_with], nothing read ahead.
+    #[cfg(test)]
+    fn read<S: ByteSource + ?Sized>(src: &S) -> Result<Self, StoreError>
+    where
+        S::Error: core::fmt::Debug + Send + Sync + 'static,
+    {
+        Self::read_with(src, &super::not_ahead)
+    }
+
+    /// About how many bytes it holds.
+    fn bytes(&self) -> usize {
+        self.pieces.iter().flatten().map(Filed::bytes).sum()
     }
 
     /// The pieces as found.
@@ -279,7 +326,43 @@ impl ProjectIndex {
         &self.damage
     }
 
-    /// The pieces as [find_pieces] finds them, each with only the entries a reader of `owner`'s tracks takes.
+    /// Where the blocks of definitions and entries lie in the file, and those every reader takes.
+    pub(crate) fn shared_blocks(&self) -> Vec<Range<u64>> {
+        let pieces = self.infos.iter().zip(&self.pieces).filter_map(|(info, f)| Some((info, f.as_ref()?)));
+        pieces.flat_map(|(info, f)| opened_blocks(info, f.shared_entries())).collect()
+    }
+
+    /// The pieces as [find_pieces] finds them, each with only the entries a reader of the tracks `owner` names takes. None
+    /// for the pieces' own tracks, which it doesn't file.
+    pub(crate) fn taken_by(&self, owner: TrackOwner) -> Option<SourceFound> {
+        match owner {
+            TrackOwner::Of(owner) => Some(self.of(owner)),
+            TrackOwner::Entries => Some(self.of_entries()),
+            TrackOwner::Piece => None,
+        }
+    }
+
+    /// [Self::taken_by] for the reader of the entries: every definition and page, which it passes over itself, and the blocks
+    /// that may hold an entry.
+    fn of_entries(&self) -> SourceFound {
+        let found = self.pieces.iter().map(|p| {
+            p.as_ref().map(|f| PieceFound {
+                entries: f.shared_entries().copied().collect(),
+                pages: f.found.pages.clone(),
+                definitions: Arc::clone(&f.found.definitions),
+                hashes: Arc::clone(&f.found.hashes),
+                passed: Arc::clone(&f.found.passed),
+                wires: f.found.wires,
+                bundles: Arc::clone(&f.found.bundles),
+                lost: Arc::clone(&f.found.lost),
+                partial: f.found.partial,
+                check: Arc::clone(&f.found.check),
+            })
+        });
+        (Arc::clone(&self.infos), self.len, found.collect())
+    }
+
+    /// [Self::taken_by] for a reader of `owner`'s tracks.
     pub(crate) fn of(&self, owner: OwnerId) -> SourceFound {
         let found = self
             .pieces
@@ -298,6 +381,7 @@ impl ProjectIndex {
                         definitions: f.definitions.taken(owner, &f.found.definitions).into(),
                         hashes: f.definitions.taken(owner, &f.found.hashes).into(),
                         passed: f.definitions.taken(owner, &f.found.passed).into(),
+                        wires: f.found.wires,
                         bundles: Arc::clone(&f.found.bundles),
                         lost: Arc::clone(&f.found.lost),
                         partial: f.found.partial,
@@ -339,6 +423,23 @@ fn merged<'a>(a: &'a [u32], b: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
 }
 
 impl Filed {
+    /// The entries a reader of the project's entries takes, in file order: those of the blocks that hold definitions or
+    /// entries, or whose owner can't be told, and every state record's, whose block is not read for a put.
+    fn shared_entries(&self) -> impl Iterator<Item = &IndexEntry> {
+        let mut shared = merged(&self.every, &self.shared).peekable();
+        self.found.entries.iter().zip(0u32..).filter_map(move |(e, n)| {
+            let is_shared = shared.next_if_eq(&n).is_some();
+            (is_shared || e.track_id == STATE_TRACK_ID).then_some(e)
+        })
+    }
+
+    /// About how many bytes it holds: its definitions and its entries.
+    fn bytes(&self) -> usize {
+        let definitions: usize = self.found.definitions.iter().map(|d| d.len()).sum();
+        let pages = self.found.pages.pages.len() + self.found.pages.puts.len();
+        definitions + self.found.entries.len() * size_of::<IndexEntry>() + pages * size_of::<ww_tape::IndexPage>()
+    }
+
     /// File the definitions and the pages of puts of a piece `piece` owns, by the owners `numbers` gives the file's
     /// track numbers.
     fn file_shared(&mut self, piece: Option<OwnerId>, numbers: &Numbers) {
@@ -390,6 +491,7 @@ where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
     found.passed = found.definitions.iter().map(|d| Passed::of(d)).collect();
+    found.wires = Wires::of(found.definitions.iter().map(|d| &**d));
     found.bundles = Arc::new(bundles_of(&found));
     let piece = piece_owner(info);
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them
@@ -542,7 +644,15 @@ fn state_owners(listed: &[IndexEntry], of_track: &impl Fn(u32) -> Whose) -> (Vec
 }
 
 /// Project indexes by the piece file each was read of, the most recently used last.
-type Kept = VecDeque<(PieceId, Arc<ProjectIndex>)>;
+type Kept = VecDeque<(PieceId, KeptIndex)>;
+
+/// An index the process keeps.
+#[derive(Debug)]
+struct KeptIndex {
+    index: Arc<ProjectIndex>,
+    /// About how many bytes it holds
+    bytes: usize,
+}
 
 /// The indexes the process keeps.
 // spirit-level: allow(static-interior-mutability) a project file's index is shared by every store and reader of it in the process, as its verdicts are
@@ -557,31 +667,44 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
         if let Some(at) = kept.iter().position(|(k, _)| k.same_bytes(id))
             && let Some(hit) = kept.remove(at)
         {
-            let index = Arc::clone(&hit.1);
+            let index = Arc::clone(&hit.1.index);
             kept.push_back(hit);
             return Ok(index);
         }
     }
     // read with no lock held: another file's readers go on meanwhile
     let index = Arc::new(read()?);
+    let bytes = index.bytes();
     let mut kept = KEPT.held("no panic holds the project indexes");
     // an older index of a file serves no later reader, whoever looked at the file: the newest is kept alone
     let newer = kept.iter().any(|(k, _)| k.same_bytes(id) || (k.same_file(id) && k.newer_than(id)));
     if !newer {
         kept.retain(|(k, _)| !k.same_file(id));
-        kept.push_back((id.clone(), Arc::clone(&index)));
+        let index = Arc::clone(&index);
+        kept.push_back((id.clone(), KeptIndex { index, bytes }));
     }
-    while kept.len() > PROJECT_INDEXES_MAX {
-        kept.pop_front();
+    let mut bytes: usize = kept.iter().map(|(_, k)| k.bytes).sum();
+    while kept.len() > PROJECT_INDEXES_MAX || (kept.len() > PROJECT_INDEXES_KEPT && bytes > PROJECT_INDEXES_BYTES_MAX) {
+        let Some((_, gone)) = kept.pop_front() else { break };
+        bytes -= gone.bytes;
     }
     Ok(index)
+}
+
+/// The index of each source of `sources` from the first held on that is a piece file, as the process holds it or reads it
+/// now; None for one that isn't, or that a reader is to read itself and say why it doesn't read.
+pub(crate) fn indexes_of(sources: &impl PieceSources, newest: bool) -> Vec<Option<Arc<ProjectIndex>>> {
+    let index = |i: usize| {
+        let file = sources.file(i)?;
+        kept(&file.id_now(sources.path(i)?, newest)?, || ProjectIndex::read_file(&file)).ok()
+    };
+    (sources.first()..sources.count()).map(index).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sources::PieceFiles;
-    use crate::sources::PieceSources as _;
 
     /// The index of the project file at `path` as a store open to read takes it, and the file's look then.
     fn index_now(path: &std::path::Path) -> PieceId {
@@ -648,6 +771,7 @@ mod tests {
             hashes: definitions.iter().map(|d| ww_tape::ItemHash::of(d)).collect(),
             definitions: definitions.into(),
             passed: Arc::from([]),
+            wires: Wires::default(),
             bundles: Arc::default(),
             lost: Arc::from([]),
             partial: false,

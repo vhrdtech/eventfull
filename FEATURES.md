@@ -1179,6 +1179,7 @@ checked against the code on 3 Dec 2026.
     time, each object that differs, calls made on the poorer state that a person must decide about.
   - Whole, damaged (repairable while the file holds every call), or not to be told: first pieces gone, entries damaged
     or of a newer eventfull, referenced projects not found. A compact is reported; a copy that leaves no note can't be.
+  - Counts damaged blocks of recorded data in the project file too, no one having read them; stream files are not read.
   - Takes no lock and writes nothing. 1.3 GB with 1000 runs: 2 s, 41 MB of memory.
   - Where: `eventfull_store/src/check/` (`scan.rs`, `replay.rs`), the command in `eventfull_project_cli`.
   - Tested: `eventfull_store/tests/it/check.rs`, `eventfull_project_cli/tests/it/`; `eventfull_store_ops` checks each
@@ -1314,6 +1315,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/file_bytes.rs`, `project/bytes.rs`; `spill_file.rs` (`copy_piece`), `project/resume.rs`
     (`recover_unclosed`).
   - Tested: `eventfull_store/tests/it/file_bytes.rs`.
+- ✅ **CORE-225 cheap-open**
+  - An open, to read or to write, reads each place of a project file once and in file order: near ones together, at least
+    64 KiB at a time. The reads grow with the file's bytes, not with its closed runs: 9 for 100 runs, 45 for 800.
+  - A project file that ends at its close is not walked: the open starts after the close, from the index. A damaged data
+    block is then told by the first read that touches it, by name and place; the check (CORE-207) finds it unread.
+  - A file still written, cut short or with bytes after its close starts at its newest checkpoint, else at its first block.
+  - The index of each piece file is read once per process for all its readers, also in a folder and by
+    `ChainReader::open_as`: 256 indexes at most, 64 MiB beyond the newest four.
+  - The first write after an open reads the newest piece back once more, about four reads a run: ww_tape's writer.
+  - Where: `eventfull_store/src/file_hold.rs`, `sources.rs`, `read/project_index.rs`, `follow.rs`.
+  - Tested: `eventfull_store/tests/it/open_reads.rs`, `follow.rs`, `check.rs`.
 
 ## Timeline widget (`TL`)
 

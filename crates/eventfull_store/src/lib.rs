@@ -26,6 +26,7 @@ pub mod describe;
 mod error;
 mod events;
 mod file_bytes;
+mod file_hold;
 mod follow;
 mod grid_writer;
 pub mod head;

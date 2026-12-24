@@ -35,7 +35,7 @@ use ww_tape::{
 use ww_tape::{EntrySpan, ItemNum, TrackHash};
 use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
-use crate::describe::{Described, Passed, TrackOwner};
+use crate::describe::{Described, Passed, TrackOwner, Wires};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
@@ -473,6 +473,9 @@ pub(crate) struct PieceFound {
     /// What each of [Self::definitions] is to a reader of another owner's tracks, read once for all the readers of a
     /// project file ([project_index]); empty where each reader decodes them all
     pub(crate) passed: Arc<[Option<Passed>]>,
+    /// The wires all the piece's definitions state, also those left out of [Self::definitions] for a reader of one owner's
+    /// tracks ([project_index]); nothing where each reader decodes them all
+    pub(crate) wires: Wires,
     /// The API bundles among [Self::definitions], read once for all the readers of a project file
     /// ([project_index]); empty where each reader decodes them
     pub(crate) bundles: Arc<project_index::Bundles>,
@@ -485,6 +488,22 @@ pub(crate) struct PieceFound {
 }
 
 impl PieceFound {
+    /// Leave out of [Self::check] the blocks whose definitions `named` holds all, those of the pieces before it, as a
+    /// reader reading the piece itself does ([KnownDefinitions::at_end]); its own go to `named`.
+    fn pass_known(&mut self, named: &mut BTreeSet<ItemHash>) {
+        if !named.is_empty() && !self.check.is_empty() {
+            let mut check: Vec<u64> = Vec::with_capacity(self.check.len());
+            for e in self.entries.iter().filter(|e| self.check.binary_search(&e.offset).is_ok()) {
+                let new = e.state().is_none_or(|s| s.slot.is_definition() && !named.contains(&s.hash));
+                if new && check.last() != Some(&e.offset) {
+                    check.push(e.offset);
+                }
+            }
+            self.check = check.into();
+        }
+        named.extend(self.hashes.iter().copied());
+    }
+
     /// How many definitions, entries, pages, stretches and lost blocks it lists: what taking the piece walks.
     fn listed(&self) -> u64 {
         let pages = self.pages.pages.len() + self.pages.puts.len() + self.pages.stretches.len();
@@ -534,18 +553,24 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// Read the pieces of `sources` as [Self::open] does, taking the tracks of `owner` alone: those of one run in a
-    /// chain holding many.
+    /// chain holding many. In [ReadMode::Prefix] the index of a piece file ([PieceSources::file]) is read once for all
+    /// the owners a process reads it for.
     pub fn open_as(sources: P, mode: ReadMode, owner: TrackOwner) -> Result<Self, StoreError> {
-        Self::open_indexed(sources, mode, owner, None)
+        let indexes = match (mode, owner) {
+            (ReadMode::Salvage, _) | (_, TrackOwner::Piece) => Vec::new(),
+            (ReadMode::Prefix, _) => project_index::indexes_of(&sources, true),
+        };
+        Self::open_indexed(sources, mode, owner, &indexes)
     }
 
-    /// [Self::open_as], source 0's pieces taken from `index` when it is given in [ReadMode::Prefix] and `owner` is one
-    /// owner's: the project file's index read once for the readers of all its runs, each given only its own.
+    /// [Self::open_as], in [ReadMode::Prefix] the pieces of the sources from [PieceSources::first] on taken from `indexes`
+    /// where one is given and `owner` is not the pieces': the project file's index read once for the readers of all its runs,
+    /// each given only its own.
     pub(crate) fn open_indexed(
         sources: P,
         mode: ReadMode,
         owner: TrackOwner,
-        index: Option<&project_index::ProjectIndex>,
+        indexes: &[Option<Arc<project_index::ProjectIndex>>],
     ) -> Result<Self, StoreError> {
         let first = sources.first();
         let place = sources.place();
@@ -598,18 +623,26 @@ impl<P: PieceSources> ChainReader<P> {
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
         let mut entries = Vec::new();
-        let indexed_by = match (index, owner, mode) {
-            (Some(index), TrackOwner::Of(o), ReadMode::Prefix) => Some((index, o)),
-            _ => None,
-        };
+        // the entries of every run lie in blocks over the whole file: each is read once, in file order
+        let holds = mode == ReadMode::Prefix && owner == TrackOwner::Entries;
+        let mut hold = None;
+        let mut named = BTreeSet::new();
         for i in r.sources.first()..r.sources.count() {
-            let found = match indexed_by.filter(|_| i == 0) {
-                Some((index, o)) => {
-                    r.damage.extend_from_slice(index.damage());
-                    Ok(index.of(o))
+            let file = if holds { r.sources.file(i) } else { None };
+            let held = file.as_ref().map(crate::sources::PieceFile::hold);
+            let index = indexes.get(i - first).and_then(Option::as_ref).filter(|_| mode == ReadMode::Prefix);
+            let found = match index.and_then(|index| Some((index, index.taken_by(owner)?))) {
+                Some((index, (infos, len, mut found))) => {
+                    r.damage.extend(index.damage().iter().map(|d| Damage { source: i, ..*d }));
+                    found.iter_mut().flatten().for_each(|f| f.pass_known(&mut named));
+                    Ok((infos, len, found))
                 }
-                None => r.find(i, true),
+                None => r.find(i, true, file.as_deref()),
             };
+            // kept until the blocks are taken below; of many files each is let go, and its blocks are read again there
+            if r.sources.count() - first == 1 {
+                hold = held;
+            }
             let (infos, len, found) = match found {
                 Ok(f) => f,
                 // a piece of another format is never read in part, nor passed over as a source that doesn't read
@@ -669,9 +702,10 @@ impl<P: PieceSources> ChainReader<P> {
         let indexed = r.pieces.last().is_some_and(|(_, at)| found(at).is_some_and(Option::is_some));
         // pass two, in chain order: definitions and records, so the newest of each wins
         match mode {
-            ReadMode::Prefix => r.index_by_entries(entries)?,
+            ReadMode::Prefix => r.index_by_entries(entries, holds)?,
             ReadMode::Salvage => r.index_by_walk()?,
         }
+        drop(hold);
         // nor a file holding eventfull_core's types on a wire this build doesn't read: nothing of it is taken
         if let Some(refused) = r.described.refused() {
             return Err(StoreError::Refused(refused));
@@ -701,19 +735,24 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The pieces ww_tape finds in source `i`, its length, and in [ReadMode::Prefix] each piece's index entries, a
-    /// closed piece's chunk tracks' lists as their pages when `paged`.
-    fn find(&mut self, i: usize, paged: bool) -> Result<SourceFound, StoreError> {
+    /// closed piece's chunk tracks' lists as their pages when `paged`. The blocks of `file`, the source held, are read ahead.
+    fn find(&mut self, i: usize, paged: bool, file: Option<&crate::sources::PieceFile>) -> Result<SourceFound, StoreError> {
         let src = self.sources.open(i)?;
         let entries = match self.mode {
             ReadMode::Salvage => Entries::None,
             ReadMode::Prefix if paged => Entries::Paged,
             ReadMode::Prefix => Entries::Whole,
         };
-        find_pieces(&*src, i, entries, (&mut self.known, &mut self.damage))
+        let ahead = |info: &PieceInfo, entries: &[IndexEntry]| {
+            if let Some(file) = file {
+                file.read_ahead(opened_blocks(info, entries));
+            }
+        };
+        find_pieces(&*src, i, entries, &ahead, (&mut self.known, &mut self.damage))
     }
 
-    /// The chunk and record blocks each piece's index lists, see [index_piece].
-    fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>) -> Result<(), StoreError> {
+    /// The chunk and record blocks each piece's index lists, see [index_piece]; read ahead from a piece file when `holds`.
+    fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>, holds: bool) -> Result<(), StoreError> {
         let mut added = refresh::Added::default();
         let first = self.infos.first();
         for i in self.pieces.first()..self.pieces.end() {
@@ -724,7 +763,17 @@ impl<P: PieceSources> ChainReader<P> {
                 self.puts.unknown = true;
                 continue;
             };
+            let file = if holds { self.sources.file(at.source) } else { None };
+            let held = file.as_ref().map(crate::sources::PieceFile::hold);
+            if let Some(file) = &file
+                && let Some(info) = self.piece_info(i)
+            {
+                let state = |e: &&IndexEntry| e.track_id == ww_tape::index::STATE_TRACK_ID;
+                let listed = found.entries.iter().filter(|e| !state(e) || found.check.binary_search(&e.offset).is_ok());
+                file.read_ahead(opened_blocks(info, listed));
+            }
             self.index_found(i, &found, &mut added)?;
+            drop(held);
         }
         self.chunks = added.chunks.into_iter().map(|(k, v)| (k, Held::from(v))).collect();
         self.summaries = added.summaries.into_iter().map(|(k, v)| (k, Held::from(v))).collect();
@@ -1923,12 +1972,36 @@ pub(crate) enum Entries {
     Paged,
 }
 
+/// Told of a piece's index entries once they are read, before the blocks they list are: where those are read ahead
+/// ([opened_blocks]).
+pub(crate) type Ahead<'a> = &'a dyn Fn(&PieceInfo, &[IndexEntry]);
+
+/// Reads nothing ahead.
+pub(crate) fn not_ahead(_: &PieceInfo, _: &[IndexEntry]) {}
+
+/// Where the blocks an open reads of piece `info` lie in its source, by the piece's index entries `entries`: those of
+/// records, and of state records those holding a definition or a record the index doesn't name. Blocks of puts are not read.
+pub(crate) fn opened_blocks<'a>(info: &PieceInfo, entries: impl IntoIterator<Item = &'a IndexEntry>) -> Vec<Range<u64>> {
+    let mut out: Vec<Range<u64>> = Vec::new();
+    for e in entries {
+        let read = matches!(e.kind, BlockKind::Records | BlockKind::KeyedPuts)
+            && (e.track_id != ww_tape::index::STATE_TRACK_ID || e.state().is_none_or(|s| s.slot.is_definition()));
+        let start = info.start.saturating_add(e.offset);
+        // a block of state records has an entry per record
+        if read && out.last().is_none_or(|b| b.start != start) {
+            out.push(start..start.saturating_add(u64::from(e.len)));
+        }
+    }
+    out
+}
+
 /// The pieces ww_tape finds in `src`, source number `source`, its length, and each piece's index entries and
 /// definitions as `which` says; a piece whose index doesn't read is damage, a source that fails an error.
 pub(crate) fn find_pieces<S: ByteSource + ?Sized>(
     src: &S,
     source: usize,
     which: Entries,
+    ahead: Ahead<'_>,
     (known, damage): (&mut KnownDefinitions, &mut Vec<Damage>),
 ) -> Result<SourceFound, StoreError>
 where
@@ -1938,7 +2011,7 @@ where
     let mut entries = Vec::new();
     if which != Entries::None {
         for piece in 0..t.pieces().len() {
-            entries.push(piece_found(&mut t, (piece, source), which == Entries::Paged, (known, damage))?);
+            entries.push(piece_found(&mut t, (piece, source), which == Entries::Paged, ahead, (known, damage))?);
         }
     }
     // the entries go with each piece found: a reader keeps the pieces without them
@@ -1949,11 +2022,12 @@ where
 /// is taken by its blocks up to the first bytes that are none, in `t` too ([TapeReader::walk_piece]), so what was closed
 /// before still reads. None where that gives nothing either.
 /// With `paged`, a closed piece's events and series tracks' lists are given as their pages ([chunk_list]), their
-/// entries unread. The definitions in force at its end as `known` gives them ([KnownDefinitions::at_end]).
+/// entries unread. `ahead` is told of the entries before their blocks are read. The definitions in force at its end as `known` gives them ([KnownDefinitions::at_end]).
 pub(crate) fn piece_found<S: ByteSource + ?Sized>(
     t: &mut TapeReader<&S>,
     (piece, source): (usize, usize),
     paged: bool,
+    ahead: Ahead<'_>,
     (known, damage): (&mut KnownDefinitions, &mut Vec<Damage>),
 ) -> Result<Option<PieceFound>, StoreError>
 where
@@ -1962,9 +2036,12 @@ where
     let Some(info) = t.pieces().get(piece) else { return Ok(None) };
     // a piece found by its tail has its entries in its final index only, in pages a later read takes alone
     let found = if paged && info.found == ww_tape::reader::Found::Tail && info.close.is_some() {
-        chunk_list::paged_entries(t, piece, known)
+        chunk_list::paged_entries(t, piece, known, ahead)
     } else {
         t.entries(piece).map_err(chunk_list::Found::Read).and_then(|e| {
+            if let Some(info) = t.pieces().get(piece) {
+                ahead(info, &e);
+            }
             let at = known.at_end(t, piece, &e).map_err(chunk_list::Found::Definitions)?;
             Ok((e, chunk_list::PagesFound::default(), at))
         })
@@ -1978,6 +2055,7 @@ where
                 definitions: definitions.into(),
                 hashes: hashes.into(),
                 passed: Arc::from([]),
+                wires: Wires::default(),
                 bundles: Arc::default(),
                 lost: at.lost.into(),
                 partial: at.partial,
@@ -1998,7 +2076,7 @@ where
             damage.push(Damage::new(source, from, end.saturating_sub(from)));
             // found by a scan now: this goes one call deep
             if walked.is_some() {
-                piece_found(t, (piece, source), paged, (known, damage))
+                piece_found(t, (piece, source), paged, ahead, (known, damage))
             } else {
                 Ok(None)
             }
@@ -2066,6 +2144,7 @@ where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
     into.described.at_piece(piece_owner(info));
+    into.described.take_wires(&found.wires);
     assert_eq!(found.hashes.len(), found.definitions.len(), "the index names each definition by its hash");
     let mut taken = Vec::new();
     for (n, (item, hash)) in found.definitions.iter().zip(found.hashes.iter()).enumerate() {
@@ -2407,7 +2486,9 @@ impl RunReader {
                 let id = files.pinned_id(growing);
                 // the project file's index, read once for the readers of all its runs
                 let index = match (&id, mode) {
-                    (Some(id), ReadMode::Prefix) => Some(project_index::kept(id, || project_index::ProjectIndex::read(&*files.open(0)?))?),
+                    (Some(id), ReadMode::Prefix) => {
+                        Some(project_index::kept(id, || project_index::ProjectIndex::read_file(&files.open(0)?))?)
+                    }
                     _ => None,
                 };
                 (files, id, index)
@@ -2416,7 +2497,7 @@ impl RunReader {
             };
             let name = file.file_name().unwrap_or_default();
             let generation = verdicts.generation(run, name, id.into_iter().collect());
-            ChainReader::open_indexed(ProjectPieces::File(files), mode, TrackOwner::Of(run.to_tape()), index.as_deref())
+            ChainReader::open_indexed(ProjectPieces::File(files), mode, TrackOwner::Of(run.to_tape()), &[index])
                 .map(|r| r.with_verdicts(Arc::clone(verdicts), run, generation).with_cache(cache, (run, number)))
         };
         let events = if path.is_dir() {
@@ -2425,7 +2506,13 @@ impl RunReader {
             let pieces = crate::sources::FolderChain::new(path.to_path_buf(), Arc::clone(open), Some(place))?;
             let ids = pieces.paths().iter().filter_map(|p| open.look(p, growing)).collect();
             let generation = verdicts.generation(run, path.file_name().unwrap_or_default(), ids);
-            ChainReader::open_as(ProjectPieces::Folder(pieces), mode, TrackOwner::Of(run.to_tape()))?
+            let pieces = ProjectPieces::Folder(pieces);
+            // each piece file's index, read once for the readers of all the runs
+            let indexes = match mode {
+                ReadMode::Prefix => project_index::indexes_of(&pieces, growing),
+                ReadMode::Salvage => Vec::new(),
+            };
+            ChainReader::open_indexed(pieces, mode, TrackOwner::Of(run.to_tape()), &indexes)?
                 .with_verdicts(Arc::clone(verdicts), run, generation)
                 .with_cache(cache, (run, crate::write::EVENTS_CHAIN))
         } else {

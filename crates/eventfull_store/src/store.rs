@@ -344,6 +344,10 @@ impl Store {
     /// returns, then followed as the file grows, as `follow` says: the project's state follows the entries (runs
     /// begun, closed or reopened, puts), a run being written shows in [Store::snapshot] as its sealed chunks and
     /// the items its live log holds past them, and every change raises the store's subscriptions.
+    ///
+    /// A closed file is read by its index, not walked: a damaged data block is told by the first read that touches it, not
+    /// by the open ([check](crate::check) reads every block). A file that does not end at its close is walked as one
+    /// still written, from its newest checkpoint.
     pub fn open_read(path: &Path, options: StoreOptions, follow: Follow) -> Result<Self, StoreError> {
         Self::open_read_with(path, options, follow, None)
     }

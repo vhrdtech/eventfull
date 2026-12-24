@@ -61,9 +61,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `LaneView`, `CommentWriter` and `ClipWriter` need `Send`; hosts replace `Rc` and `RefCell` in theirs (TL-362).
 - Breaking: the closures of `LaneNotes`, `LaneActions` and `SelectionActions` need `Send` (TL-362).
 - **Breaking:** `unrecorded::marks` takes the spans with their `Absence`, and `UnrecordedMark` has it as `absence` (TL-363).
+- Opening a project reads each place once, in file order: 45 reads for 800 closed runs, not 18,808 (CORE-225).
+- Damaged data in a closed project is told by its first read or `eventfull-project check`, not at open (CORE-225).
+- `PieceSources` has `file` and `path`, with defaults: readers of the same piece files share their indexes (CORE-225).
 
 ### Fixed
 
+- A run's reader refuses a project file holding another run's types on an unreadable wire, as a folder's did (CORE-225).
 - The question `check` works on a memory project saved to a file; `Source::path` returns a `PathBuf` (QRY-1).
 - An API bundle stored with its generic types already instantiated decodes, instead of showing bytes (TL-90).
 - An item that is a quantity itself is labelled with it, 605 mA, instead of with nothing (TL-90).
