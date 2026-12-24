@@ -11,15 +11,41 @@ use eventfull_feed_api::{Gap, HowOwned, Input, Late};
 use eventfull_store::describe::{clock_from_tape, segment_from_tape, track_def_id};
 use eventfull_store::{CloseAs, EventsOptions, EventsWriter, Refused, RunClosed, SeriesChain, SeriesWriter, StoreError, StoreWriter};
 use eventfull_time::{Clock, ClockMap, MapError, Tick};
+use exact_units::Bytes;
 use shrink_wrap::prelude::*;
 use ww_tape::{
     ClockDefOwned, ClockMapOwned, ClockNum, DescribeOwned, ItemNum, Magnitude, OwnerId, Ratio64, SeriesGrid, TrackDefOwned, TrackNum,
 };
 
-use crate::numbers::{FEED_DIMENSION, LEFT_OUT_MAX, SHIFTS_MAX, StoredItem, Stretches, add_left_out, kept_cause, list_def};
+use crate::numbers::{
+    FEED_DIMENSION, LEFT_OUT_MAX, SHIFTS_MAX, SOURCE_ROW, StoredItem, Stretches, add_left_out, kept_cause, list_def, source_row,
+};
 
 /// The row of a track's origin that says how many of its items came too late, where some did.
 const LATE_ROW: &str = "late";
+
+/// The row of a track's origin that says how many of its items were left out on the way, where some were.
+const LEFT_OUT_ROW: &str = "left_out";
+
+/// The names of the rows that the sink writes itself: those above for a track, the source for its list.
+const OWN_ROWS: [&str; 3] = [LATE_ROW, LEFT_OUT_ROW, SOURCE_ROW];
+
+/// Most rows of the origin that the caller gives, so that the two of a track and the one of its list always have a place.
+pub const ORIGIN_ROWS_MAX: usize = TRACK_ORIGIN_ROWS_MAX - 2;
+
+/// Most bytes that a module's output brings into its run unless the app says otherwise: 64 GiB.
+///
+/// An hour of 4 million complex samples per second of 16 bits each part is 58 GB, so an honest output of that size fits.
+/// One that never stops ends before it fills a usual disk.
+pub const OUTPUT_BYTES_MAX: Bytes<u64> = Bytes::new(64 << 30);
+
+/// Bytes counted for an item beside its payload and relations, so that empty items count: its start, its end, its flags
+/// and where its payload lies.
+const ITEM_BYTES: u64 = 32;
+
+/// Bytes counted for each break in a track: the item of its list, the head of the block that ends early and its places in
+/// the index.
+const STRETCH_BYTES: u64 = 256;
 
 /// Writes the items of a feed into a run of a store, which numbers clocks and tracks its own way.
 ///
@@ -55,6 +81,32 @@ pub struct StoreSink {
     defined: Vec<DescribeOwned>,
     /// Why the first track that did not finish did not
     failed: Option<String>,
+    /// Whether the run is marked as made by a module
+    by_module: bool,
+    brought: Brought,
+}
+
+/// How much a feed brought, and how much it may.
+struct Brought {
+    bytes: u64,
+    max: Bytes<u64>,
+    /// It would have brought more: nothing is taken since
+    over: bool,
+}
+
+impl Brought {
+    /// Counts `bytes` more before they are written; refused once they would pass the limit, and from then on.
+    fn take(&mut self, bytes: u64) -> Result<(), SinkError> {
+        let all = self.bytes.checked_add(bytes).filter(|all| !self.over && *all <= self.max.get());
+        self.over = all.is_none();
+        self.bytes = all.ok_or(SinkError::Full { max: self.max })?;
+        Ok(())
+    }
+}
+
+/// The bytes of `values`, `size` each.
+fn bytes_of(values: usize, size: usize) -> u64 {
+    u64::try_from(values.saturating_mul(size)).unwrap_or(u64::MAX)
 }
 
 /// A map of the run, between two of its clocks.
@@ -65,8 +117,6 @@ struct HeldMap {
 }
 
 struct SinkTrack {
-    /// Its clock in the feed
-    clock: ClockNum,
     /// Its definition in the run
     def: TrackDefOwned,
     id: TrackId,
@@ -75,15 +125,19 @@ struct SinkTrack {
     /// None once it ended
     items: Option<Items>,
     numbers: Stretches,
-    /// The next item begins a stretch: items before it were left out
+    /// The next item begins a stretch: it is the first, or items before it were left out
     shifted: bool,
     /// What was left out since the last stretch, at most [LEFT_OUT_MAX] entries
     left_out: Vec<LeftOut>,
-    /// Its list of numbers, from the first shift on
-    list: Option<EventsWriter>,
+    /// How many items were left out so far
+    lacks: u64,
+    /// Its list of numbers
+    list: EventsWriter,
+    /// The newest piece of a store in memory when the last stretch was written; None in a file
+    piece: Option<u64>,
     /// The start of the last item of the list
     listed: Option<Tick>,
-    /// How much of [SHIFTS_MAX] the list takes
+    /// How many entries of [SHIFTS_MAX] are in the list
     told: usize,
     /// The start of the last item
     last: Option<Tick>,
@@ -161,23 +215,28 @@ impl SinkTrack {
         }
     }
 
+    /// Whether items before the next one were left out, and the list does not say so yet.
+    fn lacks_items(&self) -> bool {
+        self.shifted && self.numbers.feed() > ItemNum::ZERO
+    }
+
+    /// Tells the store how far it is written. Nothing is said of any other track.
+    fn cover(&self, writer: &StoreWriter) {
+        if let Some(until) = self.covered() {
+            writer.cover_track_to(self.id, until);
+            // no later item of the list starts before it either
+            writer.cover_track_to(self.list.id(), until);
+        }
+    }
+
     /// Adds a stretch to the list, not sealed yet: what was left out, and where the numbers go on, at `at`.
-    fn note_stretch(&mut self, writer: &mut StoreWriter, origin: &[(String, String)], at: Tick) -> Result<(), SinkError> {
+    fn note_stretch(&mut self, at: Tick) -> Result<(), SinkError> {
         // the list never speaks of items that a reader of the files does not find
         match &mut self.items {
             Some(Items::Events(items)) => items.seal()?,
             Some(Items::Series(series)) => series.writer.seal()?,
             None => {}
         }
-        let list = match &mut self.list {
-            Some(list) => list,
-            none => {
-                let def = list_def(&self.def, writer.id(), TrackNum::new(writer.next_track_number()?));
-                let list = none.insert(writer.add_feed_numbers_track(&def, self.id)?);
-                state_origin(writer, track_def_id(&def), origin)?;
-                list
-            }
-        };
         let item = ItemRef {
             run: self.source,
             track: self.id,
@@ -187,41 +246,64 @@ impl SinkTrack {
         let payload = stretch.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         // never before the last one of the list, which can stand at an item that the store refused
         let at = self.listed.map_or(at, |listed| listed.max(at));
-        list.push_related(at, at, 0, &payload, &[self.numbers.stored().get()])?;
+        self.list.push_related(at, at, 0, &payload, &[self.numbers.stored().get()])?;
         self.listed = Some(at);
-        self.told = self.told.saturating_add(self.left_out.len().max(1));
+        self.told = self.told.saturating_add(self.left_out.len());
         self.left_out.clear();
         self.numbers.begin();
         Ok(())
     }
 
-    /// Writes down where the numbers go on after items left out, for the next item at `at`.
-    fn begin_stretch(&mut self, writer: &mut StoreWriter, origin: &[(String, String)], at: Tick) -> Result<(), SinkError> {
-        self.note_stretch(writer, origin, at)?;
+    /// Writes down where the numbers go on, for the next item at `at`.
+    fn begin_stretch(&mut self, writer: &StoreWriter, at: Tick) -> Result<(), SinkError> {
+        self.note_stretch(at)?;
+        // asked before the stretch is placed: one that opens a new piece is at worst said once more
+        self.piece = newest_piece(writer)?;
         // in the file before any item it is about, so no crash leaves items whose numbers nobody knows
-        if let Some(list) = &mut self.list {
-            list.seal()?;
-        }
+        self.list.seal()?;
         self.shifted = false;
         Ok(())
     }
 
-    /// Writes down what was left out after the last item, where no item follows, and how many items came too late.
-    fn settle(&mut self, writer: &mut StoreWriter, origin: &[(String, String)]) -> Result<(), SinkError> {
-        if self.shifted {
-            // a track that has no time at all still says how many items it lacks
-            let at = self.reached().unwrap_or(Tick(0));
-            if let Some(Items::Events(items)) = &mut self.items {
-                items.gap(at)?;
-            }
-            self.begin_stretch(writer, origin, at)?;
-        }
-        if self.late > 0 && origin.len() < TRACK_ORIGIN_ROWS_MAX {
-            let rows = [origin, &[(LATE_ROW.to_owned(), self.late.to_string())]].concat();
-            state_origin(writer, self.id, &rows)?;
+    /// Writes down where the numbers go on where that is needed before the next item, at `at`: at the first one, after
+    /// items left out, and in each new piece of a store in memory, which drops the pieces before.
+    fn number_next(&mut self, writer: &StoreWriter, at: Tick) -> Result<(), SinkError> {
+        // a run in a file has no pieces to ask for
+        if self.shifted || (self.piece.is_some() && newest_piece(writer)? != self.piece) {
+            self.begin_stretch(writer, at)?;
         }
         Ok(())
     }
+
+    /// Writes down what was left out after the last item, where no item follows, and in the origin how many items were
+    /// left out and how many came too late. The first error counts, and nothing is skipped for it.
+    fn settle(&mut self, writer: &StoreWriter, origin: &[(String, String)]) -> Result<(), SinkError> {
+        let listed = if self.lacks_items() { self.end_list(writer) } else { Ok(()) };
+        let counts = [(LEFT_OUT_ROW, self.lacks), (LATE_ROW, self.late)];
+        let counts: Vec<_> = counts.into_iter().filter(|(_, n)| *n > 0).collect();
+        if counts.is_empty() {
+            return listed;
+        }
+        let rows = counts.into_iter().map(|(name, n)| (name.to_owned(), n.to_string()));
+        let rows: Vec<_> = origin.iter().cloned().chain(rows).collect();
+        listed.and(state_origin(writer, self.id, &rows).map_err(SinkError::Store))
+    }
+
+    /// Writes the stretch after the last item.
+    fn end_list(&mut self, writer: &StoreWriter) -> Result<(), SinkError> {
+        // a track that has no time at all still says how many items it lacks
+        let at = self.reached().unwrap_or(Tick(0));
+        if let Some(Items::Events(items)) = &mut self.items {
+            items.gap(at)?;
+        }
+        self.begin_stretch(writer, at)
+    }
+}
+
+/// The number of the newest piece of a store in memory; None for a run in a file, which keeps every piece.
+fn newest_piece(writer: &StoreWriter) -> Result<Option<u64>, StoreError> {
+    let held = writer.memory_held().transpose()?;
+    Ok(held.map(|held| held.first_piece.saturating_add(held.pieces)))
 }
 
 fn state_origin(writer: &StoreWriter, track: TrackId, origin: &[(String, String)]) -> Result<(), StoreError> {
@@ -279,8 +361,37 @@ pub enum SinkError {
         /// Why.
         why: ItemRefused,
     },
-    /// The list of numbers of this track, in the run, is not whole, contradicts itself, or is longer than a sink writes.
+    /// The list of numbers of this track, in the run, is not whole or contradicts itself, or its origin does not name the
+    /// run it is from.
     Shifts(TrackId),
+    /// The list of numbers of a track is past a limit that no sink passes, and nothing of it is taken.
+    ListTooLarge {
+        /// The track.
+        track: TrackId,
+        /// The limit.
+        limit: ListLimit,
+    },
+    /// The feed would bring more than the run may take ([StoreSink::with_bytes_max]). Nothing of it is stored, and nothing
+    /// after it is taken.
+    Full {
+        /// The limit.
+        max: Bytes<u64>,
+    },
+}
+
+/// What a list of numbers has too much of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ListLimit {
+    /// Items in one view.
+    Items,
+    /// Bytes read at once.
+    Bytes,
+    /// Bytes of one item.
+    StretchBytes,
+    /// Causes in one item.
+    Causes,
+    /// Causes in the whole list.
+    Shifts,
 }
 
 /// Why a [StoreSink] refuses a clock or its map.
@@ -290,6 +401,8 @@ pub enum ClockRefused {
     Unknown,
     /// Another clock has its number in the feed, or its key in the run.
     Other,
+    /// Another run of the project has another clock under its key, and this run is made by a module.
+    OtherInProject,
     /// A segment of its map is refused.
     Segment,
     /// Its map leads to the clock itself.
@@ -302,7 +415,7 @@ pub enum ClockRefused {
 /// Why a [StoreSink] refuses the definition of a track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrackRefused {
-    /// Its number is defined already, otherwise, or the same track is under another number.
+    /// Its number is defined already, otherwise, or the same track is under another number or in the run already.
     Twice,
     /// The owner in its definition is not a run.
     Owner,
@@ -352,6 +465,7 @@ impl fmt::Display for ClockRefused {
         f.write_str(match self {
             Self::Unknown => "not defined",
             Self::Other => "another clock has its number or its key",
+            Self::OtherInProject => "another run of the project has another clock with its key",
             Self::Segment => "a segment of its map is refused",
             Self::ToItself => "its map leads to itself",
             Self::OtherMap => "equal clocks under other numbers have another map",
@@ -388,6 +502,18 @@ impl fmt::Display for ItemRefused {
     }
 }
 
+impl fmt::Display for ListLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Items => "items",
+            Self::Bytes => "bytes",
+            Self::StretchBytes => "bytes in one item",
+            Self::Causes => "causes in one item",
+            Self::Shifts => "causes",
+        })
+    }
+}
+
 impl fmt::Display for SinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -400,6 +526,8 @@ impl fmt::Display for SinkError {
             Self::NoTrack(t) => write!(f, "track {}: not defined, ended or of the other kind", t.get()),
             Self::Item { track, item, why } => write!(f, "track {}, item {}: {why}", track.get(), item.get()),
             Self::Shifts(t) => write!(f, "track {:016x}: its list of numbers is not one that a sink wrote", t.0),
+            Self::ListTooLarge { track, limit } => write!(f, "track {:016x}: its list of numbers has too many {limit}", track.0),
+            Self::Full { max } => write!(f, "the feed brought more than {} bytes, the limit of this run", max.get()),
         }
     }
 }
@@ -410,7 +538,14 @@ impl Error for SinkError {
             Self::Store(e) => Some(e),
             Self::Map(e) => Some(e),
             Self::Form(e) => Some(e),
-            Self::Clock { .. } | Self::Definition | Self::Track { .. } | Self::NoTrack(_) | Self::Item { .. } | Self::Shifts(_) => None,
+            Self::Clock { .. }
+            | Self::Definition
+            | Self::Track { .. }
+            | Self::NoTrack(_)
+            | Self::Item { .. }
+            | Self::Shifts(_)
+            | Self::ListTooLarge { .. }
+            | Self::Full { .. } => None,
         }
     }
 }
@@ -426,23 +561,28 @@ impl StoreSink {
     /// ([mark_by_module](eventfull_store::RunWriter::mark_by_module)).
     ///
     /// `inputs` are those of the module's attach. A track starts at item 0 of this run, or of the run among `inputs` that
-    /// its definition names as its owner; another owner is refused ([TrackRefused::NotAnInput]).
+    /// its definition names as its owner; another owner is refused ([TrackRefused::NotAnInput]). The output is at most
+    /// [OUTPUT_BYTES_MAX] unless [with_bytes_max](Self::with_bytes_max) says otherwise.
     pub fn for_module(writer: StoreWriter, inputs: &[Input]) -> Result<Self, SinkError> {
         writer.mark_by_module()?;
-        Ok(Self::of(writer, inputs, BTreeMap::new()))
+        Ok(Self {
+            by_module: true,
+            ..Self::of(writer, inputs, BTreeMap::new()).with_bytes_max(OUTPUT_BYTES_MAX)
+        })
     }
 
     /// A sink for what the app itself writes into the run of `writer`: a copy of a recording, or the output of its own code.
     ///
     /// `inputs` say of which run and from which item on the tracks under their numbers come. Of a track that they do not
     /// name, the same holds as [for a module](Self::for_module). The run is marked as made by a module when one of `inputs`
-    /// is.
+    /// is. It takes as much as comes: a recording is as long as it is.
     pub fn for_app(writer: StoreWriter, inputs: &[Input]) -> Result<Self, SinkError> {
-        if inputs.iter().any(|i| i.by_module) {
+        let by_module = inputs.iter().any(|i| i.by_module);
+        if by_module {
             writer.mark_by_module()?;
         }
         let copied = inputs.iter().map(|i| (i.track, *i)).collect();
-        Ok(Self::of(writer, inputs, copied))
+        Ok(Self { by_module, ..Self::of(writer, inputs, copied) })
     }
 
     fn of(writer: StoreWriter, inputs: &[Input], copied: BTreeMap<TrackNum, Input>) -> Self {
@@ -456,17 +596,35 @@ impl StoreSink {
             tracks: BTreeMap::new(),
             defined: Vec::new(),
             failed: None,
+            by_module: false,
+            brought: Brought { bytes: 0, max: Bytes::new(u64::MAX), over: false },
         }
+    }
+
+    /// Lets the feed bring `max` bytes at most.
+    ///
+    /// Everything it brings counts, as it comes and not as the store packs it: payloads, samples, relations, definitions,
+    /// a map that comes again too, and what the list of numbers takes. Each item counts a few bytes more, so empty ones
+    /// fill a run as well. The write that would pass the limit is refused with [SinkError::Full], and so is every one
+    /// after it. [close](Self::close) then leaves the run aborted for that reason.
+    ///
+    /// It says nothing about how much room the disk has.
+    #[must_use]
+    pub fn with_bytes_max(mut self, max: Bytes<u64>) -> Self {
+        self.brought.max = max;
+        self
     }
 
     /// States `rows`, name and value, as the origin of every track defined from now on.
     ///
     /// For the tracks of a module: `module`, `version`, `hash`, `settings` and `inputs`. A track is refused with rows
-    /// past the limits of the store ([RunWriter::origin](eventfull_store::RunWriter::origin)); settings and inputs in full
-    /// stand in the record of the run. The sink adds no row for the inputs of the feed, which only the app knows by name.
+    /// past the limits of the store ([RunWriter::origin](eventfull_store::RunWriter::origin)), with more than
+    /// [ORIGIN_ROWS_MAX], and with one that has the name of a row of the sink. Settings and inputs in full stand in the
+    /// record of the run. The sink adds no row for the inputs of the feed, which only the app knows by name.
     ///
-    /// A track that lacks items because they came too late gets a row `late` with their count at its end, where there is
-    /// room for one more row.
+    /// When a track ends, or the run closes, the sink adds a row `left_out` with the number of items that the feed left
+    /// out, and a row `late` with the number of those that came too late, each only where there are any. The list of
+    /// numbers of a track has a row `source_run`.
     #[must_use]
     pub fn with_origin(mut self, rows: Vec<(String, String)>) -> Self {
         self.origin = rows;
@@ -492,42 +650,34 @@ impl StoreSink {
     }
 
     /// Closes the run: as whole when the feed and every track of it finished, else as aborted, and why.
+    ///
+    /// A track that cannot be finished does not keep the run or another track from closing: the first error is given once
+    /// the run is closed.
     pub fn close(mut self, end: FeedEnd<'_>) -> Result<RunClosed, SinkError> {
         let mut halfway = None;
         let mut settled = Ok(());
         for t in self.tracks.values_mut().filter(|t| t.items.is_some()) {
             halfway = Some("the feed ended before its tracks did");
             // the run is closed all the same
-            settled = settled.and(t.settle(&mut self.writer, &self.origin));
+            settled = settled.and(t.settle(&self.writer, &self.origin));
         }
         self.tracks.clear();
         let stopped = match end {
             FeedEnd::Finished => None,
             FeedEnd::Stopped { why } => Some(why),
         };
-        // what ended first is why the rest did
-        let how = match self.failed.as_deref().or(stopped).or(halfway) {
+        let full = self.brought.over.then(|| SinkError::Full { max: self.brought.max }.to_string());
+        // a full run ends everything else, and of the rest what ended first is why the others did
+        let how = match full.as_deref().or(self.failed.as_deref()).or(stopped).or(halfway) {
             Some(why) => CloseAs::Aborted { why },
             None => CloseAs::Closed,
         };
-        let closed = self.writer.close(how)?;
-        settled.map(|()| closed)
+        let closed = self.writer.close(how);
+        settled.and(closed.map_err(SinkError::Store))
     }
 
     fn clock(&self, clock: ClockNum) -> Result<&(u32, Clock), SinkError> {
         self.clocks.get(&clock).ok_or(SinkError::Clock { clock, why: ClockRefused::Unknown })
-    }
-
-    /// Tells the store up to when the feed's `clock` is covered: up to the mark of the slowest of its tracks, those that
-    /// name an equal clock included.
-    fn cover(&self, clock: ClockNum) -> Result<(), SinkError> {
-        let (number, clock) = self.clock(clock)?;
-        let going = self.tracks.values().filter(|t| t.def.clock.get() == *number && t.items.is_some());
-        // None, for a track without a mark, is before any
-        if let Some(until) = going.map(SinkTrack::covered).min().flatten() {
-            self.writer.cover_to(clock, until);
-        }
-        Ok(())
     }
 
     fn define_clock(&mut self, def: &ClockDefOwned) -> Result<(), SinkError> {
@@ -539,10 +689,16 @@ impl StoreSink {
         // equal clocks are one, also one that the app added to the run before
         let number = match self.writer.clock_number(&clock) {
             Some(number) => number,
-            None => match self.writer.add_clock(&clock) {
-                Err(StoreError::Refused(Refused::ClockTaken { .. })) => return Err(other),
-                added => added?,
-            },
+            None => {
+                // a project says one thing about a clock, and a module does not change it
+                if self.by_module && self.writer.clock_differs(&clock)? {
+                    return Err(SinkError::Clock { clock: def.number, why: ClockRefused::OtherInProject });
+                }
+                match self.writer.add_clock(&clock) {
+                    Err(StoreError::Refused(Refused::ClockTaken { .. })) => return Err(other),
+                    added => added?,
+                }
+            }
         };
         self.clocks.insert(def.number, (number, clock));
         Ok(())
@@ -609,11 +765,24 @@ impl StoreSink {
             };
             return Err(SinkError::Track { track: def.number, why });
         }
+        // before anything of it is written: a list beside a track of the app would say wrong numbers
+        if self.writer.live().described()?.track_by_id(id).is_some() {
+            return Err(SinkError::Track { track: def.number, why: TrackRefused::Twice });
+        }
+        let own_row = |(name, _): &(String, String)| OWN_ROWS.contains(&name.as_str());
+        if self.origin.len() > ORIGIN_ROWS_MAX || self.origin.iter().any(own_row) {
+            return Err(StoreError::Refused(Refused::BadOrigin { track: id }).into());
+        }
         let mut own = def.clone();
-        own.number = TrackNum::new(self.writer.next_track_number()?);
         own.clock = ClockNum::new(self.clock(def.clock)?.0);
         // the run's
         own.owner = [0; 32];
+        // The list and its source are there before the track: nobody sees the track and takes its numbers for its own.
+        let list = list_def(&own, self.writer.id(), TrackNum::new(self.writer.next_track_number()?));
+        let list_origin = [self.origin.as_slice(), &[source_row(source)]].concat();
+        self.writer.origin(track_def_id(&list), &list_origin)?;
+        let list = self.writer.add_feed_numbers_track(&list, id)?;
+        own.number = TrackNum::new(self.writer.next_track_number()?);
         let items = match form.shape {
             TrackShape::Events { .. } => Items::Events(self.writer.add_events_track_with(&own, in_order())?),
             TrackShape::Series { shape, period } => Items::Series(Box::new(Series {
@@ -628,15 +797,16 @@ impl StoreSink {
         };
         state_origin(&self.writer, id, &self.origin)?;
         let track = SinkTrack {
-            clock: def.clock,
             def: own,
             id,
             source,
             items: Some(items),
             numbers: Stretches::starting(first),
-            shifted: first != ItemNum::ZERO,
+            shifted: true,
             left_out: Vec::new(),
-            list: None,
+            lacks: 0,
+            list,
+            piece: None,
             listed: None,
             told: 0,
             last: None,
@@ -650,6 +820,12 @@ impl StoreSink {
 
 fn run_of(run: eventfull_feed_api::RunId) -> RunId {
     RunId { record: run.record, nonce: run.nonce }
+}
+
+/// The bytes of a definition as the feed brings it.
+fn encoded(definition: &DescribeOwned) -> Result<u64, StoreError> {
+    let bytes = definition.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+    Ok(bytes_of(bytes.len(), 1))
 }
 
 /// Item `item` of `track` is refused.
@@ -674,6 +850,14 @@ impl WriteItems for StoreSink {
         if self.defined.contains(definition) {
             return Ok(());
         }
+        let bytes = match definition {
+            DescribeOwned::Bundle { hash, bytes } => bytes_of(hash.len().saturating_add(bytes.len()), 1),
+            // twice, for the list of numbers beside the track
+            DescribeOwned::Track(_) => encoded(definition)?.saturating_mul(2).saturating_add(STRETCH_BYTES),
+            DescribeOwned::Clock(_) | DescribeOwned::Map(_) => encoded(definition)?,
+            _ => return Err(SinkError::Definition),
+        };
+        self.brought.take(bytes.saturating_add(ITEM_BYTES))?;
         match definition {
             DescribeOwned::Clock(def) => return self.define_clock(def),
             DescribeOwned::Map(map) => return self.define_map(map),
@@ -696,10 +880,9 @@ impl WriteItems for StoreSink {
     /// The numbers of the feed go on: [stored_item](StoreSink::stored_item) says which items of the run they are.
     fn begin_track(&mut self, track: TrackNum, first_item: ItemNum) -> Result<ItemNum, SinkError> {
         let t = going(&mut self.tracks, track)?;
-        let begun = t.numbers.stored() > ItemNum::ZERO || t.list.is_some() || !t.left_out.is_empty();
+        let begun = t.numbers.stored() > ItemNum::ZERO || t.listed.is_some() || !t.left_out.is_empty();
         if !begun && first_item != t.numbers.feed() {
             t.numbers = Stretches::starting(first_item);
-            t.shifted = first_item != ItemNum::ZERO;
         }
         Ok(t.numbers.feed())
     }
@@ -714,13 +897,16 @@ impl WriteItems for StoreSink {
         if t.reached().is_some_and(|reached| item.start < reached) {
             return Err(refused(track, number, ItemRefused::Order));
         }
-        if t.shifted {
-            let Some(Items::Events(writer)) = &mut t.items else {
-                return Err(SinkError::NoTrack(track));
-            };
+        let lacks = t.lacks_items();
+        let Some(Items::Events(writer)) = &mut t.items else {
+            return Err(SinkError::NoTrack(track));
+        };
+        let bytes = bytes_of(item.payload.len(), 1).saturating_add(bytes_of(item.relations.len(), size_of::<u64>()));
+        self.brought.take(bytes.saturating_add(ITEM_BYTES))?;
+        if lacks {
             writer.gap(item.start)?;
-            t.begin_stretch(&mut self.writer, &self.origin, item.start)?;
         }
+        t.number_next(&self.writer, item.start)?;
         let Some(Items::Events(writer)) = &mut t.items else {
             return Err(SinkError::NoTrack(track));
         };
@@ -741,6 +927,7 @@ impl WriteItems for StoreSink {
         if grid.tick(series.period, next).is_none() {
             return Err(refused(track, next, ItemRefused::Number));
         }
+        self.brought.take(STRETCH_BYTES)?;
         // written with the next sample: the store refuses a stretch without one
         series.wanted = Some(grid);
         Ok(())
@@ -762,13 +949,17 @@ impl WriteItems for StoreSink {
         }
         let grid = series.wanted.or(series.given).ok_or(refused(track, next, ItemRefused::NoGrid))?;
         let at = grid.tick(series.period, next).map(Tick).ok_or(refused(track, next, ItemRefused::Number))?;
+        // refused whole, before anything says that they came
+        let last = next.checked_add(count.saturating_sub(1)).and_then(|last| grid.tick(series.period, last));
+        if last.is_none() {
+            return Err(refused(track, next, ItemRefused::Number));
+        }
         if t.mark.is_some_and(|mark| at < mark) {
             return Err(refused(track, next, ItemRefused::Order));
         }
+        self.brought.take(bytes_of(values.len(), size_of::<T>()).saturating_add(ITEM_BYTES))?;
         series.take_grid(next, t.numbers.stored(), at)?;
-        if t.shifted {
-            t.begin_stretch(&mut self.writer, &self.origin, at)?;
-        }
+        t.number_next(&self.writer, at)?;
         let Some(Items::Series(series)) = &mut t.items else {
             return Err(SinkError::NoTrack(track));
         };
@@ -784,6 +975,8 @@ impl WriteItems for StoreSink {
         if gap.items == 0 || gap.first_item != t.numbers.feed() || !t.numbers.has_room(gap.items) {
             return Err(refused(ItemRefused::Number));
         }
+        // for the stretch after it, and for one that has to keep the causes so far
+        self.brought.take(STRETCH_BYTES)?;
         let cause = kept_cause(gap.cause);
         if t.left_out.last().is_none_or(|l| l.cause != cause) {
             if t.told.saturating_add(t.left_out.len()) >= SHIFTS_MAX {
@@ -792,11 +985,12 @@ impl WriteItems for StoreSink {
             if t.left_out.len() >= LEFT_OUT_MAX {
                 // a stretch without an item keeps the causes so far; before the first item it has no time to stand at
                 let at = t.reached().ok_or(refused(ItemRefused::Shifts))?;
-                t.note_stretch(&mut self.writer, &self.origin, at)?;
+                t.note_stretch(at)?;
             }
         }
         add_left_out(&mut t.left_out, LeftOut { cause, items: gap.items });
         t.numbers.skip(gap.items);
+        t.lacks = t.lacks.saturating_add(gap.items);
         t.shifted = true;
         if let Some(Items::Series(series)) = &mut t.items {
             // the time after a gap is not known until the feed says it
@@ -808,8 +1002,8 @@ impl WriteItems for StoreSink {
     fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), SinkError> {
         let t = going(&mut self.tracks, track)?;
         t.mark = t.mark.max(Some(until));
-        let clock = t.clock;
-        self.cover(clock)
+        t.cover(&self.writer);
+        Ok(())
     }
 
     fn late(&mut self, late: Late) -> Result<(), SinkError> {
@@ -820,9 +1014,8 @@ impl WriteItems for StoreSink {
 
     fn end(&mut self, track: TrackNum, how: &HowOwned) -> Result<(), SinkError> {
         let t = going(&mut self.tracks, track)?;
-        t.settle(&mut self.writer, &self.origin)?;
+        t.settle(&self.writer, &self.origin)?;
         t.items = None;
-        t.list = None;
         let why = match how {
             HowOwned::Finished => None,
             HowOwned::Failed(why) => Some(why.as_str()),
@@ -832,8 +1025,9 @@ impl WriteItems for StoreSink {
         if self.failed.is_none() {
             self.failed = why.map(|why| format!("{}: {why}", t.def.label));
         }
-        let clock = t.clock;
         // it holds the others back no more
-        self.cover(clock)
+        self.writer.end_track(t.id);
+        self.writer.end_track(t.list.id());
+        Ok(())
     }
 }
