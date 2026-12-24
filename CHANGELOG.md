@@ -50,6 +50,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `News::Restart` and `WriteItems::restart` say that a track's run is over (FEED-3, FEED-7).
 - `StoreSink` refuses another run of a track it holds (FEED-6).
 - `StoreSink` refuses a second, different map between equal clocks (FEED-6).
+- `StoreSink::for_module` marks its run as a module's; `for_app` does not, unless a module made what it copies (FEED-6).
+- A track is refused whose owner is neither the run of a `StoreSink` nor among its inputs (FEED-6).
+- `RunWriter::mark_by_module` and `Described::by_module`: a run says that a module made it, as do all runs made of it (FEED-6).
 - A copy of a copy through a feed keeps the item numbers of the first run (FEED-5).
 - `GapCause::TooLarge` names an item that the other side cannot take (FEED-1).
 - An attach whose limits are too small for a block is refused (FEED-1).

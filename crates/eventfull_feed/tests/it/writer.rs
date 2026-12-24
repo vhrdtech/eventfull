@@ -378,7 +378,12 @@ fn a_feed_goes_on_within_a_block_and_within_a_gap() {
         pair.writer.gap(gap).expect("a gap");
         pair.push(15, &[15]).expect("an event after the gap");
         pair.send();
-        let input = |number, first| Input { track: track(number), run: RUN, first_item: ItemNum::new(first) };
+        let input = |number, first| Input {
+            track: track(number),
+            run: RUN,
+            first_item: ItemNum::new(first),
+            by_module: false,
+        };
         let mut receiver = Receiver::new(Limits::DEFAULT);
         receiver.begin_inputs(&[input(EVENTS, from), input(IQ, 0)]);
         pair.restart(&[(EVENTS, from)], receiver).expect("an item that was sent and not taken");
@@ -701,7 +706,12 @@ fn inputs_go_with_any_label_and_as_many_tracks_as_were_asked_for() {
     let limits = Limits { tracks: Count::new(1), ..Limits::DEFAULT };
     let mut writer = FeedWriter::inputs(near, &limits);
     let mut receiver = Receiver::new(limits);
-    receiver.begin_inputs(&[EVENTS, IQ, 3].map(|n| Input { track: track(n), run: RUN, first_item: ItemNum::ZERO }));
+    receiver.begin_inputs(&[EVENTS, IQ, 3].map(|n| Input {
+        track: track(n),
+        run: RUN,
+        first_item: ItemNum::ZERO,
+        by_module: false,
+    }));
     let mut reader = FeedReader::new(far, receiver);
     let mut definitions = made().definitions;
     definitions.push(misleading());

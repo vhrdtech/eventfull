@@ -376,7 +376,12 @@ fn a_long_wait_for_one_track_lets_others_run() {
 fn over_a_link(seed: u64, want: &[Said]) -> u32 {
     let link = MemoryLink::new(seed, LinkOptions { frames_max: 8, ..LinkOptions::default() });
     let run = RunId { record: [7; 16], nonce: 1 };
-    let inputs = [EVENTS, IQ].map(|n| Input { track: track(n), run, first_item: ItemNum::ZERO });
+    let inputs = [EVENTS, IQ].map(|n| Input {
+        track: track(n),
+        run,
+        first_item: ItemNum::ZERO,
+        by_module: false,
+    });
     let limits = Limits { frame: Fixed::new(900), ..Limits::DEFAULT };
     let mut begin = Begin { go_on: vec![], limits, delay_max: Duration::ZERO };
     let mut sender = Sender::new(MadeSource::new(1 + seed % 90));

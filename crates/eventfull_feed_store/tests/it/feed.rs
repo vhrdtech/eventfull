@@ -35,7 +35,12 @@ pub fn inputs(tracks: &[StoreTrack]) -> Vec<Input> {
     let run = |r: RunId| eventfull_feed_api::RunId { record: r.record, nonce: r.nonce };
     tracks
         .iter()
-        .map(|t| Input { track: t.number, run: run(t.run), first_item: t.first_item })
+        .map(|t| Input {
+            track: t.number,
+            run: run(t.run),
+            first_item: t.first_item,
+            by_module: false,
+        })
         .collect()
 }
 
@@ -75,13 +80,13 @@ impl Feed {
         sender.begin(&begin_at).expect("the source begins");
         Self {
             link,
+            sink: StoreSink::for_app(begin(into, "copy"), &inputs).expect("a sink"),
             inputs,
             begin: begin_at,
             sender,
             near,
             reader: FeedReader::new(far, receiver),
             pump: Pump::default(),
-            sink: StoreSink::new(begin(into, "copy")),
             breaks: 0,
         }
     }

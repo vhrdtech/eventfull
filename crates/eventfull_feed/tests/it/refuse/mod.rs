@@ -20,7 +20,12 @@ const EVENTS_DEF: usize = 1;
 const IQ_DEF: usize = 2;
 
 fn inputs() -> [Input; 2] {
-    [EVENTS, IQ].map(|n| Input { track: track(n), run: RUN, first_item: ItemNum::ZERO })
+    [EVENTS, IQ].map(|n| Input {
+        track: track(n),
+        run: RUN,
+        first_item: ItemNum::ZERO,
+        by_module: false,
+    })
 }
 
 fn define(bytes: Vec<u8>) -> FrameOwned {

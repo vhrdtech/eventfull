@@ -334,6 +334,10 @@ pub enum StoreNote {
     /// first of them, not at the close, so a run that a crash ended has it.
     #[since = "w4.17"]
     FeedNumbers { map: TrackId, of: TrackId },
+    /// The run holds what a module put out, or a copy of that. Its clock maps count for clocks that only it knows, never
+    /// between two clocks of other runs: a module is not trusted with the time of recordings.
+    #[since = "w4.17"]
+    ByModule,
 }
 
 /// Where the numbers of a track that came through a feed change against those it had there: an item of a

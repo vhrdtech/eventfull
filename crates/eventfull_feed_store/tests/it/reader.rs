@@ -66,7 +66,7 @@ fn kernel_over<R: ReadItems<Error: Debug>>(written_before: u32, reader: impl FnO
     (0..written_before).for_each(|_| writing.step());
     let inner = ByTime::new(reader(&from, tracks(&writing)), Bytes::new(1 << 30));
     let mut kernel = Kernel { inner, last: 0 };
-    let mut sink = StoreSink::new(begin(&into, "kernel"));
+    let mut sink = StoreSink::for_app(begin(&into, "kernel"), &crate::feed::inputs(&tracks(&writing))).expect("a sink");
     let mut pump = Pump::default();
     let mut cx = Context::from_waker(Waker::noop());
     for _ in written_before..STEPS {

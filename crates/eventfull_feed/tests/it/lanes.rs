@@ -64,6 +64,7 @@ impl Way {
             track: track(*number),
             run: RUN,
             first_item: ItemNum::new(*first),
+            by_module: false,
         };
         Self::new(Some(tracks.iter().map(input).collect()))
     }

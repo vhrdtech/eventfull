@@ -834,12 +834,16 @@ impl Shared {
 
     /// Give backfill run `b` this run's clocks, maps and later bundles it lacks, and keep it in `slot`.
     fn take_backfill(&self, slot: &mut Option<Arc<Self>>, b: RunWriter) -> Result<Arc<Self>, StoreError> {
-        let (clocks, maps, bundles) = {
+        let (clocks, maps, bundles, by_module) = {
             let core = self.core();
             let bundles: Vec<Vec<u8>> = core.describe.bundle_defs().map(<[u8]>::to_vec).collect();
-            (core.clocks.clone(), core.maps.clone(), bundles)
+            (core.clocks.clone(), core.maps.clone(), bundles, core.describe.by_module())
         };
         let ready = (|| {
+            // before its maps, so no reader takes one for a recording's
+            if by_module {
+                b.shared.store_notes(&[StoreNote::ByModule])?;
+            }
             let (held_clocks, held_maps) = {
                 let core = b.shared.core();
                 (core.clocks.clone(), core.maps.clone())
@@ -957,6 +961,16 @@ impl Shared {
             b.define_map(map)?;
         }
         Ok(changed)
+    }
+
+    /// Note this run and its backfill runs as a module's ([StoreNote::ByModule]).
+    fn mark_by_module(&self) -> Result<(), StoreError> {
+        let slot = self.backfill.held("no panic holds the backfill slot");
+        self.store_notes(&[StoreNote::ByModule])?;
+        match slot.as_ref() {
+            Some(b) => b.store_notes(&[StoreNote::ByModule]),
+            None => Ok(()),
+        }
     }
 
     /// The backfill run, when there is one.
@@ -1704,6 +1718,14 @@ impl RunWriter {
 
     pub(crate) fn store_notes(&self, notes: &[StoreNote]) -> Result<(), StoreError> {
         self.shared.store_notes(notes)
+    }
+
+    /// Say that the run holds what a module puts out, or a copy of that ([StoreNote::ByModule]). Its clock maps then
+    /// count for clocks that only it knows. Said before the first map; it stays with the run, its backfill runs and what
+    /// a [straighten](crate::Store::straighten) makes of them. A reader finds it in
+    /// [Described::by_module](crate::describe::Described::by_module).
+    pub fn mark_by_module(&self) -> Result<(), StoreError> {
+        self.shared.mark_by_module()
     }
 
     /// Say where the items of track `track` come from, as name and value `rows` beside its identity: the device a

@@ -72,9 +72,23 @@ fn series_def(owner: RunId) -> TrackDefOwned {
     }
 }
 
+/// The runs that the tracks here come from, under numbers that no track has.
+fn sources() -> [Input; 2] {
+    [(SOURCE, 999), (RunId { nonce: 42, ..SOURCE }, 998)].map(|(run, number)| input_of(run, number))
+}
+
+fn input_of(run: RunId, number: u32) -> Input {
+    Input {
+        track: TrackNum::new(number),
+        run: eventfull_feed_api::RunId { record: run.record, nonce: run.nonce },
+        first_item: ItemNum::ZERO,
+        by_module: false,
+    }
+}
+
 /// A sink into a new run, with the clock of the tracks defined.
 fn sink(store: &Store, name: &str) -> (RunId, StoreSink) {
-    let mut sink = StoreSink::new(begin(store, name));
+    let mut sink = StoreSink::for_app(begin(store, name), &sources()).expect("a sink");
     define_host(&mut sink);
     (sink.writer().id(), sink)
 }
@@ -430,8 +444,13 @@ fn numbers_whose_list_the_memory_limit_dropped_are_not_guessed() {
 fn a_feed_that_starts_later_shifts_from_its_first_item() {
     let store = memory();
     let of = eventfull_feed_api::RunId { record: SOURCE.record, nonce: SOURCE.nonce };
-    let input = Input { track: EVENTS, run: of, first_item: ItemNum::new(100) };
-    let mut sink = StoreSink::new(begin(&store, "copy")).with_inputs(&[input]);
+    let input = Input {
+        track: EVENTS,
+        run: of,
+        first_item: ItemNum::new(100),
+        by_module: false,
+    };
+    let mut sink = StoreSink::for_app(begin(&store, "copy"), &[input]).expect("a sink");
     define_host(&mut sink);
     let run = sink.writer().id();
     // the input says the run, whatever the definition does
@@ -504,7 +523,9 @@ fn a_copy_of_a_copy_keeps_the_numbers_of_the_run_before_it() {
     push_named(&mut one, 15..40);
     one.end(EVENTS, &HowOwned::Finished).expect("ends");
     one.close(FeedEnd::Finished).expect("closes");
-    let (second, mut two) = sink(&far, "second");
+    let mut two = StoreSink::for_app(begin(&far, "second"), &[input_of(first, 999)]).expect("a sink");
+    define_host(&mut two);
+    let second = two.writer().id();
     define(&mut two, &events_def(first));
     // items 20 to 25 of the first copy are 25 to 30 of the source
     for (n, (at, payload)) in (0..).zip(events(&near, first, id)) {
@@ -877,7 +898,7 @@ fn equal_clocks_are_one_clock_of_the_run() {
     // the app has the clock of its PC in the run already
     writer.add_clock(&clock(1, "host")).expect("a clock");
     let run = writer.id();
-    let mut sink = StoreSink::new(writer);
+    let mut sink = StoreSink::for_app(writer, &sources()).expect("a sink");
     define_host(&mut sink);
     sink.define(&DescribeOwned::Clock(clock_to_tape(AGAIN.get(), &clock(1, "host"))))
         .expect("the same clock, another number");
@@ -1180,7 +1201,7 @@ fn every_track_states_its_origin() {
         row("settings", "window=1024"),
         row("inputs", "adc"),
     ];
-    let mut sink = StoreSink::new(begin(&store, "module")).with_origin(rows.clone());
+    let mut sink = StoreSink::for_app(begin(&store, "module"), &sources()).expect("a sink").with_origin(rows.clone());
     define_host(&mut sink);
     let run = sink.writer().id();
     let defs = [events_def(SOURCE), series_def(SOURCE)];
@@ -1205,7 +1226,7 @@ fn a_track_that_lacks_late_items_says_so_in_its_origin() {
     for rows in [1, 16] {
         let given: Vec<_> = (0..rows).map(|n| row(&format!("row {n}"), "x")).collect();
         let store = memory();
-        let mut sink = StoreSink::new(begin(&store, "module")).with_origin(given.clone());
+        let mut sink = StoreSink::for_app(begin(&store, "module"), &sources()).expect("a sink").with_origin(given.clone());
         define_host(&mut sink);
         let run = sink.writer().id();
         let defs = [events_def(SOURCE), series_def(SOURCE)];
@@ -1230,7 +1251,9 @@ fn a_track_that_lacks_late_items_says_so_in_its_origin() {
 #[test]
 fn an_origin_past_the_limits_is_refused() {
     let store = memory();
-    let mut sink = StoreSink::new(begin(&store, "module")).with_origin(vec![row("settings", &"x".repeat(257))]);
+    let mut sink = StoreSink::for_app(begin(&store, "module"), &sources())
+        .expect("a sink")
+        .with_origin(vec![row("settings", &"x".repeat(257))]);
     define_host(&mut sink);
     let refused = sink.define(&DescribeOwned::Track(events_def(SOURCE)));
     assert!(
@@ -1329,7 +1352,7 @@ fn an_item_that_starts_too_early_is_refused() {
 #[test]
 fn definitions_that_no_feed_carries_are_refused() {
     let store = memory();
-    let mut sink = StoreSink::new(begin(&store, "copy"));
+    let mut sink = StoreSink::for_app(begin(&store, "copy"), &sources()).expect("a sink");
     let mut refused = |d: DescribeOwned| sink.define(&d).expect_err("refused");
     let early = refused(DescribeOwned::Track(events_def(SOURCE)));
     assert!(

@@ -437,6 +437,11 @@ impl DescribeState {
         self.notes.len() > had
     }
 
+    /// Whether the run is noted as a module's ([StoreNote::ByModule]).
+    pub(crate) fn by_module(&self) -> bool {
+        self.notes.contains(&StoreNote::ByModule)
+    }
+
     fn push_note(&mut self, note: StoreNote) {
         self.notes.push(note);
         self.added.push(Added::Note(self.notes.len() - 1));
@@ -1100,8 +1105,14 @@ impl Described {
             | StoreNote::Backfill { .. }
             | StoreNote::Straightened { .. }
             | StoreNote::ReadUpTo { .. }
+            | StoreNote::ByModule
             | StoreNote::Unknown(_) => None,
         })
+    }
+
+    /// Whether a module made the run, or the run it is a copy of ([StoreNote::ByModule]).
+    pub fn by_module(&self) -> bool {
+        self.notes.contains(&StoreNote::ByModule)
     }
 
     /// Take one definition or typed item; variants this reader doesn't know are skipped.

@@ -28,7 +28,9 @@ const LATE_ROW: &str = "late";
 /// the sink has ([TrackRefused::Restarted]).
 ///
 /// Equal clocks of the feed are one clock of the run, so between two of them there is one map. A map that differs from the
-/// one given for equal clocks under other numbers is refused ([ClockRefused::OtherMap]).
+/// one given for equal clocks under other numbers is refused ([ClockRefused::OtherMap]). So a feed of two runs that are
+/// still written and share both clocks stops with that refusal when one of them refines its map. Give each a sink of its
+/// own where that can happen.
 ///
 /// The run is begun by the caller, whose record says what made it. The store numbers the items it holds: after a [Gap]
 /// their numbers are not those of the feed. [stored_item](Self::stored_item) says which item a feed's number is, and
@@ -40,7 +42,10 @@ pub struct StoreSink {
     writer: StoreWriter,
     /// Where the items come from, stated for each track
     origin: Vec<(String, String)>,
-    inputs: BTreeMap<TrackNum, Input>,
+    /// The runs that a track may come from beside this one
+    input_runs: BTreeSet<RunId>,
+    /// The tracks that are copied under the numbers of an input
+    copied: BTreeMap<TrackNum, Input>,
     /// Each clock with its number in the run; equal clocks have one
     clocks: BTreeMap<ClockNum, (u32, Clock)>,
     /// The last map between two clocks, by their numbers in the run
@@ -301,6 +306,8 @@ pub enum TrackRefused {
     Twice,
     /// The owner in its definition is not a run.
     Owner,
+    /// The owner in its definition is neither the run of the sink nor a run among its inputs.
+    NotAnInput { run: RunId },
     /// The sink has the same track from another run: each of the two runs needs a sink of its own.
     OtherRun {
         /// Its run.
@@ -357,6 +364,7 @@ impl fmt::Display for TrackRefused {
         match self {
             Self::Twice => f.write_str("defined twice"),
             Self::Owner => f.write_str("its owner is not a run"),
+            Self::NotAnInput { run } => write!(f, "it says that it comes from run {}, which is not an input", RunText(run)),
             Self::OtherRun { run, first, of } => write!(
                 f,
                 "it comes from run {}, and the same track from run {}, as track {}: each run needs a sink of its own",
@@ -414,28 +422,41 @@ impl From<StoreError> for SinkError {
 }
 
 impl StoreSink {
-    /// A sink into the run of `writer`.
+    /// A sink for what a module puts out, into the run of `writer`, which is marked as made by a module
+    /// ([mark_by_module](eventfull_store::RunWriter::mark_by_module)).
     ///
-    /// Each track is taken to start at item 0, of the run that its definition names as its owner, or of this run when it
-    /// names none: so it is for what a module puts out.
-    pub fn new(writer: StoreWriter) -> Self {
+    /// `inputs` are those of the module's attach. A track starts at item 0 of this run, or of the run among `inputs` that
+    /// its definition names as its owner; another owner is refused ([TrackRefused::NotAnInput]).
+    pub fn for_module(writer: StoreWriter, inputs: &[Input]) -> Result<Self, SinkError> {
+        writer.mark_by_module()?;
+        Ok(Self::of(writer, inputs, BTreeMap::new()))
+    }
+
+    /// A sink for what the app itself writes into the run of `writer`: a copy of a recording, or the output of its own code.
+    ///
+    /// `inputs` say of which run and from which item on the tracks under their numbers come. Of a track that they do not
+    /// name, the same holds as [for a module](Self::for_module). The run is marked as made by a module when one of `inputs`
+    /// is.
+    pub fn for_app(writer: StoreWriter, inputs: &[Input]) -> Result<Self, SinkError> {
+        if inputs.iter().any(|i| i.by_module) {
+            writer.mark_by_module()?;
+        }
+        let copied = inputs.iter().map(|i| (i.track, *i)).collect();
+        Ok(Self::of(writer, inputs, copied))
+    }
+
+    fn of(writer: StoreWriter, inputs: &[Input], copied: BTreeMap<TrackNum, Input>) -> Self {
         Self {
             writer,
             origin: Vec::new(),
-            inputs: BTreeMap::new(),
+            input_runs: inputs.iter().map(|i| run_of(i.run)).collect(),
+            copied,
             clocks: BTreeMap::new(),
             maps: BTreeMap::new(),
             tracks: BTreeMap::new(),
             defined: Vec::new(),
             failed: None,
         }
-    }
-
-    /// Says of which run and from which item on the tracks among `inputs` come, for tracks defined from now on.
-    #[must_use]
-    pub fn with_inputs(mut self, inputs: &[Input]) -> Self {
-        self.inputs.extend(inputs.iter().map(|i| (i.track, *i)));
-        self
     }
 
     /// States `rows`, name and value, as the origin of every track defined from now on.
@@ -553,14 +574,17 @@ impl StoreSink {
 
     /// The run whose items the feed numbers in the track of `def`, and its first item in the feed.
     fn source(&self, def: &TrackDefOwned) -> Result<(RunId, ItemNum), SinkError> {
-        if let Some(input) = self.inputs.get(&def.number) {
-            let run = RunId { record: input.run.record, nonce: input.run.nonce };
-            return Ok((run, input.first_item));
+        if let Some(input) = self.copied.get(&def.number) {
+            return Ok((run_of(input.run), input.first_item));
         }
         if def.owner == [0; 32] {
             return Ok((self.writer.id(), ItemNum::ZERO));
         }
-        let run = RunId::from_tape(&OwnerId(def.owner)).ok_or(SinkError::Track { track: def.number, why: TrackRefused::Owner })?;
+        let refused = |why| SinkError::Track { track: def.number, why };
+        let run = RunId::from_tape(&OwnerId(def.owner)).ok_or(refused(TrackRefused::Owner))?;
+        if run != self.writer.id() && !self.input_runs.contains(&run) {
+            return Err(refused(TrackRefused::NotAnInput { run }));
+        }
         Ok((run, ItemNum::ZERO))
     }
 
@@ -622,6 +646,10 @@ impl StoreSink {
         self.tracks.insert(def.number, track);
         Ok(())
     }
+}
+
+fn run_of(run: eventfull_feed_api::RunId) -> RunId {
+    RunId { record: run.record, nonce: run.nonce }
 }
 
 /// Item `item` of `track` is refused.

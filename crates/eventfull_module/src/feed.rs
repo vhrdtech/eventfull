@@ -1321,7 +1321,12 @@ mod tests {
     fn a_bad_request_is_refused_and_the_running_feed_goes_on() {
         let feeds = feeds();
         let mut carrier = attach(&feeds, 1);
-        let track = Input { track: TrackNum::new(1), run: RUN, first_item: ItemNum::ZERO };
+        let track = Input {
+            track: TrackNum::new(1),
+            run: RUN,
+            first_item: ItemNum::ZERO,
+            by_module: false,
+        };
         let bad = AttachOwned { inputs: vec![track, track], ..request(2) };
         let refused = block_on(Feed::attach(&feeds, cx(), bad)).expect_err("a track named twice");
         assert!(matches!(refused, CallError::Api(FeedErrorOwned::Bad(_))));

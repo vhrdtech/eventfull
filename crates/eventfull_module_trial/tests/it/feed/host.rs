@@ -250,6 +250,7 @@ pub fn request_of(tracks: &[StoreTrack], output: RunId) -> AttachOwned {
         track: t.number,
         run: RunId { record: t.run.record, nonce: t.run.nonce },
         first_item: t.first_item,
+        by_module: false,
     });
     AttachOwned {
         // whoever attaches counts it, over all feeds of a module
@@ -294,12 +295,13 @@ impl<C: Carrier> Feed<C> {
         let copy = format!("copy {}", request.output.nonce);
         let mut sender = Sender::new(source);
         sender.begin(&begin_at(&request, answer)).expect("the source begins");
+        let sink = StoreSink::for_module(begin(into, &copy), &request.inputs).expect("a sink");
         Self {
             request,
             sender,
             reader: FeedReader::new(carrier, receiver),
             pump: Pump::default(),
-            into: Counting { sink: StoreSink::new(begin(into, &copy)), back: Back::default() },
+            into: Counting { sink, back: Back::default() },
             sent: false,
             received: false,
             started: Instant::now(),

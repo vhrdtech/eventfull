@@ -39,12 +39,13 @@ fn input_of(track: u32, run: RunId, first_item: u64) -> Input {
         track: TrackNum::new(track),
         run: eventfull_feed_api::RunId { record: run.record, nonce: run.nonce },
         first_item: ItemNum::new(first_item),
+        by_module: false,
     }
 }
 
 /// Writes `news`, all of a feed, into a new run of `into`.
 fn write_copy(news: Vec<News>, inputs: &[Input], into: &Store) -> RunId {
-    let mut sink = StoreSink::new(begin(into, "copy")).with_inputs(inputs);
+    let mut sink = StoreSink::for_app(begin(into, "copy"), inputs).expect("a sink");
     let run = sink.writer().id();
     let mut cx = Context::from_waker(Waker::noop());
     let polled = Pump::default().poll(&mut cx, &mut Given(news.into()), &mut sink);
@@ -55,7 +56,8 @@ fn write_copy(news: Vec<News>, inputs: &[Input], into: &Store) -> RunId {
 
 /// A sink into a new run, with tracks `defs` of [FIRST], each under its own number.
 fn sink(store: &Store, defs: &[&TrackDefOwned]) -> StoreSink {
-    let mut sink = StoreSink::new(begin(store, "copy"));
+    let inputs: Vec<Input> = defs.iter().map(|d| input_of(d.number.get(), FIRST, 0)).collect();
+    let mut sink = StoreSink::for_app(begin(store, "copy"), &inputs).expect("a sink");
     sink.define(&DescribeOwned::Clock(clock_to_tape(1, &clock(1, "host")))).expect("the clock");
     for def in defs {
         let owner = FIRST.to_tape().0;
@@ -389,5 +391,42 @@ fn samples_keep_their_times_and_numbers_through_two_copies() {
         let (one, two) = (numbers(&stores[1], first, id), numbers(&stores[2], second, id));
         assert_eq!(two.source(), Some(writing.run), "named by the first run");
         assert_eq!(two, one, "with the same numbers");
+    }
+}
+
+#[test]
+fn a_copy_of_a_modules_run_is_a_modules_run() {
+    let store = memory();
+    let def = instants(1, "events");
+    let made = |sink: StoreSink| {
+        let mut sink = sink;
+        sink.define(&DescribeOwned::Clock(clock_to_tape(1, &clock(1, "host")))).expect("the clock");
+        sink.define(&DescribeOwned::Track(def.clone())).expect("the track");
+        write(&mut sink, 1, 0..3);
+        let run = sink.writer().id();
+        sink.close(FeedEnd::Finished).expect("closes");
+        run
+    };
+    let module = made(StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink"));
+    let app = made(StoreSink::for_app(begin(&store, "app"), &[]).expect("a sink"));
+    for (first, by_module) in [(module, true), (app, false)] {
+        // the copy, then the copy of the copy
+        let (mut store, mut run) = (Arc::clone(&store), first);
+        for _ in 0..2 {
+            let track = StoreTrack {
+                number: TrackNum::new(1),
+                run,
+                id: track_def_id(&def),
+                first_item: ItemNum::ZERO,
+            };
+            let inputs = StoreSource::new(Arc::clone(&store), vec![track], Pressure::Everything)
+                .inputs()
+                .expect("the inputs");
+            assert_eq!(inputs[0].by_module, by_module);
+            let into = memory();
+            run = write_copy(Reads::new(&store, vec![track]).all(Duration::ZERO), &inputs, &into);
+            store = into;
+            assert_eq!(store.described(run).expect("reads").by_module(), by_module);
+        }
     }
 }

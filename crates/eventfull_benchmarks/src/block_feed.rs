@@ -152,6 +152,7 @@ impl Module {
             track: track.number,
             run: RunId { record: track.run.record, nonce: track.run.nonce },
             first_item: track.first_item,
+            by_module: false,
         };
         self.attaches += 1;
         let request = AttachOwned {

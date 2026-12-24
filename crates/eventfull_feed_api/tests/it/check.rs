@@ -128,7 +128,14 @@ fn what_this_version_does_not_know_is_refused() {
 fn attach(inputs: impl Iterator<Item = u32>, go_on: impl Iterator<Item = u32>) -> Result<(), Bad> {
     let request = AttachOwned {
         number: 1,
-        inputs: inputs.map(|n| Input { track: track(n), run: RUN, first_item: ItemNum::ZERO }).collect(),
+        inputs: inputs
+            .map(|n| Input {
+                track: track(n),
+                run: RUN,
+                first_item: ItemNum::ZERO,
+                by_module: false,
+            })
+            .collect(),
         output: RUN,
         go_on: go_on.map(|n| Next { track: track(n), item: ItemNum::new(4) }).collect(),
         limits: Limits::DEFAULT,

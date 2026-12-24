@@ -12,7 +12,7 @@ use eventfull_feed::{
     EventBatch, EventItems, FeedReader, FeedWriter, LinkOptions, MemoryLink, News, Pump, ReadItems, Receiver, Sender, WriteItems as _,
 };
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Limits, Mark, RunId as FeedRun};
-use eventfull_feed_store::{FeedEnd, StoreSink, StoreSource};
+use eventfull_feed_store::{FeedEnd, SinkError, StoreSink, StoreSource, TrackRefused};
 use eventfull_store::describe::{clock_to_tape, segment_to_tape};
 use eventfull_store::{CloseAs, Pressure, Store};
 use eventfull_time::{At, Clock, ClockKey, ClockMap, MapSegment, Ratio64, Rounding, Tick};
@@ -141,7 +141,7 @@ fn a_module_cannot_move_recordings_against_each_other() {
     assert_eq!(on_device_2(&store), 6000, "as the recorder measured it");
 
     // a module that was given a track of each device puts out one track, and joins their clocks through one of its own
-    let mut sink = StoreSink::new(begin(&store, "module"));
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
     let def = instants(1, "made");
     let news = vec![
         define_clock(1, &clock(0, "own")),
@@ -165,7 +165,6 @@ fn told_source(store: &Arc<Store>, track: eventfull_feed_store::StoreTrack) -> R
 }
 
 #[test]
-#[ignore = "FEED-7: a module says of which run its items are"]
 fn a_module_cannot_pass_its_items_off_as_those_of_a_recording() {
     let store = memory();
     let def = instants(1, "events");
@@ -176,26 +175,21 @@ fn a_module_cannot_pass_its_items_off_as_those_of_a_recording() {
     drop(events);
     recording.close(CloseAs::Closed).expect("closes");
 
-    let mut sink = StoreSink::new(begin(&store, "module"));
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
     let run = sink.writer().id();
     let track = sent(sink.writer(), 1, &def);
-    let forged = TrackDefOwned { owner: recorded.to_tape().0, ..def };
-    let left_out = Gap {
-        track: TrackNum::new(1),
-        first_item: ItemNum::ZERO,
-        items: 1,
-        cause: GapCause::Damaged,
-    };
-    let news = vec![
-        define_clock(1, &clock(1, "host")),
-        define_track(&forged),
-        News::Gap(left_out),
-        items(1, 1, &[10, 20, 30], 99),
-        end(1, 4),
-    ];
-    module_says(news, &mut sink);
+    let forged = TrackDefOwned { owner: recorded.to_tape().0, ..def.clone() };
+    sink.define(&DescribeOwned::Clock(clock_to_tape(1, &clock(1, "host")))).expect("the clock");
+    let refused = sink.define(&DescribeOwned::Track(forged));
+    assert!(
+        matches!(&refused, Err(SinkError::Track { why: TrackRefused::NotAnInput { run }, .. }) if *run == recorded),
+        "the module was never given a track of the recording: {refused:?}"
+    );
+    let own = TrackDefOwned { owner: run.to_tape().0, ..def };
+    let news = vec![define_track(&own), items(1, 0, &[10], 99), gap_of(1, 1), items(1, 2, &[20], 99)];
+    take(&mut sink, news);
+    sink.end(TrackNum::new(1), &HowOwned::Finished).expect("ends");
     sink.close(FeedEnd::Finished).expect("closes");
-    assert_ne!(told_source(&store, track), recorded, "the module was never given a track of the recording");
     assert_eq!(told_source(&store, track), run, "its items are its own");
 }
 
@@ -204,7 +198,7 @@ fn a_module_cannot_pass_its_items_off_as_those_of_a_recording() {
 fn a_mark_of_one_track_does_not_end_the_feed_of_a_later_one() {
     let store = memory();
     let (first, later) = (instants(1, "first"), instants(2, "later"));
-    let mut sink = StoreSink::new(begin(&store, "module"));
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
     let track = sent(sink.writer(), 1, &later);
     take(&mut sink, vec![define_clock(1, &clock(1, "host")), define_track(&first)]);
     take(
@@ -259,7 +253,7 @@ fn gap_of(first_item: u64, items: u64) -> News {
 fn a_reader_goes_on_where_it_was_with_a_new_source() {
     let store = memory();
     let def = instants(1, "events");
-    let mut sink = StoreSink::new(begin(&store, "module"));
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
     let track = sent(sink.writer(), 1, &def);
     take(&mut sink, vec![define_clock(1, &clock(1, "host")), define_track(&def), items(1, 0, &[0], 0)]);
     // it attaches before the first gap, so the items go under the numbers of the run
@@ -285,7 +279,7 @@ fn a_reader_goes_on_where_it_was_with_a_new_source() {
 #[ignore = "FEED-7: the store reckons with the tick after the last one"]
 fn an_item_at_the_last_tick_reads() {
     let store = memory();
-    let mut sink = StoreSink::new(begin(&store, "module"));
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
     let def = instants(1, "events");
     let (run, track) = (sink.writer().id(), sent(sink.writer(), 1, &def));
     module_says(

@@ -44,6 +44,7 @@ mod livelog;
 mod lone;
 mod memory;
 mod memory_tracks;
+mod module_mark;
 mod open_reads;
 mod overlay;
 mod owners;

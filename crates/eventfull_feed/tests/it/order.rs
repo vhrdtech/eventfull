@@ -560,7 +560,14 @@ struct Feed {
 
 fn inputs() -> Vec<Input> {
     let run = RunId { record: [7; 16], nonce: 1 };
-    (0..TRACKS).map(|at| Input { track: number(at), run, first_item: ItemNum::ZERO }).collect()
+    (0..TRACKS)
+        .map(|at| Input {
+            track: number(at),
+            run,
+            first_item: ItemNum::ZERO,
+            by_module: false,
+        })
+        .collect()
 }
 
 impl Feed {

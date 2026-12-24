@@ -5302,16 +5302,18 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - Open: state tracks through a feed (P2555#24dec-2343b).
 - ✅ **FEED-6 store-sink**
   - `StoreSink` writes what a feed brings into a run of its own; `close` is told how the feed ended, and one that stopped leaves the run aborted, with the reason.
+  - `for_module` marks the run as made by a module (`StoreNote::ByModule`), `for_app` only when an input is of such a run. The mark is in the
+    run itself: it survives a reopening and goes to backfill runs, straightened runs and copies.
   - The store numbers what it holds, so numbers after a gap differ from the feed's. `stored_item` says which stored item a feed's number is,
     `FeedNumbers` reads the same from the run later, with what was left out and why.
   - That list is a hidden track beside the fed one, written with its first shift, so a run that a crash ended has it.
   - Each track states its origin: the rows the app gives, the inputs row among them; one that lacks late items adds a row with their count.
   - Numbers that nobody can know, as the memory limit dropped their list, read as `Forgotten`. A track is refused past 65,536 told causes.
-  - Refused by name: the same track from two source runs, another run of a track after `Restart`, and a second, different map between equal
+  - Refused by name: a track whose owner is neither this run nor an input, the same track from two source runs, another run of a track after `Restart`, and a second, different map between equal
     clocks. So two live runs that share both clocks stop when one of them refines its map.
   - `late_items` gives how many items of a track the run lacks because they came too late.
-  - Where: `eventfull_feed_store/src/{sink,numbers,numbering}.rs`, `RunWriter::add_feed_numbers_track`.
-  - Tested: `eventfull_feed_store/tests/it/{sink,feed,copies,whole_way}.rs`, `eventfull_store/tests/it/feed_numbers.rs`.
+  - Where: `eventfull_feed_store/src/{sink,numbers,numbering}.rs`, `RunWriter::{add_feed_numbers_track, mark_by_module}`.
+  - Tested: `eventfull_feed_store/tests/it/{sink,feed,copies,whole_way}.rs`, `eventfull_store/tests/it/{feed_numbers,module_mark}.rs`.
 - ✅ **FEED-7 feed-author**
   - `ReadItems` and `WriteItems` are what an author reads and writes items with; `FeedReader` reads a carrier, `Pump` joins the two.
   - A track begins at a number: a writer that keeps numbers goes on under it, for one that counts itself `Pump` moves the numbers of gaps.

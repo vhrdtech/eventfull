@@ -44,6 +44,8 @@ pub struct Input {
     pub run: RunId,
     /// Its first item in the feed, for a side that holds nothing of it yet.
     pub first_item: ItemNum,
+    /// A module made the items, so a copy of them is a module's run too.
+    pub by_module: bool,
 }
 
 /// Where a track of a run goes on.

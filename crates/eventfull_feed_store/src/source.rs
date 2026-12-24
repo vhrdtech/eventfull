@@ -180,6 +180,7 @@ impl StoreSource {
                 track: track.number,
                 run: eventfull_feed_api::RunId { record: run.record, nonce: run.nonce },
                 first_item: track.first_item.max(start),
+                by_module: described.by_module(),
             });
         }
         Ok(inputs)

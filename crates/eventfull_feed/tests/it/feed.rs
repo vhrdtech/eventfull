@@ -63,7 +63,12 @@ impl Got {
 fn run(seed: u64) -> u32 {
     let link = MemoryLink::new(seed, LinkOptions { frames_max: 8, ..LinkOptions::default() });
     let run = RunId { record: [7; 16], nonce: 1 };
-    let input = |n| Input { track: track(n), run, first_item: ItemNum::ZERO };
+    let input = |n| Input {
+        track: track(n),
+        run,
+        first_item: ItemNum::ZERO,
+        by_module: false,
+    };
     let inputs = [input(EVENTS), input(IQ)];
     let limits = Limits { frame: Fixed::new(900), ..Limits::DEFAULT };
     let mut begin = Begin { go_on: vec![], limits, delay_max: Duration::from_millis(20) };
@@ -138,7 +143,12 @@ fn every_item_once_over_a_link_that_breaks() {
 fn another_run_starts_from_its_beginning() {
     let mut receiver = Receiver::new(Limits::DEFAULT);
     let first = RunId { record: [1; 16], nonce: 1 };
-    let input = Input { track: track(EVENTS), run: first, first_item: ItemNum::new(5) };
+    let input = Input {
+        track: track(EVENTS),
+        run: first,
+        first_item: ItemNum::new(5),
+        by_module: false,
+    };
     receiver.begin_inputs(&[input]);
     let again = receiver.begin_inputs(&[input]);
     assert_eq!(again.iter().map(|p| p.next_item.get()).collect::<Vec<_>>(), [5], "the same run goes on");
@@ -160,7 +170,12 @@ fn every_item_arrives_where_little_may_be_unfinished() {
         .expect("the source begins");
     let mut receiver = Receiver::new(limits);
     let run = RunId { record: [7; 16], nonce: 1 };
-    receiver.begin_inputs(&[EVENTS, IQ].map(|n| Input { track: track(n), run, first_item: ItemNum::ZERO }));
+    receiver.begin_inputs(&[EVENTS, IQ].map(|n| Input {
+        track: track(n),
+        run,
+        first_item: ItemNum::ZERO,
+        by_module: false,
+    }));
     let mut got = Got::default();
     let mut cx = Context::from_waker(Waker::noop());
     loop {

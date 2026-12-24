@@ -348,7 +348,7 @@ fn an_output_counts_the_items_and_gaps_of_a_recording_itself() {
 fn a_recording_goes_whole_into_another_store() {
     let mut recording = recording();
     let into = memory();
-    let mut sink = StoreSink::new(begin(&into, "copy")).with_inputs(&inputs(&recording.tracks(FIRST)));
+    let mut sink = StoreSink::for_app(begin(&into, "copy"), &inputs(&recording.tracks(FIRST))).expect("a sink");
     let run = sink.writer().id();
     pump_into(&mut recording, &mut sink, |_| {});
     sink.close(FeedEnd::Finished).expect("the copy closes");

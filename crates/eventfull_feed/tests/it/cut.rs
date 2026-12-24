@@ -36,7 +36,7 @@ fn read_back(definition: &DescribeOwned, blocks: &[SupplyBlock]) -> Vec<News> {
     let first = blocks.first().expect("some blocks").first_item;
     let run = RunId { record: [7; 16], nonce: 1 };
     let mut receiver = Receiver::new(Limits::DEFAULT);
-    receiver.begin_inputs(&[Input { track: def.number, run, first_item: first }]);
+    receiver.begin_inputs(&[Input { track: def.number, run, first_item: first, by_module: false }]);
     let whole = |bytes: &[u8]| (Fixed::new(0), Fixed::new(u32::try_from(bytes.len()).expect("small")), bytes.to_vec());
     for definition in [&made().definitions[0], definition] {
         let (at, len, bytes) = whole(&record(definition));

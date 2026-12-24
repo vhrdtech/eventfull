@@ -591,7 +591,7 @@ mod tests {
         sender.begin(&begin).expect("the source begins");
         let mut receiver = Receiver::new(Limits::DEFAULT);
         let run = RunId { record: [1; 16], nonce: 0 };
-        receiver.begin_inputs(&[Input { track, run, first_item: ItemNum::ZERO }]);
+        receiver.begin_inputs(&[Input { track, run, first_item: ItemNum::ZERO, by_module: false }]);
         let mut arrived = EventItems { relations: vec![vec![]; 3], ..EventItems::default() };
         let mut cx = Context::from_waker(Waker::noop());
         while let Poll::Ready(Ok(Some(frame))) = sender.poll_frame(&mut cx, Duration::ZERO) {

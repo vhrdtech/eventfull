@@ -11,7 +11,12 @@ const RUN: RunId = RunId { record: [3; 16], nonce: 9 };
 
 /// Tracks 1 and 2 of a run, the second from item 10 on.
 fn inputs() -> [Input; 2] {
-    [(1, 0), (2, 10)].map(|(n, first)| Input { track: track(n), run: RUN, first_item: ItemNum::new(first) })
+    [(1, 0), (2, 10)].map(|(n, first)| Input {
+        track: track(n),
+        run: RUN,
+        first_item: ItemNum::new(first),
+        by_module: false,
+    })
 }
 
 fn at(number: u32, item: u64) -> Position {

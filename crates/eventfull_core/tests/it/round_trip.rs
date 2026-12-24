@@ -189,7 +189,11 @@ fn run_record() -> RunRecordOwned {
 fn runs() {
     let record = run_record();
     rt(&record);
-    for note in [StoreNote::Backfill { of: run(2) }, StoreNote::FloatSeries { track: TrackId(4) }] {
+    for note in [
+        StoreNote::Backfill { of: run(2) },
+        StoreNote::FloatSeries { track: TrackId(4) },
+        StoreNote::ByModule,
+    ] {
         rt(&note);
     }
 }

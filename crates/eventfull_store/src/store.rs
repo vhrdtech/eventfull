@@ -2110,6 +2110,7 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
             | StoreNote::OriginBySource { .. }
             | StoreNote::ReadUpTo { .. }
             | StoreNote::FeedNumbers { .. }
+            | StoreNote::ByModule
             | StoreNote::Unknown(_) => None,
         })
     })

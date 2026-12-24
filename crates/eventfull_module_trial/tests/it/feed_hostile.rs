@@ -38,6 +38,7 @@ const INPUT: Input = Input {
     track: TrackNum::new(EVENTS),
     run: RunId { record: [2; 16], nonce: 7 },
     first_item: ItemNum::new(8),
+    by_module: false,
 };
 /// The frames that a flood of large ones may leave in the client's queue: its window of 4 MiB over their 60 KiB, and one.
 const QUEUED_MAX: usize = 70;

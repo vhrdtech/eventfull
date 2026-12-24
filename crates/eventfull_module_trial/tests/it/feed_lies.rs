@@ -260,6 +260,7 @@ fn a_track_nobody_attached_is_refused() {
         track: TrackNum::new(EVENTS),
         run: RUN,
         first_item: ItemNum::ZERO,
+        by_module: false,
     };
     assert_eq!(receiver.begin_inputs(&[input]).len(), 0, "it holds nothing yet");
     tell(&mut receiver, &clock(1, ClockOrigin::Boot)).expect("an honest definition");

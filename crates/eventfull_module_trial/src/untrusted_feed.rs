@@ -221,6 +221,7 @@ impl Feed {
                 track: TrackNum::new(n),
                 run: self.run,
                 first_item: ItemNum::ZERO,
+                by_module: false,
             };
             let positions = self.receiver.begin_inputs(&[input(EVENTS), input(IQ)]);
             assert!(positions.iter().all(|p| p.run == self.run), "a position of another run");
@@ -529,6 +530,7 @@ fn through<'b>(track: u32, first: u64, blocks: impl IntoIterator<Item = &'b [u8]
         track: TrackNum::new(track),
         run,
         first_item: ItemNum::new(first),
+        by_module: false,
     }]);
     assert!(positions.is_empty(), "it holds nothing yet");
     let mut model = Model::default();
