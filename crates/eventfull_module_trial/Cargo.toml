@@ -42,6 +42,10 @@ toml_edit = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "time"] }
 ww_json = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# the name of a GPU's driver
+drm = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # which rules the kernel knows
 landlock = { workspace = true }

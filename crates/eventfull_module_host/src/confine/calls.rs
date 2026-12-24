@@ -193,14 +193,11 @@ const REFUSED_OLD: &[i64] = &[
     libc::SYS_utime,
     libc::SYS_utimes,
     libc::SYS_futimesat,
-    // ports, segments and modules of the processor's and the kernel's early days
+    // ports and segments of the processor's and the kernel's early days
     libc::SYS_iopl,
     libc::SYS_ioperm,
     libc::SYS_modify_ldt,
     libc::SYS_uselib,
-    libc::SYS_create_module,
-    libc::SYS_get_kernel_syms,
-    libc::SYS_query_module,
     libc::SYS__sysctl,
 ];
 #[cfg(target_arch = "aarch64")]

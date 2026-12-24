@@ -36,7 +36,7 @@ mod start;
 
 pub use allow::{AllowList, AllowListError, AllowedModule, KeptList, MissingGrants, Standing, VoidEntry};
 #[cfg(not(target_family = "wasm"))]
-pub use confine::{ConfineError, Confined, Confinement, MemoryRoom, OpenPart, Relay, confine_self, relay_main, stays_open};
+pub use confine::{ConfineError, Confined, Confinement, MemoryRoom, OpenPart, Relay, closes_files, confine_self, relay_main, stays_open};
 #[cfg(not(target_family = "wasm"))]
 pub use end::{EndReason, Ended, Running, SAID_MAX};
 pub use find::{Found, ModuleFolder, Place, find};

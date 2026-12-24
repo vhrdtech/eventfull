@@ -159,6 +159,7 @@ pub fn stays_open(confinement: &Confinement) -> Vec<OpenPart> {
 }
 
 /// Whether this system closes the person's files to a confined program, to read and to write, whatever else stays open.
+///
 /// Where it does not, a module reaches all the person can, and only their own word starts one. True on Linux with Landlock
 /// of version 3 or newer, never on Windows and macOS.
 pub fn closes_files() -> bool {
