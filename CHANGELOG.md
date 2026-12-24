@@ -49,7 +49,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - The light, the dimming and the hover card show in the frame the pointer reaches an item (TL-206, TL-182).
-- While a button is held or a file is dragged over the window, no hover card shows and no lane dims (TL-206, TL-182).
+- During a drag, of a button or a file, no hover card shows and no lane dims (TL-206, TL-182).
 - The hover card's numbers change up to five times a second, before four (TL-182).
 - Breaking: `Motion` has the new field `still`, `Sizes` has `torch_px` (TL-206, TL-55).
 - Breaking: `EventLane::torch` takes the width; `TORCH_RANGE_PX` replaces `TORCH_PX` (TL-55).
