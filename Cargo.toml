@@ -47,7 +47,10 @@ eventfull_gpu = { path = "crates/eventfull_gpu" }
 eventfull_headless = { path = "crates/eventfull_headless" }
 eventfull_image = { path = "crates/eventfull_image" }
 eventfull_locations = { path = "crates/eventfull_locations" }
+eventfull_module = { path = "crates/eventfull_module" }
 eventfull_module_api = { path = "crates/eventfull_module_api" }
+eventfull_module_host = { path = "crates/eventfull_module_host" }
+eventfull_module_trial_api = { path = "crates/eventfull_module_trial_api" }
 eventfull_packets = { path = "crates/eventfull_packets" }
 eventfull_picture = { path = "crates/eventfull_picture" }
 eventfull_player = { path = "crates/eventfull_player" }
@@ -87,6 +90,11 @@ ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = f
 wire_weaver = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 # The JSON export of comment threads (MRK-4): values of a bundle to JSON
 ww_json = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+# A module serves its contract on its standard input and output (eventfull_module), the host calls it over them
+wire_weaver_server = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+wire_weaver_client = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+ww_client_server = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+ww_device = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 # The CSV export and import of comment threads (MRK-4), pure Rust
 csv = { version = "1.3", default-features = false }
 # The archive an XLSX file is (eventfull_export_xlsx): deflate in pure Rust (flate2 over miniz_oxide), nothing encrypted
@@ -189,6 +197,11 @@ futures-lite = { version = "2", default-features = false, features = ["std"] }
 # Agents' protocol, in eventfull_query_mcp only: the server over any byte stream, and the client its tests ask with
 rmcp = { version = "3.11", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
+# tokio's pipes as the futures-io streams wire_weaver_client takes (eventfull_module_host)
+tokio-util = { version = "0.7", default-features = false }
+# Confining a module (eventfull_module_host): Landlock on Linux, the job object that ends and limits it on Windows
+landlock = { version = "0.4.8", default-features = false }
+job-limits = { version = "=0.1.0", default-features = false, features = ["tokio"] }
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
 # The spectrogram's fast engine (eventfull_spectrogram): pure Rust, SIMD on x86_64 (SSE, AVX) and aarch64 (NEON);
 # realfft its real-input transform over rustfft

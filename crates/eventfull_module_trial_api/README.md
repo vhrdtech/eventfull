@@ -1,0 +1,3 @@
+# eventfull_module_trial_api
+
+Tests only: a small contract (`ping`, `act`, `fill`) with one settings group, for the kit and the host of modules.

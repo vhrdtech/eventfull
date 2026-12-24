@@ -4,6 +4,8 @@ use core::time::Duration;
 
 use ww_version::WireVersion;
 
+use crate::MESSAGE_MAX;
+
 /// How a host treats the modules of one contract. Each contract crate has one as a constant; it never crosses the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -43,6 +45,11 @@ impl Contract {
             stop: None,
             devices: false,
         }
+    }
+
+    /// The bytes of one message between a host and a module of this contract, either way: [MESSAGE_MAX] for every contract.
+    pub const fn message_max(&self) -> usize {
+        MESSAGE_MAX
     }
 
     /// With another time for a module to end by itself.

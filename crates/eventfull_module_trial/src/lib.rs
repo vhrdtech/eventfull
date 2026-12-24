@@ -1,0 +1,10 @@
+//! Tests only: what the programs of this crate share, and the client that calls them.
+//!
+//! - `module_trial` is an honest module of the trial contract.
+//! - `module_hostile` misbehaves on request.
+
+mod client;
+mod shape;
+
+pub use client::{TrialClient, connect};
+pub use shape::{GROUP, group, shape};

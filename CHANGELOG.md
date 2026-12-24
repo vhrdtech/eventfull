@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
+- `eventfull_module`: the kit of a module's author, a contract served on standard input and output (MOD-2).
+- `eventfull_module_host`: shells of finding, allowing, confining, starting and ending modules, and their settings (MOD-3 to MOD-6).
 
 ## [0.132.0] - 2026-12-24
 

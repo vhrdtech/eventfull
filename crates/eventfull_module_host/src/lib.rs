@@ -1,0 +1,45 @@
+//! The host of modules: programs of others that serve an app a contract, such as an export format or a machine.
+//!
+//! A module is somebody else's code, so everything it says is checked and nothing runs that the person did not allow.
+//! The steps, each with a type that only the step before gives:
+//!
+//! 1. [find] lists the programs in the module folders with their [ModuleFile], read from the shape file beside each.
+//!    Nothing is started.
+//! 2. [AllowList::standing] says whether the person allowed these very bytes. Only that gives an [AllowedModule].
+//! 3. [start] takes an [AllowedModule], [confines](Confinement) it and connects the contract's client.
+//! 4. [Running::call] puts a time limit on each call. [Running::end] ends the module with everything it started.
+//!
+//! [GroupModel] merges the settings of a group over their layers, by the model the module gives.
+//!
+//! A browser starts no process: there only the shapes, the allow list and the settings are built.
+#![forbid(unsafe_code)]
+
+mod allow;
+#[cfg(not(target_family = "wasm"))]
+mod confine;
+#[cfg(not(target_family = "wasm"))]
+mod end;
+mod find;
+mod groups;
+mod layers;
+#[cfg(not(target_family = "wasm"))]
+mod link;
+mod model;
+mod shape_file;
+#[cfg(not(target_family = "wasm"))]
+mod start;
+
+pub use allow::{AllowList, AllowListError, AllowedModule, Standing};
+#[cfg(not(target_family = "wasm"))]
+pub use confine::{ConfineError, Confined, Confinement, OpenPart, Relay, confine_self, relay_main, stays_open};
+#[cfg(not(target_family = "wasm"))]
+pub use end::{EndReason, Ended, Running, SAID_MAX};
+pub use find::{FindError, Found, ModuleFolder, Place, find};
+pub use groups::group_owner;
+pub use layers::{Dropped, GroupTexts, GroupTextsError, Layer, LayerError, LayerText, Merged, Source};
+#[cfg(not(target_family = "wasm"))]
+pub use link::client_config;
+pub use model::{GroupModel, ModelError};
+pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, read_module};
+#[cfg(not(target_family = "wasm"))]
+pub use start::{ClientError, StartError, Started, Starter, start};

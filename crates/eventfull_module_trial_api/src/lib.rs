@@ -1,0 +1,65 @@
+//! Tests only: a small contract, served by the trial module and the hostile one of `eventfull_module_trial`.
+
+use core::time::Duration;
+
+use eventfull_module_api::Contract;
+use ww_api::prelude::*;
+
+/// How a host treats the modules of this contract: short limits, so a test of one takes no second.
+pub const CONTRACT: Contract =
+    Contract::new("eventfull_module_trial_api", VERSION, Duration::from_millis(500)).with_exit_max(Duration::from_millis(300));
+
+/// The wire version of the types, from `Cargo.toml`.
+pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
+
+/// The types and docs of this crate as bytes, a settings group's model among them.
+pub mod bundle {
+    ww_api::source_bundle!();
+}
+
+/// The settings of the trial module, each kind of field once.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
+pub struct TrialSettings<'i> {
+    /// What stands between two values.
+    pub separator: &'i str,
+    /// Digits after the point. `None`: as many as the value has.
+    pub digits: Option<u8>,
+    /// Whether the first line names the columns.
+    pub header: bool,
+    /// How the lines end.
+    pub ending: Ending,
+}
+
+/// How a line ends.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq), ww_repr = u4)]
+pub enum Ending {
+    /// A line feed.
+    Lf,
+    /// A carriage return and a line feed.
+    CrLf,
+}
+
+/// What the trial contract offers.
+#[ww_api_root]
+pub trait Trial {
+    ww_impl!(module: eventfull_module_api::ModuleApi);
+
+    /// Gives `value` back.
+    #[effect(read)]
+    fn ping(value: u32) -> u32;
+
+    /// Does what `order` says, in the words of the module. An honest module knows none and gives `false`.
+    #[effect(edit)]
+    fn act(order: &'i str) -> bool;
+
+    /// Gives `len` bytes.
+    #[effect(read)]
+    fn fill(len: u32) -> RefVec<'i, u8>;
+}
+
+/// The contract as an async trait.
+mod local {
+    wire_weaver::ww_codegen!(crate::Trial, local_trait = "Trialled",);
+}
+
+pub use local::*;

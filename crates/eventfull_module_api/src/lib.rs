@@ -4,7 +4,7 @@
 //! trusting, starting and ending one is the same for every kind, and needs only what is here:
 //!
 //! - A [Shape] names the module, the contracts it [serves](Served), its [groups of settings](SettingsGroup) and its
-//!   [needs](Needs). It is read from the module's file, before anything is started.
+//!   [needs](Needs). It is read from the file beside the program ([SHAPE_FILE_SUFFIX]), before anything is started.
 //! - [Shape::read] takes bytes nobody vouches for. It gives a shape only when every length, count, id and text is
 //!   within the limits of this crate, else a [ShapeError] that names what is wrong.
 //! - [ModuleApi] is mounted in the API root of every contract. A started module must give the same shape again.
@@ -43,8 +43,8 @@ pub use check::{is_id, is_own_group};
 pub use contract::{Contract, SafeStop};
 pub use error::{Part, ShapeError};
 pub use limits::{
-    ABOUT_MAX, DEVICES_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MODEL_MAX, REASON_MAX, SERVES_MAX, SHAPE_MAX,
-    VERSION_MAX,
+    ABOUT_MAX, DEVICES_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MESSAGE_MAX, MODEL_MAX, REASON_MAX, SERVES_MAX,
+    SHAPE_MAX, VERSION_MAX,
 };
 #[cfg(feature = "local")]
 pub use local::{Module, ModuleDyn};
@@ -58,11 +58,16 @@ pub use shape::{GroupValueOwned, ServedOwned, SettingsGroupOwned, ShapeOwned};
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
 
+/// What the shape file's name has after the whole name of its program: `mf4` has `mf4.shape`, `mf4.exe` has
+/// `mf4.exe.shape`. The file holds the wire bytes of a [Shape] and nothing else.
+pub const SHAPE_FILE_SUFFIX: &str = ".shape";
+
 /// What every module answers, whatever contract it serves. A contract mounts it in its API root, by
 /// `ww_impl!(module: eventfull_module_api::ModuleApi)`.
 #[ww_trait(local = "Module")]
 pub trait ModuleApi {
-    /// The module's shape, the same bytes its file holds. A host refuses a module that answers with others.
+    /// The module's shape, the same as the file beside its program holds. A host refuses a module that answers with
+    /// another.
     #[effect(read)]
     fn shape() -> Shape<'i>;
 }

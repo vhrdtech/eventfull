@@ -1,0 +1,34 @@
+[package]
+name = "eventfull_module_trial"
+description = "Tests only: the trial module, one that misbehaves on request, and the client that calls them"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_module = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_module_host = { workspace = true }
+eventfull_module_trial_api = { workspace = true }
+exact_units = { workspace = true, features = ["std", "information"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["time"] }
+wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_client = { workspace = true, features = ["byte_stream"] }
+wire_weaver_server = { workspace = true }
+ww_client_server = { workspace = true, features = ["std"] }
+ww_device = { workspace = true }
+ww_self = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

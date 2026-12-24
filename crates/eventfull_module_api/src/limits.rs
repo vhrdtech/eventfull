@@ -1,6 +1,8 @@
 //! The largest shape a host reads. Lengths of texts are in bytes.
 
-/// The bytes of a whole shape, below the 4 MiB a message of a module may have.
+/// The bytes of one message between a host and a module, either way.
+pub const MESSAGE_MAX: usize = 4 << 20;
+/// The bytes of a whole shape: it must fit one message.
 pub const SHAPE_MAX: usize = 2 << 20;
 /// The contracts one module serves.
 pub const SERVES_MAX: usize = 8;

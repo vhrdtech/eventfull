@@ -51,6 +51,9 @@ checked against the code on 3 Dec 2026.
 | `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
 | `eventfull_locations` | Storage locations of an app's projects over several drives: markers, online state, free space, the new-projects target, discovery at mount points, a finder by project id. |
 | `eventfull_module_api` | What a module (a separate program that serves a contract) says about itself: shape, contracts, settings groups, needs, checked before use. no_std, builds for WASM. |
+| `eventfull_module` | The kit of a module's author: a contract served on standard input and output, the shape file. |
+| `eventfull_module_host` | The host of modules: finds, allows, confines, starts and ends them, merges their settings. Settings and shapes build for WASM. |
+| `eventfull_module_trial_api`, `eventfull_module_trial` | Tests only: a small contract, an honest and a hostile module of it. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
@@ -5041,6 +5044,50 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `Shape::read` takes untrusted bytes: lengths, counts, ids, doubles and misleading characters are refused by name.
   - Where: `eventfull_module_api/src/`; P2555#24dec-1139.
   - Tested: `eventfull_module_api/tests/it/` (`read.rs`, `contract.rs`).
+- 🚧 **MOD-2 module-kit**
+  - `eventfull_module`: `serve!` makes a contract's server from its local trait; `run` serves it on standard input and output.
+  - `--shape` writes the shape file beside the program (`<program>.shape`) in one step; `--check-shape` fails when it is missing or
+    out of date, for the module's own CI.
+  - A shape no host would take is refused before it is written. Errors go to standard error with their causes.
+  - The program ends when the app closes its input.
+  - Where: `eventfull_module/src/`; P2555#24dec-1139.
+  - Tested: `eventfull_module_trial/tests/it/kit.rs`, `support.rs`.
+- 🚧 **MOD-3 module-finding**
+  - `find`: the programs of the module folders (`<folder>/<name>/<program>`), each with its shape or why it has none. Starts nothing.
+  - `read_module`: the shape file read up to its limit; the SHA-256 of program and shape file together.
+  - `AllowList`: new, changed or allowed; only an allowed module can be started. Kept as text by the app.
+  - `group_owner`: of two installed ids that begin alike, the longer one owns a settings group.
+  - Where: `eventfull_module_host/src/{find,shape_file,allow,groups}.rs`.
+  - Tested: `eventfull_module_trial/tests/it/find.rs`.
+- 🚧 **MOD-4 module-running**
+  - `start`: files hashed again, contract, wire line and devices checked, no environment, an empty working folder, own process group
+    or job; another shape than its file has ends it.
+  - `Running::call`: a time limit per call; an exit of the module ends the wait.
+  - `Running::end`: input closed, the contract's time to end by itself, then killed with everything it started.
+  - Standard error kept up to 64 KiB, the last bytes, without control characters.
+  - Where: `eventfull_module_host/src/{start,end,link}.rs`.
+  - Tested: `eventfull_module_trial/tests/it/{start,end}.rs`.
+- 🚧 **MOD-5 module-confining**
+  - `confine_self`: memory, open files, written file size and core dumps limited on Unix; Landlock rules on files, TCP, UDP and local
+    sockets on Linux as far as the kernel has them. A limit that fails is an error.
+  - `relay_main`: the app's own program confines itself, then becomes the module. On Windows a job limits memory and ends children.
+  - `stays_open`: what this system leaves open, for the dialog that allows a module.
+  - Where: `eventfull_module_host/src/confine.rs`.
+  - Tested: `eventfull_module_trial/tests/it/confine.rs`.
+- 🚧 **MOD-6 module-settings**
+  - `GroupModel::merge`: this use over project over program over the module's defaults, field by field, with the source of each field.
+  - A field the module does not have or take is dropped by name, and stays in its text until the person changes that group.
+  - `write_toml` keeps comments and unchanged fields; `write_json` holds only what differs.
+  - `GroupTexts`: the text of a group whose module is not installed survives byte for byte.
+  - Where: `eventfull_module_host/src/{layers,model}.rs`.
+  - Tested: `eventfull_module_trial/tests/it/layers.rs`.
+- 🚧 **MOD-7 module-hostile**
+  - `module_hostile` hangs, crashes, floods, lies about lengths, changes its shape after the start, writes files, leaves a child
+    running. The host ends each with a clear reason and no process left.
+  - Fuzz targets for the shape and for a module's answers; their corpora are replayed as tests.
+  - The tests run on Linux and Windows in CI; macOS is built only.
+  - Where: `eventfull_module_trial/src/bin/module_hostile.rs`, `fuzz/`, `.github/workflows/ci.yml`.
+  - Tested: `eventfull_module_trial/tests/it/hostile.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

@@ -1,0 +1,29 @@
+[package]
+name = "eventfull_module"
+description = "The author's kit for modules of eventfull: a program that serves a contract on its input and output, and writes its shape file"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_module_api = { workspace = true, features = ["local"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+# the runtime a module serves on: its standard input and output, timers, threads for its calls
+tokio = { workspace = true, features = ["time"] }
+wire_weaver = { workspace = true, features = ["std"] }
+# the clock of the server
+wire_weaver_client = { workspace = true, features = ["in_process"] }
+wire_weaver_server = { workspace = true, features = ["tokio"] }
+ww_client_server = { workspace = true, features = ["std"] }
+ww_device = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
