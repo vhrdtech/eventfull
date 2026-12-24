@@ -278,15 +278,36 @@ mod linux {
     #[tokio::test]
     async fn core_dumps_are_off_and_open_files_are_few() {
         let module = Place::new().start().await;
+        assert_eq!(limit(&module, "Max core file size"), ["0", "0"]);
+        assert_eq!(limit(&module, "Max open files"), ["256", "256"]);
+        assert_eq!(limit(&module, "Max file size"), ["4294967296", "4294967296"]);
+    }
+
+    #[tokio::test]
+    async fn a_limit_too_small_for_anything_is_an_error_and_no_abort() {
+        let mut place = Place::new();
+        place.confinement.memory = Some(Bytes::new(1));
+        // so the relay itself has to say something after the limit is set
+        place.program = place.program.with_file_name("gone");
+        let (code, said) = refused(place.args()).await;
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains("gone"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn without_a_folder_to_write_in_no_file_gets_a_byte() {
+        let mut place = Place::new();
+        place.confinement.write.clear();
+        let module = place.start().await;
+        assert_eq!(limit(&module, "Max file size"), ["0", "0"]);
+    }
+
+    /// The limit `name` of a running module, the one in force and the highest it may set.
+    fn limit(module: &Module, name: &str) -> Vec<String> {
         let id = module.child.id().expect("it runs");
         let limits = std::fs::read_to_string(format!("/proc/{id}/limits")).expect("its limits");
-        let limit = |name: &str| {
-            let line = limits.lines().find_map(|line| line.strip_prefix(name)).expect("the limit");
-            line.split_whitespace().take(2).map(str::to_owned).collect::<Vec<_>>()
-        };
-        assert_eq!(limit("Max core file size"), ["0", "0"]);
-        assert_eq!(limit("Max open files"), ["256", "256"]);
-        assert_eq!(limit("Max file size"), ["4294967296", "4294967296"]);
+        let line = limits.lines().find_map(|line| line.strip_prefix(name)).expect("the limit");
+        line.split_whitespace().take(2).map(str::to_owned).collect()
     }
 
     #[tokio::test]
@@ -350,7 +371,53 @@ mod linux {
     #[tokio::test]
     async fn a_confined_worker_limits_its_memory_after_its_threads_started() {
         // no relay: it confines itself, so the filter and the rules on files are there when the limit is set
-        assert_eq!(free(&Place::of(PROBE), "room").await, "yes");
+        assert_eq!(free(&Place::of(PROBE), &format!("room {}", std::process::id())).await, "yes");
+    }
+
+    #[tokio::test]
+    async fn a_worker_confines_itself_and_can_not_become_another_program() {
+        let place = Place::of(PROBE);
+        if place.closes(OpenPart::Detached) {
+            assert_eq!(free(&place, &format!("worker {}", std::process::id())).await, "yes");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_whose_app_has_ended_is_told_so() {
+        // the process that started this test is not the probe's parent, and 0 is no process
+        for other in [std::os::unix::process::parent_id(), 0] {
+            let said = free(&Place::of(PROBE), &format!("worker {other}")).await;
+            assert!(said.contains("has ended"), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn it_keeps_the_signal_that_ends_it_with_the_app() {
+        // the filter that refuses this is the one that closes Detached
+        assert_refused(&Place::of(PROBE), OpenPart::Detached, "outlive").await;
+    }
+
+    #[tokio::test]
+    async fn what_is_noted_with_a_file_of_the_person_is_not_read() {
+        let place = Place::of(PROBE);
+        let order = format!("attributes {}", place.secret().display());
+        assert_refused(&place, OpenPart::FileModes, &order).await;
+    }
+
+    #[test]
+    fn little_stays_open_and_all_of_it_is_named() {
+        use landlock::{ABI, RestrictSelf};
+        // with no flag set and the privileges left alone this only asks: nothing is restricted
+        let asked = RestrictSelf::default().no_new_privs(false).apply();
+        let version = asked.map_or(ABI::Unsupported, |status| ABI::from(status.landlock));
+        // older ones, and processors without the filter, are in the tests beside the code
+        if version >= ABI::V6 && cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+            let mut confinement = Place::new().confinement;
+            let expected = [OpenPart::FileDetails, OpenPart::Scheduling, OpenPart::Disk, OpenPart::OutlivesApp];
+            assert_eq!(stays_open(&confinement), expected);
+            confinement.write.clear();
+            assert!(!stays_open(&confinement).contains(&OpenPart::Disk));
+        }
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ pub enum OpenPart {
     ReadFiles,
     /// Writing the person's files.
     WriteFiles,
-    /// Whether a file of the person exists, with its size and times, not its contents.
+    /// Whether a file of the person exists, with its size and times and where a link leads, not its contents.
     FileDetails,
     /// Changing the permissions, times and extended attributes of the person's files.
     FileModes,
@@ -36,6 +36,10 @@ pub enum OpenPart {
     Memory,
     /// Programs it starts that outlive it. On Unix they stay confined, each with a memory limit of its own.
     Detached,
+    /// Room on the disk: the size of a file it writes is limited, how many it writes is not.
+    Disk,
+    /// Running on after an app that ended without ending it, such as in a crash. It stays confined.
+    OutlivesApp,
 }
 
 /// What this system closes to a program that did not ask for it.
@@ -53,6 +57,8 @@ pub(super) struct Closes {
     /// What only a filter of system calls closes: changes to files by their paths, protocols besides TCP and UDP, shared
     /// memory and the kernel's keys.
     pub(super) by_calls: bool,
+    /// Running on after the app.
+    pub(super) outlives_app: bool,
 }
 
 impl Closes {
@@ -80,8 +86,13 @@ impl Closes {
     #[cfg(target_os = "linux")]
     fn with(abi: landlock::ABI, filter: bool) -> Self {
         use landlock::ABI;
+        if abi < ABI::V1 {
+            // files and other programs are open then, and through them everything the filter refuses, memory without a
+            // limit too: a file that the desktop starts as a program at the next login is enough
+            return Self::default();
+        }
         Self {
-            read_files: abi >= ABI::V1,
+            read_files: true,
             // before version 3 any file could be cut to nothing
             write_files: abi >= ABI::V3,
             tcp: filter || abi >= ABI::V4,
@@ -90,10 +101,13 @@ impl Closes {
             local_sockets: filter || abi >= ABI::V9,
             // without the filter another process can be given limits that end it
             signals: filter && abi >= ABI::V6,
-            devices: abi >= ABI::V1,
+            devices: true,
             memory: true,
             detached: filter,
             by_calls: filter,
+            // a thread has no such signal, and a program started anew from one takes its place without it. The filter
+            // can't refuse that to a module: BECOMING in calls.rs says why
+            outlives_app: false,
         }
     }
 }
@@ -106,8 +120,7 @@ pub(super) fn parts(closes: &Closes, confinement: &Confinement) -> Vec<OpenPart>
         (OpenPart::ReadFiles, !closes.read_files),
         (OpenPart::WriteFiles, !closes.write_files),
         (OpenPart::FileDetails, true),
-        // an open file can still be changed, so this needs the rules on files too
-        (OpenPart::FileModes, !(closes.by_calls && closes.read_files)),
+        (OpenPart::FileModes, !closes.by_calls),
         (OpenPart::Tcp, network || !closes.tcp),
         (OpenPart::Udp, network || !closes.udp),
         (OpenPart::OtherNetwork, !closes.by_calls),
@@ -119,6 +132,8 @@ pub(super) fn parts(closes: &Closes, confinement: &Confinement) -> Vec<OpenPart>
         (OpenPart::Devices, !confinement.devices.is_empty() || !closes.devices),
         (OpenPart::Memory, confinement.memory.is_none() || !closes.memory),
         (OpenPart::Detached, !closes.detached),
+        (OpenPart::Disk, !confinement.write.is_empty() || !closes.write_files),
+        (OpenPart::OutlivesApp, !closes.outlives_app),
     ]
     .into_iter()
     .filter_map(|(part, open)| open.then_some(part))
@@ -130,6 +145,9 @@ mod tests {
     use exact_units::Bytes;
 
     use super::*;
+
+    /// How many parts there are.
+    const PARTS: usize = 17;
 
     fn nothing_asked() -> Confinement {
         Confinement {
@@ -144,7 +162,7 @@ mod tests {
     #[test]
     fn a_system_that_closes_nothing_has_every_part_open() {
         let open = parts(&Closes::default(), &nothing_asked());
-        assert_eq!(open.len(), 15);
+        assert_eq!(open.len(), PARTS);
         assert!(open.is_sorted());
     }
 
@@ -161,14 +179,16 @@ mod tests {
             memory: true,
             detached: true,
             by_calls: true,
+            outlives_app: true,
         };
         let asked = Confinement {
             memory: None,
+            write: vec!["/work".into()],
             network: true,
             devices: vec!["/dev/ttyACM0".into()],
             ..nothing_asked()
         };
-        let added = [OpenPart::Tcp, OpenPart::Udp, OpenPart::Devices, OpenPart::Memory];
+        let added = [OpenPart::Tcp, OpenPart::Udp, OpenPart::Devices, OpenPart::Memory, OpenPart::Disk];
         let without = parts(&closes, &nothing_asked());
         let with = parts(&closes, &asked);
         for part in added {
@@ -197,13 +217,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn with_the_filter_only_details_and_scheduling_stay_open() {
+    fn with_the_filter_and_the_rules_on_files_little_stays_open() {
         use landlock::ABI;
         let open = |abi| parts(&Closes::with(abi, true), &nothing_asked());
-        assert_eq!(open(ABI::V6), [OpenPart::FileDetails, OpenPart::Scheduling]);
+        assert_eq!(open(ABI::V6), [OpenPart::FileDetails, OpenPart::Scheduling, OpenPart::OutlivesApp]);
         assert!(open(ABI::V5).contains(&OpenPart::Signals));
-        // the filter alone keeps no file from being opened, and an open one can be changed
-        assert!(open(ABI::Unsupported).contains(&OpenPart::FileModes));
+        // through a file or another program it reaches all that the filter alone refuses
+        assert_eq!(open(ABI::Unsupported).len(), PARTS);
         let without = parts(&Closes::with(ABI::V10, false), &nothing_asked());
         for part in [OpenPart::OtherNetwork, OpenPart::Signals, OpenPart::Keys, OpenPart::Detached] {
             assert!(without.contains(&part), "{part:?}");

@@ -37,9 +37,12 @@ pub struct Confinement {
     pub memory: Option<Bytes<u64>>,
     /// Files and folders it may read and run, besides the system's libraries. Each must exist.
     pub read: Vec<PathBuf>,
-    /// Folders it may read and write in, such as its own working folder, but run nothing from. Each must exist.
+    /// Folders it may read and write in, such as its own working folder. Each must exist. The system starts no program
+    /// from there. The loader of the system's libraries still runs one it is given: that stays as confined.
     pub write: Vec<PathBuf>,
-    /// Whether it may use the network.
+    /// Whether it may use the network. The files that name the servers for names, such as `/etc/resolv.conf`, are those
+    /// there at the start: where the system replaces one later, as after joining another network, a running program may
+    /// find no names any more until it is started again.
     pub network: bool,
     /// The devices it may open, by their paths: those the person allowed. Each must exist.
     pub devices: Vec<PathBuf>,
@@ -73,24 +76,31 @@ pub struct Relay {
 
 /// Limits this process as `confinement` says, for good, and gives what stays open.
 ///
+/// `parent` is the number of the process that started this one, as that process gave it: [std::process::id] there, handed
+/// over as an argument. Asked for only here, it could already be the one that takes over when the app has ended.
+///
 /// Call it before the first thread: on Linux the rules hold for the calling thread and what it starts from then on. The
 /// process also ends with the thread that started it. Memory can be limited later, once the threads run: [MemoryRoom].
 ///
-/// On Linux the program starts threads but no other program, reaches no socket of this PC's other programs, not even
-/// the desktop's, and can't watch folders for changes. A worker that needs one of these can't be confined this way.
+/// On Linux the program starts threads but no other program and does not become one. It reaches no socket of this PC's
+/// other programs, not even the desktop's, and can't watch folders for changes. A worker that needs one of these can't
+/// be confined this way. In turn it can't outlive the app, which [stays_open] has to say of a module:
+/// [Confined::open] is what holds here.
 ///
 /// # Errors
 ///
-/// A limit this system has and could not set: the caller must not go on, as some limits may be set and others not.
-pub fn confine_self(confinement: &Confinement) -> Result<Confined, ConfineError> {
+/// The parent is another process by now, or a limit this system has could not be set: the caller must not go on, as some
+/// limits may be set and others not.
+pub fn confine_self(confinement: &Confinement, parent: u32) -> Result<Confined, ConfineError> {
     #[cfg(unix)]
     {
-        limits::confine(confinement, rustix::process::getppid())
+        let parent = limits::pid(parent).ok_or(ConfineError::ParentEnded)?;
+        limits::confine(confinement, parent, limits::Next::Stays)
     }
     #[cfg(not(unix))]
     {
         // Windows limits a process from outside: the job object the host puts it in
-        let _ = confinement;
+        let _ = (confinement, parent);
         Err(ConfineError::Unsupported)
     }
 }
@@ -144,7 +154,7 @@ pub enum ConfineError {
         /// Which: `--parent`.
         option: &'static str,
     },
-    /// The app ended before the module was started.
+    /// The app ended before the module was started, or the parent given is not the one of this process.
     ParentEnded,
     /// A limit could not be set.
     Limit {

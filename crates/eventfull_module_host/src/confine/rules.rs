@@ -65,8 +65,8 @@ pub(super) fn abi() -> ABI {
         .map_or(ABI::Unsupported, |status| ABI::from(status.landlock))
 }
 
-/// Restricts this thread, and what it starts from now on, to what `confinement` names. Gives the version that holds.
-pub(super) fn enforce(confinement: &Confinement) -> Result<ABI, ConfineError> {
+/// The rules that leave what `confinement` names. Nothing is restricted yet: making them takes memory and opens files.
+pub(super) fn rules(confinement: &Confinement) -> Result<RulesetCreated, ConfineError> {
     let mut rules = Ruleset::default()
         .handle_access(AccessFs::from_all(ABI_NEWEST))
         .and_then(|rules| rules.scope(Scope::from_all(ABI_NEWEST)))
@@ -91,7 +91,11 @@ pub(super) fn enforce(confinement: &Confinement) -> Result<ABI, ConfineError> {
     for path in &confinement.devices {
         rules = allow(rules, PathFd::new(path).map_err(ConfineError::Path)?, path, DEVICE)?;
     }
+    Ok(rules)
+}
 
+/// Restricts this thread, and what it starts from now on, to `rules`. Gives the version that holds.
+pub(super) fn enforce(rules: RulesetCreated) -> Result<ABI, ConfineError> {
     let status = rules.restrict_self().map_err(ConfineError::Landlock)?;
     Ok(match status.ruleset {
         RulesetStatus::NotEnforced => ABI::Unsupported,

@@ -1,6 +1,6 @@
 //! The relay's arguments, written by the host and read by the relay, and the step from the relay to the module.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use exact_units::Bytes;
 use rustix::process::Pid;
 
-use super::{ConfineError, Confinement, inherited, limits};
+use super::limits::{self, Next};
+use super::{ConfineError, Confinement, inherited};
 
 const PARENT: &str = "--parent";
 const MEMORY: &str = "--memory";
@@ -96,8 +97,7 @@ impl Order {
 
 /// A process number: never 0 or negative, which mean groups to the system.
 fn process_id(text: &str) -> Option<Pid> {
-    let id: u32 = text.parse().ok()?;
-    Pid::from_raw(i32::try_from(id).ok()?)
+    limits::pid(text.parse().ok()?)
 }
 
 /// The value of `option`, read by `read`.
@@ -122,18 +122,22 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> ConfineError {
         Ok(order) => order,
         Err(error) => return error,
     };
-    if let Err(error) = inherited::close_on_exec().and_then(|()| limits::confine(&order.confinement, Some(order.parent))) {
+    // made before the memory is limited. The module gets no argument and an empty environment
+    let mut module = Command::new(&order.program);
+    module.env_clear();
+    let confined = inherited::close_on_exec().and_then(|()| limits::confine(&order.confinement, order.parent, Next::Becomes));
+    if let Err(error) = confined {
         return error;
     }
-    let cause = exec(order.program.as_os_str());
+    let cause = exec(&mut module);
     ConfineError::Exec { program: order.program, cause }
 }
 
-/// Becomes `program`, with no argument and an empty environment.
-fn exec(program: &OsStr) -> io::Error {
+/// Becomes `module`.
+fn exec(module: &mut Command) -> io::Error {
     let started = Instant::now();
     loop {
-        let error = Command::new(program).env_clear().exec();
+        let error = module.exec();
         if error.kind() != io::ErrorKind::ExecutableFileBusy || started.elapsed() >= BUSY_MAX {
             return error;
         }

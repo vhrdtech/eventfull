@@ -39,16 +39,18 @@ mod linux {
     use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::SystemTime;
 
-    use eventfull_module_host::{Confinement, MemoryRoom, confine_self};
+    use eventfull_module_host::{Confinement, MemoryRoom, OpenPart, confine_self};
     use exact_units::Bytes;
-    use rustix::fs::{AtFlags, CWD, MemfdFlags, Timespec, Timestamps, memfd_create, utimensat};
+    use rustix::fs::{AtFlags, CWD, MemfdFlags, Timespec, Timestamps, listxattr, memfd_create, utimensat};
+    use rustix::io::Errno;
     use rustix::net::{
         AddressFamily, Protocol, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, ipproto, sendto, socket_with, socketpair,
     };
-    use rustix::process::{setpgid, setsid};
+    use rustix::process::{set_parent_process_death_signal, setpgid, setsid};
 
     /// Tries `name` with `argument`.
     pub fn attempt(name: &str, argument: &str) -> io::Result<()> {
@@ -88,7 +90,11 @@ mod linux {
             "session" => Ok(setsid().map(drop)?),
             "group" => Ok(setpgid(None, None)?),
             "threads" => threads(),
-            "room" => room(),
+            "room" => room(argument),
+            "worker" => worker(argument),
+            // asks to live on after the app
+            "outlive" => Ok(set_parent_process_death_signal(None)?),
+            "attributes" => Ok(listxattr(argument, [0_u8; 1024].as_mut_slice()).map(drop)?),
             "program" => program(),
             "memory-file" => Ok(memfd_create("probe", MemfdFlags::CLOEXEC).map(drop)?),
             _ => Err(io::Error::other(format!("an unknown order {name}"))),
@@ -134,17 +140,10 @@ mod linux {
     }
 
     /// Confines itself, starts its threads and only then limits its memory, as a worker of an app does.
-    fn room() -> io::Result<()> {
+    fn room(parent: &str) -> io::Result<()> {
         const ROOM: usize = 32 << 20;
         let room = MemoryRoom::new().map_err(io::Error::other)?;
-        let confinement = Confinement {
-            memory: None,
-            read: Vec::new(),
-            write: Vec::new(),
-            network: false,
-            devices: Vec::new(),
-        };
-        confine_self(&confinement).map_err(io::Error::other)?;
+        confine(parent)?;
         threads()?;
         // more than the room is in use already, so a limit that does not count it leaves nothing
         let _used = memory(2 * ROOM)?;
@@ -156,6 +155,41 @@ mod linux {
             Ok(_) => Err(io::Error::other("it got more than its room")),
             Err(_) => Ok(()),
         }
+    }
+
+    /// Confines itself as a worker of the app with the number `parent`, which gives it nothing. Gives what stays open.
+    fn confine(parent: &str) -> io::Result<Vec<OpenPart>> {
+        let confinement = Confinement {
+            memory: None,
+            read: Vec::new(),
+            write: Vec::new(),
+            network: false,
+            devices: Vec::new(),
+        };
+        let parent = parent.parse().map_err(io::Error::other)?;
+        Ok(confine_self(&confinement, parent).map_err(io::Error::other)?.open)
+    }
+
+    /// Confines itself and stays what it is: it works with threads, and neither reads a file nor becomes a program.
+    fn worker(parent: &str) -> io::Result<()> {
+        let mut itself = Command::new(std::env::current_exe()?);
+        let open = confine(parent)?;
+        if open.contains(&OpenPart::OutlivesApp) {
+            return Err(io::Error::other("it could outlive the app"));
+        }
+        threads()?;
+        let answers = [
+            (File::open("/etc/passwd").map(drop), Errno::ACCESS),
+            (Err(itself.exec()), Errno::PERM),
+            (set_parent_process_death_signal(None).map_err(io::Error::from), Errno::PERM),
+        ];
+        for (answer, refusal) in answers {
+            match answer {
+                Err(cause) if Errno::from_io_error(&cause) == Some(refusal) => {}
+                other => return Err(io::Error::other(format!("not refused with {refusal}: {other:?}"))),
+            }
+        }
+        Ok(())
     }
 
     /// `len` bytes from the system, or its refusal.
