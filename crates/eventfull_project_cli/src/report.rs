@@ -177,6 +177,7 @@ fn kind(kind: ObjectKind) -> &'static str {
         ObjectKind::Actor => "a person",
         ObjectKind::Reference => "a reference",
         ObjectKind::Copy => "a copied project",
+        ObjectKind::Attachment => "an attachment",
         _ => "another object",
     }
 }
@@ -193,6 +194,7 @@ fn kinds(kind: ObjectKind) -> &'static str {
         ObjectKind::Actor => "people",
         ObjectKind::Reference => "references",
         ObjectKind::Copy => "copied projects",
+        ObjectKind::Attachment => "attachments",
         _ => "other objects",
     }
 }

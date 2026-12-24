@@ -59,12 +59,14 @@ mod status;
 mod strip;
 mod tape;
 mod thing;
+mod time_pin;
 mod transport;
 mod under;
 mod unhide;
 mod unrecorded;
 mod unsaved;
 mod views;
+mod window_path;
 mod zero_tip;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +127,7 @@ pub use transport::{Click, CursorMove};
 pub use under::{UNDER_ITEMS_MAX, Under, UnderItem, UnderTrack, UnderValues};
 pub use unrecorded::ComputedOver;
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
+pub use window_path::PathOver;
 
 use crate::active::{Standing, TimelineId};
 use crate::card::ItemsCard;
@@ -228,6 +231,9 @@ pub struct TimelineResponse {
     /// A host's entry chosen in the selection's menu this frame (TL-207), with [Timeline::set_selection_actions]: the
     /// host runs it on the view's selection.
     pub selection_action: Option<String>,
+    /// The time a click on the ruler or a lane picked this frame, on the view's clock (TL-365), after
+    /// [Timeline::pick_time].
+    pub time_picked: Option<Tick>,
     /// Save or Discard chosen on a lane's unsaved mark this frame (CORE-188): the host saves or discards the run.
     pub unsaved: Option<UnsavedChosen>,
 }
@@ -330,6 +336,10 @@ pub struct Timeline {
     shapes: shape::Shapes,
     /// The readout bar's parts as a host shows them (TL-233).
     bar: bar::HostBar,
+    /// The ghost pin, and whether the next click picks a time (TL-365).
+    pin: window::TimePin,
+    /// Where the last frame drew the lanes; None before the first (TL-365).
+    drawn_lanes: Option<window_path::DrawnLanes>,
     /// The item a Shift-click selects on from: the last one clicked alone or with Ctrl.
     anchor_item: Option<ItemRef>,
     /// The seconds the playhead moves by on the view's own clock.
@@ -450,6 +460,8 @@ impl Timeline {
             lane_drag: LaneDrag::default(),
             shapes: shape::Shapes::default(),
             bar: bar::HostBar::default(),
+            pin: window::TimePin::default(),
+            drawn_lanes: None,
             anchor_item: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
@@ -1193,6 +1205,8 @@ impl Timeline {
             readout: &[],
             lane_drag: (!self.edit_takes_drags(ui)).then_some(self.lane_drag),
             tool: self.shapes.tool,
+            tool_buttons: self.own_tools(),
+            pin: self.pin,
             outlines: &outlines,
             settings: true,
             strips: &self.strips,
@@ -1265,9 +1279,10 @@ impl Timeline {
                 cursor: view.cursor(),
             },
         };
-        let before = view.cursor();
+        let (before, seen) = (view.cursor(), view.window());
         let mut w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         self.hover_line = w.hover_line;
+        self.pin.picking &= w.time_picked.is_none();
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
@@ -1477,7 +1492,9 @@ impl Timeline {
         self.thing_card(ui, theme, drawn);
         self.pinned_frame(ui, (theme, rect.min), (&a, &axis), view);
         self.mark_active(ui, rect, theme);
+        self.drawn_lanes = Some(window_path::DrawnLanes { origin: rect.min, a, axis, window: seen });
         Ok(TimelineResponse {
+            time_picked: w.time_picked,
             window: w,
             hovered,
             click,
@@ -1522,10 +1539,13 @@ impl Timeline {
         self.transport_keys && self.standing.keys
     }
 
-    /// The Escape of the lanes selected, then the tool and clear keys, while the timeline takes keys; whether they
-    /// cleared the selection.
+    /// The Escape of a time being picked, else of the lanes selected, then the tool and clear keys, while the timeline
+    /// takes keys; whether they cleared the selection.
     fn clear_keys(&mut self, ui: &Ui, view: &mut ViewState, layout: &mut LayoutOwned) -> bool {
         if !self.standing.keys {
+            return false;
+        }
+        if self.pick_escape(ui) {
             return false;
         }
         self.organize.escape(ui, view, layout);

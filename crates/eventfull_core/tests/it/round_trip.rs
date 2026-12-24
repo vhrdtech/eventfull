@@ -93,6 +93,7 @@ pub(crate) fn item() -> UserItemOwned {
         parent: None,
         payload: typed("Marker", marker),
         based_on: Some(ItemRef { run: run(2), track: TrackId(5), ordinal: 0 }),
+        attachments: Vec::new(),
     }
 }
 
@@ -560,7 +561,11 @@ fn type_ref_names_this_schema() {
     assert_eq!(lib.krate.crate_id, "eventfull_core");
     assert_eq!(lib.krate, crate_version());
     assert_eq!(lib.bundle.as_slice(), SNAPSHOT_API_HASH.as_slice());
-    assert_eq!((lib.wire, owned.wire), (Some(VERSION), Some(VERSION)), "the crate's wire version");
+    assert_eq!(
+        (lib.wire, owned.wire),
+        (Some(WIRE_WITHOUT_BLOBS), Some(WIRE_WITHOUT_BLOBS)),
+        "the oldest wire that reads it"
+    );
 }
 
 #[test]

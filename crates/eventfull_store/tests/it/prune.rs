@@ -371,6 +371,23 @@ fn a_prune_killed_at_any_step_leaves_the_track_whole_or_pruned() {
     assert!(saw_pruned > 0, "a cut after the entry: pruned");
 }
 
+/// A track pruned after its project was closed and opened again reads from its head at once, before the next close.
+#[test]
+fn a_prune_in_a_reopened_project_reads_before_the_next_close() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
+    let a = write(&store, 1);
+    store.prune_track(a, id(&packets())).expect("prune events");
+    let before = reads(&store, a);
+    store.close().expect("close");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open again");
+    store.prune_track(a, id(&volts())).expect("prune series");
+    assert_eq!(reads(&store, a), Reads { samples: None, ..before });
+    let r = store.read_run(a).expect("read");
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+}
+
 /// Residency, explain and verify of a pruned track say pruned, never damaged: nothing broke.
 #[test]
 fn a_pruned_track_shows_as_pruned_never_damaged() {

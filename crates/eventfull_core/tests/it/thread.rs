@@ -38,6 +38,7 @@ fn with_comment(n: u64, parent: Option<u64>, c: &CommentOwned) -> UserItemOwned 
         parent: parent.map(id),
         payload: typed("Comment", c.to_ww_bytes_owned().expect("encodes")),
         based_on: None,
+        attachments: Vec::new(),
     }
 }
 

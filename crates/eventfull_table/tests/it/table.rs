@@ -2,15 +2,16 @@
 //! on a column's sort control, a row selected by a click and zoomed to by a double-click, the hover shared, 100 000
 //! rows laid out a screen at a time.
 
-use egui::{Pos2, vec2};
+use egui::{Pos2, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::{Burst, ItemRef, RunId, TrackId};
 use eventfull_headless::cpu_harness;
 use eventfull_samples::store::SampleStore;
-use eventfull_table::EventTableView;
+use eventfull_table::{EventTableView, PATH_ROWS_MAX, TablePath};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_view::decode::{Cells, Decoders};
+use eventfull_view::shape::ShapeKind;
 use eventfull_view::table::{Column, EventTable, EventTableBuilder, read_table};
 use eventfull_view::{Selection, ViewContext, ViewState, Window};
 use exact_units::Fixed;
@@ -249,4 +250,81 @@ fn a_table_of_bursts_with_one_selected_and_sorted_matches_its_snapshot() {
     h.event(egui::Event::PointerGone);
     h.run_steps(3);
     h.snapshot_options("event_table", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+}
+
+/// What a `kind` path through `points` touches.
+fn under(h: &Harness<'_, State>, kind: ShapeKind, points: &[Pos2]) -> TablePath {
+    h.state().table.under_path(kind, points)
+}
+
+/// TBL-7: a stroke down the start column names that column and the rows it crosses, as the table writes them.
+#[test]
+fn a_stroke_names_the_rows_and_the_column_it_crosses() {
+    let h = harness(cracks());
+    let hit = under(&h, ShapeKind::Stroke, &[row_at(&h, 1), row_at(&h, 3)]);
+    let t = h.state().table.table().expect("a table");
+    assert_eq!(hit.columns, [t.head(Column::Start).expect("a head").name]);
+    assert_eq!(hit.rows.iter().map(|r| r.item.ordinal).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(hit.rows_left_out, 0);
+    for (r, row) in (1..).zip(&hit.rows) {
+        assert_eq!((&row.time, row.span), (&start_text(&h, r), t.row(r).expect("a row").span));
+        assert_eq!(row.cells, [start_text(&h, r)]);
+    }
+}
+
+/// TBL-7: a rectangle takes the cells it touches, columns from the left and rows as shown, whatever the sort.
+#[test]
+fn a_rectangle_names_its_columns_and_its_rows_in_the_order_shown() {
+    let mut h = harness(cracks());
+    h.get_by_label("Sort by peak").click();
+    h.run_steps(2);
+    let first = row_at(&h, 2);
+    let end = pos2(h.get_by_label("duration").rect().center().x, row_at(&h, 0).y);
+    let hit = under(&h, ShapeKind::Rect, &[first, pos2(0.0, 0.0), end]);
+    assert_eq!(hit.columns, ["start", "duration"], "the corners are its first and last points");
+    assert_eq!(hit.rows.iter().map(|r| r.item.ordinal).collect::<Vec<_>>(), [2, 4, 0], "smallest peak first");
+    assert!(hit.rows.iter().all(|r| r.cells.len() == 2 && r.cells.iter().all(|c| !c.is_empty())), "{hit:?}");
+}
+
+/// TBL-7: over the heads alone, beside the table or without rows nothing is touched.
+#[test]
+fn a_path_off_the_cells_touches_nothing() {
+    let mut h = harness(cracks());
+    let head = h.get_by_label("energy").rect();
+    let cell = row_at(&h, 0);
+    for points in [
+        vec![head.left_center(), head.right_center()],
+        vec![pos2(-50.0, -50.0), pos2(-10.0, -10.0)],
+        Vec::new(),
+    ] {
+        assert!(under(&h, ShapeKind::Stroke, &points).is_empty(), "{points:?}");
+    }
+    h.state_mut().table.set_table(None);
+    assert_eq!(under(&h, ShapeKind::Stroke, &[cell]), TablePath::default(), "no table, no rows");
+}
+
+/// TBL-7: past the most rows named, the rest in view are counted.
+#[test]
+fn a_path_over_many_rows_names_the_first_and_counts_the_rest() {
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let ctx = ViewContext::new(clock.key());
+    let mut t = EventTableView::new(&ctx);
+    t.set_table(Some(many(1000)));
+    let size = vec2(400.0, 8000.0);
+    // laid out and never drawn to pixels: a table tall enough to show more rows than a path names
+    let mut h = cpu_harness().with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, t: &mut EventTableView| {
+            t.show(ui);
+        },
+        t,
+    );
+    h.run_steps(3);
+    let hit = h.state().under_path(ShapeKind::Rect, &[Pos2::ZERO, size.to_pos2()]);
+    assert_eq!(hit.rows.len(), PATH_ROWS_MAX);
+    assert_eq!(hit.rows.first().map(|r| r.item.ordinal), Some(0));
+    assert!(
+        hit.rows_left_out > 0 && hit.rows_left_out < 1000 - PATH_ROWS_MAX,
+        "those in view: {}",
+        hit.rows_left_out
+    );
 }

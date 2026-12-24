@@ -441,6 +441,23 @@ fn clip_segment_across(a: [f64; 2], b: [f64; 2], b0: f64, b1: f64) -> Option<([f
     Some((at(t0), at(t1)))
 }
 
+/// The parts of the outline `points` inside the rectangle from `r0` to `r1`: the one a closed outline covers, or a run
+/// for each time an open one is inside. Empty where it lies outside.
+pub fn clip_to_rect(points: &[[f64; 2]], closed: bool, r0: [f64; 2], r1: [f64; 2]) -> Vec<Vec<[f64; 2]>> {
+    let ([x0, y0], [x1, y1]) = ([r0[0].min(r1[0]), r0[1].min(r1[1])], [r0[0].max(r1[0]), r0[1].max(r1[1])]);
+    // the band clip counts across: the other side is clipped with the two turned round
+    let turned = |line: &[[f64; 2]]| -> Vec<[f64; 2]> { line.iter().map(|&[x, y]| [y, x]).collect() };
+    if closed {
+        let part = turned(&clip_polygon(&turned(&clip_polygon(points, y0, y1)), x0, x1));
+        return if part.is_empty() { Vec::new() } else { vec![part] };
+    }
+    clip_polyline(points, y0, y1)
+        .iter()
+        .flat_map(|run| clip_polyline(&turned(run), x0, x1))
+        .map(|run| turned(&run))
+        .collect()
+}
+
 /// Whether the outline `points` meets the rectangle from `r0` to `r1`: a closed outline covering any of it, an open one
 /// crossing it. The widget asks it of each mark's box, in points on the screen.
 pub fn meets_rect(points: &[[f64; 2]], closed: bool, r0: [f64; 2], r1: [f64; 2]) -> bool {

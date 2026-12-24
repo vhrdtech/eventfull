@@ -69,6 +69,8 @@ impl ProjectModel {
         match call {
             CallOwned::DefineActor(a) => _ = keys.insert(SlotKey::Actor(a.id)),
             CallOwned::Absorb(a) => _ = keys.insert(SlotKey::Absorbed(a.project)),
+            CallOwned::PutBlob(p) => _ = keys.insert(SlotKey::Blob(p.blob.hash)),
+            CallOwned::DropBlobs(d) => keys.extend(d.hashes.iter().map(|h| SlotKey::Blob(*h))),
             _ => {}
         }
         keys
@@ -135,6 +137,7 @@ impl ProjectModel {
             }),
             SlotKey::Tracks(p) => SlotOwned::Tracks(self.tracks_slot(p)?),
             SlotKey::Track(k) => SlotOwned::Track(self.track_slot(k)?),
+            SlotKey::Blob(hash) => SlotOwned::Blob(*self.state.blobs.get(&hash)?),
             SlotKey::Unknown(_) => return None,
         })
     }
@@ -164,12 +167,13 @@ impl ProjectModel {
         keys.extend(self.own_actors.iter().map(|a| SlotKey::Actor(*a)));
         keys.extend(self.first_ref.keys().chain(self.state.references.keys()).map(|p| SlotKey::Reference(*p)));
         keys.extend(self.state.absorbed.keys().map(|p| SlotKey::Absorbed(*p)));
+        keys.extend(self.state.blobs.keys().map(|h| SlotKey::Blob(*h)));
         keys.into_iter().filter_map(|k| Some((k, self.slot(k)?))).collect()
     }
 
     /// Project `project`'s model from its slots: the state they hold, with no entry applied; undo stops at them. The
     /// projects beneath and referenced are offered to it as to a new one ([Self::offer]). Refused with the first key
-    /// whose value is of another kind, or with a track's slot of a run that has none.
+    /// whose value is of another kind or a blob above the limits, or with a track's slot of a run that has none.
     pub fn from_slots(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>) -> Result<Self, SlotKey> {
         let mut m = Self::new(project);
         let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::new());
@@ -392,6 +396,9 @@ impl ProjectModel {
                 self.state.cuts.insert(f, CutState { stretches: c.stretches, keeps });
             }
             (SlotKey::Item(id), SlotOwned::Item(i)) => self.take_item(id, i),
+            (SlotKey::Blob(hash), SlotOwned::Blob(b)) if b.blob.hash == hash && self.check_blob(&b.blob).is_ok() => {
+                _ = self.state.blobs.insert(hash, b);
+            }
             (SlotKey::Segment(k), SlotOwned::Segment(s)) => {
                 self.touched.entry(Subject::Segment(k.from, k.to, k.a0)).or_default();
                 if let Some(segment) = s.segment {

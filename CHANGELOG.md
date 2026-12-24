@@ -35,9 +35,27 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).
 - `eventfull_export_host`: exports go through a module of the contract, whose answers are checked; a preview of the first rows (CORE-222).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
+- `Timeline::path_shape` gives the shape a path in window points draws on the lanes, or the part on them (TL-365).
+- `ToolButtons` draws the selection tools without a timeline, the time range off with the host's reason (TL-365).
+- `Timeline::set_own_tools(false)` leaves the tool buttons and their keys to the host (TL-365).
+- `Timeline::set_comment_entries` puts a host's entries in place of the selection menu's Comment (TL-365).
+- `Timeline::comment_on_selection` opens the composer on the selection (TL-365).
+- `Timeline::set_ghost_pin` shows a pin at a time; `Timeline::pick_time` makes the next click pick one (TL-365).
+- `EventTableView::under_path` names the rows and columns a path touches (TBL-7).
 
 ### Changed
 
+- Breaking: `WindowInput` has the new fields `tool_buttons` and `pin` (TL-365).
+- A tool set during a drag takes effect with the next drag (TL-365).
+- `Store::put_attachment` and `Store::attachment`: bytes such as a comment's picture, stored once by hash in the project file (MRK-14).
+- `UserItem::attachments` names them; they stay while an item or an undo needs them, then go at a compact (MRK-14).
+- `ProjectOptions::attachments` limits each attachment (256 KiB) and all of a project (64 MiB) (MRK-14).
+- Editing a base comment copies its pictures into the overlay, so they stay when the base drops them (MRK-14).
+
+### Changed
+
+- Core wire `w4.17`, stated only by files with attachments: older readers refuse those and read all others (MRK-14).
+- `UserItemOwned` has the new field `attachments`: write an empty list for an item without any (MRK-14).
 - `eventfull_export_base` is `eventfull_export_host`; `Format`, options, losses and text moved to `eventfull_export_module` (CORE-222).
 - CSV and tab-separated text live in `eventfull_export_text`; `Csv`, `Tsv` and `Xlsx` are formats of an export module (CORE-222).
 

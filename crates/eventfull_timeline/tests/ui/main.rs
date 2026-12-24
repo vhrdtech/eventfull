@@ -74,6 +74,7 @@ mod value_scale;
 mod view_lanes;
 mod widget;
 mod window;
+mod window_path;
 mod xy;
 
 pub use eventfull_headless::cpu_harness;

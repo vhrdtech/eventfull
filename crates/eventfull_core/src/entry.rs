@@ -12,10 +12,11 @@ use ww_version::FullVersion;
 #[cfg(feature = "std")]
 use ww_version::FullVersionOwned;
 
+use crate::blobs::{DropBlobs, StoredBlob};
 use crate::ids::{RunId, TrackId};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
-use crate::user::{ActorDefOwned, UserItemOwned};
+use crate::{blobs::DropBlobsOwned, user::ActorDefOwned, user::UserItemOwned};
 use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
@@ -263,6 +264,14 @@ pub enum Call<'i> {
     /// A track of a run records nothing from a tick on, until its next item or a [Gap](Call::Gap) from that tick.
     #[since = "w4.15"]
     GapFrom(GapFrom),
+
+    // Calls about the project's blobs, on the project track
+    /// Bytes stored in the project file, for items to name.
+    #[since = "w4.17"]
+    PutBlob(StoredBlob),
+    /// Bytes no item and no undo needs, gone from the project file.
+    #[since = "w4.17"]
+    DropBlobs(DropBlobs<'i>),
 }
 
 /// User items one entry changes, in order and all or none, at most [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX). A new item

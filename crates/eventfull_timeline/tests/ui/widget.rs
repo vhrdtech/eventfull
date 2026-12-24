@@ -95,6 +95,10 @@ pub(crate) struct State {
     pub(crate) pointer: Option<PointerTag>,
     /// Each host's entry chosen in the selection's menu, in order (TL-207).
     pub(crate) selection_actions: Vec<String>,
+    /// Each time a click picked, in order (TL-365).
+    pub(crate) times_picked: Vec<Tick>,
+    /// Where the last frame drew the ghost pin, in points along time (TL-365).
+    pub(crate) ghost: Option<f64>,
     /// The host's widgets on track heads, passed each frame (TL-215), and how many heads they went on.
     pub(crate) head_extras: Option<fn(TrackId, &mut egui::Ui)>,
     pub(crate) head_extras_drawn: usize,
@@ -136,6 +140,8 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         wall_level: None,
         pointer: None,
         selection_actions: Vec::new(),
+        times_picked: Vec::new(),
+        ghost: None,
         head_extras: None,
         head_extras_drawn: 0,
         host_bar: false,
@@ -223,6 +229,8 @@ pub(crate) fn harness_themed(
             s.pointer.clone_from(&r.window.ruler.pointer);
             s.picks = r.window.picks;
             s.selection_actions.extend(r.selection_action);
+            s.times_picked.extend(r.time_picked);
+            s.ghost = r.window.ghost;
             if let (Some(strip), Some(parts)) = (host_bar, timeline.bar_parts().cloned()) {
                 s.host_strip = strip;
                 let half = strip.with_max_x(strip.center().x);

@@ -110,7 +110,14 @@ pub fn post(
     let payload = typed("Comment", &comment).expect("encodes");
     store
         .call_made_as(actor, |_, id| {
-            Ok::<_, Infallible>(CallOwned::PutItem(UserItemOwned { id, anchors, parent, payload, based_on: None }))
+            Ok::<_, Infallible>(CallOwned::PutItem(UserItemOwned {
+                id,
+                anchors,
+                parent,
+                payload,
+                based_on: None,
+                attachments: Vec::new(),
+            }))
         })
         .expect("put")
 }

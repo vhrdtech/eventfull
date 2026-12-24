@@ -3239,7 +3239,7 @@ checked against the code on 3 Dec 2026.
     draws (each tool says on hover what it selects, and its key), and the sweep stays unrolled while a shape tool or shape is on. Escape, a click on an empty place or the
     chip's cross clears; Escape goes to the editor only while it has something to cancel.
   - A right click on the selection opens its menu: the host's entries (`set_selection_actions`, answered in
-    `TimelineResponse::selection_action`), then comment on it, play it, zoom to it, copy its times, clear it. A
+    `TimelineResponse::selection_action`), then comment on it (or the host's own entries, TL-365), play it, zoom to it, copy its times, clear it. A
     disabled entry says why. `select_shape` selects a host's shape as if drawn.
   - A thread whose root carries drawings shows them over their lanes while it is open (`widget/edit.rs`).
   - Where: `eventfull_view/src/shape.rs`, `selection.rs`, `input.rs`, `series/scale.rs` (`ValueMap::value`),
@@ -3433,6 +3433,7 @@ checked against the code on 3 Dec 2026.
   - The readout bar's parts are pieces a host places in a bar of its own: `BarParts` holds the readout's fields, the
     tool in use, the selection's chip and the width menu of one frame. `readout_ui` draws the fields cut to the room
     and `tools_ui` the chip, the tool buttons and the width button; the window draws its own bar with the same two.
+    A host with tool buttons of its own leaves them out (TL-365).
   - `Timeline::set_own_bar(false)` hides the window's bar and gives its room to the lanes. `bar_parts` gives the parts
     of the last frame, and `ask_bar` takes what a click on the host's copy asked: a tool, a clear, the selection's
     menu or a width.
@@ -3500,6 +3501,23 @@ checked against the code on 3 Dec 2026.
   - It reads nothing from the store, so it answers for the frame drawn; a sweep (TL-197) and folds are mapped as drawn.
   - Where: `eventfull_timeline/src/widget/under.rs`. Tested: `eventfull_timeline/tests/ui/under.rs`.
   - Open: heat maps, picture lanes and clips are named without their contents.
+
+- ✅ **TL-365 window-tools**
+  - For a host whose selection tools draw over its whole window, with any number of timelines or none.
+  - `Timeline::path_shape` takes a tool's kind and the pointer's path in window points. It answers with the shape the
+    timeline's own tool draws for that drag (`PathOver::Lanes`), with the part on the lanes where the path leaves them
+    (`Partly`), or with nothing. It answers for the frame last drawn.
+  - `ToolButtons` are the tool buttons on their own. The host keeps the tool, gives it to each timeline
+    (`set_select_tool`, at any frame; a drag goes on with the tool it began with) and turns the time range off with a
+    reason. `set_own_tools(false)` takes the buttons out of the timeline's bar and `BarParts` and stops their keys.
+  - `set_comment_entries` puts the host's entries where the selection's menu has Comment; `selection_action` reports the
+    one chosen, and `comment_on_selection` opens the timeline's composer.
+  - `set_ghost_pin` shows a hollow pin on the ruler and a dashed line across the lanes. After `pick_time(true)` the next
+    click on the ruler or a lane comes back as `TimelineResponse::time_picked` and moves nothing; Escape ends it.
+    Wheel, middle-drag and right-drag still move the window.
+  - Where: `eventfull_timeline/src/widget/window_path.rs`, `widget/time_pin.rs`, `widget/shape.rs`, `window/pin.rs`,
+    `window/tools.rs`, `window/select.rs` (`Ground`); `eventfull_view/src/shape.rs` (`clip_to_rect`).
+  - Tested: `eventfull_timeline/tests/ui/window_path.rs` (snapshot `ghost_pin.png`); `eventfull_view/tests/it/shape.rs`.
 
 - ✅ **TL-359 stretch-transport**
   - A recorded stretch is a time in which a lane holds data: of the lanes selected, else of all lanes shown. Stretches that
@@ -4428,7 +4446,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_view/tests/it/edit.rs` (`flags_notes_labels_and_grades_land_on_the_target`),
     `eventfull_core/tests/it/thread.rs` (`new_types_round_trip`),
     `eventfull_store/tests/it/threads.rs` (`anchors_resolve_exact_then_older_result_gone_and_without_a_map`).
-  - Open: an anchor on a value, a pin when zoomed out, attachments, the capture's own notes.
+  - Open: an anchor on a value, a pin when zoomed out, the capture's own notes. Attachments are MRK-14.
 - 💡 **MRK-8 tagging-panel**
   - Hotkey tag buttons with lead and lag put user events (TL-25) on a track per tag; feeds CORE-44.
 - 💡 **MRK-9 saved-views**
@@ -4442,6 +4460,29 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Fixed trigger-hit lines with a jump key; the trigger as t = 0; widget side of CORE-43.
 - 💡 **MRK-13 saved-searches**
   - A named saved search is a live collection shown as a track (CORE-47).
+- ✅ **MRK-14 item-attachments**
+  - Bytes kept in the project file beside the items that name them, first a comment's pictures. `Store::put_attachment`
+    stores them and gives a `BlobRef` (BLAKE3 hash and length); `Store::attachment` reads them, both checked.
+  - Equal bytes are stored once. An open reads none; a damaged one fails its own read alone and a put heals it.
+  - `UserItem::attachments` names them, at most `ATTACHMENTS_MAX`; an item naming bytes the project lacks is refused.
+  - They stay while an item names them or an undo can bring such an item back; the first compact or trim after that
+    drops them. Undo ends at a cut, so a one-file project gives a deleted picture's bytes back at a cut and a compact.
+  - An older version of a comment, once it can't be undone to, may name bytes that are gone.
+  - Bytes put in this open and not named yet stay until it ends; those of a crash go at the next compact.
+  - `ProjectOptions::attachments` limits each (256 KiB) and all of a project (64 MiB), refused with a typed error;
+    `BLOB_BYTES_MAX` bounds every host.
+  - A save as, a self-contained copy and a spill take them along. An overlay reads its base's and stores its own.
+    A memory project that drops its oldest pieces refuses them until it is spilled.
+  - A call that changes a base's comment copies the pictures it or its undo names into the overlay, so the base may
+    drop them. The limit of all refuses such a call, the limit of one does not; a picture that is lost stops no edit.
+  - A trim is refused while a needed picture in its pieces doesn't read, until the same bytes are put again. A read
+    opens every piece of a folder project.
+  - Core wire `w4.17`, stated by a project file from its first attachment on: an older build reads files without one
+    and refuses the others (`Refused::WireLine`).
+  - Where: `eventfull_core/src/blobs.rs`, `eventfull_store/src/attachments.rs`,
+    `eventfull_store/src/project/attachments.rs`.
+  - Tested: `eventfull_store/tests/it/attachments.rs` (cut at every block of a put, damage, limits, undo over a
+    compact, trim, spill, copy, overlay, a w4.8 file), `eventfull_core/tests/it/blobs.rs`.
 
 ## Analysis (`AX`)
 
@@ -4930,6 +4971,11 @@ the same name was dropped (see below).
   - A byte stream as text in time order across sources, no row cap, each character jumping to its event.
 - 💡 **TBL-6 field-drag**
   - Drag a decoded field onto a table, a plot, the track list or the filter box; a path names it. Needs CORE-59.
+- ✅ **TBL-7 rows-under-path**
+  - `EventTableView::under_path` takes a tool's kind and a path in window points and names the columns and rows whose
+    cells it touches as last drawn: each row's event, time and texts as shown. At most `PATH_ROWS_MAX` rows, the rest
+    in view counted. The heads are no cells.
+  - Where: `eventfull_table/src/path.rs`, `cells.rs`. Tested: `eventfull_table/tests/it/table.rs`.
 
 ## Questions (`QRY`)
 
