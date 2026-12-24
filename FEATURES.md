@@ -1609,19 +1609,22 @@ checked against the code on 3 Dec 2026.
     (TL-311). While any run is written the last band goes up to the host's now (`Timeline::set_now`), else the frame's run
     end. A stretch without data thus reads apart from one where nothing
     recorded. The band reaches now as each frame paints, so a moving now lays nothing out again.
+  - A layer that says where it ends was recorded up to there, however early its last item lies; one that does not, as
+    after a crash, ends with its run. Values, folds (TL-50), the project's end (TL-311) and the jumps (TL-359) go by it too.
   - A run being written records on, except past the end of a bounded put on its track: a source stopped while its
     run goes on. A layer whose file is missing counts as recorded and keeps its hole's word. A track computed from
     others, a pinned run's lane and a lane on a clock with no map to the view's mark nothing. The band lies on the lane's background; the lane's glyphs and
     texts, the cursor and the live edge draw over it. Its word is drawn after them, at the band's top or else its
     foot, clear of the icon row and of the lane's texts, whole or not at all (TL-337). A band under one point is left out.
   - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/widget/reads.rs`
-    (`Runs::recorded`), `widget/list.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
+    (`Runs::held_to`, `Runs::recorded`), `widget/list.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
     `widget/unrecorded.rs` (`set_now`, `unrecorded`).
   - Tested: view `tests/it/unrecorded.rs`; timeline `tests/ui/run_end.rs`
     (`the_gap_between_two_runs_is_marked_not_recording` with snapshot `not_recording`,
     `a_stopped_run_is_not_recording_up_to_the_projects_end`, `a_track_stopped_inside_a_live_run_is_not_recording_from_its_stop`,
     `a_live_run_is_never_marked_not_recording`, `a_live_track_without_a_put_is_never_marked_not_recording`,
-    `a_moving_now_lays_nothing_out_again`); gallery `page_project_colours`, `page_distribution_of_a_field`.
+    `a_moving_now_lays_nothing_out_again`, `quiet_lanes_were_recorded_until_the_stop`,
+    `an_open_put_ends_where_its_run_does`); gallery `page_project_colours`, `page_distribution_of_a_field`.
 - ✅ **TL-363 not-computed-band**
   - A lane computed over a span of its input alone (`Timeline::set_computed_over`) marks the rest of the project as
     TL-277 marks what was not recorded, with the word "not computed". A computed lane that names no span marks nothing.
@@ -3530,15 +3533,19 @@ checked against the code on 3 Dec 2026.
     does, and a press then pauses. L and J play this way too.
   - Two jumps in place of the bar's rewind (Shift+[ and Shift+], `transport.previous_edge` and `transport.next_edge`,
     `ViewState::jump_stretch`) put the playhead at the nearest start or end and glide the window there. The jump back
-    ends at the run's start; a click with Shift goes there at once. While playing, it passes over an edge crossed less
-    than half a second ago.
+    ends at the run's start; a click with Ctrl (Cmd on macOS) goes there at once. While playing, it passes over an edge
+    crossed less than half a second ago.
+  - A click with Shift, or Ctrl+Shift+[ and Ctrl+Shift+] (`transport.previous_lane_edge`, `transport.next_lane_edge`), goes
+    to the nearest start or end of any one of those lanes, the others recording on or not (`EdgesOf::AnyLane`,
+    `ViewState::set_lane_edges`). A button is off only while no click on it goes anywhere. Past
+    `LaneEdges::STRETCHES_MAX` stretches it goes by all lanes together.
   - A host's player stops at the same tick: `Player::set_until`, which `Player::drive` sets from the view.
   - Where: `eventfull_view/src/stretches.rs`, `state/stretches.rs`; `eventfull_player/src/player.rs`;
     `eventfull_timeline/src/widget/quiet.rs`, `widget/transport.rs`, `window/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, the unit tests of `stretches.rs`; `eventfull_player/tests/it/play.rs`
     (`the_player_stops_at_the_end_of_a_views_stretch`); `eventfull_timeline/tests/ui/transport.rs`
-    (`the_jumps_go_to_the_recordings_ends`,
-    `space_plays_to_the_recordings_end_and_shift_space_all_the_way`).
+    (`the_jumps_go_to_the_recordings_ends`), `tests/ui/run_end.rs` (`a_jump_with_shift_stops_where_one_lane_does`),
+    `tests/ui/transport.rs` (`space_plays_to_the_recordings_end_and_shift_space_all_the_way`).
 
 - ✅ **TL-240 derived-source-lines**
   - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an

@@ -4,7 +4,7 @@
 use egui::Ui;
 use eventfull_store::LaneTrack;
 use eventfull_time::{Tick, TickSpan};
-use eventfull_view::{CursorBy, ViewState, WindowError};
+use eventfull_view::{CursorBy, EdgesOf, ViewState, WindowError};
 
 use super::Timeline;
 use crate::window::transport::{TransportAsk, TransportBar, blocked_why};
@@ -104,7 +104,7 @@ impl Done {
 /// takes them: by default Space plays to the end of a recorded stretch or pauses, Shift+Space plays on to the end of the run
 /// (TL-359), K pauses, L steps one times faster and J one times slower, past 0 into reverse (IX-22), Ctrl+L loops the
 /// selection or stops the loop (TL-212), Shift+[ and Shift+] jump to the previous and next start or end of a recorded
-/// stretch within `run` (TL-359); Stop is unbound (TL-237). A text field taking the keyboard keeps them; `keys` none, the widget takes none. While `blocked` says why nothing can play,
+/// stretch within `run`, with Ctrl too of any one lane's (TL-359); Stop is unbound (TL-237). A text field taking the keyboard keeps them; `keys` none, the widget takes none. While `blocked` says why nothing can play,
 /// nothing starts play, and play pauses.
 ///
 /// # Errors
@@ -131,6 +131,8 @@ pub(super) fn keys(
     }
     // before the keys without Shift, which egui takes with it held too
     for (id, does) in [
+        ("transport.previous_lane_edge", TransportAsk::BackLane),
+        ("transport.next_lane_edge", TransportAsk::NextLane),
         ("transport.previous_edge", TransportAsk::Back),
         ("transport.next_edge", TransportAsk::Next),
     ] {
@@ -190,14 +192,20 @@ pub(super) fn ask(view: &mut ViewState, ask: Option<TransportAsk>, run: Option<T
             Done { changed: true, stopped: true }
         }
         TransportAsk::Stretch => Done { changed: view.play_stretch()?, stopped: false },
-        TransportAsk::Back | TransportAsk::Next => {
-            let moved = view.jump_stretch(ask == TransportAsk::Next, run)?;
-            Done { changed: moved, stopped: moved }
-        }
+        TransportAsk::Back => jump(view, false, EdgesOf::Together, run)?,
+        TransportAsk::Next => jump(view, true, EdgesOf::Together, run)?,
+        TransportAsk::BackLane => jump(view, false, EdgesOf::AnyLane, run)?,
+        TransportAsk::NextLane => jump(view, true, EdgesOf::AnyLane, run)?,
         TransportAsk::Loop => Done { changed: view.toggle_loop(), stopped: false },
         TransportAsk::Speed(s) => {
             view.transport_mut().play(s);
             Done { changed: true, stopped: false }
         }
     })
+}
+
+/// Jumps to the nearest start or end of a recorded stretch, the `later` one or the earlier, of those `of` says (TL-359).
+fn jump(view: &mut ViewState, later: bool, of: EdgesOf, run: Option<TickSpan>) -> Result<Done, WindowError> {
+    let moved = view.jump_stretch(later, of, run)?;
+    Ok(Done { changed: moved, stopped: moved })
 }

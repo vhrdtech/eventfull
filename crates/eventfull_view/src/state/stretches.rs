@@ -6,6 +6,7 @@ use eventfull_time::{AxisAnchor, FloatSecs, Rounding, Tick, TickSpan};
 
 use super::ViewState;
 use crate::spans::Spans;
+use crate::stretches::{EdgesOf, LaneEdges};
 use crate::transport::Speed;
 use crate::window::WindowError;
 
@@ -23,6 +24,14 @@ impl ViewState {
     pub fn set_stretches(&mut self, stretches: &Arc<Spans>) {
         if !Arc::ptr_eq(&self.stretches, stretches) {
             self.stretches = Arc::clone(stretches);
+        }
+    }
+
+    /// Sets where the recorded stretches of any one of those lanes start and end, for the jumps by [EdgesOf::AnyLane]
+    /// (TL-359); a host that sets none has no such jump but the one back to the run's start.
+    pub fn set_lane_edges(&mut self, edges: &Arc<LaneEdges>) {
+        if !Arc::ptr_eq(&self.lane_edges, edges) {
+            self.lane_edges = Arc::clone(edges);
         }
     }
 
@@ -96,19 +105,33 @@ impl ViewState {
         self.transport.until = self.stretches.stretch_stop(from, reverse);
     }
 
+    /// Whether a rewind to `start` would move the playhead: false also with none placed while the view begins there, where
+    /// play would start from.
+    pub fn stands_off(&self, start: Tick) -> bool {
+        self.stands_at(false).is_ok_and(|at| at != start)
+    }
+
     /// Where the jump to the nearest start or end of a recorded stretch goes, the `later` one or the earlier (TL-359), in a
-    /// view of `run`: before the first one, the run's start. None where there is none that way. While it plays, one passed
-    /// within the last half second counts as behind it.
-    pub fn stretch_edge(&self, later: bool, run: Option<TickSpan>) -> Option<Tick> {
+    /// view of `run`, stopping at those `of` says: before the first one, the run's start. None where there is none that
+    /// way. While it plays, one passed within the last half second counts as behind it.
+    pub fn stretch_edge(&self, later: bool, of: EdgesOf, run: Option<TickSpan>) -> Option<Tick> {
         let at = self.stands_at(false).ok()?;
         let from = self.passed_from(at, later);
         if later {
             // what is being written ends where the run does now
             let end = |t: Tick| run.map_or(t, |r| if t == Tick(i64::MAX) { r.end() } else { t });
-            return self.stretches.edge_after(from).map(end).filter(|&t| t > at && t < Tick(i64::MAX));
+            let next = match of {
+                EdgesOf::Together => self.stretches.edge_after(from),
+                EdgesOf::AnyLane => self.lane_edges.after(from),
+            };
+            return next.map(end).filter(|&t| t > at && t < Tick(i64::MAX));
         }
         let start = || run.map(|r| r.start()).filter(|&t| t < from);
-        self.stretches.edge_before(from).filter(|&t| t > Tick(i64::MIN)).or_else(start)
+        let before = match of {
+            EdgesOf::Together => self.stretches.edge_before(from),
+            EdgesOf::AnyLane => self.lane_edges.before(from),
+        };
+        before.filter(|&t| t > Tick(i64::MIN)).or_else(start)
     }
 
     /// Puts the playhead at the nearest start or end of a recorded stretch, the `later` one or the earlier, as
@@ -117,8 +140,8 @@ impl ViewState {
     /// # Errors
     ///
     /// The window could not move there.
-    pub fn jump_stretch(&mut self, later: bool, run: Option<TickSpan>) -> Result<bool, WindowError> {
-        let Some(to) = self.stretch_edge(later, run) else {
+    pub fn jump_stretch(&mut self, later: bool, of: EdgesOf, run: Option<TickSpan>) -> Result<bool, WindowError> {
+        let Some(to) = self.stretch_edge(later, of, run) else {
             return Ok(false);
         };
         self.rewind(to)?;

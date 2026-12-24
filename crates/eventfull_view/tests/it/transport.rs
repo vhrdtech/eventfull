@@ -3,8 +3,8 @@
 
 use eventfull_time::{FloatSecs, Tick};
 use eventfull_view::{
-    COMMANDS, Command, CommandHistory, Follow, LayoutOwned, ManualPlayClock, PlaySource, SPEED_LIMIT, SPEED_TOP_DEFAULT, Selection, Speed,
-    TopSpeedError, ViewContext, Viewport, apply,
+    COMMANDS, Command, CommandHistory, EdgesOf, Follow, LaneEdges, LayoutOwned, ManualPlayClock, PlaySource, SPEED_LIMIT,
+    SPEED_TOP_DEFAULT, Selection, Spans, Speed, TopSpeedError, ViewContext, Viewport, apply,
 };
 
 use crate::{close, span, view};
@@ -701,15 +701,68 @@ fn the_jumps_step_through_starts_and_ends() {
     let run = Some(span(S / 2, 9 * S));
     v.set_cursor(Some(Tick(0)));
     for want in [S, 2 * S, 4 * S, 6 * S] {
-        assert!(v.jump_stretch(true, run).expect("a jump"));
+        assert!(v.jump_stretch(true, EdgesOf::Together, run).expect("a jump"));
         assert_eq!(v.cursor(), Some(Tick(want)));
     }
-    assert!(!v.jump_stretch(true, run).expect("none ahead"));
+    assert!(!v.jump_stretch(true, EdgesOf::Together, run).expect("none ahead"));
     for want in [4 * S, 2 * S, S, S / 2] {
-        assert!(v.jump_stretch(false, run).expect("a jump"));
+        assert!(v.jump_stretch(false, EdgesOf::Together, run).expect("a jump"));
         assert_eq!(v.cursor(), Some(Tick(want)));
     }
-    assert!(!v.jump_stretch(false, run).expect("at the run's start"));
+    assert!(!v.jump_stretch(false, EdgesOf::Together, run).expect("at the run's start"));
+}
+
+/// A view 10 s wide with `lanes`, each its recorded stretches in seconds; one ending at [REC] is still written.
+fn lanes_of(lanes: &[&[(i64, i64)]]) -> eventfull_view::ViewState {
+    let s = |t: i64| if t == REC { i64::MAX } else { t * S };
+    let lanes: Vec<Spans> = lanes.iter().map(|l| l.iter().map(|&(a, b)| span(s(a), s(b))).collect()).collect();
+    let together: Spans = lanes.iter().flat_map(|l| l.as_slice().iter().copied()).collect();
+    let mut v = view(0.0, 10.0);
+    v.set_lane_edges(&std::sync::Arc::new(LaneEdges::new(lanes.iter(), &together)));
+    v.set_stretches(&std::sync::Arc::new(together));
+    v
+}
+
+/// The end of a stretch still written, in [lanes_of].
+const REC: i64 = i64::MAX;
+
+/// Where jumps of `of` from `at` lead, in seconds, the `later` way until none is left.
+fn jumps(v: &mut eventfull_view::ViewState, (later, of): (bool, EdgesOf), at: i64) -> Vec<i64> {
+    v.set_cursor(Some(Tick(at * S)));
+    let mut out = Vec::new();
+    while v.jump_stretch(later, of, Some(span(0, 9 * S))).expect("a jump") {
+        out.push(v.cursor().expect("a playhead").0 / S);
+        assert!(out.len() < 20, "it ends: {out:?}");
+    }
+    out
+}
+
+/// TL-359: where one lane stops while another records on, the jump by all lanes passes it and the one by any lane stops
+/// there, both ways; lanes that start or end together are one stop, and one still written ends where the run does now.
+#[test]
+fn the_jump_by_any_lane_stops_where_one_starts_or_ends() {
+    let mut v = lanes_of(&[&[(1, 3), (4, 8)], &[(1, 6)], &[(6, 8)]]);
+    assert_eq!(jumps(&mut v, (true, EdgesOf::Together), 0), [1, 8]);
+    assert_eq!(jumps(&mut v, (true, EdgesOf::AnyLane), 0), [1, 3, 4, 6, 8]);
+    assert_eq!(jumps(&mut v, (false, EdgesOf::Together), 9), [8, 1, 0], "the run's start last");
+    assert_eq!(jumps(&mut v, (false, EdgesOf::AnyLane), 9), [8, 6, 4, 3, 1, 0]);
+    let mut v = lanes_of(&[&[(1, REC)], &[(1, 3)]]);
+    assert_eq!(jumps(&mut v, (true, EdgesOf::Together), 0), [1, 9]);
+    assert_eq!(jumps(&mut v, (true, EdgesOf::AnyLane), 0), [1, 3, 9], "the live edge last");
+    let mut v = view(0.0, 10.0);
+    v.set_stretches(&std::sync::Arc::new([span(i64::MIN, i64::MAX)].into_iter().collect()));
+    v.set_lane_edges(&std::sync::Arc::new(LaneEdges::new(std::iter::once(&**v.stretches()), v.stretches())));
+    assert_eq!(jumps(&mut v, (false, EdgesOf::AnyLane), 5), [0], "no start known: the run's");
+}
+
+/// TL-359: while it plays, the jump back by any lane passes an edge crossed less than half a second ago.
+#[test]
+fn the_jump_by_any_lane_passes_the_edge_just_crossed() {
+    let mut v = lanes_of(&[&[(1, 8)], &[(1, 3)]]);
+    v.set_cursor(Some(Tick(3 * S + S / 4)));
+    assert_eq!(v.stretch_edge(false, EdgesOf::AnyLane, None), Some(Tick(3 * S)), "paused");
+    v.transport_mut().play(Speed::FORWARD);
+    assert_eq!(v.stretch_edge(false, EdgesOf::AnyLane, None), Some(Tick(S)), "playing");
 }
 
 /// TL-197: follow that takes the window while it plays eases it to its place; the playhead goes on evenly.

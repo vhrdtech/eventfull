@@ -113,6 +113,8 @@ fn ids_are_unique_and_parse_back() {
         Command::PlayStretch,
         Command::PreviousEdge,
         Command::NextEdge,
+        Command::PreviousLaneEdge,
+        Command::NextLaneEdge,
         Command::PlayForward,
         Command::PlayReverse,
         Command::LoopSelection,

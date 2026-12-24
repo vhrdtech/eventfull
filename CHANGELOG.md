@@ -42,6 +42,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::comment_on_selection` opens the composer on the selection (TL-365).
 - `Timeline::set_ghost_pin` shows a pin at a time; `Timeline::pick_time` makes the next click pick one (TL-365).
 - `EventTableView::under_path` names the rows and columns a path touches (TBL-7).
+- Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
 
 ### Changed
 
@@ -58,10 +59,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `UserItemOwned` has the new field `attachments`: write an empty list for an item without any (MRK-14).
 - `eventfull_export_base` is `eventfull_export_host`; `Format`, options, losses and text moved to `eventfull_export_module` (CORE-222).
 - CSV and tab-separated text live in `eventfull_export_text`; `Csv`, `Tsv` and `Xlsx` are formats of an export module (CORE-222).
+- **Breaking:** `ViewState::stretch_edge` and `jump_stretch` take `EdgesOf`: all lanes together or any one (TL-359).
 
 ### Removed
 
 - `SampleFormat` and `export_samples`: a format takes samples through the contract, like tables (CORE-222).
+
+### Fixed
+
+- "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 
 ## [0.132.0] - 2026-12-24
 

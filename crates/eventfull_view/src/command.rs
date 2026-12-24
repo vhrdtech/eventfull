@@ -15,6 +15,7 @@ use crate::selection::Selection;
 use crate::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth};
 use crate::snap::CursorSnap;
 use crate::state::ViewState;
+use crate::stretches::EdgesOf;
 use crate::window::WindowError;
 
 /// The kind of one argument of a command.
@@ -255,6 +256,10 @@ commands! {
     PreviousEdge => "transport.previous_edge", "Back to a recording's start or end", "Puts the playhead at the nearest start or end of a recorded stretch before it; before the first one, at the start.", WIDGET;
     /// Puts the playhead at the nearest start or end of a recorded stretch after it (TL-359).
     NextEdge => "transport.next_edge", "Forward to a recording's start or end", "Puts the playhead at the nearest start or end of a recorded stretch after it.", WIDGET;
+    /// Puts the playhead at the nearest start or end of any one lane's recording before it (TL-359).
+    PreviousLaneEdge => "transport.previous_lane_edge", "Back to a start or end on any lane", "Puts the playhead at the nearest place before it where the recording of any one lane starts or ends; before the first one, at the start.", WIDGET;
+    /// Puts the playhead at the nearest start or end of any one lane's recording after it (TL-359).
+    NextLaneEdge => "transport.next_lane_edge", "Forward to a start or end on any lane", "Puts the playhead at the nearest place after it where the recording of any one lane starts or ends.", WIDGET;
     /// Turns follow on, taking the view again, or off (IX-15).
     FollowPlayhead(Bool: bool, "on") => "transport.follow", "Follow playhead", "Keeps the playhead in view while playing, or leaves the window where it is.", None;
     /// Draws the debug overlay over the lanes, or stops (TL-68): its parts as the layout keeps them.
@@ -523,10 +528,16 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
             view.toggle_play()?;
         }
         Command::PreviousEdge => {
-            view.jump_stretch(false, env.extent())?;
+            view.jump_stretch(false, EdgesOf::Together, env.extent())?;
         }
         Command::NextEdge => {
-            view.jump_stretch(true, env.extent())?;
+            view.jump_stretch(true, EdgesOf::Together, env.extent())?;
+        }
+        Command::PreviousLaneEdge => {
+            view.jump_stretch(false, EdgesOf::AnyLane, env.extent())?;
+        }
+        Command::NextLaneEdge => {
+            view.jump_stretch(true, EdgesOf::AnyLane, env.extent())?;
         }
         Command::FollowPlayhead(on) => view.set_following(*on)?,
         Command::Fold(g) => {
