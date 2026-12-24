@@ -413,9 +413,8 @@ fn stuck_reader(scratch: &str) -> Result<(), Failed> {
         let took = record_iq(writer, &batch, |track| {
             let mut stuck = StoreSource::new(reads, vec![track], Pressure::Everything);
             stuck.begin(&begin(Limits::DEFAULT))?;
-            // it looks once, as a sender does before its link fills up, and never again
-            let looked = stuck.poll_next(&mut Context::from_waker(Waker::noop()), Duration::ZERO);
-            if let Poll::Ready(first) = looked {
+            // it looks until it waits for the first samples, as a sender does before its link fills up, and never again
+            while let Poll::Ready(first) = stuck.poll_next(&mut Context::from_waker(Waker::noop()), Duration::ZERO) {
                 first?;
             }
             source = Some(stuck);
@@ -433,15 +432,12 @@ fn stuck_reader(scratch: &str) -> Result<(), Failed> {
 
 /// Checks that `source` was there for the whole recording and read none of it, else its round shows nothing.
 fn still_behind(store: &Store, source: Option<StoreSource>) -> Result<(), Failed> {
-    let mut source = source.ok_or("no source was made")?;
-    let looked = source.poll_next(&mut Context::from_waker(Waker::noop()), Duration::ZERO);
-    if let Poll::Ready(next) = looked {
-        next?;
-    }
+    let source = source.ok_or("no source was made")?;
     let behind: u64 = store.readers().iter().flat_map(|r| &r.tracks).map(TrackLag::behind).sum();
     if behind == 0 {
         Err("the stuck reader is not behind".into())
     } else {
+        drop(source);
         Ok(())
     }
 }
