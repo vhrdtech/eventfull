@@ -1,0 +1,79 @@
+// eventfull_series_op 0.132.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: df289a232a58faf2493a02f49a76af43d263e1f1216802df492baf2a52d7011b
+(magic: 2837124336, ww_self_version: (major: 0, minor: 17, patch: 0), root: (docs: [
+    "The series operator: a series track made from series tracks, as a run of its own (AX-35).",
+    "",
+    "Its first operation, [Op::Channel], takes one channel of a series of several: a sound\'s left channel, one value of",
+    "an ADC\'s or a CSV import\'s N. The samples are copied in their own type, whatever it is (integers of any width and",
+    "sign, floats, bits, an offset zero), so the result reads as the input\'s channel did.",
+    "",
+    "- [SettingsOwned]: the [Op], an optional span of the input, the result\'s instance and label. A rerun with other",
+    "  settings is a new run.",
+    "- [Producer]: reads the inputs\' samples through the readers its caller refreshes, live or after the recording, and",
+    "  writes the result through the store. A reader given its writer\'s open frames",
+    "  ([Store::refresh_held](eventfull_store::Store::refresh_held)) has them read before they seal.",
+    "",
+    "The input\'s stretches carry over: a gap or a restart starts a stretch of the result at the same tick, a scale",
+    "change changes the result\'s scale, and samples lost inside a stretch start a new one after them. A result\'s stretch",
+    "starts on the tick of its first sample; with a period of whole ticks, or from the first sample of an input stretch,",
+    "every tick is the input\'s. Else a span or a loss that starts a stretch mid-grid rounds the result\'s ticks to within",
+    "one tick of the input\'s.",
+    "",
+    "An operation over several tracks takes a list of inputs: [Producer::begin] and [Producer::catch_up] take one",
+    "input and reader per track, and [Op::inputs] says how many an operation takes. Sum and product of tracks join as",
+    "variants of [Op] over two or more inputs on one clock and period, their samples walked in step.",
+], crate_idx: 0, trait_name: "eventfull_series_op", items: [], compact_id: None, meta: None), types: [
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What the result\'s samples are made of. Operations over several tracks (sum, product) join as variants; one from a",
+        "newer version reads as `Unknown` and is refused ([SettingsError::Op](crate::SettingsError::Op)).",
+    ], ident: "Op", generics: [], variants: [
+        (docs: [
+            "Channel `n`, from 0, of a series of several: each sample\'s element on that channel, of the input\'s element",
+            "type and scale.",
+        ], ident: "Channel", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The settings of one result: a rerun with other settings is another run.",
+    ], ident: "Settings", generics: [], fields: Named([
+        (ident: Some("op"), default: None, since: None, ty: OutOfLine(type_idx: 0), docs: [
+            "What the result\'s samples are made of.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("span"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 2)), docs: [
+            "The stretch of the inputs read, on their clock: samples outside it are left out. None: all of them.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("instance"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Which of several results of one operation over one input this is: 0 the first, any other number a series of",
+            "its own beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("label"), default: None, since: None, ty: Option(some_ty: String), docs: [
+            "The result track\'s label, its lane\'s title: \"left\". None: the input\'s label and the operation\'s name.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "TickSpan", signature: [
+        52,
+        132,
+        7,
+        219,
+        90,
+        150,
+        246,
+        95,
+        43,
+        106,
+        190,
+        173,
+        245,
+        19,
+        9,
+        227,
+    ]),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_series_op", version: (major: 0, minor: 132, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_time", version: (major: 0, minor: 132, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+    Some((line: 1, revision: 1)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)

@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.132.0] - 2026-12-24
+
 ### Added
 
 - `Timeline::under_area` tells the time, tracks, items and values under an area or a shape of the screen (TL-364).
