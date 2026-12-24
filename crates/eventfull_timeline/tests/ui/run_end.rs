@@ -342,3 +342,54 @@ fn a_moving_now_lays_nothing_out_again() {
     };
     from_end_to((*after, END), now);
 }
+
+/// The harness over `sample` for 2 s from tick 0 with the lanes of `tracks` alone shown, the cursor at 350 ms.
+fn only(sample: SampleStore, tracks: [TrackId; 2]) -> Harness<'static, State> {
+    let others = sample.tracks;
+    let mut state = over_seconds(state_of(sample), 2.0);
+    for t in others {
+        state.layout.lane_mut(t).hidden = true;
+    }
+    state.view.set_cursor(Some(Tick(350 * MS)));
+    let mut h = harness_of(state);
+    until(&mut h, "both lanes", |s| {
+        s.timeline.as_ref().is_some_and(|t| tracks.iter().all(|&k| t.body(k).is_some()))
+    });
+    settle(&mut h, 8);
+    h
+}
+
+/// A recording told to stop recorded until then, also where its tracks went quiet before (TL-277): the last sample
+/// lies 200 ms before the stop, the last state longer. The marks start at the stop on both lanes, the state holds to it,
+/// and the jump goes there too (TL-359).
+#[test]
+fn quiet_lanes_were_recorded_until_the_stop() {
+    let sample = SampleStore::short(9).expect("sample store");
+    let mut rec = sample.live_recording("rec", 0).expect("a recording");
+    rec.push(3_000).expect("samples of 300 ms");
+    rec.state(Tick(100 * MS), b"idle").expect("a state");
+    let tracks = [rec.series_track, rec.state_track];
+    sample.stop_recording(rec, Tick(END)).expect("stopped");
+    let h = only(sample, tracks);
+    for track in tracks {
+        assert_eq!(unrecorded(timeline(&h), track), [(END, PROJECT_END)], "{track:?}: from the stop on");
+    }
+    assert_eq!(bands(timeline(&h), tracks[1]), [(100 * MS, END)], "the last state to the stop");
+    assert_eq!(h.state().view.stretch_edge(true, None), Some(Tick(END)), "the jump goes there");
+}
+
+/// A run closed without a stop, its put open as a recorder that crashed leaves it, was recorded up to its last tick: the
+/// marks, the jump and a play to a recording's end all go there (TL-359).
+#[test]
+fn an_open_put_ends_where_its_run_does() {
+    let sample = SampleStore::short(9).expect("sample store");
+    let rec = recording(&sample, "rec", 0);
+    let tracks = [rec.series_track, rec.state_track];
+    rec.close().expect("closed");
+    let h = only(sample, tracks);
+    let to = h.state().view.stretch_edge(true, None).expect("an end").0;
+    for track in tracks {
+        assert_eq!(unrecorded(timeline(&h), track), [(to, PROJECT_END)], "{track:?}: from where the jump goes");
+    }
+    assert!((END - RECORDING_PERIOD.0..=END).contains(&to), "the run's end: {to}");
+}

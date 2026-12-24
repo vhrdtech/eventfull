@@ -45,6 +45,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `SampleFormat` and `export_samples`: a format takes samples through the contract, like tables (CORE-222).
 
+### Fixed
+
+- "Not recording" marks, held values, folds and jumps agree on where a lane's recording stopped: at Stop, not its last item (TL-277).
+
 ## [0.132.0] - 2026-12-24
 
 ### Added
