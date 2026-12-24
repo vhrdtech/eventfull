@@ -11,6 +11,7 @@ use eventfull_feed_api::{
     RunId,
 };
 use shrink_wrap::prelude::*;
+use ww_self::signature::{SIGNATURE_LEN, api_hash};
 use ww_tape::{ClockOrigin, Definitions, Describe, DescribeError, DescribeOwned, ItemNum, SeriesGrid, Slot, TrackDefOwned, TrackNum};
 
 use crate::batch::News;
@@ -78,16 +79,26 @@ struct Track {
     /// The grid of the last samples, kept over a resume
     grid: Option<SeriesGrid>,
     /// None until its first definition came, kept over a resume
-    form: Option<TrackForm>,
+    known: Option<Known>,
     /// Whether its definition came in this attach
     defined: bool,
-    /// Whether that definition asks to be written twice, which the record held does not say
-    twice: bool,
     part: Option<Assembly>,
     /// Whether its end came in this attach
     ended: bool,
     /// Whether its end was given, kept over a resume: it is news once, and nothing of the track is news after it
     end_given: bool,
+}
+
+/// What a track is, by its definition.
+#[derive(Debug, PartialEq, Eq)]
+struct Known {
+    form: TrackForm,
+    /// Whether it asks to be written twice, which the record held does not say
+    twice: bool,
+    /// The hash of its record
+    record: [u8; SIGNATURE_LEN],
+    /// The hash of the record of its clock. The maps of the clock may grow, so nothing is kept of them
+    clock: [u8; SIGNATURE_LEN],
 }
 
 impl Track {
@@ -101,9 +112,8 @@ impl Track {
             late: 0,
             late_said: 0,
             grid: None,
-            form: None,
+            known: None,
             defined: false,
-            twice: false,
             part: None,
             ended: false,
             end_given: false,
@@ -190,7 +200,7 @@ impl Receiver {
 
     /// The runs of `tracks` are over. Nothing was said of a track that was never defined.
     fn leave(&mut self, tracks: BTreeMap<TrackNum, Track>) {
-        self.left.extend(tracks.into_iter().filter(|(_, t)| t.form.is_some()).map(|(number, _)| number));
+        self.left.extend(tracks.into_iter().filter(|(_, t)| t.known.is_some()).map(|(number, _)| number));
     }
 
     /// Whether the other side said that nothing follows.
@@ -299,7 +309,7 @@ impl Receiver {
         let mut replaces = false;
         if let Some(held) = self.held(definition)? {
             let other_wish = matches!(definition, DescribeOwned::Track(def)
-                if self.tracks.get(&def.number).is_some_and(|t| t.twice != twice));
+                if self.tracks.get(&def.number).is_some_and(|t| t.known.as_ref().is_some_and(|k| k.twice != twice)));
             let equal = held == record.as_slice();
             if other_wish || !(equal || matches!(definition, DescribeOwned::Map(_))) {
                 return Err(Wrong::Redefined);
@@ -329,15 +339,22 @@ impl Receiver {
         let batch = clock.iter().chain([&record]).map(Vec::as_slice);
         self.definitions.take_items(batch).map_err(refused)?;
         if let DescribeOwned::Track(def) = definition {
-            let form = TrackForm::read(&record).map_err(|e| Wrong::Content(Box::new(e)))?;
-            self.defined_track(def, form)?;
+            self.defined_track(def, &record)?;
         }
         Ok(true)
     }
 
-    /// The track of `def` has a definition now.
-    fn defined_track(&mut self, def: &TrackDefOwned, form: TrackForm) -> Result<(), Wrong> {
+    /// The track of `def` has a definition now, held as `record`. Over a resume it stays the track that it was, on the
+    /// clock that it was on: whoever has its items does not hear of another.
+    fn defined_track(&mut self, def: &TrackDefOwned, record: &[u8]) -> Result<(), Wrong> {
         let number = def.number;
+        let clock = self.definitions.get(&Slot::Clock { number: def.clock });
+        let known = Known {
+            form: TrackForm::read(record).map_err(|e| Wrong::Content(Box::new(e)))?,
+            twice: def.defined_twice,
+            record: api_hash(record),
+            clock: api_hash(clock.ok_or(Wrong::Mismatch("the clock of its track"))?),
+        };
         if let Side::Output(run) = self.side
             && !self.tracks.contains_key(&number)
         {
@@ -348,13 +365,11 @@ impl Receiver {
             self.tracks.insert(number, Track::new(run, ItemNum::ZERO));
         }
         let t = self.tracks.get_mut(&number).ok_or(Wrong::NoTrack)?;
-        // the items before a resume were read by its form
-        if t.form.as_ref().is_some_and(|before| *before != form) {
+        if t.known.as_ref().is_some_and(|before| *before != known) {
             return Err(Wrong::Redefined);
         }
-        t.form = Some(form);
+        t.known = Some(known);
         t.defined = true;
-        t.twice = def.defined_twice;
         Ok(())
     }
 
@@ -382,7 +397,7 @@ impl Receiver {
         let Some(bytes) = self.unfinished.add((Part::Block, &mut t.part), (at, len), bytes, &self.limits).map_err(fault)? else {
             return Ok(None);
         };
-        let form = t.form.as_ref().ok_or_else(|| fault(Wrong::NoTrack))?;
+        let form = t.known.as_ref().map(|k| &k.form).ok_or_else(|| fault(Wrong::NoTrack))?;
         let follows = check::Follows { first_item, last_tick: t.last_tick, mark: t.mark, grid: t.grid };
         let items = check::block(&bytes, form, &self.definitions, &follows, &self.limits).map_err(fault)?;
         t.next_item = items.next_item;
@@ -475,7 +490,7 @@ fn once(def: &TrackDefOwned) -> Result<Vec<u8>, Wrong> {
 /// them. [Definitions] checks a schema's hash itself.
 fn known_by_its_hash(definition: &DescribeOwned) -> Result<(), Wrong> {
     match definition {
-        DescribeOwned::Bundle { hash, bytes } if ww_self::signature::api_hash(bytes) != hash.as_slice() => {
+        DescribeOwned::Bundle { hash, bytes } if api_hash(bytes) != hash.as_slice() => {
             Err(Wrong::Mismatch("the hash the bundle is known by"))
         }
         _ => Ok(()),

@@ -77,7 +77,7 @@ fn labelled(label: &str) -> DescribeOwned {
 }
 
 /// The type `path` of the crate `krate`.
-fn type_ref(krate: &str, path: &str) -> TypeRefOwned {
+pub(super) fn type_ref(krate: &str, path: &str) -> TypeRefOwned {
     let ty = TypeRef {
         bundle: RefVec::Slice { slice: &[1, 2] },
         krate: FullVersion::new(krate, Version::new(0, 1, 0)),
