@@ -701,6 +701,40 @@ fn items_the_memory_limit_dropped_are_a_gap() {
 }
 
 #[test]
+fn an_item_larger_than_a_block_may_be_is_a_gap_and_the_others_come() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    let def = instants(1, "events");
+    let mut track = add(&mut writer, &def);
+    let mut random = Random(2);
+    // bytes that do not compress, 100 KB
+    let large: Vec<u8> = (0..12_500).flat_map(|_| random.next().to_le_bytes()).collect();
+    write(&mut track, 0..60);
+    track.push(Tick(600), Tick(600), 0, &large).expect("an event");
+    write(&mut track, 61..70);
+
+    let limits = Limits {
+        block: Fixed::new(8 << 10),
+        unpacked: Fixed::new(64 << 10),
+        ..Limits::DEFAULT
+    };
+    let want: Vec<i64> = (0..70).filter(|i| *i != 60).collect();
+    let sent = vec![sent(&writer, 1, &def)];
+    let check = |closed: bool| {
+        let mut reads = Reads::with(&store, sent.clone(), Pressure::Everything, limits);
+        let mut news = reads.all(Duration::ZERO);
+        news.extend(reads.all(DELAY_MAX));
+        assert_eq!(gaps(&news, 1), vec![(60, 1, GapCause::TooLarge)], "it is named, closed: {closed}");
+        assert_eq!(arrived(&news, 1), want, "the others came, closed: {closed}");
+        assert_eq!(reads.receiver.is_finished(), closed, "and the feed goes on");
+    };
+    check(false);
+    drop(track);
+    writer.close(CloseAs::Closed).expect("closes");
+    check(true);
+}
+
+#[test]
 fn a_writer_that_never_pauses_gets_no_block_for_each_item() {
     let store = memory();
     let mut writer = recorder(&store, "recorder");
