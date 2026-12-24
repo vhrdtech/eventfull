@@ -200,14 +200,15 @@ fn apart(a: Color32, b: Color32) -> u8 {
     ar.abs_diff(br).max(ag.abs_diff(bg)).max(ab.abs_diff(bb))
 }
 
-/// The pointer at `p`, once the timeline picked what it points at in `track` and drew the lane in that focus: the
-/// items it picked.
+/// The pointer at `p`, once the timeline picked what it points at in `track` and dimmed the lane around it in full
+/// (TL-206): the items it picked.
 fn point(h: &mut Harness<'_, State>, track: TrackId, p: Pos2) -> core::ops::Range<u64> {
     h.hover_at(p);
     until(h, "the item under the pointer", |s| {
         s.timeline.as_ref().and_then(|t| t.hovered()).is_some_and(|(t, ..)| t == LaneTrack::of(track))
     });
-    h.step();
+    let m = Motion::DEFAULT;
+    h.run_steps(usize::try_from((m.dim_settle + m.dim_ease).as_millis() * 60 / 1000).expect("a short motion") + 3);
     let (_, ordinals, _) = h.state().timeline.as_ref().and_then(|t| t.hovered()).expect("hovered");
     ordinals
 }

@@ -10,13 +10,16 @@ use eventfull_store::LaneTrack;
 use eventfull_store::{Store, Tracks};
 use eventfull_time::{Rounding, TickSpan};
 use eventfull_view::arrange::LaneSize;
+use eventfull_view::events::Focus;
 use eventfull_view::lanes::ViewInfo;
 use eventfull_view::{LayoutOwned, Orientation, ROWS_SHOWN_DEFAULT, TimeAxis, ViewState};
 
 use super::LaneAction;
+use super::calm::{Calm, Pace, Pick};
 use super::comments::{COMMENTS_NAME, CommentLane, Commenting};
 use crate::kept::Kept;
 use crate::lane_view::{COMMENTS_VIEW, LaneView, ViewAt, ViewCx, ViewHit};
+use crate::surface::Spotlight;
 use crate::theme::Theme;
 
 /// The views the host registered, in its order, and what this frame measured of every placed view.
@@ -29,6 +32,27 @@ pub(super) struct Views {
     pub(super) measured: Vec<Measured>,
     /// Each view lane's head and body on screen last frame, by id.
     pub(super) shown: Vec<(String, Rect, Rect)>,
+    /// The dimming in each view lane of the host's items the pointer was on (TL-206), by id.
+    calm: Vec<(String, Calm<()>)>,
+}
+
+/// What the view lane `id`, its body at `rect`, lights this frame when its view lights `focus`: calmed as a track's
+/// lane is (TL-206).
+fn calm_view(
+    lanes: &mut Vec<(String, Calm<()>)>,
+    ctx: &egui::Context,
+    (id, rect, focus): (&str, Rect, Option<Focus>),
+    (pace, theme): (Pace, &Theme),
+) -> Option<Spotlight> {
+    if focus.is_some() && !lanes.iter().any(|(l, _)| l == id) {
+        lanes.push((id.to_owned(), Calm::default()));
+    }
+    let (_, calm) = lanes.iter_mut().find(|(l, _)| l == id)?;
+    let pick = focus.map(|focus| Pick { lane: (), focus, body: rect });
+    if let Some(wait) = calm.frame(pace, pick, &theme.motion) {
+        ctx.request_repaint_after(wait);
+    }
+    calm.spotlight(())
 }
 
 /// A view as measured before the lanes are arranged.
@@ -66,6 +90,7 @@ impl Views {
             (None, Some(v)) => self.list.push((id.to_owned(), v)),
             (Some(i), None) => {
                 self.list.remove(i);
+                self.calm.retain(|(c, _)| c != id);
             }
             (None, None) => return,
         }
@@ -282,11 +307,14 @@ impl Pass<'_> {
         painter: &egui::Painter,
         (provider, kept): (Option<&mut dyn crate::surface::SurfaceProvider>, &Kept),
         p: Placed<'_>,
+        pace: Pace,
     ) {
         let theme = self.reads.theme;
         let orientation = self.reads.orientation;
+        let mut calm = core::mem::take(&mut self.views.calm);
         self.with(p.id, |v| {
             let Some((lane, focus)) = v.events() else { return };
+            let focus = calm_view(&mut calm, painter.ctx(), (p.id, p.rect, focus), (pace, theme));
             let surface = crate::surface::Surface {
                 track: LaneTrack::of(eventfull_core::TrackId(0)),
                 rect: p.rect,
@@ -303,6 +331,7 @@ impl Pass<'_> {
             }
             crate::surface::paint_texts(&painter.with_clip_rect(surface.clip), theme, &surface);
         });
+        self.views.calm = calm;
     }
 
     /// What the view lane at `p` holds at `at`, along `axis`.

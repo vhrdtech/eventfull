@@ -8,10 +8,10 @@ use eventfull_timeline::events::{dropped_solid_end, over_at};
 use eventfull_timeline::frame::Frame;
 use eventfull_timeline::holes::Lean;
 use eventfull_timeline::series::layer_colour;
-use eventfull_timeline::surface::{FOCUS_DIM_ALPHA, Layer, dimmed, highlighted};
+use eventfull_timeline::surface::{Layer, Spotlight, dimmed, highlighted};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
 use eventfull_view::colour::LaneColour;
-use eventfull_view::events::{BIN_PX, EventLane, Focus, Glyph, GroupMark, GroupShape, Mark, Severity};
+use eventfull_view::events::{BIN_PX, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
 use eventfull_view::holes::HoleMark;
 use eventfull_view::{DroppedMark, Highlight, Orientation};
 use ve_gpu::Batch;
@@ -70,7 +70,7 @@ pub(crate) fn draw(
     b: &mut Batch,
     f: &Frame,
     theme: &Theme,
-    (lane, (focus, highlight), colour): (&EventLane, (Option<Focus>, Option<&Highlight>), Option<LaneColour>),
+    (lane, (focus, highlight), colour): (&EventLane, (Option<Spotlight>, Option<&Highlight>), Option<LaneColour>),
     ppp: f32,
 ) {
     let band = (lane.band.0 as f32, lane.band.1 as f32);
@@ -109,11 +109,11 @@ pub(crate) fn draw(
 /// The veil over `lane` outside what `focus` lights, across the whole lane: the stretches before and after the lit
 /// glyphs and, between them, the parts of the lane beside them across. No mark lit, no veil: the item under the
 /// pointer is not in this lane's list.
-fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<Focus>) {
-    let Some(lit) = lit(f, theme, lane, focus) else {
+fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<Spotlight>) {
+    let Some((focus, lit)) = focus.zip(lit(f, theme, lane, focus)) else {
         return;
     };
-    let colour = theme.colors.bg.gamma_multiply(FOCUS_DIM_ALPHA);
+    let colour = theme.colors.bg.gamma_multiply(focus.dim_alpha());
     for r in lit.around(f) {
         fill(b, r, 0.0, colour);
     }
@@ -166,7 +166,7 @@ impl Lit {
 
 /// The hull of the glyphs `focus` lights in `lane`, as drawn: an item picked alone is its own glyph exactly, the beam
 /// every glyph it lights and what lies between them. None when it lights nothing.
-pub(crate) fn lit(f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<Focus>) -> Option<Lit> {
+pub(crate) fn lit(f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<Spotlight>) -> Option<Lit> {
     focus?;
     lane.marks
         .iter()
@@ -438,6 +438,7 @@ mod tests {
     use egui::{Rect, pos2};
     use eventfull_time::Tick;
     use eventfull_timeline::frame::{Frame, PixelGrid};
+    use eventfull_timeline::surface::Spotlight;
     use eventfull_timeline::theme::Theme;
     use eventfull_view::Orientation;
     use eventfull_view::events::{EventLane, Focus, Glyph, Mark, Severity};
@@ -503,7 +504,7 @@ mod tests {
         let alone = Focus { alone: true, ..Focus::beam(&(2..3)) };
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             let f = frame(o);
-            let got = lit(&f, &Theme::DARK, &lane, Some(alone)).expect("the middle item lit");
+            let got = lit(&f, &Theme::DARK, &lane, Some(Spotlight::full(alone))).expect("the middle item lit");
             assert_eq!(got, Lit { along: (120.0, 240.0), across: (35.0, 55.0) }, "{o:?}");
             let hole = f.rect(120.0, 240.0, 35.0, 55.0);
             let veil: Vec<Rect> = got.around(&f).collect();
@@ -522,9 +523,13 @@ mod tests {
     fn the_beam_lights_the_hull_of_its_glyphs() {
         let lane = rows();
         let f = frame(Orientation::Horizontal);
-        let beam = lit(&f, &Theme::DARK, &lane, Some(Focus::beam(&(1..3)))).expect("two items lit");
+        let beam = lit(&f, &Theme::DARK, &lane, Some(Spotlight::full(Focus::beam(&(1..3))))).expect("two items lit");
         assert_eq!(beam, Lit { along: (40.0, 240.0), across: (35.0, 55.0) });
-        assert_eq!(lit(&f, &Theme::DARK, &lane, Some(Focus::beam(&(7..9)))), None, "nothing of the lane lit");
+        assert_eq!(
+            lit(&f, &Theme::DARK, &lane, Some(Spotlight::full(Focus::beam(&(7..9))))),
+            None,
+            "nothing of the lane lit"
+        );
         assert_eq!(lit(&f, &Theme::DARK, &lane, None), None, "no focus");
 
         let mut instant = EventLane::default();
@@ -533,7 +538,7 @@ mod tests {
             ..span((100.0, 100.0), (35.0, 55.0), 0)
         };
         instant.marks.push(diamond);
-        let got = lit(&f, &Theme::DARK, &instant, Some(Focus::beam(&(0..1)))).expect("the instant lit");
+        let got = lit(&f, &Theme::DARK, &instant, Some(Spotlight::full(Focus::beam(&(0..1))))).expect("the instant lit");
         let reach = 4.0 + Theme::DARK.sizes.hairline_px;
         assert_eq!(
             got,

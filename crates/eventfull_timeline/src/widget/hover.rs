@@ -11,6 +11,9 @@
 //! - Under a resting pointer it changes at most every [Motion::card_update](crate::theme::Motion::card_update), and while
 //!   the lanes scroll on it keeps its item until that leaves the window.
 //!
+//! - While the lanes' content moves, a moving pointer meets another mark in every frame: the card keeps its item until the
+//!   pointer rests on others or leaves the lane (TL-206).
+//!
 //! Times are wall time, egui's input's; one repaint is asked for the end of each wait.
 //!
 //! An [egui::Area] on the tooltip layer in the theme's raised colour. It takes no hover from the lanes under it, except
@@ -113,6 +116,8 @@ pub(crate) struct Scene<'a> {
     pub stand: Stand,
     /// Whether the window glides to where a person sent it.
     pub gliding: bool,
+    /// Whether the lanes' content moves on screen, or stood for too short a time to count as still (TL-206).
+    pub moving: bool,
 }
 
 /// The input of a frame that decides on the card.
@@ -326,11 +331,18 @@ impl HoverPopup {
             && (now - self.over).get() < secs(grace).get()
     }
 
-    /// Whether the card keeps its content under a pointer at rest, whatever is `under` it now, and for how long at most;
-    /// zero for as long as nothing else changes.
+    /// Whether the card keeps its content under a pointer at rest, or over marks that slide past, whatever is `under` it
+    /// now, and for how long at most; zero for as long as nothing else changes.
     fn held(&self, under: &Under<'_>, (input, pointer): (&Input, Pos2), scene: Scene<'_>) -> Option<FloatSecs> {
-        let (at, _, stand) = self.taken.filter(|(_, from, _)| *from == pointer)?;
+        let (at, from, stand) = self.taken?;
         let subject = under.subject();
+        if from != pointer {
+            // marks slide past a pointer that moves too: none of them is what it went to
+            let left = secs(scene.theme.motion.card_rest) - self.rested(input);
+            let on_lane = self.lane.is_some_and(|(r, _)| r.contains(pointer));
+            let slides = scene.moving && on_lane && subject != self.subject && matches!(self.subject, Some(Subject::Items(_)));
+            return (slides && left.get() > 0.0 && self.item_in(scene.stand.visible?)).then_some(left);
+        }
         if subject.is_some() && subject == self.subject {
             let left = secs(scene.theme.motion.card_update) - (input.now - at);
             return (left.get() > 0.0).then_some(left);

@@ -550,6 +550,23 @@ pub struct Motion {
     ///
     /// 0.25 s by default: long enough to see that the scale changed, not the signal.
     pub range: Duration,
+    /// The same marks stay under the pointer, and the lanes' content stands, this long before the rest of the lane dims
+    /// (TL-206).
+    ///
+    /// 0.2 s by default: as [Self::card_rest], so passing over a lane dims nothing.
+    pub dim_settle: Duration,
+    /// A dimmed lane stays dimmed this long once the pointer left its marks (TL-206).
+    ///
+    /// 0.4 s by default: longer than a pointer takes to cross the gap between two marks.
+    pub dim_hold: Duration,
+    /// Content that follow moved to a live edge counts as moving for this long after it (TL-206).
+    ///
+    /// 2 s by default: an edge that steps about once a second does not dim the lane between its steps.
+    pub dim_live: Duration,
+    /// The dimming comes and goes over this long (TL-206); 0 at once, for a person who asks for less motion.
+    ///
+    /// 0.15 s by default: long enough not to flash, short enough to answer the pointer.
+    pub dim_ease: Duration,
 }
 
 impl Motion {
@@ -562,6 +579,10 @@ impl Motion {
         lanes: Duration::from_millis(250),
         reorder: Duration::from_millis(150),
         range: Duration::from_millis(250),
+        dim_settle: Duration::from_millis(200),
+        dim_hold: Duration::from_millis(400),
+        dim_live: Duration::from_secs(2),
+        dim_ease: Duration::from_millis(150),
     };
 }
 
