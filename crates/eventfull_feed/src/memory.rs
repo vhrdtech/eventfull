@@ -1,6 +1,7 @@
 //! A carrier in memory for tests: it delays, cuts and breaks by a seed, on a clock the test moves.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -51,6 +52,8 @@ pub struct MemoryEnd {
     side: usize,
     /// The connection it belongs to: a later one makes it broken
     connection: u64,
+    /// The frames sent here that the other end took. It outlives the connection
+    taken: Arc<AtomicU64>,
 }
 
 #[derive(Debug)]
@@ -63,7 +66,16 @@ struct Shared {
     /// By the side that sends
     ways: [Way; 2],
     /// By the side that waits
-    tasks: [Vec<Waker>; 2],
+    tasks: [Tasks; 2],
+}
+
+/// The tasks of one end: each call keeps the waker it was given last.
+#[derive(Debug, Default)]
+struct Tasks {
+    /// Of [Carrier::poll_ready]
+    ready: Option<Waker>,
+    /// Of [Carrier::poll_receive]
+    receive: Option<Waker>,
 }
 
 /// One direction.
@@ -73,7 +85,8 @@ struct Way {
     on_the_way: VecDeque<(Duration, Vec<u8>, bool)>,
     frames: usize,
     last_arrival: Duration,
-    taken: u64,
+    /// Shared with the end that sends
+    taken: Arc<AtomicU64>,
 }
 
 impl MemoryLink {
@@ -97,8 +110,10 @@ impl MemoryLink {
         s.break_now();
         s.connection += 1;
         s.broken = false;
-        let end = |side| MemoryEnd { shared: Arc::clone(&self.shared), side, connection: s.connection };
-        (end(0), end(1))
+        let [first, second] = s.ways.each_ref().map(|way| Arc::clone(&way.taken));
+        let connection = s.connection;
+        let end = |side, taken| MemoryEnd { shared: Arc::clone(&self.shared), side, connection, taken };
+        (end(0, first), end(1, second))
     }
 
     /// Breaks the link: what is on the way is lost.
@@ -117,11 +132,17 @@ impl MemoryLink {
         s.ways.iter().filter_map(|w| w.on_the_way.front()).map(|p| p.0).filter(|at| *at > s.now).min()
     }
 
-    /// Moves the time to `now`, never back, and wakes who waits.
+    /// Moves the time to `now`, never back, and wakes each end at which a frame arrives by that.
     pub fn advance_to(&self, now: Duration) {
         let mut s = lock(&self.shared);
-        s.now = s.now.max(now);
-        s.wake();
+        let before = s.now;
+        s.now = before.max(now);
+        for side in 0..2 {
+            let arrives = |way: &Way| way.on_the_way.iter().any(|piece| before < piece.0 && piece.0 <= now);
+            if s.ways.get(side).is_some_and(arrives) {
+                s.wake_receive(1 - side);
+            }
+        }
     }
 }
 
@@ -142,12 +163,20 @@ impl Shared {
     fn break_now(&mut self) {
         self.broken = true;
         self.ways = Default::default();
-        self.wake();
+        for tasks in &mut self.tasks {
+            tasks.ready.take().into_iter().chain(tasks.receive.take()).for_each(Waker::wake);
+        }
     }
 
-    fn wake(&mut self) {
-        for task in self.tasks.iter_mut().flat_map(|t| t.drain(..)) {
-            task.wake();
+    /// The tasks of `side`.
+    fn tasks_of(&mut self, side: usize) -> &mut Tasks {
+        self.tasks.get_mut(side).expect("side 0 or 1")
+    }
+
+    /// A frame arrived at `side`.
+    fn wake_receive(&mut self, side: usize) {
+        if let Some(task) = &self.tasks_of(side).receive {
+            task.wake_by_ref();
         }
     }
 
@@ -185,7 +214,7 @@ impl Carrier for MemoryEnd {
         let side = self.side;
         let mut s = self.alive()?;
         let full = s.ways.get(side).is_some_and(|w| w.frames >= s.options.frames_max);
-        wait(&mut s, side, cx);
+        s.tasks_of(side).ready = Some(cx.waker().clone());
         if full { Poll::Pending } else { Poll::Ready(Ok(())) }
     }
 
@@ -209,7 +238,10 @@ impl Carrier for MemoryEnd {
             let bytes = piece.to_ww_bytes_owned().expect("a frame encodes");
             way.on_the_way.push_back((way.last_arrival, bytes, i == last));
         }
-        s.wake();
+        let arrival = way.last_arrival;
+        if arrival <= s.now {
+            s.wake_receive(1 - side);
+        }
         Ok(())
     }
 
@@ -217,29 +249,24 @@ impl Carrier for MemoryEnd {
         let side = self.side;
         let mut s = self.alive()?;
         let now = s.now;
-        wait(&mut s, side, cx);
+        s.tasks_of(side).receive = Some(cx.waker().clone());
         let way = s.ways.get_mut(1 - side).expect("side 0 or 1");
         let Some((_, bytes, whole)) = way.on_the_way.pop_front_if(|p| p.0 <= now) else {
             return Poll::Pending;
         };
         if whole {
             way.frames -= 1;
-            way.taken += 1;
-            s.wake();
+            way.taken.fetch_add(1, Ordering::Relaxed);
+            // there is room, and the count grew
+            if let Some(task) = &s.tasks_of(1 - side).ready {
+                task.wake_by_ref();
+            }
         }
         Poll::Ready(Ok(FrameOwned::from_ww_bytes_owned(&bytes).expect("a frame that was encoded decodes")))
     }
 
     fn taken(&self) -> u64 {
-        self.alive().ok().and_then(|s| s.ways.get(self.side).map(|w| w.taken)).unwrap_or(0)
-    }
-}
-
-/// The task of `cx` is woken at the next change.
-fn wait(s: &mut Shared, side: usize, cx: &Context<'_>) {
-    let tasks = s.tasks.get_mut(side).expect("side 0 or 1");
-    if !tasks.iter().any(|t| t.will_wake(cx.waker())) {
-        tasks.push(cx.waker().clone());
+        self.taken.load(Ordering::Relaxed)
     }
 }
 

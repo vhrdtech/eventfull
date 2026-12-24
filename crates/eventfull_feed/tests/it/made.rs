@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed::{Begin, CutLimits, Cutter, EventItems, Source, Supply, SupplyBlock, TrackForm};
+use eventfull_feed::{Begin, Cut, CutLimits, CutPart, Cutter, EventItems, Source, Supply, SupplyBlock, TrackForm};
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
 use eventfull_time::Tick;
 use exact_units::MagnitudeOf;
@@ -24,6 +24,8 @@ pub const IQ: u32 = 2;
 pub const LOST: Range<u64> = 300..340;
 /// The sample at which a new stretch starts
 pub const STRETCH: u64 = 700;
+/// What a block of a [MadeSource] is at most, whatever the other side takes
+const CUT_MAX: CutLimits = CutLimits { block_max: 4096, unpacked_max: 1 << 20 };
 
 pub struct Made {
     pub definitions: Vec<DescribeOwned>,
@@ -95,6 +97,15 @@ pub fn record(definition: &DescribeOwned) -> Vec<u8> {
     definition.to_ww_bytes_owned().expect("a definition encodes")
 }
 
+/// The blocks of `cut`, in which no item is too large for one.
+pub fn blocks_of(cut: Cut) -> Vec<SupplyBlock> {
+    let block = |part| match part {
+        CutPart::Block(block) => block,
+        CutPart::TooLarge { track, items } => panic!("track {track:?}: items {items:?} are too large"),
+    };
+    cut.into_iter().map(block).collect()
+}
+
 /// The grid that sample `item` lies on.
 pub fn grid_of(item: u64) -> SeriesGrid {
     if item < STRETCH {
@@ -121,7 +132,7 @@ impl MadeSource {
         Self {
             made: made(),
             step,
-            cutter: Cutter::new(CutLimits { block_max: 4096, unpacked_max: 1 << 20 }),
+            cutter: Cutter::new(CUT_MAX),
             next: [None; 2],
             ready: VecDeque::new(),
             taken: [0; 2],
@@ -132,8 +143,8 @@ impl MadeSource {
         TrackForm::read(&record(&self.made.definitions[at])).expect("a track that a feed carries")
     }
 
-    fn blocks(&mut self, blocks: Vec<SupplyBlock>) {
-        self.ready.extend(blocks.into_iter().map(Supply::Block));
+    fn blocks(&mut self, cut: Cut) {
+        self.ready.extend(blocks_of(cut).into_iter().map(Supply::Block));
     }
 
     fn some_events(&mut self) {
@@ -202,6 +213,11 @@ impl Source for MadeSource {
     fn begin(&mut self, begin: &Begin) -> Result<(), Infallible> {
         let next = |n| begin.go_on.iter().find(|p| p.track == track(n)).map_or(0, |p| p.item.get());
         self.next = [Some(next(EVENTS)), Some(next(IQ))];
+        let takes = CutLimits::of(&begin.limits);
+        self.cutter = Cutter::new(CutLimits {
+            block_max: takes.block_max.min(CUT_MAX.block_max),
+            unpacked_max: takes.unpacked_max.min(CUT_MAX.unpacked_max),
+        });
         self.ready = self.made.definitions.iter().map(|d| Supply::Define(Arc::from(record(d)))).collect();
         Ok(())
     }

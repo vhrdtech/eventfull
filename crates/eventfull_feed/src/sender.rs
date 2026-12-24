@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed_api::{Bad, BlockPartOwned, DefinePartOwned, FrameOwned, Limits, Part};
+use eventfull_feed_api::{Bad, BlockPartOwned, DEFINITIONS_MAX, DefinePartOwned, FrameOwned, Limits, Part};
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockNum, Describe, ItemNum, TrackNum};
@@ -16,6 +16,8 @@ use crate::carrier::{Broken, Carrier};
 use crate::source::{Begin, Source, Supply, SupplyBlock};
 
 /// Cuts what a [Source] supplies into frames within the limits of the other side.
+///
+/// No frame carries more than the default [frame](Limits::frame), however large a limit the other side names.
 ///
 /// It takes the next thing from the source once the one before is in frames, so it holds at most one block. After an
 /// error it stands still until [begin](Self::begin): nothing goes out after something that was left out.
@@ -34,6 +36,8 @@ pub struct Sender<S> {
     defined: usize,
     /// The bytes of the last map between each two clocks
     maps: BTreeMap<(ClockNum, ClockNum), usize>,
+    /// The definitions since [Self::begin], the maps between two clocks as one
+    definitions: usize,
 }
 
 /// Whether the carrier took a frame when asked last.
@@ -115,6 +119,21 @@ impl<E: Error + 'static> Error for SendError<E> {
     }
 }
 
+/// The carrier says that more was taken than was sent.
+#[derive(Debug)]
+struct Miscount {
+    taken: u64,
+    sent: u64,
+}
+
+impl fmt::Display for Miscount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} frames taken of {} sent", self.taken, self.sent)
+    }
+}
+
+impl Error for Miscount {}
+
 impl<S: Source> Sender<S> {
     /// A sender of `source`, to be started by [begin](Self::begin).
     pub fn new(source: S) -> Self {
@@ -128,6 +147,7 @@ impl<S: Source> Sender<S> {
             room: Room::Free,
             defined: 0,
             maps: BTreeMap::new(),
+            definitions: 0,
         }
     }
 
@@ -152,6 +172,7 @@ impl<S: Source> Sender<S> {
         self.room = Room::Free;
         self.defined = 0;
         self.maps.clear();
+        self.definitions = 0;
         self.source.begin(begin).map_err(SendError::Source)?;
         self.stage = Stage::Sending;
         Ok(())
@@ -176,12 +197,13 @@ impl<S: Source> Sender<S> {
                 Room::Closed
             };
             // once the carrier knows the task: what is taken from here on wakes it
-            self.taken(carrier.taken());
+            let taken = self.taken(carrier.taken());
             if self.stage == Stage::Done {
                 return Poll::Ready(Ok(()));
             }
             match room {
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(self.broke(e))),
+                _ if taken.is_err() => return Poll::Ready(taken),
                 _ if self.stage == Stage::Stopped => return Poll::Ready(Err(SendError::Stopped)),
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
@@ -229,14 +251,20 @@ impl<S: Source> Sender<S> {
     }
 
     /// The other side took `frames` frames out of the carrier since [begin](Self::begin). A number lower than one
-    /// before says nothing, and one higher than was sent stands for all that was sent.
-    pub fn taken(&mut self, frames: u64) {
+    /// before says nothing. One higher than was sent is a lie: the feed is [broken](SendError::Broken), and the source
+    /// hears nothing of it.
+    pub fn taken(&mut self, frames: u64) -> Result<(), SendError<S::Error>> {
+        if frames > self.sent {
+            let miscount = Miscount { taken: frames, sent: self.sent };
+            return Err(self.broke(Broken { cause: Some(Box::new(miscount)) }));
+        }
         while let Some(reached) = self.on_the_way.pop_front_if(|r| r.frames <= frames) {
             self.source.taken(reached.track, reached.next_item);
         }
-        if self.stage == Stage::Finished && frames >= self.sent {
+        if self.stage == Stage::Finished && frames == self.sent {
             self.stage = Stage::Done;
         }
+        Ok(())
     }
 
     /// The link broke: what was sent in part cannot go on.
@@ -279,7 +307,7 @@ impl<S: Source> Sender<S> {
     /// other side holds unfinished.
     fn cuts(&self, part: Part, len: usize, at_most: u32) -> Result<(), Bad> {
         within(part, len, at_most)?;
-        let frame = self.limits.frame.get();
+        let frame = frame_max(&self.limits);
         if frame == 0 {
             return Err(Bad::TooLarge { part: Part::Frame, len: 1, at_most: 0 });
         }
@@ -289,7 +317,7 @@ impl<S: Source> Sender<S> {
         Ok(())
     }
 
-    /// Counts the definition `record` against the most of all definitions.
+    /// Counts the definition `record` against the most of all definitions, their bytes and their number.
     fn defines(&mut self, record: &[u8]) -> Result<(), Bad> {
         let map = match Describe::from_ww_bytes(record) {
             Ok(Describe::Map(map)) => self.maps.insert((map.from, map.to), record.len()),
@@ -297,12 +325,21 @@ impl<S: Source> Sender<S> {
             _ => None,
         };
         self.defined = self.defined.saturating_sub(map.unwrap_or(0)).saturating_add(record.len());
-        within(Part::Definition, self.defined, self.limits.definitions.get())
+        within(Part::Definition, self.defined, self.limits.definitions.get())?;
+        self.definitions += usize::from(map.is_none());
+        if self.definitions > DEFINITIONS_MAX {
+            return Err(Bad::TooLarge {
+                part: Part::Definition,
+                len: wide(self.definitions),
+                at_most: wide(DEFINITIONS_MAX),
+            });
+        }
+        Ok(())
     }
 
     /// The next part of `c`, which holds bytes not sent yet.
     fn part(&mut self, mut c: Cutting) -> FrameOwned {
-        let end = c.at.saturating_add(size(self.limits.frame.get())).min(c.bytes.len());
+        let end = c.at.saturating_add(size(frame_max(&self.limits))).min(c.bytes.len());
         // a length within the limits, which are u32
         let wide = |n: usize| Fixed::new(u32::try_from(n).expect("checked against a u32 limit"));
         let (at, len) = (wide(c.at), wide(c.bytes.len()));
@@ -334,7 +371,7 @@ impl<S: Source> Sender<S> {
 
 /// `len` of `part`, some and at most `at_most`.
 fn within(part: Part, len: usize, at_most: u32) -> Result<(), Bad> {
-    let (len, at_most) = (u64::try_from(len).unwrap_or(u64::MAX), u64::from(at_most));
+    let (len, at_most) = (wide(len), u64::from(at_most));
     if len == 0 {
         return Err(Bad::Empty(part));
     }
@@ -342,6 +379,16 @@ fn within(part: Part, len: usize, at_most: u32) -> Result<(), Bad> {
         return Err(Bad::TooLarge { part, len, at_most });
     }
     Ok(())
+}
+
+/// The most bytes in a frame to a side with `limits`: a limit above the default gains nothing, and a frame is taken into
+/// memory whole.
+pub(crate) fn frame_max(limits: &Limits) -> u32 {
+    limits.frame.get().min(Limits::DEFAULT.frame.get())
+}
+
+fn wide(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 fn size(n: u32) -> usize {

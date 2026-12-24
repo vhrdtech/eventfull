@@ -12,8 +12,9 @@ use eventfull_feed_api::FrameOwned;
 /// It bounds what is on the way, so a slow reader stops the sender and no memory grows.
 ///
 /// [poll_ready](Self::poll_ready) and [poll_receive](Self::poll_receive) each keep the waker of their last call, also
-/// when they answer Ready. They wake it for room, for a frame that came, when [taken](Self::taken) grows, and when the
-/// link breaks: a sender that waits for its last frame to be taken has nothing else to wait on.
+/// when they answer Ready. That of poll_ready is woken for room and when [taken](Self::taken) grows: a sender that
+/// waits for its last frame to be taken has nothing else to wait on. That of poll_receive is woken for a frame that
+/// came. Both are woken when the link breaks.
 pub trait Carrier: Send {
     /// Ready when a frame can be sent.
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>>;
@@ -28,6 +29,10 @@ pub trait Carrier: Send {
     ///
     /// Every frame counts, [Finish](FrameOwned::Finish) too: a direction is done only when that one is taken.
     /// Frames that only reached a buffer of the link do not count: after a break the other side may ask for them again.
+    ///
+    /// The number never goes down and never passes the frames sent here. The carrier checks that before it tells it: a
+    /// count of the other side that breaks this breaks the link. A broken carrier keeps its last number, also when a new
+    /// one took its place: a feed whose last frame was taken before the break is done.
     fn taken(&self) -> u64;
 }
 

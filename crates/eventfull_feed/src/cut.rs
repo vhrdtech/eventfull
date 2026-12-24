@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_feed_api::Limits;
+use exact_units::Fixed;
 use ww_tape::chunk::{chunk_len, write_chunk};
 use ww_tape::payloads::EncodedPayloads;
 use ww_tape::times::{EncodedRelation, EncodedTimes};
@@ -19,6 +20,7 @@ use crate::batch::{EventItems, News};
 use crate::error::Wrong;
 use crate::form::{TrackForm, TrackShape};
 use crate::receiver::check;
+use crate::sender::frame_max;
 use crate::source::SupplyBlock;
 use crate::values::{FeedSample, SampleValues, with_values};
 
@@ -37,10 +39,13 @@ pub struct CutLimits {
 
 impl CutLimits {
     /// What a side with `limits` takes.
+    ///
+    /// A block that goes in several frames is unfinished until the last one, so it is also at most
+    /// [unfinished](Limits::unfinished). One that fits one frame is never unfinished.
     pub fn of(limits: &Limits) -> Self {
-        let wide = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
+        let block_max = limits.block.get().min(limits.unfinished.get().max(frame_max(limits)));
         Self {
-            block_max: wide(limits.block.get()),
+            block_max: wide(block_max),
             unpacked_max: wide(limits.unpacked.get()),
         }
     }
@@ -53,8 +58,32 @@ pub struct Cutter {
     next: BlockId,
 }
 
-/// The blocks cut.
-pub type Cut = Vec<SupplyBlock>;
+/// What items were cut into, in their order and without a hole.
+pub type Cut = Vec<CutPart>;
+
+/// A part of what was cut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CutPart {
+    /// A block to send.
+    Block(SupplyBlock),
+    /// Items of which each alone is larger than a block may be: a gap, and what follows it goes on.
+    TooLarge {
+        /// Their track.
+        track: TrackNum,
+        /// Their numbers.
+        items: Range<ItemNum>,
+    },
+}
+
+/// How much of a sealed chunk is looked at before it goes out as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// Its checksums, its head and its size unpacked. A chunk that a faulty writer sealed goes out, and the other side
+    /// refuses it.
+    Head,
+    /// Its items too: a chunk that the other side would refuse is [CutError::Chunk].
+    Items,
+}
 
 /// Why items do not go into blocks.
 #[derive(Debug)]
@@ -63,14 +92,17 @@ pub enum CutError {
     Kind(TrackNum),
     /// The columns of the items have different lengths, or the samples end within a sample.
     Uneven(TrackNum),
-    /// One item alone is larger than a block may be.
-    TooLarge {
+    /// An item has a value in a column that its track does not keep.
+    Column {
         /// Its track.
         track: TrackNum,
         /// Its number.
         item: ItemNum,
+        /// The column.
+        column: &'static str,
     },
-    /// A chunk that has to be cut is larger unpacked than any side takes at once.
+    /// A chunk that has to be cut is larger unpacked than both what the other side takes and what one takes that sets
+    /// no limits.
     ChunkTooLarge {
         /// Its track.
         track: TrackNum,
@@ -100,7 +132,9 @@ impl fmt::Display for CutError {
         match self {
             Self::Kind(track) => write!(f, "track {}: items of another kind", track.get()),
             Self::Uneven(track) => write!(f, "track {}: the columns do not hold the same number of items", track.get()),
-            Self::TooLarge { track, item } => write!(f, "track {} item {}: larger than a block may be", track.get(), item.get()),
+            Self::Column { track, item, column } => {
+                write!(f, "track {} item {}: {column}, which its track does not keep", track.get(), item.get())
+            }
             Self::ChunkTooLarge { track, item, unpacked } => {
                 let (track, item) = (track.get(), item.get());
                 write!(f, "track {track} item {item}: its chunk of {unpacked} bytes unpacked is too large to cut")
@@ -119,12 +153,9 @@ impl fmt::Display for CutError {
 impl Error for CutError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Kind(_)
-            | Self::Uneven(_)
-            | Self::TooLarge { .. }
-            | Self::ChunkTooLarge { .. }
-            | Self::ItemsOverflow(_)
-            | Self::Grid(_) => None,
+            Self::Kind(_) | Self::Uneven(_) | Self::Column { .. } | Self::ChunkTooLarge { .. } | Self::ItemsOverflow(_) | Self::Grid(_) => {
+                None
+            }
             Self::Times(e) => Some(e),
             Self::Payloads(e) => Some(e),
             Self::Samples(e) => Some(e),
@@ -143,7 +174,8 @@ impl Cutter {
     /// `items` of the track of `form`, the first numbered `first_item`, as blocks.
     ///
     /// A relation that never decreases may start again, as in a recording of another program that did: a new block
-    /// starts there, as within a block its values must be in order.
+    /// starts there, as within a block its values must be in order. An end apart from the start and flags are refused
+    /// where the track keeps none: they would be lost without a word.
     pub fn events(&mut self, form: &TrackForm, first_item: ItemNum, items: &EventItems) -> Result<Cut, CutError> {
         let TrackShape::Events { spans, flags, stored, monotone } = &form.shape else {
             return Err(CutError::Kind(form.number));
@@ -162,6 +194,10 @@ impl Cutter {
             && items.relations.iter().all(|r| r.len() == count);
         if !even {
             return Err(CutError::Uneven(form.number));
+        }
+        if let Some((at, column)) = not_kept(items, *spans, *flags) {
+            let item = numbered(form, first_item, at)?;
+            return Err(CutError::Column { track: form.number, item, column });
         }
         let mut cutting = EventCut {
             cutter: self,
@@ -206,7 +242,8 @@ impl Cutter {
         let sample = lanes.saturating_mul(size_of::<T>()).max(1);
         let most = (self.limits.block_max.saturating_sub(1024).min(self.limits.unpacked_max) / sample).min(BLOCK_ITEMS_MAX);
         if most == 0 && !values.is_empty() {
-            return Err(CutError::TooLarge { track: form.number, item: first_item });
+            let items = first_item..numbered(form, first_item, values.len() / lanes)?;
+            return Ok(vec![CutPart::TooLarge { track: form.number, items }]);
         }
         let mut out = Vec::new();
         let mut at = first_item;
@@ -234,49 +271,54 @@ impl Cutter {
             let spec = ColumnSpec { kind: ColumnKind::Samples, codec: Codec::RAW, param: 0, len };
             let block = self.block(&head, &[(spec, &column)])?;
             at = block.next_item;
-            out.push(block);
+            out.push(CutPart::Block(block));
         }
         Ok(out)
     }
 
-    /// The items of `chunk` from `from` on, as blocks. The chunk is of the track of `form`, whatever number it gives it.
+    /// `items` of `chunk`, as blocks. The chunk is of the track of `form`, whatever number it gives it.
     ///
-    /// It goes as it is but for that number, unless `from` lies within it or it is larger than a block may be.
-    pub fn chunk(&mut self, form: &TrackForm, from: ItemNum, chunk: &[u8]) -> Result<Cut, CutError> {
+    /// `items` go from the first one wanted, at or after the start of the chunk, to its end as its directory says. A chunk
+    /// that ends elsewhere is [CutError::Chunk]. It goes as it is but for the number of its track, unless the first one
+    /// wanted lies within it or it is larger than a block may be. `look` says how much of it is looked at before that.
+    pub fn chunk(&mut self, form: &TrackForm, items: Range<ItemNum>, chunk: &[u8], look: Look) -> Result<Cut, CutError> {
         let whole = check::whole(chunk).map_err(CutError::Chunk)?;
         let not_items = || CutError::Chunk(Wrong::Mismatch("a chunk of items"));
         let read = whole.chunk().ok_or_else(not_items)?;
         let head = read.head();
         let next_item = head.first_item.checked_add(u64::from(head.count));
         let next_item = next_item.ok_or(CutError::ItemsOverflow(form.number))?;
-        if head.track_id != form.id || from < head.first_item || from >= next_item {
+        if next_item != items.end {
+            return Err(CutError::Chunk(Wrong::Mismatch("the end that its directory says")));
+        }
+        if head.track_id != form.id || !(head.first_item..next_item).contains(&items.start) {
             return Err(CutError::Chunk(Wrong::Mismatch("the items asked for")));
         }
         let unpacked = check::unpacked(&read, form).map_err(CutError::Chunk)?;
-        if from == head.first_item && chunk.len() <= self.limits.block_max && unpacked <= self.limits.unpacked_max {
-            let mut bytes = chunk.to_vec();
-            ww_tape::set_track(&mut bytes, form.number).map_err(|e| CutError::Chunk(Wrong::Block(e)))?;
-            let block = SupplyBlock {
-                track: form.number,
-                first_item: from,
-                next_item,
-                bytes: Arc::from(bytes),
-            };
-            return Ok(vec![block]);
+        let limits = self.limits;
+        let fits = items.start == head.first_item && chunk.len() <= limits.block_max && unpacked <= limits.unpacked_max;
+        if fits && look == Look::Head {
+            return Ok(vec![as_it_is(form, items, chunk)?]);
         }
-        if unpacked > CutLimits::of(&Limits::DEFAULT).unpacked_max {
+        let most = u32::try_from(limits.unpacked_max).unwrap_or(u32::MAX).max(Limits::DEFAULT.unpacked.get());
+        if unpacked > wide(most) {
             return Err(CutError::ChunkTooLarge { track: form.number, item: head.first_item, unpacked });
         }
+        let within = Limits { unpacked: Fixed::new(most), ..Limits::DEFAULT };
+        let news = check::items(&read, form, &within).map_err(CutError::Chunk)?.news;
+        if fits {
+            return Ok(vec![as_it_is(form, items, chunk)?]);
+        }
         // below the count of the chunk, 32 bits
-        let skip = usize::try_from(from.get() - head.first_item.get()).unwrap_or(usize::MAX);
-        match check::items(&read, form, &Limits::DEFAULT).map_err(CutError::Chunk)?.news {
+        let skip = usize::try_from(items.start.get() - head.first_item.get()).unwrap_or(usize::MAX);
+        match news {
             News::Events(batch) => {
                 let rest = batch.items.part(skip..batch.items.len()).ok_or_else(not_items)?;
-                self.events(form, from, &rest)
+                self.events(form, items.start, &rest)
             }
             News::Samples(batch) => {
                 let lanes = usize::try_from(batch.shape.lanes().unwrap_or(0)).unwrap_or(usize::MAX);
-                self.values(form, (from, batch.grid), &batch.values, skip.saturating_mul(lanes))
+                self.values(form, (items.start, batch.grid), &batch.values, skip.saturating_mul(lanes))
             }
             _ => Err(not_items()),
         }
@@ -304,6 +346,18 @@ impl Cutter {
     }
 }
 
+/// `chunk`, which holds `items`, as a block of the track of `form`.
+fn as_it_is(form: &TrackForm, items: Range<ItemNum>, chunk: &[u8]) -> Result<CutPart, CutError> {
+    let mut bytes = chunk.to_vec();
+    ww_tape::set_track(&mut bytes, form.number).map_err(|e| CutError::Chunk(Wrong::Block(e)))?;
+    Ok(CutPart::Block(SupplyBlock {
+        track: form.number,
+        first_item: items.start,
+        next_item: items.end,
+        bytes: Arc::from(bytes),
+    }))
+}
+
 /// Items of an events track on their way into blocks.
 struct EventCut<'a> {
     cutter: &'a mut Cutter,
@@ -323,12 +377,16 @@ impl EventCut<'_> {
     /// Items `range` as one block, or as halves where one would be too large.
     fn range(&mut self, range: Range<usize>) -> Result<(), CutError> {
         if let Some(block) = self.whole(range.clone())? {
-            self.out.push(block);
+            self.out.push(CutPart::Block(block));
             return Ok(());
         }
         if range.len() < 2 {
-            let item = self.number(range.start)?;
-            return Err(CutError::TooLarge { track: self.form.number, item });
+            let (item, next) = (self.number(range.start)?, self.number(range.end)?);
+            match self.out.last_mut() {
+                Some(CutPart::TooLarge { items, .. }) => items.end = next,
+                _ => self.out.push(CutPart::TooLarge { track: self.form.number, items: item..next }),
+            }
+            return Ok(());
         }
         let mid = range.start + range.len() / 2;
         self.range(range.start..mid)?;
@@ -378,9 +436,27 @@ impl EventCut<'_> {
     }
 
     fn number(&self, item: usize) -> Result<ItemNum, CutError> {
-        let number = u64::try_from(item).ok().and_then(|i| self.first_item.checked_add(i));
-        number.ok_or(CutError::ItemsOverflow(self.form.number))
+        numbered(self.form, self.first_item, item)
     }
+}
+
+/// The number of item `at` of those from `first_item` on.
+fn numbered(form: &TrackForm, first_item: ItemNum, at: usize) -> Result<ItemNum, CutError> {
+    let number = u64::try_from(at).ok().and_then(|i| first_item.checked_add(i));
+    number.ok_or(CutError::ItemsOverflow(form.number))
+}
+
+/// The first of `items` with an end apart from its start or with flags, where the track keeps no `spans` or no `flags`,
+/// and which of the two it is.
+fn not_kept(items: &EventItems, spans: bool, flags: bool) -> Option<(usize, &'static str)> {
+    let end = || items.ends.iter().zip(&items.starts).position(|(end, start)| end != start);
+    let flag = || items.flags.iter().position(|f| *f != 0);
+    let end = (!spans).then(end).flatten().map(|at| (at, "an end"));
+    end.or_else(|| (!flags).then(flag).flatten().map(|at| (at, "flags")))
+}
+
+fn wide(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
 }
 
 /// The items at which a relation of `monotone` is below its value of the item before, ascending.
@@ -491,12 +567,17 @@ mod tests {
         };
         let mut cutter = Cutter::new(CutLimits::of(&Limits::DEFAULT));
         let cut = cutter.events(&form, ItemNum::ZERO, &items).expect("items that cut");
-        let firsts: Vec<u64> = cut.iter().map(|b| b.first_item.get()).collect();
+        let blocks = cut.into_iter().map(|part| match part {
+            CutPart::Block(block) => block,
+            CutPart::TooLarge { items, .. } => panic!("no item is too large: {items:?}"),
+        });
+        let blocks: Vec<SupplyBlock> = blocks.collect();
+        let firsts: Vec<u64> = blocks.iter().map(|b| b.first_item.get()).collect();
         assert_eq!(firsts, [0, 40, 65, 80], "a block starts where a relation does, and nowhere else");
 
         let track = TrackNum::new(1);
         let mut supplies: VecDeque<Supply> = records.into_iter().map(|r| Supply::Define(Arc::from(r))).collect();
-        supplies.extend(cut.into_iter().map(Supply::Block));
+        supplies.extend(blocks.into_iter().map(Supply::Block));
         supplies.push_back(Supply::End(EndOwned { track, items: ItemNum::new(100), how: HowOwned::Finished }));
         let mut sender = Sender::new(Listed(supplies));
         let begin = Begin {

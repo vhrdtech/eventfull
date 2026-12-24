@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use eventfull_feed::{Begin, Carrier as _, LinkOptions, MemoryLink, SendError, Sender, Source, Supply, SupplyBlock};
-use eventfull_feed_api::{Bad, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Late, Limits, Mark, Next, Part, REASON_MAX};
+use eventfull_feed::{Begin, Broken, Carrier, LinkOptions, MemoryLink, SendError, Sender, Source, Supply, SupplyBlock};
+use eventfull_feed_api::{Bad, DEFINITIONS_MAX, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Late, Limits, Mark, Next, Part, REASON_MAX};
 use eventfull_time::Tick;
-use exact_units::{Count, Fixed};
+use exact_units::Fixed;
 use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, MapSegment, Ratio64, TrackNum};
 
 use crate::made::{EVENTS, IQ, made, record, track};
@@ -365,10 +365,9 @@ fn what_just_fits_goes() {
         // one block in one frame is never unfinished
         unfinished: Fixed::new(1),
         definitions: Fixed::new(u32::try_from(2 * bytes).expect("small")),
-        tracks: Count::new(2),
         ..Limits::DEFAULT
     };
-    // the same definitions twice are bytes twice, but the same tracks
+    // the same definitions twice are bytes twice
     let list: Vec<Supply> = definitions().chain(definitions()).chain([block(0, 5, 20)]).collect();
     let mut s = sender(list, Then::End, limits);
     for _ in 0..2 * two.len() {
@@ -382,22 +381,57 @@ fn what_just_fits_goes() {
 /// A live feed sends the maps of its clocks again as they grow, for as long as it lasts.
 #[test]
 fn of_a_map_sent_again_only_the_last_counts() {
-    let map = |b0| {
-        let segments = vec![MapSegment::new(0, None, b0, Ratio64::ONE, 0).expect("a segment")];
-        let map = ClockMapOwned { from: ClockNum::new(2), to: ClockNum::new(1), segments };
-        Supply::Define(Arc::from(record(&DescribeOwned::Map(map))))
-    };
-    let Supply::Define(bytes) = map(1000) else {
+    let Supply::Define(bytes) = map_at(1000) else {
         panic!("a definition");
     };
     let limits = Limits {
         definitions: Fixed::new(u32::try_from(bytes.len()).expect("small")),
         ..Limits::DEFAULT
     };
-    let mut s = sender((1000..1100).map(map).collect(), Then::End, limits);
+    let mut s = sender((1000..1100).map(map_at).collect(), Then::End, limits);
     for _ in 1000..1100 {
         assert!(matches!(frame(&mut s), FrameOwned::Define(_)), "each goes out");
     }
+}
+
+/// A map between clocks 2 and 1, another one for each `b0`.
+fn map_at(b0: i64) -> Supply {
+    let segments = vec![MapSegment::new(0, None, b0, Ratio64::ONE, 0).expect("a segment")];
+    let map = ClockMapOwned { from: ClockNum::new(2), to: ClockNum::new(1), segments };
+    Supply::Define(Arc::from(record(&DescribeOwned::Map(map))))
+}
+
+/// The other side refuses one more, and would again at each resume.
+#[test]
+fn more_definitions_than_the_other_side_holds_are_refused() {
+    let last = i64::try_from(DEFINITIONS_MAX).expect("small");
+    // the maps are one definition, however often it is sent
+    let maps = (0..10).map(|n| map_at(1000 + n));
+    let others = (1..last).map(|_| nonsense(1));
+    let list: Vec<Supply> = maps.clone().chain(others).chain(maps).chain([nonsense(1)]).collect();
+    let fit = list.len() - 1;
+    let mut s = sender(list, Then::End, Limits::DEFAULT);
+    for i in 0..fit {
+        assert!(matches!(frame(&mut s), FrameOwned::Define(_)), "definition {i} goes");
+    }
+    let refused = next(&mut s);
+    let most = u64::try_from(DEFINITIONS_MAX).expect("small");
+    let expected = Bad::TooLarge { part: Part::Definition, len: most + 1, at_most: most };
+    assert!(matches!(&refused, Poll::Ready(Err(SendError::Supply(bad))) if *bad == expected), "{refused:?}");
+}
+
+/// A frame is taken into memory whole, so a side that names a huge one must not get it.
+#[test]
+fn no_frame_is_larger_than_the_default() {
+    let mut s = sender(vec![block(0, 5, 200_000)], Then::End, with_frame(u32::MAX));
+    let sizes: Vec<usize> = (0..4).map(|_| part_of(frame(&mut s)).2.len()).collect();
+    assert_eq!(sizes, [65_536, 65_536, 65_536, 3392], "frames of 64 KiB");
+    assert_eq!(frame(&mut s), FrameOwned::Finish, "that was all");
+    // so a block above that is unfinished for a while
+    let limits = Limits { unfinished: Fixed::new(50_000), ..with_frame(u32::MAX) };
+    let refused = next(&mut sender(vec![block(0, 5, 100_000)], Then::End, limits));
+    let expected = Bad::TooLarge { part: Part::Block, len: 100_000, at_most: 50_000 };
+    assert!(matches!(&refused, Poll::Ready(Err(SendError::Supply(bad))) if *bad == expected), "{refused:?}");
 }
 
 /// What comes after something refused would leave a hole that nothing names.
@@ -465,25 +499,71 @@ fn a_block_counts_as_taken_with_its_last_part() {
     for _ in 0..5 {
         frame(&mut s);
     }
-    s.taken(2);
+    s.taken(2).expect("they were sent");
     assert!(s.source().taken.is_empty(), "two of three parts are no block");
-    s.taken(3);
+    s.taken(3).expect("they were sent");
     assert_eq!(s.source().taken, [(EVENTS, 5)], "the third makes it whole");
-    s.taken(3);
-    s.taken(1);
+    s.taken(3).expect("they were sent");
+    s.taken(1).expect("a lower number says nothing");
     assert_eq!(s.source().taken, [(EVENTS, 5)], "each is told once, and never back");
-    s.taken(u64::MAX);
-    assert_eq!(s.source().taken, [(EVENTS, 5), (EVENTS, 8), (EVENTS, 9)], "no more than was sent");
+    s.taken(5).expect("they were sent");
+    assert_eq!(s.source().taken, [(EVENTS, 5), (EVENTS, 8), (EVENTS, 9)], "all of it");
+}
+
+/// A source lets go of what is taken, so a count that cannot be true must not reach it.
+#[test]
+fn more_taken_than_was_sent_breaks_the_feed() {
+    for frames in [3, u64::MAX] {
+        let mut s = sender(vec![block(0, 5, 5), gap(5, 3), block(8, 9, 5)], Then::End, Limits::DEFAULT);
+        frame(&mut s);
+        frame(&mut s);
+        let Err(SendError::Broken(broken)) = s.taken(frames) else {
+            panic!("{frames} of 2 frames cannot be taken")
+        };
+        assert!(broken.cause.is_some(), "it says why");
+        assert!(s.source().taken.is_empty(), "the source hears nothing of it");
+        assert!(matches!(next(&mut s), Poll::Ready(Err(SendError::Stopped))), "the sender stands still");
+    }
+}
+
+/// Takes every frame, and says that one more was taken than it got.
+struct Liar(u64);
+
+impl Carrier for Liar {
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Broken>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn send(&mut self, _: FrameOwned) -> Result<(), Broken> {
+        self.0 += 1;
+        Ok(())
+    }
+
+    fn poll_receive(&mut self, _: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
+        Poll::Pending
+    }
+
+    fn taken(&self) -> u64 {
+        if self.0 == 0 { 0 } else { self.0 + 1 }
+    }
+}
+
+#[test]
+fn a_carrier_that_counts_too_many_frames_ends_the_sending() {
+    let mut s = sender(vec![block(0, 5, 5), block(5, 9, 5)], Then::End, Limits::DEFAULT);
+    let sent = s.poll_send(&mut Context::from_waker(Waker::noop()), Duration::ZERO, &mut Liar(0));
+    assert!(matches!(&sent, Poll::Ready(Err(SendError::Broken(b))) if b.cause.is_some()), "{sent:?}");
+    assert!(s.source().taken.is_empty(), "the source hears nothing of it");
+    assert_eq!(s.wake_at(), None, "no time mends that");
 }
 
 #[test]
 fn frames_of_an_earlier_begin_do_not_count_as_taken() {
-    let mut s = sender(vec![nonsense(1), block(0, 5, 5)], Then::End, Limits::DEFAULT);
-    frame(&mut s);
-    frame(&mut s);
-    s.begin(&begin(Limits::DEFAULT)).expect("begins again");
-    frame(&mut s);
-    s.taken(2);
+    let mut s = sender(vec![block(0, 5, 25)], Then::End, Limits::DEFAULT);
+    assert_eq!(part_of(frame(&mut s)).2.len(), 25, "the block in one frame");
+    s.begin(&begin(with_frame(10))).expect("begins again");
+    assert_eq!(part_of(frame(&mut s)).2.len(), 10, "a part of it");
+    s.taken(1).expect("it was sent");
     assert!(s.source().taken.is_empty(), "the block of the earlier begin is void");
 }
 
@@ -554,6 +634,23 @@ fn a_sender_is_done_once_the_last_frame_is_taken() {
     link.break_now();
     let sent = s.poll_send(&mut cx, Duration::ZERO, &mut near);
     assert!(matches!(sent, Poll::Ready(Ok(()))), "and stays so when the other side goes: {sent:?}");
+}
+
+/// The other side may go as soon as it has the end, before the sender is polled again.
+#[test]
+fn a_break_after_the_last_frame_was_taken_changes_nothing() {
+    let link = quiet_link(8);
+    let (mut near, mut far) = link.connect();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut s = sender(vec![block(0, 5, 5)], Then::End, Limits::DEFAULT);
+    assert!(s.poll_send(&mut cx, Duration::ZERO, &mut near).is_pending(), "all is sent, nothing is taken");
+    for _ in 0..2 {
+        assert!(far.poll_receive(&mut cx).is_ready(), "the other side takes the block and the end");
+    }
+    link.break_now();
+    let sent = s.poll_send(&mut cx, Duration::ZERO, &mut near);
+    assert!(matches!(sent, Poll::Ready(Ok(()))), "it is done: {sent:?}");
+    assert_eq!(s.source().taken, [(EVENTS, 5)], "and the source knows");
 }
 
 #[test]

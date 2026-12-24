@@ -10,7 +10,7 @@ use exact_units::Fixed;
 use ww_tape::chunk::{chunk_len, write_chunk};
 use ww_tape::{Block, BlockId, ChunkHead, ColumnSpec, DescribeOwned, ItemNum, SeriesGrid, SessionTag};
 
-use crate::made::{EVENTS, IQ, made, record, track};
+use crate::made::{EVENTS, IQ, blocks_of, made, record, track};
 
 const RUN: RunId = RunId { record: [1; 16], nonce: 1 };
 
@@ -61,7 +61,7 @@ fn part(number: u32, first: u64, bytes: Vec<u8>) -> BlockPartOwned {
 /// `items` in one block of the events track that `definition` says, the first numbered `first`.
 fn block_of(definition: &DescribeOwned, first: u64, items: &EventItems) -> BlockPartOwned {
     let mut cutter = Cutter::new(CutLimits::of(&Limits::DEFAULT));
-    let mut blocks = cutter.events(&form(definition), ItemNum::new(first), items).expect("items that cut");
+    let mut blocks = blocks_of(cutter.events(&form(definition), ItemNum::new(first), items).expect("items that cut"));
     assert_eq!(blocks.len(), 1, "one block");
     part(EVENTS, first, blocks.remove(0).bytes.to_vec())
 }
@@ -77,9 +77,8 @@ fn samples(first: u64, count: usize, grid: SeriesGrid) -> BlockPartOwned {
     let made = made();
     let mut cutter = Cutter::new(CutLimits::of(&Limits::DEFAULT));
     let at = (ItemNum::new(first), grid);
-    let mut blocks = cutter
-        .samples(&form(&made.definitions[IQ_DEF]), at, &made.samples[..count * 2])
-        .expect("samples that cut");
+    let cut = cutter.samples(&form(&made.definitions[IQ_DEF]), at, &made.samples[..count * 2]);
+    let mut blocks = blocks_of(cut.expect("samples that cut"));
     assert_eq!(blocks.len(), 1, "one block");
     part(IQ, first, blocks.remove(0).bytes.to_vec())
 }
