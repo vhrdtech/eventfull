@@ -16,17 +16,19 @@
 
 use std::cell::Cell;
 use std::future::pending;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use eventfull_module::Described;
-use eventfull_module_api::{GrantedOwned, Module, REPORT_MAX, ReportOwned, Shape, ShapeOwned};
-use eventfull_module_host::{GroupModel, Layer, LayerText, Source, client_config};
+use eventfull_module_api::{GrantedOwned, Module, REPORT_MAX, ReportOwned, Shape, ShapeOwned, misleads};
+use eventfull_module_host::{GroupModel, Layer, LayerText, ShownReport, Source, client_config};
 use eventfull_module_trial_api::{CONTRACT, TRIAL_FULL_GID, TRIAL_WIRE_VERSION, Trialled};
-use exact_units::Millis;
+use exact_units::{Millis, Ppm};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio_util::compat::TokioAsyncReadCompatExt;
+use toml_edit::{DocumentMut, Table};
 use wire_weaver::{
     CallContext, Peer,
     call::{Error, ItemStream, next_item},
@@ -37,11 +39,12 @@ use wire_weaver_server::byte_stream::{PreambleFraming, handed_in, listen};
 use wire_weaver_server::{Backend, Connection, Pumps, Server, Serves};
 use ww_client_server::COMPACT_VERSION;
 use ww_device::LinkConfig;
+use ww_self::ValueOwned;
 
 use crate::{TrialClient, connect, shape, work};
 
 /// The calls made of a module.
-const CALLS: usize = 6;
+const CALLS: usize = 8;
 /// The flag of an input that is the bytes themselves.
 const RAW: u8 = 1;
 /// The flag of an output that stays open.
@@ -65,10 +68,19 @@ const REPORT: &str = match str::from_utf8(&[b'r'; REPORT_MAX]) {
     Ok(text) => text,
     Err(_) => "",
 };
+/// The steps of the work that is given up, and the time each takes. It ends soon also when nobody gives it up: the runtime's own
+/// time stands still while it runs.
+const GIVEN_UP: (u16, Millis<u32>) = (50, Millis::new(1));
+/// Longer than the kit holds a report back after the one before it, in the runtime's own time.
+const REPORT_HELD_MAX: Duration = Duration::from_millis(100);
 /// The number the module gives back.
 const PING: u32 = 7;
 /// Settings laid over whatever group a shape has.
 const SETTINGS: &str = r#"{"separator": ";", "digits": 3, "header": null, "ending": "CrLf", "other": {"rows": [1, -2, 0.5]}}"#;
+
+/// The same in the settings file of a program.
+const SETTINGS_TOML: &str =
+    "# by hand\nseparator = \";\" # as the other tools\ndigits = 3\nending = \"CrLf\"\nother = { rows = [1, -2, 0.5] }\n";
 
 /// What came of an input as a shape file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -79,11 +91,14 @@ pub struct Settings {
     pub models: usize,
     /// The merges that gave settings, two for each model.
     pub merged: usize,
+    /// The times merged settings were written, three for each merge: anew, over a text and over a table of the person.
+    pub written: usize,
     /// The edits done. One past the end of the shape is not done.
     pub edits: usize,
 }
 
-/// Reads `input` as a shape file, then the model of each settings group, merges settings over it and writes them back.
+/// Reads `input` as a shape file, then the model of each settings group, merges settings over it and writes them back, anew and over
+/// what the person has.
 ///
 /// # Panics
 ///
@@ -98,6 +113,7 @@ pub fn settings(input: &[u8]) -> Settings {
     seen.shape = true;
     let shape = ShapeOwned::from_ww_bytes_owned(&bytes).expect("a shape the host reads is one for the app too");
     let layer = Layer { source: Source::Use, text: LayerText::Json(SETTINGS) };
+    let table = SETTINGS_TOML.parse::<DocumentMut>().expect("the settings are TOML");
     for group in &shape.groups {
         let model = match GroupModel::read(group) {
             Ok(model) => model,
@@ -111,15 +127,27 @@ pub fn settings(input: &[u8]) -> Settings {
             match model.merge(layers) {
                 Ok(merged) => {
                     seen.merged += 1;
-                    if let Err(error) = model.write_json(None, model.defaults(), &merged.value) {
-                        assert!(!error.to_string().is_empty(), "{error:?} says nothing");
-                    }
+                    seen.written += written(&model, &merged.value, table.as_table());
                 }
                 Err(error) => assert!(!error.to_string().is_empty(), "{error:?} says nothing"),
             }
         }
     }
     seen
+}
+
+/// Writes `value` anew, over [SETTINGS] and over `table`. How many of the three worked.
+fn written(model: &GroupModel, value: &ValueOwned, table: &Table) -> usize {
+    let below = model.defaults();
+    let all = [
+        model.write_json(None, below, value).map(drop),
+        model.write_json(Some(SETTINGS), below, value).map(drop),
+        model.write_toml(&mut table.clone(), below, value),
+    ];
+    for error in all.iter().filter_map(|written| written.as_ref().err()) {
+        assert!(!error.to_string().is_empty(), "{error:?} says nothing");
+    }
+    all.iter().filter(|written| written.is_ok()).count()
 }
 
 /// The shape file `input` stands for, and the number of edits done.
@@ -142,7 +170,8 @@ pub struct Answers {
     pub linked: bool,
     /// The shape was the honest one.
     pub honest: bool,
-    /// The calls answered, of six. The one that reports is answered when its report came too.
+    /// The calls answered, of eight. One that reports is answered when its report came too, and one given up when the module said
+    /// that its work is over.
     pub answered: usize,
     /// The answers that are those of the honest module.
     pub right: usize,
@@ -152,7 +181,8 @@ pub struct Answers {
 
 /// Takes `input` as the output of a module: connects the client of the trial contract to it in memory and calls.
 ///
-/// No process is started. The runtime's time runs ahead when nothing moves, so a wait takes no time and a hang shows at once.
+/// No process is started. The runtime's time runs ahead when nothing moves, so a wait takes no time and a hang shows at once. It
+/// stands still while the module works on a thread of its own, which is short.
 ///
 /// # Errors
 ///
@@ -160,7 +190,7 @@ pub struct Answers {
 ///
 /// # Panics
 ///
-/// The system gives no runtime.
+/// The system gives no runtime, or the host would show a report that is not fit for it.
 pub fn answers(input: &[u8]) -> Result<Answers, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -204,14 +234,22 @@ async fn call(config: ClientConfig) -> Answers {
     let granted = GrantedOwned {
         permissions: shape().needs.permissions.into_iter().map(|asked| asked.kind).collect(),
     };
+    let mut reports = None;
     // whether each answer is the right one, if there is an answer
     let calls: [Option<bool>; CALLS] = [
         Trialled::ping(&client, &cx, PING).await.ok().map(|value| value == PING),
         Module::granted(&module, &cx, granted).await.ok().map(|()| true),
         Trialled::fill(&client, &cx, FILL_LEN).await.ok().map(|bytes| bytes == filled),
         Trialled::act(&client, &cx, "nothing".into()).await.ok().map(|worked| !worked),
-        reported(&client, &cx).await.map(|report| report.text == REPORT && report.done.is_none()),
+        async {
+            // one stream for all calls that report
+            reports = Some(Module::progress(&module, &cx).await.ok()?);
+            reported(&client, &cx, &mut reports).await
+        }
+        .await,
         Module::settled(&module, &cx).await.ok().map(|()| true),
+        async { worked(&client, &cx, &mut reports).await }.await,
+        async { given_up(&client, &cx, &mut reports).await }.await,
     ];
     Answers {
         linked: true,
@@ -222,12 +260,66 @@ async fn call(config: ClientConfig) -> Answers {
     }
 }
 
-/// Listens to the module's reports, has it make one, and gives that. `None` when the call or the report fails.
-async fn reported(client: &TrialClient, cx: &CallContext) -> Option<ReportOwned> {
-    let mut reports: ItemStream<ReportOwned> = Module::progress(&Trialled::module(client), cx).await.ok()?;
+/// Has the module report once beside a call. Whether the report is the right one. `None` when the call or the report fails.
+async fn reported(client: &TrialClient, cx: &CallContext, reports: &mut Option<ItemStream<ReportOwned>>) -> Option<bool> {
     Trialled::act(client, cx, REPORTS.into()).await.ok()?;
-    let report = tokio::time::timeout(REPORT_WAIT_MAX, next_item(&mut reports)).await;
-    report.ok()??.ok()
+    Some(next_shown(reports).await? == ShownReport { text: REPORT.to_owned(), done: None })
+}
+
+/// Has the module do long work of one step. Whether its answer and its report are the right ones. `None` when one of them fails.
+async fn worked(client: &TrialClient, cx: &CallContext, reports: &mut Option<ItemStream<ReportOwned>>) -> Option<bool> {
+    let steps = Trialled::work(client, cx, 1, Millis::new(0)).await.ok()?;
+    let right = ShownReport { text: "Step 1 of 1".into(), done: Some(Ppm::new(1_000_000)) };
+    Some(next_shown(reports).await? == right && steps == 1)
+}
+
+/// Gives up long work after its first report, and asks whether it is over. Whether the report is one of that work. `None` when the
+/// report or that answer fails.
+async fn given_up(client: &TrialClient, cx: &CallContext, reports: &mut Option<ItemStream<ReportOwned>>) -> Option<bool> {
+    // so that the first report goes out at once
+    tokio::time::sleep(REPORT_HELD_MAX).await;
+    let (steps, pause) = GIVEN_UP;
+    let report = {
+        // dropped with this block, which cancels it
+        let mut work = pin!(Trialled::work(client, cx, steps, pause));
+        tokio::select! {
+            biased;
+            report = next_report(reports) => shown(report?),
+            // the report was lost
+            _ = &mut work => return None,
+        }
+    };
+    Module::settled(&Trialled::module(client), cx).await.ok()?;
+    Some(report.text.starts_with("Step ") && report.text.ends_with(&format!(" of {steps}")) && report.done.is_some())
+}
+
+/// The next report as the host shows it. `None` when none comes.
+async fn next_shown(reports: &mut Option<ItemStream<ReportOwned>>) -> Option<ShownReport> {
+    let report = tokio::time::timeout(REPORT_WAIT_MAX, next_report(reports)).await;
+    Some(shown(report.ok()??))
+}
+
+/// The next report. `None` once the stream ended or failed: as in the host it is dropped then, for it must not be asked again.
+async fn next_report(reports: &mut Option<ItemStream<ReportOwned>>) -> Option<ReportOwned> {
+    let report = next_item(reports.as_mut()?).await;
+    if let Some(Ok(report)) = report {
+        return Some(report);
+    }
+    *reports = None;
+    None
+}
+
+/// `report` as the host shows it.
+///
+/// # Panics
+///
+/// It is not fit to be shown.
+fn shown(report: ReportOwned) -> ShownReport {
+    let shown = ShownReport::of(report);
+    assert!(shown.text.len() <= REPORT_MAX, "{shown:?} is too long");
+    assert!(!shown.text.contains(|c: char| c.is_control() || misleads(c)), "{shown:?} misleads");
+    assert!(shown.done.is_none_or(|done| done <= Ppm::new(1_000_000)), "{shown:?} is more than all");
+    shown
 }
 
 /// Writes `bytes` whatever the host says.

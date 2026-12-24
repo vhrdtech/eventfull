@@ -4,7 +4,9 @@ use core::time::Duration;
 
 use eventfull_export_api::{BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, JobId, RequestOwned, StepOwned, VerdictOwned};
 use eventfull_module_api::{GrantedOwned, Module, ReportOwned, ShapeOwned};
-use eventfull_module_host::{AllowedModule, EndReason, Ended, ModuleClient, OpenPart, Running, StartError, Started, Starter, start};
+use eventfull_module_host::{
+    AllowList, EndReason, Ended, ModuleClient, ModuleFile, OpenPart, Running, StartError, Started, Starter, start,
+};
 use tokio::runtime::Handle;
 use tokio_util::context::TokioContext;
 use wire_weaver::CallContext;
@@ -41,7 +43,7 @@ impl core::fmt::Debug for Link {
 }
 
 impl ExportProgram {
-    /// Starts `module`, which the person allowed, as [start] says.
+    /// Starts the module `file` if the person allows it in `list`, as [start] says. The list is asked now, not at the first poll.
     ///
     /// # Errors
     ///
@@ -50,15 +52,18 @@ impl ExportProgram {
     /// # Panics
     ///
     /// Outside a tokio runtime with its I/O and its time on.
-    pub async fn start(module: &AllowedModule, starter: &Starter) -> Result<Self, StartError> {
-        let Started { client, running, open } = start(module, &CONTRACT, starter, link).await?;
-        Ok(Self {
-            client: Link(client),
-            running,
-            open,
-            answer_max: CONTRACT.answer_max,
-            runtime: Handle::current(),
-        })
+    pub fn start(list: &AllowList, file: &ModuleFile, starter: &Starter) -> impl Future<Output = Result<Self, StartError>> + use<> {
+        let started = start(list, file, &CONTRACT, starter, link);
+        async move {
+            let Started { client, running, open } = started.await?;
+            Ok(Self {
+                client: Link(client),
+                running,
+                open,
+                answer_max: CONTRACT.answer_max,
+                runtime: Handle::current(),
+            })
+        }
     }
 
     /// With another limit for each call than the contract's.

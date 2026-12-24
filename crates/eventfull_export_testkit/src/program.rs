@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use eventfull_export_client::{ExportClient, link};
-use eventfull_export_module::api::{CONTRACT, ExportModule as _};
+use eventfull_export_module::api::CONTRACT;
 use eventfull_export_module::module_api::Module;
 use eventfull_module_host::{client_config, read_module};
 use tokio::process::Child;

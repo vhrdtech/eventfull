@@ -82,7 +82,8 @@ impl Described {
     /// - **Cancel.** This future dropped, [LongWork::is_cancelled] says so. That is all: the work returns by itself, soon.
     /// - **One at a time.** A second long call waits until the first one's work has returned, a cancelled one's too. So work that never
     ///   asks [LongWork::is_cancelled] holds up the next call, and the app ends the module.
-    /// - **A panic** in the work ends the module, as [run](crate::run) says of a panic in a call, also after a cancel.
+    /// - **A panic** in the work ends the module, as [run](crate::run) says of a panic in a call, also after a cancel and when a
+    ///   task of your own made the call.
     /// - **The end.** When the app closes the input, the program ends without a wait for the work. A file is written beside and renamed
     ///   when it is whole.
     ///

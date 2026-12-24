@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::path::PathBuf;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -65,7 +65,7 @@ const UNCOUNTED_MAX: u32 = 10;
 const REPORTS_AT_ONCE: usize = 16;
 
 /// As good as never, for a limit past what the clock can count.
-const FAR: Duration = Duration::from_hours(24 * 365 * 30);
+pub(crate) const FAR: Duration = Duration::from_hours(24 * 365 * 30);
 
 /// A started module. Dropped without [end](Self::end), it is killed with the programs it started, as [end](Self::end)
 /// tells. The drop does not wait: the folders of the module go a moment later.
@@ -202,7 +202,7 @@ impl Running {
     }
 
     /// Waits for `call`, named `name` in messages, for as long as the module reports: `limit` counts from its last report,
-    /// at first from the start of the call.
+    /// at first from when its reports are opened. A module that is slow to open them has that much less for the first one.
     ///
     /// The host opens the module's reports before it makes the call. Every report counts as a sign of life, the same text
     /// for hours too: then the person cancels. `on_report` gets a few of them a second, fit to be shown; a newer one
@@ -213,9 +213,13 @@ impl Running {
     /// ([Contract::exit_max](eventfull_module_api::Contract::exit_max)) to give up the work.
     /// [std::future::pending] is a call nobody cancels.
     ///
-    /// Dropped before it is done, it leaves the module running. The next long call then first waits as after a cancel.
-    /// Either way no report of the old call reaches the next one: its reports are opened only after the module said that
-    /// the old work is over.
+    /// Dropped before it is done, it leaves the module running. The next long call then first waits as after a cancel. Is
+    /// `cancel` done during that wait, this gives [LongCallError::Cancelled] at once, `call` is never made, and the wait
+    /// is left to the long call after it.
+    ///
+    /// An honest module sends no report of a cancelled or dropped call to the next one: the reports of that are opened only
+    /// after the module said that the old work is over. The host can't tell whose a report is, so a module that lies there,
+    /// or reports after it answered, can have such a report shown at the next call and give that its whole `limit` again.
     ///
     /// # Errors
     ///
@@ -246,8 +250,10 @@ impl Running {
             return Err(LongCallError::Ended(Box::new(self.finish(reason.clone()).await)));
         }
         let mut turn = self.long_turn().ok_or(LongCallError::Busy)?;
+        let mut cancel = pin!(cancel);
         if let Some(before) = turn.unsettled {
-            self.settle(before, client).await?;
+            // cancelled meanwhile, the old work is still not over: the turn keeps its name
+            unless(cancel.as_mut(), self.settle(before, client)).await.ok_or(LongCallError::Cancelled)??;
         }
         // until it answered
         turn.unsettled = Some(name);
@@ -285,16 +291,20 @@ impl Running {
         Some(LongTurn { long: &self.long, unsettled })
     }
 
-    /// Waits until the module gave up the work of the dropped long call `name`. One that does not in time, or can't say so,
-    /// is ended.
+    /// Waits until the module gave up the work of the dropped long call `name`. One that does not in time, or answers with
+    /// an error, is ended.
     async fn settle<C: ModuleClient>(&self, name: &'static str, client: &C) -> Result<(), Box<Ended>> {
         let limit = self.exit_max;
         let ignored = EndReason::IgnoredCancel { call: name, limit };
         let settled = async { timeout(limit, client.level().settled(&CallContext::local())).await.ok() };
-        if self.race(settled, ignored.clone()).await?.is_ok() {
+        if self.race(settled, ignored).await?.is_ok() {
             return Ok(());
         }
-        let reason = if self.link_is_lost() { EndReason::LinkLost } else { ignored };
+        let reason = if self.link_is_lost() {
+            EndReason::LinkLost
+        } else {
+            EndReason::Unsettled { call: name }
+        };
         Err(Box::new(self.finish(reason).await))
     }
 
@@ -449,7 +459,20 @@ fn after(limit: Duration) -> tokio::time::Instant {
     now.checked_add(limit).unwrap_or_else(|| now + FAR)
 }
 
-/// Opens the reports, makes the `call` and waits for its answer, at most `limit` from the last report. `None`: out of time.
+/// What `work` gives. `None`: `cancel` was done first, and `work` is dropped.
+async fn unless<T>(mut cancel: Pin<&mut impl Future<Output = ()>>, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = pin!(work);
+    poll_fn(|cx| {
+        if let Poll::Ready(done) = work.as_mut().poll(cx) {
+            return Poll::Ready(Some(done));
+        }
+        cancel.as_mut().poll(cx).map(|()| None)
+    })
+    .await
+}
+
+/// Opens the reports, makes the `call` and waits for its answer, at most `limit` from the last report, at first from now.
+/// `None`: out of time.
 async fn talk<T, E>(
     limit: Duration,
     open: impl Future<Output = Option<ItemStream<ReportOwned>>>,
@@ -479,7 +502,6 @@ async fn talk<T, E>(
     let mut listening = Listening { stream, reports: Reports::new(), on_report };
     let mut call = pin!(call);
     let mut show = pin!(sleep_until(after(FAR)));
-    late.as_mut().reset(after(limit));
     poll_fn(|cx| {
         if cancel.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Some(Ok(Talked::Cancelled)));
@@ -795,6 +817,8 @@ impl Counting {
 
 /// Counts the files in `work` again and again, until they take more than `max` or can't be counted: gives why the module must
 /// end. `None`: `ends` said that it ended.
+///
+/// Too many files or too deep folders end it at the first count: big files may stand behind them. Any other error may pass.
 fn count(work: &std::path::Path, max: Bytes<u64>, ends: &Receiver<()>) -> Option<EndReason> {
     let mut uncounted = 0;
     loop {
@@ -804,7 +828,7 @@ fn count(work: &std::path::Path, max: Bytes<u64>, ends: &Receiver<()>) -> Option
             Ok(Taken::TooMuch) => return Some(EndReason::TooMuchWritten { limit: max }),
             Err(cause) => {
                 uncounted += 1;
-                if uncounted >= UNCOUNTED_MAX {
+                if cause.kind() == io::ErrorKind::QuotaExceeded || uncounted >= UNCOUNTED_MAX {
                     return Some(EndReason::Uncountable { cause: cause.kind() });
                 }
             }
@@ -1026,6 +1050,11 @@ pub enum EndReason {
         /// The time it had to give up.
         limit: Duration,
     },
+    /// Asked whether its work on a long call that was cancelled or given up is over, it answered with an error.
+    Unsettled {
+        /// The cancelled call.
+        call: &'static str,
+    },
     /// It wrote more into its working folder than the person granted. The files are counted ten times a second, so a fast
     /// disk may hold more for a moment.
     TooMuchWritten {
@@ -1058,6 +1087,7 @@ impl fmt::Display for Ended {
             EndReason::IgnoredCancel { call, limit } => {
                 write!(f, "the module still worked on {call} {} ms after it was cancelled and was ended", limit.as_millis())
             }
+            EndReason::Unsettled { call } => write!(f, "the module did not say that its work on {call} is over, and was ended"),
             EndReason::Uncountable { cause } => write!(f, "the files of the module can't be counted, and it was ended: {cause}"),
             EndReason::OtherShape => f.write_str("the module says something else about itself than its shape file, and was ended"),
         }
@@ -1072,7 +1102,7 @@ impl std::error::Error for Ended {}
 pub enum LongCallError {
     /// Another long call runs. Nothing was sent.
     Busy,
-    /// It was cancelled, and the module gave up the work. The module can be called again.
+    /// It was cancelled, and the module can be called again: it gave up the work, or never got the call.
     Cancelled,
     /// The module ended, or was ended for one of its [reasons](EndReason).
     Ended(Box<Ended>),
@@ -1445,7 +1475,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn work_that_ignores_its_cancel_ends_the_module() {
-        for settles in [Some(false), None] {
+        let ignored = EndReason::IgnoredCancel { call: "export", limit: SHORT };
+        for (settles, reason) in [(Some(false), ignored), (None, EndReason::Unsettled { call: "export" })] {
             let ended = with_idle(SHORT, async |running| {
                 let client = Fake::new(&[&[]], settles);
                 running.long_call("export", HANG_MAX, &client, silent(), async {}, drop).await
@@ -1453,8 +1484,36 @@ mod tests {
             let Err(LongCallError::Ended(ended)) = ended else {
                 panic!("{ended:?}")
             };
-            assert_eq!(ended.reason, EndReason::IgnoredCancel { call: "export", limit: SHORT }, "{settles:?}");
+            assert_eq!(ended.reason, reason, "{settles:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_call_is_cancelled_while_the_one_before_is_not_settled() {
+        // so long that only the cancel ends the wait
+        with_idle(HANG_MAX * 3, async |running| {
+            let deaf = Fake::new(&[&[]], Some(false));
+            {
+                let mut first = pin!(running.long_call("first", HANG_MAX, &deaf, silent(), std::future::pending(), drop));
+                let waits = poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx).is_pending())).await;
+                assert!(waits, "it has no answer yet");
+            }
+            let called = std::cell::Cell::new(false);
+            let call = async {
+                called.set(true);
+                Ok::<_, &str>(7)
+            };
+            let second = running.long_call("second", HANG_MAX, &deaf, call, async {}, drop);
+            assert_eq!(timeout(HANG_MAX, second).await.expect("no wait"), Err(LongCallError::Cancelled));
+            assert!(!called.get(), "it was never made");
+            assert_eq!(deaf.asked(), 1);
+            // the work of the first is still to be settled
+            let honest = Fake::new(&[&[]], Some(true));
+            let third = running.long_call("third", HANG_MAX, &honest, async { Ok::<_, &str>(8) }, std::future::pending(), drop);
+            assert_eq!(third.await, Ok(Ok(8)));
+            assert_eq!(honest.asked(), 1);
+        });
     }
 
     #[cfg(unix)]
@@ -1559,6 +1618,35 @@ mod tests {
         }
     }
 
+    /// Of two times that are both over the limit is looked at first, so a busy PC does not change the outcome.
+    #[test]
+    fn a_module_slow_to_open_its_reports_gets_the_limit_once() {
+        const LIMIT: Duration = Duration::from_millis(200);
+        timed(async {
+            let begun = std::cell::Cell::new(None);
+            let open = async {
+                begun.set(Some(tokio::time::Instant::now()));
+                tokio::time::sleep(LIMIT * 3 / 4).await;
+                Some(Box::pin(Paced::new(0, LIMIT, Last::Silence)) as ItemStream<ReportOwned>)
+            };
+            let call = std::future::pending::<Result<u32, &str>>();
+            let mut talk = pin!(talk(LIMIT, open, call, std::future::pending(), drop));
+            let mut too_late = pin!(async {
+                let begun = begun.get().expect("the reports are opened first");
+                // the limit once more from the opening would be over later than this
+                tokio::time::sleep_until(begun + LIMIT * 3 / 2).await;
+            });
+            let in_time = poll_fn(|cx| {
+                if let Poll::Ready(talked) = talk.as_mut().poll(cx) {
+                    assert!(talked.is_none(), "it is out of time");
+                    return Poll::Ready(true);
+                }
+                too_late.as_mut().poll(cx).map(|()| false)
+            });
+            assert!(in_time.await);
+        });
+    }
+
     #[test]
     fn a_long_call_without_reports_still_gets_its_answer() {
         timed(async {
@@ -1624,6 +1712,22 @@ mod tests {
             running.end().await
         });
         assert_eq!(ended.reason, EndReason::TooMuchWritten { limit: max });
+    }
+
+    /// Nothing holds the other end of the channel, so a second count never comes.
+    #[test]
+    fn only_an_error_that_may_pass_is_counted_again() {
+        let max = Bytes::new(u64::MAX);
+        let work = tempfile::tempdir().expect("a work folder");
+        let once = |folder: &std::path::Path| {
+            let (alive, ends) = sync_channel(1);
+            drop(alive);
+            count(folder, max, &ends)
+        };
+        assert_eq!(once(&work.path().join("gone")), None, "it may pass");
+        let deep = (0..64).fold(work.path().to_owned(), |path, _| path.join("d"));
+        std::fs::create_dir_all(deep).expect("folders");
+        assert_eq!(once(work.path()), Some(EndReason::Uncountable { cause: io::ErrorKind::QuotaExceeded }));
     }
 
     #[cfg(unix)]

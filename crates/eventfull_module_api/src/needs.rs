@@ -39,7 +39,8 @@ pub enum PermissionKind<'i> {
     TemporaryFiles(Fixed<Byte, One, u64>),
     /// Computing on the GPU.
     Gpu,
-    /// Network connections.
+    /// Network connections it opens: to the internet, to the devices of the local network and to the programs of this PC. It
+    /// can't be connected to.
     Network,
     /// One device. Refused where the contract has no use for devices. No contract gives any yet.
     Device(Device<'i>),

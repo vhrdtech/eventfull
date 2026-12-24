@@ -8,21 +8,21 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{fmt, io, thread};
 
-use eventfull_module_api::{Contract, GrantedOwned, Module, SHAPE_MAX, ShapeOwned, Unfit};
+use eventfull_module_api::{Contract, GrantedOwned, Module, PermissionKindOwned, SHAPE_MAX, ShapeOwned, Unfit};
 use exact_units::Bytes;
 use tokio::sync::oneshot;
 use wire_weaver::CallContext;
 use wire_weaver_client::ClientConfig;
 
 use crate::confine::closes_files;
-use crate::end::{Launched, Limits, launch};
+use crate::end::{FAR, Launched, Limits, launch};
 use crate::folder::PrivateFolder;
 use crate::layers::shown as one_line;
 use crate::link::shown;
 use crate::shape_file::{PROGRAM_MAX, open_plain, shape_file_of};
 use crate::{
-    AllowedModule, Confinement, EndReason, Ended, Grants, ModuleFileError, OpenPart, Relay, Running, client_config, path_text, read_module,
-    stays_open,
+    AllowList, Confinement, EndReason, Ended, Grants, ModuleFile, ModuleFileError, OpenPart, Relay, Running, Standing, client_config,
+    path_text, read_module, stays_open,
 };
 
 /// The name of the wait for the shape, as [EndReason::OutOfTime] gives it.
@@ -32,9 +32,9 @@ const GRANTED_CALL: &str = "granted";
 /// How much later than [Starter::start_max] the client itself gives up its link, so that the limit here comes first and
 /// the error says so.
 const LINK_LATER: Duration = Duration::from_secs(10);
-/// The client's own limit of a call, out of the way: the limit of [Running::call] counts, and a module that ended
-/// closes the link.
-const CLIENT_CALL_MAX: Duration = Duration::from_hours(24);
+/// The client's own limit of a call, out of the way: the limits of [Running::call] and [Running::long_call] count, and a
+/// long call that reports may take days. A module that ended closes the link.
+const CLIENT_CALL_MAX: Duration = FAR;
 
 /// The variables a program needs to load at all, the only ones a module gets. Windows finds its own libraries, such as
 /// those of the network, by `SystemRoot`.
@@ -54,7 +54,7 @@ pub struct Starter {
     pub work: PathBuf,
     /// The memory a module gets without asking the person.
     pub memory_default: Bytes<u64>,
-    /// The most memory a module gets, whatever the person granted.
+    /// The most memory a module gets, whatever the person granted. A module that can't work with so little is not started.
     pub memory_max: Bytes<u64>,
     /// How long a module has from the start of its process until it said its shape and took what it was granted.
     /// [START_MAX](Self::START_MAX) suits a PC under full load.
@@ -75,6 +75,39 @@ impl Starter {
             .memory
             .map_or(self.memory_default, |granted| granted.max(self.memory_default))
             .min(self.memory_max)
+    }
+
+    /// `grants` as far as this app gives them: no more memory than [Self::memory_max].
+    fn cut(&self, grants: Grants) -> Grants {
+        Grants {
+            memory: grants.memory.map(|granted| granted.min(self.memory_max)),
+            ..grants
+        }
+    }
+}
+
+/// A module that may be started now. Made only by [start], and never given to the app: what the person takes back would
+/// stay in a kept one.
+#[derive(Debug, Clone)]
+struct Allowed {
+    /// The files as they were when allowed.
+    file: ModuleFile,
+    /// What it gets: what the person granted, cut to what the app gives.
+    grants: Grants,
+}
+
+impl Allowed {
+    /// `file` as it stands in `list` at this moment.
+    fn of(list: &AllowList, file: &ModuleFile, starter: &Starter) -> Result<Self, StartError> {
+        let grants = match list.standing(file) {
+            Standing::Allowed(grants) => starter.cut(grants),
+            standing => return Err(StartError::NotAllowed(Box::new(standing))),
+        };
+        let missing = grants.missing(&file.shape);
+        if !missing.is_empty() {
+            return Err(StartError::TooLittle { missing });
+        }
+        Ok(Self { file: file.clone(), grants })
     }
 }
 
@@ -103,7 +136,10 @@ pub trait ModuleClient {
 /// What a contract's client fails with.
 pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Starts `module` for `contract` and connects its client.
+/// Starts the module of `file` for `contract` and connects its client, if `list` allows it.
+///
+/// The list is asked when this is called, not when the future is first polled, so what the person took back before the call
+/// counts. The future borrows nothing: an app may keep its list behind a lock and let go of it before it waits.
 ///
 /// Where this system can't close the person's files, only [Grants::unprotected] starts it. Without that it is refused before
 /// anything is copied.
@@ -125,7 +161,8 @@ pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 /// [Grants::temporary_files], or can't be counted, is ended, whether a call waits or not. Where the system keeps it from
 /// writing anything at all, nothing is counted.
 ///
-/// The client's calls go through [Running::call], which has their limit: the client itself waits for a day.
+/// The client's calls go through [Running::call] or [Running::long_call], which have their limits: the client itself waits as
+/// good as for ever.
 ///
 /// macOS does not keep a module out of the folder of its own copy, so there it can change that copy while it runs. The
 /// next start copies and checks the allowed file again.
@@ -144,34 +181,42 @@ pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 /// # Panics
 ///
 /// Outside a tokio runtime with its I/O and its time on.
-pub async fn start<C, F, Fut>(module: &AllowedModule, contract: &Contract, starter: &Starter, connect: F) -> Result<Started<C>, StartError>
+pub fn start<C, F, Fut>(
+    list: &AllowList,
+    file: &ModuleFile,
+    contract: &Contract,
+    starter: &Starter,
+    connect: F,
+) -> impl Future<Output = Result<Started<C>, StartError>> + use<C, F, Fut>
 where
     F: FnOnce(ClientConfig) -> Fut,
     Fut: Future<Output = Result<C, ClientError>>,
     C: ModuleClient,
 {
+    let allowed = Allowed::of(list, file, starter);
+    let (contract, starter) = (*contract, starter.clone());
     // the client's setup makes a future of 20 KB, kept out of the caller's
-    Box::pin(started(module, contract, starter, connect)).await
+    Box::pin(async move { started(allowed?, contract, starter, connect).await })
 }
 
 /// [start] itself.
-async fn started<C, F, Fut>(module: &AllowedModule, contract: &Contract, starter: &Starter, connect: F) -> Result<Started<C>, StartError>
+async fn started<C, F, Fut>(module: Allowed, contract: Contract, starter: Starter, connect: F) -> Result<Started<C>, StartError>
 where
     F: FnOnce(ClientConfig) -> Fut,
     Fut: Future<Output = Result<C, ClientError>>,
     C: ModuleClient,
 {
-    let file = module.file();
-    let (launched, open) = launched(module.clone(), *contract, starter.clone()).await?;
+    let (link_max, start_max) = (starter.start_max.saturating_add(LINK_LATER), starter.start_max);
+    let (launched, open) = launched(module.clone(), contract, starter).await?;
+    let Allowed { file, grants } = module;
     let begun = launched.started;
     let (running, output, input) = match Running::of(launched, contract.exit_max).await {
         Ok(connected) => connected,
         Err(cause) => return Err(StartError::Io { what: "the link", cause }),
     };
     let config = ClientConfig::new().default_timeout(CLIENT_CALL_MAX);
-    let link_max = starter.start_max.saturating_add(LINK_LATER);
-    let config = client_config(config, contract, &shown(&file.program), output, input, link_max);
-    let first = Greeting { running: &running, begun, start_max: starter.start_max };
+    let config = client_config(config, &contract, &shown(&file.program), output, input, link_max);
+    let first = Greeting { running: &running, begun, start_max };
     let (client, said) = match first.wait(SHAPE_CALL, connected(connect(config))).await {
         Ok(Ok(connected)) => connected,
         Ok(Err(cause)) => {
@@ -186,7 +231,7 @@ where
         drop(client);
         return Err(StartError::Ended(Box::new(running.finish(EndReason::OtherShape).await)));
     }
-    let permissions = module.grants().given(&file.shape);
+    let permissions = grants.given(&file.shape);
     let told = async {
         client.level().granted(&CallContext::local(), GrantedOwned { permissions }).await?;
         Ok::<_, ClientError>(())
@@ -234,7 +279,7 @@ async fn connected<C: ModuleClient>(connecting: impl Future<Output = Result<C, C
 }
 
 /// The started process of `module` and what stays open to it, made on a thread of its own that lives until its end.
-async fn launched(module: AllowedModule, contract: Contract, starter: Starter) -> Result<(Launched, Vec<OpenPart>), StartError> {
+async fn launched(module: Allowed, contract: Contract, starter: Starter) -> Result<(Launched, Vec<OpenPart>), StartError> {
     let (reply, answer) = oneshot::channel();
     let watching = thread::Builder::new()
         .name("module".into())
@@ -254,7 +299,7 @@ type Reply = oneshot::Sender<Result<(Launched, Vec<OpenPart>), StartError>>;
 /// Prepares and starts the module, answers `reply`, and stays until the end of the module.
 ///
 /// An answer nobody takes any more is dropped, and with it a started module is killed.
-fn supervise(module: &AllowedModule, contract: &Contract, starter: &Starter, reply: Reply) {
+fn supervise(module: &Allowed, contract: &Contract, starter: &Starter, reply: Reply) {
     let prepared = match prepare(module, contract, starter) {
         Ok(prepared) => prepared,
         Err(error) => return drop(reply.send(Err(error))),
@@ -266,11 +311,11 @@ fn supervise(module: &AllowedModule, contract: &Contract, starter: &Starter, rep
     let open = stays_open(&confinement);
     let limits = Limits {
         memory: confinement.memory,
-        files: module.grants().temporary_files.unwrap_or(Bytes::new(0)),
+        files: module.grants.temporary_files.unwrap_or(Bytes::new(0)),
         work,
         files_closed: closes_files(),
     };
-    match launch(command, shown(&module.file().program), limits, folders) {
+    match launch(command, shown(&module.file.program), limits, folders) {
         Ok((launched, watched)) => {
             drop(reply.send(Ok((launched, open))));
             watched.run();
@@ -289,8 +334,8 @@ struct Prepared {
 }
 
 /// Copies the files of the allowed `module`, checks the copy and makes the command that starts it.
-fn prepare(module: &AllowedModule, contract: &Contract, starter: &Starter) -> Result<Prepared, StartError> {
-    let (file, grants) = (module.file(), module.grants());
+fn prepare(module: &Allowed, contract: &Contract, starter: &Starter) -> Result<Prepared, StartError> {
+    let Allowed { file, grants } = module;
     if !grants.unprotected && !closes_files() {
         let open = stays_open(&Confinement::of(file, grants, starter.work.clone(), starter.memory(grants)));
         return Err(StartError::Unprotected { open });
@@ -400,6 +445,17 @@ impl std::error::Error for LinkError {}
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StartError {
+    /// The person does not allow these files to run now. Nothing was copied.
+    NotAllowed(
+        /// How they stand instead. Never [Standing::Allowed].
+        Box<Standing>,
+    ),
+    /// The app gives less than the module can't work without: [Starter::memory_max] is below what the person granted.
+    /// Nothing was copied.
+    TooLittle {
+        /// What it can't work without and would not get.
+        missing: Vec<PermissionKindOwned>,
+    },
     /// The program or its shape file changed since the person allowed it.
     Changed {
         /// The program.
@@ -436,6 +492,12 @@ pub enum StartError {
 impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotAllowed(standing) => f.write_str(match **standing {
+                Standing::Changed { .. } => "the module is not allowed with these files",
+                Standing::Lacking { .. } => "the module can't work without a permission it does not have",
+                Standing::New | Standing::Overlapping { .. } | Standing::Allowed(_) => "the module is not allowed",
+            }),
+            Self::TooLittle { .. } => f.write_str("the module needs more memory than this app gives to one"),
             Self::Changed { program, .. } => write!(f, "{} changed since it was allowed", path_text(program)),
             Self::Unfit(unfit) => unfit.fmt(f),
             Self::Unprotected { .. } => {
@@ -455,7 +517,22 @@ impl std::error::Error for StartError {
             Self::Connect { cause, .. } => Some(cause),
             Self::Changed { cause, .. } => cause.as_deref().map(|cause| cause as _),
             // their own text is the message already
-            Self::Unfit(_) | Self::Unprotected { .. } | Self::Ended(_) => None,
+            Self::NotAllowed(_) | Self::TooLittle { .. } | Self::Unfit(_) | Self::Unprotected { .. } | Self::Ended(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long call that reports has no limit of its own, so the client must not bring one.
+    #[test]
+    fn the_client_never_gives_up_a_call_first() {
+        const YEAR: Duration = Duration::from_hours(24 * 365);
+        assert!(CLIENT_CALL_MAX > YEAR);
+        // the client adds its limit to its clock, and keeps the number of the call for a while after that
+        let late = Instant::now().checked_add(CLIENT_CALL_MAX);
+        assert!(late.and_then(|late| late.checked_add(YEAR)).is_some());
     }
 }

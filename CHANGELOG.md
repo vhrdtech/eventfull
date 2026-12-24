@@ -25,6 +25,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A module that goes on with its work after a cancel is ended, with a reason of its own (MOD-10).
 - Listing modules reads at most 16 programs per folder, 4 GiB of programs and 64 MiB of shapes (MOD-3).
 - `AllowList::take_back` takes back one permission; `Standing::Overlapping` and `Standing::Lacking` tell two more cases (MOD-9).
+- A setting's name has at most 128 bytes, a group's settings 64 KiB, one merge 16 MiB (MOD-6).
+- `start` asks the allow list itself; `StartError::NotAllowed` and `TooLittle` are new (MOD-9).
+- A module can't listen for connections, see the screens' serial numbers or keep the rights of root (MOD-8, MOD-9).
 - `clear_work`: removes the module folders a killed app left, called at the app's start (MOD-4).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).

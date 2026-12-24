@@ -1,7 +1,8 @@
 //! A module's `main`.
 //!
 //! The server runs on a thread of its own and a second thread reads standard input, so the main thread can always end the
-//! program: also while a call blocks the server's thread, and after a panic.
+//! program: also while a call blocks the server's thread, and after a panic. A third thread writes standard output, so a
+//! report leaves also when long work left no memory for one more thread.
 
 use std::cell::Cell;
 use std::convert::Infallible;
@@ -17,7 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use eventfull_module_api::{Contract, ShapeOwned};
-use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, Join};
 use tokio::runtime::Runtime;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use wire_weaver::{Peer, WireWeaverAsyncApiBackend};
@@ -26,23 +27,29 @@ use wire_weaver_server::byte_stream::{PreambleFraming, handed_in, listen};
 use wire_weaver_server::{Connection, MakeBackend, Server};
 use ww_device::LinkConfig;
 
-use crate::long::until_a_panic;
+use crate::long::{PANICKED, until_a_panic};
 use crate::{Command, check_shape_file, write_shape_file};
 
 /// How long the server has to end its calls after the input closed. A module ends within 300 ms of that, so this leaves
 /// room for a busy PC.
 const END_MAX: Duration = Duration::from_millis(150);
-/// The most bytes of standard input taken in one read.
+/// The most bytes of standard input taken in one read, and of standard output given in one write.
 const CHUNK_MAX: usize = 64 << 10;
 /// The most bytes of the input that wait for the server: two of the largest messages. Bytes count and not reads, so the
 /// app's pings don't fill it while a call blocks the server for days. Behind more than this, the end of the input is not
 /// seen until the call returns, and the host has to kill the module.
 const WAITING_MAX: usize = 8 << 20;
+/// The most bytes of the output that wait for the app. What waits here still leaves while a call blocks the server.
+const ANSWERS_MAX: usize = 2 << 20;
 /// How long the app may be silent: 100 years, so never the end of the link. After a long call the server has read nothing
 /// for as long as the call took, though the app is there. Only the closed input ends a module. Not [Duration::MAX],
 /// whose microseconds don't fit the 64 bits of the link's clock.
 const SILENCE_MAX: Duration = Duration::from_hours(100 * 365 * 24);
-/// The stack of the server's thread and of long work, as large as a main thread has on Linux: a module's code runs there.
+/// The threads for the tasks a module's code spawns. One, whatever the PC has: Linux counts the whole stack of each as
+/// memory of the module, so more of them would need more memory on a PC with more cores.
+const WORKERS: usize = 1;
+/// The stack of the server's thread, of long work and of spawned tasks, as large as a main thread has on Linux: a module's
+/// code runs there.
 const STACK_BYTES: usize = 8 << 20;
 
 /// Runs a module: does what the program's arguments ask ([Command]), and gives the program's exit code. `contract`,
@@ -61,8 +68,11 @@ const STACK_BYTES: usize = 8 << 20;
 ///   module's other calls and its own cancel. The link stays, however long the call takes. To let the others go on, give
 ///   the work to [Described::long](crate::Described::long): it has a thread of its own, says how far it is and hears of a
 ///   cancel. A panic there ends the module too.
-/// - **The runtime** is tokio's, with its timers and its input and output on. A module that opens sockets turns on the
-///   `net` feature of tokio in its own crate, and asks for the network in its shape: without that the host refuses them.
+/// - **Memory.** A module that does nothing uses about 1 MiB. Linux also counts the whole stack of each thread: the host gives
+///   those of the kit and of one long call on top of what the person granted. A thread of your own counts, with its stack.
+/// - **The runtime** is tokio's, with its timers and its input and output on, and one thread for the tasks a call spawns.
+///   A module that opens sockets turns on the `net` feature of tokio in its own crate, and asks for the network in its
+///   shape: without that the host refuses them.
 pub fn run(shape: &ShapeOwned, contract: &Contract, link: LinkConfig<'static>, make: impl MakeBackend + Send + 'static) -> ExitCode {
     match try_run(shape, contract, link, make) {
         Ok(()) => ExitCode::SUCCESS,
@@ -106,20 +116,34 @@ fn serve(
     let name = format!("{} {}", shape.module, shape.version);
     let message_max = contract.message_max();
     let (mut waiting, input) = tokio::io::duplex(WAITING_MAX);
-    let waiter = waiter().map_err(RunError::Runtime)?;
+    let (output, answers) = tokio::io::duplex(ANSWERS_MAX);
+    let stream = tokio::io::join(input, output);
+    let input_waiter = waiter().map_err(RunError::Runtime)?;
+    let output_waiter = waiter().map_err(RunError::Runtime)?;
     // one word of each thread: neither ever waits to say it
     let (server_says, says) = mpsc::sync_channel(2);
     let input_says = server_says.clone();
+    // nothing is sent: it closes when the output thread is done
+    let (writes, all_written) = mpsc::sync_channel::<Infallible>(0);
+    let writer = thread::Builder::new().name("module output".to_owned());
+    writer
+        .spawn(move || {
+            let _writes = writes;
+            write_all(answers, io::stdout(), &output_waiter);
+        })
+        .map_err(RunError::Thread)?;
     let server = thread::Builder::new().name("module".to_owned()).stack_size(STACK_BYTES);
     server
         .spawn(move || {
             // nothing of what the panic left is used again
-            let served = catch_unwind(AssertUnwindSafe(|| serve_input(&name, message_max, input, &link, make)));
+            let served = catch_unwind(AssertUnwindSafe(|| serve_stream(&name, message_max, stream, &link, make)));
             let served = match served {
                 Ok(served) => served,
                 // the panic hook wrote its text to standard error
                 Err(_) => Err(RunError::Panicked),
             };
+            // the last answers leave before the program ends, unless the app does not read them
+            let _closed_or_late = all_written.recv_timeout(END_MAX);
             // the main thread is gone only when the program ends
             drop(server_says.send(Said::Served(served)));
         })
@@ -127,7 +151,7 @@ fn serve(
     let reader = thread::Builder::new().name("module input".to_owned());
     reader
         .spawn(move || {
-            read_all(io::stdin().lock(), &mut waiting, &waiter);
+            read_all(io::stdin().lock(), &mut waiting, &input_waiter);
             // said before the server sees the end: a server without a link then ends because the app left
             drop(input_says.send(Said::InputClosed));
             drop(waiting);
@@ -160,7 +184,7 @@ fn wait(says: &Receiver<Said>) -> Result<(), RunError> {
     }
 }
 
-/// What the input thread waits on while [WAITING_MAX] bytes wait for the server: a runtime without timers or threads.
+/// What the threads of the input and the output wait for the server on: a runtime without timers or threads.
 fn waiter() -> io::Result<Runtime> {
     tokio::runtime::Builder::new_current_thread().build()
 }
@@ -186,9 +210,31 @@ fn read_all(mut from: impl Read, waiting: &mut DuplexStream, waiter: &Runtime) {
     }
 }
 
+/// Writes what comes from `answers` to `to`, until the server is gone and all is written, or until nobody reads it.
+fn write_all(mut answers: DuplexStream, mut to: impl Write, waiter: &Runtime) {
+    let mut buffer = vec![0; CHUNK_MAX];
+    loop {
+        // memory is read, which does not fail
+        let len = waiter.block_on(answers.read(&mut buffer)).unwrap_or(0);
+        match buffer.get(..len) {
+            None | Some([]) => return,
+            Some(read) => {
+                // the server sees that its end is closed
+                if to.write_all(read).and_then(|()| to.flush()).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// The runtime a module's calls run on, whose blocking threads do the long work.
 fn runtime() -> io::Result<Runtime> {
-    tokio::runtime::Builder::new_multi_thread().thread_stack_size(STACK_BYTES).enable_all().build()
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(WORKERS)
+        .thread_stack_size(STACK_BYTES)
+        .enable_all()
+        .build()
 }
 
 /// The contract's server, which also notes that a link came up.
@@ -211,11 +257,11 @@ impl<M: MakeBackend> MakeBackend for Noted<'_, M> {
     }
 }
 
-/// Serves the one client on `input` and standard output until it leaves. Runs on the server's thread.
-fn serve_input(
+/// Serves the one client on `stream` until it leaves. Runs on the server's thread.
+fn serve_stream(
     name: &str,
     message_max: usize,
-    input: DuplexStream,
+    stream: Join<DuplexStream, DuplexStream>,
     link: &LinkConfig<'static>,
     make: impl MakeBackend,
 ) -> Result<(), RunError> {
@@ -228,9 +274,8 @@ fn serve_input(
     let serving = async {
         let clock = TokioClock::new();
         let (mut streams, source) = handed_in(1);
-        let stream = tokio::io::join(input, tokio::io::stdout()).compat();
         streams
-            .serve_stream(stream, Peer::Unknown)
+            .serve_stream(stream.compat(), Peer::Unknown)
             .await
             .expect("the source is held here, with room for one stream");
         // no second client comes: the server ends with the first
@@ -244,7 +289,7 @@ fn serve_input(
         }
     };
     // the panic hook wrote its text to standard error
-    handle.block_on(until_a_panic(serving, Err(RunError::Panicked)))
+    handle.block_on(until_a_panic(&PANICKED, serving, Err(RunError::Panicked)))
 }
 
 /// A runtime that is dropped without a wait for its blocking work, also when a panic drops it.
@@ -261,7 +306,7 @@ impl Drop for InBackground {
 /// Why a module stopped serving.
 #[derive(Debug)]
 enum RunError {
-    /// No thread for the server or the input.
+    /// No thread for the server, the input or the output.
     Thread(io::Error),
     /// A runtime could not start.
     Runtime(io::Error),
@@ -312,8 +357,6 @@ fn tell(text: &str) {
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
-
-    use tokio::io::AsyncReadExt;
 
     use super::*;
 
@@ -408,6 +451,45 @@ mod tests {
         let (mut waiting, input) = tokio::io::duplex(1);
         drop(input);
         read_all(io::repeat(0), &mut waiting, &waiter().expect("a runtime"));
+    }
+
+    /// Longer than one write and than the bytes that may wait, so the server waits for the output thread.
+    #[test]
+    fn the_answers_leave_whole_also_when_the_server_is_gone() {
+        let sent: Vec<u8> = (0..CHUNK_MAX * 2 + 7).map(|n| n.to_le_bytes()[0]).collect();
+        let (mut output, answers) = tokio::io::duplex(1000);
+        let written = thread::spawn(move || {
+            let mut written = vec![];
+            write_all(answers, &mut written, &waiter().expect("a runtime"));
+            written
+        });
+        waiter().expect("a runtime").block_on(output.write_all(&sent)).expect("the output thread reads");
+        drop(output);
+        let written = written.join().expect("the output's end");
+        assert!(written == sent, "{} bytes of {}", written.len(), sent.len());
+    }
+
+    /// An output whose app is gone.
+    struct Closed;
+
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_server_sees_that_nobody_reads_its_answers() {
+        let (mut output, answers) = tokio::io::duplex(1);
+        let writer = thread::spawn(move || write_all(answers, Closed, &waiter().expect("a runtime")));
+        // longer than the pipe, so it ends only because the output thread is gone
+        let error = waiter().expect("a runtime").block_on(output.write_all(&[0; 1000])).expect_err("nobody reads");
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+        writer.join().expect("the output's end");
     }
 
     #[test]

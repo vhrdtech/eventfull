@@ -36,7 +36,7 @@ mod linux {
 mod linux {
     use std::fs::{File, Permissions};
     use std::io::{self, Write};
-    use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
     use std::os::unix::process::CommandExt;
@@ -53,7 +53,10 @@ mod linux {
     use rustix::net::{
         AddressFamily, Protocol, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, ipproto, sendto, socket_with, socketpair,
     };
-    use rustix::process::{Pid, getpriority_process, set_parent_process_death_signal, setpgid, setpriority_process, setsid};
+    use rustix::process::{
+        Pid, Resource, Rlimit, getpriority_process, getrlimit, set_parent_process_death_signal, setpgid, setpriority_process, setrlimit,
+        setsid,
+    };
 
     /// Tries `name` with `argument`.
     pub fn attempt(name: &str, argument: &str) -> io::Result<()> {
@@ -74,6 +77,8 @@ mod linux {
                 Ok(connect(&socket, &here(argument)?)?)
             }
             "udp" => UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?.send_to(b"hello", here(argument)?).map(drop),
+            // waits for other programs to connect
+            "listen" => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map(drop),
             "netlink" => socket(AddressFamily::NETLINK, SocketType::RAW, None).map(drop),
             "lookup" => (argument, 80).to_socket_addrs()?.next().map(drop).ok_or(io::ErrorKind::NotFound.into()),
             "open" => File::open(argument).map(drop),
@@ -114,6 +119,7 @@ mod linux {
             "cut" => File::options().write(true).open(argument)?.set_len(0),
             // writes twice the bytes the test grants
             "fill" => std::fs::write(argument, vec![1; 2 << 20]),
+            "raise" => raise(),
             "names" => std::fs::read_dir(argument).map(drop),
             // leaves another process the share of the processors it has
             "share" => {
@@ -145,6 +151,14 @@ mod linux {
         let node = Node(File::options().read(true).write(true).open(node)?);
         let driver = node.get_driver()?;
         writeln!(io::stderr(), "driver {}", driver.name().to_string_lossy())
+    }
+
+    /// Lets itself write one byte more into a file than the highest limit it has.
+    fn raise() -> io::Result<()> {
+        let held = getrlimit(Resource::Fsize);
+        let max = held.maximum.ok_or_else(|| io::Error::other("there is no limit to raise"))?;
+        let more = Rlimit { current: held.current, maximum: Some(max.saturating_add(1)) };
+        Ok(setrlimit(Resource::Fsize, more)?)
     }
 
     /// Memory as a file, as a driver of a GPU shares it: made, sized and written.

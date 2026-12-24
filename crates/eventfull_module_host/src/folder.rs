@@ -163,7 +163,8 @@ pub(crate) enum Taken {
 ///
 /// # Errors
 ///
-/// A folder can't be read, or there are more than [ENTRIES_MAX] entries or [DEPTH_MAX] levels.
+/// A folder can't be read. Or there are more than [ENTRIES_MAX] entries or [DEPTH_MAX] levels, always as
+/// [QuotaExceeded](io::ErrorKind::QuotaExceeded): what comes after them was not counted, and no later count gets further.
 pub(crate) fn taken(folder: &Path, max: Bytes<u64>) -> io::Result<Taken> {
     let (mut sum, mut count) = (0_u64, 0_usize);
     let mut open = vec![fs::read_dir(folder)?];

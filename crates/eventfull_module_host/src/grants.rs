@@ -8,13 +8,26 @@ use exact_units::Bytes;
 /// An app makes one in that one place, so a review finds every other use by the name of
 /// [by_the_person](Self::by_the_person). Never make one for a script, a command, an agent or a test of an app's dialog.
 /// The core can't prove who pressed: a program with the person's rights can change the kept list itself.
+///
+/// It is used up by the one module it allows. It can't be copied, and no constant can hold one:
+///
+/// ```compile_fail,E0382
+/// let act = eventfull_module_host::PersonsAct::by_the_person();
+/// drop(act);
+/// drop(act);
+/// ```
+///
+/// ```compile_fail,E0015
+/// const ACT: eventfull_module_host::PersonsAct = eventfull_module_host::PersonsAct::by_the_person();
+/// ```
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct PersonsAct;
 
 impl PersonsAct {
     /// The person did it, just now, in front of the app.
-    pub const fn by_the_person() -> Self {
+    // not const: a constant would serve every later module
+    pub fn by_the_person() -> Self {
         Self
     }
 }

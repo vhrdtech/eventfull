@@ -56,9 +56,12 @@ pub struct Confinement {
     /// ends a program that writes more into a file, by the signal SIGXFSZ. With [gpu](Self::gpu) one file may have as
     /// many bytes as [memory](Self::memory), as the system limits shared memory the same way.
     pub written: Option<Bytes<u64>>,
-    /// Whether it may use the network. The files that name the servers for names, such as `/etc/resolv.conf`, are those
-    /// there at the start: where the system replaces one later, as after joining another network, a running program may
-    /// find no names any more until it is started again.
+    /// Whether it may use the network: TCP and UDP, to the internet, to the devices of the local network and to programs of
+    /// this PC that wait at a network address. It waits for no connection itself.
+    ///
+    /// The files that name the servers for names, such as `/etc/resolv.conf`, are those there at the start: where the
+    /// system replaces one later, as after joining another network, a running program may find no names any more until it
+    /// is started again.
     pub network: bool,
     /// Whether it may compute on the GPU: the nodes that compute, never those that set the mode of a screen, and the files
     /// the drivers read. The person trusts the program far more with it: [OpenPart::Gpu] and [OpenPart::Memory] say why.
@@ -67,12 +70,17 @@ pub struct Confinement {
     pub devices: Vec<PathBuf>,
 }
 
+/// Linux counts the whole stack of a thread as memory, used or not. The kit's threads and that of long work reserve 28 MiB
+/// and use less than one, so a module gets this much on top of its memory and needn't ask for it.
+const STACKS: u64 = if cfg!(target_os = "linux") { 32 << 20 } else { 0 };
+
 impl Confinement {
-    /// The confinement of a module: it reads its own folder, has `memory` and the rest as the person granted it. With temporary
+    /// The confinement of a module: it reads its own folder, has `memory`, on Linux 32 MiB more for the stacks of the kit's
+    /// threads, and the rest as the person granted it. With temporary
     /// files it writes in `work`, else nowhere.
     pub fn of(module: &ModuleFile, grants: &Grants, work: PathBuf, memory: Bytes<u64>) -> Self {
         Self {
-            memory: Some(memory),
+            memory: Some(Bytes::new(memory.get().saturating_add(STACKS))),
             read: module.program.parent().map(PathBuf::from).into_iter().collect(),
             write: grants.temporary_files.map(|_| work).into_iter().collect(),
             written: grants.temporary_files,
@@ -107,9 +115,19 @@ pub struct Relay {
 /// process also ends with the thread that started it. Memory can be limited later, once the threads run: [MemoryRoom].
 ///
 /// On Linux the program starts threads but no other program and does not become one. A thread changes its own share of the
-/// processors, not that of another thread. The program reaches no socket of this PC's other programs, not even the
+/// processors, not that of another thread. The program reaches no socket without a network address, not even the
 /// desktop's, and can't watch folders for changes. A worker that needs one of these can't be confined this way. In turn
 /// it can't outlive the app, which [stays_open] has to say of a module: [Confined::open] is what holds here.
+///
+/// With [Confinement::network] it reaches programs of this PC and the devices of the local network too, by their network
+/// addresses.
+///
+/// What the program has open already stays open and usable, whatever the limits say, and [Confined::open] does not name
+/// it: files, sockets and pipes that it opened or that the app left open for it. The app closes them when it starts the
+/// worker. A module gets none of them, as the relay closes them.
+///
+/// On Linux it also gives up the rights that a program of root has over others, for good. It then opens only what the
+/// permissions of a file give to its user.
 ///
 /// # Errors
 ///
@@ -131,6 +149,9 @@ pub fn confine_self(confinement: &Confinement, parent: u32) -> Result<Confined, 
 
 /// The relay: reads what [start](crate::start) put after [Relay::command], confines this process and becomes the
 /// module, with an empty environment and nothing open but its input, output and standard error.
+///
+/// On Linux a module of an app that runs as root has root's files and none of root's rights over others. So it starts
+/// only where the permissions let root in, not from a folder that is closed to all but its owner.
 ///
 /// Comes back only with an error. The app calls it first of all, before it opens a file or starts a thread.
 ///

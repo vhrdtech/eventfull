@@ -10,7 +10,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use eventfull_export_client::ExportProgram;
-use eventfull_module_host::{AllowList, AllowedModule, Grants, PersonsAct, Relay, Standing, Starter, read_module};
+use eventfull_module_host::{AllowList, Grants, ModuleFile, PersonsAct, Relay, Starter, read_module};
 use exact_units::Bytes;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -44,7 +44,8 @@ impl Bench {
             memory_max: Bytes::new(1 << 30),
             start_max: Starter::START_MAX,
         };
-        let program = runtime.block_on(ExportProgram::start(&allowed(&installed), &starter)).unwrap();
+        let (list, file) = allowed(&installed);
+        let program = runtime.block_on(ExportProgram::start(&list, &file, &starter)).unwrap();
         Self { program, _folders: [modules, work], runtime }
     }
 
@@ -55,14 +56,11 @@ impl Bench {
     }
 }
 
-/// `program` as the person allows it, also where this system protects nothing.
-fn allowed(program: &Path) -> AllowedModule {
+/// `program` and the list of the person who allows it, also where this system protects nothing.
+fn allowed(program: &Path) -> (AllowList, ModuleFile) {
     let file = read_module(program).unwrap();
     let mut list = AllowList::default();
     let grants = Grants { unprotected: true, ..Grants::default() };
-    list.allow(&PersonsAct::by_the_person(), &file, grants).unwrap();
-    match list.standing(&file) {
-        Standing::Allowed(module) => *module,
-        other => panic!("just allowed, and yet {other:?}"),
-    }
+    list.allow(PersonsAct::by_the_person(), &file, grants).unwrap();
+    (list, file)
 }

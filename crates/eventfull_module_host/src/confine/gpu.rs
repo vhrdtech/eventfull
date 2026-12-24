@@ -4,12 +4,35 @@
 
 use std::path::{Path, PathBuf};
 
-/// Where the kernel puts the nodes of devices.
-const NODES: &str = "/dev";
+/// Where the kernel puts the nodes of devices, below the root of the system.
+const NODES: &str = "dev";
 /// Where it puts those of the cards.
-const CARD_NODES: &str = "/dev/dri";
+const CARD_NODES: &str = "dev/dri";
 /// The cards as the kernel tells about them, each a link to its device.
-const CARDS: &str = "/sys/class/drm";
+const CARDS: &str = "sys/class/drm";
+
+/// The files of a GPU's device that drivers and the libraries before them read: which GPU it is, where it sits and which
+/// memory and processors are near. Named one by one: the same folder has the number of the single GPU, and below it are
+/// the screens, each with an `edid` that tells its model and often its serial number.
+const DEVICE_FILES: [&str; 13] = [
+    "boot_vga",
+    "class",
+    "config",
+    "device",
+    "local_cpulist",
+    "local_cpus",
+    "numa_node",
+    "resource",
+    "revision",
+    "subsystem_device",
+    "subsystem_vendor",
+    "uevent",
+    "vendor",
+];
+/// The files of a node that computes: its number and its name.
+const NODE_FILES: [&str; 2] = ["dev", "uevent"];
+/// The folder of a device with a folder for each of its nodes.
+const DEVICE_NODES: &str = "drm";
 
 /// The nodes of NVIDIA's driver besides one per GPU. Not `nvidia-modeset`, which sets the mode of a screen, nor
 /// `nvidia-uvm-tools`, which watches other programs.
@@ -18,7 +41,13 @@ const NVIDIA: [&str; 2] = ["nvidiactl", "nvidia-uvm"];
 const AMD_COMPUTE: &str = "kfd";
 
 /// Folders a driver lists to find the GPUs. Only the names in them: what they lead to has rules of its own.
-pub(super) const LISTED: [&str; 5] = [CARD_NODES, CARDS, "/sys/class/kfd", "/sys/dev/char", "/sys/bus/pci/devices"];
+pub(super) const LISTED: [&str; 5] = [
+    "/dev/dri",
+    "/sys/class/drm",
+    "/sys/class/kfd",
+    "/sys/dev/char",
+    "/sys/bus/pci/devices",
+];
 
 /// What the drivers read: which of them there are, their settings and tables, and what the kernel tells about the PC's
 /// processors, memory and drivers.
@@ -54,21 +83,42 @@ pub(super) const READ: [&str; 29] = [
     "/sys/module/nvidia",
 ];
 
-/// The nodes that compute. Never those of a card, `card0`, which set the mode of a screen.
-pub(super) fn nodes() -> Vec<PathBuf> {
-    let mut nodes = named(CARD_NODES, is_render_node);
-    nodes.extend(named(NODES, |name| is_nvidia(name) || name == AMD_COMPUTE));
-    nodes
+/// What this PC has of its GPUs.
+#[derive(Debug, Default)]
+pub(super) struct Found {
+    /// The nodes that compute. Never those of a card, `card0`, which set the mode of a screen.
+    pub(super) nodes: Vec<PathBuf>,
+    /// The files in which the kernel tells about the GPUs: their makers, models and places. Some are not there.
+    pub(super) files: Vec<PathBuf>,
+    /// The folders whose names lead from a GPU to its nodes. The names of a card's connectors are in them, no screen's.
+    pub(super) names: Vec<PathBuf>,
 }
 
-/// The folders in which the kernel tells about the GPUs: their makers, models and sizes.
-pub(super) fn cards() -> Vec<PathBuf> {
-    let links = named(CARDS, is_render_node);
-    links
-        .iter()
-        .filter_map(|link| link.join("device").canonicalize().ok())
-        .map(|device| on_bus(&device))
-        .collect()
+impl Found {
+    /// Looks below `root`, the root of the system.
+    pub(super) fn below(root: &Path) -> Self {
+        let mut found = Self {
+            nodes: named(&root.join(CARD_NODES), is_render_node),
+            ..Self::default()
+        };
+        found.nodes.extend(named(&root.join(NODES), |name| is_nvidia(name) || name == AMD_COMPUTE));
+        // a rule holds for the real file, not for the link that leads to it
+        for link in named(&root.join(CARDS), is_render_node) {
+            if let Ok(node) = link.canonicalize() {
+                found.files.extend(NODE_FILES.map(|file| node.join(file)));
+            }
+            if let Ok(device) = link.join("device").canonicalize() {
+                found.names.push(device.join(DEVICE_NODES));
+                found.files.extend(DEVICE_FILES.map(|file| device.join(file)));
+                let whole = on_bus(&device);
+                if whole != device {
+                    found.names.push(whole.join(DEVICE_NODES));
+                    found.files.extend(DEVICE_FILES.map(|file| whole.join(file)));
+                }
+            }
+        }
+        found
+    }
 }
 
 /// The folder of `device`, or that of the PCI device it is a part of, as the GPU of a virtual PC is.
@@ -77,7 +127,7 @@ fn on_bus(device: &Path) -> PathBuf {
 }
 
 /// What `folder` has with a name that `is` takes. Nothing where there is no such folder.
-fn named(folder: &str, is: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+fn named(folder: &Path, is: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries
         .filter(|entry| entry.file_name().to_str().is_some_and(&is))

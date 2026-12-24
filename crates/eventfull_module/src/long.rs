@@ -18,19 +18,17 @@ const REPORT_GAP: Duration = Duration::from_millis(50);
 /// call again, so the last report goes out before the answer.
 const LAST_REPORT_WAIT: Duration = Duration::from_millis(1);
 
-tokio::task_local! {
-    /// Told when long work panics. [run](crate::run) sets it for its server, so it hears of a panic also when the call is gone.
-    static PANICKED: Arc<Notify>;
-}
+/// Told when long work panics, by each [LongCalls] of the program. [run](crate::run) waits for it. One for the program,
+/// as the panic ends the program: it is heard also when the call is gone, or was made in a task the author spawned.
+pub(crate) static PANICKED: Notify = Notify::const_new();
 
-/// Runs `server` until it ends, or until the work of a long call panicked: then `panicked` is the result.
-pub(crate) async fn until_a_panic<T>(server: impl Future<Output = T>, panicked: T) -> T {
-    let told = Arc::new(Notify::new());
+/// Runs `server` until it ends, or until `told` hears of the panic of long work: then `panicked` is the result.
+pub(crate) async fn until_a_panic<T>(told: &Notify, server: impl Future<Output = T>, panicked: T) -> T {
     let panic = async {
         told.notified().await;
         panicked
     };
-    future::or(panic, PANICKED.scope(Arc::clone(&told), server)).await
+    future::or(panic, server).await
 }
 
 /// The handle long work has: it reports with it and asks whether it should stop.
@@ -89,6 +87,8 @@ pub(crate) struct LongCalls {
     /// Changes when the work of a call is done, so its last report does not wait for [REPORT_GAP]. A listener that looks later
     /// sees the change too.
     done: watch::Sender<()>,
+    /// Told when work panics: [PANICKED].
+    panicked: &'static Notify,
 }
 
 impl LongCalls {
@@ -97,6 +97,7 @@ impl LongCalls {
             one: Arc::default(),
             latest: watch::Sender::new(None),
             done: watch::Sender::new(()),
+            panicked: &PANICKED,
         }
     }
 
@@ -111,7 +112,7 @@ impl LongCalls {
         let handle = LongWork { over: Arc::default(), latest: self.latest.clone() };
         // dropped with this future, wherever it waits
         let _over = Over(Arc::clone(&handle.over));
-        let panicked = PANICKED.try_with(Arc::clone).ok();
+        let panicked = self.panicked;
         let working = tokio::task::spawn_blocking(move || {
             // the next call starts when this thread is done, not when this call is dropped
             let _one = one;
@@ -194,14 +195,12 @@ impl Drop for Over {
 }
 
 /// Tells the server when the thread that holds it panics.
-struct TellPanic(Option<Arc<Notify>>);
+struct TellPanic(&'static Notify);
 
 impl Drop for TellPanic {
     fn drop(&mut self) {
-        if thread::panicking()
-            && let Some(server) = &self.0
-        {
-            server.notify_one();
+        if thread::panicking() {
+            self.0.notify_one();
         }
     }
 }
@@ -393,11 +392,36 @@ mod tests {
         });
     }
 
+    /// The long calls of a program of its own: the other tests of this process hear nothing of its panics.
+    fn alone() -> LongCalls {
+        LongCalls { panicked: Box::leak(Box::new(Notify::new())), ..LongCalls::new() }
+    }
+
+    #[test]
+    fn a_panic_is_told_also_from_a_task_the_author_spawned() {
+        run(async {
+            let calls = alone();
+            let told = calls.panicked;
+            let server = async {
+                let call = tokio::spawn(async move { calls.run::<()>(|_| panic!("asked to panic")).await });
+                call.await.expect_err("the panic ends the task");
+                future::pending::<&str>().await
+            };
+            assert_eq!(until_a_panic(told, server, "panicked").await, "panicked");
+        });
+    }
+
+    #[test]
+    fn a_program_hears_of_the_panics_of_all_its_long_calls() {
+        assert!(std::ptr::eq(LongCalls::new().panicked, &raw const PANICKED));
+    }
+
     #[test]
     fn a_panic_is_told_also_when_its_call_is_gone() {
         run(async {
+            let calls = alone();
+            let told = calls.panicked;
             let server = async {
-                let calls = LongCalls::new();
                 let (started, starts) = tokio::sync::oneshot::channel();
                 let (go_on, goes_on) = mpsc::channel::<()>();
                 {
@@ -411,7 +435,7 @@ mod tests {
                 go_on.send(()).expect("the work waits");
                 future::pending::<&str>().await
             };
-            assert_eq!(until_a_panic(server, "panicked").await, "panicked");
+            assert_eq!(until_a_panic(told, server, "panicked").await, "panicked");
         });
     }
 }

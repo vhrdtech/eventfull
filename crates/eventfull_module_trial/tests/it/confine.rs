@@ -230,7 +230,10 @@ async fn it_sees_nothing_of_the_environment() {
     let read = said.read_to_end(&mut text);
     tokio::time::timeout(HANG_MAX, read).await.expect("it ends").expect("its words");
     tokio::time::timeout(HANG_MAX, child.wait()).await.expect("it ends").expect("its status");
-    assert!(!String::from_utf8_lossy(&text).contains("f00d-token"));
+    let text = String::from_utf8_lossy(&text);
+    // it says the name of each variable, then its folder: without that line it said nothing at all
+    assert!(text.lines().any(|line| line.starts_with("folder ")), "{text}");
+    assert!(!text.lines().any(|line| line.starts_with("variable ")), "{text}");
 }
 
 #[tokio::test]
@@ -312,6 +315,35 @@ mod linux {
         place.confinement.written = Some(WRITTEN);
         place.confinement.write.clear();
         assert_eq!(limit(&place.start().await, "Max file size"), ["0", "0"]);
+    }
+
+    /// The capability to make the bounding set smaller, by its bit.
+    const SETPCAP: u64 = 1 << 8;
+
+    #[tokio::test]
+    async fn it_has_none_of_the_rights_of_root() {
+        let module = Place::new().start().await;
+        let id = module.child.id().expect("it runs");
+        for set in ["CapInh:", "CapPrm:", "CapEff:", "CapAmb:"] {
+            assert_eq!(capabilities(id, set), 0, "{set}");
+        }
+        // only an app that may do so makes the last set smaller: root, as in a container
+        if capabilities(std::process::id(), "CapEff:") & SETPCAP != 0 {
+            assert_eq!(capabilities(id, "CapBnd:"), 0);
+        }
+    }
+
+    /// One of the sets of capabilities of the process `id`.
+    fn capabilities(id: u32, set: &str) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{id}/status")).expect("its status");
+        let line = status.lines().find_map(|line| line.strip_prefix(set)).expect("the set");
+        u64::from_str_radix(line.trim(), 16).expect("a number")
+    }
+
+    #[tokio::test]
+    async fn its_limits_are_not_raised_by_root_either() {
+        // to a person who is not root the system refuses this without the relay too
+        assert_eq!(confined(&Place::of(PROBE), "raise").await, REFUSED);
     }
 
     /// The limit `name` of a running module, the one in force and the highest it may set.
@@ -532,6 +564,16 @@ mod linux {
     }
 
     #[tokio::test]
+    async fn no_program_connects_to_it_with_network_either() {
+        let mut place = Place::of(PROBE);
+        for network in [false, true] {
+            place.confinement.network = network;
+            // the filter that refuses this is the one that closes OtherNetwork
+            assert_refused(&place, OpenPart::OtherNetwork, "listen").await;
+        }
+    }
+
+    #[tokio::test]
     async fn files_of_the_person_keep_their_modes_and_times() {
         let place = Place::of(PROBE);
         let secret = place.secret();
@@ -605,19 +647,42 @@ mod linux {
     #[tokio::test]
     async fn a_gpu_is_opened_only_with_the_grant() {
         let mut place = Place::of(PROBE);
-        let nodes = render_nodes();
-        if nodes.is_empty() {
-            eprintln!("skipped: this PC has no render node");
-        }
-        for node in nodes {
+        let mut opened = 0;
+        for node in render_nodes() {
             let order = format!("gpu {}", node.display());
+            // refused to this person, it would be refused with the grant too and show nothing
+            if free(&place, &order).await != "yes" {
+                continue;
+            }
+            opened += 1;
             place.confinement.gpu = false;
             if place.closes(OpenPart::Gpu) {
                 assert_eq!(confined(&place, &order).await, DENIED, "{order}");
             }
             place.confinement.gpu = true;
-            // a person who may not open it has the same answer without the relay
-            assert_eq!(confined(&place, &order).await, free(&place, &order).await, "{order}");
+            assert_eq!(confined(&place, &order).await, "yes", "{order}");
+        }
+        if opened == 0 {
+            eprintln!("skipped: this PC has no render node that this person may open");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_gpu_tells_nothing_of_the_screens() {
+        let mut place = Place::of(PROBE);
+        place.confinement.gpu = true;
+        let cards = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
+        let mut screens = 0;
+        for edid in cards.map(|card| card.path().join("edid")).filter(|edid| edid.is_file()) {
+            screens += 1;
+            let order = format!("open {}", edid.display());
+            assert_eq!(free(&place, &order).await, "yes", "{order}");
+            if place.closes(OpenPart::ReadFiles) {
+                assert_eq!(confined(&place, &order).await, DENIED, "{order}");
+            }
+        }
+        if screens == 0 {
+            eprintln!("skipped: this PC has no screen on a GPU");
         }
     }
 
