@@ -198,3 +198,42 @@ fn a_module_cannot_pass_its_items_off_as_those_of_a_recording() {
     assert_ne!(told_source(&store, track), recorded, "the module was never given a track of the recording");
     assert_eq!(told_source(&store, track), run, "its items are its own");
 }
+
+#[test]
+#[ignore = "FEED-7: a track defined after a mark of its clock lies before what is covered"]
+fn a_mark_of_one_track_does_not_end_the_feed_of_a_later_one() {
+    let store = memory();
+    let (first, later) = (instants(1, "first"), instants(2, "later"));
+    let mut sink = StoreSink::new(begin(&store, "module"));
+    let track = sent(sink.writer(), 1, &later);
+    take(&mut sink, vec![define_clock(1, &clock(1, "host")), define_track(&first)]);
+    take(
+        &mut sink,
+        vec![
+            News::Mark(Mark { track: TrackNum::new(1), until: Tick(1_000_000) }),
+            define_track(&later),
+        ],
+    );
+    // another module reads the later track from its definition on
+    let mut reads = Reads::new(&store, vec![track]);
+    let mut news = reads.all(Duration::ZERO);
+    take(&mut sink, vec![items(2, 0, &[10, 20], 1)]);
+    news.extend(reads.all(Duration::ZERO));
+    news.extend(reads.all(Duration::from_secs(1)));
+    let came: usize = news.iter().map(|n| if let News::Events(b) = n { b.items.len() } else { 0 }).sum();
+    assert_eq!(came, 2, "both items of the later track: {news:?}");
+}
+
+/// Gives `news` to `sink` as a pump does.
+fn take(sink: &mut StoreSink, news: Vec<News>) {
+    for n in news {
+        match n {
+            News::Define(d) => sink.define(&d),
+            News::Events(b) => sink.push_items(b.track, &b.items),
+            News::Gap(g) => sink.gap(g),
+            News::Mark(m) => sink.mark(m.track, Tick(m.until.0)),
+            other => panic!("not used here: {other:?}"),
+        }
+        .expect("the sink takes it");
+    }
+}
