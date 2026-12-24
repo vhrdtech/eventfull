@@ -17,7 +17,8 @@
 //!   levels, the person's note.
 //!
 //! Takes of one endpoint in one format and route go on one set of tracks, a take after the other;
-//! [RecorderOptions::begun_by] gives a take tracks of its own.
+//! [RecorderOptions::begun_by] gives a take tracks of its own, [RecorderOptions::tracks_of] those of the endpoint its
+//! device was before.
 //!
 //! The run's clock is the device's: tick 0 is the stream's first frame and a tick is 1 ns by the device's own crystal.
 //! When the run finishes it gets a map from that clock to the host's ([RecorderOptions::host]), fitted to every block's
@@ -70,7 +71,7 @@ mod size;
 pub use error::RecordError;
 pub use eventfull_audio_in::{ClockEstimate, ClockFit, TRUSTED_PPM};
 pub use host::{HOST, NoMap, host_clock};
-pub use layout::{LABEL, RecordingTracks, SamplesTrack, TICKS_PER_SECOND, begun_by, is_samples};
+pub use layout::{LABEL, RecordingTracks, SamplesTrack, TICKS_PER_SECOND, begun_by, endpoint_of_tracks, is_samples};
 pub use read::{At, Recording, Segment};
 pub use record::{FLAG_DISCONTINUITY, FLAG_PADDING, FLAG_SILENT, FLAG_TIMESTAMP_ERROR, Finished, Recorder, RecorderOptions, run_record};
 pub use route::{Route, Spread};

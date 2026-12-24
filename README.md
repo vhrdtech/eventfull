@@ -40,6 +40,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_follow`](crates/eventfull_follow) | store | A series track's sealed samples followed for a producer: the input's facts, its samples at full scale, the run record |
 | [`eventfull_histogram`](crates/eventfull_histogram) | store | The field histogram producer: the items of an events track counted per bin of a numeric field and per time window, written as a grid track of a run of its own |
 | [`eventfull_locations`](crates/eventfull_locations) | store | Storage locations of an app's projects over several drives: markers, online state, free space, discovery, a finder by project id, crash-safe moves |
+| [`eventfull_module`](crates/eventfull_module) | store | The author's kit for modules of eventfull: a program that serves a contract on its input and output, and writes its shape file |
 | [`eventfull_rate`](crates/eventfull_rate) | store | The rate producer: items of an events track counted per time window, written as a series track of a run of its own |
 | [`eventfull_selfperf`](crates/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
 | [`eventfull_series_op`](crates/eventfull_series_op) | store | The series operator: a new series track made from series tracks, the samples copied in their own type; first one channel of several |
@@ -58,6 +59,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_export_text`](crates/eventfull_export_text) | view | CSV and tab-separated text for the exports of eventfull: a table as lines of cells, its facts above them |
 | [`eventfull_export_vcd`](crates/eventfull_export_vcd) | view | A value change dump for the exports of eventfull: the levels of digital signals for waveform viewers |
 | [`eventfull_export_xlsx`](crates/eventfull_export_xlsx) | view | XLSX for the exports of eventfull: a table as a sheet of numbers, its facts on a sheet of their own, streamed |
+| [`eventfull_module_host`](crates/eventfull_module_host) | view | The host of modules of eventfull: finds them, starts only what the person allowed, confines and ends them, merges their settings |
 | [`eventfull_player`](crates/eventfull_player) | view | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_view`](crates/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |
 | [`eventfull_query`](crates/eventfull_query) | questions | Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why |
@@ -69,6 +71,8 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_datagen`](crates/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
 | [`eventfull_export_testkit`](crates/eventfull_export_testkit) | fixtures | What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files |
 | [`eventfull_headless`](crates/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |
+| [`eventfull_module_trial`](crates/eventfull_module_trial) | fixtures | Tests only: the trial module, one that misbehaves on request, and the client that calls them |
+| [`eventfull_module_trial_api`](crates/eventfull_module_trial_api) | fixtures | Tests only: a small contract for the kit and the host of modules |
 | [`eventfull_sample_decoders`](crates/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source |
 | [`eventfull_samples`](crates/eventfull_samples) | fixtures | Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches |
 | [`eventfull_store_ops`](crates/eventfull_store_ops) | fixtures | Tests only: operations on a store as data, a naive model of what they leave, and a check of a memory store and a file store against it |

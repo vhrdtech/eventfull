@@ -44,6 +44,11 @@ pub struct RecorderOptions {
     /// The take whose tracks this one goes on, by its [Self::number]: its own begins new tracks. `None` goes on the
     /// tracks of the endpoint's takes in this format and route that no take began as its own.
     pub begun_by: Option<Count<Item, u32>>,
+    /// The endpoint whose tracks this take goes on, by its id, where that is not the stream's own: a device that is on
+    /// another port now is another endpoint. [endpoint_of_tracks](crate::endpoint_of_tracks) reads it from an earlier
+    /// take and refuses another format. The run's source names the stream's own endpoint all the same. `None` goes on
+    /// the tracks of the stream's own.
+    pub tracks_of: Option<String>,
     /// The label of the track of every channel; the others are `<label>.blocks`, `<label>.events` and, for a track of
     /// some channels, `<label>.ch 1`. A take that began its own tracks has `<label> take 2` in place of the label.
     pub label: String,
@@ -68,6 +73,7 @@ impl RecorderOptions {
             epoch,
             route: Route::default(),
             begun_by: None,
+            tracks_of: None,
             label: LABEL.to_owned(),
             number: Count::new(1),
             application: None,
@@ -268,6 +274,7 @@ impl Recorder {
             period,
             routed,
             begun_by: options.begun_by,
+            endpoint: options.tracks_of.as_deref().unwrap_or(&source.endpoint.id),
             label: &options.label,
         };
         let defs = defs(source, &plan, writer.add_clock(&clock)?);

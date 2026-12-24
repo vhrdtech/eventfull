@@ -1,6 +1,7 @@
 use eventfull_module_api::{
-    ABOUT_MAX, DEVICES_MAX, DeviceKind, DeviceOwned, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, MODEL_MAX, NeedsOwned, Part, SERVES_MAX,
-    SHAPE_MAX, ServedOwned, SettingsGroupOwned, Shape, ShapeError, ShapeOwned, VERSION, is_id,
+    ABOUT_MAX, DeviceKind, DeviceOwned, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, MODEL_MAX, NeedsOwned, PERMISSIONS_MAX, Part,
+    PermissionKindOwned, PermissionOwned, SERVES_MAX, SHAPE_MAX, ServedOwned, SettingsGroupOwned, Shape, ShapeError, ShapeOwned, VERSION,
+    is_id, misleads,
 };
 use exact_units::{Bytes, Count};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -25,9 +26,13 @@ fn group(id: &str) -> SettingsGroupOwned {
     }
 }
 
-fn device(label: &str) -> DeviceOwned {
+fn permission(kind: PermissionKindOwned) -> PermissionOwned {
+    PermissionOwned { kind, required: false, reason: "Receives the signal.".into() }
+}
+
+fn device(label: &str) -> PermissionOwned {
     let kind = DeviceKind::Usb(UsbId { vid: 0x0456, pid: 0xb673 });
-    DeviceOwned { kind, label: label.into(), reason: "Receives the signal.".into() }
+    permission(PermissionKindOwned::Device(DeviceOwned { kind, label: label.into() }))
 }
 
 fn shape() -> ShapeOwned {
@@ -39,11 +44,13 @@ fn shape() -> ShapeOwned {
         serves: vec![served("eventfull_export_api"), served("eventfull_pipeline_api")],
         groups: vec![group("tech.vhrd.mf4"), group("eventfull.text")],
         needs: NeedsOwned {
-            memory: Some(Bytes::new(512 << 20)),
             threads: Some(Count::new(4)),
-            gpu: false,
-            network: true,
-            devices: vec![device("ADALM-Pluto radio")],
+            permissions: vec![
+                permission(PermissionKindOwned::Memory(Bytes::new(512 << 20))),
+                permission(PermissionKindOwned::Gpu),
+                permission(PermissionKindOwned::Network),
+                device("ADALM-Pluto radio"),
+            ],
         },
     }
 }
@@ -78,7 +85,7 @@ fn a_shape_at_its_limits_is_taken() {
     full.label = "x".repeat(LABEL_MAX);
     full.serves = (0..SERVES_MAX).map(|n| served(&format!("contract_{n}"))).collect();
     full.groups = (0..GROUPS_MAX).map(|n| group(&format!("tech.vhrd.mf4.g{n}"))).collect();
-    full.needs.devices = (0..DEVICES_MAX).map(|n| device(&format!("Radio {n}"))).collect();
+    full.needs.permissions = (0..PERMISSIONS_MAX).map(|n| device(&format!("Radio {n}"))).collect();
     Shape::read(&bytes(&full)).expect("reads");
 }
 
@@ -96,8 +103,8 @@ fn what_is_too_long_is_named() {
         too_long(Part::Groups, GROUPS_MAX + 1, GROUPS_MAX)
     );
     assert_eq!(
-        refused(|s| s.needs.devices = vec![device("a"); DEVICES_MAX + 1]),
-        too_long(Part::Devices, DEVICES_MAX + 1, DEVICES_MAX)
+        refused(|s| s.needs.permissions = vec![device("a"); PERMISSIONS_MAX + 1]),
+        too_long(Part::Permissions, PERMISSIONS_MAX + 1, PERMISSIONS_MAX)
     );
     assert_eq!(
         refused(|s| s.serves[0].about = vec![0; ABOUT_MAX + 1]),
@@ -125,7 +132,7 @@ fn ids_and_texts_that_could_mislead_are_refused() {
     assert_eq!(refused(|s| s.label = " ".into()), ShapeError::Empty(Part::Label));
     assert_eq!(refused(|s| s.label = "Trusted\nby you".into()), ShapeError::Text(Part::Label));
     assert_eq!(refused(|s| s.licence = "MIT\u{202e}".into()), ShapeError::Text(Part::Licence));
-    assert_eq!(refused(|s| s.needs.devices[0].reason = "a\u{200b}b".into()), ShapeError::Text(Part::Reason));
+    assert_eq!(refused(|s| s.needs.permissions[0].reason = "a\u{200b}b".into()), ShapeError::Text(Part::Reason));
     assert_eq!(
         refused(|s| s.serves[0].contract.version.pre = Some("\u{1b}[2J".into())),
         ShapeError::Text(Part::Contract)
@@ -160,4 +167,95 @@ fn broken_bytes_never_panic() {
         }
     }
     assert!(matches!(Shape::read(&[]), Err(ShapeError::Malformed(_))));
+}
+
+#[test]
+fn a_permission_is_asked_once_and_known() {
+    for once in [
+        PermissionKindOwned::Memory(Bytes::new(1)),
+        PermissionKindOwned::Gpu,
+        PermissionKindOwned::Network,
+    ] {
+        let twice = refused(|s| s.needs.permissions.push(permission(once)));
+        assert_eq!(twice, ShapeError::Twice(Part::Permissions));
+    }
+    let mut two = shape();
+    two.needs.permissions.push(device("a second radio"));
+    Shape::read(&bytes(&two)).expect("devices may repeat");
+}
+
+#[test]
+fn an_id_is_ascii_and_has_no_other_characters() {
+    for c in '\0'..=char::MAX {
+        let is_letter = c.is_ascii_lowercase();
+        assert_eq!(is_id(&format!("tech.{c}")), is_letter, "{c:?} first");
+        let is_inside = is_letter || c.is_ascii_digit() || matches!(c, '-' | '_');
+        assert_eq!(is_id(&format!("tech.a{c}")), is_inside, "{c:?} inside");
+    }
+}
+
+#[test]
+fn a_character_that_shows_as_nothing_or_turns_a_text_misleads() {
+    for c in [
+        '\n',
+        '\u{1b}',
+        '\u{7f}',
+        '\u{9b}',
+        '\u{ad}',
+        '\u{34f}',
+        '\u{61c}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{17b4}',
+        '\u{180b}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{200d}',
+        '\u{200f}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{202e}',
+        '\u{2060}',
+        '\u{2066}',
+        '\u{2069}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{feff}',
+        '\u{ffa0}',
+        '\u{fff9}',
+        '\u{fffc}',
+        '\u{1d159}',
+        '\u{1d173}',
+        '\u{e0001}',
+        '\u{e0041}',
+        '\u{e007f}',
+        '\u{e0100}',
+        '\u{e01ef}',
+    ] {
+        assert!(misleads(c), "{c:?}");
+        assert_eq!(refused(|s| s.label = format!("MF4{c}")), ShapeError::Text(Part::Label), "{c:?}");
+    }
+    // what stands for a character that was taken out is one to show
+    for c in [' ', 'a', 'é', 'Ж', 'ع', 'ש', 'अ', '日', '한', '\u{fffd}', '🙂'] {
+        assert!(!misleads(c), "{c:?}");
+    }
+}
+
+/// Letters that look like other letters are not refused: a label of Cyrillic letters that look like "Export files" reads back whole. The
+/// filter removes characters that hide or turn text, never confusable letters, so the trust shown to the person is the ASCII module
+/// id, never the label. A reader that ever started to refuse scripts would break here and have to choose it on purpose.
+#[test]
+fn a_label_of_look_alike_letters_is_taken_so_trust_rests_on_the_id() {
+    // "Ехрогt fілеѕ": Cyrillic Е х р о г, і л е ѕ among Latin, every one a letter and none misleading.
+    let fake = "\u{415}\u{445}\u{440}\u{43e}\u{433}t f\u{456}\u{43b}\u{435}\u{455}";
+    assert!(fake.chars().all(|c| !misleads(c)), "{fake:?}");
+    let mut shape = shape();
+    shape.module = "org.evil.lookalike".into();
+    shape.label = fake.into();
+    let encoded = bytes(&shape);
+    let read = Shape::read(&encoded).expect("a look-alike label is taken");
+    assert_eq!(read.label, fake, "the label is kept as written");
+    assert!(is_id(read.module), "the id the person is shown stays an ascii id");
 }

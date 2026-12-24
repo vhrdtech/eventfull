@@ -234,6 +234,8 @@ eventfull_symphonia = { layer = "decoders", wasm = true }
 eventfull_core = { layer = "model" }
 eventfull_audio_in = { layer = "model" }
 eventfull_module_api = { layer = "model", no_std = true, wasm = true }
+eventfull_module = { layer = "store" }
+eventfull_module_host = { layer = "view", wasm = true }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
 eventfull_audio_record = { layer = "store" }
@@ -280,6 +282,8 @@ eventfull_headless = { layer = "fixtures" }
 eventfull_export_testkit = { layer = "fixtures" }
 eventfull_testalloc = { layer = "fixtures", unsafe = true }
 eventfull_testfork = { layer = "fixtures", unsafe = true }
+eventfull_module_trial = { layer = "fixtures" }
+eventfull_module_trial_api = { layer = "fixtures" }
 eventfull_store_ops = { layer = "fixtures" }
 eventfull_gallery = { layer = "apps" }
 eventfull_scenario = { layer = "scenarios" }
@@ -307,12 +311,17 @@ wire_weaver_evolution = { git = "https://github.com/vhrdtech/wire_weaver", role 
 wire_weaver_core = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_api = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 wire_weaver = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
+wire_weaver_client = { git = "https://github.com/vhrdtech/wire_weaver", role = "store" }
+wire_weaver_server = { git = "https://github.com/vhrdtech/wire_weaver", role = "store" }
+ww_client_server = { git = "https://github.com/vhrdtech/wire_weaver", role = "store" }
+ww_device = { git = "https://github.com/vhrdtech/wire_weaver", role = "store" }
 ww_json = { git = "https://github.com/vhrdtech/wire_weaver", role = "view" }
 ww_quantity = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_self = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_snapshots = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_numeric = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
 ww_version = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
+ww_si = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
 ww_usb_id = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
 ww_tape = { git = "https://github.com/vhrdtech/ww_tape", role = "model" }
 ww_tape_codecs = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
