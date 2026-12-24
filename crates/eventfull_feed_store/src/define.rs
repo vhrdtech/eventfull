@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
+use eventfull_store::Store;
 use eventfull_store::describe::{Described, clock_to_tape, segment_to_tape, track_def_id};
 use eventfull_time::{Clock, ClockKey};
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockMapOwned, ClockNum, Definitions, Describe, DescribeOwned, Slot, TrackRepeat};
 
+use crate::numbering::Numbering;
 use crate::source::{SourceError, StoreTrack};
 
 /// Numbers the clocks of the runs of a feed: each clock of each run is one of its own, and keeps its number at every
@@ -18,6 +20,8 @@ pub(crate) struct Definer {
     clocks: BTreeMap<(RunId, ClockKey), ClockNum>,
     /// What was given of each since the beginning: a run may replace a map
     given: BTreeMap<Slot, Arc<[u8]>>,
+    /// Whose numbers each track has, None for those of its run: once told, a feed keeps them at every attach
+    numberings: BTreeMap<(RunId, TrackId), Option<Numbering>>,
 }
 
 /// What defines a track.
@@ -33,6 +37,18 @@ impl Definer {
     /// Every definition is to be given again, under the numbers it had.
     pub(crate) fn begin_again(&mut self) {
         self.given.clear();
+    }
+
+    /// Whose numbers `track`, which `described` defines, has in the feed; None for those of its run.
+    pub(crate) fn numbering(&mut self, store: &Store, track: &StoreTrack, described: &Described) -> Result<Option<Numbering>, SourceError> {
+        let of = (track.run, track.id);
+        if let Some(told) = self.numberings.get(&of) {
+            return Ok(*told);
+        }
+        described.track_by_id(track.id).ok_or(SourceError::NoTrack(*track))?;
+        let numbering = Numbering::of(store, of, described)?;
+        self.numberings.insert(of, numbering);
+        Ok(numbering)
     }
 
     /// What each of `tracks`, all of `run`, needs of `described`, the run's definitions.
@@ -86,8 +102,9 @@ impl Definer {
                 return Err(SourceError::StateTrack(*track));
             }
             def.number = track.number;
-            // tracks of two runs may have one id
-            def.owner = run.to_tape().0;
+            // tracks of two runs may have one id, and the numbers may be those of a run before
+            let first = self.numberings.get(&(run, track.id)).copied().flatten();
+            def.owner = first.map_or(run, |n| n.source).to_tape().0;
             let clock = key(def.clock.get()).ok_or(SourceError::NoTrack(*track))?;
             def.clock = self.clock(run, clock);
             records.push(DescribeOwned::Track(def));

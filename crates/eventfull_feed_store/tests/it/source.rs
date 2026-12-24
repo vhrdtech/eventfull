@@ -23,28 +23,29 @@ use ww_tape::{
 };
 use ww_version::{FullVersionOwned, VersionOwned};
 
-use crate::feed::{DELAY_MAX, inputs, next_of, tracks};
+use crate::feed::{DELAY_MAX, next_of, tracks};
 use crate::made::{Writing, begin, held, memory};
 
 /// What a receiver that checks everything takes from a store's source, without a link between.
-struct Reads {
-    sender: Sender<StoreSource>,
-    receiver: Receiver,
-    inputs: Vec<Input>,
-    begin: Begin,
+pub struct Reads {
+    pub sender: Sender<StoreSource>,
+    pub receiver: Receiver,
+    pub inputs: Vec<Input>,
+    pub begin: Begin,
 }
 
 impl Reads {
-    fn new(store: &Arc<Store>, tracks: Vec<StoreTrack>) -> Self {
+    pub fn new(store: &Arc<Store>, tracks: Vec<StoreTrack>) -> Self {
         Self::with(store, tracks, Pressure::Everything, Limits::DEFAULT)
     }
 
-    fn with(store: &Arc<Store>, tracks: Vec<StoreTrack>, pressure: Pressure, limits: Limits) -> Self {
-        let inputs = inputs(&tracks);
+    pub fn with(store: &Arc<Store>, tracks: Vec<StoreTrack>, pressure: Pressure, limits: Limits) -> Self {
+        let mut source = StoreSource::new(Arc::clone(store), tracks, pressure);
+        let inputs = source.inputs().expect("what the other side attaches");
         let begin = Begin { go_on: vec![], limits, delay_max: DELAY_MAX };
         let mut receiver = Receiver::new(limits);
         receiver.begin_inputs(&inputs);
-        let mut sender = Sender::new(StoreSource::new(Arc::clone(store), tracks, pressure));
+        let mut sender = Sender::new(source);
         sender.begin(&begin).expect("the source begins");
         Self { sender, receiver, inputs, begin }
     }
@@ -64,31 +65,31 @@ impl Reads {
     }
 
     /// All there is at `now`.
-    fn all(&mut self, now: Duration) -> Vec<News> {
+    pub fn all(&mut self, now: Duration) -> Vec<News> {
         self.frames(usize::MAX, now)
     }
 
     /// Begins again where the receiver is, as after a broken link.
-    fn resume(&mut self) {
+    pub fn resume(&mut self) {
         let positions = self.receiver.begin_inputs(&self.inputs);
         self.begin.go_on = next_of(&self.inputs, positions);
         self.sender.begin(&self.begin).expect("the source begins again");
     }
 }
 
-fn clock(key: u64, label: &str) -> Clock {
+pub fn clock(key: u64, label: &str) -> Clock {
     Clock::with_tick_resolution(ClockKey(key), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), label.into()).expect("a clock")
 }
 
 /// A run with one clock, number 1.
-fn recorder(store: &Store, name: &str) -> StoreWriter {
+pub fn recorder(store: &Store, name: &str) -> StoreWriter {
     let mut writer = begin(store, name);
     assert_eq!(writer.add_clock(&clock(1, "host")).expect("a clock"), 1, "the number the tracks name");
     writer
 }
 
 /// An events track of instants on clock 1.
-fn instants(number: u32, name: &str) -> TrackDefOwned {
+pub fn instants(number: u32, name: &str) -> TrackDefOwned {
     TrackDefOwned {
         number: TrackNum::new(number),
         key: ww_tape::track_key(0xfeed, &[Segment::Name(name)]),
@@ -105,13 +106,13 @@ fn instants(number: u32, name: &str) -> TrackDefOwned {
 }
 
 /// The track, whose items are final as they come: one before the newest is late.
-fn add(writer: &mut StoreWriter, def: &TrackDefOwned) -> EventsWriter {
+pub fn add(writer: &mut StoreWriter, def: &TrackDefOwned) -> EventsWriter {
     let options = EventsOptions { window: Some(0), ..Default::default() };
     writer.add_events_track_with(def, options).expect("a track")
 }
 
 /// Track `def` of the run of `writer`, from its first item on, as track `number` of a feed.
-fn sent(writer: &StoreWriter, number: u32, def: &TrackDefOwned) -> StoreTrack {
+pub fn sent(writer: &StoreWriter, number: u32, def: &TrackDefOwned) -> StoreTrack {
     StoreTrack {
         number: TrackNum::new(number),
         run: writer.id(),
@@ -128,7 +129,7 @@ fn write(track: &mut EventsWriter, items: Range<i64>) {
 }
 
 /// The numbers [write] gave as payloads that arrived on track `number`.
-fn arrived(news: &[News], number: u32) -> Vec<i64> {
+pub fn arrived(news: &[News], number: u32) -> Vec<i64> {
     let mut all = Vec::new();
     for n in news {
         if let News::Events(batch) = n
@@ -150,7 +151,7 @@ fn marks(news: &[News], number: u32) -> Vec<i64> {
 }
 
 /// The gaps of track `number`: first item, how many, why.
-fn gaps(news: &[News], number: u32) -> Vec<(u64, u64, GapCause)> {
+pub fn gaps(news: &[News], number: u32) -> Vec<(u64, u64, GapCause)> {
     let of = |n: &News| match n {
         News::Gap(g) if g.track.get() == number => Some((g.first_item.get(), g.items, g.cause)),
         _ => None,

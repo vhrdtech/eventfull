@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_feed::{Begin, CutError, CutLimits, CutPart, Cutter, FormError, Look, Source, Supply, TrackForm};
-use eventfull_feed_api::{Gap, GapCause};
+use eventfull_feed_api::{Gap, GapCause, Input};
 use eventfull_store::{Pressure, Store, StoreError};
 use ww_tape::{DescribeError, ItemNum, TrackNum};
 
 use crate::define::Definer;
+use crate::sink::SinkError;
 use crate::steps::{Step, Steps};
 
 /// A track of a run to send.
@@ -26,7 +27,7 @@ pub struct StoreTrack {
     pub run: RunId,
     /// The track of the run.
     pub id: TrackId,
-    /// Its first item in the feed.
+    /// Its first item in the feed, by the numbers that [StoreSource::inputs] tells of.
     pub first_item: ItemNum,
 }
 
@@ -36,6 +37,11 @@ pub struct StoreTrack {
 /// policy left out, one the store no longer has, or one larger than a
 /// block may be. A mark says up to when each track is complete, after each block and
 /// whenever the store says that a run is written further, so a track without items holds nobody up.
+///
+/// A run that itself came through a feed holds other numbers where items were left out, and a list of them
+/// ([FeedNumbers](crate::FeedNumbers)). Its tracks go under the numbers of the run they came from first, with a gap and its
+/// cause for each item that was left out before: a copy of a copy is numbered as the first run.
+/// [inputs](Self::inputs) says whose numbers each track has.
 pub struct StoreSource {
     store: Arc<Store>,
     tracks: Vec<StoreTrack>,
@@ -80,6 +86,9 @@ pub enum SourceError {
     Definition(Box<DescribeError>),
     /// Items do not go into blocks.
     Cut(CutError),
+    /// The numbers that a run keeps of the feed it came through do not say which item is which, or give a cause for one left
+    /// out that this version does not know.
+    Numbers(SinkError),
     /// An error came before, and what it was about is not given again. A new beginning goes on.
     Stopped,
 }
@@ -108,6 +117,7 @@ impl fmt::Display for SourceError {
             Self::Record(_) => f.write_str("a definition does not encode"),
             Self::Definition(_) => f.write_str("the definitions do not go together"),
             Self::Cut(_) => f.write_str("items do not go into blocks"),
+            Self::Numbers(_) => f.write_str("the numbers of a copied run do not read"),
             Self::Stopped => f.write_str("an earlier error stopped the reading"),
         }
     }
@@ -121,6 +131,7 @@ impl Error for SourceError {
             Self::Record(e) => Some(e),
             Self::Definition(e) => Some(e),
             Self::Cut(e) => Some(e),
+            Self::Numbers(e) => Some(e),
             Self::NoTrack(_) | Self::StateTrack(_) | Self::Backfill(_) | Self::Position { .. } | Self::Map(_) | Self::Stopped => None,
         }
     }
@@ -139,6 +150,31 @@ impl StoreSource {
             sent: BTreeMap::new(),
             ready: VecDeque::new(),
         }
+    }
+
+    /// What the other side attaches to get the tracks: whose numbers each has, and its first item in them.
+    ///
+    /// - A track goes under the numbers of its run, or of the first run where its run is a copy with a list of numbers.
+    /// - Items that the first run had before the copy began are not in the feed: the first item is after them.
+    /// - It is the same at every call and every attach of this source. A track whose list came only later goes on under the
+    ///   numbers of its run; a new source then names the first run, and the other side starts anew.
+    pub fn inputs(&mut self) -> Result<Vec<Input>, SourceError> {
+        let definer = match &mut self.steps {
+            Some(steps) => steps.definer(),
+            None => &mut self.definer,
+        };
+        let mut inputs = Vec::new();
+        for track in &self.tracks {
+            let described = self.store.described(track.run).map_err(SourceError::Store)?;
+            let numbering = definer.numbering(&self.store, track, &described)?;
+            let (run, start) = numbering.map_or((track.run, ItemNum::ZERO), |n| (n.source, n.start));
+            inputs.push(Input {
+                track: track.number,
+                run: eventfull_feed_api::RunId { record: run.record, nonce: run.nonce },
+                first_item: track.first_item.max(start),
+            });
+        }
+        Ok(inputs)
     }
 
     /// Gives nothing more until it begins again.
