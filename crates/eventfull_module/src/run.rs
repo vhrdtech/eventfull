@@ -40,7 +40,7 @@ const CHUNKS_MAX: usize = 128;
 /// How long the app may be silent: 100 years, so never the end of the link. After a long call the server has read nothing
 /// for as long as the call took, though the app is there. Only the closed input ends a module. Not [Duration::MAX],
 /// whose microseconds don't fit the 64 bits of the link's clock.
-const SILENCE_MAX: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+const SILENCE_MAX: Duration = Duration::from_hours(100 * 365 * 24);
 /// The stack of the server's thread, as large as a main thread has on Linux: a module's calls run there.
 const STACK_BYTES: usize = 8 << 20;
 
@@ -108,7 +108,7 @@ fn serve(
     server
         .spawn(move || {
             // nothing of what the panic left is used again
-            let served = catch_unwind(AssertUnwindSafe(|| serve_input(&name, message_max, Input::new(input), link, make)));
+            let served = catch_unwind(AssertUnwindSafe(|| serve_input(&name, message_max, Input::new(input), &link, make)));
             let served = match served {
                 Ok(served) => served.map_err(RunError::Runtime),
                 // the panic hook wrote its text to standard error
@@ -201,8 +201,8 @@ impl AsyncRead for Input {
 }
 
 /// Serves the one client on `input` and standard output until it leaves. Runs on the server's thread.
-fn serve_input(name: &str, message_max: usize, input: Input, link: LinkConfig<'static>, make: impl MakeBackend) -> io::Result<()> {
-    let link = LinkConfig { peer_timeout: SILENCE_MAX, ..link };
+fn serve_input(name: &str, message_max: usize, input: Input, link: &LinkConfig<'static>, make: impl MakeBackend) -> io::Result<()> {
+    let link = LinkConfig { peer_timeout: SILENCE_MAX, ..link.clone() };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_time().build()?;
     let handle = runtime.handle().clone();
     let _shut_down = InBackground(Some(runtime));
