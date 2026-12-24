@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use eventfull_feed::{Begin, News, Receiver, Sender, Source as _};
+use eventfull_feed::{Begin, FormError, News, Receiver, Sender, Source as _};
 use eventfull_feed_api::{GapCause, HowOwned, Input, Limits, Next};
 use eventfull_feed_store::{SourceError, StoreSource, StoreTrack};
 use eventfull_store::describe::track_def_id;
@@ -19,7 +19,7 @@ use shrink_wrap::prelude::UNib32;
 use ww_tape::samples::Scalar;
 use ww_tape::{
     ClockNum, DescribeOwned, ElementDesc, EventsDef, ItemNum, ItemsOwned, Magnitude, Ratio64, RelationDefOwned, RelationIndex,
-    RelationTarget, RelationValues, Segment, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat,
+    RelationTarget, RelationValues, Segment, StatePolicy, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat,
 };
 use ww_version::{FullVersionOwned, VersionOwned};
 
@@ -522,6 +522,23 @@ fn a_track_the_store_made_for_itself_is_refused() {
             matches!(refused, Err(SourceError::NoTrack(t)) if t.id == *map),
             "as a track the run lacks: {refused:?}"
         );
+    }
+}
+
+#[test]
+fn a_state_track_is_refused_by_its_number() {
+    let store = memory();
+    let mut writer = recorder(&store, "recorder");
+    for (number, repeat) in [
+        (1, TrackRepeat::State(StatePolicy::DEFAULT)),
+        (2, TrackRepeat::Keyed(StatePolicy::DEFAULT)),
+    ] {
+        let def = TrackDefOwned { repeat, ..instants(number, &format!("state {number}")) };
+        let _track = writer.add_events_track(&def).expect("a track");
+        let mut source = StoreSource::new(Arc::clone(&store), vec![sent(&writer, 10 + number, &def)], Pressure::Everything);
+        let refused = source.begin(&Begin { go_on: vec![], limits: Limits::DEFAULT, delay_max: DELAY_MAX });
+        let named = matches!(refused, Err(SourceError::Form(FormError::Kind(track))) if track.get() == 10 + number);
+        assert!(named, "its items have no numbers to follow: {refused:?}");
     }
 }
 
