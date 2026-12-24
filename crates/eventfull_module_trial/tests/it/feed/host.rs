@@ -22,6 +22,9 @@ use super::made::{Recording, begin};
 /// How long a live item waits for others: short, so a test of many steps is.
 const DELAY_MAX_MS: u32 = 2;
 
+/// The largest block the app takes back: small, so the samples of a run come back in many.
+pub const BLOCK_BYTES: u32 = 4096;
+
 /// A carrier that counts its frames, both ways together, and stands still after so many.
 pub struct Halting<C> {
     /// None between a feed that stopped and its next link
@@ -157,7 +160,7 @@ pub fn request(recording: &Recording, output: RunId) -> AttachOwned {
         inputs: inputs.collect(),
         output,
         go_on: vec![],
-        limits: Limits::DEFAULT,
+        limits: Limits { block: Fixed::new(BLOCK_BYTES), ..Limits::DEFAULT },
         delay_max: Fixed::new(DELAY_MAX_MS),
     }
 }
@@ -214,11 +217,6 @@ impl<C: Carrier> Feed<C> {
     /// Lets the carrier go on without an end.
     pub fn let_go(&mut self) {
         self.reader.carrier_mut().halt_at = u64::MAX;
-    }
-
-    /// The frames that went over the carrier, both ways together.
-    pub fn frames(&mut self) -> u64 {
-        self.reader.carrier_mut().frames
     }
 
     /// Leaves the carrier, and what asks to go on with this feed: from the positions of what came back.
