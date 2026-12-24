@@ -1,7 +1,11 @@
 /target
 /corpus
 /corpus-unsaved
+/corpus-shape
+/corpus-answers
 /artifacts
 /coverage
 /smoke
 /smoke-unsaved
+/smoke-shape
+/smoke-answers

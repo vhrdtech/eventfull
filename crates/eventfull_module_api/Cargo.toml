@@ -21,7 +21,7 @@ std = ["exact_units/std", "shrink_wrap/std", "ww_api/std", "ww_usb_id/std", "ww_
 local = ["std", "dep:wire_weaver"]
 
 [dependencies]
-exact_units = { workspace = true, features = ["shrink_wrap", "information"] }
+exact_units = { workspace = true, features = ["shrink_wrap", "information", "dimensionless"] }
 shrink_wrap = { workspace = true }
 ww_api = { workspace = true }
 wire_weaver = { workspace = true, features = ["std"], optional = true }

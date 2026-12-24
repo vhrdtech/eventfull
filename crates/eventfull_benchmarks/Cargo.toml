@@ -61,6 +61,7 @@ dhat = ["dep:dhat"]
 # The workspace lints with unsafe code allowed to deny level (the SIMD unpack kernels (simd_avx2.rs) run behind a feature check); keep in step with [workspace.lints]
 [lints.rust]
 unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 } # the stricter idioms; the opt-outs below are the ones that are noise for most code

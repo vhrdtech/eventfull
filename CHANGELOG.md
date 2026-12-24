@@ -14,7 +14,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
+- `Contract::check`: whether a host can start a module for a contract, asked by host and kit (MOD-1).
+- `eventfull_module`: the kit of a module's author, a contract served on standard input and output (MOD-2).
+- `eventfull_module_host`: finds, allows, confines, starts and ends modules, and merges their settings (MOD-3 to MOD-6).
+- On Linux a module is refused the calls Landlock can't close, and gets nothing the app has open (MOD-8).
+- A module asks for memory, temporary files, the GPU or the network; the person grants each (MOD-9).
+- `start` refuses a module where the system can't protect the person's files, unless the person accepted that (MOD-9).
+- A long call of a module reports its progress, and its time limit counts from the last report (MOD-10).
+- A module that goes on with its work after a cancel is ended, with a reason of its own (MOD-10).
+- Listing modules reads at most 16 programs per folder, 4 GiB of programs and 64 MiB of shapes (MOD-3).
+- `AllowList::take_back` takes back one permission; `Standing::Overlapping` and `Standing::Lacking` tell two more cases (MOD-9).
+- A setting's name has at most 128 bytes, a group's settings 64 KiB, one merge 16 MiB (MOD-6).
+- `start` asks the allow list itself; `StartError::NotAllowed` and `TooLittle` are new (MOD-9).
+- A module can't listen for connections, see the screens' serial numbers or keep the rights of root (MOD-8, MOD-9).
+- `clear_work`: removes the module folders a killed app left, called at the app's start (MOD-4).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).

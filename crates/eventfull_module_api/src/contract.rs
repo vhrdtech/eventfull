@@ -1,8 +1,13 @@
 //! What differs from contract to contract, and the host must know.
 
+use core::fmt;
 use core::time::Duration;
 
 use ww_version::WireVersion;
+
+use crate::MESSAGE_MAX;
+#[cfg(feature = "std")]
+use crate::{PermissionKindOwned, ShapeOwned};
 
 /// How a host treats the modules of one contract. Each contract crate has one as a constant; it never crosses the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,16 +38,43 @@ pub struct SafeStop {
 }
 
 impl Contract {
-    /// A contract without a safe stop and without devices, whose modules have 1 s to end by themselves.
+    /// A contract without a safe stop and without devices, whose modules have 5 s to end by themselves.
     pub const fn new(id: &'static str, wire: WireVersion, answer_max: Duration) -> Self {
         Self {
             id,
             wire,
             answer_max,
-            exit_max: Duration::from_secs(1),
+            exit_max: Duration::from_secs(5),
             stop: None,
             devices: false,
         }
+    }
+
+    /// Whether a host can start a module of `shape` for this contract. The host asks before a start, and the module's own
+    /// program before it writes its shape file.
+    ///
+    /// # Errors
+    ///
+    /// The module does not serve the contract, serves another wire line of it, or needs what no host gives.
+    #[cfg(feature = "std")]
+    pub fn check(&self, shape: &ShapeOwned) -> Result<(), Unfit> {
+        let wires = || shape.serves.iter().filter(|one| one.contract.crate_id == self.id).map(|one| one.wire);
+        let Some(module) = wires().next() else {
+            return Err(Unfit::NotServed { contract: self.id });
+        };
+        if !wires().any(|wire| wire.same_line(&self.wire)) {
+            return Err(Unfit::WireLine { module, app: self.wire });
+        }
+        let mut kinds = shape.needs.permissions.iter().map(|one| &one.kind);
+        if !self.devices && kinds.any(|kind| matches!(kind, PermissionKindOwned::Device(_))) {
+            return Err(Unfit::Devices { contract: self.id });
+        }
+        Ok(())
+    }
+
+    /// The bytes of one message between a host and a module of this contract, either way: [MESSAGE_MAX] for every contract.
+    pub const fn message_max(&self) -> usize {
+        MESSAGE_MAX
     }
 
     /// With another time for a module to end by itself.
@@ -66,3 +98,45 @@ impl Contract {
         self
     }
 }
+
+/// Why no host starts a module for a contract, though its shape is a good one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unfit {
+    /// The module does not serve the contract.
+    NotServed {
+        /// The contract's id.
+        contract: &'static str,
+    },
+    /// The module serves the contract in another wire line. The older side needs an update.
+    WireLine {
+        /// The module's.
+        module: WireVersion,
+        /// The app's.
+        app: WireVersion,
+    },
+    /// The module asks for devices, and the contract gives none.
+    Devices {
+        /// The contract's id.
+        contract: &'static str,
+    },
+}
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotServed { contract } => write!(f, "the module does not serve {contract}"),
+            Self::WireLine { module, app } => {
+                let older = if (module.line, module.revision) < (app.line, app.revision) {
+                    "module"
+                } else {
+                    "app"
+                };
+                write!(f, "the module speaks {module} and the app {app}: update the {older}")
+            }
+            Self::Devices { contract } => write!(f, "the module asks for devices, which {contract} does not give"),
+        }
+    }
+}
+
+impl core::error::Error for Unfit {}

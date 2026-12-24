@@ -49,7 +49,10 @@ eventfull_gpu = { path = "crates/eventfull_gpu" }
 eventfull_headless = { path = "crates/eventfull_headless" }
 eventfull_image = { path = "crates/eventfull_image" }
 eventfull_locations = { path = "crates/eventfull_locations" }
+eventfull_module = { path = "crates/eventfull_module" }
 eventfull_module_api = { path = "crates/eventfull_module_api" }
+eventfull_module_host = { path = "crates/eventfull_module_host" }
+eventfull_module_trial_api = { path = "crates/eventfull_module_trial_api" }
 eventfull_packets = { path = "crates/eventfull_packets" }
 eventfull_picture = { path = "crates/eventfull_picture" }
 eventfull_player = { path = "crates/eventfull_player" }
@@ -80,6 +83,7 @@ ww_version = { git = "https://github.com/vhrdtech/ww_base", default-features = f
 # Numeric types as a bundle describes them: the samples' hand-made bundle
 ww_numeric = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
 # A USB device's identity, one type across WireWeaver: id, serial, port path (STD-139)
+ww_si = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
 ww_usb_id = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
 ww_self = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
 ww_quantity = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
@@ -89,6 +93,11 @@ ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = f
 wire_weaver = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 # The JSON export of comment threads (MRK-4): values of a bundle to JSON
 ww_json = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+# A module serves its contract on its standard input and output (eventfull_module), the host calls it over them
+wire_weaver_server = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+wire_weaver_client = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+ww_client_server = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+ww_device = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 # The CSV export and import of comment threads (MRK-4), pure Rust
 csv = { version = "1.3", default-features = false }
 # The archive an XLSX file is (eventfull_export_xlsx): deflate in pure Rust (flate2 over miniz_oxide), nothing encrypted
@@ -195,6 +204,21 @@ futures-lite = { version = "2", default-features = false, features = ["std"] }
 # Agents' protocol, in eventfull_query_mcp only: the server over any byte stream, and the client its tests ask with
 rmcp = { version = "3.11", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
+# tokio's pipes as the futures-io streams wire_weaver_client takes (eventfull_module_host)
+tokio-util = { version = "0.7", default-features = false }
+# tests only: the name of a GPU's driver, asked without `unsafe` here
+drm = { version = "0.15", default-features = false }
+# tests only: reads and traces another program, without `unsafe` here
+nix = { version = "0.32", default-features = false, features = ["process", "ptrace", "signal", "uio"] }
+# tests only, behind a feature of eventfull_module_trial: work on the GPU from a confined program, the version egui-wgpu takes
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal", "dx12"] }
+# Confining a module (eventfull_module_host): Landlock on Linux, the job object that ends and limits it on Windows
+landlock = { version = "0.4.8", default-features = false }
+# What an app has open marked as closed on exec (MOD-8), over libc only
+close_fds = { version = "0.3.2", default-features = false }
+# The system call filter of a confined module (MOD-8), by rust-vmm, over libc only
+seccompiler = { version = "0.5", default-features = false }
+job-limits = { version = "=0.1.0", default-features = false, features = ["tokio"] }
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
 # The spectrogram's fast engine (eventfull_spectrogram): pure Rust, SIMD on x86_64 (SSE, AVX) and aarch64 (NEON);
 # realfft its real-input transform over rustfft
@@ -239,6 +263,8 @@ opt-level = 2
 [workspace.lints.rust]
 # Unsafe code only in the crates spirit_level.toml's map marks unsafe; each sets unsafe_code = "deny" in its own [lints]
 unsafe_code = "forbid"
+# cargo-llvm-cov builds with this cfg
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 } # the stricter idioms; the opt-outs below are the ones that are noise for most code

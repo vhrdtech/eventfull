@@ -4,10 +4,10 @@ use shrink_wrap::prelude::*;
 
 use crate::error::{Part, ShapeError};
 use crate::limits::{
-    ABOUT_MAX, DEVICES_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MODEL_MAX, REASON_MAX, SERVES_MAX, SHAPE_MAX,
+    ABOUT_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MODEL_MAX, PERMISSIONS_MAX, REASON_MAX, SERVES_MAX, SHAPE_MAX,
     VERSION_MAX,
 };
-use crate::needs::Device;
+use crate::needs::{Device, DeviceKind, Needs, Permission, PermissionKind};
 use crate::shape::{Served, SettingsGroup, Shape};
 
 impl<'i> Shape<'i> {
@@ -45,11 +45,7 @@ impl<'i> Shape<'i> {
             group.check()?;
             once(Part::GroupId, self.groups.iter().take(n).map(|g| Ok(g?.id)), group.id)?;
         }
-        at_most(Part::Devices, self.needs.devices.len(), DEVICES_MAX)?;
-        for device in self.needs.devices.iter() {
-            device?.check()?;
-        }
-        Ok(())
+        self.needs.check()
     }
 }
 
@@ -75,10 +71,38 @@ impl SettingsGroup<'_> {
     }
 }
 
+impl Needs<'_> {
+    fn check(&self) -> Result<(), ShapeError> {
+        at_most(Part::Permissions, self.permissions.len(), PERMISSIONS_MAX)?;
+        let (mut memory, mut files, mut gpu, mut network) = (false, false, false, false);
+        for permission in self.permissions.iter() {
+            let Permission { kind, required: _, reason } = permission?;
+            let again = match kind {
+                PermissionKind::Memory(_) => core::mem::replace(&mut memory, true),
+                PermissionKind::TemporaryFiles(_) => core::mem::replace(&mut files, true),
+                PermissionKind::Gpu => core::mem::replace(&mut gpu, true),
+                PermissionKind::Network => core::mem::replace(&mut network, true),
+                PermissionKind::Device(device) => {
+                    device.check()?;
+                    false
+                }
+                PermissionKind::Newer(_) => return Err(ShapeError::Newer(Part::Permissions)),
+            };
+            if again {
+                return Err(ShapeError::Twice(Part::Permissions));
+            }
+            text(Part::Reason, reason, REASON_MAX)?;
+        }
+        Ok(())
+    }
+}
+
 impl Device<'_> {
     fn check(&self) -> Result<(), ShapeError> {
-        text(Part::DeviceLabel, self.label, LABEL_MAX)?;
-        text(Part::Reason, self.reason, REASON_MAX)
+        if matches!(self.kind, DeviceKind::Newer(_)) {
+            return Err(ShapeError::Newer(Part::Permissions));
+        }
+        text(Part::DeviceLabel, self.label, LABEL_MAX)
     }
 }
 
@@ -132,9 +156,42 @@ fn once<'a>(part: Part, mut before: impl Iterator<Item = Result<&'a str, ShapeEr
     }
 }
 
-/// Whether a character could make a text in a dialog read as something it is not: controls, line and paragraph
-/// separators, marks and overrides of direction, and characters without a width.
+/// Whether a character could make a text in a dialog read as something it is not.
+///
+/// These are controls, line and paragraph separators, marks and overrides of direction, characters without a width or that
+/// draw nothing, tags and variation selectors. Every text of a module that a person sees goes through this one list.
+///
+/// Letters that look like others are not among them: a label may be in any script. So a dialog shows the module's id beside
+/// its label. An id is ASCII, see [is_id].
 pub fn misleads(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                // letters of Hangul and vowels of Khmer that draw nothing
+                | '\u{115f}'..='\u{1160}'
+                | '\u{3164}'
+                | '\u{ffa0}'
+                | '\u{17b4}'..='\u{17b5}'
+                // variation selectors, the first ones of Mongolian
+                | '\u{180b}'..='\u{180f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                // the braille pattern without a dot
+                | '\u{2800}'
+                | '\u{feff}'
+                // annotations between lines, and the place of an object that is not there
+                | '\u{fff0}'..='\u{fffc}'
+                // controls of Egyptian writing, shorthand and music
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d159}'
+                | '\u{1d173}'..='\u{1d17a}'
+                // tags, more variation selectors, and what is kept free for their like
+                | '\u{e0000}'..='\u{e0fff}'
+        )
 }

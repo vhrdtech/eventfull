@@ -51,6 +51,9 @@ checked against the code on 3 Dec 2026.
 | `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
 | `eventfull_locations` | Storage locations of an app's projects over several drives: markers, online state, free space, the new-projects target, discovery at mount points, a finder by project id. |
 | `eventfull_module_api` | What a module (a separate program that serves a contract) says about itself: shape, contracts, settings groups, needs, checked before use. no_std, builds for WASM. |
+| `eventfull_module` | The kit of a module's author: a contract served on standard input and output, the shape file. |
+| `eventfull_module_host` | The host of modules: finds, allows, confines, starts and ends them, merges their settings. Settings and shapes build for WASM. |
+| `eventfull_module_trial_api`, `eventfull_module_trial` | Tests only: a small contract, an honest and a hostile module of it. |
 | `eventfull_export_api` | The contract of the export modules: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back. no_std, builds for WASM. |
 | `eventfull_export_module` | The kit of an export format: `Format`, `Writer`, `Files`, the shared settings, exact values as text; checks every request and block. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
@@ -5058,6 +5061,7 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
 - ✅ **AUD-13 recorder-routes**
   - `RecorderOptions::route` (`Route`) says which channels a take records and how: `Spread::Together` puts them on one samples' track, `Spread::Apart` gives each its own; a channel `off` is dropped before the store, though the device delivers it. A route with no channel on is refused (`RecordError::NoChannel`). A track of some channels names them in its `channels` dimension and its label (`Sound.ch 2`).
   - `RecorderOptions::begun_by` makes a take begin tracks of its own (`take` dimension, label `Sound take 2`); a later take naming the same number goes on them, and `begun_by(store, run)` reads it back. Without it takes share tracks as before.
+  - `RecorderOptions::tracks_of` makes a take go on the tracks of another endpoint: the same device on another port. `endpoint_of_tracks(store, run, source)` reads it from an earlier take and refuses another format (`RecordError::OtherFormat`). The run's source names the real endpoint.
   - `RecordingTracks::samples` lists each samples' track with its channels; `Recording` reads them woven into one stream. `is_samples` tells a samples' track by its key.
   - The blocks track's lane starts hidden (`ShownHint::Hidden`); the timeline's lane menu shows it (TRK-25).
   - Where: `eventfull_audio_record/src/` (`route.rs`, `layout.rs`, `record.rs`, `read.rs`); P2482#22dec-0002b, #22dec-0129, #22dec-0129c.
@@ -5084,6 +5088,96 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `Shape::read` takes untrusted bytes: lengths, counts, ids, doubles and misleading characters are refused by name.
   - Where: `eventfull_module_api/src/`; P2555#24dec-1139.
   - Tested: `eventfull_module_api/tests/it/` (`read.rs`, `contract.rs`).
+- ✅ **MOD-2 module-kit**
+  - `eventfull_module`: `serve!` makes a contract's server from its local trait; `run` serves it on standard input and output.
+  - `--shape` writes the shape file beside the program (`<program>.shape`) in one step; `--check-shape` fails when it is missing or
+    out of date, for the module's own CI.
+  - A shape no host would take is refused before it is written. Errors go to standard error with their causes.
+  - The program ends when the app closes its input.
+  - Five threads on every PC. Output has one of its own, so reports leave also when long work has used up the memory.
+  - Where: `eventfull_module/src/`; P2555#24dec-1139.
+  - Tested: `eventfull_module_trial/tests/it/kit.rs`, `support.rs`.
+- ✅ **MOD-3 module-finding**
+  - `find`: the programs of the module folders (`<folder>/<name>/<program>`), each with its shape or why it has none. Starts nothing.
+  - `read_module`: the shape file read up to its limit; the SHA-256 of program and shape file together.
+  - `AllowList`: new, overlapping, changed, lacking or allowed. Kept as text by the app; an entry it can't read allows nothing
+    and its id stays known.
+  - `AllowList::group_owner`: of two ids of the list that begin alike, the longer one owns a settings group, also while its module
+    can't be started.
+  - Where: `eventfull_module_host/src/{find,shape_file,allow,groups}.rs`.
+  - Tested: `eventfull_module_trial/tests/it/find.rs`.
+- ✅ **MOD-4 module-running**
+  - `start` asks the allow list itself when it is called: nothing an app keeps starts a module any more.
+  - Program and shape file are copied to a private folder, the copy is hashed again and run: a file swapped after the check changes
+    nothing. A module is one program file, nothing beside it is loaded.
+  - Contract, wire line and devices checked, no environment, an empty working folder, own process group or job; another shape than its
+    file has ends it.
+  - `Running::call`: a time limit per call; an exit of the module ends the wait.
+  - `Running::end`: input closed, the contract's time to end by itself, then its group or job is killed. A child in a session of its own may survive:
+    closed, or named in `stays_open`. A child holding standard error open doesn't hold up the end.
+  - Standard error kept up to 64 KiB, the last bytes, without control characters.
+  - Where: `eventfull_module_host/src/{start,end,link,folder}.rs`.
+  - Tested: `eventfull_module_trial/tests/it/{start,end}.rs`.
+- ✅ **MOD-5 module-confining**
+  - `confine_self`: memory, open files, written file size and core dumps limited on Unix; Landlock rules on files, TCP, UDP and local
+    sockets on Linux as far as the kernel has them. A limit that fails is an error.
+  - The host gives 32 MiB on top of a module's memory on Linux, which counts whole stacks of threads. An idle module uses under 1 MiB.
+  - The rights of root are dropped before the module runs. What a worker's app has open stays open to the worker.
+  - `relay_main`: the app's own program confines itself, then becomes the module. On Windows a job limits memory and ends children.
+  - `stays_open`: what this system leaves open, for the dialog that allows a module.
+  - Where: `eventfull_module_host/src/confine/`.
+  - Tested: `eventfull_module_trial/tests/it/confine.rs`.
+- ✅ **MOD-6 module-settings**
+  - `GroupModel::merge`: this use over project over program over the module's defaults, field by field, with the source of each field.
+  - A field the module does not have or take is dropped by name, and stays in its text until the person changes that group.
+  - `write_toml` keeps comments and unchanged fields; `write_json` holds only what differs.
+  - Limits: 128 bytes for a name, 64 KiB for a group's settings, 16 MiB for one merge. No name or error has misleading characters.
+  - `GroupTexts`: the text of a group whose module is not installed survives byte for byte.
+  - Where: `eventfull_module_host/src/{layers,model}.rs`.
+  - Tested: `eventfull_module_trial/tests/it/layers.rs`.
+- ✅ **MOD-7 module-hostile**
+  - `module_hostile` hangs, crashes, floods, lies about lengths, changes its shape after the start, writes files, leaves a child
+    running. The host ends each with a clear reason and no process left but what `stays_open` names.
+  - Fuzz targets for the shape and for a module's answers; their corpora are replayed as tests.
+  - The tests run on Linux and Windows in CI; macOS is built only.
+  - Where: `eventfull_module_trial/src/bin/module_hostile.rs`, `fuzz/`, `.github/workflows/ci.yml`.
+  - Open: wire_weaver's client keeps two kinds of messages of a flooding module without a limit; two ignored tests show it (P2401#24dec-1424).
+  - Tested: `eventfull_module_trial/tests/it/hostile.rs`.
+- ✅ **MOD-8 module-call-filter**
+  - A seccomp filter on a confined module on Linux refuses what Landlock leaves open: local sockets, so no service of the system
+    starts a program for it, new processes, programs in memory and listening for connections.
+  - With the GPU grant a module can make a program in memory, as the drivers need the call; it stays confined.
+  - A refused call gives the module an error. The filter covers x86_64 and aarch64; elsewhere `stays_open` names what is open.
+  - What the app has open in a C library is closed to a module (`confine/inherited.rs`).
+  - Where: `eventfull_module_host/src/confine/{calls,inherited}.rs`.
+  - Tested: `eventfull_module_trial/tests/it/{confine,hostile}.rs`.
+- ✅ **MOD-9 module-permissions**
+  - A shape asks for each permission with a reason: memory, temporary files, GPU, network, a device. Each is off until the person
+    grants it; a module is not started without the ones it requires. It is told once after the start what it got.
+  - `PersonsAct`: allowing and granting take one, made in one place by the app's dialog. Taking back needs none and counts from the
+    next start.
+  - The allow list keeps what was asked and granted, without the module's own texts. `Standing::Changed` says what a new version asks
+    for beyond that; asking for less memory or fewer bytes of files is not new.
+  - Without the permission for temporary files a module writes nothing. With it the host watches their size and ends a module above it.
+  - Where this system can't close the person's files, `start` refuses unless the person granted `unprotected` for that module.
+  - The network grant reaches the internet, the devices of the local network and the programs of this PC, and its text says so. A
+    module can't listen. Next: only the servers it named, through the host (P2555#24dec-1449).
+  - A permission of a newer kind refuses the shape and says that the app is older than the module.
+  - Where: `eventfull_module_api/src/needs.rs`, `eventfull_module_host/src/{grants,allow,start}.rs`; P2555#24dec-1314.
+  - The GPU grant opens the nodes that compute and 13 named files the drivers read, not what names the screens. `module_gpu` (feature `gpu-work`, not in CI) computes
+    confined on a PC with a GPU.
+  - The GPU tests passed on two PCs, one with a Radeon. Not tried: NVIDIA's driver, ROCm and Intel's OpenCL.
+  - What a module or its client says with an error is cleaned and cut before it is given (`LinkError`, `Ended`).
+  - Tested: `eventfull_module_trial/tests/it/{find,start,confine,hostile}.rs`.
+- ✅ **MOD-10 module-progress**
+  - A long call reports what it does and how far it is. Its time limit counts from its last report; a call beside it keeps its own.
+  - `Running::long_call` runs one at a time; a second is refused with an error of its own.
+  - A cancelled call has the contract's `exit_max` to give up its work. The host asks `settled`, and ends a module that goes on
+    (`EndReason::IgnoredCancel`) or does not answer that (`EndReason::Unsettled`).
+  - The kit runs long work on a thread of its own, so cancel arrives. Reports come from the work itself.
+  - The host trusts no report: its text is cut and cleaned, and a few a second are shown.
+  - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/long.rs`, `eventfull_module_host/src/{end,reports}.rs`.
+  - Tested: `eventfull_module_trial/tests/it/{start,hostile,kit}.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

@@ -1,16 +1,18 @@
 //! Formats served as the contract.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use eventfull_export_api::{
     BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, FILES_MAX, FormatsOwned, JobId, LOSSES_MAX, LossKind, LossOwned, NextOwned,
     Place, RequestOwned, StepOwned, VERSION, VerdictOwned, sentence,
 };
-use eventfull_module_api::{Module as ModuleLevel, NeedsOwned, ServedOwned, SettingsGroupOwned, ShapeOwned};
+use eventfull_module_api::{
+    GrantedOwned, Module as ModuleLevel, NeedsOwned, PermissionKindOwned, ReportOwned, ServedOwned, SettingsGroupOwned, ShapeOwned,
+};
 use shrink_wrap::prelude::*;
 use wire_weaver::CallContext;
-use wire_weaver::call::{CallError, Error, ErrorKind};
+use wire_weaver::call::{CallError, Error, ErrorKind, ItemStream};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::block::Blocks;
@@ -29,6 +31,8 @@ pub struct Module {
     groups: Vec<core::result::Result<SettingsGroupOwned, shrink_wrap::Error>>,
     formats: Vec<Box<dyn Format>>,
     jobs: Mutex<Jobs>,
+    /// What the host said the person granted, once.
+    granted: OnceLock<GrantedOwned>,
 }
 
 /// The exports being written.
@@ -73,6 +77,7 @@ impl Module {
             groups: Vec::new(),
             formats: Vec::new(),
             jobs: Mutex::default(),
+            granted: OnceLock::new(),
         }
     }
 
@@ -92,6 +97,11 @@ impl Module {
     pub fn needs(mut self, needs: NeedsOwned) -> Self {
         self.shape.needs = needs;
         self
+    }
+
+    /// What the person granted of what it needs. Nothing before the host said it.
+    pub fn granted(&self) -> &[PermissionKindOwned] {
+        self.granted.get().map_or(&[], |granted| &granted.permissions)
     }
 
     /// What its formats are.
@@ -301,5 +311,18 @@ impl ModuleLevel for Module {
     async fn shape(&self, _: &CallContext) -> core::result::Result<ShapeOwned, Error> {
         self.shape()
             .map_err(|e| Error::new(ErrorKind::Internal, format!("the shape cannot be written: {e:?}")))
+    }
+
+    async fn granted(&self, _: &CallContext, granted: GrantedOwned) -> core::result::Result<(), Error> {
+        self.granted.set(granted).map_err(|_twice| Error::denied("the permissions were told before"))
+    }
+
+    /// No report: an export is many short calls, each with its own answer on how far it is.
+    async fn progress(&self, _: &CallContext) -> core::result::Result<ItemStream<ReportOwned>, Error> {
+        Ok(Box::pin(futures_lite::stream::pending()))
+    }
+
+    async fn settled(&self, _: &CallContext) -> core::result::Result<(), Error> {
+        Ok(())
     }
 }
