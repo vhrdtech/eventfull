@@ -248,9 +248,10 @@ impl ProjectInner {
         Ok(StoredBlob { blob, value: id.0.get(), parts: seal.parts })
     }
 
-    /// Whether a memory bound would drop attachments with the project's oldest pieces.
+    /// Whether a memory bound would drop attachments with the project's oldest pieces: not once it lies on disk.
     fn drops_attachments(&self) -> bool {
-        self.memory_bound().is_some_and(|b| b.when_full == WhenFull::DropOldest)
+        let dropping = self.memory_bound().is_some_and(|b| b.when_full == WhenFull::DropOldest);
+        dropping && self.ring().is_none_or(|r| r.tapes.file().is_none())
     }
 
     /// State this build's wire version on the project track, once, before the first thing an older reader would lose

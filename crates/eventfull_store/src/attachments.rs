@@ -67,8 +67,8 @@ impl Store {
     /// not stored again, and those that no longer read are. The bytes stay in this open until an item names them.
     ///
     /// Refused above the host's limits ([Refused::AttachmentAboveMax], [Refused::AttachmentsFull]), and in a memory
-    /// project that drops its oldest pieces, which would drop them too ([Refused::InMemory]). The host's hook is asked
-    /// of the item that names them, not of the bytes.
+    /// project that drops its oldest pieces, which would drop them too ([Refused::InMemory]), until it is spilled. The
+    /// host's hook is asked of the item that names them, not of the bytes.
     pub fn put_attachment(&self, bytes: &[u8]) -> Result<BlobRef, StoreError> {
         let blob = self.inner.project.inner().put_attachment(bytes)?;
         self.inner.raise();
