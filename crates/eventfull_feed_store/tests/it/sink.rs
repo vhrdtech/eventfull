@@ -7,7 +7,7 @@ use eventfull_feed::{EventRef, WriteItems as _};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Late};
 use eventfull_feed_store::{FEED_DIMENSION, FeedEnd, FeedNumbers, Missing, SinkError, StoreSink, StoredItem};
 use eventfull_store::describe::{clock_to_tape, segment_to_tape, track_def_id};
-use eventfull_store::{Placed, Refused, Store, StoreError, StoreOptions};
+use eventfull_store::{MEMORY_BYTES_MIN, MemoryBound, Placed, Refused, Store, StoreError, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::samples::Scalar;
@@ -319,6 +319,79 @@ fn without_a_shift_the_numbers_are_equal_and_no_list_is_kept() {
     let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read");
     assert_eq!((find(&numbers, 4), find(&numbers, 5)), (here(4), StoredItem::Ahead), "as in the feed");
     assert_eq!(numbers.source(), None, "nothing names the run");
+}
+
+#[test]
+fn a_reader_with_an_older_view_keeps_the_numbers_of_that_view() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    let def = events_def(SOURCE);
+    let id = track_def_id(&def);
+    define(&mut sink, &def);
+    // a chunk holds 50 items at most: the first ones are sealed
+    push_named(&mut sink, 0..60);
+    let before = store.read_relations(run).expect("a run to read");
+    sink.gap(gap(EVENTS, 60..70)).expect("the first shift");
+    push_named(&mut sink, 70..130);
+    // the store says by now that there is a list, which that view does not have
+    assert_eq!(lists(&store, run).len(), 1, "a list of numbers");
+    let numbers = FeedNumbers::of_held(&before, id).expect("the older view reads");
+    assert_eq!((find(&numbers, 9), find(&numbers, 70)), (here(9), StoredItem::Ahead), "no shift up to its end");
+    let numbers = FeedNumbers::read(&store, run, id).expect("the numbers read");
+    assert_eq!((find(&numbers, 65), find(&numbers, 70)), (StoredItem::LeftOut, here(60)), "a new view has it");
+}
+
+#[test]
+fn stored_items_lead_back_to_their_numbers_in_the_feed() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    let def = events_def(SOURCE);
+    define(&mut sink, &def);
+    push_named(&mut sink, 0..10);
+    sink.gap(gap(EVENTS, 10..15)).expect("a gap");
+    push_named(&mut sink, 15..20);
+    sink.gap(gap(EVENTS, 20..24)).expect("a gap");
+    sink.end(EVENTS, &HowOwned::Finished).expect("ends");
+    sink.close(FeedEnd::Finished).expect("closes");
+    let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read");
+    let back = [0, 9, 10, 14, 15, 16].map(|n| numbers.feed_item(ItemNum::new(n)).map(ItemNum::get));
+    assert_eq!(back, [Some(0), Some(9), Some(15), Some(19), Some(24), None], "the number after the last one too");
+}
+
+/// 4 KiB that no codec makes smaller, others for each `seed` (splitmix64).
+fn noise(seed: u64) -> Vec<u8> {
+    let word = |i: u64| {
+        let z = (seed * 512 + i).wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    (0..512).flat_map(|i| word(i).to_le_bytes()).collect()
+}
+
+#[test]
+fn numbers_whose_list_the_memory_limit_dropped_are_not_guessed() {
+    const ITEMS_MAX: u64 = 4_000;
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("a memory store");
+    let (run, mut sink) = sink(&store, "copy");
+    let def = events_def(SOURCE);
+    let id = track_def_id(&def);
+    define(&mut sink, &def);
+    push_named(&mut sink, 0..3);
+    sink.gap(gap(EVENTS, 3..5)).expect("the only shift, in the oldest piece");
+    let dropped = || store.memory_held().expect("in memory").expect("held").dropped_pieces;
+    let mut next = 5;
+    while dropped() < 3 {
+        assert!(next < ITEMS_MAX, "the limit never dropped a piece");
+        push(&mut sink, EVENTS, tick(next), &noise(next), &[]).expect("an item");
+        next += 1;
+    }
+    let numbers = FeedNumbers::read(&store, run, id).expect("the numbers read");
+    let last_sealed = next - 60;
+    let found = [0, 4, 5, last_sealed].map(|n| find(&numbers, n));
+    assert_eq!(found, [StoredItem::Forgotten; 4], "nothing says that they are shifted by 2");
+    assert_eq!(numbers.feed_item(ItemNum::new(last_sealed)), None, "nor the other way");
+    assert_eq!(find_now(&sink, EVENTS, last_sealed), here(last_sealed - 2), "the sink still knows");
 }
 
 #[test]

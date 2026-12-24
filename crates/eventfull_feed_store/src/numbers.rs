@@ -12,6 +12,9 @@
 //! Items left out at the end of a track stand before an item that never came. A row of very many causes takes several
 //! stretches, all but the last without an item.
 //!
+//! A shift is written with the item after it. Items left out just before a crash, with none after them, stand nowhere:
+//! their numbers read as [Ahead](StoredItem::Ahead), as those of items that never came.
+//!
 //! A track without such a list has the numbers of the feed. The store hides the list from lanes, and a source does not
 //! send it on: a copy of the run makes one of its own.
 
@@ -23,8 +26,8 @@ use eventfull_store::describe::track_def_id;
 use eventfull_store::{HeldRelations, Placed, Refused, Store, StoreError};
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    DimensionOwned, Ends, EventsDef, ItemNum, ItemsOwned, RelationDefOwned, RelationIndex, RelationTarget, RelationValues, TrackDefOwned,
-    TrackKindOwned, TrackNum, TrackRepeat, TypeRefOwned,
+    Dimension, DimensionOwned, Ends, EventsDef, ItemNum, ItemsOwned, RelationDefOwned, RelationIndex, RelationTarget, RelationValues,
+    TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, TypeRefOwned,
 };
 
 use crate::sink::SinkError;
@@ -44,8 +47,9 @@ const ITEM_WIRE: WireVersion = WireVersion::new(4, 17);
 /// The relation that holds the number in this run.
 const ITEM_RELATION: &str = "item";
 
-/// Most stretches of a track that a sink keeps in memory, 1 MiB of them. The run keeps every one.
-pub(crate) const STRETCHES_HELD_MAX: usize = 65_536;
+/// Most entries of what was left out in the list of one track, a stretch without one counted as one. Both the sink and a
+/// reader of the run hold the whole list, a few MiB at this limit; a feed that goes past it is ended.
+pub(crate) const SHIFTS_MAX: usize = 65_536;
 
 /// Most entries of what was left out in one item of the list, so that it stays far below a block. More go to another.
 pub(crate) const LEFT_OUT_MAX: usize = 256;
@@ -95,7 +99,7 @@ pub enum StoredItem {
     LeftOut,
     /// It has not come.
     Ahead,
-    /// It lies before the part of the list that is still held, so nobody can say here.
+    /// The part of the list that says it was dropped at the memory limit of the store, so nobody can say.
     Forgotten,
 }
 
@@ -121,7 +125,7 @@ struct Stretch {
 /// The stretches of a track, and where both numberings go on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stretches {
-    /// Both numbers never decrease from one to the next
+    /// Both numbers never decrease from one to the next. At most [SHIFTS_MAX] and one before them
     held: VecDeque<Stretch>,
     /// Whether the first stretches are among them
     whole: bool,
@@ -170,12 +174,13 @@ impl Stretches {
         self.feed = self.feed.saturating_add(count);
     }
 
+    /// Those of a track of `stored` items whose whole list was dropped: nothing says which items of the feed they are.
+    fn forgotten(stored: u64) -> Self {
+        Self { held: VecDeque::new(), whole: false, feed: u64::MAX, stored }
+    }
+
     /// The next item begins a stretch.
     pub(crate) fn begin(&mut self) {
-        if self.held.len() >= STRETCHES_HELD_MAX {
-            self.held.pop_front();
-            self.whole = false;
-        }
         self.held.push_back(Stretch { feed: self.feed, stored: self.stored });
     }
 
@@ -196,18 +201,43 @@ impl Stretches {
             None => StoredItem::LeftOut,
         }
     }
+
+    /// The feed's number of the run's item `stored`, or of the next item of the feed for the number after the last.
+    fn feed_item(&self, stored: ItemNum) -> Option<ItemNum> {
+        let stored = stored.get();
+        if stored > self.stored || (self.held.is_empty() && !self.whole) {
+            return None;
+        }
+        if stored == self.stored {
+            return Some(self.feed());
+        }
+        let after = self.held.partition_point(|s| s.stored <= stored);
+        let stretch = after.checked_sub(1).and_then(|i| self.held.get(i))?;
+        stretch.feed.checked_add(stored.checked_sub(stretch.stored)?).map(ItemNum::new)
+    }
+}
+
+/// The id of the list of numbers of track `of`: that of its key with one dimension more.
+fn list_id(of: &TrackDefOwned) -> TrackId {
+    let dimensions = list_dimensions(of);
+    let dimensions = dimensions.iter().map(|d| Dimension { name: &d.name, value: &d.value });
+    TrackId(ww_tape::track_id(of.key, dimensions).get())
+}
+
+fn list_dimensions(of: &TrackDefOwned) -> Vec<DimensionOwned> {
+    let mut dimensions = of.dimensions.clone();
+    dimensions.push(DimensionOwned { name: FEED_DIMENSION.to_owned(), value: LIST_VALUE.to_owned() });
+    dimensions.sort_by(|a, b| a.name.cmp(&b.name));
+    dimensions
 }
 
 /// The definition of the list of numbers of track `of`, which run `by` writes.
 pub(crate) fn list_def(of: &TrackDefOwned, by: RunId, number: TrackNum) -> TrackDefOwned {
-    let mut dimensions = of.dimensions.clone();
-    dimensions.push(DimensionOwned { name: FEED_DIMENSION.to_owned(), value: LIST_VALUE.to_owned() });
-    dimensions.sort_by(|a, b| a.name.cmp(&b.name));
     TrackDefOwned {
         number,
         key: of.key,
         clock: of.clock,
-        dimensions,
+        dimensions: list_dimensions(of),
         items: ItemsOwned::ShrinkWrap(TypeRefOwned {
             wire: Some(ITEM_WIRE),
             ..eventfull_core::type_ref_owned(ITEM_PATH)
@@ -243,23 +273,57 @@ impl FeedNumbers {
     /// Without a list of numbers, the numbers are those of the feed. Of a run still being written, it knows the sealed
     /// items.
     pub fn read(store: &Store, run: RunId, track: TrackId) -> Result<Self, SinkError> {
-        // what the definitions name, a reader taken after them has
-        let described = store.described(run)?;
         let held = store.read_relations(run)?;
-        let def = described.track_by_id(track).ok_or(unknown(track))?;
-        let end = held.run().chain_of(track).chunks(track)?.iter().map(|c| c.end_item()).max().unwrap_or(0);
-        let list = track_def_id(&list_def(def, run, def.number));
-        if described.track_by_id(list).is_some() {
-            return Self::of_list(&held, (track, list), end);
+        let written = held.run().chain_of(track).described().track_by_id(track).is_some();
+        if !written && store.described(run)?.track_by_id(track).is_some() {
+            // defined a moment ago: no item of it is in the files
+            return Ok(Self::equal(0));
         }
+        Self::of_held(&held, track)
+    }
+
+    /// As [read](Self::read), of the run as `held` has it: for a reader that goes on with the same view.
+    pub fn of_held(held: &HeldRelations, track: TrackId) -> Result<Self, SinkError> {
+        let chain = held.run().chain_of(track);
+        // One view says both how many items there are and whether there is a list. The list is in the files before any
+        // item it is about, so a view without it has no item with another number.
+        let described = chain.described();
+        let list = list_id(described.track_by_id(track).ok_or(unknown(track))?);
+        // the chunks held, or those dropped where none is
+        let dropped = chain.dropped(track)?.map_or(0, |d| d.items.end);
+        let end = chain.chunks(track)?.iter().map(|c| c.end_item()).max().unwrap_or(0).max(dropped);
+        if described.track_by_id(list).is_none() {
+            return Ok(Self::equal(end));
+        }
+        let chain = held.run().chain_of(list);
+        match chain.chunks(list)?.iter().map(|c| c.end_item()).max() {
+            // no sink writes a longer one, so it is not read into memory
+            Some(listed) if usize::try_from(listed).map_or(true, |n| n > SHIFTS_MAX) => Err(SinkError::Shifts(track)),
+            Some(_) => Self::of_list(held, (track, list), end),
+            None if chain.dropped(list)?.is_some() => Ok(Self { stretches: Stretches::forgotten(end), ..Self::equal(end) }),
+            // defined, and its first item is not written
+            None => Ok(Self::equal(end)),
+        }
+    }
+
+    /// Those of a track of `end` items without a shift.
+    fn equal(end: u64) -> Self {
         let mut stretches = Stretches::starting(ItemNum::ZERO);
         stretches.add(end);
-        Ok(Self { source: None, stretches, missing: Vec::new() })
+        Self { source: None, stretches, missing: Vec::new() }
     }
 
     /// What the run holds of the feed's `item`.
     pub fn stored_item(&self, item: ItemNum) -> StoredItem {
         self.stretches.find(item)
+    }
+
+    /// The feed's number of the run's item `stored`, the reverse of [stored_item](Self::stored_item); None past the end of
+    /// the run, and where the list that said it was dropped.
+    ///
+    /// The number after the last item is answered with the number that the feed goes on at.
+    pub fn feed_item(&self, stored: ItemNum) -> Option<ItemNum> {
+        self.stretches.feed_item(stored)
     }
 
     /// Every place where the run lacks items of the feed, in order, those at the end of the track included.
@@ -297,12 +361,17 @@ impl FeedNumbers {
         // a memory bound drops the first items of a list
         let whole = read.items.first().is_none_or(|i| i.ordinal == 0);
         let mut ordinal = read.items.first().map_or(0, |i| i.ordinal);
+        let mut told = 0usize;
         for item in &read.items {
             let FeedStretchOwned { item: of, left_out } =
                 FeedStretchOwned::from_ww_bytes_owned(&item.payload).map_err(StoreError::Encode)?;
             let name = relations.name(Placed::Run(item.ordinal)).ok_or_else(broken)?;
             let stored = relations.value(&name, relation)?.ok_or_else(broken)?;
             if of.track != track || *source.get_or_insert(of.run) != of.run || item.ordinal != ordinal {
+                return Err(broken());
+            }
+            told = told.saturating_add(left_out.len());
+            if told > SHIFTS_MAX {
                 return Err(broken());
             }
             ordinal = ordinal.saturating_add(1);
@@ -324,10 +393,6 @@ impl FeedNumbers {
                 _ => missing.push(hole),
             }
             stretches.push_back(next);
-        }
-        if stretches.is_empty() {
-            // defined, and its first item is not written
-            stretches.push_back(Stretch { feed: 0, stored: 0 });
         }
         let last = stretches.back().copied().ok_or_else(broken)?;
         let on = end.checked_sub(last.stored).ok_or_else(broken)?;
@@ -438,17 +503,40 @@ mod tests {
     }
 
     #[test]
-    fn stretches_past_the_bound_are_forgotten_and_not_guessed() {
-        let mut s = Stretches::starting(ItemNum::ZERO);
-        s.add(1);
-        for _ in 0..STRETCHES_HELD_MAX {
-            s.skip(1);
-            s.begin();
-            s.add(1);
+    fn each_stored_item_leads_back_to_its_number_in_the_feed() {
+        let mut s = Stretches::starting(ItemNum::new(100));
+        let back = |s: &Stretches, n| s.feed_item(ItemNum::new(n)).map(ItemNum::get);
+        assert_eq!(back(&s, 0), Some(100), "the first to come");
+        s.begin();
+        s.add(3);
+        s.skip(5);
+        assert_eq!((back(&s, 2), back(&s, 3)), (Some(102), Some(108)), "the next one comes after the gap");
+        s.begin();
+        s.add(2);
+        for stored in 0..5 {
+            let feed = s.feed_item(ItemNum::new(stored)).expect("an item of the run");
+            assert_eq!(s.find(feed), here(stored), "there and back, item {stored}");
         }
-        assert_eq!(s.held.len(), STRETCHES_HELD_MAX, "no more are held");
-        assert_eq!(find(&s, 0), StoredItem::Forgotten, "the first stretch was let go");
-        assert_eq!(find(&s, 2), here(1), "the second is held");
-        assert_eq!(find(&s, 3), StoredItem::LeftOut, "and the gap after it");
+        assert_eq!((back(&s, 5), back(&s, 6)), (Some(110), None), "the next one, and nothing past it");
+    }
+
+    #[test]
+    fn numbers_whose_stretch_was_dropped_are_forgotten_and_not_guessed() {
+        let none = Stretches::forgotten(20);
+        assert_eq!([0, 19, 20, 500].map(|n| find(&none, n)), [StoredItem::Forgotten; 4], "nothing says where they are");
+        assert_eq!([0, 19, 20].map(|n| none.feed_item(ItemNum::new(n))), [None; 3], "nor what they were");
+        let last = Stretches {
+            held: VecDeque::from([Stretch { feed: 30, stored: 12 }]),
+            whole: false,
+            feed: 38,
+            stored: 20,
+        };
+        assert_eq!(
+            [29, 30, 38].map(|n| find(&last, n)),
+            [StoredItem::Forgotten, here(12), StoredItem::Ahead],
+            "the last is held"
+        );
+        let back = [11, 12, 20].map(|n| last.feed_item(ItemNum::new(n)));
+        assert_eq!(back, [None, Some(ItemNum::new(30)), Some(ItemNum::new(38))], "from the first held on");
     }
 }
