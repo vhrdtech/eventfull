@@ -35,22 +35,25 @@ mod linux {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::fs::{File, Permissions};
-    use std::io;
+    use std::io::{self, Write};
     use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::SystemTime;
 
+    use drm::Device;
     use eventfull_module_host::{Confinement, MemoryRoom, OpenPart, confine_self};
     use exact_units::Bytes;
-    use rustix::fs::{AtFlags, CWD, MemfdFlags, Timespec, Timestamps, listxattr, memfd_create, utimensat};
+    use rustix::fs::{
+        AtFlags, CWD, FallocateFlags, MemfdFlags, OFlags, Timespec, Timestamps, fallocate, listxattr, memfd_create, utimensat,
+    };
     use rustix::io::Errno;
     use rustix::net::{
         AddressFamily, Protocol, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, ipproto, sendto, socket_with, socketpair,
     };
-    use rustix::process::{set_parent_process_death_signal, setpgid, setsid};
+    use rustix::process::{Pid, getpriority_process, set_parent_process_death_signal, setpgid, setpriority_process, setsid};
 
     /// Tries `name` with `argument`.
     pub fn attempt(name: &str, argument: &str) -> io::Result<()> {
@@ -93,16 +96,62 @@ mod linux {
             "room" => room(argument),
             "worker" => worker(argument),
             // asks to live on after the app
-            "outlive" => Ok(set_parent_process_death_signal(None)?),
+            "pdeathsig" => Ok(set_parent_process_death_signal(None)?),
             "attributes" => Ok(listxattr(argument, [0_u8; 1024].as_mut_slice()).map(drop)?),
             "program" => program(),
-            "memory-file" => Ok(memfd_create("probe", MemfdFlags::CLOEXEC).map(drop)?),
+            "memory-file" => memory_file(),
+            // makes a file nobody finds by a name
+            "nameless" => {
+                let nameless = OFlags::TMPFILE.bits().cast_signed();
+                File::options().write(true).custom_flags(nameless).open(argument).map(drop)
+            }
+            "remove" => std::fs::remove_file(argument),
+            "rename" => std::fs::rename(argument, format!("{argument}.new")),
+            "symlink" => symlink("own", format!("{argument}.symlink")),
+            // takes room on the disk that the size of the file does not tell
+            "reserve" => Ok(fallocate(File::options().write(true).open(argument)?, FallocateFlags::KEEP_SIZE, 0, 1 << 16)?),
+            // gives the room of a file back
+            "cut" => File::options().write(true).open(argument)?.set_len(0),
+            // writes twice the bytes the test grants
+            "fill" => std::fs::write(argument, vec![1; 2 << 20]),
+            "names" => std::fs::read_dir(argument).map(drop),
+            // leaves another process the share of the processors it has
+            "share" => {
+                let process = argument.parse().ok().and_then(Pid::from_raw);
+                Ok(setpriority_process(process, getpriority_process(process)?)?)
+            }
+            "gpu" => gpu(argument),
             _ => Err(io::Error::other(format!("an unknown order {name}"))),
         }
     }
 
     fn socket(family: AddressFamily, kind: SocketType, protocol: Option<Protocol>) -> io::Result<std::os::fd::OwnedFd> {
         Ok(socket_with(family, kind, SocketFlags::CLOEXEC, protocol)?)
+    }
+
+    /// A node of a GPU, as the drm crate asks for one.
+    struct Node(File);
+
+    impl AsFd for Node {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.0.as_fd()
+        }
+    }
+
+    impl Device for Node {}
+
+    /// Opens a node of a GPU and asks its driver for its name, which goes to the standard error for a person who looks.
+    fn gpu(node: &str) -> io::Result<()> {
+        let node = Node(File::options().read(true).write(true).open(node)?);
+        let driver = node.get_driver()?;
+        writeln!(io::stderr(), "driver {}", driver.name().to_string_lossy())
+    }
+
+    /// Memory as a file, as a driver of a GPU shares it: made, sized and written.
+    fn memory_file() -> io::Result<()> {
+        let mut file = File::from(memfd_create("probe", MemfdFlags::CLOEXEC)?);
+        file.set_len(1 << 16)?;
+        file.write_all(&[1; 1 << 12])
     }
 
     /// Finds out whether something is open besides the input, output and standard error. A confined program can't read
@@ -163,6 +212,7 @@ mod linux {
             memory: None,
             read: Vec::new(),
             write: Vec::new(),
+            written: None,
             gpu: false,
             network: false,
             devices: Vec::new(),

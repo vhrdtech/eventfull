@@ -14,8 +14,8 @@ use super::{ConfineError, Confined, Confinement};
 const ADDRESSES_OVER_MEMORY_MAX: Bytes<u64> = Bytes::new(1 << 30);
 /// Files, pipes and sockets open at once.
 const OPEN_FILES_MAX: u64 = 256;
-/// One file it writes. How many it writes is not limited.
-const WRITTEN_FILE_MAX: Bytes<u64> = Bytes::new(4 << 30);
+/// The same with the GPU: a driver opens its nodes many times and shares memory as files.
+const OPEN_FILES_WITH_GPU_MAX: u64 = 1024;
 
 /// What a process does after it confined itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub(super) fn confine(confinement: &Confinement, parent: Pid, next: Next) -> Res
     #[cfg(target_os = "linux")]
     let rules = super::rules::rules(confinement)?;
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-    let filters = super::calls::Filters::new(confinement.network, next)?;
+    let filters = super::calls::Filters::new(confinement, next)?;
     limit_files(confinement)?;
     #[cfg(target_os = "linux")]
     let mut closes = super::open::Closes::on_linux(super::rules::enforce(rules)?);
@@ -74,15 +74,29 @@ fn end_with(parent: Pid) -> Result<(), ConfineError> {
 fn limit_files(confinement: &Confinement) -> Result<(), ConfineError> {
     // the memory of a process must not land in a file the person did not ask for
     set("core dumps", Resource::Core, 0)?;
-    set("open files", Resource::Nofile, OPEN_FILES_MAX)?;
-    let written = if confinement.write.is_empty() { 0 } else { WRITTEN_FILE_MAX.get() };
-    set("written files", Resource::Fsize, written)
+    let open = if confinement.gpu { OPEN_FILES_WITH_GPU_MAX } else { OPEN_FILES_MAX };
+    set("open files", Resource::Nofile, open)?;
+    set("written files", Resource::Fsize, file_max(confinement))
+}
+
+/// The most bytes in one file. With the GPU also in one piece of memory the program has as a file, which the system
+/// limits as one: a driver that asks for a byte too much would end the program.
+fn file_max(confinement: &Confinement) -> u64 {
+    let written = confinement.writable().map_or(0, |written| written.get());
+    if confinement.gpu {
+        written.max(confinement.memory.map_or(u64::MAX, |memory| memory.get()))
+    } else {
+        written
+    }
 }
 
 fn limit_memory(confinement: &Confinement) -> Result<(), ConfineError> {
     if let Some(memory) = confinement.memory {
         let memory = memory.get();
-        set("address space", Resource::As, memory.saturating_add(ADDRESSES_OVER_MEMORY_MAX.get()))?;
+        // a GPU's driver keeps addresses for all memory of the PC and the GPU, many times what it uses
+        if !confinement.gpu {
+            set("address space", Resource::As, memory.saturating_add(ADDRESSES_OVER_MEMORY_MAX.get()))?;
+        }
         set("memory", Resource::Data, memory)?;
     }
     Ok(())
@@ -93,4 +107,36 @@ pub(super) fn set(limit: &'static str, resource: Resource, max: u64) -> Result<(
     let max = getrlimit(resource).maximum.map_or(max, |held| held.min(max));
     let limits = Rlimit { current: Some(max), maximum: Some(max) };
     setrlimit(resource, limits).map_err(|cause| ConfineError::Limit { limit, cause: io::Error::from(cause) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_has_the_bytes_granted_and_with_the_gpu_as_many_as_memory() {
+        let mut confinement = Confinement {
+            memory: Some(Bytes::new(100)),
+            read: Vec::new(),
+            write: vec!["/work".into()],
+            written: Some(Bytes::new(7)),
+            network: false,
+            gpu: false,
+            devices: Vec::new(),
+        };
+        assert_eq!(file_max(&confinement), 7);
+        confinement.gpu = true;
+        assert_eq!(file_max(&confinement), 100);
+        confinement.written = Some(Bytes::new(1000));
+        assert_eq!(file_max(&confinement), 1000);
+        confinement.memory = None;
+        assert_eq!(file_max(&confinement), u64::MAX);
+        confinement.gpu = false;
+        confinement.written = None;
+        assert_eq!(file_max(&confinement), 0);
+        // bytes granted and no folder for them
+        confinement.written = Some(Bytes::new(7));
+        confinement.write.clear();
+        assert_eq!(file_max(&confinement), 0);
+    }
 }

@@ -1,4 +1,11 @@
 //! What stays open to a confined program, from what the system closes and what the program asked for.
+//!
+//! What a dialog has to say of the systems:
+//!
+//! - Linux with Landlock keeps a module to what it was granted.
+//! - Windows and macOS protect nothing yet: a module reaches all the person can, their files first.
+//! - The GPU is an act of trust on every system. Its driver is a large part of the kernel, made for programs that mean
+//!   well, and the memory of the module has no full limit any more.
 
 use super::Confinement;
 
@@ -30,15 +37,18 @@ pub enum OpenPart {
     SharedMemory,
     /// The secrets the kernel keeps for the person, such as those of network drives.
     Keys,
-    /// The GPU and its driver in the kernel, which other programs draw with too.
+    /// The GPU and its driver in the kernel, which other programs draw with too. A module that computes there can slow or
+    /// stop what is on the screen, and a fault of the driver is a way out of all the other limits.
     Gpu,
     /// Devices: those given to it, or every one where the system can't tell them apart.
     Devices,
-    /// Memory without a limit.
+    /// Memory without a limit. With the GPU the limit holds for the program's own memory only: what it shares with the
+    /// GPU, or keeps in the GPU, has none.
     Memory,
     /// Programs it starts that outlive it. On Unix they stay confined, each with a memory limit of its own.
     Detached,
-    /// Room on the disk: the size of a file it writes is limited, how many it writes is not.
+    /// Room on the disk. The system limits the size of one file it writes, not how many it writes. The host counts them
+    /// all while the module runs, and ends one that writes more than granted: a moment later, so more can be written.
     Disk,
     /// Running on after an app that ended without ending it, such as in a crash. It stays confined.
     OutlivesApp,
@@ -57,13 +67,18 @@ pub(super) struct Closes {
     pub(super) memory: bool,
     pub(super) detached: bool,
     /// What only a filter of system calls closes: changes to files by their paths, protocols besides TCP and UDP, shared
-    /// memory and the kernel's keys.
+    /// memory, the kernel's keys and the share of the PC's time that other programs get.
     pub(super) by_calls: bool,
     /// Running on after the app.
     pub(super) outlives_app: bool,
 }
 
 impl Closes {
+    /// Whether the person's files are closed, to read and to write.
+    pub(super) const fn files(&self) -> bool {
+        self.read_files && self.write_files
+    }
+
     /// What this system closes, by asking it.
     #[cfg(target_os = "linux")]
     pub(super) fn here() -> Self {
@@ -128,14 +143,14 @@ pub(super) fn parts(closes: &Closes, confinement: &Confinement) -> Vec<OpenPart>
         (OpenPart::OtherNetwork, !closes.by_calls),
         (OpenPart::LocalSockets, !closes.local_sockets),
         (OpenPart::Signals, !closes.signals),
-        (OpenPart::Scheduling, true),
+        (OpenPart::Scheduling, !closes.by_calls),
         (OpenPart::SharedMemory, !closes.by_calls),
         (OpenPart::Keys, !closes.by_calls),
         (OpenPart::Gpu, confinement.gpu || !closes.devices),
         (OpenPart::Devices, !confinement.devices.is_empty() || !closes.devices),
-        (OpenPart::Memory, confinement.memory.is_none() || !closes.memory),
+        (OpenPart::Memory, confinement.memory.is_none() || confinement.gpu || !closes.memory),
         (OpenPart::Detached, !closes.detached),
-        (OpenPart::Disk, !confinement.write.is_empty() || !closes.write_files),
+        (OpenPart::Disk, confinement.writable().is_some() || !closes.write_files),
         (OpenPart::OutlivesApp, !closes.outlives_app),
     ]
     .into_iter()
@@ -157,6 +172,7 @@ mod tests {
             memory: Some(Bytes::new(1 << 20)),
             read: Vec::new(),
             write: Vec::new(),
+            written: None,
             network: false,
             gpu: false,
             devices: Vec::new(),
@@ -188,6 +204,7 @@ mod tests {
         let asked = Confinement {
             memory: None,
             write: vec!["/work".into()],
+            written: Some(Bytes::new(1 << 20)),
             network: true,
             gpu: true,
             devices: vec!["/dev/ttyACM0".into()],
@@ -207,6 +224,32 @@ mod tests {
             assert!(!without.contains(&part) && with.contains(&part), "{part:?}");
         }
         assert_eq!(with.len(), without.len() + added.len());
+    }
+
+    #[test]
+    fn the_gpu_opens_itself_and_memory() {
+        let closes = Closes { devices: true, memory: true, ..Closes::default() };
+        let without = parts(&closes, &nothing_asked());
+        let with = parts(&closes, &Confinement { gpu: true, ..nothing_asked() });
+        let added: Vec<OpenPart> = with.into_iter().filter(|part| !without.contains(part)).collect();
+        assert_eq!(added, [OpenPart::Gpu, OpenPart::Memory]);
+    }
+
+    #[test]
+    fn a_folder_without_bytes_to_write_opens_no_room_on_the_disk() {
+        let closes = Closes { write_files: true, ..Closes::default() };
+        for written in [None, Some(Bytes::new(0))] {
+            let asked = Confinement { write: vec!["/work".into()], written, ..nothing_asked() };
+            assert!(!parts(&closes, &asked).contains(&OpenPart::Disk), "{written:?}");
+        }
+    }
+
+    #[test]
+    fn files_are_closed_only_to_read_and_to_write() {
+        let both = Closes { read_files: true, write_files: true, ..Closes::default() };
+        assert!(both.files());
+        assert!(!Closes { write_files: false, ..both }.files());
+        assert!(!Closes { read_files: false, ..both }.files());
     }
 
     #[cfg(target_os = "linux")]
@@ -232,7 +275,7 @@ mod tests {
     fn with_the_filter_and_the_rules_on_files_little_stays_open() {
         use landlock::ABI;
         let open = |abi| parts(&Closes::with(abi, true), &nothing_asked());
-        assert_eq!(open(ABI::V6), [OpenPart::FileDetails, OpenPart::Scheduling, OpenPart::OutlivesApp]);
+        assert_eq!(open(ABI::V6), [OpenPart::FileDetails, OpenPart::OutlivesApp]);
         assert!(open(ABI::V5).contains(&OpenPart::Signals));
         // through a file or another program it reaches all that the filter alone refuses
         assert_eq!(open(ABI::Unsupported).len(), PARTS);
