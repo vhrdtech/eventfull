@@ -722,14 +722,11 @@ fn an_id_whose_entry_is_void_stays_known_until_allowed_or_forgotten() {
     assert_eq!(read.void, [VoidEntry { module: "tech.vhrd.mf4".into(), line: 1 }], "the app still tells of it");
     assert_eq!(read.list, list);
 
-    let [mf4, fast] = modules();
-    let mf4 = ModuleFile {
-        shape: ShapeOwned {
-            module: "tech.vhrd.mf4".into(),
-            groups: vec![],
-            ..asking([memory(7)])
-        },
-        ..mf4
+    let [mut mf4, fast] = modules();
+    mf4.shape = ShapeOwned {
+        module: "tech.vhrd.mf4".into(),
+        groups: vec![],
+        ..asking([memory(7)])
     };
     let fast = named(fast, "tech.vhrd.mf4.fast");
     let overlapping = Standing::Overlapping { allowed: vec!["tech.vhrd.mf4".into()] };
