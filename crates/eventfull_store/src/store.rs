@@ -1902,10 +1902,14 @@ pub struct StoreWriter {
 }
 
 impl Drop for StoreWriter {
-    /// A writer dropped without a close ends the item waits on its run: no item comes any more.
+    /// A writer dropped without a close, by a panic too, ends its run for the cursors ([crate::RunCursor]) and the item
+    /// waits of this process: no item comes any more. What a track's handle still out pushes after it is not given to
+    /// them. The files say nothing of it: the next open of the project recovers the run.
     fn drop(&mut self) {
         if !self.closed {
-            self.writer.live().end_waits(WaitsEnded::WriterGone);
+            let live = self.writer.live();
+            live.leave();
+            live.end_waits(WaitsEnded::WriterGone);
         }
     }
 }
