@@ -5253,7 +5253,7 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `Cutter` encodes items as blocks within the receiver's limits; a sealed chunk goes as it is where it fits.
   - Where: `eventfull_feed/src/{sender,source,cut}.rs`.
   - Tested: `eventfull_feed/tests/it/feed.rs`.
-  - Open: property tests over any order of news, acknowledgements, breaks and resumes; the skip to the newest with a gap (`RealTime`).
+  - Open: property tests over any order of news, acknowledgements, breaks and resumes.
 - 🚧 **FEED-3 feed-receiver**
   - `Receiver` checks frames, puts blocks together within the limits, checks blocks against their definitions, and keeps the next item per track.
   - A frame out of place, a block that lies about its items, times or size, and an unknown track are refused by name.
@@ -5275,7 +5275,7 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - A run that was aborted or cut ends its tracks as failed, with the reason. Late items, which are in the backfill run, are not sent.
   - Where: `eventfull_feed_store/src/{source,define}.rs`.
   - Tested: `eventfull_feed_store/tests/it/feed.rs`.
-  - Open: marks from the store's covered time; tests with typed items, relations, clock maps and several runs.
+  - Open: marks from the store's covered time; the cursor's policy per feed, its skip sent as a gap; tests with typed items, relations, clock maps and several runs.
 - 🚧 **FEED-6 store-sink**
   - `StoreSink` writes what a feed brings into a run of its own; a feed that ends halfway leaves the run aborted, with the reason.
   - The store numbers what it holds, so numbers after a gap differ from the feed's.
