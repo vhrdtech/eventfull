@@ -89,6 +89,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).
 - A track that stopped no longer says "live: being recorded" while its run is still written (TL-370).
 - A heat map's colours no longer start hundreds of decibels too low where digital silence lies between the sound (TL-367).
 - A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
