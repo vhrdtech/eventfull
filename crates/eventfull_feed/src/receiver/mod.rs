@@ -5,7 +5,9 @@ pub(crate) mod check;
 
 use std::collections::BTreeMap;
 
-use eventfull_feed_api::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Limits, Mark, Next, Part, Position, RunId};
+use eventfull_feed_api::{
+    BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Late, Limits, Mark, Next, Part, Position, RunId,
+};
 use shrink_wrap::traits::DeserializeShrinkWrapOwned as _;
 use ww_tape::{Definitions, DescribeOwned, ItemNum, Slot, TrackNum};
 
@@ -50,6 +52,10 @@ struct Track {
     mark: Option<i64>,
     /// The last mark of this attach
     said: Option<i64>,
+    /// How many items came too late, kept over a resume
+    late: u64,
+    /// The last such count of this attach
+    late_said: u64,
     /// None until its definition came in this attach
     form: Option<TrackForm>,
     part: Option<Assembly>,
@@ -64,6 +70,8 @@ impl Track {
             last_tick: None,
             mark: None,
             said: None,
+            late: 0,
+            late_said: 0,
             form: None,
             part: None,
             ended: false,
@@ -72,7 +80,14 @@ impl Track {
 
     /// The same track at the start of an attach.
     fn again(self) -> Self {
-        Self { said: None, form: None, part: None, ended: false, ..self }
+        Self {
+            said: None,
+            late_said: 0,
+            form: None,
+            part: None,
+            ended: false,
+            ..self
+        }
     }
 }
 
@@ -143,6 +158,7 @@ impl Receiver {
             FrameOwned::Block(part) => self.block(part),
             FrameOwned::Gap(gap) => self.gap(gap).map(Some),
             FrameOwned::Mark(mark) => self.mark(mark),
+            FrameOwned::Late(late) => self.late(late),
             FrameOwned::End(end) => self.end(end).map(Some),
             FrameOwned::Finish => self.finish().map(|()| None),
             // the check refused it
@@ -258,6 +274,21 @@ impl Receiver {
         }
         t.mark = Some(until);
         Ok(Some(News::Mark(mark)))
+    }
+
+    /// None for a count that is no more than one before.
+    fn late(&mut self, late: Late) -> Result<Option<News>, Fault> {
+        let t = going_on(&mut self.tracks, late.track, None)?;
+        if late.items < t.late_said {
+            let why = Wrong::OutOfPlace { what: Place::Late, expected: t.late_said, got: late.items };
+            return Err(Fault::at(late.track, t.next_item, why));
+        }
+        t.late_said = late.items;
+        if late.items <= t.late {
+            return Ok(None);
+        }
+        t.late = late.items;
+        Ok(Some(News::Late(late)))
     }
 
     fn end(&mut self, end: EndOwned) -> Result<News, Fault> {

@@ -1,7 +1,7 @@
 //! Reads tracks of one run by item number, and goes on as the run grows: what a feed sends from ([RunCursor]).
 //!
-//! It takes no lock of the writer for longer than a snapshot does and keeps nothing in the store, so a cursor nobody
-//! reads costs the writer nothing. It looks at the run only when the store says that something changed.
+//! It takes no lock of the writer for longer than a snapshot does and keeps no item in the store, so a cursor nobody
+//! reads costs the writer nothing. [Store::readers] lists it with how far it is. It looks at the run only when the store says that something changed.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -13,12 +13,16 @@ use eventfull_core::{RunId, TrackId};
 use crate::error::{Refused, StoreError};
 use crate::live::{OpenChunk, TrackSnapshot};
 use crate::open_series::OpenSeries;
+use crate::readers::{Pressure, Reader, ReaderStats, TrackLag};
 use crate::store::{HeldRun, Look, Store, Subscription};
 
 /// Reads tracks of a run, written now or closed, each item once and in order.
 ///
 /// Only items whose numbers are final are given ([TrackSnapshot::stable_items]). Late items, which went to the run's
-/// backfill run, are not of this run and not given.
+/// backfill run, are not of this run and not given: [Self::late_items] counts them.
+///
+/// Among tracks of one clock the one whose next item starts earliest comes first, a sealed chunk by its first tick.
+/// Tracks of clocks without a map between them take turns.
 pub struct RunCursor {
     store: Arc<Store>,
     run: RunId,
@@ -28,6 +32,8 @@ pub struct RunCursor {
     /// The track to look at first, so that none waits for another
     turn: usize,
     written: Written,
+    /// What the store's list says of it
+    stats: Arc<Reader>,
 }
 
 /// Whether the run was written when the cursor looked last.
@@ -43,6 +49,8 @@ enum Written {
 struct Place {
     track: TrackId,
     next: u64,
+    /// Items that came too late for it, as of the last look at its writer
+    late: u64,
     /// Its open items as of the last look
     open: Open,
     ended: bool,
@@ -85,6 +93,8 @@ pub enum CursorHeld {
     Events(OpenChunk),
     /// Samples that no chunk holds yet: these and perhaps others.
     Samples(Box<OpenSeries>),
+    /// Nothing: the reader was too far behind, and the [Pressure] left them out.
+    Skipped,
     /// Nothing: the memory limit of the run dropped them.
     Dropped,
     /// Nothing: the files have no chunk of them.
@@ -105,8 +115,9 @@ pub enum RunEnd {
 }
 
 impl RunCursor {
-    /// A cursor over `tracks` of run `run`, each from the item given.
-    pub fn new(store: Arc<Store>, run: RunId, tracks: &[(TrackId, u64)]) -> Result<Self, StoreError> {
+    /// A cursor over `tracks` of run `run`, each from the item given, that goes on under `pressure` when it is read slowly.
+    // TODO(FEED-4): leave items out under `Pressure::RealTime`
+    pub fn new(store: Arc<Store>, run: RunId, tracks: &[(TrackId, u64)], pressure: Pressure) -> Result<Self, StoreError> {
         let changes = store.subscribe();
         let held = store.read_run(run)?;
         for (track, _) in tracks {
@@ -114,7 +125,21 @@ impl RunCursor {
                 return Err(StoreError::Refused(Refused::UnknownTrackId { id: *track }));
             }
         }
-        let place = |(track, next): &(TrackId, u64)| Place { track: *track, next: *next, open: Open::None, ended: false };
+        let place = |(track, next): &(TrackId, u64)| Place {
+            track: *track,
+            next: *next,
+            late: 0,
+            open: Open::None,
+            ended: false,
+        };
+        let lag = |(track, next): &(TrackId, u64)| TrackLag {
+            track: *track,
+            next_item: *next,
+            final_items: 0,
+            skipped: 0,
+            dropped: 0,
+        };
+        let stats = store.inner.cursors.add(ReaderStats { run, pressure, tracks: tracks.iter().map(lag).collect() });
         let mut cursor = Self {
             run,
             held,
@@ -122,6 +147,7 @@ impl RunCursor {
             tracks: tracks.iter().map(place).collect(),
             turn: 0,
             written: Written::Still,
+            stats,
             store,
         };
         cursor.look()?;
@@ -138,12 +164,19 @@ impl RunCursor {
         let Some(place) = self.tracks.iter().find(|p| p.track == track) else {
             return Ok(None);
         };
-        let sealed = self.sealed_items(track)?;
-        Ok(Some(match &place.open {
-            Open::None => sealed,
-            Open::Events(s) => sealed.max(s.stable_items()),
-            Open::Series(s) => sealed.max(s.samples().end),
-        }))
+        self.final_of(place).map(Some)
+    }
+
+    fn final_of(&self, place: &Place) -> Result<u64, StoreError> {
+        let sealed = self.sealed_items(place.track)?;
+        Ok(place.open.items().map_or(sealed, |open| sealed.max(open.end)))
+    }
+
+    /// How many items of `track` came too late and went to the run's backfill run, as of the last look; None for a
+    /// track it does not read. The writer counts them from its start, so a run that no writer of this process has
+    /// written since the cursor began has 0.
+    pub fn late_items(&self, track: TrackId) -> Option<u64> {
+        self.tracks.iter().find(|p| p.track == track).map(|p| p.late)
     }
 
     /// How the run ended; None while it is written.
@@ -164,7 +197,7 @@ impl RunCursor {
         self.tracks.iter().any(|p| p.open.items().is_some_and(|i| i.end > p.next))
     }
 
-    /// The next items of any of the tracks, in turn; None once every track has ended. Pending wakes the task when the
+    /// The next items of the track whose turn it is; None once every track has ended. Pending wakes the task when the
     /// store changes.
     pub fn poll_next(&mut self, cx: &mut Context<'_>, open: OpenItems) -> Poll<Result<Option<CursorItems>, StoreError>> {
         loop {
@@ -201,16 +234,22 @@ impl RunCursor {
                 Open::Series(Box::new(s))
             } else {
                 let events = live.as_ref().and_then(|l| l.track_snapshot(place.track));
+                place.late = events.as_ref().map_or(place.late, |s| place.late.max(s.late_items()));
                 events.map_or(Open::None, |s| Open::Events(Box::new(s)))
             };
         }
-        match self.store.refresh_held(&mut self.held).failed {
-            Some(e) => Err(e),
-            None => Ok(()),
+        if let Some(e) = self.store.refresh_held(&mut self.held).failed {
+            return Err(e);
         }
+        let ends: Vec<u64> = self.tracks.iter().map(|p| self.final_of(p)).collect::<Result<_, _>>()?;
+        for (lag, end) in self.stats.lock().tracks.iter_mut().zip(ends) {
+            lag.final_items = end;
+        }
+        Ok(())
     }
 
     /// The next items that the last look saw.
+    // TODO(FEED-4): the earliest next start among tracks of one clock, in place of turns among all
     fn next_held(&mut self, open: OpenItems) -> Result<Option<CursorItems>, StoreError> {
         let count = self.tracks.len();
         for i in 0..count {
@@ -220,6 +259,16 @@ impl RunCursor {
             place.next = items.items.end;
             place.ended = matches!(items.what, CursorHeld::End);
             self.turn = (at + 1) % count;
+            let mut stats = self.stats.lock();
+            let lag = stats.tracks.get_mut(at).expect("a lag for each place");
+            lag.next_item = items.items.end;
+            let count = items.items.end - items.items.start;
+            match items.what {
+                CursorHeld::Skipped => lag.skipped += count,
+                CursorHeld::Dropped => lag.dropped += count,
+                _ => {}
+            }
+            drop(stats);
             return Ok(Some(items));
         }
         Ok(None)

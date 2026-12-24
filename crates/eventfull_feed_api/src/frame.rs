@@ -18,6 +18,8 @@ pub enum Frame<'i> {
     Gap(Gap),
     /// A track is complete up to a time.
     Mark(Mark),
+    /// Items came too late for the track.
+    Late(Late),
     /// A track has ended.
     End(End<'i>),
     /// Every track has ended, and no other is defined: nothing follows. The one who reads cannot know it otherwise, as
@@ -89,6 +91,16 @@ pub struct Mark {
     pub track: TrackNum,
     /// The time, in ticks of the track's clock.
     pub until: Tick,
+}
+
+/// Items of a track that came after later ones were final. They have no number in its run and lie in the run's backfill
+/// run, so they do not come in this feed and no [Gap] names them.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Late {
+    /// The track.
+    pub track: TrackNum,
+    /// How many there are by now. It never goes down within an attach.
+    pub items: u64,
 }
 
 /// The end of a track: nothing of it follows in this attach.

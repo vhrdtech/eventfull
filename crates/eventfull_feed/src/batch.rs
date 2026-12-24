@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use eventfull_feed_api::{EndOwned, Gap, Mark};
+use eventfull_feed_api::{EndOwned, Gap, Late, Mark};
 use ww_tape::{DescribeOwned, ItemNum, SampleShape, SeriesGrid, TrackNum};
 
 use crate::values::SampleValues;
@@ -20,6 +20,8 @@ pub enum News {
     Gap(Gap),
     /// A track is complete up to a time.
     Mark(Mark),
+    /// More items came too late for a track than were said before.
+    Late(Late),
     /// A track has ended.
     End(EndOwned),
 }

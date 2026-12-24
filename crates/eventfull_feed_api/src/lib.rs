@@ -36,7 +36,7 @@ pub use check::{Bad, Part};
 pub use error::FeedError;
 #[cfg(feature = "std")]
 pub use error::FeedErrorOwned;
-pub use frame::{BlockPart, DefinePart, End, Frame, Gap, GapCause, How, Mark};
+pub use frame::{BlockPart, DefinePart, End, Frame, Gap, GapCause, How, Late, Mark};
 #[cfg(feature = "std")]
 pub use frame::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, HowOwned};
 pub use limits::{DELAY_MAX, INPUT_CREDIT, Limits, OUTPUT_WINDOW, REASON_MAX, TRACKS_MAX};

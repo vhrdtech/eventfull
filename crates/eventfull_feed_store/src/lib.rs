@@ -5,6 +5,7 @@
 //! something changed, and keeps nothing in it.
 
 mod define;
+mod reader;
 mod sink;
 mod source;
 

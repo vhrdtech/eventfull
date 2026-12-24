@@ -1,7 +1,7 @@
 //! What a receiver refuses.
 
 use eventfull_feed::{CutLimits, Cutter, Fault, News, Place, Receiver, TrackForm, Wrong};
-use eventfull_feed_api::{BlockPartOwned, DefinePartOwned, FrameOwned, Input, Limits, Mark, RunId};
+use eventfull_feed_api::{BlockPartOwned, DefinePartOwned, FrameOwned, Input, Late, Limits, Mark, RunId};
 use eventfull_time::Tick;
 use exact_units::Fixed;
 use ww_tape::ItemNum;
@@ -97,6 +97,23 @@ fn items_before_a_mark_are_refused() {
     r.take(FrameOwned::Mark(mark)).expect("a mark before any item");
     let fault = refused(&mut r, FrameOwned::Block(events(0, 10)));
     assert!(matches!(fault.why, Wrong::Order), "{fault}");
+}
+
+#[test]
+fn a_late_count_that_goes_back_is_refused() {
+    let mut r = receiver(Limits::DEFAULT);
+    let late = |items| Late { track: track(EVENTS), items };
+    assert_eq!(r.take(FrameOwned::Late(late(3))).expect("a count"), Some(News::Late(late(3))), "it grew");
+    assert_eq!(r.take(FrameOwned::Late(late(3))).expect("the same count"), None, "nothing new");
+    let fault = refused(&mut r, FrameOwned::Late(late(2)));
+    let back = matches!(fault.why, Wrong::OutOfPlace { what: Place::Late, expected: 3, got: 2 });
+    assert!(back, "{fault}");
+}
+
+#[test]
+fn a_late_count_of_a_track_not_defined_is_refused() {
+    let fault = refused(&mut receiver(Limits::DEFAULT), FrameOwned::Late(Late { track: track(99), items: 1 }));
+    assert!(matches!(fault.why, Wrong::NoTrack), "{fault}");
 }
 
 #[test]

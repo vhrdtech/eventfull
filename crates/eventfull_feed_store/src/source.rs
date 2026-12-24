@@ -10,7 +10,7 @@ use std::time::Duration;
 use eventfull_core::{RunId, TrackId};
 use eventfull_feed::{Begin, Cut, CutError, CutLimits, Cutter, EventItems, FormError, SampleValues, Source, Supply, TrackForm, TrackShape};
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, REASON_MAX};
-use eventfull_store::{CursorHeld, CursorItems, OpenItems, OpenSeries, RunCursor, RunEnd, Store, StoreError};
+use eventfull_store::{CursorHeld, CursorItems, OpenItems, OpenSeries, Pressure, RunCursor, RunEnd, Store, StoreError};
 use ww_tape::samples::Scalar;
 use ww_tape::{DescribeError, ItemNum, TrackNum};
 
@@ -31,10 +31,12 @@ pub struct StoreTrack {
 
 /// Sends tracks of a store's runs, written now or closed.
 ///
-/// Every item goes, however far behind the other side is: [Gap]s are only for what the store no longer has.
+/// How far behind the other side may be is the [Pressure]'s to say. A [Gap] names each item that does not go: one the
+/// policy left out, or one the store no longer has.
 pub struct StoreSource {
     store: Arc<Store>,
     tracks: Vec<StoreTrack>,
+    pressure: Pressure,
     runs: Vec<Run>,
     /// The run to look at first, so that none waits for another
     turn: usize,
@@ -106,11 +108,12 @@ impl Error for SourceError {
 }
 
 impl StoreSource {
-    /// A source of `tracks` of `store`, each number once.
-    pub fn new(store: Arc<Store>, tracks: Vec<StoreTrack>) -> Self {
+    /// A source of `tracks` of `store`, each number once, that goes on under `pressure` when the other side is slow.
+    pub fn new(store: Arc<Store>, tracks: Vec<StoreTrack>, pressure: Pressure) -> Self {
         Self {
             store,
             tracks,
+            pressure,
             runs: Vec::new(),
             turn: 0,
             cutter: Cutter::new(CutLimits::of(&eventfull_feed_api::Limits::DEFAULT)),
@@ -172,6 +175,10 @@ impl StoreSource {
                 let values = samples(&open, form, items.items)?;
                 self.cutter.values(form, (first_item, open.grid()), &values, 0)
             }
+            CursorHeld::Skipped => {
+                self.ready.push_back(gap(GapCause::FellBehind));
+                return Ok(());
+            }
             CursorHeld::Dropped => {
                 self.ready.push_back(gap(GapCause::MemoryLimit));
                 return Ok(());
@@ -218,7 +225,7 @@ impl Source for StoreSource {
                 let next = begin.go_on.iter().find(|n| n.track == track.number);
                 from.push((track.id, next.map_or(track.first_item, |n| n.item).get()));
             }
-            let cursor = RunCursor::new(Arc::clone(&self.store), run, &from).map_err(SourceError::Store)?;
+            let cursor = RunCursor::new(Arc::clone(&self.store), run, &from, self.pressure).map_err(SourceError::Store)?;
             for (track, (id, next)) in tracks.iter().zip(&from) {
                 let there = cursor.final_items(*id).map_err(SourceError::Store)?;
                 if there.is_none_or(|n| *next > n) {

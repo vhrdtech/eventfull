@@ -21,6 +21,7 @@
 
 mod args;
 mod described;
+pub mod feed;
 mod long;
 mod run;
 mod serve;

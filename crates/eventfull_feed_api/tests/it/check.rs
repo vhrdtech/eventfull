@@ -1,6 +1,6 @@
 use eventfull_feed_api::{
-    AttachOwned, AttachedOwned, Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Limits, Mark,
-    Next, Part, Position, REASON_MAX, RunId, TRACKS_MAX,
+    AttachOwned, AttachedOwned, Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits,
+    Mark, Next, Part, Position, REASON_MAX, RunId, TRACKS_MAX,
 };
 use eventfull_time::Tick;
 use exact_units::Fixed;
@@ -57,6 +57,7 @@ fn good_frames_pass() {
         FrameOwned::Define(define),
         FrameOwned::Gap(gap),
         FrameOwned::Mark(Mark { track: track(1), until: Tick(-4) }),
+        FrameOwned::Late(Late { track: track(1), items: u64::MAX }),
         FrameOwned::End(failed),
     ] {
         assert_eq!(over_the_wire(&frame), Ok(()), "{frame:?}");

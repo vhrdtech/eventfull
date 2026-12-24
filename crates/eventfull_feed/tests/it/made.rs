@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use eventfull_feed::{Begin, CutLimits, Cutter, EventItems, Source, Supply, SupplyBlock, TrackForm};
-use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Mark};
+use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
 use eventfull_time::Tick;
 use exact_units::MagnitudeOf;
 use shrink_wrap::prelude::*;
@@ -139,6 +139,7 @@ impl MadeSource {
     fn some_events(&mut self) {
         let Some(at) = self.next[0] else { return };
         if at == 1000 {
+            self.ready.push_back(late(at));
             self.ready.push_back(end(EVENTS, at));
             self.next[0] = None;
             return;
@@ -162,6 +163,7 @@ impl MadeSource {
         self.blocks(blocks);
         let until_tick = Tick(i64::try_from(until * 10).expect("small"));
         self.ready.push_back(Supply::Mark(Mark { track: track(EVENTS), until: until_tick }));
+        self.ready.push_back(late(until));
         self.next[0] = Some(until);
     }
 
@@ -179,6 +181,11 @@ impl MadeSource {
         self.blocks(blocks.expect("samples that cut"));
         self.next[1] = Some(until);
     }
+}
+
+/// One item of a hundred came too late, up to event `at`.
+fn late(at: u64) -> Supply {
+    Supply::Late(Late { track: track(EVENTS), items: at / 100 })
 }
 
 fn end(number: u32, items: u64) -> Supply {

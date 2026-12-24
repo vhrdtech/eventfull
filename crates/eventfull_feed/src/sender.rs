@@ -188,6 +188,7 @@ impl<S: Source> Sender<S> {
                 return Ok(Some(FrameOwned::Gap(gap)));
             }
             Supply::Mark(mark) => FrameOwned::Mark(mark),
+            Supply::Late(late) => FrameOwned::Late(late),
             Supply::End(end) => FrameOwned::End(end),
         };
         self.sent += 1;

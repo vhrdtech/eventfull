@@ -50,6 +50,7 @@ mod placed;
 pub mod project;
 pub mod read;
 pub mod read_times;
+mod readers;
 pub mod references;
 mod relations;
 pub mod repeating;
@@ -132,6 +133,7 @@ pub use read::{
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats, INDEX_PAGES_BYTES_DEFAULT, KeyAt, KeyValue, KeysAt, NumberBufs, zero_of};
 pub use read::{GridBlocks, GridCells, GridIndex, GridNode, GridShape, GridStretch, GridValues, GridVisit};
 pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
+pub use readers::{Behind, Pressure, ReaderStats, TrackLag};
 pub use references::{Finder, Found, Held, Looked, MissingReferences, ReferenceError, ReferenceInfo, SourceStore};
 pub use repeating::{
     REPEAT_DEPTH_MAX, REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatEnd, RepeatFinder, RepeatOptions, find_repeats, write_repeats,

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed_api::{EndOwned, Gap, Limits, Mark, Next};
+use eventfull_feed_api::{EndOwned, Gap, Late, Limits, Mark, Next};
 use ww_tape::{ItemNum, TrackNum};
 
 /// Where a feed starts or goes on.
@@ -53,6 +53,8 @@ pub enum Supply {
     Gap(Gap),
     /// A track is complete up to a time.
     Mark(Mark),
+    /// Items came too late for a track.
+    Late(Late),
     /// A track has ended.
     End(EndOwned),
 }

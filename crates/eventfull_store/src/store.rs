@@ -241,6 +241,8 @@ pub(crate) struct Inner {
     pub(crate) unsaved: crate::unsaved::Unsaved,
     /// Closed runs opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
     readers: Mutex<Readers>,
+    /// The [RunCursor](crate::RunCursor)s that read its runs. No writer takes it
+    pub(crate) cursors: crate::readers::Cursors,
     /// The readers out of each run, kept or not
     holds: Mutex<crate::parts::RunHolds>,
     /// Decoded chunks of origin tracks, at most [StoreOptions::origin_cache_bytes_max] bytes
@@ -519,6 +521,7 @@ impl Inner {
             runs: Mutex::new(runs),
             unsaved: crate::unsaved::Unsaved::new(options.unsaved_bytes_max),
             readers: Mutex::default(),
+            cursors: crate::readers::Cursors::default(),
             holds: Mutex::default(),
             origin_cache: Mutex::default(),
             records: Mutex::default(),
@@ -1038,6 +1041,11 @@ impl Store {
         self.inner.pause_run_taken();
         let writer = RunWriter::reopen_noted_in(&self.inner.project, id, options, Arc::clone(&self.inner.verdicts)).map_err(unclaim)?;
         Ok(self.registered(writer, claims))
+    }
+
+    /// The cursors that read its runs now, each with how far it is behind.
+    pub fn readers(&self) -> Vec<crate::ReaderStats> {
+        self.inner.cursors.stats()
     }
 
     /// A new subscriber: its first look sees every run and track as changed.

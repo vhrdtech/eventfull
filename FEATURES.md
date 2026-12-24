@@ -5242,7 +5242,7 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
 
 - ✅ **FEED-1 feed-contract**
   - `FeedApi`: `attach` with positions, limits and `delay_max`, a credit sink of frames in, a reliable stream of frames out, `detach`.
-  - `Frame`: part of a definition or a block, gap with count and cause, mark, end of a track, finish of the feed.
+  - `Frame`: part of a definition or a block, gap with count and cause, mark, count of late items, end of a track, finish of the feed.
   - Frames are 64 KiB, the credit into a module 4 MiB, the window out of it 1 MiB.
   - `MemoryLink` (feature `fakes`) delays, cuts and breaks by a seed on a clock the test moves.
   - Where: `eventfull_feed_api/src/`, `eventfull_feed/src/{carrier,memory}.rs`; P2555#24dec-1140b.
@@ -5253,40 +5253,50 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `Cutter` encodes items as blocks within the receiver's limits; a sealed chunk goes as it is where it fits.
   - Where: `eventfull_feed/src/{sender,source,cut}.rs`.
   - Tested: `eventfull_feed/tests/it/feed.rs`.
-  - Open: property tests over any order of news, acknowledgements, breaks and resumes.
+  - Open: property tests over any order of news, late counts, acknowledgements, breaks and resumes.
 - 🚧 **FEED-3 feed-receiver**
   - `Receiver` checks frames, puts blocks together within the limits, checks blocks against their definitions, and keeps the next item per track.
   - A frame out of place, a block that lies about its items, times or size, and an unknown track are refused by name.
   - Another run starts from its beginning.
+  - `Late` counts a track's items that came too late: it never goes down within an attach, and is news only when it grew.
   - Where: `eventfull_feed/src/receiver/`, `eventfull_feed/src/{form,error}.rs`.
   - Tested: `eventfull_feed/tests/it/refuse.rs`.
   - Open: a test per check that breaks it.
 - 🚧 **FEED-4 store-cursor**
   - `RunCursor` reads tracks of a run by item number, sealed chunks and open items whose numbers are final, and goes on as the run grows.
-  - It looks when the store says that something changed, never by a timer, and keeps nothing in the store.
+  - It looks when the store says that something changed, never by a timer, and keeps no item in the store.
+  - `Store::readers` lists each cursor with its policy, how far it is behind, and what it skipped or lost.
+  - `late_items` gives how many items of a track went to the backfill run.
   - Items the memory limit dropped, items the files lack and the end of a track are given as such.
-  - Where: `eventfull_store/src/run_cursor.rs`.
+  - Where: `eventfull_store/src/{run_cursor,readers}.rs`.
   - Tested: `eventfull_feed_store/tests/it/feed.rs` (through the source).
-  - Open: `RealTime` with `behind_max` beside reading everything; `Store::readers` with the lag of each; tests of its own, the memory limit among
-    them; the cost of a stuck cursor to the writer, measured.
+  - Open: among tracks of one clock the earliest next start first, a sealed chunk by its first tick; turns only between clocks without a map.
+  - Open: `RealTime` with `behind_max` leaves items out as `Skipped`, decided by the look.
+  - Open: tests of its own, the memory limit among them; the cost of a stuck cursor to the writer, measured.
 - 🚧 **FEED-5 store-source**
   - `StoreSource` sends tracks of runs with the definitions they need, clocks and tracks renumbered for the feed.
   - Open items go in blocks of their own once the oldest has waited `delay_max`.
   - A run that was aborted or cut ends its tracks as failed, with the reason. Late items, which are in the backfill run, are not sent.
   - Where: `eventfull_feed_store/src/{source,define}.rs`.
   - Tested: `eventfull_feed_store/tests/it/feed.rs`.
-  - Open: marks from the store's covered time; the cursor's policy per feed, its skip sent as a gap; tests with typed items, relations, clock maps and several runs.
+  - It takes the cursor's policy; what that skips goes as a gap of cause `FellBehind`.
+  - Open: a mark after each block and when the store's covered time moves; after a sealed chunk, the start of the item after it.
+  - Open: `Late` whenever the late count of a track grows; tests with typed items, relations, clock maps and several runs.
 - 🚧 **FEED-6 store-sink**
   - `StoreSink` writes what a feed brings into a run of its own; a feed that ends halfway leaves the run aborted, with the reason.
   - The store numbers what it holds, so numbers after a gap differ from the feed's.
+  - `late_items` gives how many items of a track the run lacks because they came too late.
   - Where: `eventfull_feed_store/src/sink.rs`.
   - Tested: `eventfull_feed_store/tests/it/feed.rs`.
+  - Open: where the numbers of a track shift: which stored item a feed's number is, and the shifts kept in the run for a later reader.
   - Open: origin of the tracks (module, version, hash, settings, inputs); tests of gaps, marks, typed items and clock maps.
 - 🚧 **FEED-7 feed-author**
   - `ReadItems` and `WriteItems` are what an author reads and writes items with; `FeedReader` reads a carrier, `Pump` joins the two.
   - Where: `eventfull_feed/src/{read,write,pump,batch,values}.rs`.
   - Tested: `eventfull_feed/tests/it/feed.rs`, `eventfull_feed_store/tests/it/feed.rs`.
   - Open: `FeedWriter` over a carrier, which keeps what is on the way until it is taken; a reader over a store in the same program, without blocks.
+  - Open: `ByTime` gives items of several tracks in order of time by their marks, equal ticks in one fixed order. It holds a limit of bytes; at the
+    limit it gives the oldest and counts it as out of order.
 - 📋 **FEED-8 link-carrier**
   - A `Carrier` over a wire_weaver link: the credit sink in, the reliable stream out, over the pipes of a confined module.
   - A call beside a full feed answers within 5 ms in 99 of 100. Needs wire_weaver 0.21.0 (P2401#24dec-1955, P2401#24dec-2004).

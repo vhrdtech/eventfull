@@ -21,12 +21,17 @@ struct Got {
     samples: Vec<i16>,
     gaps: u32,
     ends: u32,
+    late: u64,
 }
 
 impl Got {
     fn add(&mut self, news: News) {
         match news {
             News::Define(_) | News::Mark(_) => {}
+            News::Late(l) => {
+                assert!(l.items > self.late, "a late count is news only when it grew");
+                self.late = l.items;
+            }
             News::Events(b) => {
                 assert_eq!(b.first_item.get(), self.next[0], "events follow on");
                 self.next[0] += u64::try_from(b.items.len()).expect("small");
@@ -117,6 +122,7 @@ fn run(seed: u64) -> u32 {
     events.payload.extend(rest.payload);
     assert_eq!(got.events, events, "seed {seed}: every event once");
     assert_eq!(got.samples, made.samples, "seed {seed}: every sample once");
+    assert_eq!(got.late, 10, "seed {seed}: the last late count");
     assert_eq!(got.gaps, 1, "seed {seed}: the gap once");
     assert!(sender.source().taken[0] <= 1000, "never more than there is");
     breaks

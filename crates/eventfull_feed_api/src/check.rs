@@ -101,7 +101,7 @@ impl FrameOwned {
                 }
                 first_item.checked_add(*items).ok_or(Bad::ItemsOverflow(*track)).map(|_| ())
             }
-            Self::Mark(_) | Self::Finish => Ok(()),
+            Self::Mark(_) | Self::Late(_) | Self::Finish => Ok(()),
             Self::End(EndOwned { how, .. }) => match how {
                 HowOwned::Failed(why) => at_most(Part::Reason, why.len(), REASON_MAX),
                 HowOwned::Finished | HowOwned::Cancelled => Ok(()),

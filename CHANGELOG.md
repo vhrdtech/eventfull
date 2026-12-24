@@ -35,6 +35,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_feed`: both ends of a block feed; every frame is checked, a broken feed resumes (FEED-2, FEED-3).
 - `eventfull_feed_store`: tracks of a store's runs as the source of a feed, a run as its sink (FEED-5, FEED-6).
 - `RunCursor` reads tracks of a run by item number and goes on as the run grows (FEED-4).
+- `Store::readers` lists the cursors that read a store's runs and how far each is behind (FEED-4).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).

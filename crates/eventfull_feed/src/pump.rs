@@ -79,6 +79,7 @@ impl Pump {
                 writer.gap(*gap)
             }
             News::Mark(mark) => writer.mark(mark.track, mark.until),
+            News::Late(late) => writer.late(*late),
             News::End(end) => writer.end(end.track, &end.how),
         }
     }

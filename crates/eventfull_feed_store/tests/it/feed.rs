@@ -8,7 +8,7 @@ use eventfull_feed::{
 };
 use eventfull_feed_api::{HowOwned, Input, Limits, Next};
 use eventfull_feed_store::{SourceError, StoreSink, StoreSource, StoreTrack};
-use eventfull_store::{CloseAs, Store};
+use eventfull_store::{CloseAs, Pressure, Store, TrackLag};
 use exact_units::Fixed;
 use ww_tape::{ItemNum, TrackNum};
 
@@ -63,7 +63,7 @@ impl Feed {
         let (near, far) = link.connect();
         let mut receiver = Receiver::new(limits);
         receiver.begin_inputs(&inputs);
-        let mut sender = Sender::new(StoreSource::new(Arc::clone(from), tracks));
+        let mut sender = Sender::new(StoreSource::new(Arc::clone(from), tracks, Pressure::Everything));
         sender.begin(&begin_at).expect("the source begins");
         Self {
             link,
@@ -164,7 +164,7 @@ fn begin_at(go_on: Vec<Next>) -> Begin {
 fn open_items_wait_no_longer_than_asked() {
     let store = memory();
     let mut writing = Writing::begin(&store);
-    let mut source = StoreSource::new(Arc::clone(&store), tracks(&writing));
+    let mut source = StoreSource::new(Arc::clone(&store), tracks(&writing), Pressure::Everything);
     source.begin(&begin_at(vec![])).expect("begins");
     assert!(next(&mut source, Duration::ZERO).is_pending(), "nothing is written");
     assert_eq!(source.wake_at(), None, "nothing waits");
@@ -184,11 +184,18 @@ fn open_items_wait_no_longer_than_asked() {
 fn a_reader_that_stands_still_costs_the_writer_nothing() {
     let with = memory();
     let mut writing = Writing::begin(&with);
-    let mut source = StoreSource::new(Arc::clone(&with), tracks(&writing));
+    let mut source = StoreSource::new(Arc::clone(&with), tracks(&writing), Pressure::Everything);
     source.begin(&begin_at(vec![])).expect("begins");
     // on this thread alone: a writer that waited for the source would never return
     (0..STEPS).for_each(|_| writing.step());
     writing.close(CloseAs::Closed);
+    assert!(next(&mut source, Duration::ZERO).is_ready(), "the source looks and gives its first block");
+    let [reader] = with.readers().try_into().expect("one cursor reads the store");
+    assert_eq!((reader.run, reader.pressure), (writing.run, Pressure::Everything), "the source's cursor");
+    let behind: u64 = reader.tracks.iter().map(TrackLag::behind).sum();
+    assert!(behind > 1000, "{behind} items behind, of 510 events and 1200 samples");
+    drop(source);
+    assert_eq!(with.readers(), vec![], "gone with its source");
     let ids = (writing.events, writing.iq);
     let run = writing.run;
     let without = memory();
@@ -203,7 +210,7 @@ fn an_item_not_there_yet_is_refused() {
     let store = memory();
     let mut writing = Writing::begin(&store);
     writing.step();
-    let mut source = StoreSource::new(Arc::clone(&store), tracks(&writing));
+    let mut source = StoreSource::new(Arc::clone(&store), tracks(&writing), Pressure::Everything);
     let ahead = Next { track: TrackNum::new(3), item: ItemNum::new(41) };
     let refused = source.begin(&begin_at(vec![ahead]));
     assert!(matches!(refused, Err(SourceError::Ahead { .. })), "40 samples are there: {refused:?}");
@@ -214,7 +221,7 @@ fn an_aborted_run_ends_its_tracks_as_failed() {
     let store = memory();
     let mut writing = Writing::begin(&store);
     writing.close(CloseAs::Aborted { why: "the cable is out" });
-    let mut source = StoreSource::new(Arc::clone(&store), tracks(&writing));
+    let mut source = StoreSource::new(Arc::clone(&store), tracks(&writing), Pressure::Everything);
     source.begin(&begin_at(vec![])).expect("begins");
     let Poll::Ready(Some(Supply::End(end))) = next(&mut source, Duration::ZERO) else {
         panic!("the tracks are empty and have ended");
@@ -238,6 +245,7 @@ fn a_feed_that_ends_halfway_leaves_a_run_that_says_so() {
             .into_iter()
             .map(|t| StoreTrack { run: copy, first_item: ItemNum::ZERO, ..t })
             .collect(),
+        Pressure::Everything,
     );
     again.begin(&begin_at(vec![])).expect("the copy reads");
     let mut failed = 0;

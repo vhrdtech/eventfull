@@ -2,7 +2,7 @@
 
 use std::task::{Context, Poll};
 
-use eventfull_feed_api::{Gap, HowOwned};
+use eventfull_feed_api::{Gap, HowOwned, Late};
 use eventfull_time::Tick;
 use ww_tape::{DescribeOwned, Magnitude, TrackNum};
 
@@ -52,6 +52,9 @@ pub trait WriteItems {
 
     /// Says that every item of the track that starts before `until` has been written.
     fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), Self::Error>;
+
+    /// Says how many items came too late for the track by now. They are not written.
+    fn late(&mut self, late: Late) -> Result<(), Self::Error>;
 
     /// Ends the track.
     fn end(&mut self, track: TrackNum, how: &HowOwned) -> Result<(), Self::Error>;

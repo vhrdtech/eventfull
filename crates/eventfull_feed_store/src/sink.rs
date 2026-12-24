@@ -6,7 +6,7 @@ use std::fmt;
 use std::task::{Context, Poll};
 
 use eventfull_feed::{EventRef, FeedSample, WriteItems};
-use eventfull_feed_api::{Gap, HowOwned};
+use eventfull_feed_api::{Gap, HowOwned, Late};
 use eventfull_store::describe::{clock_from_tape, segment_from_tape};
 use eventfull_store::{CloseAs, EventsOptions, EventsWriter, RunClosed, SeriesChain, SeriesWriter, StoreError, StoreWriter};
 use eventfull_time::{Clock, ClockMap, MapError, Tick};
@@ -33,6 +33,8 @@ struct SinkTrack {
     items: Option<Items>,
     /// Its items before it are written
     mark: Option<Tick>,
+    /// Items the other side says came too late for it
+    late: u64,
 }
 
 enum Items {
@@ -105,6 +107,12 @@ impl StoreSink {
     /// The run's writer.
     pub fn writer(&self) -> &StoreWriter {
         &self.writer
+    }
+
+    /// How many items came too late for `track` where the feed comes from: this run lacks them. None before the track
+    /// is defined.
+    pub fn late_items(&self, track: TrackNum) -> Option<u64> {
+        self.tracks.get(&track).map(|t| t.late)
     }
 
     /// Closes the run: as whole when every track finished, else as aborted, and why.
@@ -183,7 +191,8 @@ impl WriteItems for StoreSink {
                         gap: false,
                     }
                 };
-                self.tracks.insert(def.number, SinkTrack { clock: def.clock, items: Some(items), mark: None });
+                self.tracks
+                    .insert(def.number, SinkTrack { clock: def.clock, items: Some(items), mark: None, late: 0 });
             }
             _ => return Err(SinkError::Definition),
         }
@@ -224,6 +233,12 @@ impl WriteItems for StoreSink {
         t.mark = Some(until);
         let clock = t.clock;
         self.cover(clock)
+    }
+
+    fn late(&mut self, late: Late) -> Result<(), SinkError> {
+        let t = self.tracks.get_mut(&late.track).filter(|t| t.items.is_some());
+        t.ok_or(SinkError::NoTrack(late.track))?.late = late.items;
+        Ok(())
     }
 
     fn end(&mut self, track: TrackNum, how: &HowOwned) -> Result<(), SinkError> {

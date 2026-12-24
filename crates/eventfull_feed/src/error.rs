@@ -65,6 +65,8 @@ pub enum Place {
     Byte,
     /// An item.
     Item,
+    /// A count of items that came too late.
+    Late,
 }
 
 impl Fault {
@@ -105,6 +107,7 @@ impl fmt::Display for Wrong {
                 let what = match what {
                     Place::Byte => "byte",
                     Place::Item => "item",
+                    Place::Late => "late count",
                 };
                 write!(f, "{what} {got} came, {what} {expected} was next")
             }

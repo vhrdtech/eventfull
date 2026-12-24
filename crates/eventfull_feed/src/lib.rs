@@ -10,6 +10,7 @@
 //!   item of it is given. A [Fault] ends the feed.
 
 mod batch;
+mod by_time;
 mod carrier;
 mod cut;
 mod error;
@@ -23,8 +24,10 @@ mod sender;
 mod source;
 mod values;
 mod write;
+mod writer;
 
 pub use batch::{EventBatch, EventItems, News, SampleBatch};
+pub use by_time::ByTime;
 pub use carrier::{Broken, Carrier};
 pub use cut::{Cut, CutError, CutLimits, Cutter};
 pub use error::{Fault, Place, Wrong};
