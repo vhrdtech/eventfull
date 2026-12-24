@@ -88,11 +88,15 @@ impl Fields {
     }
 
     /// Lists the labels of `payload`: the name with every field, with the first field, the name alone; floats to `digits`
-    /// significant digits. False when it does not decode.
+    /// significant digits. An item that is a quantity itself has one label, the quantity. False when it does not decode.
     pub(super) fn labels(&self, payload: &[u8], digits: u8, out: &mut Texts) -> bool {
         let Some(v) = self.decode(payload) else {
             return false;
         };
+        if let Some(q) = quantity(&v, Some(&self.ty), &self.bundle) {
+            out.list_fmt(format_args!("{}", q.shown(digits, &Peers::default())));
+            return true;
+        }
         let (head, fields) = match &v {
             ValueOwned::Struct { fields } => (self.name(), Some(fields)),
             ValueOwned::Enum { variant, fields } => (variant.as_str(), Some(fields)),
@@ -154,7 +158,9 @@ impl Fields {
         let Some(v) = self.decode(payload) else {
             return false;
         };
+        let is_quantity = quantity(&v, Some(&self.ty), &self.bundle).is_some();
         let (head, fields) = match &v {
+            _ if is_quantity => (self.name(), None),
             ValueOwned::Struct { fields } => (self.name(), Some(fields)),
             ValueOwned::Enum { variant, fields } => (variant.as_str(), Some(fields)),
             _ => (self.name(), None),

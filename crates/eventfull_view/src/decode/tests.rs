@@ -744,9 +744,9 @@ fn cells(d: &TrackDecoder, payload: &[u8]) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// An item that is a quantity itself, as a stream of currents sends, keeps its unit.
+/// An item that is a quantity itself, as a stream of currents sends, keeps its unit, and is its own label.
 #[test]
-fn a_bare_quantity_is_a_cell_in_its_unit() {
+fn a_bare_quantity_is_a_cell_and_a_label_in_its_unit() {
     let bundle = Decoders::decode_bundle(&quantity_bundle()).expect("the crate's bundle");
     let own = bundle.ext_crates.first().expect("the crate's own version");
     let supply = ww_self::inline::find_type(&bundle, own, "Supply").expect("defines Supply");
@@ -762,6 +762,7 @@ fn a_bare_quantity_is_a_cell_in_its_unit() {
     let fields = fields::Fields::new(Arc::new(bundle), current, "Fixed", None);
     let d = TrackDecoder::of(Chosen::Fields(Arc::new(fields)));
     assert_eq!(cells(&d, &payload), [("value".to_owned(), "number 0.1".to_owned(), "A".to_owned())]);
+    assert_eq!(labels(&d, &payload), ["100 mA"]);
 }
 
 /// The fields fallback gives each top-level field as a cell of its kind; a decoder without cells, its longest label.
