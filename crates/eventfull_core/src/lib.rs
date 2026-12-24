@@ -57,9 +57,9 @@ pub use media::{
 };
 pub use project::{Limit, Missing, Refusal, UserRefusal};
 pub use run::{
-    COVERS_PARTS_MAX, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, CoversPartsRefused, Declared, InputCheckpoint, InputRead,
-    LineageOff, LiveLogMark, OpenRead, OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote,
-    TrackRead, Unfolded,
+    COVERS_PARTS_MAX, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, CoversPartsRefused, Declared, FeedStretch,
+    InputCheckpoint, InputRead, LeftOut, LeftOutCause, LineageOff, LiveLogMark, OpenRead, OriginStretch, Producer, RangeHashed,
+    RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use slots::{
     AbsorbedSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows, PutSlot,
@@ -101,7 +101,8 @@ pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, R
 pub use refs::{AbsorbedState, ReferenceState};
 #[cfg(feature = "std")]
 pub use run::{
-    ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned, RunRecordOwned, TrackReadOwned,
+    ChainEntryOwned, DeclaredOwned, FeedStretchOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned,
+    RunRecordOwned, TrackReadOwned,
 };
 #[cfg(feature = "std")]
 pub use slots::{

@@ -20,6 +20,8 @@ pub struct RunId {
 /// Starts a feed or goes on with one.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct Attach<'i> {
+    /// Which attach of this feed it is: the caller counts, one higher at each. [Taken] names it.
+    pub number: u32,
     /// The tracks that go in, each number once. At most [TRACKS_MAX](crate::TRACKS_MAX).
     pub inputs: RefVec<'i, Input>,
     /// The run that everything coming out belongs to. The caller names it, so a module needs no source of ids.
@@ -61,6 +63,18 @@ pub struct Position {
     pub run: RunId,
     /// The item after the last one that arrived.
     pub next_item: ItemNum,
+}
+
+/// How many frames of the other side a program has taken in one attach.
+///
+/// Frames that only reached a buffer of the link do not count. The last frame counts too: a direction is done when the
+/// other side has taken its [Finish](crate::Frame::Finish).
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Taken {
+    /// The [number](Attach::number) of the attach. A count of another attach is dropped.
+    pub attach: u32,
+    /// How many since that attach. It never goes down, and a count above what was sent breaks the feed.
+    pub frames: u64,
 }
 
 /// The answer to an [Attach].

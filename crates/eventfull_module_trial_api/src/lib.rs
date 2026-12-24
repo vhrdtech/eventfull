@@ -1,4 +1,5 @@
-//! Tests only: a small contract, served by the trial module and the hostile one of `eventfull_module_trial`.
+//! Tests only: small contracts, served by the modules of `eventfull_module_trial`, honest and hostile: [Trial], and
+//! [FeedTrial] with a block feed.
 
 use core::time::Duration;
 
@@ -14,6 +15,9 @@ use ww_si::units::Second;
 pub const CONTRACT: Contract = Contract::new("eventfull_module_trial_api", VERSION, Duration::from_millis(500))
     .with_exit_max(Duration::from_secs(10))
     .with_credit(Bytes::new(64 << 10));
+
+/// How a host treats the modules of [FeedTrial]: as [CONTRACT] says, with the credit of a feed.
+pub const FEED_CONTRACT: Contract = CONTRACT.with_credit(eventfull_feed_api::INPUT_CREDIT);
 
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
@@ -81,6 +85,17 @@ pub trait Trial {
     fn taken() -> Taken;
 }
 
+/// A contract that is a block feed, with a call to make beside it.
+#[ww_api_root]
+pub trait FeedTrial {
+    ww_impl!(module: eventfull_module_api::ModuleApi);
+    ww_impl!(feed: eventfull_feed_api::FeedApi);
+
+    /// Gives `value` back.
+    #[effect(read)]
+    fn ping(value: u32) -> u32;
+}
+
 /// What the sink had so far.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, Default, PartialEq, Eq))]
 pub struct Taken {
@@ -90,9 +105,14 @@ pub struct Taken {
     pub sum: u64,
 }
 
-/// The contract as an async trait.
+/// The contracts as async traits.
 mod local {
     wire_weaver::ww_codegen!(crate::Trial, local_trait = "Trialled",);
 }
 
+mod local_feed {
+    wire_weaver::ww_codegen!(crate::FeedTrial, local_trait = "FeedTrialled",);
+}
+
 pub use local::*;
+pub use local_feed::*;

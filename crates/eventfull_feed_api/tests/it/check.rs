@@ -107,6 +107,7 @@ fn a_gap_and_an_end_are_checked() {
 
 fn attach(inputs: impl Iterator<Item = u32>, go_on: impl Iterator<Item = u32>) -> Result<(), Bad> {
     let request = AttachOwned {
+        number: 1,
         inputs: inputs.map(|n| Input { track: track(n), run: RUN, first_item: ItemNum::ZERO }).collect(),
         output: RUN,
         go_on: go_on.map(|n| Next { track: track(n), item: ItemNum::new(4) }).collect(),
