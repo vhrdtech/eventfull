@@ -561,7 +561,7 @@ pub fn layout_into<P: PieceSources>(
         lane.coords = Coords::of(axis);
     }
     lane.ticks = ticks.unwrap_or_else(|| lane.coords.ticks(ticks_for, &unit));
-    lane.range = range_of(chain, (track, &index), lane, input.floor)?;
+    lane.range = range_of(chain, (track, &index), lane, (input.floor, input.clock))?;
     lane.kept = Some(Kept {
         index: Arc::clone(&index),
         range: lane.range,

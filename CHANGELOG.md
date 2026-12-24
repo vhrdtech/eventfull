@@ -48,6 +48,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- While recording, a heat map's colours open at once to a louder sound and otherwise move slowly (TL-369).
 - A heat map in decibels spans 60 dB at least, so noise alone stays dark; `set_least_level_span` sets another (TL-368).
 - `HeatmapFloor` has a new field, `least`: the least span of a heat map's colours (TL-368).
 - The light, the dimming and the hover card show in the frame the pointer reaches an item (TL-206, TL-182).

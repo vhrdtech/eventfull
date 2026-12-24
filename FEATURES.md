@@ -3681,6 +3681,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `colour.rs` `a_narrow_range_goes_on_above_its_top`; `eventfull_view/tests/it/heatmap_levels.rs`
     `noise_alone_stays_dark`; `eventfull_timeline/tests/ui/heatmap.rs`
     `a_host_sets_the_least_span_of_a_lane_without_a_choice`.
+- ✅ **TL-369 steady-live-colours**
+  - While a grid grows a heat map's colours don't jump: the range opens at once to a louder value, else its ends move by
+    a twentieth of its width at most for a second of data, 3 dB of 60 dB. Showing all levels, it opens at once to a
+    lower one too. It settles on the range of the whole grid once the run is closed, and starts there in a new lane.
+  - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold::shown`).
+  - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `a_growing_grids_colours_do_not_jump`.
 - ✅ **TL-265 heatmap-keep-grown-rows**
   - A heat-map lane of a growing grid keeps the levels of a unit read past the steps every tile held, and reads it
     again from a new index past the steps it holds whole. Before, each sealed batch dropped the unit, 256 columns, and

@@ -490,28 +490,22 @@ fn a_lane_read_a_budget_at_a_time_from_new_indexes_of_the_same_grid_reads_on() {
     assert_eq!(off, 0, "cells unlike the lane read whole, of {}", lane.columns * lane.rows);
 }
 
-/// A lane laid out from a reader of a growing grid at each step folds its levels' range on from the chunks folded
-/// before: the range is that of a new lane over the same steps, and a layout reads the chunks the grid grew by.
-#[test]
-fn a_growing_grids_range_folds_only_the_chunks_it_grew_by() {
-    const BINS: u32 = 64;
-    let root = tempfile::tempdir().expect("scratch");
-    let path = root.path().join("growing.wwt");
-    let clock = ns_clock().expect("a clock");
-    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("project");
-    let mut w = RunWriter::begin_in(&project, &record("grid"), RunOptions::deterministic()).expect("run");
-    let c = w.add_clock(&clock).expect("clock");
-    let def = TrackDefOwned {
+/// Bins of [power_def]'s grid.
+const BINS: u32 = 64;
+
+/// A grid of powers on clock `clock`, [BINS] bins a step, a step every `period_ns`.
+fn power_def(clock: u32, period_ns: u64) -> TrackDefOwned {
+    TrackDefOwned {
         number: ww_tape::TrackNum::new(1),
         key: ww_tape::TrackKey(0x6e1d),
-        clock: ww_tape::ClockNum::new(c),
+        clock: ww_tape::ClockNum::new(clock),
         dimensions: Vec::new(),
         items: ww_tape::ItemsOwned::Numbers { element: ElementDesc::of(Element::F32), unit: None },
         label: "levels".into(),
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Series(ww_tape::GridDefOwned {
             channels: UNib32(1),
-            period: Ratio64::int(1_000_000).expect("a period"),
+            period: Ratio64::int(period_ns).expect("a period"),
             scale: Magnitude::ONE,
             summaries: None,
             media: None,
@@ -528,7 +522,20 @@ fn a_growing_grids_range_folds_only_the_chunks_it_grew_by() {
         owner: [0; 32],
         relations: Vec::new(),
         defined_twice: false,
-    };
+    }
+}
+
+/// A lane laid out from a reader of a growing grid at each step folds its levels' range on from the chunks folded
+/// before: the range is that of a new lane over the same steps, and a layout reads the chunks the grid grew by.
+#[test]
+fn a_growing_grids_range_folds_only_the_chunks_it_grew_by() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("growing.wwt");
+    let clock = ns_clock().expect("a clock");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("project");
+    let mut w = RunWriter::begin_in(&project, &record("grid"), RunOptions::deterministic()).expect("run");
+    let c = w.add_clock(&clock).expect("clock");
+    let def = power_def(c, 1_000_000);
     let grid = eventfull_store::describe::track_def_id(&def);
     let mut g = w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid");
     let ax = axis(&clock, 0.0, 2.0, 500.0);
@@ -541,7 +548,8 @@ fn a_growing_grids_range_folds_only_the_chunks_it_grew_by() {
         across_px: 64.0,
         pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: usize::MAX },
-        floor: HeatmapFloor::default(),
+        // the levels held alone: a top above them comes down slowly (TL-369)
+        floor: HeatmapFloor { least: None, ..HeatmapFloor::default() },
     };
     let mut lane = HeatmapLane::default();
     let mut x = 0x9e37_79b9_7f4a_7c15u64;
@@ -649,4 +657,90 @@ fn noise_alone_stays_dark() {
     let bare = of(None);
     assert_eq!(bare.range.lo, default.range.lo, "the floor stays");
     assert!(bare.range.hi - bare.range.lo < 30.0 && bright(&bare) > 0.4, "the noise's own: {:?}", bare.range);
+}
+
+/// While a grid grows its colours move slowly (TL-369): its top rises at once for a louder sound, its floor by 5 % of
+/// the range a second of data at most, up or down. Its writer done, the range is that of a lane new to it.
+#[test]
+fn a_growing_grids_colours_do_not_jump() {
+    /// Steps a layout, 10 ms each.
+    const STEPS: u32 = 50;
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("live.wwt");
+    let clock = ns_clock().expect("a clock");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("project");
+    let mut w = RunWriter::begin_in(&project, &record("grid"), RunOptions::deterministic()).expect("run");
+    let c = w.add_clock(&clock).expect("clock");
+    let def = power_def(c, 10_000_000);
+    let grid = eventfull_store::describe::track_def_id(&def);
+    let mut g = w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid");
+    let ax = axis(&clock, 0.0, 60.0, 500.0);
+    let floor = HeatmapFloor {
+        levels: LevelsShown::Span(LevelSpan::new(120)),
+        ..HeatmapFloor::default()
+    };
+    let input = HeatmapLaneInput {
+        axis: &ax,
+        clock: &clock,
+        map: None,
+        orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
+        across_px: 64.0,
+        pixels_per_point: 1.0,
+        budget: HeatmapBudget { blocks: usize::MAX },
+        floor,
+    };
+    let fresh = |reader: &RunReader| {
+        let mut lane = HeatmapLane::default();
+        heatmap::layout_into(reader.chain_of(grid), grid, &input, &mut lane).expect("a lane");
+        lane.range
+    };
+    let mut lane = HeatmapLane::default();
+    let mut x: u32 = 0x1357_9bdf;
+    let mut ranges = Vec::new();
+    // noise at -100 dB, a tone at -20 dB from 20 s, the noise 40 dB lower from 30 s, 30 dB higher from 45 s
+    for batch in 0..120 {
+        let at_s = f64::from(batch) / 2.0;
+        let noise_db = if at_s < 30.0 {
+            -100.0
+        } else if at_s < 45.0 {
+            -140.0
+        } else {
+            -70.0
+        };
+        let steps: Vec<f32> = (0..STEPS * BINS)
+            .map(|k| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = libm::pow(10.0, noise_db / 10.0) * -libm::log((f64::from(x >> 8) + 1.0) / 16_777_217.0);
+                let tone = if at_s >= 20.0 && k % BINS == 20 { 0.01 } else { 0.0 };
+                (noise + tone) as f32
+            })
+            .collect();
+        g.push(&steps).expect("steps");
+        g.seal().expect("sealed");
+        let reader = RunReader::open(&path, w.id(), ReadMode::Prefix).expect("the growing grid");
+        heatmap::layout_into(reader.chain_of(grid), grid, &input, &mut lane).expect("a lane");
+        // a new lane's, where the noise falls
+        let new = (30.0..34.0).contains(&at_s).then(|| fresh(&reader));
+        ranges.push((at_s, lane.range, new));
+    }
+    let jumped = ranges.iter().zip(ranges.iter().skip(1)).find(|((_, a, _), (_, b, _))| {
+        let most = 0.05 * 0.5 * (a.hi - a.lo) + 1e-9;
+        (b.lo - a.lo).abs() > most || a.hi - b.hi > most
+    });
+    assert_eq!(jumped, None, "the colours jumped");
+    let tone = ranges.iter().find(|r| r.0 >= 20.0).expect("the tone");
+    assert!((tone.1.hi - -20.0).abs() < 1.0, "the top at once: {tone:?}");
+    let leap = ranges
+        .iter()
+        .zip(ranges.iter().skip(1))
+        .filter_map(|(a, b)| Some((b.2?.lo - a.2?.lo).abs()))
+        .fold(0.0, f64::max);
+    assert!(leap > 20.0, "a new lane's floor leaps, {leap} dB: else this shows nothing");
+    drop(g);
+    w.close(CloseAs::Closed).expect("closed");
+    let reader = RunReader::open(&path, w.id(), ReadMode::Prefix).expect("the grid");
+    heatmap::layout_into(reader.chain_of(grid), grid, &input, &mut lane).expect("a lane");
+    assert_eq!(lane.range, fresh(&reader), "settled once its writer is done");
+    project.close().expect("project closed");
 }

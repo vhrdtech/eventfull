@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{ChainReader, GridIndex, PieceSources};
+use eventfull_time::{Clock, Ticks};
+use ww_tape::piece::ChainEnd;
 use ww_tape::{Element, ElementDesc};
 
 use super::{HeatmapError, HeatmapLane, LevelRange, LevelScale, LevelSpan, LevelsShown, axis_of, holds_counts, holds_levels, strip};
@@ -20,6 +22,9 @@ const FLOOR_NODES: u64 = 64;
 const MEAN_LEVEL_BELOW_POWER_DB: f64 = 2.506_8;
 /// Tiles read cell by cell at most, where every node of a grid holds silence, for the floor of the levels between it.
 const SILENT_TILES_MAX: usize = 64;
+/// Share of its width a growing grid's range moves by at most for a second of data: 3 dB of 60 dB, a drift the eye
+/// doesn't take for a jump.
+const MOVE_SHARE_PER_S: f64 = 0.05;
 /// 2^64 over the golden ratio: the factor of a multiplicative hash that spreads numbers in a row evenly.
 const HASH_FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -76,6 +81,17 @@ pub(super) struct RangeFold {
     silent: BTreeMap<(u32, u64), Silent>,
     /// The first step of each tile's last node or chunk, by the tile's first cell: a refresh may make it longer
     last: BTreeMap<u32, u64>,
+    /// The last range given of the grid, for which floor, and the tick of its last step then; None before one that
+    /// took levels
+    shown: Option<Shown>,
+}
+
+/// A range given of a grid, and what it was given for.
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+    range: LevelRange,
+    floor: HeatmapFloor,
+    to: i64,
 }
 
 /// The mean of a node's or a chunk's cells that hold a level.
@@ -145,7 +161,9 @@ impl RangeFold {
         let items = index.items();
         let on = self.grid == Some(grid) && self.level == level && items.start == self.items.start && items.end >= self.items.end;
         if !on {
+            let shown = self.shown.filter(|_| self.grid == Some(grid));
             *self = Self {
+                shown,
                 grid: Some(grid),
                 level,
                 lo: f64::INFINITY,
@@ -232,6 +250,32 @@ impl RangeFold {
         Ok(blocks)
     }
 
+    /// The range `bare` as its lane shows it: at least as wide as `floor` asks, and of a grid still `growing` near the
+    /// range shown before (TL-369). It opens at once to a value past its ends where its ends are the grid's; a floor
+    /// that is an average, and an end drawing in, move by [MOVE_SHARE_PER_S] for a second of data past the last range's.
+    fn shown(&mut self, bare: LevelRange, floor: HeatmapFloor, (to, clock, growing): (i64, &Clock, bool)) -> LevelRange {
+        let mut range = bare;
+        let before = self.shown.filter(|s| growing && s.floor == floor && s.range.scale == bare.scale);
+        if let Some(Shown { range: was, to: then, .. }) = before {
+            let seconds = clock.seconds(Ticks(to.saturating_sub(then))).map_or(0.0, |s| s.get().to_f64());
+            let step = (seconds.max(0.0) * MOVE_SHARE_PER_S).min(1.0) * (was.hi - was.lo);
+            // every level the grid holds, or a grid's least value: the end is a value held
+            let held = floor.levels == LevelsShown::All || bare.scale == LevelScale::Linear;
+            range.lo = if held {
+                bare.lo.min(was.lo + step)
+            } else {
+                bare.lo.clamp(was.lo - step, was.lo + step)
+            };
+            range.hi = bare.hi.max(was.hi - step);
+        }
+        let span = floor.levels.span();
+        let range = range.at_least(floor.least, span);
+        // the span set holds where the top rose
+        let range = range.hull(range, span);
+        self.shown = Some(Shown { range, floor, to });
+        range
+    }
+
     /// The range of a grid of levels.
     fn levels(&self, floor: HeatmapFloor) -> Option<LevelRange> {
         let lo = if floor.levels == LevelsShown::All {
@@ -281,7 +325,7 @@ pub(super) fn range_of<P: PieceSources>(
     chain: &ChainReader<P>,
     (track, index): (TrackId, &Arc<GridIndex>),
     lane: &mut HeatmapLane,
-    floor: HeatmapFloor,
+    (floor, clock): (HeatmapFloor, &Clock),
 ) -> Result<LevelRange, HeatmapError> {
     if let Some(k) = &lane.kept
         && Arc::ptr_eq(&k.index, index)
@@ -342,7 +386,11 @@ pub(super) fn range_of<P: PieceSources>(
         (true, _) => lane.fold.levels(floor),
         (false, _) => lane.fold.powers(floor),
     };
-    Ok(bare.map_or(none, |r| r.at_least(floor.least, floor.levels.span())))
+    let Some((bare, (_, to))) = bare.zip(index.ticks()) else {
+        return Ok(none);
+    };
+    let growing = chain.end() == ChainEnd::Unclosed;
+    Ok(lane.fold.shown(bare, floor, (to, clock, growing)))
 }
 
 /// The `p`th percentile of `values`, each with its weight, by nearest rank, NaN left out: the least value at least `p`
