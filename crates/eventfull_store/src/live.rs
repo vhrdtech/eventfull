@@ -1788,6 +1788,11 @@ impl LiveRun {
     }
 
     /// Whether the run's writer went without closing it.
+    ///
+    /// A push looks here before it puts an item in and again after. A reader looks here first, then takes the open
+    /// items, under the lock the push puts its item in with. So a push whose item came after the reader took them sees
+    /// the run left at its second look and is refused: no push is said to be taken that a reader of the end missed.
+    /// One refused so may still be in the run, as its item may have come before the reader's look.
     pub(crate) fn is_left(&self) -> bool {
         self.left.load(Ordering::Acquire)
     }

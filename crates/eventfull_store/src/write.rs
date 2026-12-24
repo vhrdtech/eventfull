@@ -707,11 +707,21 @@ impl Shared {
         Ok(())
     }
 
-    /// [Self::check_open] for a call that takes data, refused too while a memory project kept whole is full
-    /// ([Refused::MemoryFull]): the refused data is in no open chunk.
+    /// [Self::check_open] for a call that takes data, refused too once the run's writer went ([Self::check_left]) and
+    /// while a memory project kept whole is full ([Refused::MemoryFull]): the refused data is in no open chunk.
     pub fn check_data(&self) -> Result<(), StoreError> {
         self.check_open()?;
+        self.check_left()?;
         self.project.check_room()
+    }
+
+    /// Refused once the run's writer went without closing it: what readers were told is its end. A call that takes
+    /// data asks again after it put it in ([LiveRun::is_left] says why).
+    pub fn check_left(&self) -> Result<(), StoreError> {
+        if self.live.is_left() {
+            return Err(StoreError::Refused(Refused::Closed));
+        }
+        Ok(())
     }
 
     /// The live log as a writer reaches it now; None without one.

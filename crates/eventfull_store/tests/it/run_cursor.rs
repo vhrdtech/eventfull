@@ -878,6 +878,33 @@ fn a_writer_whose_thread_panics_ends_the_run_as_cut() {
 }
 
 #[test]
+fn a_push_after_the_writer_was_dropped_is_refused() {
+    let (run, series, mut samples) = with_samples(2);
+    let Run { store, mut writer, .. } = run;
+    let def = common::track(1, 1, "rx", "a", EventsDef::INSTANTS);
+    let mut events = writer
+        .add_events_track_with(&def, EventsOptions { window: Some(0), ..EventsOptions::default() })
+        .expect("a track");
+    events.push(Tick(20), Tick(20), 0, b"x").expect("an item");
+    // it goes to the backfill run
+    events.push(Tick(10), Tick(10), 0, b"late").expect("a late item");
+    let tracks = [(id(&def), 0), (series, 0)];
+    let mut cursor = RunCursor::new(Arc::clone(&store), writer.id(), &tracks, Pressure::Everything).expect("a cursor");
+    drop(writer);
+    let closed = |pushed: Result<(), StoreError>| assert!(matches!(pushed, Err(StoreError::Refused(Refused::Closed))), "{pushed:?}");
+    closed(events.push(Tick(30), Tick(30), 0, b"y"));
+    closed(events.push(Tick(5), Tick(5), 0, b"late too"));
+    closed(samples.push_samples(&[1_i32]));
+    let mut given = Vec::new();
+    while let Some(items) = next(&mut cursor, OpenItems::Leave) {
+        given.push((items.track == series, items.items, kind(&items.what)));
+    }
+    given.sort_by_key(|(series, items, _)| (*series, items.end));
+    assert_eq!(given, [(false, 0..1, OPEN), (false, 1..1, END), (true, 0..2, OPEN), (true, 2..2, END)]);
+    assert_eq!(cursor.late_items(id(&def)), Some(1));
+}
+
+#[test]
 fn items_whose_file_is_gone_are_named_as_missing_once_the_writer_went() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
