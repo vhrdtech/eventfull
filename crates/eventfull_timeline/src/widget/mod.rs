@@ -13,6 +13,7 @@
 
 mod applies;
 mod bar;
+mod calm;
 mod clips;
 mod comments;
 mod convert;
@@ -89,7 +90,7 @@ use crate::inspector::Inspector;
 use applies::LaneKind;
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
-use eventfull_view::events::{Checked, Focus, Mark, row_px};
+use eventfull_view::events::{Checked, Mark, row_px};
 use eventfull_view::frames::FrameSource;
 use eventfull_view::heatmap::{ColourMap, LevelScale, LevelsShown};
 use eventfull_view::icons::{IconLane, LaneForm};
@@ -362,6 +363,8 @@ pub struct Timeline {
     snapping: settings::Snapping,
     /// The followed pan of the last frames, which leaves fast dots out (TL-197).
     motion: motion::MotionWatch,
+    /// The dimming around the marks under the pointer (TL-206).
+    calm: calm::Calm<LaneTrack>,
     /// The commentary lane, while comments are on (MRK-5).
     comments: Option<comments::Commenting>,
     /// The view lanes the host registered (TL-202).
@@ -469,6 +472,7 @@ impl Timeline {
             skimmed: None,
             snapping: settings::Snapping::default(),
             motion: motion::MotionWatch::default(),
+            calm: calm::Calm::default(),
             comments: None,
             views: views::Views::default(),
             strips: Vec::new(),
@@ -1146,6 +1150,7 @@ impl Timeline {
         let views_take = self.views.take_pointer(a.visible_slots().filter_map(|(_, s)| s.view()));
         let unrolled = gesture || views_take || self.edit_takes_drags(ui) || self.shapes_unroll(view);
         a.sweep = view.sweep(vp).filter(|_| !unrolled);
+        let swept = self.sweep.is_some() && a.sweep.is_some();
         self.sweep = a.sweep;
         self.lay_out_comments(&a, &axis, (view, theme));
         self.bodies.clear();
@@ -1168,6 +1173,8 @@ impl Timeline {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
             ui.ctx().request_repaint();
         }
+        let pace = self.pace(ui.ctx(), view, swept);
+        self.calm_focus(ui.ctx(), pace, theme);
         self.find_strips(&a);
         let folding = Arc::clone(view.folding());
         let transport_bar = self.transport.bar(view, frame.run);
@@ -1246,7 +1253,8 @@ impl Timeline {
             held: self.heads.held(),
             readout: &mut self.readout,
             cursor: cursor.filter(|_| view.transport().playing().is_none()),
-            focus: self.request.hover.as_ref().map(|h| (h.track, h.focus())),
+            calm: &self.calm,
+            pace,
             highlight: view.highlight().cloned(),
             expected: &self.expected,
             pictures: &mut self.pictures,
@@ -1664,6 +1672,7 @@ impl Timeline {
             point: Some(point),
             stand: hover::Stand { visible: view.window().visible(clock).ok(), scroll },
             gliding: view.gliding(),
+            moving: self.calm.moving(),
         };
         // a card of two linked items lies outside the lanes of both
         let lane = match (&under, reached) {
@@ -2025,6 +2034,29 @@ impl Timeline {
         })
     }
 
+    /// This frame's time and how it moved the lanes' content on screen; `swept` while a sweep draws it standing.
+    fn pace(&self, ctx: &egui::Context, view: &ViewState, swept: bool) -> calm::Pace {
+        let moved = match (self.motion.stepped(swept), view.transport().moves()) {
+            (false, _) => calm::Moved::Not,
+            (true, true) => calm::Moved::Live,
+            (true, false) => calm::Moved::Window,
+        };
+        // a time egui cannot tell (not finite, below zero) stands
+        let now = Duration::try_from_secs_f64(ctx.input(|i| i.time)).unwrap_or(Duration::ZERO);
+        calm::Pace { now, moved }
+    }
+
+    /// Calms the dimming around the marks under the pointer (TL-206), and asks for the frame of its next change.
+    fn calm_focus(&mut self, ctx: &egui::Context, pace: calm::Pace, theme: &Theme) {
+        let pick = self.request.hover.as_ref().and_then(|h| {
+            let (_, body) = self.bodies.iter().find(|(t, _)| *t == h.track)?;
+            Some(calm::Pick { lane: h.track, focus: h.focus(), body: *body })
+        });
+        if let Some(wait) = self.calm.frame(pace, pick, &theme.motion) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
     /// Gives the view the time under the pointer over the main lanes, the ruler or the marker column, None elsewhere
     /// (IX-1). A change asks for another frame, so a linked view drawn before this one in the frame shows it.
     fn skim(&mut self, ui: &Ui, view: &mut ViewState, (a, axis): (&Arrangement, &TimeAxis), hit: Option<&Hit>) {
@@ -2245,8 +2277,10 @@ struct Content<'a, 'p> {
     /// The cursor along the axis, when it lies on it and stands: under a playhead that moves, the items there change with
     /// every frame, and a head would flicker (TL-330).
     cursor: Option<f64>,
-    /// The items under the pointer and its track: what the focus does not light in its lane is drawn dimmed.
-    focus: Option<(LaneTrack, Focus)>,
+    /// What each lane lights: the rest of the lane is drawn dimmed.
+    calm: &'a calm::Calm<LaneTrack>,
+    /// What a host's lane takes to calm its own.
+    pace: calm::Pace,
     /// The items another view marked (AX-2): their track's lane outlines their marks.
     highlight: Option<Highlight>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
@@ -2419,7 +2453,7 @@ impl LaneContent for Content<'_, '_> {
         if let Some(id) = slot.view() {
             self.views.body(ui, view, views::Placed { id, rect, clip }, axis);
             let provider = self.provider.as_deref_mut().map(|p| p as &mut dyn SurfaceProvider);
-            self.views.events(ui.painter(), (provider, self.kept), views::Placed { id, rect, clip });
+            self.views.events(ui.painter(), (provider, self.kept), views::Placed { id, rect, clip }, self.pace);
         }
     }
 
@@ -2558,7 +2592,6 @@ impl Content<'_, '_> {
             Some(LaneBody::Empty) | None => return,
         };
         let clip = rect.intersect(painter.clip_rect());
-        let focus = self.focus.filter(|(t, _)| *t == track).map(|(_, f)| f);
         let highlight = self
             .highlight
             .as_ref()
@@ -2570,7 +2603,7 @@ impl Content<'_, '_> {
             orientation: o,
             body,
             layer: Layer { heat_map: self.heat_maps.get(&track).copied(), ..part.layer },
-            focus,
+            focus: self.calm.spotlight(track),
             highlight,
             kept: self.kept,
         };

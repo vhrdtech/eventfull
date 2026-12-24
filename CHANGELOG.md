@@ -104,6 +104,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Hovering live or moving marks no longer blinks the lane; `Surface::focus` is an `Option<Spotlight>` with a strength (TL-206).
 - A run's reader refuses a project file holding another run's types on an unreadable wire, as a folder's did (CORE-225).
 - The question `check` works on a memory project saved to a file; `Source::path` returns a `PathBuf` (QRY-1).
 - An API bundle stored with its generic types already instantiated decodes, instead of showing bytes (TL-90).

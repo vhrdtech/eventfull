@@ -3211,14 +3211,21 @@ checked against the code on 3 Dec 2026.
     its own. Groups and shorter items show the beam: every mark holding one of their items lights, the card lists them.
   - The choice is per mark, so one lane picks a wide item alone beside a cluster under the beam. Of marks as near,
     the topmost drawn is picked; in a lane of rows, only the row under the pointer (TL-199).
+  - The rest of the lane dims once the same items stayed under the pointer and the lanes' content stood for 0.2 s
+    (`Motion::dim_settle`), eased (`dim_ease`). From mark to mark only the light moves; off the marks the dimming holds
+    0.4 s (`dim_hold`), then eases out.
+  - Content that moves (follow, playback, pan, zoom, glide, scroll) dims nothing. A live edge counts as moving for 2 s
+    after each step (`dim_live`). The pick and `Timeline::hovered` answer at once all the same.
+  - The card keeps its item while marks slide past a moving pointer, until that rests or leaves the lane (TL-182).
   - Why: a group in one row spans items of the rows around it, so lighting what an item overlaps lit a whole region.
+    Dimming at once made a lane blink as often as marks slid under the pointer.
   - Where: `eventfull_view/src/events/pointed.rs` (`EventLane::pointed`, `Focus`); `eventfull_timeline/src/surface.rs`
-    (`Surface::focus`), `widget/mod.rs` (`under`), `widget/settings.rs`; `eventfull_gpu/src/events.rs` (`veil`);
-    gallery page Pointing at items in rows.
+    (`Surface::focus`, `Spotlight`), `widget/calm.rs` (when it dims), `widget/mod.rs` (`under`), `widget/settings.rs`;
+    `eventfull_gpu/src/events.rs` (`veil`); gallery page Pointing at items in rows.
   - Tested: view unit tests in `events/pointed.rs`; gpu `an_item_picked_alone_veils_the_group_beside_it`; timeline
     kittests `each_of_two_adjacent_items_is_picked_alone`, `zoomed_out_a_cluster_shows_the_beam`,
-    `the_pick_length_is_the_layout_s`, `the_popover_sets_the_pick_length`; gallery snapshot
-    `page_pointing_at_items_in_rows.png`.
+    `the_pick_length_is_the_layout_s`, `the_popover_sets_the_pick_length`; unit tests in `widget/calm.rs`, kittests
+    in `tests/ui/calm_focus.rs`; gallery snapshot `page_pointing_at_items_in_rows.png`.
 - ✅ **TL-207 shape-selection**
   - A selection may be drawn as a shape over the lanes: a rectangle, a lasso or a free stroke, beside the time range
     (`SelectTool`). A shape is kept in timeline terms, one piece per lane it crosses: the lane's track, a span of

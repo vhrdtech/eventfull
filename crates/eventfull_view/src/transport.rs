@@ -527,7 +527,7 @@ impl Transport {
     }
 
     /// Whether follow moves the window, playing or to a host's follow time.
-    pub(crate) fn moves(&self) -> bool {
+    pub fn moves(&self) -> bool {
         self.steers() || (self.holds() && self.hosted)
     }
 
