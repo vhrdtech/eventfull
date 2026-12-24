@@ -531,6 +531,7 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
+ "ww_self",
  "ww_tape",
 ]
 
@@ -671,6 +672,7 @@ dependencies = [
  "sha2",
  "shrink_wrap",
  "web-time",
+ "ww_self",
  "ww_tape",
  "ww_tape_codecs",
  "ww_tape_fs",

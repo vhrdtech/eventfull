@@ -5283,7 +5283,7 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `late_items` gives how many items of a track went to the backfill run.
   - Items the memory limit dropped, items the files lack and the end of a track are given as such.
   - A writer that goes without closing its run ends the tracks for every reader.
-  - A cursor that is stuck costs the writer nothing measurable: 70 ns per item pushed with it and without (release, on a busy PC).
+  - A cursor that is stuck costs the writer nothing measurable: 58 ns per item pushed with it and without (release, quiet PC).
   - Where: `eventfull_store/src/{run_cursor,readers}.rs`.
   - Tested: `eventfull_store/tests/it/run_cursor.rs`, which has the measurement too.
 - 🚧 **FEED-5 store-source**
@@ -5330,7 +5330,9 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - Each way has a stream of `Taken` beside it: how many frames the other program took, not only received. A count is made when the one before was read.
   - A caller opens all four streams anew after each answer to an attach; nothing of an earlier attach is taken.
   - An author implements `FeedModule` and mounts `Feeds` in its contract.
-  - A call beside a full feed is to take at most 5 ms in 99 of 100 cases; not measured on a quiet PC yet.
+  - A call beside a full feed is to take at most 5 ms in 99 of 100 cases. Measured on a quiet PC, Ryzen 7 8745HS: at most 2.3 ms beside a
+    feed into the module.
+  - Open: 9.0 to 9.8 ms in 99 of 100 cases beside a feed that is full both ways, 180 to 193 MiB/s each way.
   - Opening a stream waits for the calls that run, so an app attaches a feed before a long call.
   - Where: `eventfull_module_host/src/feed.rs`, `eventfull_module/src/feed.rs`.
   - Tested: `eventfull_module_trial/tests/it/feed_link.rs`, through a confined module.
@@ -5344,7 +5346,9 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
 - 🚧 **FEED-10 feed-whole-path**
   - `module_feed` takes raw IQ and CAN frames, live and recorded, and gives them back, compared item by item.
   - A module that dies at any frame is replaced by a new one, which takes the run anew; one attached again goes on where each side is.
-  - Not measured on a quiet PC yet: `eventfull_benchmarks block-feed` writes the figures.
+  - `eventfull_benchmarks block-feed` on a quiet PC, Ryzen 7 8745HS, three runs: a live item there and back within 25.0 ms, as wanted.
+    Beside a stuck reader a recording keeps 95 to 99 % of its rate, 95 % wanted.
+  - Open: a feed into a module takes 413 to 452 MB/s of samples, 500 wanted. shrink_wrap writes the bytes of a frame one by one.
   - Where: `eventfull_module_trial/src/bin/module_feed.rs`, `eventfull_benchmarks/src/block_feed.rs`.
   - Tested: `eventfull_module_trial/tests/it/feed/`.
 
