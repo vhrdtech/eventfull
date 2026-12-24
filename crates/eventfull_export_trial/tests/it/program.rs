@@ -29,7 +29,7 @@ fn a_program_writes_what_the_same_formats_write_in_the_app() {
     for format in ["csv", "tsv"] {
         let order = order(&trial(), format, "Test");
         let file = written(&bench.program, &order);
-        assert!(!file.is_empty());
+        assert_ne!(file, b"", "{format}");
         assert_eq!(file, written(&trial(), &order), "{format}");
     }
 }

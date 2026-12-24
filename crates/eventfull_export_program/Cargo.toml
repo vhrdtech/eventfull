@@ -15,11 +15,15 @@ eventfull_export_api = { workspace = true, features = ["local"] }
 eventfull_export_module = { workspace = true }
 # serves on standard input and output
 eventfull_module = { workspace = true }
+# named by the code generated from the contract
 eventfull_module_api = { workspace = true, features = ["local"] }
 wire_weaver = { workspace = true, features = ["std"] }
-# named by the code generated from the contract
 wire_weaver_server = { workspace = true }
 ww_client_server = { workspace = true, features = ["std"] }
+
+# only the code that `serve!` generates names them, and that code is not in the sources; without any of them it does not compile
+[package.metadata.cargo-machete]
+ignored = ["eventfull_module_api", "wire_weaver", "wire_weaver_server", "ww_client_server"]
 
 [lints]
 workspace = true

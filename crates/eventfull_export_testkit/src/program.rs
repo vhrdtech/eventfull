@@ -17,8 +17,10 @@ use crate::check_module;
 /// Longer than any call takes on a busy PC: only a hang reaches it.
 const HANG_MAX: Duration = Duration::from_secs(60);
 
-/// Checks that the module `program` keeps the contract: it writes a shape file an app accepts, says the same when it runs, passes
-/// [check_module] over its standard input and output, and ends when its input closes.
+/// Checks that the module `program` keeps the contract.
+///
+/// It writes a shape file an app accepts, says the same when it runs, passes [check_module] over its standard input and
+/// output, and ends when its input closes.
 ///
 /// Give the program by `Path::new(env!("CARGO_BIN_EXE_my_module"))`. It runs from a copy and without the confinement an app
 /// gives it.

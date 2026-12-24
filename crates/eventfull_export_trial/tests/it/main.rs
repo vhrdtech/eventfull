@@ -1,6 +1,5 @@
 //! Export modules as programs, started as an app starts them: what they write, and what happens to one that never answers.
 #![expect(clippy::unwrap_used, reason = "a helper of a test fails the test")]
-#![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 mod faulty;
 mod program;

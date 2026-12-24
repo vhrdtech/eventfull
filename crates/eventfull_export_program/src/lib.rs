@@ -30,8 +30,10 @@ eventfull_module::serve! {
     module: eventfull_export_module::Module,
 }
 
-/// Runs the program: serves `module` on standard input and output until the app closes them. With `--shape` it writes the
-/// shape file beside the program, with `--check-shape` it compares that file. Give the exit code back from `main` at once.
+/// Runs the program: serves `module` on standard input and output until the app closes them.
+///
+/// With `--shape` it writes the shape file beside the program, with `--check-shape` it compares that file. Give the exit
+/// code back from `main` at once.
 ///
 /// An error goes to standard error, which the app shows to the person, and the exit code is 1.
 pub fn run(module: Module) -> ExitCode {
