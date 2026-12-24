@@ -61,7 +61,8 @@ fn end(track: u8) -> Step {
     Step::End { track, how: End::Finished }
 }
 
-/// The seeds of the findings about maps, owners, numbers and marks. Each fails on the store before the fixes where its comment does not say otherwise.
+/// The seeds of the findings about maps, owners, numbers and marks. Each fails on the store before the fixes where its comment
+/// does not say otherwise.
 fn findings_of_tracks() -> Vec<Seed> {
     use Sink::{Refuses, Takes};
 
@@ -149,7 +150,8 @@ fn findings_of_tracks() -> Vec<Seed> {
     ]
 }
 
-/// The seeds of the other findings, which fail before the fixes too: values at the end of their range, clocks of devices, and what a run says of itself.
+/// The seeds of the other findings: values at the end of their range, clocks of devices, and what a run says of itself. Each fails on
+/// the store before the fixes.
 fn findings_of_values() -> Vec<Seed> {
     use Sink::{Refuses, Takes};
 
