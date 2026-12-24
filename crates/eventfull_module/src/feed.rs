@@ -93,7 +93,11 @@ impl<A> Feeds<A> {
                 return None;
             }
             newest.attaches = newest.attaches.wrapping_add(1);
-            let link = Arc::new(Link { attach: number, session: newest.attaches, state: Mutex::default() });
+            let link = Arc::new(Link {
+                attach: number,
+                session: newest.attaches,
+                state: Mutex::default(),
+            });
             let earlier = newest.link.replace(Arc::clone(&link));
             (link, earlier)
         };
@@ -108,8 +112,8 @@ impl<A: FeedModule> Feed for Feeds<A> {
     async fn attach(&self, _cx: &CallContext, request: AttachOwned) -> Result<AttachedOwned, CallError<FeedErrorOwned>> {
         let bad = |how: &dyn fmt::Display| CallError::Api(FeedErrorOwned::Bad(shortened(how.to_string())));
         request.check().map_err(|e| bad(&e))?;
-        let Some(link) = self.renewed(request.attach) else {
-            return Err(bad(&format_args!("the attach has the number {} of the one before", request.attach)));
+        let Some(link) = self.renewed(request.number) else {
+            return Err(bad(&format_args!("the attach has the number {} of the one before", request.number)));
         };
         let mut answering = Answering { link: &link, end: Some(LinkEnd::Abandoned) };
         let carrier = ModuleCarrier { link: Arc::clone(&link), seen: AtomicU64::new(0) };
@@ -149,14 +153,20 @@ impl<A: FeedModule> Feed for Feeds<A> {
         Ok(())
     }
 
-    #[expect(clippy::unused_async_trait_impl, reason = "the contract's trait is async, and the stream is at hand")]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the contract's trait is async, and the stream is at hand"
+    )]
     async fn output(&self, _cx: &CallContext) -> Result<ItemStream<Positioned<FrameOwned>>, Error> {
         let link = self.newest()?;
         let open = Open::new(&link, Way::Output)?;
         Ok(Box::pin(FramesOut { open, next: None }))
     }
 
-    #[expect(clippy::unused_async_trait_impl, reason = "the contract's trait is async, and the answer is at hand")]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the contract's trait is async, and the answer is at hand"
+    )]
     async fn output_resume(&self, _cx: &CallContext, _cursor: Cursor) -> Result<ItemStream<Positioned<FrameOwned>>, Error> {
         Err(goes_on_by_attach())
     }
@@ -169,14 +179,20 @@ impl<A: FeedModule> Feed for Feeds<A> {
         Ok(())
     }
 
-    #[expect(clippy::unused_async_trait_impl, reason = "the contract's trait is async, and the stream is at hand")]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the contract's trait is async, and the stream is at hand"
+    )]
     async fn input_taken(&self, _cx: &CallContext) -> Result<ItemStream<Positioned<Taken>>, Error> {
         let link = self.newest()?;
         let open = Open::new(&link, Way::InputTaken)?;
         Ok(Box::pin(CountsOut { open, next: None }))
     }
 
-    #[expect(clippy::unused_async_trait_impl, reason = "the contract's trait is async, and the answer is at hand")]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the contract's trait is async, and the answer is at hand"
+    )]
     async fn input_taken_resume(&self, _cx: &CallContext, _cursor: Cursor) -> Result<ItemStream<Positioned<Taken>>, Error> {
         Err(goes_on_by_attach())
     }
@@ -591,7 +607,11 @@ impl Carrier for ModuleCarrier {
             }
             return Poll::Ready(Err(broken(end)));
         }
-        if s.going.len() < WAITING_MAX { Poll::Ready(Ok(())) } else { Poll::Pending }
+        if s.going.len() < WAITING_MAX {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
     }
 
     fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
@@ -778,8 +798,15 @@ mod tests {
         CX.get_or_init(CallContext::local)
     }
 
-    fn request(attach: u32) -> AttachOwned {
-        AttachOwned { attach, inputs: Vec::new(), output: RUN, go_on: Vec::new(), limits: Limits::DEFAULT, delay_max: DELAY_MAX }
+    fn request(number: u32) -> AttachOwned {
+        AttachOwned {
+            number,
+            inputs: Vec::new(),
+            output: RUN,
+            go_on: Vec::new(),
+            limits: Limits::DEFAULT,
+            delay_max: DELAY_MAX,
+        }
     }
 
     fn feeds() -> Feeds<Author> {
@@ -1050,8 +1077,14 @@ mod tests {
         host.input.put(FrameOwned::Finish);
         host.run();
         drop(host);
-        assert!(matches!(receive(&mut carrier, &task), Poll::Ready(Ok(f)) if f == frame(1)), "what arrived is not lost");
-        assert!(matches!(receive(&mut carrier, &task), Poll::Ready(Ok(FrameOwned::Finish))), "the module has everything");
+        assert!(
+            matches!(receive(&mut carrier, &task), Poll::Ready(Ok(f)) if f == frame(1)),
+            "what arrived is not lost"
+        );
+        assert!(
+            matches!(receive(&mut carrier, &task), Poll::Ready(Ok(FrameOwned::Finish))),
+            "the module has everything"
+        );
         assert!(matches!(receive(&mut carrier, &task), Poll::Ready(Err(b)) if cause(&b) == LinkEnd::Closed));
     }
 
@@ -1168,7 +1201,9 @@ mod tests {
         let feeds = feeds();
         *lock(&feeds.author().refuses) = Some(FeedErrorOwned::Refused("ø".repeat(REASON_MAX)));
         let refused = block_on(Feed::attach(&feeds, cx(), request(1))).expect_err("the author refuses");
-        let CallError::Api(FeedErrorOwned::Refused(why)) = refused else { panic!("another error") };
+        let CallError::Api(FeedErrorOwned::Refused(why)) = refused else {
+            panic!("another error")
+        };
         assert_eq!(why, "ø".repeat(REASON_MAX / 2), "cut between two characters");
         let mut carrier = lock(&feeds.author().carriers).pop().expect("the author has it");
         assert_eq!(end_of(&mut carrier), LinkEnd::Refused);

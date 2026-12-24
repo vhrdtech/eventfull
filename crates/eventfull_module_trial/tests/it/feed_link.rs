@@ -6,10 +6,9 @@ use std::time::{Duration, Instant};
 
 use eventfull_feed::{Broken, Carrier};
 use eventfull_feed_api::{AttachOwned, BlockPartOwned, DELAY_MAX, FrameOwned, Late, Limits, RunId};
-use eventfull_module_api::Module;
 use eventfull_module_host::feed::{HostCarrier, LinkFault, Links, attach};
-use eventfull_module_host::{AllowList, ModuleClient, PersonsAct, Running, Started, read_module, start};
-use eventfull_module_trial::{FeedTrialClient, feed_link, feed_shape};
+use eventfull_module_host::{AllowList, PersonsAct, Running, Started, read_module, start};
+use eventfull_module_trial::{FeedTrialClient, feed_link, shape};
 use eventfull_module_trial_api::{FEED_CONTRACT, FeedTrialled};
 use exact_units::Fixed;
 use tokio::time::timeout;
@@ -28,7 +27,7 @@ const LARGE: u32 = 32 << 10;
 
 /// The module, installed, allowed, confined and started.
 async fn started() -> (Bench, FeedTrialClient, Running) {
-    let bench = Bench::new(FEED_LINK, None, &feed_shape());
+    let bench = Bench::new(FEED_LINK, None, &shape());
     let file = read_module(&bench.program).expect("a module");
     let mut list = AllowList::default();
     list.allow(PersonsAct::by_the_person(), &file, granted()).expect("it can work with this");
@@ -41,7 +40,7 @@ async fn started() -> (Bench, FeedTrialClient, Running) {
 async fn attached(client: &FeedTrialClient, running: &Running, number: u32, nonce: u64) -> HostCarrier {
     let (inputs, go_on, limits) = (Vec::new(), Vec::new(), Limits::DEFAULT);
     let output = RunId { record: [7; 16], nonce };
-    let request = AttachOwned { attach: number, inputs, output, go_on, limits, delay_max: DELAY_MAX };
+    let request = AttachOwned { number, inputs, output, go_on, limits, delay_max: DELAY_MAX };
     let level = client.feed();
     let links = Links {
         input: level.input().await.expect("the input"),
@@ -62,7 +61,13 @@ fn large(n: u32) -> FrameOwned {
     let mut bytes = n.to_le_bytes().to_vec();
     bytes.resize(usize::try_from(LARGE).expect("a small number"), 0x55);
     let (at, len) = (Fixed::new(0), Fixed::new(LARGE));
-    FrameOwned::Block(BlockPartOwned { track: TrackNum::new(1), first_item: ItemNum::new(n.into()), at, len, bytes })
+    FrameOwned::Block(BlockPartOwned {
+        track: TrackNum::new(1),
+        first_item: ItemNum::new(n.into()),
+        at,
+        len,
+        bytes,
+    })
 }
 
 /// The smallest frame there is with a number.
@@ -119,7 +124,9 @@ async fn frames_go_both_ways_through_a_confined_module() {
     let (_bench, client, running) = started().await;
     let mut carrier = attached(&client, &running, 1, GIVE_BACK).await;
     // more than all the credit and windows of the link together
-    timeout(HANG_MAX, there_and_back(&mut carrier, 500, large)).await.expect("no way waits for the other");
+    timeout(HANG_MAX, there_and_back(&mut carrier, 500, large))
+        .await
+        .expect("no way waits for the other");
 }
 
 #[tokio::test]
@@ -157,10 +164,9 @@ async fn nothing_is_lost_when_the_module_exits_right_after_its_sender_is_done() 
     }
 }
 
-/// Asks for the module's shape, a small call.
+/// A small call.
 async fn ask(client: &FeedTrialClient) {
-    let shape = Module::shape(&ModuleClient::level(client), &CallContext::local()).await.expect("an answer");
-    assert_eq!(shape.module, feed_shape().module);
+    assert_eq!(FeedTrialled::ping(client, &CallContext::local(), 7).await.expect("an answer"), 7);
 }
 
 /// Nobody takes what comes back, so both ways fill up and stand. Calls pass them.
@@ -229,7 +235,10 @@ async fn ninety_nine_of_a_hundred_calls_take_at_most_5_ms_beside_a_full_feed() {
     #[expect(clippy::print_stderr, reason = "the figures are what this test is run for")]
     {
         eprintln!("a small frame there and back with its counts: {each:?}");
-        eprintln!("large frames: {rate:.0} MiB/s each way; {} calls, 99 of 100 within {at:?}, all within {worst:?}", waits.len());
+        eprintln!(
+            "large frames: {rate:.0} MiB/s each way; {} calls, 99 of 100 within {at:?}, all within {worst:?}",
+            waits.len()
+        );
     }
     assert!(at <= CALL_MAX, "99 of 100 calls within {at:?}");
 }

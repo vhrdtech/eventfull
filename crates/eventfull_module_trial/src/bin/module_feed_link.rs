@@ -11,8 +11,10 @@ use eventfull_feed::{Broken, Carrier};
 use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Late, Limits};
 use eventfull_module::Described;
 use eventfull_module::feed::{FeedModule, Feeds, ModuleCarrier};
-use eventfull_module_trial::feed_shape;
+use eventfull_module_trial::shape;
 use eventfull_module_trial_api::FeedTrialled;
+use wire_weaver::CallContext;
+use wire_weaver::call::Error;
 use ww_tape::TrackNum;
 
 /// Does what each attach orders, on a task of its own.
@@ -82,7 +84,10 @@ async fn all_taken(carrier: &mut ModuleCarrier, sent: u64) -> Result<(), Broken>
 }
 
 /// Ends the program, with whatever still waits on the link.
-#[expect(clippy::exit, reason = "nothing may be left to send once a sender is done, and an exit at once shows it")]
+#[expect(
+    clippy::exit,
+    reason = "nothing may be left to send once a sender is done, and an exit at once shows it"
+)]
 fn leave() -> ! {
     std::process::exit(0)
 }
@@ -93,6 +98,10 @@ pub struct Linked {
     feeds: Feeds<Author>,
 }
 
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the contract's trait is async, and these answers are at hand"
+)]
 impl FeedTrialled for Linked {
     type Module<'a> = &'a Described;
     type Feed<'a> = &'a Feeds<Author>;
@@ -103,6 +112,10 @@ impl FeedTrialled for Linked {
 
     fn feed(&self) -> &Feeds<Author> {
         &self.feeds
+    }
+
+    async fn ping(&self, _cx: &CallContext, value: u32) -> Result<u32, Error> {
+        Ok(value)
     }
 }
 
@@ -116,6 +129,6 @@ eventfull_module::serve! {
 }
 
 fn main() -> ExitCode {
-    let shape = feed_shape();
+    let shape = shape();
     served::run(Linked { module: Described::new(shape.clone()), feeds: Feeds::new(Author) }, &shape)
 }

@@ -73,7 +73,7 @@ pub async fn attach<F: Feed>(
     request: AttachOwned,
     links: Links,
 ) -> Result<(AttachedOwned, HostCarrier), AttachError> {
-    let number = request.attach;
+    let number = request.number;
     let answer = ask(feed, cx, request).await?;
     let Links { mut input, output, mut output_taken, input_taken } = links;
     // a module may compute for minutes before it takes a frame
@@ -598,7 +598,11 @@ impl Carrier for HostCarrier {
             }
             return Poll::Ready(Err(broken(fault)));
         }
-        if matches!(self.input, Way::Free(_)) { Poll::Ready(Ok(())) } else { Poll::Pending }
+        if matches!(self.input, Way::Free(_)) {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
     }
 
     fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
@@ -860,7 +864,12 @@ mod tests {
     impl Module {
         /// A link whose input has room for `room` frames.
         fn new(room: usize) -> Self {
-            Self { input: Pipe::new(room), output: Source::new(), output_taken: Pipe::new(usize::MAX), input_taken: Source::new() }
+            Self {
+                input: Pipe::new(room),
+                output: Source::new(),
+                output_taken: Pipe::new(usize::MAX),
+                input_taken: Source::new(),
+            }
         }
 
         fn ends(&self) -> Ends {
@@ -1086,8 +1095,14 @@ mod tests {
             } else {
                 module.output.event(Err(LinkFault::Closed));
             }
-            assert!(matches!(receive(&mut carrier, &task), Poll::Ready(Ok(f)) if f == frame(1)), "what arrived is not lost");
-            assert!(matches!(receive(&mut carrier, &task), Poll::Ready(Ok(FrameOwned::Finish))), "the app has everything");
+            assert!(
+                matches!(receive(&mut carrier, &task), Poll::Ready(Ok(f)) if f == frame(1)),
+                "what arrived is not lost"
+            );
+            assert!(
+                matches!(receive(&mut carrier, &task), Poll::Ready(Ok(FrameOwned::Finish))),
+                "the app has everything"
+            );
         }
     }
 
@@ -1283,7 +1298,14 @@ mod tests {
 
     fn asked(answer: Result<AttachedOwned, FeedErrorOwned>) -> Result<AttachedOwned, AttachError> {
         let (inputs, go_on, limits) = (Vec::new(), Vec::new(), Limits::DEFAULT);
-        let request = AttachOwned { attach: ATTACH, inputs, output: OUTPUT, go_on, limits, delay_max: DELAY_MAX };
+        let request = AttachOwned {
+            number: ATTACH,
+            inputs,
+            output: OUTPUT,
+            go_on,
+            limits,
+            delay_max: DELAY_MAX,
+        };
         block_on(ask(&Answers(answer), &CallContext::local(), request))
     }
 
@@ -1298,6 +1320,9 @@ mod tests {
 
     #[test]
     fn a_refusal_keeps_what_the_module_says() {
-        assert!(matches!(asked(Err(FeedErrorOwned::UnknownRun)), Err(AttachError::Refused(FeedErrorOwned::UnknownRun))));
+        assert!(matches!(
+            asked(Err(FeedErrorOwned::UnknownRun)),
+            Err(AttachError::Refused(FeedErrorOwned::UnknownRun))
+        ));
     }
 }
