@@ -15,8 +15,6 @@ use eventfull_export_module::{End, Files, Format, OutFile, Result, Writer, bad_b
 
 use crate::{Date, SILENCE_BYTES_MAX, Sound, TAG_BYTES_MAX};
 
-/// Most bytes of silence written in one call.
-const PART_BYTES_MAX: u64 = 1 << 20;
 /// Bytes of a `ds64` chunk without its header: three sizes and the length of an empty table (EBU Tech 3306 §3).
 const DS64_LEN: u32 = 28;
 /// Where the chunk that becomes `ds64` starts: after `RIFF`, the size and `WAVE`.
@@ -217,10 +215,6 @@ struct Riff<W> {
     /// Where the size of `data` lies.
     data_size_at: u64,
     data_len: u64,
-    /// Silent frames still to write before `held`.
-    gap: u64,
-    /// The samples of the block being written, as bytes.
-    held: Vec<u8>,
 }
 
 impl<W: Write + Seek> Riff<W> {
@@ -240,7 +234,7 @@ impl<W: Write + Seek> Riff<W> {
         chunk(&mut head, b"LIST", &info(sound).0)?;
         head.extend(b"data\0\0\0\0");
         let data_size_at = head.len() as u64 - 4;
-        let mut riff = Self { out, form, fact_at, data_size_at, data_len: 0, gap: 0, held: Vec::new() };
+        let mut riff = Self { out, form, fact_at, data_size_at, data_len: 0 };
         riff.put(&head)?;
         Ok(riff)
     }
@@ -254,26 +248,23 @@ impl<W: Write + Seek> Riff<W> {
         self.put(bytes)
     }
 
-    /// Writes the next part of the block: some of its silence, or else its samples. Whether more of it is left.
-    fn step(&mut self) -> Result<bool> {
-        let align = u64::from(self.form.align.max(1));
-        if self.gap > 0 {
-            let frames = self.gap.min(PART_BYTES_MAX / align);
-            let silence = vec![self.form.silence(); SILENCE_BYTES_MAX];
-            let mut left = frames * align;
-            while left > 0 {
-                let now = left.min(SILENCE_BYTES_MAX as u64);
-                self.put(silence.get(..now as usize).unwrap_or(&silence))?;
-                left -= now;
-            }
-            self.data_len = self.data_len.saturating_add(frames * align);
-            self.gap -= frames;
-            return Ok(self.gap > 0 || !self.held.is_empty());
+    /// Adds `bytes` to the `data` chunk.
+    fn data(&mut self, bytes: &[u8]) -> Result<()> {
+        self.put(bytes)?;
+        self.data_len = self.data_len.saturating_add(bytes.len() as u64);
+        Ok(())
+    }
+
+    /// Adds `frames` of silence, a piece at a time.
+    fn silence(&mut self, frames: u64) -> Result<()> {
+        let piece = vec![self.form.silence(); SILENCE_BYTES_MAX];
+        let mut left = frames.saturating_mul(u64::from(self.form.align));
+        while left > 0 {
+            let now = left.min(piece.len() as u64);
+            self.data(piece.get(..now as usize).unwrap_or(&piece))?;
+            left -= now;
         }
-        let held = core::mem::take(&mut self.held);
-        self.put(&held)?;
-        self.data_len = self.data_len.saturating_add(held.len() as u64);
-        Ok(false)
+        Ok(())
     }
 
     /// Completes the sizes in the header: in `ds64` when a 32-bit field cannot hold them.
@@ -322,10 +313,10 @@ impl Writer for Riff<OutFile> {
         let DataOwned::Samples { missing, values } = block.data else {
             return Err(bad_block("The block holds no samples."));
         };
-        self.held = sample_bytes(self.form.stored, &values).ok_or_else(|| bad_block("The samples are of another type."))?;
-        self.gap = missing;
-        while self.step()? {}
-        Ok(())
+        let samples = sample_bytes(self.form.stored, &values).ok_or_else(|| bad_block("The samples are of another type."))?;
+        // the host splits a long gap, so its silence fits what may wait to be taken
+        self.silence(missing)?;
+        self.data(&samples)
     }
 
     fn end(&mut self) -> Result<End> {
@@ -406,8 +397,7 @@ mod tests {
         let out = Head { kept: vec![0; KEPT], at: 0, len: 0 };
         let mut riff = Riff::begin(&sound, out).expect("a header");
         let frames = u64::from(u32::MAX / 2) + 10;
-        riff.gap = frames;
-        while riff.step().expect("silence") {}
+        riff.silence(frames).expect("silence");
         riff.finish().expect("sizes");
 
         let head = &riff.out.kept;
