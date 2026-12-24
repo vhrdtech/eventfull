@@ -2128,6 +2128,7 @@ dependencies = [
  "shrink_wrap",
  "tempfile",
  "tokio",
+ "tokio-util",
  "wire_weaver",
  "wire_weaver_client",
  "wire_weaver_server",
