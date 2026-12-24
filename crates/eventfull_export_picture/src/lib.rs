@@ -26,6 +26,16 @@ pub use eventfull_export_host::{ExportError, Pace, Progress};
 use egui::Vec2;
 use egui_wgpu::wgpu;
 
+/// A picture being made goes with its view to a window on another thread.
+#[cfg(not(target_arch = "wasm32"))]
+const _: () = {
+    const fn sendable<T: Send>() {}
+    sendable::<Offscreen>();
+    sendable::<Readback>();
+    sendable::<Drawing>();
+    sendable::<Pixels>();
+};
+
 /// The longest side of a picture, in pixels.
 pub const PICTURE_SIDE_MAX: u32 = 16_384;
 

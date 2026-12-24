@@ -290,7 +290,11 @@ fn cleared(ground: Color32) -> wgpu::Color {
     wgpu::Color { r, g, b, a }
 }
 
-/// What an error scope answers.
+/// What an error scope answers. The view may go to a window on another thread meanwhile, but not on the web, whose GPU
+/// answers on its own thread alone.
+#[cfg(not(target_arch = "wasm32"))]
+type Failure = Pin<Box<dyn Future<Output = Option<wgpu::Error>> + Send>>;
+#[cfg(target_arch = "wasm32")]
 type Failure = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
 
 /// A picture on its way from the GPU.
