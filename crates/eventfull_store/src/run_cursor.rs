@@ -142,7 +142,7 @@ struct Place {
     clock: Option<usize>,
     /// The period of a series
     period: Option<Ratio64>,
-    /// Up to where its writer said that every track is written, read before the open items
+    /// Up to where its writer said that it is written, read before the open items
     covered: Option<i64>,
     /// Every item before this tick is given; only ever moves on
     complete: Option<i64>,
@@ -353,8 +353,10 @@ impl RunCursor {
     }
 
     /// The tick of the clock of `track` before which nothing of it is to come: every item that starts earlier is given,
-    /// or was named as left out. It only moves on, with the items given and with what the writer says it has written
-    /// ([crate::RunWriter::cover_to]). Late items are not of this run and not counted.
+    /// or was named as left out. It only moves on, with the items given and with what the writer says it has written of
+    /// this track ([crate::RunWriter::cover_track_to]) or of the whole run on its clock ([crate::RunWriter::cover_to]),
+    /// the later of both; what it says of another track counts for nothing here. Late items are not of this run and not
+    /// counted.
     ///
     /// None while nothing is known, for a track it does not read and for a backfill run, whose items come in any order.
     pub fn complete_to(&self, track: TrackId) -> Option<Tick> {
@@ -546,7 +548,7 @@ impl RunCursor {
         for place in &mut self.tracks {
             let clock = place.clock.and_then(|c| self.clocks.get(c));
             // the writer says it after it wrote the items, so what is taken after it holds them all
-            place.covered = clock.and_then(|c| live.and_then(|l| l.covered(c.clock)));
+            place.covered = clock.and_then(|c| live.and_then(|l| l.covered_of(place.track, c.clock)));
         }
         for place in &mut self.tracks {
             place.head = None;

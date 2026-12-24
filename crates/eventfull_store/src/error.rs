@@ -77,6 +77,22 @@ impl StoreError {
     }
 }
 
+/// The first failure of steps that each go on after another's.
+#[derive(Default)]
+pub(crate) struct FirstError(Option<StoreError>);
+
+impl FirstError {
+    /// What `step` gave; its failure is kept when it is the first.
+    pub(crate) fn of<T>(&mut self, step: Result<T, StoreError>) -> Option<T> {
+        step.map_err(|e| self.0.get_or_insert(e)).ok()
+    }
+
+    /// The failure kept.
+    pub(crate) fn take(self) -> Option<StoreError> {
+        self.0
+    }
+}
+
 /// Why ww_tape's block writer refused a record block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockWriteError {

@@ -1193,9 +1193,9 @@ impl Store {
         r
     }
 
-    /// The tick of `clock` up to which this process's writer of run `id` has written every track of it
-    /// ([RunWriter::cover_to]): the run's live edge, where a live view puts its cursor. None for a run this process
-    /// does not write, or whose writer said none yet.
+    /// The live edge on `clock` of run `id`, which this process writes ([LiveRun::covered]): where a live view puts its
+    /// cursor. It is for drawing and promises nothing for a track, which [RunCursor::complete_to](crate::RunCursor)
+    /// does. None for a run this process does not write, or whose writer said none yet.
     pub fn covered(&self, id: RunId, clock: ClockKey) -> Option<Tick> {
         self.inner.live_of(id).and_then(|l| l.covered(clock)).map(Tick)
     }

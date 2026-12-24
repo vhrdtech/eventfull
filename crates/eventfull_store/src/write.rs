@@ -58,7 +58,7 @@ use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOw
 use crate::chain::{Chain, ClosedPiece};
 use crate::describe::TrackOwner;
 use crate::describe::{DescribeState, Scope, Seen};
-use crate::error::{Refused, StoreError};
+use crate::error::{FirstError, Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
 use crate::grid_writer::{AnyGrid, GridValue, GridWriter};
 use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
@@ -574,6 +574,13 @@ impl Core {
         self.project.put_items(&self.describe.whole_items(Scope::Shared)?)
     }
 
+    /// Track `def` with the key of its clock, unless the store wrote it about others: those have no live edge.
+    fn covered_on(&self, def: &TrackDefOwned) -> Option<(TrackId, eventfull_core::ClockKey)> {
+        let id = crate::describe::track_def_id(def);
+        let clock = (def.clock.get() as usize).checked_sub(1).and_then(|i| self.clocks.get(i))?;
+        (def.number.get() != LINEAGE_TRACK && !self.describe.is_own(id)).then(|| (id, clock.key()))
+    }
+
     /// Write the live log's waiting records.
     pub fn write_log(&mut self, log: &LogAt<'_>) -> Result<(), StoreError> {
         let mut taken = log.lock().take(log.now);
@@ -671,6 +678,10 @@ impl Shared {
     /// Run `id` written with `core` from here on, seen by readers in this process through `live`.
     pub(crate) fn new(id: RunId, options: RunOptions, run: RunRecordOwned, unordered: bool, core: Core, live: Arc<LiveRun>) -> Self {
         let project = Arc::clone(core.project.project());
+        // a run taken again has tracks already
+        for (track, clock) in core.describe.track_defs().iter().filter_map(|def| core.covered_on(def)) {
+            live.writes_track(track, clock);
+        }
         Self {
             live,
             id,
@@ -1191,6 +1202,9 @@ impl Shared {
     pub fn add_track(&self, core: &mut Core, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
         let (id, targets) = Self::check_add(core, def)?;
         core.describe.add_track(def, scope, note)?;
+        if let Some((track, clock)) = core.covered_on(def) {
+            self.live.writes_track(track, clock);
+        }
         core.targets.extend(targets.into_iter().map(|t| (def.number.get(), t)));
         core.ids.insert(id, def.number.get());
         self.describe_len.store(core.describe.len(), Ordering::Release);
@@ -1403,23 +1417,12 @@ impl Shared {
         failed.of(core.write_checkpoints(true));
         let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
         if let Err(e) = core.project.end(facts) {
-            return Err(failed.0.unwrap_or(e));
+            return Err(failed.take().unwrap_or(e));
         }
         drop(core);
         let tracks = self.live.tracks();
         let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
-        Ok((RunClosed { id: self.id, close, streams, backfill, late_items }, failed.0))
-    }
-}
-
-/// The first failure of steps that each go on after another's.
-#[derive(Default)]
-struct FirstError(Option<StoreError>);
-
-impl FirstError {
-    /// What `step` gave; its failure is kept when it is the first.
-    fn of<T>(&mut self, step: Result<T, StoreError>) -> Option<T> {
-        step.map_err(|e| self.0.get_or_insert(e)).ok()
+        Ok((RunClosed { id: self.id, close, streams, backfill, late_items }, failed.take()))
     }
 }
 
@@ -1574,6 +1577,18 @@ impl RunWriter {
     /// [crate::Store::covered]); a tick before the last one said changes nothing.
     pub fn cover_to(&self, clock: &Clock, t: Tick) {
         self.shared.live.cover_to(clock.key(), t.0);
+    }
+
+    /// Says that track `track` is written up to tick `t` of its clock, and nothing of any other: what a cursor gives
+    /// as [crate::RunCursor::complete_to]. A tick before the last one said, or a track not of this run, changes nothing.
+    pub fn cover_track_to(&self, track: TrackId, t: Tick) {
+        self.shared.live.cover_track_to(track, t.0);
+    }
+
+    /// Says that track `track` gets nothing more: it holds the run's live edge back no longer ([LiveRun::covered]). It
+    /// is written up to where it was said to be, no further.
+    pub fn end_track(&self, track: TrackId) {
+        self.shared.live.end_track(track);
     }
 
     /// Add a clock; returns its number in the run's files, which [TrackDefOwned::clock] names. Refused when a

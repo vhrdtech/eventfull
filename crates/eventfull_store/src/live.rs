@@ -10,7 +10,7 @@
 //! no lock of the writer: sealed chunks are read from their pieces through a [ChunkCache], which checks each chunk
 //! once and keeps it parsed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1619,12 +1619,93 @@ pub struct LiveRun {
     writer: OnceLock<Weak<crate::write::Shared>>,
     /// The definitions read so far and the writer's additions they hold
     described: Mutex<(Seen, Arc<Described>)>,
-    /// Per clock, the tick up to which the writer has written every track of the run: the live edge ([Self::covered])
-    covered: Mutex<BTreeMap<ClockKey, i64>>,
+    /// How far its writer said it has written, by track and by clock ([Self::covered], [Self::covered_of])
+    covered: Mutex<Coverage>,
     /// How often one of these ticks moved or the writer added a definition
     writer_moves: AtomicU64,
     /// Its writer went without closing it ([Self::leave])
     left: AtomicBool,
+}
+
+/// How far a run's writer said it has written.
+#[derive(Debug, Default)]
+struct Coverage {
+    clocks: BTreeMap<ClockKey, ClockCoverage>,
+    /// The producer's tracks, each with its clock and up to where it is written
+    tracks: BTreeMap<TrackId, (ClockKey, Option<i64>)>,
+}
+
+/// How far a run is written on one clock.
+#[derive(Debug, Default)]
+struct ClockCoverage {
+    /// Up to where the writer said every track is written
+    said: Option<i64>,
+    /// The tracks of the clock that have not ended
+    open: BTreeSet<TrackId>,
+    /// The live edge as last found; it never goes back
+    edge: Option<i64>,
+    /// A track moved, came or ended since the edge was found
+    stale: bool,
+}
+
+impl Coverage {
+    /// The live edge of `clock`: what was said of the whole run, else the least of its tracks that have not ended,
+    /// none while one of these has nothing said of it. The tracks are looked at once after a change, not at each ask.
+    fn edge(&mut self, clock: ClockKey) -> Option<i64> {
+        let c = self.clocks.get_mut(&clock)?;
+        if c.stale && c.said.is_none() {
+            let of = |t: &TrackId| self.tracks.get(t).and_then(|(_, to)| *to);
+            // one without a tick is the least of all
+            let least = c.open.iter().map(of).min().flatten();
+            c.edge = c.edge.max(least);
+        }
+        c.stale = false;
+        c.edge
+    }
+
+    /// Track `id` on `clock` is written from now on: it holds the edge back until something is said of it.
+    fn add(&mut self, id: TrackId, clock: ClockKey) {
+        // the edge as it is without the track
+        self.edge(clock);
+        self.tracks.insert(id, (clock, None));
+        let c = self.clocks.entry(clock).or_default();
+        c.open.insert(id);
+        c.stale = true;
+    }
+
+    /// Every track is written up to `t` of `clock`; whether that moved.
+    fn cover_clock(&mut self, clock: ClockKey, t: i64) -> bool {
+        self.edge(clock);
+        let c = self.clocks.entry(clock).or_default();
+        let moved = c.said < Some(t);
+        c.said = c.said.max(Some(t));
+        c.edge = c.edge.max(c.said);
+        moved
+    }
+
+    /// Track `id` is written up to `t`; whether that moved. One the producer does not write is passed over.
+    fn cover_track(&mut self, id: TrackId, t: i64) -> bool {
+        let Some((clock, to)) = self.tracks.get_mut(&id) else {
+            return false;
+        };
+        let moved = *to < Some(t);
+        *to = (*to).max(Some(t));
+        if let Some(c) = self.clocks.get_mut(&*clock) {
+            c.stale |= moved;
+        }
+        moved
+    }
+
+    /// Track `id` gets nothing more; whether it held the edge back until now.
+    fn end(&mut self, id: TrackId) -> bool {
+        let Some(&(clock, _)) = self.tracks.get(&id) else { return false };
+        // the edge as the track lets it: once the last one ended, no track says where it is
+        self.edge(clock);
+        let Some(c) = self.clocks.get_mut(&clock) else { return false };
+        let ended = c.open.remove(&id);
+        c.stale |= ended;
+        ended
+    }
 }
 
 /// When a run being written is on the timeline.
@@ -1673,23 +1754,50 @@ impl LiveRun {
         self.shows == Shows::KeptBack
     }
 
-    /// The tick of `clock` up to which the writer has written every track of the run, as it last said
-    /// ([crate::RunWriter::cover_to]); None before it said any. Past a track's newest sample, up to this tick, the
-    /// track holds that sample: nothing newer is still to come there. A live reader puts its cursor here.
+    /// The run's live edge on `clock`, for drawing: the tick up to which its writer said that every track is written
+    /// ([crate::RunWriter::cover_to]), or where it said nothing of the clock as a whole, the least of what it said of the clock's
+    /// tracks that have not ended ([crate::RunWriter::cover_track_to]). None while one of these has nothing said of it.
+    /// It never goes back, not for a track that comes later either.
+    ///
+    /// A live reader puts its cursor here and draws each track's newest sample up to it. It promises nothing for a
+    /// track: a module may say anything, and a track added since may still get items before it. What a track is written
+    /// up to is told by a cursor ([crate::RunCursor::complete_to]).
     pub fn covered(&self, clock: ClockKey) -> Option<i64> {
-        self.covered.held("no panic holds the covered ticks").get(&clock).copied()
+        self.covered.held("no panic holds the covered ticks").edge(clock)
+    }
+
+    /// The tick up to which track `id`, on `clock`, is written: the later of what its writer said of the track and of
+    /// the whole run on the clock.
+    pub(crate) fn covered_of(&self, id: TrackId, clock: ClockKey) -> Option<i64> {
+        let covered = self.covered.held("no panic holds the covered ticks");
+        let said = covered.clocks.get(&clock).and_then(|c| c.said);
+        said.max(covered.tracks.get(&id).and_then(|(_, to)| *to))
     }
 
     /// The writer has written every track of the run up to `t` of `clock`; a tick before the last one said changes
     /// nothing. Subscribers are raised when it moves.
     pub(crate) fn cover_to(&self, clock: ClockKey, t: i64) {
-        let moved = {
-            let mut covered = self.covered.held("no panic holds the covered ticks");
-            let at = covered.entry(clock).or_insert(i64::MIN);
-            let moved = t > *at;
-            *at = (*at).max(t);
-            moved
-        };
+        self.covers(|c| c.cover_clock(clock, t));
+    }
+
+    /// The writer has written track `id` up to `t` of its clock, as [Self::cover_to].
+    pub(crate) fn cover_track_to(&self, id: TrackId, t: i64) {
+        self.covers(|c| c.cover_track(id, t));
+    }
+
+    /// Track `id` gets nothing more and holds the live edge back no longer.
+    pub(crate) fn end_track(&self, id: TrackId) {
+        self.covers(|c| c.end(id));
+    }
+
+    /// The producer writes track `id` on `clock`, which holds the live edge back until something is said of it.
+    pub(crate) fn writes_track(&self, id: TrackId, clock: ClockKey) {
+        self.covered.held("no panic holds the covered ticks").add(id, clock);
+    }
+
+    /// What `change` does to the coverage; subscribers are raised when it says that something moved.
+    fn covers(&self, change: impl FnOnce(&mut Coverage) -> bool) {
+        let moved = change(&mut self.covered.held("no panic holds the covered ticks"));
         if moved {
             self.writer_moves.fetch_add(1, Ordering::Release);
             self.notify.raise();

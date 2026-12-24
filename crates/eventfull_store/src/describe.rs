@@ -600,6 +600,20 @@ impl DescribeState {
         self.tracks.keys().copied()
     }
 
+    /// The tracks' definitions, in order of number.
+    pub(crate) fn track_defs(&self) -> Vec<TrackDefOwned> {
+        let decoded = |(_, bytes): &(Scope, Vec<u8>)| match DescribeOwned::from_ww_bytes_owned(bytes) {
+            Ok(DescribeOwned::Track(t)) => Some(t),
+            _ => None,
+        };
+        self.tracks.values().filter_map(decoded).collect()
+    }
+
+    /// Whether eventfull wrote track `id` about another track of the run ([Described::own_tracks]).
+    pub(crate) fn is_own(&self, id: TrackId) -> bool {
+        self.notes.iter().any(|n| own_track(n) == Some(id))
+    }
+
     /// Refused when track `def` can't be added: its number taken, its clock not added, its definition refused.
     /// Returns the definition's record.
     pub fn check_track(&self, def: &TrackDefOwned) -> Result<Vec<u8>, StoreError> {
@@ -1169,19 +1183,24 @@ fn put<K: Ord, V: PartialEq>(map: &mut BTreeMap<K, V>, key: K, value: V) -> bool
     true
 }
 
+/// The track about others that `note` names.
+fn own_track(note: &StoreNote) -> Option<TrackId> {
+    match note {
+        StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } | StoreNote::FeedNumbers { map, .. } => Some(*map),
+        StoreNote::FloatSeries { .. }
+        | StoreNote::Backfill { .. }
+        | StoreNote::Straightened { .. }
+        | StoreNote::ReadUpTo { .. }
+        | StoreNote::ByModule
+        | StoreNote::Unknown(_) => None,
+    }
+}
+
 impl Described {
     /// The tracks that eventfull wrote about other tracks of the run, as its notes say
     /// ([Store::own_tracks](crate::Store::own_tracks)).
     pub fn own_tracks(&self) -> impl Iterator<Item = TrackId> + '_ {
-        self.notes.iter().filter_map(|n| match n {
-            StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } | StoreNote::FeedNumbers { map, .. } => Some(*map),
-            StoreNote::FloatSeries { .. }
-            | StoreNote::Backfill { .. }
-            | StoreNote::Straightened { .. }
-            | StoreNote::ReadUpTo { .. }
-            | StoreNote::ByModule
-            | StoreNote::Unknown(_) => None,
-        })
+        self.notes.iter().filter_map(own_track)
     }
 
     /// Whether a module made the run, or the run it is a copy of ([StoreNote::ByModule]).
