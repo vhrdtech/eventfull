@@ -173,7 +173,7 @@ impl ProjectModel {
 
     /// Project `project`'s model from its slots: the state they hold, with no entry applied; undo stops at them. The
     /// projects beneath and referenced are offered to it as to a new one ([Self::offer]). Refused with the first key
-    /// whose value is of another kind, or with a track's slot of a run that has none.
+    /// whose value is of another kind or a blob above the limits, or with a track's slot of a run that has none.
     pub fn from_slots(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>) -> Result<Self, SlotKey> {
         let mut m = Self::new(project);
         let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::new());
@@ -396,7 +396,9 @@ impl ProjectModel {
                 self.state.cuts.insert(f, CutState { stretches: c.stretches, keeps });
             }
             (SlotKey::Item(id), SlotOwned::Item(i)) => self.take_item(id, i),
-            (SlotKey::Blob(hash), SlotOwned::Blob(b)) if b.blob.hash == hash => _ = self.state.blobs.insert(hash, b),
+            (SlotKey::Blob(hash), SlotOwned::Blob(b)) if b.blob.hash == hash && self.check_blob(&b.blob).is_ok() => {
+                _ = self.state.blobs.insert(hash, b)
+            }
             (SlotKey::Segment(k), SlotOwned::Segment(s)) => {
                 self.touched.entry(Subject::Segment(k.from, k.to, k.a0)).or_default();
                 if let Some(segment) = s.segment {
