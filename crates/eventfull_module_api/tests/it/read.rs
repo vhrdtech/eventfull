@@ -243,7 +243,7 @@ fn a_character_that_shows_as_nothing_or_turns_a_text_misleads() {
     }
 }
 
-/// Letters that look like other letters are not refused: a label of Cyrillic look-alikes of "Export files" reads back whole. The
+/// Letters that look like other letters are not refused: a label of Cyrillic letters that look like "Export files" reads back whole. The
 /// filter removes characters that hide or turn text, never confusable letters, so the trust shown to the person is the ASCII module
 /// id, never the label. A reader that ever started to refuse scripts would break here and have to choose it on purpose.
 #[test]
