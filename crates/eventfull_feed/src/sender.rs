@@ -17,6 +17,8 @@ use crate::source::{Begin, Source, Supply, SupplyBlock};
 
 /// Cuts what a [Source] supplies into frames within the limits of the other side.
 ///
+/// No frame carries more than the default [frame](Limits::frame), however large a limit the other side names.
+///
 /// It takes the next thing from the source once the one before is in frames, so it holds at most one block. After an
 /// error it stands still until [begin](Self::begin): nothing goes out after something that was left out.
 #[derive(Debug)]
@@ -279,7 +281,7 @@ impl<S: Source> Sender<S> {
     /// other side holds unfinished.
     fn cuts(&self, part: Part, len: usize, at_most: u32) -> Result<(), Bad> {
         within(part, len, at_most)?;
-        let frame = self.limits.frame.get();
+        let frame = frame_max(&self.limits);
         if frame == 0 {
             return Err(Bad::TooLarge { part: Part::Frame, len: 1, at_most: 0 });
         }
@@ -302,7 +304,7 @@ impl<S: Source> Sender<S> {
 
     /// The next part of `c`, which holds bytes not sent yet.
     fn part(&mut self, mut c: Cutting) -> FrameOwned {
-        let end = c.at.saturating_add(size(self.limits.frame.get())).min(c.bytes.len());
+        let end = c.at.saturating_add(size(frame_max(&self.limits))).min(c.bytes.len());
         // a length within the limits, which are u32
         let wide = |n: usize| Fixed::new(u32::try_from(n).expect("checked against a u32 limit"));
         let (at, len) = (wide(c.at), wide(c.bytes.len()));
@@ -334,7 +336,7 @@ impl<S: Source> Sender<S> {
 
 /// `len` of `part`, some and at most `at_most`.
 fn within(part: Part, len: usize, at_most: u32) -> Result<(), Bad> {
-    let (len, at_most) = (u64::try_from(len).unwrap_or(u64::MAX), u64::from(at_most));
+    let (len, at_most) = (wide(len), u64::from(at_most));
     if len == 0 {
         return Err(Bad::Empty(part));
     }
@@ -342,6 +344,16 @@ fn within(part: Part, len: usize, at_most: u32) -> Result<(), Bad> {
         return Err(Bad::TooLarge { part, len, at_most });
     }
     Ok(())
+}
+
+/// The most bytes in a frame to a side with `limits`: a limit above the default gains nothing, and a frame is taken into
+/// memory whole.
+pub(crate) fn frame_max(limits: &Limits) -> u32 {
+    limits.frame.get().min(Limits::DEFAULT.frame.get())
+}
+
+fn wide(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 fn size(n: u32) -> usize {

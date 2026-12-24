@@ -400,6 +400,20 @@ fn of_a_map_sent_again_only_the_last_counts() {
     }
 }
 
+/// A frame is taken into memory whole, so a side that names a huge one must not get it.
+#[test]
+fn no_frame_is_larger_than_the_default() {
+    let mut s = sender(vec![block(0, 5, 200_000)], Then::End, with_frame(u32::MAX));
+    let sizes: Vec<usize> = (0..4).map(|_| part_of(frame(&mut s)).2.len()).collect();
+    assert_eq!(sizes, [65_536, 65_536, 65_536, 3392], "frames of 64 KiB");
+    assert_eq!(frame(&mut s), FrameOwned::Finish, "that was all");
+    // so a block above that is unfinished for a while
+    let limits = Limits { unfinished: Fixed::new(50_000), ..with_frame(u32::MAX) };
+    let refused = next(&mut sender(vec![block(0, 5, 100_000)], Then::End, limits));
+    let expected = Bad::TooLarge { part: Part::Block, len: 100_000, at_most: 50_000 };
+    assert!(matches!(&refused, Poll::Ready(Err(SendError::Supply(bad))) if *bad == expected), "{refused:?}");
+}
+
 /// What comes after something refused would leave a hole that nothing names.
 #[test]
 fn nothing_goes_out_after_a_refused_supply() {
