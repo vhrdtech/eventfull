@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::task::{Context, Poll};
 
-use eventfull_core::{ItemRef, RunId, TrackId};
+use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, RunId, TrackId};
 use eventfull_feed::{EventRef, FeedSample, FormError, TrackForm, TrackShape, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Input, Late};
 use eventfull_store::describe::{clock_from_tape, segment_from_tape, track_def_id};
@@ -14,7 +14,7 @@ use eventfull_time::{Clock, ClockMap, MapError, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockNum, DescribeOwned, ItemNum, Magnitude, OwnerId, Ratio64, SeriesGrid, TrackDefOwned, TrackNum};
 
-use crate::numbers::{FEED_DIMENSION, StoredItem, Stretches, list_def};
+use crate::numbers::{FEED_DIMENSION, LEFT_OUT_MAX, StoredItem, Stretches, add_left_out, kept_cause, list_def};
 
 /// Writes the items of a feed into a run of a store, which numbers clocks and tracks its own way.
 ///
@@ -48,6 +48,8 @@ struct SinkTrack {
     numbers: Stretches,
     /// The next item begins a stretch: items before it were left out
     shifted: bool,
+    /// What was left out since the last stretch, at most [LEFT_OUT_MAX] entries
+    left_out: Vec<LeftOut>,
     /// Its list of numbers, from the first shift on
     list: Option<EventsWriter>,
     /// The start of the last item
@@ -111,7 +113,8 @@ impl SinkTrack {
             track: self.id,
             ordinal: self.numbers.feed().get(),
         };
-        let payload = item.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let stretch = FeedStretchOwned { item, left_out: std::mem::take(&mut self.left_out) };
+        let payload = stretch.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         list.push_related(at, at, 0, &payload, &[self.numbers.stored().get()])?;
         // in the file before any item it is about, so no crash leaves items whose numbers nobody knows
         list.seal()?;
@@ -163,7 +166,8 @@ pub enum SinkError {
     Twice(TrackNum),
     /// The owner in the definition of the track is not a run.
     Owner(TrackNum),
-    /// Item `item` of the track does not follow the one before.
+    /// Item `item` of the track does not follow the one before, or it is in a row of gaps before the first item that
+    /// changes its cause more often than a list of numbers holds at one place.
     Numbers {
         /// The track.
         track: TrackNum,
@@ -360,6 +364,7 @@ impl StoreSink {
             items: Some(items),
             numbers: Stretches::starting(first),
             shifted: first != ItemNum::ZERO,
+            left_out: Vec::new(),
             list: None,
             last: None,
             mark: None,
@@ -481,9 +486,19 @@ impl WriteItems for StoreSink {
 
     fn gap(&mut self, gap: Gap) -> Result<(), SinkError> {
         let t = going(&mut self.tracks, gap.track)?;
-        if gap.first_item != t.numbers.feed() || !t.numbers.has_room(gap.items) {
-            return Err(SinkError::Numbers { track: gap.track, item: gap.first_item });
+        let refused = SinkError::Numbers { track: gap.track, item: gap.first_item };
+        if gap.items == 0 || gap.first_item != t.numbers.feed() || !t.numbers.has_room(gap.items) {
+            return Err(refused);
         }
+        let cause = kept_cause(gap.cause);
+        if t.left_out.len() >= LEFT_OUT_MAX && t.left_out.last().is_some_and(|l| l.cause != cause) {
+            // a stretch without an item keeps the causes so far; before the first item it has no time to stand at
+            let Some(at) = t.reached() else {
+                return Err(refused);
+            };
+            t.begin_stretch(&mut self.writer, &self.origin, at)?;
+        }
+        add_left_out(&mut t.left_out, LeftOut { cause, items: gap.items });
         t.numbers.skip(gap.items);
         t.shifted = true;
         Ok(())

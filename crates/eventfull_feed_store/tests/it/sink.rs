@@ -2,10 +2,10 @@
 
 use std::ops::Range;
 
-use eventfull_core::{ItemRef, RunId, TrackId};
+use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, LeftOutCause, RunId, TrackId};
 use eventfull_feed::{EventRef, WriteItems as _};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Late};
-use eventfull_feed_store::{FEED_DIMENSION, FeedNumbers, SinkError, StoreSink, StoredItem};
+use eventfull_feed_store::{FEED_DIMENSION, FeedNumbers, Missing, SinkError, StoreSink, StoredItem};
 use eventfull_store::describe::{clock_to_tape, segment_to_tape, track_def_id};
 use eventfull_store::{Placed, Refused, Store, StoreError, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick};
@@ -204,10 +204,100 @@ fn payloads_that_name_items_lead_to_them_after_a_gap() {
     assert_eq!(gaps[0].end(), Tick(700), "up to the item after it");
     let [list] = lists(&store, run).try_into().expect("one list of numbers");
     let kept = events(&store, run, track_def_id(&list));
-    let first = ItemRef::from_ww_bytes(&kept[0].1).expect("an item of a run");
+    let first = FeedStretchOwned::from_ww_bytes_owned(&kept[0].1).expect("a stretch");
     assert_eq!((kept.len(), kept[0].0), (1, 700), "one shift, at the time of the item after the gap");
-    assert_eq!(first, ItemRef { run: SOURCE, track: id, ordinal: 70 }, "the item in the run it came from");
+    assert_eq!(first.item, ItemRef { run: SOURCE, track: id, ordinal: 70 }, "the item in the run it came from");
+    assert_eq!(first.left_out, [LeftOut { cause: LeftOutCause::MemoryLimit, items: 10 }], "what lacks before it");
     assert_eq!(values(&store, run, track_def_id(&list)), [60], "and its number here");
+}
+
+fn missing(before: u64, items: Range<u64>, why: &[(LeftOutCause, u64)]) -> Missing {
+    Missing {
+        before: ItemNum::new(before),
+        first_item: ItemNum::new(items.start),
+        items: items.end - items.start,
+        left_out: why.iter().map(|(cause, items)| LeftOut { cause: *cause, items: *items }).collect(),
+    }
+}
+
+fn gap_for(cause: GapCause, left_out: Range<u64>) -> Gap {
+    Gap { cause, ..gap(EVENTS, left_out) }
+}
+
+#[test]
+fn the_run_says_why_items_lack_between_two_others() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    let def = events_def(SOURCE);
+    define(&mut sink, &def);
+    push_named(&mut sink, 0..10);
+    // one hole of two causes, the first of them in two gaps
+    sink.gap(gap_for(GapCause::FellBehind, 10..12)).expect("a gap");
+    sink.gap(gap_for(GapCause::FellBehind, 12..15)).expect("a gap");
+    sink.gap(gap_for(GapCause::Damaged, 15..16)).expect("a gap");
+    push_named(&mut sink, 16..20);
+    sink.gap(gap_for(GapCause::Removed, 20..27)).expect("a gap");
+    push_named(&mut sink, 27..28);
+    sink.gap(gap_for(GapCause::MemoryLimit, 28..30)).expect("a gap");
+    sink.end(EVENTS, &HowOwned::Finished).expect("ends");
+    sink.close().expect("closes");
+    let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read");
+    let expected = [
+        missing(10, 10..16, &[(LeftOutCause::FellBehind, 5), (LeftOutCause::Damaged, 1)]),
+        missing(14, 20..27, &[(LeftOutCause::Removed, 7)]),
+        missing(15, 28..30, &[(LeftOutCause::MemoryLimit, 2)]),
+    ];
+    assert_eq!(numbers.missing(), expected, "each hole with its causes in order, the one at the end too");
+    assert_eq!(numbers.missing_before(ItemNum::new(10)), Some(&expected[0]), "between items 9 and 10");
+    assert_eq!(numbers.missing_before(ItemNum::new(11)), None, "nothing lacks between 10 and 11");
+}
+
+/// Gaps of one item from `first` on, each of another cause than the one before.
+fn changing_gaps(sink: &mut StoreSink, items: Range<u64>) -> Result<(), SinkError> {
+    for n in items {
+        let cause = if n % 2 == 0 { GapCause::Removed } else { GapCause::Damaged };
+        sink.gap(gap_for(cause, n..n + 1))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hole_of_very_many_causes_reads_as_one() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    let def = events_def(SOURCE);
+    let id = track_def_id(&def);
+    define(&mut sink, &def);
+    push_named(&mut sink, 0..3);
+    changing_gaps(&mut sink, 3..703).expect("gaps");
+    push_named(&mut sink, 703..705);
+    assert_eq!(find_now(&sink, EVENTS, 400), StoredItem::LeftOut, "in the middle of the hole");
+    sink.end(EVENTS, &HowOwned::Finished).expect("ends");
+    sink.close().expect("closes");
+    let numbers = FeedNumbers::read(&store, run, id).expect("the numbers read");
+    let [hole] = numbers.missing() else {
+        panic!("one hole: {:?}", numbers.missing())
+    };
+    assert_eq!((hole.before.get(), hole.first_item.get(), hole.items), (3, 3, 700), "where it is");
+    assert_eq!(hole.left_out.len(), 700, "no cause is lost");
+    assert!(hole.left_out.windows(2).all(|w| w[0].cause != w[1].cause), "in their order");
+    let found = [2, 3, 400, 702, 703, 704].map(|n| find(&numbers, n));
+    let out = StoredItem::LeftOut;
+    assert_eq!(found, [here(2), out, out, out, here(3), here(4)], "the numbers on both sides");
+    let [list] = lists(&store, run).try_into().expect("one list of numbers");
+    assert_eq!(events(&store, run, track_def_id(&list)).len(), 3, "no item of the list holds all of them");
+}
+
+#[test]
+fn very_many_causes_before_any_time_are_refused() {
+    let store = memory();
+    let (_, mut sink) = sink(&store, "copy");
+    define(&mut sink, &events_def(SOURCE));
+    let refused = changing_gaps(&mut sink, 0..300);
+    assert!(
+        matches!(refused, Err(SinkError::Numbers { track: EVENTS, item }) if item.get() == 256),
+        "256 are held at most: {refused:?}"
+    );
 }
 
 #[test]
@@ -248,6 +338,7 @@ fn a_feed_that_starts_later_shifts_from_its_first_item() {
         "it starts at 100"
     );
     assert_eq!(numbers.source(), Some(SOURCE), "the run of the input");
+    assert_eq!(numbers.missing(), [missing(0, 0..100, &[])], "nobody left out those before the start");
 }
 
 #[test]
@@ -267,6 +358,8 @@ fn items_left_out_at_the_end_are_told_from_items_not_come() {
     let numbers = FeedNumbers::read(&store, run, id).expect("the numbers read");
     let found: Vec<_> = [4, 5, 8, 9].into_iter().map(|n| find(&numbers, n)).collect();
     assert_eq!(found, [here(4), StoredItem::LeftOut, StoredItem::LeftOut, StoredItem::Ahead], "4 items lack");
+    let expected = missing(5, 5..9, &[(LeftOutCause::MemoryLimit, 4)]);
+    assert_eq!(numbers.missing_before(ItemNum::new(5)), Some(&expected), "after the last item, with the cause");
     let gaps = store.gaps(run, id);
     assert_eq!(gaps.last().map(|g| g.end()), Some(Tick(100)), "a hole up to the mark: {gaps:?}");
 }
@@ -620,12 +713,12 @@ fn numbers_that_do_not_follow_are_refused() {
     define(&mut sink, &events_def(SOURCE));
     define(&mut sink, &series_def(SOURCE));
     push_named(&mut sink, 0..3);
-    for wrong in [2..5, 4..5] {
+    for wrong in [2..5, 4..5, 3..3] {
         let first = wrong.start;
         let refused = sink.gap(gap(EVENTS, wrong));
         assert!(
             matches!(refused, Err(SinkError::Numbers { track: EVENTS, item }) if item.get() == first),
-            "item 3 is next: {refused:?}"
+            "item 3 is next, and a gap has items: {refused:?}"
         );
     }
     let past = sink.gap(Gap { items: u64::MAX, ..gap(EVENTS, 3..4) });
