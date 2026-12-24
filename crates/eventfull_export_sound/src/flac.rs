@@ -46,7 +46,7 @@ impl Format for Flac {
             told.push(losses::missing_as_silence(Place::Track(0), sound.missing));
         }
         if comments(&sound).1 {
-            told.push(losses::text_cut(Place::Export, TAG_BYTES_MAX as u32));
+            told.push(crate::tag_cut(TAG_BYTES_MAX));
         }
         Ok(VerdictOwned {
             losses: told,
@@ -103,16 +103,17 @@ fn bits(sound: &Sound) -> Result<u32> {
 
 /// The Vorbis comments (RFC 9639 §8.6), and whether a value was cut.
 fn comments(sound: &Sound) -> (Vec<(String, String)>, bool) {
-    let mut tags = vec![
-        ("TITLE".to_owned(), crate::title(sound).to_owned()),
-        ("ENCODER".to_owned(), sound.program.clone()),
-    ];
+    let own = [("TITLE", crate::title(sound)), ("ENCODER", sound.program.as_str())];
+    let own = own.into_iter().filter(|(_, value)| !value.is_empty());
+    let mut tags: Vec<_> = own.map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
     if let Some(date) = crate::date(sound) {
         tags.push(("DATE".to_owned(), date.text));
     }
     tags.extend(crate::facts(sound).into_iter().map(|(name, value)| (field_name(&name), value)));
     let channels: Vec<_> = crate::channel_lines(&sound.channels).collect();
-    tags.push(("COMMENT".to_owned(), channels.join("\n")));
+    if !channels.is_empty() {
+        tags.push(("COMMENT".to_owned(), channels.join("\n")));
+    }
     let mut any_cut = false;
     for (_, value) in &mut tags {
         let (kept, was_cut) = crate::cut(value, TAG_BYTES_MAX);
@@ -120,7 +121,6 @@ fn comments(sound: &Sound) -> (Vec<(String, String)>, bool) {
         let kept = kept.len();
         value.truncate(kept);
     }
-    tags.retain(|(_, value)| !value.is_empty());
     (tags, any_cut)
 }
 
