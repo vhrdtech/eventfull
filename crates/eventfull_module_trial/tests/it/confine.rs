@@ -461,6 +461,14 @@ mod linux {
         assert_refused(&Place::of(PROBE), OpenPart::Detached, "memory-file").await;
     }
 
+    /// The filter does not refuse `prctl`, so a confined module clears the parent-death signal the host set. With its
+    /// input ignored too, such a module outlives an app that was killed (rather than ended), until the system reaps it.
+    /// MOD-5 security pass, 24 Dec 2026.
+    #[tokio::test]
+    async fn the_parent_death_signal_can_be_cleared() {
+        assert_eq!(confined(&Place::of(PROBE), "pdeathsig").await, "yes");
+    }
+
     #[tokio::test]
     async fn only_the_devices_given_are_opened() {
         let mut place = Place::of(PROBE);

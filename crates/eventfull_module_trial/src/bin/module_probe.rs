@@ -88,7 +88,24 @@ mod linux {
             "threads" => threads(),
             "program" => program(),
             "memory-file" => Ok(memfd_create("probe", MemfdFlags::CLOEXEC).map(drop)?),
+            // clears the signal the kernel would send the module when the app that started it dies (MOD-5 lifetime)
+            "pdeathsig" => pdeathsig(),
             _ => Err(io::Error::other(format!("an unknown order {name}"))),
+        }
+    }
+
+    /// Clears `PR_SET_PDEATHSIG`. A module that does this and then ignores its closed input outlives a crashed app:
+    /// the filter refuses it neither `prctl` nor the call rustix makes.
+    fn pdeathsig() -> io::Result<()> {
+        use rustix::process::{Signal, parent_process_death_signal, set_parent_process_death_signal};
+        // the host set it to KILL; without it the module is told nothing when the app dies
+        if parent_process_death_signal()? != Some(Signal::KILL) {
+            return Err(io::Error::other("the death signal was not set"));
+        }
+        set_parent_process_death_signal(None)?;
+        match parent_process_death_signal()? {
+            None => Ok(()),
+            Some(_) => Err(io::Error::other("the death signal stayed")),
         }
     }
 
