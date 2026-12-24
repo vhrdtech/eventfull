@@ -118,7 +118,7 @@ use crate::series::{Digits, LaneDigits, SeriesLook};
 use crate::texts::Texts;
 
 pub use burst::{BURST_ENERGY_UNIT, burst_about, burst_type};
-pub use cells::{CELLS_MAX, Cell, CellValue, Cells};
+pub use cells::{CELLS_MAX, Cell, CellValue, Cells, WHOLE_CHARS_MAX};
 pub use group::{GROUP_BYTES_MAX, GROUP_ITEMS_MAX, Gaps, Group, GroupKind, Level};
 pub use lane::{LAST_OF_KIND_BYTES_MAX, LAST_OF_KIND_ITEMS_MAX, LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
 pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};

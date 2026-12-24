@@ -345,7 +345,14 @@ fn cell(out: &mut Cells, name: &str, x: &ValueOwned, ty: Option<&TypeOwned>, cx:
         ValueOwned::Bool(b) => out.flag(name, *b),
         ValueOwned::Numeric(n) => match n.to_i128().map(i64::try_from) {
             Some(Ok(i)) => out.int(name, i),
-            _ => out.number(name, n.to_f64(), ""),
+            // past i64: a number to sort and show by, its digits in full beside it
+            Some(Err(_)) => {
+                out.number(name, n.to_f64(), "");
+                if let Some(i) = n.to_i128() {
+                    out.in_full(format_args!("{i}"));
+                }
+            }
+            None => out.number(name, n.to_f64(), ""),
         },
         ValueOwned::Option(None) => {}
         ValueOwned::Option(Some(inner)) => {
@@ -355,7 +362,10 @@ fn cell(out: &mut Cells, name: &str, x: &ValueOwned, ty: Option<&TypeOwned>, cx:
             };
             cell(out, name, inner, some, cx);
         }
-        _ => out.text(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, ty, cx)))),
+        _ => {
+            out.text(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, ty, cx))));
+            out.in_full(format_args!("{}", Compact(x, ty, cx.in_full())));
+        }
     }
 }
 
@@ -366,11 +376,22 @@ struct Cx<'b> {
     bundle: &'b ApiBundleOwned,
     digits: u8,
     peers: &'b Peers,
+    /// Writing a value in full: every element of a sequence, every byte.
+    whole: bool,
 }
 
 impl<'b> Cx<'b> {
     fn new(bundle: &'b ApiBundleOwned, digits: u8) -> Self {
-        Self { bundle, digits, peers: Peers::NONE }
+        Self { bundle, digits, peers: Peers::NONE, whole: false }
+    }
+
+    /// The same, writing values in full.
+    fn in_full(self) -> Self {
+        Self { whole: true, ..self }
+    }
+
+    fn elements_max(self) -> usize {
+        if self.whole { usize::MAX } else { ELEMENTS_MAX }
     }
 
     /// The same, writing a value among `peers`.
@@ -378,7 +399,12 @@ impl<'b> Cx<'b> {
     where
         'b: 'p,
     {
-        Cx { bundle: self.bundle, digits: self.digits, peers }
+        Cx {
+            bundle: self.bundle,
+            digits: self.digits,
+            peers,
+            whole: self.whole,
+        }
     }
 
     /// The type `ty` stands for, out of line, through boxes and length caps; None where it does not resolve.
@@ -641,10 +667,10 @@ impl fmt::Display for Compact<'_> {
             }
             ValueOwned::Char(c) => write!(f, "{c:?}"),
             ValueOwned::EnumSet(mask) => EnumSet(*mask, ty, cx).fmt(f),
-            ValueOwned::Opaque(o) => write!(f, "<{}: {}>", o.type_name, Hex::new(&o.bytes, ELEMENTS_MAX)),
+            ValueOwned::Opaque(o) => write!(f, "<{}: {}>", o.type_name, Hex::new(&o.bytes, cx.elements_max())),
             // the undecoded tail of a raw unsized field: its length, then its first bytes
             ValueOwned::Raw(bytes) if bytes.is_empty() => f.write_str("<0 bytes>"),
-            ValueOwned::Raw(bytes) => write!(f, "<{} bytes: {}>", bytes.len(), Hex::new(bytes, ELEMENTS_MAX)),
+            ValueOwned::Raw(bytes) => write!(f, "<{} bytes: {}>", bytes.len(), Hex::new(bytes, cx.elements_max())),
         }
     }
 }
@@ -684,10 +710,10 @@ impl fmt::Display for Sequence<'_> {
         };
         if !self.0.is_empty() && self.0.iter().all(|v| byte(v).is_some()) {
             f.write_str("[")?;
-            for (i, b) in self.0.iter().filter_map(byte).take(ELEMENTS_MAX).enumerate() {
+            for (i, b) in self.0.iter().filter_map(byte).take(self.2.elements_max()).enumerate() {
                 write!(f, "{}{b:02X}", if i > 0 { " " } else { "" })?;
             }
-            if self.0.len() > ELEMENTS_MAX {
+            if self.0.len() > self.2.elements_max() {
                 write!(f, " .. {} B", self.0.len())?;
             }
             return f.write_str("]");
@@ -702,13 +728,13 @@ impl fmt::Display for Sequence<'_> {
 fn list<'v>(f: &mut fmt::Formatter<'_>, v: &'v [ValueOwned], ty: &dyn Fn(usize) -> Option<&'v TypeOwned>, cx: Cx<'v>) -> fmt::Result {
     let peers = Peers::of(v.iter().enumerate().map(|(k, x)| (x, ty(k))), cx.bundle);
     let cx = cx.among(&peers);
-    for (i, x) in v.iter().take(ELEMENTS_MAX).enumerate() {
+    for (i, x) in v.iter().take(cx.elements_max()).enumerate() {
         if i > 0 {
             f.write_str(", ")?;
         }
         Compact(x, ty(i), cx).fmt(f)?;
     }
-    if v.len() > ELEMENTS_MAX {
+    if v.len() > cx.elements_max() {
         write!(f, ", .. {} items", v.len())?;
     }
     Ok(())
@@ -771,14 +797,30 @@ struct Capped<T>(usize, T);
 
 impl<T: fmt::Display> fmt::Display for Capped<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut w = CapWriter { f, left: self.0, cut: false };
-        // a cut ends the writes with an error the cap made, not the formatter
-        let written = write!(w, "{}", self.1);
-        if w.cut {
-            return w.f.write_str("..");
-        }
-        written
+        write_capped(f, self.0, &self.1).map(drop)
     }
+}
+
+/// [Capped], saying in `.2` whether it cut.
+pub(super) struct Noted<'a, T>(pub(super) usize, pub(super) T, pub(super) &'a std::cell::Cell<bool>);
+
+impl<T: fmt::Display> fmt::Display for Noted<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.2.set(write_capped(f, self.0, &self.1)?);
+        Ok(())
+    }
+}
+
+/// Writes `value` up to `left` characters, then `..`; true where it cut.
+fn write_capped(f: &mut fmt::Formatter<'_>, left: usize, value: &dyn fmt::Display) -> Result<bool, fmt::Error> {
+    let mut w = CapWriter { f, left, cut: false };
+    // a cut ends the writes with an error the cap made, not the formatter
+    let written = write!(w, "{value}");
+    if w.cut {
+        w.f.write_str("..")?;
+        return Ok(true);
+    }
+    written.map(|()| false)
 }
 
 struct CapWriter<'a, 'b> {
