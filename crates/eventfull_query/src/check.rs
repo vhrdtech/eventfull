@@ -139,6 +139,7 @@ fn kind(kind: ObjectKind) -> &'static str {
         ObjectKind::Actor => "actor",
         ObjectKind::Reference => "reference",
         ObjectKind::Copy => "copy",
+        ObjectKind::Attachment => "attachment",
         _ => "other",
     }
 }

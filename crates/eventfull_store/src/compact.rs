@@ -15,6 +15,8 @@ use crate::store::Store;
 pub struct Compacted {
     /// The runs whose bytes are removed: every run hidden before the compact. [Store::restore_run] refuses them now.
     pub runs: Vec<RunId>,
+    /// The attachments removed ([crate::attachments]): no item names them and no undo brings one back that does.
+    pub attachments: Vec<eventfull_core::BlobRef>,
     /// The project file's bytes before and after.
     pub project_bytes: (u64, u64),
     /// The bytes of the stream files removed.
@@ -22,7 +24,7 @@ pub struct Compacted {
     /// The stream files that failed to be removed, by run: the next open removes them.
     pub left: Vec<RunHole>,
     /// Why it can't be told that the project's state held every call ever made, as in a file whose first pieces were cut
-    /// off; empty when it did, or nothing was hidden.
+    /// off; empty when it did, or nothing was removed.
     pub unsure: Vec<Undecided>,
 }
 
@@ -40,7 +42,9 @@ impl Store {
     /// without them and their stream files are deleted. Their entries stay, and the
     /// [Compact](eventfull_core::Call::Compact) entry naming them is written last: [Store::restore_run] refuses them
     /// from then on. Every other run reads as before. A reader of the project file opened before keeps reading the
-    /// file it opened. With no hidden run nothing is written.
+    /// file it opened.
+    /// The attachments nothing needs go the same way, named in a [DropBlobs](eventfull_core::Call::DropBlobs) entry
+    /// ([crate::attachments]). With no hidden run and no such attachment nothing is written.
     ///
     /// The state decides what goes, so it is first held against every call the file holds ([check](crate::check)): the
     /// whole file is read once, with the project's writer held.
@@ -76,9 +80,10 @@ impl Store {
             }
             Ok(())
         })?;
-        if done.runs.is_empty() {
+        if done.runs.is_empty() && done.attachments.is_empty() {
             return Ok(Compacted {
                 runs: done.runs,
+                attachments: done.attachments,
                 project_bytes: (done.bytes_before, done.bytes_after),
                 stream_bytes: 0,
                 left: Vec::new(),
@@ -104,6 +109,7 @@ impl Store {
         inner.raise();
         Ok(Compacted {
             runs: done.runs,
+            attachments: done.attachments,
             project_bytes: (done.bytes_before, done.bytes_after),
             stream_bytes: gone.bytes,
             left: gone.left,

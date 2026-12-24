@@ -51,7 +51,16 @@ pub(crate) fn marker(store: &Store, text: &str) -> EntryRef {
         ty: eventfull_core::type_ref_owned("Marker"),
         value: text.as_bytes().to_vec(),
     };
-    let put = |id| CallOwned::PutItem(UserItemOwned { id, anchors: vec![at], parent: None, payload, based_on: None });
+    let put = |id| {
+        CallOwned::PutItem(UserItemOwned {
+            id,
+            anchors: vec![at],
+            parent: None,
+            payload,
+            based_on: None,
+            attachments: Vec::new(),
+        })
+    };
     store.call_made_as(ME, |_, id| Ok::<_, Infallible>(put(id))).expect("marker")
 }
 

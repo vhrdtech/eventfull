@@ -13,8 +13,8 @@ use eventfull_samples::store::{CHUNK, LiveSeries, SampleStore, StateRun};
 use eventfull_store::{LaneTrack, SeriesChain};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::ruler::RulerPick;
-use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
-use eventfull_timeline::theme::Theme;
+use eventfull_timeline::surface::{Body, Layer, Spotlight, Surface, SurfaceProvider};
+use eventfull_timeline::theme::{Motion, Theme};
 use eventfull_timeline::widget::{
     AroundLayout, Click, CursorMove, Frame, HeadExtras, LaneAction, LaneActionChosen, LaneId, LaneNote, LaneResize, Timeline,
     TimelineOptions,
@@ -43,8 +43,8 @@ struct Recorder {
     bodies: Vec<(TrackId, Rect, Layer)>,
     last_bodies: Vec<(TrackId, Rect, Layer)>,
     /// Each body's focus, this frame and the last finished.
-    focus: Vec<(TrackId, Option<Focus>)>,
-    last_focus: Vec<(TrackId, Option<Focus>)>,
+    focus: Vec<(TrackId, Option<Spotlight>)>,
+    last_focus: Vec<(TrackId, Option<Spotlight>)>,
     frames: usize,
 }
 
@@ -95,6 +95,10 @@ pub(crate) struct State {
     pub(crate) pointer: Option<PointerTag>,
     /// Each host's entry chosen in the selection's menu, in order (TL-207).
     pub(crate) selection_actions: Vec<String>,
+    /// Each time a click picked, in order (TL-365).
+    pub(crate) times_picked: Vec<Tick>,
+    /// Where the last frame drew the ghost pin, in points along time (TL-365).
+    pub(crate) ghost: Option<f64>,
     /// The host's widgets on track heads, passed each frame (TL-215), and how many heads they went on.
     pub(crate) head_extras: Option<fn(TrackId, &mut egui::Ui)>,
     pub(crate) head_extras_drawn: usize,
@@ -104,6 +108,8 @@ pub(crate) struct State {
     pub(crate) host_strip: Rect,
     /// The frame's run, the overview's.
     pub(crate) run: Option<TickSpan>,
+    /// How things move, when not as the theme says.
+    pub(crate) motion: Option<Motion>,
     /// The frame's markers.
     pub(crate) markers: Vec<Marker<'static>>,
 }
@@ -134,11 +140,14 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         wall_level: None,
         pointer: None,
         selection_actions: Vec::new(),
+        times_picked: Vec::new(),
+        ghost: None,
         head_extras: None,
         head_extras_drawn: 0,
         host_bar: false,
         host_strip: Rect::NOTHING,
         run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+        motion: None,
         markers: Vec::new(),
     }
 }
@@ -184,6 +193,7 @@ pub(crate) fn harness_themed(
             if let Some(t) = egui_theme {
                 ui.ctx().set_theme(t);
             }
+            let theme = Theme { motion: s.motion.unwrap_or(theme.motion), ..theme };
             let timeline = s
                 .timeline
                 .get_or_insert_with(|| Timeline::with_options(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view, options));
@@ -219,6 +229,8 @@ pub(crate) fn harness_themed(
             s.pointer.clone_from(&r.window.ruler.pointer);
             s.picks = r.window.picks;
             s.selection_actions.extend(r.selection_action);
+            s.times_picked.extend(r.time_picked);
+            s.ghost = r.window.ghost;
             if let (Some(strip), Some(parts)) = (host_bar, timeline.bar_parts().cloned()) {
                 s.host_strip = strip;
                 let half = strip.with_max_x(strip.center().x);
@@ -254,12 +266,17 @@ pub(crate) fn settle(h: &mut Harness<'_, State>, max: usize) {
     panic!("the timeline did not settle in {max} frames");
 }
 
-/// Steps until `done` holds.
-/// The focus `track`'s body was drawn with in the last frame finished; None when it was drawn without one or not at all.
-pub(crate) fn last_focus(h: &Harness<'_, State>, track: TrackId) -> Option<Focus> {
-    h.state().recorder.last_focus.iter().find(|(t, _)| *t == track).and_then(|(_, f)| *f)
+/// What `track`'s body lit in the last frame finished; None when it was drawn without a focus or not at all.
+pub(crate) fn last_spotlight(s: &State, track: TrackId) -> Option<Spotlight> {
+    s.recorder.last_focus.iter().find(|(t, _)| *t == track).and_then(|(_, f)| *f)
 }
 
+/// The focus `track`'s body was drawn with in the last frame finished, the rest of the lane dimmed in full.
+pub(crate) fn last_focus(s: &State, track: TrackId) -> Option<Focus> {
+    last_spotlight(s, track).filter(|l| l.strength.to_bits() == 1.0_f32.to_bits()).map(|l| l.on)
+}
+
+/// Steps until `done` holds.
 pub(crate) fn until(h: &mut Harness<'_, State>, what: &str, done: impl Fn(&State) -> bool) {
     for _ in 0..100 {
         h.step();
@@ -813,12 +830,15 @@ fn the_hovered_mark_is_its_lane_s_focus() {
     let m = lane.marks.iter().find(|m| m.along1 - m.along0 >= 2.0).expect("a mark two points long");
     let (along, ordinals) = (f64::midpoint(m.along0, m.along1), m.ordinals.clone());
     h.hover_at(egui::pos2(rect.min.x + along as f32, rect.center().y));
-    h.step();
+    until(&mut h, "the lane dimmed", |s| last_focus(s, frames).is_some());
     let focus = &h.state().recorder.last_focus;
-    assert!(focus.iter().any(|(t, f)| *t == frames && f.is_some_and(|f| f.ordinals() == ordinals)), "{focus:?}");
+    assert!(
+        focus.iter().any(|(t, f)| *t == frames && f.is_some_and(|f| f.on.ordinals() == ordinals)),
+        "{focus:?}"
+    );
     assert!(focus.iter().all(|(t, f)| *t == frames || f.is_none()), "only the hovered lane: {focus:?}");
     h.hover_at(egui::pos2(rect.min.x + 4.0, 4.0));
-    h.step();
+    until(&mut h, "the dimming gone", |s| last_spotlight(s, frames).is_none());
     let focus = &h.state().recorder.last_focus;
     assert!(focus.iter().all(|(_, f)| f.is_none()), "off the lanes: {focus:?}");
 }

@@ -39,8 +39,8 @@ use eventfull_view::status::StoreFacts;
 use eventfull_view::tape::Tape;
 use eventfull_view::unrecorded::UnrecordedMark;
 use eventfull_view::{
-    IdleMode, LaneDef, LaneMap, LayoutOwned, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport, Window,
-    WindowError,
+    IdleMode, LaneDef, LaneEdges, LaneMap, LayoutOwned, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport,
+    Window, WindowError,
 };
 
 use super::applies::LaneKind;
@@ -706,13 +706,13 @@ impl ListLayout {
             self.epoch.with_dependent_mut(|_, readers| readers.changed(store));
             // a failed snapshot leaves the catalogue as it was; the next change tries again
             let moved = self.catalogue.refresh(store, &changes).unwrap_or(false);
-            self.quiet.changed(moved, &changes);
             self.tape.changed(moved, &changes);
             if moved || self.epoch.borrow_owner().touched(&changes) || self.pins_changed {
                 // what the epoch read is let go before the runs are opened again
                 self.epoch = Epoch::new(Runs::default(), |runs| Readers::new(runs));
                 self.epoch = open(store, self.catalogue.tracks(), &self.pinned);
                 self.pins_changed = false;
+                self.quiet.changed();
             }
         }
         let tracks = self.catalogue.tracks();
@@ -733,13 +733,19 @@ impl ListLayout {
 
     /// Where no track of the catalogue has data on the view's clock `to` (TL-50), found again only after a change of
     /// the store's timeline or of `to`.
-    pub(crate) fn quiet(&mut self, store: &Store, to: ClockKey) -> &Arc<Spans> {
-        self.quiet.spans(store, self.catalogue.tracks(), &mut self.routes, to)
+    pub(crate) fn quiet(&mut self, to: ClockKey) -> &Arc<Spans> {
+        self.quiet.spans((self.epoch.borrow_owner(), self.catalogue.tracks()), &mut self.routes, to)
     }
 
-    /// The stretches where a lane of `picked`, else a lane `layout` shows, has data (TL-359), on the clock [Self::quiet]
-    /// was last asked for; `run`, the frame's, where nothing of the shown lanes is known.
-    pub(crate) fn stretches(&mut self, layout: &LayoutOwned, picked: &[LaneTrack], run: Option<TickSpan>) -> &Arc<Spans> {
+    /// The stretches where a lane of `picked`, else a lane `layout` shows, has data (TL-359), and where any one of
+    /// them starts and ends, on the clock [Self::quiet] was last asked for; `run`, the frame's, where nothing of the shown
+    /// lanes is known.
+    pub(crate) fn stretches(
+        &mut self,
+        layout: &LayoutOwned,
+        picked: &[LaneTrack],
+        run: Option<TickSpan>,
+    ) -> (&Arc<Spans>, &Arc<LaneEdges>) {
         self.quiet.stretches(self.catalogue.tracks(), layout, (picked, run))
     }
 
@@ -1189,14 +1195,14 @@ fn ticks_per_second(clock: &Clock) -> f64 {
 
 /// How far the run of `facts` holds its tracks' values on the track's clock, as the request's frame read it: the live
 /// edge its writer said ([Request::edges]), else the run's end the frame gives, which counts the view's clock and
-/// serves only a lane on it (`main`). A closed run holds no further than its own end ([Readers::run_end]): the frame's
+/// serves only a lane on it (`main`). A closed run holds no further than its own end ([Readers::holds_to]): the frame's
 /// may lie as far as a later run reaches (TRK-2).
 fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
     let frame = readers.edge(facts.run, facts.clock).or(c.r.end.filter(|_| main && facts.clock == c.r.clock.key()));
     if facts.live {
         return frame;
     }
-    match (readers.run_end(facts.run, facts.clock), frame) {
+    match (readers.holds_to(facts), frame) {
         (Some(own), Some(f)) => Some(own.min(f)),
         (own, f) => own.or(f),
     }

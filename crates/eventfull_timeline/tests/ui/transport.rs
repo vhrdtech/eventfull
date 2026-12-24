@@ -662,6 +662,10 @@ fn the_jumps_go_to_the_recordings_ends() {
     let shown = h.state().view.visible().expect("a window");
     assert!(shown.contains(h.state().view.cursor().expect("a playhead")), "in view: {shown:?}");
     assert!(disabled(&h, NEXT_LABEL), "nothing after the end");
+    let mut says = |text: &str| assert!(tooltip_holds(&mut h, BACK_LABEL, text), "the tooltip says {text}");
+    says("Click: back to where recording starts or ends on all lanes.");
+    says("Shift+Click: to the nearest start or end on any one lane. (Ctrl+Shift+[)");
+    says("Ctrl+Click: to the run's start.");
 }
 
 /// TL-237: the speed menu plays at the speed picked, backward too, and the button shows it.

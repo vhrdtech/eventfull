@@ -1620,7 +1620,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2891,7 +2891,7 @@ dependencies = [
 [[package]]
 name = "example_capture"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "libm",
  "shrink_wrap",
@@ -2904,7 +2904,7 @@ dependencies = [
 [[package]]
 name = "example_drive"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -2919,7 +2919,7 @@ dependencies = [
 [[package]]
 name = "example_rf"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -3529,11 +3529,12 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "im_promise"
 version = "0.1.0"
-source = "git+https://github.com/romixlab/im_promise#cca8f8cd0a8449e268887b438c915ccce6af5bf2"
+source = "git+https://github.com/romixlab/im_promise#b3822eafcf430554ac92509f2456e74b1dabcf3b"
 dependencies = [
  "egui",
  "futures-core",
  "gloo-timers",
+ "send_wrapper",
  "tokio",
  "wasm-bindgen-futures",
  "web-time",
@@ -5360,7 +5361,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5458,6 +5459,12 @@ dependencies = [
  "serde",
  "serde_core",
 ]
+
+[[package]]
+name = "send_wrapper"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "serde"
@@ -6047,7 +6054,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6482,12 +6489,12 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "ve_alloc_count"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
+source = "git+https://github.com/vhrdtech/vhrd_egui#bf08209489a4c9944e62e7775648621780003967"
 
 [[package]]
 name = "ve_basics"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
+source = "git+https://github.com/vhrdtech/vhrd_egui#bf08209489a4c9944e62e7775648621780003967"
 dependencies = [
  "egui",
  "im_promise",
@@ -6503,7 +6510,7 @@ dependencies = [
 [[package]]
 name = "ve_dash"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
+source = "git+https://github.com/vhrdtech/vhrd_egui#bf08209489a4c9944e62e7775648621780003967"
 dependencies = [
  "egui",
  "exact_units",
@@ -6515,11 +6522,12 @@ dependencies = [
 [[package]]
 name = "ve_gpu"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
+source = "git+https://github.com/vhrdtech/vhrd_egui#bf08209489a4c9944e62e7775648621780003967"
 dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
+ "log",
  "pollster",
  "ve_basics",
  "wgpu",
@@ -6528,7 +6536,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
+source = "git+https://github.com/vhrdtech/vhrd_egui#bf08209489a4c9944e62e7775648621780003967"
 dependencies = [
  "fluent-bundle",
  "intl_pluralrules",
@@ -6541,7 +6549,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_ftl"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
+source = "git+https://github.com/vhrdtech/vhrd_egui#bf08209489a4c9944e62e7775648621780003967"
 dependencies = [
  "fluent-syntax",
 ]
@@ -6549,7 +6557,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_macros"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
+source = "git+https://github.com/vhrdtech/vhrd_egui#bf08209489a4c9944e62e7775648621780003967"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6560,7 +6568,7 @@ dependencies = [
 [[package]]
 name = "ve_theme"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
+source = "git+https://github.com/vhrdtech/vhrd_egui#bf08209489a4c9944e62e7775648621780003967"
 dependencies = [
  "egui",
  "log",
@@ -7063,7 +7071,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7736,7 +7744,7 @@ dependencies = [
 [[package]]
 name = "ww_tape"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "blake3",
  "exact_units",
@@ -7752,7 +7760,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_bench"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "anyhow",
  "clap",
@@ -7766,7 +7774,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_bench_report"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "anyhow",
  "serde",
@@ -7776,7 +7784,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_codecs"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -7785,7 +7793,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_fs"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -7799,7 +7807,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_mux"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -7811,7 +7819,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_summary"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#06adf8ce0db450f547a6b8daeee30b7aeede7692"
+source = "git+https://github.com/vhrdtech/ww_tape#762b043488376098963c73eee5d741073ded7487"
 dependencies = [
  "exact_units",
  "ww_tape",

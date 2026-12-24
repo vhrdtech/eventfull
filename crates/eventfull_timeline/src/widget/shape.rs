@@ -8,7 +8,7 @@
 //! | A drag on the lanes with a shape tool | draws the shape; it selects the items whose marks it covers |
 //! | A drag from inside the selected shape | moves it along time; it selects the items it covers there (TL-295) |
 //! | Escape, a click on an empty place of a lane, the × on the selection's chip | clears the selection |
-//! | A right click on the selection, or on its chip | opens its menu: the host's entries, comment, play, loop, zoom, copy, clear |
+//! | A right click on the selection, or on its chip | opens its menu: the host's entries, comment or the host's own in its place (TL-365), play, loop, zoom, copy, clear |
 //!
 //! The keys are the input map's (`select.range` .. `select.stroke`, `select.clear`): a host moves them there. A shape
 //! keeps its outline in time and in fractions of its lanes, or values on a series lane, so a comment on it shows it
@@ -57,6 +57,8 @@ pub(super) struct Shapes {
     pub(super) tool: SelectTool,
     /// The host's entries in the selection's menu.
     pub(super) actions: Option<SelectionActions>,
+    /// The host's entries in place of the menu's Comment.
+    comment_entries: Option<SelectionActions>,
     /// Where a play from the menu stops, while it plays.
     pub(super) play_stop: Option<TickSpan>,
     /// A shape a host handed in, selected on the next frame as a drawn one is.
@@ -105,6 +107,26 @@ impl Timeline {
         self.shapes.actions = actions;
     }
 
+    /// Puts `entries` in place of the menu's built-in Comment entry, from the next frame on (TL-365): a host with more
+    /// than one kind of comment names each. [`TimelineResponse::selection_action`] reports the one chosen; one that
+    /// opens the timeline's composer calls [`Self::comment_on_selection`]. None brings the built-in entry back.
+    ///
+    /// [`TimelineResponse::selection_action`]: super::TimelineResponse::selection_action
+    pub fn set_comment_entries(&mut self, entries: Option<SelectionActions>) {
+        self.shapes.comment_entries = entries;
+    }
+
+    /// Opens the composer on the view's selection in the next frame, as the menu's Comment does (TL-365); whether the
+    /// commentary lane is on to open it.
+    pub fn comment_on_selection(&mut self, ctx: &egui::Context) -> bool {
+        let Some(c) = &mut self.comments else {
+            return false;
+        };
+        c.ask_compose();
+        ctx.request_repaint();
+        true
+    }
+
     /// Selects `shape` on the next frame as if it were drawn there (TL-207): with the items whose marks it covers on
     /// the lanes then on screen, its series pieces by their values. A host restores a selection with it, or a page
     /// shows one.
@@ -118,7 +140,8 @@ impl Timeline {
         if ui.ctx().memory(|m| m.focused().is_some()) {
             return false;
         }
-        for tool in SelectTool::ALL {
+        let own_tools = self.own_tools();
+        for tool in SelectTool::ALL.into_iter().filter(|_| own_tools) {
             if crate::input::pressed(ui, tool.key_id()) {
                 self.shapes.tool = tool;
             }
@@ -160,13 +183,7 @@ impl Timeline {
         }
         let pending = if w.drawn.is_none() { self.shapes.pending.take() } else { None };
         if let Some(shape) = w.drawn.as_ref().or(pending.as_ref()) {
-            let shape = shape.with_values(|t, (f0, f1)| {
-                let Some(LaneBody::Series(lane)) = self.shown.track_body(t) else {
-                    return None;
-                };
-                let thick = f64::from(thick_of(a, t)?);
-                lane.values_at((f0 * thick, f1 * thick))
-            });
+            let shape = self.on_values(shape, a);
             let items = self.covered(&shape, view, (a, axis));
             let next = Selection::shaped(shape, items);
             if *view.selection() != next {
@@ -175,6 +192,17 @@ impl Timeline {
             }
         }
         out
+    }
+
+    /// `shape` with its pieces on series lanes of `a` given values across.
+    pub(super) fn on_values(&self, shape: &Shape, a: &Arrangement) -> Shape {
+        shape.with_values(|t, (f0, f1)| {
+            let Some(LaneBody::Series(lane)) = self.shown.track_body(t) else {
+                return None;
+            };
+            let thick = f64::from(thick_of(a, t)?);
+            lane.values_at((f0 * thick, f1 * thick))
+        })
     }
 
     /// The items whose marks `shape` covers on its event lanes, at most [SELECTION_ITEMS_MAX]: a mark that would pass
@@ -283,7 +311,7 @@ impl Timeline {
             && window::hover_pos(ui)
                 .is_some_and(|p| window::rect(origin, a.lanes_area()).contains(p) && over_selection(view, (origin, a, axis), p));
         let open = on_chip || on_lanes;
-        let host = &self.shapes.actions;
+        let (host, instead) = (&self.shapes.actions, &self.shapes.comment_entries);
         let picked = Popup::menu(area)
             .id(area.id.with("eventfull-selection-menu"))
             .open_memory(open.then_some(SetOpenCommand::Bool(true)))
@@ -291,17 +319,18 @@ impl Timeline {
             .at_pointer_fixed()
             .show(|ui| {
                 let entries = host.as_ref().map(|h| h(view.selection())).unwrap_or_default();
-                menu(ui, view, &entries, can_comment)
+                let comment = match instead {
+                    Some(own) => CommentEntry::Host(own(view.selection())),
+                    None => CommentEntry::BuiltIn { can_comment },
+                };
+                menu(ui, view, &entries, &comment)
             })
             .and_then(|r| r.inner);
         match picked {
             None => {}
             Some(Chosen::Host(id)) => out.action = Some(id),
             Some(Chosen::Comment) => {
-                if let Some(c) = &mut self.comments {
-                    c.ask_compose();
-                    ui.ctx().request_repaint();
-                }
+                self.comment_on_selection(ui.ctx());
             }
             Some(Chosen::Play(span)) => {
                 view.set_cursor(Some(span.start()));
@@ -328,9 +357,17 @@ impl Timeline {
     }
 }
 
-/// The selection's menu: the host's `entries`, in their submenus as a lane's menu shows them (TL-226), then the
-/// built-in ones, each disabled saying why when it does nothing.
-fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], can_comment: bool) -> Option<Chosen> {
+/// What stands in the menu's place of Comment.
+enum CommentEntry {
+    /// The built-in entry, off while nothing takes a comment.
+    BuiltIn { can_comment: bool },
+    /// The host's entries.
+    Host(Vec<LaneAction>),
+}
+
+/// The selection's menu: the host's `entries`, in their submenus as a lane's menu shows them (TL-226), then
+/// `comment` and the built-in ones, each disabled saying why when it does nothing.
+fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], comment: &CommentEntry) -> Option<Chosen> {
     let selection = view.selection();
     let host: Vec<&LaneAction> = entries.iter().collect();
     let mut chosen = super::lane_menu::entries(ui, &host, 0).map(Chosen::Host);
@@ -341,12 +378,19 @@ fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], can_comment: bool
     let no_range = "Only items are selected: select a range or draw a shape for its times.";
     let looping = view.transport().is_looping();
     let loop_off = (range.is_none_or(|r| r.start() >= r.end()) && !looping).then_some(no_range);
-    let built_in: [(&str, Option<&str>, Option<Chosen>); 6] = [
-        (
-            menu_labels::COMMENT,
-            (!can_comment).then_some("Comments are off: the host set no comment writer or editor."),
-            Some(Chosen::Comment),
-        ),
+    match comment {
+        CommentEntry::BuiltIn { can_comment } => {
+            let off = (!can_comment).then_some("Comments are off: the host set no comment writer or editor.");
+            if built_in_entry(ui, menu_labels::COMMENT, off) {
+                chosen = Some(Chosen::Comment);
+            }
+        }
+        CommentEntry::Host(own) => {
+            let own: Vec<&LaneAction> = own.iter().collect();
+            chosen = super::lane_menu::entries(ui, &own, 0).map(Chosen::Host).or(chosen);
+        }
+    }
+    let built_in: [(&str, Option<&str>, Option<Chosen>); 5] = [
         (menu_labels::PLAY, range.is_none().then_some(no_range), range.map(Chosen::Play)),
         (if looping { menu_labels::STOP_LOOP } else { menu_labels::LOOP }, loop_off, Some(Chosen::Loop)),
         (menu_labels::ZOOM, range.is_none().then_some(no_range), range.map(Chosen::Zoom)),
@@ -354,12 +398,7 @@ fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], can_comment: bool
         (menu_labels::CLEAR, None, Some(Chosen::Clear)),
     ];
     for (label, off, then) in built_in {
-        let resp = ui.add_enabled(off.is_none(), Button::new(label));
-        let resp = match off {
-            Some(why) => resp.on_disabled_hover_text(why),
-            None => resp,
-        };
-        if resp.clicked() {
+        if built_in_entry(ui, label, off) {
             chosen = then;
         }
     }
@@ -367,6 +406,16 @@ fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], can_comment: bool
         ui.close();
     }
     chosen
+}
+
+/// A built-in entry of the menu, disabled saying why while `off`; whether it was clicked.
+fn built_in_entry(ui: &mut Ui, label: &str, off: Option<&str>) -> bool {
+    let resp = ui.add_enabled(off.is_none(), Button::new(label));
+    match off {
+        Some(why) => resp.on_disabled_hover_text(why),
+        None => resp,
+    }
+    .clicked()
 }
 
 /// Whether screen point `p` lies on the selection: inside a piece's box of a shape, else in the range on a lane it

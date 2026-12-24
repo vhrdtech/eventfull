@@ -16,7 +16,7 @@ use crate::selection::{click, drag, empty_spot, evenly, lane_rect};
 use crate::widget::{State, harness, settle};
 
 /// Presses `key` with `modifiers`, a frame.
-fn press(h: &mut Harness<'_, State>, key: Key, modifiers: Modifiers) {
+pub(crate) fn press(h: &mut Harness<'_, State>, key: Key, modifiers: Modifiers) {
     h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
     h.event(Event::Key {
         key,
@@ -29,7 +29,7 @@ fn press(h: &mut Harness<'_, State>, key: Key, modifiers: Modifiers) {
 }
 
 /// A drag through `points`, a frame at each.
-fn path(h: &mut Harness<'_, State>, points: &[Pos2]) {
+pub(crate) fn path(h: &mut Harness<'_, State>, points: &[Pos2]) {
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return;
     };
@@ -87,7 +87,7 @@ fn selected(h: &Harness<'_, State>) -> Vec<u64> {
 }
 
 /// The points at fractions `x` along and `y` across `rect`.
-fn at(rect: Rect, x: f32, y: f32) -> Pos2 {
+pub(crate) fn at(rect: Rect, x: f32, y: f32) -> Pos2 {
     pos2(rect.left() + rect.width() * x, rect.top() + rect.height() * y)
 }
 
@@ -178,7 +178,7 @@ fn a_free_stroke_selects_the_marks_it_crosses() {
 }
 
 /// A rectangle drawn over the evenly spaced track, selected.
-fn drawn(seed: u64) -> (Harness<'static, State>, TrackId, Rect) {
+pub(crate) fn drawn(seed: u64) -> (Harness<'static, State>, TrackId, Rect) {
     let (mut h, track) = evenly(seed);
     press(&mut h, Key::Num2, Modifiers::ALT);
     let rect = lane_rect(&h, track);
@@ -273,10 +273,7 @@ fn a_tool_button_says_what_a_drag_selects_and_its_key() {
     h.hover_at(lasso);
     // past the card's delay in the harness's own time
     h.run_steps(40);
-    assert!(
-        h.query_by_label("A drag over the lanes selects what its outline holds.").is_some(),
-        "what a drag does"
-    );
+    assert!(h.query_by_label("A drag selects what its outline holds.").is_some(), "what a drag does");
     assert!(h.query_by_label("Alt+3").is_some(), "its key");
 }
 

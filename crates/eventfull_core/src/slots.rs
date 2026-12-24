@@ -12,8 +12,9 @@
 
 use shrink_wrap::prelude::*;
 
+use crate::blobs::StoredBlob;
 use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, ProjectId, Reference, SetMirror, Stretch};
-use crate::ids::{RunId, TrackId};
+use crate::ids::{ContentHash, RunId, TrackId};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
 use crate::{entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, user::ActorDefOwned, user::UserItemOwned};
@@ -56,6 +57,9 @@ pub enum SlotKey {
     Tracks(TrackPage),
     /// A track of a run of the project's own pruned, with gaps or evicted stretches ([TrackSlot]).
     Track(RunTrackKey),
+    /// Bytes in the project file, by their hash ([StoredBlob]).
+    #[since = "w4.17"]
+    Blob(ContentHash),
 }
 
 impl SlotKey {
@@ -126,6 +130,8 @@ pub enum Slot<'i> {
     Absorbed(AbsorbedSlot<'i>),
     Tracks(TracksSlot<'i>),
     Track(TrackSlot<'i>),
+    #[since = "w4.17"]
+    Blob(StoredBlob),
 }
 
 /// An entry a slot names: who made it, when, its place among the project's entries, from 0, and whether it is in

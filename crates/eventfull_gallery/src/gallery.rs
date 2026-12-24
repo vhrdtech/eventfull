@@ -20,7 +20,7 @@ use eventfull_store::{CloseAs, MemoryBound, RunFile, RunOptions};
 use eventfull_time::{FloatSecs, Tick};
 use eventfull_timeline::cut::Cut;
 use eventfull_timeline::input::set_input_map;
-use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
+use eventfull_timeline::surface::{Body, Layer, Spotlight, Surface, SurfaceProvider, paint_lane};
 use eventfull_view::events::Focus;
 use eventfull_view::{InputMap, WheelPreset};
 use ww_version::{FullVersionOwned, VersionOwned};
@@ -322,7 +322,7 @@ impl Globals {
             orientation: o,
             body,
             layer: Layer::default(),
-            focus,
+            focus: focus.map(Spotlight::full),
             highlight: None,
             kept: &eventfull_timeline::kept::Kept::default(),
         };

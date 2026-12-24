@@ -18,7 +18,7 @@ use eventfull_view::{CardAct, Selection};
 
 use crate::hover::{at_along, live_frames, marks};
 use crate::inspector::click_at;
-use crate::widget::{State, harness_of, settle, state_of, until};
+use crate::widget::{State, harness_of, last_spotlight, settle, state_of, until};
 
 /// The harness over the sample video, and its packet track.
 pub(crate) fn video() -> (Harness<'static, State>, TrackId) {
@@ -234,6 +234,9 @@ fn pinned_group() -> (Harness<'static, State>, LiveSample, core::ops::Range<u64>
     h.key_press(Key::P);
     until(&mut h, "the group pinned", |s| pinned(s).first().is_some_and(|p| p.rect.is_some()));
     leave(&mut h);
+    // the lane's dimming eases out after the pointer left
+    let track = live.track;
+    until(&mut h, "the lane no longer dimmed", |s| last_spotlight(s, track).is_none());
     (h, live, group)
 }
 

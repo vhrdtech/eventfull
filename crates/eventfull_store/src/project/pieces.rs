@@ -124,7 +124,8 @@ impl ProjectFile {
     ///
     /// Refused, nothing removed, when the project's state lacks calls the pieces still hold ([StoreError::State]): the
     /// pieces after the trim carry the state alone. Only the entries are read for it, not the data. What pieces
-    /// trimmed earlier held can't be told, and is no refusal.
+    /// trimmed earlier held can't be told, and is no refusal. Refused too while an attachment still needed that lies in
+    /// the pieces doesn't read, until its bytes are [put](crate::Store::put_attachment) again.
     pub fn trim(&self, seq: u64) -> Result<Trimmed, StoreError> {
         let folder = self.folder_only("a trim")?;
         let files = ww_tape_fs::chain::piece_files(folder.dir()).map_err(fs_err)?;
@@ -139,6 +140,8 @@ impl ProjectFile {
         if !fresh.is_empty() {
             self.inner.trim_loses_no_call(&mux, folder)?;
         }
+        // a crash before the pieces are removed leaves an attachment stored twice, the newest read
+        self.inner.attachments_before_trim(&mux, folder, seq)?;
         let left = mux.remove(&seqs).map_err(StoreError::Mux)?;
         let left_seqs: Vec<u64> = left.iter().flat_map(|l| &l.pieces).filter_map(|c| c.piece.ident.map(|i| i.seq)).collect();
         folder.set_left(left_seqs.clone());

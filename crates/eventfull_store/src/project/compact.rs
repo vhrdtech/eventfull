@@ -4,7 +4,9 @@
 //! new chain at a hidden name beside it ([compact_part](crate::layout::compact_part)), and the old pieces' cuts are kept. Left out are the data
 //! blocks of the removed runs' tracks, their track definitions and their own typed items (describe, hints,
 //! lineage-off). Their facts tracks stay, with the whole project track: the model reads the same. Track and clock
-//! numbers stay as they were: a chain never gives a number twice. The heads track ([crate::head]) stays whole, its
+//! numbers stay as they were: a chain never gives a number twice. Attachments nothing needs ([super::attachments]) are left out too, and
+//! named in a [DropBlobs](eventfull_core::Call::DropBlobs) entry after the compact's; those kept keep their item numbers.
+//! The heads track ([crate::head]) stays whole, its
 //! item numbers being positional. Of the puts of a slot of the project's state ([super::state]) each piece keeps the
 //! newest (CORE-212).
 //!
@@ -20,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::Path;
 
-use eventfull_core::{CallOwned, CompactOwned, EntryOwned, EntryRef, OpenedOwned, ProjectId, ProjectModel, RunId};
+use eventfull_core::{BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, OpenedOwned, ProjectId, ProjectModel, RunId};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     Block, BlockKind, BlockWriter, CutPolicy, Definitions, DescribeOwned, FileBlocks, KeyedItem, OwnerId, PieceChain, PieceTapes,
@@ -49,6 +51,8 @@ const BLOCK_BYTES_MAX: usize = ww_tape::MAX_BLOCK_LEN;
 pub(crate) struct FileCompacted {
     /// The runs whose bytes it removed.
     pub runs: Vec<RunId>,
+    /// The attachments it removed.
+    pub attachments: Vec<BlobRef>,
     /// The project file's length before and after.
     pub bytes_before: u64,
     pub bytes_after: u64,
@@ -95,8 +99,8 @@ pub(crate) fn sync_folder(dir: &Path) -> Result<(), StoreError> {
 impl ProjectInner {
     /// Compact the project file, see the [module docs](self). `check` is asked, with the runs to remove and the
     /// writer held (no call or run can start meanwhile), whether they may go; its refusal writes
-    /// nothing, and neither does that of a state that lacks calls ([Self::state_whole]). With no run to remove nothing
-    /// is written either.
+    /// nothing, and neither does that of a state that lacks calls ([Self::state_whole]). With no run and no
+    /// attachment to remove nothing is written either.
     pub(crate) fn compact(
         &self,
         unsure: UnsureState,
@@ -121,24 +125,29 @@ impl ProjectInner {
                 .map(|(id, _)| *id)
                 .collect()
         });
-        if runs.is_empty() {
+        let attachments = self.attachments_unneeded();
+        if runs.is_empty() && attachments.is_empty() {
             let bytes = file_len(path)?;
             return Ok(FileCompacted {
                 runs,
+                attachments,
                 bytes_before: bytes,
                 bytes_after: bytes,
                 unsure: Vec::new(),
             });
         }
         check(&runs)?;
-        let call = CallOwned::Compact(CompactOwned { runs: runs.clone() });
-        let (mut model, opened) = self.compact_asked(&call)?;
+        let call = (!runs.is_empty()).then(|| CallOwned::Compact(CompactOwned { runs: runs.clone() }));
+        let (mut model, opened) = self.compact_asked(call.as_ref())?;
+        let hashes: Vec<_> = attachments.iter().map(|b| b.hash).collect();
+        let drop_blobs = (!hashes.is_empty()).then_some(CallOwned::DropBlobs(DropBlobsOwned { hashes }));
+        let calls = call.into_iter().chain(drop_blobs);
         mux.flush().map_err(StoreError::Mux)?;
         mux.sync().map_err(StoreError::Mux)?;
         let unsure = self.state_whole("a compact", path, unsure)?;
         let bytes_before = file_len(path)?;
-        let (entries, made) = self.compact_entries(&mut model, tracks, !opened, call)?;
-        self.write_copy(path, Removed::new(&runs), &entries)?;
+        let (entries, made) = self.compact_entries(&mut model, tracks, !opened, calls)?;
+        self.write_copy(path, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
         self.compact_committed(model);
         // the old writer writes only into the file no name reaches now
         drop(writer.take());
@@ -150,7 +159,13 @@ impl ProjectInner {
             slots.moved(&mux, &w.model, &made)?;
         }
         *writer = Some(mux);
-        Ok(FileCompacted { runs, bytes_before, bytes_after: file_len(path)?, unsure })
+        Ok(FileCompacted {
+            runs,
+            attachments,
+            bytes_before,
+            bytes_after: file_len(path)?,
+            unsure,
+        })
     }
 
     /// Refused as `what` when the state this open holds, or the one in the project file at `path`, lacks calls the file
@@ -208,18 +223,22 @@ impl ProjectInner {
         let tapes = RunTapes::file(path);
         let options = self.options.chain(PieceTapes::One);
         let (mux, _) = TapeMux::resume(tapes, self.id.to_tape(), 0, options, self.options.mux).map_err(StoreError::Mux)?;
-        assert_eq!(EntryTracks::define(&mux)?, tracks, "a compact copies every definition under its number");
+        assert_eq!(
+            EntryTracks::define(&mux, self.lock().wire)?,
+            tracks,
+            "a compact copies every definition under its number"
+        );
         Ok(mux)
     }
 
     /// The model a compact `call` starts from, and whether the open's entry is written, once the host's hook let it
-    /// through.
-    fn compact_asked(&self, call: &CallOwned) -> Result<(ProjectModel, bool), StoreError> {
+    /// through; None for one that removes attachments alone, which the hook isn't asked of.
+    fn compact_asked(&self, call: Option<&CallOwned>) -> Result<(ProjectModel, bool), StoreError> {
         let w = self.lock();
         if w.unwritten {
             return Err(StoreError::Refused(Refused::EntryUnwritten));
         }
-        self.hooked(call, &w.model)?;
+        call.map_or(Ok(()), |call| self.hooked(call, &w.model))?;
         Ok((w.model.clone(), w.opened))
     }
 
@@ -236,15 +255,15 @@ impl ProjectInner {
         self.compacts.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
-    /// The entry blocks a compact of `runs` ends its copy with, applied to `model`: the open's
-    /// [Opened](eventfull_core::Call::Opened) entry first when it is not written yet, then the compact. With the
+    /// The entry blocks a compact making the calls `made_by` ends its copy with, applied to `model`: the open's
+    /// [Opened](eventfull_core::Call::Opened) entry first when it is not written yet, then its own. With the
     /// entries' names.
     fn compact_entries(
         &self,
         model: &mut ProjectModel,
         tracks: EntryTracks,
         opened: bool,
-        compact: CallOwned,
+        made_by: impl Iterator<Item = CallOwned>,
     ) -> Result<(Vec<Vec<u8>>, Vec<EntryRef>), StoreError> {
         let mut calls = Vec::new();
         if opened {
@@ -253,7 +272,7 @@ impl ProjectInner {
                 version: eventfull_core::crate_version().make_owned(),
             }));
         }
-        calls.push(compact);
+        calls.extend(made_by);
         let (mut blocks, mut made) = (Vec::new(), Vec::new());
         for call in calls {
             let wall = self.options.wall_now();
@@ -501,6 +520,24 @@ struct Removed {
     owners: BTreeSet<[u8; 32]>,
     /// The numbers of their tracks defined so far, entry tracks left out
     tracks: BTreeSet<u32>,
+    /// The attachments that stay; None: all, with values no entry names
+    attachments: Option<AttachmentsKept>,
+}
+
+/// Which values of the attachments track a copy keeps.
+struct AttachmentsKept {
+    /// The item numbers of their parts by the first
+    items: BTreeMap<u64, core::ops::Range<u64>>,
+    /// The track's number, once defined
+    track: Option<u32>,
+}
+
+impl AttachmentsKept {
+    /// Whether the chunk of track `track` starting at `item` is of no value kept.
+    fn drops(&self, track: u32, item: u64) -> bool {
+        let of_kept = || self.items.range(..=item).next_back().is_some_and(|(_, r)| r.contains(&item));
+        self.track == Some(track) && !of_kept()
+    }
 }
 
 impl Removed {
@@ -509,12 +546,25 @@ impl Removed {
             runs: runs.iter().copied().collect(),
             owners: runs.iter().map(|r| r.to_tape().0).collect(),
             tracks: BTreeSet::new(),
+            attachments: None,
         }
+    }
+
+    /// With every attachment but `kept` removed too, and values a crash left that no entry names.
+    fn attachments_but(mut self, kept: &BTreeMap<eventfull_core::ContentHash, eventfull_core::StoredBlob>) -> Self {
+        let items = kept.values().map(|s| (s.value, s.items())).collect();
+        self.attachments = Some(AttachmentsKept { items, track: None });
+        self
     }
 
     /// The bytes of `block` to copy: as they are, without the records of removed runs, or None when nothing of it
     /// stays. `buf` takes a coded body decoded.
     fn kept(&mut self, block: &Block<'_>, buf: &mut Vec<u8>) -> Result<Option<Vec<u8>>, StoreError> {
+        if let (Some(kept), Some(chunk)) = (&self.attachments, block.chunk())
+            && kept.drops(chunk.head().track_number.get(), chunk.head().first_item.get())
+        {
+            return Ok(None);
+        }
         let track = block
             .chunk()
             .map(|c| c.head().track_number)
@@ -569,6 +619,12 @@ impl Removed {
             Ok(DescribeOwned::Track(t)) if self.owners.contains(&t.owner) && !is_entry_key(&t.key) => {
                 self.tracks.insert(t.number.get());
                 false
+            }
+            Ok(DescribeOwned::Track(t)) => {
+                if let Some(kept) = self.attachments.as_mut().filter(|_| super::attachments::is_attachments(&t)) {
+                    kept.track = Some(t.number.get());
+                }
+                true
             }
             Ok(DescribeOwned::Item(item)) => match item_of(&item) {
                 ItemOf::Run(run) => !self.runs.contains(&run),

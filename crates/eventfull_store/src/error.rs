@@ -246,6 +246,14 @@ pub enum Refused {
     Layout { what: &'static str },
     /// A call made only through its own API, `what`, which does more than write its entry.
     OwnApi { what: &'static str },
+    /// An attachment of `bytes` bytes, above [AttachmentLimits::each](crate::AttachmentLimits::each), `max`.
+    AttachmentAboveMax { bytes: u64, max: u64 },
+    /// An attachment of `bytes` bytes in a project whose attachments take `held` bytes already, `max`
+    /// ([AttachmentLimits::total](crate::AttachmentLimits::total)) at most. A [compact](crate::Store::compact) lets go
+    /// of those nothing needs.
+    AttachmentsFull { bytes: u64, held: u64, max: u64 },
+    /// Neither the project nor one it references holds these bytes: never put, or let go since.
+    NoAttachment { blob: eventfull_core::BlobRef },
     /// A piece to join into one file ([Store::join_pieces](crate::Store::join_pieces)), `seq`, does not end closed:
     /// its length is no multiple of [ww_tape::PIECE_ALIGN]. Or one before the last in the bytes of a project file
     /// ([Store::from_file_bytes](crate::Store::from_file_bytes)).

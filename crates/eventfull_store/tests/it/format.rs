@@ -28,7 +28,7 @@ fn cut_often() -> RunOptions {
 }
 
 /// Each piece of the file `bytes`, as its own bytes.
-fn pieces(bytes: &[u8]) -> Vec<Vec<u8>> {
+pub(crate) fn pieces(bytes: &[u8]) -> Vec<Vec<u8>> {
     let r = ChainReader::open(PieceBytes::from(vec![bytes.to_vec()]), ReadMode::Prefix).expect("the file reads");
     let mut starts: Vec<usize> = (r.pieces().first()..r.pieces().end())
         .map(|i| usize::try_from(r.piece_info(i).expect("a piece").start).expect("in memory"))
@@ -38,13 +38,13 @@ fn pieces(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The wire of `eventfull_core`'s types a reader of `bytes` alone finds.
-fn wire_of(bytes: &[u8]) -> Option<WireVersion> {
+pub(crate) fn wire_of(bytes: &[u8]) -> Option<WireVersion> {
     let r = ChainReader::open(PieceBytes::from(vec![bytes.to_vec()]), ReadMode::Prefix).expect("the piece reads alone");
     r.described().wire()
 }
 
 #[test]
-fn every_piece_of_a_project_file_and_a_stream_file_states_this_builds_wire() {
+fn every_piece_of_a_file_without_attachments_states_the_wire_before_them() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut w = common::start(dir.path(), 5, cut_often());
     common::push_events(&mut w, 400, 5);
@@ -60,7 +60,7 @@ fn every_piece_of_a_project_file_and_a_stream_file_states_this_builds_wire() {
     let project_pieces = pieces(&project);
     assert!(project_pieces.len() > 1, "the project file is cut: {} pieces", project_pieces.len());
     for (i, p) in project_pieces.iter().enumerate() {
-        assert_eq!(wire_of(p), Some(eventfull_core::VERSION), "piece {i} of the project file");
+        assert_eq!(wire_of(p), Some(eventfull_core::WIRE_WITHOUT_BLOBS), "piece {i} of the project file");
     }
     assert!(!closed.streams.is_empty(), "the series have stream files");
     for (track, closed_pieces) in &closed.streams {
@@ -68,7 +68,7 @@ fn every_piece_of_a_project_file_and_a_stream_file_states_this_builds_wire() {
         let stream = std::fs::read(path.as_ref().expect("a file")).expect("the stream file");
         let stream_pieces = pieces(&stream);
         for (i, p) in stream_pieces.iter().enumerate() {
-            assert_eq!(wire_of(p), Some(eventfull_core::VERSION), "piece {i} of the stream file of {track:?}");
+            assert_eq!(wire_of(p), Some(eventfull_core::WIRE_WITHOUT_BLOBS), "piece {i} of the stream file of {track:?}");
         }
     }
 }
@@ -227,7 +227,8 @@ fn a_file_of_this_builds_wire_or_an_older_revision_reopens_and_reads() {
         let dir = tempfile::tempdir().expect("a folder");
         let bytes = project_of_wire(dir.path(), wire);
         let r = ChainReader::open(PieceBytes::from(vec![bytes]), ReadMode::Prefix).expect("reads");
-        assert_eq!(r.described().wire(), Some(eventfull_core::VERSION), "the newest wire stated");
+        let newest = wire.max(eventfull_core::WIRE_WITHOUT_BLOBS);
+        assert_eq!(r.described().wire(), Some(newest), "the newest wire stated");
         let store = Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect("opens");
         assert_eq!(store.project().state().runs.len(), 1, "its run");
     }

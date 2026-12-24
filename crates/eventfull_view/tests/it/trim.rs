@@ -257,6 +257,7 @@ fn a_duplicate_follows_its_clip_and_children_follow_their_parent() {
         parent: Some(parent),
         payload: eventfull_view::typed("Marker", &marker("child")).expect("encodes"),
         based_on: None,
+        attachments: Vec::new(),
     });
     e.editor.edit_items(&store, vec![child]).expect("a child");
     assert!(e.editor.copy(&[parent]));
