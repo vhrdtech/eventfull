@@ -30,6 +30,7 @@ mod events;
 mod file_bytes;
 mod file_hold;
 mod follow;
+mod grid_tiles;
 mod grid_writer;
 pub mod head;
 pub mod input;
@@ -92,6 +93,7 @@ pub use contain::Contained;
 pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, KeyedRefused, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
+pub use grid_tiles::GridTiles;
 pub use grid_writer::{GridValue, GridWriter};
 pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
@@ -108,16 +110,19 @@ pub use measure::{FileEnd, MEASURE_OPEN_MAX_DEFAULT, Measure, Measured};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use open_series::OpenSeries;
 pub use parts::RUN_READERS_MAX;
-pub use paths::{PathPage, StoredPathVersion};
+pub use paths::{
+    PathChange, PathEntry, PathPage, PathReads, PathStep, PathTrail, PathType, PathTypeRefused, PathWatch, RootTypes, StoredPathVersion,
+    ValueType,
+};
 pub use placed::LayerPlace;
 pub use project::blob_parts::{BLOB_PART_BYTES, BlobReader, BlobWriter};
 pub use project::hook::{CallHook, HookVerdict};
 pub use project::memory::DroppedOf;
 pub use project::{
     COMPACT_ADJUSTED, COPY_FIRST_PROCESS, CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN,
-    MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, Outlasts,
+    MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, MemoryKept, Outlasts,
     PROJECT_CUT_BYTES_DEFAULT, PRUNE_ADJUSTED, PUT_TRACKS_MAX, PieceListed, ProjectFile, ProjectLayout, ProjectOptions, RunFile, RunHole,
-    TrimLeft, Trimmed, WhenFull, is_store_clock,
+    STATE_BYTES_CEILING, STATE_BYTES_DEFAULT, STATE_ENTRIES_DEFAULT, TrimLeft, Trimmed, WhenFull, is_store_clock,
 };
 pub use read::project_index::PROJECT_INDEXES_MAX;
 pub use read::{
@@ -164,6 +169,7 @@ pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };
 pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, SeriesSource, TimelineSeries};
+pub use undo_by::Undone;
 pub use unsaved::{UNSAVED_TOTAL_BYTES_DEFAULT, UNSAVED_WARN_PERCENT_DEFAULT, UnsavedHeld, UnsavedRuns};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
 pub use write::{

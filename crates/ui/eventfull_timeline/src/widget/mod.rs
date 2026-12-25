@@ -52,6 +52,7 @@ mod ranges;
 mod reads;
 mod request;
 mod routes;
+mod rows_note;
 mod select;
 mod settings;
 mod shape;
@@ -264,6 +265,8 @@ pub struct Timeline {
     lane_motion: LaneMotion,
     /// The lanes left out and their line under the last head (TL-339).
     hidden: hidden::HiddenLanes,
+    /// The line that names the tracks of rows the layout names (DATA-2).
+    rows_note: rows_note::RowsNote,
     /// The lanes selected by their heads, and the drag that moves them (TL-18).
     organize: organize::Organize,
     built: Option<(u64, u64, LayoutOwned)>,
@@ -431,6 +434,7 @@ impl Timeline {
             lanes: Lanes::default(),
             lane_motion: LaneMotion::default(),
             hidden: hidden::HiddenLanes::default(),
+            rows_note: rows_note::RowsNote::default(),
             organize: organize::Organize::default(),
             built: None,
             built_views: (0, false, None),
@@ -1148,7 +1152,7 @@ impl Timeline {
         self.measure_views(layout, (theme, o));
         let mut sizes = window::sizes(theme, o);
         sizes.readout = self.bar.thickness(sizes.readout);
-        let hidden = self.hidden.room(theme, layout);
+        let hidden = self.rows_note.with(self.hidden.room(theme, layout), theme, o);
         let tracks = Arc::clone(&self.shown.tracks);
         let overlays = core::mem::take(&mut self.layers);
         let shown = &self.shown.lanes;
@@ -1471,7 +1475,8 @@ impl Timeline {
         let (resized, view_resized) = heads::Resized::split(resized);
         self.keep_scroll(&a);
         let sought = self.inspector_frame(ui.ctx(), theme, (&a, &mut *view));
-        self.scroll_by += self.hidden.frame(ui, (theme, &self.colours), (rect.min, &a), layout);
+        let left = self.rows_note.frame(ui, theme, (rect.min, &a));
+        self.scroll_by += self.hidden.frame(ui, (theme, &self.colours), (rect.min, &a, left), layout);
         let opened = match picked {
             Some(sources::SourcesPick::Project(p)) => Some(p),
             Some(sources::SourcesPick::Peek(host, run, mode)) => {
@@ -1890,7 +1895,13 @@ impl Timeline {
             let (infos, layout) = eventfull_view::alone::alone(lane, &infos, layout);
             lanes = eventfull_view::lanes::build(&infos, &layout, reference, |from, to| tracks.has_path(from, to));
             hidden.clear();
+            // a track of rows asked for alone may stand nowhere in the layout
+            if !lanes.rows.contains(&lane) && infos.iter().any(|t| t.lane() == lane && !t.counts_time) {
+                lanes.rows.push(lane);
+            }
         }
+        let named = lanes.rows.iter().filter_map(|t| tracks.get(*t));
+        self.rows_note.follow(named.map(|f| f.display.clone()).collect());
         self.lane_motion.rebuilt(&self.lanes, &lanes);
         self.lanes = lanes;
         self.built_views = views;

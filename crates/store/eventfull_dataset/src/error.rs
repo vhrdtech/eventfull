@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use eventfull_store::StoreError;
 
-use crate::{CellCount, ColumnIndex, RowCount};
+use crate::{CellCount, ColumnIndex, RowCount, WriteError};
 
 /// Why a table or a grid is refused, or a read of it failed. It is of that table alone: others read on.
 ///
@@ -70,6 +70,8 @@ pub enum DatasetError {
     Damaged(String),
     /// The store refused, or failed to read or write.
     Store(StoreFailure),
+    /// It is not written, and why.
+    Write(WriteError),
 }
 
 /// An error of the store, shared. Two are equal when they are the same one: an I/O error has no other equality.
@@ -106,6 +108,7 @@ impl fmt::Display for DatasetError {
             Self::Axis { axis, why } => write!(f, "axis {axis:?}: {why}"),
             Self::Damaged(how) => write!(f, "damaged: {how}"),
             Self::Store(e) => e.0.fmt(f),
+            Self::Write(e) => e.fmt(f),
         }
     }
 }
@@ -114,6 +117,7 @@ impl std::error::Error for DatasetError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Store(e) => Some(&*e.0),
+            Self::Write(e) => Some(e),
             _ => None,
         }
     }

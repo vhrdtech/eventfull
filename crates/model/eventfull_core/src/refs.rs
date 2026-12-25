@@ -161,8 +161,9 @@ impl ProjectModel {
     /// of a project not found end. Empty when no reference records it.
     pub fn recorded_extents(&self, run: RunId) -> Vec<eventfull_time::ClockSpan> {
         let mut spans: Vec<eventfull_time::ClockSpan> = Vec::new();
+        let mut clocks = BTreeSet::new();
         for e in self.state.references.values().flat_map(|r| &r.extents).filter(|e| e.run == run) {
-            if !spans.iter().any(|s| s.clock == e.span.clock) {
+            if clocks.insert(e.span.clock) {
                 spans.push(e.span);
             }
         }

@@ -19,10 +19,13 @@ use ww_tape::TypedItemOwned;
 use crate::{
     CallOwned, EntryMark, EntryRef, Missing, ProjectModel, Refusal, UserRefusal,
     model::{Applied, Subject},
-    slots::{PathSlotOwned, PathVersionKey, PathVersionSlotOwned},
+    slots::{PathSlotOwned, PathVersionKey, PathVersionSlotOwned, SlotKey},
 };
 #[cfg(feature = "std")]
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::LazyCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// Bytes of one path.
 pub const PATH_BYTES_MAX: usize = 1024;
@@ -30,8 +33,9 @@ pub const PATH_BYTES_MAX: usize = 1024;
 pub const EDIT_PATHS_MAX: usize = 4096;
 /// Bytes of one typed value. A longer one is a blob.
 pub const PATH_VALUE_BYTES_MAX: usize = 256 << 10;
-/// Bytes of all typed values one [EditPaths] puts, and of all it replaces or removes, each.
-pub const PATH_EDIT_BYTES_MAX: usize = 16 << 20;
+/// Bytes of all typed values one [EditPaths] puts, replaces and removes together: its entry holds each, to do it and to
+/// undo it.
+pub const PATH_EDIT_BYTES_MAX: usize = 3 << 20;
 /// Runs one value names, and blobs it names beside its own.
 pub const PATH_NAMED_MAX: usize = 256;
 /// Bytes of a media type.
@@ -169,8 +173,8 @@ pub enum PathFault {
     Twice,
     /// Nothing is there to remove.
     NotThere,
-    /// Its typed value is longer than [PATH_VALUE_BYTES_MAX], or the values up to this edit than
-    /// [PATH_EDIT_BYTES_MAX].
+    /// Its typed value is longer than [PATH_VALUE_BYTES_MAX], or the values up to this edit, with those they replace,
+    /// than [PATH_EDIT_BYTES_MAX].
     ValueBytes,
     /// Its media type is longer than [MEDIA_TYPE_BYTES_MAX].
     MediaType,
@@ -202,6 +206,16 @@ pub(crate) struct KnownPaths {
     pub names: BTreeMap<PathKey, String>,
     /// The versions made before the slots the model started from.
     pub carried: BTreeMap<PathVersionKey, PathVersionSlotOwned>,
+    /// The place of each version among the edits of its entry, for the entries the model applied.
+    edits: BTreeMap<PathVersionKey, usize>,
+}
+
+#[cfg(feature = "std")]
+impl KnownPaths {
+    /// The entry at `at` made `call`: where each path it changes lies among its edits.
+    pub fn note_edits(&mut self, at: EntryRef, call: &CallOwned) {
+        self.edits.extend(versions_by(at, call).enumerate().map(|(n, k)| (k, n)));
+    }
 }
 
 #[cfg(feature = "std")]
@@ -278,7 +292,11 @@ impl ProjectModel {
     /// The versions of `path` in force, the oldest first: every value put there and every removal. The newest says what
     /// is there now. A path that was moved here starts at the move ([PathVersion::moved_from]).
     pub fn path_versions(&self, path: &str) -> impl Iterator<Item = PathVersion<'_>> + '_ {
-        let key = PathKey::of(path);
+        self.versions_of(PathKey::of(path))
+    }
+
+    /// The versions in force of the path `key` names, the oldest first.
+    fn versions_of(&self, key: PathKey) -> impl Iterator<Item = PathVersion<'_>> + '_ {
         let entries = self.touched.get(&Subject::Path(key)).map_or(&[][..], Vec::as_slice);
         entries.iter().filter_map(move |at| self.path_version(PathVersionKey { path: key, by: *at }))
     }
@@ -289,8 +307,7 @@ impl ProjectModel {
         if let Some(v) = self.paths.carried.get(&k) {
             return Some(PathVersion { by, value: v.value.as_ref(), moved_from: v.moved_from.as_deref() });
         }
-        let name = self.paths.names.get(&k.path)?;
-        let edit = self.call_of(k.by)?.path_edits().iter().find(|e| e.path() == Some(name))?;
+        let edit = self.call_of(k.by)?.path_edits().get(*self.paths.edits.get(&k)?)?;
         let moved_from = match edit {
             PathEditOwned::Put(p) => p.moved_from.as_deref(),
             _ => None,
@@ -301,6 +318,35 @@ impl ProjectModel {
     /// The paths whose value names run `run` now.
     pub fn paths_of_run(&self, run: RunId) -> impl Iterator<Item = &str> {
         self.state.paths.iter().filter(move |(_, v)| v.runs.contains(&run)).map(|(path, _)| path.as_str())
+    }
+
+    /// The runs a path needs: those a value there now names, and those of every older version in force, of removed paths
+    /// too. Without them an older version put back would name a run whose data is gone.
+    pub fn runs_of_paths(&self) -> BTreeSet<RunId> {
+        self.runs_with_paths().into_keys().collect()
+    }
+
+    /// The runs of [Self::runs_of_paths], each with a path that needs it as [Self::path_needing_run] says.
+    pub fn runs_with_paths(&self) -> BTreeMap<RunId, &str> {
+        let older = self.paths.names.iter().flat_map(|(key, path)| {
+            let values = self.versions_of(*key).filter_map(|v| v.value);
+            values.map(move |value| (path, value))
+        });
+        let mut runs = BTreeMap::new();
+        for (path, value) in self.state.paths.iter().chain(older) {
+            for run in &value.runs {
+                runs.entry(*run).or_insert(path.as_str());
+            }
+        }
+        runs
+    }
+
+    /// A path that needs run `run` ([Self::runs_of_paths]): one whose value names it now, else one with an older version
+    /// in force that does.
+    pub fn path_needing_run(&self, run: RunId) -> Option<&str> {
+        let names = |key: &PathKey| self.versions_of(*key).filter_map(|v| v.value).any(|v| v.runs.contains(&run));
+        let older = || self.paths.names.iter().find(|(key, _)| names(key)).map(|(_, path)| path.as_str());
+        self.paths_of_run(run).next().or_else(older)
     }
 
     /// Paths changed by one entry, all or none; one [EditPaths] that puts back what was there undoes it.
@@ -329,7 +375,7 @@ impl ProjectModel {
     fn check_edits(&self, edits: &[PathEditOwned]) -> Result<(), Refusal> {
         let removed: BTreeSet<&str> = edits.iter().filter(|e| e.value().is_none()).filter_map(PathEditOwned::path).collect();
         let mut seen = BTreeSet::new();
-        let (mut put_bytes, mut old_bytes) = (0usize, 0usize);
+        let mut bytes = 0usize;
         for (k, e) in edits.iter().enumerate() {
             let fault = |why| Refusal::User(UserRefusal::Path(PathRefusal { edit: u32::try_from(k).unwrap_or(u32::MAX), why }));
             let path = e.path().ok_or_else(|| fault(PathFault::UnknownEdit))?;
@@ -351,9 +397,9 @@ impl ProjectModel {
                 _ if old.is_none() => return Err(fault(PathFault::NotThere)),
                 _ => {}
             }
-            put_bytes = put_bytes.saturating_add(e.value().map_or(0, PathValueOwned::typed_bytes));
-            old_bytes = old_bytes.saturating_add(old.map_or(0, PathValueOwned::typed_bytes));
-            if put_bytes.max(old_bytes) > PATH_EDIT_BYTES_MAX {
+            let both = e.value().into_iter().chain(old);
+            bytes = both.map(PathValueOwned::typed_bytes).fold(bytes, usize::saturating_add);
+            if bytes > PATH_EDIT_BYTES_MAX {
                 return Err(fault(PathFault::ValueBytes));
             }
         }
@@ -372,15 +418,16 @@ impl ProjectModel {
     /// removes names them already: a table whose run is lost still takes a new name.
     pub(crate) fn check_path_names(&self, call: &CallOwned) -> Result<(), Refusal> {
         let edits = call.path_edits();
-        let before: Vec<&PathValueOwned> = edits.iter().filter_map(|e| self.state.paths.get(e.path()?)).collect();
+        let before = || edits.iter().filter_map(|e| self.state.paths.get(e.path()?));
+        // made once, and only for a call that names what the project doesn't hold
+        let runs_before: LazyCell<BTreeSet<RunId>, _> = LazyCell::new(|| before().flat_map(|v| v.runs.iter().copied()).collect());
+        let blobs_before: LazyCell<BTreeSet<BlobRef>, _> = LazyCell::new(|| before().flat_map(PathValueOwned::needed_blobs).collect());
         for value in call.path_values() {
-            let lost = |run: &&RunId| !self.state.runs.contains_key(run) && !before.iter().any(|b| b.runs.contains(run));
+            let lost = |run: &&RunId| !self.state.runs.contains_key(run) && !runs_before.contains(run);
             if let Some(run) = value.runs.iter().find(lost) {
                 return Err(Refusal::Missing(Missing::Run(*run)));
             }
-            let held = |b: &BlobRef| {
-                self.state.blobs.get(&b.hash).is_some_and(|s| s.blob == *b) || before.iter().any(|v| v.needed_blobs().any(|x| x == *b))
-            };
+            let held = |b: &BlobRef| self.state.blobs.get(&b.hash).is_some_and(|s| s.blob == *b) || blobs_before.contains(b);
             if let Some(blob) = value.needed_blobs().find(|b| !held(b)) {
                 return Err(Refusal::Missing(Missing::Blob(blob)));
             }
@@ -396,9 +443,7 @@ impl ProjectModel {
 
     /// The slot of the path `key` names.
     pub(crate) fn path_slot(&self, key: PathKey) -> Option<PathSlotOwned> {
-        let path = self.paths.names.get(&key)?.clone();
-        let by = self.writer(&Subject::Path(key)).and_then(|at| self.mark(at));
-        Some(PathSlotOwned { value: self.state.paths.get(&path).cloned(), path, by })
+        Some(PathSlotOwned { path: self.paths.names.get(&key)?.clone() })
     }
 
     /// The slot of one version.
@@ -413,24 +458,17 @@ impl ProjectModel {
 
     /// Take a path's slot; none when it is not `key`'s, or breaks a rule of paths.
     pub(crate) fn take_path(&mut self, key: PathKey, slot: PathSlotOwned) -> Option<()> {
-        let sound = PathKey::of(&slot.path) == key && PathRoot::of(&slot.path).is_ok();
-        if !sound || slot.value.as_ref().is_some_and(|v| v.fault().is_some()) {
+        if PathKey::of(&slot.path) != key || PathRoot::of(&slot.path).is_err() {
             return None;
         }
         self.touched.entry(Subject::Path(key)).or_default();
-        if let Some(by) = slot.by {
-            self.carried.insert(by.at, by);
-        }
-        if let Some(value) = slot.value {
-            self.state.paths.insert(slot.path.clone(), value);
-        }
         self.paths.names.insert(key, slot.path);
         Some(())
     }
 
-    /// Take a version's slot; none when it is not `k`'s, or breaks a rule of paths.
+    /// Take a version's slot; none when it is not `k`'s, is not in force, or breaks a rule of paths.
     pub(crate) fn take_path_version(&mut self, k: PathVersionKey, slot: PathVersionSlotOwned) -> Option<()> {
-        if slot.by.at != k.by || slot.value.as_ref().is_some_and(|v| v.fault().is_some()) {
+        if slot.by.at != k.by || !slot.by.in_force || slot.value.as_ref().is_some_and(|v| v.fault().is_some()) {
             return None;
         }
         self.carried.insert(k.by, slot.by);
@@ -439,14 +477,28 @@ impl ProjectModel {
         Some(())
     }
 
-    /// The entries of each path in file order, once every slot is taken: the key order of the slots is another.
-    pub(crate) fn order_path_versions(&mut self) {
-        let carried = &self.carried;
-        for (subject, entries) in &mut self.touched {
-            if matches!(subject, Subject::Path(_)) {
-                entries.sort_by_key(|at| carried.get(at).map(|m| m.place));
+    /// Once every slot is taken: the entries of each path in file order (the key order of the slots is another), and at
+    /// each path the value of its newest version. The versions of a path without a slot are left out, `left_out` told each.
+    pub(crate) fn settle_paths(&mut self, left_out: &mut dyn FnMut(SlotKey)) {
+        let Self { touched, paths, carried, state, .. } = self;
+        let KnownPaths { names, carried: versions, .. } = paths;
+        versions.retain(|k, _| {
+            let named = names.contains_key(&k.path);
+            if !named {
+                left_out(SlotKey::PathVersion(*k));
             }
-        }
+            named
+        });
+        touched.retain(|subject, entries| {
+            let Subject::Path(key) = subject else { return true };
+            let Some(path) = names.get(key) else { return false };
+            entries.sort_by_key(|at| carried.get(at).map(|m| m.place));
+            let newest = entries.last().and_then(|by| versions.get(&PathVersionKey { path: *key, by: *by }));
+            if let Some(value) = newest.and_then(|v| v.value.clone()) {
+                state.paths.insert(path.clone(), value);
+            }
+            true
+        });
     }
 }
 

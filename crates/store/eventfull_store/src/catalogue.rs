@@ -110,6 +110,8 @@ pub struct TrackFacts {
     pub dimensions: Vec<(String, String)>,
     /// The clock the track's items count.
     pub clock: ClockKey,
+    /// Whether that clock counts time; one that counts the rows of a table does not ([Clock::counts_time], DATA-2).
+    pub counts_time: bool,
     /// How its items are stored.
     pub kind: TrackShape,
     /// The type of one value, for a series whose items are numbers; none for an events track.
@@ -338,7 +340,7 @@ impl Catalogue {
 /// clocks named by `names`; None when its clock isn't defined or it
 /// has more channels than a [u16] counts or more fixed axes than a [u8], or its kind is not known.
 fn facts_of(id: TrackId, run: RunId, live: bool, (d, names): (&Described, &ClockNames), def: &TrackDefOwned) -> Option<TrackFacts> {
-    let clock = names.name(run, d.clocks.get(&def.clock.get()).map(Clock::key)?);
+    let own = d.clocks.get(&def.clock.get())?;
     let label = if def.label.is_empty() {
         format!("{:016x}", id.0)
     } else {
@@ -354,7 +356,8 @@ fn facts_of(id: TrackId, run: RunId, live: bool, (d, names): (&Described, &Clock
         display: label.clone(),
         label,
         dimensions: def.dimensions.iter().map(|d| (d.name.clone(), d.value.clone())).collect(),
-        clock,
+        clock: names.name(run, own.key()),
+        counts_time: own.counts_time(),
         values: match (&kind, &def.items) {
             (TrackShape::Series { .. }, ItemsOwned::Numbers { element, unit }) => Some(ValueType { element: *element, unit: unit.clone() }),
             _ => None,

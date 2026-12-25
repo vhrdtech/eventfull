@@ -295,6 +295,7 @@ fn info_takes_parent_source_and_hints_from_facts() {
         display: "a.b".into(),
         dimensions: Vec::new(),
         clock: ClockKey(1),
+        counts_time: true,
         kind: TrackShape::Events { spans: false, flags: false },
         values: None,
         relations: vec![
