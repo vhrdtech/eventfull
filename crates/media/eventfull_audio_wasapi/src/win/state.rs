@@ -128,5 +128,9 @@ pub(crate) fn state(id: &str) -> Result<StateOwned, RefusalOwned> {
         same_device: filter.as_deref().map(|filter| same_device(&endpoint.id, filter)).unwrap_or_default(),
         consent: consent(),
         reserved: None,
+        open: None,
+        // The sessions name every program, and the engine has no gain of its own past the endpoint's.
+        clients: Vec::new(),
+        engine: None,
     })
 }

@@ -4,7 +4,7 @@
 //! recording reads the stream itself: while it does, this thread has no stream and waits.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use super::listener::Listener;
@@ -12,6 +12,7 @@ use crate::endpoint::SessionState;
 use crate::format::Format;
 use crate::listen::{Activity, users};
 use crate::metering::Metering;
+use crate::mode::Mode;
 use crate::refusal::RefusalOwned;
 use crate::source::{AudioInput, CaptureStream};
 use crate::stream::{Captured, EventOwned, Period, StopCauseOwned, StreamInfoOwned};
@@ -19,6 +20,13 @@ use crate::{SessionOwned, StateOwned};
 
 /// How long the thread waits for a block before it looks for a command.
 const POLL: Duration = Duration::from_millis(20);
+
+/// Wait between two tries to share the device again after an exclusive recording.
+const RETURN_RETRY: Duration = Duration::from_millis(100);
+
+/// Longest time the system may take to have the device back after an exclusive recording: a sound server finds the card
+/// free and sets its source up anew. Past it the listeners' streams end.
+const RETURN_WAIT_MAX: Duration = Duration::from_secs(5);
 
 /// The answer to a [Command].
 pub(super) type Reply<T> = SyncSender<T>;
@@ -49,9 +57,34 @@ pub(super) enum Command<S> {
 
 /// The stream asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Ask {
-    pub(super) format: Format,
-    pub(super) period: Period,
+pub(super) enum Ask {
+    /// With the device to itself.
+    Exclusive { format: Format, period: Period },
+    /// Through the system's sound engine, at its format.
+    Shared { period: Period },
+}
+
+impl Ask {
+    const fn mode(self) -> Mode {
+        match self {
+            Self::Exclusive { .. } => Mode::Exclusive,
+            Self::Shared { .. } => Mode::Shared,
+        }
+    }
+
+    const fn period(self) -> Period {
+        match self {
+            Self::Exclusive { period, .. } | Self::Shared { period } => period,
+        }
+    }
+
+    /// Opens the stream on `input`, stopped.
+    fn open<I: AudioInput>(self, input: &I, id: &str) -> Result<I::Stream, RefusalOwned> {
+        match self {
+            Self::Exclusive { format, period } => input.open(id, format, period),
+            Self::Shared { period } => input.open_shared(id, period),
+        }
+    }
 }
 
 /// The stream a recording gets.
@@ -81,6 +114,10 @@ pub(super) struct Keeper<I: AudioInput> {
     running: Option<I::Stream>,
     /// What the last stream was opened as.
     asked: Option<Ask>,
+    /// What the listeners asked for last: their stream comes back so after a recording in another mode.
+    heard: Option<Ask>,
+    /// Until when the listeners' shared stream is tried again, while the system does not have the device back.
+    returning: Option<Instant>,
     recording: Recording,
     /// Since when nobody listens to the running stream.
     alone: Option<Instant>,
@@ -95,6 +132,8 @@ impl<I: AudioInput> Keeper<I> {
             linger,
             running: None,
             asked: None,
+            heard: None,
+            returning: None,
             recording: Recording::None,
             alone: None,
         }
@@ -111,13 +150,31 @@ impl<I: AudioInput> Keeper<I> {
                     Err(TryRecvError::Disconnected) => break,
                 }
             } else {
-                let Ok(command) = commands.recv() else { break };
-                command
+                match self.wait(commands) {
+                    Ok(Some(command)) => command,
+                    Ok(None) => continue,
+                    Err(_gone) => break,
+                }
             };
             self.answer(command);
         }
         self.close();
         self.metering.end_listeners();
+    }
+
+    /// Waits for a command with no stream running; `None` after another try to bring the listeners' stream back.
+    fn wait(&mut self, commands: &Receiver<Command<I::Stream>>) -> Result<Option<Command<I::Stream>>, std::sync::mpsc::RecvError> {
+        if self.returning.is_none() {
+            return commands.recv().map(Some);
+        }
+        match commands.recv_timeout(RETURN_RETRY) {
+            Ok(command) => Ok(Some(command)),
+            Err(RecvTimeoutError::Timeout) => {
+                self.come_back();
+                Ok(None)
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(std::sync::mpsc::RecvError),
+        }
     }
 
     // An asker that went away meanwhile does not read its answer; what it was given drops with it.
@@ -135,8 +192,13 @@ impl<I: AudioInput> Keeper<I> {
                 reply.send(self.running.take()).ok();
             }
             Command::Back { stream, reply } => {
-                self.back(stream);
+                // The recording is over once its device closed; it does not wait for the listeners' stream.
+                let reopens = self.back(stream);
                 reply.send(()).ok();
+                if reopens {
+                    self.returning = Some(Instant::now() + RETURN_WAIT_MAX);
+                    self.come_back();
+                }
             }
             Command::Aside { job } => self.aside(job),
         }
@@ -185,7 +247,7 @@ impl<I: AudioInput> Keeper<I> {
 
     /// Opens and starts a stream for listeners.
     fn open(&mut self, ask: Ask) -> Result<(), RefusalOwned> {
-        let mut stream = self.input.open(&self.id, ask.format, ask.period)?;
+        let mut stream = ask.open(&*self.input, &self.id)?;
         self.metering.begin(stream.info().clone(), Activity::Listening);
         if let Err(refusal) = stream.start() {
             drop(stream);
@@ -194,6 +256,7 @@ impl<I: AudioInput> Keeper<I> {
         }
         self.running = Some(stream);
         self.asked = Some(ask);
+        self.returning = None;
         Ok(())
     }
 
@@ -207,17 +270,36 @@ impl<I: AudioInput> Keeper<I> {
         }
     }
 
+    /// Opens the listeners' stream as they asked it, after a recording closed its own. A shared one is tried until the
+    /// system has the device back; then, or at a refusal of an exclusive one, the listeners' streams end.
+    fn come_back(&mut self) {
+        let Some(until) = self.returning else { return };
+        let ask = self.heard.filter(|_| self.metering.listeners() > 0);
+        let Some(ask) = ask else {
+            self.returning = None;
+            return;
+        };
+        if self.open(ask).is_err() && (ask.mode() != Mode::Shared || Instant::now() >= until) {
+            self.returning = None;
+            self.metering.end_listeners();
+        }
+    }
+
     /// Whether the running stream is the one `ask` would open.
     fn runs(&self, ask: Ask) -> bool {
         let (Some(stream), Some(asked)) = (&self.running, self.asked) else {
             return false;
         };
-        let period = match ask.period {
+        let format = match ask {
+            Ask::Exclusive { format, .. } => stream.info().format == format,
+            Ask::Shared { .. } => true,
+        };
+        let period = match ask.period() {
             Period::Default => true,
             Period::Asked { period } => period == stream.info().period,
             Period::Minimum | Period::Unknown(_) => false,
         };
-        stream.info().format == ask.format && (period || ask.period == asked.period)
+        ask.mode() == asked.mode() && format && (period || ask.period() == asked.period())
     }
 
     fn join(&self) -> Result<Listener, RefusalOwned> {
@@ -227,6 +309,12 @@ impl<I: AudioInput> Keeper<I> {
     }
 
     fn listen(&mut self, ask: Ask, take_over: bool) -> Result<Listener, RefusalOwned> {
+        let listener = self.listener(ask, take_over)?;
+        self.heard = Some(ask);
+        Ok(listener)
+    }
+
+    fn listener(&mut self, ask: Ask, take_over: bool) -> Result<Listener, RefusalOwned> {
         if self.recording != Recording::None || self.runs(ask) {
             return self.join();
         }
@@ -237,6 +325,10 @@ impl<I: AudioInput> Keeper<I> {
                 self.open_again(before);
                 return Err(refusal);
             }
+            return self.join();
+        }
+        if ask.mode() == Mode::Shared {
+            self.open(ask)?;
             return self.join();
         }
         let state = self.input.state(&self.id)?;
@@ -264,7 +356,8 @@ impl<I: AudioInput> Keeper<I> {
         }
         let before = self.asked;
         self.close();
-        match self.input.open(&self.id, ask.format, ask.period) {
+        self.returning = None;
+        match ask.open(&*self.input, &self.id) {
             Ok(stream) => {
                 let info = stream.info().clone();
                 self.metering.begin(info.clone(), Activity::Recording);
@@ -273,25 +366,38 @@ impl<I: AudioInput> Keeper<I> {
                 Ok(Claim { info, stream: Some(stream) })
             }
             Err(refusal) => {
-                self.open_again(before);
+                // A shared stream needs the system to have the device back first.
+                if before.map(Ask::mode) == Some(Mode::Shared) && self.metering.listeners() > 0 {
+                    self.returning = Some(Instant::now() + RETURN_WAIT_MAX);
+                    self.come_back();
+                } else {
+                    self.open_again(before);
+                }
                 Err(refusal)
             }
         }
     }
 
-    fn back(&mut self, stream: Option<I::Stream>) {
+    /// Takes the stream back from a recording that ended; true when the listeners' stream is to be opened again.
+    fn back(&mut self, stream: Option<I::Stream>) -> bool {
         let joining = core::mem::replace(&mut self.recording, Recording::None) == Recording::Joining;
         if joining {
             // It never started: the stream stayed here, unless it ended meanwhile.
             let runs = self.running.is_some();
             self.metering.set_activity(if runs { Activity::Listening } else { Activity::Closed });
-        } else if stream.is_some() {
+            return false;
+        }
+        let heard = self.heard.or(self.asked).map(Ask::mode);
+        if stream.is_some() && heard == self.asked.map(Ask::mode) {
             self.running = stream;
             self.metering.restart(Activity::Listening);
-        } else {
-            self.metering.set_activity(Activity::Closed);
-            self.open_again(self.asked);
+            return false;
         }
+        // The listeners share the device: the recording's hold on it ends with the recording.
+        self.running = stream;
+        self.close();
+        self.metering.set_activity(Activity::Closed);
+        self.metering.listeners() > 0
     }
 
     fn aside(&mut self, job: Job) {

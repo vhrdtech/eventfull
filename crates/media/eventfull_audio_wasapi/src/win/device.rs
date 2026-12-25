@@ -1,6 +1,6 @@
 //! Capture endpoints: listing, lookup, and the device node behind each, read for its USB ids and driver.
 
-use eventfull_audio_in::{DriverOwned, EndpointOwned, Presence, RefusalOwned, Remote, UsbDevice};
+use eventfull_audio_in::{DriverOwned, EndpointOwned, ModesOwned, Presence, RefusalOwned, Remote, SharedOwned, UsbDevice};
 use wasapi::{Device, DeviceEnumerator, DeviceState, Direction};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_PropertyW, CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
@@ -18,7 +18,8 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows_core::HSTRING;
 
 use super::com::{Properties, refused, win_refused};
-use crate::devnode;
+use super::probe::format;
+use crate::{ENGINE, devnode};
 
 /// The endpoint property holding the instance path of the kernel streaming filter the endpoint belongs to, after a
 /// `{n}.` prefix.
@@ -113,6 +114,16 @@ pub(crate) fn describe(device: &Device, default: Option<&str>, remote: Option<Re
         .iter()
         .find_map(|node| driver(*node))
         .or_else(|| instance.as_deref().and_then(locate).and_then(parent).and_then(driver));
+    let bluetooth = [filter.as_deref(), instance.as_deref()].into_iter().flatten().any(devnode::is_bluetooth)
+        || nodes
+            .iter()
+            .filter_map(|node| node_text(*node, &DEVPKEY_Device_InstanceId))
+            .any(|node| devnode::is_bluetooth(&node));
+    let shared = if presence == Presence::Active {
+        shared(device, bluetooth)
+    } else {
+        None
+    };
     let endpoint = EndpointOwned {
         default: default == Some(id.as_str()),
         id,
@@ -122,8 +133,19 @@ pub(crate) fn describe(device: &Device, default: Option<&str>, remote: Option<Re
         driver,
         presence,
         remote,
+        modes: Some(ModesOwned { exclusive: true, shared }),
     };
     Ok(Described { endpoint, filter })
+}
+
+/// How the audio engine shares the endpoint: at its mix format; `None` when it does not tell one now.
+fn shared(device: &Device, switches_profile: bool) -> Option<SharedOwned> {
+    let mix = device.get_iaudioclient().and_then(|client| client.get_mixformat()).ok()?;
+    Some(SharedOwned {
+        engine: ENGINE.to_owned(),
+        format: format(&mix)?,
+        switches_profile,
+    })
 }
 
 /// The other endpoints, capture and render, whose filter is `filter`.

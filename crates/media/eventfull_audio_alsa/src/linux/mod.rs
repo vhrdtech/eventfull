@@ -9,6 +9,7 @@ mod input;
 mod mixer;
 mod probe;
 mod reserve;
+mod shared;
 mod state;
 mod watch;
 

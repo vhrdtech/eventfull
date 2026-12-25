@@ -22,6 +22,7 @@ eventfull_audio_in = { path = "crates/model/eventfull_audio_in" }
 eventfull_audio_record = { path = "crates/store/eventfull_audio_record" }
 eventfull_audio_wasapi = { path = "crates/media/eventfull_audio_wasapi" }
 eventfull_audio_alsa = { path = "crates/media/eventfull_audio_alsa" }
+eventfull_pulse = { path = "crates/media/eventfull_pulse" }
 eventfull_audio_check = { path = "crates/apps/eventfull_audio_check" }
 eventfull_audio_check_args = { path = "crates/apps/eventfull_audio_check_args" }
 eventfull_audio_out = { path = "crates/media/eventfull_audio_out" }

@@ -6,6 +6,7 @@ use shrink_wrap::prelude::*;
 
 use crate::endpoint::{Volume, VolumeOwned};
 use crate::format::Format;
+use crate::mode::Mode;
 
 /// Samples as the device delivered them in one buffer, with where they sit on the device's clock.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
@@ -142,6 +143,11 @@ pub struct StreamInfo<'i> {
     pub backend: &'i str,
     /// Whether the capture thread runs at the system's real-time audio priority (MMCSS "Pro Audio" on Windows).
     pub realtime: bool,
+    /// Whether the stream has the device for itself. The format of a shared stream is the one the system runs the
+    /// endpoint at; its samples are not exact ([Mode::Shared]).
+    #[default = Mode::Exclusive]
+    #[since = "w2.7"]
+    pub mode: Mode,
 }
 
 /// The period a stream is opened with.

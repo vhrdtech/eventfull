@@ -2,8 +2,9 @@
 
 use alsa::pcm::PCM;
 use alsa::{Ctl, Direction};
-use eventfull_audio_in::{DriverOwned, EndpointOwned, Presence, RefusalOwned};
+use eventfull_audio_in::{DriverOwned, EndpointOwned, ModesOwned, Presence, RefusalOwned};
 
+use super::shared::Served;
 use crate::id::HwId;
 use crate::procfs::{Card, Proc, Stream};
 use crate::sysfs::Sys;
@@ -46,8 +47,8 @@ pub(crate) fn find(proc: &Proc, id: &str) -> Result<Found, RefusalOwned> {
     Ok(Found { card, device: hw.device, id: hw })
 }
 
-/// The endpoint of a capture device: its names, USB identity and driver.
-pub(crate) fn describe(proc: &Proc, sys: &Sys, found: &Found) -> EndpointOwned {
+/// The endpoint of a capture device: its names, USB identity and driver, and how the sound server as read in `served` shares it.
+pub(crate) fn describe(proc: &Proc, sys: &Sys, found: &Found, served: Option<&Served>) -> EndpointOwned {
     let index = found.card.index;
     let name = proc
         .pcm_name(index, found.device, Stream::Capture)
@@ -66,6 +67,10 @@ pub(crate) fn describe(proc: &Proc, sys: &Sys, found: &Found) -> EndpointOwned {
         presence: Presence::Active,
         default: false,
         remote: None,
+        modes: Some(ModesOwned {
+            exclusive: true,
+            shared: served.and_then(|served| served.offer(found)),
+        }),
     }
 }
 

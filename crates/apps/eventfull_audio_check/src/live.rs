@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use eventfull_audio_in::{
-    AudioInput, CaptureStream, Captured, ClockReadingOwned, EventOwned, Format, Gain, LiveOwned, Metering, Period, RefusalOwned, StateOwned,
+    AudioInput, CaptureStream, Captured, ClockReadingOwned, EventOwned, Format, Gain, LiveOwned, Metering, Mode, Period, RefusalOwned,
+    StateOwned,
 };
 use exact_units::units::Frame;
 use exact_units::{Count, Index};
@@ -30,6 +31,8 @@ pub struct Watch<'a> {
     pub id: &'a str,
     /// The format, exactly as the device is to deliver it.
     pub format: Format,
+    /// Whether the stream has the device alone. A shared one runs at the system's own format, whatever `format` is.
+    pub mode: Mode,
     /// The device period.
     pub period: Period,
     /// Frames to watch.
@@ -139,7 +142,11 @@ fn run<I: AudioInput>(
     changes: &mut Vec<Change>,
     line: &mut impl FnMut(&LiveOwned),
 ) -> Result<(), RecordError> {
-    let mut stream = metering.wrap(input.open(watch.id, watch.format, watch.period)?);
+    let stream = match watch.mode {
+        Mode::Shared => input.open_shared(watch.id, watch.period)?,
+        Mode::Exclusive | Mode::Unknown(_) => input.open(watch.id, watch.format, watch.period)?,
+    };
+    let mut stream = metering.wrap(stream);
     stream.start()?;
     let halfway = watch.frames.get() / 2;
     let every = watch.every.get().max(1);

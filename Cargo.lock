@@ -1660,6 +1660,7 @@ version = "0.132.0"
 dependencies = [
  "alsa",
  "eventfull_audio_in",
+ "eventfull_pulse",
  "exact_units",
  "rustix 1.1.6",
  "tempfile",
@@ -2502,6 +2503,15 @@ dependencies = [
  "vc_complete",
  "vc_ui",
  "ww_tape",
+]
+
+[[package]]
+name = "eventfull_pulse"
+version = "0.132.0"
+dependencies = [
+ "eventfull_pulse",
+ "exact_units",
+ "tempfile",
 ]
 
 [[package]]

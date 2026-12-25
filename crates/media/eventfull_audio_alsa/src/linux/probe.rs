@@ -4,14 +4,16 @@ use std::time::Duration;
 
 use alsa::ValueOr;
 use alsa::pcm::{Access, HwParams, PCM};
-use eventfull_audio_in::{ClockOwned, DeclaredRange, Format, Periods, ProbeOwned, Rate, RefusalOwned, quirks};
+use eventfull_audio_in::{ClockOwned, DeclaredRange, Format, Mode, Periods, ProbeOwned, Rate, RefusalOwned, StateOwned, quirks, users};
 use exact_units::{Count, Fixed, Nanos};
 
+use super::capture::{open_pcm, reserve_card};
 use super::card::{self, Found, refused};
 use super::formats::{CARRIED, Carried, LEFT_OUT, format, msbits};
-use super::{mixer, state};
-use crate::procfs::Proc;
-use crate::sysfs::Sys;
+use super::input::Settings;
+use super::reserve::Reservation;
+use super::shared::Served;
+use super::{mixer, shared, state};
 use crate::{BACKEND_MMAP, BACKEND_READ};
 
 /// The rates asked, within the card's range: the common ones from 8 kHz to 768 kHz.
@@ -184,11 +186,34 @@ fn left_out(space: &HwParams<'_>, reading: Option<Reading>) -> Vec<String> {
         .collect()
 }
 
+/// Opens `found` to ask it. A sound server that has the card open while nobody uses it is asked to let go meanwhile; a
+/// card somebody uses is left alone.
+fn open(settings: &Settings, found: &Found, served: Option<&Served>) -> Result<(PCM, Option<Reservation>), RefusalOwned> {
+    match card::open(&settings.proc, found) {
+        Err(RefusalOwned::Held { .. }) if served.is_some_and(|served| is_idle(settings, found, served)) => {
+            let (reservation, took) = reserve_card(settings, found)?;
+            Ok((open_pcm(settings, found, took)?, reservation))
+        }
+        opened => opened.map(|pcm| (pcm, None)),
+    }
+}
+
+/// Whether no other program uses the card of `found`: none records it through the server, a filter of the server itself
+/// among them, and none plays through it.
+pub(crate) fn is_idle(settings: &Settings, found: &Found, served: &Served) -> bool {
+    // A server keeps a card open a while after its last program left: its own session then tells nothing.
+    let state = state::state(settings, &found.id.to_string()).map(|state| StateOwned { open: Some(Mode::Shared), ..state });
+    !served.filters(found) && state.is_ok_and(|state| users(&state, std::process::id()).is_empty())
+}
+
 /// Every format the card takes and what it offers besides.
-pub(crate) fn probe(proc: &Proc, sys: &Sys, id: &str) -> Result<ProbeOwned, RefusalOwned> {
+pub(crate) fn probe(settings: &Settings, id: &str) -> Result<ProbeOwned, RefusalOwned> {
+    let proc = &settings.proc;
     let found = card::find(proc, id)?;
-    let endpoint = card::describe(proc, sys, &found);
-    let pcm = card::open(proc, &found)?;
+    // Read before the device is opened: a sound server lets go of it then.
+    let served = shared::served(settings);
+    let endpoint = card::describe(proc, &settings.sys, &found, served.as_ref());
+    let (pcm, reservation) = open(settings, &found, served.as_ref())?;
     let (space, reading) = space(&pcm)?;
     let (formats, declared, asked) = if reading.is_some() {
         accepted(&pcm, &space)
@@ -200,6 +225,7 @@ pub(crate) fn probe(proc: &Proc, sys: &Sys, id: &str) -> Result<ProbeOwned, Refu
     let channel_names = formats.first().map(|f| channel_names(&pcm, f.channels.get())).unwrap_or_default();
     drop(space);
     drop(pcm);
+    drop(reservation);
     let (controls, controls_left_out) = mixer::controls(found.card.index, found.device);
     left_out.extend(controls_left_out);
     let quirks = endpoint
@@ -213,7 +239,7 @@ pub(crate) fn probe(proc: &Proc, sys: &Sys, id: &str) -> Result<ProbeOwned, Refu
         asked: Count::new(asked),
         declared,
         device_format: None,
-        mix_format: None,
+        mix_format: endpoint.shared().map(|shared| shared.format),
         periods,
         channel_names,
         controls,
@@ -229,8 +255,8 @@ pub(crate) fn probe(proc: &Proc, sys: &Sys, id: &str) -> Result<ProbeOwned, Refu
 }
 
 /// The refusal of `asked`, naming every format the card takes and the card's other devices held at another rate.
-pub(crate) fn format_refused(proc: &Proc, sys: &Sys, found: &Found, asked: Format) -> RefusalOwned {
-    match probe(proc, sys, &found.id.to_string()) {
+pub(crate) fn format_refused(settings: &Settings, found: &Found, asked: Format) -> RefusalOwned {
+    match probe(settings, &found.id.to_string()) {
         Ok(probe) => RefusalOwned::FormatRefused {
             asked,
             accepted: probe.formats,
