@@ -55,6 +55,8 @@ const BATCH_FRAMES: usize = 16 * 1024;
 const FRAME_BYTES: usize = 4;
 /// How often a case that writes or reads [BYTES] runs.
 const ROUNDS: usize = 3;
+/// Pairs of rounds of the case stuck-reader: the rate of one round alone moves by more than what the case may cost.
+const STUCK_ROUNDS: usize = 9;
 /// The time from one call beside the feed to the next: some hundred calls in a case.
 const CALL_EVERY: Duration = Duration::from_millis(5);
 /// Live items pushed, each alone.
@@ -416,19 +418,22 @@ async fn live_item(scratch: &str, program: &Path) -> Result<(), Failed> {
 /// The case stuck-reader.
 fn stuck_reader(scratch: &str) -> Result<(), Failed> {
     let batch = noise_i16(2 * BATCH_FRAMES);
-    let (mut without, mut with) = (Vec::new(), Vec::new());
-    for round in 0..ROUNDS {
+    let (mut without, mut with, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+    for round in 0..STUCK_ROUNDS {
         // each goes first in turn; its folder is gone before the next begins, so none pays for the other's dirty pages
-        if round % 2 == 0 {
-            without.push(record_alone(scratch, &batch)?);
-            with.push(record_beside_stuck(scratch, &batch)?);
+        let (alone, beside) = if round % 2 == 0 {
+            let alone = record_alone(scratch, &batch)?;
+            (alone, record_beside_stuck(scratch, &batch)?)
         } else {
-            with.push(record_beside_stuck(scratch, &batch)?);
-            without.push(record_alone(scratch, &batch)?);
-        }
+            let beside = record_beside_stuck(scratch, &batch)?;
+            (record_alone(scratch, &batch)?, beside)
+        };
+        // a pair ran under one load of the PC, so its two rates are compared with each other
+        parts.push(beside / alone);
+        without.push(alone);
+        with.push(beside);
     }
-    let (without, with) = (median(without), median(with));
-    let part = with / without;
+    let (without, with, part) = (median(without), median(with), median(parts));
     let number = format!("{with:.0} MB/s beside it, {without:.0} MB/s without: {part:.2}");
     report("stuck-reader", &number, &format!("at least {STUCK_MIN:.2}"), part >= STUCK_MIN);
     Ok(())
