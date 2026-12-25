@@ -35,10 +35,11 @@ pub struct Contained {
 
 impl Store {
     /// Copy every project this one references, at any depth, beside its file, so that it opens without them: each
-    /// copy holds that project's entries and the runs this project's view takes from it, those the referenced projects'
-    /// paths and older versions of them name, and those an earlier copy held. A project found already in a copy that holds
-    /// them is left as it is. Refused, nothing named, for a project not found ([ReferenceError::Missing]), a run to copy that is open ([ReferenceError::Open]), and a copy
-    /// that doesn't hash as its source ([ReferenceError::CopyHash]); the copies laid before it stay, named.
+    /// copy holds that project's entries and the runs this project's view takes from it, those the referenced
+    /// projects' paths and older versions of them name, and those an earlier copy held. A project found already in a
+    /// copy that holds them is left as it is. Refused, nothing named, for a project not found
+    /// ([ReferenceError::Missing]), a run to copy that is open ([ReferenceError::Open]), and a copy that doesn't hash
+    /// as its source ([ReferenceError::CopyHash]); the copies laid before it stay, named.
     ///
     /// The state names the projects and runs to copy, and what the copies there hold: it is first held against every call
     /// the project holds, as by [Store::compact], and refused alike ([StoreError::State]).

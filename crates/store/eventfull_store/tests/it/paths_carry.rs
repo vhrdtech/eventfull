@@ -7,8 +7,8 @@ use std::sync::Arc;
 use eventfull_core::{BlobRef, EventsDef, Missing, PathValueOwned, Refusal, RunId, TrackId, WIRE_OF_OWNED_CLOCKS, reads_wire};
 use eventfull_store::check::{Verdict, check};
 use eventfull_store::{
-    CloseAs, EventsChain, EventsOptions, Follow, MemoryBound, PathPage, ProjectLayout, ProjectOptions, ReferenceError, Refused, Store,
-    StoreError, StoreOptions, StoredPathVersion,
+    CloseAs, EventsChain, EventsOptions, Follow, MEMORY_BYTES_MIN, MemoryBound, PathPage, ProjectLayout, ProjectOptions, ReferenceError,
+    Refused, RunRefused, Store, StoreError, StoreOptions, StoredPathVersion,
 };
 use eventfull_time::{Clock, ClockKey, Tick};
 use exact_units::Count;
@@ -340,8 +340,9 @@ fn a_trim_goes_on_past_a_table_no_version_names() {
     let store = open_pieces(&path);
     let (gone, streamed) = (table(&store, 1, Columns::InProject), table(&store, 2, Columns::InStream));
     store.edit_paths(vec![put(SETTING, of_run(2, streamed))]).expect("put");
-    store.edit_paths(vec![put(TABLE, of_run(1, gone))]).expect("put");
     store.cut().expect("cut");
+    // after the cut: an entry before one is not undone
+    store.edit_paths(vec![put(TABLE, of_run(1, gone))]).expect("put");
     let held = store.project().trim(1).expect("trim");
     assert_eq!((held.removed, held.held_by), (0, vec![gone]));
 
@@ -357,6 +358,77 @@ fn a_trim_goes_on_past_a_table_no_version_names() {
     assert_left(&store, "after the trim");
     drop(store);
     assert_left(&open_pieces(&path), "opened again");
+}
+
+/// The run of a put taken back went with its piece: a redo of the put is refused, and nothing of it is applied.
+#[test]
+fn a_redo_does_not_bring_back_a_table_a_trim_took() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open_pieces(&root.path().join("p"));
+    let gone = table(&store, 1, Columns::InProject);
+    store.cut().expect("cut");
+    store.edit_paths(vec![put(SETTING, value(3)), put(TABLE, of_run(1, gone))]).expect("put");
+    store.undo().expect("undone");
+    assert_eq!(store.project().trim(1).expect("trim").removed, 1);
+    let before = store.project().state();
+    let redone = store.redo();
+    assert!(matches!(redone, Err(StoreError::Project(Refusal::Missing(Missing::Run(run)))) if run == gone), "{redone:?}");
+    assert_eq!(store.project().state(), before, "nothing applied");
+    assert_eq!((store.path_value(SETTING), store.path_value(TABLE)), (None, None));
+}
+
+#[test]
+fn a_column_of_a_table_is_not_pruned_while_a_version_names_it() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(&project_path(root.path()));
+    let filled = fill(&store, Columns::Both);
+    let undone = table(&store, 3, Columns::InStream);
+    store.edit_paths(vec![put(SETTING, of_run(3, undone))]).expect("put");
+    let track = id(&phase());
+    let columns = |store: &Store| [filled.runs[0], filled.runs[1], undone].map(|run| cells(store, run, track));
+    let before = columns(&store);
+    for (run, path) in [(filled.runs[0], TABLE), (filled.runs[1], TABLE), (undone, SETTING)] {
+        let refused = store.prune_track(run, track);
+        let named = RunRefused::NamedByPath { run, track, path: path.to_owned() };
+        assert!(matches!(&refused, Err(StoreError::Runs(why)) if *why == named), "{refused:?}");
+    }
+    assert_eq!(columns(&store), before, "nothing pruned");
+    store.undo().expect("undone");
+    store.prune_track(undone, track).expect("no version names it");
+}
+
+/// The pieces of a table stay in a memory project that drops its oldest: data past the bound is refused instead. Once the
+/// put is taken back, they go and data is taken again.
+#[test]
+fn a_dropping_memory_project_keeps_a_table_a_path_names() {
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    let run = table(&store, 1, Columns::InProject);
+    store.edit_paths(vec![put(TABLE, of_run(1, run))]).expect("put");
+    let column = id(&gain());
+    let whole = cells(&store, run, column);
+
+    let mut w = common::W::new(store.begin_run(&common::run_record(2), options(4, 0)).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&gain()).expect("a track");
+    let payload = [7; 1024];
+    let mut tick = 0;
+    let refused = loop {
+        match w.push(1, Tick(tick), Tick(tick), 0, &payload) {
+            Ok(_) => tick += 1,
+            Err(e) => break e,
+        }
+        assert!(tick < 100_000, "the bound refuses data");
+    };
+    assert!(matches!(refused, StoreError::Refused(Refused::MemoryFull { .. })), "{refused:?}");
+    assert!(store.memory_held().expect("in memory").expect("held").full);
+    assert_eq!(cells(&store, run, column), whole, "every row is there");
+    assert_eq!(store.evicted(run, column), Vec::new());
+
+    store.undo().expect("undone");
+    assert!(!store.memory_held().expect("in memory").expect("held").full);
+    assert!(!store.evicted(run, column).is_empty(), "no path needs it");
+    w.push(1, Tick(tick), Tick(tick), 0, &payload).expect("data is taken again");
+    w.close(CloseAs::Closed).expect("close");
 }
 
 /// Both sides have a table at one path: each is read from its own project, and an edit changes this side alone.
@@ -393,30 +465,47 @@ fn an_overlay_hides_no_path_of_its_base() {
     assert_eq!(std::fs::read(&base_path).expect("the base"), before, "nothing of the base was written");
 }
 
-/// A project made self-contained keeps the paths of the one it references, told by that project's id.
+/// A project made self-contained keeps the paths of the one it references, told by that project's id: also of one
+/// referenced for puts alone, no run of which it shows. A transfer of it takes them along from the copy.
 #[test]
 fn a_referenced_projects_paths_go_along() {
-    let root = tempfile::tempdir().expect("scratch");
-    std::fs::create_dir(root.path().join("lib")).expect("a folder");
-    let library = Store::open(&root.path().join("lib/x.wwt"), own_id()).expect("the library");
-    let filled = fill(&library, Columns::Both);
-    let (told, of) = (Told::by(&library, &filled), library.project().id());
-    library.close().expect("close");
-    drop(library);
+    for whole in [false, true] {
+        let root = tempfile::tempdir().expect("scratch");
+        std::fs::create_dir(root.path().join("lib")).expect("a folder");
+        let library = Store::open(&root.path().join("lib/x.wwt"), own_id()).expect("the library");
+        let filled = fill(&library, Columns::Both);
+        let spare = table(&library, 3, Columns::Both);
+        library.delete_run(filled.runs[0]).expect("hidden, named by an older version alone");
+        let (told, of) = (Told::by(&library, &filled), library.project().id());
+        library.close().expect("close");
+        drop(library);
 
-    let path = project_path(root.path());
-    let store = Store::open(&path, own_id()).expect("create");
-    let unknown = store.store_of(of).map(|_| ());
-    assert!(matches!(unknown, Err(StoreError::Reference(ReferenceError::Missing { project, .. })) if project == of), "{unknown:?}");
-    store.refer(of, "lib/x.wwt", true).expect("refers");
-    store.edit_paths(vec![put(TABLE, value(7))]).expect("put");
-    store.self_contain().expect("copied beside it");
-    drop(store);
-    std::fs::remove_dir_all(root.path().join("lib")).expect("the original is gone");
+        let path = project_path(root.path());
+        let store = Store::open(&path, own_id()).expect("create");
+        let unknown = store.store_of(of).map(|_| ());
+        assert!(matches!(unknown, Err(StoreError::Reference(ReferenceError::Missing { project, .. })) if project == of), "{unknown:?}");
+        store.refer(of, "lib/x.wwt", whole).expect("refers");
+        store.edit_paths(vec![put(TABLE, value(7))]).expect("put");
+        let copied = store.self_contain().expect("copied beside it").copied;
+        let runs = copied.get(&of).expect("the library is copied");
+        assert!(filled.runs.iter().all(|run| runs.contains(run)), "whole {whole}: the tables' runs: {runs:?}");
+        assert!(whole || !runs.contains(&spare), "a run neither shown nor named stays behind: {runs:?}");
+        drop(store);
+        std::fs::remove_dir_all(root.path().join("lib")).expect("the original is gone");
 
-    let store = Store::open(&path, own_id()).expect("open");
-    assert_eq!(store.path_value(TABLE), Some(value(7)));
-    assert_eq!(Told::by(&store.store_of(of).expect("the library's side"), &filled), told);
-    let refused = store.edit_paths(vec![remove(FILE)]);
-    assert!(matches!(refused, Err(StoreError::Project(Refusal::User(_)))), "not a path of this project: {refused:?}");
+        let elsewhere = tempfile::tempdir().expect("scratch");
+        let sent = project_path(elsewhere.path());
+        let store = Store::open(&path, own_id()).expect("open");
+        assert_eq!(Told::by(&store.store_of(of).expect("the library's side"), &filled), told, "whole {whole}: from the copy");
+        assert!(store.self_contain().expect("again").copied.is_empty(), "nothing more to copy");
+        store.transfer(&sent).expect("sent");
+        drop(store);
+        drop(root);
+
+        let store = Store::open(&sent, own_id()).expect("open");
+        assert_eq!(store.path_value(TABLE), Some(value(7)));
+        assert_eq!(Told::by(&store.store_of(of).expect("the library's side"), &filled), told, "whole {whole}: sent on");
+        let refused = store.edit_paths(vec![remove(FILE)]);
+        assert!(matches!(refused, Err(StoreError::Project(Refusal::User(_)))), "not a path of this project: {refused:?}");
+    }
 }
