@@ -535,3 +535,19 @@ fn a_chain_of_reverts_has_a_limit() {
     assert_eq!(m.apply(Tick(0), ACTOR, &CallOwned::Revert(Revert { of })), Err(Refusal::NotUndoable { of }));
     assert_eq!(m.state, before);
 }
+
+/// A person who undoes and redoes one edit in turns never comes to the limit of a chain: each undo names the edit again.
+#[test]
+fn undo_and_redo_in_turns_have_no_limit() {
+    let mut m = begun();
+    let edit = CallOwned::SetMirror(SetMirrorOwned { path: "m".to_owned(), tracks: None });
+    m.apply(Tick(0), ACTOR, &edit).expect("applied");
+    let made = m.state.clone();
+    for _ in 0..UNDO_DEPTH_MAX {
+        let undo = m.undo_next(ACTOR.id).expect("the edit is in force");
+        m.apply(Tick(0), ACTOR, &undo).expect("undone");
+        let redo = m.redo_next(ACTOR.id).expect("the undo is in force");
+        m.apply(Tick(0), ACTOR, &redo).expect("redone");
+    }
+    assert_eq!(m.state, made);
+}
