@@ -13,6 +13,7 @@ use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::Tick;
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
+use ww_tape::flag_runs::FLAG_RUNS_MAX;
 use ww_tape::{Codec, GridDefOwned, Sample, SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned};
 use ww_tape_mux::{GridHandle, GridOptions};
 
@@ -227,7 +228,9 @@ impl<S: GridValue> GridWriter<S> {
         self.push_flagged(values, 0)
     }
 
-    /// [Self::push], each time step flagged `flags`: kept in the chunks' flag runs and ORed into the summaries.
+    /// [Self::push], each time step flagged `flags`: kept in the chunks' flag runs
+    /// ([ChainReader::visit_flags](crate::ChainReader::visit_flags)) and ORed into the summaries. Flags that change more
+    /// than 4096 times in one chunk end it early.
     ///
     /// Refused as [Refused::Closed] once the run is closed or its writer was dropped. Time steps refused while the
     /// writer is dropped on another thread may still be in the run: don't write them again elsewhere as if they were
@@ -242,9 +245,14 @@ impl<S: GridValue> GridWriter<S> {
             let open = t.open.held(NO_PANIC).len() / step;
             let (now, later) = rest.split_at(((steps_max - open) * step).min(rest.len()));
             t.handle.push_flagged(now, flags).map_err(StoreError::Mux)?;
-            t.open.held(NO_PANIC).extend(now);
+            let runs = {
+                let mut open = t.open.held(NO_PANIC);
+                open.extend_flagged(now, flags);
+                open.flag_ends().len()
+            };
             rest = later;
-            if open + now.len() / step >= steps_max {
+            // the open steps hold a bounded number of runs, as the chunks do
+            if open + now.len() / step >= steps_max || runs >= FLAG_RUNS_MAX {
                 t.complete()?;
             }
         }

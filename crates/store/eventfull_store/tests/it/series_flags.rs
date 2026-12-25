@@ -1,14 +1,15 @@
 //! A series' flags in its file and back (CORE-242): what a producer flags samples with is read as runs by
-//! [ChainReader::visit_flags], after a seal, a close, a kill, a compact and a copy, sealed or open; a chunk without a
-//! flag holds nothing more than before, and a column that says what no writer writes makes a damaged chunk.
+//! [ChainReader::visit_flags], after a seal, a close, a kill, a compact and a copy, sealed or open, those of a grid by
+//! its time steps. A chunk without a flag holds nothing more than before, and a column that says what no writer writes
+//! makes a damaged chunk.
 
 use std::ops::Range;
 use std::path::Path;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, CloseAs, PieceSources, ReadMode, RunOptions, RunReader, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions,
-    StoreWriter,
+    ChainReader, CloseAs, GridWriter, PieceSources, ReadMode, RunOptions, RunReader, SeriesChain, SeriesWriter, Store, StoreError,
+    StoreOptions, StoreWriter,
 };
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
@@ -234,6 +235,216 @@ fn a_kill_with_an_open_chunk_keeps_the_sealed_flags() {
     }
 }
 
+/// A kill inside the write of a flagged chunk, wherever it cuts it: the samples and the flags end together, at the end
+/// of the chunk before it.
+#[test]
+fn a_chunk_cut_off_by_a_kill_goes_with_its_flags() {
+    let all: Vec<u32> = (0..225).map(|i| 1 + i % 2).collect();
+    let id = crate::series::id(&def(1));
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::InProject::create(root.path(), &common::run_record(5), small()).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut s = w.add_series_track(&def(1), Tick(0), None, SeriesChain::Own).expect("track");
+    push(&mut s, 1, 0, &all);
+    s.seal().expect("seal");
+    w.project.flush().expect("flush");
+    let run = w.w.id();
+    // recovers the files as they are now, the series' stream file cut to `len` bytes
+    let recovered = |len: Option<u64>| {
+        let killed = tempfile::tempdir().expect("scratch");
+        copy_files(root.path(), killed.path());
+        if let Some(len) = len {
+            let file = std::fs::OpenOptions::new().write(true).open(common::stream_path(killed.path(), run, id));
+            file.expect("the stream file").set_len(len).expect("cut");
+        }
+        common::project(killed.path()).close().expect("recovered and closed");
+        killed
+    };
+    let whole = recovered(None);
+    let r = open(whole.path(), run, ReadMode::Prefix);
+    let last = *r.chain_of(id).chunks(id).expect("chunks").last().expect("chunks");
+    assert_eq!(last.first_item + last.count, 225, "every sample is sealed");
+    let len = u64::from(last.len);
+    // in the head, in the columns, before the CRC
+    for cut in [1, 40, len / 2, len - 20, len - 1] {
+        let killed = recovered(Some(last.offset + cut));
+        let r = open(killed.path(), run, ReadMode::Prefix);
+        assert_reads(r.chain_of(id), 1, &all[..last.first_item as usize]);
+    }
+    drop(s);
+    w.close(CloseAs::Closed).expect("close");
+}
+
+/// The summaries a reader folds of samples no stored summary covers yet carry the flags of their samples, as those the
+/// writer stored do.
+#[test]
+fn a_folded_tail_carries_the_flags_of_its_samples() {
+    let id = crate::series::id(&def(1));
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let options = RunOptions { chunk_bytes: 1 << 12, summary_block_bytes: 1 << 10, ..RunOptions::deterministic() };
+    let mut w = common::W::new(store.begin_run(&common::run_record(5), options).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.chain = SeriesChain::Own;
+    w.add_series_track(&def(1), Tick(0), eventfull_store::default_codec(ElementDesc::of(Element::I32)))
+        .expect("track");
+    let all = words(20_000);
+    let mut at = 0;
+    let mut held = store.read_run(w.id()).expect("held");
+    // parts of no common size with a node
+    for step in [1_000, 777, 9_001, 5, 9_217] {
+        push(w.series.get_mut(&NUMBER).expect("the series"), 1, at, &all[at..at + step]);
+        at += step;
+        assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+        while held.chain_of(id).fold_series_tail(id, 3_000).expect("a fold") > 0 {}
+    }
+    assert_eq!(at, all.len(), "every sample pushed");
+    let n = all.len() as u64;
+    let fresh = store.read_run(w.id()).expect("a fresh reader");
+    let stored = fresh.chain_of(id).series_summaries(id, 0, 0..n).expect("summaries");
+    let stored_to = stored.nodes.last().map_or(0, |node| node.first_item + node.items);
+    let folded = held.chain_of(id).series_summaries(id, 0, 0..n).expect("summaries");
+    let mut flagged = 0;
+    for node in &folded.nodes {
+        let of = node.first_item..node.first_item + node.items;
+        let want = all[of.start as usize..of.end as usize].iter().fold(0, |a, b| a | b);
+        assert_eq!(node.node.flags, want, "the samples {of:?}");
+        flagged += usize::from(want != 0 && of.start >= stored_to);
+    }
+    assert!(flagged > 0, "flagged nodes past the stored ones, which end at {stored_to}");
+    drop((held, fresh));
+    w.close(CloseAs::Closed).expect("close");
+}
+
+/// The grid of the grid tests and its track.
+fn grid() -> (TrackDefOwned, TrackId) {
+    let def = crate::grid_tracks::grid(1, crate::grid_tracks::frequency());
+    let id = eventfull_store::describe::track_def_id(&def);
+    (def, id)
+}
+
+/// Push a time step for each of `words`, flagged so.
+fn push_steps(g: &mut GridWriter<f32>, words: &[u32]) {
+    for run in words.chunk_by(|a, b| a == b) {
+        let values = vec![run[0] as f32; run.len() * g.step_len()];
+        g.push_flagged(&values, run[0]).expect("steps");
+    }
+}
+
+/// Grid `id` of `r` holds the flags `words` of its steps, whole and in ranges that cut runs.
+fn assert_steps<P: PieceSources>(r: &ChainReader<P>, id: TrackId, words: &[u32]) {
+    let n = words.len() as u64;
+    for range in [0..u64::MAX, 0..n, 5..15, 20..35, 62..66, 125..131, n..n + 10, 7..7] {
+        let (got, ended) = read(r, id, range.clone());
+        ended.unwrap_or_else(|e| panic!("flags of steps {range:?}: {e:?}"));
+        assert_eq!(got, runs_of(words, range.clone()), "{range:?} of {n} steps");
+    }
+}
+
+/// A closed run under `root` with the grid, its steps flagged `words`, in chunks of a few hundred steps.
+fn write_grid(root: &Path, words: &[u32]) -> RunId {
+    let options = RunOptions { chunk_bytes: 12 << 10, ..RunOptions::deterministic() };
+    let mut w = common::InProject::create(root, &common::run_record(5), options).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut g = w.add_grid_track::<f32>(&grid().0, Tick(0), None).expect("grid");
+    push_steps(&mut g, words);
+    drop(g);
+    w.close(CloseAs::Closed).expect("close").id
+}
+
+#[test]
+fn a_grids_flags_come_back_by_time_step() {
+    let words = words(3_000);
+    let (_, id) = grid();
+    let root = tempfile::tempdir().expect("scratch");
+    let run = write_grid(root.path(), &words);
+    for mode in [ReadMode::Prefix, ReadMode::Salvage] {
+        assert_steps(open(root.path(), run, mode).chain_of(id), id, &words);
+    }
+}
+
+/// A grid being written gives the flags of its sealed and its open time steps as one, over a gap in time too.
+#[test]
+fn a_live_grid_gives_the_flags_of_its_open_steps() {
+    let all = words(400);
+    let (def, id) = grid();
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = store.begin_run(&common::run_record(5), RunOptions::deterministic()).expect("begin");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut g = w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid");
+    let mut at = 0;
+    for (step, then) in [(5, ""), (20, ""), (40, "seal"), (1, ""), (69, "gap"), (3, ""), (262, "seal")] {
+        push_steps(&mut g, &all[at..at + step]);
+        at += step;
+        assert_steps(store.read_run(w.id()).expect("read").chain_of(id), id, &all[..at]);
+        match then {
+            "seal" => g.seal().expect("sealed"),
+            "gap" => g.gap(Tick(1_000_000)).expect("a gap"),
+            _ => {}
+        }
+        assert_steps(store.read_run(w.id()).expect("read").chain_of(id), id, &all[..at]);
+    }
+    assert_eq!(at, all.len(), "every step pushed");
+    let run = w.id();
+    drop(g);
+    w.close(CloseAs::Closed).expect("close");
+    assert_steps(store.read_run(run).expect("read").chain_of(id), id, &all);
+}
+
+/// Flags that change at each step end a grid's chunks early.
+#[test]
+fn a_grid_of_more_runs_than_a_chunk_holds_reads() {
+    let words: Vec<u32> = (0..2 * FLAG_RUNS_MAX as u32 + 100).map(|i| 1 + i % 2).collect();
+    let (_, id) = grid();
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::InProject::create(root.path(), &common::run_record(5), RunOptions::deterministic()).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut g = w.add_grid_track::<f32>(&grid().0, Tick(0), None).expect("grid");
+    push_steps(&mut g, &words);
+    drop(g);
+    let run = w.close(CloseAs::Closed).expect("close").id;
+    assert_steps(open(root.path(), run, ReadMode::Prefix).chain_of(id), id, &words);
+}
+
+/// A rotten chunk of the tile the flags are read from is named, one of another tile costs no flag.
+#[test]
+fn a_rotten_chunk_of_a_grid_gives_no_flags() {
+    let words: Vec<u32> = (0..3_000).map(|i| 1 + i / 7 % 2).collect();
+    let (_, id) = grid();
+    // the second chunk of the first tile, then of the last one
+    for first_tile in [true, false] {
+        let root = tempfile::tempdir().expect("scratch");
+        let run = write_grid(root.path(), &words);
+        let bad = {
+            let r = open(root.path(), run, ReadMode::Prefix);
+            let index = r.chain_of(id).grid_index(id).expect("a grid");
+            let chunks: Vec<_> = index.cell_chunks().map(|(tile, c)| (tile, *c)).collect();
+            let tile = if first_tile { chunks.first() } else { chunks.last() }.expect("chunks").0;
+            chunks.iter().filter(|(t, _)| *t == tile).nth(1).expect("several chunks a tile").1
+        };
+        let path = common::project_path(root.path());
+        let mut bytes = std::fs::read(&path).expect("the project file");
+        // in the payload's last bytes, before the block's CRC
+        bytes[(bad.offset + u64::from(bad.len)) as usize - 8] ^= 0x20;
+        std::fs::write(&path, bytes).expect("write");
+        if !first_tile {
+            assert_steps(open(root.path(), run, ReadMode::Prefix).chain_of(id), id, &words);
+            continue;
+        }
+        let r = open(root.path(), run, ReadMode::Prefix);
+        let (got, ended) = read(r.chain_of(id), id, 0..u64::MAX);
+        assert_eq!(got, runs_of(&words, 0..bad.first_item), "the flags before it");
+        assert!(matches!(ended, Err(StoreError::Damaged(_))), "{ended:?}");
+        let mut left = words.clone();
+        left[bad.first_item as usize..(bad.first_item + bad.count) as usize].fill(0);
+        let r = open(root.path(), run, ReadMode::Salvage);
+        let (got, ended) = read(r.chain_of(id), id, 0..u64::MAX);
+        ended.expect("a salvaging read");
+        assert_eq!(got, runs_of(&left, 0..u64::MAX), "those of the other chunks");
+    }
+}
+
 /// A compact that removes the run before it moves the run's chunks: their flags go with them, in this store and in the
 /// next open.
 #[test]
@@ -328,6 +539,11 @@ fn more_runs_than_a_chunk_holds_seal_it_early() {
 /// good: a file that someone made. The chunk keeps its length: a longer column takes the room of its last samples,
 /// which no read of flags decodes. The chunk's samples.
 fn forge(root: &Path, run: RunId, k: usize, column: &[u8]) -> Range<u64> {
+    forge_in(root, run, k, (Codec::FLAG_RUNS, column))
+}
+
+/// [forge] of a flags column in codec `codec`.
+fn forge_in(root: &Path, run: RunId, k: usize, (codec, column): (Codec, &[u8])) -> Range<u64> {
     /// A column kind the writer lets through and no reader knows
     const UNKNOWN: u8 = 200;
     let id = crate::series::id(&def(1));
@@ -353,7 +569,7 @@ fn forge(root: &Path, run: RunId, k: usize, column: &[u8]) -> Range<u64> {
         },
         ColumnSpec {
             kind: ColumnKind::Other(UNKNOWN),
-            codec: Codec::FLAG_RUNS,
+            codec,
             param: 0,
             len: column.len(),
         },
@@ -363,7 +579,7 @@ fn forge(root: &Path, run: RunId, k: usize, column: &[u8]) -> Range<u64> {
     let at = ww_tape::BlockId::new(block.session, block.seq);
     ww_tape::chunk::write_chunk(&mut new, at, &head, &[(specs[0], samples_bytes), (specs[1], column)], padding).expect("written");
     // the writer refuses such flags, so they are written under another kind, renamed here with the head's CRC
-    let entry = [UNKNOWN, Codec::FLAG_RUNS.0, 0, 0];
+    let entry = [UNKNOWN, codec.0, 0, 0];
     let kind = new.windows(entry.len()).position(|w| w == entry).expect("the column's entry");
     new[kind] = ColumnKind::Flags.to_u8();
     let payload_at = u32::from_le_bytes(new[32..36].try_into().expect("4 bytes")) as usize;
@@ -405,6 +621,34 @@ fn assert_damaged(root: &Path, run: RunId, words: &[u32], bad: &Range<u64>, what
     let (got, ended) = read(r.chain_of(id), id, 0..u64::MAX);
     ended.unwrap_or_else(|e| panic!("{what}: a salvaging read: {e:?}"));
     assert_eq!(got, runs_of(&left, 0..u64::MAX), "{what}: a salvaging read");
+    let samples = r.chain_of(id).samples::<i32>(id, None).expect("samples");
+    for run in samples.runs.iter().filter(|run| !run.suspect) {
+        let items = run.first_index..run.first_index + run.values.len() as u64;
+        assert!(items.end <= bad.start || bad.end <= items.start, "{what}: samples {items:?} without their flags pass for good");
+    }
+}
+
+/// Flags in a codec this build doesn't know: the samples read, a prefix read says at which chunk the flags don't, and a
+/// salvaging one goes on past them.
+#[test]
+fn flags_in_an_unknown_codec_leave_the_samples() {
+    let words = words(4 * CHUNK);
+    let id = crate::series::id(&def(1));
+    let root = tempfile::tempdir().expect("scratch");
+    let run = write(root.path(), SeriesChain::Own, 1, &words, small());
+    let at = forge_in(root.path(), run, 1, (Codec(200), &column(&[(0, 6, 1)])));
+    let r = open(root.path(), run, ReadMode::Prefix);
+    let want: Vec<i32> = (0..words.len()).map(|i| i as i32).collect();
+    assert_eq!(samples(r.chain_of(id), id, 1), want, "every sample reads");
+    let (got, ended) = read(r.chain_of(id), id, 0..u64::MAX);
+    assert_eq!(got, runs_of(&words, 0..at.start), "the flags before it");
+    assert!(matches!(ended, Err(StoreError::Damaged(_))), "{ended:?}");
+    let mut left = words.clone();
+    left[at.start as usize..at.end as usize].fill(0);
+    let r = open(root.path(), run, ReadMode::Salvage);
+    let (got, ended) = read(r.chain_of(id), id, 0..u64::MAX);
+    ended.expect("a salvaging read");
+    assert_eq!(got, runs_of(&left, 0..u64::MAX), "those of the other chunks");
 }
 
 /// A flags column that no writer writes, in a block whose CRCs are good, makes its chunk a damaged one: named by the

@@ -17,6 +17,7 @@
 //! index takes them in past the tiles' chunks, and a read of cells hands them out ([open]).
 
 mod explain;
+mod flags;
 mod open;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -863,6 +864,11 @@ impl<P: PieceSources> ChainReader<P> {
         let chunk = block.chunk().filter(|c| c.head().tile == b.tile && c.head().level == level).ok_or_else(damaged)?;
         let samples = |e| StoreError::Codec(CodecError::Samples(e));
         if level == 0 {
+            // flags that no writer writes make a chunk damaged, whoever reads it first
+            let flags = super::chunk::flag_runs(&chunk, block.is_intact());
+            if matches!(flags, Some(Err(e)) if !matches!(e, ww_tape::FlagRunsError::Codec(_))) {
+                return Err(damaged());
+            }
             let n = at
                 .tile_cells(&b.tile)
                 .and_then(|c| usize::try_from(c.checked_mul(u64::from(chunk.head().count))?).ok())

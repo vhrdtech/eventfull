@@ -466,7 +466,7 @@ fn views<'b>(block: &Block<'b>) -> Views<'b> {
 }
 
 /// The flag runs of `chunk`, a series chunk whose column a salvage (not `intact`) left whole.
-fn flag_runs<'b>(chunk: &ww_tape::Chunk<'b>, intact: bool) -> Option<Result<FlagRuns<'b>, FlagRunsError>> {
+pub(super) fn flag_runs<'b>(chunk: &ww_tape::Chunk<'b>, intact: bool) -> Option<Result<FlagRuns<'b>, FlagRunsError>> {
     let bad = || chunk.find(ColumnKind::Flags, 0).is_some_and(|c| chunk.column_damaged(&c));
     (chunk.head().kind == BlockKind::Series && (intact || !bad())).then(|| chunk.flag_runs())
 }
