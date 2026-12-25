@@ -24,11 +24,11 @@ pub enum What {
     Note,
     /// What a reader left out.
     LeftOut,
-    /// The bands of a step, or of a setting.
+    /// The bands of an answer or of a setting.
     Band,
-    /// The marks of a step, or the places and regions of a setting.
+    /// The marks of an answer, or the places and regions of a setting.
     Mark,
-    /// The figures of a step.
+    /// The figures of an answer.
     Figure,
     /// The values of the settings groups.
     Setting,

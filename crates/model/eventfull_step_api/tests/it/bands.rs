@@ -3,10 +3,11 @@
 use eventfull_curve::{Band, Caution, Estimate, Fit, FitSettings, FittedBand, Noise, Role, fit_bands};
 use eventfull_module_api::SettingsGroupOwned;
 use eventfull_step_api::{
-    BandOwned, DrawnAs, DrawnOwned, FigureOwned, FindingsOwned, Measure, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned,
-    Rows, StepInfoOwned,
+    DrawnAs, DrawnOwned, FigureOwned, FindingsOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows, StepInfoOwned,
 };
-use eventfull_table_api::{BlockOwned, DrawnBand, DrawnBands, DrawnBandsOwned, JobErrorOwned, NoteLevel, NoteOwned, Place};
+use eventfull_table_api::{
+    BandOwned, BlockOwned, DrawnBand, DrawnBands, DrawnBandsOwned, JobErrorOwned, Measure, NoteLevel, NoteOwned, Place,
+};
 use shrink_wrap::prelude::*;
 
 use crate::baseline::{ACROSS, COUNTS, curve_input, output, refused};

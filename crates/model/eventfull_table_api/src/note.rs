@@ -37,6 +37,6 @@ pub enum Place {
     Table(u16),
     /// A column.
     Column(ColumnAt),
-    /// A band a step gave, by its place in the list.
+    /// A band, by its place in the list.
     Band(u16),
 }

@@ -5,8 +5,8 @@ use eventfull_table_api::{
 };
 
 use crate::{
-    BANDS_MAX, BandOwned, FIGURES_MAX, FindingsOwned, InputInfoOwned, InputOwned, KindNeeded, MARKS_MAX, MarkAt, MarkOwned, Measure,
-    OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows, StepInfoOwned,
+    BANDS_MAX, FIGURES_MAX, FindingsOwned, InputInfoOwned, InputOwned, KindNeeded, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned,
+    Relation, RequestOwned, Rows, StepInfoOwned,
 };
 
 impl RequestOwned {
@@ -157,10 +157,10 @@ impl FindingsOwned {
         at_most(What::Figure, self.figures.len(), FIGURES_MAX)?;
         let mut tally = Tally::default();
         for band in &self.bands {
-            band.check(request, &mut tally)?;
+            band.check(&mut tally, |at| is_number(request, at))?;
         }
         for mark in &self.marks {
-            mark.check(request, &mut tally)?;
+            mark.check(&mut tally, |at| is_number(request, at))?;
         }
         let columns = plan.columns();
         let places = Places { tables: &columns, bands: self.bands.len() };
@@ -177,36 +177,4 @@ impl FindingsOwned {
 /// Whether a column of numbers went in at `at`.
 fn is_number(request: &RequestOwned, at: ColumnAt) -> bool {
     request.column(at).is_some_and(|column| matches!(column.kind, KindOwned::Number { .. }))
-}
-
-impl BandOwned {
-    fn check(&self, request: &RequestOwned, tally: &mut Tally) -> Result<(), Breach> {
-        if !self.name.is_empty() {
-            tally.text(What::Band, &self.name, NAME_MAX)?;
-        }
-        let there = is_number(request, self.across) && is_number(request, self.of) && self.across.table == self.of.table;
-        require(there, Breach::NoPlace(What::Band))?;
-        let right = [self.place, self.width, self.height, self.area].into_iter().all(Measure::is_right);
-        require(right && self.width.value >= 0.0, Breach::Number(What::Band))
-    }
-}
-
-impl MarkOwned {
-    fn check(&self, request: &RequestOwned, tally: &mut Tally) -> Result<(), Breach> {
-        tally.text(What::Mark, &self.name, NAME_MAX)?;
-        require(is_number(request, self.across), Breach::NoPlace(What::Mark))?;
-        let right = match self.at {
-            MarkAt::Point(place) => place.is_finite(),
-            MarkAt::Region(region) => region.is_right(),
-            MarkAt::Unknown(_) => return Err(Breach::Newer(What::Mark)),
-        };
-        require(right, Breach::Number(What::Mark))
-    }
-}
-
-impl Measure {
-    /// Whether both numbers are finite and the error is not below 0.
-    pub fn is_right(self) -> bool {
-        self.value.is_finite() && self.error.is_none_or(|error| error.is_finite() && error >= 0.0)
-    }
 }

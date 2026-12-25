@@ -7,6 +7,7 @@
 //! - [Block] carries its rows as typed columns.
 //! - [Note] tells the person something, with a level. [JobError] says why a module refuses.
 //! - [DrawnPlaces], [DrawnRegions] and [DrawnBands] are settings a person draws in a plot.
+//! - [Band] and [Mark] lie on an axis across, their numbers a [Measure] with its error.
 //! - [MadeBy] names what made a table.
 //!
 //! What the types cannot say:
@@ -18,6 +19,9 @@
 //! Feature `std` adds the owned types and the checks.
 #![cfg_attr(not(feature = "std"), no_std)]
 
+mod band;
+#[cfg(feature = "std")]
+mod band_check;
 mod breach;
 mod cells;
 mod drawn;
@@ -35,6 +39,9 @@ mod table;
 mod tally;
 mod text;
 
+pub use band::{Band, Mark, MarkAt, Measure};
+#[cfg(feature = "std")]
+pub use band::{BandOwned, MarkOwned};
 pub use breach::{Breach, What, require};
 pub use cells::{Block, Cells, Values};
 #[cfg(feature = "std")]

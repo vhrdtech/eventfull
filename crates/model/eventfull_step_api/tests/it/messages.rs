@@ -2,11 +2,11 @@
 
 use eventfull_module_api::GroupValueOwned;
 use eventfull_step_api::{
-    BANDS_MAX, BandOwned, FIGURES_MAX, FigureOwned, FindingsOwned, MARKS_MAX, MarkAt, MarkOwned, Measure, OutputColumnOwned, OutputOwned,
-    PlanOwned, Relation, RequestOwned, Rows,
+    BANDS_MAX, FIGURES_MAX, FigureOwned, FindingsOwned, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows,
 };
 use eventfull_table_api::{
-    Breach, ColumnAt, ConditionOwned, ConditionValueOwned, KindOwned, NoteLevel, NoteOwned, Place, ROWS_MAX, Region, Role, Stored, What,
+    BandOwned, Breach, ColumnAt, ConditionOwned, ConditionValueOwned, KindOwned, MarkAt, MarkOwned, Measure, NoteLevel, NoteOwned, Place,
+    ROWS_MAX, Region, Role, Stored, What,
 };
 
 use crate::baseline::{Baseline, output};

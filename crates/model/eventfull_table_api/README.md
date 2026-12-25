@@ -7,6 +7,7 @@ both contracts.
 - `Block`: rows as typed columns. A missing number is NaN, any other missing cell is marked.
 - `Note`, `JobError`: what the person is told, and why a module refuses.
 - `DrawnPlaces`, `DrawnRegions`, `DrawnBands`: settings drawn in a plot. Each carries the unit of its axis.
+- `Band`, `Mark`: what was found on an axis across, each number of a band a `Measure` with its error.
 - `MadeBy`: the module, its version, the step or reader and the settings that made a table.
 - `Tally`, `BlockCheck`, `IdleCheck`: the checks of messages, of blocks against their tables, and of work without an end.
 
