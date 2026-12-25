@@ -72,8 +72,19 @@ eventfull_module_api = { layer = "model", no_std = true, wasm = true, desc = "Wh
 eventfull_picture = { layer = "model", no_std = true, wasm = true, desc = "Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index", deps = [
     "eventfull_time",
 ] }
+eventfull_reader_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables and grids with conditions given back", deps = [
+    "eventfull_module_api",
+    "eventfull_table_api",
+] }
 eventfull_sound = { layer = "model", no_std = true, wasm = true, desc = "Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract", deps = [
     "eventfull_time",
+] }
+eventfull_step_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of the step modules of eventfull: a table and settings in, tables, bands, marks and notes out, each output column with its relation to the input", deps = [
+    "eventfull_module_api",
+    "eventfull_table_api",
+] }
+eventfull_table_api = { layer = "model", no_std = true, wasm = true, desc = "What the contracts of steps and readers of eventfull share: tables in blocks of typed cells, conditions, notes, settings drawn on an axis, errors, limits", deps = [
+    "eventfull_module_api",
 ] }
 eventfull_time = { layer = "model", no_std = true, wasm = true, desc = "Clocks with exact rates and resolutions, ticks, spans, periods, clock maps, epochs and axis anchors for eventfull", deps = [
 ] }

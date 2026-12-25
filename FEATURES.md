@@ -5632,6 +5632,22 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - Open: not yet used by a table or a plot; parameters of several bands cannot be tied to each other.
   - Where: `eventfull_curve/src/{find,faddeeva,shape}.rs`, `src/fit/`. Tested: `eventfull_curve/tests/it/{find,fit}.rs`.
 
+- 🚧 **DATA-9 step-contract**
+  - What makes a better table of a table is a module (MOD-1). It says before it runs which tables come out and whether each
+    column replaces one of the input, is taken from it or lies over it. Bands and figures come with errors. A mask, a place
+    or a band is a setting drawn in the plot. A module that breaks the contract is stopped with the first thing that is wrong.
+  - Open: the kit of a step's author, the app's side with the kept results, the steps themselves. A long fit of `eventfull_curve`
+    cannot be stopped or say how far it is.
+  - Where: `eventfull_step_api/src/`. Tested: `eventfull_step_api/tests/it/` (the baseline and fit of `eventfull_curve`, a hostile module).
+- 🚧 **DATA-10 reader-contract**
+  - The file of another program is read by a module that never opens it: it asks for bytes at an offset. It says which tables
+    and grids there are and what it leaves out before any row is read. A file read over and over is stopped.
+  - Open: the kit of a reader's author, the app's side, files that belong together, the readers themselves.
+  - Where: `eventfull_reader_api/src/`. Tested: `eventfull_reader_api/tests/it/` (a made format, a hostile module).
+- ✅ **DATA-11 shared-table-blocks**
+  - Steps and readers describe tables alike and send rows in the same typed blocks, with the same limits, notes and errors.
+  - Where: `eventfull_table_api/src/`. Tested: `eventfull_table_api/tests/it/`.
+
 ## Survey of other timelines (13 Oct 2026)
 
 Five families of tools were surveyed for what this list lacked: logic analyzers and waveform viewers, tracing and

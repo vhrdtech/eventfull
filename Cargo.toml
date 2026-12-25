@@ -29,6 +29,7 @@ eventfull_audio_out = { path = "crates/media/eventfull_audio_out" }
 eventfull_bursts = { path = "crates/store/eventfull_bursts" }
 eventfull_core = { path = "crates/model/eventfull_core" }
 eventfull_datagen = { path = "crates/fixtures/eventfull_datagen" }
+eventfull_curve = { path = "crates/model/eventfull_curve" }
 eventfull_dataset = { path = "crates/store/eventfull_dataset" }
 eventfull_dataset_view = { path = "crates/view/eventfull_dataset_view" }
 eventfull_dsp = { path = "crates/model/eventfull_dsp" }
@@ -66,6 +67,7 @@ eventfull_module_trial_api = { path = "crates/fixtures/eventfull_module_trial_ap
 eventfull_packets = { path = "crates/media/eventfull_packets" }
 eventfull_picture = { path = "crates/model/eventfull_picture" }
 eventfull_player = { path = "crates/media/eventfull_player" }
+eventfull_reader_api = { path = "crates/model/eventfull_reader_api" }
 eventfull_sample_decoders = { path = "crates/fixtures/eventfull_sample_decoders" }
 eventfull_scenario = { path = "crates/apps/eventfull_scenario" }
 eventfull_scenarios = { path = "crates/apps/eventfull_scenarios" }
@@ -76,8 +78,10 @@ eventfull_series_op = { path = "crates/store/eventfull_series_op" }
 eventfull_selfperf = { path = "crates/store/eventfull_selfperf" }
 eventfull_sound = { path = "crates/model/eventfull_sound" }
 eventfull_spread = { path = "crates/store/eventfull_spread" }
+eventfull_step_api = { path = "crates/model/eventfull_step_api" }
 eventfull_store = { path = "crates/store/eventfull_store" }
 eventfull_symphonia = { path = "crates/media/eventfull_symphonia" }
+eventfull_table_api = { path = "crates/model/eventfull_table_api" }
 eventfull_testalloc = { path = "crates/fixtures/eventfull_testalloc" }
 eventfull_testfork = { path = "crates/fixtures/eventfull_testfork" }
 eventfull_time = { path = "crates/model/eventfull_time" }
