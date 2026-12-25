@@ -9,6 +9,7 @@ use shrink_wrap::prelude::*;
 pub use ww_usb_id::{UsbDevice, UsbId};
 
 use crate::format::{Format, Rate, SampleKind};
+use crate::mode::{Mode, Modes, ModesOwned};
 use crate::refusal::RefusalOwned;
 use crate::remote::Remote;
 
@@ -38,6 +39,10 @@ pub struct Endpoint<'i> {
     #[default = None]
     #[since = "w2.5"]
     pub remote: Option<Remote>,
+    /// How a stream can use it: exclusively, shared or both; `None` in a recording made before endpoints told it.
+    #[default = None]
+    #[since = "w2.7"]
+    pub modes: Option<Modes<'i>>,
 }
 
 /// A device's driver.
@@ -247,6 +252,30 @@ pub struct State<'i> {
     #[default = None]
     #[since = "w2.4"]
     pub reserved: Option<Holder<'i>>,
+    /// The mode of the host's own stream of the endpoint, while it has one open; `None` from a backend, which does not
+    /// know the host's streams.
+    #[default = None]
+    #[since = "w2.7"]
+    pub open: Option<Mode>,
+    /// The programs that capture from the endpoint through the system's sound server, where that tells them: in
+    /// [State::sessions] the server's own session stands for all of them.
+    #[default = Default::default()]
+    #[since = "w2.7"]
+    pub clients: RefVec<'i, Session<'i>>,
+    /// What the system's sound engine does to the samples of shared streams besides the device's own gain stage;
+    /// `None` where it has no levels of its own.
+    #[default = None]
+    #[since = "w2.7"]
+    pub engine: Option<EngineLevels>,
+}
+
+/// The gain and mute a sound engine applies to the shared streams of an endpoint.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq))]
+pub struct EngineLevels {
+    /// Its gain, of the loudest channel; 0 dB passes the samples as they are.
+    pub gain: Gain,
+    /// Whether it delivers silence.
+    pub mute: bool,
 }
 
 /// A program holding a device's reservation, as it names itself.

@@ -8,6 +8,7 @@ mod missing;
 mod notice;
 mod ring;
 mod serve;
+mod shared;
 mod watch;
 mod wire;
 

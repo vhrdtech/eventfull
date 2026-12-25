@@ -3,6 +3,7 @@
 /corpus-unsaved
 /corpus-shape
 /corpus-answers
+/corpus-pulse
 /artifacts
 /coverage
 /smoke
@@ -18,3 +19,4 @@
 /smoke-store
 /corpus-marks
 /smoke-marks
+/smoke-pulse

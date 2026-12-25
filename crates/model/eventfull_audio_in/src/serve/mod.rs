@@ -23,7 +23,8 @@ use crate::format::Format;
 use crate::listen::{Activity, ListeningOwned, UserOwned, users};
 use crate::meter::{ClockReadingOwned, CountersOwned, LevelsOwned, LiveOwned};
 use crate::metering::Metering;
-use crate::notice::{NOTICES_MAX, NoticeOwned, notices};
+use crate::mode::Mode;
+use crate::notice::{NOTICES_MAX, NoticeOwned, notices, unprobed};
 use crate::refusal::RefusalOwned;
 use crate::setup::SetupOwned;
 use crate::source::AudioInput;
@@ -60,6 +61,7 @@ const COMMANDS_MAX: usize = 16;
 /// What a recording of the endpoint takes, as clients set it.
 #[derive(Debug, Clone, PartialEq)]
 struct Chosen {
+    mode: Mode,
     format: Option<Format>,
     period: Period,
     setup: SetupOwned,
@@ -111,6 +113,7 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> AudioInputServer<I> {
     /// Serves endpoint `id` of `input`; a stream opened for listeners runs on for `linger` after the last one left.
     pub fn with_linger(input: Arc<I>, id: impl Into<String>, linger: Duration) -> Self {
         let chosen = Chosen {
+            mode: Mode::Exclusive,
             format: None,
             period: Period::Default,
             setup: SetupOwned::default(),
@@ -141,7 +144,12 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> AudioInputServer<I> {
         &self.served.id
     }
 
-    /// The format a recording asks for; `None` until a client sets one.
+    /// How a recording uses the device; exclusive until a client chooses.
+    pub fn mode(&self) -> Mode {
+        self.served.chosen().mode
+    }
+
+    /// The format an exclusive recording asks for; `None` until a client sets one.
     pub fn format(&self) -> Option<Format> {
         self.served.chosen().format
     }
@@ -162,7 +170,7 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> AudioInputServer<I> {
     ///
     /// The backend's refusal.
     pub fn state(&self) -> Result<StateOwned, RefusalOwned> {
-        self.served.input.state(&self.served.id)
+        self.served.state()
     }
 
     /// The probe, asked once and kept.
@@ -206,29 +214,37 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> AudioInputServer<I> {
         self.served.kept().clone()
     }
 
-    /// Opens a stream at the format and period set, stopped, measured as it is read: what clients read as its levels,
+    /// Opens a stream in the mode and at the format and period set, stopped, measured as it is read: what clients read as its levels,
     /// counters and clock fit. The counters of the stream before go.
     ///
     /// A stream that runs for listeners at the same format is joined as the recording starts, without the device
     /// closing: see [RecordStream]. At another format it is closed and opened anew, and the listeners read the
-    /// recording's levels; refused, the listeners' stream comes back.
+    /// recording's levels; refused, the listeners' stream comes back. An exclusive recording never joins a shared
+    /// stream: that closes first, and comes back for the listeners once the recording ended.
     ///
     /// # Errors
     ///
-    /// [RefusalOwned::WrongState] with no format set or while another recording has the stream, or the backend's
+    /// [RefusalOwned::WrongState] with no format set for an exclusive recording or while another recording has the stream, or the backend's
     /// refusal.
     pub fn open(&self) -> Result<RecordStream<I::Stream>, RefusalOwned> {
         let chosen = self.served.chosen();
-        let format = chosen
-            .format
-            .ok_or_else(|| RefusalOwned::WrongState { what: "no format is set for a recording".to_owned() })?;
-        let ask = Ask { format, period: chosen.period };
+        let period = chosen.period;
+        let ask = match (chosen.mode, chosen.format) {
+            (Mode::Shared, _) => Ask::Shared { period },
+            (Mode::Exclusive, Some(format)) => Ask::Exclusive { format, period },
+            (Mode::Exclusive, None) => {
+                return Err(RefusalOwned::WrongState { what: "no format is set for a recording".to_owned() });
+            }
+            (Mode::Unknown(_), _) => {
+                return Err(RefusalOwned::Unsupported { what: "a mode of a newer wire revision".to_owned() });
+            }
+        };
         let keeper = self.served.keeper()?;
         let claim = ask_keeper(&keeper, |reply| Command::Record { ask, reply })??;
         Ok(RecordStream::new(claim, self.served.metering.clone(), keeper))
     }
 
-    /// Listens to the endpoint: opens its stream at `format`, or joins the one that runs, whose samples are read and
+    /// Listens to the endpoint with the device to itself: opens its stream at `format`, or joins the one that runs, whose samples are read and
     /// dropped until a recording joins.
     ///
     /// A stream that runs for listeners at another format is opened again at this one; a recording keeps its own.
@@ -239,7 +255,18 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> AudioInputServer<I> {
     ///
     /// [RefusalOwned::Held] naming the programs that use the device, or the backend's refusal.
     pub fn listen(&self, format: Format, period: Period, take_over: bool) -> Result<Listener, RefusalOwned> {
-        self.served.listen(Ask { format, period }, take_over)
+        self.served.listen(Ask::Exclusive { format, period }, take_over)
+    }
+
+    /// Listens to the endpoint through the system's sound engine, or joins the stream that runs so: no other program
+    /// loses the device. After an exclusive recording the shared stream comes back by itself, once the system has the
+    /// device again.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::Unsupported] where the system does not share the endpoint, or the backend's refusal.
+    pub fn listen_shared(&self) -> Result<Listener, RefusalOwned> {
+        self.served.listen(Ask::Shared { period: Period::Default }, false)
     }
 
     /// Whether the stream is closed, runs for listeners alone or is recorded.
@@ -322,6 +349,14 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> AudioInputServer<I> {
     }
 }
 
+/// What a client that listens gets: its listener's number and stream, then its readings. The readings own the listener:
+/// a client that closes them or goes away listens no more.
+fn readings(mut listener: Listener) -> (ListeningOwned, ItemStream<LiveOwned>) {
+    let listening = listener.listening();
+    let items = futures_lite::stream::poll_fn(move |cx| listener.poll_live(cx).map(|live| live.map(Ok)));
+    (listening, Box::pin(items))
+}
+
 /// Asks the keeper and waits for its answer: at most a block, and the opening of a device.
 fn ask_keeper<S, T>(keeper: &SyncSender<Command<S>>, command: impl FnOnce(SyncSender<T>) -> Command<S>) -> Result<T, RefusalOwned> {
     let gone = || RefusalOwned::Backend {
@@ -361,7 +396,7 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> Served<I> {
     }
 
     fn in_use(&self) -> Result<Vec<UserOwned>, RefusalOwned> {
-        Ok(users(&self.input.state(&self.id)?, std::process::id()))
+        Ok(users(&self.state()?, std::process::id()))
     }
 
     /// Runs `job` with the stream closed that runs for listeners alone.
@@ -405,14 +440,67 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> Served<I> {
         if self.metering.activity() != Activity::Listening {
             return self.reprobe(ProbeCause::Asked);
         }
+        self.probe_aside(ProbeCause::Asked)
+    }
+
+    /// Probes for `cause` with the listeners' stream closed meanwhile, and keeps the probe.
+    fn probe_aside(&self, cause: ProbeCause) -> Result<ProbeOwned, RefusalOwned> {
         let (input, id) = (Arc::clone(&self.input), self.id.clone());
         let probe = self.aside(move || input.probe(&id))?;
-        self.keep_probe(&probe, ProbeCause::Asked);
+        self.keep_probe(&probe, cause);
         Ok(probe)
+    }
+
+    /// The probe kept, or the first one. A backend may have to open the device for it: where the listeners' own stream
+    /// alone is in the way, that closes for it and opens again.
+    fn probe(&self) -> Result<ProbeOwned, RefusalOwned> {
+        if let Some(probe) = self.probe.lock().expect(POISONED).clone() {
+            return Ok(probe);
+        }
+        match self.probe_for(ProbeCause::First) {
+            Err(RefusalOwned::Held { .. } | RefusalOwned::InUse)
+                if self.metering.activity() == Activity::Listening && self.in_use()?.is_empty() =>
+            {
+                self.probe_aside(ProbeCause::First)
+            }
+            probed => probed,
+        }
+    }
+
+    /// The notices of a shared recording, for which the device is never probed: other programs may use it.
+    fn shared_notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
+        let (endpoint, state) = (self.endpoint()?, self.state()?);
+        let kept = self.probe.lock().expect(POISONED).clone();
+        Ok(match kept {
+            // the system may share the endpoint only since it was probed
+            Some(probe) => notices(&ProbeOwned { endpoint, ..probe }, &state, Mode::Shared, None),
+            None => unprobed(&endpoint, &state),
+        })
+    }
+
+    fn notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
+        let chosen = self.chosen();
+        let mut found = if chosen.mode == Mode::Shared {
+            self.shared_notices()?
+        } else {
+            let probe = self.probe()?;
+            notices(&probe, &self.state()?, chosen.mode, chosen.format.as_ref())
+        };
+        let told = self.told();
+        let room = NOTICES_MAX.saturating_sub(found.len());
+        found.extend(told.iter().skip(told.len().saturating_sub(room)).cloned());
+        Ok(found)
     }
 }
 
 impl<I: AudioInput> Served<I> {
+    /// The endpoint's state, with the mode of the stream open here.
+    fn state(&self) -> Result<StateOwned, RefusalOwned> {
+        let open = self.metering.open().then(|| self.metering.counters()).flatten();
+        let state = self.input.state(&self.id)?;
+        Ok(StateOwned { open: open.map(|counters| counters.info.mode), ..state })
+    }
+
     fn chosen(&self) -> Chosen {
         self.chosen.lock().expect(POISONED).clone()
     }
@@ -436,13 +524,6 @@ impl<I: AudioInput> Served<I> {
 
     fn choose(&self, change: impl FnOnce(&mut Chosen)) {
         change(&mut self.chosen.lock().expect(POISONED));
-    }
-
-    fn probe(&self) -> Result<ProbeOwned, RefusalOwned> {
-        if let Some(probe) = self.probe.lock().expect(POISONED).clone() {
-            return Ok(probe);
-        }
-        self.probe_for(ProbeCause::First)
     }
 
     fn reprobe(&self, cause: ProbeCause) -> Result<ProbeOwned, RefusalOwned> {
@@ -473,16 +554,6 @@ impl<I: AudioInput> Served<I> {
         *self.probed.lock().expect(POISONED)
     }
 
-    fn notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
-        let probe = self.probe()?;
-        let state = self.input.state(&self.id)?;
-        let mut found = notices(&probe, &state, self.chosen().format.as_ref());
-        let told = self.told();
-        let room = NOTICES_MAX.saturating_sub(found.len());
-        found.extend(told.iter().skip(told.len().saturating_sub(room)).cloned());
-        Ok(found)
-    }
-
     fn endpoint(&self) -> Result<EndpointOwned, RefusalOwned> {
         let endpoints = self.input.endpoints()?;
         let found = endpoints.into_iter().find(|endpoint| endpoint.id == self.id);
@@ -504,7 +575,7 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> AudioInputLocal for Sh
     }
 
     async fn state(&self, _cx: &CallContext) -> Result<StateOwned, CallError<RefusalOwned>> {
-        self.0.input.state(&self.0.id).map_err(CallError::Api)
+        self.0.state().map_err(CallError::Api)
     }
 
     async fn notices(&self, _cx: &CallContext) -> Result<MaxLen<Vec<NoticeOwned>, NOTICES_MAX>, CallError<RefusalOwned>> {
@@ -591,15 +662,20 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> AudioInputLocal for Sh
         period: Period,
         take_over: bool,
     ) -> Result<Result<(ListeningOwned, ItemStream<LiveOwned>), RefusalOwned>, Error> {
-        let mut listener = match self.0.listen(Ask { format, period }, take_over) {
-            Ok(listener) => listener,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
-        let listening = listener.listening();
-        // The stream owns the listener: a client that closes it or goes away listens no more.
-        let items: ItemStream<LiveOwned> =
-            Box::pin(futures_lite::stream::poll_fn(move |cx| listener.poll_live(cx).map(|live| live.map(Ok))));
-        Ok(Ok((listening, items)))
+        Ok(self.0.listen(Ask::Exclusive { format, period }, take_over).map(readings))
+    }
+
+    async fn listen_shared(&self, _cx: &CallContext) -> Result<Result<(ListeningOwned, ItemStream<LiveOwned>), RefusalOwned>, Error> {
+        Ok(self.0.listen(Ask::Shared { period: Period::Default }, false).map(readings))
+    }
+
+    async fn read_mode(&self, _cx: &CallContext) -> Result<Mode, Error> {
+        Ok(self.0.chosen().mode)
+    }
+
+    async fn write_mode(&self, _cx: &CallContext, mode: Mode) -> Result<(), Error> {
+        self.0.choose(|chosen| chosen.mode = mode);
+        Ok(())
     }
 
     async fn clear(&self, _cx: &CallContext, listener: Index<Item, u32>) -> Result<(), CallError<RefusalOwned>> {

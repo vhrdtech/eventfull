@@ -1,4 +1,4 @@
-//! [WasapiStream]: event-driven exclusive capture on a thread of its own.
+//! [WasapiStream]: event-driven capture, exclusive or shared, on a thread of its own.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
 use std::thread::{self, JoinHandle};
@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use eventfull_audio_in::ring::{BlockMeta, Next, RingReader, RingSize, RingWriter, ring};
 use eventfull_audio_in::{
-    BlockFlags, CaptureStream, Captured, Continuity, EventOwned, Format, Period, Rate, RefusalOwned, StopCauseOwned, StreamInfoOwned,
+    BlockFlags, CaptureStream, Captured, Continuity, EventOwned, Format, Mode, Period, Rate, RefusalOwned, StopCauseOwned, StreamInfoOwned,
 };
 use exact_units::{Count, Index, Nanos};
 use wasapi::{AudioCaptureClient, AudioClient, Device, Direction, Handle, StreamMode, WasapiError};
@@ -17,9 +17,9 @@ use windows_core::w;
 
 use super::clock::HostClock;
 use super::com::{com, hresult, refused};
-use super::probe::{accepts, format_refused, periods, wave};
+use super::probe::{accepts, format as format_of, format_refused, periods, wave};
 use super::{device, volume};
-use crate::{BACKEND, codes};
+use crate::{BACKEND, BACKEND_SHARED, codes};
 
 /// Nanoseconds in one of WASAPI's reference time units.
 const NANOS_PER_HNS: u64 = 100;
@@ -35,6 +35,9 @@ const RING_SLOTS_MIN: u16 = 8;
 
 /// Most blocks the ring holds.
 const RING_SLOTS_MAX: u16 = 4096;
+
+/// Engine periods the buffer of a shared stream holds: the engine writes one while the thread reads another.
+const SHARED_BUFFER_PERIODS: i64 = 4;
 
 /// Events the ring holds besides its blocks.
 const RING_EVENTS: u16 = 64;
@@ -58,15 +61,22 @@ enum Command {
 
 /// What the capture thread hands back once the device is open.
 struct Opened {
-    period: Nanos<u64>,
-    buffer: u32,
-    realtime: bool,
+    info: StreamInfoOwned,
     reader: RingReader,
 }
 
-/// An exclusive capture stream on a thread of its own, under MMCSS "Pro Audio" when Windows grants it.
+/// What a stream is opened as.
+#[derive(Clone, Copy)]
+enum Asked {
+    /// The device alone, at exactly this format.
+    Exclusive(Format, Period),
+    /// Beside other programs, at the audio engine's format and period.
+    Shared,
+}
+
+/// A capture stream on a thread of its own, under MMCSS "Pro Audio" when Windows grants it.
 ///
-/// Blocks come in the device's own format, with its positions, times and flags; gaps, host overruns, stalls and
+/// Blocks of an exclusive stream come in the device's own format, those of a shared one in the audio engine's, with its positions, times and flags; gaps, host overruns, stalls and
 /// volume or mute changes arrive as events in order, and [EventOwned::Stopped] ends the stream.
 pub struct WasapiStream {
     info: StreamInfoOwned,
@@ -81,13 +91,22 @@ impl WasapiStream {
     /// Opens `id` at exactly `format`, stopped.
     pub(crate) fn open(id: &str, format: Format, period: Period) -> Result<Self, RefusalOwned> {
         format.check().map_err(|why| RefusalOwned::InvalidFormat { why: why.to_string() })?;
+        Self::over(id, Asked::Exclusive(format, period))
+    }
+
+    /// Opens `id` beside other programs, stopped.
+    pub(crate) fn open_shared(id: &str) -> Result<Self, RefusalOwned> {
+        Self::over(id, Asked::Shared)
+    }
+
+    fn over(id: &str, asked: Asked) -> Result<Self, RefusalOwned> {
         let (ready_tx, ready_rx) = sync_channel(1);
         let (command_tx, command_rx) = sync_channel(2);
         let (reply_tx, reply_rx) = sync_channel(2);
         let owned = id.to_owned();
         let thread = thread::Builder::new()
             .name("wasapi capture".to_owned())
-            .spawn(move || run(&owned, format, period, &ready_tx, &command_rx, &reply_tx))
+            .spawn(move || run(&owned, asked, &ready_tx, &command_rx, &reply_tx))
             .map_err(|error| backend("spawn", &error))?;
         let opened = match ready_rx.recv_timeout(COMMAND_WAIT_MAX) {
             Ok(Ok(opened)) => opened,
@@ -98,14 +117,7 @@ impl WasapiStream {
             Err(error) => return Err(thread_lost("open", &error)),
         };
         Ok(Self {
-            info: StreamInfoOwned {
-                endpoint: id.to_owned(),
-                format,
-                period: opened.period,
-                buffer: Count::new(opened.buffer),
-                backend: BACKEND.to_owned(),
-                realtime: opened.realtime,
-            },
+            info: opened.info,
             commands: command_tx,
             replies: reply_rx,
             reader: opened.reader,
@@ -197,13 +209,12 @@ impl Drop for WasapiStream {
 /// The capture thread: opens the device, waits for start, captures until stop or a fault, then names the cause.
 fn run(
     id: &str,
-    format: Format,
-    period: Period,
+    asked: Asked,
     ready: &SyncSender<Result<Opened, RefusalOwned>>,
     commands: &Receiver<Command>,
     replies: &SyncSender<Result<(), RefusalOwned>>,
 ) -> StopCauseOwned {
-    let (mut session, opened) = match Session::open(id, format, period) {
+    let (mut session, opened) = match Session::open(id, asked) {
         Ok(open) => open,
         Err(refusal) => {
             ready.send(Err(refusal)).ok();
@@ -231,52 +242,87 @@ struct Session {
     rate: Rate,
     mmcss: Option<HANDLE>,
     watch: Option<(IAudioEndpointVolume, IAudioEndpointVolumeCallback)>,
+    /// Whether the next packet is a shared stream's first: the engine flags it as a discontinuity, though nothing was
+    /// lost before it.
+    beginning: bool,
+}
+
+/// A client set up for a stream, its event not yet set.
+struct Configured {
+    client: AudioClient,
+    format: Format,
+    period: Nanos<u64>,
+    mode: Mode,
+}
+
+/// Sets `device` up for this program alone at exactly `format`.
+fn exclusive(id: &str, device: &Device, format: Format, period: Period) -> Result<Configured, RefusalOwned> {
+    let mut client = device.get_iaudioclient().map_err(|error| refused("Activate", &error))?;
+    if !accepts(&client, &format) {
+        return Err(format_refused(id, format));
+    }
+    let periods = periods(&client)?;
+    let asked = match period {
+        Period::Default => periods.default,
+        Period::Minimum => periods.min,
+        Period::Asked { period } if period < periods.min => {
+            return Err(RefusalOwned::PeriodRefused { asked: period, min: periods.min });
+        }
+        Period::Asked { period } => period,
+        Period::Unknown(_) => return Err(RefusalOwned::Unsupported { what: "a period of a newer wire revision".to_owned() }),
+    };
+    let wave = wave(&format);
+    let hns = i64::try_from(asked.get() / NANOS_PER_HNS).map_err(|_too_long| RefusalOwned::PeriodRefused { asked, min: periods.min })?;
+    let aligned = client
+        .calculate_aligned_period_near(hns, None, &wave)
+        .map_err(|error| refused("GetDevicePeriod", &error))?;
+    let hns = match client.initialize_client(&wave, Direction::Capture, StreamMode::EventsExclusive { period_hns: aligned }, None) {
+        Ok(()) => aligned,
+        Err(error) if hresult(&error) == Some(BUFFER_SIZE_NOT_ALIGNED) => {
+            let frames = client.get_buffer_size().map_err(|error| refused("GetBufferSize", &error))?;
+            let hns = aligned_hns(frames, format.rate.get());
+            client = device.get_iaudioclient().map_err(|error| refused("Activate", &error))?;
+            client
+                .initialize_client(&wave, Direction::Capture, StreamMode::EventsExclusive { period_hns: hns }, None)
+                .map_err(|error| refused("Initialize", &error))?;
+            hns
+        }
+        Err(error) if hresult(&error) == Some(codes::INVALID_DEVICE_PERIOD) => {
+            return Err(RefusalOwned::PeriodRefused { asked, min: periods.min });
+        }
+        Err(error) => return Err(refused("Initialize", &error)),
+    };
+    let period = Nanos::new(u64::try_from(hns).unwrap_or(0).saturating_mul(NANOS_PER_HNS));
+    Ok(Configured { client, format, period, mode: Mode::Exclusive })
+}
+
+/// Sets `device` up beside other programs at the audio engine's mix format and period.
+fn shared(device: &Device) -> Result<Configured, RefusalOwned> {
+    let mut client = device.get_iaudioclient().map_err(|error| refused("Activate", &error))?;
+    let mix = client.get_mixformat().map_err(|error| refused("GetMixFormat", &error))?;
+    let format = format_of(&mix).ok_or_else(|| RefusalOwned::Unsupported {
+        what: "shared use: the audio engine mixes in a format not carried".to_owned(),
+    })?;
+    let period = periods(&client)?.default;
+    let hns = i64::try_from(period.get() / NANOS_PER_HNS).unwrap_or(0).saturating_mul(SHARED_BUFFER_PERIODS);
+    let mode = StreamMode::EventsShared { autoconvert: false, buffer_duration_hns: hns };
+    client
+        .initialize_client(&mix, Direction::Capture, mode, None)
+        .map_err(|error| refused("Initialize", &error))?;
+    Ok(Configured { client, format, period, mode: Mode::Shared })
 }
 
 impl Session {
-    fn open(id: &str, format: Format, period: Period) -> Result<(Self, Opened), RefusalOwned> {
+    fn open(id: &str, asked: Asked) -> Result<(Self, Opened), RefusalOwned> {
         com()?;
         let device = device::find(id)?;
-        let mut client = device.get_iaudioclient().map_err(|error| refused("Activate", &error))?;
-        if !accepts(&client, &format) {
-            return Err(format_refused(id, format));
-        }
-        let periods = periods(&client)?;
-        let asked = match period {
-            Period::Default => periods.default,
-            Period::Minimum => periods.min,
-            Period::Asked { period } if period < periods.min => {
-                return Err(RefusalOwned::PeriodRefused { asked: period, min: periods.min });
-            }
-            Period::Asked { period } => period,
-            Period::Unknown(_) => return Err(RefusalOwned::Unsupported { what: "a period of a newer wire revision".to_owned() }),
-        };
-        let wave = wave(&format);
-        let hns =
-            i64::try_from(asked.get() / NANOS_PER_HNS).map_err(|_too_long| RefusalOwned::PeriodRefused { asked, min: periods.min })?;
-        let aligned = client
-            .calculate_aligned_period_near(hns, None, &wave)
-            .map_err(|error| refused("GetDevicePeriod", &error))?;
-        let hns = match client.initialize_client(&wave, Direction::Capture, StreamMode::EventsExclusive { period_hns: aligned }, None) {
-            Ok(()) => aligned,
-            Err(error) if hresult(&error) == Some(BUFFER_SIZE_NOT_ALIGNED) => {
-                let frames = client.get_buffer_size().map_err(|error| refused("GetBufferSize", &error))?;
-                let hns = aligned_hns(frames, format.rate.get());
-                client = device.get_iaudioclient().map_err(|error| refused("Activate", &error))?;
-                client
-                    .initialize_client(&wave, Direction::Capture, StreamMode::EventsExclusive { period_hns: hns }, None)
-                    .map_err(|error| refused("Initialize", &error))?;
-                hns
-            }
-            Err(error) if hresult(&error) == Some(codes::INVALID_DEVICE_PERIOD) => {
-                return Err(RefusalOwned::PeriodRefused { asked, min: periods.min });
-            }
-            Err(error) => return Err(refused("Initialize", &error)),
+        let Configured { client, format, period, mode } = match asked {
+            Asked::Exclusive(format, period) => exclusive(id, &device, format, period)?,
+            Asked::Shared => shared(&device)?,
         };
         let event = client.set_get_eventhandle().map_err(|error| refused("SetEventHandle", &error))?;
         let buffer = client.get_buffer_size().map_err(|error| refused("GetBufferSize", &error))?;
         let capture = client.get_audiocaptureclient().map_err(|error| refused("GetService", &error))?;
-        let period = Nanos::new(u64::try_from(hns).unwrap_or(0).saturating_mul(NANOS_PER_HNS));
         let frame_bytes = format.frame_bytes();
         let slot_bytes = frame_bytes.saturating_mul(buffer as usize);
         let (writer, reader) = ring(RingSize {
@@ -287,7 +333,16 @@ impl Session {
         let watch = watch(&device, &writer);
         let mmcss = mmcss();
         let wait = Duration::from_nanos(period.get()).saturating_mul(STALL_PERIODS).max(STALL_WAIT_MIN);
-        let opened = Opened { period, buffer, realtime: mmcss.is_some(), reader };
+        let info = StreamInfoOwned {
+            endpoint: id.to_owned(),
+            format,
+            period,
+            buffer: Count::new(buffer),
+            backend: if mode == Mode::Shared { BACKEND_SHARED } else { BACKEND }.to_owned(),
+            realtime: mmcss.is_some(),
+            mode,
+        };
+        let opened = Opened { info, reader };
         Ok((
             Self {
                 client,
@@ -301,6 +356,7 @@ impl Session {
                 rate: format.rate,
                 mmcss,
                 watch,
+                beginning: mode == Mode::Shared,
             },
             opened,
         ))
@@ -373,6 +429,7 @@ impl Session {
         if frames == 0 {
             return Ok(false);
         }
+        let beginning = std::mem::take(&mut self.beginning);
         // What is left in the device's buffer once this packet is out: how far behind the thread runs.
         let queued = self.client.get_current_padding().ok().map(Count::new);
         let meta = BlockMeta {
@@ -381,7 +438,7 @@ impl Session {
             host_time: Nanos::new(info.timestamp.saturating_mul(NANOS_PER_HNS)),
             read_time: self.clock.now(),
             flags: BlockFlags {
-                discontinuity: info.flags.data_discontinuity,
+                discontinuity: info.flags.data_discontinuity && !beginning,
                 silent: info.flags.silent,
                 timestamp_error: info.flags.timestamp_error,
             },
