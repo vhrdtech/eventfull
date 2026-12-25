@@ -1,3 +1,4 @@
+use eventfull_audio_in::Mode;
 use eventfull_audio_in::{Block, BlockOwned, LEVEL_WINDOW, PEAK_HOLD};
 use eventfull_audio_in::{
     BlockFlags, Captured, ClockFitted, Container, EventOwned, Format, Meter, SILENCE_DBFS, StopCauseOwned, StreamInfoOwned,
@@ -25,6 +26,7 @@ fn meter() -> Meter {
         buffer: Count::new(BLOCK),
         backend: "test".to_owned(),
         realtime: true,
+        mode: Mode::Exclusive,
     };
     Meter::new(info, LEVEL_WINDOW, PEAK_HOLD)
 }

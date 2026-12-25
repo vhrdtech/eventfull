@@ -1,0 +1,25 @@
+[package]
+name = "eventfull_pulse"
+description = "A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[features]
+# FakeServer: a scripted sound server over socket pairs, and the fuzz target's body, for tests
+fakes = []
+
+[dependencies]
+exact_units = { workspace = true }
+
+[dev-dependencies]
+eventfull_pulse = { workspace = true, features = ["fakes"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

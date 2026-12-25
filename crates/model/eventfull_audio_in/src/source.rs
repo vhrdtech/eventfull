@@ -13,7 +13,8 @@ use crate::watch::{Tell, Watching};
 
 /// A capture backend: lists endpoints, probes them, reads their state and opens streams.
 ///
-/// Nothing a backend delivers is converted: a stream runs at a format the device takes as it is, or does not open.
+/// Nothing an exclusive stream delivers is converted: it runs at a format the device takes as it is, or does not open.
+/// A shared one gets what the system's sound engine makes of the samples ([crate::Mode]).
 pub trait AudioInput {
     /// The stream [AudioInput::open] gives.
     type Stream: CaptureStream;
@@ -42,12 +43,24 @@ pub trait AudioInput {
     /// [RefusalOwned::NoSuchEndpoint], or the backend's refusal.
     fn state(&self, id: &str) -> Result<StateOwned, RefusalOwned>;
 
-    /// Opens a stream at exactly `format`, stopped.
+    /// Opens an exclusive stream at exactly `format`, stopped.
     ///
     /// # Errors
     ///
     /// [RefusalOwned::FormatRefused] naming what the device takes, [RefusalOwned::InUse], or the backend's refusal.
     fn open(&self, id: &str, format: Format, period: Period) -> Result<Self::Stream, RefusalOwned>;
+
+    /// Opens a shared stream, stopped, at the format the system runs the endpoint at: the device stays free for other
+    /// programs. The system may round `period` to its engine's own.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::Unsupported] where the system does not share the endpoint now, [RefusalOwned::InUse] or
+    /// [RefusalOwned::Held] while a program has it exclusively, or the backend's refusal.
+    fn open_shared(&self, id: &str, period: Period) -> Result<Self::Stream, RefusalOwned> {
+        let _ = (id, period);
+        Err(RefusalOwned::Unsupported { what: "shared use of the endpoint".to_owned() })
+    }
 
     /// Sets the device's own gain stage to `gain`: on `channel` alone, or the master gain for `None`. The gain lies
     /// within the stage's [crate::VolumeRange]; the device may round it to its step.

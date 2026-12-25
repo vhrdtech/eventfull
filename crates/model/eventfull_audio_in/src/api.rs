@@ -14,6 +14,7 @@ use crate::endpoint::{Endpoint, Gain, Probe, State};
 use crate::format::Format;
 use crate::listen::{Activity, Listening, User};
 use crate::meter::{ClockReading, Counters, Levels, Live};
+use crate::mode::Mode;
 use crate::notice::{NOTICES_MAX, Notice};
 use crate::refusal::Refusal;
 use crate::setup::Setup;
@@ -103,6 +104,17 @@ pub trait AudioInputApi {
     /// The other programs that use the device now; empty when it is free.
     #[since = "w2.6"]
     fn in_use() -> Result<RefVec<'i, User<'i>>, Refusal<'i>>;
+    /// How a recording uses the device: exclusive, with exact samples at the format set, or shared, at the format the
+    /// system runs the endpoint at ([Mode::Shared] says what that costs).
+    #[effect(edit)]
+    #[since = "w2.7"]
+    property!(rw mode: Mode);
+    /// Listens to the endpoint through the system's sound engine, as [Self::listen] does with the device to itself:
+    /// nothing is taken from another program. A recording that runs keeps its own mode, which the answer tells.
+    #[effect(actuate)]
+    #[since = "w2.7"]
+    #[stream(Live<'i>)]
+    fn listen_shared() -> Result<Listening<'i>, Refusal<'i>>;
 }
 
 ww_api::api_error!(Refusal<'i>);
