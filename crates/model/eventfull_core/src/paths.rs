@@ -278,7 +278,11 @@ impl ProjectModel {
     /// The versions of `path` in force, the oldest first: every value put there and every removal. The newest says what
     /// is there now. A path that was moved here starts at the move ([PathVersion::moved_from]).
     pub fn path_versions(&self, path: &str) -> impl Iterator<Item = PathVersion<'_>> + '_ {
-        let key = PathKey::of(path);
+        self.versions_of(PathKey::of(path))
+    }
+
+    /// The versions in force of the path `key` names, the oldest first.
+    fn versions_of(&self, key: PathKey) -> impl Iterator<Item = PathVersion<'_>> + '_ {
         let entries = self.touched.get(&Subject::Path(key)).map_or(&[][..], Vec::as_slice);
         entries.iter().filter_map(move |at| self.path_version(PathVersionKey { path: key, by: *at }))
     }
@@ -301,6 +305,13 @@ impl ProjectModel {
     /// The paths whose value names run `run` now.
     pub fn paths_of_run(&self, run: RunId) -> impl Iterator<Item = &str> {
         self.state.paths.iter().filter(move |(_, v)| v.runs.contains(&run)).map(|(path, _)| path.as_str())
+    }
+
+    /// The runs a path needs: those a value there now names, and those of every older version in force, of removed paths
+    /// too. Without them an older version put back would name a run whose data is gone.
+    pub fn runs_of_paths(&self) -> BTreeSet<RunId> {
+        let older = self.paths.names.keys().flat_map(|key| self.versions_of(*key)).filter_map(|v| v.value);
+        self.state.paths.values().chain(older).flat_map(|v| v.runs.iter().copied()).collect()
     }
 
     /// Paths changed by one entry, all or none; one [EditPaths] that puts back what was there undoes it.
