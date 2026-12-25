@@ -216,11 +216,7 @@ impl ProjectModel {
     }
 
     /// The model of those of `slots` that hold what their keys say, `left_out` told the key of each other.
-    fn taking(
-        project: crate::ProjectId,
-        slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>,
-        left_out: &mut dyn FnMut(SlotKey),
-    ) -> Self {
+    fn taking(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>, left_out: &mut dyn FnMut(SlotKey)) -> Self {
         let mut m = Self::new(project);
         let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::new());
         for (key, value) in slots {

@@ -11,8 +11,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use eventfull_core::{
-    Actor, ActorId, CallOwned, EditPathsOwned, PathContentOwned, PathEditOwned, PathValueOwned, ProjectId, ProjectModel,
-    PutPathOwned, TypedItemOwned, type_ref_owned,
+    Actor, ActorId, CallOwned, EditPathsOwned, PathContentOwned, PathEditOwned, PathValueOwned, ProjectId, ProjectModel, PutPathOwned,
+    TypedItemOwned, type_ref_owned,
 };
 use eventfull_store::{Store, StoreOptions};
 use eventfull_time::Tick;
@@ -100,7 +100,11 @@ fn stored(scratch: &Path, count: u64) -> Result<String, Box<dyn Error>> {
     let cut = start.elapsed();
     drop(store);
     row(&path, reached, "cut")?;
-    let short = if reached < count { format!(", stopped before {count}") } else { String::new() };
+    let short = if reached < count {
+        format!(", stopped before {count}")
+    } else {
+        String::new()
+    };
     Ok(format!("{reached} paths filled in {:.0} ms{short}, cut in {:.1} ms", ms(filled), ms(cut)))
 }
 
@@ -159,7 +163,9 @@ fn model(count: u64) -> Result<(), Box<dyn Error>> {
     for from in (0..count).step_by(EDIT as usize) {
         let edits = (from..from + EDIT).map(|n| put(n, 0)).collect();
         let call = CallOwned::EditPaths(EditPathsOwned { edits });
-        model.apply(Tick(0), Actor { id: ActorId(1), session: 0 }, &call).map_err(|r| format!("refused: {r:?}"))?;
+        model
+            .apply(Tick(0), Actor { id: ActorId(1), session: 0 }, &call)
+            .map_err(|r| format!("refused: {r:?}"))?;
     }
     let calls = start.elapsed();
     let start = Instant::now();

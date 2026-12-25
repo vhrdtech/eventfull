@@ -79,7 +79,11 @@ fn an_empty_list_undoes_and_redoes_in_the_order_without_one() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
     let mut store = open(&path);
-    let edits = [put_as(&store, ME, DATA, 1), put_as(&store, ME, SETTING, 2), put_as(&store, ME, DATA, 3)];
+    let edits = [
+        put_as(&store, ME, DATA, 1),
+        put_as(&store, ME, SETTING, 2),
+        put_as(&store, ME, DATA, 3),
+    ];
     for edit in edits.iter().rev() {
         assert_eq!(store.undo_next_by(ME, NONE).map(|s| s.call), store.project().undo_next_of(ME));
         let undone = store.undo_by(ME, NONE).expect("undone");
@@ -224,7 +228,11 @@ fn a_cut_redone_is_undone_again_across_opens() {
     let (run, id) = (w.id(), track_def_id(&def));
     w.close(CloseAs::Closed).expect("closed");
 
-    let stretch = Stretch { track: id, reach: Reach { start: Tick(0), end: None }, frontier: None };
+    let stretch = Stretch {
+        track: id,
+        reach: Reach { start: Tick(0), end: None },
+        frontier: None,
+    };
     let cut = CallOwned::Cut(CutOwned { run, stretches: vec![stretch], why: None });
     project.call_as(ME, cut).expect("cut");
     for (round, cut) in [true, false, true, false].into_iter().enumerate() {
@@ -233,7 +241,11 @@ fn a_cut_redone_is_undone_again_across_opens() {
         project = ProjectFile::open(&path, ProjectOptions::deterministic()).expect("opened");
         let is_cut = project.state().removed(run, id, Tick(1), 0).is_some();
         assert_eq!(is_cut, cut, "round {round}");
-        let made = if is_cut { project.undo_by(ME, settings()) } else { project.redo_by(ME, settings()) };
+        let made = if is_cut {
+            project.undo_by(ME, settings())
+        } else {
+            project.redo_by(ME, settings())
+        };
         made.unwrap_or_else(|e| panic!("round {round}: {e}"));
     }
 }
@@ -249,7 +261,11 @@ const NAMES: [&str; 5] = [DATA, SETTING, "settings/axis", "scripts/a", "files/a"
 
 /// What the edits in force left at `path`: what the newest of them that names it did.
 fn left_at(log: &[Edit], path: &str) -> Option<PathValueOwned> {
-    let newest = log.iter().rev().filter(|e| e.in_force).find_map(|e| e.edits.iter().rev().find(|p| p.path() == Some(path)));
+    let newest = log
+        .iter()
+        .rev()
+        .filter(|e| e.in_force)
+        .find_map(|e| e.edits.iter().rev().find(|p| p.path() == Some(path)));
     match newest {
         Some(PathEditOwned::Put(p)) => Some(p.value.clone()),
         _ => None,
@@ -290,9 +306,18 @@ fn the_file_holds_what_the_edits_in_force_left() {
             log.push(Edit { at, edits, in_force: true });
         } else {
             let bits = rng.next_u64();
-            let list = UndoKind::ALL.into_iter().enumerate().filter(|(i, _)| (bits >> i) & 1 == 1).map(|(_, k)| k).collect();
+            let list = UndoKind::ALL
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| (bits >> i) & 1 == 1)
+                .map(|(_, k)| k)
+                .collect();
             let redo = kind > 6;
-            let made = if redo { store.redo_by(actor, list) } else { store.undo_by(actor, list) };
+            let made = if redo {
+                store.redo_by(actor, list)
+            } else {
+                store.undo_by(actor, list)
+            };
             match made {
                 Ok(undone) => {
                     let edit = log.iter_mut().find(|e| e.at == undone.edit).expect("an edit made here");

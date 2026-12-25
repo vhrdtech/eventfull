@@ -14,6 +14,7 @@ use crate::check::Step;
 use crate::check::shared::SharedDefinitions;
 use crate::describe::{is_entry_key, store_key};
 use crate::error::{Refused, StoreError, fs_err, io};
+use crate::project::attachments::Parts;
 use crate::project::state::STATE_TRACK;
 
 /// Bytes between two words on how far a scan is.
@@ -79,6 +80,8 @@ pub(crate) struct Scan {
     pub head_after: usize,
     /// What the slots count now
     pub counts: Counts,
+    /// The parts of blobs the files hold, named by an entry or not
+    pub parts: Parts,
     /// What the definitions say of the clocks that runs of older builds share
     pub shared: SharedDefinitions,
 }
@@ -138,6 +141,10 @@ pub(crate) fn scan(path: &Path, told: &mut dyn FnMut(Step)) -> Result<Scan, Stor
             s.damage.append(&mut bad);
             if block.kind == BlockKind::PieceHead {
                 s.head(&block)?;
+            }
+            if let Some(chunk) = block.chunk() {
+                let head = chunk.head();
+                s.parts.add(head.track_id, head.first_item.get(), block.bytes().len() as u64);
             }
             let (first, head) = (s.entries.len(), block.kind == BlockKind::PieceHead);
             s.sessions.entry(block.session).or_insert(w.block);

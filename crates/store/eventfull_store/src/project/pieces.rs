@@ -8,7 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{CallOwned, EntryOwned, EntryTrack, KEPT_CLOCKS_MAX, KeptClock, KeptClocks, ProjectModel, PruneOwned, RunId, RunState};
+use eventfull_core::{
+    CallOwned, EntryOwned, EntryTrack, KEPT_CLOCKS_MAX, KeptClock, KeptClocks, ProjectModel, PruneOwned, RunId, RunState,
+};
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
 
@@ -249,7 +251,9 @@ impl ProjectInner {
         let mut starts = Vec::new();
         for k in pieces.first()..pieces.end() {
             // a folder's source i is its piece i
-            let Some(seq) = pieces.get(k).map(|at| at.source as u64).filter(|s| !left.contains(s)) else { continue };
+            let Some(seq) = pieces.get(k).map(|at| at.source as u64).filter(|s| !left.contains(s)) else {
+                continue;
+            };
             let firsts = tracks.iter().filter_map(|t| r.piece_records(k, *t).first());
             // an entry that states no place is the least
             let place = firsts.map(|(_, bytes)| EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place)).min();

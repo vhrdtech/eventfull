@@ -148,6 +148,9 @@ fn channels(parts: Parts) -> u32 {
 }
 
 fn definition(quantity: &Quantity, parts: Parts, at: u32, axes: &[FixedAxisOwned]) -> TrackDefOwned {
-    let items = ItemsOwned::Numbers { element: ElementDesc::of(Element::F64), unit: unit_ref(&quantity.unit) };
+    let items = ItemsOwned::Numbers {
+        element: ElementDesc::of(Element::F64),
+        unit: unit_ref(&quantity.unit),
+    };
     track("quantity", at, &quantity.name, items, numbers(channels(parts), None, axes.to_vec()))
 }

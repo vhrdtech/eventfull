@@ -92,7 +92,11 @@ impl Writer {
 
     fn begin_on(store: &Store, columns: Vec<(Column, Cells)>, clock: &Clock) -> Self {
         // short chunks: a read is to take few of many
-        let options = RunOptions { chunk_bytes: 1 << 15, chunk_items: 1 << 10, ..RunOptions::deterministic() };
+        let options = RunOptions {
+            chunk_bytes: 1 << 15,
+            chunk_items: 1 << 10,
+            ..RunOptions::deterministic()
+        };
         let mut run = store.begin_run(&record("table"), options).expect("a run");
         let clock = run.add_clock(clock).expect("the clock of the rows");
         let (mut tracks, mut ids) = (Vec::new(), Vec::new());
@@ -120,7 +124,9 @@ impl Writer {
     fn write_to(&mut self, to: usize) {
         let rows = self.rows..to;
         for (track, (_, cells)) in self.tracks.iter_mut().zip(&self.columns) {
-            let (Track::Events(track), Cells::Items(items)) = (track, cells) else { continue };
+            let (Track::Events(track), Cells::Items(items)) = (track, cells) else {
+                continue;
+            };
             for (row, item) in items.iter().enumerate().take(rows.end).skip(rows.start) {
                 if let Some(bytes) = item {
                     let tick = Tick(row as i64);
@@ -269,14 +275,26 @@ fn same(a: &[f64], b: &[f64]) -> bool {
 /// A table with a column of each kind, a missing cell in each.
 fn every_kind() -> Vec<(Column, Cells)> {
     let choices: Arc<[Arc<str>]> = Arc::from([Arc::from("pass"), Arc::from("fail")]);
-    let count = Column { kind: ColumnKind::Number { stored: Element::I32 }, ..Column::number("count", "") };
+    let count = Column {
+        kind: ColumnKind::Number { stored: Element::I32 },
+        ..Column::number("count", "")
+    };
     vec![
         (Column::number("gain", "dB"), Cells::F64(vec![0.5, f64::NAN, -3.0, f64::INFINITY, 2.0])),
         (count, Cells::I32(vec![None, Some(-7), None, None, Some(9)])),
         (Column::label("board"), Cells::texts(&[Some("B1"), Some(""), None, Some("µ"), None])),
-        (Column::new("tested", ColumnKind::Date), Cells::ticks(&[None, Some(-1), Some(1_700_000_000_000_000_000), None, Some(0)])),
-        (Column::new("moment", ColumnKind::Time(DEVICE)), Cells::ticks(&[Some(5), None, Some(-5), Some(6), None])),
-        (Column::new("verdict", ColumnKind::Choice(choices)), Cells::places(&[Some(1), Some(0), Some(2), None, Some(u32::MAX)])),
+        (
+            Column::new("tested", ColumnKind::Date),
+            Cells::ticks(&[None, Some(-1), Some(1_700_000_000_000_000_000), None, Some(0)]),
+        ),
+        (
+            Column::new("moment", ColumnKind::Time(DEVICE)),
+            Cells::ticks(&[Some(5), None, Some(-5), Some(6), None]),
+        ),
+        (
+            Column::new("verdict", ColumnKind::Choice(choices)),
+            Cells::places(&[Some(1), Some(0), Some(2), None, Some(u32::MAX)]),
+        ),
     ]
 }
 
@@ -300,7 +318,10 @@ fn a_cell_of_each_kind_reads_as_it_was_written() {
     // from the file alone
     let store = store(root.path());
     let table = table_at(&store, PATH);
-    assert_eq!((table.row_count(), table.state(), table.ended_early()), (RowCount::new(5), TableState::Finished, false));
+    assert_eq!(
+        (table.row_count(), table.state(), table.ended_early()),
+        (RowCount::new(5), TableState::Finished, false)
+    );
     let kinds = table.columns().iter().map(|c| c.kind.clone()).collect::<Vec<_>>();
     assert_eq!(kinds, every_kind().into_iter().map(|(c, _)| c.kind).collect::<Vec<_>>());
     assert_eq!(table.conditions(), &conditions());
@@ -374,8 +395,14 @@ fn a_description_its_run_contradicts_is_an_error_of_that_table_alone() {
     assert!(damaged(&changed(&|t| t.rows = Some(6))), "more rows than numbers");
     assert!(damaged(&changed(&|t| t.columns[1].track = t.columns[0].track)), "a track twice");
     assert!(damaged(&changed(&|t| t.columns[0].track = TrackId(1))), "no such track");
-    assert!(damaged(&changed(&|t| t.columns[0].kind = StoredKindOwned::Text)), "a series that says it holds texts");
-    assert!(damaged(&changed(&|t| t.columns[2].kind = StoredKindOwned::Number)), "items that say they are numbers");
+    assert!(
+        damaged(&changed(&|t| t.columns[0].kind = StoredKindOwned::Text)),
+        "a series that says it holds texts"
+    );
+    assert!(
+        damaged(&changed(&|t| t.columns[2].kind = StoredKindOwned::Number)),
+        "items that say they are numbers"
+    );
     let named = changed(&|t| t.columns[1].name = "gain".into());
     assert_eq!(described(&store, &named).err(), Some(DatasetError::Twice("gain".into())));
     let gone = changed(&|t| t.run = RunId { record: [9; 16], nonce: 9 });
@@ -404,7 +431,12 @@ fn a_table_grows_and_a_page_read_before_stays_right() {
     let root = tempfile::tempdir().expect("scratch");
     let gain = |rows: Range<usize>| rows.map(|i| i as f64 * 0.5).collect::<Vec<_>>();
     let names = |rows: Range<usize>| rows.map(|i| Some(format!("row {i}").into_bytes())).collect::<Vec<_>>();
-    let columns = || vec![(Column::number("gain", "dB"), Cells::F64(gain(0..9000))), (Column::label("name"), Cells::Items(names(0..9000)))];
+    let columns = || {
+        vec![
+            (Column::number("gain", "dB"), Cells::F64(gain(0..9000))),
+            (Column::label("name"), Cells::Items(names(0..9000))),
+        ]
+    };
     let store = store(root.path());
     let mut writer = Writer::begin(&store, columns());
     writer.write_to(10);
@@ -479,7 +511,9 @@ fn an_older_version_of_a_path_reads_on() {
     put(&store, PATH, table_value(&write(2.0, "second")));
     let first = |table: &StoredRows| table.rows(&[at(0)], table.all_rows()).expect("rows").numbers(at(0)).map(<[f64]>::to_vec);
     assert_eq!(first(&table_at(&store, PATH)), Some(vec![2.0]));
-    let OpenDataset::Table(old) = open_version(&store, &old).expect("opens") else { panic!("a table") };
+    let OpenDataset::Table(old) = open_version(&store, &old).expect("opens") else {
+        panic!("a table")
+    };
     assert_eq!(first(&old), Some(vec![1.0]));
 }
 
@@ -564,13 +598,21 @@ fn a_reduced_table_is_the_reduction_of_every_row() {
     let empty = vec![f64::NAN; LEN];
     let columns = vec![
         (Column::number("gain", "dB"), Cells::F64(gain.clone())),
-        (Column { kind: ColumnKind::Number { stored: Element::I32 }, ..Column::number("count", "") }, Cells::I32(counts)),
+        (
+            Column {
+                kind: ColumnKind::Number { stored: Element::I32 },
+                ..Column::number("count", "")
+            },
+            Cells::I32(counts),
+        ),
         (Column::number("empty", ""), Cells::F64(empty.clone())),
     ];
     let table = Writer::begin(&store, columns).finish();
     let table = described(&store, &StoredTableOwned { rows: Some(LEN as u64), ..table }).expect("opens");
     for buckets in [1, 2, 7, 13, 300] {
-        let page = table.reduced(&[at(0), at(1), at(2)], table.all_rows(), NonZeroU32::new(buckets).expect("some")).expect("reduced");
+        let page = table
+            .reduced(&[at(0), at(1), at(2)], table.all_rows(), NonZeroU32::new(buckets).expect("some"))
+            .expect("reduced");
         let rows: BTreeSet<u64> = page.rows().iter().map(|r| r.get()).collect();
         assert_eq!(rows, reduction(&[&gain, &as_numbers, &empty], buckets as usize), "{buckets} buckets");
         let kept = |all: &[f64]| page.rows().iter().map(|r| all[r.get() as usize]).collect::<Vec<_>>();
@@ -612,7 +654,11 @@ fn a_read_of_a_long_table_takes_few_of_its_chunks() {
     let names = (0..LEN).map(|i| (i % 50 == 0).then(|| i.to_le_bytes().map(|b| b'a' + b % 26).to_vec())).collect();
     {
         let store = store(root.path());
-        let all = vec![columns("a", 7919), columns("b", 104_729), (Column::label("name"), Cells::Items(names))];
+        let all = vec![
+            columns("a", 7919),
+            columns("b", 104_729),
+            (Column::label("name"), Cells::Items(names)),
+        ];
         let table = Writer::begin(&store, all).finish();
         put(&store, PATH, table_value(&StoredTableOwned { rows: Some(LEN as u64), ..table }));
     }
@@ -666,7 +712,14 @@ fn axes() -> Vec<FixedAxisOwned> {
         downsample: false,
     };
     vec![
-        axis("load", SIDES[0], 2, Some(unit("A")), Magnitude::pow10(-1), AxisCoordsOwned::Listed(vec![1, 3, 5, 10, 20])),
+        axis(
+            "load",
+            SIDES[0],
+            2,
+            Some(unit("A")),
+            Magnitude::pow10(-1),
+            AxisCoordsOwned::Listed(vec![1, 3, 5, 10, 20]),
+        ),
         axis("bin", SIDES[1], 64, None, Magnitude::ONE, AxisCoordsOwned::Regular { origin: 10, step: 2 }),
     ]
 }
@@ -697,7 +750,10 @@ fn write_grid(store: &Store, steps: usize) -> StoredGridOwned {
     track.push(&places().flat_map(|v| [v, -v]).collect::<Vec<_>>()).expect("a step");
     drop(track);
     let quantity = |name: &str, unit: &str| Quantity { name: name.into(), unit: Unit::from(unit) };
-    let quantities = [(quantity("gain", "dB"), track_def_id(&gain)), (quantity("s21", ""), track_def_id(&s21))];
+    let quantities = [
+        (quantity("gain", "dB"), track_def_id(&gain)),
+        (quantity("s21", ""), track_def_id(&s21)),
+    ];
     let described = StoredGridOwned::new(run.id(), &quantities, &conditions());
     run.close(CloseAs::Closed).expect("closed");
     described
@@ -716,7 +772,9 @@ fn a_box_of_a_grid_reads_its_cells() {
     let store = store(root.path());
     let grid = write_grid(&store, 1);
     put(&store, "data/map", value(&DatasetOwned::Grid(grid)));
-    let OpenDataset::Grid(quantities) = open(&store, "data/map").expect("opens") else { panic!("a grid") };
+    let OpenDataset::Grid(quantities) = open(&store, "data/map").expect("opens") else {
+        panic!("a grid")
+    };
     let [gain, s21] = &quantities[..] else { panic!("two quantities") };
     assert_eq!((gain.quantity().name.as_str(), gain.parts(), s21.parts()), ("gain", Parts::One, Parts::Complex));
     assert_eq!(gain.quantity().unit, Unit::from("dB"));
@@ -738,9 +796,15 @@ fn a_box_of_a_grid_reads_its_cells() {
     assert_eq!(s21.cells(&part, ReadPart::Imaginary), Ok(imaginary));
     let mut whole = expected(0..5, 0..300);
     whole[7] = f64::NAN;
-    assert!(same(&gain.cells(&CellBox::all(gain.axes()), ReadPart::First).expect("cells"), &whole), "a missing cell is NaN");
+    assert!(
+        same(&gain.cells(&CellBox::all(gain.axes()), ReadPart::First).expect("cells"), &whole),
+        "a missing cell is NaN"
+    );
     assert!(matches!(gain.cells(&part, ReadPart::Imaginary), Err(DatasetError::Damaged(_))));
-    assert!(matches!(gain.cells(&CellBox::new(vec![0..6, 0..1]), ReadPart::First), Err(DatasetError::Axis { .. })));
+    assert!(matches!(
+        gain.cells(&CellBox::new(vec![0..6, 0..1]), ReadPart::First),
+        Err(DatasetError::Axis { .. })
+    ));
 }
 
 #[test]

@@ -31,7 +31,9 @@ fn write_table(sample: &SampleStore) -> [TrackId; 2] {
     let ids = COLUMNS.map(|name| {
         number += 1;
         let like = phase.clone();
-        let TrackKindOwned::Series(mut grid) = like.kind else { panic!("the phase is a series") };
+        let TrackKindOwned::Series(mut grid) = like.kind else {
+            panic!("the phase is a series")
+        };
         grid.period = Ratio64::ONE;
         grid.summaries = None;
         let def = TrackDefOwned {

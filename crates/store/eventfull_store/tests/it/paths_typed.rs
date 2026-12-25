@@ -72,8 +72,13 @@ fn a_wrong_type_refuses_the_whole_edit_and_is_named() {
     let store = open_typed(&project_path(root.path()), types(&[("data", marker())]));
     let wrong = typed("Comment", WIRE_WITHOUT_BLOBS);
     let refused = store.edit_paths(vec![put("data/a", value(1)), put("data/b/c", wrong), put("files/x", value(2))]);
-    let Err(StoreError::PathType(why)) = refused else { panic!("{refused:?}") };
-    assert_eq!((why.path.as_str(), why.folder.as_str(), why.allowed.as_slice()), ("data/b/c", "data", &[marker()][..]));
+    let Err(StoreError::PathType(why)) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(
+        (why.path.as_str(), why.folder.as_str(), why.allowed.as_slice()),
+        ("data/b/c", "data", &[marker()][..])
+    );
     assert!(matches!(&why.ty, ValueType::Typed(ty) if ty.path == "Comment"), "{why:?}");
     let told = StoreError::PathType(why).to_string();
     for name in ["data/b/c", "eventfull_core::Comment", "eventfull_core::Marker"] {
@@ -81,7 +86,9 @@ fn a_wrong_type_refuses_the_whole_edit_and_is_named() {
     }
     assert_eq!((store.path_value("data/a"), store.path_value("files/x")), (None, None));
     store.edit_paths(vec![put("data/a", value(1))]).expect("a type it takes");
-    store.edit_paths(vec![put("files/x", typed("Comment", WIRE_WITHOUT_BLOBS))]).expect("no types are given there");
+    store
+        .edit_paths(vec![put("files/x", typed("Comment", WIRE_WITHOUT_BLOBS))])
+        .expect("no types are given there");
 }
 
 #[test]
@@ -89,7 +96,12 @@ fn the_deepest_folder_decides_and_bytes_are_a_type() {
     let root = tempfile::tempdir().expect("scratch");
     let p = with_paths(root.path());
     drop(p.store);
-    let given = types(&[("data", marker()), ("data/notes", comment()), ("data/raw", PathType::Bytes), ("data/raw", comment())]);
+    let given = types(&[
+        ("data", marker()),
+        ("data/notes", comment()),
+        ("data/raw", PathType::Bytes),
+        ("data/raw", comment()),
+    ]);
     let store = open_typed(&project_path(root.path()), given);
     let is_taken = |path: &str, value: PathValueOwned| match store.edit_paths(vec![put(path, value)]) {
         Ok(_) => true,
@@ -176,7 +188,9 @@ fn a_watch_hears_each_change_once_from_its_start_on() {
     store.edit_paths(vec![put("data/a", value(1))]).expect("before the watch");
     let mut watch = store.watch_paths("data");
     assert_eq!(watch.poll(), []);
-    let second = store.edit_paths(vec![put("data/b", value(2)), put("files/x", value(3)), remove("data/a")]).expect("put");
+    let second = store
+        .edit_paths(vec![put("data/b", value(2)), put("files/x", value(3)), remove("data/a")])
+        .expect("put");
     assert_eq!(watch.poll(), [change("data/b", second, true), change("data/a", second, false)]);
     assert_eq!(watch.poll(), []);
     let refused = store.edit_paths(vec![put("data/c", value(1)), remove("data/none")]);
@@ -212,7 +226,11 @@ fn a_slow_watch_keeps_the_newest_change_of_each_path() {
     assert_ne!(last, gone);
     assert_eq!(
         watch.poll(),
-        [change("data/b", first, true), change("data/a", gone, false), change("data/c", gone, true)],
+        [
+            change("data/b", first, true),
+            change("data/a", gone, false),
+            change("data/c", gone, true)
+        ],
         "in the order of the entries that made them"
     );
 }
@@ -249,7 +267,11 @@ fn a_watch_wakes_a_wait_and_a_task() {
     assert_eq!(watch.poll_changed(&mut cx), Poll::Ready(Some(vec![change("data/a", second, true)])));
     let third = store.edit_paths(vec![remove("data/a")]).expect("removed");
     drop(store);
-    assert_eq!(watch.poll_changed(&mut cx), Poll::Ready(Some(vec![change("data/a", third, false)])), "told though the store is gone");
+    assert_eq!(
+        watch.poll_changed(&mut cx),
+        Poll::Ready(Some(vec![change("data/a", third, false)])),
+        "told though the store is gone"
+    );
     assert_eq!(watch.poll_changed(&mut cx), Poll::Ready(None));
 }
 
@@ -258,7 +280,9 @@ fn a_watch_of_a_store_open_to_read_hears_the_writer_across_a_compact() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
     let writer = open(&path);
-    writer.edit_paths(vec![put("data/a", value(1)), put("data/b", value(1)), put("data/c", value(1))]).expect("put");
+    writer
+        .edit_paths(vec![put("data/a", value(1)), put("data/b", value(1)), put("data/c", value(1))])
+        .expect("put");
     let reader = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
     let mut watch = reader.watch_paths("data");
     let by = writer.edit_paths(vec![put("data/a", value(2))]).expect("put");
@@ -273,7 +297,11 @@ fn a_watch_of_a_store_open_to_read_hears_the_writer_across_a_compact() {
     let changes = watch.poll();
     assert_eq!(
         changes,
-        [change("data/b", replaced, true), change("data/c", removed, false), change("data/d", removed, true)],
+        [
+            change("data/b", replaced, true),
+            change("data/c", removed, false),
+            change("data/d", removed, true)
+        ],
         "nothing of what the new file tells again"
     );
 }

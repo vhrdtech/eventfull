@@ -345,7 +345,10 @@ impl ProjectInner {
     /// file from its first block. What was read of the old file is let go ([Self::compacts] counts it).
     pub(crate) fn reset_followed(&self) {
         assert!(self.read_only, "only a project open to read follows a file another process compacts");
-        self.lock().model = ProjectModel::new(self.id);
+        let mut w = self.lock();
+        self.path_watches.start_over(&w.model);
+        w.model = ProjectModel::new(self.id);
+        drop(w);
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         self.compacts.fetch_add(1, std::sync::atomic::Ordering::Release);
     }

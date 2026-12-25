@@ -453,9 +453,7 @@ impl ValueReader {
         let Some(tape) = &self.tape else {
             return Err(damaged(PartDamage::Changed));
         };
-        let block = tape
-            .read_block(self.listed, entry, &mut self.buf)
-            .map_err(|e| damaged(PartDamage::Read(e)))?;
+        let block = tape.read_block(self.listed, entry, &mut self.buf).map_err(|e| damaged(PartDamage::Read(e)))?;
         let chunk = block.chunk().ok_or_else(|| not_part(PartError::NotOneItem))?;
         let head = chunk.head();
         if head.track_id != self.track || head.first_item != entry.first_item {
@@ -506,12 +504,7 @@ impl Store {
     ///
     /// Refused as [Store::put_attachment], at the first part.
     pub fn blob_writer(&self) -> BlobWriter<'_> {
-        BlobWriter {
-            store: self,
-            first: Vec::new(),
-            put: None,
-            written: 0,
-        }
+        BlobWriter { store: self, first: Vec::new(), put: None, written: 0 }
     }
 
     /// Read `blob` in parts: the project's own copy, and from where it fails that of a project it references.

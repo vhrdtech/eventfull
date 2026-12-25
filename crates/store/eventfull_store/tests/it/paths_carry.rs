@@ -372,7 +372,10 @@ fn a_redo_does_not_bring_back_a_table_a_trim_took() {
     assert_eq!(store.project().trim(1).expect("trim").removed, 1);
     let before = store.project().state();
     let redone = store.redo();
-    assert!(matches!(redone, Err(StoreError::Project(Refusal::Missing(Missing::Run(run)))) if run == gone), "{redone:?}");
+    assert!(
+        matches!(redone, Err(StoreError::Project(Refusal::Missing(Missing::Run(run)))) if run == gone),
+        "{redone:?}"
+    );
     assert_eq!(store.project().state(), before, "nothing applied");
     assert_eq!((store.path_value(SETTING), store.path_value(TABLE)), (None, None));
 }
@@ -460,7 +463,10 @@ fn an_overlay_hides_no_path_of_its_base() {
     store.edit_paths(vec![put(TABLE, value(7))]).expect("put");
     let below = |s: &Store| s.paths_below("data", None, Count::new(9)).paths;
     let mine = store.store_of(own).expect("this side");
-    assert_eq!((mine.path_value(TABLE), mine.path_versions(TABLE).len(), below(&mine)), (Some(value(7)), 1, vec![TABLE.to_owned()]));
+    assert_eq!(
+        (mine.path_value(TABLE), mine.path_versions(TABLE).len(), below(&mine)),
+        (Some(value(7)), 1, vec![TABLE.to_owned()])
+    );
     let theirs = store.store_of(beneath).expect("the base's side");
     assert_eq!(Told::by(&theirs, &filled), told, "the base's side is whole");
     let refused = theirs.edit_paths(vec![remove(TABLE)]);
@@ -469,7 +475,10 @@ fn an_overlay_hides_no_path_of_its_base() {
     // taken over: its bytes are stored in this project first
     let blob = filled.blobs[1];
     let lost = store.edit_paths(vec![put(FILE, file(blob))]);
-    assert!(matches!(lost, Err(StoreError::Project(Refusal::Missing(Missing::Blob(b)))) if b == blob), "{lost:?}");
+    assert!(
+        matches!(lost, Err(StoreError::Project(Refusal::Missing(Missing::Blob(b)))) if b == blob),
+        "{lost:?}"
+    );
     assert_eq!(stored(&store, &read(&theirs, &blob)), blob);
     store.edit_paths(vec![put(FILE, file(blob))]).expect("taken over");
     drop((mine, theirs, store));
@@ -494,7 +503,10 @@ fn a_referenced_projects_paths_go_along() {
         let path = project_path(root.path());
         let store = Store::open(&path, own_id()).expect("create");
         let unknown = store.store_of(of).map(|_| ());
-        assert!(matches!(unknown, Err(StoreError::Reference(ReferenceError::Missing { project, .. })) if project == of), "{unknown:?}");
+        assert!(
+            matches!(unknown, Err(StoreError::Reference(ReferenceError::Missing { project, .. })) if project == of),
+            "{unknown:?}"
+        );
         store.refer(of, "lib/x.wwt", whole).expect("refers");
         store.edit_paths(vec![put(TABLE, value(7))]).expect("put");
         let copied = store.self_contain().expect("copied beside it").copied;
@@ -507,7 +519,11 @@ fn a_referenced_projects_paths_go_along() {
         let elsewhere = tempfile::tempdir().expect("scratch");
         let sent = project_path(elsewhere.path());
         let store = Store::open(&path, own_id()).expect("open");
-        assert_eq!(Told::by(&store.store_of(of).expect("the library's side"), &filled), told, "whole {whole}: from the copy");
+        assert_eq!(
+            Told::by(&store.store_of(of).expect("the library's side"), &filled),
+            told,
+            "whole {whole}: from the copy"
+        );
         assert!(store.self_contain().expect("again").copied.is_empty(), "nothing more to copy");
         store.transfer(&sent).expect("sent");
         drop(store);
@@ -517,6 +533,9 @@ fn a_referenced_projects_paths_go_along() {
         assert_eq!(store.path_value(TABLE), Some(value(7)));
         assert_eq!(Told::by(&store.store_of(of).expect("the library's side"), &filled), told, "whole {whole}: sent on");
         let refused = store.edit_paths(vec![remove(FILE)]);
-        assert!(matches!(refused, Err(StoreError::Project(Refusal::User(_)))), "not a path of this project: {refused:?}");
+        assert!(
+            matches!(refused, Err(StoreError::Project(Refusal::User(_)))),
+            "not a path of this project: {refused:?}"
+        );
     }
 }

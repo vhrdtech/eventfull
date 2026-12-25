@@ -375,10 +375,18 @@ impl Now {
             None => self.last_cells(table, store.cache())?,
         };
         let Some(rows) = stated else {
-            (self.rows, self.state) = if growing { (least, TableState::Growing) } else { (most, TableState::EndedEarly) };
+            (self.rows, self.state) = if growing {
+                (least, TableState::Growing)
+            } else {
+                (most, TableState::EndedEarly)
+            };
             return Ok(());
         };
-        let backed = if numbers.is_some() { most } else { most.saturating_add(ROWS_WITHOUT_CELL_MAX) };
+        let backed = if numbers.is_some() {
+            most
+        } else {
+            most.saturating_add(ROWS_WITHOUT_CELL_MAX)
+        };
         if rows > backed {
             return Err(DatasetError::Damaged(format!("it says that it has {rows} rows, but its columns hold {most}")));
         }

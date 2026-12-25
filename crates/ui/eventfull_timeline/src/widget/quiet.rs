@@ -142,7 +142,8 @@ fn find((runs, tracks): (&Runs, &Tracks), routes: &mut Routes, to: ClockKey) -> 
     let (mut lanes, mut data, mut reach) = (Vec::new(), None, Vec::new());
     // whether every track's extent is known: only then what no track covers is quiet
     let mut known = true;
-    for f in tracks.facts() {
+    // rows of a table are no time: they neither fill a quiet stretch nor leave one unknown (DATA-2)
+    for f in tracks.facts().filter(|f| f.counts_time) {
         if !runs.is_put(f.lane()) {
             known = false;
             continue;

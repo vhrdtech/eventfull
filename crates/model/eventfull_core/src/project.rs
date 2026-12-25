@@ -104,7 +104,7 @@ pub enum Limit {
     /// [ATTACHMENTS_MAX](crate::ATTACHMENTS_MAX) blobs one item names.
     #[since = "w4.17"]
     Attachments,
-    /// [BLOB_BYTES_MAX](crate::BLOB_BYTES_MAX) bytes of one blob.
+    /// Bytes of one blob: given by builds before [WIRE_OF_LARGE_BLOBS](crate::WIRE_OF_LARGE_BLOBS), which has no such limit.
     #[since = "w4.17"]
     BlobBytes,
     /// [BLOBS_MAX](crate::BLOBS_MAX) blobs of one project.

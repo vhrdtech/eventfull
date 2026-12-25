@@ -34,7 +34,7 @@ mod undo_kinds;
 mod user;
 mod wire;
 
-pub use blobs::{ATTACHMENTS_MAX, BLOB_BYTES_MAX, BLOBS_MAX, DropBlobs, StoredBlob};
+pub use blobs::{ATTACHMENTS_MAX, BLOB_LANES_MAX, BLOBS_MAX, DropBlobs, LARGE_BLOB_BYTES, StoredBlob};
 pub use burst::{BURST_PATH, Burst};
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
@@ -167,6 +167,12 @@ pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 /// A run whose describe states an older one was begun by a build that shared one definition per key among all runs. It
 /// keeps that wire when a later build writes it on.
 pub const WIRE_OF_OWNED_CLOCKS: WireVersion = WireVersion::new(4, 18);
+
+/// The wire version a project states that holds a blob longer than [LARGE_BLOB_BYTES], or one on a lane above 0
+/// ([StoredBlob::lane]).
+///
+/// A build before it takes no longer blob, and would look for the bytes on lane 0.
+pub const WIRE_OF_LARGE_BLOBS: WireVersion = WireVersion::new(4, 19);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -333,7 +339,7 @@ pub trait Project {
     /// removed.
     #[since = "w4.15"]
     fn gap_from(gap: GapFrom) -> Result<EntryRef, Refusal>;
-    /// Bytes stored in the project file. Refused above [BLOB_BYTES_MAX] and [BLOBS_MAX]. Only the store writes it.
+    /// Bytes stored in the project file. Refused past [BLOBS_MAX]. Only the store writes it.
     #[since = "w4.17"]
     fn put_blob(put: StoredBlob) -> Result<EntryRef, Refusal>;
     /// Bytes gone from the project file. Only the store writes it.

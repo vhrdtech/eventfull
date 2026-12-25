@@ -37,7 +37,9 @@ pub(super) fn fixed(axis: &Axis, tile: u32) -> Result<FixedAxisOwned, DatasetErr
     let (scale, coords) = match axis.places() {
         Places::Regular { first, step, .. } => {
             let (scale, numbers) = scaled(&[*first, *step]).ok_or_else(|| refuse(too_wide))?;
-            let [origin, step] = numbers[..] else { return Err(refuse(too_wide)) };
+            let [origin, step] = numbers[..] else {
+                return Err(refuse(too_wide));
+            };
             (scale, AxisCoordsOwned::Regular { origin, step })
         }
         Places::Listed(places) => {
@@ -93,7 +95,9 @@ fn numbers(places: &[f64], scale: Magnitude, off: f64, number: impl Fn(f64) -> f
 pub(super) fn tiles(axes: &[Axis]) -> Vec<u32> {
     let mut sides: Vec<u32> = axes.iter().map(Axis::count).collect();
     while sides.iter().fold(1u64, |n, side| n.saturating_mul(u64::from(*side))) > TILE_CELLS_MAX {
-        let Some(longest) = sides.iter_mut().max_by_key(|side| **side) else { break };
+        let Some(longest) = sides.iter_mut().max_by_key(|side| **side) else {
+            break;
+        };
         // the greatest power of two under it
         *longest = 1 << (*longest - 1).max(1).ilog2();
     }

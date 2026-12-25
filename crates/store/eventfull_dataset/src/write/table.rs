@@ -86,7 +86,10 @@ pub struct TableWriter {
 
 impl fmt::Debug for TableWriter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TableWriter").field("run", &self.run()).field("rows", &self.rows).finish_non_exhaustive()
+        f.debug_struct("TableWriter")
+            .field("run", &self.run())
+            .field("rows", &self.rows)
+            .finish_non_exhaustive()
     }
 }
 

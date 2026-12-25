@@ -35,7 +35,9 @@ struct Written {
 fn series(sample: &StatusSample, (number, clock): (u32, u32), label: &str, period: i64) -> TrackDefOwned {
     let described = sample.store.described(sample.run).expect("the definitions");
     let like = described.track_by_id(sample.lane).expect("the lane's track").clone();
-    let TrackKindOwned::Series(mut grid) = like.kind else { panic!("the sample's lane is a series") };
+    let TrackKindOwned::Series(mut grid) = like.kind else {
+        panic!("the sample's lane is a series")
+    };
     grid.period = Ratio64::new(period.unsigned_abs(), 1).expect("over 0");
     grid.scale = Magnitude::ONE;
     grid.summaries = None;
@@ -143,7 +145,10 @@ fn shown(lanes: &Lanes) -> Vec<TrackId> {
 /// The row of `run` in the answer to `runs`.
 fn row_of(answer: &Value, run: RunId) -> &Value {
     let id = eventfull_store::layout::run_name(&run);
-    rows(answer, "runs").iter().find(|r| r["run"]["id"] == json!(id)).unwrap_or_else(|| panic!("no such run in {answer}"))
+    rows(answer, "runs")
+        .iter()
+        .find(|r| r["run"]["id"] == json!(id))
+        .unwrap_or_else(|| panic!("no such run in {answer}"))
 }
 
 #[test]
@@ -234,7 +239,13 @@ fn a_damaged_description_is_named_and_stops_no_other() {
     let data = row_of(&runs, table.run)["data"].as_array().expect("a list");
     let told: Vec<_> = data
         .iter()
-        .map(|d| (d["path"].as_str().unwrap_or_default(), d["kind"].as_str().unwrap_or_default(), d["trouble"].is_string()))
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap_or_default(),
+                d["kind"].as_str().unwrap_or_default(),
+                d["trouble"].is_string(),
+            )
+        })
         .collect();
     assert_eq!(
         told,
@@ -259,13 +270,21 @@ fn questions_over_a_table_go_by_row() {
     let (sample, _) = with_table();
     let source = opened(&sample);
     let items = ask(&source, r#"{"question": "items", "track": "bench.gain", "from": "1", "to": "3"}"#);
-    let told: Vec<_> = rows(&items, "items").iter().map(|r| (r["at"]["start"].as_i64(), r["fields"][0]["value"].as_f64())).collect();
+    let told: Vec<_> = rows(&items, "items")
+        .iter()
+        .map(|r| (r["at"]["start"].as_i64(), r["fields"][0]["value"].as_f64()))
+        .collect();
     assert_eq!(told, [(Some(1), Some(2.0)), (Some(2), Some(3.0))], "{items}");
     let stats = ask(&source, r#"{"question": "stats", "track": "bench.gain", "from": "2"}"#);
     assert_eq!((&stats["count"], &stats["fields"][0]["mean"]), (&json!(3), &json!(4.0)), "{stats}");
 
     let tracks = ask(&source, r#"{"question": "tracks"}"#);
-    let of = |name: &str| rows(&tracks, "tracks").iter().find(|t| t["track"]["name"] == name).unwrap_or_else(|| panic!("{tracks}"));
+    let of = |name: &str| {
+        rows(&tracks, "tracks")
+            .iter()
+            .find(|t| t["track"]["name"] == name)
+            .unwrap_or_else(|| panic!("{tracks}"))
+    };
     let gain = of("bench.gain");
     assert_eq!((&gain["note"], &gain["rate"], &gain["count"]), (&json!(ROWS_NOT_TIME), &json!(""), &json!(5)));
     assert_eq!((&gain["span"]["start"], &gain["span"]["length"]), (&json!(0), &json!("5 places")));
@@ -310,7 +329,10 @@ fn a_grid_is_listed_with_its_quantities_and_no_rows() {
     let expected = json!({"path": "data/bench/map", "kind": "grid", "rows": null, "columns": 1, "trouble": null});
     assert_eq!(one["run"]["data"][1], expected, "after the table, by path: {one}");
     let last = one["columns"].as_array().and_then(|c| c.last()).expect("its quantity");
-    assert_eq!((&last["path"], &last["name"], &last["unit"]), (&json!("data/bench/map"), &json!("loss"), &json!("W")));
+    assert_eq!(
+        (&last["path"], &last["name"], &last["unit"]),
+        (&json!("data/bench/map"), &json!("loss"), &json!("W"))
+    );
     let track = ask(&source, r#"{"question": "track", "track": "bench.gain"}"#);
     assert_eq!(track["data"], json!([PATH, "data/bench/map"]), "{track}");
 }
@@ -333,7 +355,11 @@ fn past_the_most_paths_an_answer_says_that_it_is_cut() {
     let sample = sample(Shown::Done);
     let item = TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: vec![1] };
     let edit = |n: usize| {
-        let value = PathValueOwned { content: PathContentOwned::Typed(item.clone()), runs: Vec::new(), blobs: Vec::new() };
+        let value = PathValueOwned {
+            content: PathContentOwned::Typed(item.clone()),
+            runs: Vec::new(),
+            blobs: Vec::new(),
+        };
         PathEditOwned::Put(PutPathOwned { path: format!("data/x{n:05}"), value, moved_from: None })
     };
     let all: Vec<usize> = (0..LOOKED_AT).collect();

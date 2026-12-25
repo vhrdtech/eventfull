@@ -139,6 +139,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
             blob: BlobRef { hash: ContentHash([8; 32]), len: 40 },
             value: 2,
             parts: 2,
+            lane: 3,
         }),
         CallOwned::DropBlobs(DropBlobsOwned { hashes: vec![ContentHash([8; 32])] }),
         CallOwned::EditPaths(EditPathsOwned {

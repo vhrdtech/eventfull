@@ -285,7 +285,13 @@ impl Ring {
         let (keys, sizes) = self.sizes()?;
         let bytes: u64 = keys.iter().zip(&sizes).filter(|(seq, _)| **seq >= from).map(|(_, size)| *size).sum();
         let bytes_max = self.bytes_max;
-        Ok(Some(MemoryKept { run, path: path.to_owned(), bytes, bytes_max, over: bytes.saturating_sub(bytes_max) }))
+        Ok(Some(MemoryKept {
+            run,
+            path: path.to_owned(),
+            bytes,
+            bytes_max,
+            over: bytes.saturating_sub(bytes_max),
+        }))
     }
 
     /// Readers of run `live` see its chunks of dropped pieces go.
@@ -553,7 +559,13 @@ mod tests {
             let held = ring.held().expect("held");
             assert_eq!((held.warned, held.full), (seq >= 3, seq >= 4), "warned before it is full, at piece {seq}");
         }
-        let kept = MemoryKept { run: run(1), path: "data/a".to_owned(), bytes: 1600, bytes_max: 1000, over: 600 };
+        let kept = MemoryKept {
+            run: run(1),
+            path: "data/a".to_owned(),
+            bytes: 1600,
+            bytes_max: 1000,
+            over: 600,
+        };
         assert_eq!(ring.kept().expect("read"), Some(kept));
         let held = ring.held().expect("held");
         assert_eq!((held.first_piece, held.dropped_pieces, held.full), (2, 2, true), "{held:?}");

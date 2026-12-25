@@ -56,10 +56,7 @@ impl Numbers {
             }
             Ok((s.first_item.get()..s.end_item.get(), s.grid.scale))
         });
-        Ok(Self {
-            stretches: stretches.collect::<Result<_, _>>()?,
-            flagged,
-        })
+        Ok(Self { stretches: stretches.collect::<Result<_, _>>()?, flagged })
     }
 
     /// The rows it has a number for, or NaN.
@@ -196,7 +193,11 @@ impl<'r> Search<'r> {
             }),
             _ => false,
         };
-        let levels = if says_enough { column.chain.series_levels(column.track)? } else { Vec::new() };
+        let levels = if says_enough {
+            column.chain.series_levels(column.track)?
+        } else {
+            Vec::new()
+        };
         Ok(Self { column, levels, bufs: NumberBufs::default(), values: Vec::new() })
     }
 

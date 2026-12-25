@@ -81,7 +81,9 @@ impl<P: PieceSources> ChainReader<P> {
             if from >= to {
                 continue;
             }
-            let Some(chunk) = self.flagged_chunk((track, &series), c)? else { continue };
+            let Some(chunk) = self.flagged_chunk((track, &series), c)? else {
+                continue;
+            };
             for r in chunk.flag_runs().and_then(Result::ok).unwrap_or_default().iter() {
                 let first = c.first_item.saturating_add(u64::from(r.first));
                 let run = first.max(from)..first.saturating_add(u64::from(r.count)).min(to);

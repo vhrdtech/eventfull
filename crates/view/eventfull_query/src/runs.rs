@@ -425,7 +425,9 @@ fn columns_of(p: &Project<'_>, run: RunId, datasets: &Datasets) -> (Vec<ColumnRo
     let (mut out, mut left) = (Vec::new(), 0);
     let names: BTreeMap<TrackId, String> = p.tracks_of(run).unwrap_or_default().into_iter().collect();
     for d in datasets.by_run.get(&run).into_iter().flatten() {
-        let Some(Ok(data)) = p.store.path_value(&d.path).map(|v| dataset(&v)) else { continue };
+        let Some(Ok(data)) = p.store.path_value(&d.path).map(|v| dataset(&v)) else {
+            continue;
+        };
         for (name, unit, track) in columns(&data) {
             if out.len() == COLUMNS_LISTED_MAX {
                 left += 1;

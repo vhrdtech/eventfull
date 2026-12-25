@@ -35,7 +35,10 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn Error>> {
     let rows = count("ROWS", 20)?;
     let dir = tempfile::tempdir_in(scratch)?;
     println!("{tables} tables of {rows} rows, 5 columns: 3 of f64, 1 of i32, 1 of texts");
-    println!("{:<20} {:>12} {:>10} {:>10} {:>10} {:>10}", "shape", "bytes/table", "median ms", "slowest", "open ms", "paths ms");
+    println!(
+        "{:<20} {:>12} {:>10} {:>10} {:>10} {:>10}",
+        "shape", "bytes/table", "median ms", "slowest", "open ms", "paths ms"
+    );
 
     let empty = dir.path().join("empty.wwt");
     drop(Store::open(&empty, StoreOptions::deterministic())?);
@@ -59,7 +62,11 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn Error>> {
             ty: eventfull_dataset::stored::DatasetOwned::type_ref(),
             value: noise(n, described + cells),
         };
-        let value = PathValueOwned { content: PathContentOwned::Typed(item), runs: Vec::new(), blobs: Vec::new() };
+        let value = PathValueOwned {
+            content: PathContentOwned::Typed(item),
+            runs: Vec::new(),
+            blobs: Vec::new(),
+        };
         let put = PutPathOwned { path: path(n), value, moved_from: None };
         store.edit_paths(vec![PathEditOwned::Put(put)])?;
         Ok(())
@@ -130,7 +137,10 @@ fn write_table(store: &Store, n: u32, rows: u32) -> Result<(), Box<dyn Error>> {
     let new = NewTable {
         path: path(n),
         columns: Columns::new(columns)?,
-        conditions: Conditions::new(vec![Condition::number("input voltage", 12.0, "V"), Condition::text("board", &format!("B{n}"))])?,
+        conditions: Conditions::new(vec![
+            Condition::number("input voltage", 12.0, "V"),
+            Condition::text("board", &format!("B{n}")),
+        ])?,
         note: String::new(),
         by: Actor { id: ActorId(0), session: 0 },
         record: record(u64::from(n)),

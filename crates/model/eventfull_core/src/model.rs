@@ -1287,8 +1287,14 @@ impl ProjectModel {
         let left = self.entries.get(&self.turns.last(edit))?.place;
         let subjects = subjects(edit, &e.call, &e.inverse);
         let earlier = subjects.iter().filter_map(|s| self.touched.get(s)).flatten();
-        let gone = earlier.filter(|at| self.entries.get(*at).is_some_and(|a| a.place < e.place)).filter_map(|at| self.negated.get(at));
-        let by = gone.filter_map(|by| Some((self.entries.get(by)?.place, *by))).filter(|(place, _)| *place > left).max()?.1;
+        let gone = earlier
+            .filter(|at| self.entries.get(*at).is_some_and(|a| a.place < e.place))
+            .filter_map(|at| self.negated.get(at));
+        let by = gone
+            .filter_map(|by| Some((self.entries.get(by)?.place, *by)))
+            .filter(|(place, _)| *place > left)
+            .max()?
+            .1;
         Some(Refusal::ChangedSince { of, by })
     }
 

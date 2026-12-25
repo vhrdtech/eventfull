@@ -1,15 +1,38 @@
 //! Runs, what they were made from, layers and clocks.
 
 use eventfull_query::{
-    ClocksAnswer, CoverRow, InputRow, LayersAnswer, MadeFromAnswer, Maker, RunAnswer, RunState, RunsAnswer, SettingsText, StaleAnswer,
+    ClocksAnswer, CoverRow, DataKind, DataRow, InputRow, LayersAnswer, MadeFromAnswer, Maker, RunAnswer, RunState, RunsAnswer,
+    SettingsText, StaleAnswer,
 };
 
 use super::table::Table;
 use super::{Page, run, span};
 
+/// The tables and grids of a run, one after the other; empty for a run of recordings.
+fn holds(data: &[DataRow]) -> String {
+    data.iter().map(dataset).collect::<Vec<_>>().join("; ")
+}
+
+/// `table data/bench/gain, 5 rows, 2 columns`, with what is wrong with it.
+fn dataset(d: &DataRow) -> String {
+    let mut out = match d.kind {
+        DataKind::Table => {
+            let rows = d.rows.map_or_else(|| "rows not known".to_owned(), |n| format!("{n} rows"));
+            format!("table {}, {rows}, {} columns", d.path, d.columns)
+        }
+        DataKind::Grid => format!("grid {}, {} quantities", d.path, d.columns),
+        DataKind::Unread => d.path.clone(),
+    };
+    if let Some(why) = &d.trouble {
+        out.push_str(": ");
+        out.push_str(why);
+    }
+    out
+}
+
 impl Page {
     pub(super) fn runs(&mut self, a: &RunsAnswer) {
-        let mut t = Table::new("run written_by state >tracks >notes");
+        let mut t = Table::new("run written_by state >tracks >notes holds");
         for r in &a.runs.rows {
             let mut state = state(r.state).to_owned();
             if r.hidden {
@@ -19,9 +42,24 @@ impl Page {
                 state = format!("{state}, {} pruned", r.pruned);
             }
             let maker = r.maker.as_ref().map_or_else(|| "its record does not read".to_owned(), maker);
-            t.row([run(self.paint, &r.run), maker, state, r.tracks.to_string(), r.notes.to_string()]);
+            t.row([
+                run(self.paint, &r.run),
+                maker,
+                state,
+                r.tracks.to_string(),
+                r.notes.to_string(),
+                holds(&r.data),
+            ]);
         }
         self.list(&t, "no runs");
+        if self.first && !a.loose.is_empty() {
+            self.part("tables without their run");
+            a.loose.iter().for_each(|d| self.line(dataset(d)));
+            self.left(a.loose_left, "tables");
+        }
+        if self.first && a.data_cut {
+            self.line("the project has more tables than were looked at");
+        }
     }
 
     pub(super) fn run(&mut self, a: &RunAnswer) {
@@ -33,7 +71,19 @@ impl Page {
         }
         self.fact("aborted", a.abort.as_deref().unwrap_or_default());
         self.fact("read runs", a.inputs.iter().map(|r| run(self.paint, r)).collect::<Vec<_>>().join(", "));
+        for d in &a.run.data {
+            self.fact("holds", dataset(d));
+        }
         self.settings(&a.settings);
+        if !a.columns.is_empty() {
+            self.part("columns");
+            let mut t = Table::new("table column unit track");
+            for c in &a.columns {
+                t.row([c.path.clone(), c.name.clone(), c.unit.clone(), c.track.name.clone()]);
+            }
+            self.table(&t);
+            self.left(a.columns_left, "columns");
+        }
         self.part("tracks");
         let mut t = Table::new("track id");
         for n in &a.tracks {

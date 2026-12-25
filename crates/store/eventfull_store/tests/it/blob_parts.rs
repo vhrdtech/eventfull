@@ -240,9 +240,20 @@ fn a_track_records_without_a_gap_while_2_gib_are_put() {
 fn parts_of_any_size_make_the_same_bytes() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
-    for (seed, len) in [(1, 0), (2, 1), (3, PART - 1), (4, PART), (5, PART + 1), (6, 2 * PART), (7, 5 * PART + 17)] {
+    for (seed, len) in [
+        (1, 0),
+        (2, 1),
+        (3, PART - 1),
+        (4, PART),
+        (5, PART + 1),
+        (6, 2 * PART),
+        (7, 5 * PART + 17),
+    ] {
         let bytes = noise(seed, len);
-        let want = BlobRef { hash: ContentHash(*blake3::hash(&bytes).as_bytes()), len: len as u64 };
+        let want = BlobRef {
+            hash: ContentHash(*blake3::hash(&bytes).as_bytes()),
+            len: len as u64,
+        };
         for part in [PART / 7, PART, 6 * PART] {
             assert_eq!(begun(&store, &bytes, part).finish().expect("stored"), want, "{len} bytes by {part}");
         }

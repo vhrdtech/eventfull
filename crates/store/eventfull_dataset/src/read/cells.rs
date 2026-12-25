@@ -116,21 +116,29 @@ fn axes_of(fixed: &[FixedAxisOwned]) -> Result<Arc<[Axis]>, DatasetError> {
         // the symbol of the unit stands as the path of its type
         let unit = axis.unit.as_ref().map_or("", |unit| unit.path.as_str());
         if unit.len() > NAME_BYTES_MAX {
-            return Err(DatasetError::Axis { axis: axis.name.clone(), why: "its unit is longer than 255 bytes" });
+            return Err(DatasetError::Axis {
+                axis: axis.name.clone(),
+                why: "its unit is longer than 255 bytes",
+            });
         }
         let place = |at: i64| {
             let why = "the scale of its places is no number";
             scaled(axis.scale, at as f64).ok_or_else(|| DatasetError::Axis { axis: axis.name.clone(), why })
         };
         let places = match &axis.coords {
-            AxisCoordsOwned::Regular { origin, step } => {
-                Places::Regular { first: place(*origin)?, step: place(*step)?, count: axis.extent.0 }
-            }
+            AxisCoordsOwned::Regular { origin, step } => Places::Regular {
+                first: place(*origin)?,
+                step: place(*step)?,
+                count: axis.extent.0,
+            },
             AxisCoordsOwned::Listed(places) if places.len() == axis.extent.0 as usize => {
                 Places::Listed(places.iter().map(|at| place(*at)).collect::<Result<_, _>>()?)
             }
             AxisCoordsOwned::Listed(_) => {
-                return Err(DatasetError::Axis { axis: axis.name.clone(), why: "it has not a value for each place" });
+                return Err(DatasetError::Axis {
+                    axis: axis.name.clone(),
+                    why: "it has not a value for each place",
+                });
             }
             AxisCoordsOwned::Unknown(_) => {
                 return Err(DatasetError::Axis { axis: axis.name.clone(), why: "a newer version wrote its places" });
@@ -165,7 +173,10 @@ impl GridSource for StoredCells {
             (ReadPart::Imaginary, Parts::Complex) => 1,
             (ReadPart::Imaginary, Parts::One) => return Err(DatasetError::Damaged("the grid has no imaginary part".into())),
         };
-        let asked = (0..self.axes.len()).filter_map(|at| cells.at(at)).map(|r| r.start.get()..r.end.get()).collect::<Vec<_>>();
+        let asked = (0..self.axes.len())
+            .filter_map(|at| cells.at(at))
+            .map(|r| r.start.get()..r.end.get())
+            .collect::<Vec<_>>();
         match self.index.shape().shape.element.scalar() {
             Scalar::I8 => self.read::<i8>(&asked, part, f64::from),
             Scalar::I16 => self.read::<i16>(&asked, part, f64::from),
@@ -229,9 +240,9 @@ fn overlap(tile: &[Range<u32>], asked: &[Range<u32>]) -> Vec<(usize, usize, usiz
         }
         let (in_tile, in_asked) = ((both.start - t.start) as usize, (both.start - a.start) as usize);
         let (steps, len) = if axis == last { (1, side(&both)) } else { (side(&both), 1) };
-        let next = runs.iter().flat_map(|(from, to, _)| {
-            (0..steps).map(move |i| (from * side(t) + in_tile + i, to * side(a) + in_asked + i, len))
-        });
+        let next = runs
+            .iter()
+            .flat_map(|(from, to, _)| (0..steps).map(move |i| (from * side(t) + in_tile + i, to * side(a) + in_asked + i, len)));
         runs = next.collect();
     }
     runs

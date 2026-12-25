@@ -63,7 +63,7 @@ pub(super) fn list<'a>(
     views: impl Iterator<Item = (&'a str, &'a str)>,
     layout: &LayoutOwned,
 ) -> Vec<Hidden> {
-    let of_tracks = tracks.facts().filter(|facts| layout.hides(facts.lane(), &facts.hints));
+    let of_tracks = tracks.facts().filter(|facts| facts.counts_time && layout.hides(facts.lane(), &facts.hints));
     let mut out: Vec<_> = of_tracks
         .map(|facts| Hidden {
             lane: LaneId::Track(facts.lane()),

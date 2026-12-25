@@ -1058,7 +1058,10 @@ mod tests {
 
     fn info(id: u64, path: &str, clock: ClockKey) -> TrackInfo {
         let path = path.split('.').map(str::to_owned).collect();
-        TrackInfo { counts_time: clock != ROWS, ..TrackInfo::new(TrackId(id), path, clock) }
+        TrackInfo {
+            counts_time: clock != ROWS,
+            ..TrackInfo::new(TrackId(id), path, clock)
+        }
     }
 
     fn built(tracks: &[TrackInfo], layout: &LayoutOwned) -> Lanes {

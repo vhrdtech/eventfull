@@ -127,6 +127,12 @@ fn notes(out: &mut Text, check: &Check, all: bool, paint: Paint) {
             count(check.damaged_data, "place")
         ));
     }
+    if check.unnamed_bytes > 0 {
+        out.line(format_args!(
+            "  {} of attached files that were never put whole, or were put again; the next compact frees them",
+            bytes(check.unnamed_bytes)
+        ));
+    }
     if !check.clocks_redefined.is_empty() {
         out.line(format_args!(
             "  {} {} of an older eventfull shared a clock that was defined differently again. Their times may be read by what \

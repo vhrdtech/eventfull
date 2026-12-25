@@ -99,7 +99,18 @@ fn samples<P: PieceSources>(r: &ChainReader<P>, id: TrackId, channels: usize) ->
 fn assert_reads<P: PieceSources>(r: &ChainReader<P>, channels: u32, words: &[u32]) {
     let id = crate::series::id(&def(channels));
     let n = words.len() as u64;
-    for range in [0..u64::MAX, 0..n, 5..15, 20..35, 62..66, 64..128, 125..131, 70..120, n..n + 10, 7..7] {
+    for range in [
+        0..u64::MAX,
+        0..n,
+        5..15,
+        20..35,
+        62..66,
+        64..128,
+        125..131,
+        70..120,
+        n..n + 10,
+        7..7,
+    ] {
         let (got, ended) = read(r, id, range.clone());
         ended.unwrap_or_else(|e| panic!("flags of {range:?}: {e:?}"));
         assert_eq!(got, runs_of(words, range.clone()), "{range:?} of {n} samples");
@@ -302,7 +313,10 @@ fn a_chunk_without_a_flag_has_no_flags_column() {
 #[test]
 fn more_runs_than_a_chunk_holds_seal_it_early() {
     let n = 2 * FLAG_RUNS_MAX as u64 + 100;
-    for words in [(0..n).map(|i| (i % 2) as u32).collect::<Vec<_>>(), (0..n).map(|i| 1 + (i % 2) as u32).collect()] {
+    for words in [
+        (0..n).map(|i| (i % 2) as u32).collect::<Vec<_>>(),
+        (0..n).map(|i| 1 + (i % 2) as u32).collect(),
+    ] {
         let root = tempfile::tempdir().expect("scratch");
         let run = write(root.path(), SeriesChain::Own, 1, &words, RunOptions::deterministic());
         assert_eq!(columns(root.path(), run), vec![vec![ColumnKind::Samples, ColumnKind::Flags]; 3]);
@@ -363,7 +377,10 @@ fn forge(root: &Path, run: RunId, k: usize, column: &[u8]) -> Range<u64> {
 
 /// The bytes of a flag runs column that says `runs`: first sample, samples, flags.
 fn column(runs: &[(u32, u32, u32)]) -> Vec<u8> {
-    runs.iter().flat_map(|&(first, count, flags)| [first, count, flags]).flat_map(u32::to_le_bytes).collect()
+    runs.iter()
+        .flat_map(|&(first, count, flags)| [first, count, flags])
+        .flat_map(u32::to_le_bytes)
+        .collect()
 }
 
 /// Chunk `bad` of run `run`'s series doesn't read: a prefix read hands on the flags before it and gives the damage its
@@ -373,7 +390,9 @@ fn assert_damaged(root: &Path, run: RunId, words: &[u32], bad: &Range<u64>, what
     let r = open(root, run, ReadMode::Prefix);
     let (got, ended) = read(r.chain_of(id), id, 0..u64::MAX);
     assert_eq!(got, runs_of(words, 0..bad.start), "{what}: the flags before it");
-    let Err(StoreError::Damaged(damage)) = ended else { panic!("{what}: {ended:?}") };
+    let Err(StoreError::Damaged(damage)) = ended else {
+        panic!("{what}: {ended:?}")
+    };
     let stopped = r.chain_of(id).samples::<i32>(id, None).expect("samples").stopped;
     assert_eq!(stopped, Some(damage), "{what}: the samples stop at the same chunk");
     let (got, ended) = read(r.chain_of(id), id, bad.end..u64::MAX);

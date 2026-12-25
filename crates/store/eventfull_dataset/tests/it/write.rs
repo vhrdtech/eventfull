@@ -116,7 +116,9 @@ fn stated(store: &Store, path: &str) -> Option<u64> {
 }
 
 fn described(value: &PathValueOwned) -> DatasetOwned {
-    let eventfull_core::PathContentOwned::Typed(item) = &value.content else { panic!("no typed value: {value:?}") };
+    let eventfull_core::PathContentOwned::Typed(item) = &value.content else {
+        panic!("no typed value: {value:?}")
+    };
     DatasetOwned::from_item(item).expect("a dataset")
 }
 
@@ -191,7 +193,12 @@ fn texts_choices_dates_and_times_keep_their_missing_cells() {
     let cells = vec![
         texts(&[Some("B1"), Some(""), None, Some("µ")]),
         texts(&[Some("fail"), None, Some("pass"), Some("fail")]),
-        Values::Dates(vec![None, Some(Date::from_raw(-1)), Some(Date::from_raw(1_700_000_000_000_000_000)), None]),
+        Values::Dates(vec![
+            None,
+            Some(Date::from_raw(-1)),
+            Some(Date::from_raw(1_700_000_000_000_000_000)),
+            None,
+        ]),
         Values::Times(vec![Some(Tick(5)), Some(Tick(-5)), None, Some(Tick(i64::MAX))]),
         numbers(&[0.5, -3.0, 2.0, 1.0]),
     ];
@@ -219,12 +226,22 @@ fn rows_and_blocks_give_the_same_table() {
     const LEN: usize = 700;
     let root = tempfile::tempdir().expect("scratch");
     let store = store(root.path());
-    let columns = || vec![Column::number("gain", "dB"), stored_as("count", Element::U16), Column::label("board")];
+    let columns = || {
+        vec![
+            Column::number("gain", "dB"),
+            stored_as("count", Element::U16),
+            Column::label("board"),
+        ]
+    };
     let gain: Vec<f64> = (0..LEN).map(|i| if i % 7 == 3 { NAN } else { i as f64 / 8.0 }).collect();
     let count: Vec<f64> = (0..LEN).map(|i| if i % 5 < 2 { NAN } else { i as f64 }).collect();
     let names: Vec<Option<Arc<str>>> = (0..LEN).map(|i| (i % 3 > 0).then(|| Arc::from(format!("B{i}")))).collect();
     let block = |rows: Range<usize>| {
-        vec![numbers(&gain[rows.clone()]), numbers(&count[rows.clone()]), Values::Texts(names[rows].to_vec())]
+        vec![
+            numbers(&gain[rows.clone()]),
+            numbers(&count[rows.clone()]),
+            Values::Texts(names[rows].to_vec()),
+        ]
     };
     for (path, len) in [("data/rows", 1), ("data/blocks", 64), ("data/whole", LEN)] {
         let mut writer = create(&store, path, columns());
@@ -275,14 +292,23 @@ fn a_block_that_does_not_fit_leaves_no_cell() {
     let mut kinds = good();
     kinds.swap(0, 4);
     assert!(writer.append(kinds).is_err(), "texts as numbers");
-    assert!(writer.append(row(&[1.0, 2.0], &[3.0, 4.0], &[0.5, 0.5], "maybe", "B1")).is_err(), "no choice of the list");
+    assert!(
+        writer.append(row(&[1.0, 2.0], &[3.0, 4.0], &[0.5, 0.5], "maybe", "B1")).is_err(),
+        "no choice of the list"
+    );
     for count in [256.0, -1.0, 0.5, f64::INFINITY] {
         let e = writer.append(row(&[1.0, 2.0], &[3.0, count], &[0.5, 0.5], "pass", "B1"));
         assert_eq!(refused(e), ("count".to_owned(), 3), "{count}");
     }
-    assert_eq!(refused(writer.append(row(&[1.0, 2.0], &[3.0, 4.0], &[1e300, 0.5], "pass", "B1"))), ("level".to_owned(), 2));
+    assert_eq!(
+        refused(writer.append(row(&[1.0, 2.0], &[3.0, 4.0], &[1e300, 0.5], "pass", "B1"))),
+        ("level".to_owned(), 2)
+    );
     let long = "x".repeat(TEXT_BYTES_MAX + 1);
-    assert_eq!(refused(writer.append(row(&[1.0, 2.0], &[3.0, 4.0], &[0.5, 0.5], "pass", &long))), ("board".to_owned(), 2));
+    assert_eq!(
+        refused(writer.append(row(&[1.0, 2.0], &[3.0, 4.0], &[0.5, 0.5], "pass", &long))),
+        ("board".to_owned(), 2)
+    );
 
     assert_eq!(writer.append(good()), Ok(RowCount::new(4)));
     writer.finish().expect("whole");
@@ -299,12 +325,24 @@ fn a_kill_leaves_the_rows_until_then() {
     const FLUSHED: [usize; 2] = [100, 250];
     let root = tempfile::tempdir().expect("scratch");
     let store = store(root.path());
-    let mut writer = create(&store, PATH, vec![Column::label("board"), Column::number("gain", "dB"), stored_as("count", Element::I32)]);
+    let mut writer = create(
+        &store,
+        PATH,
+        vec![
+            Column::label("board"),
+            Column::number("gain", "dB"),
+            stored_as("count", Element::I32),
+        ],
+    );
     let name = |i: usize| Some(Arc::from(format!("B{i}")));
     let block = |rows: Range<usize>| {
         let gain: Vec<f64> = rows.clone().map(|i| i as f64 / 4.0).collect();
         let count: Vec<f64> = rows.clone().map(|i| i as f64).collect();
-        vec![Values::Texts(rows.map(name).collect()), Values::Numbers(gain), Values::Numbers(count)]
+        vec![
+            Values::Texts(rows.map(name).collect()),
+            Values::Numbers(gain),
+            Values::Numbers(count),
+        ]
     };
     let file = root.path().join("p.wwt");
     // the bytes of the file once so many rows were said to be durable
@@ -348,7 +386,10 @@ fn a_kill_leaves_the_rows_until_then() {
         }
         seen.insert(rows);
     }
-    assert!(seen.is_superset(&BTreeSet::from([0, 100, 250])), "cut before, between and after the flushes: {seen:?}");
+    assert!(
+        seen.is_superset(&BTreeSet::from([0, 100, 250])),
+        "cut before, between and after the flushes: {seen:?}"
+    );
 }
 
 /// The table is listed from its creation on, grows, and is whole once it is finished.
@@ -432,7 +473,12 @@ fn a_table_keeps_the_run_of_its_clock() {
     let recording = define(&store, &device(), 900);
     let place = ClockKey(0x91);
     define(&store, &Clock::places(place, "steps".into()), 901);
-    let times = |clock| vec![Column::new("moment", ColumnKind::Time(clock)), Column::new("until", ColumnKind::Time(clock))];
+    let times = |clock| {
+        vec![
+            Column::new("moment", ColumnKind::Time(clock)),
+            Column::new("until", ColumnKind::Time(clock)),
+        ]
+    };
     let mut writer = create(&store, PATH, times(DEVICE));
     writer.append(vec![Values::Times(vec![Some(Tick(7))]), Values::Times(vec![None])]).expect("a row");
     let run = writer.run();
@@ -446,7 +492,9 @@ fn a_table_keeps_the_run_of_its_clock() {
     // one that no run defines, and one that counts places
     for clock in [ClockKey(0x77), place] {
         let e = TableWriter::create(&store, new_table("data/other", times(clock))).map(|w| w.run());
-        let Err(DatasetError::Write(WriteError::Clock { column, .. })) = e else { panic!("{e:?}") };
+        let Err(DatasetError::Write(WriteError::Clock { column, .. })) = e else {
+            panic!("{e:?}")
+        };
         assert_eq!(column, "moment");
     }
     assert_eq!(runs(&store), before);
@@ -532,7 +580,10 @@ fn new_grid(path: &str, axes: Vec<Axis>) -> NewGrid {
 }
 
 fn small_axes() -> Vec<Axis> {
-    vec![Axis::regular("input", "V", 1.0, 1.0, 2).expect("an axis"), Axis::regular("load", "A", 0.0, 0.5, 3).expect("an axis")]
+    vec![
+        Axis::regular("input", "V", 1.0, 1.0, 2).expect("an axis"),
+        Axis::regular("load", "A", 0.0, 0.5, 3).expect("an axis"),
+    ]
 }
 
 /// The number of a cell of a test's grid, told apart by its place; some are missing.
@@ -546,9 +597,9 @@ fn places(cells: &CellBox, axes: usize) -> Vec<Vec<u32>> {
     let mut all = vec![Vec::new()];
     for axis in 0..axes {
         let range = cells.at(axis).expect("a range of each axis");
-        let longer = all.iter().flat_map(|at: &Vec<u32>| {
-            (range.start.get()..range.end.get()).map(|place| at.iter().copied().chain([place]).collect())
-        });
+        let longer = all
+            .iter()
+            .flat_map(|at: &Vec<u32>| (range.start.get()..range.end.get()).map(|place| at.iter().copied().chain([place]).collect()));
         all = longer.collect();
     }
     all
@@ -587,7 +638,9 @@ fn a_grid_is_written_by_tiles_and_reads_back() {
     }
     let store = store(root.path());
     let quantities = grid(&store, PATH);
-    let [efficiency, gain] = &quantities[..] else { panic!("two quantities") };
+    let [efficiency, gain] = &quantities[..] else {
+        panic!("two quantities")
+    };
     assert_eq!((efficiency.quantity().name.as_str(), efficiency.quantity().unit.symbol()), ("efficiency", "%"));
     assert_eq!((efficiency.parts(), gain.parts()), (Parts::One, Parts::Complex));
     assert_eq!(efficiency.conditions(), &conditions());
@@ -611,7 +664,10 @@ fn the_places_of_an_axis_are_kept() {
     let store = store(root.path());
     let written = |places: &[f64]| {
         let axes = vec![Axis::listed("load", "A", places).expect("an axis")];
-        let new = NewGrid { quantities: vec![quantity("loss", "W", Parts::One)], ..new_grid(PATH, axes) };
+        let new = NewGrid {
+            quantities: vec![quantity("loss", "W", Parts::One)],
+            ..new_grid(PATH, axes)
+        };
         write_grid(&store, new, |_, cells| Ok(vec![1.0; cells.count().get() as usize])).expect("written");
         let quantities = grid(&store, PATH);
         let axis = &quantities[0].axes()[0];
@@ -639,7 +695,10 @@ fn a_grid_that_fails_leaves_the_path_as_it_was() {
     let root = tempfile::tempdir().expect("scratch");
     let store = store(root.path());
     let whole = |_: usize, cells: &CellBox| Ok(vec![1.0; 2 * cells.count().get() as usize]);
-    let complex = |axes| NewGrid { quantities: vec![quantity("gain", "", Parts::Complex)], ..new_grid(PATH, axes) };
+    let complex = |axes| NewGrid {
+        quantities: vec![quantity("gain", "", Parts::Complex)],
+        ..new_grid(PATH, axes)
+    };
     write_grid(&store, complex(small_axes()), whole).expect("written");
     let before = store.path_value(PATH);
 
@@ -660,16 +719,19 @@ fn a_grid_that_fails_leaves_the_path_as_it_was() {
     assert!(matches!(refused(complex(Vec::new())), DatasetError::TooWide { has: 0, .. }));
     assert_eq!(refused(complex(vec![axis("x", 2), axis("x", 3)])), DatasetError::Twice("x".into()));
     let max = GRID_CELLS_MAX;
-    assert_eq!(refused(complex(vec![axis("x", 1 << 16), axis("y", (1 << 16) + 1)])), DatasetError::TooMany {
-        asked: CellCount::new((1 << 32) + (1 << 16)),
-        max
-    });
+    assert_eq!(
+        refused(complex(vec![axis("x", 1 << 16), axis("y", (1 << 16) + 1)])),
+        DatasetError::TooMany { asked: CellCount::new((1 << 32) + (1 << 16)), max }
+    );
     assert!(matches!(refused(complex(vec![axis(&"x".repeat(65), 2)])), DatasetError::Axis { .. }));
     let far = Axis::listed("x", "", &[1e-300, 1e300]).expect("an axis");
     assert!(matches!(refused(complex(vec![far])), DatasetError::Axis { .. }));
     let nothing = NewGrid { quantities: Vec::new(), ..complex(small_axes()) };
     assert_eq!(refused(nothing), DatasetError::Write(WriteError::NoQuantity));
-    let twice = NewGrid { quantities: vec![quantity("a", "", Parts::One); 2], ..complex(small_axes()) };
+    let twice = NewGrid {
+        quantities: vec![quantity("a", "", Parts::One); 2],
+        ..complex(small_axes())
+    };
     assert_eq!(refused(twice), DatasetError::Twice("a".into()));
     assert_eq!(runs(&store), begun, "refused before a run is begun");
     assert_eq!(store.path_value(PATH), before);
@@ -682,6 +744,8 @@ fn rows_count_from_zero() {
     let store = store(root.path());
     let mut writer = create(&store, PATH, vec![stored_as("count", Element::I8)]);
     let refused = writer.append(vec![numbers(&[1000.0])]);
-    let Err(DatasetError::Write(WriteError::Cell { row, .. })) = refused else { panic!("{refused:?}") };
+    let Err(DatasetError::Write(WriteError::Cell { row, .. })) = refused else {
+        panic!("{refused:?}")
+    };
     assert_eq!(row, RowIndex::new(0));
 }

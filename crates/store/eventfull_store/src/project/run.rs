@@ -5,6 +5,7 @@
 //! mux's: the project file numbers every owner's tracks in one space ([ww_tape::Definitions]).
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_core::{CallOwned, RunId, TracksOwned};
@@ -310,6 +311,25 @@ impl ProjectRun {
         let tracks = vec![eventfull_core::TrackId(id)];
         self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
         Ok(handle)
+    }
+
+    /// Define grid track `def` as [Self::add_grid] does, without a handle: [Self::grid_box] gives one per box. Its number
+    /// in the project file.
+    pub(crate) fn define_grid(&mut self, def: &TrackDefOwned, id: u64) -> Result<TrackNum, StoreError> {
+        let number = self.define(def)?;
+        let tracks = vec![eventfull_core::TrackId(id)];
+        self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
+        Ok(number)
+    }
+
+    /// The mux's handle of the box `cells` of grid track `number`, a range of cells per fixed axis, of values `S`.
+    pub(crate) fn grid_box<S: Scalar + Sample + Send + 'static>(
+        &self,
+        number: TrackNum,
+        cells: &[Range<u32>],
+        options: GridOptions,
+    ) -> Result<GridHandle<RunTapes, S>, StoreError> {
+        self.project.mux()?.grid_box::<S>(number, cells, options).map_err(StoreError::Mux)
     }
 
     /// What track `number` of the mux sends through as `sends` says, its chunks from item `first` on.

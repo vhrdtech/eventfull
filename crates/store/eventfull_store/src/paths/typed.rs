@@ -145,7 +145,9 @@ impl RootTypes {
         }
         for edit in call.path_edits() {
             let PathEditOwned::Put(put) = edit else { continue };
-            let Some((folder, allowed)) = self.deciding(&put.path) else { continue };
+            let Some((folder, allowed)) = self.deciding(&put.path) else {
+                continue;
+            };
             if reads(allowed, &put.value.content) == PathReads::Known || self.is_held(put, folder, model) {
                 continue;
             }

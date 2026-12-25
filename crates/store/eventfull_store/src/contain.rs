@@ -173,7 +173,9 @@ impl Store {
         let referenced: Vec<ProjectId> = needed.keys().copied().collect();
         for store in referenced.into_iter().filter_map(|p| self.referenced(p)) {
             for run in store.project().inner().with_model(eventfull_core::ProjectModel::runs_of_paths) {
-                let Some(holder) = store.project().data_in(run).filter(|p| *p != own) else { continue };
+                let Some(holder) = store.project().data_in(run).filter(|p| *p != own) else {
+                    continue;
+                };
                 if self.referenced(holder).is_some_and(|s| s.holds_data_of(run)) {
                     needed.entry(holder).or_default().insert(run);
                 }

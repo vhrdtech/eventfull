@@ -224,7 +224,7 @@ pub(crate) struct Inner {
     pub(crate) cache: Arc<ChunkCache>,
     /// What checks found of every chunk read, for every reader, snapshot and opened run
     pub(crate) verdicts: Arc<VerdictTable>,
-    hub: Arc<Hub>,
+    pub(crate) hub: Arc<Hub>,
     /// Tasks waiting for item counts of runs not made yet
     pub(crate) others: FollowedWaits,
     /// Each run closed in this process: its tracks' counts at the close, so a wait answers without reading the file.

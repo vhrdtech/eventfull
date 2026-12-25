@@ -184,7 +184,11 @@ impl Watches {
         if watches.is_empty() {
             return;
         }
-        let change = |path: &str| PathChange { path: path.to_owned(), by: at, has_value: model.state.paths.contains_key(path) };
+        let change = |path: &str| PathChange {
+            path: path.to_owned(),
+            by: at,
+            has_value: model.state.paths.contains_key(path),
+        };
         let changes: Vec<PathChange> = paths.map(change).collect();
         for w in watches {
             w.tell(&changes);

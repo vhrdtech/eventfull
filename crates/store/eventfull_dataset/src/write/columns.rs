@@ -87,7 +87,10 @@ pub(super) fn definitions(columns: &Columns) -> Vec<TrackDefOwned> {
                     stats: SeriesStats::all(element),
                     clip: None,
                 };
-                (ItemsOwned::Numbers { element, unit: unit_ref(&column.unit) }, numbers(1, Some(summaries), Vec::new()))
+                (
+                    ItemsOwned::Numbers { element, unit: unit_ref(&column.unit) },
+                    numbers(1, Some(summaries), Vec::new()),
+                )
             }
             ColumnKind::Date | ColumnKind::Time(_) => (plain(Element::I64), events.clone()),
             ColumnKind::Choice(_) => (plain(Element::U32), events.clone()),
@@ -166,7 +169,11 @@ impl ColumnTrack {
     pub(super) fn add_all(run: &mut RunWriter, columns: &Columns, definitions: &[TrackDefOwned]) -> Result<Vec<Self>, StoreError> {
         let of_items = columns.iter().zip(definitions).filter(|(c, _)| !c.is_number());
         let of_items: Vec<TrackDefOwned> = of_items.map(|(_, def)| def.clone()).collect();
-        let items = if of_items.is_empty() { Vec::new() } else { run.add_events_tracks(&of_items)? };
+        let items = if of_items.is_empty() {
+            Vec::new()
+        } else {
+            run.add_events_tracks(&of_items)?
+        };
         let mut items = items.into_iter();
         let mut next = || items.next().expect("a handle for each definition");
         let mut tracks = Vec::with_capacity(columns.len());

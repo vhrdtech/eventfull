@@ -213,7 +213,7 @@ fn a_value_names_only_runs_and_bytes_the_project_holds_or_those_it_named() {
     assert_eq!(m.check_attachments(&of_run(9)), Err(Refusal::Missing(Missing::Run(run(9)))));
     let file = edit(vec![put_value("files/a", of_blob(1))]);
     assert_eq!(m.check_attachments(&file), Err(Refusal::Missing(Missing::Blob(blob(1)))));
-    apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(1), value: 0, parts: 2 }));
+    apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(1), value: 0, parts: 2, lane: 0 }));
     assert_eq!(m.check_attachments(&file), Ok(()));
     apply(&mut m, &file);
     apply(&mut m, &CallOwned::DropBlobs(DropBlobsOwned { hashes: vec![blob(1).hash] }));
@@ -231,7 +231,7 @@ fn a_value_names_only_runs_and_bytes_the_project_holds_or_those_it_named() {
 fn bytes_of_every_version_are_needed() {
     let mut m = ProjectModel::new(PROJECT);
     for n in 1..=3 {
-        apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(n), value: u64::from(n), parts: 2 }));
+        apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(n), value: u64::from(n), parts: 2, lane: 0 }));
     }
     apply(&mut m, &edit(vec![put_value("files/a", of_blob(1))]));
     let beside = PathValueOwned { blobs: vec![blob(3)], ..of_blob(2) };
@@ -258,9 +258,7 @@ fn a_file_with_a_path_states_the_newest_wire() {
 /// A slot that names another path than its key, or a path no call could put, is refused with its key.
 #[test]
 fn a_slot_of_another_path_is_refused() {
-    let slot = |key: &str, path: &str| {
-        (SlotKey::Path(PathKey::of(key)), SlotOwned::Path(PathSlotOwned { path: path.into() }))
-    };
+    let slot = |key: &str, path: &str| (SlotKey::Path(PathKey::of(key)), SlotOwned::Path(PathSlotOwned { path: path.into() }));
     let made = |s| ProjectModel::from_slots(PROJECT, vec![s]).map(|m| m.path_versions("files/a").count());
     assert_eq!(made(slot("files/a", "files/a")), Ok(0));
     for (key, path) in [("files/a", "files/b"), ("etc/a", "etc/a"), ("files/../a", "files/../a")] {

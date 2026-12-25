@@ -135,7 +135,10 @@ impl Parts {
             let before = ends.range(..=(lane, item)).next_back();
             before.is_some_and(|((of, _), end)| *of == lane && item < *end)
         };
-        self.at.iter().filter(|(at, _)| !is_named(**at)).fold(0, |sum, (_, bytes)| sum.saturating_add(*bytes))
+        self.at
+            .iter()
+            .filter(|(at, _)| !is_named(**at))
+            .fold(0, |sum, (_, bytes)| sum.saturating_add(*bytes))
     }
 }
 
@@ -321,7 +324,10 @@ impl ProjectInner {
 
     /// Store `bytes` as an attachment, once: see [Store::put_attachment](crate::Store::put_attachment).
     pub(crate) fn put_attachment(&self, bytes: &[u8]) -> Result<BlobRef, StoreError> {
-        let blob = BlobRef { hash: ContentHash(*blake3::hash(bytes).as_bytes()), len: bytes.len() as u64 };
+        let blob = BlobRef {
+            hash: ContentHash(*blake3::hash(bytes).as_bytes()),
+            len: bytes.len() as u64,
+        };
         // a reader and a closed project say so before anything else
         drop(self.mux()?);
         self.takes_blob(blob.len)?;
@@ -478,7 +484,10 @@ impl ProjectInner {
     fn open_value(&self, mux: &TapeMux<RunTapes>, w: &mut Written) -> Result<OpenValue, StoreError> {
         let tracks = self.tracks.ok_or(StoreError::Refused(Refused::ReadOnly))?;
         self.state_wire(mux, w, WIRE_OF_OWNED_CLOCKS)?;
-        let options = BytesOptions { part_len: BLOB_PART_BYTES.get() as usize, ..BytesOptions::default() };
+        let options = BytesOptions {
+            part_len: BLOB_PART_BYTES.get() as usize,
+            ..BytesOptions::default()
+        };
         for lane in 0..BLOB_LANES_MAX {
             let number = lane.to_string();
             let dimensions = lane_dimensions(lane, &number);
@@ -543,7 +552,11 @@ impl ProjectInner {
         let parts = Parts::of(&self.pieces()?)?;
         let w = self.lock();
         let under_way = !self.puts.held().is_empty();
-        Ok(if under_way { 0 } else { parts.unnamed_bytes(w.model.state.blobs.values()) })
+        Ok(if under_way {
+            0
+        } else {
+            parts.unnamed_bytes(w.model.state.blobs.values())
+        })
     }
 
     /// Before the pieces before `seq` of the project's folder are removed: the attachments with a part in them stored
@@ -628,7 +641,12 @@ mod tests {
         let place = inner.stored_blob(&blob).expect("held");
         let long = StoredBlob { blob: BlobRef { len: u64::MAX, ..blob }, ..place };
         let parts = StoredBlob { parts: u64::MAX, ..long };
-        for (wrong, given) in [(long, 2), (parts, 2), (StoredBlob { lane: 1, ..place }, 0), (StoredBlob { lane: u16::MAX, ..place }, 0)] {
+        for (wrong, given) in [
+            (long, 2),
+            (parts, 2),
+            (StoredBlob { lane: 1, ..place }, 0),
+            (StoredBlob { lane: u16::MAX, ..place }, 0),
+        ] {
             let mut reader = BlobReader::new(ValueReader::new(inner.pieces().expect("the pieces"), wrong));
             for _ in 0..given {
                 assert_eq!(reader.next_part().expect("whole").map(<[u8]>::len), Some(part), "{wrong:?}");

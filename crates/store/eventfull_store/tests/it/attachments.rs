@@ -486,7 +486,10 @@ fn a_picture_of_many_parts_is_copied_and_read_on_from_the_base() {
     assert_eq!(alone.attachment(&blobs[0]).expect("without the base"), picture);
     drop(alone);
     damage(&path, &picture[2 * MIB + 1000..][..200]);
-    assert!(matches!(open(&path).attachment(&blobs[0]), Err(StoreError::Read(_))), "the overlay's own is damaged");
+    assert!(
+        matches!(open(&path).attachment(&blobs[0]), Err(StoreError::Read(_))),
+        "the overlay's own is damaged"
+    );
     let store = open_over(&path, base.path(), StoreOptions::deterministic());
     assert_eq!(store.attachment(&blobs[0]).expect("read on from the base's"), picture);
 }
