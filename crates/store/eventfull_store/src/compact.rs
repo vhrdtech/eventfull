@@ -49,7 +49,8 @@ impl Store {
     /// from then on. Every other run reads as before. A reader of the project file opened before keeps reading the
     /// file it opened.
     /// The attachments nothing needs go the same way, named in a [DropBlobs](eventfull_core::Call::DropBlobs) entry
-    /// ([crate::attachments]). With no run to remove and no such attachment nothing is written.
+    /// ([crate::attachments]). So do parts of attachments no entry names, of a put that ended early.
+    /// With none of these nothing is written.
     ///
     /// The state decides what goes, so it is first held against every call the file holds ([check](crate::check)): the
     /// whole file is read once, with the project's writer held.
@@ -86,7 +87,7 @@ impl Store {
             }
             Ok(crate::clock_names::removed_clocks(runs, &says))
         })?;
-        if done.runs.is_empty() && done.attachments.is_empty() {
+        if !done.rewritten {
             return Ok(Compacted {
                 runs: done.runs,
                 kept: done.kept,

@@ -58,6 +58,8 @@ pub(crate) struct FileCompacted {
     pub kept: Vec<RunId>,
     /// The attachments it removed.
     pub attachments: Vec<BlobRef>,
+    /// Whether the file was written anew: also for parts of attachments no entry names alone.
+    pub rewritten: bool,
     /// The project file's length before and after.
     pub bytes_before: u64,
     pub bytes_after: u64,
@@ -104,8 +106,8 @@ pub(crate) fn sync_folder(dir: &Path) -> Result<(), StoreError> {
 impl ProjectInner {
     /// Compact the project file, see the [module docs](self). `check` is asked, with the runs to remove and the
     /// writer held (no call or run can start meanwhile), whether they may go and what the project keeps of their clocks; its
-    /// refusal writes nothing, and neither does that of a state that lacks calls ([Self::state_whole]). With no run and no
-    /// attachment to remove nothing is written either.
+    /// refusal writes nothing, and neither does that of a state that lacks calls ([Self::state_whole]). With no run, no
+    /// attachment and no parts of a put that ended early to remove, nothing is written either.
     pub(crate) fn compact(
         &self,
         unsure: UnsureState,
@@ -128,12 +130,13 @@ impl ProjectInner {
             hidden.map(|(id, _)| *id).partition(|id| needed.contains(id))
         });
         let attachments = self.attachments_unneeded();
-        if runs.is_empty() && attachments.is_empty() {
+        if runs.is_empty() && attachments.is_empty() && self.unnamed_blob_bytes()? == 0 {
             let bytes = file_len(path)?;
             return Ok(FileCompacted {
                 runs,
                 kept,
                 attachments,
+                rewritten: false,
                 bytes_before: bytes,
                 bytes_after: bytes,
                 unsure: Vec::new(),
@@ -167,6 +170,7 @@ impl ProjectInner {
             runs,
             kept,
             attachments,
+            rewritten: true,
             bytes_before,
             bytes_after: file_len(path)?,
             unsure,
