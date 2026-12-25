@@ -3,12 +3,15 @@
 use std::path::Path;
 
 use eventfull_core::{
-    Actor, ActorId, CallOwned, CutOwned, EntryRef, EventsDef, PathEditOwned, PathValueOwned, Reach, Refusal, Stretch, UndoKind, UndoKinds,
+    Actor, ActorId, CallOwned, CutOwned, EditPathsOwned, EntryRef, EventsDef, PathEditOwned, PathValueOwned, ProjectState, Reach, Refusal,
+    Stretch, Undo, UndoKind, UndoKinds,
 };
 use eventfull_datagen::Rng;
 use eventfull_store::check::{Verdict, check};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Change, CloseAs, ProjectFile, ProjectOptions, Refused, RunOptions, RunWriter, Store, StoreError, StoreOptions};
+use eventfull_store::{
+    CallHook, Change, CloseAs, HookVerdict, ProjectFile, ProjectOptions, Refused, RunOptions, RunWriter, Store, StoreError, StoreOptions,
+};
 use eventfull_time::Tick;
 
 use crate::common::{HOST, clock, project_path, run_record, track};
@@ -341,4 +344,35 @@ fn the_file_holds_what_the_edits_in_force_left() {
     assert!(changed_since > 5, "some were refused for a later change: {changed_since}");
     drop(store);
     assert_whole(&path);
+}
+
+/// A hook that makes `instead` of every undo.
+struct Instead(CallOwned);
+
+impl CallHook for Instead {
+    fn check(&self, call: &CallOwned, _: Actor, _: &ProjectState) -> HookVerdict {
+        match call {
+            CallOwned::Undo(_) => HookVerdict::Adjust(Box::new(self.0.clone())),
+            _ => HookVerdict::Accept,
+        }
+    }
+}
+
+/// What a hook made of an undo is what is told: the edit it took back, not the one chosen.
+#[test]
+fn an_undo_a_hook_adjusts_tells_what_was_made() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(&project_path(root.path()));
+    let first = put_as(&store, ME, DATA, 1);
+    put_as(&store, ME, "files/a", 2);
+    put_as(&store, ME, SETTING, 3);
+    let undo_first = CallOwned::Undo(Undo { of: first });
+    let put_other = CallOwned::EditPaths(EditPathsOwned { edits: vec![put("files/b", value(4))] });
+    store.project().set_hook(Some(std::sync::Arc::new(Instead(undo_first))));
+    let undone = store.undo_by(ME, settings()).expect("undone");
+    assert_eq!((undone.edit, undone.stepped_over), (first, Vec::new()));
+    assert_eq!(store.path_value(DATA), None);
+    store.project().set_hook(Some(std::sync::Arc::new(Instead(put_other))));
+    let made = store.undo_by(ME, settings()).expect("made");
+    assert_eq!((made.edit, made.stepped_over), (made.at, Vec::new()), "it takes nothing back");
 }
