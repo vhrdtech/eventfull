@@ -4,7 +4,7 @@ use eventfull_core::{Actor, ActorId, ClockRef};
 use eventfull_store::{ProjectOptions, RunOptions, Store, StoreOptions, StoreWriter};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, FloatSecs, MapSegment, Rate, Ratio64, Tick};
 use eventfull_view::edit::{EditCommand, Editor, Target};
-use eventfull_view::{ViewContext, ViewState, Window};
+use eventfull_view::{ClockMatch, ClockRefOwned, LayoutOwned, ViewContext, ViewState, Window};
 use exact_units::Magnitude;
 
 use crate::heatmap_levels::record;
@@ -106,4 +106,48 @@ fn items_pasted_from_another_project_land_on_the_clock_they_were_on() {
     let left = ClockRef { key: KEY, run: Some(from_slow.id()) };
     assert_eq!(paste(&from_slow), (left, vec![left]), "told, and not on the clock of the key here");
     assert_eq!(names.resolve(left), None);
+}
+
+/// A layout with the reference clock of name `clock`.
+fn on_clock(clock: ClockKey) -> LayoutOwned {
+    let mut layout = LayoutOwned::new("saved");
+    layout.reference = Some(ClockRefOwned {
+        key: clock,
+        origin: ClockOrigin::Boot,
+        label: "device".into(),
+        run: None,
+    });
+    layout
+}
+
+/// A layout is used for more than one project. The other one has a recording of the same clock, not the run that the layout
+/// was saved with.
+#[test]
+#[ignore = "CORE-235: a layout names a run of one project"]
+fn a_saved_layout_knows_its_clock_in_another_project() {
+    let root = tempfile::tempdir().expect("scratch");
+    let open = |name: &str| Store::open(&root.path().join(name), StoreOptions::deterministic()).expect("a store");
+    let (from, here) = (open("from.wwt"), open("here.wwt"));
+    let _runs = [
+        run(&from, "monday", false, &[clock(KEY, 9)]),
+        run(&here, "tuesday", false, &[clock(KEY, 9)]),
+    ];
+    let mut layout = on_clock(KEY);
+    layout.save_clocks(&from.clock_names());
+    layout.load_clocks(&here.clock_names());
+    let reference = layout.reference.expect("a clock");
+    assert_eq!(reference.matches(&clock(KEY, 9)), ClockMatch::Same);
+}
+
+/// A recording takes the key that the module's clock of a layout went by.
+#[test]
+#[ignore = "CORE-235: a layout does not follow the names"]
+fn a_layout_in_memory_goes_on_with_its_clock_when_another_takes_the_name() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("a store");
+    let module = run(&store, "module", true, &[clock(KEY, 9)]);
+    let mut layout = on_clock(store.clock_names().name(module.id(), KEY));
+    let _recording = run(&store, "recording", false, &[clock(KEY, 6)]);
+    layout.save_clocks(&store.clock_names());
+    assert_eq!(layout.reference.expect("a clock").run, Some(module.id()));
 }
