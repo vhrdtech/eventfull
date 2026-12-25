@@ -91,6 +91,7 @@ use eventfull_view::{
 
 use crate::inspector::Inspector;
 use applies::LaneKind;
+pub use comments::ThreadPart;
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, Mark, row_px};
@@ -124,7 +125,6 @@ pub use settings::{
     PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
 };
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
-pub use comments::ThreadPart;
 pub use sources::{BADGE_LABEL, ColourHook, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL};
 pub use transport::{Click, CursorMove};
 pub use under::{UNDER_ITEMS_MAX, Under, UnderItem, UnderTrack, UnderValues};
