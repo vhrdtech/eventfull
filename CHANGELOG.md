@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Verdict::about`: what an export's files will be, said before: length, rate, shape, type and size (CORE-230).
 - `Preview::Sound`, `Preview::Arrays` and `Preview::None` tell how a format is shown before the export (CORE-230).
 - A NumPy archive takes a grid as an array of time and frequency, with the places of both axes (CORE-229).
+- `Timeline::set_alone` shows one lane by itself, for a picture of it (TL-61).
 - `Pixels::image` gives a drawn picture to egui, such as for a preview (TL-61).
 - `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).

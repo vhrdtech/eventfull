@@ -1778,7 +1778,9 @@ checked against the code on 3 Dec 2026.
   - Exports the timeline, the spectrum or the XY view as PNG or SVG, for a report or a bug.
   - Where: `crates/modules/eventfull_export_picture`.
   - The window that asks for size, look and file is the app's: Scopewright offers it in each of these views.
-  - Tested: `eventfull_export_picture/tests/it/`, read back by a PNG and an SVG parser.
+  - `Timeline::set_alone` shows one lane by itself, so a host draws a picture of that lane without lines for the others.
+  - Tested: `eventfull_export_picture/tests/it/`, read back by a PNG and an SVG parser; `eventfull_timeline`
+    `tests/ui/hidden.rs`.
 - 💡 **TL-62 log-text-details**
   - Will add coloured saved searches, in-line match highlights, a severity filter and a log marker lane, two-way hover.
   - Open: details for TL-39 and TL-28.
