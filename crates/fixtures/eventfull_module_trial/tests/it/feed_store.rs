@@ -225,7 +225,8 @@ fn findings_of_values() -> Vec<Seed> {
     ]
 }
 
-/// The seeds that are no finding: an honest feed of everything, so a run of the target begins with one.
+/// The seeds that are no finding: an honest feed of everything, so a run of the target begins with one, and a feed that this
+/// harness once took for a loss.
 fn honest() -> Vec<Seed> {
     let steps = vec![
         own_clock(1),
@@ -255,7 +256,17 @@ fn honest() -> Vec<Seed> {
         events(1, TickAt::Min, 1),
         end(1),
     ];
-    vec![seed("honest", Sink::Takes, steps)]
+    // both gaps wait for the item after them
+    let two_causes = vec![
+        own_clock(1),
+        track(1, Kind::Events),
+        Step::Gap { track: 1, items: Many::One, cause: Cause::Damaged },
+        Step::Gap { track: 1, items: Many::One, cause: Cause::FellBehind },
+    ];
+    vec![
+        seed("honest", Sink::Takes, steps),
+        seed("two-causes-at-the-end", Sink::Takes, two_causes),
+    ]
 }
 
 fn seeds() -> Vec<Seed> {
