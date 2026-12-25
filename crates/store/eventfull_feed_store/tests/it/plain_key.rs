@@ -157,6 +157,19 @@ fn a_run_made_of_a_modules_track_takes_no_key_from_a_recording() {
     assert_eq!(store.clock_names().name(run, DEVICE), DEVICE, "the recording was there first");
 }
 
+/// A comment on a module's clock, whose key nobody else has yet.
+#[test]
+#[ignore = "CORE-235: the key goes from a module to a later recording"]
+fn what_is_saved_on_a_modules_clock_stays_on_it_when_a_recording_comes() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    let made = module(&store, &[slow()], None);
+    let saved = store.clock_names().saved(store.clock_names().name(made, DEVICE));
+    recorded(&store, "recorder", &[clock(DEVICE.0, "device")], None);
+    let names = store.clock_names();
+    assert_eq!(names.resolve(saved), Some(names.name(made, DEVICE)), "it moved to the recording's clock");
+}
+
 /// No module: a recording of the project's own after one of a library.
 #[test]
 #[ignore = "CORE-235: the key goes to a later run of the project itself"]
