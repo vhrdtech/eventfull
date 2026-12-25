@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
 - `Contract::check`: whether a host can start a module for a contract, asked by host and kit (MOD-1).
@@ -25,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A long call of a module reports its progress, and its time limit counts from the last report (MOD-10).
 - A module that goes on with its work after a cancel is ended, with a reason of its own (MOD-10).
 - Listing modules reads at most 16 programs per folder, 4 GiB of programs and 64 MiB of shapes (MOD-3).
+- An exporter gives a module a long gap in parts, each no longer than one block (CORE-222).
 - `AllowList::take_back` takes back one permission; `Standing::Overlapping` and `Standing::Lacking` tell two more cases (MOD-9).
 - A setting's name has at most 128 bytes, a group's settings 64 KiB, one merge 16 MiB (MOD-6).
 - `start` asks the allow list itself; `StartError::NotAllowed` and `TooLittle` are new (MOD-9).
@@ -39,6 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::own_tracks`: the tracks of a run that eventfull wrote about its other tracks (FEED-5).
 - `eventfull_feed_api`: each side says how many frames it has taken, and `Attach` carries a number (FEED-8).
 - `Store::readers` lists the cursors that read a store's runs and how far each is behind (FEED-4).
+- Core wire `w4.18`: `StoreNote::FeedNumbers` and `StoreNote::ByModule`; older readers see an unknown note (FEED-6, FEED-7).
 - `StoreSink::stored_item` says which stored item a feed's number is after a gap; `FeedNumbers` reads it from the run (FEED-6).
 - Each track of a `StoreSink` states its origin: what the app gives and the feed's inputs (FEED-6).
 - `StoreSource` marks where a track is complete, counts late items, skips items for a slow reader (FEED-5).
@@ -71,8 +74,26 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).
+- `eventfull_export_program`: the formats of an export module as a program of its own, with one line in `main` (CORE-230).
+- `eventfull_export_client`: an app uses an export program like a module built in, each call with a limit (CORE-230).
+- `eventfull_export_testkit`: `check_program` checks an export program over its input and output (CORE-230).
 - `eventfull_export_host`: exports go through a module of the contract, whose answers are checked; a preview of the first rows (CORE-222).
+- The shared settings groups of exports carry their model, so an app can build their form (CORE-230).
+- NumPy export: samples as `.npz` with rate, gaps, scale and facts (CORE-229).
+- WAV and FLAC export of samples as they are stored; WAV past 4 GiB, FLAC up to 24 bits (CORE-227).
+- Export of digital levels as VCD (CORE-232).
+- Export to ASAM MDF 4: tables, samples and CAN frames in one file, by a program of its own (CORE-233).
+- Export of CAN frames as a candump log, Vector ASC or pcapng for Wireshark (CORE-231).
+- Export of a table as JSON (CORE-226).
+- The event table is a source of an export, its rows and columns as shown (AX-42).
+- `decode::Cell` keeps a cut or rounded value in full for exports; mixed units get a column each (AX-42).
+- `eventfull_export_picture`: a view laid out without a window and written as PNG or SVG (TL-61).
+- A boxed `Source` is a `Source` (CORE-222).
 - An export of samples whose scale does not fit exact numbers writes doubles and says so before (CORE-222).
+- An export ends when its module writes far more bytes than its rows can need (CORE-222).
+- Exports refuse disk images and old macro document formats (CORE-230).
+- Exports leave free 1 % of the disk, at most 2 GiB (CORE-222).
+- Exported files can be marked on Windows as files from outside (CORE-222).
 - `Timeline::path_shape` gives the shape a path in window points draws on the lanes, or the part on them (TL-365).
 - `ToolButtons` draws the selection tools without a timeline, the time range off with the host's reason (TL-365).
 - `Timeline::set_own_tools(false)` leaves the tool buttons and their keys to the host (TL-365).
@@ -80,6 +101,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::comment_on_selection` opens the composer on the selection (TL-365).
 - `Timeline::set_ghost_pin` shows a pin at a time; `Timeline::pick_time` makes the next click pick one (TL-365).
 - `EventTableView::under_path` names the rows and columns a path touches (TBL-7).
+- `Timeline::set_spotlight(false)` keeps lanes from dimming around the item under the pointer (TL-206).
+- `Sizes::torch_px` sets the torch's width, 8 to 200 points; `Motion::eased` eases the light over a time (TL-55, TL-206).
+- `RunningPlay` in the shared `ViewContext`: a linked view moves the playhead at its own frames, whoever plays (API-1).
+- The XY view plays on at its window's rate while the timeline is hidden; `XyView::cursor` tells its playhead (TL-150).
+- `ViewState::pause`, `watches_play` and `drive_by`, for hosts that play a view themselves (IX-15).
 - Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
 
 ### Changed
@@ -87,6 +113,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
 - Breaking: new variant `Change::Covered`: a run covers more time, or has a new clock, bundle or map (FEED-5).
 - Breaking: pushes to a track after its `StoreWriter` was dropped are refused as closed (FEED-4).
+- **Breaking:** a packet FFmpeg refuses as invalid data is skipped: `FrameSink::skipped` tells of it, `Pumped::skipped` counts it (TL-372).
+- While recording, a heat map's colours open at once to a louder sound and otherwise move slowly (TL-369).
+- A heat map in decibels spans 60 dB at least, so noise alone stays dark; `set_least_level_span` sets another (TL-368).
+- `HeatmapFloor` has a new field, `least`: the least span of a heat map's colours (TL-368).
+- The light, the dimming and the hover card show in the frame the pointer reaches an item (TL-206, TL-182).
+- During a drag, of a button or a file, no hover card shows and no lane dims (TL-206, TL-182).
+- The hover card's numbers change up to five times a second, before four (TL-182).
+- Breaking: `Motion` has the new field `still`, `Sizes` has `torch_px` (TL-206, TL-55).
+- Breaking: `EventLane::torch` takes the width; `TORCH_RANGE_PX` replaces `TORCH_PX` (TL-55).
+- Breaking: the command `eventfull-project` is now `ef`; `just install` puts it on PATH (QRY-1).
 - Over a wide group the hover card tells the items within 24 points of the pointer, lit (TL-55).
 - Breaking: `Spotlight` has the new field `torch`, `GroupCard` the new fields `whole` and `far` (TL-55).
 - Layouts are `w5.34`: the core types they hold are at `w4.17` (MRK-14).
@@ -94,7 +130,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A tool set during a drag takes effect with the next drag (TL-365).
 - `Store::put_attachment` and `Store::attachment`: bytes such as a comment's picture, stored once by hash in the project file (MRK-14).
 - `UserItem::attachments` names them; they stay while an item or an undo needs them, then go at a compact (MRK-14).
-- `ProjectOptions::attachments` limits each attachment (256 KiB) and all of a project (64 MiB) (MRK-14).
+- `ProjectOptions::attachments` limits each attachment (64 MiB) and all of a project (no limit by default) (MRK-14).
 - Editing a base comment copies its pictures into the overlay, so they stay when the base drops them (MRK-14).
 
 ### Changed
@@ -104,6 +140,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Density bars keep their shape while zooming; `GroupMark::bin_px` and packets' `Group::bar_px` are their width (TL-30).
 - `eventfull_export_base` is `eventfull_export_host`; `Format`, options, losses and text moved to `eventfull_export_module` (CORE-222).
 - CSV and tab-separated text live in `eventfull_export_text`; `Csv`, `Tsv` and `Xlsx` are formats of an export module (CORE-222).
+- **Breaking:** `ViewState::advance` takes an `Arc<dyn PlayClock>`, and a `PlayClock` is `Debug` (IX-15).
+- A loop keeps the time past its end, so it stays in step with the clock (TL-212).
 - **Breaking:** `ViewState::stretch_edge` and `jump_stretch` take `EdgesOf`: all lanes together or any one (TL-359).
 
 ### Removed
@@ -112,6 +150,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).
+- A track that stopped no longer says "live: being recorded" while its run is still written (TL-370).
+- A heat map's colours no longer start hundreds of decibels too low where digital silence lies between the sound (TL-367).
 - A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
 - An event at a clock's last tick no longer breaks its timeline; samples past it are refused (FEED-4).
 - A track that cannot be finished no longer keeps its run from closing (FEED-4).

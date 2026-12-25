@@ -15,11 +15,10 @@ seed := `od -An -N8 -tu8 /dev/urandom | tr -d ' '`
 
 # The producers, whose runs save their settings, and the filter some of these name
 saved_producers := "eventfull_field eventfull_bursts eventfull_rate eventfull_filter eventfull_series_op eventfull_histogram eventfull_spectrogram"
-# The crates of saved data, on stable wire_weaver lines, each after the crates whose types it names
-saved_crates := "eventfull_time eventfull_core eventfull_view eventfull_audio_in " + saved_producers
-saved_dirs := prepend("crates/", saved_crates)
+# The folders of the crates of saved data, on stable wire_weaver lines, each after the crates whose types it names
+saved_crates := prepend("crates/model/", "eventfull_time eventfull_core") + " crates/view/eventfull_view crates/model/eventfull_audio_in " + prepend("crates/store/", saved_producers)
 # Their snapshots as git pathspecs, quoted so that git, not the shell, matches a snapshot gone from the tree
-saved_snapshots := append("/api_snapshots/*.ron'", prepend("'", saved_dirs))
+saved_snapshots := append("/api_snapshots/*.ron'", prepend("'", saved_crates))
 
 # Bare `just` only lists the recipes
 default:
@@ -67,68 +66,68 @@ fuzz_limits_feed_store := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=120"
 [working-directory('fuzz')]
 fuzz-smoke:
     rm -rf smoke && mkdir smoke
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops smoke ../crates/eventfull_store_ops/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops smoke ../crates/fixtures/eventfull_store_ops/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-unsaved && mkdir smoke-unsaved
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops smoke-unsaved ../crates/eventfull_store_ops/seeds-unsaved -- -runs=30 -max_len=320 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops smoke-unsaved ../crates/fixtures/eventfull_store_ops/seeds-unsaved -- -runs=30 -max_len=320 {{ fuzz_limits }}
     rm -rf smoke-shape && mkdir smoke-shape
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape smoke-shape ../crates/eventfull_module_trial/seeds-shape -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape smoke-shape ../crates/fixtures/eventfull_module_trial/seeds-shape -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-answers && mkdir smoke-answers
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers smoke-answers ../crates/eventfull_module_trial/seeds-answers -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers smoke-answers ../crates/fixtures/eventfull_module_trial/seeds-answers -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-frames && mkdir smoke-frames
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-frames smoke-frames ../crates/eventfull_module_trial/seeds-frames -- -runs=300 -max_len=512 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-frames smoke-frames ../crates/fixtures/eventfull_module_trial/seeds-frames -- -runs=300 -max_len=512 {{ fuzz_limits }}
     rm -rf smoke-blocks && mkdir smoke-blocks
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-blocks smoke-blocks ../crates/eventfull_module_trial/seeds-blocks -- -runs=300 -max_len=512 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-blocks smoke-blocks ../crates/fixtures/eventfull_module_trial/seeds-blocks -- -runs=300 -max_len=512 {{ fuzz_limits }}
     rm -rf smoke-store && mkdir smoke-store
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store smoke-store ../crates/eventfull_module_trial/seeds-store -- -runs=30 -max_len=512 {{ fuzz_limits_feed_store }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store smoke-store ../crates/fixtures/eventfull_module_trial/seeds-store -- -runs=30 -max_len=512 {{ fuzz_limits_feed_store }}
 
 # Fuzz the store: a memory store and a file store against the model, operations from bytes (CORE-129). The corpus
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-store-ops *args:
     mkdir -p corpus
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds -- -max_len=1024 {{ fuzz_limits }} {{ args }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/fixtures/eventfull_store_ops/seeds -- -max_len=1024 {{ fuzz_limits }} {{ args }}
 
 # Fuzz unsaved runs: pushes, bounds, saves, discards and reads against the same runs written saved (CORE-188). The
 # corpus grows in fuzz/corpus-unsaved, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-unsaved-ops *args:
     mkdir -p corpus-unsaved
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops corpus-unsaved ../crates/eventfull_store_ops/seeds-unsaved -- -max_len=320 {{ fuzz_limits }} {{ args }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops corpus-unsaved ../crates/fixtures/eventfull_store_ops/seeds-unsaved -- -max_len=320 {{ fuzz_limits }} {{ args }}
 
 # Fuzz a module's shape file: the reader and the settings models over untrusted bytes (MOD-7). The corpus grows in
 # fuzz/corpus-shape, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-module-shape *args:
     mkdir -p corpus-shape
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape corpus-shape ../crates/eventfull_module_trial/seeds-shape -- -max_len=4096 {{ fuzz_limits }} {{ args }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape corpus-shape ../crates/fixtures/eventfull_module_trial/seeds-shape -- -max_len=4096 {{ fuzz_limits }} {{ args }}
 
 # Fuzz what a module sends to the host: the client over untrusted bytes, an answer or an error and never a hang
 # (MOD-7). The corpus grows in fuzz/corpus-answers, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-module-answers *args:
     mkdir -p corpus-answers
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers corpus-answers ../crates/eventfull_module_trial/seeds-answers -- -max_len=4096 {{ fuzz_limits }} {{ args }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers corpus-answers ../crates/fixtures/eventfull_module_trial/seeds-answers -- -max_len=4096 {{ fuzz_limits }} {{ args }}
 
 # Fuzz the frames of a feed: the receiver against a naive model of its tracks (FEED-9). The corpus grows in
 # fuzz/corpus-frames, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-feed-frames *args:
     mkdir -p corpus-frames
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-frames corpus-frames ../crates/eventfull_module_trial/seeds-frames -- -max_len=2048 {{ fuzz_limits }} {{ args }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-frames corpus-frames ../crates/fixtures/eventfull_module_trial/seeds-frames -- -max_len=2048 {{ fuzz_limits }} {{ args }}
 
 # Fuzz the blocks of a feed: honest blocks taken apart and changed, taken whole or refused by name (FEED-9). The corpus grows in
 # fuzz/corpus-blocks, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-feed-blocks *args:
     mkdir -p corpus-blocks
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-blocks corpus-blocks ../crates/eventfull_module_trial/seeds-blocks -- -max_len=2048 {{ fuzz_limits }} {{ args }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-blocks corpus-blocks ../crates/fixtures/eventfull_module_trial/seeds-blocks -- -max_len=2048 {{ fuzz_limits }} {{ args }}
 
 # Fuzz what a module's output does to a project: any items into the sink of a store, copied on and reopened (FEED-9). The corpus
 # grows in fuzz/corpus-store, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-feed-store *args:
     mkdir -p corpus-store
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store corpus-store ../crates/eventfull_module_trial/seeds-store -- -max_len=512 {{ fuzz_limits_feed_store }} {{ args }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store corpus-store ../crates/fixtures/eventfull_module_trial/seeds-store -- -max_len=512 {{ fuzz_limits_feed_store }} {{ args }}
 
 # Where the coverage build goes; the CLI tests find their binaries there by CARGO_TARGET_DIR
 cov_target := justfile_directory() / "target/llvm-cov-target"
@@ -155,14 +154,14 @@ windows:
 
 # The evolution check of saved data, then main's snapshots left as they are (a part of `lint`, a CI job of its own)
 evolution:
-    cargo run -q -p eventfull_evolution -- check {{ saved_dirs }}
+    cargo run -q -p eventfull_evolution -- check {{ saved_crates }}
     git diff --exit-code --stat --diff-filter=MD "$(git merge-base origin/main HEAD)" -- {{ saved_snapshots }}
 
 # eventfull_core embeds its version's snapshot, so a tagged tree builds only with them. eventfull_evolution compiles
 # none of them and runs while eventfull_core lacks that snapshot.
 # The release's files: the snapshots of saved data at the new version, checked (perch release, before commit and tag)
 release-files:
-    cargo run -q -p eventfull_evolution -- save {{ saved_dirs }}
+    cargo run -q -p eventfull_evolution -- save {{ saved_crates }}
 
 # Refresh the kittest image snapshots after an intended visual change (then commit tests/snapshots/*.png)
 snapshots:
@@ -170,7 +169,7 @@ snapshots:
     UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_gpu --test it
     UPDATE_SNAPSHOTS=1 cargo nextest run -p eventfull_gallery --test it snapshots::
 
-# Render the ww_tape book's data figures into crates/eventfull_book_shots/shots on llvmpipe (then commit them)
+# Render the ww_tape book's data figures into crates/apps/eventfull_book_shots/shots on llvmpipe (then commit them)
 book-shots:
     LIBGL_ALWAYS_SOFTWARE=1 cargo run -p eventfull_book_shots
 
@@ -182,10 +181,10 @@ scenarios *args:
 scenarios-run *args:
     cargo run -p eventfull_scenarios_run --profile deploy -- {{ args }}
 
-# The libraries are taken by apps through git; the binaries (eventfull-scenarios, eventfull-scenarios-run, eventfull_benchmarks) are run with
-# cargo, not put on PATH: install is a build check in the deploy profile.
+# The libraries are taken by apps through git, and the other binaries are run with cargo.
+# Put `ef` on PATH, which tells what a project file or tape holds (cargo puts it in ~/.cargo/bin)
 install:
-    cargo build --workspace --profile deploy
+    cargo install --locked --profile deploy --path crates/apps/eventfull_project_cli
 
 # Bring this checkout up to main: refuses on local changes, then pull, build, test
 deploy:

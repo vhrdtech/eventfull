@@ -1,8 +1,8 @@
 /* Track head mockups: eventfull's own tokens (theme/mod.rs), 1 CSS px = 1 egui point. */
-@font-face { font-family: Mono; src: url(../../../../crates/eventfull_timeline/fonts/JetBrainsMonoNL-Regular.ttf); }
-@font-face { font-family: Mono; font-weight: 700; src: url(../../../../crates/eventfull_timeline/fonts/JetBrainsMonoNL-Bold.ttf); }
-@font-face { font-family: Sans; src: url(../../../../crates/eventfull_timeline/fonts/IBMPlexSans-Regular.ttf); }
-@font-face { font-family: Sans; font-weight: 600; src: url(../../../../crates/eventfull_timeline/fonts/IBMPlexSans-SemiBold.ttf); }
+@font-face { font-family: Mono; src: url(../../../../crates/ui/eventfull_timeline/fonts/JetBrainsMonoNL-Regular.ttf); }
+@font-face { font-family: Mono; font-weight: 700; src: url(../../../../crates/ui/eventfull_timeline/fonts/JetBrainsMonoNL-Bold.ttf); }
+@font-face { font-family: Sans; src: url(../../../../crates/ui/eventfull_timeline/fonts/IBMPlexSans-Regular.ttf); }
+@font-face { font-family: Sans; font-weight: 600; src: url(../../../../crates/ui/eventfull_timeline/fonts/IBMPlexSans-SemiBold.ttf); }
 .dark { --bg:#0f0f10; --surface:#161617; --stripe:#131314; --raised:#1e1e20; --grid:#1f1f21; --line:#2c2c2f; --ink:#ececec; --ink2:#c4c4c6;
   --ink3:#8e8e92; --ink4:#505054; --accent:#f24c44; --wash:#f24c4418; --on:#0f0f10; --error:#f24c44; --errorbg:#3a1614; --warn:#e8b46a; --warnbg:#33260f;
   --blue:#63b1fd; --orange:#fdb12c; --green:#75b46c; --purple:#b94dfb; --olive:#d5ec6e; --sky:#3499ba; --verm:#fe701b; --teal:#78f1f8; --mag:#d266a1; --violet:#9983e9; --brown:#a3876e; --slate:#b0bbc9;

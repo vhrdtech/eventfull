@@ -1,0 +1,47 @@
+[package]
+name = "eventfull_core"
+description = "The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types (docs/evolution/versions.md in wire_weaver): w1, saved data and the format version of
+# eventfull's files. A change follows wire_weaver's evolution rules and bumps it (AGENTS.md); `just lint` checks it
+# against api_snapshots/
+[package.metadata.wire_weaver]
+wire = "w4.18"
+
+[features]
+default = ["std"]
+# std in the dependencies (shrink_wrap, ww_api, exact_units, eventfull_time, ww_version, ww_tape); off, the types need only core and alloc
+std = ["shrink_wrap/std", "ww_api/std", "exact_units/std", "eventfull_time/std", "ww_version/std", "ww_tape/std"]
+
+[dependencies]
+# spirit-level: allow(core-crate-deps) expires=2027-11-21 the contract's time types are eventfull_time's own (CORE-62): one time model
+eventfull_time = { workspace = true, features = ["shrink_wrap"] }
+# spirit-level: allow(core-crate-deps) expires=2027-11-21 rates and periods in the time types are exact_units values, in their wire forms
+exact_units = { workspace = true, features = ["shrink_wrap", "dimensionless", "information"] }
+# spirit-level: allow(core-crate-deps) expires=2027-11-21 every contract type's wire form derives from shrink_wrap
+shrink_wrap = { workspace = true }
+# spirit-level: allow(core-crate-deps) expires=2027-11-21 the Project trait is a ww_trait: its macros, no runtime
+ww_api = { workspace = true }
+# spirit-level: allow(core-crate-deps) expires=2027-11-21 type refs, typed items, dimensions and track kinds of the contract are ww_tape's, re-exported
+ww_tape = { workspace = true }
+# spirit-level: allow(core-crate-deps) expires=2027-11-21 run records and API bundles name versions as ww_version types
+ww_version = { workspace = true }
+
+[dev-dependencies]
+# tests/it/model.rs: calls in any order against the model
+proptest = { workspace = true }
+# tests/it/evolution.rs: the wire version and the saved bundle
+wire_weaver_core = { workspace = true }
+ww_self = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

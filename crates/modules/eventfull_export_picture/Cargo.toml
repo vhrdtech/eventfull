@@ -1,0 +1,36 @@
+[package]
+name = "eventfull_export_picture"
+description = "A view of eventfull as a PNG or SVG picture, with where it is from"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_host = { workspace = true }
+egui = { workspace = true }
+# reads the pixels of a view drawn off screen
+egui-wgpu = { workspace = true }
+# PNG in pure Rust, with text chunks and a physical size
+png = { workspace = true }
+
+# On the web egui-wgpu builds only with a web backend
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgpu"] }
+
+[dev-dependencies]
+eventfull_export_testkit = { workspace = true }
+eventfull_headless = { workspace = true }
+# parses the SVG, so it is checked by another implementation
+usvg = { workspace = true }
+
+[lints]
+workspace = true
+
+# wgpu is there for its feature: the code takes it through egui-wgpu
+[package.metadata.cargo-machete]
+ignored = ["wgpu"]

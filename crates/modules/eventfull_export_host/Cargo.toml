@@ -1,0 +1,26 @@
+[package]
+name = "eventfull_export_host"
+description = "The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_api = { workspace = true, features = ["local"] }
+# cells as writers read them, and the usual losses
+eventfull_export_module = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["std"] }
+# the calls of the contract's local trait
+wire_weaver = { workspace = true, features = ["std"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# the free space of the disk an export goes to
+fs4 = { workspace = true }
+
+[lints]
+workspace = true

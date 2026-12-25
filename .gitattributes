@@ -2,4 +2,4 @@
 # branches in flight together merge without a conflict there
 CHANGELOG.md merge=union
 # Compared byte for byte, so a checkout on Windows leaves their line ends alone
-crates/*/tests/golden/** -text
+crates/*/*/tests/golden/** -text

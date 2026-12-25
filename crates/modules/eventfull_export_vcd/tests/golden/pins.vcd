@@ -1,0 +1,30 @@
+$date 2025-11-15T09:46:40Z $end
+$version eventfull_export_testkit $end
+$comment Threshold: 1.65 V $end
+$comment Bench_1 is Bench 1 $end
+$comment SDA__1_ is SDA [1] $end
+$timescale 10 ps $end
+$scope module Bench_1 $end
+$var wire 1 ! SCL $end
+$var wire 1 " SDA__1_ $end
+$var wire 1 # IRQ $end
+$upscope $end
+$enddefinitions $end
+#100000000000
+$dumpvars
+1!
+0"
+x#
+$end
+#100000004167
+0!
+1"
+#100000029167
+1#
+#125000000000
+x!
+x"
+x#
+#150000000000
+1!
+#200000000000

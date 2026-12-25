@@ -1,0 +1,366 @@
+//! The shared view context (API-1): what linked views, the host and agents read and write together.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use eventfull_core::{ItemRef, RunId, TrackId};
+use eventfull_time::{ClockKey, Tick};
+
+use crate::running::{Playhead, RunningPlay};
+use crate::selection::Selection;
+use crate::window::{Window, WindowError};
+
+/// One view linked to a context, numbered by the context when it links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViewId(u64);
+
+/// The item under the pointer and the view it is under; none for the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hover {
+    /// The hovered item.
+    pub item: ItemRef,
+    /// The view whose pointer is on it: only that view's leaving clears it.
+    pub by: Option<ViewId>,
+}
+
+/// The time under the pointer (the skimmer, IX-1) and the view it is in; none for the host.
+///
+/// A view the pointer is over says where in time it points, so linked views show that instant: the XY view
+/// (TL-150) marks the path's point there, the timeline a line across its lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Skim {
+    /// The tick under the pointer, on the context's clock.
+    pub at: Tick,
+    /// The view whose pointer is there: only that view's leaving clears it.
+    pub by: Option<ViewId>,
+}
+
+/// Items of one track marked in every linked view: the events of a histogram's selected bins (AX-2). A timeline outlines
+/// the marks holding any of them; a table may list them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Highlight {
+    /// The run of the track, as an [ItemRef] names it.
+    pub run: RunId,
+    /// The track.
+    pub track: TrackId,
+    /// The items' ordinals, as an [ItemRef] of the track names them, ascending.
+    ordinals: Arc<[u64]>,
+}
+
+impl Highlight {
+    /// The items `ordinals` of `track` of `run`, in any order.
+    pub fn new((run, track): (RunId, TrackId), mut ordinals: Vec<u64>) -> Self {
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        Self { run, track, ordinals: ordinals.into() }
+    }
+
+    /// The items' ordinals, ascending.
+    pub fn ordinals(&self) -> &[u64] {
+        &self.ordinals
+    }
+
+    /// Whether it marks any of the items `ordinals` of its track.
+    pub fn holds_any(&self, ordinals: &core::ops::Range<u64>) -> bool {
+        let at = self.ordinals.partition_point(|&o| o < ordinals.start);
+        self.ordinals.get(at).is_some_and(|&o| o < ordinals.end)
+    }
+}
+
+/// The state views linked to one [ViewContext] share, all on its clock.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Shared {
+    /// The cursor (playhead), where the view that plays last put it: [Self::playhead] says where it stands now.
+    pub cursor: Option<Tick>,
+    /// The play under way in the view that moves the cursor; none while nothing plays. A cursor put by another view or
+    /// the host ends it, until the view that plays goes on from there.
+    pub play: Option<RunningPlay>,
+    /// The item under the pointer in any linked view.
+    pub hover: Option<Hover>,
+    /// The time under the pointer in any linked view.
+    pub skim: Option<Skim>,
+    /// The selected items and range.
+    pub selection: Selection,
+    /// The window unpinned views show; none until a view or the host sets one.
+    pub window: Option<Window>,
+    /// Items marked in every view.
+    pub highlight: Option<Highlight>,
+    /// The view in a place of its own ([ViewState::set_own_place](crate::ViewState::set_own_place)) whose cursor and
+    /// window these are: what sets either here moves that view alone.
+    pub lead: Option<ViewId>,
+    /// Whether the views in places of their own show one window all the same, for comparing side by side.
+    pub windows_linked: bool,
+}
+
+impl Shared {
+    /// Where the playhead stands now: by the play under way, else the cursor. A view that shows it asks each frame, and
+    /// draws again while it moves.
+    pub fn playhead(&self) -> Playhead {
+        match &self.play {
+            Some(play) if play.holds(self.cursor) => play.now(),
+            _ => Playhead { at: self.cursor, moves: false },
+        }
+    }
+
+    /// Drops the selected and the hovered item `keep` refuses; true when anything went.
+    pub fn retain_items(&mut self, mut keep: impl FnMut(&ItemRef) -> bool) -> bool {
+        let mut changed = self.selection.retain(&mut keep);
+        if self.hover.is_some_and(|h| !keep(&h.item)) {
+            self.hover = None;
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// A shared, versioned [Shared] on one reference clock; clones point at the same state.
+///
+/// Each change that alters the state raises [ViewContext::version] by one, so a view repaints only when it moved.
+///
+/// It is `Send` and `Sync`: views on several threads, the host and agents may share clones. Every call takes one
+/// lock for its own duration only; [ViewContext::update] runs the caller's closure under that lock, so the closure
+/// must not call this context (or a clone of it), or the thread deadlocks. A closure that panics changes nothing:
+/// the state is replaced only after it returns, and the context goes on working for every view.
+#[derive(Debug, Clone)]
+pub struct ViewContext {
+    clock: ClockKey,
+    inner: Arc<Mutex<Inner>>,
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    version: u64,
+    shared: Shared,
+    /// Views linked so far, for the next [ViewId].
+    views: u64,
+}
+
+impl ViewContext {
+    /// An empty context on `clock`, at version 0.
+    pub fn new(clock: ClockKey) -> Self {
+        Self { clock, inner: Arc::new(Mutex::new(Inner::default())) }
+    }
+
+    /// The reference clock every tick and window here counts.
+    pub fn clock(&self) -> ClockKey {
+        self.clock
+    }
+
+    /// The version: 0 when made, one up per change.
+    pub fn version(&self) -> u64 {
+        self.lock().version
+    }
+
+    /// The state and its version.
+    pub fn get(&self) -> (u64, Shared) {
+        let g = self.lock();
+        (g.version, g.shared.clone())
+    }
+
+    /// Changes the state by `f`, as the host or an agent does; refuses a window on another clock, changing nothing.
+    /// Returns the version after.
+    ///
+    /// `f` runs under the context's lock on a copy of the state: it must not call this context or a clone of it, which
+    /// would deadlock. When `f` panics, the state stays as it was.
+    pub fn update(&self, f: impl FnOnce(&mut Shared)) -> Result<u64, WindowError> {
+        let mut g = self.lock();
+        let mut next = g.shared.clone();
+        f(&mut next);
+        if let Some(w) = &next.window
+            && w.clock() != self.clock
+        {
+            return Err(WindowError::ClockMismatch { expected: self.clock, got: w.clock() });
+        }
+        if next != g.shared {
+            g.shared = next;
+            g.version += 1;
+        }
+        Ok(g.version)
+    }
+
+    /// Drops the selected and the hovered item `keep` refuses, as the host does after the store dropped items from
+    /// memory; linked views take it in by [ViewState::sync](crate::ViewState::sync). True when anything went.
+    ///
+    /// `keep` runs under the context's lock, as in [ViewContext::update].
+    pub fn retain_items(&self, keep: impl FnMut(&ItemRef) -> bool) -> bool {
+        let before = self.version();
+        // `update` only refuses a window on another clock, which a retain never touches.
+        let after = self.update(|s| {
+            s.retain_items(keep);
+        });
+        after.is_ok_and(|v| v != before)
+    }
+
+    /// The state and its version when the version moved past `seen`; nothing is copied when it did not.
+    fn since(&self, seen: u64) -> Option<(u64, Shared)> {
+        let g = self.lock();
+        (g.version != seen).then(|| (g.version, g.shared.clone()))
+    }
+
+    /// A number for a view linking now, the version and the state it links at.
+    fn join(&self) -> (ViewId, u64, Shared) {
+        let mut g = self.lock();
+        g.views += 1;
+        (ViewId(g.views), g.version, g.shared.clone())
+    }
+
+    /// The view in a place of its own that leads ([Shared::lead]).
+    pub fn lead(&self) -> Option<ViewId> {
+        self.lock().shared.lead
+    }
+
+    /// Whether views in places of their own show one window ([Shared::windows_linked]).
+    pub fn windows_linked(&self) -> bool {
+        self.lock().shared.windows_linked
+    }
+
+    /// Whether `other` is this context, not a copy of its state.
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// A view's change by `f`, the view last synced at `seen`: the version after, and whether `seen` was current, so
+    /// the view knows it has missed nothing else.
+    fn push(&self, seen: u64, f: impl FnOnce(&mut Shared)) -> (u64, bool) {
+        let mut g = self.lock();
+        let current = g.version == seen;
+        let mut next = g.shared.clone();
+        f(&mut next);
+        if next != g.shared {
+            g.shared = next;
+            g.version += 1;
+        }
+        (g.version, current)
+    }
+
+    /// Drops the hover and the skim view `id` set and its play, as the view unlinks or goes away.
+    fn leave(&self, id: ViewId) {
+        let mut g = self.lock();
+        let hover = g.shared.hover.is_some_and(|h| h.by == Some(id));
+        let skim = g.shared.skim.is_some_and(|s| s.by == Some(id));
+        if hover {
+            g.shared.hover = None;
+        }
+        if skim {
+            g.shared.skim = None;
+        }
+        let play = g.shared.play.as_ref().is_some_and(|p| p.by() == id);
+        if play {
+            g.shared.play = None;
+        }
+        if hover || skim || play {
+            g.version += 1;
+        }
+    }
+
+    /// The lock, poisoned or not: every change is made on a copy and stored after the closure returns, so a panic
+    /// under the lock leaves the state whole.
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One view's link to a [ViewContext] (API-1): its number there, the version it has taken in, and its changes.
+///
+/// [ViewState](crate::ViewState) links through one; a view without a time window of its own, such as the XY view
+/// (TL-150), holds one itself. A clone is another view with a number of its own, so it never clears what the view it
+/// was copied from set. Dropped, it takes the hover and the skim it set and its play with it.
+#[derive(Debug)]
+pub struct ViewLink {
+    ctx: ViewContext,
+    /// The context version this view has taken in.
+    seen: u64,
+    /// This view's number in the context.
+    id: ViewId,
+}
+
+impl Clone for ViewLink {
+    fn clone(&self) -> Self {
+        let (id, ..) = self.ctx.join();
+        Self { ctx: self.ctx.clone(), seen: self.seen, id }
+    }
+}
+
+impl Drop for ViewLink {
+    fn drop(&mut self) {
+        self.ctx.leave(self.id);
+    }
+}
+
+impl ViewLink {
+    /// Links a new view to `ctx`; it has taken in the state as it is now.
+    pub fn new(ctx: &ViewContext) -> Self {
+        Self::joined(ctx).0
+    }
+
+    /// Links a new view to `ctx`: the link, and the version and state it links at.
+    pub(crate) fn joined(ctx: &ViewContext) -> (Self, u64, Shared) {
+        let (id, seen, shared) = ctx.join();
+        (Self { ctx: ctx.clone(), seen, id }, seen, shared)
+    }
+
+    /// The context.
+    pub fn context(&self) -> &ViewContext {
+        &self.ctx
+    }
+
+    /// This view's number in the context.
+    pub fn id(&self) -> ViewId {
+        self.id
+    }
+
+    /// The state when it changed since this view last took it in, which it now has; None when nothing changed.
+    pub fn take(&mut self) -> Option<Shared> {
+        let (version, shared) = self.ctx.since(self.seen)?;
+        self.seen = version;
+        Some(shared)
+    }
+
+    /// Changes the state by `f` as this view does. A view that had taken in every change before keeps up with its own;
+    /// else the next [Self::take] still gives what it missed.
+    ///
+    /// `f` runs under the context's lock, as in [ViewContext::update].
+    pub fn push(&mut self, f: impl FnOnce(&mut Shared)) {
+        let (version, current) = self.ctx.push(self.seen, f);
+        if current {
+            self.seen = version;
+        }
+    }
+
+    /// Sets the hovered item as this view's; `None` clears the shared hover only when this view set it. Returns the
+    /// shared hover after.
+    pub fn set_hover(&mut self, item: Option<ItemRef>) -> Option<ItemRef> {
+        let id = self.id;
+        let mut after = item;
+        self.push(|s| {
+            match item {
+                Some(item) => s.hover = Some(Hover { item, by: Some(id) }),
+                None if s.hover.is_some_and(|h| h.by == Some(id)) => s.hover = None,
+                None => {}
+            }
+            after = s.hover.map(|h| h.item);
+        });
+        after
+    }
+
+    /// Sets the time under this view's pointer; `None` clears the shared skim only when this view set it. Returns the
+    /// shared skim after.
+    pub fn set_skim(&mut self, at: Option<Tick>) -> Option<Skim> {
+        let id = self.id;
+        let mut after = None;
+        self.push(|s| {
+            match at {
+                Some(at) => s.skim = Some(Skim { at, by: Some(id) }),
+                None if s.skim.is_some_and(|k| k.by == Some(id)) => s.skim = None,
+                None => {}
+            }
+            after = s.skim;
+        });
+        after
+    }
+}
+
+const _: () = {
+    const fn shareable<T: Send + Sync>() {}
+    shareable::<ViewContext>();
+    shareable::<ViewLink>();
+};
