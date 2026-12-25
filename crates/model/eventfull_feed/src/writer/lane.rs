@@ -323,7 +323,10 @@ impl Lane {
             let run = if flags == 0 { 0 } else { FLAG_RUN_LEN };
             here.fits(lanes.saturating_mul(size_of::<T>()), limits)?;
             // its flags take bytes of the block, and are none of what its columns are counted as unpacked
-            here.fits(lanes.saturating_mul(size_of::<T>()).saturating_add(run), CutLimits { unpacked_max: usize::MAX, ..limits })?;
+            here.fits(
+                lanes.saturating_mul(size_of::<T>()).saturating_add(run),
+                CutLimits { unpacked_max: usize::MAX, ..limits },
+            )?;
         }
         let count = values.len() / lanes;
         let Some(before_last) = count.checked_sub(1) else {

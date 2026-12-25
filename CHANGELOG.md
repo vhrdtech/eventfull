@@ -23,6 +23,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::blob_writer` and `blob_reader` put and read files of any length a part at a time, in little memory (CORE-237).
 - `StoredBlob::lane` and `blob_track`: up to 16 attachments are put side by side, each on its own track (CORE-237).
 - `Check::unnamed_bytes`: bytes of attachments no entry names, which the next compact frees (CORE-237).
+- `Undecided::SlotsLost`: a check of a trimmed project tells how many state slots it could not read (CORE-236).
+- `Refused::TooManyPaths` and `EntryTooLong` say how much one entry takes, in place of `Refused::TooMany` there (CORE-236).
 - `Store::move_paths`, `restore_path`, `path_trail` and `paths_changed_by` (CORE-236).
 - `ProjectOptions::state_bytes_max`: past it a call that adds is refused, `Refused::StateFull` (CORE-236).
 - A compact and a trim keep the tables that any version of a path names; `Store::store_of` reads another project's paths (CORE-236).
@@ -181,6 +183,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- The state of a memory project takes at most a quarter of its `MemoryBound`; past it edits are refused (CORE-236).
+- A compact, a trim and a prune are refused while the open left out state slots, `Refused::SlotsLeftOut` (CORE-236).
+- A check names objects an older build made differently, without damage; a cut redone there may read as undone (CORE-243).
 - `Compacted` has `kept`, `Trimmed` has `held_by`; a trim may stop early (CORE-236).
 - `prune_track` refuses a run that any version of a path names; copies take such runs of referenced projects (CORE-236).
 - Breaking: `BLOB_BYTES_MAX` is gone. An attachment has no length limit unless a host sets `AttachmentLimits` (CORE-237).
@@ -259,6 +264,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A call too long for its entry is refused before it is applied, and the project stays open (CORE-236).
 - A damaged state slot in a trimmed project is left out and counted, `EntriesLost::slots` (CORE-236).
+- The undo of a keep joins its cut again; undoing the cut then brings everything back (CORE-243).
+- An undo or redo that needs a trimmed run is refused (CORE-239).
 - An undo after a redo takes a cut or a value back again; a refused undo of several items changes nothing (CORE-239).
 - A crafted entry that repeats runs, tracks or stretches no longer takes seconds or gigabytes to read (CORE-241).
 - A module stayed busy for good after 16 jobs whose code had panicked (MOD-14).

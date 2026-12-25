@@ -5,7 +5,8 @@ use std::convert::Infallible;
 use std::task::{Context, Poll, Waker};
 
 use eventfull_feed::{
-    ByTime, EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleFlags, SampleValues, TrackForm, TrackShape, WriteItems,
+    ByTime, EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleFlags, SampleValues, TrackForm, TrackShape,
+    WriteItems,
 };
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
 use eventfull_time::Tick;
@@ -84,7 +85,11 @@ impl WriteItems for Writer {
     }
 
     fn push_flagged<T: FeedSample>(&mut self, _: TrackNum, values: &[T], flags: u32) -> Result<(), Infallible> {
-        self.told.push(if flags == 0 { Samples(values.len() / 2) } else { Flagged(values.len() / 2, flags) });
+        self.told.push(if flags == 0 {
+            Samples(values.len() / 2)
+        } else {
+            Flagged(values.len() / 2, flags)
+        });
         Ok(())
     }
 
@@ -267,7 +272,14 @@ fn samples_are_told_with_their_flags() {
     batch.flags.push(2..5, 1);
     batch.flags.push(5..6, 8);
     let news = vec![define(DescribeOwned::Track(def)), News::Samples(batch)];
-    let expected = [Begin(100), Grid(Box::new(grid)), Samples(2), Flagged(3, 1), Flagged(1, 8), Samples(4)];
+    let expected = [
+        Begin(100),
+        Grid(Box::new(grid)),
+        Samples(2),
+        Flagged(3, 1),
+        Flagged(1, 8),
+        Samples(4),
+    ];
     assert_eq!(told(&mut Pump::default(), Writer::default(), news), expected, "a part for each change of flags");
 }
 

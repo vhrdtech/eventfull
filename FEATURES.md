@@ -1456,6 +1456,14 @@ checked against the code on 3 Dec 2026.
     remove are entries of the project, so each is undone and redone.
   - One entry changes several, all or none. Every version stays with its bytes. A run that a path names is not deleted.
   - Open: a table's data written anew at the end of a memory project's chain would let its old pieces go.
+  - Open: every open to write reads all versions and every cut writes them again: both grow with versions, not with paths. A
+    limit of versions a path, or old ones left to the entries, would bound it. `eventfull_benchmarks paths-open` measures it.
+  - Open: a removal keeps the versions, so only a higher `state_bytes_max` frees a full state (384 MiB or 2 Mi slots by
+    default, a quarter of its bound for a memory project).
+  - Open: one bad path in an entry leaves out the whole entry, its good paths too.
+  - Open: a project with a state slot that does not read frees no space (`Refused::SlotsLeftOut`), and no call mends it.
+  - One entry changes 16 384 paths, so a folder of 8192 is renamed at once while the entry fits in 4 MiB. Past that a rename is
+    refused with the counts or bytes, and is made in parts.
   - Where: `eventfull_core/src/paths.rs`, `eventfull_store/src/paths/`, `contain.rs`, `project/{compact,pieces,memory}.rs`.
   - Tested: `paths.rs` in `tests/it/` of both, `eventfull_store/tests/it/paths_carry.rs`.
 - 🚧 **CORE-237 streamed-blobs**
@@ -1479,6 +1487,10 @@ checked against the code on 3 Dec 2026.
   - Undo can step over the changes of a kind, such as settings, and leaves them as they are.
   - The model tells an entry's kinds and the next step for a list of kinds; `Store::undo_by` takes the list.
   - Where: `eventfull_core/src/undo_kinds.rs`, `eventfull_store/src/undo_by.rs`. Tested: `undo_kinds.rs` in `tests/it/` of both.
+- 🚧 **CORE-243 undone-keep-joins-its-cut**
+  - The undo of a keep joins the kept stretch to its cut again, so the undo of the cut brings everything back.
+  - A file an older build wrote opens as it was written; a check names what that build made differently, without damage.
+  - Where: `eventfull_core/src/model.rs` (`join`, `apply_written`). Tested: `eventfull_core/tests/it/undo_kinds.rs`.
 - 🚧 **CORE-242 series-flags**
   - The flags given with a series' samples are kept in their chunk as runs and read back, sealed or open.
   - A chunk without a flag has no such column. A column that says what no writer writes makes a damaged chunk.

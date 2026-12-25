@@ -431,13 +431,7 @@ fn moved(form: Arc<TrackForm>, items: &Range<u64>, first_item: ItemNum, bytes: &
         }
         Ok(News::Samples(batch)) if is_all(batch.len()) => {
             let grid = move_grid(batch.grid, first_item.get() - items.start, &form)?;
-            return Ok(Step::Samples {
-                form,
-                first_item,
-                grid,
-                values: batch.values,
-                flags: batch.flags,
-            });
+            return Ok(Step::Samples { form, first_item, grid, values: batch.values, flags: batch.flags });
         }
         Err(Wrong::Frame(Bad::TooLarge { .. })) => GapCause::TooLarge,
         Ok(_) | Err(_) => GapCause::Damaged,

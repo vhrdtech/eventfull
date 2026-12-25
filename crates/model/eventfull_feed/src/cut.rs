@@ -354,9 +354,7 @@ impl Cutter {
                 let rest = batch.items.part(skip..batch.items.len()).ok_or_else(not_items)?;
                 self.events(form, items.start, &rest)
             }
-            News::Samples(batch) => {
-                self.values(form, (items.start, batch.grid), (&batch.values, &batch.flags), skip)
-            }
+            News::Samples(batch) => self.values(form, (items.start, batch.grid), (&batch.values, &batch.flags), skip),
             _ => Err(not_items()),
         }
     }

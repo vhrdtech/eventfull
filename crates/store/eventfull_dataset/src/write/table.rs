@@ -8,9 +8,9 @@ use eventfull_store::{ClockNames, Store, StoreError, WallClock};
 use eventfull_time::{Clock, Tick};
 use ww_tape::ClockNum;
 
-use super::{ROWS_WITHOUT_CELL_MAX, WriteError};
 use super::columns::{Tracks, check_cells, definitions, rows_with_cells};
 use super::place::{OpenRun, Place, ROWS_CLOCK, value_of};
+use super::{ROWS_WITHOUT_CELL_MAX, WriteError};
 use crate::stored::{DatasetOwned, StoredKindOwned, StoredTableOwned};
 use crate::{CellCount, Column, ColumnKind, Columns, Conditions, DatasetError, HeldTable, RowCount, Values};
 

@@ -299,7 +299,9 @@ impl Ring {
     pub(crate) fn need_also(&mut self, edits: &[PathEditOwned]) -> Result<(), StoreError> {
         let before = self.needed.len();
         for edit in edits {
-            let (Some(path), Some(value)) = (edit.path(), edit.value()) else { continue };
+            let (Some(path), Some(value)) = (edit.path(), edit.value()) else {
+                continue;
+            };
             for run in &value.runs {
                 self.needed.entry(*run).or_insert_with(|| path.to_owned());
             }

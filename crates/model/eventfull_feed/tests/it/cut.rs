@@ -268,7 +268,11 @@ fn samples_too_wide_for_a_block_are_named() {
         panic!("a block on each side of what is named: {cut:?}");
     };
     let (before, after) = (first.next_item, last.first_item);
-    assert_eq!((before, items.clone(), after), (ItemNum::new(6), numbers(6, 8), ItemNum::new(8)), "both flagged samples");
+    assert_eq!(
+        (before, items.clone(), after),
+        (ItemNum::new(6), numbers(6, 8), ItemNum::new(8)),
+        "both flagged samples"
+    );
 }
 
 /// Left out, they would be lost without a word: the other side gets instants, and none marked.

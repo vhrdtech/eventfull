@@ -426,12 +426,20 @@ fn a_kill_between_two_chunks_leaves_no_row_without_its_text() {
         let table = table(&store, PATH);
         let rows = table.row_count().get() as usize;
         let from = rows.saturating_sub(TAIL);
-        let page = table.rows(&table.columns().places(), RowIndex::new(from as u64)..RowIndex::new(rows as u64)).expect("rows");
+        let page = table
+            .rows(&table.columns().places(), RowIndex::new(from as u64)..RowIndex::new(rows as u64))
+            .expect("rows");
         let texts = Values::Texts((from..rows).map(text).collect());
-        assert!(page.column(ColumnIndex::new(1)) == Some(&texts), "a row without its text among {rows}: cut at {end}");
+        assert!(
+            page.column(ColumnIndex::new(1)) == Some(&texts),
+            "a row without its text among {rows}: cut at {end}"
+        );
         seen.insert(rows);
     }
-    assert!(seen.contains(&LEN) && seen.iter().any(|rows| (1..LEN).contains(rows)), "cut between two chunks: {seen:?}");
+    assert!(
+        seen.contains(&LEN) && seen.iter().any(|rows| (1..LEN).contains(rows)),
+        "cut between two chunks: {seen:?}"
+    );
 }
 
 /// Rows at the end that no cell stands for have a limit in a table without numbers: what is finished opens again.

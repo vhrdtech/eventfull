@@ -1300,7 +1300,11 @@ impl ProjectModel {
             self.flip(of, at);
             return Ok(Vec::new());
         }
-        let from = if self.turning == Turning::Older { of } else { self.turns.last(edit) };
+        let from = if self.turning == Turning::Older {
+            of
+        } else {
+            self.turns.last(edit)
+        };
         let undoes = match self.keep_applied(from).cloned().and_then(|k| self.join(k)) {
             Some(undoes) => undoes,
             None => {

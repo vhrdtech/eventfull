@@ -32,7 +32,9 @@ impl ProjectModel {
         let Some(of) = call.of() else { return self.edit_undo_bytes(call) };
         // a keep joined to its cut is undone by the keep; the other calls name no entry
         let joined = self.keep_joined(of).map_or(0, |k| k.stretches.len().saturating_mul(STRETCH_BYTES));
-        self.taking_back(of).iter().try_fold(joined, |sum: usize, c| Ok(sum.saturating_add(self.edit_undo_bytes(c)?)))
+        self.taking_back(of)
+            .iter()
+            .try_fold(joined, |sum: usize, c| Ok(sum.saturating_add(self.edit_undo_bytes(c)?)))
     }
 
     /// [Self::undo_bytes_max] of a call that takes no entry back.

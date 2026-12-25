@@ -427,7 +427,9 @@ impl ProjectModel {
     /// removes names them already: a table whose run is lost still takes a new name. An undo, a redo or a revert that
     /// brings a value back is asked for its runs alone: bytes it needs stay where the entry it takes back is kept.
     pub(crate) fn check_path_names(&self, call: &CallOwned) -> Result<(), Refusal> {
-        let Some(of) = call.of() else { return self.has_path_names(call, true) };
+        let Some(of) = call.of() else {
+            return self.has_path_names(call, true);
+        };
         self.taking_back(of).iter().try_for_each(|c| self.has_path_names(c, false))
     }
 

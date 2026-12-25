@@ -215,7 +215,9 @@ fn a_folder_of_the_most_paths_is_renamed_by_one_entry() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
     let most = EDIT_PATHS_MAX / 2;
-    store.edit_paths((0..most).map(|n| put(&format!("data/old/{n:05}"), value(1))).collect()).expect("put");
+    store
+        .edit_paths((0..most).map(|n| put(&format!("data/old/{n:05}"), value(1))).collect())
+        .expect("put");
     store.move_paths("data/old", "data/new").expect("renamed");
     let count = |store: &Store, folder: &str| paths(store).keys().filter(|p| p.starts_with(folder)).count();
     assert_eq!((count(&store, "data/new/"), count(&store, "data/old/")), (most, 0));

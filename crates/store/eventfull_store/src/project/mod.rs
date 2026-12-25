@@ -1607,11 +1607,12 @@ impl ProjectInner {
         if let Some(slots) = w.slots.as_mut() {
             slots.after_entry(&w.model, at, place);
         }
-        self.paths_need(&w.model, &entry.call)?;
-        self.trim_memory()?;
+        // the entry stands: what fails from here on takes back neither it nor what is told of it
         w.wrote = true;
         self.path_watches.tell(&w.model, at, &entry.inverse);
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.paths_need(&w.model, &entry.call)?;
+        self.trim_memory()?;
         self.write_evicted_locked(mux, w)?;
         Ok(at)
     }

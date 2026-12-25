@@ -282,7 +282,11 @@ fn a_folded_tail_carries_the_flags_of_its_samples() {
     let id = crate::series::id(&def(1));
     let root = common::At::file();
     let store = root.store(StoreOptions::deterministic());
-    let options = RunOptions { chunk_bytes: 1 << 12, summary_block_bytes: 1 << 10, ..RunOptions::deterministic() };
+    let options = RunOptions {
+        chunk_bytes: 1 << 12,
+        summary_block_bytes: 1 << 10,
+        ..RunOptions::deterministic()
+    };
     let mut w = common::W::new(store.begin_run(&common::run_record(5), options).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.chain = SeriesChain::Own;
@@ -624,7 +628,10 @@ fn assert_damaged(root: &Path, run: RunId, words: &[u32], bad: &Range<u64>, what
     let samples = r.chain_of(id).samples::<i32>(id, None).expect("samples");
     for run in samples.runs.iter().filter(|run| !run.suspect) {
         let items = run.first_index..run.first_index + run.values.len() as u64;
-        assert!(items.end <= bad.start || bad.end <= items.start, "{what}: samples {items:?} without their flags pass for good");
+        assert!(
+            items.end <= bad.start || bad.end <= items.start,
+            "{what}: samples {items:?} without their flags pass for good"
+        );
     }
 }
 
