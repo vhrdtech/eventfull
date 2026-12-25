@@ -26,6 +26,9 @@ const PART: usize = BLOB_PART_BYTES.get() as usize;
 /// Bytes a put or a read of any length may hold.
 const HELD_BYTES_MAX: i64 = 32 << 20;
 
+/// Puts that go on side by side: a lane each, but the project's own.
+const PUTS_MAX: u16 = BLOB_LANES_MAX - 1;
+
 /// Items recorded for each part put.
 const ITEMS_PER_PART: i64 = 64;
 
@@ -411,7 +414,7 @@ fn a_reference_of_another_length_reads_nothing() {
     }
 }
 
-/// As many puts go on side by side as there are lanes; one more is refused, and goes once one of them ended. An older
+/// As many puts go on side by side as there are lanes but one; one more is refused, and goes once one of them ended. An older
 /// build would look for the bytes on the one track it knows, so it refuses the file.
 #[test]
 fn puts_side_by_side_take_a_lane_each() {
@@ -419,10 +422,10 @@ fn puts_side_by_side_take_a_lane_each() {
     let path = project_path(root.path());
     let bytes = |n: u16| noise(u64::from(n), PART + 1 + usize::from(n));
     let store = open(&path);
-    let mut writers: Vec<_> = (0..BLOB_LANES_MAX).map(|n| begun(&store, &bytes(n), PART + 100)).collect();
-    let held = Refused::BlobLanesHeld { max: BLOB_LANES_MAX };
+    let mut writers: Vec<_> = (0..PUTS_MAX).map(|n| begun(&store, &bytes(n), PART + 100)).collect();
+    let held = Refused::BlobLanesHeld { max: PUTS_MAX };
     let mut late = store.blob_writer();
-    let last = bytes(BLOB_LANES_MAX);
+    let last = bytes(PUTS_MAX);
     assert_eq!(refused(late.write(&last)), held);
     assert_eq!(late.written().get(), 0, "the part refused is left out");
     assert_eq!(refused(store.put_attachment(b"small")), held);
@@ -432,10 +435,10 @@ fn puts_side_by_side_take_a_lane_each() {
     blobs.extend(writers.into_iter().map(|w| w.finish().expect("stored")));
     let mut lanes: Vec<_> = places(&store).iter().map(|s| s.lane).collect();
     lanes.sort_unstable();
-    let mut want: Vec<_> = (0..BLOB_LANES_MAX).chain([3]).collect();
+    let mut want: Vec<_> = (0..PUTS_MAX).chain([3]).collect();
     want.sort_unstable();
     assert_eq!(lanes, want);
-    let order: Vec<_> = [3].into_iter().chain((0..=BLOB_LANES_MAX).filter(|n| *n != 3)).collect();
+    let order: Vec<_> = [3].into_iter().chain((0..=PUTS_MAX).filter(|n| *n != 3)).collect();
     store.close().expect("closed");
     drop(store);
     let file = std::fs::read(&path).expect("the file");
@@ -525,4 +528,54 @@ fn a_put_whose_parts_a_trim_removed_is_refused() {
     let store = Store::open(&path, options()).expect("open");
     assert_eq!(read(&store, &blob), kept);
     assert_eq!(read(&store, &whole), bytes);
+}
+
+/// A trim stores what is still needed again while every put a host may begin is under way.
+#[test]
+fn a_trim_goes_on_beside_as_many_puts_as_there_may_be() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = ProjectOptions { layout: ProjectLayout::Pieces, ..ProjectOptions::deterministic() };
+    let options = StoreOptions { project, ..StoreOptions::deterministic() };
+    let store = Store::open(&root.path().join("folder"), options).expect("open");
+    let kept = noise(1, 3 * PART);
+    let blob = stored(&store, &kept);
+    store.edit_paths(vec![put(FILE, file(blob))]).expect("named");
+    store.cut().expect("cut");
+    let bytes = noise(2, PART + 1);
+    let writers: Vec<_> = (0..PUTS_MAX).map(|_| begun(&store, &bytes, PART)).collect();
+    assert_eq!(store.project().trim(1).expect("trimmed").removed, 1);
+    assert_eq!(read(&store, &blob), kept);
+    for writer in writers {
+        let blob = writer.finish().expect("its parts are in the piece left");
+        assert_eq!(read(&store, &blob), bytes);
+    }
+}
+
+/// A put begun after a compact gets the part numbers of one the compact let go of, which ends only then: the new one is
+/// stored.
+#[test]
+fn a_put_let_go_of_takes_nothing_from_the_next() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(&project_path(root.path()));
+    let bytes = noise(1, 3 * PART);
+    hidden_run(&store);
+    let old = begun(&store, &bytes, PART);
+    store.compact().expect("compacted");
+    let new = begun(&store, &bytes, PART);
+    drop(old);
+    let blob = new.finish().expect("stored");
+    assert_eq!(read(&store, &blob), bytes);
+}
+
+/// A memory project that is full refuses a part: the put is over, and never ends without that part.
+#[test]
+fn a_put_into_a_full_memory_stores_nothing() {
+    let store = crate::spill::kept(eventfull_store::MEMORY_BYTES_MIN);
+    let bytes = noise(1, PART);
+    let mut writer = store.blob_writer();
+    let parts_max = eventfull_store::MEMORY_BYTES_MIN / PART as u64 + 100;
+    let full = (0..parts_max).find_map(|_| writer.write(&bytes).err()).expect("full");
+    assert!(matches!(full, StoreError::Refused(Refused::MemoryFull { .. })), "{full:?}");
+    assert!(writer.write(&[]).is_err() && writer.finish().is_err(), "given up");
+    assert!(places(&store).is_empty());
 }
