@@ -59,7 +59,11 @@ fuzz_host_triple := `rustc -vV | sed -n 's/^host: //p'`
 # The arguments of a fuzz recipe are libFuzzer's too and go after these, so they win: `just fuzz-module-shape -max_total_time=600`
 fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 
-# Every fuzz target for 300 runs from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops and eventfull_module_trial replay every seed)
+# Those of feed-store. One input of it writes, copies and reads whole runs: a seed at the limits takes 0.5 s in release and 20 s
+# under the sanitizer, so only what takes far longer hangs
+fuzz_limits_feed_store := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=120"
+
+# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops and eventfull_module_trial replay every seed)
 [working-directory('fuzz')]
 fuzz-smoke:
     rm -rf smoke && mkdir smoke
@@ -75,7 +79,7 @@ fuzz-smoke:
     rm -rf smoke-blocks && mkdir smoke-blocks
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-blocks smoke-blocks ../crates/eventfull_module_trial/seeds-blocks -- -runs=300 -max_len=512 {{ fuzz_limits }}
     rm -rf smoke-store && mkdir smoke-store
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store smoke-store ../crates/eventfull_module_trial/seeds-store -- -runs=300 -max_len=512 {{ fuzz_limits }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store smoke-store ../crates/eventfull_module_trial/seeds-store -- -runs=30 -max_len=512 {{ fuzz_limits_feed_store }}
 
 # Fuzz the store: a memory store and a file store against the model, operations from bytes (CORE-129). The corpus
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
@@ -124,7 +128,7 @@ fuzz-feed-blocks *args:
 [working-directory('fuzz')]
 fuzz-feed-store *args:
     mkdir -p corpus-store
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store corpus-store ../crates/eventfull_module_trial/seeds-store -- -max_len=512 {{ fuzz_limits }} {{ args }}
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store corpus-store ../crates/eventfull_module_trial/seeds-store -- -max_len=512 {{ fuzz_limits_feed_store }} {{ args }}
 
 # Where the coverage build goes; the CLI tests find their binaries there by CARGO_TARGET_DIR
 cov_target := justfile_directory() / "target/llvm-cov-target"
