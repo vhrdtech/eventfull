@@ -26,6 +26,8 @@ mod refs;
 mod run;
 mod slots;
 #[cfg(feature = "std")]
+mod stretches;
+#[cfg(feature = "std")]
 mod undo_kinds;
 mod user;
 mod wire;
@@ -108,7 +110,7 @@ pub use media::{
     VideoParamsOwned,
 };
 #[cfg(feature = "std")]
-pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, add_eviction};
+pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, UNDO_DEPTH_MAX, add_eviction};
 #[cfg(feature = "std")]
 pub use paths::{
     EditPathsOwned, PathBlobOwned, PathContentOwned, PathEditOwned, PathValueOwned, PathVersion, PutPathOwned, RemovePathOwned,

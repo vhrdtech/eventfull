@@ -27,7 +27,7 @@ pub enum Refusal {
     /// A put of the run is shown; or, refusing a [Dereference](crate::Dereference), a put or a pin of the run, reached
     /// through the project it names, is in force; or a path's value names the run.
     Shown { run: RunId },
-    /// The entry has no inverse, or is undone already.
+    /// The entry has no inverse, is undone already, or ends a chain of undos as long as one may be (`UNDO_DEPTH_MAX`).
     NotUndoable { of: EntryRef },
     /// A list of the call is longer than its limit.
     TooMany,

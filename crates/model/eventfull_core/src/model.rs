@@ -22,7 +22,7 @@ use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, 
 
 use crate::blobs::{ATTACHMENTS_MAX, StoredBlob};
 use crate::carry::CarriedItem;
-use crate::clocks::KeptClocks;
+use crate::clocks::{KEPT_CLOCKS_MAX, KeptClocks};
 use crate::entry::Actor;
 use crate::entry::{
     AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, EvictedOwned,
@@ -35,6 +35,7 @@ use crate::paths::{KnownPaths, PathKey, PathValueOwned};
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
 use crate::slots::EntryMark;
+use crate::stretches::cut_again;
 use crate::undo_kinds::UndoKinds;
 use crate::user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_SOURCES_MAX,
@@ -117,11 +118,20 @@ pub struct RunState {
     pub opened: u64,
     /// The place of its last [Closed](crate::Call::Closed) entry among all the project's entries; none before one.
     pub last_closed: Option<u64>,
-    /// The clocks a compact that removed it kept of it ([Compact::clocks](crate::Compact::clocks)).
+    /// The clocks a compact that removed it kept of it ([Compact::clocks](crate::Compact::clocks)), at most
+    /// [KEPT_CLOCKS_MAX].
     pub clocks: Vec<KeptClock>,
 }
 
 impl RunState {
+    /// Take the first [KEPT_CLOCKS_MAX] of `clocks` as those a compact kept; how many more there were.
+    pub(crate) fn take_clocks(&mut self, mut clocks: Vec<KeptClock>) -> u64 {
+        let over = clocks.len().saturating_sub(KEPT_CLOCKS_MAX);
+        clocks.truncate(KEPT_CLOCKS_MAX);
+        self.clocks = clocks;
+        over as u64
+    }
+
     /// Whether its last session is closed: a [Closed](crate::Call::Closed) entry after its last
     /// [Began](crate::Call::Began) or [Reopened](crate::Call::Reopened).
     pub fn is_closed(&self) -> bool {
@@ -314,6 +324,12 @@ pub struct ProjectModel {
     /// Clocks not kept for want of room ([Self::kept_clocks_over]).
     pub(crate) clocks_over: u64,
 }
+
+/// Undos, redos and reverts in one chain, each taking back the one before it.
+///
+/// Every one of them walks its chain. A person who undoes and redoes makes chains of two or three: an undo names the edit
+/// again, not the redo.
+pub const UNDO_DEPTH_MAX: usize = 1024;
 
 /// The result of one call: the inverse, or a refusal.
 pub(crate) type Applied = Result<Vec<CallOwned>, Refusal>;
@@ -772,11 +788,7 @@ impl ProjectModel {
     fn withdrawn(&self, p: &PutOwned, over: &[FactRef]) -> Option<FactRef> {
         let fits = |m: &Made| m.over == over && m.range == p.range;
         let shows_none = |at: &FactRef| self.state.puts.get(at).is_none_or(|s| p.tracks.iter().all(|t| !s.tracks.contains(t)));
-        self.made
-            .iter()
-            .rev()
-            .find(|(at, m)| at.run == p.run && fits(m) && shows_none(at))
-            .map(|(at, _)| *at)
+        self.made.range(facts_of(p.run)).rev().find(|(at, m)| fits(m) && shows_none(at)).map(|(at, _)| *at)
     }
 
     /// A withdrawal; a new put of the tracks withdrawn, with the put's range and the puts it went over, undoes it.
@@ -816,23 +828,7 @@ impl ProjectModel {
     /// where the keep fixed an open frontier, of all the cut still removed.
     fn keep(&mut self, k: &KeepOwned) -> Applied {
         let cut = self.state.cuts.get_mut(&k.of).ok_or(Refusal::Missing(Missing::Entry(EntryRef::Fact(k.of))))?;
-        let mut again = Vec::new();
-        for kept in &k.stretches {
-            for s in cut.stretches.iter().filter(|s| s.track == kept.track) {
-                let earlier: Vec<&Stretch> = cut.keeps.iter().flatten().filter(|o| o.track == s.track).collect();
-                let frontier = s.frontier.or_else(|| earlier.iter().find_map(|o| o.frontier));
-                let fixes = frontier.is_none() && kept.frontier.is_some();
-                let mut pieces: Vec<Reach> = if fixes {
-                    vec![s.reach]
-                } else {
-                    overlap(s.reach, kept.reach).into_iter().collect()
-                };
-                for o in &earlier {
-                    pieces = pieces.into_iter().flat_map(|p| minus(p, o.reach)).collect();
-                }
-                again.extend(pieces.into_iter().map(|reach| Stretch { track: s.track, reach, frontier }));
-            }
-        }
+        let again = cut_again(cut, &k.stretches);
         cut.keeps.push(k.stretches.clone());
         if again.is_empty() {
             return Ok(Vec::new());
@@ -842,7 +838,8 @@ impl ProjectModel {
 
     fn delete_run(&mut self, run: RunId) -> Applied {
         let of_path = self.paths_of_run(run).next().is_some();
-        if of_path || self.state.puts.keys().any(|p| p.run == run) || self.state.pins.keys().any(|(_, r)| *r == run) {
+        let put = self.state.puts.range(facts_of(run)).next().is_some();
+        if of_path || put || self.state.pins.keys().any(|(_, r)| *r == run) {
             return Err(Refusal::Shown { run });
         }
         let r = self.run(run)?;
@@ -909,11 +906,13 @@ impl ProjectModel {
         if r.removed {
             return Err(Refusal::Removed { run: e.run });
         }
-        for t in &e.tracks {
-            if !t.span.is_instant() {
-                let eviction = Eviction { span: t.span, bytes_max: e.bytes_max, first: wall, last: wall };
-                add_eviction(r.evicted.entry(t.track).or_default(), eviction);
-            }
+        let mut of_track: BTreeMap<TrackId, Vec<Eviction>> = BTreeMap::new();
+        for t in e.tracks.iter().filter(|t| !t.span.is_instant()) {
+            let eviction = Eviction { span: t.span, bytes_max: e.bytes_max, first: wall, last: wall };
+            of_track.entry(t.track).or_default().push(eviction);
+        }
+        for (track, new) in of_track {
+            add_evictions(r.evicted.entry(track).or_default(), new);
         }
         Ok(Vec::new())
     }
@@ -989,13 +988,18 @@ impl ProjectModel {
                 return Err(Refusal::Open { run: *run });
             }
         }
+        if runs.is_empty() {
+            return Ok(Vec::new());
+        }
         let runs: BTreeSet<RunId> = runs.iter().copied().collect();
-        self.state.runs.retain(|r, _| !runs.contains(r));
-        self.state.puts.retain(|f, _| !runs.contains(&f.run));
-        self.state.cuts.retain(|f, _| !runs.contains(&f.run));
+        for run in &runs {
+            self.state.runs.remove(run);
+            remove_facts(&mut self.state.puts, *run);
+            remove_facts(&mut self.state.cuts, *run);
+            remove_facts(&mut self.made, *run);
+            self.next.remove(&EntryTrack::Facts(*run));
+        }
         self.state.pins.retain(|(_, r), _| !runs.contains(r));
-        self.made.retain(|f, _| !runs.contains(&f.run));
-        self.next.retain(|t, _| !matches!(t, EntryTrack::Facts(r) if runs.contains(r)));
         Ok(Vec::new())
     }
 
@@ -1004,10 +1008,20 @@ impl ProjectModel {
         if let Some(&run) = runs.iter().find(|r| self.state.runs.get(r).is_some_and(|r| !r.hidden)) {
             return Err(Refusal::NotHidden { run });
         }
-        for run in runs {
-            let r = self.run(*run)?;
+        if let Some(&run) = runs.iter().find(|r| !self.state.runs.contains_key(r)) {
+            return Err(Refusal::Missing(Missing::Run(run)));
+        }
+        // a run may be named again and again: each is taken once, with its own clocks
+        let mut of_run: BTreeMap<RunId, Vec<KeptClock>> = runs.iter().map(|run| (*run, Vec::new())).collect();
+        for c in clocks {
+            if let Some(of) = of_run.get_mut(&c.run) {
+                of.push(*c);
+            }
+        }
+        for (run, clocks) in of_run {
+            let r = self.run(run)?;
             r.removed = true;
-            r.clocks = clocks.iter().filter(|c| c.run == *run).copied().collect();
+            self.clocks_over += r.take_clocks(clocks);
         }
         Ok(Vec::new())
     }
@@ -1147,7 +1161,7 @@ impl ProjectModel {
         if edit.edits.len() > EDIT_ITEMS_MAX {
             return Err(over(Limit::EditItems));
         }
-        let mut undo: Vec<CallOwned> = Vec::new();
+        let mut undo: Vec<Vec<CallOwned>> = Vec::new();
         for (k, e) in edit.edits.iter().enumerate() {
             let step = match e {
                 ItemEditOwned::Put(item) => {
@@ -1162,17 +1176,14 @@ impl ProjectModel {
                 ItemEditOwned::Unknown(_) => Err(Refusal::User(UserRefusal::UnknownEdit)),
             };
             match step {
-                Ok(mut u) => {
-                    u.append(&mut undo);
-                    undo = u;
-                }
+                Ok(u) => undo.push(u),
                 Err(r) => {
-                    self.roll_back(&undo);
+                    self.roll_back(&newest_first(undo));
                     return Err(r);
                 }
             }
         }
-        Ok(undo)
+        Ok(newest_first(undo))
     }
 
     /// The edits of a refused [EditItems](crate::EditItems) taken back by `undo`, their inverses, newest first.
@@ -1243,9 +1254,14 @@ impl ProjectModel {
     fn check_chain(&self, of: EntryRef) -> Result<(), Refusal> {
         let mut x = of;
         let mut leaves = true;
+        let mut depth = 0;
         while let Some(t) = self.entries.get(&x).and_then(|a| a.call.of()) {
             x = t;
             leaves = !leaves;
+            depth += 1;
+            if depth >= UNDO_DEPTH_MAX {
+                return Err(Refusal::NotUndoable { of });
+            }
         }
         let Some(edit) = self.entries.get(&x) else {
             return Err(Refusal::Missing(self.missing_entry(x)));
@@ -1285,18 +1301,34 @@ impl ProjectModel {
         let replaying = core::mem::replace(&mut self.replaying, true);
         let mut undoes = Vec::new();
         for c in calls {
-            let mut u = match self.take(at, c) {
-                Ok(u) => u,
+            match self.take(at, c) {
+                Ok(u) => undoes.push(u),
                 Err(r) => {
                     self.replaying = replaying;
                     return Err(r);
                 }
-            };
-            u.append(&mut undoes);
-            undoes = u;
+            }
         }
         self.replaying = replaying;
-        Ok(undoes)
+        Ok(newest_first(undoes))
+    }
+}
+
+/// The calls that undo steps made in order, each with those that undo it: the last step's first.
+fn newest_first(steps: Vec<Vec<CallOwned>>) -> Vec<CallOwned> {
+    steps.into_iter().rev().flatten().collect()
+}
+
+/// The entries of run `run`'s facts track.
+fn facts_of(run: RunId) -> core::ops::RangeInclusive<FactRef> {
+    FactRef { run, ordinal: 0 }..=FactRef { run, ordinal: u64::MAX }
+}
+
+/// Remove what `of` has of run `run`'s entries.
+fn remove_facts<V>(of: &mut BTreeMap<FactRef, V>, run: RunId) {
+    let facts: Vec<FactRef> = of.range(facts_of(run)).map(|(f, _)| *f).collect();
+    for f in facts {
+        of.remove(&f);
     }
 }
 
@@ -1448,36 +1480,31 @@ pub fn add_eviction(evicted: &mut Vec<Eviction>, mut e: Eviction) {
     evicted.splice(from..to, kept);
 }
 
+/// [add_eviction] of each of `new`, all by one bound, in one pass over `evicted`: an entry may name a track any number of
+/// times.
+fn add_evictions(evicted: &mut Vec<Eviction>, mut new: Vec<Eviction>) {
+    if let [e] = new[..] {
+        return add_eviction(evicted, e);
+    }
+    new.sort_by_key(|e| e.span.start());
+    let mut old = core::mem::take(evicted).into_iter().peekable();
+    // what the next of `new` may touch
+    let mut near: Vec<Eviction> = Vec::new();
+    for e in new {
+        while let Some(g) = old.next_if(|g| g.span.start() <= e.span.end()) {
+            near.push(g);
+        }
+        let before = near.partition_point(|g| g.span.end() < e.span.start());
+        evicted.extend(near.drain(..before));
+        add_eviction(&mut near, e);
+    }
+    evicted.extend(near.into_iter().chain(old));
+}
+
 /// Add `span` to `gaps`, kept in order and apart: the spans it touches or overlaps join it.
 fn add_gap(gaps: &mut Vec<TickSpan>, span: TickSpan) {
     let from = gaps.partition_point(|g| g.end() < span.start());
     let to = gaps.partition_point(|g| g.start() <= span.end());
     let joined = gaps.get(from..to).unwrap_or_default().iter().fold(span, |a, g| a.hull(*g));
     gaps.splice(from..to, [joined]);
-}
-
-/// The ticks of `a` that are not in `b`: none, one or two reaches.
-fn minus(a: Reach, b: Reach) -> Vec<Reach> {
-    let Some(shared) = overlap(a, b) else { return vec![a] };
-    let mut out = Vec::new();
-    if a.start < shared.start {
-        out.push(Reach { start: a.start, end: Some(Tick(shared.start.0 - 1)) });
-    }
-    if let Some(end) = shared.end
-        && a.end.is_none_or(|e| end < e)
-    {
-        out.push(Reach { start: Tick(end.0 + 1), end: a.end });
-    }
-    out
-}
-
-/// The ticks two reaches share; none when they share none.
-fn overlap(a: Reach, b: Reach) -> Option<Reach> {
-    let start = a.start.max(b.start);
-    let end = match (a.end, b.end) {
-        (Some(x), Some(y)) => Some(x.min(y)),
-        (x, None) => x,
-        (None, y) => y,
-    };
-    end.is_none_or(|e| start <= e).then_some(Reach { start, end })
 }
