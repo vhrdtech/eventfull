@@ -34,6 +34,8 @@ eventfull_dataset = { path = "crates/store/eventfull_dataset" }
 eventfull_dataset_blocks = { path = "crates/store/eventfull_dataset_blocks" }
 eventfull_dataset_view = { path = "crates/view/eventfull_dataset_view" }
 eventfull_dsp = { path = "crates/model/eventfull_dsp" }
+eventfull_example_reader = { path = "crates/fixtures/eventfull_example_reader" }
+eventfull_example_step = { path = "crates/fixtures/eventfull_example_step" }
 eventfull_export = { path = "crates/view/eventfull_export" }
 eventfull_export_api = { path = "crates/model/eventfull_export_api" }
 eventfull_export_client = { path = "crates/modules/eventfull_export_client" }

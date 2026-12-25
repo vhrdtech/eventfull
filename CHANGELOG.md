@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A guide for authors of step and reader modules, with an example of each (`docs/modules.md`, MOD-16).
 - `eventfull_step_module`: a step as one async function that takes rows, gives rows and says how far it is (DATA-9).
 - `eventfull_reader_module`: a reader as one async function that asks for bytes and gives rows (DATA-10).
 - `eventfull_table_host` runs steps and readers, checks every answer and limits what comes out (DATA-9, DATA-10).

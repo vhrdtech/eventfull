@@ -1,0 +1,32 @@
+[package]
+name = "eventfull_example_reader"
+description = "The example reader of the guide to modules: temperature logs in a made format, in the app and as a program"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# The settings are wire types: their models go into the module's shape
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[[bin]]
+name = "thermolog_reader"
+path = "src/bin/thermolog_reader.rs"
+
+[dependencies]
+eventfull_reader_module = { workspace = true }
+eventfull_table_program = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+wire_weaver = { workspace = true, features = ["std"] }
+ww_api = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_table_testkit = { workspace = true }
+
+[lints]
+workspace = true
