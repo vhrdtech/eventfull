@@ -53,6 +53,8 @@ pub struct RunsAnswer {
     pub runs: Rows<RunRow>,
     /// Tables and grids that no run of the project has the cells of, each with what is wrong.
     pub loose: Vec<DataRow>,
+    /// How many more of them there are.
+    pub loose_left: u64,
     /// Whether the project has more paths under `data/` than were looked at: a run may have a table not named here.
     pub data_cut: bool,
 }
@@ -178,6 +180,8 @@ pub(crate) struct Datasets {
     by_run: BTreeMap<RunId, Vec<Described>>,
     /// Those of no run of the project
     loose: Vec<Described>,
+    /// How many of them are past [LOOSE_MAX]
+    loose_left: u64,
     /// There are more paths than [DATA_PATHS_MAX]
     cut: bool,
 }
@@ -224,7 +228,9 @@ impl Datasets {
                 self.by_run.entry(run).or_default().push(Described::of(path, &read));
             }
         }
-        if !known && self.loose.len() < LOOSE_MAX {
+        if !known && self.loose.len() == LOOSE_MAX {
+            self.loose_left += 1;
+        } else if !known {
             let mut d = Described::of(path, &read);
             d.trouble.get_or_insert_with(|| "the project has no run with its cells".to_owned());
             self.loose.push(d);
@@ -375,6 +381,7 @@ pub(crate) fn list(view: &View<'_>, args: &RunsArgs) -> Result<RunsAnswer, Query
     Ok(RunsAnswer {
         runs,
         loose: datasets.loose.iter().map(Described::unread).collect(),
+        loose_left: datasets.loose_left,
         data_cut: datasets.cut,
     })
 }

@@ -1,8 +1,8 @@
 //! Tracks of rows in the answers and beside the lanes (DATA-2): a table is told as one, and nothing of it is a time.
 
 use eventfull_core::{PathContentOwned, PathEditOwned, PathValueOwned, PutPathOwned, RunId, TrackId, TypedItemOwned};
-use eventfull_dataset::stored::{DatasetOwned, StoredTableOwned};
-use eventfull_dataset::{Column, Columns, Conditions};
+use eventfull_dataset::stored::{DatasetOwned, StoredGridOwned, StoredTableOwned};
+use eventfull_dataset::{Column, Columns, Conditions, Quantity, Unit};
 use eventfull_query::Source;
 use eventfull_samples::ns_clock;
 use eventfull_samples::status::{SAMPLE_PERIOD, Shown, StatusSample};
@@ -55,14 +55,21 @@ fn series(sample: &StatusSample, (number, clock): (u32, u32), label: &str, perio
 /// Writes a run with a column of numbers and one of texts into the project, a recording beside them where asked, and
 /// shows it: the newest run.
 fn write_table(sample: &StatusSample, recorded: bool) -> Written {
+    write_rows(sample, &GAIN, recorded)
+}
+
+/// [write_table] with the numbers `gains`: a row for each.
+fn write_rows(sample: &StatusSample, gains: &[f64], recorded: bool) -> Written {
     let store = &sample.store;
     let mut record = store.run_record(sample.run).expect("a record");
-    (record.producer.git_sha, record.inputs, record.covers) = (format!("table {recorded}"), Vec::new(), None);
+    (record.producer.git_sha, record.inputs, record.covers) = (format!("table {} {recorded}", gains.len()), Vec::new(), None);
     let mut w = store.begin_run(&record, RunOptions::deterministic()).expect("a run");
     let clock = w.add_clock(&Clock::places(ROWS, "rows".to_owned())).expect("the clock of the rows");
     let gain = series(sample, (1, clock), "bench.gain", 1);
     let mut cells = w.add_series_track(&gain, Tick(0), None, SeriesChain::Shared).expect("a column");
-    cells.push_samples(&GAIN).expect("its cells");
+    if !gains.is_empty() {
+        cells.push_samples(gains).expect("its cells");
+    }
     drop(cells);
     let note = TrackDefOwned {
         number: TrackNum::new(2),
@@ -73,7 +80,9 @@ fn write_table(sample: &StatusSample, recorded: bool) -> Written {
         ..gain.clone()
     };
     let mut cells = w.add_events_track(&note).expect("a column");
-    cells.push(Tick(1), Tick(1), 0, b"x").expect("its one cell");
+    if gains.len() > 1 {
+        cells.push(Tick(1), Tick(1), 0, b"x").expect("its one cell");
+    }
     drop(cells);
     let level = recorded.then(|| {
         let clock = w.add_clock(&ns_clock().expect("a clock")).expect("the host's clock");
@@ -274,4 +283,70 @@ fn no_date_no_length_of_time_and_no_other_clock_reaches_a_table() {
     assert!(length.contains("is no time"), "{length}");
     let other = no(r#""clock": "host""#);
     assert!(other.contains("no map from clock"), "{other}");
+}
+
+#[test]
+fn a_table_without_rows_is_no_damage() {
+    let sample = sample(Shown::Done);
+    let table = write_rows(&sample, &[], false);
+    for (said, trouble) in [(Some(0), false), (None, false), (Some(2), true)] {
+        put(&sample, PATH, described(&table, table.run, said), vec![table.run]);
+        let runs = ask(&Source::of(sample.store.clone()), r#"{"question": "runs"}"#);
+        let row = &row_of(&runs, table.run)["data"][0];
+        assert_eq!((&row["kind"], &row["rows"]), (&json!("table"), &json!(0)), "said {said:?}: {row}");
+        assert_eq!(row["trouble"].is_string(), trouble, "said {said:?}: {row}");
+    }
+}
+
+#[test]
+fn a_grid_is_listed_with_its_quantities_and_no_rows() {
+    let (sample, table) = with_table();
+    let quantity = Quantity { name: "loss".to_owned(), unit: Unit::from("W") };
+    let conditions = Conditions::new(Vec::new()).expect("no condition");
+    let grid = DatasetOwned::Grid(StoredGridOwned::new(table.run, &[(quantity, table.gain)], &conditions));
+    put(&sample, "data/bench/map", grid.to_item().expect("a value"), vec![table.run]);
+    let source = opened(&sample);
+    let one = ask(&source, r#"{"question": "run", "run": "data/bench/map"}"#);
+    let expected = json!({"path": "data/bench/map", "kind": "grid", "rows": null, "columns": 1, "trouble": null});
+    assert_eq!(one["run"]["data"][1], expected, "after the table, by path: {one}");
+    let last = one["columns"].as_array().and_then(|c| c.last()).expect("its quantity");
+    assert_eq!((&last["path"], &last["name"], &last["unit"]), (&json!("data/bench/map"), &json!("loss"), &json!("W")));
+    let track = ask(&source, r#"{"question": "track", "track": "bench.gain"}"#);
+    assert_eq!(track["data"], json!([PATH, "data/bench/map"]), "{track}");
+}
+
+#[test]
+fn a_run_lists_a_thousand_columns_and_counts_the_rest() {
+    let (sample, table) = with_table();
+    let columns = Columns::new((0..1001).map(|n| Column::number(&format!("c{n}"), "V")).collect()).expect("columns");
+    let conditions = Conditions::new(Vec::new()).expect("no condition");
+    let stored = StoredTableOwned::new(table.run, &columns, &[table.gain; 1001], &conditions).expect("described");
+    put(&sample, PATH, DatasetOwned::Table(stored).to_item().expect("a value"), vec![table.run]);
+    let one = ask(&opened(&sample), &format!(r#"{{"question": "run", "run": "{PATH}"}}"#));
+    assert_eq!(one["columns"].as_array().map(Vec::len), Some(1000));
+    assert_eq!((&one["columns_left"], &one["run"]["data"][0]["columns"]), (&json!(1), &json!(1001)));
+}
+
+#[test]
+fn past_the_most_paths_an_answer_says_that_it_is_cut() {
+    const LOOKED_AT: usize = 10_000;
+    let sample = sample(Shown::Done);
+    let item = TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: vec![1] };
+    let edit = |n: usize| {
+        let value = PathValueOwned { content: PathContentOwned::Typed(item.clone()), runs: Vec::new(), blobs: Vec::new() };
+        PathEditOwned::Put(PutPathOwned { path: format!("data/x{n:05}"), value, moved_from: None })
+    };
+    let all: Vec<usize> = (0..LOOKED_AT).collect();
+    for part in all.chunks(eventfull_core::EDIT_PATHS_MAX) {
+        sample.store.edit_paths(part.iter().map(|n| edit(*n)).collect()).expect("put");
+    }
+    let source = Source::of(sample.store.clone());
+    let told = |cut: bool| {
+        let runs = ask(&source, r#"{"question": "runs"}"#);
+        assert_eq!(runs["data_cut"], cut);
+        assert_eq!((runs["loose"].as_array().map(Vec::len), &runs["loose_left"]), (Some(100), &json!(LOOKED_AT - 100)));
+    };
+    told(false);
+    sample.store.edit_paths(vec![edit(LOOKED_AT)]).expect("put");
+    told(true);
 }
