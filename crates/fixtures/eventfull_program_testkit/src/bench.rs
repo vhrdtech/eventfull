@@ -1,0 +1,97 @@
+//! A program started as an app starts it.
+
+use std::io::Write as _;
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+use eventfull_module_host::{AllowList, Ended, Grants, ModuleFile, PersonsAct, Relay, StartError, Starter, read_module, relay_main};
+use exact_units::Bytes;
+use tempfile::TempDir;
+use tokio::runtime::Runtime;
+
+/// The hidden subcommand of a relay.
+const COMMAND: &str = "relay";
+
+/// A started program `P` and all it needs. The program goes first, the runtime last.
+pub struct Bench<P> {
+    /// The started program.
+    pub program: P,
+    folders: [TempDir; 2],
+    runtime: Runtime,
+}
+
+impl<P> Bench<P> {
+    /// `program` installed, its shape file written by itself, allowed, and started by `start`, such as the `start` of an
+    /// `ExportProgram`. `relay` is a program whose `main` is [relay].
+    ///
+    /// # Panics
+    ///
+    /// When it does not start.
+    pub fn new<F: Future<Output = Result<P, StartError>>>(
+        program: &str,
+        relay: &str,
+        start: impl FnOnce(&AllowList, &ModuleFile, &Starter) -> F,
+    ) -> Self {
+        let threads = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build();
+        let runtime = threads.expect("a runtime");
+        let folder = || tempfile::tempdir().expect("a temporary folder");
+        let (modules, work) = (folder(), folder());
+        let installed = modules.path().join(Path::new(program).file_name().expect("a program has a name"));
+        std::fs::copy(program, &installed).expect("a copy of the program");
+        let written = Command::new(&installed).arg("--shape").status().expect("the program runs");
+        assert!(written.success(), "--shape: {written}");
+        let starter = Starter {
+            relay: Relay { program: relay.into(), command: COMMAND.into() },
+            work: work.path().to_owned(),
+            memory_default: Bytes::new(1 << 30),
+            memory_max: Bytes::new(1 << 30),
+            start_max: Starter::START_MAX,
+        };
+        let (list, file) = allowed(&installed);
+        let started = runtime.block_on(async { start(&list, &file, &starter).await });
+        let program = started.unwrap_or_else(|e| panic!("the program does not start: {e}"));
+        Self { program, folders: [modules, work], runtime }
+    }
+
+    /// The same with the program changed by `change`, such as another limit of a call.
+    #[must_use]
+    pub fn map(self, change: impl FnOnce(P) -> P) -> Self {
+        Self { program: change(self.program), ..self }
+    }
+
+    /// Ends the program by `end`, and says how it ended.
+    pub fn end<F: Future<Output = Ended>>(self, end: impl FnOnce(P) -> F) -> Ended {
+        let Self { program, folders, runtime } = self;
+        let ended = runtime.block_on(end(program));
+        drop(folders);
+        ended
+    }
+}
+
+/// `program` and the list of the person who allows it, also where this system protects nothing.
+fn allowed(program: &Path) -> (AllowList, ModuleFile) {
+    let file = read_module(program).unwrap_or_else(|e| panic!("the shape file: {e}"));
+    let mut list = AllowList::default();
+    let grants = Grants { unprotected: true, ..Grants::default() };
+    list.allow(PersonsAct::by_the_person(), &file, grants).expect("the person may allow it");
+    (list, file)
+}
+
+/// The `main` of the tests' app as a relay: `PROGRAM relay ARGS` confines itself and becomes a module.
+pub fn relay() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|command| command != COMMAND) {
+        return ExitCode::FAILURE;
+    }
+    let error = relay_main(args);
+    let mut said = error.to_string();
+    let mut cause = std::error::Error::source(&error);
+    while let Some(error) = cause {
+        said.push_str(": ");
+        said.push_str(&error.to_string());
+        cause = error.source();
+    }
+    // nobody listens: the exit code still says it
+    drop(writeln!(std::io::stderr(), "{said}"));
+    ExitCode::FAILURE
+}

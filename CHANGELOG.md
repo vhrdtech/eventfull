@@ -14,6 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_step_module`: a step as one async function that takes rows, gives rows and says how far it is (DATA-9).
+- `eventfull_reader_module`: a reader as one async function that asks for bytes and gives rows (DATA-10).
+- `eventfull_table_host` runs steps and readers, checks every answer and limits what comes out (DATA-9, DATA-10).
+- `eventfull_table_program` and `eventfull_table_client`: steps and readers as programs of their own (DATA-9, DATA-10).
+- `eventfull_table_testkit`: `check_steps` and `check_readers`, the test every such module passes (DATA-9, DATA-10).
+- `eventfull_dataset_blocks` carries tables of `eventfull_dataset` to steps and back from steps and readers (DATA-12).
+- `eventfull_module_kit` and `eventfull_module_client`: what the kits and clients of every contract share (MOD-14).
 - `eventfull_step_api`: the contract of modules that make tables, bands, marks, figures and notes from a table (DATA-9).
 - `eventfull_reader_api`: the contract of modules that read files of other programs into tables and grids (DATA-10).
 - `eventfull_table_api`: blocks of table cells, conditions, notes and drawn settings, shared by both contracts (DATA-11).
@@ -147,6 +154,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `eventfull_export_module::Module` answers the module level by its `module()`, no longer by itself (MOD-14).
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
 - ww_tape is at 0.34.1; a clock that counts rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
@@ -214,6 +222,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A crafted entry that repeats runs, tracks or stretches no longer takes seconds or gigabytes to read (CORE-241).
+- A module stayed busy for good after 16 jobs whose code had panicked (MOD-14).
 - A run no longer reads the clock or map that a later run defined under the same key (CORE-235).
 - A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).
 - A map added to a reopened run without a new track is in the file once the run closes (CORE-121).

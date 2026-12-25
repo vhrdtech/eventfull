@@ -1,46 +1,25 @@
 //! Formats served as the contract.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-
 use eventfull_export_api::{
     BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, FILES_MAX, FormatsOwned, JobId, LOSSES_MAX, LossKind, LossOwned, NextOwned,
-    Place, RequestOwned, StepOwned, VERSION, VerdictOwned, sentence,
+    Place, RequestOwned, StepOwned, VerdictOwned, sentence,
 };
-use eventfull_module_api::{
-    GrantedOwned, Module as ModuleLevel, NeedsOwned, PermissionKindOwned, ReportOwned, ServedOwned, SettingsGroupOwned, ShapeOwned,
-};
-use shrink_wrap::prelude::*;
+use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
+use eventfull_module_kit::{About, Describes, JOBS_MAX, Jobs, Level};
 use wire_weaver::CallContext;
-use wire_weaver::call::{CallError, Error, ErrorKind, ItemStream};
-use ww_version::{FullVersionOwned, VersionOwned};
+use wire_weaver::call::{CallError, Error};
 
 use crate::block::Blocks;
 use crate::settings::{self, Group};
 use crate::{End, Files, Format, Result, Writer, bad_block, failed, request};
 
-/// The most exports one module writes at once.
-pub const JOBS_MAX: u16 = 16;
-
 /// The formats of a module, served as the contract.
 ///
 /// An app calls it as it is. Every call answers at once, so the futures never wait.
 pub struct Module {
-    shape: ShapeOwned,
-    /// Settings groups of its own.
-    groups: Vec<core::result::Result<SettingsGroupOwned, shrink_wrap::Error>>,
+    about: About,
     formats: Vec<Box<dyn Format>>,
-    jobs: Mutex<Jobs>,
-    /// What the host said the person granted, once.
-    granted: OnceLock<GrantedOwned>,
-}
-
-/// The exports being written.
-#[derive(Default)]
-struct Jobs {
-    /// The number of the next one.
-    next: u32,
-    running: BTreeMap<u32, Arc<Mutex<Job>>>,
+    jobs: Jobs<Job>,
 }
 
 /// An export being written.
@@ -65,19 +44,9 @@ impl Module {
     /// A module without formats. `id` is unique, as a reverse domain: `tech.vhrd.mf4`. `licence` is an SPDX expression.
     pub fn new(id: &str, label: &str, version: &str, licence: &str) -> Self {
         Self {
-            shape: ShapeOwned {
-                module: id.to_owned(),
-                label: label.to_owned(),
-                version: version.to_owned(),
-                licence: licence.to_owned(),
-                serves: Vec::new(),
-                groups: Vec::new(),
-                needs: NeedsOwned::default(),
-            },
-            groups: Vec::new(),
+            about: About::new(id, label, version, licence),
             formats: Vec::new(),
-            jobs: Mutex::default(),
-            granted: OnceLock::new(),
+            jobs: Jobs::default(),
         }
     }
 
@@ -89,19 +58,19 @@ impl Module {
 
     /// The module with a settings group of its own. The shared groups its formats name are there without this.
     pub fn group<G: Group>(mut self) -> Self {
-        self.groups.push(settings::describe::<G>());
+        self.about = self.about.group::<G>();
         self
     }
 
     /// The module with what it needs from the PC.
     pub fn needs(mut self, needs: NeedsOwned) -> Self {
-        self.shape.needs = needs;
+        self.about = self.about.needs(needs);
         self
     }
 
     /// What the person granted of what it needs. Nothing before the host said it.
     pub fn granted(&self) -> &[PermissionKindOwned] {
-        self.granted.get().map_or(&[], |granted| &granted.permissions)
+        self.about.granted()
     }
 
     /// What its formats are.
@@ -118,20 +87,8 @@ impl Module {
     /// Formats or defaults that cannot be written as bytes, such as a list that is too long.
     pub fn shape(&self) -> core::result::Result<ShapeOwned, shrink_wrap::Error> {
         let formats = self.formats();
-        let mut groups = self.groups.iter().cloned().collect::<core::result::Result<Vec<_>, _>>()?;
-        for id in formats.formats.iter().flat_map(|format| &format.settings) {
-            if !groups.iter().any(|group| group.id == *id)
-                && let Some(group) = settings::shared(id)
-            {
-                groups.push(group?);
-            }
-        }
-        let served = ServedOwned {
-            contract: FullVersionOwned { crate_id: CONTRACT.id.to_owned(), version: contract_version() },
-            wire: VERSION,
-            about: formats.to_ww_bytes_owned()?,
-        };
-        Ok(ShapeOwned { serves: vec![served], groups, ..self.shape.clone() })
+        let named = formats.formats.iter().flat_map(|format| &format.settings);
+        self.about.shape(&CONTRACT, &formats, named, settings::shared)
     }
 
     fn checked(&self, request: &RequestOwned) -> Result<(&dyn Format, VerdictOwned)> {
@@ -148,47 +105,36 @@ impl Module {
 
     fn start(&self, request: RequestOwned) -> Result<JobId> {
         let (format, verdict) = self.checked(&request)?;
-        if self.jobs().running.len() >= usize::from(JOBS_MAX) {
-            return Err(ExportErrorOwned::Busy { jobs_max: JOBS_MAX });
+        let busy = ExportErrorOwned::Busy { jobs_max: JOBS_MAX };
+        if self.jobs.is_full() {
+            return Err(busy);
         }
         let blocks = Blocks::new(&request);
         let files = Files::new(verdict.files.len());
         let writer = format.begin(request, files.clone())?;
         let job = Job { writer, files, blocks, at: At::Blocks { taken: true } };
-        let mut jobs = self.jobs();
-        let mut id = jobs.next;
-        while jobs.running.contains_key(&id) {
-            id = id.wrapping_add(1);
-        }
-        jobs.next = id.wrapping_add(1);
-        jobs.running.insert(id, Arc::new(Mutex::new(job)));
-        Ok(JobId(id))
+        self.jobs.start(job).map(JobId).ok_or(busy)
     }
 
     /// Lets `job` go on by `act`. An error or its end takes it off the list.
     fn step(&self, job: JobId, act: impl FnOnce(&mut Job) -> Result<StepOwned>) -> Result<StepOwned> {
-        let running = self.jobs().running.get(&job.0).cloned().ok_or(ExportErrorOwned::NoJob)?;
-        let step = act(&mut running.lock().unwrap_or_else(PoisonError::into_inner));
-        if !matches!(step, Ok(StepOwned { next: NextOwned::Block | NextOwned::Take { .. }, .. })) {
-            self.jobs().running.remove(&job.0);
-        }
-        step
-    }
-
-    fn jobs(&self) -> MutexGuard<'_, Jobs> {
-        // no code of a format runs under this lock, so a panic of one leaves the list whole
-        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+        let step = self.jobs.step(job.0, |job| {
+            let step = act(job);
+            let goes_on = matches!(step, Ok(StepOwned { next: NextOwned::Block | NextOwned::Take { .. }, .. }));
+            (step, goes_on)
+        });
+        step.unwrap_or(Err(ExportErrorOwned::NoJob))
     }
 }
 
-/// The version of the contract's crate, which is that of this one: they are released together. It is only shown.
-fn contract_version() -> VersionOwned {
-    let part = |text: &str| text.parse().unwrap_or_default();
-    VersionOwned::new(
-        part(env!("CARGO_PKG_VERSION_MAJOR")),
-        part(env!("CARGO_PKG_VERSION_MINOR")),
-        part(env!("CARGO_PKG_VERSION_PATCH")),
-    )
+impl Describes for Module {
+    fn about(&self) -> &About {
+        &self.about
+    }
+
+    fn shape(&self) -> core::result::Result<ShapeOwned, shrink_wrap::Error> {
+        self.shape()
+    }
 }
 
 impl Job {
@@ -274,10 +220,10 @@ fn answered(error: ExportErrorOwned) -> CallError<ExportErrorOwned> {
 
 #[expect(clippy::unused_async_trait_impl, reason = "the contract is async; these calls answer at once")]
 impl ExportModule for Module {
-    type Module<'a> = &'a Self;
+    type Module<'a> = Level<'a, Self>;
 
-    fn module(&self) -> &Self {
-        self
+    fn module(&self) -> Level<'_, Self> {
+        Level(self)
     }
 
     async fn check(&self, _: &CallContext, request: RequestOwned) -> Answer<VerdictOwned> {
@@ -301,28 +247,7 @@ impl ExportModule for Module {
     }
 
     async fn cancel(&self, _: &CallContext, job: JobId) -> core::result::Result<(), Error> {
-        self.jobs().running.remove(&job.0);
-        Ok(())
-    }
-}
-
-#[expect(clippy::unused_async_trait_impl, reason = "the contract is async; these calls answer at once")]
-impl ModuleLevel for Module {
-    async fn shape(&self, _: &CallContext) -> core::result::Result<ShapeOwned, Error> {
-        self.shape()
-            .map_err(|e| Error::new(ErrorKind::Internal, format!("the shape cannot be written: {e:?}")))
-    }
-
-    async fn granted(&self, _: &CallContext, granted: GrantedOwned) -> core::result::Result<(), Error> {
-        self.granted.set(granted).map_err(|_twice| Error::denied("the permissions were told before"))
-    }
-
-    /// No report: an export is many short calls, each with its own answer on how far it is.
-    async fn progress(&self, _: &CallContext) -> core::result::Result<ItemStream<ReportOwned>, Error> {
-        Ok(Box::pin(futures_lite::stream::pending()))
-    }
-
-    async fn settled(&self, _: &CallContext) -> core::result::Result<(), Error> {
+        self.jobs.cancel(job.0);
         Ok(())
     }
 }

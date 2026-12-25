@@ -1,0 +1,33 @@
+[package]
+name = "eventfull_table_program"
+description = "The main of a step or reader module of eventfull that is a program of its own: serves it to an app, and writes its shape file"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+# serves on standard input and output
+eventfull_module = { workspace = true }
+# named by the code generated from the contracts
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_reader_api = { workspace = true, features = ["local"] }
+eventfull_reader_module = { workspace = true }
+eventfull_step_api = { workspace = true, features = ["local"] }
+eventfull_step_module = { workspace = true }
+eventfull_table_api = { workspace = true, features = ["std"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_server = { workspace = true }
+ww_client_server = { workspace = true, features = ["std"] }
+
+# only the code that `serve!` generates names them, and that code is not in the sources; without any of them it does not compile
+[package.metadata.cargo-machete]
+ignored = ["eventfull_table_api", "wire_weaver", "wire_weaver_server", "ww_client_server"]
+
+[lints]
+workspace = true

@@ -74,6 +74,7 @@ pub use eventfull_export_api as api;
 pub use eventfull_module_api as module_api;
 
 pub use cell::Cell;
+pub use eventfull_module_kit::JOBS_MAX;
 pub use files::{Files, OutFile, WAITING_MAX};
 pub use format::{End, Format, Result, Writer, bad_block, failed, too_large, unfit};
-pub use module::{JOBS_MAX, Module};
+pub use module::Module;
