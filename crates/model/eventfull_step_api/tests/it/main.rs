@@ -9,4 +9,3 @@ mod hostile;
 mod info;
 mod messages;
 mod module;
-mod numerics;

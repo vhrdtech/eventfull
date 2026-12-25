@@ -1,6 +1,6 @@
 //! What a step answers: which tables come out, their rows, and what it found.
 
-use eventfull_table_api::{Block, Column, ColumnAt, Condition, Note};
+use eventfull_table_api::{Block, Column, ColumnAt, Condition, Note, Place};
 #[cfg(feature = "std")]
 use eventfull_table_api::{BlockOwned, ColumnOwned, ConditionOwned, NoteOwned};
 use exact_units::Ppm;
@@ -101,6 +101,8 @@ pub struct Findings<'i> {
     pub bands: RefVec<'i, Band<'i>>,
     /// Points and regions. At most [MARKS_MAX](crate::MARKS_MAX).
     pub marks: RefVec<'i, Mark<'i>>,
+    /// Single numbers with a name. At most [FIGURES_MAX](crate::FIGURES_MAX).
+    pub figures: RefVec<'i, Figure<'i>>,
     /// What the person should know now. Their places count in the plan's tables and in [bands](Self::bands).
     pub notes: RefVec<'i, Note<'i>>,
 }
@@ -122,6 +124,19 @@ pub struct Band<'i> {
     pub height: Measure,
     /// Its area, in the product of both units.
     pub area: Measure,
+}
+
+/// A single number with a name: the ratio of two areas, the period of a ripple, the share of a shape in a band.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct Figure<'i> {
+    /// Its name: `Area D/G`.
+    pub name: &'i str,
+    /// Its unit, empty for none.
+    pub unit: &'i str,
+    /// What it is about. The places count in the plan's tables and in the bands beside it.
+    pub place: Place,
+    /// The number.
+    pub number: Measure,
 }
 
 /// A number with its error.

@@ -2,8 +2,8 @@
 
 use eventfull_module_api::GroupValueOwned;
 use eventfull_step_api::{
-    BANDS_MAX, BandOwned, FindingsOwned, MARKS_MAX, MarkAt, MarkOwned, Measure, OutputColumnOwned, OutputOwned, PlanOwned, Relation,
-    RequestOwned, Rows,
+    BANDS_MAX, BandOwned, FIGURES_MAX, FigureOwned, FindingsOwned, MARKS_MAX, MarkAt, MarkOwned, Measure, OutputColumnOwned, OutputOwned,
+    PlanOwned, Relation, RequestOwned, Rows,
 };
 use eventfull_table_api::{
     Breach, ColumnAt, ConditionOwned, ConditionValueOwned, KindOwned, NoteLevel, NoteOwned, Place, ROWS_MAX, Region, Role, Stored, What,
@@ -108,7 +108,18 @@ fn found(change: impl FnOnce(&mut FindingsOwned)) -> Result<(), Breach> {
         place: Place::Band(0),
         text: "It is broad.".to_owned(),
     };
-    let mut findings = FindingsOwned { bands: vec![band], marks: vec![mark], notes: vec![note] };
+    let figure = FigureOwned {
+        name: "Period".to_owned(),
+        unit: "1/cm".to_owned(),
+        place: Place::Band(0),
+        number: one,
+    };
+    let mut findings = FindingsOwned {
+        bands: vec![band],
+        marks: vec![mark],
+        figures: vec![figure],
+        notes: vec![note],
+    };
     change(&mut findings);
     findings.check(&request(), &planned(Rows::Of { table: 0 }, vec![output("result", Relation::New)]))
 }
@@ -134,6 +145,16 @@ fn findings_are_of_what_went_in() {
 }
 
 #[test]
+fn a_figure_has_a_name_and_is_about_what_is_there() {
+    assert_eq!(found(|f| f.figures[0].unit.clear()), Ok(()), "a ratio has no unit");
+    assert_eq!(found(|f| f.figures[0].name.clear()), Err(Breach::Text(What::Figure)));
+    assert_eq!(found(|f| f.figures[0].unit = "\n".to_owned()), Err(Breach::Text(What::Unit)));
+    assert_eq!(found(|f| f.figures[0].place = Place::Band(1)), Err(Breach::NoPlace(What::Figure)));
+    assert_eq!(found(|f| f.figures[0].place = Place::Unknown(9)), Err(Breach::Newer(What::Figure)));
+    assert_eq!(found(|f| f.figures[0].number.value = f64::INFINITY), Err(Breach::Number(What::Figure)));
+}
+
+#[test]
 fn the_number_of_findings_is_bounded() {
     let bands = Breach::TooMany {
         what: What::Band,
@@ -147,4 +168,10 @@ fn the_number_of_findings_is_bounded() {
         max: MARKS_MAX as u64,
     };
     assert_eq!(found(|f| f.marks = vec![f.marks[0].clone(); MARKS_MAX + 1]), Err(marks));
+    let figures = Breach::TooMany {
+        what: What::Figure,
+        has: FIGURES_MAX as u64 + 1,
+        max: FIGURES_MAX as u64,
+    };
+    assert_eq!(found(|f| f.figures = vec![f.figures[0].clone(); FIGURES_MAX + 1]), Err(figures));
 }

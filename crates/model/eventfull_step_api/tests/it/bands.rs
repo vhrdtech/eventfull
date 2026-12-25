@@ -1,26 +1,21 @@
-//! A fit of bands: Gaussian curves from places a person drew, each number with its error.
+//! A fit of bands: `eventfull_curve` fits pseudo-Voigt bands from places a person drew, each number with its error.
 
+use eventfull_curve::{Band, Caution, Estimate, Fit, FitSettings, FittedBand, Noise, Role, fit_bands};
 use eventfull_module_api::SettingsGroupOwned;
 use eventfull_step_api::{
-    BandOwned, DrawnAs, DrawnOwned, FindingsOwned, Measure, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows,
-    StepInfoOwned,
+    BandOwned, DrawnAs, DrawnOwned, FigureOwned, FindingsOwned, Measure, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned,
+    Rows, StepInfoOwned,
 };
-use eventfull_table_api::{BlockOwned, ColumnAt, DrawnBand, DrawnBands, DrawnBandsOwned, JobErrorOwned, NoteLevel, NoteOwned, Place, Role};
+use eventfull_table_api::{BlockOwned, DrawnBand, DrawnBands, DrawnBandsOwned, JobErrorOwned, NoteLevel, NoteOwned, Place};
 use shrink_wrap::prelude::*;
 
-use crate::baseline::{curve_input, output};
+use crate::baseline::{ACROSS, COUNTS, curve_input, output, refused};
 use crate::host::{Curve, Made, Stopped, block, numbers, run};
 use crate::module::{Module, Work, settings, value, wrong};
-use crate::numerics::{Matrix, add_equation, inverse, times};
 
 const GROUP: &str = "org.example.steps.bands";
-const ACROSS: ColumnAt = ColumnAt { table: 0, column: 0 };
-const COUNTS: ColumnAt = ColumnAt { table: 0, column: 1 };
 /// The rows of the smooth curve.
 const SMOOTH: u32 = 500;
-const ROUNDS_MAX: usize = 100;
-/// 4 ln 2: a Gaussian of full width 1 at half height is exp(-that x²).
-const FOUR_LN_2: f64 = 4.0 * core::f64::consts::LN_2;
 
 /// Where the fit of bands starts.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Default))]
@@ -31,85 +26,47 @@ pub struct BandSettings<'i> {
 
 pub struct Bands;
 
-/// A band as the fit moves it: place, width, height.
-type Shape = [f64; 3];
+/// A band as the curve is made of it: place, width, height, share of the Lorentz shape.
+type Shape = [f64; 4];
 
-/// The sum of `bands` at `x`, and how it changes with each number of each band.
-fn sum(bands: &[Shape], x: f64) -> (f64, Vec<f64>) {
-    let (mut sum, mut slopes) = (0.0, Vec::with_capacity(bands.len() * 3));
-    for [place, width, height] in bands {
-        let t = (x - place) / width;
-        let e = (-FOUR_LN_2 * t * t).exp();
-        sum += height * e;
-        let by_place = height * e * 2.0 * FOUR_LN_2 * t / width;
-        slopes.extend([by_place, by_place * t, e]);
-    }
-    (sum, slopes)
-}
-
-/// The squares of what `bands` leave of the curve, and the normal equations of the next move.
-fn normal(bands: &[Shape], curve: &[(f64, f64)]) -> (f64, Matrix, Vec<f64>) {
-    let n = bands.len() * 3;
-    let (mut squares, mut matrix, mut rights) = (0.0, vec![vec![0.0; n]; n], vec![0.0; n]);
-    for (x, y) in curve {
-        let (sum, slopes) = sum(bands, *x);
-        squares += (y - sum).powi(2);
-        add_equation(&mut matrix, &mut rights, &slopes, y - sum);
-    }
-    (squares, matrix, rights)
-}
-
-/// Moves `bands` until they lie on `curve`, after Levenberg and Marquardt. Gives them with the variances of their numbers
-/// and what these have in common.
-fn fit(mut bands: Vec<Shape>, curve: &[(f64, f64)]) -> Option<(Vec<Shape>, Matrix)> {
-    let mut damping = 1e-3;
-    let (mut squares, mut matrix, mut rights) = normal(&bands, curve);
-    for _ in 0..ROUNDS_MAX {
-        let mut damped = matrix.clone();
-        for (at, row) in damped.iter_mut().enumerate() {
-            row[at] *= 1.0 + damping;
-        }
-        let step = times(&inverse(damped)?, &rights);
-        let moved: Vec<Shape> = bands
-            .iter()
-            .zip(step.chunks(3))
-            .map(|(b, s)| [b[0] + s[0], (b[1] + s[1]).abs(), b[2] + s[2]])
-            .collect();
-        let next = normal(&moved, curve);
-        if next.0 < squares {
-            let done = squares - next.0 < squares * 1e-12;
-            (bands, (squares, matrix, rights)) = (moved, next);
-            damping /= 10.0;
-            if done {
-                break;
-            }
-        } else {
-            damping *= 10.0;
-        }
-    }
-    let free = curve.len().checked_sub(bands.len() * 3).filter(|free| *free > 0)?;
-    let mut common = inverse(matrix)?;
-    common.iter_mut().flatten().for_each(|v| *v *= squares / free as f64);
-    Some((bands, common))
-}
-
-/// The fitted band at `at` as the contract gives it.
-fn band(at: usize, [place, width, height]: Shape, common: &Matrix) -> BandOwned {
-    let i = at * 3;
-    let measure = |value, variance: f64| Measure { value, error: Some(variance.max(0.0).sqrt()) };
-    // the area of a Gaussian of width and height 1
-    let one = (core::f64::consts::PI / FOUR_LN_2).sqrt();
-    let (of_width, of_height, both) = (common[i + 1][i + 1], common[i + 2][i + 2], common[i + 1][i + 2]);
-    let of_area = height * height * of_width + width * width * of_height + 2.0 * height * width * both;
+/// A fitted band as the contract gives it.
+fn band(fitted: &FittedBand) -> BandOwned {
+    let of = |role| measure(fitted.get(role).expect("each band has a centre and a height"));
     BandOwned {
         across: ACROSS,
         of: COUNTS,
         name: String::new(),
-        place: measure(place, common[i][i]),
-        width: measure(width, of_width),
-        height: measure(height, of_height),
-        area: measure(one * width * height, one * one * of_area),
+        place: of(Role::Centre),
+        width: measure(fitted.full_width),
+        height: of(Role::Height),
+        area: measure(fitted.area),
     }
+}
+
+fn measure(estimate: Estimate) -> Measure {
+    Measure { value: estimate.value, error: estimate.error }
+}
+
+/// What the fit gives of the band at `at` beside its size, `place` its place among the bands that were drawn.
+fn figures(fit: &Fit, at: usize, place: u16) -> Vec<FigureOwned> {
+    let named = [
+        ("Lorentz share", fit.bands[at].get(Role::LorentzShare)),
+        ("Height over the first", fit.height_ratio(at, 0).filter(|_| at > 0)),
+        ("Area over the first", fit.area_ratio(at, 0).filter(|_| at > 0)),
+    ];
+    let known = named.into_iter().filter_map(|(name, estimate)| Some((name, estimate?)));
+    known
+        .map(|(name, estimate)| FigureOwned {
+            name: name.to_owned(),
+            unit: String::new(),
+            place: Place::Band(place),
+            number: measure(estimate),
+        })
+        .collect()
+}
+
+fn note(level: NoteLevel, place: Place, text: String) -> NoteOwned {
+    NoteOwned { level, place, text }
 }
 
 /// A band that was not fitted, as it was drawn: without errors.
@@ -132,7 +89,7 @@ impl Work for Bands {
         StepInfoOwned {
             id: "bands".to_owned(),
             label: "Fit of bands".to_owned(),
-            about: "Fits a sum of Gaussian bands. The baseline must be taken away before.".to_owned(),
+            about: "Fits a sum of pseudo-Voigt bands. The baseline must be taken away before.".to_owned(),
             menu: "Bands".to_owned(),
             settings: vec![GROUP.to_owned()],
             inputs: vec![curve_input()],
@@ -140,7 +97,7 @@ impl Work for Bands {
                 group: GROUP.to_owned(),
                 field: "start".to_owned(),
                 shape: DrawnAs::Bands,
-                items_max: 16,
+                items_max: eventfull_curve::BANDS_MAX as u16,
                 input: 0,
                 across: 0,
             }],
@@ -167,7 +124,7 @@ impl Work for Bands {
             return Err(wrong(GROUP, "start", "Draw at least one band."));
         }
         let along = OutputColumnOwned {
-            column: numbers("shift", &across.unit, Role::Independent),
+            column: numbers("shift", &across.unit, eventfull_table_api::Role::Independent),
             relation: Relation::New,
         };
         Ok(PlanOwned {
@@ -194,46 +151,70 @@ impl Work for Bands {
         let [across, counts] = columns else {
             unreachable!("the request was checked")
         };
-        let points = across.iter().copied().zip(counts.iter().copied());
-        let curve: Vec<(f64, f64)> = points.filter(|(x, y)| !x.is_nan() && !y.is_nan()).collect();
-        let (low, high) = curve.iter().fold((f64::MAX, f64::MIN), |(low, high), (x, _)| (low.min(*x), high.max(*x)));
+        let curve = eventfull_curve::Curve::new(across, counts).map_err(|e| refused(e, GROUP, "start"))?;
+        let (low, high) = (across[0], across[across.len() - 1]);
         let is_in = |drawn: &&DrawnBand| (low..=high).contains(&drawn.place);
         let start = settings.start.bands.iter().filter(is_in).map(|drawn| {
-            let nearest = curve.iter().min_by(|a, b| (a.0 - drawn.place).abs().total_cmp(&(b.0 - drawn.place).abs()));
-            [drawn.place, drawn.width, drawn.height.or(nearest.map(|(_, y)| *y)).unwrap_or(0.0)]
+            let nearest = || curve.present().min_by(|a, b| (a.1 - drawn.place).abs().total_cmp(&(b.1 - drawn.place).abs()));
+            let height = drawn.height.or_else(|| Some(nearest()?.2)).unwrap_or(0.0);
+            Band::pseudo_voigt(height, drawn.place, drawn.width, 0.5)
         });
-        let failed = || JobErrorOwned::Failed {
-            reason: "The bands do not settle. Draw them closer to the curve.".to_owned(),
-        };
-        let (bands, common) = fit(start.collect(), &curve).ok_or_else(failed)?;
+        let fit = FitSettings::new(start.collect()).and_then(|settings| fit_bands(&curve, &settings, Noise::FromResiduals));
+        let fit = fit.map_err(|e| refused(e, GROUP, "start"))?;
 
         let mut findings = FindingsOwned::default();
-        let mut fitted = bands.iter().enumerate().map(|(at, shape)| band(at, *shape, &common));
-        for (drawn, at) in settings.start.bands.iter().zip(0_u16..) {
-            let band = if is_in(&drawn) { fitted.next() } else { None };
-            if band.is_none() {
-                findings.notes.push(NoteOwned {
-                    level: NoteLevel::Failed,
-                    place: Place::Band(at),
-                    text: "The band lies outside the curve and was not fitted.".to_owned(),
-                });
+        let mut fitted = fit.bands.iter().enumerate();
+        for (drawn, place) in settings.start.bands.iter().zip(0_u16..) {
+            if let Some((at, found)) = is_in(&drawn).then(|| fitted.next()).flatten() {
+                findings.bands.push(band(found));
+                findings.figures.extend(figures(&fit, at, place));
+            } else {
+                findings.bands.push(as_drawn(drawn));
+                let text = "The band lies outside the curve and was not fitted.".to_owned();
+                findings.notes.push(note(NoteLevel::Failed, Place::Band(place), text));
             }
-            findings.bands.push(band.unwrap_or_else(|| as_drawn(drawn)));
         }
-        let left: Vec<f64> = across.iter().zip(counts).map(|(x, y)| y - sum(&bands, *x).0).collect();
+        for caution in &fit.cautions {
+            let level = if *caution == Caution::NoiseFromData {
+                NoteLevel::Told
+            } else {
+                NoteLevel::Doubtful
+            };
+            findings.notes.push(note(level, Place::All, caution.to_string()));
+        }
         let smooth: Vec<f64> = (0..SMOOTH).map(|n| low + (high - low) * f64::from(n) / f64::from(SMOOTH - 1)).collect();
-        let fitted: Vec<f64> = smooth.iter().map(|x| sum(&bands, *x).0).collect();
-        Ok((vec![block(0, [left.as_slice()]), block(1, [smooth.as_slice(), fitted.as_slice()])], findings))
+        let mut sum = vec![0.0; smooth.len()];
+        for band in &fit.bands {
+            sum.iter_mut().zip(band.at(&smooth)).for_each(|(sum, band)| *sum += band);
+        }
+        let left = fit.residuals.chunks(1000).map(|left| block(0, [left]));
+        Ok((left.chain([block(1, [smooth.as_slice(), sum.as_slice()])]).collect(), findings))
     }
+}
+
+/// A pseudo-Voigt band at `x`, written out here so that the fit is held against numbers of its own.
+fn pseudo_voigt([place, width, height, share]: Shape, x: f64) -> f64 {
+    let u = (x - place) / width;
+    height * (share / (1.0 + 4.0 * u * u) + (1.0 - share) * (-4.0 * core::f64::consts::LN_2 * u * u).exp())
+}
+
+/// Its area.
+fn area([_, width, height, share]: Shape) -> f64 {
+    let gauss = (core::f64::consts::PI / core::f64::consts::LN_2).sqrt() / 2.0;
+    width * height * (share * core::f64::consts::FRAC_PI_2 + (1.0 - share) * gauss)
 }
 
 /// Two bands that overlap, with a made ripple of ±1 in place of noise.
 fn two_bands() -> (Curve, [Shape; 2]) {
-    let truth = [[1350.0, 60.0, 100.0], [1420.0, 40.0, 160.0]];
+    let truth = [[1350.0, 60.0, 100.0, 0.4], [1420.0, 40.0, 160.0, 0.7]];
     let across: Vec<f64> = (0..600).map(|n| 1200.0 + 0.7 * f64::from(n)).collect();
     // steps of the golden ratio: spread evenly, and nothing a band could follow
     let ripple = (0..600).map(|n| 2.0 * (f64::from(n) * 0.618_033_988_749_894_9).fract() - 1.0);
-    let counts = across.iter().zip(ripple).map(|(x, ripple)| sum(&truth, *x).0 + ripple).collect();
+    let counts = across
+        .iter()
+        .zip(ripple)
+        .map(|(x, ripple)| truth.iter().map(|band| pseudo_voigt(*band, *x)).sum::<f64>() + ripple)
+        .collect();
     (Curve::new(across, counts), truth)
 }
 
@@ -257,13 +238,21 @@ fn bands_come_with_errors_that_hold() {
     let (curve, truth) = two_bands();
     let made = fitted(&curve, &drawn(&[(1340.0, 50.0), (1425.0, 50.0)])).expect("runs");
     assert_eq!(made.findings.bands.len(), 2);
-    for (band, [place, width, height]) in made.findings.bands.iter().zip(truth) {
-        let area = width * height * (core::f64::consts::PI / FOUR_LN_2).sqrt();
-        for (found, truth) in [(band.place, place), (band.width, width), (band.height, height), (band.area, area)] {
-            let error = found.error.expect("an error");
-            assert!(error > 0.0 && error < 0.02 * truth, "{found:?} of {truth}");
-            assert!((found.value - truth).abs() < 4.0 * error, "{found:?} is not {truth}");
-        }
+    let holds = |found: Measure, truth: f64| {
+        let error = found.error.expect("an error");
+        assert!(error > 0.0 && error < 0.2 * truth, "{found:?} of {truth}");
+        assert!((found.value - truth).abs() < 4.0 * error, "{found:?} is not {truth}");
+    };
+    for (band, truth) in made.findings.bands.iter().zip(truth) {
+        holds(band.place, truth[0]);
+        holds(band.width, truth[1]);
+        holds(band.height, truth[2]);
+        holds(band.area, area(truth));
+    }
+    let figures = &made.findings.figures;
+    assert_eq!(figures.iter().map(|figure| figure.place).collect::<Vec<_>>(), [0, 1, 1, 1].map(Place::Band));
+    for (figure, truth) in figures.iter().zip([0.4, 0.7, 1.6, area(truth[1]) / area(truth[0])]) {
+        holds(figure.number, truth);
     }
     let [left, smooth] = made.tables.as_slice() else {
         panic!("two tables")
@@ -278,10 +267,9 @@ fn a_band_outside_the_curve_is_told_and_has_no_errors() {
     let made = fitted(&curve, &drawn(&[(1340.0, 50.0), (3000.0, 50.0), (1425.0, 50.0)])).expect("runs");
     let errors: Vec<bool> = made.findings.bands.iter().map(|band| band.place.error.is_some()).collect();
     assert_eq!(errors, [true, false, true]);
-    let [note] = made.findings.notes.as_slice() else {
-        panic!("one note")
-    };
-    assert_eq!((note.level, note.place), (NoteLevel::Failed, Place::Band(1)));
+    let notes: Vec<_> = made.findings.notes.iter().map(|note| (note.level, note.place)).collect();
+    assert_eq!(notes, [(NoteLevel::Failed, Place::Band(1)), (NoteLevel::Told, Place::All)]);
+    assert_eq!(made.findings.figures[1].place, Place::Band(2), "a figure names the band as it was drawn");
 }
 
 #[test]

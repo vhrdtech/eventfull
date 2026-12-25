@@ -34,6 +34,8 @@ ww_api = { workspace = true }
 ww_version = { workspace = true }
 
 [dev-dependencies]
+# the steps of the tests
+eventfull_curve = { workspace = true }
 eventfull_step_api = { workspace = true, features = ["local"] }
 futures-lite = { workspace = true }
 

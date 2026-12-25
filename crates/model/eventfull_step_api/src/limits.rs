@@ -10,5 +10,7 @@ pub const DRAWN_SETTINGS_MAX: usize = 32;
 pub const FIELD_MAX: usize = 128;
 /// The bands a step gives.
 pub const BANDS_MAX: usize = 1024;
+/// The figures a step gives.
+pub const FIGURES_MAX: usize = 4096;
 /// The marks a step gives.
 pub const MARKS_MAX: usize = 4096;

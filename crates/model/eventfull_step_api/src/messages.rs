@@ -5,8 +5,8 @@ use eventfull_table_api::{
 };
 
 use crate::{
-    BANDS_MAX, FindingsOwned, InputInfoOwned, InputOwned, KindNeeded, MARKS_MAX, MarkAt, Measure, PlanOwned, Relation, RequestOwned, Rows,
-    StepInfoOwned,
+    BANDS_MAX, FIGURES_MAX, FindingsOwned, InputInfoOwned, InputOwned, KindNeeded, MARKS_MAX, MarkAt, Measure, PlanOwned, Relation,
+    RequestOwned, Rows, StepInfoOwned,
 };
 
 impl RequestOwned {
@@ -145,6 +145,7 @@ impl FindingsOwned {
     pub fn check(&self, request: &RequestOwned, plan: &PlanOwned) -> Result<(), Breach> {
         at_most(What::Band, self.bands.len(), BANDS_MAX)?;
         at_most(What::Mark, self.marks.len(), MARKS_MAX)?;
+        at_most(What::Figure, self.figures.len(), FIGURES_MAX)?;
         let mut tally = Tally::default();
         let is_number = |at| request.column(at).is_some_and(|column| matches!(column.kind, KindOwned::Number { .. }));
         for band in &self.bands {
@@ -166,7 +167,15 @@ impl FindingsOwned {
             };
             require(right, Breach::Number(What::Mark))?;
         }
-        tally.notes(&self.notes, Places { tables: &plan.columns(), bands: self.bands.len() })
+        let columns = plan.columns();
+        let places = Places { tables: &columns, bands: self.bands.len() };
+        for figure in &self.figures {
+            tally.text(What::Figure, &figure.name, NAME_MAX)?;
+            tally.unit(&figure.unit)?;
+            places.check(What::Figure, figure.place)?;
+            require(figure.number.is_right(), Breach::Number(What::Figure))?;
+        }
+        tally.notes(&self.notes, places)
     }
 }
 

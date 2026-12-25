@@ -18,13 +18,34 @@ pub struct Tally {
     texts: usize,
 }
 
-/// What a note may be about.
+/// What a note or a figure may be about.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Places<'a> {
     /// How many columns each table has.
     pub tables: &'a [usize],
     /// How many bands there are.
     pub bands: usize,
+}
+
+impl Places<'_> {
+    /// Whether what one of `what` is about is there.
+    ///
+    /// # Errors
+    ///
+    /// It is not, or it is of a newer kind.
+    pub fn check(self, what: What, place: Place) -> Result<(), Breach> {
+        let there = match place {
+            Place::All => true,
+            Place::Table(table) => usize::from(table) < self.tables.len(),
+            Place::Column(at) => {
+                let columns = self.tables.get(usize::from(at.table));
+                columns.is_some_and(|columns| usize::from(at.column) < *columns)
+            }
+            Place::Band(band) => usize::from(band) < self.bands,
+            Place::Unknown(_) => return Err(Breach::Newer(what)),
+        };
+        require(there, Breach::NoPlace(what))
+    }
 }
 
 impl Tally {
@@ -130,17 +151,7 @@ impl Tally {
         for note in notes {
             self.text(What::Note, &note.text, SENTENCE_MAX)?;
             require(!matches!(note.level, NoteLevel::Unknown(_)), Breach::Newer(What::Note))?;
-            let there = match note.place {
-                Place::All => true,
-                Place::Table(table) => usize::from(table) < places.tables.len(),
-                Place::Column(at) => {
-                    let columns = places.tables.get(usize::from(at.table));
-                    columns.is_some_and(|columns| usize::from(at.column) < *columns)
-                }
-                Place::Band(band) => usize::from(band) < places.bands,
-                Place::Unknown(_) => return Err(Breach::Newer(What::Note)),
-            };
-            require(there, Breach::NoPlace(What::Note))?;
+            places.check(What::Note, note.place)?;
         }
         Ok(())
     }

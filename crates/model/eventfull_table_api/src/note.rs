@@ -26,9 +26,9 @@ pub enum NoteLevel {
     Failed,
 }
 
-/// What a note or an error is about.
+/// What a note, a figure or an error is about.
 ///
-/// The places count in the tables a module describes for a note, and in those of the request for an error.
+/// The places count in the tables a module describes for a note or a figure, and in those of the request for an error.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = unib32)]
 pub enum Place {
     /// All of it.

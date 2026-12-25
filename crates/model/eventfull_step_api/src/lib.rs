@@ -1,7 +1,7 @@
 //! The contract of eventfull's step modules: how a table becomes a better one.
 //!
-//! A step takes one or more tables and settings, and gives tables, bands, marks and notes: a baseline taken away, a fit of
-//! bands. The same trait serves a step built into the app and one in a program of its own. A step is for tables. Recorded
+//! A step takes one or more tables and settings, and gives tables, bands, marks, figures and notes: a baseline taken away,
+//! a fit of bands. The same trait serves a step built into the app and one in a program of its own. A step is for tables. Recorded
 //! tracks have a contract of their own.
 //!
 //! One run, from the host's side:
@@ -44,13 +44,13 @@ use eventfull_module_api::Contract;
 use eventfull_table_api::{Block, JobError, JobId};
 use ww_api::prelude::*;
 
-pub use answer::{Band, Findings, Mark, MarkAt, Measure, Next, Output, OutputColumn, Plan, Relation, Rows, Step};
+pub use answer::{Band, Figure, Findings, Mark, MarkAt, Measure, Next, Output, OutputColumn, Plan, Relation, Rows, Step};
 #[cfg(feature = "std")]
-pub use answer::{BandOwned, FindingsOwned, MarkOwned, NextOwned, OutputColumnOwned, OutputOwned, PlanOwned, StepOwned};
+pub use answer::{BandOwned, FigureOwned, FindingsOwned, MarkOwned, NextOwned, OutputColumnOwned, OutputOwned, PlanOwned, StepOwned};
 pub use info::{Drawn, DrawnAs, InputInfo, KindNeeded, Need, RoleNeeded, StepInfo, Steps};
 #[cfg(feature = "std")]
 pub use info::{DrawnOwned, InputInfoOwned, NeedOwned, StepInfoOwned, StepsOwned};
-pub use limits::{BANDS_MAX, DRAWN_SETTINGS_MAX, FIELD_MAX, INPUTS_MAX, MARKS_MAX, NEEDS_MAX};
+pub use limits::{BANDS_MAX, DRAWN_SETTINGS_MAX, FIELD_MAX, FIGURES_MAX, INPUTS_MAX, MARKS_MAX, NEEDS_MAX};
 #[cfg(feature = "local")]
 pub use local::{StepModule, StepModuleDyn};
 pub use request::{Input, InputColumn, Request};

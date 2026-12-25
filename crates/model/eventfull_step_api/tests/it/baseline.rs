@@ -1,5 +1,6 @@
-//! A baseline: a polynomial through what lies outside a drawn mask.
+//! A baseline by `eventfull_curve`: a polynomial through what lies outside a drawn mask.
 
+use eventfull_curve::{BaselineSettings as Method, CurveError, remove_baseline};
 use eventfull_module_api::SettingsGroupOwned;
 use eventfull_step_api::{
     DrawnAs, DrawnOwned, FindingsOwned, InputInfoOwned, KindNeeded, NeedOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation,
@@ -12,12 +13,11 @@ use shrink_wrap::prelude::*;
 
 use crate::host::{Curve, Made, Stopped, block, numbers, run};
 use crate::module::{Module, Work, settings, value, wrong};
-use crate::numerics::{add_equation, inverse, times};
 
 const GROUP: &str = "org.example.steps.baseline";
-const DEGREE_MAX: u8 = 6;
-/// The column of the request the baseline is of.
-const COUNTS: ColumnAt = ColumnAt { table: 0, column: 1 };
+/// The column across, and the one a step works on.
+pub const ACROSS: ColumnAt = ColumnAt { table: 0, column: 0 };
+pub const COUNTS: ColumnAt = ColumnAt { table: 0, column: 1 };
 
 /// How a baseline is laid.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Default))]
@@ -52,6 +52,26 @@ pub fn output(name: &str, relation: Relation) -> OutputColumnOwned {
     OutputColumnOwned { column: numbers(name, "", Role::Measured), relation }
 }
 
+/// Why a curve or the setting `field` is refused, as the contract says it.
+pub fn refused(e: CurveError, group: &str, field: &str) -> JobErrorOwned {
+    let reason = format!("The step cannot work on this: {e}.");
+    match e {
+        CurveError::NotFinite { .. } | CurveError::NotRising { .. } => JobErrorOwned::Unfit { place: Place::Column(ACROSS), reason },
+        CurveError::TooMany { what: "points", .. } => JobErrorOwned::TooLarge { reason },
+        _ => wrong(group, field, &reason),
+    }
+}
+
+/// The method with its settings, the mask among them.
+fn method(settings: &BaselineSettingsOwned) -> Result<Method, JobErrorOwned> {
+    let method = Method::polynomial(usize::from(settings.degree)).map_err(|e| refused(e, GROUP, "degree"))?;
+    let masks = settings.mask.regions.iter();
+    masks
+        .map(|region| eventfull_curve::Region::new(region.from, region.to))
+        .try_fold(method, |method, region| method.without(region?))
+        .map_err(|e| refused(e, GROUP, "mask"))
+}
+
 impl Work for Baseline {
     fn info(&self) -> StepInfoOwned {
         StepInfoOwned {
@@ -65,7 +85,7 @@ impl Work for Baseline {
                 group: GROUP.to_owned(),
                 field: "mask".to_owned(),
                 shape: DrawnAs::Regions,
-                items_max: 64,
+                items_max: eventfull_curve::MASKS_MAX as u16,
                 input: 0,
                 across: 0,
             }],
@@ -84,14 +104,12 @@ impl Work for Baseline {
 
     fn plan(&self, request: &RequestOwned) -> Result<PlanOwned, JobErrorOwned> {
         let settings: BaselineSettingsOwned = settings(request, GROUP)?;
-        if settings.degree > DEGREE_MAX {
-            return Err(wrong(GROUP, "degree", "The degree is at most 6."));
-        }
         let unit = &request.tables[0].columns[0].column.unit;
         settings
             .mask
             .check(unit)
             .map_err(|e| wrong(GROUP, "mask", &format!("The mask does not fit the curve: {e}.")))?;
+        method(&settings)?;
         Ok(PlanOwned {
             tables: vec![OutputOwned {
                 name: "Baseline".to_owned(),
@@ -111,28 +129,10 @@ impl Work for Baseline {
         let [across, counts] = columns else {
             unreachable!("the request was checked")
         };
-        let (low, high) = across.iter().fold((f64::MAX, f64::MIN), |(low, high), x| (low.min(*x), high.max(*x)));
-        // powers of numbers from -1 to 1 keep the equations well behaved
-        let powers = |x: f64| -> Vec<f64> {
-            let x = (2.0 * x - low - high) / (high - low);
-            (0..=settings.degree).map(|n| x.powi(i32::from(n))).collect()
-        };
-        let n = usize::from(settings.degree) + 1;
-        let (mut matrix, mut rights) = (vec![vec![0.0; n]; n], vec![0.0; n]);
-        let mut missing = 0;
-        for (x, y) in across.iter().zip(counts) {
-            if x.is_nan() || y.is_nan() {
-                missing += 1;
-            } else if !settings.mask.hold(*x) {
-                add_equation(&mut matrix, &mut rights, &powers(*x), *y);
-            }
-        }
-        let inverse = inverse(matrix).ok_or_else(|| wrong(GROUP, "mask", "The mask leaves too little of the curve."))?;
-        let factors = times(&inverse, &rights);
-        let baseline = across.iter().map(|x| powers(*x).iter().zip(&factors).map(|(power, factor)| power * factor).sum());
-        let baseline: Vec<f64> = baseline.collect();
-        let corrected: Vec<f64> = counts.iter().zip(&baseline).map(|(y, base)| y - base).collect();
-        let blocks = baseline.chunks(64).zip(corrected.chunks(64)).map(|(base, rest)| block(0, [base, rest])).collect();
+        let curve = eventfull_curve::Curve::new(across, counts).map_err(|e| refused(e, GROUP, "mask"))?;
+        let missing = curve.len() - curve.present().count();
+        let made = remove_baseline(&curve, &method(&settings)?).map_err(|e| refused(e, GROUP, "mask"))?;
+        let blocks = made.removed.chunks(64).zip(made.y.chunks(64)).map(|(base, rest)| block(0, [base, rest])).collect();
         let mut findings = FindingsOwned::default();
         if missing > 0 {
             findings.notes.push(NoteOwned {
@@ -220,5 +220,16 @@ fn a_mask_of_another_axis_is_refused_by_its_setting() {
     assert_eq!(refused(&masked("nm", vec![BAND])), mask, "drawn over a wavelength");
     assert_eq!(refused(&masked("1/cm", vec![Region { from: 2.0, to: 1.0 }])), mask);
     assert_eq!(refused(&masked("1/cm", vec![Region { from: 0.0, to: 1e6 }])), mask, "nothing is left");
-    assert_eq!(refused(&BaselineSettingsOwned { degree: 7, ..masked("1/cm", vec![]) }).1, "degree");
+    assert_eq!(refused(&BaselineSettingsOwned { degree: 13, ..masked("1/cm", vec![]) }).1, "degree");
+}
+
+#[test]
+fn a_curve_that_does_not_rise_is_refused_by_its_column() {
+    let (mut curve, ..) = band_on_slope();
+    curve.across.swap(7, 8);
+    let Err(Stopped::Refused(JobErrorOwned::Unfit { place, reason })) = laid(&curve, &masked("1/cm", vec![BAND])) else {
+        panic!("not refused")
+    };
+    assert_eq!(place, Place::Column(ACROSS));
+    assert!(reason.contains("row 8"), "{reason}");
 }

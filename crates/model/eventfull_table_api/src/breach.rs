@@ -28,6 +28,8 @@ pub enum What {
     Band,
     /// The marks of a step, or the places and regions of a setting.
     Mark,
+    /// The figures of a step.
+    Figure,
     /// The values of the settings groups.
     Setting,
     /// The texts of a message together.
@@ -56,6 +58,7 @@ impl fmt::Display for What {
             Self::LeftOut => "things left out",
             Self::Band => "bands",
             Self::Mark => "marks",
+            Self::Figure => "figures",
             Self::Setting => "settings",
             Self::Texts => "bytes of text",
             Self::Row => "rows",
