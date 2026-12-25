@@ -22,6 +22,8 @@ fakes = ["dep:libm"]
 [dependencies]
 # the number a column is stored as (Element)
 eventfull_core = { workspace = true, features = ["std"] }
+# the runs and paths a table or a grid is kept in
+eventfull_store = { workspace = true }
 # the clock and the ticks of a time column
 eventfull_time = { workspace = true, features = ["std"] }
 # rows and columns counted in types, a date's unit, and every unit by its symbol
@@ -38,6 +40,7 @@ libm = { workspace = true, optional = true }
 
 [dev-dependencies]
 eventfull_dataset = { workspace = true, features = ["fakes"] }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

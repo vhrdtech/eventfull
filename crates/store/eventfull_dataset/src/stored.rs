@@ -153,7 +153,11 @@ impl DatasetOwned {
         if item.ty.krate.crate_id != env!("CARGO_PKG_NAME") || item.ty.path != DATASET {
             return Err(DatasetError::Damaged("the value at its path describes no table and no grid".to_owned()));
         }
-        if !item.ty.wire.is_some_and(|w| w.same_line(&VERSION) && w.revision.0 <= VERSION.revision.0) {
+        if !item
+            .ty
+            .wire
+            .is_some_and(|w| w.same_line(&VERSION) && VERSION.revision.0.checked_sub(w.revision.0).is_some())
+        {
             return Err(newer());
         }
         Self::from_ww_bytes_owned(&item.value).map_err(|e| DatasetError::Damaged(format!("its description does not read: {e:?}")))

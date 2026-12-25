@@ -3,5 +3,6 @@
 
 mod analysis;
 mod facts;
+mod rows;
 mod source;
 mod support;

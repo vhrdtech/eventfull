@@ -70,6 +70,7 @@ mod threads;
 pub mod through;
 pub mod timeline;
 pub mod timeline_series;
+mod undo_by;
 mod unsaved;
 pub mod verdicts;
 pub mod write;

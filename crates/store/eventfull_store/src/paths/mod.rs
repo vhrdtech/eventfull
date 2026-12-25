@@ -9,6 +9,9 @@
 //!
 //! From the first path on, builds that know none refuse the file ([Refused::WireLine](crate::Refused::WireLine)).
 
+mod typed;
+mod watch;
+
 use core::ops::Bound;
 
 use eventfull_core::{Actor, CallOwned, EditPathsOwned, EntryMark, EntryRef, PathEditOwned, PathValueOwned};

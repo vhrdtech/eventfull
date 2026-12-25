@@ -98,6 +98,7 @@ eventfull_bursts = { layer = "store", deterministic = true, desc = "The burst de
 ] }
 eventfull_dataset = { layer = "store", wasm = true, desc = "Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through", deps = [
     "eventfull_core",
+    "eventfull_store",
     "eventfull_time",
 ] }
 eventfull_feed_store = { layer = "store", desc = "Joins a block feed of eventfull to a store: sends the tracks of its runs, and writes what a feed brings into a run", deps = [

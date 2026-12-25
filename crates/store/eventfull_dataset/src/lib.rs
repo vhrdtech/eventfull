@@ -35,15 +35,17 @@ mod held;
 mod memory;
 mod model;
 mod page;
+mod read;
 mod rows;
 mod source;
 pub mod stored;
 mod unit;
 mod values;
+mod write;
 
 pub use condition::{Condition, ConditionValue, Conditions};
 pub use counts::{CellCount, ColumnIndex, ColumnPlace, GridCell, PlaceIndex, RowCount, RowIndex};
-pub use error::DatasetError;
+pub use error::{DatasetError, StoreFailure};
 pub use facts::{ColumnFacts, Order};
 pub use grid::{AXES_MAX, Axis, AxisPlace, CellBox, GridSource, Parts, Places, Quantity, ReadPart};
 pub use held::HeldTable;
