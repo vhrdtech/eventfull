@@ -485,17 +485,53 @@ fn a_slot_of_a_path_that_breaks_a_rule_costs_no_other_path() {
     assert_eq!(store.project().lost().slots, 2, "its name and its version are told");
 }
 
-/// A project whose values take more than the 64 MiB of state a piece's writer keeps is still cut, and holds them after it.
+/// Values of more than 64 MiB, the state a tape's writer keeps by itself, are carried by a cut and there after it.
 #[test]
-#[ignore = "CORE-236: the slots of all paths and versions pass what a cut can carry, and it is refused"]
 fn a_project_with_many_large_values_is_cut() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
-    for n in 0..10 {
-        let edits = (0..14).map(|k| put(&format!("data/{n}/{k}"), of_len(PATH_VALUE_BYTES_MAX))).collect();
+    for n in 0..27 {
+        let edits = (0..10).map(|k| put(&format!("data/{n}/{k}"), of_len(PATH_VALUE_BYTES_MAX))).collect();
         store.edit_paths(edits).expect("put");
     }
     store.cut().expect("cut");
     drop(store);
-    assert_eq!(page(&open(&project_path(root.path())), "data", None, 200).paths.len(), 140);
+    assert_eq!(page(&open(&project_path(root.path())), "data", None, 300).paths.len(), 270);
+}
+
+/// A state at its limit refuses what adds to it and says so, before anything is changed. An undo and a cut go on, and the
+/// file holds every edit that was taken.
+#[test]
+fn an_edit_past_the_limit_of_the_state_is_refused() {
+    let small = |entries: u64, bytes: u64| {
+        let mut project = ProjectOptions { state_bytes_max: exact_units::Bytes::new(bytes), ..ProjectOptions::deterministic() };
+        project.index.state_entries_max = Count::new(entries);
+        StoreOptions::new(project)
+    };
+    for (options, value) in [(small(1 << 20, 1 << 20), of_len(PATH_VALUE_BYTES_MAX)), (small(256, 64 << 20), value(1))] {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = project_path(root.path());
+        let store = Store::open(&path, options.clone()).expect("open");
+        let mut taken = 0;
+        let refused = loop {
+            assert!(taken < 200, "no refusal");
+            let before = (paths(&store), store.project().version());
+            match store.edit_paths(vec![put(&format!("data/{taken:03}"), value.clone())]) {
+                Ok(_) => taken += 1,
+                Err(e) => {
+                    assert_eq!((paths(&store), store.project().version()), before, "nothing changed");
+                    break e;
+                }
+            }
+        };
+        assert!(taken > 2, "{taken} fit");
+        assert!(matches!(refused, StoreError::Refused(Refused::StateFull { .. })), "{refused:?}");
+        store.cut().expect("the state is carried whole");
+        assert!(store.edit_paths(vec![remove("data/000")]).is_err(), "a cut makes no room");
+        let before = paths(&store);
+        drop(store);
+        let store = Store::open(&path, options).expect("open");
+        assert_eq!(paths(&store), before);
+        assert!(store.edit_paths(vec![put("data/more", value)]).is_err(), "an open counts what the file holds");
+    }
 }

@@ -171,6 +171,16 @@ pub enum Refused {
     /// An entry this open applied failed to be written: the open takes no more calls, as its model is ahead of its
     /// file. Opened again, the project reads what the file holds.
     EntryUnwritten,
+    /// The project's state, which each piece carries, is at its limit
+    /// ([ProjectOptions::state_bytes_max](crate::ProjectOptions::state_bytes_max), half of
+    /// [ProjectOptions::index](crate::ProjectOptions::index)'s state entries): a call that adds to it is refused, nothing
+    /// is changed, and the project stays open. What takes away and what a recording says of its run still goes on.
+    StateFull {
+        slots: u64,
+        slots_max: u64,
+        bytes: u64,
+        bytes_max: u64,
+    },
     /// The project is open to read ([Store::open_read](crate::Store::open_read)): it takes no calls, runs or items.
     ReadOnly,
     /// The project file names base `named` and was opened on `given` (CORE-159): an overlay opens only on the project

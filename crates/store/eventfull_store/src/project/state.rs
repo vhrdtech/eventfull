@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{EntryOwned, EntryRef, HeadSlot, ProjectId, ProjectModel, SLOT_PATH, SlotKey, SlotOwned};
+use eventfull_core::{CallOwned, EntryOwned, EntryRef, HeadSlot, ProjectId, ProjectModel, SLOT_PATH, SlotKey, SlotOwned};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -24,7 +24,7 @@ use ww_tape::{
 use ww_tape_mux::{StateHandle, TapeMux};
 
 use crate::describe::store_key;
-use crate::error::StoreError;
+use crate::error::{Refused, StoreError};
 use crate::read::ChainReader;
 use crate::sink::RunTapes;
 use crate::sources::PieceSources;
@@ -66,11 +66,89 @@ pub(crate) fn state_id() -> eventfull_core::TrackId {
     eventfull_core::TrackId(ww_tape::track_id(store_key(STATE_TRACK), []).get())
 }
 
+/// Room past the limit of a project's state for what goes on when it is reached: what a recording says of its run, an undo,
+/// and the one call that passed it. The slots a call changes take at most about twice its entry.
+const STATE_RESERVE_BYTES: u64 = 32 << 20;
+
+/// Bytes of the state items a project's writer holds for a cut to carry: the most [StateRoom] lets grow, and the reserve.
+pub(super) const KEPT_BYTES_MAX: exact_units::Bytes<u64> =
+    exact_units::Bytes::new(super::STATE_BYTES_CEILING.get() + STATE_RESERVE_BYTES);
+
+/// Bytes of a slot in the file beside its key and value, at most.
+const SLOT_HEAD_BYTES: u64 = 16;
+
+/// The most a project's state takes, so that each cut can carry it whole.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StateRoom {
+    slots_max: u64,
+    /// Slots past [Self::slots_max] for what the reserve is for
+    slots_reserve: u64,
+    bytes_max: u64,
+}
+
+impl StateRoom {
+    /// The room `options` give.
+    pub(super) fn of(options: &super::ProjectOptions) -> Self {
+        let entries = options.index.state_entries_max.get();
+        Self {
+            // a piece lists each slot carried, then each put: past half of it the pieces would hold little else
+            slots_max: entries / 2,
+            slots_reserve: entries / 4,
+            bytes_max: options.state_bytes_max.get().min(super::STATE_BYTES_CEILING.get()),
+        }
+    }
+}
+
+/// What a call does to the size of the state.
+enum Grows {
+    /// It adds what a person or a program keeps: refused at the limit
+    Adds,
+    /// It tells of a run or takes something back: refused only past the reserve
+    Tells,
+    /// It makes room, or is the store's own: never refused
+    Frees,
+}
+
+fn grows(call: &CallOwned) -> Grows {
+    match call {
+        CallOwned::EditPaths(_)
+        | CallOwned::PutItem(_)
+        | CallOwned::PutItems(_)
+        | CallOwned::EditItems(_)
+        | CallOwned::PutBlob(_)
+        | CallOwned::Attach(_)
+        | CallOwned::SetMirror(_)
+        | CallOwned::Reference(_)
+        | CallOwned::PutMapSegment(_)
+        | CallOwned::Pin(_)
+        | CallOwned::DefineActor(_) => Grows::Adds,
+        CallOwned::Create(_)
+        | CallOwned::Opened(_)
+        | CallOwned::PieceCut(_)
+        | CallOwned::Prune(_)
+        | CallOwned::Compact(_)
+        | CallOwned::DropBlobs(_)
+        | CallOwned::DeleteItem(_)
+        | CallOwned::Detach(_)
+        | CallOwned::EndMirror(_)
+        | CallOwned::Unpin(_)
+        | CallOwned::DropMapSegment(_) => Grows::Frees,
+        _ => Grows::Tells,
+    }
+}
+
+/// The bytes slot `key` of `value` takes of the state.
+fn slot_bytes(key: &[u8], value: &[u8]) -> u64 {
+    (key.len() as u64).saturating_add(value.len() as u64).saturating_add(SLOT_HEAD_BYTES)
+}
+
 /// What this open knows of the slots in the file.
 pub(super) struct SlotsWritten {
     handle: StateHandle<RunTapes>,
-    /// Every key that may be live in the file
-    keys: BTreeSet<Vec<u8>>,
+    /// Every key that may be live in the file, with the bytes of its slot
+    keys: BTreeMap<Vec<u8>, u64>,
+    /// The sum of the bytes of [Self::keys]
+    bytes: u64,
     /// The file's slots may differ from the model's: the next write puts every slot
     behind: bool,
 }
@@ -79,7 +157,37 @@ impl SlotsWritten {
     /// The slots of state track `track` of `mux`, those of the file `known` says.
     pub(super) fn new(mux: &TapeMux<RunTapes>, track: TrackNum, known: Known) -> Result<Self, StoreError> {
         let handle = mux.state(track).map_err(StoreError::Mux)?;
-        Ok(Self { handle, keys: known.keys, behind: known.behind })
+        let bytes = known.keys.values().copied().fold(0, u64::saturating_add);
+        Ok(Self { handle, keys: known.keys, bytes, behind: known.behind })
+    }
+
+    /// Refused ([Refused::StateFull]) when `call` adds to a state that is at the limit of `room`: asked before the model
+    /// takes it, so that no entry stands whose slots a cut can't carry.
+    pub(super) fn check_room(&self, call: &CallOwned, room: StateRoom) -> Result<(), StoreError> {
+        let slots = self.keys.len() as u64;
+        let (slots_max, bytes_max) = match grows(call) {
+            Grows::Adds => (room.slots_max, room.bytes_max),
+            Grows::Tells => (
+                room.slots_max.saturating_add(room.slots_reserve),
+                room.bytes_max.saturating_add(STATE_RESERVE_BYTES / 2),
+            ),
+            Grows::Frees => return Ok(()),
+        };
+        if slots < slots_max && self.bytes < bytes_max {
+            return Ok(());
+        }
+        Err(StoreError::Refused(Refused::StateFull { slots, slots_max, bytes: self.bytes, bytes_max }))
+    }
+
+    /// Slot `key` may be live with `bytes`.
+    fn hold(&mut self, key: Vec<u8>, bytes: u64) {
+        let before = self.keys.insert(key, bytes).unwrap_or(0);
+        self.bytes = self.bytes.saturating_sub(before).saturating_add(bytes);
+    }
+
+    /// Slot `key` is deleted.
+    fn let_go(&mut self, key: &[u8]) {
+        self.bytes = self.bytes.saturating_sub(self.keys.remove(key).unwrap_or(0));
     }
 
     /// The slots now written by `mux`: a compact's copy of the file, ended by the entries `made`, the newest of
@@ -141,22 +249,26 @@ impl SlotsWritten {
             // a run gone takes every slot of it along, its tracks' among them
             let named: BTreeSet<Vec<u8>> = puts.iter().map(|(k, _)| k.clone()).collect();
             let of_run = |k: &&Vec<u8>| SlotKey::from_ww_bytes(k).ok().and_then(|k| k.run()).is_some_and(|r| gone_runs.contains(&r));
-            let gone: Vec<Vec<u8>> = self.keys.iter().filter(of_run).filter(|k| !named.contains(*k)).cloned().collect();
+            let gone: Vec<Vec<u8>> = self.keys.keys().filter(of_run).filter(|k| !named.contains(*k)).cloned().collect();
             puts.extend(gone.into_iter().map(|k| (k, None)));
         }
         if full {
             let live: BTreeSet<&Vec<u8>> = puts.iter().map(|(k, _)| k).chain(head.iter().map(|(k, _)| k)).collect();
-            let gone: Vec<Vec<u8>> = self.keys.iter().filter(|k| !live.contains(k)).cloned().collect();
+            let gone: Vec<Vec<u8>> = self.keys.keys().filter(|k| !live.contains(k)).cloned().collect();
             puts.extend(gone.into_iter().map(|k| (k, None)));
         }
         puts.extend(head);
         // puts refused or torn leave the keys they put maybe live, and the slots behind until all are taken
         self.behind = true;
-        self.keys.extend(puts.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| k.clone()));
+        for (k, v) in &puts {
+            if let Some(v) = v {
+                self.hold(k.clone(), slot_bytes(k, v));
+            }
+        }
         self.send(ticks(place), &puts)?;
         for (k, v) in &puts {
             if v.is_none() {
-                self.keys.remove(k);
+                self.let_go(k);
             }
         }
         self.behind = false;
@@ -179,8 +291,8 @@ impl SlotsWritten {
 /// What an open found of the slots in the file.
 #[derive(Debug, Default)]
 pub(crate) struct Known {
-    /// Every key live at the chain's end
-    pub keys: BTreeSet<Vec<u8>>,
+    /// Every key live at the chain's end, with the bytes of its slot
+    pub keys: BTreeMap<Vec<u8>, u64>,
     /// The slots at the chain's end are not the model's the open read
     pub behind: bool,
 }
@@ -252,13 +364,20 @@ pub(crate) fn model_held(path: &std::path::Path, project: ProjectId) -> Result<O
 /// live slot: only an open to write needs them.
 pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, applied: u64) -> Result<Known, StoreError> {
     let Some(keys) = r.keys_at(state_id(), Tick(i64::MAX), &[])? else {
-        return Ok(Known { keys: BTreeSet::new(), behind: true });
+        return Ok(Known { keys: BTreeMap::new(), behind: true });
     };
     let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
     let at_end = keys.keys.get(&head).and_then(|v| applied_by(&v.value));
     Ok(Known {
         behind: !keys.whole || at_end != Some(applied),
-        keys: keys.keys.into_keys().collect(),
+        keys: keys
+            .keys
+            .into_iter()
+            .map(|(k, v)| {
+                let bytes = slot_bytes(&k, &v.value);
+                (k, bytes)
+            })
+            .collect(),
     })
 }
 
