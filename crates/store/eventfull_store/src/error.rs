@@ -268,7 +268,8 @@ pub enum Refused {
     /// A project kept in memory doesn't take `what`: its ring frees its oldest bytes by its bound.
     InMemory { what: &'static str },
     /// A project kept in memory whole ([WhenFull::Keep](crate::WhenFull::Keep)) holds its bound, `bytes_max`: it takes
-    /// no more data until it spills ([Store::spill](crate::Store::spill)).
+    /// no more data until it spills ([Store::spill](crate::Store::spill)). So does one that drops its oldest pieces once
+    /// those from the first that a path needs on hold more than the bound.
     MemoryFull { bytes_max: u64 },
     /// The project's layout ([ProjectLayout](crate::ProjectLayout)) doesn't take `what`: a labelled cut or a trim
     /// of a project in one file, a compact or a copy of a project in piece files.
@@ -442,6 +443,9 @@ pub enum RunRefused {
     /// The track has no stream file of its own (a track in the project file, or a memory project): only a stream
     /// file's track is pruned ([Store::prune_track](crate::Store::prune_track)).
     NoStreamFile { run: RunId, track: TrackId },
+    /// The value at path `path`, or an older version of it, names the run: its track is not pruned, as the table there
+    /// would lose a column.
+    NamedByPath { run: RunId, track: TrackId, path: String },
     /// The samples or items of the run's track lie in a stream file beside the project file, which the file's bytes
     /// alone ([Store::from_file_bytes](crate::Store::from_file_bytes)) don't hold.
     StreamFile { run: RunId, track: TrackId },

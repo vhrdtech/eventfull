@@ -1463,6 +1463,9 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
         w.model.prune_refusal(run, track).map_err(StoreError::Project)?;
+        if let Some(path) = w.model.path_needing_run(run) {
+            return Err(StoreError::Runs(crate::RunRefused::NamedByPath { run, track, path: path.to_owned() }));
+        }
         // the hook is asked of the entry as it will be written, before anything is: a veto leaves the file as it was
         let pending = crate::head::prepare(&mux, tracks.heads, &head()?)?;
         let call = CallOwned::PruneTrack(eventfull_core::PruneTrack { run, track, head: pending.head() });
@@ -1544,6 +1547,10 @@ impl ProjectInner {
         }
         if let Some(slots) = w.slots.as_mut() {
             slots.after_entry(&w.model, at, place);
+        }
+        if !entry.call.path_edits().is_empty() || entry.call.of().is_some() {
+            // the paths may need other runs now, an undo's among them
+            self.ring().map_or(Ok(()), |mut ring| ring.set_needed(w.model.runs_of_paths()))?;
         }
         self.trim_memory()?;
         w.wrote = true;
