@@ -45,6 +45,9 @@ const ANSWERS_MAX: usize = 2 << 20;
 /// for as long as the call took, though the app is there. Only the closed input ends a module. Not [Duration::MAX],
 /// whose microseconds don't fit the 64 bits of the link's clock.
 const SILENCE_MAX: Duration = Duration::from_hours(100 * 365 * 24);
+/// How long either side collects messages before it sends them. A pipe has no packets to fill, and the app waits for each
+/// answer: no time. The app is told it when the link is made.
+const PACK_WAIT: Duration = Duration::from_millis(0);
 /// The threads for the tasks a module's code spawns. One, whatever the PC has: Linux counts the whole stack of each as
 /// memory of the module, so more of them would need more memory on a PC with more cores.
 const WORKERS: usize = 1;
@@ -265,7 +268,11 @@ fn serve_stream(
     link: &LinkConfig<'static>,
     make: impl MakeBackend,
 ) -> Result<(), RunError> {
-    let link = LinkConfig { peer_timeout: SILENCE_MAX, ..link.clone() };
+    let link = LinkConfig {
+        peer_timeout: SILENCE_MAX,
+        accumulation_time: PACK_WAIT,
+        ..link.clone()
+    };
     let runtime = runtime().map_err(RunError::Runtime)?;
     let handle = runtime.handle().clone();
     let _shut_down = InBackground(Some(runtime));
