@@ -156,6 +156,7 @@ impl Module {
             first_item: track.first_item,
             by_module: false,
         };
+        let given = [input.run];
         self.attaches += 1;
         let request = AttachOwned {
             number: self.attaches,
@@ -176,7 +177,7 @@ impl Module {
         let output = request.output;
         let (answer, carrier) = attach(&level, &CallContext::local(), request, links).await?;
         let mut receiver = Receiver::new(limits);
-        receiver.begin_output(output, &[]);
+        receiver.begin_output(output, &given);
         let mut sender = Sender::new(StoreSource::new(Arc::clone(store), vec![track], Pressure::Everything));
         sender.begin(&begin(answer.limits))?;
         Ok(Feed {
