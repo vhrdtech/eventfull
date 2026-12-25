@@ -32,7 +32,7 @@ use crate::entry::{
 };
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::layers::Made;
-use crate::paths::{KnownPaths, PathKey, PathValueOwned};
+use crate::paths::{KnownPaths, PathFault, PathKey, PathValueOwned};
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
 use crate::slots::EntryMark;
@@ -1306,7 +1306,7 @@ impl ProjectModel {
             None => {
                 let (_, inverse) = self.call_and_inverse(from).expect("an edit is turned only by entries the model applied");
                 let inverse = inverse.to_vec();
-                self.apply_all(at, &inverse).map_err(|r| self.earlier_gone(of, edit).unwrap_or(r))?
+                self.apply_all(at, &inverse).map_err(|r| self.earlier_gone(of, edit, &r).unwrap_or(r))?
             }
         };
         self.flip(of, at);
@@ -1361,9 +1361,16 @@ impl ProjectModel {
     }
 
     /// The refusal that names why edit `edit` can't come back by taking `of` back: since it left, an entry took back an
-    /// earlier change of the same, which `edit` was made on. None where no entry did.
-    fn earlier_gone(&self, of: EntryRef, edit: EntryRef) -> Option<Refusal> {
-        if self.in_force(edit) {
+    /// earlier change of the same, which `edit` was made on. None where no entry did, and where `why`, the refusal of
+    /// the change itself, is not that something is missing.
+    fn earlier_gone(&self, of: EntryRef, edit: EntryRef, why: &Refusal) -> Option<Refusal> {
+        let missing = match why {
+            Refusal::Missing(Missing::Entry(_) | Missing::Track { .. } | Missing::File(_) | Missing::Reference(_)) => true,
+            Refusal::User(UserRefusal::ParentGone { .. }) => true,
+            Refusal::User(UserRefusal::Path(p)) => p.why == PathFault::NotThere,
+            _ => false,
+        };
+        if !missing || self.in_force(edit) {
             return None;
         }
         let e = self.entries.get(&edit)?;

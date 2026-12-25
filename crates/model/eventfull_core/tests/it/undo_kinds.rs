@@ -245,6 +245,18 @@ fn an_undo_an_older_build_wrote_is_applied_as_it_was() {
     }
 }
 
+/// A redo refused for a cause of its own names that cause, whatever else was undone since.
+#[test]
+fn a_redo_refused_for_a_hidden_run_says_so() {
+    let mut m = begun();
+    apply(&mut m, &edit(vec![put("data/a", 1)]));
+    apply(&mut m, &edit(vec![put_table("data/a", None)]));
+    let undo_table = step(&mut m, ACTOR, UndoKinds::NONE, false);
+    step(&mut m, ACTOR, UndoKinds::NONE, false);
+    apply(&mut m, &CallOwned::DeleteRun(RunOnly { run: run(1) }));
+    refused(&mut m, ACTOR, &CallOwned::Redo(Redo { of: undo_table }), Refusal::Hidden { run: run(1) });
+}
+
 /// An entry of this build is read back as it was made, and by the rule of older builds a redone cut stays.
 #[test]
 fn what_undoes_a_written_entry_tells_how_it_was_made() {
