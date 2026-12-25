@@ -446,3 +446,70 @@ fn a_compact_keeps_the_newest_put_of_each_slot() {
     p.close().expect("closed");
     assert_eq!(mirrors(&ProjectFile::open(&path, options()).expect("opened")), ["after", "kept"]);
 }
+
+/// Write entries that keep `clocks`, one entry for each part of `each`, as a hostile writer would: nothing checks them.
+fn write_unchecked(p: &ProjectFile, clocks: &[eventfull_core::KeptClock], each: usize) {
+    let inner = &p.inner;
+    let mux = inner.mux().expect("a mux");
+    let mut w = inner.lock();
+    for clocks in clocks.chunks(each) {
+        let place = w.model.next_place();
+        let call = marker("m");
+        let actor = inner.options.actor;
+        let (at, inverse) = w.model.apply_keeping(Tick(1), actor, &call, clocks).expect("applied");
+        let entry = EntryOwned {
+            wall: Tick(1),
+            actor,
+            open: inner.open,
+            call,
+            inverse,
+            place: Some(place),
+            clocks: clocks.to_vec(),
+        };
+        inner.write_entry(&mux, &mut w, at, &entry).expect("written");
+    }
+}
+
+fn kept_clock(run: u64, key: u64, exponent: i8) -> eventfull_core::KeptClock {
+    eventfull_core::KeptClock {
+        run: eventfull_core::RunId { record: [0xa; 16], nonce: run },
+        key: eventfull_time::ClockKey(key),
+        rate: eventfull_time::Rate::new(ww_tape::Magnitude::pow10(exponent)),
+        origin: eventfull_time::ClockOrigin::Boot,
+        by_module: false,
+    }
+}
+
+/// A file from elsewhere keeps more clocks of a run than fit: it opens with the first ones and says how many it left, to
+/// write and to read, and takes calls on.
+#[test]
+fn a_file_with_too_many_kept_clocks_opens_and_says_so() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let max = eventfull_core::KEPT_CLOCKS_MAX as u64;
+    let clocks: Vec<_> = (0..max + 9).map(|key| kept_clock(1, key, 9)).collect();
+    let p = ProjectFile::create(&path, options()).expect("created");
+    p.call(marker("a")).expect("a");
+    write_unchecked(&p, &clocks, 1000);
+    p.call(marker("b")).expect("b");
+    p.close().expect("closed");
+
+    let (r, lost) = read_as_written(&path);
+    assert_eq!((lost.kept_clocks, lost.refused.len(), lost.missing.len()), (9, 0, 0), "{lost:?}");
+    assert!(!lost.is_empty(), "it is told");
+    let of = |key: u64| {
+        r.clock_names().resolve(eventfull_core::ClockRef {
+            key: eventfull_time::ClockKey(key),
+            run: Some(kept_clock(1, key, 9).run),
+        })
+    };
+    assert!(of(0).is_some() && of(max - 1).is_some(), "the first are known");
+    assert_eq!(of(max), None, "one past the limit is on no clock known");
+    drop(r);
+
+    let p = ProjectFile::open(&path, options()).expect("opened to write");
+    assert_eq!(mirrors(&p), ["a", "b", "m"]);
+    p.call(marker("c")).expect("c");
+    p.close().expect("closed");
+    assert_eq!(mirrors(&ProjectFile::open(&path, options()).expect("opened again")), ["a", "b", "c", "m"]);
+}

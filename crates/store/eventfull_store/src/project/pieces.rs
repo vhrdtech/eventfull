@@ -5,10 +5,10 @@
 //! a piece by itself: [ProjectFile::trim] removes the oldest on the caller's call, through the mux, so the chain
 //! still reads and resumes, also after a crash part way through.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{CallOwned, EntryOwned, EntryTrack, KeptClock, PruneOwned, RunId};
+use eventfull_core::{CallOwned, EntryOwned, EntryTrack, KEPT_CLOCKS_MAX, KeptClock, KeptClocks, PruneOwned, RunId};
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
 
@@ -258,7 +258,7 @@ impl ProjectInner {
     fn clocks_named(&self, folder: &Path) -> Vec<KeptClock> {
         let named: Vec<(RunId, ClockKey)> = self.with_model(|m| {
             let closed = |run: RunId| m.state.runs.get(&run).is_some_and(eventfull_core::RunState::is_closed);
-            let kept = |run, key| m.state.kept.get(&run).is_some_and(|k: &eventfull_core::KeptClocks| k.clock(key).is_some());
+            let kept = |run, key| m.state.kept.get(&run).is_some_and(|k: &KeptClocks| k.clock(key).is_some());
             let named = m.clocks_named().into_iter().filter_map(|c| Some((c.run?, c.key)));
             named.filter(|&(run, key)| !m.is_foreign(run) && closed(run) && !kept(run, key)).collect()
         });
@@ -267,7 +267,10 @@ impl ProjectInner {
             let Some(&(run, _)) = of_run.first() else { continue };
             let read = RunReader::open(folder, run, ReadMode::Prefix).and_then(|r| crate::parts::described_of(&r));
             if let Ok(d) = read {
-                out.extend(crate::clock_names::clocks_of(run, &d).filter(|c| of_run.contains(&(run, c.key))));
+                // as many as there is room for: a trim is not refused for them
+                let room = self.with_model(|m| m.state.kept.get(&run).map_or(KEPT_CLOCKS_MAX, KeptClocks::room));
+                let mut keys: BTreeSet<ClockKey> = of_run.iter().map(|(_, key)| *key).collect();
+                out.extend(crate::clock_names::clocks_of(run, &d).filter(|c| keys.remove(&c.key)).take(room));
             }
         }
         out

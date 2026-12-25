@@ -507,3 +507,57 @@ fn a_trim_moves_no_mark_when_the_project_is_opened_again() {
     assert_eq!(seen(&store), was);
     assert_eq!(was.0, (Some(clock(DEVICE, 9).rate()), Some(false)), "no module places it");
 }
+
+/// Comments on `clocks`, all in one call.
+fn comments(store: &Store, clocks: &[ClockKey]) -> Result<EntryRef, StoreError> {
+    let actor = Actor { id: ActorId(7), session: 1 };
+    let made = store.call_made_as(actor, |_, id| {
+        let anchor = |clock: &ClockKey| AnchorOwned {
+            clock: *clock,
+            place: Place::At(Tick(10)),
+            on: OnOwned::Time,
+            run: None,
+        };
+        let item = |(i, of): (usize, &[ClockKey])| {
+            let item = UserItemOwned {
+                id: id.item_id(i).expect("few"),
+                anchors: of.iter().map(anchor).collect(),
+                parent: None,
+                payload: TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
+                based_on: None,
+                attachments: Vec::new(),
+            };
+            eventfull_core::NewItemOwned { item, credit: None }
+        };
+        let items = clocks.chunks(eventfull_core::ANCHORS_MAX).enumerate().map(item).collect();
+        Ok::<_, Infallible>(CallOwned::PutItems(eventfull_core::PutItemsOwned { items }))
+    });
+    made.map_err(|e| match e {
+        eventfull_store::CallMadeError::Store(e) => e,
+        eventfull_store::CallMadeError::Maker(e) => match e {},
+    })
+}
+
+/// A run keeps so many clocks for what names them ([KEPT_CLOCKS_MAX](eventfull_core::KEPT_CLOCKS_MAX)): a comment on one
+/// more is refused and changes nothing, one on a clock kept already is not.
+#[test]
+fn a_comment_past_the_clocks_a_run_keeps_is_refused() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p.wwt");
+    let store = open(&path);
+    let max = eventfull_core::KEPT_CLOCKS_MAX as u64;
+    let idle: Vec<(ClockKey, i8)> = (0..max).map(|i| (ClockKey(0x1000 + i), 9)).collect();
+    Writes { idle: &idle, ..Writes::on(1, DEVICE, 9) }.write(&store);
+    let keys: Vec<ClockKey> = idle.iter().map(|(key, _)| *key).collect();
+    comments(&store, &keys).expect("as many as fit");
+    let state = store.project().state();
+    let full = eventfull_core::Refusal::User(eventfull_core::UserRefusal::OverLimit(eventfull_core::Limit::KeptClocks));
+    let more = comments(&store, &[DEVICE]);
+    assert!(matches!(&more, Err(StoreError::Project(why)) if *why == full), "{more:?}");
+    assert_eq!(store.project().state(), state, "nothing changed");
+    comments(&store, &keys[..1]).expect("on a clock kept already");
+    store.close().expect("closes");
+    let store = open(&path);
+    assert!(store.project().lost().is_empty(), "the file reads whole");
+    assert_eq!(store.project().state().kept.values().map(|k| k.clocks.len()).sum::<usize>(), keys.len());
+}

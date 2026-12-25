@@ -304,6 +304,8 @@ pub struct ProjectModel {
     pub(crate) carried_items: BTreeMap<EntryRef, CarriedItem>,
     /// The next ordinal of each track when the model started from slots: an entry below it is not held.
     pub(crate) horizon: BTreeMap<EntryTrack, u64>,
+    /// Clocks not kept for want of room ([Self::kept_clocks_over]).
+    pub(crate) clocks_over: u64,
 }
 
 /// The result of one call: the inverse, or a refusal.
@@ -336,6 +338,7 @@ impl ProjectModel {
             carried: BTreeMap::new(),
             carried_items: BTreeMap::new(),
             horizon: BTreeMap::new(),
+            clocks_over: 0,
         }
     }
 

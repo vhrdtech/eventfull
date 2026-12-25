@@ -1,5 +1,7 @@
 //! What an entry names of clocks, between the names of this memory and what is saved.
 
+use std::collections::BTreeSet;
+
 use eventfull_core::{
     AnchorOwned, CallOwned, ClipOwned, ClockRef, ItemEditOwned, KeptClock, OnOwned, ProjectModel, ProjectState, RunId, UserItemOwned,
 };
@@ -221,10 +223,11 @@ impl ClockNames {
     /// when the run is gone. None for one that is not known here.
     pub(crate) fn clocks_to_keep(&self, call: &CallOwned, model: &ProjectModel) -> Vec<KeptClock> {
         let mut out: Vec<KeptClock> = Vec::new();
+        let mut seen = BTreeSet::new();
         for clock in call.clocks_of_runs() {
             let ClockRef { key, run: Some(run) } = clock else { continue };
             let kept = model.state.kept.get(&run).is_some_and(|k| k.clock(key).is_some());
-            if kept || out.iter().any(|c| (c.run, c.key) == (run, key)) {
+            if kept || !seen.insert((run, key)) {
                 continue;
             }
             out.extend(self.to_keep(clock));
