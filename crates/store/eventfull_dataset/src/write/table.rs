@@ -1,0 +1,285 @@
+//! A table written row by row.
+
+use core::fmt;
+use std::time::Duration;
+
+use eventfull_core::{Actor, ClockKey, ClockRef, EntryRef, RunId, RunRecordOwned};
+use eventfull_store::{ClockNames, Store, StoreError, WallClock};
+use eventfull_time::{Clock, Tick};
+use ww_tape::ClockNum;
+
+use super::WriteError;
+use super::columns::{ColumnTrack, check_cells, definitions};
+use super::place::{OpenRun, Place, ROWS_CLOCK, value_of};
+use crate::stored::{DatasetOwned, StoredKindOwned, StoredTableOwned};
+use crate::{CellCount, ColumnKind, Columns, Conditions, DatasetError, HeldTable, RowCount, Values};
+
+/// The longest rows wait in memory while more come: the next [TableWriter::append] after it hands them to the file.
+const SEAL_AFTER: Duration = Duration::from_secs(1);
+
+/// The run id of a description that is measured before its run is begun.
+const NO_RUN: RunId = RunId { record: [0; 16], nonce: 0 };
+
+/// A table to write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewTable {
+    /// Where it is put: `data/bench/efficiency`. What is there is replaced, and an undo brings it back.
+    pub path: String,
+    /// Its columns.
+    pub columns: Columns,
+    /// What holds for all of it.
+    pub conditions: Conditions,
+    /// A remark, at most [NOTE_BYTES_MAX](crate::stored::NOTE_BYTES_MAX) bytes.
+    pub note: String,
+    /// Who writes it: the entries at the path are theirs, and so is the undo.
+    pub by: Actor,
+    /// What produced it, and from what.
+    pub record: RunRecordOwned,
+}
+
+/// A table being written: its rows go to the end, one at a time or a block at a time.
+///
+/// The table is at its path from [Self::create] on, without a number of rows; [Self::finish] says it is whole. A writer that
+/// is dropped before, or killed, leaves the rows it wrote and no number: the table ended early.
+///
+/// ```no_run
+/// # fn example(store: &eventfull_store::Store, new: eventfull_dataset::NewTable) -> Result<(), eventfull_dataset::DatasetError> {
+/// use eventfull_dataset::{TableWriter, Values};
+///
+/// // the columns of `new`: a load current and a loss, both numbers
+/// let mut table = TableWriter::create(store, new)?;
+/// table.append(vec![Values::Numbers(vec![0.5]), Values::Numbers(vec![0.21])])?;
+/// table.append(vec![Values::Numbers(vec![1.0]), Values::Numbers(vec![f64::NAN])])?;
+/// table.finish()?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # What a kill leaves
+///
+/// Rows wait in memory for a chunk to fill. An append more than a second after the last hand-over hands all of them to the
+/// file, so a slow table loses at most the rows since. [Self::flush] hands them over now and returns once the disk holds
+/// them.
+///
+/// # Undo
+///
+/// Creating a table and finishing it are two entries at the path: the first undo brings back the table without its number
+/// of rows, the second what was at the path before. No undo removes the run.
+pub struct TableWriter {
+    // dropped before the run, which then closes with nothing left open
+    tracks: Vec<ColumnTrack>,
+    run: OpenRun,
+    place: Place,
+    columns: Columns,
+    /// The description at the path, without rows
+    stored: StoredTableOwned,
+    /// The runs the path keeps: its own, and those of the clocks of times
+    runs: Vec<RunId>,
+    clock: Clock,
+    rows: u64,
+    wall: WallClock,
+    /// When the rows were last handed to the file
+    sealed: Tick,
+    /// The error that left the columns unlike each other
+    failed: Option<DatasetError>,
+}
+
+impl fmt::Debug for TableWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TableWriter")
+            .field("run", &self.run())
+            .field("rows", &self.rows)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TableWriter {
+    /// Begin the table `new`: a run for its cells, and its description at the path, so it is listed from now on.
+    ///
+    /// Refused: a path that is not under `data/`, or that another writer writes now ([WriteError::Writing]); a note or
+    /// columns longer than a project keeps; a column of times on a clock no run of the project defines, or one that counts
+    /// places. A refusal leaves the path as it was.
+    pub fn create(store: &Store, new: NewTable) -> Result<Self, DatasetError> {
+        let NewTable { path, columns, conditions, note, by, record } = new;
+        let place = Place::new(store, path, &note, by)?;
+        let clocks = clocks_of_times(&store.clock_names(), &columns)?;
+        let mut defs = definitions(&columns);
+        let tracks: Vec<_> = defs.iter().map(eventfull_store::describe::track_def_id).collect();
+        let mut stored = StoredTableOwned::new(NO_RUN, &columns, &tracks, &conditions)?;
+        stored.note = note;
+        for (column, clock) in stored.columns.iter_mut().zip(&clocks) {
+            if let Some(clock) = clock {
+                column.kind = StoredKindOwned::Time(*clock);
+            }
+        }
+        // refused now rather than at the finish: with the rows it is longest
+        value_of(&with_rows(&stored, u64::MAX), Vec::new())?;
+
+        let mut run = place.begin(store, &record)?;
+        stored.run = run.writer.id();
+        let mut runs = vec![stored.run];
+        for named in clocks.iter().flatten().filter_map(|c| c.run) {
+            if !runs.contains(&named) {
+                runs.push(named);
+            }
+        }
+        let clock = Clock::places(ROWS_CLOCK, "rows".to_owned());
+        let number = ClockNum::new(run.writer.add_clock(&clock)?);
+        for def in &mut defs {
+            def.clock = number;
+        }
+        let tracks = ColumnTrack::add_all(&mut run.writer, &columns, &defs)?;
+        place.put(&run, value_of(&DatasetOwned::Table(stored.clone()), runs.clone())?)?;
+        let wall = store.run_options().wall;
+        let sealed = wall.now();
+        Ok(Self {
+            tracks,
+            run,
+            place,
+            columns,
+            stored,
+            runs,
+            clock,
+            rows: 0,
+            wall,
+            sealed,
+            failed: None,
+        })
+    }
+
+    /// The run with its cells.
+    pub fn run(&self) -> RunId {
+        self.stored.run
+    }
+
+    /// The rows it has now.
+    pub fn rows(&self) -> RowCount {
+        RowCount::new(self.rows)
+    }
+
+    /// Add rows at the end: a list of cells per column in the columns' order, all of one length. The rows it has now.
+    ///
+    /// All rows or none. Refused, and nothing written: lists that differ in number or length, cells of another kind than
+    /// their column, a choice that is not in the column's list, a number the column's type does not hold
+    /// ([WriteError::Cell]), a text longer than [TEXT_BYTES_MAX](crate::TEXT_BYTES_MAX). After an error of the store no row
+    /// is taken any more: every later call returns that error.
+    pub fn append(&mut self, cells: Vec<Values>) -> Result<RowCount, DatasetError> {
+        self.check_whole()?;
+        // the checks of a table held in memory are those of its cells
+        let block = HeldTable::new(self.columns.clone(), Conditions::default(), cells)?;
+        let all: Vec<&Values> = self.columns.places().into_iter().map(|at| block.cells(at)).collect::<Result<_, _>>()?;
+        let added = all.first().map_or(0, |values| values.len() as u64);
+        let first = self.first_of(added)?;
+        for (column, values) in self.columns.iter().zip(&all) {
+            check_cells(column, values, self.rows)?;
+        }
+        let pushed = self.push(&all, first);
+        self.keep(pushed)?;
+        self.rows += added;
+        if self.rows > 0 {
+            // every column is written up to its last row, an item missing there too
+            self.run.writer.cover_to(&self.clock, Tick(first + added as i64 - 1));
+        }
+        let waited = self.wall.now().0.saturating_sub(self.sealed.0);
+        if i128::from(waited) >= SEAL_AFTER.as_nanos() as i128 {
+            self.seal()?;
+        }
+        Ok(self.rows())
+    }
+
+    /// The tick of the first of `added` more rows. Refused past the last tick of a clock.
+    fn first_of(&self, added: u64) -> Result<i64, DatasetError> {
+        let end = self.rows.checked_add(added).and_then(|end| i64::try_from(end).ok());
+        if end.is_none() {
+            let (asked, max) = (CellCount::new(added), CellCount::new(i64::MAX as u64 - self.rows));
+            return Err(DatasetError::TooMany { asked, max });
+        }
+        Ok(self.rows as i64)
+    }
+
+    /// Items first, then numbers: a row that a reader counts by its numbers has its texts.
+    fn push(&mut self, cells: &[&Values], first: i64) -> Result<(), StoreError> {
+        for counts_rows in [false, true] {
+            for (track, values) in self.tracks.iter_mut().zip(cells).filter(|(t, _)| t.counts_rows() == counts_rows) {
+                track.push(values, first)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Hand every row to the project file, in the order of [Self::push].
+    fn seal(&mut self) -> Result<(), DatasetError> {
+        let mut sealed = Ok(());
+        for counts_rows in [false, true] {
+            for track in self.tracks.iter_mut().filter(|t| t.counts_rows() == counts_rows) {
+                sealed = sealed.and_then(|()| track.seal());
+            }
+        }
+        self.sealed = self.wall.now();
+        self.keep(sealed)
+    }
+
+    /// Hand every row to the project file and wait until the disk holds it: these rows outlast a kill and a power failure.
+    /// Every flush ends a chunk of each column, so one per row costs far more than the row.
+    pub fn flush(&mut self) -> Result<(), DatasetError> {
+        self.check_whole()?;
+        self.seal()?;
+        let synced = self.run.writer.sync_project();
+        self.keep(synced)
+    }
+
+    fn check_whole(&self) -> Result<(), DatasetError> {
+        self.failed.clone().map_or(Ok(()), Err)
+    }
+
+    /// `done`, its error kept for every later call.
+    fn keep(&mut self, done: Result<(), StoreError>) -> Result<(), DatasetError> {
+        done.map_err(|e| {
+            let e = DatasetError::from(e);
+            self.failed = Some(e.clone());
+            e
+        })
+    }
+
+    /// Close the run and put the table at its path again, with its rows: it is whole. A table moved meanwhile stays where it
+    /// was moved to. The entry of that.
+    ///
+    /// [WriteError::Gone] where the path was removed or replaced meanwhile. With every error the rows stay in the run, and
+    /// a table that is still at its path reads as one that ended early.
+    pub fn finish(self) -> Result<EntryRef, DatasetError> {
+        self.check_whole()?;
+        let Self { tracks, mut run, place, stored, runs, rows, .. } = self;
+        // a run closes once no handle of a track is out
+        drop(tracks);
+        run.close()?;
+        place.put_again(&run, value_of(&with_rows(&stored, rows), runs)?)
+    }
+}
+
+fn with_rows(stored: &StoredTableOwned, rows: u64) -> DatasetOwned {
+    DatasetOwned::Table(StoredTableOwned { rows: Some(rows), ..stored.clone() })
+}
+
+/// For each column of times, its clock as a file names it: with a run that defines it.
+fn clocks_of_times(names: &ClockNames, columns: &Columns) -> Result<Vec<Option<ClockRef>>, WriteError> {
+    let clocks = columns.iter().map(|column| match &column.kind {
+        ColumnKind::Time(clock) => {
+            let saved = saved_clock(names, *clock);
+            saved.map(Some).map_err(|why| WriteError::Clock { column: column.name.clone(), why })
+        }
+        _ => Ok(None),
+    });
+    clocks.collect()
+}
+
+fn saved_clock(names: &ClockNames, clock: ClockKey) -> Result<ClockRef, &'static str> {
+    let saved = names.saved(clock);
+    if saved.run.is_none() || names.resolve(saved) != Some(clock) {
+        return Err("no run of the project defines it");
+    }
+    match names.said(saved) {
+        Some((Some(_), _)) => Ok(saved),
+        Some((None, _)) => Err("it counts places and no time"),
+        None => Err("no run of the project defines it"),
+    }
+}

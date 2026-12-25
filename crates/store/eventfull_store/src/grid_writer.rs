@@ -13,7 +13,7 @@ use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::Tick;
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
-use ww_tape::{Codec, GridDefOwned, Sample, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned};
+use ww_tape::{Codec, GridDefOwned, Sample, SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned};
 use ww_tape_mux::{GridHandle, GridOptions};
 
 use crate::describe::Scope;
@@ -95,6 +95,42 @@ impl<S: GridValue> AnyGrid for GridTrack<S> {
     }
 }
 
+/// What `def` defines, its cells and the codec of its values, where it is a grid track of values `S` from `first_tick` on.
+pub(crate) fn checked<S: GridValue>(
+    def: &TrackDefOwned,
+    first_tick: Tick,
+    codec: Option<Codec>,
+) -> Result<(&GridDefOwned, SampleShape, Codec), StoreError> {
+    let TrackKindOwned::Series(series) = &def.kind else {
+        return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
+    };
+    if series.axes.is_empty() {
+        return Err(series_err(SeriesError::Def("a grid has fixed axes; a series is added as one")));
+    }
+    if def.repeat.state().is_some() {
+        return Err(series_err(SeriesError::Def("a grid track is a stream track")));
+    }
+    if series.media.is_some() {
+        return Err(series_err(SeriesError::Def("samples in a media file are not written to a run")));
+    }
+    let Some(shape) = crate::series::series_shape(def) else {
+        return Err(series_err(SeriesError::Def("a grid's items are numbers")));
+    };
+    if shape.element.scalar() != <S as Sample>::SCALAR {
+        let why = crate::error::ItemRule::WrongSampleType;
+        return Err(StoreError::Refused(Refused::BadItem { track: def.number.get(), why }));
+    }
+    // checks the element, channels, axes and summaries as a decoded definition is checked
+    let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+    ww_tape::GridDef::from_ww_bytes(&bytes).map_err(|_e| series_err(SeriesError::Def("an invalid grid definition")))?;
+    SeriesGrid::start(0, first_tick.0, series.scale)
+        .chunk_ticks(series.period, ww_tape::ItemNum::ZERO, 1)
+        .map_err(series_err)?;
+    let codec = codec.unwrap_or_else(|| default_codec(shape.element));
+    ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
+    Ok((series, shape, codec))
+}
+
 /// The handle of one grid track of a run: whole time steps of every cell of the grid, of values `S`.
 ///
 /// A time step holds [Self::step_len] values: the cells row-major, the last fixed axis fastest, each cell's channels
@@ -111,33 +147,7 @@ impl<S: GridValue> GridWriter<S> {
     /// [RunWriter::add_grid_track](crate::RunWriter::add_grid_track).
     pub(crate) fn add(shared: &Arc<Shared>, def: &TrackDefOwned, first_tick: Tick, codec: Option<Codec>) -> Result<Self, StoreError> {
         shared.check_open()?;
-        let TrackKindOwned::Series(series) = &def.kind else {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
-        };
-        if series.axes.is_empty() {
-            return Err(series_err(SeriesError::Def("a grid has fixed axes; a series is added as one")));
-        }
-        if def.repeat.state().is_some() {
-            return Err(series_err(SeriesError::Def("a grid track is a stream track")));
-        }
-        if series.media.is_some() {
-            return Err(series_err(SeriesError::Def("samples in a media file are not written to a run")));
-        }
-        let Some(shape) = crate::series::series_shape(def) else {
-            return Err(series_err(SeriesError::Def("a grid's items are numbers")));
-        };
-        if shape.element.scalar() != <S as Sample>::SCALAR {
-            let why = crate::error::ItemRule::WrongSampleType;
-            return Err(StoreError::Refused(Refused::BadItem { track: def.number.get(), why }));
-        }
-        // checks the element, channels, axes and summaries as a decoded definition is checked
-        let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        ww_tape::GridDef::from_ww_bytes(&bytes).map_err(|_e| series_err(SeriesError::Def("an invalid grid definition")))?;
-        SeriesGrid::start(0, first_tick.0, series.scale)
-            .chunk_ticks(series.period, ww_tape::ItemNum::ZERO, 1)
-            .map_err(series_err)?;
-        let codec = codec.unwrap_or_else(|| default_codec(shape.element));
-        ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
+        let (series, shape, codec) = checked::<S>(def, first_tick, codec)?;
         let options = GridOptions {
             chunk_bytes: Bytes::new(
                 u32::try_from(tile_chunk_bytes(shared.options.chunk_bytes, series, size_of::<S>())).unwrap_or(u32::MAX),

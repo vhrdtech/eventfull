@@ -80,8 +80,8 @@ impl ProjectModel {
         }
     }
 
-    /// How many clocks past [KEPT_CLOCKS_MAX] of a run the entries applied and the slots this model was made of held: not
-    /// taken. One that several entries hold counts for each.
+    /// How many clocks past [KEPT_CLOCKS_MAX] of a run the entries applied and the slots this model was made of held, those
+    /// a compact keeps of a run it removes among them: not taken. One that several entries hold counts for each.
     pub fn kept_clocks_over(&self) -> u64 {
         self.clocks_over
     }

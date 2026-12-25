@@ -128,7 +128,11 @@ fn base_item(n: u64, at: i64) -> UserItemOwned {
 
 /// Apply the next undo or redo of `actor`.
 fn step(m: &mut ProjectModel, actor: Actor, over: UndoKinds, redo: bool) -> EntryRef {
-    let next = if redo { redo_over(m, actor, over) } else { undo_over(m, actor, over) };
+    let next = if redo {
+        redo_over(m, actor, over)
+    } else {
+        undo_over(m, actor, over)
+    };
     m.apply(Tick(0), actor, &next.call).unwrap_or_else(|r| panic!("{next:?} refused: {r:?}")).0
 }
 
@@ -292,7 +296,8 @@ fn an_undo_refused_at_its_second_item_puts_back_none() {
     let delete = |n| ItemEditOwned::Delete(DeleteItem { id: base_item(n, 0).id });
     let of = apply(&mut m, &CallOwned::EditItems(EditItemsOwned { edits: vec![delete(3), delete(4)] }));
     let parent = base_item(1, 0).id;
-    m.apply(Tick(0), OTHER, &CallOwned::DeleteItem(DeleteItem { id: parent })).expect("the parent of the first");
+    m.apply(Tick(0), OTHER, &CallOwned::DeleteItem(DeleteItem { id: parent }))
+        .expect("the parent of the first");
     // the second is put back first, then the first has no parent
     let gone = Refusal::User(UserRefusal::ParentGone { parent });
     refused(&mut m, ACTOR, &CallOwned::Undo(Undo { of }), gone);
@@ -348,7 +353,10 @@ fn each_call_has_its_kinds() {
         };
         assert_eq!(call.undo_kinds(), want, "{call:?}");
     }
-    let clip = UserItemOwned { payload: typed(CLIP_PATH, Vec::new()), ..item_at(Place::At(Tick(4))) };
+    let clip = UserItemOwned {
+        payload: typed(CLIP_PATH, Vec::new()),
+        ..item_at(Place::At(Tick(4)))
+    };
     let edits = vec![ItemEditOwned::Put(clip.clone()), ItemEditOwned::Put(item_at(Place::At(Tick(4))))];
     assert_eq!(CallOwned::PutItem(clip).undo_kinds(), kinds(&[UndoKind::Timeline]), "a clip is of the timeline");
     let both = CallOwned::EditItems(EditItemsOwned { edits }).undo_kinds();
@@ -464,7 +472,12 @@ impl Rng {
 
     fn list(&mut self) -> UndoKinds {
         let bits = self.below(32);
-        UndoKind::ALL.into_iter().enumerate().filter(|(i, _)| (bits >> i) & 1 == 1).map(|(_, k)| k).collect()
+        UndoKind::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| (bits >> i) & 1 == 1)
+            .map(|(_, k)| k)
+            .collect()
     }
 }
 
@@ -496,7 +509,11 @@ impl Random {
         // a keep on a cut without a frontier may fix one
         let cut = |track| {
             let frontier = (track != 6).then_some(Frontier { next: 50, backfill: None });
-            let stretch = Stretch { track: TrackId(track), reach: Reach { start: Tick(0), end: None }, frontier };
+            let stretch = Stretch {
+                track: TrackId(track),
+                reach: Reach { start: Tick(0), end: None },
+                frontier,
+            };
             CallOwned::Cut(CutOwned { run: run(3), stretches: vec![stretch], why: None })
         };
         for track in 5..=7 {
@@ -524,10 +541,20 @@ impl Random {
             0 => {
                 let hidden = self.m.state.runs.get(&run(2)).is_some_and(|r| r.hidden);
                 let only = RunOnly { run: run(2) };
-                Some(if hidden { CallOwned::RestoreRun(only) } else { CallOwned::DeleteRun(only) })
+                Some(if hidden {
+                    CallOwned::RestoreRun(only)
+                } else {
+                    CallOwned::DeleteRun(only)
+                })
             }
             1 => {
-                let shown: Vec<_> = self.m.state.puts.iter().map(|(at, p)| (*at, p.tracks.iter().copied().collect::<Vec<_>>())).collect();
+                let shown: Vec<_> = self
+                    .m
+                    .state
+                    .puts
+                    .iter()
+                    .map(|(at, p)| (*at, p.tracks.iter().copied().collect::<Vec<_>>()))
+                    .collect();
                 let (put, tracks) = self.rng.one_of(&shown)?;
                 Some(CallOwned::Withdraw(WithdrawOwned { put, tracks: vec![self.rng.one_of(&tracks)?] }))
             }
@@ -709,11 +736,19 @@ impl Random {
 
     /// The undo or redo `actor` makes next, held against the log.
     fn step(&self, actor: Actor, over: UndoKinds, redo: bool) -> Option<UndoStep> {
-        let step = if redo { self.m.redo_step(actor.id, over) } else { self.m.undo_step(actor.id, over) };
+        let step = if redo {
+            self.m.redo_step(actor.id, over)
+        } else {
+            self.m.undo_step(actor.id, over)
+        };
         let got = step.clone().map(|s| (s.call, s.stepped_over));
         assert_eq!(got, self.next(actor, over, redo), "redo {redo} over {over:?}");
         if over.is_empty() {
-            let plain = if redo { self.m.redo_next(actor.id) } else { self.m.undo_next(actor.id) };
+            let plain = if redo {
+                self.m.redo_next(actor.id)
+            } else {
+                self.m.undo_next(actor.id)
+            };
             assert_eq!(plain, step.clone().map(|s| s.call), "an empty list gives the order without one");
         }
         step
@@ -791,7 +826,9 @@ fn the_state_is_what_the_entries_in_force_make() {
     let least = [tally.undone, tally.redone, tally.over, tally.changed_since, tally.reverted].into_iter().min();
     assert!(least > Some(10), "each was tried: {tally:?}");
     // a copy laid beside the project has a kind and nothing undoes it
-    let by_kind = every_call().into_iter().filter(|c| !c.undo_kinds().is_empty() && !matches!(c, CallOwned::Absorb(_)));
+    let by_kind = every_call()
+        .into_iter()
+        .filter(|c| !c.undo_kinds().is_empty() && !matches!(c, CallOwned::Absorb(_)));
     let mut want: BTreeSet<String> = by_kind.map(|c| name_of(&c)).collect();
     want.insert("DeleteItem".to_owned());
     assert_eq!(tally.edits, want, "an edit of each kind was made");

@@ -170,15 +170,15 @@ pub struct PathVersionKey {
     pub by: EntryRef,
 }
 
-/// A path: its name, what is there now, none once removed, and the entry in force that made it so.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+/// A path: its name. What is there now is the value of its newest version ([PathVersionSlot]), so each value lies in
+/// the slots once.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct PathSlot<'i> {
     pub path: &'i str,
-    pub value: Option<PathValue<'i>>,
-    pub by: Option<EntryMark>,
 }
 
-/// A version of a path in force: the value its entry put, none where it removed one.
+/// A version of a path in force: the value its entry put, none where it removed one. The one of the latest place says
+/// what is at the path now.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct PathVersionSlot<'i> {
     pub by: EntryMark,

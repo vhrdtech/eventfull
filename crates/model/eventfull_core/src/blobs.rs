@@ -11,18 +11,24 @@ use crate::Call;
 use crate::ids::{BlobRef, ContentHash};
 #[cfg(feature = "std")]
 use crate::{
-    CallOwned, ClockRef, EntryRef, Missing, ProjectModel, Refusal, UserItemOwned, UserRefusal, VERSION, WIRE_OF_OWNED_CLOCKS,
-    WIRE_WITHOUT_BLOBS, WireVersion, entry::ItemEditOwned, model::Applied, paths::PathValueOwned, project::Limit,
+    CallOwned, ClockRef, EntryRef, Missing, ProjectModel, Refusal, UserItemOwned, UserRefusal, VERSION, WIRE_OF_LARGE_BLOBS,
+    WIRE_OF_OWNED_CLOCKS, WIRE_WITHOUT_BLOBS, WireVersion, entry::ItemEditOwned, model::Applied, paths::PathValueOwned, project::Limit,
 };
 
-/// Bytes of one blob: what a reader holds in memory at most. A host sets a lower limit of its own.
-pub const BLOB_BYTES_MAX: u64 = 64 << 20;
+/// Bytes of the longest blob a build before [WIRE_OF_LARGE_BLOBS](crate::WIRE_OF_LARGE_BLOBS) takes. No limit of the
+/// format: a file with a longer one states that wire, so such a build refuses it. A host may set a limit of its own.
+pub const LARGE_BLOB_BYTES: u64 = 64 << 20;
+/// Tracks a project's blobs are written to, so as many are written at a time ([StoredBlob::lane]).
+pub const BLOB_LANES_MAX: u16 = 16;
 /// Blobs one project holds.
 pub const BLOBS_MAX: usize = 65_536;
 /// Blobs one user item names ([UserItem::attachments](crate::UserItem::attachments)).
 pub const ATTACHMENTS_MAX: usize = 64;
 
-/// Bytes in the project file: which, and where they lie on the project's attachments track, a ww_tape bytes track.
+/// Bytes in the project file: which, and where they lie on one of the project's attachments tracks, ww_tape bytes tracks.
+///
+/// The hash decides whose bytes they are: a lane, a value or parts that name another's, or none, make this one blob
+/// damaged and show no other's bytes.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct StoredBlob {
     pub blob: BlobRef,
@@ -30,12 +36,23 @@ pub struct StoredBlob {
     pub value: u64,
     /// The parts it takes, its seal included, numbered on from the first.
     pub parts: u64,
+    /// Which of the attachments tracks the value lies on, below [BLOB_LANES_MAX]. A track takes one value at a time, so
+    /// one put while another is still written goes to the next.
+    #[default = 0]
+    #[since = "w4.19"]
+    pub lane: u16,
 }
 
 impl StoredBlob {
     /// The item numbers of its parts.
     pub fn items(&self) -> core::ops::Range<u64> {
         self.value..self.value.saturating_add(self.parts)
+    }
+
+    /// Whether a reader before [WIRE_OF_LARGE_BLOBS](crate::WIRE_OF_LARGE_BLOBS) would lose it, or take the value of
+    /// another lane for it: it is longer than [LARGE_BLOB_BYTES], or on a lane above 0.
+    pub fn needs_large_blobs(&self) -> bool {
+        self.blob.len > LARGE_BLOB_BYTES || self.lane > 0
     }
 }
 
@@ -47,14 +64,10 @@ pub struct DropBlobs<'i> {
 
 #[cfg(feature = "std")]
 impl ProjectModel {
-    /// Refused when `blob` can't be put: above [BLOB_BYTES_MAX], or one more than [BLOBS_MAX].
+    /// Refused when `blob` can't be put: one more than [BLOBS_MAX]. Its length is the host's to limit.
     pub fn check_blob(&self, blob: &BlobRef) -> Result<(), Refusal> {
-        let over = |limit| Err(Refusal::User(UserRefusal::OverLimit(limit)));
-        if blob.len > BLOB_BYTES_MAX {
-            return over(Limit::BlobBytes);
-        }
         if self.state.blobs.len() >= BLOBS_MAX && !self.state.blobs.contains_key(&blob.hash) {
-            return over(Limit::Blobs);
+            return Err(Refusal::User(UserRefusal::OverLimit(Limit::Blobs)));
         }
         Ok(())
     }
@@ -128,8 +141,9 @@ impl ProjectModel {
     }
 
     /// The wire version a file of this model states on its project track: the oldest whose reader loses nothing of it.
-    /// [VERSION] once it has a path or keeps a clock of places, [WIRE_OF_OWNED_CLOCKS] with a blob or a clock named by its run, else
-    /// [WIRE_WITHOUT_BLOBS].
+    /// [VERSION] once it has a path or keeps a clock of places, [WIRE_OF_LARGE_BLOBS] with a blob that
+    /// [needs it](StoredBlob::needs_large_blobs), [WIRE_OF_OWNED_CLOCKS] with another blob or a clock named by its run,
+    /// else [WIRE_WITHOUT_BLOBS].
     pub fn wire(&self) -> WireVersion {
         let blobs = !self.state.blobs.is_empty()
             || self.state.items.values().any(|i| !i.attachments.is_empty())
@@ -142,6 +156,10 @@ impl ProjectModel {
         let places = self.state.kept.values().any(|k| k.clocks.iter().any(|c| c.places));
         if places || !self.paths.names.is_empty() {
             return VERSION;
+        }
+        let large_in_call = |c: &CallOwned| matches!(c, CallOwned::PutBlob(b) if b.needs_large_blobs());
+        if self.state.blobs.values().any(StoredBlob::needs_large_blobs) || self.held_calls().any(large_in_call) {
+            return WIRE_OF_LARGE_BLOBS;
         }
         if blobs || clocks {
             WIRE_OF_OWNED_CLOCKS
@@ -178,11 +196,15 @@ impl CallOwned {
     }
 
     /// The oldest wire version a file that takes this call may state. A reader of [WIRE_WITHOUT_BLOBS] would lose blobs,
-    /// or the run whose clock the call names, and so take another clock; one of [WIRE_OF_OWNED_CLOCKS] would lose paths.
+    /// or the run whose clock the call names, and so take another clock; one of [WIRE_OF_OWNED_CLOCKS] would lose paths, and
+    /// blobs that [need more](StoredBlob::needs_large_blobs).
     pub fn wire(&self) -> WireVersion {
         let places = matches!(self, Self::Compact(c) if c.clocks.iter().any(|c| c.places));
         if places || matches!(self, Self::EditPaths(_)) {
             return VERSION;
+        }
+        if matches!(self, Self::PutBlob(b) if b.needs_large_blobs()) {
+            return WIRE_OF_LARGE_BLOBS;
         }
         let clocks = matches!(self, Self::Compact(c) if !c.clocks.is_empty()) || !self.clocks_of_runs().is_empty();
         if clocks || self.is_of_blobs() {

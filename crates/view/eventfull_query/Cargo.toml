@@ -12,6 +12,8 @@ publish = false
 
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
+# what a path under data/ describes: a table's run, rows and columns
+eventfull_dataset = { workspace = true }
 # the spectrum of a range
 eventfull_dsp = { workspace = true }
 # times as text and back

@@ -56,3 +56,51 @@ fn a_slot_with_too_many_clocks_gives_the_first() {
     assert_eq!(kept.clocks, clocks(1, 0..KEPT_CLOCKS_MAX));
     assert_eq!(m.kept_clocks_over(), 5);
 }
+
+fn compact(runs: Vec<RunId>, clocks: Vec<KeptClock>) -> CallOwned {
+    CallOwned::Compact(CompactOwned { runs, clocks, forgets: Vec::new() })
+}
+
+/// [begun] with run 1 hidden.
+fn hidden() -> ProjectModel {
+    let mut m = begun();
+    m.apply(Tick(1), ACTOR, &CallOwned::DeleteRun(RunOnly { run: run(1) })).expect("hidden");
+    m
+}
+
+/// A run named again and again is one run, and its clocks past the limit are counted once.
+#[test]
+fn a_compact_keeps_the_first_clocks_of_each_run() {
+    let mut m = hidden();
+    let given = [clocks(2, 0..9), clocks(1, 0..KEPT_CLOCKS_MAX + 3)].concat();
+    m.apply(Tick(1), ACTOR, &compact(vec![run(1); 1000], given)).expect("compacted");
+    let state = m.state.runs.get(&run(1)).expect("known");
+    assert!(state.removed);
+    assert_eq!(state.clocks, clocks(1, 0..KEPT_CLOCKS_MAX));
+    assert_eq!(m.kept_clocks_over(), 3);
+}
+
+#[test]
+fn a_compact_that_names_an_unknown_run_changes_nothing() {
+    let mut m = hidden();
+    let refused = m.apply(Tick(1), ACTOR, &compact(vec![run(1), run(9)], clocks(1, 0..2)));
+    assert_eq!(refused, Err(Refusal::Missing(Missing::Run(run(9)))));
+    assert_eq!(m.state, hidden().state);
+}
+
+#[test]
+fn a_run_slot_with_too_many_clocks_gives_the_first() {
+    let mut m = hidden();
+    m.apply(Tick(1), ACTOR, &compact(vec![run(1)], clocks(1, 0..1))).expect("compacted");
+    let mut slots = m.slots();
+    for (_, slot) in &mut slots {
+        if let SlotOwned::Run(r) = slot
+            && !r.clocks.is_empty()
+        {
+            r.clocks = clocks(1, 0..KEPT_CLOCKS_MAX + 5);
+        }
+    }
+    let m = ProjectModel::from_slots(m.project, slots).expect("reads");
+    assert_eq!(m.state.runs.get(&run(1)).expect("known").clocks, clocks(1, 0..KEPT_CLOCKS_MAX));
+    assert_eq!(m.kept_clocks_over(), 5);
+}

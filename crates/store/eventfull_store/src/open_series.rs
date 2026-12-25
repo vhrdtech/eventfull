@@ -31,7 +31,13 @@ pub(crate) struct Frames<T> {
     blocks: Vec<Arc<[T]>>,
     /// The scalars after the blocks, fewer than [BLOCK_SCALARS]
     tail: Vec<T>,
+    /// The flags of the scalars held, shared with readers; copied on write only while a reader still holds them
+    flags: FlagEnds,
 }
+
+/// The flags of open scalars as runs (scalars up to, flags), the last run's end the scalars held; empty while every
+/// frame has flags 0. At most [FLAG_RUNS_MAX](crate::series::FLAG_RUNS_MAX) runs: the writer seals before one more.
+pub(crate) type FlagEnds = Arc<Vec<(usize, u32)>>;
 
 impl<T: Sample + Send + Sync + 'static> Frames<T> {
     /// No frames yet, of `shape` with `lanes` scalars per frame.
@@ -43,6 +49,7 @@ impl<T: Sample + Send + Sync + 'static> Frames<T> {
             lanes,
             blocks: Vec::new(),
             tail: Vec::new(),
+            flags: FlagEnds::default(),
         }
     }
 
@@ -51,8 +58,40 @@ impl<T: Sample + Send + Sync + 'static> Frames<T> {
         self.blocks.len() * BLOCK_SCALARS + self.tail.len()
     }
 
-    /// Append `values`, whole frames.
-    pub fn extend(&mut self, mut values: &[T]) {
+    /// Append `values`, whole frames, with flags 0.
+    pub fn extend(&mut self, values: &[T]) {
+        self.extend_flagged(values, 0);
+    }
+
+    /// Append `values`, whole frames, handed with `flags`.
+    pub fn extend_flagged(&mut self, values: &[T], flags: u32) {
+        let before = self.len();
+        self.append(values);
+        let end = self.len();
+        // frames with flags 0 so far need no run
+        if end == before || (flags == 0 && self.flags.is_empty()) {
+            return;
+        }
+        let runs = Arc::make_mut(&mut self.flags);
+        match runs.last_mut() {
+            Some((last, f)) if *f == flags => *last = end,
+            Some(_) => runs.push((end, flags)),
+            None => {
+                if before > 0 {
+                    runs.push((before, 0));
+                }
+                runs.push((end, flags));
+            }
+        }
+    }
+
+    /// The flags of the scalars held, see [FlagEnds].
+    pub fn flag_ends(&self) -> &FlagEnds {
+        &self.flags
+    }
+
+    /// Append the scalars `values`, their flags left to the caller.
+    fn append(&mut self, mut values: &[T]) {
         while !values.is_empty() {
             let take = (BLOCK_SCALARS - self.tail.len()).min(values.len());
             let (now, later) = values.split_at(take);
@@ -90,6 +129,9 @@ impl<T: Sample + Send + Sync + 'static> Frames<T> {
     pub fn restart(&mut self, first_item: u64, grid: SeriesGrid) {
         self.blocks.clear();
         self.tail.clear();
+        if !self.flags.is_empty() {
+            self.flags = FlagEnds::default();
+        }
         self.first_item = first_item;
         self.grid = grid;
     }
@@ -105,13 +147,19 @@ impl<T> core::fmt::Debug for Frames<T> {
     }
 }
 
-/// Frames taken for a reader, whatever their sample type: their scalars as bits.
+/// Frames taken for a reader, whatever their sample type: their scalars as bits, and their flags.
 trait FrameBits: Send + Sync {
+    /// The flags of the scalars held, see [FlagEnds].
+    fn flag_runs(&self) -> &[(usize, u32)];
     /// The bits of the scalars `range` (of those held), after what `out` holds.
     fn copy_bits(&self, range: Range<usize>, out: &mut Vec<u64>);
 }
 
 impl<T: Sample + Send + Sync + 'static> FrameBits for Frames<T> {
+    fn flag_runs(&self) -> &[(usize, u32)] {
+        self.flags.as_slice()
+    }
+
     fn copy_bits(&self, range: Range<usize>, out: &mut Vec<u64>) {
         self.visit(range, |part| out.extend(part.iter().map(|v| v.to_bits())));
     }
@@ -216,6 +264,22 @@ impl OpenSeries {
             out.extend(bits.into_iter().map(T::from_bits));
         }
         Ok(a)
+    }
+
+    /// The flagged runs of the samples of `range` it holds, in order and cut to it, to `f`: the samples by index and
+    /// their flags, never 0. Runs that touch have other flags.
+    pub fn visit_flags(&self, range: Range<u64>, f: &mut dyn FnMut(Range<u64>, u32)) {
+        let held = self.samples();
+        let (a, b) = (range.start.max(held.start), range.end.min(held.end));
+        let mut from = self.first_item;
+        for &(end, flags) in self.values.flag_runs() {
+            let to = self.first_item + (end / self.lanes.max(1)) as u64;
+            let run = from.max(a)..to.min(b);
+            if flags != 0 && !run.is_empty() {
+                f(run, flags);
+            }
+            from = to;
+        }
     }
 
     /// The scalars `parts` of each of the samples `range`, all held, a sample after another. `T` is the scalar of the

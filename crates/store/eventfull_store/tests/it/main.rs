@@ -82,6 +82,7 @@ mod runs;
 mod salvage;
 mod segments;
 mod series;
+mod series_flags;
 mod series_overlap;
 mod series_verdicts;
 mod spill;

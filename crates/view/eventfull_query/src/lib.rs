@@ -53,7 +53,7 @@ pub use names::{RunName, TrackName};
 pub use page::{ROWS_DEFAULT, ROWS_MAX, Rows};
 pub use question::{Answer, Arg, ArgKind, ListEnd, NoArgs, Question, QuestionInfo, questions};
 pub use range::Span;
-pub use runs::{RunAnswer, RunArgs, RunRow, RunState, RunsAnswer, RunsArgs};
+pub use runs::{ColumnRow, DataKind, DataRow, RunAnswer, RunArgs, RunRow, RunState, RunsAnswer, RunsArgs};
 pub use search::{FoundRow, SearchAnswer, SearchArgs};
 pub use source::Source;
 pub use spectrum::{BandRow, PeakRow, SpectrumAnswer, SpectrumArgs};
