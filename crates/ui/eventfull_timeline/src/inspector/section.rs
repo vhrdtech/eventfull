@@ -80,6 +80,8 @@ pub(crate) struct SectionCx<'a> {
     pub(crate) info: Reading<'a, TrackInfo>,
     /// The track's colour as the view gives it; None where no lane shows it.
     pub(crate) hue: Option<LaneHue>,
+    /// What the host says of the device the track waits for.
+    pub(crate) waits: Option<&'a str>,
     /// The host's notes on the tracks.
     pub(crate) notes: Option<&'a LaneNotes>,
     /// The definitions the program holds, for the types a run only names.

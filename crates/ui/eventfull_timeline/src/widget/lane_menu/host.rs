@@ -85,7 +85,9 @@ pub(super) fn groups(ui: &mut Ui, theme: &Theme, all: &[LaneAction], (holds, sta
         let own: Vec<&LaneAction> = all.iter().filter(|e| e.group == entry.group).collect();
         let mut group = Group::new(title.as_str());
         if let Some(top) = status.top() {
-            group = group.state(state_mark(top), status.tip());
+            if let Some(mark) = state_mark(top) {
+                group = group.state(mark, status.tip());
+            }
             if matches!(top, LaneState::Computing { .. }) {
                 group = group.note(top.line());
             }

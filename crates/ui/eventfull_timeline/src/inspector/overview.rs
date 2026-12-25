@@ -56,6 +56,7 @@ impl InspectorSection for OverviewSection {
             shape: cx.facts.kind,
             origin: &cx.facts.origin,
             hue: cx.hue,
+            waits: cx.waits.map(str::to_owned),
             kept: &self.kept,
             place: Place::Inspector,
         };

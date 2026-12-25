@@ -84,6 +84,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
 - An XY view says how much of a long path is drawn, and when it is thinned (TL-374).
 - `XyRead::read_step` reads a long path over several frames; `XyView::set_reading` shows how far it is (TL-374).
+- **Breaking:** `LaneState::Waiting`: a lane whose recording waits for a device that is away has a light of its own (TL-243).
 - Benchmark `xy-film`: the XY view's CPU time at 60 frames a second for 40 s of 192 kHz stereo (TL-374).
 
 ### Changed
