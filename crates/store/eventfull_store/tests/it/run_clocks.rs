@@ -596,3 +596,20 @@ fn the_clocks_of_a_hundred_short_runs_are_a_small_part_of_the_file() {
     let file = std::fs::metadata(&path).expect("the file").len();
     assert!(100 * each * 20 <= file, "100 runs of {each} bytes of clocks each are more than 5 % of {file} bytes");
 }
+
+/// An older build would read all runs by one clock per key: it refuses the file by the wire that every piece states.
+#[test]
+fn an_older_build_refuses_a_file_whose_runs_own_their_clocks() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p.wwt");
+    let store = open(&path);
+    written(&store, 1, FIRST);
+    store.cut().expect("cuts");
+    written(&store, 2, SECOND);
+    store.close().expect("closes");
+    let bytes = std::fs::read(&path).expect("the file");
+    for (i, piece) in crate::format::pieces(&bytes).iter().enumerate() {
+        let wire = crate::format::wire_of(piece);
+        assert!(!eventfull_core::reads_wire(WIRE_WITHOUT_BLOBS, wire), "piece {i} states {wire:?}");
+    }
+}
