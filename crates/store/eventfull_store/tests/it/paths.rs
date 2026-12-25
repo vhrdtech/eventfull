@@ -35,7 +35,10 @@ fn steps(trail: PathTrail) -> Vec<(String, EntryRef, Option<PathValueOwned>)> {
 
 /// A typed value of `len` bytes.
 fn of_len(len: usize) -> PathValueOwned {
-    let typed = TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: vec![7; len] };
+    let typed = TypedItemOwned {
+        ty: eventfull_core::type_ref_owned("Marker"),
+        value: vec![7; len],
+    };
     PathValueOwned { content: PathContentOwned::Typed(typed), ..value(0) }
 }
 
@@ -112,10 +115,18 @@ fn an_edit_refused_in_the_middle_changes_nothing() {
     let root = tempfile::tempdir().expect("scratch");
     let p = with_paths(root.path());
     let (before, version) = (paths(&p.store), p.store.project().version());
-    let edits = vec![put("files/new", value(9)), remove(TABLE), remove("files/none"), put(SETTING, value(9))];
+    let edits = vec![
+        put("files/new", value(9)),
+        remove(TABLE),
+        remove("files/none"),
+        put(SETTING, value(9)),
+    ];
     let refused = p.store.edit_paths(edits).expect_err("nothing is at files/none");
     let want = PathRefusal { edit: 2, why: PathFault::NotThere };
-    assert!(matches!(refused, StoreError::Project(Refusal::User(UserRefusal::Path(r))) if r == want), "{refused:?}");
+    assert!(
+        matches!(refused, StoreError::Project(Refusal::User(UserRefusal::Path(r))) if r == want),
+        "{refused:?}"
+    );
     assert_eq!((paths(&p.store), p.store.project().version()), (before.clone(), version));
     drop(p.store);
     assert_eq!(paths(&open(&project_path(root.path()))), before);
@@ -156,9 +167,16 @@ fn a_folder_of_a_thousand_paths_is_renamed_by_one_entry() {
     let now: Vec<_> = names.iter().map(|n| n.replacen("data/old", "data/new", 1)).collect();
     assert_eq!(page(&store, "data/new", None, 2000), PathPage { paths: now.clone(), more: false });
     assert_eq!(page(&store, "data/old", None, 2000), page_of(&[], false));
-    assert_eq!(page(&store, "data", Some("data/old"), 9), page_of(&["data/old-x", "data/older/x"], false), "beside it");
+    assert_eq!(
+        page(&store, "data", Some("data/old"), 9),
+        page_of(&["data/old-x", "data/older/x"], false),
+        "beside it"
+    );
     let trail = store.path_trail(&now[500], Count::new(9));
-    let want = [(now[500].clone(), renamed, Some(value(1))), (names[500].clone(), filled, Some(value(1)))];
+    let want = [
+        (now[500].clone(), renamed, Some(value(1))),
+        (names[500].clone(), filled, Some(value(1))),
+    ];
     assert_eq!(steps(trail), want);
 
     let after = paths(&store);
@@ -229,8 +247,17 @@ fn a_trail_of_a_path_moved_back_ends() {
     let put_at = store.edit_paths(vec![put("files/a", value(1))]).expect("put");
     let away = store.edit_paths(moved("files/a", "files/b", value(1)).into()).expect("moved");
     let back = store.edit_paths(moved("files/b", "files/a", value(1)).into()).expect("moved");
-    let names = |s: &Store| steps(s.path_trail("files/a", Count::new(99))).into_iter().map(|(p, at, _)| (p, at)).collect::<Vec<_>>();
-    let want = [("files/a".to_owned(), back), ("files/b".to_owned(), away), ("files/a".to_owned(), put_at)];
+    let names = |s: &Store| {
+        steps(s.path_trail("files/a", Count::new(99)))
+            .into_iter()
+            .map(|(p, at, _)| (p, at))
+            .collect::<Vec<_>>()
+    };
+    let want = [
+        ("files/a".to_owned(), back),
+        ("files/b".to_owned(), away),
+        ("files/a".to_owned(), put_at),
+    ];
     assert_eq!(names(&store), want);
     store.cut().expect("cut");
     assert_eq!(names(&store), want, "from the slots");
@@ -302,7 +329,17 @@ fn an_undo_under_a_later_change_is_refused_and_names_it() {
 fn a_folder_is_listed_at_its_edges() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
-    let names = ["data/a", "data/a/b/c", "data/a/z", "data/a/\u{e9}", "data/a-b", "data/ab", "data/ab/x", "data/\u{e9}/x", "files/a"];
+    let names = [
+        "data/a",
+        "data/a/b/c",
+        "data/a/z",
+        "data/a/\u{e9}",
+        "data/a-b",
+        "data/ab",
+        "data/ab/x",
+        "data/\u{e9}/x",
+        "files/a",
+    ];
     store.edit_paths(names.iter().map(|n| put(n, value(1))).collect()).expect("put");
     let page = |folder: &str, after: Option<&str>, count| page(&store, folder, after, count);
     let in_a = ["data/a/b/c", "data/a/z", "data/a/\u{e9}"];
@@ -312,7 +349,12 @@ fn a_folder_is_listed_at_its_edges() {
     assert_eq!(page("data/ab", None, 9), page_of(&["data/ab/x"], false));
     assert_eq!(page("data/\u{e9}", None, 9), page_of(&["data/\u{e9}/x"], false));
     assert_eq!(page("data/a/b", None, 0), page_of(&[], true), "a page of none says there are some");
-    for (empty, why) in [("data/none", "not there"), ("data/a/z", "a path, no folder"), ("dat", "part of a name"), ("", "no root")] {
+    for (empty, why) in [
+        ("data/none", "not there"),
+        ("data/a/z", "a path, no folder"),
+        ("dat", "part of a name"),
+        ("", "no root"),
+    ] {
         assert_eq!(page(empty, None, 9), page_of(&[], false), "{why}");
     }
     store.edit_paths(vec![remove("data/a/z")]).expect("removed");
@@ -412,7 +454,9 @@ fn edits_killed_at_any_point_keep_every_one_that_had_returned() {
                 assert_eq!(Some(&read(&store, &b.blob)), s.blobs.get(&b.blob), "at {cut}");
             }
         }
-        store.edit_paths(vec![put("settings/after", value(1))]).unwrap_or_else(|e| panic!("edit at {cut}: {e:?}"));
+        store
+            .edit_paths(vec![put("settings/after", value(1))])
+            .unwrap_or_else(|e| panic!("edit at {cut}: {e:?}"));
         store.close().unwrap_or_else(|e| panic!("close at {cut}: {e:?}"));
         let checked = check(&path, &StoreOptions::deterministic()).expect("checked");
         assert_eq!(checked.verdict(), Verdict::Whole, "at {cut}: {checked:?}");
@@ -428,7 +472,12 @@ fn renamed_in_file(path: &Path, from: &str, to: &str) -> usize {
     let mut changed = 0;
     for (start, end) in ends.iter().zip(ends.iter().skip(1)) {
         let block = &mut bytes[*start..*end];
-        let found: Vec<usize> = block.windows(from.len()).enumerate().filter(|(_, w)| *w == from.as_bytes()).map(|(k, _)| k).collect();
+        let found: Vec<usize> = block
+            .windows(from.len())
+            .enumerate()
+            .filter(|(_, w)| *w == from.as_bytes())
+            .map(|(k, _)| k)
+            .collect();
         for k in &found {
             block[*k..*k + to.len()].copy_from_slice(to.as_bytes());
         }
@@ -478,7 +527,10 @@ fn a_slot_of_a_path_that_breaks_a_rule_costs_no_other_path() {
     store.edit_paths(vec![put("files/last", value(1))]).expect("put");
     assert_eq!(store.project().trim(1).expect("trimmed").removed, 1);
     drop(store);
-    let pieces = std::fs::read_dir(&path).expect("the folder").map(|f| f.expect("a file").path()).filter(|f| f.is_file());
+    let pieces = std::fs::read_dir(&path)
+        .expect("the folder")
+        .map(|f| f.expect("a file").path())
+        .filter(|f| f.is_file());
     assert!(pieces.map(|f| renamed_in_file(&f, SOUND, BROKEN)).sum::<usize>() >= 1, "its slot");
     let store = Store::open(&path, options()).expect("the other paths are whole");
     assert_eq!(page(&store, "files", None, 9), page_of(&["files/first", "files/last"], false));
@@ -504,11 +556,17 @@ fn a_project_with_many_large_values_is_cut() {
 #[test]
 fn an_edit_past_the_limit_of_the_state_is_refused() {
     let small = |entries: u64, bytes: u64| {
-        let mut project = ProjectOptions { state_bytes_max: exact_units::Bytes::new(bytes), ..ProjectOptions::deterministic() };
+        let mut project = ProjectOptions {
+            state_bytes_max: exact_units::Bytes::new(bytes),
+            ..ProjectOptions::deterministic()
+        };
         project.index.state_entries_max = Count::new(entries);
         StoreOptions::new(project)
     };
-    for (options, value) in [(small(1 << 20, 1 << 20), of_len(PATH_VALUE_BYTES_MAX)), (small(256, 64 << 20), value(1))] {
+    for (options, value) in [
+        (small(1 << 20, 1 << 20), of_len(PATH_VALUE_BYTES_MAX)),
+        (small(256, 64 << 20), value(1)),
+    ] {
         let root = tempfile::tempdir().expect("scratch");
         let path = project_path(root.path());
         let store = Store::open(&path, options.clone()).expect("open");

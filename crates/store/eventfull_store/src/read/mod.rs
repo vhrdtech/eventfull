@@ -73,6 +73,7 @@ mod sealed;
 mod segmented;
 mod segments;
 mod series_columns;
+mod series_flags;
 mod series_reads;
 mod series_summaries;
 mod series_tail;

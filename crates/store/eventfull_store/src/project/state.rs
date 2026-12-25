@@ -71,8 +71,7 @@ pub(crate) fn state_id() -> eventfull_core::TrackId {
 const STATE_RESERVE_BYTES: u64 = 32 << 20;
 
 /// Bytes of the state items a project's writer holds for a cut to carry: the most [StateRoom] lets grow, and the reserve.
-pub(super) const KEPT_BYTES_MAX: exact_units::Bytes<u64> =
-    exact_units::Bytes::new(super::STATE_BYTES_CEILING.get() + STATE_RESERVE_BYTES);
+pub(super) const KEPT_BYTES_MAX: exact_units::Bytes<u64> = exact_units::Bytes::new(super::STATE_BYTES_CEILING.get() + STATE_RESERVE_BYTES);
 
 /// Bytes of a slot in the file beside its key and value, at most.
 const SLOT_HEAD_BYTES: u64 = 16;

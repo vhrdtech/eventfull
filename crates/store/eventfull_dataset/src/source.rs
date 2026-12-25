@@ -221,15 +221,18 @@ impl Gathered {
 /// a few rows more, none lost.
 struct Picker {
     /// The least and the greatest number of each column in the bucket, with their places in the part
-    extremes: Vec<Extremes>,
+    extremes: Vec<Extremes<usize>>,
 }
 
-/// What one column shows in one bucket.
-#[derive(Clone, Copy, Default)]
-struct Extremes {
-    least: Option<(f64, usize)>,
-    most: Option<(f64, usize)>,
-    missing: Option<usize>,
+/// What a column of numbers shows in a stretch of rows, each found at a `P`: a place in a page, or a row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Extremes<P> {
+    /// The least finite number, and the first place it is at
+    pub least: Option<(f64, P)>,
+    /// The greatest finite number, and the first place it is at
+    pub most: Option<(f64, P)>,
+    /// The first place where a number is missing
+    pub missing: Option<P>,
 }
 
 impl Picker {
@@ -252,9 +255,7 @@ impl Picker {
             let start = places.len();
             places.extend([from, to - 1]);
             for seen in &self.extremes {
-                places.extend(seen.least.map(|(_, at)| at));
-                places.extend(seen.most.map(|(_, at)| at));
-                places.extend(seen.missing);
+                places.extend(seen.places());
             }
             if let Some(new) = places.get_mut(start..) {
                 new.sort_unstable();
@@ -266,8 +267,9 @@ impl Picker {
     }
 }
 
-impl Extremes {
-    fn see(&mut self, at: usize, v: f64) {
+impl<P: Copy> Extremes<P> {
+    /// Takes in the number `v` at `at`, after every place before it.
+    pub(crate) fn see(&mut self, at: P, v: f64) {
         if v.is_nan() {
             self.missing.get_or_insert(at);
         } else if v.is_finite() {
@@ -278,5 +280,10 @@ impl Extremes {
                 self.most = Some((v, at));
             }
         }
+    }
+
+    /// Where they are, in no order.
+    pub(crate) fn places(&self) -> impl Iterator<Item = P> + use<P> {
+        [self.least.map(|(_, at)| at), self.most.map(|(_, at)| at), self.missing].into_iter().flatten()
     }
 }

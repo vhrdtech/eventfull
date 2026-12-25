@@ -12,10 +12,16 @@
 //! From the first path on, builds that know none refuse the file ([Refused::WireLine](crate::Refused::WireLine)).
 
 mod history;
+mod of_writer;
 mod typed;
 mod undo;
 mod watch;
 mod write;
+
+pub(crate) use watch::Watches;
+
+pub use typed::{PathEntry, PathReads, PathType, PathTypeRefused, RootTypes, ValueType};
+pub use watch::{PathChange, PathWatch};
 
 use core::ops::Bound;
 
@@ -94,6 +100,9 @@ impl Store {
 
     /// The versions of `path` in force, the oldest first; a path that was moved here starts at the move.
     pub fn path_versions(&self, path: &str) -> Vec<StoredPathVersion> {
-        self.inner.project.inner().with_model(|m| m.path_versions(path).map(StoredPathVersion::from).collect())
+        self.inner
+            .project
+            .inner()
+            .with_model(|m| m.path_versions(path).map(StoredPathVersion::from).collect())
     }
 }

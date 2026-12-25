@@ -12,7 +12,7 @@ fn blob(n: u8) -> BlobRef {
 }
 
 fn put_blob(n: u8) -> CallOwned {
-    CallOwned::PutBlob(StoredBlob { blob: blob(n), value: u64::from(n) * 2, parts: 2 })
+    CallOwned::PutBlob(StoredBlob { blob: blob(n), value: u64::from(n) * 2, parts: 2, lane: 0 })
 }
 
 fn item(attachments: Vec<BlobRef>) -> UserItemOwned {
@@ -89,15 +89,16 @@ fn blobs_a_call_or_its_undo_names_are_told_until_held() {
 }
 
 #[test]
-fn too_many_or_too_large_attachments_are_refused() {
+fn too_many_attachments_are_refused_and_no_length_is() {
     let mut m = ProjectModel::new(PROJECT);
     let over = |limit| Refusal::User(UserRefusal::OverLimit(limit));
     let large = StoredBlob {
-        blob: BlobRef { len: BLOB_BYTES_MAX + 1, ..blob(1) },
+        blob: BlobRef { len: u64::MAX, ..blob(1) },
         value: 0,
         parts: 2,
+        lane: 0,
     };
-    assert_eq!(m.apply(Tick(0), ACTOR, &CallOwned::PutBlob(large)).expect_err("too large"), over(Limit::BlobBytes));
+    apply(&mut m, &CallOwned::PutBlob(large));
     let many = CallOwned::PutItem(item(vec![blob(1); ATTACHMENTS_MAX + 1]));
     assert_eq!(m.apply(Tick(0), ACTOR, &many).expect_err("too many"), over(Limit::Attachments));
 }
@@ -106,13 +107,12 @@ fn too_many_or_too_large_attachments_are_refused() {
 #[test]
 fn slots_above_the_limits_are_refused() {
     let slot = |hash: ContentHash, len: u64| {
-        let stored = StoredBlob { blob: BlobRef { hash, len }, value: 0, parts: 2 };
+        let stored = StoredBlob { blob: BlobRef { hash, len }, value: 0, parts: 2, lane: 0 };
         (SlotKey::Blob(hash), SlotOwned::Blob(stored))
     };
     let made = |slots: Vec<(SlotKey, SlotOwned)>| ProjectModel::from_slots(PROJECT, slots).map(|m| m.state.blobs.len());
     let one = blob(1).hash;
-    assert_eq!(made(vec![slot(one, BLOB_BYTES_MAX)]), Ok(1));
-    assert_eq!(made(vec![slot(one, BLOB_BYTES_MAX + 1)]), Err(SlotKey::Blob(one)));
+    assert_eq!(made(vec![slot(one, u64::MAX)]), Ok(1), "no length is above a limit");
     let hash = |n: usize| {
         let mut h = [0; 32];
         h[..8].copy_from_slice(&(n as u64).to_le_bytes());
@@ -132,6 +132,24 @@ fn a_file_states_a_newer_wire_only_for_attachments() {
     assert_eq!(m.wire(), WIRE_WITHOUT_BLOBS);
     apply(&mut m, &put_blob(1));
     assert_eq!(m.wire(), WIRE_OF_OWNED_CLOCKS);
+}
+
+/// A blob an older build would not find or not take: a long one, and one on a lane of its own.
+#[test]
+fn a_file_with_a_large_blob_or_a_lane_states_the_wire_of_both() {
+    let stored = |len, lane| StoredBlob { blob: BlobRef { len, ..blob(1) }, value: 0, parts: 2, lane };
+    let cases = [
+        (stored(LARGE_BLOB_BYTES, 0), WIRE_OF_OWNED_CLOCKS),
+        (stored(LARGE_BLOB_BYTES + 1, 0), WIRE_OF_LARGE_BLOBS),
+        (stored(1, 1), WIRE_OF_LARGE_BLOBS),
+    ];
+    for (stored, wire) in cases {
+        let mut m = ProjectModel::new(PROJECT);
+        let call = CallOwned::PutBlob(stored);
+        assert_eq!(call.wire(), wire, "{stored:?}");
+        apply(&mut m, &call);
+        assert_eq!(m.wire(), wire, "{stored:?}");
+    }
 }
 
 /// [UserItem] as wire w4.16 wrote it, before [UserItem::attachments].

@@ -41,6 +41,9 @@
 //!   10 h series panned, 100 visible tracks at full zoom-out; first build, the frame and its layout, allocations (`CASE=` names one case).
 //! - `dataset-plot`: a plot of a table of a million rows and a map of a grid of 4096 by 4096 cells (DATA-3, DATA-4):
 //!   the whole read, zooms, and the layout alone.
+//! - `paths-open [SCRATCH]`: a project of up to a million paths, opened, listed, edited (CORE-236).
+//! - `datasets [SCRATCH]`: bytes and time of 1000 tables of 20 rows, a run each (DATA-1), against as many bytes put
+//!   as values of paths (`TABLES=`, `ROWS=`).
 //! - `render`: per-pixel counts and flags for one widget lane, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
 //!   items and timed, 10 M events per workload (`N=` sets the count).
@@ -83,6 +86,7 @@ mod codec;
 mod cold;
 mod data;
 mod dataset_plot;
+mod datasets;
 mod dhat_top;
 mod event_lane;
 mod event_reads;
@@ -100,6 +104,7 @@ mod memory_run;
 mod packet_index;
 mod packet_seek;
 mod painting;
+mod paths_open;
 mod picture_lane;
 mod project_open;
 mod read_path;
@@ -494,6 +499,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             gpu_lanes::run(pick, frames, save)?;
         }
         Some("dataset-plot") => dataset_plot::run()?,
+        Some("datasets") => datasets::run(args.get(2).map_or(".", String::as_str))?,
+        Some("paths-open") => paths_open::run(args.get(2..).unwrap_or_default())?,
         Some("ruler") => ruler::run()?,
         Some("xy-film") => xy_film::run()?,
         Some("xy-view") => xy_view::run()?,

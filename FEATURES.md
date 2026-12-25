@@ -1264,7 +1264,7 @@ checked against the code on 3 Dec 2026.
     the run is gone and nothing names it, an undo included.
   - A run keeps 4096 clocks at most (`KEPT_CLOCKS_MAX`), 16 times a module's: a mark on one more is refused
     (`Limit::KeptClocks`). A file that holds more opens with the first ones. `EntriesLost::kept_clocks` and the project's
-    summary tell how many are left out. The cost of making the names grows in line with the number of clocks.
+    summary tell how many are left out. A run that a compact removes keeps no more either. The cost of making the names grows in line with the number of clocks.
   - A run taken again that defines such a key otherwise takes no new mark on it: `Refused::ClockDefinedAgain`.
   - An item of another project goes through `ClockNames::taken_item`, a clipboard through `Clipboard::taken`: each clock
     is put on a run here that agrees, a recording's only on a recording's, else told as unknown.
@@ -1299,6 +1299,16 @@ checked against the code on 3 Dec 2026.
   - No mark is affected: its clock is kept (CORE-235), and no clock is taken for another.
   - Ignored tests: `eventfull_store/src/clock_names/anew.rs` (`a_run_begun_again_after_a_trim_says_what_its_file_says`,
     `a_run_that_a_trim_leaves_says_what_its_files_say`).
+- 🐛 **CORE-241 crafted-entries-cost**
+  - One entry costs what it holds, not a product of its lists: `Compact`, `Keep`, `Evicted`, `EditItems` and undos. A
+    chain of undos has at most 1024 (`UNDO_DEPTH_MAX`).
+  - Open: many small entries of a crafted file still cost more than their bytes. The files eventfull writes have few of each.
+    - An undo or a redo keeps a copy of what it applies, so entries of some 60 bytes each can take the memory of a large one.
+    - Each entry goes over a list that earlier ones made: map segments of one clock pair, the pins at a `DeleteRun` or a
+      `Prune`, the puts at an undone `Withdraw`, the gaps of a track, the undone edits of one item, a cut's keeps, and
+      the whole state at a `Create` or a `Reference`.
+  - Where: `eventfull_core/src/model.rs`, `stretches.rs`, `refs.rs`.
+  - Tested: `eventfull_core/tests/it/{model,kept_clocks}.rs`, `eventfull_core/src/stretches.rs`.
 - 🐛 **CORE-208 compact-carries-every-definition**
   - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
     definitions, 4 KB on each compact after. No call or item is lost.
@@ -1445,18 +1455,36 @@ checked against the code on 3 Dec 2026.
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
   - One entry changes several, all or none. Every version stays with its bytes. A run that a path names is not deleted.
-  - Missing: copies, compact and trim tested with paths; paths of a project laid over another.
-  - Where: `eventfull_core/src/paths.rs`, `eventfull_store/src/paths/`. Tested: `paths.rs` in `tests/it/` of both.
+  - Open: a table's data written anew at the end of a memory project's chain would let its old pieces go.
+  - Where: `eventfull_core/src/paths.rs`, `eventfull_store/src/paths/`, `contain.rs`, `project/{compact,pieces,memory}.rs`.
+  - Tested: `paths.rs` in `tests/it/` of both, `eventfull_store/tests/it/paths_carry.rs`.
 - 🚧 **CORE-237 streamed-blobs**
   - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
-  - `Store::blob_writer` and `blob_reader` take and give parts, at most 64 MiB. Missing: memory that stays flat, no cap.
-  - Where: `eventfull_store/src/project/blob_parts.rs`.
-- 📋 **CORE-238 typed-roots**
+  - `Store::blob_writer` and `blob_reader` take and give parts, a few MiB in memory whatever the length; no cap.
+  - The parts lie in the file before the entry that names them: a kill or a cancel leaves bytes nothing names, which
+    `check` tells as such and the next compact frees. Bytes held already are not named twice.
+  - A put waits after 4 MiB until they are placed, so a recording waits for no more. Up to 16 puts go on side by side,
+    each on a track of its own (`StoredBlob::lane`, `blob_track`).
+  - A compact while a put is under way, or a trim of its first parts, refuses that put (`Refused::BlobLetGo`).
+  - A file with a blob above 64 MiB or on a lane above 0 states wire `w4.19`: an older build refuses it.
+  - Where: `eventfull_store/src/project/{blob_parts,attachments}.rs`, `eventfull_core/src/blobs.rs`.
+  - Tested: `eventfull_store/tests/it/blob_parts.rs`; the 2 GiB tests run with `--run-ignored only`.
+- 🚧 **CORE-238 typed-roots**
   - What a path holds states its type. A reader watches one path or all below it and learns of each change.
+  - An application says the types it takes per folder when it opens the store (`StoreOptions::with_path_types`). An edit that
+    puts another is refused whole; what the file holds stays, and `Store::path_entry` tells known, newer and other.
+  - `Store::watch_paths` tells each change once, in order, undo and redo too. A slow watch keeps the newest per path.
+  - Where: `eventfull_store/src/paths/typed.rs`, `watch.rs`. Tested: `eventfull_store/tests/it/paths_typed.rs`.
 - 🚧 **CORE-239 undo-by-kind**
   - Undo can step over the changes of a kind, such as settings, and leaves them as they are.
-  - The model tells an entry's kinds and the next step for a list of kinds. Missing: the store's undo takes a list.
-  - Where: `eventfull_core/src/undo_kinds.rs`. Tested: `eventfull_core/tests/it/undo_kinds.rs`.
+  - The model tells an entry's kinds and the next step for a list of kinds; `Store::undo_by` takes the list.
+  - Where: `eventfull_core/src/undo_kinds.rs`, `eventfull_store/src/undo_by.rs`. Tested: `undo_kinds.rs` in `tests/it/` of both.
+- 🚧 **CORE-242 series-flags**
+  - The flags given with a series' samples are kept in their chunk as runs and read back, sealed or open.
+  - A chunk without a flag has no such column. A column that says what no writer writes makes a damaged chunk.
+  - Open: a grid track's flags have no such read, and the block feed carries samples without their flags.
+  - Where: `eventfull_store/src/series.rs`, `open_series.rs`, `read/series_flags.rs`.
+  - Tested: `eventfull_store/tests/it/series_flags.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -4675,8 +4703,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     drops them. Undo ends at a cut, so a one-file project gives a deleted picture's bytes back at a cut and a compact.
   - An older version of a comment, once it can't be undone to, may name bytes that are gone.
   - Bytes put in this open and not named yet stay until it ends; those of a crash go at the next compact.
-  - `ProjectOptions::attachments` limits each (64 MiB) and all of a project (none by default), refused with a typed error;
-    `BLOB_BYTES_MAX` bounds every host.
+  - `ProjectOptions::attachments` limits each and all of a project, neither by default, refused with a typed error.
   - A save as, a self-contained copy and a spill take them along. An overlay reads its base's and stores its own.
     A memory project that drops its oldest pieces refuses them until it is spilled.
   - A call that changes a base's comment copies the pictures it or its undo names into the overlay, so the base may
@@ -5601,12 +5628,20 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
     `temperature = 85 °C`. A missing cell stays missing. Whoever shows a table reads it through `TableSource`: a range, every
     nth row, rows picked one by one, or the rows that keep each peak; a read too large is refused, never cut short.
   - What a path under `data/` holds is settled (`stored.rs`): the run, the columns with their tracks, the conditions.
-  - Open: a table kept in a project file. So far tables are in memory (`HeldTable`; `MemoryTable` for tests).
+  - `TableWriter` writes a table by rows or blocks; it is listed from its first moment, and says that it ended early when its
+    writer went. `write_grid` writes a grid a tile at a time.
+  - Open: small tables as one value of their path; `eventfull_benchmarks datasets` measures what that saves.
   - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
 - 🚧 **DATA-2 rows-are-no-lanes**
   - A table of a project is a run whose rows are only in order. The timeline shows no lane and no time for it.
   - Its clock counts places (`Clock::places`): no rate, no date, no length of time, no map to another clock.
-  - Open: the lane and the questions of `ef` that say so. Where: `eventfull_time/src/clock.rs`.
+  - Such a track gets no lane, no group and no place among the hidden. `Lanes::rows` lists those a layout names; what is said
+    of them is one sentence, `ROWS_NOT_TIME`.
+  - `ef runs` and `ef run` list a table under its path with rows and columns, and name a damaged one. `ef run` takes the path.
+  - The timeline says the sentence once, in a line under the last lane, while the layout names such tracks; a click lists them.
+  - Where: `eventfull_time/src/clock.rs`, `eventfull_view/src/lanes.rs`, `eventfull_query/src/runs.rs`,
+    `eventfull_timeline/src/widget/rows_note.rs`. Tested: `eventfull_query/tests/it/rows.rs`,
+    `eventfull_timeline/tests/ui/rows_note.rs`.
 - 🚧 **DATA-3 table-plots**
   - Any column of numbers against any other or against the rows, described by plain values (`PlotSpec`): linear and log axes,
     a second axis, error bars, other tables underneath. It names the row at a point and all rows in a box.

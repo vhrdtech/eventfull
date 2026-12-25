@@ -67,8 +67,8 @@ impl ProjectModel {
         };
         let (call, inverse) = self.call_and_inverse(root).expect("an entry's chain of undos ends at an entry applied");
         keys.extend(subjects(root, call, inverse).iter().filter_map(slot_of));
-        // an undo or a redo applies the inverse of the entry it names as its own entry: a cut made again is keyed by it
-        if let Some((_, applied)) = self.call_of(at).and_then(CallOwned::of).and_then(|of| self.call_and_inverse(of)) {
+        // an undo or a redo applies an inverse as its own entry: a cut made again is keyed by it
+        if let Some((_, applied)) = self.turns.applied_by(at).and_then(|from| self.call_and_inverse(from)) {
             keys.extend(applied.iter().flat_map(|c| subjects(at, c, &[])).filter_map(|s| slot_of(&s)));
         }
         match call {
@@ -214,11 +214,7 @@ impl ProjectModel {
     }
 
     /// The model of those of `slots` that hold what their keys say, `left_out` told the key of each other.
-    fn taking(
-        project: crate::ProjectId,
-        slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>,
-        left_out: &mut dyn FnMut(SlotKey),
-    ) -> Self {
+    fn taking(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>, left_out: &mut dyn FnMut(SlotKey)) -> Self {
         let mut m = Self::new(project);
         let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::new());
         for (key, value) in slots {
@@ -440,7 +436,7 @@ impl ProjectModel {
                 self.set_base(h.base);
             }
             (SlotKey::Next(run), SlotOwned::Next(n)) => _ = self.next.insert(EntryTrack::Facts(run), n.next),
-            (SlotKey::Run(run), SlotOwned::Run(r)) => take_run_slot(self.state.runs.entry(run).or_default(), r),
+            (SlotKey::Run(run), SlotOwned::Run(r)) => self.clocks_over += take_run_slot(self.state.runs.entry(run).or_default(), r),
             (SlotKey::Tracks(p), SlotOwned::Tracks(t)) => {
                 let r = self.state.runs.entry(p.run).or_default();
                 r.tracks.extend(t.tracks.into_iter().filter(|t| TrackPage::of(p.run, *t) == p));
@@ -561,8 +557,8 @@ fn slot_of(subject: &Subject) -> Option<SlotKey> {
     })
 }
 
-/// Take a run's slot into its state, its tracks as their own slots give them.
-fn take_run_slot(state: &mut RunState, r: RunSlotOwned) {
+/// Take a run's slot into its state, its tracks as their own slots give them; how many clocks it had no room for.
+fn take_run_slot(state: &mut RunState, r: RunSlotOwned) -> u64 {
     state.abort = r.abort;
     state.aborted = r.aborted;
     state.closes = r.closes;
@@ -572,7 +568,7 @@ fn take_run_slot(state: &mut RunState, r: RunSlotOwned) {
     state.began = r.began;
     state.opened = r.opened;
     state.last_closed = r.last_closed;
-    state.clocks = r.clocks;
+    state.take_clocks(r.clocks)
 }
 
 /// Item `id` as `call` puts it; none for a call that puts it not.

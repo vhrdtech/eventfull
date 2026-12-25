@@ -182,6 +182,29 @@ fn a_run_a_path_names_is_not_deleted() {
     assert_eq!(m.apply(Tick(0), ACTOR, &again).expect_err("hidden"), Refusal::Hidden { run: run(1) });
 }
 
+/// A run that only an older version names is needed, also of a removed path and after a cut; one of a put taken back is not.
+#[test]
+fn a_run_of_every_version_is_needed() {
+    let mut m = begun();
+    apply(&mut m, &CallOwned::Began(TracksOwned { run: run(4), tracks: Vec::new() }));
+    for (path, n) in [("data/a", 1), ("data/a", 2), ("data/b", 3)] {
+        apply(&mut m, &edit(vec![put_value(path, typed_value(n, vec![run(n)]))]));
+    }
+    apply(&mut m, &edit(vec![remove("data/b")]));
+    let of = apply(&mut m, &edit(vec![put_value("data/c", typed_value(4, vec![run(4)]))]));
+    let needed = |m: &ProjectModel| m.runs_of_paths().into_iter().collect::<Vec<_>>();
+    assert_eq!(needed(&m), [run(1), run(2), run(3), run(4)]);
+    let paths = |m: &ProjectModel| [1, 2, 3, 4].map(|n| m.path_needing_run(run(n)).map(str::to_owned));
+    let named = |path: &str| Some(path.to_owned());
+    assert_eq!(paths(&m), [named("data/a"), named("data/a"), named("data/b"), named("data/c")]);
+    let with: Vec<Option<String>> = m.runs_with_paths().into_values().map(|path| Some(path.to_owned())).collect();
+    assert_eq!(with, paths(&m), "the same paths, all at once");
+    apply(&mut m, &CallOwned::Undo(Undo { of }));
+    assert_eq!(needed(&m), [run(1), run(2), run(3)]);
+    assert_eq!(paths(&m), [named("data/a"), named("data/a"), named("data/b"), None]);
+    assert_eq!(needed(&m.compacted()), [run(1), run(2), run(3)], "after a cut");
+}
+
 #[test]
 fn a_value_names_only_runs_and_bytes_the_project_holds_or_those_it_named() {
     let mut m = begun();
@@ -190,7 +213,7 @@ fn a_value_names_only_runs_and_bytes_the_project_holds_or_those_it_named() {
     assert_eq!(m.check_attachments(&of_run(9)), Err(Refusal::Missing(Missing::Run(run(9)))));
     let file = edit(vec![put_value("files/a", of_blob(1))]);
     assert_eq!(m.check_attachments(&file), Err(Refusal::Missing(Missing::Blob(blob(1)))));
-    apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(1), value: 0, parts: 2 }));
+    apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(1), value: 0, parts: 2, lane: 0 }));
     assert_eq!(m.check_attachments(&file), Ok(()));
     apply(&mut m, &file);
     apply(&mut m, &CallOwned::DropBlobs(DropBlobsOwned { hashes: vec![blob(1).hash] }));
@@ -208,7 +231,7 @@ fn a_value_names_only_runs_and_bytes_the_project_holds_or_those_it_named() {
 fn bytes_of_every_version_are_needed() {
     let mut m = ProjectModel::new(PROJECT);
     for n in 1..=3 {
-        apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(n), value: u64::from(n), parts: 2 }));
+        apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(n), value: u64::from(n), parts: 2, lane: 0 }));
     }
     apply(&mut m, &edit(vec![put_value("files/a", of_blob(1))]));
     let beside = PathValueOwned { blobs: vec![blob(3)], ..of_blob(2) };
