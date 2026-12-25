@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use eventfull_core::{
-    Actor, CallOwned, CreateOwned, EntryOwned, EntryRef, KeptClock, KeptClocks, OpenId, OpenedOwned, ProjectId, ProjectModel, ProjectState,
-    RunId,
+    Actor, CallOwned, CreateOwned, EDIT_PATHS_MAX, EntryOwned, EntryRef, KeptClock, KeptClocks, OpenId, OpenedOwned, ProjectId,
+    ProjectModel, ProjectState, RunId,
 };
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
@@ -1850,15 +1850,21 @@ fn project_track(clock: ClockNum, wire: eventfull_core::WireVersion) -> TrackSpe
     }
 }
 
-/// Refused ([Refused::TooMany]) when the entry of `call`, with what undoes it and `clocks` clocks, may be longer than
-/// [ENTRY_BYTES_MAX]: asked before the model takes the call, for an entry applied and not written stops the open.
+/// Refused when `call` changes more paths than one entry may ([Refused::TooManyPaths]), or when its entry, with what undoes
+/// it and `clocks` clocks, may be longer than [ENTRY_BYTES_MAX] ([Refused::EntryTooLong]): asked
+/// before the model takes the call, for an entry applied and not written stops the open.
 fn check_entry_fits(model: &ProjectModel, call: &CallOwned, clocks: usize) -> Result<(), StoreError> {
+    let edits = call.path_edits().len();
+    if edits > EDIT_PATHS_MAX {
+        return Err(StoreError::Refused(Refused::TooManyPaths { paths: edits, paths_max: EDIT_PATHS_MAX }));
+    }
     let own = call.to_ww_bytes_owned().map_err(StoreError::Encode)?.len();
     let undo = model.undo_bytes_max(call).map_err(StoreError::Encode)?;
     let clocks = clocks.saturating_mul(ENTRY_CLOCK_BYTES);
     let parts = [own, undo, clocks, ENTRY_HEAD_BYTES, ENTRY_BLOCK_EXTRA_BYTES];
-    if parts.into_iter().fold(0, usize::saturating_add) > ENTRY_BYTES_MAX {
-        return Err(StoreError::Refused(Refused::TooMany));
+    let bytes = parts.into_iter().fold(0, usize::saturating_add);
+    if bytes > ENTRY_BYTES_MAX {
+        return Err(StoreError::Refused(Refused::EntryTooLong { bytes, bytes_max: ENTRY_BYTES_MAX }));
     }
     Ok(())
 }

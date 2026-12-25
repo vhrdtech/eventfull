@@ -183,6 +183,12 @@ pub enum Refused {
         bytes: u64,
         bytes_max: u64,
     },
+    /// One call changes `paths` paths, or moves them, and one entry takes `paths_max`
+    /// ([EDIT_PATHS_MAX](eventfull_core::EDIT_PATHS_MAX); a move changes each path twice): make it in parts.
+    TooManyPaths { paths: usize, paths_max: usize },
+    /// The entry of a call takes up to `bytes` with what undoes it, more than `bytes_max`
+    /// ([ENTRY_BYTES_MAX](crate::project::ENTRY_BYTES_MAX)): make the change in parts, or put large values into blobs.
+    EntryTooLong { bytes: usize, bytes_max: usize },
     /// The project is open to read ([Store::open_read](crate::Store::open_read)): it takes no calls, runs or items.
     ReadOnly,
     /// The project file names base `named` and was opened on `given` (CORE-159): an overlay opens only on the project
@@ -575,6 +581,12 @@ impl core::fmt::Display for StoreError {
                 f,
                 "refused: the file holds {krate}'s types with no wire version stated, as eventfull 0.61 and earlier wrote them; this build reads {reads}"
             ),
+            Self::Refused(Refused::TooManyPaths { paths, paths_max }) => {
+                write!(f, "refused: {paths} paths changed at once, one entry takes {paths_max}")
+            }
+            Self::Refused(Refused::EntryTooLong { bytes, bytes_max }) => {
+                write!(f, "refused: the change and what undoes it take {bytes} bytes, one entry takes {bytes_max}")
+            }
             Self::Refused(r) => write!(f, "refused: {r:?}"),
             Self::Runs(r) => write!(f, "refused: {r:?}"),
             Self::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),

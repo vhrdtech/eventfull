@@ -29,8 +29,9 @@ use std::{
 
 /// Bytes of one path.
 pub const PATH_BYTES_MAX: usize = 1024;
-/// Paths one [EditPaths] changes.
-pub const EDIT_PATHS_MAX: usize = 4096;
+/// Paths one [EditPaths] changes, so a folder of half as many is moved by one: with names of 40 bytes and values of a few
+/// tens, the entry and what undoes it stay within 4 MiB.
+pub const EDIT_PATHS_MAX: usize = 16_384;
 /// Bytes of one typed value. A longer one is a blob.
 pub const PATH_VALUE_BYTES_MAX: usize = 256 << 10;
 /// Bytes of all typed values one [EditPaths] puts, replaces and removes together: its entry holds each, to do it and to

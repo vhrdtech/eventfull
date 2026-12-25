@@ -25,8 +25,8 @@ impl Store {
     ///
     /// - [PathFault::NotThere](eventfull_core::PathFault::NotThere): nothing is at `from` nor below it.
     /// - [PathFault::Twice](eventfull_core::PathFault::Twice): a path moved away from is moved to as well.
-    /// - [Refusal::TooMany](eventfull_core::Refusal::TooMany): more than 2 048 paths, half of [EDIT_PATHS_MAX].
-    /// - [Refused::TooMany]: the values take more than one entry holds ([Store::edit_paths]).
+    /// - [Refused::TooManyPaths]: more than 8 192 paths, half of [EDIT_PATHS_MAX].
+    /// - [Refused::EntryTooLong]: the names and values take more than one entry holds ([Store::edit_paths]).
     pub fn move_paths(&self, from: &str, to: &str) -> Result<EntryRef, StoreError> {
         self.move_paths_as(self.inner.options.project.actor, from, to)
     }
@@ -61,21 +61,25 @@ fn typed_bytes(value: &PathValueOwned) -> usize {
 }
 
 /// The edits that move `from` and the paths below it in `model` to `to`: every value put, then every old path removed.
-/// With nothing there the removal of `from`, which the model refuses. Of more than [MOVE_PATHS_MAX] paths one more, so the
-/// model refuses their count.
+/// With nothing there the removal of `from`, which the model refuses. Nothing is copied of a move one entry can't hold.
 fn moves(model: &ProjectModel, from: &str, to: &str) -> Result<Vec<PathEditOwned>, StoreError> {
     let folder = format!("{from}/");
     let own = model.state.paths.get_key_value(from);
     let after = model.state.paths.range::<str, _>((Bound::Excluded(folder.as_str()), Bound::Unbounded));
     let below = after.take_while(|(path, _)| path.starts_with(&folder));
-    let (mut edits, mut removed) = (Vec::new(), Vec::new());
-    let mut bytes = 0usize;
-    for (path, value) in own.into_iter().chain(below).take(MOVE_PATHS_MAX + 1) {
-        // each value is in the entry twice, put and put back: past half of it the copies are not made
-        bytes = bytes.saturating_add(typed_bytes(value));
-        if bytes > ENTRY_BYTES_MAX / 2 {
-            return Err(StoreError::Refused(Refused::TooMany));
-        }
+    let all = own.into_iter().chain(below);
+    // each value is in the entry twice, put and put back
+    let (paths, bytes) = all.clone().fold((0usize, 0usize), |(paths, bytes), (_, value)| {
+        (paths + 1, bytes.saturating_add(typed_bytes(value).saturating_mul(2)))
+    });
+    if paths > MOVE_PATHS_MAX {
+        return Err(StoreError::Refused(Refused::TooManyPaths { paths, paths_max: MOVE_PATHS_MAX }));
+    }
+    if bytes > ENTRY_BYTES_MAX {
+        return Err(StoreError::Refused(Refused::EntryTooLong { bytes, bytes_max: ENTRY_BYTES_MAX }));
+    }
+    let (mut edits, mut removed) = (Vec::with_capacity(paths.saturating_mul(2)), Vec::with_capacity(paths));
+    for (path, value) in all {
         let rest = path.strip_prefix(from).unwrap_or_default();
         edits.push(PathEditOwned::Put(PutPathOwned {
             path: format!("{to}{rest}"),
