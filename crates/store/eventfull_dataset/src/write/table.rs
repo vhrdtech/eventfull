@@ -8,11 +8,11 @@ use eventfull_store::{ClockNames, Store, StoreError, WallClock};
 use eventfull_time::{Clock, Tick};
 use ww_tape::ClockNum;
 
-use super::WriteError;
-use super::columns::{ColumnTrack, check_cells, definitions};
+use super::{ROWS_WITHOUT_CELL_MAX, WriteError};
+use super::columns::{Tracks, check_cells, definitions, rows_with_cells};
 use super::place::{OpenRun, Place, ROWS_CLOCK, value_of};
 use crate::stored::{DatasetOwned, StoredKindOwned, StoredTableOwned};
-use crate::{CellCount, ColumnKind, Columns, Conditions, DatasetError, HeldTable, RowCount, Values};
+use crate::{CellCount, Column, ColumnKind, Columns, Conditions, DatasetError, HeldTable, RowCount, Values};
 
 /// The longest rows wait in memory while more come: the next [TableWriter::append] after it hands them to the file.
 const SEAL_AFTER: Duration = Duration::from_secs(1);
@@ -57,6 +57,9 @@ pub struct NewTable {
 ///
 /// # What a kill leaves
 ///
+/// The first rows, each whole: none is there without a cell that it had. A table without a column of numbers is told by its
+/// cells alone: rows after the last one do not show until it is finished.
+///
 /// Rows wait in memory for a chunk to fill. An append more than a second after the last hand-over hands all of them to the
 /// file, so a slow table loses at most the rows since. [Self::flush] hands them over now and returns once the disk holds
 /// them.
@@ -67,7 +70,7 @@ pub struct NewTable {
 /// of rows, the second what was at the path before. No undo removes the run.
 pub struct TableWriter {
     // dropped before the run, which then closes with nothing left open
-    tracks: Vec<ColumnTrack>,
+    tracks: Tracks,
     run: OpenRun,
     place: Place,
     columns: Columns,
@@ -77,6 +80,8 @@ pub struct TableWriter {
     runs: Vec<RunId>,
     clock: Clock,
     rows: u64,
+    /// The rows up to the last cell that is there
+    with_cells: u64,
     wall: WallClock,
     /// When the rows were last handed to the file
     sealed: Tick,
@@ -128,9 +133,10 @@ impl TableWriter {
         for def in &mut defs {
             def.clock = number;
         }
-        let tracks = ColumnTrack::add_all(&mut run.writer, &columns, &defs)?;
+        let options = store.run_options();
+        let tracks = Tracks::add(&mut run.writer, &columns, &defs, options.chunk_bytes)?;
         place.put(&run, value_of(&DatasetOwned::Table(stored.clone()), runs.clone())?)?;
-        let wall = store.run_options().wall;
+        let wall = options.wall;
         let sealed = wall.now();
         Ok(Self {
             tracks,
@@ -141,6 +147,7 @@ impl TableWriter {
             runs,
             clock,
             rows: 0,
+            with_cells: 0,
             wall,
             sealed,
             failed: None,
@@ -161,7 +168,8 @@ impl TableWriter {
     ///
     /// All rows or none. Refused, and nothing written: lists that differ in number or length, cells of another kind than
     /// their column, a choice that is not in the column's list, a number the column's type does not hold
-    /// ([WriteError::Cell]), a text longer than [TEXT_BYTES_MAX](crate::TEXT_BYTES_MAX). After an error of the store no row
+    /// ([WriteError::Cell]), a text longer than [TEXT_BYTES_MAX](crate::TEXT_BYTES_MAX), 2^20 rows without a cell at the end
+    /// of a table that has no numbers ([WriteError::NoCells]). After an error of the store no row
     /// is taken any more: every later call returns that error.
     pub fn append(&mut self, cells: Vec<Values>) -> Result<RowCount, DatasetError> {
         self.check_whole()?;
@@ -173,9 +181,11 @@ impl TableWriter {
         for (column, values) in self.columns.iter().zip(&all) {
             check_cells(column, values, self.rows)?;
         }
-        let pushed = self.push(&all, first);
+        let with_cells = self.with_cells(&all, added)?;
+        let pushed = self.tracks.push(&all, added as usize, first);
         self.keep(pushed)?;
         self.rows += added;
+        self.with_cells = with_cells;
         if self.rows > 0 {
             // every column is written up to its last row, an item missing there too
             self.run.writer.cover_to(&self.clock, Tick(first + added as i64 - 1));
@@ -197,24 +207,20 @@ impl TableWriter {
         Ok(self.rows as i64)
     }
 
-    /// Items first, then numbers: a row that a reader counts by its numbers has its texts.
-    fn push(&mut self, cells: &[&Values], first: i64) -> Result<(), StoreError> {
-        for counts_rows in [false, true] {
-            for (track, values) in self.tracks.iter_mut().zip(cells).filter(|(t, _)| t.counts_rows() == counts_rows) {
-                track.push(values, first)?;
-            }
+    /// The rows up to the last cell once `cells` are added. Refused: too many after it in a table without numbers.
+    fn with_cells(&self, cells: &[&Values], added: u64) -> Result<u64, WriteError> {
+        let in_block = cells.iter().map(|values| rows_with_cells(values) as u64).max().unwrap_or(0);
+        let with_cells = if in_block > 0 { self.rows + in_block } else { self.with_cells };
+        let rows = RowCount::new(self.rows + added - with_cells);
+        if rows > ROWS_WITHOUT_CELL_MAX && !self.columns.iter().any(Column::is_number) {
+            return Err(WriteError::NoCells { rows, max: ROWS_WITHOUT_CELL_MAX });
         }
-        Ok(())
+        Ok(with_cells)
     }
 
-    /// Hand every row to the project file, in the order of [Self::push].
+    /// Hand every row to the project file.
     fn seal(&mut self) -> Result<(), DatasetError> {
-        let mut sealed = Ok(());
-        for counts_rows in [false, true] {
-            for track in self.tracks.iter_mut().filter(|t| t.counts_rows() == counts_rows) {
-                sealed = sealed.and_then(|()| track.seal());
-            }
-        }
+        let sealed = self.tracks.seal();
         self.sealed = self.wall.now();
         self.keep(sealed)
     }
@@ -244,10 +250,14 @@ impl TableWriter {
     /// Close the run and put the table at its path again, with its rows: it is whole. A table moved meanwhile stays where it
     /// was moved to. The entry of that.
     ///
+    /// It does not wait for the disk, as [Self::flush] does: until the system writes the file back, a power failure can take
+    /// the last rows, and then the number of rows too.
+    ///
     /// [WriteError::Gone] where the path was removed or replaced meanwhile. With every error the rows stay in the run, and
     /// a table that is still at its path reads as one that ended early.
-    pub fn finish(self) -> Result<EntryRef, DatasetError> {
+    pub fn finish(mut self) -> Result<EntryRef, DatasetError> {
         self.check_whole()?;
+        self.seal()?;
         let Self { tracks, mut run, place, stored, runs, rows, .. } = self;
         // a run closes once no handle of a track is out
         drop(tracks);
