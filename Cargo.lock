@@ -3024,6 +3024,9 @@ dependencies = [
 name = "eventfull_table_trial"
 version = "0.132.0"
 dependencies = [
+ "eventfull_curve",
+ "eventfull_dataset",
+ "eventfull_dataset_blocks",
  "eventfull_module_host",
  "eventfull_program_testkit",
  "eventfull_reader_module",

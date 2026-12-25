@@ -5,6 +5,7 @@
 mod honest;
 mod host;
 mod program;
+mod real;
 
 use eventfull_step_module::api::{InputColumnOwned, InputOwned, RequestOwned, StepInfoOwned};
 use eventfull_step_module::module_api::GroupValueOwned;

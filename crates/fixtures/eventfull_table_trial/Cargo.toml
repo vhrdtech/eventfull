@@ -24,6 +24,9 @@ wire_weaver = { workspace = true, features = ["std"] }
 ww_api = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+eventfull_curve = { workspace = true }
+eventfull_dataset = { workspace = true }
+eventfull_dataset_blocks = { workspace = true }
 eventfull_module_host = { workspace = true }
 eventfull_table_client = { workspace = true }
 eventfull_table_host = { workspace = true }
