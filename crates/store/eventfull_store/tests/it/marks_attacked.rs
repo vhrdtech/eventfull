@@ -19,6 +19,8 @@ use crate::references::own_id;
 
 const DEVICE: ClockKey = ClockKey(0xd1);
 const HOST: ClockKey = ClockKey(0xd2);
+/// A key that no run defines at first, as that of the wall time.
+const NOBODYS: ClockKey = ClockKey(0xee);
 
 /// A run to write: closed, with a track on the clock `on`, others defined for no track.
 struct Writes<'a> {
@@ -293,4 +295,48 @@ fn a_comment_does_not_go_to_what_a_run_taken_again_defines() {
     w.add_events_track(&def).expect("a track").push(Tick(10), Tick(10), 0, b"x").expect("an item");
     w.close(CloseAs::Closed).expect("closes");
     assert_ne!(rate_of(&store, mark), Some(clock(DEVICE, 6).rate()), "another clock");
+}
+
+/// A module chooses the key of a clock that no run defines and that a comment is on.
+#[test]
+#[ignore = "CORE-235: a key nobody defines goes to who defines it"]
+fn a_module_takes_no_comment_from_a_clock_that_no_run_defines() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open(&dir.path().join("p.wwt"));
+    let mark = comment(&store, NOBODYS);
+    Writes { module: true, ..Writes::on(1, NOBODYS, 3) }.write(&store);
+    assert_eq!(rate_of(&store, mark), None, "the module's clock");
+}
+
+/// As the last one, with the comment taken from another project.
+#[test]
+#[ignore = "CORE-235: a key nobody defined is not told"]
+fn a_comment_taken_over_goes_to_no_clock_of_a_key_that_nobody_defined() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let from = open(&dir.path().join("from.wwt"));
+    let mark = comment(&from, NOBODYS);
+    let here = open(&dir.path().join("here.wwt"));
+    Writes::on(1, NOBODYS, 3).write(&here);
+    let saved = UserItemOwned::clone(from.project().state().items.get(&mark).expect("the comment"));
+    let taken = here.clock_names().taken_item(saved, &from.clock_names()).expect("encodes");
+    let clock = taken.item.anchors[0].clock_ref();
+    assert!(
+        !taken.unknown.is_empty() || here.clock_names().said(clock).is_none(),
+        "on {clock:?}, and nothing told"
+    );
+}
+
+/// A comment on a recording's clock, taken into a project where a module alone defines a clock alike.
+#[test]
+#[ignore = "CORE-235: a mark taken over may go to a module"]
+fn a_comment_taken_over_goes_to_no_modules_clock() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let from = open(&dir.path().join("from.wwt"));
+    Writes::on(1, DEVICE, 9).write(&from);
+    let mark = comment(&from, DEVICE);
+    let here = open(&dir.path().join("here.wwt"));
+    let module = Writes { module: true, ..Writes::on(2, DEVICE, 9) }.write(&here);
+    let saved = UserItemOwned::clone(from.project().state().items.get(&mark).expect("the comment"));
+    let taken = here.clock_names().taken_item(saved, &from.clock_names()).expect("encodes");
+    assert_ne!(taken.item.anchors[0].run, Some(module), "the module's clock");
 }
