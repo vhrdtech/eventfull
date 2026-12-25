@@ -15,8 +15,10 @@
 //!
 //! From the context it draws the cursor as the pose there (a heading arrow, or a dot without one), each ghost where it
 //! was at the same tick, the skim another view gives as a ring, and the selected range as its stretch of path. A frame
-//! draws each path from [XyPath::trace]: its points grow with the path's length on screen and stop at
-//! [POINTS_MAX] per path, never every sample.
+//! draws each path from [XyPath::trace]: its points grow with the path's length on screen, not with its samples. A path
+//! of more than [POINTS_MAX] points, such as a film of thousands of pictures, is drawn on the GPU instead, every stroke
+//! of it over several frames (TL-374), and the view says how far it is ([XyView::notes]). Without a GPU it is thinned to
+//! that many points, which the view says too.
 //!
 //! The Phosphor button draws the current run's path as light on a CRT's phosphor instead (TL-329): bright where the
 //! beam is slow or crosses itself, faint where it is fast, fading behind the cursor, or behind the path's end without
@@ -42,26 +44,29 @@ use web_time::Instant;
 use egui::{Align2, Color32, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use eventfull_time::{Clock, Tick};
 use eventfull_view::xy::{
-    Beam, BeamInput, Bounds, Decay, GridInput, GridLayout, Trace, TraceChange, TraceView, XyGrid, XyLook, XyPath, XyStyle, XyTransform,
-    YAxis,
+    Beam, Bounds, Decay, GridInput, GridLayout, Trace, TraceView, XyGrid, XyLook, XyPath, XyStyle, XyTransform, YAxis,
 };
 use eventfull_view::{Shared, ViewContext, ViewLink};
 
 use crate::input;
-use crate::phosphor::{BeamFrame, BeamProvider, GlassFrame};
+use crate::phosphor::{BeamProvider, GlassFrame};
 use crate::theme::Theme;
 
 mod controls;
 mod grid;
+mod long;
 mod screen;
 
+pub use long::{LIT_SAMPLES_MAX, XyNote};
+
+use long::{Drawing, Lit, Pace, Shown};
 use screen::{is_dark, light_on};
 
 /// How near the path the pointer marks, clicks or drags a sample, in points.
 pub const REACH_PX: f32 = 8.0;
 /// The least distance between the points a path is drawn with, in points.
 pub const STEP_PX: f64 = 1.0;
-/// The most points one path draws in a frame before it draws at a coarser step.
+/// The most points one path draws as egui's shapes; a longer one is drawn on the GPU, or at a coarser step without one.
 pub const POINTS_MAX: usize = 16_384;
 /// A trace at a kept step with fewer than this share of [POINTS_MAX] points starts again at [STEP_PX].
 const COARSE_SHARE: usize = 4;
@@ -127,7 +132,7 @@ impl XyFrame {
 }
 
 /// What the paths of the last frame cost.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct XyCost {
     /// Points drawn, every path together.
     pub points: usize,
@@ -139,6 +144,38 @@ pub struct XyCost {
     pub traced_whole: usize,
     /// The samples traced on from the kept traces, every path together.
     pub traced_on: usize,
+    /// The segments handed to the GPU, for light and for long paths.
+    pub lit: usize,
+    /// The lights and long paths this frame left unfinished: the next goes on with them.
+    pub unfinished: usize,
+    /// The part done of the one with the most to do, 1 when all are whole.
+    pub done: f32,
+}
+
+impl Default for XyCost {
+    fn default() -> Self {
+        Self {
+            points: 0,
+            step_px: 0.0,
+            took: Duration::ZERO,
+            traced_whole: 0,
+            traced_on: 0,
+            lit: 0,
+            unfinished: 0,
+            done: 1.0,
+        }
+    }
+}
+
+impl XyCost {
+    /// Counts how a trace was made.
+    fn made(&mut self, made: Made) {
+        match made {
+            Made::Kept => {}
+            Made::On(n) => self.traced_on += n,
+            Made::Whole => self.traced_whole += 1,
+        }
+    }
 }
 
 /// What one frame of the view did.
@@ -163,6 +200,10 @@ struct Traced {
     px_per_unit: f64,
     /// The view and the samples the trace holds; None once its path was replaced.
     drawn: Option<(XyTransform, [f64; 2], core::ops::Range<usize>)>,
+    /// The samples have more points there than a trace may: it holds none of them.
+    is_long: bool,
+    /// Their line on the GPU instead.
+    long: Option<Beam>,
 }
 
 /// How a layer's trace was made this frame.
@@ -176,45 +217,53 @@ enum Made {
     Whole,
 }
 
-impl From<Made> for TraceChange {
-    fn from(made: Made) -> Self {
-        match made {
-            Made::Kept => Self::Kept,
-            Made::On(_) => Self::Grown,
-            Made::Whole => Self::Whole,
-        }
-    }
-}
-
 impl Traced {
-    /// Forgets what the trace was drawn for: its path was replaced.
-    fn forget(&mut self) {
-        self.drawn = None;
-    }
-
-    /// Traces samples `range` of `path`; the step drawn at and how.
+    /// Traces samples `range` of `path`; the step drawn at and how. None when they take more than [POINTS_MAX] points,
+    /// unless `is_thinned`: then the step grows until they fit.
     ///
     /// In the view of the last frame, from the same first sample, the trace is kept, and a path grown since traces on
     /// over its new samples only ([XyPath::trace_on]). Otherwise it is drawn again whole: at the last frame's scale from
     /// the last frame's step, so a pan of a long path traces once, not once per step tried; a trace with fewer than a
     /// [COARSE_SHARE] of [POINTS_MAX] points there was coarser than it needs and starts again at [STEP_PX].
-    fn trace(&mut self, path: &XyPath, view: &TraceView, range: core::ops::Range<usize>) -> (f64, Made) {
+    fn trace(&mut self, path: &XyPath, view: &TraceView, range: core::ops::Range<usize>, is_thinned: bool) -> Option<(f64, Made)> {
+        let fits_so = if is_thinned {
+            !self.is_long
+        } else {
+            self.is_long || self.step_px <= STEP_PX
+        };
         if let Some((transform, size, held)) = &mut self.drawn
             && *transform == view.transform
             && *size == view.size_px
             && held.start == range.start
             && held.end <= range.end
+            && fits_so
         {
+            if self.is_long {
+                // a path only grows: it stays too long
+                held.end = range.end;
+                return None;
+            }
             if held.end == range.end {
-                return (self.step_px, Made::Kept);
+                return Some((self.step_px, Made::Kept));
             }
             let grown = range.end - held.end;
             if path.trace_on(&TraceView { step_px: self.step_px, ..*view }, held.end, range.clone(), &mut self.trace) {
                 held.end = range.end;
-                return (self.step_px, Made::On(grown));
+                return Some((self.step_px, Made::On(grown)));
             }
         }
         let scale = view.transform.px_per_unit();
+        self.drawn = Some((view.transform, view.size_px, range.clone()));
+        self.is_long = false;
+        if !is_thinned {
+            (self.step_px, self.px_per_unit) = (STEP_PX, scale);
+            if path.trace_fits(view, range, &mut self.trace) {
+                return Some((STEP_PX, Made::Whole));
+            }
+            self.is_long = true;
+            self.trace.clear();
+            return None;
+        }
         let hint = if scale == self.px_per_unit {
             self.step_px.max(STEP_PX)
         } else {
@@ -222,12 +271,11 @@ impl Traced {
         };
         let mut step = path.trace(&TraceView { step_px: hint, ..*view }, range.clone(), &mut self.trace);
         if hint > STEP_PX && self.trace.len() < POINTS_MAX / COARSE_SHARE {
-            step = path.trace(view, range.clone(), &mut self.trace);
+            step = path.trace(view, range, &mut self.trace);
         }
         self.step_px = step;
         self.px_per_unit = scale;
-        self.drawn = Some((view.transform, view.size_px, range));
-        (step, Made::Whole)
+        Some((step, Made::Whole))
     }
 }
 
@@ -273,6 +321,13 @@ pub struct XyView {
     dragged_level: Option<f64>,
     /// Whether the buttons and menus over the view are drawn.
     controls: bool,
+    pace: Pace,
+    /// The samples each light may take this frame.
+    samples_max: usize,
+    /// The part of the path the host has read, while it reads on.
+    reading: Option<f32>,
+    /// The view is the one that fits the paths: nobody moved it.
+    is_fitted: bool,
 }
 
 impl XyView {
@@ -301,6 +356,10 @@ impl XyView {
             grid: GridLayout::default(),
             dragged_level: None,
             controls: true,
+            pace: Pace::default(),
+            samples_max: LIT_SAMPLES_MAX,
+            reading: None,
+            is_fitted: false,
         }
     }
 
@@ -355,16 +414,28 @@ impl XyView {
         }
         self.path = path;
         self.drag = None;
+        (self.beam, self.flash) = (None, None);
         for t in self.traces.iter_mut().take(2) {
-            t.forget();
+            long::forget(t);
         }
+    }
+
+    /// Says that the host still reads the path and has this part of it, 0 to 1; none once it is whole. Until then a view
+    /// nobody moved keeps fitting the path as it grows.
+    pub fn set_reading(&mut self, done: Option<f32>) {
+        self.reading = done;
+    }
+
+    /// What the view says about its path while it does not show all of it, as of the last frame.
+    pub fn notes(&self) -> Vec<XyNote> {
+        long::notes(&self.cost, self.reading, &self.pace)
     }
 
     /// Shows `ghosts`, other runs' paths, dimmed under the current one.
     pub fn set_ghosts(&mut self, ghosts: Vec<XyLayer>) {
         self.ghosts = ghosts;
         for t in self.traces.iter_mut().skip(2) {
-            t.forget();
+            long::forget(t);
         }
     }
 
@@ -400,6 +471,7 @@ impl XyView {
     /// Shows the world through `t` from the next frame on.
     pub fn set_transform(&mut self, t: XyTransform) {
         self.transform = Some(t);
+        self.is_fitted = false;
     }
 
     /// Fits the paths in the view at the next frame.
@@ -454,9 +526,12 @@ impl XyView {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "XY view"));
         let size = [f64::from(rect.width()), f64::from(self.fit_height_px(rect))];
         let fitted = self.bounds().and_then(|b| XyTransform::fit(b, size, self.y_axis));
-        let transform = self.transform.or(fitted).unwrap_or_else(|| default_transform(self.y_axis));
+        let kept = self.transform.filter(|_| !(self.reading.is_some() && self.is_fitted));
+        self.is_fitted |= kept.is_none() && fitted.is_some();
+        let transform = kept.or(fitted).unwrap_or_else(|| default_transform(self.y_axis));
         let mut frame = XyFrame { rect, transform };
         let (cursor_moved, hovered) = self.input(ui, &response, &mut frame, fitted);
+        self.is_fitted &= frame.transform == transform;
         self.transform = Some(frame.transform);
         // by the clock of the view that plays, at this window's own rate, whenever that one last drew
         let playhead = self.shared.playhead();
@@ -473,11 +548,17 @@ impl XyView {
         }
         self.lay_out_grid(&frame);
         grid::paint(&painter, &screen, rect.center(), &self.grid, self.look.grid.strength);
+        self.samples_max = self.pace.share(frame_time(ui), self.cost.took);
         self.paint(&painter, (&screen, beams), &frame, theme.colors.surface);
+        self.pace.end(self.cost.unfinished);
+        if self.cost.unfinished > 0 {
+            ui.ctx().request_repaint();
+        }
         let look_changed = self
             .controls
             .then(|| self.show_controls(ui, &painter, (theme, &screen), &frame, can_glow))
             .flatten();
+        long::say(ui, &painter, &screen, (rect, self.grid.labels_below), &self.notes());
         XyResponse { response, cursor_moved, hovered, look_changed }
     }
 
@@ -648,89 +729,54 @@ impl XyView {
 
     /// The ghosts, the path, the selected stretch, the glass with `edge` outside its corners, and the marks: the cursor's
     /// pose, the ghosts' at its tick, the skim.
-    fn paint(&mut self, painter: &Painter, (theme, mut beams): (&Theme, Option<&mut dyn BeamProvider>), frame: &XyFrame, edge: Color32) {
+    fn paint(&mut self, painter: &Painter, (theme, beams): (&Theme, Option<&mut dyn BeamProvider>), frame: &XyFrame, edge: Color32) {
         let start = Instant::now();
         let c = &theme.colors;
-        let view = TraceView {
-            transform: frame.transform,
-            size_px: [f64::from(frame.rect.width()), f64::from(frame.rect.height())],
-            step_px: STEP_PX,
-            points_max: POINTS_MAX,
+        self.traces.resize_with(2 + self.ghosts.len(), Traced::default);
+        let mut drawing = Drawing {
+            painter,
+            frame,
+            view: TraceView {
+                transform: frame.transform,
+                size_px: [f64::from(frame.rect.width()), f64::from(frame.rect.height())],
+                step_px: STEP_PX,
+                points_max: POINTS_MAX,
+            },
+            beams,
+            samples_max: self.samples_max,
+            cost: XyCost::default(),
         };
-        let layers = 2 + self.ghosts.len();
-        self.traces.resize_with(layers, Traced::default);
-        let mut cost = XyCost::default();
-        let mut trace = |t: &mut Traced, path: &XyPath, range: core::ops::Range<usize>| {
-            let (step, made) = t.trace(path, &view, range);
-            match made {
-                Made::Kept => {}
-                Made::On(n) => cost.traced_on += n,
-                Made::Whole => cost.traced_whole += 1,
-            }
-            cost.points += t.trace.len();
-            cost.step_px = cost.step_px.max(step);
-            made
-        };
-        let lines = |t: &Traced, stroke: Stroke| polylines(painter, frame.rect.center(), &t.trace, stroke);
         let (mine, ghosts) = self.traces.split_at_mut(2);
         for (g, t) in self.ghosts.iter().zip(ghosts.iter_mut()) {
-            trace(t, &g.path, 0..g.path.len());
-            lines(t, Stroke::new(GHOST_PX, c.ink4));
+            drawing.line(t, &g.path, 0..g.path.len(), Stroke::new(GHOST_PX, c.ink4));
         }
-        let glows = beams.is_some() && self.path.is_some() && self.look.style.known() == XyStyle::Phosphor;
+        let glows = drawing.beams.is_some() && self.path.is_some() && self.look.style.known() == XyStyle::Phosphor;
         if !glows {
             (self.beam, self.flash) = (None, None);
         }
         if let Some(l) = &self.path {
             let [path_trace, selection_trace] = mine else { return };
-            let made = trace(path_trace, &l.path, 0..l.path.len());
-            if let Some(beams) = beams.as_deref_mut().filter(|_| glows) {
-                let input = BeamInput {
+            if glows {
+                long::forget(path_trace);
+                let lit = Lit {
                     path: &l.path,
-                    trace: &path_trace.trace,
-                    change: made.into(),
-                    view: &view,
                     decay: Decay::new(self.look.persistence, self.ticks_per_s),
                     now: self.cursor,
                 };
-                // a sample alone has no time to light its way: a dot shows it
-                for line in path_trace.trace.polylines() {
-                    if let [p] = line {
-                        painter.circle_filled(frame.rect.center() + vec2(p[0], p[1]), PATH_PX, c.beam);
-                    }
-                }
-                let tube = self.look.tube.known();
-                let shown = Shown {
-                    rect: frame.rect,
-                    light: [c.beam, c.beam_hot],
-                    exposure: tube.brightness(),
-                    // a pale screen shows the trace as ink, which does not spread
-                    spread: if is_dark(c.bg) { glass_share(self.look) } else { 0.0 },
-                };
-                painter.extend(glow(beams, &mut self.beam, &input, shown));
-                if let (Some(flash), Some(time)) = (tube.flash(), tube.flash_persistence(self.look.persistence)) {
-                    let input = BeamInput { decay: Decay::new(Some(time), self.ticks_per_s), ..input };
-                    let shown = Shown { light: light_on(flash, c.bg), ..shown };
-                    painter.extend(glow(beams, &mut self.flash, &input, shown));
-                } else {
-                    self.flash = None;
-                }
+                glow(&mut drawing, (&mut self.beam, &mut self.flash), (lit, self.ticks_per_s), (self.look, theme));
             } else {
-                lines(path_trace, Stroke::new(PATH_PX, c.ink2));
+                drawing.line(path_trace, &l.path, 0..l.path.len(), Stroke::new(PATH_PX, c.ink2));
             }
-            if let Some(span) = self.shared.selection.range().filter(|_| self.look.selection) {
-                let r = l.path.samples_in(span);
-                if !r.is_empty() {
-                    trace(selection_trace, &l.path, r);
-                    lines(selection_trace, Stroke::new(SELECTION_PX, c.accent));
-                }
+            let stretch = self.shared.selection.range().filter(|_| self.look.selection).map(|span| l.path.samples_in(span));
+            match stretch.filter(|r| !r.is_empty()) {
+                Some(r) => drawing.line(selection_trace, &l.path, r, Stroke::new(SELECTION_PX, c.accent)),
+                None => long::forget(selection_trace),
             }
         }
         if let Some(glass) = glass(self.look, frame.rect, edge) {
-            painter.extend(beams.and_then(|b| b.glass(&glass)));
+            painter.extend(drawing.beams.and_then(|b| b.glass(&glass)));
         }
-        cost.took = start.elapsed();
-        self.cost = cost;
+        self.cost = XyCost { took: start.elapsed(), ..drawing.cost };
         self.marks(painter, theme, frame);
     }
 
@@ -793,27 +839,35 @@ fn glass(look: XyLook, rect: Rect, edge: Color32) -> Option<GlassFrame> {
     })
 }
 
-/// How a beam's light is shown.
-#[derive(Clone, Copy)]
-struct Shown {
-    rect: Rect,
-    /// The colours of its glow and its core.
-    light: [Color32; 2],
-    exposure: f32,
-    spread: f32,
-}
-
-/// Lights `beam` with `input`, whole when it was not lit before, and draws it as `shown`.
+/// Draws the light of what is `lit`, on a clock of `ticks_per_s`, as `look` has it on the screen of `theme`: the afterglow,
+/// and the flash of a tube that has one over it.
 fn glow(
-    beams: &mut dyn BeamProvider,
-    beam: &mut Option<Beam>,
-    input: &BeamInput<'_>,
-    Shown { rect, light: [colour, hot], exposure, spread }: Shown,
-) -> Option<Shape> {
-    let change = if beam.is_some() { input.change } else { TraceChange::Whole };
-    let beam = beam.get_or_insert_default();
-    beam.update(&BeamInput { change, ..*input });
-    beams.beam(&BeamFrame { beam, rect, colour, hot, exposure, spread })
+    drawing: &mut Drawing<'_, '_>,
+    (beam, flash): (&mut Option<Beam>, &mut Option<Beam>),
+    (lit, ticks_per_s): (Lit<'_>, f64),
+    (look, theme): (XyLook, &Theme),
+) {
+    let c = &theme.colors;
+    let all = 0..lit.path.len();
+    // a last sample alone has no time to light its way: a dot shows it
+    if let Some(p) = lit.path.lone_end() {
+        drawing.painter.circle_filled(drawing.frame.to_screen(p), PATH_PX, c.beam);
+    }
+    let tube = look.tube.known();
+    let shown = Shown {
+        light: [c.beam, c.beam_hot],
+        exposure: tube.brightness(),
+        // a pale screen shows the trace as ink, which does not spread
+        spread: if is_dark(c.bg) { glass_share(look) } else { 0.0 },
+        line_px: None,
+    };
+    drawing.beam(beam, (lit, all.clone()), shown);
+    if let (Some(light), Some(time)) = (tube.flash(), tube.flash_persistence(look.persistence)) {
+        let lit = Lit { decay: Decay::new(Some(time), ticks_per_s), ..lit };
+        drawing.beam(flash, (lit, all), Shown { light: light_on(light, c.bg), ..shown });
+    } else {
+        *flash = None;
+    }
 }
 
 /// The wheel and a pinch zoom about the pointer at `p`.
@@ -862,4 +916,9 @@ fn pose(painter: &Painter, frame: &XyFrame, (path, i): (&XyPath, Option<usize>),
     let back = at - d * (tip * 0.45);
     let points = vec![at + d * tip, back + n * half, back - n * half];
     painter.add(Shape::convex_polygon(points, fill, Stroke::new(1.0, edge)));
+}
+
+/// The time from the last frame to this one.
+fn frame_time(ui: &Ui) -> Duration {
+    Duration::try_from_secs_f32(ui.input(|i| i.unstable_dt)).unwrap_or_default()
 }

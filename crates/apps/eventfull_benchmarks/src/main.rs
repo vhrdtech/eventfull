@@ -125,6 +125,7 @@ mod timing;
 mod track;
 mod view_bins;
 mod widget;
+mod xy_film;
 mod xy_view;
 
 use codec::{
@@ -487,6 +488,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             gpu_lanes::run(pick, frames, save)?;
         }
         Some("ruler") => ruler::run()?,
+        Some("xy-film") => xy_film::run()?,
         Some("xy-view") => xy_view::run()?,
         Some("event-lane") => event_lane::run(args.get(2).map(|s| s.parse()).transpose()?)?,
         Some("event-rows") => event_rows::run(args.get(2).map(|s| s.parse()).transpose()?)?,
