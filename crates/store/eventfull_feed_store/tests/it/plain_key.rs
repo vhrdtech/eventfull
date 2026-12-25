@@ -157,6 +157,20 @@ fn a_run_made_of_a_modules_track_takes_no_key_from_a_recording() {
     assert_eq!(store.clock_names().name(run, DEVICE), DEVICE, "the recording was there first");
 }
 
+#[test]
+#[ignore = "CORE-235: an app run over a module track takes its clock"]
+fn a_run_made_of_a_modules_track_leaves_the_modules_map() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    recorded(&store, "host", &[clock(HOST.0, "host")], None);
+    let made = module(&store, &[slow(), clock(HOST.0, "host")], Some(1000));
+    store.set_current(made).expect("shown");
+    let joined = |store: &Store| store.clock_graph().expect("the graph").has_path(DEVICE, HOST);
+    assert!(joined(&store), "the module places its own clock");
+    recorded(&store, "filter of the module's track", &[slow()], None);
+    assert!(joined(&store), "a filter over the module's track took it off the axis");
+}
+
 /// A comment on a module's clock, whose key nobody else has yet.
 #[test]
 #[ignore = "CORE-235: the key goes from a module to a later recording"]
