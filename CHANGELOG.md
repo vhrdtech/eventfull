@@ -120,6 +120,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: a run's data is converted with `ClockGraph::route_for` and `convert_for`, by its own maps first (CORE-235).
 - Breaking: `clock_differs` asks the inputs alone; `ClockRefused::OtherInProject` is `OtherInInput` (CORE-235).
 - Layouts are `w5.35` (CORE-235).
+- The JSON export of threads has each anchor's `run`, null where the clock's key alone names it (CORE-235).
 - Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
 - Breaking: new variant `Change::Covered`: a run covers more time, or has a new clock, bundle or map (FEED-5).
 - Breaking: pushes to a track after its `StoreWriter` was dropped are refused as closed (FEED-4).
