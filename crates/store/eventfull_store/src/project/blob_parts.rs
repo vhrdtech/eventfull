@@ -9,17 +9,19 @@
 //! no damage. A put sends at most [BLOB_TURN_BYTES] before it waits for them to be placed, so a track that records
 //! meanwhile waits for no more than that.
 //!
-//! As many puts go on at a time as a project has lanes ([BLOB_LANES_MAX](eventfull_core::BLOB_LANES_MAX)).
+//! As many puts go on at a time as a project has lanes but one ([BLOB_LANES_MAX](eventfull_core::BLOB_LANES_MAX)), which
+//! is the project's own.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use eventfull_core::{BlobRef, ContentHash, StoredBlob};
 use exact_units::Bytes;
-use ww_tape::bytes_track::{Absence, PartAt, PartDamage, PartError, ValueError, ValueId};
+use ww_tape::bytes_track::{Absence, BytesError, PartAt, PartDamage, PartError, ValueError, ValueId};
 use ww_tape::index::IndexEntry;
 use ww_tape::payloads::Payloads;
 use ww_tape::{BlockKind, ByteSource, ItemNum, TapeReader, TrackId};
+use ww_tape_mux::MuxError;
 
 use super::attachments::{BlobPut, blob_track};
 use crate::attachments::AttachmentError;
@@ -45,6 +47,21 @@ pub struct BlobWriter<'s> {
     /// Once there are more
     put: Option<BlobPut<'s>>,
     written: u64,
+    /// A write failed: a part is missing, so the put never ends
+    given_up: bool,
+}
+
+/// Whether a put that [BlobWriter::write] refused with `e` goes on without the part.
+fn leaves_part_out(e: &StoreError) -> bool {
+    matches!(
+        e,
+        StoreError::Refused(Refused::AttachmentAboveMax { .. } | Refused::AttachmentsFull { .. } | Refused::BlobLanesHeld { .. })
+    )
+}
+
+/// What each call on a put given up fails with.
+fn given_up() -> StoreError {
+    StoreError::Mux(MuxError::Bytes(BytesError::NoValue))
 }
 
 impl core::fmt::Debug for BlobWriter<'_> {
@@ -60,6 +77,19 @@ impl BlobWriter<'_> {
     ///
     /// Any other error gives the put up: nothing of it is stored, and each call after it fails.
     pub fn write(&mut self, part: &[u8]) -> Result<(), StoreError> {
+        if self.given_up {
+            return Err(given_up());
+        }
+        let taken = self.take(part);
+        if taken.as_ref().is_err_and(|e| !leaves_part_out(e)) {
+            self.given_up = true;
+            // its lane goes to the next put
+            (self.first, self.put) = (Vec::new(), None);
+        }
+        taken
+    }
+
+    fn take(&mut self, part: &[u8]) -> Result<(), StoreError> {
         let project = self.store.inner.project.inner();
         let bytes = self.written.saturating_add(part.len() as u64);
         project.takes_blob(bytes)?;
@@ -94,6 +124,9 @@ impl BlobWriter<'_> {
     /// Refused with [Refused::BlobLetGo] when a compact of the project, or a trim of the pieces its first parts lie in,
     /// came between.
     pub fn finish(self) -> Result<BlobRef, StoreError> {
+        if self.given_up {
+            return Err(given_up());
+        }
         let Some(put) = self.put else {
             return self.store.put_attachment(&self.first);
         };
@@ -504,7 +537,13 @@ impl Store {
     ///
     /// Refused as [Store::put_attachment], at the first part.
     pub fn blob_writer(&self) -> BlobWriter<'_> {
-        BlobWriter { store: self, first: Vec::new(), put: None, written: 0 }
+        BlobWriter {
+            store: self,
+            first: Vec::new(),
+            put: None,
+            written: 0,
+            given_up: false,
+        }
     }
 
     /// Read `blob` in parts: the project's own copy, and from where it fails that of a project it references.

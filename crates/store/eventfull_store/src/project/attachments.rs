@@ -4,6 +4,7 @@
 //! synced before the [PutBlob](eventfull_core::Call::PutBlob) entry that says where it lies. A crash between the two
 //! leaves parts no entry names: never read, and left out by the next compact that writes. A track takes one value at a
 //! time, so there are [BLOB_LANES_MAX] of them, its lanes: a value goes to the first that no other is being written to.
+//! The last is the project's own, so that puts under way never stop an edit that copies an attachment, nor a trim.
 //! A lane is defined by its first put, and the project track then states a newer wire version, so a file that never held
 //! an attachment stays as an older build wrote it.
 //!
@@ -18,7 +19,7 @@ use eventfull_core::{
     WIRE_OF_OWNED_CLOCKS, WireVersion,
 };
 use shrink_wrap::prelude::*;
-use ww_tape::bytes_track::{BytesOptions, ValueId};
+use ww_tape::bytes_track::{BytesError, BytesOptions, ValueId};
 use ww_tape::{BlockKind, ClockNum, Dimension, Items, TapeReader, TrackDefOwned, TrackId, TrackKind, TrackRepeat, TrackSpec};
 use ww_tape_mux::{BytesHandle, CallError, MuxError, TapeMux};
 
@@ -29,7 +30,7 @@ use crate::describe::store_key;
 use crate::error::{Refused, StoreError};
 use crate::live::FolderPieces;
 use crate::read::read_err;
-use crate::sink::RunTapes;
+use crate::sink::{RunTapes, SinkError};
 use crate::sources::{FolderChain, PieceSources, ProjectPieces, default_open_files};
 use crate::sync::Guarded;
 
@@ -39,6 +40,12 @@ pub const ATTACHMENTS_TRACK: &str = "attachments";
 /// Name of the dimension that tells the lanes above 0 apart, its value the lane's number. Lane 0 has none: it is the one
 /// track of the builds before lanes.
 const LANE_DIMENSION: &str = "lane";
+
+/// Puts of a host that go on at a time: a lane each, all but the project's own.
+pub(crate) const BLOB_PUTS_MAX: u16 = BLOB_LANES_MAX - 1;
+
+/// Part numbers the longest value takes, its seal included: what a lane has left when one begins.
+const BLOB_PARTS_MAX: u64 = u64::MAX / BLOB_PART_BYTES.get() as u64 + 2;
 
 /// The dimensions of lane `lane`, whose number in decimal is `number`.
 fn lane_dimensions(lane: u16, number: &str) -> Vec<Dimension<'_>> {
@@ -71,6 +78,18 @@ fn lane_track(lane: u16) -> TrackId {
 /// track none holds.
 pub fn blob_track(stored: &StoredBlob) -> TrackId {
     lane_track(stored.lane)
+}
+
+/// The handle that writes the values of lane `lane`, whose track is defined on the entry clock `clock`.
+fn lane_values(mux: &TapeMux<RunTapes>, clock: ClockNum, lane: u16) -> Result<BytesHandle<RunTapes>, MuxError<SinkError>> {
+    let options = BytesOptions {
+        part_len: BLOB_PART_BYTES.get() as usize,
+        ..BytesOptions::default()
+    };
+    let number = lane.to_string();
+    let dimensions = lane_dimensions(lane, &number);
+    let track = mux.define_track(attachments_track(clock, &dimensions))?;
+    mux.bytes(track, options)
 }
 
 /// Whether `t` defines one of the project's attachments tracks.
@@ -130,11 +149,9 @@ impl Parts {
     /// The bytes of the parts that none of `named` is made of: of puts a crash or a cancel ended, of bytes put again, and
     /// of a put still under way.
     pub(crate) fn unnamed_bytes<'s>(&self, named: impl IntoIterator<Item = &'s StoredBlob>) -> u64 {
-        let ends: BTreeMap<(u16, u64), u64> = named.into_iter().map(|s| ((s.lane, s.value), s.items().end)).collect();
-        let is_named = |(lane, item): (u16, u64)| {
-            let before = ends.range(..=(lane, item)).next_back();
-            before.is_some_and(|((of, _), end)| *of == lane && item < *end)
-        };
+        let named = NamedParts::of(named);
+        let tracks: BTreeMap<u16, u64> = self.lanes.iter().map(|(lane, track)| (*lane, track.get())).collect();
+        let is_named = |(lane, item): (u16, u64)| tracks.get(&lane).is_some_and(|track| named.holds(*track, item));
         self.at
             .iter()
             .filter(|(at, _)| !is_named(**at))
@@ -142,13 +159,94 @@ impl Parts {
     }
 }
 
-/// The puts in parts under way, by lane and first part: whether a trim removed that part since.
+/// The item numbers of the parts that entries name, by track. Entries of a file made by anyone may name one part more
+/// than once, so stretches that overlap or touch are one: no entry takes away what another names.
 #[derive(Debug, Default)]
-pub(super) struct OpenPuts(Mutex<BTreeMap<(u16, u64), bool>>);
+pub(super) struct NamedParts {
+    /// By track and first part, one past the last
+    ends: BTreeMap<(u64, u64), u64>,
+}
+
+impl NamedParts {
+    /// Those of the values `named`.
+    pub(super) fn of<'s>(named: impl IntoIterator<Item = &'s StoredBlob>) -> Self {
+        let mut stated: BTreeMap<(u64, u64), u64> = BTreeMap::new();
+        for stored in named {
+            let items = stored.items();
+            let end = stated.entry((blob_track(stored).get(), items.start)).or_insert(items.end);
+            *end = items.end.max(*end);
+        }
+        let mut ends = BTreeMap::new();
+        let mut last: Option<((u64, u64), u64)> = None;
+        for ((track, first), end) in stated {
+            match &mut last {
+                Some(((of, _), to)) if *of == track && first <= *to => *to = end.max(*to),
+                _ => ends.extend(last.replace(((track, first), end))),
+            }
+        }
+        ends.extend(last);
+        Self { ends }
+    }
+
+    /// Whether item `item` of track `track` is a part of one of them.
+    pub(super) fn holds(&self, track: u64, item: u64) -> bool {
+        let before = self.ends.range(..=(track, item)).next_back();
+        before.is_some_and(|((of, _), end)| *of == track && item < *end)
+    }
+}
+
+/// The puts in parts under way. Each has a number of its own: a compact gives the part numbers of a put it let go of to
+/// the next one, while the first still waits to be ended.
+#[derive(Debug, Default)]
+pub(super) struct OpenPuts(Mutex<UnderWay>);
+
+#[derive(Debug, Default)]
+struct UnderWay {
+    /// The number of the next put
+    next: u64,
+    puts: BTreeMap<u64, PutAt>,
+}
+
+/// Where a put under way began.
+#[derive(Debug)]
+struct PutAt {
+    lane: u16,
+    first: u64,
+    /// A trim removed that part since
+    trimmed: bool,
+}
 
 impl OpenPuts {
-    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<(u16, u64), bool>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, UnderWay> {
         self.0.held("no panic holds the puts under way")
+    }
+
+    /// Note a put whose first part is `first` of lane `lane`; its number.
+    fn begin(&self, lane: u16, first: u64) -> u64 {
+        let mut held = self.held();
+        let put = held.next;
+        held.next += 1;
+        held.puts.insert(put, PutAt { lane, first, trimmed: false });
+        put
+    }
+
+    fn end(&self, put: u64) {
+        self.held().puts.remove(&put);
+    }
+
+    fn is_trimmed(&self, put: u64) -> bool {
+        self.held().puts.get(&put).is_none_or(|p| p.trimmed)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.held().puts.is_empty()
+    }
+
+    /// The parts `leaving` are about to be removed.
+    fn trim(&self, leaving: &Parts) {
+        for put in self.held().puts.values_mut() {
+            put.trimmed |= leaving.holds(put.lane, put.first);
+        }
     }
 }
 
@@ -202,11 +300,13 @@ impl OpenValue {
 pub(super) struct BlobPut<'p> {
     project: &'p ProjectInner,
     value: OpenValue,
+    /// Its number among those under way
+    number: u64,
 }
 
 impl Drop for BlobPut<'_> {
     fn drop(&mut self) {
-        self.project.puts.held().remove(&(self.value.lane, self.value.id.0.get()));
+        self.project.puts.end(self.number);
     }
 }
 
@@ -241,7 +341,7 @@ impl BlobPut<'_> {
             }
             project.fits(&w, &blob, lost.is_some())?;
             // asked under the lock a trim names what it moves under: one after this finds the entry
-            if project.puts.held().get(&(stored.lane, stored.value)).copied().unwrap_or(true) {
+            if project.puts.is_trimmed(self.number) {
                 return Err(StoreError::Refused(Refused::BlobLetGo));
             }
             project.call_unchecked(&mux, &mut w, project.options.actor, CallOwned::PutBlob(stored))?;
@@ -309,17 +409,18 @@ impl ProjectInner {
         e
     }
 
-    /// Begin a put in parts on a lane no other value is being written to ([Refused::BlobLanesHeld] when there is none).
+    /// Begin a put in parts on a lane of the host's no other value is being written to ([Refused::BlobLanesHeld] when there
+    /// is none).
     pub(super) fn begin_blob(&self) -> Result<BlobPut<'_>, StoreError> {
         let mux = self.mux()?;
         let mut w = self.lock();
         if w.unwritten {
             return Err(StoreError::Refused(Refused::EntryUnwritten));
         }
-        let value = self.open_value(&mux, &mut w)?;
+        let value = self.open_value(&mux, &mut w, BLOB_PUTS_MAX)?;
         // noted under the lock: a trim from here on sees it
-        self.puts.held().insert((value.lane, value.id.0.get()), false);
-        Ok(BlobPut { project: self, value })
+        let number = self.puts.begin(value.lane, value.id.0.get());
+        Ok(BlobPut { project: self, value, number })
     }
 
     /// Store `bytes` as an attachment, once: see [Store::put_attachment](crate::Store::put_attachment).
@@ -470,7 +571,8 @@ impl ProjectInner {
         w: &mut Written,
         from: &mut BlobReader,
     ) -> Result<Result<StoredBlob, StoreError>, StoreError> {
-        let mut value = self.open_value(mux, w)?;
+        // called with the project's writer locked, so one lane is enough
+        let mut value = self.open_value(mux, w, BLOB_LANES_MAX)?;
         loop {
             match from.next_part() {
                 Ok(Some(part)) => value.write(self, part)?,
@@ -480,27 +582,29 @@ impl ProjectInner {
         }
     }
 
-    /// Begin a value on the first lane that takes one, its track defined and the wire version stated that knows it.
-    fn open_value(&self, mux: &TapeMux<RunTapes>, w: &mut Written) -> Result<OpenValue, StoreError> {
+    /// Begin a value on the first of the lanes below `lanes` that takes one, its track defined and the wire version stated
+    /// that knows it. A lane whose part numbers a file has used up, or whose track it defines as something else, is passed
+    /// over. [Refused::BlobLanesHeld] when others write to those left.
+    fn open_value(&self, mux: &TapeMux<RunTapes>, w: &mut Written, lanes: u16) -> Result<OpenValue, StoreError> {
         let tracks = self.tracks.ok_or(StoreError::Refused(Refused::ReadOnly))?;
         self.state_wire(mux, w, WIRE_OF_OWNED_CLOCKS)?;
-        let options = BytesOptions {
-            part_len: BLOB_PART_BYTES.get() as usize,
-            ..BytesOptions::default()
-        };
-        for lane in 0..BLOB_LANES_MAX {
-            let number = lane.to_string();
-            let dimensions = lane_dimensions(lane, &number);
-            let track = mux.define_track(attachments_track(tracks.clock, &dimensions)).map_err(StoreError::Mux)?;
-            let mut values = match mux.bytes(track, options) {
-                Ok(values) => values,
-                Err(MuxError::Call(CallError::BytesHeld { .. })) => continue,
+        let (mut held, mut unfit) = (false, None);
+        for lane in 0..lanes {
+            match lane_values(mux, tracks.clock, lane) {
+                Ok(mut values) if values.next_part().get() <= u64::MAX - BLOB_PARTS_MAX => {
+                    let id = values.begin(self.options.wall_now().0).map_err(StoreError::Mux)?;
+                    return Ok(OpenValue { values, id, lane, sent: 0 });
+                }
+                Ok(_) => unfit = Some(MuxError::Bytes(BytesError::PartsSpent)),
+                Err(MuxError::Call(CallError::BytesHeld { .. })) => held = true,
+                Err(e @ (MuxError::Describe(_) | MuxError::Bytes(_))) => unfit = Some(e),
                 Err(e) => return Err(StoreError::Mux(e)),
-            };
-            let id = values.begin(self.options.wall_now().0).map_err(StoreError::Mux)?;
-            return Ok(OpenValue { values, id, lane, sent: 0 });
+            }
         }
-        Err(StoreError::Refused(Refused::BlobLanesHeld { max: BLOB_LANES_MAX }))
+        Err(match unfit.filter(|_| !held) {
+            Some(e) => StoreError::Mux(e),
+            None => StoreError::Refused(Refused::BlobLanesHeld { max: lanes }),
+        })
     }
 
     /// Whether a memory bound would drop attachments with the project's oldest pieces: not once it lies on disk.
@@ -551,7 +655,7 @@ impl ProjectInner {
     pub(super) fn unnamed_blob_bytes(&self) -> Result<u64, StoreError> {
         let parts = Parts::of(&self.pieces()?)?;
         let w = self.lock();
-        let under_way = !self.puts.held().is_empty();
+        let under_way = !self.puts.is_empty();
         Ok(if under_way {
             0
         } else {
@@ -569,11 +673,8 @@ impl ProjectInner {
             let chain = FolderChain::within(folder.dir().to_path_buf(), default_open_files(), None, seqs)?;
             Parts::of(&ProjectPieces::Folder(chain))
         };
-        if let Some(last) = seq.checked_sub(1).filter(|_| !self.puts.held().is_empty()) {
-            let leaving = parts_in(0..=last)?;
-            for ((lane, first), trimmed) in self.puts.held().iter_mut() {
-                *trimmed |= leaving.holds(*lane, *first);
-            }
+        if let Some(last) = seq.checked_sub(1).filter(|_| !self.puts.is_empty()) {
+            self.puts.trim(&parts_in(0..=last)?);
         }
         if w.model.state.blobs.is_empty() {
             return Ok(());
@@ -657,5 +758,92 @@ mod tests {
         }
         assert_eq!(inner.put_attachment(&bytes).expect("reads"), blob);
         assert_eq!(inner.stored_blob(&blob), Some(place), "not stored again");
+    }
+
+    fn named(lane: u16, value: u64, parts: u64) -> StoredBlob {
+        StoredBlob {
+            blob: BlobRef { hash: ContentHash([0; 32]), len: 1 },
+            value,
+            parts,
+            lane,
+        }
+    }
+
+    #[test]
+    fn parts_named_twice_stay_named() {
+        let track = |lane| lane_track(lane).get();
+        let entries = [named(0, 0, 100), named(0, 5, 1), named(0, 0, 1), named(1, 7, 2), named(0, 200, 0), named(0, u64::MAX, 9)];
+        let named = NamedParts::of(&entries);
+        for item in [0, 5, 6, 50, 99] {
+            assert!(named.holds(track(0), item), "part {item} of the longest");
+        }
+        for (lane, item) in [(0, 100), (0, 200), (1, 6), (1, 9), (2, 0)] {
+            assert!(!named.holds(track(lane), item), "part {item} of lane {lane}");
+        }
+        assert!(named.holds(track(1), 7) && named.holds(track(1), 8));
+    }
+
+    /// Entries of a file made by anyone name parts of another attachment as their own: a compact keeps the parts of both.
+    #[test]
+    fn a_compact_keeps_the_parts_another_entry_names_too() {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = crate::Store::open(&root.path().join("p.wwt"), crate::StoreOptions::deterministic()).expect("open");
+        let part = BLOB_PART_BYTES.get() as usize;
+        let bytes: Vec<u8> = (0..8 * part).map(|i| (i / part) as u8).collect();
+        let blob = store.put_attachment(&bytes).expect("put");
+        let inner = store.inner.project.inner();
+        let place = inner.stored_blob(&blob).expect("held");
+        {
+            let mux = inner.mux().expect("open");
+            let mut w = inner.lock();
+            for (n, value) in [(1, place.value), (2, place.value + 3)] {
+                let other = BlobRef { hash: ContentHash([n; 32]), len: 1 };
+                let call = CallOwned::PutBlob(StoredBlob { blob: other, value, parts: 1, lane: place.lane });
+                inner.call_unchecked(&mux, &mut w, inner.options.actor, call).expect("written");
+                w.fresh.insert(other.hash);
+            }
+        }
+        // parts nothing names, so the compact writes
+        let mut cancelled = inner.begin_blob().expect("begun");
+        cancelled.write(&vec![9; 2 * part]).expect("parts");
+        drop(cancelled);
+        inner.mux().expect("open").flush().expect("placed");
+        assert!(inner.unnamed_blob_bytes().expect("counted") >= 2 * part as u64);
+        store.compact().expect("compacted");
+        assert_eq!(inner.unnamed_blob_bytes().expect("counted"), 0, "it wrote");
+        assert!(store.attachment(&blob).expect("whole") == bytes);
+    }
+
+    /// A file whose last part on lane 0 has nearly the highest number: a put goes to the next lane.
+    #[test]
+    fn a_lane_without_part_numbers_left_is_passed_over() {
+        let root = tempfile::tempdir().expect("scratch");
+        let project = ProjectFile::create(&root.path().join("p.wwt"), ProjectOptions::deterministic()).expect("created");
+        let inner = project.inner();
+        {
+            let mux = inner.mux().expect("open");
+            let clock = inner.tracks.expect("written").clock;
+            let track = mux.define_track(attachments_track(clock, &[])).expect("defined");
+            let defs = mux.definitions().expect("held");
+            let next = ww_tape::ItemNum::new(u64::MAX - 5);
+            let mut last = ww_tape::bytes_track::BytesWriter::new(&defs, track, next, BytesOptions::default()).expect("a bytes track");
+            let chunks = mux.chunks(track).expect("a sender");
+            let send = |p: ww_tape::bytes_track::BytesPart<'_>| -> Result<(), MuxError<SinkError>> {
+                let columns = p.columns().iter().map(|(spec, bytes)| (*spec, bytes.to_vec())).collect();
+                chunks.send(p.head, columns).map(drop)
+            };
+            last.begin(inner.options.wall_now().0).expect("begun");
+            last.write(b"theirs", send).expect("taken");
+            last.finish(send).expect("sealed");
+            chunks.flush().expect("placed");
+        }
+        let bytes = vec![5; 2 * BLOB_PART_BYTES.get() as usize];
+        let blob = inner.put_attachment(&bytes).expect("on another lane");
+        let place = inner.stored_blob(&blob).expect("held");
+        assert_eq!(place.lane, 1);
+        let mut read = Vec::new();
+        let mut value = ValueReader::new(inner.pieces().expect("the pieces"), place);
+        value.read_all(|part| read.extend_from_slice(part)).expect("reads");
+        assert!(read == bytes);
     }
 }

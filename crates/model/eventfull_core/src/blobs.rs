@@ -18,7 +18,8 @@ use crate::{
 /// Bytes of the longest blob a build before [WIRE_OF_LARGE_BLOBS](crate::WIRE_OF_LARGE_BLOBS) takes. No limit of the
 /// format: a file with a longer one states that wire, so such a build refuses it. A host may set a limit of its own.
 pub const LARGE_BLOB_BYTES: u64 = 64 << 20;
-/// Tracks a project's blobs are written to, so as many are written at a time ([StoredBlob::lane]).
+/// Tracks a project's blobs are written to, one blob at a time each ([StoredBlob::lane]). A store keeps one for what it
+/// stores again itself, so that many less one are put side by side.
 pub const BLOB_LANES_MAX: u16 = 16;
 /// Blobs one project holds.
 pub const BLOBS_MAX: usize = 65_536;
