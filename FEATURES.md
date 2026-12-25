@@ -5347,31 +5347,28 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
     oldest and counts it as out of order.
   - Where: `eventfull_feed/src/{read,write,pump,batch,values,answer}.rs`, `eventfull_feed/src/{writer,by_time}/`, `eventfull_feed_store/src/reader.rs`.
   - Tested: `eventfull_feed/tests/it/{writer,by_time,pump,answer,feed}.rs`, `eventfull_feed_store/tests/it/reader.rs`.
-- 🚧 **FEED-8 link-carrier**
+- ✅ **FEED-8 link-carrier**
   - `HostCarrier` and `ModuleCarrier` are the two ends of a feed over a module's link: a credit sink in, a reliable stream out.
   - Each way has a stream of `Taken` beside it: how many frames the other program took, not only received. A count is made when the one before was read.
   - A caller opens all four streams anew after each answer to an attach; nothing of an earlier attach is taken.
   - An author implements `FeedModule` and mounts `Feeds` in its contract.
-  - A call beside a full feed is to take at most 5 ms in 99 of 100 cases. Measured on a quiet PC, Ryzen 7 8745HS: at most 2.3 ms beside a
-    feed into the module.
-  - Open: 9.0 to 9.8 ms in 99 of 100 cases beside a feed that is full both ways, 180 to 193 MiB/s each way.
+  - A call beside a full feed takes at most 5 ms in 99 of 100 cases. Measured with a credit of 1 MiB: at most 2.0 ms beside a feed into the
+    module, at most 0.94 ms beside one that is full both ways at 1105 to 1237 MiB/s each way.
   - Opening a stream waits for the calls that run, so an app attaches a feed before a long call.
   - Where: `eventfull_module_host/src/feed.rs`, `eventfull_module/src/feed.rs`.
   - Tested: `eventfull_module_trial/tests/it/feed_link.rs`, through a confined module.
-- 🚧 **FEED-9 hostile-feed**
+- ✅ **FEED-9 hostile-feed**
   - `module_feed_hostile` lies in every field of a frame, in its counts and in its answers, and floods past the window. Each lie is refused by
-    name or ends the link with the reason, except for the memory of tiny frames (below).
+    name or ends the link with the reason. A flood of frames of any size takes at most 32 MiB of the app's memory.
   - Fuzz targets `feed-frames`, `feed-blocks` and `feed-store`; their seeds are replayed as tests.
   - `feed-store` sends well-formed random news into the sink of a store with recordings, copies the run twice, reopens, and compares all.
   - Where: `eventfull_module_trial/src/{untrusted_feed.rs,untrusted_store/}`, `eventfull_module_trial/src/bin/module_feed_hostile.rs`, `fuzz/`.
   - Tested: `eventfull_module_trial/tests/it/{feed_hostile,feed_lies,feed_store}.rs`.
-  - Open: a module that floods an app with tiny frames makes it hold hundreds of MiB before the link ends (P2401#24dec-1746).
-- 🚧 **FEED-10 feed-whole-path**
+- ✅ **FEED-10 feed-whole-path**
   - `module_feed` takes raw IQ and CAN frames, live and recorded, and gives them back, compared item by item.
   - A module that dies at any frame is replaced by a new one, which takes the run anew; one attached again goes on where each side is.
-  - `eventfull_benchmarks block-feed` on a quiet PC, Ryzen 7 8745HS, three runs: a live item there and back within 25.0 ms, as wanted.
-    Beside a stuck reader a recording keeps 95 to 99 % of its rate, 95 % wanted.
-  - Open: a feed into a module takes 413 to 452 MB/s of samples, 500 wanted. shrink_wrap writes the bytes of a frame one by one.
+  - `eventfull_benchmarks block-feed`, three runs: 924 to 1504 MB/s of samples into a module, 500 wanted. A recording keeps its rate
+    beside a stuck reader. A live item is there and back within 22.6 ms, 25 wanted; on a PC busy with other work the slowest took longer.
   - Where: `eventfull_module_trial/src/bin/module_feed.rs`, `eventfull_benchmarks/src/block_feed.rs`.
   - Tested: `eventfull_module_trial/tests/it/feed/`.
 

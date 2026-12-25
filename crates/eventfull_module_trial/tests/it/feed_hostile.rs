@@ -587,9 +587,7 @@ mod memory {
         assert!(grown < GROWTH_MAX, "{grown} bytes more");
     }
 
-    /// The client lets as many events wait as the window has bytes, and each costs far more than a byte: `Inner::overrun` in
-    /// wire_weaver_client's `client/positioned.rs`.
-    #[ignore = "FEED-9, P2401#24dec-1746: wire_weaver's client keeps 4 Mi events of a reliable stream nobody reads"]
+    /// An event that waits costs far more than the byte it holds, so the client counts what it takes in memory.
     #[tokio::test]
     async fn a_module_that_floods_with_tiny_frames_takes_little_memory() {
         let grown = growth(FLOOD_SMALL).await;

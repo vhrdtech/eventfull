@@ -67,7 +67,7 @@ fn a_map_changed_thousands_of_times_ends_as_the_last_one_in_every_file() {
 }
 
 #[test]
-fn the_maps_that_take_anothers_place_are_refused_past_their_limit() {
+fn the_maps_that_replace_others_are_refused_past_their_limit() {
     let limited = RunOptions { replaced_maps_bytes_max: 0, ..options(4, 0) };
     let store = Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a store");
     let mut w = begin(&store, limited);

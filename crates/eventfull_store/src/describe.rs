@@ -1653,7 +1653,7 @@ mod tests {
     }
 
     #[test]
-    fn the_maps_that_take_anothers_place_have_a_limit() {
+    fn the_maps_that_replace_others_have_a_limit() {
         let mut s = three_clocks();
         s.add_map(&map(1, 2, 0), 0).expect("the first map of a pair takes no place");
         s.add_map(&map(1, 3, 0), 0).expect("nor does another pair's");
