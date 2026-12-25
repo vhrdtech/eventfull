@@ -1047,18 +1047,19 @@ fn step(
     let s_per_px = r.window.span().get() / r.along_px;
     let step = Step {
         from,
-        view_ticks_per_px: s_per_px * ticks_per_second(&r.clock),
-        lane_ticks_per_px: s_per_px * ticks_per_second(lane),
+        view_ticks_per_px: s_per_px * ticks_per_second(&r.clock)?,
+        lane_ticks_per_px: s_per_px * ticks_per_second(lane)?,
         clock,
     };
     readers.neighbours(store, facts, &step).map_err(|e| e.to_string())
 }
 
-/// The rate of `clock` as a float.
+/// The rate of `clock` as a float, or why it has none.
 #[expect(clippy::cast_precision_loss, reason = "a distance on screen")]
-fn ticks_per_second(clock: &Clock) -> f64 {
-    let (n, d) = clock.ticks_per_second().parts();
-    n as f64 / d as f64
+fn ticks_per_second(clock: &Clock) -> Result<f64, String> {
+    let rate = clock.ticks_per_second().ok_or("the track counts rows, not time")?;
+    let (n, d) = rate.parts();
+    Ok(n as f64 / d as f64)
 }
 
 /// How far the run of `facts` holds its tracks' values on the track's clock, as the request's frame read it: the live

@@ -80,10 +80,15 @@ pub(crate) fn number(value: CellValue<'_>) -> Option<f64> {
 
 /// What 1 tick of the clock of `chosen` is worth, and in what unit.
 pub(crate) fn tick_worth(chosen: &Chosen) -> (f64, &'static str) {
-    chosen.clock.as_ref().map_or((1.0, "ticks"), |c| {
-        let (ticks, seconds) = c.ticks_per_second().parts();
-        (real(seconds) / real(ticks), "s")
-    })
+    // a clock that counts places has no seconds either
+    chosen
+        .clock
+        .as_ref()
+        .and_then(eventfull_time::Clock::ticks_per_second)
+        .map_or((1.0, "ticks"), |rate| {
+            let (ticks, seconds) = rate.parts();
+            (real(seconds) / real(ticks), "s")
+        })
 }
 
 enum What {

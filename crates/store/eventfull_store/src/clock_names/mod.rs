@@ -52,6 +52,7 @@ use crate::{Refused, StoreError};
 pub struct ClockSaid {
     /// Its name in memory: the key itself for the first.
     pub name: ClockKey,
+    /// Of a clock that counts places 1, a filler and no rate.
     pub rate: Rate,
     pub origin: ClockOrigin,
     /// The runs that define it so, in the order they came, those without bytes left among them.
@@ -439,9 +440,13 @@ pub(crate) fn removed_clocks(runs: &[RunId], says: &[Arc<RunSays>]) -> Vec<Remov
 /// What is kept of the clocks of run `run`, of definitions `d`, when it leaves the project.
 pub(crate) fn kept_clocks(run: RunId, d: &Described) -> impl Iterator<Item = RemovedClock> + '_ {
     let by_module = d.by_module();
-    d.clocks
-        .values()
-        .map(move |c| RemovedClock { run, key: c.key(), rate: c.rate(), origin: c.origin(), by_module })
+    d.clocks.values().map(move |c| RemovedClock {
+        run,
+        key: c.key(),
+        rate: c.to_def().rate,
+        origin: c.origin(),
+        by_module,
+    })
 }
 
 #[cfg(test)]

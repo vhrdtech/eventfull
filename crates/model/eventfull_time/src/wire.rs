@@ -13,6 +13,7 @@ use crate::map::{ClockMap, MapError, MapSegment};
 pub struct ClockDef<'i> {
     pub key: ClockKey,
     pub origin: ClockOrigin,
+    /// 1, a filler, for a clock of [ClockOrigin::Order], and so is the resolution.
     pub rate: Rate,
     pub resolution: Resolution,
     /// A name for people (`host`, `dev[3].boot[17]`).
@@ -77,8 +78,8 @@ impl Clock {
         ClockDef {
             key: self.key(),
             origin: self.origin(),
-            rate: self.rate(),
-            resolution: self.resolution(),
+            rate: self.rate().unwrap_or(Clock::ORDER_RATE),
+            resolution: self.resolution().unwrap_or(Clock::ORDER_RESOLUTION),
             label: self.label(),
         }
     }
@@ -123,8 +124,8 @@ impl From<&Clock> for ClockDefOwned {
         Self {
             key: c.key(),
             origin: c.origin(),
-            rate: c.rate(),
-            resolution: c.resolution(),
+            rate: c.rate().unwrap_or(Clock::ORDER_RATE),
+            resolution: c.resolution().unwrap_or(Clock::ORDER_RESOLUTION),
             label: c.label().into(),
         }
     }

@@ -70,7 +70,8 @@ struct TableSource {
 
 impl TableSource {
     fn new(table: EventTable, columns: &[Column], rows: Vec<usize>, wall_zero: Option<i64>) -> Self {
-        let (num, den) = table.clock().ticks_per_second().parts();
+        // times on a clock that counts places are left empty, so the unit of their column does not matter
+        let (num, den) = table.clock().ticks_per_second().map_or((1, 1), |rate| rate.parts());
         let epoch = (table.clock().origin() == ClockOrigin::UnixEpoch).then_some(0);
         // an epoch clock's relative times count from its first event, not from 1970, where a double has no nanoseconds
         let start = epoch.and_then(|_| table.row(0)).map_or(0, |r| r.span.start().0);
@@ -103,8 +104,9 @@ impl TableSource {
             }
         }
         let (start, end) = (row.span.start().0, row.span.end().0);
-        let (num, den) = self.table.clock().ticks_per_second().parts();
+        let rate = self.table.clock().ticks_per_second().map(|rate| rate.parts());
         let seconds = |ticks: i128| -> Result<Cell<'a>, SourceError> {
+            let Some((num, den)) = rate else { return Ok(Cell::Empty) };
             let ticks = ticks
                 .checked_mul(den.into())
                 .ok_or_else(|| format!("a time of row {r} is too long for the clock's rate to write exactly"))?;

@@ -308,7 +308,8 @@ pub struct XyView {
     drag: Option<Drag>,
     cost: XyCost,
     look: XyLook,
-    ticks_per_s: f64,
+    /// None on a clock that counts places: a beam's light then stays
+    ticks_per_s: Option<f64>,
     /// The path's light, kept while it is drawn.
     beam: Option<Beam>,
     /// The flash before the afterglow, on a tube that has one.
@@ -335,7 +336,6 @@ impl XyView {
     pub fn new(ctx: &ViewContext, clock: &Clock) -> Self {
         let link = ViewLink::new(ctx);
         let shared = ctx.get().1;
-        let (num, den) = clock.ticks_per_second().parts();
         Self {
             link,
             shared,
@@ -349,7 +349,10 @@ impl XyView {
             drag: None,
             cost: XyCost::default(),
             look: XyLook::default(),
-            ticks_per_s: num as f64 / den as f64,
+            ticks_per_s: clock.ticks_per_second().map(|rate| {
+                let (num, den) = rate.parts();
+                num as f64 / den as f64
+            }),
             beam: None,
             flash: None,
             units: [String::new(), String::new()],
@@ -760,7 +763,7 @@ impl XyView {
                 long::forget(path_trace);
                 let lit = Lit {
                     path: &l.path,
-                    decay: Decay::new(self.look.persistence, self.ticks_per_s),
+                    decay: self.ticks_per_s.map_or(Decay::NEVER, |rate| Decay::new(self.look.persistence, rate)),
                     now: self.cursor,
                 };
                 glow(&mut drawing, (&mut self.beam, &mut self.flash), (lit, self.ticks_per_s), (self.look, theme));
@@ -844,7 +847,7 @@ fn glass(look: XyLook, rect: Rect, edge: Color32) -> Option<GlassFrame> {
 fn glow(
     drawing: &mut Drawing<'_, '_>,
     (beam, flash): (&mut Option<Beam>, &mut Option<Beam>),
-    (lit, ticks_per_s): (Lit<'_>, f64),
+    (lit, ticks_per_s): (Lit<'_>, Option<f64>),
     (look, theme): (XyLook, &Theme),
 ) {
     let c = &theme.colors;
@@ -863,7 +866,10 @@ fn glow(
     };
     drawing.beam(beam, (lit, all.clone()), shown);
     if let (Some(light), Some(time)) = (tube.flash(), tube.flash_persistence(look.persistence)) {
-        let lit = Lit { decay: Decay::new(Some(time), ticks_per_s), ..lit };
+        let lit = Lit {
+            decay: ticks_per_s.map_or(Decay::NEVER, |rate| Decay::new(Some(time), rate)),
+            ..lit
+        };
         drawing.beam(flash, (lit, all), Shown { light: light_on(light, c.bg), ..shown });
     } else {
         *flash = None;

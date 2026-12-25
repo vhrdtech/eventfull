@@ -46,9 +46,9 @@ pub struct ClockFacts {
     pub name_key: ClockKey,
     /// What its tick 0 is.
     pub origin: &'static str,
-    /// Its ticks a second: `1 GHz`.
+    /// Its ticks a second: `1 GHz`; `no rate` for a clock that counts places.
     pub rate: String,
-    /// The length of a tick: `1 ns`.
+    /// The length of a tick: `1 ns`; `1 place` for a clock that counts places.
     pub tick: String,
     /// The shortest step it tells apart, where that is more than a tick.
     pub resolution: Option<String>,
@@ -64,8 +64,8 @@ impl ClockFacts {
             key: names.key(clock.key()),
             name_key: clock.key(),
             origin: origin_text(clock.origin()),
-            rate: rate_text(clock.ticks_per_second()),
-            resolution: (resolution != tick).then_some(resolution),
+            rate: clock.ticks_per_second().map_or_else(|| "no rate".to_owned(), rate_text),
+            resolution: resolution.filter(|r| *r != tick),
             tick,
         }
     }
@@ -275,6 +275,7 @@ fn origin_text(origin: ClockOrigin) -> &'static str {
         ClockOrigin::MediaStart => "the start of the media",
         ClockOrigin::RunStart => "the start of the run",
         ClockOrigin::Epoch => "the end of the epoch before it",
+        ClockOrigin::Order => "the first place of its order",
     }
 }
 
@@ -286,9 +287,10 @@ fn rate_text(ticks_per_second: Ratio64) -> String {
     field.show(&mut Held::new(), Some(rate), &DisplayUnit::from("Hz").tree()).to_string()
 }
 
-/// The shortest step a clock tells apart.
-fn duration_of_resolution(clock: &Clock) -> String {
-    crate::time_text::duration(FloatSecs::of(clock.resolution().value.to_f64())).to_string()
+/// The shortest step a clock tells apart; none for a clock that counts places.
+fn duration_of_resolution(clock: &Clock) -> Option<String> {
+    let resolution = clock.resolution()?.value.to_f64();
+    Some(crate::time_text::duration(FloatSecs::of(resolution)).to_string())
 }
 
 /// `span` on `clock`: its start and end, or the one end it has.

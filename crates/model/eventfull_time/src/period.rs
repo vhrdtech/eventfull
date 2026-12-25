@@ -24,10 +24,10 @@ impl Period {
     }
 
     /// The period of `rate` on `clock`: the clock's ticks per second over samples per second. `None` where the
-    /// quotient is not a fraction of two `u64`s.
+    /// quotient is not a fraction of two `u64`s, and on a clock that counts places.
     pub fn of_rate(clock: &Clock, rate: SampleRate) -> Option<Self> {
         let per_sample = Ratio64::of_magnitude(&rate.magnitude())?;
-        clock.ticks_per_second().checked_div(per_sample).map(Period)
+        clock.ticks_per_second()?.checked_div(per_sample).map(Period)
     }
 
     /// Ticks per sample.

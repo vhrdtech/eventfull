@@ -62,9 +62,13 @@ fn placed(export: &Export<'_>, thread: &ShownThread) -> [String; 3] {
     let end = if is_instant(anchor) {
         String::new()
     } else {
-        time::seconds(export.clock, span.end())
+        time::seconds(export.clock, span.end()).unwrap_or_default()
     };
-    [on_word(&anchor.on).to_owned(), time::seconds(export.clock, span.start()), end]
+    [
+        on_word(&anchor.on).to_owned(),
+        time::seconds(export.clock, span.start()).unwrap_or_default(),
+        end,
+    ]
 }
 
 fn is_instant(anchor: &AnchorOwned) -> bool {

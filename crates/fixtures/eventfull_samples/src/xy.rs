@@ -113,7 +113,7 @@ impl PoseRun {
     /// The store refused the run or a track.
     pub fn begin(store: &Store, variant: u32) -> Result<Self, SampleError> {
         let clock = ns_clock()?;
-        let (n, d) = clock.ticks_per_second().parts();
+        let (n, d) = clock.ticks_per_second().ok_or(SampleError::Empty)?.parts();
         let period = d
             .checked_mul(u64::from(POSE_RATE_HZ))
             .and_then(|den| Ratio64::new(n, den))

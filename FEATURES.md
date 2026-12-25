@@ -5548,10 +5548,13 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - Columns of numbers, dates, times on a clock, texts and choices, each with a unit and a role, under conditions such as
     `temperature = 85 °C`. A missing cell stays missing. Whoever shows a table reads it through `TableSource`: a range, every
     nth row, rows picked one by one, or the rows that keep each peak; a read too large is refused, never cut short.
+  - What a path under `data/` holds is settled (`stored.rs`): the run, the columns with their tracks, the conditions.
   - Open: a table kept in a project file. So far tables are in memory (`HeldTable`; `MemoryTable` for tests).
   - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
-- 📋 **DATA-2 rows-are-no-lanes**
+- 🚧 **DATA-2 rows-are-no-lanes**
   - A table of a project is a run whose rows are only in order. The timeline shows no lane and no time for it.
+  - Its clock counts places (`ClockOrigin::Order`): no rate, no date, no length of time, no map to another clock.
+  - Open: the lane and the questions of `ef` that say so. Where: `eventfull_time/src/clock.rs`.
 - 🚧 **DATA-3 table-plots**
   - Any column of numbers against any other or against the rows, described by plain values (`PlotSpec`): linear and log axes,
     a second axis, error bars, other tables underneath. It names the row at a point and all rows in a box.

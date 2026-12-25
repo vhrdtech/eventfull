@@ -1565,12 +1565,15 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         )?;
         let ls = at.1;
         let held = held.map(|(index, tick)| {
-            let (per_s, den) = input.clock.ticks_per_second().parts();
-            #[expect(clippy::cast_precision_loss, reason = "a sample's age, shown to two digits")]
-            let age = FloatSecs::of((t.0 - tick) as f64 * den as f64 / per_s as f64);
+            let age = input.clock.ticks_per_second().map(|rate| {
+                let (per_s, den) = rate.parts();
+                #[expect(clippy::cast_precision_loss, reason = "a sample's age, shown to two digits")]
+                let age = (t.0 - tick) as f64 * den as f64 / per_s as f64;
+                FloatSecs::of(age)
+            });
             // the next sample is due a period on: until then the held one is no older than the track is fast
             let late = ls.and_then(|ls| ls.tick(index + 1)).is_some_and(|due| t.0 >= due);
-            let age = late.then(|| {
+            let age = age.filter(|_| late).map(|age| {
                 let kept = if pointer { &mut steady.pointer_age } else { &mut steady.cursor_age };
                 out.texts.push_fmt(format_args!("{}", cursor::age_shown(kept, age)))
             });

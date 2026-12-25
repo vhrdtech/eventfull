@@ -223,10 +223,10 @@ impl Number {
     }
 }
 
-/// How long `ticks` ticks of `clock` are.
-fn length_of(clock: &Clock, ticks: f64) -> FloatSecs {
-    let (num, den) = clock.ticks_per_second().parts();
-    FloatSecs::of(ticks * den as f64 / num as f64)
+/// How long `ticks` ticks of `clock` are; none on a clock that counts places.
+fn length_of(clock: &Clock, ticks: f64) -> Option<FloatSecs> {
+    let (num, den) = clock.ticks_per_second()?.parts();
+    Some(FloatSecs::of(ticks * den as f64 / num as f64))
 }
 
 /// What a track's runs hold together.
@@ -258,7 +258,7 @@ impl Totals {
     fn length(&self, clock: &Clock) -> Option<FloatSecs> {
         let (a, b) = self.span?;
         let ticks = i128::from(b.0) - i128::from(a.0);
-        (ticks > 0).then(|| length_of(clock, ticks as f64))
+        (ticks > 0).then(|| length_of(clock, ticks as f64)).flatten()
     }
 
     fn size(&self) -> Size {
@@ -364,7 +364,7 @@ fn numbers(input: &OverviewInput<'_>, totals: &Totals) -> [Number; 3] {
     let items = |one: &str, many: &str| count(totals.items, one, many);
     match &input.def.kind {
         TrackKindOwned::Series(g) if !g.axes.is_empty() => {
-            let rate = sample_rate(input.clock, Period::new(g.period));
+            let rate = sample_rate(input.clock, Period::new(g.period)).unwrap_or_default();
             let unit = match &input.def.items {
                 ItemsOwned::Numbers { unit, .. } => unit_symbol(unit.as_ref()),
                 _ => String::new(),
@@ -376,7 +376,7 @@ fn numbers(input: &OverviewInput<'_>, totals: &Totals) -> [Number; 3] {
             ]
         }
         TrackKindOwned::Series(g) => {
-            let rate = sample_rate(input.clock, Period::new(g.period));
+            let rate = sample_rate(input.clock, Period::new(g.period)).unwrap_or_default();
             let channels = u64::from(g.channels.0);
             [
                 Number::split(&rate, items("sample", "samples")),
@@ -761,7 +761,7 @@ impl Picture {
         let ticks = if ticks == 0 {
             vec![PictureTick { along: len_px / 2.0, text: time_of(clock, a) }]
         } else {
-            times_under(length_of(clock, ticks as f64), len_px)
+            times_under(length_of(clock, ticks as f64)?, len_px)
         };
         Some(Self { window, axis, ticks })
     }
@@ -846,7 +846,7 @@ impl MeanLength {
 
     /// The mean on `clock` once every item is read.
     pub fn mean(&self, clock: &Clock) -> Option<FloatSecs> {
-        (self.done && self.items > 0).then(|| length_of(clock, self.ticks / self.items as f64))
+        (self.done && self.items > 0).then(|| length_of(clock, self.ticks / self.items as f64)).flatten()
     }
 }
 

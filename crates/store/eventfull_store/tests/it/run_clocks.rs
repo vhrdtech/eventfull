@@ -90,8 +90,8 @@ fn open(path: &Path) -> Store {
 /// Assert that the definitions of `run` say `says`, once, and that its tracks are on its own clocks.
 fn assert_says(store: &Store, run: RunId, says: Says, when: &str) {
     let d = store.described(run).expect("the definitions");
-    let rates: Vec<Rate> = d.clocks.values().filter(|c| c.key() == DEVICE).map(Clock::rate).collect();
-    assert_eq!(rates, [device(says.0).rate()], "{when}: the device's rate");
+    let rates: Vec<Rate> = d.clocks.values().filter(|c| c.key() == DEVICE).filter_map(Clock::rate).collect();
+    assert_eq!(rates, [device(says.0).rate().expect("a rate")], "{when}: the device's rate");
     let maps: Vec<_> = d.maps.values().map(|m| (m.from(), m.to(), m.segments().to_vec())).collect();
     assert_eq!(maps, [(DEVICE, HOST, vec![segment(says.1)])], "{when}: the map");
     assert!(!d.tracks.is_empty(), "{when}: the run has tracks");
@@ -528,8 +528,8 @@ fn a_run_of_this_build_takes_no_shared_clock() {
     let store = open(&path);
     for (run, says) in runs.into_iter().zip([FIRST, SECOND]) {
         let d = store.described(run).expect("the definitions");
-        let rates: Vec<Rate> = d.clocks.values().filter(|c| c.key() == DEVICE).map(Clock::rate).collect();
-        assert_eq!(rates, [device(says.0).rate()], "its own clock alone");
+        let rates: Vec<Rate> = d.clocks.values().filter(|c| c.key() == DEVICE).filter_map(Clock::rate).collect();
+        assert_eq!(rates, [device(says.0).rate().expect("a rate")], "its own clock alone");
         let shared = d.tracks.values().find(|t| t.label == "shared").expect("the track is told");
         assert!(!d.clocks.contains_key(&shared.clock.get()), "it is on no clock of the run");
     }
@@ -584,7 +584,7 @@ fn an_old_run_taken_again_in_an_old_file_keeps_its_earlier_clock() {
     let host = |store: &Store| {
         let d = store.described(old).expect("the definitions");
         let clocks = d.clocks.values().filter(|c| c.key() == HOST);
-        let mut rates: Vec<Rate> = clocks.map(Clock::rate).collect();
+        let mut rates: Vec<Rate> = clocks.filter_map(Clock::rate).collect();
         // the shared one and its own are alike
         rates.dedup();
         let on = |label: &str| d.tracks.values().find(|t| t.label == label).map(|t| t.clock.get());
@@ -597,7 +597,7 @@ fn an_old_run_taken_again_in_an_old_file_keeps_its_earlier_clock() {
     let had = store.described(old).expect("the definitions").clocks.values().find(|c| c.key() == HOST).cloned();
     let had = had.expect("the host's clock");
     let mut other = begin(&store, 2);
-    let slow = Clock::with_tick_resolution(HOST, ClockOrigin::Boot, device(3).rate(), "host".into()).expect("a clock");
+    let slow = Clock::with_tick_resolution(HOST, ClockOrigin::Boot, device(3).rate().expect("a rate"), "host".into()).expect("a clock");
     other.add_clock(&slow).expect("its own clock");
     add_track(&mut other, 1, 1);
     close(other);

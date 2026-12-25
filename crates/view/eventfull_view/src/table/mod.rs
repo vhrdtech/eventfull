@@ -151,7 +151,7 @@ pub struct EventTable {
     label: String,
     clock: Clock,
     /// Seconds per tick of the clock.
-    per_tick: f64,
+    per_tick: Option<f64>,
     /// By row, in time order.
     ordinals: Vec<u64>,
     starts: Vec<i64>,
@@ -177,9 +177,11 @@ pub struct EventTableBuilder {
 impl EventTableBuilder {
     /// An empty table of `track` labelled `label` in `run`, its ticks on `clock`.
     pub fn new(run: RunId, track: TrackId, label: &str, clock: Clock) -> Self {
-        let (num, den) = clock.ticks_per_second().parts();
         #[expect(clippy::cast_precision_loss, reason = "seconds of a tick, for durations shown")]
-        let per_tick = den as f64 / num as f64;
+        let per_tick = clock.ticks_per_second().map(|rate| {
+            let (num, den) = rate.parts();
+            den as f64 / num as f64
+        });
         Self {
             table: EventTable {
                 run,
@@ -465,14 +467,14 @@ impl EventTable {
     }
 
     /// The value in `column` of row `r`: a time column's seconds as a number, a field's cell as its decoder gave it;
-    /// None for a missing cell.
+    /// None for a missing cell, and for a time on a clock that counts places.
     pub fn value(&self, r: usize, column: Column) -> Option<CellValue<'_>> {
         #[expect(clippy::cast_precision_loss, reason = "a value to show or export")]
-        let secs = |t: i64| CellValue::Number(t as f64 * self.per_tick);
+        let secs = |t: i64| self.per_tick.map(|s| CellValue::Number(t as f64 * s));
         match column {
-            Column::Start => self.starts.get(r).map(|&s| secs(s)),
-            Column::Duration => self.duration_ticks(r).map(secs),
-            Column::Gap => self.gap_ticks(r).map(secs),
+            Column::Start => self.starts.get(r).and_then(|&s| secs(s)),
+            Column::Duration => self.duration_ticks(r).and_then(secs),
+            Column::Gap => self.gap_ticks(r).and_then(secs),
             Column::Field(k) => {
                 let f = self.fields.get(k)?;
                 match *f.values.get(r)? {

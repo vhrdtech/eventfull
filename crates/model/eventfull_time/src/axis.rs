@@ -60,7 +60,7 @@ impl AxisAnchor {
         if clock.key() != self.clock {
             return None;
         }
-        let (num, den) = clock.ticks_per_second().parts();
+        let (num, den) = clock.ticks_per_second()?.parts();
         let d = round_f64(offset.get() * ratio_f64(num, den), r)?;
         self.tick.checked_add(crate::Ticks(d))
     }
@@ -70,7 +70,7 @@ impl AxisAnchor {
         if clock.key() != self.clock {
             return None;
         }
-        let (num, den) = clock.ticks_per_second().parts();
+        let (num, den) = clock.ticks_per_second()?.parts();
         Some(Affine { a0: self.tick, x0: 0.0, per_tick: ratio_f64(den, num) })
     }
 
@@ -81,7 +81,7 @@ impl AxisAnchor {
         if clock.key() != self.clock {
             return None;
         }
-        let (rn, rd) = clock.ticks_per_second().parts();
+        let (rn, rd) = clock.ticks_per_second()?.parts();
         let (sn, sd) = seg.slope().parts();
         let d = i128::from(seg.b0().0) - i128::from(self.tick.0);
         Some(Affine {

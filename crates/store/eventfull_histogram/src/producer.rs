@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_field::{Field, FieldError, Reading};
-use eventfull_follow::{Cause, EventsInput, EventsProducer, Progress};
+use eventfull_follow::{Cause, EventsInput, EventsProducer, InputError, Progress};
 use eventfull_rate::{CountSink, Counter};
 use eventfull_store::{ChainReader, CloseAs, GridWriter, PieceSources, RunClosed, RunOptions, Store, StoreWriter};
 use eventfull_time::{Clock, Tick};
@@ -122,7 +122,9 @@ impl EventsProducer for Producer {
     ) -> Result<Self, Error> {
         settings.check().map_err(Error::Settings)?;
         let EventsInput { def: input_def, clock, .. } = EventsInput::of(reader, input).map_err(Error::Input)?;
-        let windows = settings.windows(clock.ticks_per_second()).map_err(Error::Settings)?;
+        let windows = settings
+            .windows(clock.ticks_per_second().ok_or(Error::Input(InputError::Places))?)
+            .map_err(Error::Settings)?;
         let field = Field::new(&input_def, &reader.described().bundles, &settings.field, resolve).map_err(Error::Field)?;
         let range = settings.span.map(|span| ClockSpan { clock: clock.key(), span });
         let krate = eventfull_follow::producer_crate!(crate, eventfull_follow::COMMIT);
@@ -150,7 +152,9 @@ impl EventsProducer for Producer {
 
     /// A grid of `u32` counts, a time step per step of the windows on the clock's ticks and a cell per bin.
     fn result_def(input: &TrackDefOwned, (number, clock): (u32, &Clock), settings: &SettingsOwned) -> Result<TrackDefOwned, Error> {
-        let windows = settings.windows(clock.ticks_per_second()).map_err(Error::Settings)?;
+        let windows = settings
+            .windows(clock.ticks_per_second().ok_or(Error::Input(InputError::Places))?)
+            .map_err(Error::Settings)?;
         let step = Ratio64::int(windows.step()).ok_or(Error::Settings(SettingsError::Windows(eventfull_rate::SettingsError::Ticks)))?;
         Ok(grid_def(input, 1, number, (settings, step)))
     }

@@ -105,9 +105,13 @@ pub fn duration_of(units: i128, per_s: i128) -> TimeText {
     TimeText::new(Secs::Units { units, per_s })
 }
 
-/// The duration of `ticks` of `clock`, as [duration] writes it, from the exact value.
+/// The duration of `ticks` of `clock`, as [duration] writes it, from the exact value; on a clock that counts places
+/// how many: "5 places".
 pub fn duration_on(clock: &Clock, ticks: i128) -> TimeText {
-    let (num, den) = clock.ticks_per_second().parts();
+    let Some(rate) = clock.ticks_per_second() else {
+        return TimeText { counts_places: true, ..duration_of(ticks, 1) };
+    };
+    let (num, den) = rate.parts();
     match ticks.checked_mul(i128::from(den)) {
         Some(units) => duration_of(units, i128::from(num)),
         None => duration(FloatSecs::of(ticks as f64 * den as f64 / num as f64)),
@@ -120,6 +124,8 @@ pub struct TimeText {
     secs: Secs,
     sign: SignPlace,
     form: Form,
+    /// Its seconds are places of a clock that counts no time
+    counts_places: bool,
 }
 
 /// How finely a [TimeText] is written.
@@ -139,7 +145,12 @@ enum Form {
 
 impl TimeText {
     fn new(secs: Secs) -> Self {
-        Self { secs, sign: SignPlace::WhenNegative, form: Form::Card }
+        Self {
+            secs,
+            sign: SignPlace::WhenNegative,
+            form: Form::Card,
+            counts_places: false,
+        }
     }
 
     /// The length as a distance: a plus before one above zero, "+20 ms", "−1.5 µs", "0 s".
@@ -256,6 +267,17 @@ impl TimeText {
         write_parts(f, n, decimals, Parts::of(n / pow10(decimals)))
     }
 
+    /// A count of places, exactly, whatever the form.
+    fn write_places(self, f: &mut impl fmt::Write) -> fmt::Result {
+        let Secs::Units { units, .. } = self.secs else { return Ok(()) };
+        self.write_sign(f, true)?;
+        let places = units.unsigned_abs();
+        let mut t = StackText::<TEXT_BYTES>::new();
+        write!(t, "{places}")?;
+        write_by_threes(f, t.as_str())?;
+        f.write_str(if places == 1 { " place" } else { " places" })
+    }
+
     fn write_seconds(self, f: &mut impl fmt::Write, decimals: u32) -> fmt::Result {
         let Some((n, exact)) = self.secs.steps(pow10(decimals), SECOND) else {
             return self.write_long(f);
@@ -277,6 +299,9 @@ impl TimeText {
 
 impl fmt::Display for TimeText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.counts_places {
+            return self.write_places(f);
+        }
         if let Secs::Float(s) = self.secs
             && !s.is_finite()
         {
@@ -578,6 +603,17 @@ mod tests {
     /// Without the spaces between groups of three digits.
     fn plain(s: &str) -> String {
         s.replace(THIN_SPACE, "")
+    }
+
+    /// A clock of a table's rows has no seconds: its lengths are counts, in every form.
+    #[test]
+    fn a_clock_of_places_counts_them() {
+        let rows = Clock::order(eventfull_time::ClockKey(1), "rows".to_owned());
+        let of = |ticks| plain(&duration_on(&rows, ticks).to_string());
+        assert_eq!([of(1), of(5), of(-2), of(12_345)], ["1 place", "5 places", "−2 places", "12345 places"]);
+        assert_eq!(duration_on(&rows, 3).in_full().to_string(), "3 places");
+        assert_eq!(duration_on(&rows, 3).brief().distance().to_string(), "+3 places");
+        assert_eq!(super::super::clock_time(&rows, eventfull_time::Tick(4), None).to_string(), "tick 4");
     }
 
     #[test]

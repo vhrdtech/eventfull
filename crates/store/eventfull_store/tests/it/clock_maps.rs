@@ -7,7 +7,7 @@ use eventfull_store::describe::track_def_id;
 use eventfull_store::{
     Catalogue, ClockGraph, CloseAs, MapSource, Refused, RouteRefused, Store, StoreError, StoreOptions, StoreWriter, map_track_def,
 };
-use eventfull_time::{At, ClockKey, ClockMap, MapSegment, Ratio64, Rounding, Tick, TimeOrder};
+use eventfull_time::{At, Clock, ClockKey, ClockMap, MapSegment, Ratio64, Rounding, Tick, TimeOrder};
 
 use crate::common::{self, HOST};
 use crate::live::options;
@@ -151,6 +151,46 @@ fn a_manual_shift_moves_conversions_and_rewrites_no_item() {
         }))
         .expect("drop");
     assert_eq!(host(&store.clock_graph().expect("graph"), 1_234_567), host(&before, 1_234_567));
+}
+
+/// A clock that counts the rows of a table has no time: no map leads to or from it, whoever puts it.
+#[test]
+fn a_clock_of_places_takes_no_map() {
+    const ROWS: ClockKey = ClockKey(0x0de5);
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path());
+    let mut w = store.begin_run(&common::run_record(1), options(4, 0)).expect("begin");
+    let (rows, host) = (Clock::order(ROWS, "rows".into()), common::clock(HOST, "host"));
+    let number = w.add_clock(&rows).expect("clock");
+    w.add_clock(&host).expect("clock");
+    let refused = |e: StoreError| assert!(matches!(e, StoreError::Refused(Refused::MapOfPlaces { clock: ROWS })), "{e}");
+    let map = ClockMap::new(HOST, ROWS, vec![segment(0, None, 0, Ratio64::ONE, 0)]).expect("a map");
+    refused(w.add_map(&map).expect_err("a map of the run"));
+    refused(w.add_map_track(&rows, HOST, false).map(|_| ()).expect_err("a map track from it"));
+    refused(w.add_map_track(&host, ROWS, false).map(|_| ()).expect_err("a map track to it"));
+    let mut h = w
+        .add_events_track(&common::track(10, number, "table.row", "10", EventsDef::INSTANTS))
+        .expect("track");
+    h.push(Tick(0), Tick(0), 0, b"x").expect("push");
+    drop(h);
+    let id = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    drop((w, store));
+    let store = open(root.path());
+    let by_hand = CallOwned::PutMapSegment(PutMapSegment {
+        from: HOST,
+        to: ROWS,
+        segment: segment(0, None, 0, Ratio64::ONE, 0),
+        one_way: false,
+        from_run: Some(id),
+        to_run: Some(id),
+    });
+    refused(store.call(by_hand).map(|_| ()).expect_err("a segment by hand"));
+    let kept = store.clock_graph().expect("graph");
+    assert_eq!(
+        kept.names().said(eventfull_core::ClockRef { key: ROWS, run: Some(id) }).map(|s| s.1),
+        Some(eventfull_time::ClockOrigin::Order)
+    );
 }
 
 #[test]

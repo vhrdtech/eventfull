@@ -126,10 +126,14 @@ fn time_text(clock: Option<&Clock>, t: Tick) -> String {
 /// How much faster the target runs than `from` by the slope of each segment, against what their rates say.
 fn drift_text(from: &Clock, to: &Clock, segments: &[eventfull_time::MapSegment]) -> String {
     let per_s = |c: &Clock| {
-        let (num, den) = c.ticks_per_second().parts();
-        num as f64 / den as f64
+        let (num, den) = c.ticks_per_second()?.parts();
+        Some(num as f64 / den as f64)
     };
-    let nominal = per_s(to) / per_s(from);
+    // no map leads to a clock that counts places
+    let Some((to, from)) = per_s(to).zip(per_s(from)) else {
+        return "–".to_owned();
+    };
+    let nominal = to / from;
     let mut drifts = segments.iter().map(|s| {
         let (num, den) = s.slope().parts();
         (num as f64 / den as f64 / nominal - 1.0) * PPM
@@ -238,7 +242,7 @@ fn conflict_text(clocks: &Clocks, c: &ClockConflict) -> String {
         let runs = run_list(&s.runs);
         // of a clock whose run is not shown, only what the names say is known
         match s.rate.to_ratio64() {
-            Some(rate) if rates_differ => format!("run {runs} at {}", super::rate_text(rate)),
+            Some(rate) if rates_differ && s.origin.counts_time() => format!("run {runs} at {}", super::rate_text(rate)),
             _ => format!("run {runs} from {}", super::origin_text(s.origin)),
         }
     });

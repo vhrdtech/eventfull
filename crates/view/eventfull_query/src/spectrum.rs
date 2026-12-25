@@ -245,7 +245,9 @@ pub(crate) fn answer(view: &View<'_>, args: &SpectrumArgs) -> Result<SpectrumAns
     let asked = times.range(view, &chosen, (args.from.as_deref(), args.to.as_deref()))?;
     let (peaks_max, bands_max) = (up_to("peaks", args.peaks, PEAKS)?, up_to("bands", args.bands, BANDS)?);
     let (tick, "s") = tick_worth(&chosen) else {
-        return Err(QueryError::Nothing("the track's clock is not known, so its frequencies are not".to_owned()));
+        return Err(QueryError::Nothing(
+            "the track's clock is not known or counts no time, so there are no frequencies".to_owned(),
+        ));
     };
     // the real part of a complex channel, whichever of the two was named
     let index = if channel.complex { channel.index / 2 * 2 } else { channel.index };

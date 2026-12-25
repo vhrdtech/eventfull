@@ -149,8 +149,9 @@ fn bytes(n: u64) -> Value {
 }
 
 /// The rate of samples `period` ticks of `clock` apart, a still text to four digits: "48 kS/s", "~44.12 kS/s", "0.5 S/s".
-pub fn sample_rate(clock: &Clock, period: Period) -> String {
-    let ((ticks, per), (num, den)) = (clock.ticks_per_second().parts(), period.ticks_per_sample().parts());
+/// None on a clock that counts places.
+pub fn sample_rate(clock: &Clock, period: Period) -> Option<String> {
+    let ((ticks, per), (num, den)) = (clock.ticks_per_second()?.parts(), period.ticks_per_sample().parts());
     let above = i128::from(ticks).checked_mul(i128::from(den));
     let below = u128::from(per).checked_mul(u128::from(num)).filter(|b| *b > 0);
     let rate = match (above, below) {
@@ -161,14 +162,14 @@ pub fn sample_rate(clock: &Clock, period: Period) -> String {
     // under one a second it has no prefix: "mS" reads as a thousandth of a siemens
     let slow = above.zip(below).is_some_and(|(above, below)| above.unsigned_abs() < below);
     let field = if slow { field.prefix(Prefix::Unit) } else { field };
-    field.show(&mut Held::new(), Some(rate), &DisplayUnit::from("S/s").tree()).to_string()
+    Some(field.show(&mut Held::new(), Some(rate), &DisplayUnit::from("S/s").tree()).to_string())
 }
 
 /// The rate of `intervals` items over `ticks` of `clock`, a still text to four digits: "~29.41 kHz", "50 Hz", "0.5 Hz".
-/// None over no time.
+/// None over no time, and on a clock that counts places.
 pub fn item_rate(clock: &Clock, intervals: u64, ticks: i128) -> Option<String> {
     let ticks = u128::try_from(ticks).ok().filter(|t| *t > 0)?;
-    let (per_s, per) = clock.ticks_per_second().parts();
+    let (per_s, per) = clock.ticks_per_second()?.parts();
     let above = i128::from(intervals).checked_mul(i128::from(per_s));
     let below = ticks.checked_mul(u128::from(per));
     let rate = match (above, below) {
@@ -236,7 +237,7 @@ mod tests {
         let of = |hz: u64, period: (u64, u64)| {
             let rate = Rate::new(Magnitude::ratio(hz, 1));
             let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, rate, "c".to_owned()).expect("a valid clock");
-            sample_rate(&clock, Period::new(Ratio64::new(period.0, period.1).expect("a ratio above zero")))
+            sample_rate(&clock, Period::new(Ratio64::new(period.0, period.1).expect("a ratio above zero"))).expect("a clock of time")
         };
         assert_eq!([of(48_000, (1, 1)), of(1_000_000_000, (8, 1))], ["48 kS/s", "125 MS/s"]);
         assert_eq!([of(44_117, (1, 1)), of(44_100, (1, 1))], ["~44.12 kS/s", "44.1 kS/s"]);

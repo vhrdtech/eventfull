@@ -109,6 +109,23 @@ fn constructor_rules_hold_on_the_wire() {
     }
 }
 
+/// A clock that counts places has neither rate nor resolution: its record holds 1 for each, and nothing else is read.
+#[test]
+fn a_clock_of_places_and_its_fillers() {
+    let rows = Clock::order(ClockKey(5), "rows".into());
+    let def = ClockDefOwned::from(&rows);
+    assert_eq!(
+        (def.origin, def.rate.value, def.resolution.value),
+        (ClockOrigin::Order, Magnitude::ONE, Magnitude::ONE)
+    );
+    let bytes = rt(&def);
+    assert_eq!(Clock::from_def(&ClockDef::from_ww_bytes(&bytes).expect("decodes")).expect("valid"), rows);
+    let paced = ClockDefOwned { rate: Rate::new(Magnitude::pow10(9)), ..def };
+    let bytes = paced.to_ww_bytes_owned().expect("encodes");
+    let read = ClockDef::from_ww_bytes(&bytes).map(|d| Clock::from_def(&d));
+    assert!(!matches!(read, Ok(Ok(_))), "a rate on a clock without one: {read:?}");
+}
+
 #[test]
 fn clock_and_map_records() {
     let c = clock();

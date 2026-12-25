@@ -85,7 +85,7 @@ impl Marked {
     #[track_caller]
     fn assert_kept(&self, store: &Store, when: &str) {
         for (mark, exponent) in self.marks {
-            assert_eq!(rate_of(store, mark), Some(device(exponent).rate()), "{when}: the comment at 10^{exponent}");
+            assert_eq!(rate_of(store, mark), device(exponent).rate(), "{when}: the comment at 10^{exponent}");
         }
     }
 }
@@ -143,7 +143,7 @@ fn a_mark_on_a_run_that_a_copy_leaves_out_is_on_no_other_clock() {
     marked.assert_kept(&copy("both.wwt", &marked.runs), "both runs copied");
     let [first, second] = marked.marks;
     let one = copy("second.wwt", &marked.runs[1..]);
-    assert_eq!(rate_of(&one, second.0), Some(device(second.1).rate()), "the run copied");
+    assert_eq!(rate_of(&one, second.0), device(second.1).rate(), "the run copied");
     assert_eq!(rate_of(&one, first.0), None, "the run left out");
 }
 

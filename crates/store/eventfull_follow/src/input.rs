@@ -34,6 +34,8 @@ pub enum InputError {
     Clock,
     /// The sample rate or a time derived from it does not fit 64 bits.
     Rate,
+    /// The track's clock counts places, such as the rows of a table, and no time.
+    Places,
 }
 
 impl InputError {
@@ -52,6 +54,7 @@ impl InputError {
             Self::Channel => "the input has no such channel",
             Self::Clock => "the input's clock is not described",
             Self::Rate => "a sample rate past 64 bits",
+            Self::Places => "the track's clock counts places, not time",
         }
     }
 }
@@ -128,7 +131,11 @@ impl SeriesInput {
             return Err(InputError::Channel);
         }
         let clock = described.clocks.get(&def.clock.get()).ok_or(InputError::Clock)?.clone();
-        let rate = clock.ticks_per_second().checked_div(series.period).ok_or(InputError::Rate)?;
+        let rate = clock
+            .ticks_per_second()
+            .ok_or(InputError::Places)?
+            .checked_div(series.period)
+            .ok_or(InputError::Rate)?;
         let lanes = usize::try_from(series.channels.0 * parts).expect("lanes of a sample fit memory");
         let lane = usize::try_from(channel * parts).expect("a channel under the lanes");
         Ok(Self {

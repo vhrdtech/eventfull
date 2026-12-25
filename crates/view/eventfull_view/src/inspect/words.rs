@@ -62,7 +62,7 @@ pub fn item_type_name(def: &TrackDefOwned) -> String {
 pub fn facts_line(def: &TrackDefOwned, clock: Option<&Clock>) -> String {
     let mut facts = Vec::new();
     if let TrackKindOwned::Series(g) = &def.kind {
-        facts.extend(clock.map(|c| sample_rate(c, Period::new(g.period))));
+        facts.extend(clock.and_then(|c| sample_rate(c, Period::new(g.period))));
         facts.extend(g.axes.iter().map(|a| format!("{} {}", group_digits(u64::from(a.extent.0)), a.name)));
         if g.axes.is_empty() {
             facts.push(format!("{} ch", g.channels.0));

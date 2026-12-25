@@ -664,6 +664,7 @@ pub struct Compact<'i> {
 pub struct RemovedClock {
     pub run: RunId,
     pub key: ClockKey,
+    /// Of a clock that counts places 1, a filler and no rate.
     pub rate: Rate,
     pub origin: ClockOrigin,
     /// A module made the run: its clocks are a module's still.

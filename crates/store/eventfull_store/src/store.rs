@@ -965,13 +965,18 @@ impl Store {
         Ok(at)
     }
 
-    /// [Refused::MapLoop] for a manual map segment of a pair with no current map whose clocks are joined already.
+    /// [Refused::MapLoop] for a manual map segment of a pair with no current map whose clocks are joined already,
+    /// [Refused::MapOfPlaces] for one of a clock that counts no time.
     fn check_map_loop(&self, call: &CallOwned) -> Result<(), StoreError> {
         let CallOwned::PutMapSegment(p) = call else { return Ok(()) };
         let graph = self.clock_graph()?;
         // a manual segment goes before a module's map, which then gives way
         let named = |clock| graph.names().resolve(clock).ok_or(StoreError::Refused(Refused::NoClock { clock }));
         let (from, to) = p.clocks();
+        let counts_places = |clock| graph.names().said(clock).is_some_and(|(_, origin)| !origin.counts_time());
+        if let Some(places) = [from, to].into_iter().find(|c| counts_places(*c)) {
+            return Err(StoreError::Refused(Refused::MapOfPlaces { clock: places.key }));
+        }
         let (from, to) = (named(from)?, named(to)?);
         if graph.current(from, to).is_none() && graph.has_path_without_modules(from, to) {
             return Err(StoreError::Refused(Refused::MapLoop { from: p.from, to: p.to }));

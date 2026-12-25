@@ -152,6 +152,7 @@ pub fn origin_to_tape(o: ClockOrigin) -> ww_tape::ClockOrigin {
         ClockOrigin::MediaStart => ww_tape::ClockOrigin::MediaStart,
         ClockOrigin::RunStart => ww_tape::ClockOrigin::SessionStart,
         ClockOrigin::Epoch => ww_tape::ClockOrigin::Epoch,
+        ClockOrigin::Order => ww_tape::ClockOrigin::Order,
     }
 }
 
@@ -164,18 +165,20 @@ pub fn origin_from_tape(o: ww_tape::ClockOrigin) -> Option<ClockOrigin> {
         ww_tape::ClockOrigin::MediaStart => ClockOrigin::MediaStart,
         ww_tape::ClockOrigin::SessionStart => ClockOrigin::RunStart,
         ww_tape::ClockOrigin::Epoch => ClockOrigin::Epoch,
-        // the first counts the rows of a table: a clock here counts time
-        ww_tape::ClockOrigin::Order | ww_tape::ClockOrigin::Unknown(_) => return None,
+        ww_tape::ClockOrigin::Order => ClockOrigin::Order,
+        ww_tape::ClockOrigin::Unknown(_) => return None,
     })
 }
 
 /// A clock as ww_tape describes it, numbered `number` in the file, of the owner of the piece it is in.
 pub fn clock_to_tape(number: u32, c: &Clock) -> ClockDefOwned {
+    // of a clock that counts places both formats hold the same filler
+    let record = c.to_def();
     ClockDefOwned {
         number: ClockNum::new(number),
         key: ww_tape::ClockKey::new(c.key().0),
-        rate: c.rate(),
-        resolution: c.resolution(),
+        rate: record.rate,
+        resolution: record.resolution,
         origin: origin_to_tape(c.origin()),
         label: c.label().to_owned(),
         owner: [0; 32],
@@ -270,6 +273,8 @@ pub(crate) struct DescribeState {
     /// Track definitions by number, encoded, with the chain that holds each
     tracks: BTreeMap<u32, (Scope, Vec<u8>)>,
     clocks: Numbers,
+    /// Those of `clocks` that count places, not time: no map is from or to one
+    places: BTreeSet<ClockKey>,
     run: RunId,
     /// The run's chains and the ids of their tracks, in the order added
     manifest: BTreeMap<ChainRef, Vec<TrackId>>,
@@ -319,6 +324,7 @@ impl DescribeState {
             notes: Vec::new(),
             tracks: BTreeMap::new(),
             clocks: Numbers::default(),
+            places: BTreeSet::new(),
             run,
             manifest: BTreeMap::from([(ChainRef::Shared, Vec::new())]),
             added: Vec::new(),
@@ -538,7 +544,16 @@ impl DescribeState {
             .ok_or(StoreError::Refused(Refused::TooMany))?;
         self.push_def(&DescribeOwned::Clock(clock_to_tape(number, c)))?;
         self.clocks.0.insert(c.key(), number);
+        if !c.origin().counts_time() {
+            self.places.insert(c.key());
+        }
         Ok(number)
+    }
+
+    /// [Refused::MapOfPlaces] where one of `clocks` was added as a clock that counts places.
+    pub(crate) fn check_mapped(&self, clocks: [ClockKey; 2]) -> Result<(), StoreError> {
+        let places = clocks.into_iter().find(|c| self.places.contains(c));
+        places.map_or(Ok(()), |clock| Err(StoreError::Refused(Refused::MapOfPlaces { clock })))
     }
 
     /// Add API bundle `bytes` of hash `hash`; the definition as held, or None where the run has one of that hash.
@@ -558,6 +573,7 @@ impl DescribeState {
     pub fn add_map(&mut self, m: &ClockMap, replaced_bytes_max: u64) -> Result<Option<ClockMapOwned>, StoreError> {
         let from = self.clocks.of(m.from())?;
         let to = self.clocks.of(m.to())?;
+        self.check_mapped([m.from(), m.to()])?;
         let segments = m
             .segments()
             .iter()
@@ -1746,21 +1762,16 @@ mod tests {
     const A: RunId = RunId { record: [0xa1; 16], nonce: 1 };
     const B: RunId = RunId { record: [0xb2; 16], nonce: 2 };
 
-    /// A clock that counts places and no time is no clock of a run.
+    /// A clock that counts places and no time goes to ww_tape's record and back; one with a rate is refused.
     #[test]
-    fn a_clock_of_places_is_refused() {
-        let time = eventfull_time::Clock::with_tick_resolution(
-            eventfull_time::ClockKey(7),
-            eventfull_time::ClockOrigin::Boot,
-            exact_units::Magnitude::pow10(9).into(),
-            "device".to_owned(),
-        )
-        .expect("a clock");
-        let mut def = super::clock_to_tape(1, &time);
-        super::clock_from_tape(&def).expect("a clock of time");
-        def.origin = ww_tape::ClockOrigin::Order;
-        let refused = super::clock_from_tape(&def).expect_err("a clock of places");
-        assert!(matches!(refused, StoreError::Refused(Refused::UnknownOrigin)), "{refused}");
+    fn a_clock_of_places_has_no_rate() {
+        let rows = eventfull_time::Clock::order(eventfull_time::ClockKey(7), "rows".to_owned());
+        let mut def = super::clock_to_tape(1, &rows);
+        assert_eq!((def.origin, def.time_rate(), def.time_resolution()), (ww_tape::ClockOrigin::Order, None, None));
+        assert_eq!(super::clock_from_tape(&def).expect("reads"), rows);
+        def.rate = exact_units::Magnitude::pow10(9).into();
+        let refused = super::clock_from_tape(&def).expect_err("a rate");
+        assert!(matches!(refused, StoreError::Clock(eventfull_time::ClockError::OrderRate)), "{refused}");
     }
 
     /// Settings of value `value` whose type's bundle has the hash `bundle`.
