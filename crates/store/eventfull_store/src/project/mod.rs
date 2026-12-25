@@ -1026,28 +1026,23 @@ impl ProjectInner {
         })
     }
 
-    /// Apply `call`, an entry `actor` in another process wrote at wall time `wall`, as read in file order: the model of a
+    /// Apply `entry`, which another process wrote at wall time `wall`, as read in file order: the model of a
     /// project open to read follows the file. A call the model refuses changes nothing.
-    /// Its place among the project's entries `place` states: an entry the model's slots hold already is passed over
+    /// Its place among the project's entries it states: an entry the model's slots hold already is passed over
     /// (None), and a place an entry refused took stays taken.
-    pub(crate) fn apply_followed(
-        &self,
-        wall: Tick,
-        actor: Actor,
-        (call, clocks, place): (&CallOwned, &[KeptClock], Option<u64>),
-    ) -> Result<Option<EntryRef>, eventfull_core::Refusal> {
+    pub(crate) fn apply_followed(&self, wall: Tick, entry: &EntryOwned) -> Result<Option<EntryRef>, eventfull_core::Refusal> {
         let mut w = self.lock();
-        if let Some(p) = place {
+        if let Some(p) = entry.place {
             if p < w.model.next_place() {
                 return Ok(None);
             }
             w.model.pass_to(p);
         }
         let mut failed = self.resolve_failed.held("no panic holds the failed resolutions");
-        offer_noted(&mut w.model, call, self.resolver.as_deref(), &mut failed);
+        offer_noted(&mut w.model, &entry.call, self.resolver.as_deref(), &mut failed);
         drop(failed);
-        let applied = w.model.apply_keeping(wall, actor, call, clocks);
-        if let Some(p) = place {
+        let applied = w.model.apply_written(wall, entry);
+        if let Some(p) = entry.place {
             w.model.pass_to(p + 1);
         }
         let (at, inverse) = applied?;
@@ -2145,7 +2140,7 @@ fn replay(
             check_base(c.base, given)?;
         }
         offer_noted(&mut read.model, &entry.call, resolver, &mut read.failed);
-        if let Err(why) = read.model.apply_keeping(Tick(*wall), entry.actor, &entry.call, &entry.clocks) {
+        if let Err(why) = read.model.apply_written(Tick(*wall), &entry) {
             read.refused.push((Tick(*wall), LostEntry::Refused(why)));
         }
         if let Some(p) = entry.place {

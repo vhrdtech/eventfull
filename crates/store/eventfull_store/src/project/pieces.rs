@@ -430,7 +430,7 @@ impl ProjectInner {
             super::offer_noted(&mut model, &entry.call, resolver, &mut failed);
             let track = entry.call.track();
             // a call refused for want of another project is no fault of the state
-            if model.apply_keeping(entry.wall, entry.actor, &entry.call, &entry.clocks).is_err() {
+            if model.apply_written(entry.wall, &entry).is_err() {
                 if model.base().is_some() || !model.state.references.is_empty() {
                     continue;
                 }

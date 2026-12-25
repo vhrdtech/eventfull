@@ -68,13 +68,22 @@ pub(crate) struct Replay {
 ///
 /// An item keeps the id its call states, as an open has it, unless two items took one id: a writer whose model lacked
 /// an item gave its id again. Then every item is told by the entry that makes it.
-pub(crate) fn replay(scan: &Scan, start: ProjectModel, resolver: Option<&dyn Resolve>) -> Replay {
-    let as_stated = pass(scan, start.clone(), resolver, ItemIds::Stated);
+pub(crate) fn replay(scan: &Scan, start: ProjectModel, resolver: Option<&dyn Resolve>, undos: Undos) -> Replay {
+    let as_stated = pass(scan, start.clone(), resolver, (ItemIds::Stated, undos));
     if as_stated.ids_again {
-        pass(scan, start, resolver, ItemIds::ByEntry)
+        pass(scan, start, resolver, (ItemIds::ByEntry, undos))
     } else {
         as_stated
     }
+}
+
+/// How the replay applies an undo, a redo and a revert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Undos {
+    /// As an open of this build does
+    AsOpened,
+    /// As older builds did, the state they left ([ProjectModel::apply_as_older_builds])
+    AsOlderBuilds,
 }
 
 /// How the replay knows an item.
@@ -86,7 +95,7 @@ enum ItemIds {
     ByEntry,
 }
 
-fn pass(scan: &Scan, start: ProjectModel, resolver: Option<&dyn Resolve>, ids: ItemIds) -> Replay {
+fn pass(scan: &Scan, start: ProjectModel, resolver: Option<&dyn Resolve>, (ids, undos): (ItemIds, Undos)) -> Replay {
     let mut failed = Failed::new();
     let mut model = start;
     offer_slots(&mut model, resolver, &mut failed);
@@ -136,7 +145,7 @@ fn pass(scan: &Scan, start: ProjectModel, resolver: Option<&dyn Resolve>, ids: I
             model.pass_to(p);
             place_next = p + 1;
         }
-        let mut call = entry.call.clone();
+        let mut entry = entry.clone();
         let names = Names {
             writers: &w,
             project: scan.project,
@@ -144,14 +153,16 @@ fn pass(scan: &Scan, start: ProjectModel, resolver: Option<&dyn Resolve>, ids: I
             found,
             ids,
         };
-        for id in items_put(&call) {
+        for id in items_put(&entry.call) {
             ids_again |= !items.insert(id) && names.makes(id);
         }
-        let applied = names.settle(&mut call).and_then(|()| {
-            offer_noted(&mut model, &call, resolver, &mut failed);
-            model
-                .apply_keeping(entry.wall, entry.actor, &call, &entry.clocks)
-                .map_err(|why| format!("the project refuses it: {}", variant(&why)))
+        let applied = names.settle(&mut entry.call).and_then(|()| {
+            offer_noted(&mut model, &entry.call, resolver, &mut failed);
+            let applied = match undos {
+                Undos::AsOpened => model.apply_written(entry.wall, &entry),
+                Undos::AsOlderBuilds => model.apply_as_older_builds(entry.wall, &entry),
+            };
+            applied.map_err(|why| format!("the project refuses it: {}", variant(&why)))
         });
         if let Err(why) = applied {
             unsettled.push(Unsettled { entry: i, why });
@@ -230,7 +241,7 @@ impl PieceStart {
         let Some(mut model) = self.model.clone() else { return gone };
         for (i, found) in entries.iter().enumerate().skip(self.entry) {
             let e = &found.entry;
-            if unseen(found) || model.apply_keeping(e.wall, e.actor, &e.call, &e.clocks).is_err() {
+            if unseen(found) || model.apply_written(e.wall, e).is_err() {
                 gone.insert(i);
             }
         }

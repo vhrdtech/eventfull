@@ -121,11 +121,11 @@ impl ProjectModel {
 
     /// The blobs `call` or what undoes it names that the project doesn't hold, each once: those of the items it puts and
     /// of the versions it takes away, a deleted item's children among them. An undo, a redo or a revert puts what
-    /// undoes the entry it names. In a project resting on another they may be that one's.
+    /// undoes the last turn of the edit it leads to. In a project resting on another they may be that one's.
     pub fn unheld_blobs(&self, call: &CallOwned) -> std::collections::BTreeSet<BlobRef> {
-        let inverse = call.of().and_then(|of| self.call_and_inverse(of)).map(|(_, inverse)| inverse);
+        let calls = call.of().map_or(core::slice::from_ref(call), |of| self.taking_back(of));
         let mut named = std::collections::BTreeSet::new();
-        for c in inverse.unwrap_or(core::slice::from_ref(call)) {
+        for c in calls {
             named.extend(c.attachments());
             let deleted = items_deleted(c);
             // a delete takes the children along, an edit leaves them as they are

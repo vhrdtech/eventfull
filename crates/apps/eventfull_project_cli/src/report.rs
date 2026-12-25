@@ -71,6 +71,10 @@ pub(crate) fn report(path: &Path, check: &Check, all: bool, paint: Paint) -> Str
         out.line("  objects that are not what the calls make them:");
         out.list(check.differs.iter().map(differing), all, paint);
     }
+    if !check.made_by_older.is_empty() {
+        out.line("  objects an older eventfull made differently of the same calls, no damage:");
+        out.list(check.made_by_older.iter().map(differing), all, paint);
+    }
     if !check.conflicts.is_empty() {
         out.line("  calls a person must decide about, made on a poorer state:");
         out.list(check.conflicts.iter().map(|c| format!("{}: {}", call(&c.call, paint), c.why)), all, paint);

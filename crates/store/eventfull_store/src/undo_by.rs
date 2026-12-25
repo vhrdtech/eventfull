@@ -17,9 +17,11 @@ use crate::{CallMadeError, ProjectFile, Store};
 pub struct Undone {
     /// The entry of the undo or the redo itself
     pub at: EntryRef,
-    /// The entry whose change it took back or brought back
+    /// The entry whose change it took back or brought back; `at` itself where a hook made another call of it that
+    /// takes nothing back
     pub edit: EntryRef,
-    /// The actor's newer entries in force it stepped over, the newest first: edits, and for a redo undos too
+    /// The actor's newer entries in force it stepped over, the newest first: edits, and for a redo undos too. None where
+    /// a hook made another call of it
     pub stepped_over: Vec<EntryRef>,
 }
 
@@ -69,16 +71,27 @@ impl ProjectFile {
         let mut chosen = None;
         let made = self.call_made_as(actor, |model, _| -> Result<CallOwned, Refused> {
             let UndoStep { call, edit, stepped_over } = next(model, actor.id, over).ok_or(nothing)?;
-            chosen = Some((edit, stepped_over));
+            chosen = Some((call.clone(), edit, stepped_over));
             Ok(call)
         });
         let at = made.map_err(|e| match e {
             CallMadeError::Maker(refused) => StoreError::Refused(refused),
             CallMadeError::Store(e) => e,
         })?;
-        let (edit, stepped_over) = chosen.expect("a call is made only of a step chosen");
-        Ok(Undone { at, edit, stepped_over })
+        let (call, edit, stepped_over) = chosen.expect("a call is made only of a step chosen");
+        // a hook may have put another call in its place
+        let instead = self.inner().with_model(|m| (m.call_of(at) != Some(&call)).then(|| edit_of(m, at)));
+        Ok(match instead {
+            None => Undone { at, edit, stepped_over },
+            Some(edit) => Undone { at, edit, stepped_over: Vec::new() },
+        })
     }
+}
+
+/// The edit that entry `at` takes back or brings back; `at` for an edit.
+fn edit_of(model: &ProjectModel, at: EntryRef) -> EntryRef {
+    let named = |x: &EntryRef| model.call_of(*x).and_then(CallOwned::of);
+    std::iter::successors(Some(at), named).last().unwrap_or(at)
 }
 
 impl Store {

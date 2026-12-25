@@ -30,6 +30,8 @@ mod replay;
 mod scan;
 mod shared;
 
+use replay::Undos;
+
 pub use refuse::{StateRefused, UnsureState};
 
 /// How far a [check] is, in bytes of the project.
@@ -74,6 +76,9 @@ pub struct Check {
     pub since_piece: Option<usize>,
     /// The objects of a state that are not what the entries make them
     pub differs: Vec<Differs>,
+    /// The objects of a state that are what an older build made of the entries, where this one makes something else:
+    /// after an undo of what was undone and redone before. No damage; the state holds every call
+    pub made_by_older: Vec<Differs>,
     /// Calls that name others in a way that can't be told, or that the full state refuses: made on a poorer state.
     /// A person decides about them
     pub conflicts: Vec<Conflict>,
@@ -306,7 +311,7 @@ fn compare(
         let slots = decoded(scan.before.as_ref().unwrap_or(&scan.slots));
         ProjectModel::from_held_slots(project, slots)
     };
-    let replay = replay::replay(scan, start, resolver);
+    let replay = replay::replay(scan, start.clone(), resolver, Undos::AsOpened);
     let damaged = scan.damaged_entries();
     if let Some(first) = damaged.first() {
         undecided.push(Undecided::Damage { places: damaged.len() as u64, first: first.what.clone() });
@@ -345,6 +350,7 @@ fn compare(
         unnamed_bytes: scan.parts.unnamed_bytes(replay.model.state.blobs.values()),
         clocks_redefined: scan.shared.redefined(),
         differs: Vec::new(),
+        made_by_older: Vec::new(),
         conflicts: replay
             .unsettled
             .iter()
@@ -364,7 +370,11 @@ fn compare(
             .map(|(i, e)| call_at(i, e))
             .collect(),
     };
-    let differs = differs(&replay, in_file, opened.as_ref());
+    let mut differs = differs(&replay, in_file.as_ref(), opened.as_ref());
+    if !differs.is_empty() {
+        let older = replay::replay(scan, start, resolver, Undos::AsOlderBuilds);
+        (check.made_by_older, differs) = split_older(differs, &self::differs(&older, in_file.as_ref(), opened.as_ref()));
+    }
     // what an open lacks for want of another project is not lost, and what the state holds of entries the file lost
     // is no fault of the state
     let refused: BTreeSet<u64> = check.conflicts.iter().map(|c| c.call.entry).collect();
@@ -515,8 +525,18 @@ impl CallAt {
     }
 }
 
+/// `differs` parted into the objects that are as older builds make them and the others; `from_older` are those not as
+/// older builds make them.
+fn split_older(differs: Vec<Differs>, from_older: &[Differs]) -> (Vec<Differs>, Vec<Differs>) {
+    let from_older: BTreeMap<SlotKey, &Differs> = from_older.iter().map(|d| (d.object, d)).collect();
+    differs.into_iter().partition(|d| {
+        let unlike_both = |o: &Differs| (d.in_file && o.in_file) || (d.when_opened && o.when_opened);
+        !from_older.get(&d.object).is_some_and(|o| unlike_both(o))
+    })
+}
+
 /// The objects of the state in the file and of the one an open reads that are not as `replay` makes them.
-fn differs(replay: &replay::Replay, in_file: Option<BTreeMap<SlotKey, SlotOwned>>, opened: Option<&ProjectModel>) -> Vec<Differs> {
+fn differs(replay: &replay::Replay, in_file: Option<&BTreeMap<SlotKey, SlotOwned>>, opened: Option<&ProjectModel>) -> Vec<Differs> {
     // places are counted anew where a writer's model lacked calls: they say nothing of the state then
     let normal = |slots: BTreeMap<SlotKey, SlotOwned>| -> BTreeMap<SlotKey, SlotOwned> {
         if replay.places_again {
@@ -532,7 +552,7 @@ fn differs(replay: &replay::Replay, in_file: Option<BTreeMap<SlotKey, SlotOwned>
         state.retain(|_, v| !is_empty(v));
         made.keys().chain(state.keys()).filter(|k| made.get(k) != state.get(k)).copied().collect()
     };
-    let file = in_file.map(unlike).unwrap_or_default();
+    let file = in_file.cloned().map(unlike).unwrap_or_default();
     let open = opened.map(|m| unlike(m.slots().into_iter().collect())).unwrap_or_default();
     file.union(&open)
         .map(|k| Differs {

@@ -67,6 +67,13 @@ impl ProjectModel {
         };
         let (call, inverse) = self.call_and_inverse(root).expect("an entry's chain of undos ends at an entry applied");
         keys.extend(subjects(root, call, inverse).iter().map(slot_of));
+        keys.extend(self.slots_made_along(at));
+        // a keep taken back joins its cut, which an undo of an older build may have made: what undoes this entry names it
+        let undoes = self.call_and_inverse(at).map_or(&[][..], |(_, undoes)| undoes);
+        keys.extend(undoes.iter().filter_map(|c| match c {
+            CallOwned::Keep(k) => Some(SlotKey::Cut(k.of)),
+            _ => None,
+        }));
         // an undo or a redo applies an inverse as its own entry: a cut made again is keyed by it
         if let Some((_, applied)) = self.turns.applied_by(at).and_then(|from| self.call_and_inverse(from)) {
             keys.extend(applied.iter().flat_map(|c| subjects(at, c, &[])).map(|s| slot_of(&s)));
@@ -80,6 +87,22 @@ impl ProjectModel {
             CallOwned::DropBlobs(d) => keys.extend(d.hashes.iter().map(|h| SlotKey::Blob(*h))),
             CallOwned::EditPaths(_) => keys.extend(versions_by(root, call).map(SlotKey::PathVersion)),
             _ => {}
+        }
+        keys
+    }
+
+    /// The slots of the cuts and puts that entry `at` and those along its chain of undos made themselves: each tells whether
+    /// its entry is in force, which `at` changed along the whole chain.
+    fn slots_made_along(&self, at: EntryRef) -> Vec<SlotKey> {
+        let chain = std::iter::successors(Some(at), |x| self.call_of(*x).and_then(CallOwned::of));
+        let facts = chain.filter_map(|x| match x {
+            EntryRef::Fact(f) => Some(f),
+            EntryRef::Project(_) => None,
+        });
+        let mut keys = Vec::new();
+        for f in facts {
+            keys.extend(self.state.cuts.contains_key(&f).then_some(SlotKey::Cut(f)));
+            keys.extend(self.state.puts.contains_key(&f).then_some(SlotKey::Put(f)));
         }
         keys
     }

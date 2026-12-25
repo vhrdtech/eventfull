@@ -470,6 +470,73 @@ fn write_unchecked(p: &ProjectFile, clocks: &[eventfull_core::KeptClock], each: 
     }
 }
 
+/// Write `call` as builds before CORE-239 and CORE-243 did.
+fn write_as_older(p: &ProjectFile, call: CallOwned) -> EntryRef {
+    let inner = &p.inner;
+    let mux = inner.mux().expect("a mux");
+    let mut w = inner.lock();
+    let place = w.model.next_place();
+    let mut entry = EntryOwned {
+        wall: Tick(1),
+        actor: inner.options.actor,
+        open: inner.open,
+        call,
+        inverse: Vec::new(),
+        place: Some(place),
+        clocks: Vec::new(),
+    };
+    let (at, inverse) = w.model.apply_as_older_builds(Tick(1), &entry).expect("applied");
+    entry.inverse = inverse;
+    inner.write_entry(&mux, &mut w, at, &entry).expect("written");
+    let w = &mut *w;
+    if let Some(slots) = w.slots.as_mut() {
+        slots.after_entry(&w.model, at, place);
+    }
+    at
+}
+
+/// A project an older build wrote, where a cut undone, redone and undone again stayed cut: it opens with the cut gone, a
+/// check names the cuts as made by an older build and not as damage, and a rewrite is taken.
+#[test]
+fn a_cut_an_older_build_left_is_no_damage() {
+    use eventfull_core::{CutOwned, Reach, Redo, SlotKey, Stretch, TrackId, TracksOwned, Undo};
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let run = RunId { record: [0xa; 16], nonce: 1 };
+    let stretch = Stretch {
+        track: TrackId(5),
+        reach: Reach { start: Tick(0), end: None },
+        frontier: None,
+    };
+    let p = ProjectFile::create(&path, options()).expect("created");
+    p.call(CallOwned::Began(TracksOwned { run, tracks: vec![TrackId(5)] })).expect("began");
+    let cut = CallOwned::Cut(CutOwned { run, stretches: vec![stretch], why: None });
+    let of = p.call(cut).expect("cut");
+    let undo = write_as_older(&p, CallOwned::Undo(Undo { of }));
+    let redo = write_as_older(&p, CallOwned::Redo(Redo { of: undo }));
+    write_as_older(&p, CallOwned::Undo(Undo { of }));
+    let is_cut = |p: &ProjectFile| p.state().removed(run, TrackId(5), Tick(1), 0).is_some();
+    assert!(is_cut(&p), "the older build left the cut its redo made");
+    p.close().expect("closed");
+
+    let checked = crate::check::check(&path, &crate::StoreOptions::deterministic()).expect("checked");
+    assert_eq!(checked.verdict(), crate::check::Verdict::Whole, "{checked:?}");
+    assert!(checked.differs.is_empty(), "{checked:?}");
+    let EntryRef::Fact(redone) = redo else {
+        panic!("a redo of a cut goes on its run's facts track")
+    };
+    let named = checked.made_by_older.iter().find(|d| d.object == SlotKey::Cut(redone));
+    assert!(named.is_some_and(|d| d.in_file && !d.when_opened), "{checked:?}");
+
+    let p = ProjectFile::open(&path, options()).expect("opened");
+    assert!(p.lost().is_empty(), "{:?}", p.lost());
+    assert!(!is_cut(&p), "undone, as the entries say");
+    p.inner.compact(crate::check::UnsureState::Refuse, |_| Ok(Vec::new())).expect("compacted");
+    p.close().expect("closed");
+    let checked = crate::check::check(&path, &crate::StoreOptions::deterministic()).expect("checked");
+    assert_eq!(checked.verdict(), crate::check::Verdict::Whole, "{checked:?}");
+}
+
 fn kept_clock(run: u64, key: u64, exponent: i8) -> eventfull_core::KeptClock {
     eventfull_core::KeptClock {
         run: eventfull_core::RunId { record: [0xa; 16], nonce: run },

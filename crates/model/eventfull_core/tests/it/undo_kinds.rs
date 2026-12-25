@@ -1,9 +1,10 @@
 //! The kinds of what an entry changed (CORE-239), and the undo that steps over some.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::*;
 use exact_units::Ratio64;
+use shrink_wrap::prelude::*;
 
 use crate::entries::{ACTOR, PROJECT, every_call};
 use crate::model::{assert_same, begun};
@@ -160,6 +161,155 @@ fn a_cut_redone_is_undone_again() {
         }
     }
     assert_same(&full.state, &carried.state, "from slots");
+}
+
+/// A cut of ticks 0 to 9 of run 2's track 5, and a keep on it of each of `keeps`, their first and last ticks.
+fn cut_and_keeps(m: &mut ProjectModel, keeps: &[(i64, i64)]) -> FactRef {
+    let stretch = |start, end| Stretch {
+        track: TrackId(5),
+        reach: Reach { start: Tick(start), end: Some(Tick(end)) },
+        frontier: None,
+    };
+    let of = fact_of(apply(m, &CallOwned::Cut(CutOwned { run: run(2), stretches: vec![stretch(0, 9)], why: None })));
+    for (from, to) in keeps {
+        apply(m, &CallOwned::Keep(KeepOwned { of, stretches: vec![stretch(*from, *to)] }));
+    }
+    of
+}
+
+/// The ticks of 0 to 9 that are cut.
+fn cut_ticks(m: &ProjectModel) -> Vec<i64> {
+    (0..10).filter(|t| m.state.removed(run(2), TrackId(5), Tick(*t), 0).is_some()).collect()
+}
+
+/// What a keep brought back is removed by the same cut once the keep is undone: the undo of the cut brings all back.
+#[test]
+fn a_keep_undone_joins_its_cut_which_brings_all_back() {
+    let mut full = begun();
+    let mut carried = full.compacted();
+    for m in [&mut full, &mut carried] {
+        let of = cut_and_keeps(m, &[(3, 5), (5, 7)]);
+        let cuts = m.state.cuts.len();
+        let left: [&[i64]; 4] = [&[0, 1, 2, 8, 9], &[0, 1, 2, 6, 7, 8, 9], &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], &[]];
+        assert_eq!(cut_ticks(m), left[0]);
+        for round in 0..3 {
+            for (undone, want) in left.iter().enumerate().skip(1) {
+                step(m, ACTOR, UndoKinds::NONE, false);
+                assert_eq!(cut_ticks(m), *want, "round {round}, {undone} undone");
+                assert_eq!(cut_ticks(&m.compacted()), *want, "round {round}, {undone} undone, from the slots");
+            }
+            for (undone, want) in left.iter().enumerate().rev().skip(1) {
+                step(m, ACTOR, UndoKinds::NONE, true);
+                assert_eq!(cut_ticks(m), *want, "round {round}, {undone} undone still");
+                assert_eq!(cut_ticks(&m.compacted()), *want, "round {round}, {undone} undone still, from the slots");
+            }
+            assert_eq!(m.state.cuts.len(), cuts, "no other cut is made");
+            assert_eq!(m.state.cuts.get(&of).map(|c| c.keeps.len()), Some(2));
+        }
+    }
+    assert_same(&full.state, &carried.state, "from slots");
+}
+
+/// `call` as an older build wrote it, on the state `m` has.
+fn older_entry(m: &ProjectModel, call: CallOwned) -> EntryOwned {
+    let mut entry = EntryOwned {
+        wall: Tick(0),
+        actor: ACTOR,
+        open: OpenId(1),
+        call,
+        inverse: Vec::new(),
+        place: Some(m.next_place()),
+        clocks: Vec::new(),
+    };
+    entry.inverse = m.clone().apply_as_older_builds(Tick(0), &entry).expect("an older build took it").1;
+    entry
+}
+
+/// An older build took a keep back by a cut of its own, which later entries may name: read back, it is made again.
+#[test]
+fn an_undo_an_older_build_wrote_is_applied_as_it_was() {
+    let mut m = begun();
+    let of = cut_and_keeps(&mut m, &[(3, 5)]);
+    let undo = older_entry(&m, m.undo_next(ACTOR.id).expect("the keep"));
+    let (at, inverse) = m.apply_written(Tick(0), &undo).expect("read back");
+    assert_eq!(inverse, undo.inverse);
+    let own = fact_of(at);
+    assert!(m.state.cuts.contains_key(&own), "the cut it made");
+    assert_eq!(m.state.cuts.get(&of).map(|c| c.keeps.len()), Some(1), "the first cut keeps what it kept");
+    assert_eq!(cut_ticks(&m).len(), 10);
+    for round in 0..2 {
+        step(&mut m, ACTOR, UndoKinds::NONE, true);
+        assert_eq!(cut_ticks(&m), [0, 1, 2, 6, 7, 8, 9], "redone in round {round}");
+        let again = step(&mut m, ACTOR, UndoKinds::NONE, false);
+        assert_eq!(cut_ticks(&m).len(), 10, "undone in round {round}");
+        assert!(m.changed_slots(again).contains(&SlotKey::Cut(own)), "the cut joined is written");
+    }
+}
+
+/// Put the slots entry `at` changed in `m` to `written`, as a writer does; they are every slot of the model then.
+fn put_slots(written: &mut BTreeMap<SlotKey, SlotOwned>, m: &ProjectModel, at: EntryRef, what: &str) {
+    for k in m.changed_slots(at) {
+        match m.slot(k) {
+            Some(v) => _ = written.insert(k, v),
+            None => _ = written.remove(&k),
+        }
+    }
+    let all: BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
+    assert_eq!(*written, all, "the slots after {what}");
+}
+
+/// An undo that finds its edit out of force changes only which entries are in force: the slot of a cut that one of
+/// them made says so.
+#[test]
+fn an_undo_that_applies_nothing_writes_the_slots_of_its_chain() {
+    let mut m = begun();
+    let mut written: BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
+    let of = EntryRef::Fact(cut_and_keeps(&mut m, &[]));
+    put_slots(&mut written, &m, of, "the cut");
+    let undo = step(&mut m, ACTOR, UndoKinds::NONE, false);
+    put_slots(&mut written, &m, undo, "its undo");
+    let redo = older_entry(&m, CallOwned::Redo(Redo { of: undo }));
+    let (redone, _) = m.apply_written(Tick(0), &redo).expect("read back");
+    put_slots(&mut written, &m, redone, "a redo that made a cut of its own");
+    assert!(m.state.cuts.contains_key(&fact_of(redone)));
+    let again = step(&mut m, ACTOR, UndoKinds::NONE, false);
+    put_slots(&mut written, &m, again, "the undo again");
+    let reverted = apply(&mut m, &CallOwned::Revert(Revert { of: redone }));
+    put_slots(&mut written, &m, reverted, "a revert of the redo");
+    assert_eq!(cut_ticks(&m), [0_i64; 0]);
+}
+
+/// A redo refused for a cause of its own names that cause, whatever else was undone since.
+#[test]
+fn a_redo_refused_for_a_hidden_run_says_so() {
+    let mut m = begun();
+    apply(&mut m, &edit(vec![put("data/a", 1)]));
+    apply(&mut m, &edit(vec![put_table("data/a", None)]));
+    let undo_table = step(&mut m, ACTOR, UndoKinds::NONE, false);
+    step(&mut m, ACTOR, UndoKinds::NONE, false);
+    apply(&mut m, &CallOwned::DeleteRun(RunOnly { run: run(1) }));
+    refused(&mut m, ACTOR, &CallOwned::Redo(Redo { of: undo_table }), Refusal::Hidden { run: run(1) });
+}
+
+/// An entry of this build is read back as it was made, and by the rule of older builds a redone cut stays.
+#[test]
+fn what_undoes_a_written_entry_tells_how_it_was_made() {
+    let mut m = begun();
+    let mut read = m.clone();
+    let mut older = m.clone();
+    cut_and_keeps(&mut m, &[(3, 5)]);
+    cut_and_keeps(&mut read, &[(3, 5)]);
+    cut_and_keeps(&mut older, &[(3, 5)]);
+    for redo in [false, false, true, true, false, false] {
+        let next = if redo { m.redo_next(ACTOR.id) } else { m.undo_next(ACTOR.id) };
+        let mut entry = older_entry(&older, next.expect("one more"));
+        entry.inverse = m.apply(Tick(0), ACTOR, &entry.call).expect("made").1;
+        read.apply_written(Tick(0), &entry).expect("read back");
+        older.apply_as_older_builds(Tick(0), &entry).expect("applied");
+        assert_eq!(read.state, m.state, "{entry:?}");
+    }
+    assert_eq!(cut_ticks(&m), [0_i64; 0]);
+    assert_eq!(cut_ticks(&older).len(), 10, "an older build left the cut it made again");
 }
 
 /// An edit redone without the one before it is undone to the state the redo met, not to the one the edit met.
@@ -391,8 +541,8 @@ struct Random {
     base: ProjectModel,
     m: ProjectModel,
     log: Vec<Made>,
-    /// The cuts of the base no keep named yet. A keep of a cut that was undone and made again would name the cut it was.
-    whole_cuts: Vec<FactRef>,
+    /// The slots a writer put after each entry
+    written: BTreeMap<SlotKey, SlotOwned>,
     /// Tells apart the ranges of the puts
     puts: i64,
 }
@@ -404,8 +554,9 @@ impl Random {
         for n in ITEMS {
             make(&CallOwned::PutItem(base_item(n, 0)));
         }
+        // a keep on a cut without a frontier may fix one
         let cut = |track| {
-            let frontier = Some(Frontier { next: 50, backfill: None });
+            let frontier = (track != 6).then_some(Frontier { next: 50, backfill: None });
             let stretch = Stretch {
                 track: TrackId(track),
                 reach: Reach { start: Tick(0), end: None },
@@ -413,9 +564,12 @@ impl Random {
             };
             CallOwned::Cut(CutOwned { run: run(3), stretches: vec![stretch], why: None })
         };
-        let whole_cuts = (5..=7).map(|track| make(&cut(track))).map(fact_of).collect();
+        for track in 5..=7 {
+            make(&cut(track));
+        }
         let m = base.clone();
-        Self { rng: Rng(seed), base, m, log: Vec::new(), whole_cuts, puts: 0 }
+        let written = m.slots().into_iter().collect();
+        Self { rng: Rng(seed), base, m, log: Vec::new(), written, puts: 0 }
     }
 
     /// An edit that the model may refuse; none where what it would change is not there.
@@ -469,14 +623,16 @@ impl Random {
     fn edit_of_cuts(&mut self) -> Option<CallOwned> {
         let start = self.rng.tick(10);
         let reach = Reach { start: Tick(start), end: Some(Tick(start + self.rng.tick(5))) };
-        if self.rng.below(3) > 0 {
+        if self.rng.below(3) == 0 {
             let frontier = Some(Frontier { next: self.rng.below(60), backfill: None });
             let stretch = Stretch { track: TrackId(7), reach, frontier };
             return Some(CallOwned::Cut(CutOwned { run: run(1), stretches: vec![stretch], why: None }));
         }
-        let of = self.whole_cuts.pop()?;
+        let there: Vec<FactRef> = self.m.state.cuts.keys().copied().filter(|of| self.m.in_force(EntryRef::Fact(*of))).collect();
+        let of = self.rng.one_of(&there)?;
         let track = self.m.state.cuts.get(&of)?.stretches.first()?.track;
-        Some(CallOwned::Keep(KeepOwned { of, stretches: vec![Stretch { track, reach, frontier: None }] }))
+        let frontier = (self.rng.below(4) == 0).then(|| Frontier { next: self.rng.below(60), backfill: None });
+        Some(CallOwned::Keep(KeepOwned { of, stretches: vec![Stretch { track, reach, frontier }] }))
     }
 
     fn edit_of_files(&mut self) -> Option<CallOwned> {
@@ -567,6 +723,7 @@ impl Random {
     /// Apply `call`: a refused one changes nothing, and after either the state is the one of the entries in force.
     fn make(&mut self, actor: Actor, call: CallOwned) -> Result<EntryRef, Refusal> {
         let before = self.m.clone();
+        let bytes_max = before.undo_bytes_max(&call).expect("encodes");
         match self.m.apply(Tick(0), actor, &call) {
             Err(r) => {
                 assert_eq!(format!("{:?}", self.m), format!("{before:?}"), "{call:?} refused as {r:?}");
@@ -577,8 +734,15 @@ impl Random {
             }
             Ok((at, inverse)) => {
                 let what = format!("{call:?} at {at:?}");
+                let bytes: usize = inverse.iter().map(|c| c.to_ww_bytes_owned().expect("encodes").len()).sum();
+                assert!(bytes <= bytes_max, "{bytes} bytes undo {what}, {bytes_max} said");
+                put_slots(&mut self.written, &self.m, at, &what);
                 self.log.push(Made { at, actor, call, undoable: !inverse.is_empty() });
-                assert_same(&self.replayed().state, &self.m.state, &what);
+                let replayed = self.replayed();
+                assert_same(&replayed.state, &self.m.state, &what);
+                for (of, cut) in &replayed.state.cuts {
+                    assert_eq!(self.m.state.cuts.get(of), Some(cut), "{what}: the cut {of:?} with its keeps");
+                }
                 Ok(at)
             }
         }
@@ -588,7 +752,9 @@ impl Random {
     fn replayed(&self) -> ProjectModel {
         let mut m = self.base.clone();
         for e in &self.log {
-            if e.call.of().is_none() && self.m.in_force(e.at) {
+            // a keep brought back by its actor while the cut of another is undone keeps nothing
+            let on_no_cut = matches!(&e.call, CallOwned::Keep(k) if !self.m.in_force(EntryRef::Fact(k.of)));
+            if e.call.of().is_none() && self.m.in_force(e.at) && !on_no_cut {
                 let (at, _) = m.apply(Tick(0), e.actor, &e.call).unwrap_or_else(|r| panic!("{:?} replayed: {r:?}", e.call));
                 assert_eq!(at, e.at, "it keeps its number");
             } else {
@@ -719,4 +885,67 @@ fn the_state_is_what_the_entries_in_force_make() {
     let mut want: BTreeSet<String> = by_kind.map(|c| name_of(&c)).collect();
     want.insert("DeleteItem".to_owned());
     assert_eq!(tally.edits, want, "an edit of each kind was made");
+}
+
+/// A table with run 1's data at `path`.
+fn put_table(path: &str, moved_from: Option<&str>) -> PathEditOwned {
+    let value = typed_value(1, vec![run(1)]);
+    PathEditOwned::Put(PutPathOwned { path: path.into(), value, moved_from: moved_from.map(Into::into) })
+}
+
+/// Pieces trimmed away with run 1.
+fn trim() -> CallOwned {
+    CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run(1)]), forgets: vec![] })
+}
+
+/// No undo and no redo brings back a table whose run a trim took, by the calls it applies and not by those of the
+/// entry it names; an entry read back is applied all the same.
+#[test]
+fn a_table_whose_run_is_gone_does_not_come_back() {
+    let gone = Err(Refusal::Missing(Missing::Run(run(1))));
+    let mut m = begun();
+    apply(&mut m, &edit(vec![put_table("data/a", None)]));
+    apply(&mut m, &edit(vec![remove("data/a")]));
+    let undo_remove = m.undo_next(ACTOR.id).expect("the removal");
+    assert_eq!(m.check_attachments(&undo_remove), Ok(()), "while the run is there");
+    let mut undone = m.clone();
+    apply(&mut m, &trim());
+    assert_eq!(m.check_attachments(&undo_remove), gone, "an undo");
+    apply(&mut m, &undo_remove);
+
+    for _ in 0..2 {
+        step(&mut undone, ACTOR, UndoKinds::NONE, false);
+    }
+    apply(&mut undone, &trim());
+    let redo_put = undone.redo_next(ACTOR.id).expect("the put");
+    assert_eq!(undone.check_attachments(&redo_put), gone, "a redo");
+}
+
+/// A table whose run is lost while it is there keeps its undos: a move of it is taken back.
+#[test]
+fn a_table_there_without_its_run_is_moved_back() {
+    let mut m = begun();
+    apply(&mut m, &edit(vec![put_table("data/a", None)]));
+    apply(&mut m, &edit(vec![put_table("data/b", Some("data/a")), remove("data/a")]));
+    apply(&mut m, &trim());
+    let undo = m.undo_next(ACTOR.id).expect("the move");
+    assert_eq!(m.check_attachments(&undo), Ok(()));
+    apply(&mut m, &undo);
+    assert!(m.state.paths.contains_key("data/a"));
+}
+
+/// The bytes an undo needs are those of what it applies: after a redo that is not what the edit first took away.
+#[test]
+fn an_undo_needs_the_blobs_of_what_it_applies() {
+    let mut m = begun();
+    let blob = |n| BlobRef { hash: ContentHash([n; 32]), len: 10 };
+    let with = |n| CallOwned::PutItem(UserItemOwned { attachments: vec![blob(n)], ..base_item(1, 0) });
+    apply(&mut m, &with(1));
+    let of = apply(&mut m, &with(2));
+    let undo = CallOwned::Undo(Undo { of });
+    assert_eq!(m.unheld_blobs(&undo), BTreeSet::from([blob(1), blob(2)]));
+    let undone = apply(&mut m, &undo);
+    step(&mut m, ACTOR, UndoKinds::NONE, false);
+    apply(&mut m, &CallOwned::Redo(Redo { of: undone }));
+    assert_eq!(m.unheld_blobs(&undo), BTreeSet::from([blob(2)]), "the first version is not put back");
 }
