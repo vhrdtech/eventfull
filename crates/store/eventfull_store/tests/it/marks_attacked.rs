@@ -340,3 +340,28 @@ fn a_comment_taken_over_goes_to_no_modules_clock() {
     let taken = here.clock_names().taken_item(saved, &from.clock_names()).expect("encodes");
     assert_ne!(taken.item.anchors[0].run, Some(module), "the module's clock");
 }
+
+/// Whether a run made here of a run that a module made in a library is marked as a module's.
+fn made_of_a_librarys_module(whole: bool) -> bool {
+    let dir = tempfile::tempdir().expect("scratch");
+    let lib = open(&dir.path().join("lib.wwt"));
+    let module = Writes { module: true, ..Writes::on(1, DEVICE, 9) }.write(&lib);
+    lib.put(module, &[put_track()], None, Aborted::Refuse).expect("shown");
+    let id = lib.project().id();
+    lib.close().expect("closes");
+    let store = open(&dir.path().join("p.wwt"));
+    store.refer(id, "lib.wwt", whole).expect("refers");
+    let made = Writes { inputs: &[module], ..Writes::on(2, DEVICE, 9) }.write(&store);
+    store.described(made).expect("the definitions").by_module()
+}
+
+#[test]
+fn a_run_made_of_a_module_of_a_library_beneath_is_a_modules() {
+    assert!(made_of_a_librarys_module(true));
+}
+
+#[test]
+#[ignore = "CORE-235: the names miss a library run not shown"]
+fn a_run_made_of_a_librarys_module_is_a_modules_before_it_is_shown() {
+    assert!(made_of_a_librarys_module(false));
+}
