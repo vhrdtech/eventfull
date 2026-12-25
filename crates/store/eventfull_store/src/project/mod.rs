@@ -63,6 +63,10 @@ pub const ENTRY_CLOCK: &str = "wall";
 pub const ENTRY_BYTES_MAX: usize = 4 << 20;
 /// Bytes of a record block around its one entry: heads and the clock, with room to spare.
 const ENTRY_BLOCK_EXTRA_BYTES: usize = 256;
+/// Bytes of an entry beside its call, what undoes it and its clocks, at most.
+const ENTRY_HEAD_BYTES: usize = 256;
+/// Bytes of one clock an entry keeps, at most.
+const ENTRY_CLOCK_BYTES: usize = 96;
 /// Tracks one put names at most.
 pub const PUT_TRACKS_MAX: usize = 4096;
 /// Why a prune is refused when the host's hook adjusts it: its head is written as asked, so the call can't change.
@@ -1516,6 +1520,7 @@ impl ProjectInner {
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
         w.model.check_clocks(&clocks).map_err(StoreError::Project)?;
+        check_entry_fits(&w.model, &call, clocks.len())?;
         let wire = if clocks.iter().any(|c| c.places) {
             eventfull_core::VERSION
         } else if clocks.is_empty() {
@@ -1773,6 +1778,19 @@ fn project_track(clock: ClockNum, wire: eventfull_core::WireVersion) -> TrackSpe
         items: Items::ShrinkWrap(entry),
         ..entry_track(clock, PROJECT_TRACK, [0; 32])
     }
+}
+
+/// Refused ([Refused::TooMany]) when the entry of `call`, with what undoes it and `clocks` clocks, may be longer than
+/// [ENTRY_BYTES_MAX]: asked before the model takes the call, for an entry applied and not written stops the open.
+fn check_entry_fits(model: &ProjectModel, call: &CallOwned, clocks: usize) -> Result<(), StoreError> {
+    let own = call.to_ww_bytes_owned().map_err(StoreError::Encode)?.len();
+    let undo = model.undo_bytes_max(call).map_err(StoreError::Encode)?;
+    let clocks = clocks.saturating_mul(ENTRY_CLOCK_BYTES);
+    let parts = [own, undo, clocks, ENTRY_HEAD_BYTES, ENTRY_BLOCK_EXTRA_BYTES];
+    if parts.into_iter().fold(0, usize::saturating_add) > ENTRY_BYTES_MAX {
+        return Err(StoreError::Refused(Refused::TooMany));
+    }
+    Ok(())
 }
 
 /// One record block holding `entry` on `track`.

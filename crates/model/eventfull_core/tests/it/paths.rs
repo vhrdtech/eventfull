@@ -2,6 +2,7 @@
 //! bytes they name; the wire version their file states.
 
 use eventfull_core::*;
+use shrink_wrap::SerializeShrinkWrapOwned;
 
 use crate::entries::{ACTOR, PROJECT};
 use crate::model::{assert_same, begun};
@@ -297,4 +298,38 @@ fn a_value_lies_in_the_slots_once() {
     assert_same(&m.state, &again.state, "from the slots");
     assert_eq!(again.state.paths.get("files/a"), Some(&typed_value(2, Vec::new())));
     assert_eq!(again.state.paths.get("files/b"), None, "the newest version is a removal");
+}
+
+/// The bytes said to undo a call are never fewer than those that do, for paths, items with children, and undos of them.
+#[test]
+fn the_undo_of_a_call_takes_no_more_than_said() {
+    let mut m = begun();
+    let made = |m: &mut ProjectModel, call: CallOwned| {
+        let max = m.undo_bytes_max(&call).expect("encodes");
+        let before = m.state.clone();
+        let (at, inverse) = m.apply(Tick(0), ACTOR, &call).unwrap_or_else(|r| panic!("{call:?} refused: {r:?}"));
+        let bytes: usize = inverse.iter().map(|c| c.to_ww_bytes_owned().expect("encodes").len()).sum();
+        assert!(bytes <= max, "{bytes} bytes undo {call:?}, {max} said");
+        assert!(!inverse.is_empty() || before == m.state, "{call:?} says what undoes it");
+        at
+    };
+    let long = |n: usize| typed_value(0, vec![run(1); n]);
+    made(&mut m, edit(vec![put_value("files/a", long(200)), put("files/b", 1)]));
+    let replaced = made(&mut m, edit(vec![put("files/a", 1), remove("files/b"), put("files/c", 1)]));
+    let undo = made(&mut m, CallOwned::Undo(Undo { of: replaced }));
+    made(&mut m, CallOwned::Redo(Redo { of: undo }));
+    let next = |m: &ProjectModel| match m.next_ref(EntryTrack::Project) {
+        EntryRef::Project(at) => at.ordinal,
+        EntryRef::Fact(_) => panic!("a user item is the project's"),
+    };
+    let first = next(&m);
+    let comment = |n: u64, parent: Option<u64>| CallOwned::PutItem(crate::thread::comment(n, parent, &"x".repeat(300)));
+    let root = made(&mut m, comment(first, None));
+    for n in first + 1..first + 4 {
+        made(&mut m, comment(n, Some(first)));
+    }
+    let gone = made(&mut m, CallOwned::DeleteItem(DeleteItem { id: root }));
+    made(&mut m, CallOwned::Undo(Undo { of: gone }));
+    let edits = vec![ItemEditOwned::Delete(DeleteItem { id: root })];
+    made(&mut m, CallOwned::EditItems(EditItemsOwned { edits }));
 }

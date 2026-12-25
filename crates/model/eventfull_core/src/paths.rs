@@ -33,8 +33,9 @@ pub const PATH_BYTES_MAX: usize = 1024;
 pub const EDIT_PATHS_MAX: usize = 4096;
 /// Bytes of one typed value. A longer one is a blob.
 pub const PATH_VALUE_BYTES_MAX: usize = 256 << 10;
-/// Bytes of all typed values one [EditPaths] puts, and of all it replaces or removes, each.
-pub const PATH_EDIT_BYTES_MAX: usize = 16 << 20;
+/// Bytes of all typed values one [EditPaths] puts, replaces and removes together: its entry holds each, to do it and to
+/// undo it.
+pub const PATH_EDIT_BYTES_MAX: usize = 3 << 20;
 /// Runs one value names, and blobs it names beside its own.
 pub const PATH_NAMED_MAX: usize = 256;
 /// Bytes of a media type.
@@ -172,8 +173,8 @@ pub enum PathFault {
     Twice,
     /// Nothing is there to remove.
     NotThere,
-    /// Its typed value is longer than [PATH_VALUE_BYTES_MAX], or the values up to this edit than
-    /// [PATH_EDIT_BYTES_MAX].
+    /// Its typed value is longer than [PATH_VALUE_BYTES_MAX], or the values up to this edit, with those they replace,
+    /// than [PATH_EDIT_BYTES_MAX].
     ValueBytes,
     /// Its media type is longer than [MEDIA_TYPE_BYTES_MAX].
     MediaType,
@@ -341,7 +342,7 @@ impl ProjectModel {
     fn check_edits(&self, edits: &[PathEditOwned]) -> Result<(), Refusal> {
         let removed: BTreeSet<&str> = edits.iter().filter(|e| e.value().is_none()).filter_map(PathEditOwned::path).collect();
         let mut seen = BTreeSet::new();
-        let (mut put_bytes, mut old_bytes) = (0usize, 0usize);
+        let mut bytes = 0usize;
         for (k, e) in edits.iter().enumerate() {
             let fault = |why| Refusal::User(UserRefusal::Path(PathRefusal { edit: u32::try_from(k).unwrap_or(u32::MAX), why }));
             let path = e.path().ok_or_else(|| fault(PathFault::UnknownEdit))?;
@@ -363,9 +364,9 @@ impl ProjectModel {
                 _ if old.is_none() => return Err(fault(PathFault::NotThere)),
                 _ => {}
             }
-            put_bytes = put_bytes.saturating_add(e.value().map_or(0, PathValueOwned::typed_bytes));
-            old_bytes = old_bytes.saturating_add(old.map_or(0, PathValueOwned::typed_bytes));
-            if put_bytes.max(old_bytes) > PATH_EDIT_BYTES_MAX {
+            let both = e.value().into_iter().chain(old);
+            bytes = both.map(PathValueOwned::typed_bytes).fold(bytes, usize::saturating_add);
+            if bytes > PATH_EDIT_BYTES_MAX {
                 return Err(fault(PathFault::ValueBytes));
             }
         }

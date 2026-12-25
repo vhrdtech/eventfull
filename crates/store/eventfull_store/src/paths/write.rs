@@ -3,20 +3,15 @@
 use core::ops::Bound;
 
 use eventfull_core::{
-    Actor, CallOwned, EDIT_PATHS_MAX, EditPathsOwned, EntryRef, PATH_VALUE_BYTES_MAX, PathContentOwned, PathEditOwned, PathValueOwned,
-    ProjectModel, PutPathOwned, RemovePathOwned,
+    Actor, CallOwned, EDIT_PATHS_MAX, EditPathsOwned, EntryRef, PathContentOwned, PathEditOwned, PathValueOwned, ProjectModel,
+    PutPathOwned, RemovePathOwned,
 };
-use shrink_wrap::prelude::*;
 
 use crate::project::ENTRY_BYTES_MAX;
 use crate::{CallMadeError, Refused, Store, StoreError};
 
 /// Paths one move takes: each is two edits of its entry.
 const MOVE_PATHS_MAX: usize = EDIT_PATHS_MAX / 2;
-/// Bytes of an entry beside its edits, at most: its head, its actor and its block's.
-const ENTRY_EXTRA_BYTES: usize = 1024;
-/// Bytes of one edit and of what undoes it beside their paths and values, at most: tags and lengths.
-const EDIT_EXTRA_BYTES: usize = 32;
 
 impl Store {
     /// Move the path `from`, and every path in a folder of that name, to `to` by one entry of the open's actor, all or none:
@@ -41,18 +36,13 @@ impl Store {
         self.edit_paths_made(actor, |m| moves(m, from.trim_end_matches('/'), to.trim_end_matches('/')))
     }
 
-    /// One entry of `actor` with the edits `make` makes of the model as it is, with no other call between. Refused before
-    /// anything is changed when the entry would be too large to write.
+    /// One entry of `actor` with the edits `make` makes of the model as it is, with no other call between.
     pub(super) fn edit_paths_made(
         &self,
         actor: Actor,
         make: impl FnOnce(&ProjectModel) -> Result<Vec<PathEditOwned>, StoreError>,
     ) -> Result<EntryRef, StoreError> {
-        let made = |m: &ProjectModel, _: EntryRef| {
-            let edits = make(m)?;
-            check_entry_fits(m, &edits)?;
-            Ok(CallOwned::EditPaths(EditPathsOwned { edits }))
-        };
+        let made = |m: &ProjectModel, _: EntryRef| Ok(CallOwned::EditPaths(EditPathsOwned { edits: make(m)? }));
         // a path's value names no clock, so the entry keeps none
         let at = self.inner.project.call_made_keeping(actor, None, made).map_err(|e| match e {
             CallMadeError::Maker(e) | CallMadeError::Store(e) => e,
@@ -68,33 +58,6 @@ fn typed_bytes(value: &PathValueOwned) -> usize {
         PathContentOwned::Typed(t) => t.value.len(),
         _ => 0,
     }
-}
-
-/// Refused when the entry of `edits`, with the values it replaces in `model`, is longer than [ENTRY_BYTES_MAX]. The model
-/// takes a call before its entry is written, so one that can't be written would stop the open.
-///
-/// Edits the model refuses for a limit of their own are left to it: it names the edit at fault.
-fn check_entry_fits(model: &ProjectModel, edits: &[PathEditOwned]) -> Result<(), StoreError> {
-    if edits.len() > EDIT_PATHS_MAX {
-        return Ok(());
-    }
-    let mut bytes = ENTRY_EXTRA_BYTES;
-    for edit in edits {
-        let Some(path) = edit.path() else { return Ok(()) };
-        if edit.value().is_some_and(|v| typed_bytes(v) > PATH_VALUE_BYTES_MAX) {
-            return Ok(());
-        }
-        let made = edit.to_ww_bytes_owned().map_err(StoreError::Encode)?.len();
-        let replaced = match model.state.paths.get(path) {
-            Some(old) => old.to_ww_bytes_owned().map_err(StoreError::Encode)?.len(),
-            None => 0,
-        };
-        bytes = [made, path.len(), replaced, EDIT_EXTRA_BYTES].into_iter().fold(bytes, usize::saturating_add);
-        if bytes > ENTRY_BYTES_MAX {
-            return Err(StoreError::Refused(Refused::TooMany));
-        }
-    }
-    Ok(())
 }
 
 /// The edits that move `from` and the paths below it in `model` to `to`: every value put, then every old path removed.
