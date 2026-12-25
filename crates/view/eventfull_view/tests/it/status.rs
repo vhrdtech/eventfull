@@ -82,11 +82,20 @@ fn a_hosts_state_replaces_the_stores_of_its_kind_and_the_most_pressing_leads() {
 }
 
 #[test]
+fn a_wait_for_a_device_stands_for_live_and_leads_what_is_less_pressing() {
+    let wait = LaneState::Waiting { device: "mic0".into(), since: "14:03:12".into() };
+    let live = StoreFacts { live: true, unsaved: true, ..StoreFacts::default() }.states();
+    assert_eq!(kinds(&LaneStatus::merge(live, Some(&wait))), [StateKind::Waiting, StateKind::Unsaved]);
+    assert_eq!(LaneStatus::merge(Vec::new(), Some(&wait)).states, [wait], "also where the last take ended");
+}
+
+#[test]
 fn every_tooltip_line_names_its_state() {
     let states = [
         LaneState::Failed { reason: "decoder gone".into() },
         LaneState::Computing { progress: Some(Progress::Run(run_progress(Some(124)))) },
         LaneState::Computing { progress: None },
+        LaneState::Waiting { device: "mic0".into(), since: "14:03:12".into() },
         LaneState::Live,
         LaneState::Stale {
             causes: vec![cause("rx", StaleWhy::Grew), cause("window", StaleWhy::Setting)],
@@ -101,6 +110,7 @@ fn every_tooltip_line_names_its_state() {
             "failed: decoder gone",
             "computing: 25 %",
             "computing: how far is not known",
+            "waiting: for mic0 since 14:03:12",
             "live: being recorded",
             "stale: rx went on after it was computed; the setting window changed since it was computed",
             "unsaved: kept in RAM, lost on close",

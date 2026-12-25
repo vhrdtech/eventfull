@@ -1,7 +1,7 @@
 //! The track catalogue: facts per shown track, a version that moves on structure only.
 
 use eventfull_core::{EventsDef, PlaceHint, RunId, ShownHint, SizeClass, TrackHints, TrackId};
-use eventfull_store::describe::track_def_id;
+use eventfull_store::describe::{derived_dimensions, track_def_id};
 use eventfull_store::{Catalogue, CloseAs, Refused, RelationFact, Store, StoreError, StoreOptions, StoreWriter, TrackShape, Tracks};
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick, TickSpan};
 use exact_units::Ratio64;
@@ -104,6 +104,39 @@ fn a_run_being_written_shows_its_tracks_and_items_change_nothing() {
     assert_eq!(cat.tracks().get(track_def_id(&late)).expect("late").clock, OTHER);
     assert_eq!(tracks.facts().len(), 3, "a shared version stays as it was");
     assert!(cat.failed().is_empty());
+}
+
+/// A result over the sound of file `file`, its input's key `key`.
+fn bursts(number: u32, key: u64, file: &str) -> TrackDefOwned {
+    let mut sound = common::track(9, 1, "sound", "a", EventsDef::INSTANTS);
+    sound.key = ww_tape::TrackKey(key);
+    sound.dimensions = vec![ww_tape::DimensionOwned { name: "file".into(), value: file.into() }];
+    let mut def = common::track(number, 1, "Sound bursts", "a", EventsDef::INSTANTS);
+    def.dimensions = derived_dimensions(&sound, "bursts", 0);
+    def
+}
+
+/// What tells results of two inputs apart stands by the input's own name for it; the input's key, a number, only where
+/// nothing else does.
+#[test]
+fn results_of_two_inputs_are_named_by_what_a_person_knows_of_the_input() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
+    let mut cat = Catalogue::new();
+    let (ice, rain, again) = (bursts(4, 0x9044, "ice.wav"), bursts(5, 0x17, "rain.wav"), bursts(6, 0x18, "rain.wav"));
+    let named = |cat: &Catalogue, def: &TrackDefOwned| cat.tracks().get(track_def_id(def)).expect("its facts").display.clone();
+
+    let mut w = begin(&store, 1, &[ice.clone(), rain.clone()]);
+    cat.refresh(&store, &store.subscribe().take()).expect("refresh");
+    assert_eq!(named(&cat, &ice), "Sound bursts (file=ice.wav)");
+    assert_eq!(named(&cat, &rain), "Sound bursts (file=rain.wav)");
+
+    let mut sub = store.subscribe();
+    w.add_events_track(&again).expect("track");
+    cat.refresh(&store, &sub.take()).expect("refresh");
+    assert_eq!(named(&cat, &ice), "Sound bursts (file=ice.wav)");
+    assert_eq!(named(&cat, &rain), "Sound bursts (input=key 0x17, file=rain.wav)", "two sounds of one file name");
+    assert_eq!(named(&cat, &again), "Sound bursts (input=key 0x18, file=rain.wav)");
 }
 
 /// A run kept back is on no lane while it is written, where another run being written is, and has its lane once put.

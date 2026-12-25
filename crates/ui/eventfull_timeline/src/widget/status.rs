@@ -67,7 +67,9 @@ impl Painted {
                     match (top, top.progress()) {
                         (_, Some(p)) => card.key = Some((format!("{} %", p.percent()), Tone::Plain)),
                         // the host's words and a track's name keep their letters
-                        (LaneState::Failed { .. } | LaneState::Stale { .. }, None) => card.text.push(reason(top)),
+                        (LaneState::Failed { .. } | LaneState::Stale { .. } | LaneState::Waiting { .. }, None) => {
+                            card.text.push(reason(top));
+                        }
                         (_, None) => card.text.push(sentence(&reason(top))),
                     }
                 }
@@ -121,6 +123,12 @@ impl Lights {
     /// The status of `track`'s lane: the store's `facts` merged with the host's state.
     pub(super) fn status(&self, track: LaneTrack, facts: Option<&StoreFacts>) -> LaneStatus {
         LaneStatus::merge(facts.map(StoreFacts::states).unwrap_or_default(), self.host.get(&track))
+    }
+
+    /// What the host says of the device `track` waits for; none for a track that waits for none.
+    pub(super) fn waits(&self, track: LaneTrack) -> Option<String> {
+        let state = self.host.get(&track)?;
+        (state.kind() == StateKind::Waiting).then(|| capital(&reason(state)))
     }
 
     /// Records `track`'s light with `status`, painted in `rect`, and what it stands for besides.
@@ -192,16 +200,17 @@ impl Lights {
     }
 }
 
-/// The mark of `state` in the lane's menu.
-pub(super) fn state_mark(state: &LaneState) -> StateMark {
-    match state {
+/// The mark of `state` in the lane's menu; none for a wait, which the menu says in words.
+pub(super) fn state_mark(state: &LaneState) -> Option<StateMark> {
+    Some(match state {
+        LaneState::Waiting { .. } => return None,
         LaneState::Failed { .. } => StateMark::Failed,
         LaneState::Computing { progress } => StateMark::Computing(progress.as_ref().map(|p| p.fraction() as f32)),
         LaneState::Live => StateMark::Live,
         LaneState::Stale { .. } => StateMark::Stale,
         LaneState::Unsaved => StateMark::Unsaved,
         LaneState::Done => StateMark::Done,
-    }
+    })
 }
 
 /// Paints the stretch `status`' computation has still to write over a lane `rect` along `axis` (TL-243): a stripe from
@@ -245,8 +254,8 @@ pub(super) fn paint_pending(
 
 impl Timeline {
     /// Sets the host's state of `track`'s lane for its light (TL-243), from the next frame on: what the store cannot
-    /// say, such as a job that failed and why, or how far a job that writes nothing yet has come. It replaces the
-    /// store's state of its kind; none leaves the store's alone.
+    /// say, such as a job that failed and why, how far a job that writes nothing yet has come, or the device a recording
+    /// waits for. It replaces the store's state of its kind; none leaves the store's alone.
     pub fn set_lane_status(&mut self, track: impl Into<LaneTrack>, state: Option<LaneState>) {
         let track = track.into();
         match state {

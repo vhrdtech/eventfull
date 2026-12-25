@@ -555,6 +555,8 @@ checked against the code on 3 Dec 2026.
   - A run being written shows its tracks without a put; one begun with `RunOptions::kept_back` shows none until a put.
   - `Catalogue` gives `TrackFacts` per track a view shows (label, path, dimensions, clock, kind, relations, hints), from
     the newest defining layer.
+  - A lane's name says what tells it from others of its label: a result has the input's own dimension, `(file=ice.wav)`, and
+    the input's key only where nothing else differs.
   - Where: `eventfull_store/src/catalogue.rs`.
   - Tested: `tests/it/catalogue.rs`.
 - ✅ **CORE-112 producer-hints**
@@ -3740,6 +3742,8 @@ checked against the code on 3 Dec 2026.
   - The store says live, computing, done, stale and unsaved: `Timeline::progress` (`RunProgress`) gives a derived run's
     live edge (`RunWriter::cover_to`) against the ticks its inputs hold. A host sets what the store cannot, such as a
     failure and its reason: `Timeline::set_lane_status`, replacing the store's state of its kind.
+  - `LaneState::Waiting` is a host's too: the recording waits for a device that is away, and since when. It stands for
+    the store's live; the light is amber, the head says "waiting", and so do the info window and the inspector.
   - A derived run being written draws the stretch still to compute over its lane, its edge marked, "computing N %"
     where it fits. The spectrogram producer moves its run's edge on each `seal`.
   - A stale mark says which input or setting changed, and offers to compute again (TL-338).
