@@ -152,6 +152,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
 - Breaking: `Compact` keeps the clocks of the runs it removes; it and `Prune` name kept clocks to let go (CORE-235).
 - Breaking: `Entry::clocks` keeps each run's clock that a mark names, so the mark outlives the run (CORE-235).
+- A run keeps at most 4096 clocks for marks (`KEPT_CLOCKS_MAX`); one more is refused as `Limit::KeptClocks` (CORE-235).
+- `EntriesLost::kept_clocks` counts a file's kept clocks past that limit; the file opens without them (CORE-235).
 - A mark on a clock that its run defined otherwise before is refused as `Refused::ClockDefinedAgain` (CORE-235).
 - A clock that a run defines is saved with that run, never by its key alone (CORE-235).
 - A call on a clock's name that no clock has any more is refused as `Refused::NoClock` (CORE-235).

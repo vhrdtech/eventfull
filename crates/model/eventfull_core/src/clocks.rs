@@ -7,6 +7,10 @@
 //!
 //! An undo leaves them. They go with a trim or a compact, once the project does not have the run and neither an item nor a
 //! map segment names it, nor would after an undo ([ProjectModel::kept_unneeded]).
+//!
+//! At most [KEPT_CLOCKS_MAX] of one run. A writer asks [ProjectModel::check_clocks] before it writes an entry. A file that
+//! holds more all the same reads: the first ones count, and the others are not taken but told
+//! ([ProjectModel::kept_clocks_over]). What names one of them is on the clock its run says, else on none known.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
@@ -15,12 +19,19 @@ use crate::blobs::items_of;
 use crate::entry::{CallOwned, KeptClock};
 use crate::ids::{ClockRef, RunId};
 use crate::model::ProjectModel;
+use crate::project::{Limit, Refusal, UserRefusal};
 use crate::user::{OnOwned, UserItemOwned};
+
+/// Clocks kept of one run.
+///
+/// Only a clock that a mark names is kept. A run of a module has 256 clocks at most, and a recording one for each device
+/// or bus it listens to: this is sixteen times the first and far above the second. One run's clocks stay near 160 kB.
+pub const KEPT_CLOCKS_MAX: usize = 4096;
 
 /// The clocks kept of one run ([ProjectState::kept](crate::ProjectState::kept)).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeptClocks {
-    /// Each key once.
+    /// In the order of their keys, each key once; at most [KEPT_CLOCKS_MAX].
     pub clocks: Vec<KeptClock>,
     /// A prune took the run out of the project: it came before every run held.
     pub trimmed: bool,
@@ -29,22 +40,56 @@ pub struct KeptClocks {
 impl KeptClocks {
     /// The clock kept under `key`.
     pub fn clock(&self, key: eventfull_time::ClockKey) -> Option<&KeptClock> {
-        self.clocks.iter().find(|c| c.key == key)
+        let i = self.clocks.binary_search_by_key(&key, |c| c.key).ok()?;
+        self.clocks.get(i)
     }
 
-    /// Keep `clock`; one kept under its key before stays, as what named that means it.
-    pub(crate) fn keep(&mut self, clock: KeptClock) {
-        if self.clock(clock.key).is_none() {
-            self.clocks.push(clock);
+    /// Keep `clock`; one kept under its key before stays, as what named that means it. False when there is no room for it.
+    pub(crate) fn keep(&mut self, clock: KeptClock) -> bool {
+        let Err(i) = self.clocks.binary_search_by_key(&clock.key, |c| c.key) else {
+            return true;
+        };
+        let room = self.clocks.len() < KEPT_CLOCKS_MAX;
+        if room {
+            self.clocks.insert(i, clock);
         }
+        room
+    }
+
+    /// How many clocks more it takes.
+    pub fn room(&self) -> usize {
+        KEPT_CLOCKS_MAX.saturating_sub(self.clocks.len())
     }
 }
 
 impl ProjectModel {
+    /// Refuse `clocks` of an entry about to be written that would leave more than [KEPT_CLOCKS_MAX] kept of a run. An entry
+    /// read from a file is applied without them instead ([Self::kept_clocks_over]).
+    pub fn check_clocks(&self, clocks: &[KeptClock]) -> Result<(), Refusal> {
+        let is_kept = |c: &KeptClock| self.state.kept.get(&c.run).is_some_and(|k| k.clock(c.key).is_some());
+        let new: BTreeSet<_> = clocks.iter().filter(|c| !is_kept(c)).map(|c| (c.run, c.key)).collect();
+        let mut of_run: BTreeMap<RunId, usize> = BTreeMap::new();
+        for (run, _) in new {
+            *of_run.entry(run).or_default() += 1;
+        }
+        let fits = |(run, new): (&RunId, &usize)| *new <= self.state.kept.get(run).map_or(KEPT_CLOCKS_MAX, KeptClocks::room);
+        if of_run.iter().all(fits) {
+            Ok(())
+        } else {
+            Err(Refusal::User(UserRefusal::OverLimit(Limit::KeptClocks)))
+        }
+    }
+
+    /// How many clocks past [KEPT_CLOCKS_MAX] of a run the entries applied and the slots this model was made of held: not
+    /// taken. One that several entries hold counts for each.
+    pub fn kept_clocks_over(&self) -> u64 {
+        self.clocks_over
+    }
+
     /// Take what an entry of `call`, just applied, keeps of `clocks`; the runs whose clocks changed.
     pub(crate) fn keep_clocks(&mut self, call: &CallOwned, clocks: &[KeptClock]) -> Vec<RunId> {
         for c in clocks {
-            self.state.kept.entry(c.run).or_default().keep(*c);
+            self.clocks_over += u64::from(!self.state.kept.entry(c.run).or_default().keep(*c));
         }
         if let CallOwned::Prune(p) = call {
             for run in p.runs.iter().flatten() {

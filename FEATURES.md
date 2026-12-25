@@ -1257,6 +1257,9 @@ checked against the code on 3 Dec 2026.
   - The first mark on a clock keeps its rate and origin in its entry (`Entry::clocks`), 40 bytes once a clock. So it stays
     known past a trim, a discard and a library let go, also where no track is on it. A trim or compact lets it go once
     the run is gone and nothing names it, an undo included.
+  - A run keeps 4096 clocks at most (`KEPT_CLOCKS_MAX`), 16 times a module's: a mark on one more is refused
+    (`Limit::KeptClocks`). A file that holds more opens with the first ones. `EntriesLost::kept_clocks` and the project's
+    summary tell how many are left out. The cost of making the names grows in line with the number of clocks.
   - A run taken again that defines such a key otherwise takes no new mark on it: `Refused::ClockDefinedAgain`.
   - An item of another project goes through `ClockNames::taken_item`, a clipboard through `Clipboard::taken`: each clock
     is put on a run here that agrees, a recording's only on a recording's, else told as unknown.
@@ -1281,7 +1284,8 @@ checked against the code on 3 Dec 2026.
     `check/shared.rs`; `eventfull_view/src/inspect/time/maps.rs`, `layout.rs`.
   - Tested: `eventfull_store/src/clock_names/anew.rs` (names kept against names made anew after random operations),
     `eventfull_store_ops` (`marks.rs`, `seeds-marks/`; fuzz target `mark-ops`, `just fuzz-mark-ops`),
-    `eventfull_store/tests/it/{run_clocks,taken_marks,module_maps,layer_clocks}.rs`,
+    `eventfull_store/tests/it/{run_clocks,taken_marks,marks_attacked,module_maps,layer_clocks}.rs`,
+    `eventfull_core/tests/it/kept_clocks.rs`, `eventfull_store/src/project/tests.rs`,
     `eventfull_feed_store/tests/it/{attack,plain_key}.rs`, `eventfull_view/tests/it/{clock_names,inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
 - 🐛 **CORE-240 clock-names-after-trim**
   - After a trim the names may tell another set of clocks than the files, until the project is opened again. A run left by

@@ -77,7 +77,7 @@ pub use user::{
 #[cfg(feature = "std")]
 pub use blobs::DropBlobsOwned;
 #[cfg(feature = "std")]
-pub use clocks::KeptClocks;
+pub use clocks::{KEPT_CLOCKS_MAX, KeptClocks};
 #[cfg(feature = "std")]
 pub use entry::{
     AbortOwned, AbsorbOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned,
