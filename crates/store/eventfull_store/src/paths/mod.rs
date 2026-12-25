@@ -60,8 +60,10 @@ impl Store {
     /// Change paths by one entry of the open's actor, all or none, durable as every entry is. Subscribers hear of it.
     ///
     /// The entry holds the values put and those they replace, for an undo: together at most
-    /// [ENTRY_BYTES_MAX](crate::project::ENTRY_BYTES_MAX), else it is refused ([Refused::TooMany](crate::Refused::TooMany)).
-    /// Larger values go into blobs ([Store::blob_writer]).
+    /// [PATH_EDIT_BYTES_MAX](eventfull_core::PATH_EDIT_BYTES_MAX), and the entry with all its names at most
+    /// [ENTRY_BYTES_MAX](crate::project::ENTRY_BYTES_MAX) ([Refused::TooMany](crate::Refused::TooMany)). Larger values go into
+    /// blobs ([Store::blob_writer]). A removal keeps the versions, so it makes no room in a state that is full
+    /// ([Refused::StateFull](crate::Refused::StateFull)).
     pub fn edit_paths(&self, edits: Vec<PathEditOwned>) -> Result<EntryRef, StoreError> {
         self.edit_paths_as(self.inner.options.project.actor, edits)
     }
