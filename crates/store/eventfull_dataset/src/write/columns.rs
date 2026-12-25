@@ -1,5 +1,6 @@
 //! A table's columns as tracks of its run: their definitions, and their cells pushed.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_core::Element;
@@ -28,6 +29,12 @@ const KEYS: u64 = ww_tape::api_root_id("eventfull_dataset");
 
 /// A level-0 summary node holds 2^this rows.
 const BASE_SHIFT: u8 = 6;
+
+/// The most bytes of a stored number.
+const NUMBER_BYTES_MAX: usize = 8;
+
+/// Whether the tracks of numbers have their turn, for each turn: a row that a reader counts has its items.
+const ITEMS_THEN_NUMBERS: [bool; 2] = [false, true];
 
 /// 2^63: the first number past an `i64`, and exact in `f64`.
 const PAST_I64: f64 = 9_223_372_036_854_775_808.0;
@@ -151,7 +158,7 @@ pub(super) fn check_cells(column: &Column, values: &Values, first: u64) -> Resul
 }
 
 /// The track of one column being written.
-pub(super) enum ColumnTrack {
+enum ColumnTrack {
     /// A series, and the last number that was there
     Numbers {
         to: SeriesWriter,
@@ -166,7 +173,7 @@ pub(super) enum ColumnTrack {
 
 impl ColumnTrack {
     /// Add the tracks `definitions` of `columns` to `run`, in order: those of items in one step.
-    pub(super) fn add_all(run: &mut RunWriter, columns: &Columns, definitions: &[TrackDefOwned]) -> Result<Vec<Self>, StoreError> {
+    fn add_all(run: &mut RunWriter, columns: &Columns, definitions: &[TrackDefOwned]) -> Result<Vec<Self>, StoreError> {
         let of_items = columns.iter().zip(definitions).filter(|(c, _)| !c.is_number());
         let of_items: Vec<TrackDefOwned> = of_items.map(|(_, def)| def.clone()).collect();
         let items = if of_items.is_empty() {
@@ -192,18 +199,18 @@ impl ColumnTrack {
     }
 
     /// Whether every row has a sample here: what a reader counts the rows of an unfinished table by.
-    pub(super) fn counts_rows(&self) -> bool {
+    fn counts_rows(&self) -> bool {
         matches!(self, Self::Numbers { .. })
     }
 
-    /// Push the cells `values`, checked before ([check_cells]), from row `first` on.
-    pub(super) fn push(&mut self, values: &Values, first: i64) -> Result<(), StoreError> {
+    /// Push the cells `rows` of `values`, checked before ([check_cells]), the first of them at row `first`.
+    fn push(&mut self, values: &Values, rows: &Range<usize>, first: i64) -> Result<(), StoreError> {
         match (self, values) {
-            (Self::Numbers { to, stored, last }, Values::Numbers(cells)) => push_numbers(to, *stored, last, cells),
-            (Self::Items(to), Values::Dates(cells)) => push_items(to, first, cells, |d| Some(d.raw().to_le_bytes())),
-            (Self::Items(to), Values::Times(cells)) => push_items(to, first, cells, |t| Some(t.0.to_le_bytes())),
-            (Self::Items(to), Values::Texts(cells)) => push_items(to, first, cells, |t| Some(t.as_bytes().to_vec())),
-            (Self::Choices(to, choices), Values::Texts(cells)) => push_items(to, first, cells, |t| {
+            (Self::Numbers { to, stored, last }, Values::Numbers(cells)) => push_numbers(to, *stored, last, part(cells, rows)),
+            (Self::Items(to), Values::Dates(cells)) => push_items(to, first, part(cells, rows), |d| Some(d.raw().to_le_bytes())),
+            (Self::Items(to), Values::Times(cells)) => push_items(to, first, part(cells, rows), |t| Some(t.0.to_le_bytes())),
+            (Self::Items(to), Values::Texts(cells)) => push_items(to, first, part(cells, rows), |t| Some(t.as_bytes().to_vec())),
+            (Self::Choices(to, choices), Values::Texts(cells)) => push_items(to, first, part(cells, rows), |t| {
                 let place = choices.iter().position(|c| c == t)?;
                 Some((place as u32).to_le_bytes())
             }),
@@ -212,12 +219,98 @@ impl ColumnTrack {
     }
 
     /// Seal what is open, so the file gets it.
-    pub(super) fn seal(&mut self) -> Result<(), StoreError> {
+    fn seal(&mut self) -> Result<(), StoreError> {
         match self {
             Self::Numbers { to, .. } => to.seal(),
             Self::Items(to) | Self::Choices(to, _) => to.seal(),
         }
     }
+}
+
+/// The tracks of a table's columns, in the columns' order.
+///
+/// A reader counts the rows of an unfinished table by its numbers. So the file never holds the numbers of a row before its
+/// items: numbers go there only by [Self::seal], after every item, and not when a chunk of them fills by itself.
+pub(super) struct Tracks {
+    tracks: Vec<ColumnTrack>,
+    /// The rows that are handed over together: no more than a chunk of any column of numbers holds
+    chunk_rows: usize,
+    /// The rows pushed since the last hand-over, fewer than `chunk_rows`
+    waiting: usize,
+}
+
+impl Tracks {
+    /// Add the tracks `definitions` of `columns` to `run`, whose chunks hold `chunk_bytes` bytes of numbers.
+    pub(super) fn add(
+        run: &mut RunWriter,
+        columns: &Columns,
+        definitions: &[TrackDefOwned],
+        chunk_bytes: usize,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            tracks: ColumnTrack::add_all(run, columns, definitions)?,
+            chunk_rows: (chunk_bytes / NUMBER_BYTES_MAX).max(1),
+            waiting: 0,
+        })
+    }
+
+    /// Push the `rows` rows of `cells`, a list for each column, checked before ([check_cells]), from row `first` on.
+    pub(super) fn push(&mut self, cells: &[&Values], rows: usize, first: i64) -> Result<(), StoreError> {
+        let mut from = 0;
+        while from < rows {
+            let to = rows.min(from + (self.chunk_rows - self.waiting));
+            let is_full = self.waiting + (to - from) == self.chunk_rows;
+            for counts_rows in ITEMS_THEN_NUMBERS {
+                for (track, values) in self.tracks.iter_mut().zip(cells).filter(|(t, _)| t.counts_rows() == counts_rows) {
+                    track.push(values, &(from..to), first + from as i64)?;
+                }
+                if is_full {
+                    // before the numbers are pushed: the last of them fills their chunk
+                    self.seal_those(counts_rows)?;
+                }
+            }
+            self.waiting = if is_full { 0 } else { self.waiting + (to - from) };
+            from = to;
+        }
+        Ok(())
+    }
+
+    /// Hand every row to the project file.
+    pub(super) fn seal(&mut self) -> Result<(), StoreError> {
+        for counts_rows in ITEMS_THEN_NUMBERS {
+            self.seal_those(counts_rows)?;
+        }
+        self.waiting = 0;
+        Ok(())
+    }
+
+    fn seal_those(&mut self, counts_rows: bool) -> Result<(), StoreError> {
+        self.tracks.iter_mut().filter(|t| t.counts_rows() == counts_rows).try_for_each(ColumnTrack::seal)
+    }
+}
+
+impl Drop for Tracks {
+    /// The close of the run seals what is left in an order of its own, so nothing is left to it.
+    fn drop(&mut self) {
+        // no caller is left to tell: the close that follows meets the same error
+        drop(self.seal());
+    }
+}
+
+/// The cells `rows` of a column's cells.
+fn part<'c, C>(cells: &'c [C], rows: &Range<usize>) -> &'c [C] {
+    cells.get(rows.clone()).expect("every column has the rows of its block")
+}
+
+/// The rows up to the last cell that is there, of the first of `values` on.
+pub(super) fn rows_with_cells(values: &Values) -> usize {
+    let last = match values {
+        Values::Numbers(cells) => cells.iter().rposition(|v| !v.is_nan()),
+        Values::Dates(cells) => cells.iter().rposition(Option::is_some),
+        Values::Times(cells) => cells.iter().rposition(Option::is_some),
+        Values::Texts(cells) => cells.iter().rposition(Option::is_some),
+    };
+    last.map_or(0, |at| at + 1)
 }
 
 /// Push an item at the row of each cell that is there, its payload as `bytes` gives it.
@@ -254,7 +347,7 @@ fn push_numbers(to: &mut SeriesWriter, stored: Element, last: &mut Option<f64>, 
 }
 
 /// Push whole numbers, each stretch of missing ones flagged. Under the flag stands the last number of the column before
-/// it, at its start the first one of these cells.
+/// it, at its start the first one of these cells, 0 where they have none.
 fn push_whole<T: Sample + Send + Sync + 'static>(
     to: &mut SeriesWriter,
     last: &mut Option<f64>,

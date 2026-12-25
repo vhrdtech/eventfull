@@ -17,8 +17,9 @@
 //! | choices | events, numbers of `U32` | its place in the column's list | no item |
 //! | texts | events, plain bytes | UTF-8, 0 bytes for an empty text | no item |
 //!
-//! Numbers of an events track are little-endian, as everywhere in ww_tape. The number under a flagged sample stands in for
-//! nothing: it repeats a number of the column, so that the summaries' least and greatest stay those of real cells. An
+//! Numbers of an events track are little-endian, as everywhere in ww_tape. The number under a flagged sample says nothing.
+//! It repeats a number of the column where one was written before, so that the summaries' least and greatest stay those of
+//! real cells; before the first one it may be 0. A reader looks into a summary's samples where one of them is flagged. An
 //! integer column is never widened to `f64`: its track is there, with its element, before the first cell is.
 //!
 //! A unit is written as the path of a type reference without a bundle: its symbol, `mA`, which need not be one that a
@@ -34,7 +35,12 @@ mod grid;
 mod place;
 mod table;
 
+use crate::RowCount;
 pub use columns::{MISSING_FLAG, TEXT_BYTES_MAX};
 pub use error::WriteError;
 pub use grid::{GRID_CELLS_MAX, NewGrid, write_grid};
 pub use table::{NewTable, TableWriter};
+
+/// The most rows after its last cell that a table without a column of numbers has: nothing in the file stands for them but
+/// their count, which a reader does not take from a file without a limit.
+pub(crate) const ROWS_WITHOUT_CELL_MAX: RowCount = RowCount::new(1 << 20);

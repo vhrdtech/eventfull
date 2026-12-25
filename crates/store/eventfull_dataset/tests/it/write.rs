@@ -392,6 +392,65 @@ fn a_kill_leaves_the_rows_until_then() {
     );
 }
 
+/// A long block without a flush, with texts missing here and there: chunks of texts and of numbers fill at other rows, and
+/// yet no row is there without its text, wherever the file is cut, while it is written and while it is finished.
+#[test]
+fn a_kill_between_two_chunks_leaves_no_row_without_its_text() {
+    /// More than a chunk of `f64` holds
+    const LEN: usize = 140_000;
+    /// The rows looked at before the last: more than a chunk of texts holds
+    const TAIL: usize = 5000;
+    let root = tempfile::tempdir().expect("scratch");
+    let store = store(root.path());
+    let text = |i: usize| (i % 1000 != 7).then(|| Arc::<str>::from("B"));
+    let mut writer = create(&store, PATH, vec![Column::number("gain", "dB"), Column::label("board")]);
+    let gain = (0..LEN).map(|i| i as f64).collect();
+    let rows = writer.append(vec![Values::Numbers(gain), Values::Texts((0..LEN).map(text).collect())]);
+    assert_eq!(rows, Ok(RowCount::new(LEN as u64)));
+    writer.finish().expect("whole");
+    let bytes = std::fs::read(root.path().join("p.wwt")).expect("the file");
+
+    let mut seen = BTreeSet::new();
+    let mut end = 0;
+    while let Some(len) = bytes.get(end..).and_then(|b| ww_tape::block_len(b).ok()) {
+        end += len;
+        let Some(kept) = bytes.get(..end) else { break };
+        let cut = tempfile::tempdir().expect("scratch");
+        std::fs::write(cut.path().join("p.wwt"), kept).expect("cut");
+        let Ok(store) = Store::open(&cut.path().join("p.wwt"), StoreOptions::deterministic()) else {
+            continue;
+        };
+        if store.path_value(PATH).is_none() {
+            continue;
+        }
+        let table = table(&store, PATH);
+        let rows = table.row_count().get() as usize;
+        let from = rows.saturating_sub(TAIL);
+        let page = table.rows(&table.columns().places(), RowIndex::new(from as u64)..RowIndex::new(rows as u64)).expect("rows");
+        let texts = Values::Texts((from..rows).map(text).collect());
+        assert!(page.column(ColumnIndex::new(1)) == Some(&texts), "a row without its text among {rows}: cut at {end}");
+        seen.insert(rows);
+    }
+    assert!(seen.contains(&LEN) && seen.iter().any(|rows| (1..LEN).contains(rows)), "cut between two chunks: {seen:?}");
+}
+
+/// Rows at the end that no cell stands for have a limit in a table without numbers: what is finished opens again.
+#[test]
+fn a_table_of_missing_cells_has_a_limit() {
+    const MAX: usize = 1 << 20;
+    let root = tempfile::tempdir().expect("scratch");
+    let store = store(root.path());
+    let mut writer = create(&store, PATH, vec![Column::label("board")]);
+    writer.append(vec![texts(&[Some("B1"), None])]).expect("rows");
+    let refused = writer.append(vec![Values::Texts(vec![None; MAX])]);
+    let (rows, max) = (RowCount::new(MAX as u64 + 1), RowCount::new(MAX as u64));
+    assert_eq!(refused, Err(DatasetError::Write(WriteError::NoCells { rows, max })));
+    writer.append(vec![Values::Texts(vec![None; MAX - 1])]).expect("as many as there may be");
+    writer.finish().expect("whole");
+    let table = table(&store, PATH);
+    assert_eq!((table.row_count(), table.state()), (RowCount::new(MAX as u64 + 1), TableState::Finished));
+}
+
 /// The table is listed from its creation on, grows, and is whole once it is finished.
 #[test]
 fn a_table_is_listed_while_it_is_written() {

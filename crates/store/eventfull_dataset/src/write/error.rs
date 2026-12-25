@@ -5,7 +5,7 @@ use std::fmt;
 use eventfull_core::PathFault;
 use exact_units::Bytes;
 
-use crate::{DatasetError, RowIndex};
+use crate::{DatasetError, RowCount, RowIndex};
 
 /// Why a table or a grid is not written, beside what a read can fail of too. Its text is for a person. A later version
 /// adds cases.
@@ -54,6 +54,14 @@ pub enum WriteError {
         /// The most it may have.
         max: Bytes<u64>,
     },
+    /// A table without a column of numbers, with more rows at its end that have no cell than a file may claim. Nothing of the
+    /// block was written.
+    NoCells {
+        /// The rows after the last cell.
+        rows: RowCount,
+        /// The most there may be.
+        max: RowCount,
+    },
     /// A grid without a quantity.
     NoQuantity,
 }
@@ -68,6 +76,7 @@ impl fmt::Display for WriteError {
             Self::Cell { column, row, why } => write!(f, "row {} of column {column:?}: {why}", row.get()),
             Self::Clock { column, why } => write!(f, "the clock of column {column:?}: {why}"),
             Self::TooLong { what, has, max } => write!(f, "the {what} has {} bytes, {} at most", has.get(), max.get()),
+            Self::NoCells { rows, max } => write!(f, "{} rows at the end have no cell, {} at most", rows.get(), max.get()),
             Self::NoQuantity => write!(f, "a grid has a quantity at least"),
         }
     }
