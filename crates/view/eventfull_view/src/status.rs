@@ -2,8 +2,9 @@
 //!
 //! The store says whether a track's run is recorded or computed while it is written ([StoreFacts::live] and
 //! [StoreFacts::derived]), how far a derived run has come ([RunProgress]), which of its inputs changed since, and how ([StaleCause]),
-//! and whether it is kept in RAM only. A host says what the store cannot: that its job failed and why, or how far a job
-//! that writes nothing yet has come ([LaneState::Computing] with [Progress::Steps]). A host's state replaces the
+//! and whether it is kept in RAM only. A host says what the store cannot: that its job failed and why, how far a job
+//! that writes nothing yet has come ([LaneState::Computing] with [Progress::Steps]), or that a recording waits for a device
+//! that is away ([LaneState::Waiting]). A host's state replaces the
 //! store's of its kind ([LaneStatus::merge]); the light draws the first, its tooltip names each.
 
 use core::num::NonZeroU64;
@@ -54,6 +55,14 @@ pub enum LaneState {
         /// How far it has come; none when not known.
         progress: Option<Progress>,
     },
+    /// The device the track is recorded from is away; the recording goes on once it is back. A host's: the store knows
+    /// no devices.
+    Waiting {
+        /// The device, as the host names it.
+        device: String,
+        /// Since when it is away, as the host says it: `14:03:12`.
+        since: String,
+    },
     /// A run of the track is being recorded.
     Live,
     /// What the track was computed from is no longer what it is now.
@@ -74,6 +83,8 @@ pub enum StateKind {
     Failed,
     /// [LaneState::Computing].
     Computing,
+    /// [LaneState::Waiting].
+    Waiting,
     /// [LaneState::Live].
     Live,
     /// [LaneState::Stale].
@@ -86,13 +97,22 @@ pub enum StateKind {
 
 impl StateKind {
     /// Every kind, most pressing first.
-    pub const ALL: [Self; 6] = [Self::Failed, Self::Computing, Self::Live, Self::Stale, Self::Unsaved, Self::Done];
+    pub const ALL: [Self; 7] = [
+        Self::Failed,
+        Self::Computing,
+        Self::Waiting,
+        Self::Live,
+        Self::Stale,
+        Self::Unsaved,
+        Self::Done,
+    ];
 
     /// Its name, the first word of its tooltip line.
     pub fn word(self) -> &'static str {
         match self {
             Self::Failed => "failed",
             Self::Computing => "computing",
+            Self::Waiting => "waiting",
             Self::Live => "live",
             Self::Stale => "stale",
             Self::Unsaved => "unsaved",
@@ -107,6 +127,7 @@ impl LaneState {
         match self {
             Self::Failed { .. } => StateKind::Failed,
             Self::Computing { .. } => StateKind::Computing,
+            Self::Waiting { .. } => StateKind::Waiting,
             Self::Live => StateKind::Live,
             Self::Stale { .. } => StateKind::Stale,
             Self::Unsaved => StateKind::Unsaved,
@@ -121,6 +142,7 @@ impl LaneState {
             Self::Failed { reason } => format!("{word}: {reason}"),
             Self::Computing { progress: Some(p) } => format!("{word}: {} %", p.percent()),
             Self::Computing { progress: None } => format!("{word}: how far is not known"),
+            Self::Waiting { device, since } => format!("{word}: for {device} since {since}"),
             Self::Live => format!("{word}: being recorded"),
             Self::Stale { causes } => format!("{word}: {}", stale_text(causes)),
             Self::Unsaved => format!("{word}: kept in RAM, lost on close"),
@@ -248,12 +270,17 @@ pub struct LaneStatus {
 
 impl LaneStatus {
     /// The store's `states` and the host's `host`: a host's state replaces the store's of its kind, and a host's
-    /// failure or computation stands for the store's done.
+    /// failure or computation stands for the store's done, a wait for its live.
     pub fn merge(states: Vec<LaneState>, host: Option<&LaneState>) -> Self {
         let mut states = states;
         if let Some(h) = host {
             let k = h.kind();
-            states.retain(|s| s.kind() != k && !(k <= StateKind::Computing && s.kind() == StateKind::Done));
+            let stands_for = |s: StateKind| match k {
+                StateKind::Failed | StateKind::Computing => s == StateKind::Done,
+                StateKind::Waiting => s == StateKind::Live,
+                _ => false,
+            };
+            states.retain(|s| s.kind() != k && !stands_for(s.kind()));
             states.push(h.clone());
         }
         states.sort_by_key(LaneState::kind);

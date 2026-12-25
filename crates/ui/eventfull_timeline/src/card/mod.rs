@@ -469,6 +469,7 @@ fn lead(ui: &mut Ui, theme: &Theme, lead: Lead, lane: Color32) {
         Lead::State(StateKind::Failed) => Some(HeadState::Failed),
         Lead::State(StateKind::Computing) => Some(HeadState::Computing(None)),
         Lead::Computing { percent } => Some(HeadState::Computing(percent.map(|p| f32::from(p) / 100.0))),
+        Lead::State(StateKind::Waiting) => Some(HeadState::Waiting),
         Lead::State(StateKind::Live) => Some(HeadState::Live),
         Lead::State(StateKind::Stale) => Some(HeadState::Stale),
         Lead::State(StateKind::Unsaved) => Some(HeadState::Unsaved),

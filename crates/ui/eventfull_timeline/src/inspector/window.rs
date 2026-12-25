@@ -183,6 +183,7 @@ impl Window {
             Again::Catalogue
         };
         self.info.get(ui.ctx(), (self.lane, again), &shown.from, super::overview::picture_px(room));
+        let state = (shown.state)(self.lane);
         let cx = SectionCx {
             theme,
             store: shown.store,
@@ -194,6 +195,7 @@ impl Window {
             colour_of: shown.colour,
             info: self.info.reading(),
             hue: (shown.hue)(self.lane),
+            waits: state.as_ref().filter(|(state, _)| *state == HeadState::Waiting).map(|(_, line)| line.as_str()),
             notes: shown.notes,
             known: shown.from.decoders.0.known_types(),
             described: self.described.reading(),
@@ -202,7 +204,7 @@ impl Window {
 
         let (head, rest) = all.split_top_bottom_at_y(all.min.y + HEAD_PX);
         let (rail, page) = rest.split_left_right_at_x(rest.min.x + RAIL_PX);
-        let pick = head_ui(ui, head, &cx, ((shown.state)(self.lane), (shown.in_lanes)(self.lane)));
+        let pick = head_ui(ui, head, &cx, (state.as_ref(), (shown.in_lanes)(self.lane)));
         let line = Stroke::new(theme.sizes.hairline_px, theme.colors.line);
         let (to, in_rail) = rail_ui(ui, rail, &cx, (&self.sections, self.on), self.asked);
         self.asked = false;
@@ -257,7 +259,7 @@ fn place_inside(screen: Rect, at: usize) -> Rect {
 }
 
 /// Draws the head in `r`: what the track is, its state and the buttons.
-fn head_ui(ui: &mut Ui, r: Rect, cx: &SectionCx<'_>, (state, in_lanes): (Option<(HeadState, String)>, bool)) -> Option<HeadPick> {
+fn head_ui(ui: &mut Ui, r: Rect, cx: &SectionCx<'_>, (state, in_lanes): (Option<&(HeadState, String)>, bool)) -> Option<HeadPick> {
     let theme = cx.theme;
     let c = &theme.colors;
     let round = CornerRadius { sw: 0, se: 0, ..CornerRadius::from(theme.sizes.corner_px) };
@@ -308,9 +310,9 @@ fn head_ui(ui: &mut Ui, r: Rect, cx: &SectionCx<'_>, (state, in_lanes): (Option<
 }
 
 /// The track's state in a row laid from the right: its words, then its light.
-fn state_ui(ui: &mut Ui, theme: &Theme, state: Option<(HeadState, String)>) {
+fn state_ui(ui: &mut Ui, theme: &Theme, state: Option<&(HeadState, String)>) {
     let text = |t: &str, ink| egui::Label::new(RichText::new(t).font(theme.ui_font()).color(ink));
-    let Some((state, line)) = state else {
+    let Some(&(state, ref line)) = state else {
         ui.add(text("closed", theme.colors.ink2)).on_hover_text("Written to its end and current");
         return;
     };
@@ -325,7 +327,9 @@ fn word_of(state: HeadState) -> &'static str {
     match state {
         HeadState::Live => "being written",
         HeadState::Missing => "data missing",
-        HeadState::Failed | HeadState::Computing(_) | HeadState::Stale | HeadState::Unsaved | HeadState::NoData => DASH,
+        HeadState::Failed | HeadState::Computing(_) | HeadState::Waiting | HeadState::Stale | HeadState::Unsaved | HeadState::NoData => {
+            DASH
+        }
     }
 }
 

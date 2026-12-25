@@ -1,8 +1,8 @@
 //! Long work on a thread of its own, and its reports.
 
 use std::panic::resume_unwind;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -14,9 +14,10 @@ use wire_weaver::call::ItemStream;
 /// The least time between two reports on the link: 20 a second. An app shows a few a second, so more of them would only take the
 /// link's time.
 const REPORT_GAP: Duration = Duration::from_millis(50);
-/// How long the answer of a long call waits after its work is done. The server sends what its streams have before it looks at the
-/// call again, so the last report goes out before the answer.
-const LAST_REPORT_WAIT: Duration = Duration::from_millis(1);
+/// How long the answer of a long call waits at most until every listener took the last report. A listener that takes none, such as
+/// one whose app reads no more, does not hold the answer longer. The server sends what its streams gave before it looks at the call
+/// again, so the last report goes out before the answer.
+const LAST_REPORT_WAIT_MAX: Duration = Duration::from_secs(1);
 
 /// Told when long work panics, by each [LongCalls] of the program. [run](crate::run) waits for it. One for the program,
 /// as the panic ends the program: it is heard also when the call is gone, or was made in a task the author spawned.
@@ -38,7 +39,7 @@ pub(crate) async fn until_a_panic<T>(told: &Notify, server: impl Future<Output =
 pub struct LongWork {
     /// The call is answered or dropped.
     over: Arc<AtomicBool>,
-    latest: watch::Sender<Option<Kept>>,
+    latest: watch::Sender<Latest>,
 }
 
 impl LongWork {
@@ -71,10 +72,20 @@ struct Kept {
     over: Option<Arc<AtomicBool>>,
 }
 
+/// The newest report, and how many there were.
+#[derive(Debug, Clone, Default)]
+struct Latest {
+    count: u64,
+    kept: Option<Kept>,
+}
+
 /// Keeps `report` as the last one, with its text cut at [REPORT_MAX].
-fn keep(latest: &watch::Sender<Option<Kept>>, mut report: ReportOwned, over: Option<&Arc<AtomicBool>>) {
+fn keep(latest: &watch::Sender<Latest>, mut report: ReportOwned, over: Option<&Arc<AtomicBool>>) {
     report.text.truncate(report.text.floor_char_boundary(REPORT_MAX));
-    latest.send_replace(Some(Kept { report, over: over.cloned() }));
+    latest.send_modify(|latest| {
+        latest.count += 1;
+        latest.kept = Some(Kept { report, over: over.cloned() });
+    });
 }
 
 /// The long calls of one module, one at a time, and the reports of all calls.
@@ -83,7 +94,9 @@ pub(crate) struct LongCalls {
     /// Held by the thread that works.
     one: Arc<Mutex<()>>,
     /// The newest report alone: however many come, no more memory is used.
-    latest: watch::Sender<Option<Kept>>,
+    latest: watch::Sender<Latest>,
+    /// How many reports each listener has seen. One that is gone has no sender any more.
+    listeners: StdMutex<Vec<watch::Receiver<u64>>>,
     /// Changes when the work of a call is done, so its last report does not wait for [REPORT_GAP]. A listener that looks later
     /// sees the change too.
     done: watch::Sender<()>,
@@ -95,7 +108,8 @@ impl LongCalls {
     pub(crate) fn new() -> Self {
         Self {
             one: Arc::default(),
-            latest: watch::Sender::new(None),
+            latest: watch::Sender::default(),
+            listeners: StdMutex::default(),
             done: watch::Sender::new(()),
             panicked: &PANICKED,
         }
@@ -128,8 +142,19 @@ impl LongCalls {
             },
         };
         self.done.send_replace(());
-        tokio::time::sleep(LAST_REPORT_WAIT).await;
+        // a listener that is too slow costs a report, never the answer
+        drop(tokio::time::timeout(LAST_REPORT_WAIT_MAX, self.all_heard()).await);
         result
+    }
+
+    /// Waits until every listener has seen the newest report there is now.
+    async fn all_heard(&self) {
+        let count = self.latest.borrow().count;
+        let listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for mut seen in listeners {
+            // an error: the listener is gone and waits for nothing
+            drop(seen.wait_for(|seen| *seen >= count).await);
+        }
     }
 
     /// Waits until no long work runs, a cancelled one neither.
@@ -139,11 +164,14 @@ impl LongCalls {
 
     /// The reports from now on: the first at once, then the newest each [REPORT_GAP].
     pub(crate) fn reports(&self) -> ItemStream<ReportOwned> {
-        let reports = Reports {
-            latest: self.latest.subscribe(),
-            done: self.done.subscribe(),
-            sent: false,
-        };
+        let latest = self.latest.subscribe();
+        let seen = watch::Sender::new(latest.borrow().count);
+        {
+            let mut listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
+            listeners.retain(|seen| seen.has_changed().is_ok());
+            listeners.push(seen.subscribe());
+        }
+        let reports = Reports { latest, seen, done: self.done.subscribe(), sent: false };
         Box::pin(stream::unfold(reports, |mut reports| async move {
             let report = reports.next().await?;
             Some((Ok(report), reports))
@@ -153,7 +181,9 @@ impl LongCalls {
 
 /// One listener to the reports.
 struct Reports {
-    latest: watch::Receiver<Option<Kept>>,
+    latest: watch::Receiver<Latest>,
+    /// How many reports it has seen: the answer of a long call waits for it.
+    seen: watch::Sender<u64>,
     done: watch::Receiver<()>,
     /// A report was given, so the next one waits.
     sent: bool,
@@ -173,7 +203,8 @@ impl Reports {
         }
         loop {
             self.latest.changed().await.ok()?;
-            let kept = self.latest.borrow_and_update().clone();
+            let Latest { count, kept } = self.latest.borrow_and_update().clone();
+            self.seen.send_replace(count);
             // a report of a call that is over would show at the next one
             if let Some(Kept { report, over }) = kept
                 && !over.is_some_and(|over| over.load(Ordering::Acquire))
@@ -345,6 +376,32 @@ mod tests {
             }
             assert_eq!(last, "1000");
             assert!(count < 1000, "each report was sent");
+        });
+    }
+
+    /// A listener on a busy PC looks late: the answer waits for it. The clock stands still, so the order is the same each time.
+    #[test]
+    fn the_last_report_reaches_a_listener_that_looks_late() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build();
+        runtime.expect("a runtime").block_on(async {
+            let calls = LongCalls::new();
+            let mut reports = calls.reports();
+            let call = calls.run(|work| work.report(report("the last")));
+            let late = async {
+                tokio::time::sleep(LAST_REPORT_WAIT_MAX / 2).await;
+                tokio::time::timeout(HANG_MAX, next(&mut reports)).await
+            };
+            let ((), text) = future::zip(call, late).await;
+            assert_eq!(text.expect("it was lost"), "the last");
+        });
+    }
+
+    #[test]
+    fn a_listener_that_never_looks_does_not_hold_the_answer() {
+        run(async {
+            let calls = LongCalls::new();
+            let _reports = calls.reports();
+            calls.run(|work| work.report(report("nobody takes it"))).await;
         });
     }
 
