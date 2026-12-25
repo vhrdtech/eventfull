@@ -154,11 +154,13 @@ fn create_on_a_selection() {
             clock: HOST,
             place: Place::Span(span(5_000, 6_000)),
             on: OnOwned::Track(T_HOST),
+            run: None,
         },
         AnchorOwned {
             clock: DEV,
             place: Place::Span(span(4_000, 5_000)),
             on: OnOwned::Track(T_DEV),
+            run: None,
         },
     ];
     assert_eq!(anchors, &want, "one anchor per track, on the track's clock");
@@ -262,11 +264,13 @@ fn the_composer_anchors_items_ranges_hover_and_cursor() {
             clock: HOST,
             place: Place::Span(span(300, 510)),
             on: OnOwned::Items { first: item(1, 3), count: 3, field: String::new() },
+            run: None,
         },
         AnchorOwned {
             clock: HOST,
             place: Place::Span(span(900, 910)),
             on: OnOwned::Items { first: item(1, 9), count: 1, field: String::new() },
+            run: None,
         },
     ];
     assert_eq!(anchors(&c), want);
@@ -280,11 +284,27 @@ fn the_composer_anchors_items_ranges_hover_and_cursor() {
     c.discard();
 
     c.compose(&at(7), &env).expect("a draft");
-    assert_eq!(anchors(&c), [AnchorOwned { clock: HOST, place: Place::At(Tick(7)), on: OnOwned::Time }]);
+    assert_eq!(
+        anchors(&c),
+        [AnchorOwned {
+            clock: HOST,
+            place: Place::At(Tick(7)),
+            on: OnOwned::Time,
+            run: None
+        }]
+    );
     c.discard();
 
     c.compose(&selecting(Selection::range_only(span(10, 20)), None), &env).expect("a draft");
-    assert_eq!(anchors(&c), [AnchorOwned { clock: HOST, place: Place::Span(span(10, 20)), on: OnOwned::Time }]);
+    assert_eq!(
+        anchors(&c),
+        [AnchorOwned {
+            clock: HOST,
+            place: Place::Span(span(10, 20)),
+            on: OnOwned::Time,
+            run: None
+        }]
+    );
     c.discard();
 
     let none = c.compose(&selecting(Selection::default(), None), &env);
@@ -316,9 +336,15 @@ fn past_a_limit_anchors_merge_and_drafts_stay() {
             AnchorOwned {
                 clock: HOST,
                 place: Place::Span(span(0, last)),
-                on: OnOwned::Track(T_HOST)
+                on: OnOwned::Track(T_HOST),
+                run: None,
             },
-            AnchorOwned { clock: HOST, place: Place::Span(span(0, 5)), on: OnOwned::Time },
+            AnchorOwned {
+                clock: HOST,
+                place: Place::Span(span(0, 5)),
+                on: OnOwned::Time,
+                run: None
+            },
         ]
     );
 
@@ -372,7 +398,12 @@ fn edit_delete_and_a_conflict() {
     assert!(t.root.edited.is_some());
     assert_eq!(
         t.anchors,
-        [AnchorOwned { clock: HOST, place: Place::At(Tick(10)), on: OnOwned::Time }],
+        [AnchorOwned {
+            clock: HOST,
+            place: Place::At(Tick(10)),
+            on: OnOwned::Time,
+            run: None
+        }],
         "anchors kept"
     );
     let replies: Vec<_> = t.replies.iter().map(|r| (r.comment.text.as_str(), r.comment.tags.len())).collect();
@@ -418,7 +449,12 @@ impl CommentWriter for Sender {
 /// The writes [a_writer_is_sent_each_action] sends, in order: a post, a reply, an edit, a resolve, an attach, a detach,
 /// a delete and an undo.
 fn sent_each(writes: &[CommentWrite], root: EntryRef) {
-    let at = |t: i64| AnchorOwned { clock: HOST, place: Place::At(Tick(t)), on: OnOwned::Time };
+    let at = |t: i64| AnchorOwned {
+        clock: HOST,
+        place: Place::At(Tick(t)),
+        on: OnOwned::Time,
+        run: None,
+    };
     let [post, reply, edit, state, attach, detach, delete, undo] = writes else {
         panic!("eight writes, got {writes:?}")
     };
@@ -596,6 +632,7 @@ fn jumps_between_threads() {
             clock: LOST,
             place: Place::Span(span(0, 10)),
             on: OnOwned::Track(T_LOST),
+            run: None,
         }];
         let intent = eventfull_view::EditIntent::Post {
             anchors,

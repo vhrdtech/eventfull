@@ -28,6 +28,11 @@ pub struct CheckAnswer {
     /// Places with damaged recorded data, where no call is missing: found in every track of the project file,
     /// read before or not, not in the stream files beside it. The verdict is about the calls alone.
     pub damaged_data: u64,
+    /// Runs of an older build whose clock, or a map from it, was defined differently again by a run it shares the clock
+    /// with: their times may be wrong. The first of them.
+    pub clocks_redefined: Vec<String>,
+    /// How many such runs there are.
+    pub clocks_redefined_count: u64,
     /// How many objects of each kind the calls make and the states hold.
     pub kinds: Vec<CheckedKind>,
     /// The calls a state lacks, by run.
@@ -99,6 +104,7 @@ impl From<&Check> for CheckAnswer {
             calls: l.among.iter().take(LISTED_MAX).map(call).collect(),
         });
         let conflicts = check.conflicts.iter().take(LISTED_MAX);
+        let redefined = check.clocks_redefined.iter().take(LISTED_MAX);
         Self {
             verdict,
             repairable,
@@ -107,6 +113,8 @@ impl From<&Check> for CheckAnswer {
             pieces: check.pieces as u64,
             calls_unlisted: check.unlisted,
             damaged_data: check.damaged_data,
+            clocks_redefined: redefined.map(eventfull_store::layout::run_name).collect(),
+            clocks_redefined_count: check.clocks_redefined.len() as u64,
             kinds: kinds.collect(),
             lacking: lacking.collect(),
             differing: check.differs.len() as u64,

@@ -41,6 +41,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::own_tracks`: the tracks of a run that eventfull wrote about its other tracks (FEED-5).
 - `eventfull_feed_api`: each side says how many frames it has taken, and `Attach` carries a number (FEED-8).
 - `Store::readers` lists the cursors that read a store's runs and how far each is behind (FEED-4).
+- `Store::clock_names`: which clock a key means for each run, and the keys that runs define differently (CORE-235).
+- `ef check` names runs of older builds whose shared clock or map was defined again (CORE-235).
 - Core wire `w4.18`: `StoreNote::FeedNumbers` and `StoreNote::ByModule`; older readers see an unknown note (FEED-6, FEED-7).
 - `StoreSink::stored_item` says which stored item a feed's number is after a gap; `FeedNumbers` reads it from the run (FEED-6).
 - Each track of a `StoreSink` states its origin: what the app gives and the feed's inputs (FEED-6).
@@ -110,6 +112,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
+- Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
+- Breaking: view `ClockRef` and `GroupKey::User` have `run`; hosts call `save_clocks` and `load_clocks` around a saved layout (CORE-235).
+- Breaking: views find clocks by name: `Lineage::spans`, `ClockFacts::of` and `Maps::read` take or give names (CORE-235).
+- Breaking: a run's data is converted with `ClockGraph::route_for` and `convert_for`, by its own maps first (CORE-235).
+- Breaking: `clock_differs` asks the inputs alone; `ClockRefused::OtherInProject` is `OtherInInput` (CORE-235).
+- Layouts are `w5.35` (CORE-235).
 - Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
 - Breaking: new variant `Change::Covered`: a run covers more time, or has a new clock, bundle or map (FEED-5).
 - Breaking: pushes to a track after its `StoreWriter` was dropped are refused as closed (FEED-4).
@@ -150,6 +159,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A run no longer reads the clock or map that a later run of the project file defined under the same keys (CORE-235).
 - While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).
 - A track that stopped no longer says "live: being recorded" while its run is still written (TL-370).
 - A heat map's colours no longer start hundreds of decibels too low where digital silence lies between the sound (TL-367).

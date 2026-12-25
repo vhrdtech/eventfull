@@ -1,11 +1,12 @@
 //! The clock an asker names: times are read and told on it, wherever the track counts another.
 
+use eventfull_core::RunId;
 use eventfull_store::REFIT_TICKS_MAX;
 use eventfull_time::{At, Clock, ClockKey, ClockMap, Refit, Rounding, Tick, TickSpan};
 
 use crate::error::QueryError;
 use crate::items::first_tick;
-use crate::names::find_clock;
+use crate::names::{NamedClock, find_clock};
 use crate::range::{Span, range};
 use crate::source::{Chosen, View};
 use crate::text;
@@ -46,8 +47,8 @@ struct Asked {
     back: ClockMap,
 }
 
-/// The map from one clock of the project to another.
-pub(crate) fn map(view: &View<'_>, from: &Clock, to: &Clock) -> Result<ClockMap, QueryError> {
+/// The map from one clock of the project to another, for the data of run `run`.
+pub(crate) fn map(view: &View<'_>, run: RunId, from: &Clock, to: &Clock) -> Result<ClockMap, QueryError> {
     let lacks = |why: String| {
         let (from, to) = (text::name(from.label()), text::name(to.label()));
         QueryError::Nothing(format!("no map from clock \"{from}\" to \"{to}\": {}", text::line(&why)))
@@ -57,7 +58,7 @@ pub(crate) fn map(view: &View<'_>, from: &Clock, to: &Clock) -> Result<ClockMap,
         // the program places the project on its clock by these
         (_, Some((on, map))) if [from.key(), to.key()].contains(&on.clock.key()) => Ok(map),
         (View::Project(p), given) => {
-            let route = p.tracks.clock_graph().route(from.key(), to.key());
+            let route = p.tracks.clock_graph().route_for(run, from.key(), to.key());
             route.map(|r| r.map).or_else(|e| given.map(|g| g.1).ok_or_else(|| lacks(e.to_string())))
         }
         (View::Tape(_), Some((_, map))) => Ok(map),
@@ -70,8 +71,8 @@ pub(crate) fn mapped(map: &ClockMap, from: ClockKey, tick: Tick, rounding: Round
 }
 
 impl Times {
-    /// Times on `own`, a track's clock, told on the source's clock where a map leads to it.
-    pub(crate) fn of(view: &View<'_>, own: Option<Clock>) -> Self {
+    /// Times on `own`, the clock of a track of run `run`, told on the source's clock where a map leads to it.
+    pub(crate) fn of(view: &View<'_>, run: RunId, own: Option<Clock>) -> Self {
         let Some((from, on)) = own.as_ref().zip(view.on()) else {
             return Self { own, asked: None };
         };
@@ -79,7 +80,7 @@ impl Times {
             // one clock, by the name the program gives it
             return Self { own: Some(on.clock.clone()), asked: None };
         }
-        let maps = map(view, from, &on.clock).and_then(|there| Ok((there, map(view, &on.clock, from)?)));
+        let maps = map(view, run, from, &on.clock).and_then(|there| Ok((there, map(view, run, &on.clock, from)?)));
         let asked = maps.ok().map(|(there, back)| Asked { clock: on.clock.clone(), there, back });
         Self { own, asked }
     }
@@ -87,16 +88,31 @@ impl Times {
     /// Times of `chosen`, on the clock typed as `asked`; without it as [Self::of].
     pub(crate) fn new(view: &View<'_>, chosen: &Chosen, asked: Option<&str>) -> Result<Self, QueryError> {
         let own = chosen.clock.clone();
-        let Some(asked) = asked else { return Ok(Self::of(view, own)) };
-        let mut all: Vec<Clock> = match view {
-            View::Project(p) => p.clocks().iter().cloned().collect(),
-            View::Tape(t) => t.described.clocks.values().cloned().collect(),
+        let Some(asked) = asked else {
+            return Ok(Self::of(view, chosen.run, own));
         };
-        if let Some(on) = view.on() {
-            all.retain(|c| c.key() != on.clock.key());
-            all.push(on.clock.clone());
+        // each clock with its key and what it is called: runs may define one key as several clocks
+        let mut all: Vec<Clock> = Vec::new();
+        let mut named: Vec<NamedClock> = Vec::new();
+        let on = view.on().map(|on| &on.clock);
+        let other = |c: &&Clock| on.is_none_or(|on| on.key() != c.key());
+        match view {
+            View::Project(p) => {
+                let clocks = p.clocks();
+                for c in clocks.iter().filter(other) {
+                    // the label alone, empty where there is none, unless a run tells it apart
+                    let told_apart = clocks.names().saved(c.key()).run.is_some();
+                    let name = if told_apart { clocks.name(c.key()) } else { c.label().to_owned() };
+                    named.push(NamedClock { clock: c.key(), key: clocks.names().key(c.key()), name });
+                    all.push(c.clone());
+                }
+            }
+            View::Tape(t) => all.extend(t.described.clocks.values().filter(other).cloned()),
         }
-        let named: Vec<(ClockKey, String)> = all.iter().map(|c| (c.key(), c.label().to_owned())).collect();
+        all.extend(on.cloned());
+        for c in all.get(named.len()..).unwrap_or_default() {
+            named.push(NamedClock { clock: c.key(), key: c.key(), name: c.label().to_owned() });
+        }
         let key = find_clock(&named, asked)?;
         let clock = all.into_iter().find(|c| c.key() == key);
         if own.as_ref().is_some_and(|c| c.key() == key) {
@@ -109,8 +125,8 @@ impl Times {
             });
         };
         let asked = Asked {
-            there: map(view, from, &clock)?,
-            back: map(view, &clock, from)?,
+            there: map(view, chosen.run, from, &clock)?,
+            back: map(view, chosen.run, &clock, from)?,
             clock,
         };
         Ok(Self { own, asked: Some(asked) })

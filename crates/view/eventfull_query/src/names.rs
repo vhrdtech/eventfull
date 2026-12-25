@@ -123,20 +123,30 @@ fn one<T: Copy>(
     }
 }
 
+/// A clock by what a person calls it.
+#[derive(Debug, Clone)]
+pub(crate) struct NamedClock {
+    /// What it goes by in memory
+    pub clock: ClockKey,
+    /// Its key as its runs define it
+    pub key: ClockKey,
+    pub name: String,
+}
+
 /// The clock of `all` typed as `typed`: its whole name, else the first digits of its key, else the first letters of its
 /// name.
-pub(crate) fn find_clock(all: &[(ClockKey, String)], typed: &str) -> Result<ClockKey, QueryError> {
+pub(crate) fn find_clock(all: &[NamedClock], typed: &str) -> Result<ClockKey, QueryError> {
     let typed = typed.trim();
     let digits = typed.to_ascii_lowercase();
-    type Way<'a> = &'a dyn Fn(&(ClockKey, String)) -> bool;
+    type Way<'a> = &'a dyn Fn(&NamedClock) -> bool;
     let ways: [Way<'_>; 3] = [
-        &|(_, name)| !typed.is_empty() && name == typed,
-        &|(k, _)| !digits.is_empty() && key(*k).starts_with(&digits),
-        &|(_, name)| !typed.is_empty() && name.starts_with(typed),
+        &|c| !typed.is_empty() && c.name == typed,
+        &|c| !digits.is_empty() && key(c.key).starts_with(&digits),
+        &|c| !typed.is_empty() && c.name.starts_with(typed),
     ];
     let found = ways.iter().map(|way| all.iter().filter(|c| way(c)).collect::<Vec<_>>()).find(|f| !f.is_empty());
-    let shown = |c: &&(ClockKey, String)| format!("{} ({})", text::name(&c.1), key(c.0));
-    one("clock", typed, &found.unwrap_or_default(), shown, || all.iter().map(|c| shown(&c)).collect()).map(|c| c.0)
+    let shown = |c: &&NamedClock| format!("{} ({})", text::name(&c.name), key(c.key));
+    one("clock", typed, &found.unwrap_or_default(), shown, || all.iter().map(|c| shown(&c)).collect()).map(|c| c.clock)
 }
 
 /// The track of `all` typed as `typed`: its whole name, else the first digits of its id, else the first letters of its

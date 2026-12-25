@@ -140,6 +140,7 @@ checked against the code on 3 Dec 2026.
     refused. A route composes the path's maps and reports them; a one-way map is walked forward only.
   - A manual segment from a tick on shifts a track's tail without rewriting an item (legacy `Track::timeshift`).
   - Where: `eventfull_store/src/clock_graph.rs`, `map_track.rs`. Tested: `eventfull_store/tests/it/clock_maps.rs`.
+  - Each run's data goes through that run's own maps first (CORE-235).
   - `MapFit` fits pairs of ticks seen on both clocks (a capture's frames and their arrival) into continuous segments
     within an error bound, the nominal rate kept where the pairs allow; a producer pushes them to a map track.
     Where: `eventfull_time/src/map/fit.rs`. Tested: its unit tests; `eventfull_packets/tests/it/host_map.rs`.
@@ -1237,6 +1238,26 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/check/` (`scan.rs`, `replay.rs`), the command in `eventfull_project_cli`.
   - Tested: `eventfull_store/tests/it/check.rs`, `eventfull_project_cli/tests/it/`; `eventfull_store_ops` checks each
     file store it drove.
+- 🚧 **CORE-235 clocks-of-each-run**
+  - Every run of a project file reads its own clocks and maps, whatever other runs define under the same keys: after a
+    reopen, a recovery, a compact, a cut and a copy too. A clock definition in the file names its run as owner.
+  - Data without a map of its own takes the map of the run that began first, never one that a module gave (FEED-7).
+    Runs with different maps are told as a conflict.
+  - One key with two rates or origins is two clocks, not lined up. The run that began first keeps the key.
+    In memory the others go by a name (`ClockNames`); saved things name the key and the run (`ClockRef`).
+  - A host calls `LayoutOwned::save_clocks` before it writes a layout and `load_clocks` after it reads one. A comment or
+    clip that goes to another process passes `ClockNames::saved_item`.
+  - A file with such clocks states core wire `w4.18`: an older build refuses it (`Refused::WireLine`).
+  - Runs of an older build share one clock per key and read as before. Such a run taken again gets clocks of its own for
+    new tracks; its earlier tracks stay on the shared ones.
+  - `ef check` names the older runs whose shared clock or map was defined differently again. The definition that was
+    replaced stands in the file before the first track of the later run, while that piece is kept.
+  - Not told apart: a run of an older build that corrected its own map while another run shared it.
+  - Open: not compiled and not tested yet (P2555#25dec-0757).
+  - Where: `eventfull_store/src/{describe,clock_names,clock_graph}.rs`, `project/{run,resume,compact}.rs`,
+    `check/shared.rs`; `eventfull_view/src/inspect/time/maps.rs`, `layout.rs`.
+  - Tested: `eventfull_store/tests/it/{run_clocks,module_maps,layer_clocks}.rs`, `eventfull_feed_store/tests/it/attack.rs`,
+    `eventfull_view/tests/it/{inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
 - 🐛 **CORE-208 compact-carries-every-definition**
   - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
     definitions, 4 KB on each compact after. No call or item is lost.
@@ -1246,7 +1267,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-209 run-open-own-part**
   - Opening a run of a project file walks its own definitions, index entries and pages, however many runs the file holds.
   - A run of 16 tracks: 54 entries at 80 runs and at 640, about 80 µs; before, 95 µs and 270 µs.
-  - Clocks, maps, bundles and other shared items go to every reader. A track number that changes owner within a file does
+  - Bundles and other shared items go to every reader, a clock and its maps to the run that owns it (CORE-235). A track number that changes owner within a file does
     too: the first run lets it go.
   - Not covered: a project kept as a folder of pieces, a memory project and pieces added while followed read whole indexes.
   - Where: `eventfull_store/src/read/project_index.rs` (`ByOwner`, `Filed::file_shared`), `read/work.rs` (`indexed`).
@@ -4584,7 +4605,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - A trim is refused while a needed picture in its pieces doesn't read, until the same bytes are put again. A read
     opens every piece of a folder project.
   - Core wire `w4.17`, stated by a project file from its first attachment on: an older build reads files without one
-    and refuses the others (`Refused::WireLine`). Layouts hold core's types: view wire `w5.34`.
+    and refuses the others (`Refused::WireLine`). Layouts hold core's types: view wire `w5.35`.
   - Where: `eventfull_core/src/blobs.rs`, `eventfull_store/src/attachments.rs`,
     `eventfull_store/src/project/attachments.rs`.
   - Tested: `eventfull_store/tests/it/attachments.rs` (cut at every block of a put, damage, limits, undo over a
@@ -5413,10 +5434,9 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - Numbers that nobody can know, as the memory limit dropped their list, read as `Forgotten`. A track is refused past 65,536 told causes.
   - Refused by name: a track whose owner is neither this run nor an input, the same track from two source runs, another run of a track after
     `Restart`, and a second, different map between equal clocks. So two live runs that share both clocks stop when one of them refines its map.
-  - A module's clock with the key of one in the project and another definition is refused (`ClockRefused::OtherInProject`).
+  - A module's clock with the key of one in its inputs and another definition is refused (`ClockRefused::OtherInInput`).
     A clock as an input's run defines it is taken whatever other runs say, and a run that does not read is passed over.
-  - Open: the runs of a project file share one table of clocks and maps, so a module's map of a recorder's own pair replaces it
-    (P2555#25dec-0757).
+  - A module's clocks and maps are its run's own: they replace none of a recording (CORE-235).
   - A module's run is refused past `OUTPUT_BYTES_MAX` (64 GiB as it comes, `with_bytes_max`); the memory on the way is bounded by the window.
   - `late_items` gives how many items of a track the run lacks because they came too late.
   - Where: `eventfull_feed_store/src/{sink,numbers,numbering}.rs`, `RunWriter::{add_feed_numbers_track, mark_by_module}`.

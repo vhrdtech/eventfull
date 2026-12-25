@@ -49,8 +49,15 @@ impl Edit {
             clock: self.clock,
             place: Place::Span(span(at.0, at.1)),
             on: OnOwned::Track(track),
+            run: None,
         };
-        let source = |anchor, track| ClipSource { anchor, track, clock: MEDIA_CLOCK, range: span(plays.0, plays.1) };
+        let source = |anchor, track| ClipSource {
+            anchor,
+            track,
+            clock: MEDIA_CLOCK,
+            range: span(plays.0, plays.1),
+            run: None,
+        };
         let clip = ClipOwned {
             name: "take".into(),
             colour: None,
@@ -243,7 +250,12 @@ fn a_duplicate_follows_its_clip_and_children_follow_their_parent() {
         note: String::new(),
         kind: MarkerKind::Bookmark,
     };
-    let anchor = AnchorOwned { clock: e.clock, place: Place::At(Tick(50)), on: OnOwned::Time };
+    let anchor = AnchorOwned {
+        clock: e.clock,
+        place: Place::At(Tick(50)),
+        on: OnOwned::Time,
+        run: None,
+    };
     let parent = e
         .editor
         .run(

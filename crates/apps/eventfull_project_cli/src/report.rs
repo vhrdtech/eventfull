@@ -127,6 +127,15 @@ fn notes(out: &mut Text, check: &Check, all: bool, paint: Paint) {
             count(check.damaged_data, "place")
         ));
     }
+    if !check.clocks_redefined.is_empty() {
+        out.line(format_args!(
+            "  {} {} of an older eventfull shared a clock that was defined differently again. Their times may be read by what \
+             another run said:",
+            paint.warn("careful:"),
+            count(check.clocks_redefined.len() as u64, "run")
+        ));
+        out.list(check.clocks_redefined.iter().map(|r| paint.id(&run_id(*r)).to_string()), all, paint);
+    }
     if check.compacts.is_empty() {
         out.line(
             paint.dim(

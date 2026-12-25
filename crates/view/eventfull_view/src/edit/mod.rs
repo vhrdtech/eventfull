@@ -17,12 +17,13 @@ mod write;
 
 use core::fmt;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use eventfull_core::{
     Actor, AnchorOwned, CallOwned, ClipOwned, ClockKey, DeleteItem, EntryRef, GradeOwned, ItemRef, LabelOwned, MarkerKind, MarkerOwned,
     OnOwned, Place, Revert, TickSpan, Ticks, TrackId, UserItemOwned,
 };
-use eventfull_store::{CallMadeError, Store, StoreError};
+use eventfull_store::{CallMadeError, ClockNames, Store, StoreError};
 use eventfull_time::Tick;
 
 pub use clipboard::{Clipboard, deletes};
@@ -115,7 +116,7 @@ pub struct Target {
 impl Target {
     /// The anchor on `clock` where an edit lands; none when there is no cursor, range or item.
     pub fn anchor(&self, clock: ClockKey) -> Option<AnchorOwned> {
-        let at = |place, on| AnchorOwned { clock, place, on };
+        let at = |place, on| AnchorOwned { clock, place, on, run: None };
         if let Some(range) = self.range.filter(|r| !r.is_instant()) {
             return Some(at(Place::Span(range), OnOwned::Time));
         }
@@ -139,8 +140,8 @@ impl Target {
 pub struct Editor {
     actor: Actor,
     clock: ClockKey,
-    /// The project's version the items were read at.
-    read: Option<u64>,
+    /// The project's version the items were read at, and the names of its clocks then.
+    read: Option<(u64, Arc<ClockNames>)>,
     items: Vec<ShownItem>,
     selected: Option<EntryRef>,
     gesture: Option<Gesture>,
@@ -190,20 +191,25 @@ impl Editor {
         self.clock = clock;
     }
 
-    /// Reads the store's user items again when the project changed since the last read; true when it did.
+    /// Reads the store's user items again when the project or the names of its clocks changed since the last read;
+    /// true when it did. Each item names its clocks as the view does ([ClockNames::shown_item]).
     pub fn refresh(&mut self, store: &Store) -> bool {
         let project = store.project();
         let version = project.version();
-        if self.read == Some(version) {
+        let names = store.clock_names();
+        if self.read.as_ref().is_some_and(|(v, n)| *v == version && Arc::ptr_eq(n, &names)) {
             return false;
         }
-        self.read = Some(version);
         self.items.clear();
-        self.items.extend(project.user_items().into_iter().map(|(item, v)| ShownItem {
-            payload: UserPayload::of(&item.payload),
-            item,
-            version: ItemVersion(v),
+        self.items.extend(project.user_items().into_iter().map(|(item, v)| {
+            let item = names.shown_item(item);
+            ShownItem {
+                payload: UserPayload::of(&item.payload),
+                item,
+                version: ItemVersion(v),
+            }
         }));
+        self.read = Some((version, names));
         if self.selected.is_some_and(|s| self.item(s).is_none()) {
             self.selected = None;
         }
@@ -751,7 +757,9 @@ impl Editor {
             Some(t) => a.on.track() == Some(t),
             None => matches!(a.on, OnOwned::Time),
         };
-        self.items.iter().filter(move |i| i.item.anchor().is_some_and(|a| on(a) && a.clock == clock))
+        self.items
+            .iter()
+            .filter(move |i| i.item.anchor().is_some_and(|a| on(a) && a.clock_ref() == clock.into()))
     }
 }
 

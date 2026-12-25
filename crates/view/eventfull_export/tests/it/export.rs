@@ -14,7 +14,7 @@ use crate::sample::{self, ANA, BO, DEV, HOST, post, span};
 fn project() -> (tempfile::TempDir, Store) {
     let (dir, store) = sample::store();
     let (run, track) = sample::run(&store);
-    let anchor = |place, on| AnchorOwned { clock: HOST, place, on };
+    let anchor = |place, on| AnchorOwned { clock: HOST, place, on, run: None };
     let time = anchor(Place::At(Tick(1_500_000_000)), OnOwned::Time);
     let a = post(&store, ANA, vec![time], None, "Clipped here?\nThe **scope** says so.", &["rf", "a;b"], None);
     let first = ItemRef { run, track, ordinal: 1 };
@@ -29,7 +29,12 @@ fn project() -> (tempfile::TempDir, Store) {
     post(&store, BO, Vec::new(), Some(a), "yes, at 1.5 s", &[], None);
     post(&store, ANA, Vec::new(), Some(b), "fixed, see \"v2\"", &[], Some(ThreadState::Resolved));
     post(&store, ANA, Vec::new(), None, "# Plan for the next capture", &[], None);
-    let lost = AnchorOwned { clock: DEV, place: Place::At(Tick(5)), on: OnOwned::Time };
+    let lost = AnchorOwned {
+        clock: DEV,
+        place: Place::At(Tick(5)),
+        on: OnOwned::Time,
+        run: None,
+    };
     post(&store, BO, vec![lost], None, "device side", &[], None);
     (dir, store)
 }
@@ -88,6 +93,7 @@ fn a_wall_clock_reads_as_dates() {
         clock: HOST,
         place: Place::At(Tick(1_763_200_000_250_000_000)),
         on: OnOwned::Time,
+        run: None,
     };
     post(&store, ANA, vec![at], None, "then", &[], None);
     let view = sample::view(&store, ThreadFilter::default());

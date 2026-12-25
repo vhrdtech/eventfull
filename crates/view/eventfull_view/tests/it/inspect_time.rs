@@ -320,7 +320,14 @@ fn a_clock_reached_one_way_only_is_not_no_other_clock() {
     assert_eq!((alone.maps_left.as_str(), alone.trouble.len()), ("The project has no other clock.", 0));
 
     let segment = MapSegment::new(Tick(0), None, Tick(0), Ratio64::new(1, 1).expect("a slope"), 0).expect("a segment");
-    let put = PutMapSegment { from: FILE_CLOCK, to: ClockKey(1), segment, one_way: true };
+    let put = PutMapSegment {
+        from: FILE_CLOCK,
+        to: ClockKey(1),
+        segment,
+        one_way: true,
+        from_run: None,
+        to_run: None,
+    };
     store.call(CallOwned::PutMapSegment(put)).expect("a map");
     let t = time(&store, track);
     assert_eq!((t.maps.len(), t.maps_left.as_str()), (0, ""));
@@ -328,6 +335,25 @@ fn a_clock_reached_one_way_only_is_not_no_other_clock() {
         panic!("one sentence: {:?}", t.trouble)
     };
     assert!(trouble.contains("goes one way"), "{trouble}");
+}
+
+/// Two runs define one key at two rates: the page of the clock says which, though the other run is not shown.
+#[test]
+fn a_key_that_runs_define_differently_is_told() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("a store");
+    let (run, track) = write_stereo(&store);
+    store.put(run, &[track], None, Aborted::Refuse).expect("shown");
+    let slow = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(6)), "host".into());
+    let mut other = store.begin_run(&record("other"), RunOptions::deterministic()).expect("a run");
+    other.add_clock(&slow.expect("a clock")).expect("added");
+
+    let t = time(&store, track);
+    assert_eq!((t.clock.rate.as_str(), t.clock.key), ("1 GHz", ClockKey(1)), "the track's clock is as its run says");
+    let trouble = only(&t.trouble);
+    assert!(trouble.starts_with("Runs define host differently: run "), "{trouble}");
+    assert!(trouble.contains(" at 1 GHz, run ") && trouble.contains(" at 1 MHz. "), "{trouble}");
+    assert!(trouble.ends_with("they are not lined up."), "{trouble}");
 }
 
 /// A module that says how two recordings lie is not believed, and the page of either clock says so (FEED-7).

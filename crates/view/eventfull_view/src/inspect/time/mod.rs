@@ -10,10 +10,11 @@ mod maps;
 mod strips;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use eventfull_core::RunId;
-use eventfull_store::{LaneTrack, Refused, Store, StoreError, Tracks};
-use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Tick, TickSpan};
+use eventfull_store::{ClockNames, LaneTrack, Refused, Store, StoreError, Tracks};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Ratio64, Tick, TickSpan};
 use exact_units::Fraction;
 use exact_units::format::{Decimals, Field, Held, Value};
 
@@ -22,6 +23,7 @@ pub use strips::{HOLE_ROWS_MAX, HoleCount, HoleRow, STRIP_MARKS_MAX, STRIPS_MAX,
 
 use crate::digits::group_digits;
 use crate::exact::Grid;
+use crate::inspect::made_from::run_short;
 use crate::ruler::{Rung, ladder};
 use crate::series::DisplayUnit;
 use crate::time_text::{clock_time, duration_on};
@@ -34,10 +36,14 @@ const RATE_DIGITS: u8 = 6;
 /// The clock a track counts, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClockFacts {
-    /// Its name; its key in hex when it has none.
+    /// Its name; its key in hex when it has none. Where runs define the key differently, with the run that is meant,
+    /// except for the first.
     pub name: String,
-    /// What it is told apart by.
+    /// What it is told apart by, as its runs define it.
     pub key: ClockKey,
+    /// What it goes by in memory ([ClockNames](eventfull_store::ClockNames)): the key, or another where runs define the
+    /// key differently.
+    pub name_key: ClockKey,
     /// What its tick 0 is.
     pub origin: &'static str,
     /// Its ticks a second: `1 GHz`.
@@ -49,15 +55,16 @@ pub struct ClockFacts {
 }
 
 impl ClockFacts {
-    /// The facts of `clock`.
-    pub fn of(clock: &Clock) -> Self {
+    /// The facts of `clock`, which goes by its name in `names`.
+    pub fn of(clock: &Clock, names: &ClockNames) -> Self {
         let tick = duration_on(clock, 1).to_string();
         let resolution = duration_of_resolution(clock);
         Self {
-            name: clock_name(clock.key(), Some(clock)),
-            key: clock.key(),
+            name: clock_name(names, clock.key(), Some(clock)),
+            key: names.key(clock.key()),
+            name_key: clock.key(),
             origin: origin_text(clock.origin()),
-            rate: rate_text(clock),
+            rate: rate_text(clock.ticks_per_second()),
             resolution: (resolution != tick).then_some(resolution),
             tick,
         }
@@ -121,9 +128,9 @@ impl TimeFacts {
         let described = store.described(facts.run).ok();
         let kind = described.as_ref().and_then(|d| Some(&d.track_by_id(lane.track)?.kind));
         let layers = strips::read(store, (&timeline, &track), (clock, kind))?;
-        let maps = Maps::read(tracks.clock_graph(), &clocks, clock, layers.span);
+        let maps = Maps::read(tracks.clock_graph(), (&clocks, Some(facts.run)), clock, layers.span);
         Ok(Self {
-            clock: ClockFacts::of(clock),
+            clock: ClockFacts::of(clock, &clocks.names),
             covers: layers.span.map_or_else(|| "nothing".to_owned(), |s| span_text(clock, s)),
             length: layers.span.map(|s| length_text(clock, s)).unwrap_or_default(),
             axis: layers.span.map(|s| axis(clock, s)).unwrap_or_default(),
@@ -194,9 +201,13 @@ impl TimeFacts {
     }
 }
 
-/// The clocks a project's shown runs define, by key.
+/// The clocks a project's shown runs define, each under its name ([ClockNames]): a key that runs define differently is
+/// several of them.
 #[derive(Debug, Clone)]
-pub struct Clocks(BTreeMap<ClockKey, Clock>);
+pub struct Clocks {
+    by_name: BTreeMap<ClockKey, Clock>,
+    names: Arc<ClockNames>,
+}
 
 impl Clocks {
     /// Those of `layers`, then of every run a track of `tracks` is shown from.
@@ -207,38 +218,51 @@ impl Clocks {
                 runs.push(facts.run);
             }
         }
-        let mut clocks = BTreeMap::new();
+        let names = Arc::clone(tracks.clock_graph().names());
+        let mut by_name = BTreeMap::new();
         for run in runs {
             // a run that does not read defines no clock here: its strip says that it does not
             let Ok(described) = store.described(run) else { continue };
             for clock in described.clocks.values() {
-                clocks.entry(clock.key()).or_insert_with(|| clock.clone());
+                let name = names.name(run, clock.key());
+                by_name.entry(name).or_insert_with(|| clock.clone().with_key(name));
             }
         }
-        Self(clocks)
+        Self { by_name, names }
     }
 
-    /// The clock of `key`; None where no run defines it.
+    /// The clock that goes by `key`; None where no run defines it.
     pub fn get(&self, key: ClockKey) -> Option<&Clock> {
-        self.0.get(&key)
+        self.by_name.get(&key)
     }
 
-    /// Every clock, by key.
+    /// Every clock, by name.
     pub fn iter(&self) -> impl Iterator<Item = &Clock> {
-        self.0.values()
+        self.by_name.values()
     }
 
-    /// What the clock of `key` is called: its key in hex where nothing names it.
+    /// What the clock that goes by `key` is called: its key in hex where it has no label, and with its run where the
+    /// key alone means the clock of another.
     pub fn name(&self, key: ClockKey) -> String {
-        clock_name(key, self.get(key))
+        clock_name(&self.names, key, self.get(key))
+    }
+
+    /// The names the clocks go by.
+    pub fn names(&self) -> &Arc<ClockNames> {
+        &self.names
     }
 }
 
-/// A clock's name for people, its key in hex when it gives none.
-fn clock_name(key: ClockKey, clock: Option<&Clock>) -> String {
-    match clock.map(Clock::label) {
+/// A clock's name for people, its key in hex when it gives none, and its run where `names` tells it apart by one.
+fn clock_name(names: &ClockNames, key: ClockKey, clock: Option<&Clock>) -> String {
+    let saved = names.saved(key);
+    let name = match clock.map(Clock::label) {
         Some(label) if !label.is_empty() => label.to_owned(),
-        _ => format!("clock {:x}", key.0),
+        _ => format!("clock {:x}", saved.key.0),
+    };
+    match saved.run {
+        Some(run) => format!("{name} of run {}", run_short(run)),
+        None => name,
     }
 }
 
@@ -255,8 +279,8 @@ fn origin_text(origin: ClockOrigin) -> &'static str {
 }
 
 /// A clock's ticks a second: "1 GHz", "44.1 kHz".
-fn rate_text(clock: &Clock) -> String {
-    let (num, den) = clock.ticks_per_second().parts();
+fn rate_text(ticks_per_second: Ratio64) -> String {
+    let (num, den) = ticks_per_second.parts();
     let rate = Value::Exact(Fraction::new(i128::from(num), u128::from(den)));
     let field = Field::still(Decimals::significant(RATE_DIGITS));
     field.show(&mut Held::new(), Some(rate), &DisplayUnit::from("Hz").tree()).to_string()

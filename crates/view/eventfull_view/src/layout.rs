@@ -2,8 +2,8 @@
 
 use shrink_wrap::prelude::*;
 
-use eventfull_core::{ProjectId, RunId, ShownHint, TrackHints, TrackId};
-use eventfull_store::LaneTrack;
+use eventfull_core::{ClockRef as SavedClock, ProjectId, RunId, ShownHint, TrackHints, TrackId};
+use eventfull_store::{ClockNames, LaneTrack};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
 use crate::arrange::WindowSettings;
@@ -138,6 +138,11 @@ pub struct ClockRef<'i> {
     pub origin: ClockOrigin,
     /// The clock's label when it was saved.
     pub label: &'i str,
+    /// The run whose definition of the key is meant, where runs of the project define it as clocks of different rates
+    /// or origins; none for the one that the key alone names ([LayoutOwned::save_clocks]).
+    #[default = None]
+    #[since = "w5.35"]
+    pub run: Option<RunId>,
 }
 
 /// How a saved reference clock relates to a clock now.
@@ -159,12 +164,13 @@ impl ClockRefOwned {
             key: clock.key(),
             origin: clock.origin(),
             label: clock.label().to_owned(),
+            run: None,
         }
     }
 
     /// How this reference relates to `clock`.
     pub fn matches(&self, clock: &Clock) -> ClockMatch {
-        if self.key == clock.key() {
+        if self.key == clock.key() && self.run.is_none() {
             ClockMatch::Same
         } else if matches!(self.origin, ClockOrigin::Boot | ClockOrigin::Epoch)
             && self.origin == clock.origin()
@@ -444,6 +450,10 @@ pub enum GroupKey<'i> {
         name: &'i str,
         /// The clock of the lane group the header is in; none on the view's axis.
         clock: Option<ClockKey>,
+        /// The run whose definition of that clock is meant, as [ClockRef::run].
+        #[default = None]
+        #[since = "w5.35"]
+        run: Option<RunId>,
     },
     /// The lanes hanging under a track's lane: its children and derived tracks (TRK-17).
     Under {
@@ -768,6 +778,36 @@ impl LayoutOwned {
     pub fn overlay_of(&self, host: impl Into<LaneTrack>) -> Option<&OverlayDefOwned> {
         let host = host.into();
         self.overlays.iter().find(|o| o.host_lane() == host)
+    }
+
+    /// Writes each clock of the layout by its key and, where runs define that key differently, the run that is meant.
+    /// A host saves the layout only after this: in memory a clock goes by its name ([ClockNames]), which no file holds.
+    pub fn save_clocks(&mut self, names: &ClockNames) {
+        self.each_clock(|clock| match clock.run {
+            None => names.saved(clock.key),
+            Some(_) => clock,
+        });
+    }
+
+    /// The other way: each clock saved with its run gets its name in this project. A host does this to a layout it read,
+    /// before it shows it. A clock of a run that no longer defines it stays as saved and matches no clock.
+    pub fn load_clocks(&mut self, names: &ClockNames) {
+        self.each_clock(|clock| names.resolve(clock).map_or(clock, SavedClock::from));
+    }
+
+    /// Puts what `to` makes of each clock the layout names in its place.
+    fn each_clock(&mut self, to: impl Fn(SavedClock) -> SavedClock) {
+        if let Some(r) = &mut self.reference {
+            let clock = to(SavedClock { key: r.key, run: r.run });
+            (r.key, r.run) = (clock.key, clock.run);
+        }
+        for k in &mut self.collapsed {
+            if let GroupKeyOwned::User { clock: Some(key), run, .. } = k {
+                let clock = to(SavedClock { key: *key, run: *run });
+                (*key, *run) = (clock.key, clock.run);
+            }
+        }
+        self.collapsed.sort();
     }
 
     /// Whether `key` is folded.

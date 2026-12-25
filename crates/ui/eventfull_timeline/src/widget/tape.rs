@@ -48,7 +48,7 @@ impl TapeFinder {
         }
         (self.due, self.on, self.waiting, self.tape) = (false, Some(to), false, None);
         for facts in tracks.facts() {
-            let Ok(map) = routes.get(tracks.clock_graph(), facts.clock, to) else {
+            let Ok(map) = routes.get(tracks.clock_graph(), facts.run, facts.clock, to) else {
                 continue;
             };
             let place = map.map(|m| LayerPlace::new(Arc::clone(m)));

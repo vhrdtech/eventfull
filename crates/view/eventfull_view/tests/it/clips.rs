@@ -25,12 +25,13 @@ fn on(track: TrackId, a: i64, b: i64) -> AnchorOwned {
         clock: EDIT,
         place: Place::Span(span(a, b)),
         on: OnOwned::Track(track),
+        run: None,
     }
 }
 
 /// A picture and its sound, `range` of the media, linked: anchor 0 on V1, anchor 1 on A1.
 fn take(name: &str, (a, b): (i64, i64)) -> ClipOwned {
-    let source = |anchor, track| ClipSource { anchor, track, clock: MEDIA, range: span(a, b) };
+    let source = |anchor, track| ClipSource { anchor, track, clock: MEDIA, range: span(a, b), run: None };
     ClipOwned {
         name: name.into(),
         colour: None,
@@ -159,6 +160,7 @@ fn a_source_is_drawn_through_its_range_onto_its_span() {
         track: FRAMES,
         clock: MEDIA,
         range: span(5_000, 6_000),
+        run: None,
     };
     let map = source_map(&source, span(100, 2_100), EDIT).expect("a map");
     assert_eq!((map.from(), map.to()), (MEDIA, EDIT));
@@ -261,7 +263,13 @@ fn take_one() -> ClipOwned {
     ClipOwned {
         name: String::new(),
         colour: None,
-        sources: vec![ClipSource { anchor: 0, track: FRAMES, clock: MEDIA, range: span(0, 1_000) }],
+        sources: vec![ClipSource {
+            anchor: 0,
+            track: FRAMES,
+            clock: MEDIA,
+            range: span(0, 1_000),
+            run: None,
+        }],
         effects: Vec::new(),
     }
 }
@@ -319,7 +327,13 @@ fn a_split_cuts_each_source_where_its_span_is_cut() {
             &store,
             vec![on(V1, 0, 3_000)],
             ClipOwned {
-                sources: vec![ClipSource { anchor: 0, track: FRAMES, clock: MEDIA, range: span(0, 1_000) }],
+                sources: vec![ClipSource {
+                    anchor: 0,
+                    track: FRAMES,
+                    clock: MEDIA,
+                    range: span(0, 1_000),
+                    run: None,
+                }],
                 ..take_one()
             },
         )
@@ -341,7 +355,13 @@ fn a_split_cuts_each_source_where_its_span_is_cut() {
             &store,
             vec![on(V2, 0, 3_000)],
             ClipOwned {
-                sources: vec![ClipSource { anchor: 0, track: FRAMES, clock: MEDIA, range: span(0, 2) }],
+                sources: vec![ClipSource {
+                    anchor: 0,
+                    track: FRAMES,
+                    clock: MEDIA,
+                    range: span(0, 2),
+                    run: None,
+                }],
                 ..take_one()
             },
         )

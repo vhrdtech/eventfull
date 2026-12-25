@@ -391,6 +391,7 @@ fn without_an_editor_posting_is_disabled() {
         clock,
         place: eventfull_core::Place::Span(TickSpan::new(Tick(500_000_000), Tick(600_000_000)).expect("a span")),
         on: OnOwned::Time,
+        run: None,
     }];
     let comment = eventfull_core::CommentOwned { text: "outside".into(), tags: Vec::new(), state: None };
     let intent = eventfull_view::EditIntent::Post { anchors, parent: None, comment };

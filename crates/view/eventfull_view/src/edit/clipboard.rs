@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{ClockKey, EntryRef, OnOwned, Place, TickSpan, Ticks, UserItemOwned};
+use eventfull_core::{ClockKey, ClockRef, EntryRef, OnOwned, Place, TickSpan, Ticks, UserItemOwned};
 use eventfull_time::Tick;
 
 use super::ShownItem;
@@ -58,7 +58,7 @@ impl Clipboard {
     ///
     /// [IntentError::Clocks] for places on several clocks.
     pub fn extent(&self) -> Result<Option<(ClockKey, TickSpan)>, IntentError> {
-        let mut out: Option<(ClockKey, TickSpan)> = None;
+        let mut out: Option<(ClockRef, TickSpan)> = None;
         for a in self.items.iter().flat_map(|i| &i.anchors) {
             let span = match a.place {
                 Place::At(t) => TickSpan::new(t, t),
@@ -67,12 +67,12 @@ impl Clipboard {
             };
             let Some(span) = span else { continue };
             out = match out {
-                None => Some((a.clock, span)),
-                Some((clock, _)) if clock != a.clock => return Err(IntentError::Clocks),
+                None => Some((a.clock_ref(), span)),
+                Some((clock, _)) if clock != a.clock_ref() => return Err(IntentError::Clocks),
                 Some((clock, hull)) => Some((clock, hull.hull(span))),
             };
         }
-        Ok(out)
+        Ok(out.map(|(clock, span)| (clock.key, span)))
     }
 
     /// The changes that put a copy of every item `by` ticks later, on the same tracks: new items, a child following

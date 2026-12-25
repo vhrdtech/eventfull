@@ -159,7 +159,7 @@ pub(super) struct NoPlace;
 /// Where the clock of `track` lies on `view`, the view's clock: none for the view's own.
 pub(super) fn place_of(tracks: &Tracks, track: LaneTrack, view: &Clock, routes: &mut Routes) -> Result<Option<LayerPlace>, NoPlace> {
     let facts = tracks.get(track).ok_or(NoPlace)?;
-    let Ok(map) = routes.get(tracks.clock_graph(), facts.clock, view.key()) else {
+    let Ok(map) = routes.get(tracks.clock_graph(), facts.run, facts.clock, view.key()) else {
         return Err(NoPlace);
     };
     Ok(map.map(|m| LayerPlace::new(Arc::clone(m))))

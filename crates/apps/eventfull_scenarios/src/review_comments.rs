@@ -227,6 +227,7 @@ impl Written {
                     clock: ELSEWHERE,
                     place: Place::At(Tick(i64::try_from(n)?)),
                     on: OnOwned::Time,
+                    run: None,
                 };
                 return self.post(actor, vec![anchor], None, comment(format!("thread {n}: on the other box"), &[]));
             }
@@ -417,6 +418,7 @@ impl ReviewComments {
             clock: w.env.clock,
             place: Place::At(Tick(0)),
             on: OnOwned::Items { first, count: 1, field: String::new() },
+            run: None,
         };
         let timeline = w.store().timeline()?;
         let state = timeline.resolve(&anchor, None)?.state;

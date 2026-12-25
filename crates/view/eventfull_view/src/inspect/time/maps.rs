@@ -1,7 +1,7 @@
 //! A clock's maps to the others, in words.
 
 use eventfull_core::RunId;
-use eventfull_store::{ClockGraph, LeftOutWhy, MapFault, MapSource, MapUse, RouteRefused, is_store_clock};
+use eventfull_store::{ClockConflict, ClockGraph, LeftOutWhy, MapFault, MapSource, MapUse, RouteRefused, is_store_clock};
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 
 use super::{Clocks, group_digits};
@@ -48,19 +48,20 @@ pub struct Maps {
 }
 
 impl Maps {
-    /// The maps of `clock` in `graph`, its data over `span`.
-    pub fn read(graph: &ClockGraph, clocks: &Clocks, clock: &Clock, span: Option<TickSpan>) -> Self {
+    /// The maps of `clock` in `graph`, its data over `span`: for the data of run `run`, where one is given.
+    pub fn read(graph: &ClockGraph, (clocks, run): (&Clocks, Option<RunId>), clock: &Clock, span: Option<TickSpan>) -> Self {
         let from = clock.key();
         let mut maps = Vec::new();
         let mut trouble = faults(graph, clocks, from);
         let (mut apart, mut past) = (0_usize, 0_usize);
         // a run's file defines the store's own clocks too
         let other = |k: &ClockKey| *k != from && !is_store_clock(*k);
-        let mut others: Vec<ClockKey> = graph.clocks().chain(clocks.0.keys().copied()).filter(other).collect();
+        let mut others: Vec<ClockKey> = graph.clocks().chain(clocks.by_name.keys().copied()).filter(other).collect();
         others.sort_unstable();
         others.dedup();
         for to in others {
-            let route = match graph.route(from, to) {
+            let found = run.map_or_else(|| graph.route(from, to), |run| graph.route_for(run, from, to));
+            let route = match found {
                 Ok(route) => route,
                 Err(RouteRefused::NoPath { .. }) => {
                     apart += 1;
@@ -89,7 +90,7 @@ impl Maps {
             });
             maps.push(MapFacts {
                 to: clocks.name(to),
-                key: to,
+                key: clocks.names.key(to),
                 start_at: start.map(|t| time_text(target, t)),
                 error: match (error, target) {
                     (0, _) => "exact".to_owned(),
@@ -181,6 +182,7 @@ fn fault_text(why: &MapFault) -> String {
         MapFault::Map(e) => e.to_string(),
         MapFault::Hole(h) => crate::holes::why_text(&h.why).trim_end_matches('.').to_owned(),
         MapFault::Payload { .. } => "an item of its track does not read as a map".to_owned(),
+        MapFault::NoClock => "it names the clock of a run that is gone or no longer defines it".to_owned(),
     }
 }
 
@@ -226,16 +228,36 @@ fn unmapped_text(clock: &Clock, unmapped: &[TickSpan]) -> Option<String> {
     (ticks > 0).then(|| format!("{} of it unmapped", duration_on(clock, ticks)))
 }
 
-/// What is wrong with the maps that start or end at `at`.
+/// That runs define one key as several clocks, and how they differ: in what a tick is, else in what tick 0 is.
+fn conflict_text(clocks: &Clocks, c: &ClockConflict) -> String {
+    let rates_differ = c.clocks.windows(2).any(|w| w.first().map(|s| s.rate) != w.last().map(|s| s.rate));
+    let said = c.clocks.iter().map(|s| {
+        let runs = run_list(&s.runs);
+        // of a clock whose run is not shown, only what the names say is known
+        match s.rate.to_ratio64() {
+            Some(rate) if rates_differ => format!("run {runs} at {}", super::rate_text(rate)),
+            _ => format!("run {runs} from {}", super::origin_text(s.origin)),
+        }
+    });
+    let said = said.collect::<Vec<_>>().join(", ");
+    format!(
+        "Runs define {} differently: {said}. Without a map between them they are not lined up.",
+        clocks.name(c.key)
+    )
+}
+
+/// What is wrong with the clock `at` and the maps that start or end at it.
 fn faults(graph: &ClockGraph, clocks: &Clocks, at: ClockKey) -> Vec<String> {
     let mut out = Vec::new();
     let pair = |from: ClockKey, to: ClockKey| format!("from {} to {}", clocks.name(from), clocks.name(to));
+    let split = clocks.names.conflicts().iter().filter(|c| c.clocks.iter().any(|said| said.name == at));
+    out.extend(split.map(|c| conflict_text(clocks, c)));
     for f in graph.failed().iter().filter(|f| f.from == at || f.to == at) {
         out.push(format!("The map {} is not used: {}.", pair(f.from, f.to), fault_text(&f.why)));
     }
     for c in graph.conflicts().iter().filter(|c| c.from == at || c.to == at) {
         let runs = run_list(&c.runs);
-        out.push(format!("Runs give different maps {}: {runs}. The first is used.", pair(c.from, c.to)));
+        out.push(format!("Runs give different maps {}: {runs}. Each is read through its own.", pair(c.from, c.to)));
     }
     for l in graph.left_out().iter().filter(|l| l.from == at || l.to == at) {
         let (pair, runs) = (pair(l.from, l.to), run_list(&l.runs));
