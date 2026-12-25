@@ -15,8 +15,8 @@ use eventfull_export_host::{Cell, ExportError, Exporter, Order, PIECE_ROWS_MAX, 
 use eventfull_export_module::api::{DataOwned, Kind, ScalarOwned, ShapeOwned, TrackOwned};
 use eventfull_export_module::settings::{OriginSettings, TimeForm, Units, ValueSettings};
 use eventfull_export_module::{Module, losses};
-use eventfull_export_testkit::{Table, check, column, fact, on, with};
-use eventfull_export_xlsx::{SHEET_ROWS_MAX, Xlsx};
+use eventfull_export_testkit::{Recorded, Table, check, column, fact, on, with};
+use eventfull_export_xlsx::{SHEET_ROWS_MAX, SHEETS_MAX, Xlsx};
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
 
@@ -276,4 +276,19 @@ fn a_full_disk_is_told_wherever_it_happens() {
 #[test]
 fn the_module_keeps_the_contract() {
     eventfull_export_testkit::check_module(&module());
+}
+
+#[test]
+fn a_table_of_too_many_rows_is_refused_before_the_start() {
+    let of = |rows| {
+        let mut table = one_row(vec![(Kind::Bool, Cell::Bool(true))]).track;
+        if let ShapeOwned::Table { rows: count, .. } = &mut table.shape {
+            *count = Some(rows);
+        }
+        check(&module(), &order("Long"), Recorded::new(table, vec![]))
+    };
+    let most = SHEETS_MAX as u64 * u64::from(SHEET_ROWS_MAX - 1);
+    assert!(of(most).is_ok());
+    let refused = of(most + 1).expect_err("one row too many").to_string();
+    assert!(refused.contains("a workbook holds at most"), "{refused}");
 }

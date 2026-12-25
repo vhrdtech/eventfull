@@ -142,6 +142,36 @@ pub enum Shape<'i> {
         /// The tick the last levels hold to. No change comes after it.
         end: i64,
     },
+    /// Values at steps of time and at every place of one more axis: a spectrogram, a histogram over time.
+    Grid {
+        /// What the values are.
+        cell: Channel<'i>,
+        /// The type they are recorded in. A step takes at most half of [BLOCK_BYTES_MAX](crate::BLOCK_BYTES_MAX).
+        stored: Stored,
+        /// The axis beside time.
+        axis: Axis<'i>,
+        /// How many steps come.
+        steps: Option<u64>,
+    },
+}
+
+/// An axis of evenly spaced places. Place `n` is at `(first + n * step) / den`.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct Axis<'i> {
+    /// Its name: `Frequency`.
+    pub name: &'i str,
+    /// The unit of its places; empty without one.
+    pub unit: &'i str,
+    /// What it is, in a sentence; empty without one.
+    pub description: &'i str,
+    /// How many places it has, above 0.
+    pub places: u32,
+    /// The numerator of the first place.
+    pub first: i64,
+    /// The numerator of the distance from a place to the next.
+    pub step: i64,
+    /// The denominator of both, above 0.
+    pub den: u64,
 }
 
 /// A column of a table.

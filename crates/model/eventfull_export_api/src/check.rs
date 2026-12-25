@@ -76,7 +76,7 @@ impl FormatInfo<'_> {
     /// Each kind once. A kind this version does not know is no fault: the format takes the others.
     fn check_takes(&self, at: usize) -> Result<(), FormatsError> {
         ensure(!self.takes.is_empty(), at, FormatPart::Takes)?;
-        let mut seen = [false; 4];
+        let mut seen = [false; 5];
         for takes in self.takes.iter() {
             let takes = takes?;
             let kind = match takes.shape {
@@ -84,6 +84,7 @@ impl FormatInfo<'_> {
                 ShapeKind::Samples => 1,
                 ShapeKind::CanFrames => 2,
                 ShapeKind::Levels => 3,
+                ShapeKind::Grid => 4,
                 ShapeKind::Unknown(_) => continue,
             };
             let new = seen.get_mut(kind).is_some_and(|seen| !core::mem::replace(seen, true));

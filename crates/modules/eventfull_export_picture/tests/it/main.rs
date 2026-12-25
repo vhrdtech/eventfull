@@ -6,13 +6,15 @@ use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use egui::PaintCallbackInfo;
 use egui::epaint::ClippedShape;
 use egui::epaint::{PaintCallback, PathShape, PathStroke};
 use egui::text::FontDefinitions;
 use egui::{Align2, Color32, Context, FontId, Mesh, Painter, Pos2, RawInput, Rect, Shape, Stroke, StrokeKind, Theme, Ui, Vec2, pos2, vec2};
-use egui_wgpu::wgpu;
+use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor, wgpu};
 use eventfull_export_picture::{
     Drawing, ExportError, MissingPixels, Offscreen, PICTURE_REGIONS_MAX, PICTURE_SIDE_MAX, PictureError, PictureFact, PictureSize,
     Pictured, Pixels, Progress, Readiness, SVG_SHAPES_MAX, save_png, write_png, write_svg,
@@ -307,6 +309,46 @@ fn a_stopped_picture_leaves_no_file() {
     assert_eq!(left, 0, "neither the file nor a part of it stays");
 }
 
+/// Counts how often the GPU gets it ready.
+struct Prepared(Arc<AtomicU32>);
+
+impl CallbackTrait for Prepared {
+    fn prepare(
+        &self,
+        _: &wgpu::Device,
+        _: &wgpu::Queue,
+        _: &ScreenDescriptor,
+        _: &mut wgpu::CommandEncoder,
+        _: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Vec::new()
+    }
+
+    fn paint(&self, _: PaintCallbackInfo, _: &mut wgpu::RenderPass<'static>, _: &CallbackResources) {}
+}
+
+/// A light that is lit over several passes gets ready on the GPU in each, not in the last alone (TL-374).
+#[test]
+fn what_the_gpu_draws_gets_ready_in_every_pass() {
+    let (_, state) = eventfull_headless::gpu_harness::<()>();
+    let app = Context::default();
+    app.run_ui(RawInput::default(), |_| {}).drop_without_applying_deltas();
+    let mut offscreen = Offscreen::new(&app, &state, size(PAGE, 1.0), None, String::new()).expect("a small picture");
+    let prepared = Arc::new(AtomicU32::new(0));
+    let mut passes = 0;
+    let mut view = |ui: &mut Ui, _: &egui_wgpu::RenderState| {
+        assert_eq!(prepared.load(Ordering::Relaxed), passes, "those of the passes before are ready");
+        passes += 1;
+        let light = Callback::new_paint_callback(ui.max_rect(), Prepared(Arc::clone(&prepared)));
+        ui.painter().add(light);
+        if passes < 5 { Readiness::Waiting } else { Readiness::Ready }
+    };
+    let painted = (0u8..10).find_map(|at| offscreen.layout(Duration::from_secs(u64::from(at)), &mut view).expect("the view is laid out"));
+    assert!(painted.is_some(), "the view gets ready");
+    assert_eq!(prepared.load(Ordering::Relaxed), 4, "the last is left to the drawing");
+}
+
 #[test]
 fn a_view_is_laid_out_again_and_read_back() {
     let (_, state) = eventfull_headless::gpu_harness::<()>();
@@ -346,4 +388,16 @@ fn a_view_is_laid_out_again_and_read_back() {
     let at = |x: usize, y: usize| colours.get((y * 300 + x) * 4..).and_then(|rest| rest.first_chunk::<4>()).copied();
     assert_eq!(at(10, 10), Some([200, 10, 30, 255]), "the view's colour, not changed on the way");
     assert_eq!(at(290, 10), Some(painted.ground.to_array()), "the ground of the light theme");
+}
+
+#[test]
+fn a_picture_shows_in_egui_with_its_transparency() {
+    let pixels = Pixels::from_premultiplied([2, 1], vec![128, 0, 0, 128, 0, 0, 255, 255]).expect("two pixels");
+    let image = pixels.image();
+    assert_eq!(image.size, [2, 1]);
+    let colours = [
+        egui::Color32::from_rgba_premultiplied(128, 0, 0, 128),
+        egui::Color32::from_rgb(0, 0, 255),
+    ];
+    assert_eq!(image.pixels, colours);
 }

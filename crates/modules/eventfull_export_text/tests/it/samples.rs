@@ -1,10 +1,10 @@
 //! Samples as a table.
 
-use eventfull_export_host::{SamplesError, SamplesTable, Source as _};
+use eventfull_export_host::{GridTable, SamplesError, SamplesTable, Source as _};
 use eventfull_export_module::api::{ChannelOwned, Kind, LossKind, Place, Ratio, Scale, ShapeOwned, Stored, TrackOwned, ValuesOwned};
 use eventfull_export_module::losses;
 use eventfull_export_module::settings::{TimeForm, ValueSettings};
-use eventfull_export_testkit::{Recorded, channel, check, samples, text};
+use eventfull_export_testkit::{Recorded, channel, check, samples, spectrogram, text};
 
 use crate::{csv, csv_with, module};
 
@@ -100,4 +100,24 @@ fn a_clock_too_fine_for_the_rate_rounds_the_times_and_says_so() {
     assert_eq!((losses.len(), losses[0].kind), (1, LossKind::Rounded));
     let ticks = csv_with(&ValueSettings { time: TimeForm::Ticks, ..ValueSettings::default() });
     assert_eq!(text(&module(), &ticks, table), "Time (ticks),Left\n0,1\n4,2\n");
+}
+
+#[test]
+fn a_grid_is_a_row_for_each_step_and_place() {
+    let table = GridTable::new(spectrogram()).unwrap();
+    let rows = [
+        "0,0,-100",
+        "0,62.5,-3.1",
+        "0,125,-3276.8",
+        "0.016,0,-90",
+        "0.016,62.5,-3",
+        "0.016,125,-0.1",
+    ];
+    let after = ["1.032,0,0", "1.032,62.5,0.5", "1.032,125,3276.7"];
+    let want = format!(
+        "# FFT size: 4 samples\nTime (s),Frequency (Hz),Level (dBFS)\n{}\n{}\n",
+        rows.join("\n"),
+        after.join("\n")
+    );
+    assert_eq!(text(&module(), &csv(), table), want);
 }

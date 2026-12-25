@@ -26,7 +26,7 @@ mod screen;
 mod transform;
 mod tube;
 
-pub use beam::{Beam, BeamInput, BeamSegment, Decay, EPOCH_DECAYS, LIGHT_MARGIN_PX, SPOT_SIGMA_PX, TraceChange};
+pub use beam::{Beam, BeamInput, BeamSegment, Decay, EPOCH_DECAYS, LIGHT_MARGIN_PX, SPOT_SIGMA_PX};
 pub use grid::{GridAnchor, GridInput, GridLabel, GridLayout, GridLine, GridWeight, XyGrid, XyModulation};
 pub use look::{GRID_STRENGTH, PERSISTENCE_CHOICES, XyDef, XyDefOwned, XyGridLook, XyLook, XyStyle, persistence_text};
 pub use path::{ALONG_SAMPLES_MAX, Bounds, LEAF_SAMPLES, TRACE_STEP_MIN_PX, Trace, TraceView, XyPath, XyPathError};

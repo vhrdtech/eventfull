@@ -29,6 +29,7 @@ impl Format for Levels {
         Ok(VerdictOwned {
             losses: facts.map(|fact| losses::not_held(Place::Track(0), &fact.name)).collect(),
             files: vec![FilePlanOwned { suffix: String::new(), extension: "txt".into() }],
+            about: vec![],
         })
     }
 

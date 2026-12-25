@@ -2,13 +2,14 @@
 
 use eventfull_export_api::{BLOCK_BYTES_MAX, CellsOwned, DataOwned, ShapeOwned, ValuesOwned};
 
-/// How many rows, frames or changes `data` of a track of `shape` holds, frames not recorded left out.
+/// How many rows, frames, changes or steps `data` of a track of `shape` holds, frames not recorded left out.
 pub fn held(shape: &ShapeOwned, data: &DataOwned) -> usize {
     match data {
         DataOwned::Table(cells) => cells.first().map_or(0, |cells| cells.values.len()),
         DataOwned::Samples { values, .. } => values.len() / shape.parts().max(1),
         DataOwned::CanFrames(frames) => frames.ticks.len(),
         DataOwned::Levels(levels) => levels.ticks.len(),
+        DataOwned::Grid(steps) => steps.ticks.len(),
         DataOwned::Unknown(_) => 0,
     }
 }
@@ -31,7 +32,7 @@ pub fn split_gap(shape: &ShapeOwned, mut data: DataOwned) -> (DataOwned, Option<
     (data, Some(rest))
 }
 
-/// Splits `data` of a track of `shape` behind its first `at` rows, frames or changes: it keeps those, the rest comes back.
+/// Splits `data` of a track of `shape` behind its first `at` rows, frames, changes or steps: it keeps those, the rest comes back.
 pub fn split_off(shape: &ShapeOwned, data: &mut DataOwned, at: usize) -> DataOwned {
     let at = at.min(held(shape, data));
     match data {
@@ -57,6 +58,16 @@ pub fn split_off(shape: &ShapeOwned, data: &mut DataOwned, at: usize) -> DataOwn
             signals: rest(&mut levels.signals, at),
             levels: rest(&mut levels.levels, at),
         }),
+        DataOwned::Grid(steps) => {
+            let places = match shape {
+                ShapeOwned::Grid { axis, .. } => usize::try_from(axis.places).unwrap_or(usize::MAX),
+                _ => 1,
+            };
+            DataOwned::Grid(eventfull_export_api::GridStepsOwned {
+                ticks: rest(&mut steps.ticks, at),
+                values: split_values(&mut steps.values, at.saturating_mul(places)),
+            })
+        }
         DataOwned::Unknown(n) => DataOwned::Unknown(*n),
     }
 }

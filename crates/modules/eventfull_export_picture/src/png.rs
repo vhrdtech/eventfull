@@ -16,7 +16,7 @@ use egui::epaint::text::{FontDefinitions, TextWrapping};
 use egui::mutex::RwLock;
 use egui::text::LayoutJob;
 use egui::{
-    Align2, Color32, Context, FullOutput, Pos2, RawInput, Rect, TextFormat, TextStyle, TextureId, Theme, Ui, UiBuilder, ViewportId,
+    Align2, Color32, Context, FullOutput, Pos2, RawInput, Rect, Shape, TextFormat, TextStyle, TextureId, Theme, Ui, UiBuilder, ViewportId,
     ViewportInfo, vec2,
 };
 use egui_wgpu::{RenderState, Renderer, RendererOptions, ScreenDescriptor, wgpu};
@@ -169,9 +169,33 @@ impl Offscreen {
         });
         let shapes = self.take_textures(output);
         if readiness == Readiness::Waiting || self.passes < LAYOUT_PASSES_MIN {
+            self.prepare(shapes);
             return Ok(None);
         }
         Ok(Some(Painted { shapes, ground: self.ctx.global_style().visuals.panel_fill }))
+    }
+
+    /// Lets what a pass that is not the last draws through the GPU get ready there, as a frame of a window does: a light
+    /// lit over many passes comes to an end only so. Nothing is painted.
+    fn prepare(&self, mut shapes: Vec<ClippedShape>) {
+        shapes.retain(|clipped| matches!(clipped.shape, Shape::Callback(_)));
+        if shapes.is_empty() {
+            return;
+        }
+        let RenderState { device, queue, renderer, .. } = &self.state;
+        // An error outside of a scope ends the app. What fails here fails the drawing of the last pass too, which tells it.
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let screen = ScreenDescriptor {
+            size_in_pixels: self.size.pixels(),
+            pixels_per_point: self.size.scale(),
+        };
+        let jobs = self.ctx.tessellate(shapes, self.size.scale());
+        let mut commands = renderer.write().update_buffers(device, queue, &mut encoder, &jobs, &screen);
+        commands.push(encoder.finish());
+        queue.submit(commands);
+        drop((validation.pop(), memory.pop()));
     }
 
     /// Hands the textures of a pass to the renderer and gives its shapes.
@@ -372,6 +396,13 @@ impl Pixels {
     /// The width and the height.
     pub fn size(&self) -> [u32; 2] {
         self.size
+    }
+
+    /// A copy of it as egui draws images, such as for a preview.
+    pub fn image(&self) -> egui::ColorImage {
+        let [width, height] = self.size.map(|side| side as usize);
+        let bytes: Vec<u8> = self.rows().flatten().copied().collect();
+        egui::ColorImage::from_rgba_premultiplied([width, height], &bytes)
     }
 
     /// The rows from the top, each as long as the picture is wide.

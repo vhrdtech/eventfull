@@ -20,10 +20,10 @@ use crate::gpu_harness;
 
 const SIZE: [f32; 2] = [400.0, 300.0];
 
-struct State {
-    xy: XyView,
+pub(crate) struct State {
+    pub(crate) xy: XyView,
     theme: Theme,
-    ctx: ViewContext,
+    pub(crate) ctx: ViewContext,
     lanes: Rc<RefCell<Option<GpuLanes>>>,
 }
 
@@ -48,7 +48,7 @@ fn harness(path: XyPath, on: (Mode, f32), persistence: Option<Nanos<u64>>) -> Ha
 }
 
 /// `path` as `look` draws it.
-fn harness_of(path: XyPath, (mode, ppp): (Mode, f32), look: XyLook) -> Harness<'static, State> {
+pub(crate) fn harness_of(path: XyPath, (mode, ppp): (Mode, f32), look: XyLook) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let ctx = ViewContext::new(clock.key());
     let mut xy = XyView::new(&ctx, &clock);
@@ -74,13 +74,13 @@ fn harness_of(path: XyPath, (mode, ppp): (Mode, f32), look: XyLook) -> Harness<'
     h
 }
 
-fn image(h: &mut Harness<'_, State>) -> ColorImage {
+pub(crate) fn image(h: &mut Harness<'_, State>) -> ColorImage {
     let img = h.render().expect("render with wgpu");
     ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
 }
 
 /// How far the pixel at (`x`, `y`) points from the middle is from the view's background: the light's alpha there.
-fn light(img: &ColorImage, theme: &Theme, (x, y): (f32, f32)) -> i32 {
+pub(crate) fn light(img: &ColorImage, theme: &Theme, (x, y): (f32, f32)) -> i32 {
     let ppp = img.size[0] as f32 / SIZE[0];
     let at = |v: f32, size: f32| ((v + size / 2.0) * ppp) as usize;
     let far = |a: Color32, b: Color32| (0..3).map(|k| (i32::from(a[k]) - i32::from(b[k])).abs()).sum();

@@ -91,6 +91,7 @@ use eventfull_view::{
 
 use crate::inspector::Inspector;
 use applies::LaneKind;
+pub use comments::ThreadPart;
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, Mark, row_px};
@@ -267,7 +268,9 @@ pub struct Timeline {
     organize: organize::Organize,
     built: Option<(u64, u64, LayoutOwned)>,
     /// The views placed with the lanes last built: the registry's revision and whether the comment lane was on.
-    built_views: (u64, bool),
+    built_views: (u64, bool, Option<LaneTrack>),
+    /// The one lane shown, if one is shown alone (TL-61).
+    alone: Option<LaneTrack>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: expected::Expected,
     /// The card the host gives for what is under the pointer.
@@ -389,6 +392,8 @@ pub struct Timeline {
     strips: Vec<usize>,
     /// What the commentary lane's posts go to in place of the editor.
     comment_writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>,
+    /// What the host adds to a thread's card.
+    thread_part: Option<ThreadPart>,
     /// The frame sources the host handed and the picture lanes tiled from them (TL-38).
     pictures: pictures::Pictures,
     /// The series drawn for a sound source's clips, by source (TL-163).
@@ -428,7 +433,8 @@ impl Timeline {
             hidden: hidden::HiddenLanes::default(),
             organize: organize::Organize::default(),
             built: None,
-            built_views: (0, false),
+            built_views: (0, false, None),
+            alone: None,
             expected: expected::Expected::default(),
             pair: None,
             request: Request::new(view.clock().clone(), view.window(), (Arc::clone(view.folding()), view.idle())),
@@ -497,6 +503,7 @@ impl Timeline {
             views: views::Views::default(),
             strips: Vec::new(),
             comment_writer: None,
+            thread_part: None,
             pictures: pictures::Pictures::default(),
             waveforms: BTreeMap::new(),
             sources: sources::Sources::default(),
@@ -578,6 +585,13 @@ impl Timeline {
         e.command(ctx, &self.store, command, &target)
     }
 
+    /// Shows `lane` alone from the next frame on, with the tracks drawn over it: for a picture of one lane (TL-61). No group,
+    /// no other lane and no view lane shows, and none of them counts as hidden; a hidden lane shows too. The layout stays as it is. None
+    /// shows the lanes of the layout again.
+    pub fn set_alone(&mut self, lane: Option<LaneTrack>) {
+        self.alone = lane;
+    }
+
     /// Shows the commentary lane over `comments` from the next frame on (MRK-5): a row of threads under the ruler (beside
     /// it when time runs down), the focused thread's anchors lit on their lanes, its card, and the composer the edit
     /// key C opens on the selection. Posting needs an editor ([Self::set_editor]); without one the threads are read
@@ -591,6 +605,11 @@ impl Timeline {
     /// key opens the composer while editing is off. None posts through the editor again.
     pub fn set_comment_writer(&mut self, writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>) {
         self.comment_writer = writer;
+    }
+
+    /// Has `part` draw what the host knows of the focused thread in its card, under the posts (MRK-5). None adds nothing.
+    pub fn set_thread_part(&mut self, part: Option<ThreadPart>) {
+        self.thread_part = part;
     }
 
     /// The comment view, while the commentary lane is on.
@@ -1775,7 +1794,7 @@ impl Timeline {
             Some(w) => Some(w.as_mut()),
             None => editor.map(|e| e as &mut dyn eventfull_view::comments::CommentWriter),
         };
-        c.cards(ui, view, &cards, comments::Hand { names, writer })
+        c.cards(ui, view, &cards, comments::Hand { names, writer, part: self.thread_part.as_mut() })
     }
 
     /// A click at `along` on `track`'s packet lane selects the row there, or lets go of it when it was selected.
@@ -1855,7 +1874,7 @@ impl Timeline {
     fn upkeep(&mut self, layout: &LayoutOwned, reference: ClockKey) {
         let tracks = &self.shown.tracks;
         let revision = self.expected.revision();
-        let views = (self.views.revision, self.comments.is_some());
+        let views = (self.views.revision, self.comments.is_some(), self.alone);
         if self.built.as_ref().is_some_and(|(v, e, l)| *v == tracks.version() && *e == revision && l == layout) && self.built_views == views
         {
             return;
@@ -1863,11 +1882,17 @@ impl Timeline {
         let infos = self.lane_infos();
         let mut lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
         lanes.place_views(&self.views.infos(views.1, reference), layout, reference);
+        self.colours = eventfull_view::colour::lane_colours(&infos, &lanes, layout);
+        let mut hidden = hidden::list(tracks, &self.shown.lane_kinds, self.views.names(views.1), layout);
+        // alone, a lane keeps the colour it has among the others, and the others are not hidden lanes
+        if let Some(lane) = self.alone {
+            let (infos, layout) = eventfull_view::alone::alone(lane, &infos, layout);
+            lanes = eventfull_view::lanes::build(&infos, &layout, reference, |from, to| tracks.has_path(from, to));
+            hidden.clear();
+        }
         self.lane_motion.rebuilt(&self.lanes, &lanes);
         self.lanes = lanes;
         self.built_views = views;
-        self.colours = eventfull_view::colour::lane_colours(&infos, &self.lanes, layout);
-        let hidden = hidden::list(tracks, &self.shown.lane_kinds, self.views.names(views.1), layout);
         self.hidden.follow(hidden, layout);
         self.heat_maps = layout.lanes.iter().filter_map(|d| Some((d.lane(), d.heat_map?))).collect();
         self.layers.clear();

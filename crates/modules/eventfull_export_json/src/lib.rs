@@ -82,7 +82,7 @@ impl Format for Json {
             losses.extend(table.losses(column.kind, Place::Part { track: 0, part }));
         }
         let file = FilePlanOwned { suffix: String::new(), extension: "json".to_owned() };
-        Ok(VerdictOwned { losses, files: vec![file] })
+        Ok(VerdictOwned { losses, files: vec![file], about: Vec::new() })
     }
 
     fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {

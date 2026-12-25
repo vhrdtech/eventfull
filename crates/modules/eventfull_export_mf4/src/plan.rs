@@ -100,7 +100,7 @@ impl Draft<'_> {
                 Ok(Track::Clip(Clip::plan(self, channels, of)?))
             }
             ShapeOwned::CanFrames { buses, .. } => Ok(Track::Can(Box::new(Can::plan(self, buses)))),
-            ShapeOwned::Levels { .. } | ShapeOwned::Unknown(_) => {
+            ShapeOwned::Levels { .. } | ShapeOwned::Grid { .. } | ShapeOwned::Unknown(_) => {
                 Err(unfit(Place::Track(self.n), "The format takes tables, samples and CAN frames."))
             }
         }

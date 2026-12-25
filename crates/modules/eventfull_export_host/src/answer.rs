@@ -1,8 +1,8 @@
 //! The answers of a module, checked before they are used: it may be a program nobody vouches for.
 
 use eventfull_export_api::{
-    ExportErrorOwned, FILES_MAX, FilePlanOwned, LOSSES_MAX, LossOwned, Place, RequestOwned, VerdictOwned, is_extension, is_suffix,
-    opens_as_program, sentence,
+    ExportErrorOwned, FACTS_MAX, FILES_MAX, FactOwned, FilePlanOwned, LOSSES_MAX, LossOwned, Place, RequestOwned, ScalarOwned,
+    VerdictOwned, is_extension, is_suffix, opens_as_program, sentence,
 };
 
 use crate::ExportError;
@@ -10,7 +10,30 @@ use crate::ExportError;
 /// `verdict` as it can be shown and used, or what is wrong with it.
 pub(crate) fn verdict(verdict: VerdictOwned, request: &RequestOwned) -> Result<VerdictOwned, ExportError> {
     files(&verdict.files)?;
-    Ok(VerdictOwned { losses: losses(verdict.losses, request)?, files: verdict.files })
+    Ok(VerdictOwned {
+        losses: losses(verdict.losses, request)?,
+        files: verdict.files,
+        about: about(verdict.about)?,
+    })
+}
+
+/// `facts` with texts that can be shown.
+fn about(facts: Vec<FactOwned>) -> Result<Vec<FactOwned>, ExportError> {
+    if facts.len() > FACTS_MAX {
+        return Err(ExportError::Answer(format!("it says {} things of its files, more than {FACTS_MAX}", facts.len())));
+    }
+    if facts.iter().any(|fact| matches!(fact.value, ScalarOwned::Ratio { den: 0, .. })) {
+        return Err(ExportError::Answer("it says a ratio with a denominator of 0 of its files".to_owned()));
+    }
+    let of = |fact: FactOwned| FactOwned {
+        name: sentence(&fact.name),
+        value: match fact.value {
+            ScalarOwned::Text(text) => ScalarOwned::Text(sentence(&text)),
+            value => value,
+        },
+        unit: sentence(&fact.unit),
+    };
+    Ok(facts.into_iter().map(of).collect())
 }
 
 fn files(files: &[FilePlanOwned]) -> Result<(), ExportError> {

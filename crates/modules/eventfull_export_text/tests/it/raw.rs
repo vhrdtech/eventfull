@@ -43,6 +43,7 @@ impl Format for Raw {
                 .then(|| losses::missing_as_silence(Place::Track(0), missing))
                 .into_iter()
                 .collect(),
+            about: vec![],
             files: vec![file("", "raw"), file("-gaps", "txt")],
         })
     }

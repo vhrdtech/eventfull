@@ -1,6 +1,8 @@
 //! A field of a track's items: an item decoded from its type's API bundle by `ww_self`, a number read at the field's
 //! path.
 
+mod named;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -249,6 +251,9 @@ enum Step {
     Variant { name: String, into: bool, held: bool },
     /// The value of the option at hand: an item without one holds no such field.
     Some,
+    /// The value of this name in the list of named values at hand, the last step of a path: an item without it holds no
+    /// such field.
+    Named { name: String },
 }
 
 /// What an item holds at a field's path.
@@ -272,6 +277,10 @@ impl Field {
     /// A name is a field of the struct before it, or a variant of the enum before it. A variant of one unnamed field
     /// stands for that field (`id.Standard`, an 11-bit ID); the names after a variant of named fields are its fields.
     /// An option stands for the value it may hold.
+    ///
+    /// A struct may hold a list of named values: structs of a text `name` and a `value`, as a script writes the fields it
+    /// chose. Where the struct has no field of a name, the rest of the path names such a value, dots included. The type
+    /// does not tell those names, so the path is taken, and an item without the value holds no such field.
     pub fn new(
         def: &TrackDefOwned,
         bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
@@ -303,10 +312,13 @@ impl Field {
         };
         let mut at = &value;
         for step in &self.steps {
+            if let Step::Named { name } = step {
+                return named::read(at, name);
+            }
             let next = match (step, at) {
                 (Step::Some, ValueOwned::Option(None))
                 | (Step::Field { held: false, .. }, ValueOwned::Struct { .. } | ValueOwned::Enum { .. }) => return Reading::Absent,
-                (Step::Field { name, .. }, ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. }) => named(fields, name),
+                (Step::Field { name, .. }, ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. }) => field_named(fields, name),
                 (Step::Variant { name, .. }, ValueOwned::Enum { variant, .. }) if variant != name => return Reading::Absent,
                 (Step::Variant { held: false, .. }, ValueOwned::Enum { .. }) => return Reading::Absent,
                 (Step::Variant { into: false, .. }, ValueOwned::Enum { .. }) => Some(at),
@@ -323,7 +335,7 @@ impl Field {
 }
 
 /// The value of the field `name` of `fields`, when they are named.
-fn named<'v>(fields: &'v FieldsValueOwned, name: &str) -> Option<&'v ValueOwned> {
+fn field_named<'v>(fields: &'v FieldsValueOwned, name: &str) -> Option<&'v ValueOwned> {
     let FieldsValueOwned::Named(fields) = fields else { return None };
     fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
 }
@@ -343,7 +355,10 @@ fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str, stored_at: Option
     let mut in_variant: Option<(UNib32, Vec<FieldOwned>)> = None;
     let held = |owner, def: &FieldOwned| stored_at.is_none_or(|at| at.holds(owner, def));
     let mut steps = Vec::new();
+    let mut rest = path;
     for name in path.split('.') {
+        let from_here = rest;
+        rest = rest.get(name.len() + 1..).unwrap_or_default();
         into_some(&mut leaf, &mut steps);
         let (owner, fields) = match in_variant.take() {
             Some(fields) => fields,
@@ -376,7 +391,13 @@ fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str, stored_at: Option
             },
         };
         let found = fields.iter().find(|f| !f.is_flag() && f.ident.as_deref() == Some(name));
-        let found = found.ok_or(FieldError::NoField)?;
+        let Some(found) = found else {
+            let list = named::list_in(&fields, bundle).ok_or(FieldError::NoField)?;
+            let ident = list.ident.clone().ok_or(FieldError::NoField)?;
+            steps.push(Step::Field { name: ident, held: held(owner, list) });
+            steps.push(Step::Named { name: from_here.to_owned() });
+            return Ok((list.ty.clone(), steps));
+        };
         leaf = found.ty.clone();
         steps.push(Step::Field { name: name.to_owned(), held: held(owner, found) });
     }

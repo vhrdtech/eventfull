@@ -22,9 +22,9 @@ pub(crate) struct Blocks {
 /// A track and what has come of it.
 struct Track {
     shape: ShapeOwned,
-    /// Rows, frames or changes so far, frames not recorded included.
+    /// Rows, frames, changes or steps so far, frames not recorded included.
     length: u64,
-    /// The time of the last frame or change.
+    /// The time of the last frame, change or step.
     tick: Option<i64>,
 }
 
@@ -63,9 +63,10 @@ impl Blocks {
     fn whole(&self, n: usize) -> Result<()> {
         let Some(track) = self.tracks.get(n) else { return Ok(()) };
         match track.shape.length() {
-            Some(said) if said != track.length => {
-                Err(bad_block(format!("Track {n} ends after {} of {said} rows, frames or changes.", track.length)))
-            }
+            Some(said) if said != track.length => Err(bad_block(format!(
+                "Track {n} ends after {} of {said} rows, frames, changes or steps.",
+                track.length
+            ))),
             _ => Ok(()),
         }
     }
@@ -92,18 +93,25 @@ impl Track {
                 }
                 levels.ticks.len() as u64
             }
+            (ShapeOwned::Grid { axis, stored, .. }, DataOwned::Grid(steps)) => {
+                let places = usize::try_from(axis.places).map_err(|_over| too_many())?;
+                let held = samples(places, *stored, &steps.values)?;
+                ensure(held == steps.ticks.len(), "Another number of steps than of their times.")?;
+                in_order(&steps.ticks, &mut self.tick)?;
+                held as u64
+            }
             _ => return Err(bad_block("The block is of another kind than its track.")),
         };
         self.length = self.length.checked_add(rows).ok_or_else(too_many)?;
         if self.shape.length().is_some_and(|said| self.length > said) {
-            return Err(bad_block("More rows, frames or changes than the request said."));
+            return Err(bad_block("More rows, frames, changes or steps than the request said."));
         }
         Ok(())
     }
 }
 
 fn too_many() -> eventfull_export_api::ExportErrorOwned {
-    bad_block("More rows, frames or changes than can be counted.")
+    bad_block("More rows, frames, changes or steps than can be counted.")
 }
 
 fn ensure(right: bool, reason: &str) -> Result<()> {

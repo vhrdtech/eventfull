@@ -257,6 +257,7 @@ impl Format for Vcd {
         Ok(VerdictOwned {
             losses: found,
             files: vec![FilePlanOwned { suffix: String::new(), extension: "vcd".to_owned() }],
+            about: Vec::new(),
         })
     }
 

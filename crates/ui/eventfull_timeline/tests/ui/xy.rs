@@ -7,10 +7,10 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
 use eventfull_datagen::pose::figure_eight;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
-use eventfull_timeline::phosphor::{BeamFrame, BeamProvider, GlassFrame};
+use eventfull_timeline::phosphor::{BeamFrame, BeamKept, BeamProvider, GlassFrame};
 use eventfull_timeline::theme::{Mode, Theme, contrast};
-use eventfull_timeline::xy::{POINTS_MAX, XyFrame, XyLayer, XyView};
-use eventfull_view::xy::{XyGrid, XyGridLook, XyLook, XyModulation, XyPath, XyScreen, XyStyle, XyTransform, XyTube, YAxis};
+use eventfull_timeline::xy::{POINTS_MAX, XyFrame, XyLayer, XyNote, XyView};
+use eventfull_view::xy::{Beam, XyGrid, XyGridLook, XyLook, XyModulation, XyPath, XyScreen, XyStyle, XyTransform, XyTube, YAxis};
 use eventfull_view::{ManualPlayClock, PlayClock, Selection, Skim, Speed, ViewContext, ViewState, Window};
 
 use exact_units::Nanos;
@@ -37,14 +37,18 @@ struct State {
     size: [f32; 2],
 }
 
-/// A provider that notes the beam of each frame it is given, its version and its segments, then its glow and exposure, and
+/// A provider that notes the beam of each frame it is given, its version and all its segments, then its glow and exposure, and
 /// the glasses with the light spread in them.
 #[derive(Default)]
-struct Beams(Vec<(u64, usize)>, Vec<(Color32, f32)>, Vec<(GlassFrame, f32)>, f32);
+struct Beams(Vec<(u64, u64)>, Vec<(Color32, f32)>, Vec<(GlassFrame, f32)>, f32);
 
 impl BeamProvider for Beams {
+    fn kept(&self, _: &Beam, _: Rect) -> BeamKept {
+        BeamKept::Whole
+    }
+
     fn beam(&mut self, frame: &BeamFrame<'_>) -> Option<egui::Shape> {
-        self.0.push((frame.beam.version(), frame.beam.segments().len()));
+        self.0.push((frame.beam.version(), frame.beam.added()));
         self.1.push((frame.colour, frame.exposure));
         self.3 = frame.spread;
         None
@@ -277,6 +281,7 @@ fn an_hour_at_1_khz_draws_within_the_budget() {
     h.run_steps(2);
     let cost = h.state().xy.cost();
     assert!(cost.points <= 3 * POINTS_MAX, "{} points", cost.points);
+    assert!(matches!(h.state().xy.notes()[..], [XyNote::Thinned(_)]), "thinned, and said so");
     assert!(cost.step_px > 1.0, "a coarser step: {}", cost.step_px);
 }
 
