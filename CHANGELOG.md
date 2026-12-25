@@ -84,12 +84,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
 - An XY view says how much of a long path is drawn, and when it is thinned (TL-374).
 - `XyRead::read_step` reads a long path over several frames; `XyView::set_reading` shows how far it is (TL-374).
-- **Breaking:** `LaneState::Waiting`: a lane whose recording waits for a device that is away has a light of its own (TL-243).
+- **Breaking:** `LaneState::Waiting`: a light of its own for a lane whose recording waits for its device (TL-243).
 - Benchmark `xy-film`: the XY view's CPU time at 60 frames a second for 40 s of 192 kHz stereo (TL-374).
 
 ### Changed
 
-- Results of two inputs are named by the input's own dimension, `(file=ice.wav)`, its key only where nothing else differs (CORE-111).
+- Results of two inputs are named by the input's dimension, `(file=ice.wav)`, its key only where needed (CORE-111).
 - CSV and tab-separated text are previewed as a table (CORE-222).
 - A workbook refuses a table of more rows than its sheets hold before the start (CORE-222).
 - **Breaking:** a packet FFmpeg refuses as invalid data is skipped: `FrameSink::skipped` tells of it, `Pumped::skipped` counts it (TL-372).
