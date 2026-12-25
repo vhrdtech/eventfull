@@ -145,7 +145,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: views find clocks by name: `Lineage::spans`, `ClockFacts::of` and `Maps::read` take or give names (CORE-235).
 - Breaking: a run's data is converted with `ClockGraph::route_for` and `convert_for`, by its own maps first (CORE-235).
 - Breaking: `clock_differs` asks the inputs alone; `ClockRefused::OtherInProject` is `OtherInInput` (CORE-235).
-- Layouts are `w5.35` (CORE-235).
+- Layouts are `w5.35`; `Layout::clocks` keeps each clock's rate and origin, to find it in another project (CORE-235).
 - The JSON export of threads has each anchor's `run`, null where no run defines the clock (CORE-235).
 - Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
 - Breaking: new variant `Change::Covered`: a run covers more time, or has a new clock, bundle or map (FEED-5).

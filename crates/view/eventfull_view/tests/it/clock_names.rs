@@ -123,7 +123,6 @@ fn on_clock(clock: ClockKey) -> LayoutOwned {
 /// A layout is used for more than one project. The other one has a recording of the same clock, not the run that the layout
 /// was saved with.
 #[test]
-#[ignore = "CORE-235: a layout names a run of one project"]
 fn a_saved_layout_knows_its_clock_in_another_project() {
     let root = tempfile::tempdir().expect("scratch");
     let open = |name: &str| Store::open(&root.path().join(name), StoreOptions::deterministic()).expect("a store");

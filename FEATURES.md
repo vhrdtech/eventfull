@@ -1259,6 +1259,7 @@ checked against the code on 3 Dec 2026.
   - A run taken again that defines such a key otherwise takes no new mark on it: `Refused::ClockDefinedAgain`.
   - An item of another project goes through `ClockNames::taken_item`, a clipboard through `Clipboard::taken`: each clock
     is put on a run here that agrees, a recording's only on a recording's, else told as unknown.
+  - A layout keeps rate and origin of its clocks. In another project each finds one that agrees on key, rate and origin.
   - A run made of modules' runs alone counts as a module's. A module's run defines at most 256 clocks.
   - Open: a mark made after a reopen on a clock that only a closed run had, on no track, is saved by its key alone: a module
     can place it. An app's copy with one module among its inputs counts as a module's whole, a recording's clock in it too.
