@@ -68,7 +68,7 @@ pub struct ClockConflict {
 
 /// The name of each run's clocks, see the [module docs](self).
 ///
-/// Its parts are shared: names that differ in one run's clocks are a cheap copy ([Self::with_clocks]).
+/// Its parts are shared: names that differ in one run's clocks are a cheap copy (`with_clocks`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClockNames {
     /// The name of each clock a run defines, by its key: (key, name) in the order of the keys, as each run keeps few

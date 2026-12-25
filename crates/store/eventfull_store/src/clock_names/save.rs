@@ -82,7 +82,7 @@ impl ClockNames {
 
     /// The name here of the clock that went by `clock` in `before`, the names a view had: names change as runs come and go,
     /// and a name kept past that may be another clock's. A clock that is no more gets a name that no clock has.
-    pub fn renamed(&self, clock: ClockKey, before: &ClockNames) -> ClockKey {
+    pub fn renamed(&self, clock: ClockKey, before: &Self) -> ClockKey {
         if before.is_stale(clock) {
             return clock;
         }
@@ -90,8 +90,14 @@ impl ClockNames {
         let gone = || match was.run {
             None => self.stand_in(was.key),
             run => {
-                let mut names = (0..=u64::MAX).map(|salt| derived_name(was.key, run, salt));
-                names.find(|n| !self.saved.contains_key(n)).expect("fewer clocks than names")
+                let mut salt = 0;
+                loop {
+                    let name = derived_name(was.key, run, salt);
+                    if !self.saved.contains_key(&name) {
+                        break name;
+                    }
+                    salt += 1;
+                }
             }
         };
         self.resolve(was).unwrap_or_else(gone)

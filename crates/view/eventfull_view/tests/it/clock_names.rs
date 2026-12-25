@@ -83,12 +83,11 @@ fn items_pasted_from_another_project_land_on_the_clock_they_were_on() {
     let open = |name: &str| Store::open(&root.path().join(name), options.clone()).expect("a store");
     let (from, here) = (open("from.wwt"), open("here.wwt"));
     let actor = Actor { id: ActorId(7), session: 1 };
-    let runs = [6, 9].map(|exponent| run(&from, &format!("from {exponent}"), false, &[clock(KEY, exponent)]));
-    let known = [3, 9].map(|exponent| run(&here, &format!("here {exponent}"), false, &[clock(KEY, exponent)]));
+    let [from_slow, from_fast] = [6, 9].map(|exponent| run(&from, &format!("from {exponent}"), false, &[clock(KEY, exponent)]));
+    let [_other, here_fast] = [3, 9].map(|exponent| run(&here, &format!("here {exponent}"), false, &[clock(KEY, exponent)]));
     let there = from.clock_names();
-    let copied = |exponent: i8| {
-        let of = runs[usize::from(exponent == 9)].id();
-        let mut editor = Editor::new(actor, there.name(of, KEY));
+    let copied = |of: &StoreWriter| {
+        let mut editor = Editor::new(actor, there.name(of.id(), KEY));
         let at = Target { cursor: Some(Tick(5)), ..Target::default() };
         let id = editor.command(&from, EditCommand::Flag, &at).expect("made").expect("an entry");
         assert!(editor.copy(&[id]));
@@ -96,15 +95,15 @@ fn items_pasted_from_another_project_land_on_the_clock_they_were_on() {
     };
     let names = here.clock_names();
     let mut editor = Editor::new(actor, KEY);
-    let mut paste = |exponent: i8| {
-        let (taken, unknown) = copied(exponent).taken(&there, &names).expect("encodes");
+    let mut paste = |of: &StoreWriter| {
+        let (taken, unknown) = copied(of).taken(&there, &names).expect("encodes");
         editor.paste_from(&here, &taken, Tick(20)).expect("pastes");
         let state = here.project().state();
         let (_, flag) = state.items.last_key_value().expect("the flag");
-        (flag.anchors[0].clock_ref(), unknown)
+        (flag.anchor().expect("anchored").clock_ref(), unknown)
     };
-    assert_eq!(paste(9), (ClockRef { key: KEY, run: Some(known[1].id()) }, vec![]), "the run that agrees");
-    let left = ClockRef { key: KEY, run: Some(runs[0].id()) };
-    assert_eq!(paste(6), (left, vec![left]), "told, and not on the clock of the key here");
+    assert_eq!(paste(&from_fast), (ClockRef { key: KEY, run: Some(here_fast.id()) }, vec![]), "the run that agrees");
+    let left = ClockRef { key: KEY, run: Some(from_slow.id()) };
+    assert_eq!(paste(&from_slow), (left, vec![left]), "told, and not on the clock of the key here");
     assert_eq!(names.resolve(left), None);
 }

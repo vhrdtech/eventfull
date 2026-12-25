@@ -136,7 +136,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - ww_tape is at e15cdb98; a clock that counts table rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
 - Breaking: `Compact` and `Prune` keep the clocks of the runs they remove, so marks on them stay (CORE-235).
-- A clock that a run defines is saved with that run; without the run it is not known, never another clock (CORE-235).
+- A clock that a run defines is saved with that run, and is not known without it (CORE-235).
 - A call on a clock's name that no clock has any more is refused as `Refused::NoClock` (CORE-235).
 - A run whose inputs are all of modules counts as a module's (FEED-7).
 - Breaking: view `ClockRef` and `GroupKey::User` have `run`; hosts call `save_clocks` and `load_clocks` around a saved layout (CORE-235).
@@ -194,7 +194,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run no longer reads the clock or map that a later run defined under the same key (CORE-235).
 - A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).
 - A map added to a reopened run without a new track is in the file once the run closes (CORE-121).
-- Names of clocks are made when a project opens, reads on or closes a run, not while a view draws (CORE-235).
+- Clocks' names are made when a project opens, reads on or closes a run, not while drawing (CORE-235).
 - The note on one key's many clocks lists 8 and counts the rest (CORE-235).
 - An unsaved run takes no clock's plain key from a recording (CORE-235).
 - While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).

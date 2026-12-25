@@ -406,7 +406,7 @@ impl Inner {
 }
 
 impl crate::Store {
-    /// The names of the project's clocks as of now, see the [module docs](self). The same allocation while they stay
+    /// The names of the project's clocks as of now, see [ClockNames]. The same allocation while they stay
     /// the same.
     pub fn clock_names(&self) -> Arc<ClockNames> {
         self.inner.clock_names()
