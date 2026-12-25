@@ -274,3 +274,23 @@ fn a_comment_on_a_librarys_clock_knows_it_after_the_library_trims() {
     Writes::on(3, DEVICE, 9).write(&store);
     assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
 }
+
+/// A clock that no track is on is not in the file. The run taken again defines its key otherwise.
+#[test]
+#[ignore = "CORE-235: the file does not hold a clock without a track"]
+fn a_comment_does_not_go_to_what_a_run_taken_again_defines() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p.wwt");
+    let store = open(&path);
+    let run = Writes { idle: &[(DEVICE, 9)], ..Writes::on(1, HOST, 9) }.write(&store);
+    let mark = comment(&store, DEVICE);
+    store.close().expect("closes");
+    let store = open(&path);
+    assert_eq!(rate_of(&store, mark), None, "the file does not have the clock");
+    let mut w = store.reopen(run, options(1, 0)).expect("taken again");
+    let number = w.add_clock(&clock(DEVICE, 6)).expect("the key is free");
+    let def = common::track(2, number, "later", "b", EventsDef::INSTANTS);
+    w.add_events_track(&def).expect("a track").push(Tick(10), Tick(10), 0, b"x").expect("an item");
+    w.close(CloseAs::Closed).expect("closes");
+    assert_ne!(rate_of(&store, mark), Some(clock(DEVICE, 6).rate()), "another clock");
+}
