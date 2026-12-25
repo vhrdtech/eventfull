@@ -16,6 +16,7 @@ use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::{SERIES_GRID_LEN, chunk_len};
+use ww_tape::flag_runs::FLAG_RUN_LEN;
 use ww_tape::{
     ALIGNMENT, BlockKind, ChunkHead, CloseReason, Codec, ColumnKind, ColumnSpec, EndMode, MAX_BLOCK_LEN, Magnitude, Ratio64, Sample,
     SampleShape, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned,
@@ -29,18 +30,25 @@ use crate::project::run::{Sends, TrackOut};
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
 use crate::write::{Parked, SeriesChain, Shared};
 
-/// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever the alignment padding; None when
-/// not even one does.
+/// The most frames, at most `wanted`, whose chunk fits a block in `codec` whatever their flags and the alignment
+/// padding; None when not even one does.
 fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<u64> {
     let fits = |frames: u64| {
         usize::try_from(frames)
             .ok()
-            .and_then(|f| ww_tape::samples::max_encoded_len(codec, shape, f).ok())
-            .is_some_and(|len| {
-                let spec = ColumnSpec { kind: ColumnKind::Samples, codec, param: 0, len };
+            .and_then(|f| Some((f, ww_tape::samples::max_encoded_len(codec, shape, f).ok()?)))
+            .is_some_and(|(f, len)| {
+                let samples = ColumnSpec { kind: ColumnKind::Samples, codec, param: 0, len };
+                // each frame flagged otherwise than the one before
+                let flags = ColumnSpec {
+                    kind: ColumnKind::Flags,
+                    codec: Codec::FLAG_RUNS,
+                    param: 0,
+                    len: f.min(FLAG_RUNS_MAX) * FLAG_RUN_LEN,
+                };
                 // a head without a grid, plus the longest grid a later scale may take
                 let grid_max = SERIES_GRID_LEN + ww_tape::series::SCALE_LEN_MAX;
-                chunk_len(&HEAD_NO_GRID, &[spec], ALIGNMENT as usize - 1).saturating_add(grid_max) <= MAX_BLOCK_LEN
+                chunk_len(&HEAD_NO_GRID, &[samples, flags], ALIGNMENT as usize - 1).saturating_add(grid_max) <= MAX_BLOCK_LEN
             })
     };
     if fits(wanted) {
@@ -558,8 +566,10 @@ impl SeriesWriter {
         self.push_flagged(values, 0)
     }
 
-    /// Append samples as [Self::push_samples] does, handed with `flags`: the summaries' flags statistic is the OR of
-    /// the flags of a node's samples (a driver's overrun or a lost lock).
+    /// Append samples as [Self::push_samples] does, each flagged `flags` (a driver's overrun, a lost lock, a missing
+    /// value): kept with the samples in their chunk ([ChainReader::visit_flags](crate::ChainReader::visit_flags)), as
+    /// durable as they are, and ORed into the summaries' flags statistic. Flags 0 cost nothing. Flags that change more
+    /// than 4096 times in one chunk end it early.
     ///
     /// Refused as [Refused::Closed] once the run is closed or its writer was dropped. Samples refused while the writer
     /// is dropped on another thread may still be in the run: don't write them again elsewhere as if they were lost.
