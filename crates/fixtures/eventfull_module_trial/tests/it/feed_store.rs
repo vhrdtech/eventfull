@@ -225,6 +225,25 @@ fn findings_of_values() -> Vec<Seed> {
     ]
 }
 
+/// The seed of a finding of the target itself: a run without a clock of its own under a key was copied with the definition that
+/// another run gave the key, and the project of the copy refused it. It fails on the store before each run owned its clocks.
+fn finding_of_a_copy() -> Seed {
+    let other = |said| Step::Clock { number: 3, whose: Whose::OtherOwn, said };
+    let steps = vec![
+        own_clock(1),
+        other(Said::Same),
+        map(3, TickAt::Tens(1)),
+        Step::Reopen,
+        own_clock(1),
+        track(3, Kind::Series),
+        other(Said::OtherLabel),
+        Step::Reopen,
+        own_clock(1),
+        track(1, Kind::Events),
+    ];
+    seed("copy-with-the-clock-of-another-run", Sink::Takes, steps)
+}
+
 /// The seeds that are no finding: an honest feed of everything, so a run of the target begins with one, and a feed that this
 /// harness once took for a loss.
 fn honest() -> Vec<Seed> {
@@ -270,7 +289,12 @@ fn honest() -> Vec<Seed> {
 }
 
 fn seeds() -> Vec<Seed> {
-    findings_of_tracks().into_iter().chain(findings_of_values()).chain(honest()).collect()
+    findings_of_tracks()
+        .into_iter()
+        .chain(findings_of_values())
+        .chain([finding_of_a_copy()])
+        .chain(honest())
+        .collect()
 }
 
 fn folder() -> PathBuf {
@@ -316,26 +340,4 @@ fn seeds_do_no_harm_in_a_file() {
         let found = check(&file, &StoreOptions::deterministic()).expect("the project file reads");
         assert_eq!(found.verdict(), Verdict::Whole, "{}: the file after it", seed.name);
     }
-}
-
-/// A run without a clock of its own under a key is copied with the definition that another run gave the key, and the project of the
-/// copy refuses it. Goes to the seeds once it passes: the target finds it within minutes.
-#[test]
-#[ignore = "P2555#25dec-0757: the runs of a project share one table of clocks"]
-fn a_copied_run_has_no_clock_of_another_run() {
-    let other = |said| Step::Clock { number: 3, whose: Whose::OtherOwn, said };
-    let steps = [
-        own_clock(1),
-        other(Said::Same),
-        map(3, TickAt::Tens(1)),
-        Step::Reopen,
-        own_clock(1),
-        track(3, Kind::Series),
-        other(Said::OtherLabel),
-        Step::Reopen,
-        own_clock(1),
-        track(1, Kind::Events),
-    ];
-    let refused = run(&steps, None);
-    assert!(refused.is_empty(), "the sink takes all of it: {refused:?}");
 }
