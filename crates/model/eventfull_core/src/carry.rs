@@ -203,7 +203,11 @@ impl ProjectModel {
         if let Some((_, key)) = tracks.into_iter().find(|(run, _)| !runs.contains(run)) {
             return Err(key);
         }
-        m.order_path_versions();
+        let mut unnamed = None;
+        m.settle_paths(&mut |key| _ = unnamed.get_or_insert(key));
+        if let Some(key) = unnamed {
+            return Err(key);
+        }
         m.horizon = m.next.clone();
         m.remerge();
         Ok(m)

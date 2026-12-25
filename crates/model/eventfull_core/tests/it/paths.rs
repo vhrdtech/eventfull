@@ -235,15 +235,10 @@ fn a_file_with_a_path_states_the_newest_wire() {
 #[test]
 fn a_slot_of_another_path_is_refused() {
     let slot = |key: &str, path: &str| {
-        let slot = PathSlotOwned {
-            path: path.into(),
-            value: Some(typed_value(1, Vec::new())),
-            by: None,
-        };
-        (SlotKey::Path(PathKey::of(key)), SlotOwned::Path(slot))
+        (SlotKey::Path(PathKey::of(key)), SlotOwned::Path(PathSlotOwned { path: path.into() }))
     };
-    let made = |s| ProjectModel::from_slots(PROJECT, vec![s]).map(|m| m.state.paths.len());
-    assert_eq!(made(slot("files/a", "files/a")), Ok(1));
+    let made = |s| ProjectModel::from_slots(PROJECT, vec![s]).map(|m| m.path_versions("files/a").count());
+    assert_eq!(made(slot("files/a", "files/a")), Ok(0));
     for (key, path) in [("files/a", "files/b"), ("etc/a", "etc/a"), ("files/../a", "files/../a")] {
         assert_eq!(made(slot(key, path)), Err(SlotKey::Path(PathKey::of(key))), "{path}");
     }
@@ -260,4 +255,20 @@ fn every_path_of_a_full_entry_has_its_own_version() {
         let versions: Vec<_> = m.path_versions(&name(n)).map(|v| (v.by.at, v.value.cloned())).collect();
         assert_eq!(versions, [(at, Some(typed_value(of(n), Vec::new())))], "{n}");
     }
+}
+
+/// A value lies in the slots once, in that of its version: the newest one says what is at the path.
+#[test]
+fn a_value_lies_in_the_slots_once() {
+    let mut m = ProjectModel::new(PROJECT);
+    apply(&mut m, &edit(vec![put("files/a", 1), put("files/b", 1)]));
+    apply(&mut m, &edit(vec![put("files/a", 2), remove("files/b")]));
+    let of_path = |(k, _): &(SlotKey, SlotOwned)| matches!(k, SlotKey::Path(_) | SlotKey::PathVersion(_));
+    let slots: Vec<_> = m.slots().into_iter().filter(of_path).map(|(_, s)| s).collect();
+    let names = slots.iter().filter(|s| matches!(s, SlotOwned::Path(_))).count();
+    assert_eq!((names, slots.len()), (2, 6), "two names and four versions");
+    let again = ProjectModel::from_slots(PROJECT, m.slots()).expect("reads");
+    assert_same(&m.state, &again.state, "from the slots");
+    assert_eq!(again.state.paths.get("files/a"), Some(&typed_value(2, Vec::new())));
+    assert_eq!(again.state.paths.get("files/b"), None, "the newest version is a removal");
 }
