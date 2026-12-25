@@ -407,6 +407,8 @@ pub enum ClockRefused {
     OtherInInput,
     /// The run is made by a module and has [MODULE_CLOCKS_MAX] clocks.
     TooMany,
+    /// It counts places, not time: a feed carries tracks of time only.
+    Places,
     /// A segment of its map is refused.
     Segment,
     /// Its map leads to the clock itself.
@@ -472,6 +474,7 @@ impl fmt::Display for ClockRefused {
             Self::NotAnInput => "its owner is neither this run nor a run among its inputs",
             Self::OtherInInput => "an input has another clock with its key",
             Self::TooMany => "a module's run has no more clocks than this one has",
+            Self::Places => "it counts places, not time",
             Self::Segment => "a segment of its map is refused",
             Self::ToItself => "its map leads to itself",
             Self::OtherMap => "equal clocks under other numbers have another map",
@@ -694,6 +697,9 @@ impl StoreSink {
             return Err(SinkError::Clock { clock: def.number, why: ClockRefused::NotAnInput });
         }
         let clock = clock_from_tape(def)?;
+        if !clock.origin().counts_time() {
+            return Err(SinkError::Clock { clock: def.number, why: ClockRefused::Places });
+        }
         if let Some((_, known)) = self.clocks.get(&def.number) {
             return if *known == clock { Ok(()) } else { Err(other) };
         }

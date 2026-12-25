@@ -7,10 +7,10 @@ use std::sync::Arc;
 use eventfull_core::{ClockRef, InputReadOwned, ProjectId, RunId};
 use eventfull_feed::WriteItems as _;
 use eventfull_feed_api::Input;
-use eventfull_feed_store::{FeedEnd, SinkError, StoreSink};
+use eventfull_feed_store::{ClockRefused, FeedEnd, SinkError, StoreSink};
 use eventfull_store::describe::{clock_to_tape, track_def_id};
 use eventfull_store::{Aborted, CloseAs, LeftOutWhy, MissingReferences, ProjectOptions, Store, StoreError, StoreOptions};
-use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Tick};
 use ww_tape::{ClockNum, DescribeOwned, ItemNum, Magnitude, TrackDefOwned, TrackNum};
 
 use crate::attack::{define_clock, define_map, define_track, end, in_file, items, module_says, recorded};
@@ -291,9 +291,12 @@ fn a_clock_is_the_senders_or_an_inputs_and_counts_time() {
         assert!(matches!(said, Err(SinkError::Clock { .. })), "{said:?}");
     }
     def.owner = [0; 32];
-    def.origin = ww_tape::ClockOrigin::Order;
-    let said = sink.define(&DescribeOwned::Clock(def.clone()));
-    assert!(matches!(said, Err(SinkError::Store(StoreError::Refused(_)))), "{said:?}");
+    let mut places = clock_to_tape(1, &Clock::order(DEVICE, "rows".to_owned()));
+    let said = sink.define(&DescribeOwned::Clock(places.clone()));
+    assert!(matches!(said, Err(SinkError::Clock { why: ClockRefused::Places, .. })), "{said:?}");
+    places.rate = def.rate;
+    let said = sink.define(&DescribeOwned::Clock(places));
+    assert!(matches!(said, Err(SinkError::Store(StoreError::Clock(ClockError::OrderRate)))), "{said:?}");
     def.origin = ww_tape::ClockOrigin::Boot;
     def.owner = own.to_tape().0;
     sink.define(&DescribeOwned::Clock(def)).expect("its own, by name");

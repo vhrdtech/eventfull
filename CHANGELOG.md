@@ -20,7 +20,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectModel::undo_kinds`, `undo_step` and `redo_step`: the kinds of an entry, and an undo that steps over some (CORE-239).
 - `ClockOrigin::Order` (wire `w1.2` of `eventfull_time`) and `Clock::order`: a clock that counts places, not time (CORE-236).
 - `eventfull_dataset::stored`: the saved description of a table or grid at a path under `data/` (DATA-1).
-- Wire `w4.19` of `eventfull_core`: `Call::EditPaths`; a file with a path states it, and older builds refuse the file (CORE-236).
+- A feed that brings a clock of places is refused, `ClockRefused::Places` (CORE-236).
+- Wire `w4.19` of `eventfull_core`: `Call::EditPaths`; older builds refuse a file with a path (CORE-236).
 - `Shape::Grid`: values over time and one more axis, such as a spectrogram; `GridTable` makes a table (CORE-230).
 - `Verdict::about`: what an export's files will be, said before: length, rate, shape, type and size (CORE-230).
 - `Preview::Sound`, `Preview::Arrays` and `Preview::None` tell how a format is shown before the export (CORE-230).

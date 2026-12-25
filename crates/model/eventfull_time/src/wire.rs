@@ -78,8 +78,8 @@ impl Clock {
         ClockDef {
             key: self.key(),
             origin: self.origin(),
-            rate: self.rate().unwrap_or(Clock::ORDER_RATE),
-            resolution: self.resolution().unwrap_or(Clock::ORDER_RESOLUTION),
+            rate: self.rate().unwrap_or(Self::ORDER_RATE),
+            resolution: self.resolution().unwrap_or(Self::ORDER_RESOLUTION),
             label: self.label(),
         }
     }

@@ -130,7 +130,15 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
             })
         }
         22 => {
-            let path = |n: u8| ["files/a", "data/a", "scripts/a", "settings/a"][usize::from(n % 4)].to_owned();
+            let path = |n: u8| {
+                let name = match n % 4 {
+                    0 => "files/a",
+                    1 => "data/a",
+                    2 => "scripts/a",
+                    _ => "settings/a",
+                };
+                name.to_owned()
+            };
             let put =
                 |path, moved_from| PathEditOwned::Put(PutPathOwned { path, value: crate::paths::typed_value(c, vec![r]), moved_from });
             let edits = match x.rem_euclid(3) {
