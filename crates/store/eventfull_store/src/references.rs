@@ -485,7 +485,7 @@ pub(crate) fn model_of(store: &Store) -> Arc<ProjectModel> {
     store.project().inner().with_model(|m| Arc::new(m.clone()))
 }
 
-/// The store a run's data is read from ([Store::source]).
+/// The store a run's data is read from ([Store::source]), or a project's paths ([Store::store_of]).
 #[derive(Debug)]
 pub enum SourceStore<'a> {
     /// This store.
@@ -514,6 +514,19 @@ impl Store {
             Some(p) if p != project.id() => self.inner.referenced_store(p).map(SourceStore::Referenced),
             _ => Ok(SourceStore::This(self)),
         }
+    }
+
+    /// The store to read what project `project` keeps under paths: this one, or the one of the base or of a project
+    /// referenced at any depth ([Store::references] lists them). Paths of several projects are never merged, so a path
+    /// two of them have is read from each: [Store::path_value], [Store::paths_below], [Store::path_versions] and
+    /// [Store::blob_reader] of the answer tell that project's own alone. A project beneath is read only; its bytes are
+    /// stored in this one ([Store::blob_writer]) before a path of this one names them. Refused for a project not
+    /// referenced or not found ([ReferenceError::Missing]).
+    pub fn store_of(&self, project: ProjectId) -> Result<SourceStore<'_>, StoreError> {
+        if project == self.project().id() {
+            return Ok(SourceStore::This(self));
+        }
+        self.inner.referenced_store(project).map(SourceStore::Referenced)
     }
 
     /// Every project this one references, at any depth, the base among them: where each was found or looked for.
