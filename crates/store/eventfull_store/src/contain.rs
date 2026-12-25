@@ -3,7 +3,8 @@
 //! ([crate::layout::ref_file]).
 //!
 //! A copy is the referenced project's file with every entry of it and the data of the runs the project's view takes
-//! from it, its other runs left out as a compact leaves them, and their stream files. Each copy is checked against its
+//! from it or a path of a referenced project names, an older version's among them (CORE-236), its other runs left out as
+//! a compact leaves them, and their stream files. Each copy is checked against its
 //! source, track by track, by the hash of its chunks and records, before it is renamed into place; an
 //! [Absorb](eventfull_core::Absorb) entry then names it. From the next open on the project is found there first, at
 //! any depth; a run of it the copy doesn't hold is refused ([ReferenceError::NotCopied]).
@@ -34,10 +35,11 @@ pub struct Contained {
 
 impl Store {
     /// Copy every project this one references, at any depth, beside its file, so that it opens without them: each
-    /// copy holds that project's entries and the runs this project's view takes from it, those an earlier copy held
-    /// among them. A project found already in a copy that holds them is left as it is. Refused, nothing named, for a
-    /// project not found ([ReferenceError::Missing]), a run to copy that is open ([ReferenceError::Open]), and a copy
-    /// that doesn't hash as its source ([ReferenceError::CopyHash]); the copies laid before it stay, named.
+    /// copy holds that project's entries and the runs this project's view takes from it, those the referenced
+    /// projects' paths and older versions of them name, and those an earlier copy held. A project found already in a
+    /// copy that holds them is left as it is. Refused, nothing named, for a project not found
+    /// ([ReferenceError::Missing]), a run to copy that is open ([ReferenceError::Open]), and a copy that doesn't hash
+    /// as its source ([ReferenceError::CopyHash]); the copies laid before it stay, named.
     ///
     /// The state names the projects and runs to copy, and what the copies there hold: it is first held against every call
     /// the project holds, as by [Store::compact], and refused alike ([StoreError::State]).
@@ -153,7 +155,10 @@ impl Store {
         Ok(path)
     }
 
-    /// Each project referenced, at any depth, with the runs of this project's view whose data it holds.
+    /// Each project referenced, at any depth, with the runs whose data it holds of this project's view and of the paths of
+    /// every project referenced ([ProjectModel::runs_of_paths](eventfull_core::ProjectModel::runs_of_paths)). A run of a
+    /// path that the project as found doesn't hold, a copy without it or bytes removed, is left out: its table is lost
+    /// there already.
     fn needed(&self, refs: &[ReferenceInfo]) -> BTreeMap<ProjectId, BTreeSet<RunId>> {
         let project = self.project();
         let own = project.id();
@@ -165,7 +170,22 @@ impl Store {
                 needed.entry(p).or_default().insert(*run);
             }
         }
+        let referenced: Vec<ProjectId> = needed.keys().copied().collect();
+        for store in referenced.into_iter().filter_map(|p| self.referenced(p)) {
+            for run in store.project().inner().with_model(eventfull_core::ProjectModel::runs_of_paths) {
+                let Some(holder) = store.project().data_in(run).filter(|p| *p != own) else { continue };
+                if self.referenced(holder).is_some_and(|s| s.holds_data_of(run)) {
+                    needed.entry(holder).or_default().insert(run);
+                }
+            }
+        }
         needed
+    }
+
+    /// Whether this project's files hold the bytes of its run `run`: no compact removed them and no copy left them out.
+    fn holds_data_of(&self, run: RunId) -> bool {
+        let there = |m: &eventfull_core::ProjectModel| m.state.runs.get(&run).is_some_and(|r| !r.removed);
+        self.inner.copies(run) && self.project().inner().with_model(there)
     }
 
     /// The store of referenced project `project` to copy from.

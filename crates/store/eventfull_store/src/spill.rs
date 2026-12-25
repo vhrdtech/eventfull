@@ -61,6 +61,14 @@ impl Store {
         let ring = project.ring()?;
         Some(ring.held())
     }
+
+    /// What a memory store that drops its oldest pieces keeps for a path instead, and how much more than its bound that
+    /// is; None while no path needs a piece it holds, for a store kept whole, or one of a file or a folder.
+    /// [MemoryHeld::warned](crate::MemoryHeld::warned) says when to ask: data is refused once it is over the bound
+    /// ([RunRefused::KeptByPath](crate::RunRefused::KeptByPath)).
+    pub fn memory_kept(&self) -> Result<Option<crate::MemoryKept>, StoreError> {
+        self.inner.project.inner().ring().map_or(Ok(None), |ring| ring.kept())
+    }
 }
 
 #[cfg(test)]
