@@ -311,6 +311,8 @@ pub struct ProjectModel {
     pub(crate) horizon: BTreeMap<EntryTrack, u64>,
     /// The names of the paths, and the versions of them the slots carry.
     pub(crate) paths: KnownPaths,
+    /// Clocks not kept for want of room ([Self::kept_clocks_over]).
+    pub(crate) clocks_over: u64,
 }
 
 /// The result of one call: the inverse, or a refusal.
@@ -344,6 +346,7 @@ impl ProjectModel {
             carried_items: BTreeMap::new(),
             horizon: BTreeMap::new(),
             paths: KnownPaths::default(),
+            clocks_over: 0,
         }
     }
 

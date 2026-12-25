@@ -441,7 +441,9 @@ impl ProjectModel {
             }
             (SlotKey::Clocks(run), SlotOwned::Clocks(c)) => {
                 let mut kept = KeptClocks { clocks: Vec::new(), trimmed: c.trimmed };
-                c.clocks.into_iter().filter(|c| c.run == run).for_each(|c| kept.keep(c));
+                for clock in c.clocks.into_iter().filter(|c| c.run == run) {
+                    self.clocks_over += u64::from(!kept.keep(clock));
+                }
                 self.state.kept.insert(run, kept);
             }
             (SlotKey::Segment(k), SlotOwned::Segment(s)) => self.take_segment((k.from.into(), k.to.into(), k.a0), s),

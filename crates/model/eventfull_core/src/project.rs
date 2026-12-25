@@ -110,6 +110,10 @@ pub enum Limit {
     /// [BLOBS_MAX](crate::BLOBS_MAX) blobs of one project.
     #[since = "w4.17"]
     Blobs,
+    /// [KEPT_CLOCKS_MAX](crate::KEPT_CLOCKS_MAX) clocks that the entries of a project keep of one run
+    /// ([Entry::clocks](crate::Entry::clocks)).
+    #[since = "w4.18"]
+    KeptClocks,
 }
 
 /// What a refused call names that the project doesn't hold.

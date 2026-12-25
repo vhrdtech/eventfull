@@ -1515,6 +1515,7 @@ impl ProjectInner {
         }
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
+        w.model.check_clocks(&clocks).map_err(StoreError::Project)?;
         let wire = if clocks.iter().any(|c| c.places) {
             eventfull_core::VERSION
         } else if clocks.is_empty() {
@@ -1945,6 +1946,7 @@ fn read_chain(
         missing: read.missing,
         refused: read.refused,
         from_slots: false,
+        kept_clocks: 0,
     };
     // entries lost: the slots at the chain's end hold what they did, put by the writer that made them. Without these
     // slots a write would put the poorer model's in their place, and the calls would be gone from the state for good
@@ -1957,6 +1959,7 @@ fn read_chain(
             lost.from_slots = true;
         }
     }
+    lost.kept_clocks = read.model.kept_clocks_over();
     let known = match read_for {
         ReadFor::State => None,
         ReadFor::Writing => Some(state::known_at_end(r, read.model.next_place())?),
@@ -2298,12 +2301,15 @@ pub struct EntriesLost {
     /// missing or refused: the state lacks what they did, and a write or cut keeps it so; the file keeps every entry
     /// it has.
     pub from_slots: bool,
+    /// Clocks of runs past [KEPT_CLOCKS_MAX](eventfull_core::KEPT_CLOCKS_MAX) of one run, which the file keeps for
+    /// its marks: not taken. A mark on one is on what its run says itself, else on no clock known.
+    pub kept_clocks: u64,
 }
 
 impl EntriesLost {
     /// Whether the open passed over nothing.
     pub fn is_empty(&self) -> bool {
-        self.damage.is_empty() && self.missing.is_empty() && self.refused.is_empty()
+        self.damage.is_empty() && self.missing.is_empty() && self.refused.is_empty() && self.kept_clocks == 0
     }
 }
 

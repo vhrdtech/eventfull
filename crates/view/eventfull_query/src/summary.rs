@@ -95,6 +95,10 @@ fn of_project(p: &Project<'_>) -> SummaryAnswer {
         let parts: Vec<String> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
         trouble.push(format!("some of the project's calls are lost: {}; ask \"check\"", parts.join(", ")));
     }
+    if lost.kept_clocks > 0 {
+        let max = eventfull_core::KEPT_CLOCKS_MAX;
+        trouble.push(format!("{} clocks kept for marks are not read: a run has more than {max}", lost.kept_clocks));
+    }
     trouble.truncate(TROUBLE_MAX);
     let path = p.store.path();
     let (bytes, files) = path.map_or((None, 0), |path| {

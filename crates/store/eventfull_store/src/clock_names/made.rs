@@ -3,7 +3,7 @@
 //! [Inner::names_and_says] alone decides when names are made again. A view asks on the thread that draws, each frame: a
 //! run being written that defines a clock more changes the names of that clock alone ([ClockNames::with_clocks]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use eventfull_core::{CallOwned, KeptClock, ProjectId, RunId};
@@ -440,6 +440,7 @@ impl Inner {
                 (of_module(&r.kept), None)
             };
             let said = clocks.as_deref().unwrap_or_default();
+            let said: HashSet<&Said> = if r.kept.is_empty() { HashSet::new() } else { said.iter().collect() };
             let kept = r.kept.iter().map(said_of).filter(|c| !said.contains(c)).collect();
             Some(Arc::new(RunSays {
                 run: r.run,
