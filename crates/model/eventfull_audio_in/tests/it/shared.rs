@@ -227,3 +227,13 @@ fn without_a_sharing_system_shared_use_is_refused_and_told() {
     assert!(server.notices().expect("checks").contains(&not_offered));
     assert!(matches!(server.open().err(), Some(RefusalOwned::Unsupported { .. })));
 }
+
+#[test]
+fn a_first_probe_puts_only_its_own_listeners_aside() {
+    let server = server(FakeEndpoint::umc202hd().probed_alone());
+    let mut listener = server.listen_shared().expect("listens");
+    heard(&server, &mut listener, Mode::Shared);
+    assert_ne!(server.probe().expect("the listeners step aside").formats, []);
+    heard(&server, &mut listener, Mode::Shared);
+    assert_eq!(server.probed().expect("kept").count.get(), 1);
+}

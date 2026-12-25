@@ -75,6 +75,8 @@ pub struct FakeEndpoint {
     pub script: Vec<(u64, FakeStep)>,
     /// Whether its gain and mute are refused while a stream of it is open, as a backend that cannot change them then.
     pub fixed_while_open: bool,
+    /// Whether it is probed only while nobody has it open, as a backend that opens the device to ask it.
+    pub probes_alone: bool,
     /// When its blocks come.
     pub pace: FakePace,
 }
@@ -297,6 +299,7 @@ impl FakeEndpoint {
             stamps_at_end: false,
             script: Vec::new(),
             fixed_while_open: false,
+            probes_alone: false,
             pace: FakePace::Free,
         }
     }
@@ -342,6 +345,13 @@ impl FakeEndpoint {
     #[must_use]
     pub fn with_step(mut self, block: u64, step: FakeStep) -> Self {
         self.script.push((block, step));
+        self
+    }
+
+    /// The endpoint, probed only while nobody has it open.
+    #[must_use]
+    pub fn probed_alone(mut self) -> Self {
+        self.probes_alone = true;
         self
     }
 
@@ -526,6 +536,9 @@ impl AudioInput for FakeInput {
 
     fn probe(&self, id: &str) -> Result<ProbeOwned, RefusalOwned> {
         let e = self.find(id)?;
+        if e.probes_alone && !(self.open_modes(id).is_empty() && self.state(id)?.sessions.is_empty()) {
+            return Err(RefusalOwned::Held { reserved: None, sessions: self.state(id)?.sessions });
+        }
         locked(&self.set).probes += 1;
         let channels_max = e.formats.iter().map(|f| f.channels.get()).max().unwrap_or(0);
         let declared = DeclaredRange {

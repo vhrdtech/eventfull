@@ -349,7 +349,7 @@ fn software(pcm: &PCM, period: alsa::pcm::Frames) -> alsa::Result<bool> {
 
 /// Takes the card's reservation, asking its holder to let go; whether a holder let go. Without a session bus nobody can
 /// hold it, and nothing is taken.
-fn reserve_card(settings: &Settings, found: &Found) -> Result<(Option<Reservation>, bool), RefusalOwned> {
+pub(super) fn reserve_card(settings: &Settings, found: &Found) -> Result<(Option<Reservation>, bool), RefusalOwned> {
     match reserve::reserve(found.card.index, &found.id.to_string(), &settings.asker, &settings.proc) {
         Ok(Some((reservation, took))) => Ok((Some(reservation), took)),
         Ok(None) => Ok((None, false)),
@@ -366,7 +366,7 @@ fn reserve_card(settings: &Settings, found: &Found) -> Result<(Option<Reservatio
 }
 
 /// Opens the device; after a sound server let go of the card, tries again while it closes the device.
-fn open_pcm(settings: &Settings, found: &Found, took: bool) -> Result<PCM, RefusalOwned> {
+pub(super) fn open_pcm(settings: &Settings, found: &Found, took: bool) -> Result<PCM, RefusalOwned> {
     let mut tries = 1;
     loop {
         match card::open(&settings.proc, found) {

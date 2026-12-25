@@ -156,6 +156,15 @@ impl Served {
         self.source(found).map(|source| self.recorders_of(source)).unwrap_or_default()
     }
 
+    /// Whether a filter of the server itself records from `found`: a program may listen behind it.
+    pub(crate) fn filters(&self, found: &Found) -> bool {
+        let of_source = |recorder: &&Recorder| self.source(found).is_some_and(|source| recorder.source == Some(source.index));
+        self.recorders
+            .iter()
+            .filter(of_source)
+            .any(|recorder| !recorder.paused && recorder.program().is_empty())
+    }
+
     /// The programs that record from `source`. The server's own filters, which have no name, are none.
     fn recorders_of(&self, source: &Source) -> Vec<SessionOwned> {
         let of_source = self

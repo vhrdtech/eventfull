@@ -5266,6 +5266,7 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - `eventfull-audio-check shared` listens beside other programs and prints the levels each second; `list`, `probe` and `state` print the modes, the clients and the engine's gain.
   - Where: `eventfull_audio_in/src/mode.rs`, `serve/keeper.rs`; `eventfull_pulse/src/`; `eventfull_audio_alsa/src/linux/shared/`; `eventfull_audio_wasapi/src/win/capture.rs`; P2482#25dec-2114.
   - Tested: `eventfull_audio_in/tests/it/shared.rs` on the fake (the hand-over both ways, a device that comes back late); `eventfull_pulse/tests/it/` and `eventfull_audio_alsa/src/linux/shared/tests.rs` on a scripted server over socket pairs (hostile lengths, a server that goes away, a source that vanishes); the fuzz target `pulse-messages`, its seeds replayed.
+  - A first probe while only this program listens puts its listeners aside, and on Linux has the sound server let go of the card for it; a card somebody uses is not touched.
   - Real run 1 (25 Dec 2026, PipeWire 1.6.12, protocol 35): the example `sources` lists seven sources as `pactl` does; it opens no stream.
   - Open: a shared stream on a real sound server; the Windows part is compiled and its pure parts tested, never run.
 

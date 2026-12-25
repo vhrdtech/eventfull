@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use super::{Desktop, Served, served};
 use crate::linux::card::{self, Found};
 use crate::linux::input::{AlsaInput, Settings};
-use crate::linux::{AlsaStream, reserve::Asker};
+use crate::linux::{AlsaStream, probe, reserve::Asker};
 use crate::procfs::Proc;
 use crate::sysfs::Sys;
 
@@ -331,4 +331,31 @@ fn an_input_without_a_card_is_an_endpoint_for_shared_use_alone() {
     server.remove(7);
     assert_eq!(stopped(&mut stream), StopCauseOwned::DeviceGone);
     assert!(matches!(bench.input.state(&id).err(), Some(RefusalOwned::NoSuchEndpoint { .. })));
+}
+
+#[test]
+fn a_card_only_the_server_and_this_program_have_open_is_idle() {
+    let server = FakeServer::new(vec![input(2)]);
+    let bench = served_by(&server);
+    let is_idle = |recorders| {
+        server.set_recorders(recorders);
+        probe::is_idle(&bench.input.settings, &bench.found(), &bench.served())
+    };
+    let named = |process: u32| {
+        let names = [
+            ("application.name", "A call".to_owned()),
+            ("application.process.id", process.to_string()),
+        ];
+        let properties = Properties(names.map(|(key, value)| (key.to_owned(), value)).to_vec());
+        Recorder { source: Some(2), paused: false, properties }
+    };
+    assert!(is_idle(Vec::new()));
+    assert!(is_idle(vec![named(std::process::id())]), "this program's own shared stream");
+    assert!(!is_idle(vec![named(1)]), "a call");
+    let filter = Recorder {
+        source: Some(2),
+        paused: false,
+        properties: Properties::default(),
+    };
+    assert!(!is_idle(vec![filter]), "a call may listen behind it");
 }

@@ -440,10 +440,42 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> Served<I> {
         if self.metering.activity() != Activity::Listening {
             return self.reprobe(ProbeCause::Asked);
         }
+        self.probe_aside(ProbeCause::Asked)
+    }
+
+    /// Probes for `cause` with the listeners' stream closed meanwhile, and keeps the probe.
+    fn probe_aside(&self, cause: ProbeCause) -> Result<ProbeOwned, RefusalOwned> {
         let (input, id) = (Arc::clone(&self.input), self.id.clone());
         let probe = self.aside(move || input.probe(&id))?;
-        self.keep_probe(&probe, ProbeCause::Asked);
+        self.keep_probe(&probe, cause);
         Ok(probe)
+    }
+
+    /// The probe kept, or the first one. A backend may have to open the device for it: where the listeners' own stream
+    /// alone is in the way, that closes for it and opens again.
+    fn probe(&self) -> Result<ProbeOwned, RefusalOwned> {
+        if let Some(probe) = self.probe.lock().expect(POISONED).clone() {
+            return Ok(probe);
+        }
+        match self.probe_for(ProbeCause::First) {
+            Err(RefusalOwned::Held { .. } | RefusalOwned::InUse)
+                if self.metering.activity() == Activity::Listening && self.in_use()?.is_empty() =>
+            {
+                self.probe_aside(ProbeCause::First)
+            }
+            probed => probed,
+        }
+    }
+
+    fn notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
+        let probe = self.probe()?;
+        let state = self.state()?;
+        let chosen = self.chosen();
+        let mut found = notices(&probe, &state, chosen.mode, chosen.format.as_ref());
+        let told = self.told();
+        let room = NOTICES_MAX.saturating_sub(found.len());
+        found.extend(told.iter().skip(told.len().saturating_sub(room)).cloned());
+        Ok(found)
     }
 }
 
@@ -480,13 +512,6 @@ impl<I: AudioInput> Served<I> {
         change(&mut self.chosen.lock().expect(POISONED));
     }
 
-    fn probe(&self) -> Result<ProbeOwned, RefusalOwned> {
-        if let Some(probe) = self.probe.lock().expect(POISONED).clone() {
-            return Ok(probe);
-        }
-        self.probe_for(ProbeCause::First)
-    }
-
     fn reprobe(&self, cause: ProbeCause) -> Result<ProbeOwned, RefusalOwned> {
         if self.metering.open() {
             return Err(RefusalOwned::WrongState {
@@ -513,17 +538,6 @@ impl<I: AudioInput> Served<I> {
 
     fn probed(&self) -> Option<Probed> {
         *self.probed.lock().expect(POISONED)
-    }
-
-    fn notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
-        let probe = self.probe()?;
-        let state = self.state()?;
-        let chosen = self.chosen();
-        let mut found = notices(&probe, &state, chosen.mode, chosen.format.as_ref());
-        let told = self.told();
-        let room = NOTICES_MAX.saturating_sub(found.len());
-        found.extend(told.iter().skip(told.len().saturating_sub(room)).cloned());
-        Ok(found)
     }
 
     fn endpoint(&self) -> Result<EndpointOwned, RefusalOwned> {
