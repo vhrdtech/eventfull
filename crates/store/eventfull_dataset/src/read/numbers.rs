@@ -211,7 +211,7 @@ impl<'r> Search<'r> {
     /// A search in `column`, whose track is `def`.
     pub(super) fn new(column: NumberColumn<'r>, def: &TrackDefOwned) -> Result<Self, DatasetError> {
         let says_enough = match &def.kind {
-            TrackKindOwned::Series(s) => s.summaries.is_some_and(|spec| {
+            TrackKindOwned::Series(s) => s.summaries.as_ref().is_some_and(|spec| {
                 let missing = if column.numbers.flagged { spec.stats.flags } else { spec.stats.sum };
                 spec.stats.min && spec.stats.max && missing
             }),

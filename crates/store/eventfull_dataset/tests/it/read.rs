@@ -24,9 +24,8 @@ use eventfull_store::{
 use eventfull_time::{Clock, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::UNib32;
-use ww_tape::{
-    AxisCoordsOwned, FixedAxisOwned, GridDefOwned, ItemsOwned, SeriesStats, SeriesSummarySpec, TrackDefOwned, TrackKindOwned, TypeRefOwned,
-};
+use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
+use ww_tape::{AxisCoordsOwned, FixedAxisOwned, GridDefOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 const PATH: &str = "data/bench/sweep";
