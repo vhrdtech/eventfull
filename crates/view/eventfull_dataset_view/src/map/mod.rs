@@ -99,6 +99,8 @@ pub struct MapAxis {
     pub edges: Vec<f64>,
     /// The place of each cell, from the low end: against the grid's order where the axis falls.
     pub places: Vec<PlaceIndex>,
+    /// The value at each of [Self::places], in the axis' unit. Between uneven places it is not the middle of the cell.
+    pub at: Vec<f64>,
 }
 
 /// The cell under a place.
@@ -166,10 +168,7 @@ impl Map {
     /// The cell under `place`; None outside the picture.
     pub fn at(&self, place: Place) -> Option<MapCell> {
         let (column, row) = (cell_at(&self.across, place.x)?, cell_at(&self.up, self.size.height - place.y)?);
-        let value = |axis: &MapAxis, cell: usize| {
-            let middle = axis.edges.get(cell)?.midpoint(*axis.edges.get(cell + 1)?);
-            Some((*axis.places.get(cell)?, axis.values.value(middle)))
-        };
+        let value = |axis: &MapAxis, cell: usize| Some((*axis.places.get(cell)?, *axis.at.get(cell)?));
         let number = self.numbers.get(row * self.across.places.len() + column)?;
         let value_of = Some(*number).filter(|v| !v.is_nan());
         Some(MapCell {
@@ -308,6 +307,7 @@ fn map_axis(axis: &Axis, scale: Scale, len_px: f64, stands: bool) -> Result<MapA
         ticks: ticks_of(&values, stands),
         edges: edges.iter().map(|e| (e - lo) / (hi - lo) * len_px).collect(),
         values,
+        at: places.iter().map(|(_, v)| *v).collect(),
         places: places.into_iter().map(|(place, _)| place).collect(),
     })
 }

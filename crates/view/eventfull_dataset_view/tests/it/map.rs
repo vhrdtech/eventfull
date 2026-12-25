@@ -32,6 +32,9 @@ fn a_place_names_its_cell_and_a_missing_one_says_so() {
     let high = map.at(Place { x: 479.0, y: 1.0 }).expect("the upper right cell");
     assert_eq!((high.across.0.get(), high.up.0.get(), high.value), (23, 12, None));
     assert_eq!(map.at(Place { x: 481.0, y: 1.0 }), None);
+    // the second load is 0.25 A, though its cell reaches from 0.15 A to 0.3125 A
+    let second = map.at(Place { x: map.across.edges[1] + 1.0, y: 259.0 }).expect("the second cell");
+    assert_eq!((second.across.0.get(), second.across.1), (1, 0.25));
 }
 
 #[test]
