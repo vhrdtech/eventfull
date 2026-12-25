@@ -1,0 +1,41 @@
+[package]
+name = "eventfull_reader_api"
+description = "The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables and grids with conditions given back"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types: line 0, a design still open. The app and its own modules are built together
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[features]
+# The owned types and the checks of what both sides send, for the author's kit and the host
+std = ["eventfull_table_api/std", "eventfull_module_api/std", "exact_units/std", "shrink_wrap/std", "ww_api/std", "ww_version/std"]
+# `ReaderModule`, the contract as an async trait
+local = ["std", "dep:wire_weaver", "eventfull_module_api/local"]
+
+[dependencies]
+# the shape every module answers with
+eventfull_module_api = { workspace = true }
+# the tables, their cells, notes and errors both contracts share
+eventfull_table_api = { workspace = true }
+# how much of a long work is done
+exact_units = { workspace = true, features = ["shrink_wrap", "dimensionless"] }
+shrink_wrap = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"], optional = true }
+ww_api = { workspace = true }
+# the contract's wire version
+ww_version = { workspace = true }
+
+[dev-dependencies]
+eventfull_reader_api = { workspace = true, features = ["local"] }
+futures-lite = { workspace = true }
+
+[lints]
+workspace = true

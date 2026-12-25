@@ -2574,6 +2574,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_reader_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_reader_api",
+ "eventfull_table_api",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_sample_decoders"
 version = "0.132.0"
 dependencies = [
@@ -2781,6 +2796,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_step_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_curve",
+ "eventfull_module_api",
+ "eventfull_step_api",
+ "eventfull_table_api",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_store"
 version = "0.132.0"
 dependencies = [
@@ -2850,6 +2881,18 @@ dependencies = [
  "eventfull_time",
  "eventfull_view",
  "exact_units",
+]
+
+[[package]]
+name = "eventfull_table_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_table_api",
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
+ "ww_version",
 ]
 
 [[package]]
