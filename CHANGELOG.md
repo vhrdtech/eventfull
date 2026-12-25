@@ -133,7 +133,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
-- ww_tape is at e15cdb98; a clock that counts table rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
+- ww_tape is at 0.34.1; a clock that counts table rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
 - Breaking: `Compact` and `Prune` keep the clocks of the runs they remove, so marks on them stay (CORE-235).
 - A clock that a run defines is saved with that run, and is not known without it (CORE-235).
