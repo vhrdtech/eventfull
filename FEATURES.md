@@ -5453,6 +5453,7 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
     name or ends the link with the reason. A flood of frames of any size takes at most 32 MiB of the app's memory.
   - Fuzz targets `feed-frames`, `feed-blocks` and `feed-store`; their seeds are replayed as tests.
   - `feed-store` sends well-formed random news into the sink of a store with recordings, copies the run twice, reopens, and compares all.
+    `just fuzz-feed-store` runs for breadth, without a sanitizer; `just fuzz-feed-store-deep` with one, from a part of the same corpus.
   - Where: `eventfull_module_trial/src/{untrusted_feed.rs,untrusted_store/}`, `eventfull_module_trial/src/bin/module_feed_hostile.rs`, `fuzz/`.
   - Tested: `eventfull_module_trial/tests/it/{feed_hostile,feed_lies,feed_store}.rs`.
 - ✅ **FEED-10 feed-whole-path**

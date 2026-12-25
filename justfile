@@ -126,8 +126,20 @@ fuzz-feed-blocks *args:
 # grows in fuzz/corpus-store, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-feed-store *args:
-    mkdir -p corpus-store
-    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store corpus-store ../crates/fixtures/eventfull_module_trial/seeds-store -- -max_len=512 {{ fuzz_limits_feed_store }} {{ args }}
+    mkdir -p corpus-store corpus-store-deep
+    cp -rn corpus-store-deep/. corpus-store
+    cargo +{{ nightly }} fuzz run -O --sanitizer none --no-trace-compares --target {{ fuzz_host_triple }} feed-store corpus-store ../crates/fixtures/eventfull_module_trial/seeds-store -- -fork=5 -ignore_timeouts=0 -ignore_ooms=0 -max_len=512 {{ fuzz_limits_feed_store }} {{ args }}
+
+# The same target with the address sanitizer and the tracing of comparisons, about 30 times slower a run: it begins with 50
+# files of the corpus by chance, as all of them take over an hour. What it finds goes to the corpus with the next run of either.
+# The sanitizer keeps memory of its own, so the limit is 2 GiB
+[working-directory('fuzz')]
+fuzz-feed-store-deep *args:
+    mkdir -p corpus-store corpus-store-deep
+    cp -rn corpus-store-deep/. corpus-store
+    rm -rf corpus-store-deep && mkdir corpus-store-deep
+    find corpus-store -type f | shuf -n 50 | xargs -r cp -t corpus-store-deep
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store corpus-store-deep ../crates/fixtures/eventfull_module_trial/seeds-store -- -max_len=512 {{ fuzz_limits_feed_store }} -rss_limit_mb=2048 {{ args }}
 
 # Where the coverage build goes; the CLI tests find their binaries there by CARGO_TARGET_DIR
 cov_target := justfile_directory() / "target/llvm-cov-target"

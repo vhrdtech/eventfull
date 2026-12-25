@@ -1,7 +1,7 @@
 //! A project with two recordings, and what must hold of them.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_feed_api::{Input, RunId as FeedRun};
@@ -78,6 +78,12 @@ pub(super) fn track_def(number: u8, name: &str, clock: u8, kind: Kind) -> TrackD
         defined_twice: false,
     }
 }
+
+/// Times of one device, each with what a project says of it on the clock of the other; None where it says nothing.
+type Conversions = Vec<(At, Option<Mapped>)>;
+
+/// What a project says that no module wrote into, without and with recording 1 hidden, each without and with recording 2.
+type Untouched = [[Conversions; 2]; 2];
 
 type Held = Vec<(i64, i64, u32, Vec<u8>)>;
 
@@ -169,6 +175,31 @@ impl Project {
         }
     }
 
+    /// What a project with these recordings says where no module wrote into it: made with the first call, never changed after it.
+    fn untouched() -> &'static Untouched {
+        static UNTOUCHED: OnceLock<Untouched> = OnceLock::new();
+        UNTOUCHED.get_or_init(Self::untouched_anew)
+    }
+
+    fn untouched_anew() -> Untouched {
+        [false, true].map(|one| {
+            [false, true].map(|two| {
+                let mut project = Self::new(None);
+                for (which, hidden) in [(Recording::One, one), (Recording::Two, two)] {
+                    if hidden {
+                        project.hide(which);
+                    }
+                }
+                project.conversions()
+            })
+        })
+    }
+
+    /// Panics unless a new project that no module wrote into says what the kept answers do.
+    pub fn check_untouched() {
+        assert_eq!(*Self::untouched(), Self::untouched_anew(), "two projects with the same recordings say the same");
+    }
+
     /// Hides here what is hidden in `other`.
     pub fn hide_as(&mut self, other: &Self) {
         for which in [Recording::One, Recording::Two] {
@@ -178,8 +209,7 @@ impl Project {
         }
     }
 
-    /// What the project says of times of one device on the clock of the other; None where it says nothing.
-    fn conversions(&self) -> Vec<(At, Option<Mapped>)> {
+    fn conversions(&self) -> Conversions {
         let graph = self.store.clock_graph().expect("the project has a clock graph");
         let [one, two] = DEVICES;
         let mut all = Vec::new();
@@ -192,10 +222,17 @@ impl Project {
         all
     }
 
-    /// Panics unless the recordings say what they do in `untouched`, a project that no module wrote into, with the same
-    /// recordings hidden.
-    pub fn check_recordings(&self, who: &str, untouched: &Self) {
-        for ((at, got), (_, want)) in self.conversions().iter().zip(&untouched.conversions()) {
+    /// Panics unless the recordings say what they do in a project that no module wrote into, with the same recordings hidden.
+    pub fn check_recordings(&self, who: &str) {
+        let [one, two] = &self.recorded;
+        let [[none_hidden, two_hidden], [one_hidden, both_hidden]] = Self::untouched();
+        let untouched = match (one.hidden, two.hidden) {
+            (false, false) => none_hidden,
+            (false, true) => two_hidden,
+            (true, false) => one_hidden,
+            (true, true) => both_hidden,
+        };
+        for ((at, got), (_, want)) in self.conversions().iter().zip(untouched) {
             assert_eq!(got, want, "{who}: {at:?} on the clock of the other device");
         }
         for recorded in self.recorded.iter().filter(|r| !r.hidden) {
