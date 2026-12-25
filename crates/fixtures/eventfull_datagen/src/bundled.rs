@@ -36,7 +36,7 @@ pub fn krate() -> FullVersionOwned {
     FullVersionOwned::new("msgs".into(), VersionOwned::new(0, 1, 0))
 }
 
-fn num(base: NumericBaseType) -> TypeOwned {
+pub(crate) fn num(base: NumericBaseType) -> TypeOwned {
     TypeOwned::NumericAny(NumericAnyTypeOwned::Base(base))
 }
 
@@ -52,7 +52,7 @@ pub fn field(ident: Option<&str>, ty: TypeOwned) -> FieldOwned {
     }
 }
 
-fn variant(ident: &str, discriminant: u32, fields: FieldsOwned) -> VariantOwned {
+pub(crate) fn variant(ident: &str, discriminant: u32, fields: FieldsOwned) -> VariantOwned {
     VariantOwned {
         docs: vec![],
         ident: ident.into(),
@@ -99,6 +99,11 @@ pub fn bundle() -> Vec<u8> {
             variant("Remote", 2, FieldsOwned::Named(vec![field(Some("len"), num(NumericBaseType::U8))])),
         ],
     });
+    encoded(vec![msg, id])
+}
+
+/// The bundle of `types`, all of [krate], encoded.
+pub(crate) fn encoded(types: Vec<TypeOwned>) -> Vec<u8> {
     let bundle = ApiBundleOwned {
         magic: ww_self::MAGIC,
         ww_self_version: ww_self::VERSION,
@@ -110,7 +115,7 @@ pub fn bundle() -> Vec<u8> {
             meta: None,
             items: vec![],
         },
-        types: [msg, id].into_iter().map(|ty| TypeLocationOwned::InLine { ty, crate_idx: UNib32(0) }).collect(),
+        types: types.into_iter().map(|ty| TypeLocationOwned::InLine { ty, crate_idx: UNib32(0) }).collect(),
         traits: vec![],
         ext_crates: vec![krate()],
         root_omitted: None,

@@ -3,7 +3,8 @@
 //!
 //! - [FilterOwned]: the field's path and the range it passes in, part of a producer's settings.
 //! - [Field]: a field of one track's items by its path through structs and enum variants, their type decoded from the
-//!   bundle the run holds, else from a known one that reads its wire version; [Reading] what an item holds there.
+//!   bundle the run holds, else from a known one that reads its wire version; [Reading] what an item holds there. A name
+//!   a producer chose as it ran is found in a list of named values.
 //! - [numbers_of]: every field of a track's items that reads as a number, with its unit ([FieldUnit]).
 //! - [known_type]: that second choice, for any reader of stored types; [StoredAt] tells the fields the file may lack.
 //! - [stream_item], [known_stream]: the same two choices for a stream whose track names no item type, by its path.

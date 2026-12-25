@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use eventfull_core::EventsDef;
 use eventfull_datagen::bundled::{HASH, Id, Msg, bundle, type_ref};
+use eventfull_datagen::named::{self, HeldOwned, NamedValueOwned, SheetOwned};
 use eventfull_field::{Field, FieldError, FilterOwned, NumberAt, Reading, numbers_of};
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
@@ -124,4 +125,33 @@ fn quantities_kept_by_name_alone_are_listed_and_read() {
     let read = |path: &str| Field::new(&def, &BTreeMap::new(), path, &no_resolve).expect("listed").read(&item);
     let values = listed.iter().map(|n| read(&n.path));
     assert_eq!(values.collect::<Vec<_>>(), [0.5, 0.25, 2.0, 440.0, 3.0, 1.0].map(Reading::Number));
+}
+
+/// Items a script wrote name their fields themselves: the type tells no names, so an item answers for its own.
+#[test]
+fn a_name_the_producer_chose_is_found_in_the_list_of_named_values() {
+    let def = TrackDefOwned { items: ItemsOwned::ShrinkWrap(named::type_ref()), ..track() };
+    let bundles = BTreeMap::from([(named::HASH.to_vec(), Arc::<[u8]>::from(named::bundle()))]);
+    let value = |name: &str, value| NamedValueOwned { name: name.into(), value };
+    let item = SheetOwned {
+        row: 7,
+        values: vec![
+            value("rail", HeldOwned::Number { value: 3.3, unit: "V".into() }),
+            value("good", HeldOwned::Flag(true)),
+            value("note", HeldOwned::Text("warm".into())),
+            value("adc.0", HeldOwned::Number { value: 12.0, unit: String::new() }),
+        ],
+    };
+    let item = item.to_ww_bytes_owned().expect("encodes");
+    let read = |path: &str| Field::new(&def, &bundles, path, &no_resolve).expect("a name of its own").read(&item);
+    assert_eq!(read("row"), Reading::Number(7.0), "a field of the type comes first");
+    assert_eq!(read("rail"), Reading::Number(3.3));
+    assert_eq!(read("good"), Reading::Number(1.0));
+    assert_eq!(read("adc.0"), Reading::Number(12.0), "a name with a dot");
+    assert_eq!(read("note"), Reading::Absent, "a text is no number");
+    assert_eq!(read("other"), Reading::Absent, "a name this item does not hold");
+    let refused = Field::new(&def, &bundles, "row.x", &no_resolve);
+    assert!(matches!(refused, Err(FieldError::NoField)), "a number holds no names");
+    let broken = Field::new(&def, &bundles, "rail", &no_resolve).expect("a name").read(&[]);
+    assert_eq!(broken, Reading::Unread);
 }
