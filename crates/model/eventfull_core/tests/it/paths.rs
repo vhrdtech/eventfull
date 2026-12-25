@@ -193,8 +193,12 @@ fn a_run_of_every_version_is_needed() {
     let of = apply(&mut m, &edit(vec![put_value("data/c", typed_value(4, vec![run(4)]))]));
     let needed = |m: &ProjectModel| m.runs_of_paths().into_iter().collect::<Vec<_>>();
     assert_eq!(needed(&m), [run(1), run(2), run(3), run(4)]);
+    let paths = |m: &ProjectModel| [1, 2, 3, 4].map(|n| m.path_needing_run(run(n)).map(str::to_owned));
+    let named = |path: &str| Some(path.to_owned());
+    assert_eq!(paths(&m), [named("data/a"), named("data/a"), named("data/b"), named("data/c")]);
     apply(&mut m, &CallOwned::Undo(Undo { of }));
     assert_eq!(needed(&m), [run(1), run(2), run(3)]);
+    assert_eq!(paths(&m), [named("data/a"), named("data/a"), named("data/b"), None]);
     assert_eq!(needed(&m.compacted()), [run(1), run(2), run(3)], "after a cut");
 }
 

@@ -314,6 +314,14 @@ impl ProjectModel {
         self.state.paths.values().chain(older).flat_map(|v| v.runs.iter().copied()).collect()
     }
 
+    /// A path that needs run `run` ([Self::runs_of_paths]): one whose value names it now, else one with an older version
+    /// in force that does.
+    pub fn path_needing_run(&self, run: RunId) -> Option<&str> {
+        let names = |key: &PathKey| self.versions_of(*key).filter_map(|v| v.value).any(|v| v.runs.contains(&run));
+        let older = || self.paths.names.iter().find(|(key, _)| names(key)).map(|(_, path)| path.as_str());
+        self.paths_of_run(run).next().or_else(older)
+    }
+
     /// Paths changed by one entry, all or none; one [EditPaths] that puts back what was there undoes it.
     pub(crate) fn edit_paths(&mut self, edit: &EditPathsOwned) -> Applied {
         if edit.edits.len() > EDIT_PATHS_MAX {
