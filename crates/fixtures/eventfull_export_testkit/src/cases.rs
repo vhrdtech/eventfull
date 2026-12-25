@@ -8,6 +8,7 @@ use eventfull_export_module::api::{
 
 use crate::buses::{Frame, bus, frames, pins};
 use crate::clip::{channel, clip, samples};
+use crate::grid::{grid, spectrogram};
 use crate::recorded::Recorded;
 use crate::table::{Table, column, every_kind, fact};
 
@@ -25,6 +26,7 @@ pub(crate) fn plain(shape: ShapeKind) -> Recorded {
         ShapeKind::Samples => clip(Stored::I16),
         ShapeKind::CanFrames => bus(),
         ShapeKind::Levels => pins(),
+        ShapeKind::Grid => spectrogram(),
         ShapeKind::Unknown(n) => panic!("a shape the contract does not have: {n}"),
     }
 }
@@ -47,6 +49,7 @@ pub(crate) fn bounds(shape: ShapeKind) -> Vec<Case> {
             cases.extend(STORED.map(|stored| case(&format!("samples of {stored:?}"), clip(stored))));
             cases.extend([case("a scale", scaled()), case("a gap at the end", open_end())]);
         }
+        ShapeKind::Grid => cases.extend(STORED.map(|stored| case(&format!("a grid of {stored:?}"), flat(stored)))),
         _ => {}
     }
     cases
@@ -100,6 +103,12 @@ pub(crate) fn largest(shape: ShapeKind) -> Recorded {
             }
             Recorded::new(track, vec![DataOwned::Levels(levels)])
         }
+        ShapeKind::Grid => {
+            // three places of 16 bits and the time of a step
+            let steps = BLOCK_BYTES_MAX / 14;
+            let values = (i16::MIN..=i16::MAX).cycle().take(steps * 3).collect();
+            grid(Stored::I16, 3, (0..).take(steps).collect(), ValuesOwned::I16(values))
+        }
         ShapeKind::Unknown(n) => panic!("a shape the contract does not have: {n}"),
     }
 }
@@ -122,7 +131,10 @@ const STORED: [Stored; 11] = [
 fn empty(recorded: Recorded) -> Recorded {
     let mut track = recorded.track;
     match &mut track.shape {
-        ShapeOwned::Table { rows: count, .. } | ShapeOwned::CanFrames { frames: count, .. } | ShapeOwned::Levels { changes: count, .. } => {
+        ShapeOwned::Table { rows: count, .. }
+        | ShapeOwned::CanFrames { frames: count, .. }
+        | ShapeOwned::Levels { changes: count, .. }
+        | ShapeOwned::Grid { steps: count, .. } => {
             *count = Some(0);
         }
         ShapeOwned::Samples { frames, missing, .. } => (*frames, *missing) = (Some(0), Some(0)),
@@ -133,7 +145,10 @@ fn empty(recorded: Recorded) -> Recorded {
 
 fn uncounted(mut recorded: Recorded) -> Recorded {
     match &mut recorded.track.shape {
-        ShapeOwned::Table { rows: count, .. } | ShapeOwned::CanFrames { frames: count, .. } | ShapeOwned::Levels { changes: count, .. } => {
+        ShapeOwned::Table { rows: count, .. }
+        | ShapeOwned::CanFrames { frames: count, .. }
+        | ShapeOwned::Levels { changes: count, .. }
+        | ShapeOwned::Grid { steps: count, .. } => {
             *count = None;
         }
         ShapeOwned::Samples { frames, missing, .. } => (*frames, *missing) = (None, None),
@@ -180,6 +195,11 @@ fn awkward(mut recorded: Recorded) -> Recorded {
             }
         }
         ShapeOwned::CanFrames { buses: names, .. } | ShapeOwned::Levels { signals: names, .. } => names.fill(NAME.to_owned()),
+        ShapeOwned::Grid { cell, axis, .. } => {
+            for text in [&mut cell.name, &mut cell.unit, &mut axis.name, &mut axis.unit] {
+                NAME.clone_into(text);
+            }
+        }
         ShapeOwned::Unknown(_) => {}
     }
     recorded
@@ -265,6 +285,24 @@ fn scaled() -> Recorded {
         }
     }
     clip
+}
+
+/// A grid of one place, a step of the value 0 in each type.
+fn flat(stored: Stored) -> Recorded {
+    let values = match stored {
+        Stored::I8 => ValuesOwned::I8(vec![0]),
+        Stored::U8 => ValuesOwned::U8(vec![0]),
+        Stored::I16 => ValuesOwned::I16(vec![0]),
+        Stored::U16 => ValuesOwned::U16(vec![0]),
+        Stored::I24 | Stored::I32 => ValuesOwned::I32(vec![0]),
+        Stored::U32 => ValuesOwned::U32(vec![0]),
+        Stored::I64 => ValuesOwned::I64(vec![0]),
+        Stored::U64 => ValuesOwned::U64(vec![0]),
+        Stored::F32 => ValuesOwned::F32(vec![0.0]),
+        Stored::F64 => ValuesOwned::F64(vec![0.0]),
+        Stored::Unknown(n) => ValuesOwned::Unknown(n),
+    };
+    grid(stored, 1, vec![0], values)
 }
 
 /// Samples that were lost at the end: the last block holds only frames that are missing.

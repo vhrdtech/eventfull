@@ -1,8 +1,8 @@
 //! The checks every request passes before its format sees it.
 
 use eventfull_export_api::{
-    COLUMNS_MAX, Clock, FACTS_MAX, FactOwned, FormatInfoOwned, Kind, Place, Ratio, RequestOwned, ScalarOwned, ShapeKind, ShapeOwned,
-    Stored, TRACKS_MAX, TrackOwned,
+    AxisOwned, BLOCK_BYTES_MAX, COLUMNS_MAX, ChannelOwned, Clock, FACTS_MAX, FactOwned, FormatInfoOwned, Kind, Place, Ratio, RequestOwned,
+    ScalarOwned, ShapeKind, ShapeOwned, Stored, TRACKS_MAX, TrackOwned,
 };
 
 use crate::{Result, unfit};
@@ -45,6 +45,7 @@ const fn name(kind: ShapeKind) -> &'static str {
         ShapeKind::Samples => "samples",
         ShapeKind::CanFrames => "CAN frames",
         ShapeKind::Levels => "digital signals",
+        ShapeKind::Grid => "values over time and another axis",
         ShapeKind::Unknown(_) => "this kind of data",
     }
 }
@@ -78,9 +79,30 @@ fn check_track(track: &TrackOwned, n: u16) -> Result<()> {
                 }
             }
         }
+        ShapeOwned::Grid { cell, stored, axis, .. } => grid((cell, *stored), axis, n)?,
         _ => {}
     }
     Ok(())
+}
+
+/// Whether a grid of `cell` over `axis`, track `n`, can be sent.
+fn grid((cell, stored): (&ChannelOwned, Stored), axis: &AxisOwned, n: u16) -> Result<()> {
+    let place = Place::Track(n);
+    if axis.places == 0 || axis.den == 0 {
+        return Err(unfit(place, "The axis beside time has no place, or a denominator of 0."));
+    }
+    if cell.scale.is_some_and(|scale| scale.factor_den == 0 || scale.offset_den == 0) {
+        return Err(unfit(Place::Part { track: n, part: 0 }, "The scale has a denominator of 0."));
+    }
+    let Some(size) = stored.size() else {
+        return Err(unfit(place, "The module is too old for this type of values."));
+    };
+    let most = BLOCK_BYTES_MAX / 2 / size;
+    if usize::try_from(axis.places).is_ok_and(|places| places <= most) {
+        return Ok(());
+    }
+    let reason = format!("A step of time holds {} values; at most {most} of this type go into a file.", axis.places);
+    Err(unfit(place, reason))
 }
 
 fn facts(facts: &[FactOwned], place: Place) -> Result<()> {

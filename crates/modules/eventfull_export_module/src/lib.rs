@@ -32,7 +32,7 @@
 //!     }
 //!     fn check(&self, _request: &RequestOwned) -> Result<VerdictOwned> {
 //!         let file = FilePlanOwned { suffix: String::new(), extension: "txt".into() };
-//!         Ok(VerdictOwned { losses: vec![], files: vec![file] })
+//!         Ok(VerdictOwned { losses: vec![], files: vec![file], about: vec![] })
 //!     }
 //!     fn begin(&self, _request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {
 //!         Ok(Box::new(Lines(files.file(0))))

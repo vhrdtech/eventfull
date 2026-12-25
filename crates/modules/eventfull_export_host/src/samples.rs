@@ -182,7 +182,7 @@ impl<S: Source> Source for SamplesTable<S> {
 }
 
 /// The column of a channel.
-fn column((channel, column): (&ChannelOwned, &Column)) -> ColumnOwned {
+pub(crate) fn column((channel, column): (&ChannelOwned, &Column)) -> ColumnOwned {
     ColumnOwned {
         name: channel.name.clone(),
         unit: channel.unit.clone(),
@@ -193,7 +193,7 @@ fn column((channel, column): (&ChannelOwned, &Column)) -> ColumnOwned {
 }
 
 /// The kind of samples as they are stored.
-trait Of: Sized {
+pub(crate) trait Of: Sized {
     fn of(stored: Stored) -> Option<Self>;
 }
 
@@ -219,7 +219,7 @@ impl Of for Kind {
 
 /// How the samples of a channel become the cells of its column.
 #[derive(Debug, Clone, Copy)]
-enum Column {
+pub(crate) enum Column {
     /// They are the values.
     Stored(Kind),
     /// `(sample * factor + offset) / den`, exact. Every value is within `kind`.
@@ -229,7 +229,7 @@ enum Column {
 }
 
 impl Column {
-    fn new(scale: Option<Scale>, stored: Kind) -> Self {
+    pub(crate) fn new(scale: Option<Scale>, stored: Kind) -> Self {
         match scale {
             None | Some(Scale { factor_num: 1, factor_den: 1, offset_num: 0, .. }) => Self::Stored(stored),
             Some(scale) => Self::exact(scale, stored).unwrap_or_else(|| Self::rounded(scale)),
@@ -262,7 +262,7 @@ impl Column {
         }
     }
 
-    const fn kind(&self) -> Kind {
+    pub(crate) const fn kind(&self) -> Kind {
         match self {
             Self::Stored(kind) | Self::Exact { kind, .. } => *kind,
             Self::Rounded { .. } => Kind::F64,
@@ -271,7 +271,7 @@ impl Column {
 
     /// The cell of a `sample`.
     #[expect(clippy::cast_precision_loss, reason = "the rounding is named as a loss")]
-    fn cell<'c>(&self, sample: Cell<'c>) -> Cell<'c> {
+    pub(crate) fn cell<'c>(&self, sample: Cell<'c>) -> Cell<'c> {
         match (self, sample) {
             (Self::Exact { factor, offset, den: 1, .. }, Cell::Int(n)) => Cell::Int(n * factor + offset),
             (Self::Exact { factor, offset, den, .. }, Cell::Int(n)) => Cell::Ratio { num: n * factor + offset, den: *den },
@@ -350,7 +350,7 @@ fn reduced(num: i64, den: u64) -> Option<(i128, u64)> {
     (den != 0).then(|| (i128::from(num) / i128::from(by), den / by))
 }
 
-const fn gcd(mut a: u64, mut b: u64) -> u64 {
+pub(crate) const fn gcd(mut a: u64, mut b: u64) -> u64 {
     while b != 0 {
         (a, b) = (b, a % b);
     }

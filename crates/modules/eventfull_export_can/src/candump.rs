@@ -67,7 +67,7 @@ impl Format for Candump {
             losses.push(losses::not_held(place, "where the data is from and what was not recorded"));
         }
         losses.extend(renamed(buses, &interfaces(buses)));
-        Ok(VerdictOwned { losses, files: vec![only_file("log")] })
+        Ok(VerdictOwned { losses, files: vec![only_file("log")], about: Vec::new() })
     }
 
     fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {

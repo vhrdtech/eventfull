@@ -59,6 +59,7 @@ impl Format for Mf4 {
         Ok(VerdictOwned {
             losses: Plan::of(request)?.losses,
             files: vec![FilePlanOwned { suffix: String::new(), extension: "mf4".to_owned() }],
+            about: Vec::new(),
         })
     }
 

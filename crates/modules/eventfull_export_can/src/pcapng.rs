@@ -92,7 +92,7 @@ impl Format for Pcapng {
             losses.extend(facts_left_out(request, track));
         }
         losses.extend(renamed(buses, &names(buses)));
-        Ok(VerdictOwned { losses, files: vec![only_file("pcapng")] })
+        Ok(VerdictOwned { losses, files: vec![only_file("pcapng")], about: Vec::new() })
     }
 
     fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {

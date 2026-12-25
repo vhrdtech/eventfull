@@ -1,9 +1,9 @@
 use std::fmt::Debug;
 
 use eventfull_export_api::{
-    BLOCK_BYTES_MAX, BlockOwned, CanFlags, CanFramesOwned, CellState, CellsOwned, ChannelOwned, Clock, ColumnOwned, DataOwned,
-    ExportErrorOwned, FactOwned, FilePlanOwned, Kind, Level, LevelsOwned, LossKind, LossOwned, NextOwned, PieceOwned, Place, Ratio,
-    RequestOwned, Role, ScalarOwned, Scale, ShapeOwned, StepOwned, Stored, TrackOwned, ValuesOwned, VerdictOwned,
+    AxisOwned, BLOCK_BYTES_MAX, BlockOwned, CanFlags, CanFramesOwned, CellState, CellsOwned, ChannelOwned, Clock, ColumnOwned, DataOwned,
+    ExportErrorOwned, FactOwned, FilePlanOwned, GridStepsOwned, Kind, Level, LevelsOwned, LossKind, LossOwned, NextOwned, PieceOwned,
+    Place, Ratio, RequestOwned, Role, ScalarOwned, Scale, ShapeOwned, StepOwned, Stored, TrackOwned, ValuesOwned, VerdictOwned,
 };
 use eventfull_module_api::GroupValueOwned;
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -80,6 +80,25 @@ fn a_request_with_every_shape_survives_the_wire() {
         }),
         track(ShapeOwned::CanFrames { buses: vec!["CAN 1".into()], frames: Some(1) }),
         track(ShapeOwned::Levels { signals: vec!["CS".into()], changes: None, end: 99 }),
+        track(ShapeOwned::Grid {
+            cell: ChannelOwned {
+                name: "Level".into(),
+                unit: "dBFS".into(),
+                description: String::new(),
+                scale: None,
+            },
+            stored: Stored::I16,
+            axis: AxisOwned {
+                name: "Frequency".into(),
+                unit: "Hz".into(),
+                description: String::new(),
+                places: 513,
+                first: -9,
+                step: 46_875,
+                den: 1000,
+            },
+            steps: Some(7),
+        }),
     ];
     survives(&RequestOwned {
         format: "mf4".into(),
@@ -131,6 +150,10 @@ fn blocks_survive_the_wire() {
         }),
     });
     survives(&BlockOwned {
+        track: 4,
+        data: DataOwned::Grid(GridStepsOwned { ticks: vec![7], values: ValuesOwned::I16(vec![-1, 1]) }),
+    });
+    survives(&BlockOwned {
         track: 3,
         data: DataOwned::Levels(LevelsOwned {
             ticks: vec![1, 2, 3],
@@ -149,6 +172,11 @@ fn answers_survive_the_wire() {
             loss(Place::Part { track: 1, part: 2 }, LossKind::ReadRounded),
         ],
         files: vec![FilePlanOwned { suffix: String::new(), extension: "csv".into() }],
+        about: vec![FactOwned {
+            name: "Size".into(),
+            value: ScalarOwned::Int(44),
+            unit: "B".into(),
+        }],
     });
     let nexts = [
         NextOwned::Block,

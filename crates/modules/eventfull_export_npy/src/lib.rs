@@ -1,6 +1,6 @@
 //! NumPy archives as a format of [eventfull_export_module] (CORE-229).
 //!
-//! An export is an `.npz`: a ZIP of `.npy` arrays that `numpy.load` opens. The entries are stored, not deflated, and each
+//! An export of samples is an `.npz`: a ZIP of `.npy` arrays that `numpy.load` opens. The entries are stored, not deflated, and each
 //! array starts at a multiple of 64 bytes, so it can be mapped.
 //!
 //! | Entry | Array |
@@ -10,6 +10,17 @@
 //! | `missing.npy` | `(gaps, 2)` of `<u8`: the first frame and the length of each gap |
 //! | `scale.npy` | only with a scaled channel: a record per channel with the factor and offset |
 //! | `facts.npy` | one text: names, units, dates and facts, a line each |
+//!
+//! A grid, such as a spectrogram, is another archive:
+//!
+//! | Entry | Array |
+//! |---|---|
+//! | `values.npy` | `(steps, places)` in the type the values were recorded in |
+//! | `time.npy` | an `<i8` for each step: the tick it starts at |
+//! | `clock.npy` | two `<u8`: the ticks per second as numerator and denominator |
+//! | `axis.npy` | an `<f8` for each place of the second axis: the frequencies of a spectrogram |
+//! | `scale.npy` | only with scaled values: one record with the factor and offset |
+//! | `facts.npy` | one text: what the axes are, names, units, dates and facts, a line each |
 //!
 //! Frames that were not recorded are 0 in integer arrays and NaN in float arrays; `missing.npy` says where they are, so
 //! they differ from a recorded 0. A fact that was not recorded is `n/a`, an empty one has no text. A scaled channel keeps
@@ -21,6 +32,8 @@
 //!
 //! [`numpy.lib.format`]: https://numpy.org/doc/stable/reference/generated/numpy.lib.format.html
 
+mod grid;
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 
@@ -29,13 +42,15 @@ use flate2 as _;
 
 use eventfull_export_module::api::{
     BlockOwned, ChannelOwned, Clock, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, LossKind, LossOwned, Place, Preview, Ratio,
-    RequestOwned, Scale, ShapeKind, ShapeOwned, Stored, Takes, ValuesOwned, VerdictOwned,
+    RequestOwned, ScalarOwned, Scale, ShapeKind, ShapeOwned, Stored, Takes, ValuesOwned, VerdictOwned,
 };
 use eventfull_export_module::settings::{DecimalSign, Group as _, OriginSettings, TimeForm, ValueSettings, read};
 use eventfull_export_module::text::{NOT_RECORDED, Wording};
 use eventfull_export_module::{Cell, End, Files, Format, OutFile, Result, Writer, bad_block, failed, too_large, unfit};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
+
+pub use grid::STEPS_MAX;
 
 /// The most gaps of missing frames that `missing.npy` holds.
 pub const GAPS_MAX: usize = 1 << 16;
@@ -55,24 +70,36 @@ impl Format for Npy {
         FormatInfoOwned {
             id: "npz".to_owned(),
             label: "NumPy".to_owned(),
-            about: "Samples as an array for numpy.load, in the type they were recorded in.".to_owned(),
+            about: "Samples or a spectrogram as an array for numpy.load, in the type they were recorded in.".to_owned(),
             extensions: vec!["npz".to_owned()],
             media_type: "application/zip".to_owned(),
-            takes: vec![Takes { shape: ShapeKind::Samples, tracks_max: 1 }],
-            preview: Preview::Rows,
+            takes: [ShapeKind::Samples, ShapeKind::Grid].map(|shape| Takes { shape, tracks_max: 1 }).to_vec(),
+            preview: Preview::Arrays,
             settings: vec![OriginSettings::ID.to_owned()],
         }
     }
 
     fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
+        let files = vec![FilePlanOwned { suffix: String::new(), extension: "npz".to_owned() }];
+        only_one(request)?;
+        if is_grid(request) {
+            let about = grid::Plan::of(request.clone())?.about()?;
+            return Ok(VerdictOwned { losses: vec![], files, about });
+        }
         let plan = Plan::of(request.clone())?;
+        let shape = [plan.frames, plan.channels.len() as u64];
         Ok(VerdictOwned {
             losses: plan.gap_loss().into_iter().collect(),
-            files: vec![FilePlanOwned { suffix: String::new(), extension: "npz".to_owned() }],
+            files,
+            about: about_array("samples.npy", (element(plan.stored)?, shape)),
         })
     }
 
     fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {
+        only_one(&request)?;
+        if is_grid(&request) {
+            return grid::Plan::of(request)?.begin(ZipWriter::new(files.file(0)));
+        }
         let plan = Plan::of(request)?;
         let mut zip = ZipWriter::new(files.file(0));
         let descr = format!("'{}'", element(plan.stored)?.descr);
@@ -86,6 +113,34 @@ impl Format for Npy {
             bytes: Vec::new(),
         }))
     }
+}
+
+/// Refuses more than one track: samples and a grid beside each other are two archives.
+fn only_one(request: &RequestOwned) -> Result<()> {
+    match request.tracks.len() {
+        2.. => Err(unfit(Place::Export, "A NumPy archive takes one track.")),
+        _ => Ok(()),
+    }
+}
+
+fn is_grid(request: &RequestOwned) -> bool {
+    request.tracks.first().is_some_and(|track| matches!(track.shape, ShapeOwned::Grid { .. }))
+}
+
+/// The fact `name` about an archive.
+fn said(name: &str, value: ScalarOwned, unit: &str) -> FactOwned {
+    FactOwned { name: name.to_owned(), value, unit: unit.to_owned() }
+}
+
+/// What the array `name` of `shape` will be.
+fn about_array(name: &str, (element, [rows, columns]): (Element, [u64; 2])) -> Vec<FactOwned> {
+    let bytes = i128::from(rows) * i128::from(columns) * i128::from(element.size);
+    vec![
+        said("Array", ScalarOwned::Text(name.to_owned()), ""),
+        said("Shape", ScalarOwned::Text(format!("({rows}, {columns})")), ""),
+        said("Type", ScalarOwned::Text(format!("{}, {}", element.descr, element.about)), ""),
+        said("Size", ScalarOwned::Int(bytes), "B"),
+    ]
 }
 
 /// How samples of a stored type are written.
@@ -117,13 +172,53 @@ fn element(stored: Stored) -> Result<Element> {
     }
 }
 
-/// What the archive holds but for its samples.
-struct Plan {
+/// What every archive says of its track.
+struct Head {
     title: String,
     program: String,
     name: String,
     source: String,
     clock: Clock,
+    export_facts: Vec<FactOwned>,
+    facts: Vec<FactOwned>,
+    with_facts: bool,
+}
+
+impl Head {
+    /// The times of the facts, as dates where the clock has one.
+    fn words(&self) -> Wording {
+        let dates = ValueSettings { time: TimeForm::Absolute, ..ValueSettings::default() };
+        Wording::new(self.clock, dates, DecimalSign::Point)
+    }
+
+    /// The lines `facts.npy` begins with.
+    fn first_lines(&self) -> String {
+        let mut text = String::new();
+        line(&mut text, "Title", &self.title, "");
+        line(&mut text, "Program", &self.program, "");
+        line(&mut text, "Track", &self.name, "");
+        if !self.source.is_empty() {
+            line(&mut text, "Source", &self.source, "");
+        }
+        text
+    }
+
+    /// Adds a line for each fact, where the settings ask for them.
+    fn fact_lines(&self, text: &mut String) {
+        if self.with_facts {
+            for fact in &self.export_facts {
+                fact_line(text, fact, &Wording::of_export());
+            }
+            for fact in &self.facts {
+                fact_line(text, fact, &self.words().exact());
+            }
+        }
+    }
+}
+
+/// What the archive holds but for its samples.
+struct Plan {
+    head: Head,
     channels: Vec<ChannelOwned>,
     stored: Stored,
     rate: Ratio,
@@ -131,9 +226,6 @@ struct Plan {
     frames: u64,
     /// How many of the frames are missing, where known.
     missing: Option<u64>,
-    export_facts: Vec<FactOwned>,
-    facts: Vec<FactOwned>,
-    with_facts: bool,
 }
 
 impl Plan {
@@ -155,20 +247,22 @@ impl Plan {
             return Err(unfit(Place::Track(0), "The array would be larger than can be counted. Export a shorter span."));
         }
         Ok(Self {
-            title: request.title,
-            program: request.program,
-            name: track.name,
-            source: track.source,
-            clock: track.clock,
+            head: Head {
+                title: request.title,
+                program: request.program,
+                name: track.name,
+                source: track.source,
+                clock: track.clock,
+                export_facts: request.facts,
+                facts: track.facts,
+                with_facts: origin.facts,
+            },
             channels,
             stored,
             rate,
             first,
             frames,
             missing,
-            export_facts: request.facts,
-            facts: track.facts,
-            with_facts: origin.facts,
         })
     }
 
@@ -194,35 +288,21 @@ impl Plan {
 
     /// The text of `facts.npy`: a line each for what the array holds no place for.
     fn facts_text(&self) -> Result<String> {
-        let dates = ValueSettings { time: TimeForm::Absolute, ..ValueSettings::default() };
-        let words = Wording::new(self.clock, dates, DecimalSign::Point);
-        let mut text = String::new();
-        line(&mut text, "Title", &self.title, "");
-        line(&mut text, "Program", &self.program, "");
-        line(&mut text, "Track", &self.name, "");
-        if !self.source.is_empty() {
-            line(&mut text, "Source", &self.source, "");
-        }
+        let words = self.head.words();
+        let mut text = self.head.first_lines();
         line(&mut text, "Stored as", element(self.stored)?.about, "");
         line(&mut text, "Rate", &fraction(self.rate), "Hz");
-        line(&mut text, "Clock", &fraction(self.clock.ticks_per_second), "ticks per second");
+        line(&mut text, "Clock", &fraction(self.head.clock.ticks_per_second), "ticks per second");
         line(&mut text, "First frame at tick", &self.first.to_string(), "");
         if words.time_form() == TimeForm::Absolute
             && let Some(date) = words.text(Cell::Time(self.first))
         {
             line(&mut text, "First frame", &date, "UTC");
         }
-        for (n, channel) in (1..).zip(&self.channels) {
-            channel_lines(&mut text, n, channel);
+        for (n, channel) in (1_u32..).zip(&self.channels) {
+            channel_lines(&mut text, &format!("Channel {n}"), channel);
         }
-        if self.with_facts {
-            for fact in &self.export_facts {
-                fact_line(&mut text, fact, &Wording::of_export());
-            }
-            for fact in &self.facts {
-                fact_line(&mut text, fact, &words.exact());
-            }
-        }
+        self.head.fact_lines(&mut text);
         Ok(text)
     }
 }
@@ -259,18 +339,19 @@ fn escape(out: &mut String, text: &str) {
     }
 }
 
-fn channel_lines(text: &mut String, n: u32, channel: &ChannelOwned) {
-    line(text, &format!("Channel {n}"), &channel.name, "");
+/// Adds what `channel`, called `what`, is.
+fn channel_lines(text: &mut String, what: &str, channel: &ChannelOwned) {
+    line(text, what, &channel.name, "");
     if !channel.unit.is_empty() {
-        line(text, &format!("Channel {n} unit"), &channel.unit, "");
+        line(text, &format!("{what} unit"), &channel.unit, "");
     }
     // the unit is that of the scaled value, not of the numbers in the array
     if let Some(Scale { factor_num, factor_den, offset_num, offset_den }) = channel.scale {
         let value = format!("stored * {factor_num}/{factor_den} + {offset_num}/{offset_den}, see scale.npy");
-        line(text, &format!("Channel {n} value"), &value, "");
+        line(text, &format!("{what} value"), &value, "");
     }
     if !channel.description.is_empty() {
-        line(text, &format!("Channel {n} about"), &channel.description, "");
+        line(text, &format!("{what} about"), &channel.description, "");
     }
 }
 
@@ -410,16 +491,26 @@ impl Open {
             .flat_map(|(first, length)| [first.to_le_bytes(), length.to_le_bytes()].concat())
             .collect();
         entry(zip, "missing.npy", "'<u8'", &[self.gaps.len() as u64, 2], &gaps)?;
-        if self.plan.channels.iter().any(|channel| channel.scale.is_some()) {
-            let descr = "[('factor_num', '<i8'), ('factor_den', '<u8'), ('offset_num', '<i8'), ('offset_den', '<u8')]";
-            let records: Vec<u8> = self.plan.channels.iter().flat_map(|channel| record(channel.scale)).collect();
-            entry(zip, "scale.npy", descr, &[self.plan.channels.len() as u64], &records)?;
-        }
-        let text = self.plan.facts_text()?;
-        let descr = format!("'<U{}'", text.chars().count());
-        let utf32: Vec<u8> = text.chars().flat_map(|c| u32::from(c).to_le_bytes()).collect();
-        entry(zip, "facts.npy", &descr, &[], &utf32)
+        scales(zip, &self.plan.channels)?;
+        facts(zip, &self.plan.facts_text()?)
     }
+}
+
+/// Writes `scale.npy` of `channels` where one is scaled.
+fn scales(zip: &mut ZipWriter<OutFile>, channels: &[ChannelOwned]) -> Result<()> {
+    if channels.iter().all(|channel| channel.scale.is_none()) {
+        return Ok(());
+    }
+    let descr = "[('factor_num', '<i8'), ('factor_den', '<u8'), ('offset_num', '<i8'), ('offset_den', '<u8')]";
+    let records: Vec<u8> = channels.iter().flat_map(|channel| record(channel.scale)).collect();
+    entry(zip, "scale.npy", descr, &[channels.len() as u64], &records)
+}
+
+/// Writes `text` as `facts.npy`.
+fn facts(zip: &mut ZipWriter<OutFile>, text: &str) -> Result<()> {
+    let descr = format!("'<U{}'", text.chars().count());
+    let utf32: Vec<u8> = text.chars().flat_map(|c| u32::from(c).to_le_bytes()).collect();
+    entry(zip, "facts.npy", &descr, &[], &utf32)
 }
 
 /// The record of `scale.npy` of a channel; one that is not scaled keeps its numbers.

@@ -290,7 +290,13 @@ mod tests {
     use super::{cut, held, largest, plain};
     use eventfull_export_module::api::{BLOCK_BYTES_MAX, DataOwned, ShapeKind};
 
-    const SHAPES: [ShapeKind; 4] = [ShapeKind::Table, ShapeKind::Samples, ShapeKind::CanFrames, ShapeKind::Levels];
+    const SHAPES: [ShapeKind; 5] = [
+        ShapeKind::Table,
+        ShapeKind::Samples,
+        ShapeKind::CanFrames,
+        ShapeKind::Levels,
+        ShapeKind::Grid,
+    ];
 
     #[test]
     fn the_largest_block_is_as_large_as_allowed() {

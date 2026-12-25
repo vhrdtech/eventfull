@@ -1,6 +1,10 @@
 //! What a module answers: what it would not keep, the bytes of the files, why it refuses.
 
 use core::fmt;
+
+use crate::Fact;
+#[cfg(feature = "std")]
+use crate::FactOwned;
 use shrink_wrap::prelude::*;
 
 /// What an export would make.
@@ -10,6 +14,9 @@ pub struct Verdict<'i> {
     pub losses: RefVec<'i, Loss<'i>>,
     /// Every file the export makes, the one the person names first. At most [FILES_MAX](crate::FILES_MAX).
     pub files: RefVec<'i, FilePlan<'i>>,
+    /// What the files will be, for the person to see before the export: how long a sound is, the shape and type of an
+    /// array, the size. At most [FACTS_MAX](crate::FACTS_MAX).
+    pub about: RefVec<'i, Fact<'i>>,
 }
 
 /// A file of an export. The host makes its path: the person's name, then `suffix`, a dot and `extension`.

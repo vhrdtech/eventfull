@@ -214,7 +214,8 @@ checked against the code on 3 Dec 2026.
     thread: progress, stop, no half file, typed errors, a preview of the first rows. The module's answers are checked.
     Values are exact: integers, decimals, ratios and ticks never pass through a float. What a format cannot hold it
     names before, as a `Loss`. Not recorded differs from empty and from 0.
-    Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `SamplesTable` shows samples as a table.
+    Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `SamplesTable` shows samples as a table,
+    `GridTable` a grid as a row for each step and place. A workbook refuses more rows than its sheets hold before the start.
   - Where: `crates/modules/eventfull_export_host`, `crates/modules/eventfull_export_text`, `crates/modules/eventfull_export_xlsx`; their tests'
     tables and samples in `crates/fixtures/eventfull_export_testkit`.
   - Tested: `eventfull_export_text/tests/it/`, `eventfull_export_xlsx/tests/it/`.
@@ -232,13 +233,16 @@ checked against the code on 3 Dec 2026.
   - A table as typed Parquet columns with units and dates, Snappy, without arrow.
   - Waits for a release of the crate `parquet` without chrono, which is unmaintained (RUSTSEC-2026-0543).
 - ✅ **CORE-229 export-npy**
-  - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts.
+  - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts. A grid, such as a
+    spectrogram, as an array of time and frequency with the places of both axes.
   - Where: `crates/modules/eventfull_export_npy`.
   - Tested: `eventfull_export_npy/tests/it/`, read back by another parser.
 - ✅ **CORE-230 export-modules**
   - One contract for every export format, in the app or in a program of its own: `check` names files and losses, `begin`,
     `write` a block, `finish`, `take`, `cancel`. A module answers with bytes; the app alone touches files.
-    A track is a table, samples, CAN frames or levels, with exact numbers. `Formats::read` takes untrusted bytes.
+    A track is a table, samples, CAN frames, levels or a grid over time and one more axis, with exact numbers.
+    `Formats::read` takes untrusted bytes. A format says how it is previewed (its text, a table, sound, arrays, or not at
+    all), and `check` answers what the files will be: length, shape, type, size.
     An author writes `Format` and `Writer`; the kit checks each request and block before they see it.
   - `eventfull_export_program::run` makes a program of a module. `ExportProgram` starts one the person allowed and is an
     `ExportModule` like one built in; a call past the limit ends it, and the error holds how it ended.

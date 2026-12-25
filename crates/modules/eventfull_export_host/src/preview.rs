@@ -11,7 +11,7 @@ use crate::{ExportError, Exporter, Order, Output, Pace, Source, SourceError, hel
 pub const PREVIEW_BYTES_MAX: usize = 4 << 20;
 
 impl Exporter<'_> {
-    /// The person's file as it would be with only the first `rows_max` rows, frames or changes of `sources`, tracks in
+    /// The person's file as it would be with only the first `rows_max` rows, frames, changes or steps of `sources`, tracks in
     /// their order. It reads them from the sources, so give it sources of its own.
     ///
     /// # Errors
@@ -68,6 +68,7 @@ impl First {
             ShapeOwned::Samples { frames, missing, .. } => (*frames, *missing) = (all, Some(gaps)),
             ShapeOwned::CanFrames { frames, .. } => *frames = all,
             ShapeOwned::Levels { changes, .. } => *changes = all,
+            ShapeOwned::Grid { steps, .. } => *steps = all,
             ShapeOwned::Unknown(_) => {}
         }
         Ok(Self { track, blocks, losses })

@@ -23,7 +23,7 @@ pub use wav::Wav;
 use {eventfull_export_testkit as _, eventfull_symphonia as _};
 
 use eventfull_export_module::api::{
-    ChannelOwned, FactOwned, LossKind, LossOwned, Place, Ratio, RequestOwned, ShapeOwned, Stored, TrackOwned,
+    ChannelOwned, FactOwned, LossKind, LossOwned, Place, Ratio, RequestOwned, ScalarOwned, ShapeOwned, Stored, TrackOwned,
 };
 use eventfull_export_module::settings::{DecimalSign, OriginSettings, ValueSettings, read};
 use eventfull_export_module::text::{NOT_RECORDED, Wording};
@@ -76,6 +76,23 @@ impl Sound {
             missing,
         })
     }
+}
+
+/// The fact `name` about a file.
+pub(crate) fn said(name: &str, value: ScalarOwned, unit: &str) -> FactOwned {
+    FactOwned { name: name.to_owned(), value, unit: unit.to_owned() }
+}
+
+/// What a sound file of samples of `bits` will be, its size left out.
+pub(crate) fn about(sound: &Sound, bits: u32) -> Vec<FactOwned> {
+    let mut about = Vec::new();
+    if let Some(frames) = sound.frames {
+        about.push(said("Length", ScalarOwned::Ratio { num: frames.into(), den: sound.rate }, "s"));
+    }
+    about.push(said("Rate", ScalarOwned::Int(sound.rate.into()), "Hz"));
+    about.push(said("Channels", ScalarOwned::Int(sound.channels.len() as i128), ""));
+    about.push(said("Bits", ScalarOwned::Int(bits.into()), "per sample"));
+    about
 }
 
 /// `rate` as a whole number of frames a second.

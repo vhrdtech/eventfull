@@ -53,6 +53,7 @@ impl Format for Dump {
         Ok(VerdictOwned {
             losses: vec![losses::not_held(Place::Track(0), "its order")],
             files: vec![FilePlanOwned { suffix: String::new(), extension: "txt".into() }],
+            about: vec![],
         })
     }
 

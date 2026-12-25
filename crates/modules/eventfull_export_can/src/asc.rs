@@ -87,7 +87,7 @@ impl Format for Asc {
             ));
         }
         losses.extend(renamed(buses, &shown(buses)));
-        Ok(VerdictOwned { losses, files: vec![only_file("asc")] })
+        Ok(VerdictOwned { losses, files: vec![only_file("asc")], about: Vec::new() })
     }
 
     fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {

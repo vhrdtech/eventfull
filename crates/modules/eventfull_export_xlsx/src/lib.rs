@@ -9,10 +9,10 @@ mod workbook;
 use flate2 as _;
 
 use eventfull_export_module::api::{
-    ColumnOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Kind, LossOwned, Place, Preview, RequestOwned, ShapeKind, ShapeOwned, Takes,
-    VerdictOwned,
+    ColumnOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Kind, LossOwned, Place, Preview, RequestOwned, ScalarOwned, ShapeKind,
+    ShapeOwned, Takes, VerdictOwned,
 };
-use eventfull_export_module::settings::{DecimalSign, Group as _, OriginSettings, TimeForm, ValueSettings, read};
+use eventfull_export_module::settings::{DecimalSign, Group as _, OriginSettings, TimeForm, Units, ValueSettings, read};
 use eventfull_export_module::text::{Wording, ratio_ends};
 use eventfull_export_module::{Files, Format, Result, Writer, losses, unfit};
 
@@ -44,6 +44,7 @@ impl Format for Xlsx {
         Ok(VerdictOwned {
             losses: losses.collect(),
             files: vec![FilePlanOwned { suffix: String::new(), extension: "xlsx".to_owned() }],
+            about: sheets.about(),
         })
     }
 
@@ -57,6 +58,8 @@ impl Format for Xlsx {
 pub(crate) struct Sheets {
     title: String,
     columns: Vec<ColumnOwned>,
+    /// How many rows come, where known.
+    rows: Option<u64>,
     /// The facts of the whole export, then those of the table, whose times lie on its clock.
     export_facts: Vec<FactOwned>,
     facts: Vec<FactOwned>,
@@ -66,16 +69,34 @@ pub(crate) struct Sheets {
 }
 
 impl Sheets {
+    /// What the workbook will be, where the rows are counted.
+    fn about(&self) -> Vec<FactOwned> {
+        let Some(rows) = self.rows else { return Vec::new() };
+        let sheets = rows.div_ceil(rows_a_sheet(self.values.units)).max(1);
+        let said = |name: &str, count: u64| FactOwned {
+            name: name.to_owned(),
+            value: ScalarOwned::Int(count.into()),
+            unit: String::new(),
+        };
+        vec![said("Rows", rows), said("Sheets of rows", sheets)]
+    }
+
     fn of(request: RequestOwned) -> Result<Self> {
         let values: ValueSettings = read(&request)?;
         let origin: OriginSettings = read(&request)?;
         let Some(track) = request.tracks.into_iter().next() else {
             return Err(unfit(Place::Export, "There is no table to write."));
         };
-        let ShapeOwned::Table { columns, .. } = track.shape else {
+        let ShapeOwned::Table { columns, rows } = track.shape else {
             return Err(unfit(Place::Track(0), "The track is no table."));
         };
+        let most = SHEETS_MAX as u64 * rows_a_sheet(values.units);
+        if let Some(rows) = rows.filter(|rows| *rows > most) {
+            let reason = format!("The table has {rows} rows, and a workbook holds at most {most}. Export a shorter span, or CSV.");
+            return Err(unfit(Place::Track(0), reason));
+        }
         Ok(Self {
+            rows,
             title: request.title,
             columns,
             export_facts: request.facts,
@@ -89,6 +110,12 @@ impl Sheets {
             with_facts: origin.facts,
         })
     }
+}
+
+/// The rows of a table that one sheet holds under the names, and under the units where they have a row.
+const fn rows_a_sheet(units: Units) -> u64 {
+    let above = if matches!(units, Units::Row) { 2 } else { 1 };
+    SHEET_ROWS_MAX as u64 - above
 }
 
 /// What a column of `kind` loses in a workbook. Decimals asked for only change how a cell is shown.

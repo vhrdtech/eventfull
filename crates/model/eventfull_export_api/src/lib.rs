@@ -6,7 +6,7 @@
 //!
 //! One export, from the host's side:
 //!
-//! 1. `check` says what the files would not keep and which files there are. Nothing is started.
+//! 1. `check` says what the files would not keep, which files there are and what they will be. Nothing is started.
 //! 2. `begin` gives a [JobId].
 //! 3. `write` takes one [Block] at a time. Its [Step] is the back pressure: `Next::Block` asks for the next one, and
 //!    `Next::Take` for calls of `take` first.
@@ -45,9 +45,9 @@ pub use answer::{ExportError, FilePlan, JobId, Loss, LossKind, Next, Piece, Plac
 #[cfg(feature = "std")]
 pub use answer::{ExportErrorOwned, FilePlanOwned, LossOwned, NextOwned, PieceOwned, StepOwned, VerdictOwned};
 pub use check::{IntType, is_extension, is_format_id, is_suffix, opens_as_program};
-pub use data::{Block, CanFlags, CanFrames, CellState, Cells, Data, Level, Levels, Values};
+pub use data::{Block, CanFlags, CanFrames, CellState, Cells, Data, GridSteps, Level, Levels, Values};
 #[cfg(feature = "std")]
-pub use data::{BlockOwned, CanFramesOwned, CellsOwned, DataOwned, LevelsOwned, ValuesOwned};
+pub use data::{BlockOwned, CanFramesOwned, CellsOwned, DataOwned, GridStepsOwned, LevelsOwned, ValuesOwned};
 pub use error::{FormatPart, FormatsError};
 pub use format::{FormatInfo, Formats, Preview, ShapeKind, Takes};
 #[cfg(feature = "std")]
@@ -60,9 +60,9 @@ pub use limits::{
 pub use local::{ExportModule, ExportModuleDyn};
 #[cfg(feature = "std")]
 pub use owned::sentence;
-pub use request::{Channel, Clock, Column, Fact, Kind, Ratio, Request, Role, Scalar, Scale, Shape, Stored, Track};
+pub use request::{Axis, Channel, Clock, Column, Fact, Kind, Ratio, Request, Role, Scalar, Scale, Shape, Stored, Track};
 #[cfg(feature = "std")]
-pub use request::{ChannelOwned, ColumnOwned, FactOwned, RequestOwned, ScalarOwned, ShapeOwned, TrackOwned};
+pub use request::{AxisOwned, ChannelOwned, ColumnOwned, FactOwned, RequestOwned, ScalarOwned, ShapeOwned, TrackOwned};
 
 /// The wire version of the contract, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();

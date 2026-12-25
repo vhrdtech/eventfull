@@ -14,6 +14,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Shape::Grid`: values over time and one more axis, such as a spectrogram, also as a table by `GridTable` (CORE-230, CORE-222).
+- `Verdict::about`: what an export's files will be, said before: length, rate, shape, type and size (CORE-230).
+- `Preview::Sound`, `Preview::Arrays` and `Preview::None` tell how a format is shown before the export (CORE-230).
+- A NumPy archive takes a grid as an array of time and frequency, with the places of both axes (CORE-229).
 - `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
@@ -71,6 +75,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- CSV and tab-separated text are previewed as a table (CORE-222).
+- A workbook refuses a table of more rows than its sheets hold before the start (CORE-222).
 - **Breaking:** a packet FFmpeg refuses as invalid data is skipped: `FrameSink::skipped` tells of it, `Pumped::skipped` counts it (TL-372).
 - While recording, a heat map's colours open at once to a louder sound and otherwise move slowly (TL-369).
 - A heat map in decibels spans 60 dB at least, so noise alone stays dark; `set_least_level_span` sets another (TL-368).
