@@ -96,6 +96,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - XY lines of more than 16 384 points are drawn whole on the GPU, over several frames (TL-374).
 - Breaking: `BeamProvider::kept` is required, `BeamFrame` has `line_px`, `XyReadOn` has `left`, `XyCost` more fields (TL-374).
 - Breaking: `BeamInput` takes the path itself, `Beam::segments` holds one update's, `TraceChange` is gone (TL-374).
+- `Timeline::set_thread_part`: a host draws what it knows of a thread in the thread's card (MRK-5).
 
 ### Changed
 

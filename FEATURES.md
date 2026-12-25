@@ -4539,7 +4539,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     Resolve, Show all), its anchors lit on their lanes, arrows at the lane's ends counting anchors off screen. C opens
     the composer on the selection or the hovered item; Ctrl+Enter posts, Escape cancels, Discard asks first. A host's writer
     (`Timeline::set_comment_writer`) takes the posts with editing off. Controls that need an editor or a writer are
-    disabled and say why.
+    disabled and say why. `Timeline::set_thread_part` lets a host draw its own part under the posts of the open thread.
   - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`, `eventfull_store/src/threads.rs`,
     `eventfull_view/src/comments/`, `eventfull_timeline/src/widget/comments/`; the gallery's Commentary lane page.
   - Tested: `eventfull_core/tests/it/thread.rs`, `eventfull_store/tests/it/threads.rs` (cascade delete undone over
