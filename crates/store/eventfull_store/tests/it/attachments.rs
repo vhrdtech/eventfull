@@ -467,6 +467,30 @@ fn a_damaged_copy_is_read_from_the_base_that_holds_it_whole() {
     assert!(matches!(store.attachment(&own), Err(StoreError::Read(_))), "held nowhere else: its damage is told");
 }
 
+/// Pictures of many parts: an edit copies the base's into the overlay, and a copy damaged in its middle is read on from
+/// the base's, the parts given before it not given again.
+#[test]
+fn a_picture_of_many_parts_is_copied_and_read_on_from_the_base() {
+    const MIB: usize = 1 << 20;
+    let (base, over) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let picture = sized(1, 5 * MIB + 3);
+    let blobs = base_with(base.path(), core::slice::from_ref(&picture));
+    let path = project_path(over.path());
+    let store = open_over(&path, base.path(), StoreOptions::deterministic());
+    store.call(CallOwned::PutItem(moved(&store, 1, 5))).expect("edited");
+    assert!(store.project().state().blobs.contains_key(&blobs[0].hash), "the overlay holds its own");
+    store.close().expect("close");
+    drop(store);
+    assert_eq!(copies(&path, &picture), 1);
+    let alone = open(&path);
+    assert_eq!(alone.attachment(&blobs[0]).expect("without the base"), picture);
+    drop(alone);
+    damage(&path, &picture[2 * MIB + 1000..][..200]);
+    assert!(matches!(open(&path).attachment(&blobs[0]), Err(StoreError::Read(_))), "the overlay's own is damaged");
+    let store = open_over(&path, base.path(), StoreOptions::deterministic());
+    assert_eq!(store.attachment(&blobs[0]).expect("read on from the base's"), picture);
+}
+
 /// A base's picture that no longer reads: its comment still takes a new text, a delete and an undo.
 #[test]
 fn a_lost_picture_of_the_base_stops_no_edit_in_the_overlay() {
@@ -695,6 +719,7 @@ fn a_caller_makes_no_blob_entry_of_its_own() {
         blob: BlobRef { hash: ContentHash([1; 32]), len: 1 },
         value: 0,
         parts: 2,
+        lane: 0,
     };
     let drop = eventfull_core::DropBlobsOwned { hashes: vec![stored.blob.hash] };
     for call in [CallOwned::PutBlob(stored), CallOwned::DropBlobs(drop)] {
