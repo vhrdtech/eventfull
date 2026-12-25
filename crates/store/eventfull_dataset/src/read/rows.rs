@@ -14,14 +14,11 @@ use super::{check_clock, check_note, events, track_of};
 use crate::page::{check_cells, held};
 use crate::source::Extremes;
 use crate::stored::{DatasetOwned, StoredKindOwned, StoredTableOwned};
+use crate::write::ROWS_WITHOUT_CELL_MAX;
 use crate::{
     COLUMNS_MAX, ColumnIndex, ColumnKind, Columns, Conditions, DatasetError, Page, RowCount, RowIndex, RowSet, SCAN_ROWS, TableSource,
     TableState, Values, scan,
 };
-
-/// The most rows after its last cell that a table without a column of numbers may claim: no byte of the file stands
-/// for them, and a read of the whole table goes through each.
-const ROWS_WITHOUT_CELL_MAX: u64 = 1 << 20;
 
 /// A table kept in a project, open to read.
 ///
@@ -385,7 +382,8 @@ impl Now {
         let backed = if numbers.is_some() {
             most
         } else {
-            most.saturating_add(ROWS_WITHOUT_CELL_MAX)
+            // no byte of the file stands for the rows after the last cell
+            most.saturating_add(ROWS_WITHOUT_CELL_MAX.get())
         };
         if rows > backed {
             return Err(DatasetError::Damaged(format!("it says that it has {rows} rows, but its columns hold {most}")));
