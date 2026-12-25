@@ -29,6 +29,7 @@ eventfull_bursts = { path = "crates/store/eventfull_bursts" }
 eventfull_core = { path = "crates/model/eventfull_core" }
 eventfull_datagen = { path = "crates/fixtures/eventfull_datagen" }
 eventfull_dataset = { path = "crates/store/eventfull_dataset" }
+eventfull_dataset_view = { path = "crates/view/eventfull_dataset_view" }
 eventfull_dsp = { path = "crates/model/eventfull_dsp" }
 eventfull_export = { path = "crates/view/eventfull_export" }
 eventfull_export_api = { path = "crates/model/eventfull_export_api" }

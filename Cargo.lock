@@ -1781,6 +1781,8 @@ dependencies = [
  "egui-wgpu",
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_dataset",
+ "eventfull_dataset_view",
  "eventfull_ffmpeg",
  "eventfull_gpu",
  "eventfull_packets",
