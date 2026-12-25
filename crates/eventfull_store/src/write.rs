@@ -1552,6 +1552,15 @@ impl RunWriter {
         Some(ring.held())
     }
 
+    /// The number of the newest piece of the memory project the run is in, 0 before the first; None for a run in a file.
+    ///
+    /// It costs the same however many pieces are held, so a writer may ask at each item.
+    pub fn memory_newest_piece(&self) -> Option<u64> {
+        let project = Arc::clone(self.shared.core().project.project());
+        let ring = project.ring()?;
+        Some(ring.newest())
+    }
+
     /// The first tick of track `id`'s chunks in the pieces a memory project holds, or of any of the run's tracks for
     /// None: what its bound left of the track. None for a run in a file, and while no piece holds a chunk of it.
     pub fn memory_first_tick(&self, id: Option<TrackId>) -> Option<i64> {

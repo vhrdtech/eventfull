@@ -258,7 +258,7 @@ impl SinkTrack {
     fn begin_stretch(&mut self, writer: &StoreWriter, at: Tick) -> Result<(), SinkError> {
         self.note_stretch(at)?;
         // asked before the stretch is placed: one that opens a new piece is at worst said once more
-        self.piece = newest_piece(writer)?;
+        self.piece = writer.memory_newest_piece();
         // in the file before any item it is about, so no crash leaves items whose numbers nobody knows
         self.list.seal()?;
         self.shifted = false;
@@ -269,7 +269,7 @@ impl SinkTrack {
     /// items left out, and in each new piece of a store in memory, which drops the pieces before.
     fn number_next(&mut self, writer: &StoreWriter, at: Tick) -> Result<(), SinkError> {
         // a run in a file has no pieces to ask for
-        if self.shifted || (self.piece.is_some() && newest_piece(writer)? != self.piece) {
+        if self.shifted || (self.piece.is_some() && writer.memory_newest_piece() != self.piece) {
             self.begin_stretch(writer, at)?;
         }
         Ok(())
@@ -298,12 +298,6 @@ impl SinkTrack {
         }
         self.begin_stretch(writer, at)
     }
-}
-
-/// The number of the newest piece of a store in memory; None for a run in a file, which keeps every piece.
-fn newest_piece(writer: &StoreWriter) -> Result<Option<u64>, StoreError> {
-    let held = writer.memory_held().transpose()?;
-    Ok(held.map(|held| held.first_piece.saturating_add(held.pieces)))
 }
 
 fn state_origin(writer: &StoreWriter, track: TrackId, origin: &[(String, String)]) -> Result<(), StoreError> {
