@@ -11,7 +11,7 @@ use ww_tape::TypedItemOwned;
 #[cfg(feature = "std")]
 use crate::ids::TrackIdentityOwned;
 
-use crate::ids::{ContentHash, RunId, TrackId, TrackIdentity};
+use crate::ids::{ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 use eventfull_time::{ClockSpan, TickSpan};
 use ww_tape::TypedItem;
 
@@ -329,6 +329,49 @@ pub enum StoreNote {
     /// several notes on one track the one of most items holds.
     #[since = "w4.16"]
     ReadUpTo { run: RunId, track: TrackId, items: u64 },
+    /// Events track `map` tells which numbers the items of track `of` had in the feed they came through, where those
+    /// differ from their own: one [FeedStretch] at each item from which on the difference changes. Written with the
+    /// first of them, not at the close, so a run that a crash ended has it.
+    #[since = "w4.18"]
+    FeedNumbers { map: TrackId, of: TrackId },
+    /// The run holds what a module put out, or a copy of that. Its clock maps count for clocks that only it knows, never
+    /// between two clocks of other runs: a module is not trusted with the time of recordings.
+    #[since = "w4.18"]
+    ByModule,
+}
+
+/// Where the numbers of a track that came through a feed change against those it had there: an item of a
+/// [StoreNote::FeedNumbers] track.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct FeedStretch<'i> {
+    /// The run and track it came from, and the number there of the first item from here on.
+    pub item: ItemRef,
+    /// What was left out just before that item, a cause after the other in order. Empty where the feed began at a later
+    /// item than the first.
+    pub left_out: RefVec<'i, LeftOut>,
+}
+
+/// Items of a feed that did not come, for one cause.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct LeftOut {
+    pub cause: LeftOutCause,
+    /// How many, at least one.
+    pub items: u64,
+}
+
+/// Why items of a feed did not come.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = unib32)]
+pub enum LeftOutCause {
+    /// The reader was too slow for a feed in real time, which went on at the newest item.
+    FellBehind,
+    /// The store they came from dropped them from memory before they were read.
+    MemoryLimit,
+    /// They were deleted there.
+    Removed,
+    /// Their block was damaged where it was kept.
+    Damaged,
+    /// Each alone was larger than a block that the reader took.
+    TooLarge,
 }
 
 /// What a read found of one chunk's stored bytes: a store keeps verdicts in memory only and never writes them, and an

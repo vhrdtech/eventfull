@@ -261,7 +261,7 @@ pub(crate) struct Chosen {
     pub run: RunId,
     pub def: TrackDefOwned,
     pub described: Arc<Described>,
-    /// The clock its items count; none where its definition does not read
+    /// The clock its items count, under its name in the project; none where its definition does not read
     pub clock: Option<Clock>,
 }
 
@@ -372,7 +372,9 @@ impl Project<'_> {
         let run = asked.or_else(|| facts.map(|f| f.run)).ok_or_else(unknown)?;
         let described = self.store.described(run)?;
         let def = described.track_by_id(id).ok_or_else(unknown)?.clone();
-        let own = described.clocks.get(&def.clock.get()).cloned();
+        let names = self.tracks.clock_graph().names();
+        let own = described.clocks.get(&def.clock.get());
+        let own = own.map(|c| c.clone().with_key(names.name(run, c.key())));
         let shown = facts.map(|f| f.clock).filter(|key| asked.is_none() && own.as_ref().is_none_or(|c| c.key() != *key));
         let clock = match shown {
             // its layers are placed on another clock than the run's own

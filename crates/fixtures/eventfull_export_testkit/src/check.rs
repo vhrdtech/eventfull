@@ -10,7 +10,7 @@ use eventfull_export_module::api::{
     Takes,
 };
 use eventfull_export_module::module_api::{GroupValueOwned, Shape, ShapeOwned as ModuleShape};
-use eventfull_module_host::GroupModel;
+use eventfull_program_testkit::check_shape;
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
@@ -46,9 +46,7 @@ pub fn check_module(module: &dyn ExportModuleDyn) {
     let bytes = shape.to_ww_bytes_owned().expect("the shape as bytes");
     let read = Shape::read(&bytes).expect("a shape an app accepts");
     Formats::of(&read).expect("formats an app accepts");
-    for group in &shape.groups {
-        GroupModel::read(group).unwrap_or_else(|e| panic!("the settings group {}: {e}: {e:?}", group.id));
-    }
+    check_shape(&shape);
     let served = shape.serves.iter().find(|served| served.contract.crate_id == CONTRACT.id).expect("the contract");
     let formats = FormatsOwned::from_ww_bytes_owned(&served.about).expect("the formats, read before");
     for info in &formats.formats {

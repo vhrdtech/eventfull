@@ -198,7 +198,12 @@ impl Shape {
         self.pieces
             .iter()
             .map(|p| {
-                let anchor = AnchorOwned { clock, place: Place::Span(p.span), on: OnOwned::Track(p.track) };
+                let anchor = AnchorOwned {
+                    clock,
+                    place: Place::Span(p.span),
+                    on: OnOwned::Track(p.track),
+                    run: None,
+                };
                 // a piece's y runs across its extent: on the row, the lane's fractions it covers, else its values
                 let (y0, y1, values) = match p.across {
                     Across::Lane(a, b) => (a, b, None),

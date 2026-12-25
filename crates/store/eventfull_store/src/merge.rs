@@ -24,21 +24,23 @@ use crate::read::{Damage, EventItem, ItemColumns};
 /// A stretch of ticks and the run that owns it: an index into the timeline track's runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Owned {
-    /// Half-open and never empty.
+    /// Half-open and never empty, but that one ending at the last tick, `i64::MAX`, holds that tick too: no tick after
+    /// it could end the span. So the instant there is a span of its one tick.
     pub span: TickSpan,
     pub run: usize,
 }
 
-/// The owner of every tick some layer reaches: `layers` oldest first, each its reach (None or an instant: nothing)
-/// and its run. Sorted, disjoint, neighbours with one run joined. O(L log L) in the layers.
+/// The owner of every tick some layer reaches: `layers` oldest first, each its reach (None or an instant: nothing, but
+/// for the last tick, see [Owned::span]) and its run. Sorted, disjoint, neighbours with one run joined. O(L log L) in the layers.
 pub(crate) fn owners(layers: &[(Option<TickSpan>, usize)]) -> Vec<Owned> {
-    let mut edges: Vec<(i64, usize)> = Vec::with_capacity(layers.len() * 2);
+    // wider than a tick: the edge past the last tick is none
+    let mut edges: Vec<(i128, usize)> = Vec::with_capacity(layers.len() * 2);
     for (i, (reach, _)) in layers.iter().enumerate() {
-        if let Some(r) = reach
-            && !r.is_instant()
-        {
-            edges.push((r.start().0, i));
-            edges.push((r.end().0, i));
+        let Some(r) = reach else { continue };
+        let (start, end) = (i128::from(r.start().0), past(*r));
+        if start < end {
+            edges.push((start, i));
+            edges.push((end, i));
         }
     }
     edges.sort_unstable();
@@ -51,7 +53,7 @@ pub(crate) fn owners(layers: &[(Option<TickSpan>, usize)]) -> Vec<Owned> {
         while let Some(&(t, layer)) = edges.get(at)
             && t == tick
         {
-            let starts = layers.get(layer).and_then(|(r, _)| *r).is_some_and(|r| r.start().0 == t);
+            let starts = layers.get(layer).and_then(|(r, _)| *r).is_some_and(|r| i128::from(r.start().0) == t);
             if starts {
                 *active.get_mut(layer).expect("edges name layers") = true;
                 heap.push(layer);
@@ -67,7 +69,9 @@ pub(crate) fn owners(layers: &[(Option<TickSpan>, usize)]) -> Vec<Owned> {
             continue;
         };
         let run = layers.get(top).map(|(_, r)| *r).expect("the heap holds layer indexes");
-        let span = TickSpan::new(eventfull_time::Tick(tick), eventfull_time::Tick(next)).expect("edges are sorted");
+        // only the last edge is past the last tick
+        let at_most = |t: i128| eventfull_time::Tick(i64::try_from(t).unwrap_or(i64::MAX));
+        let span = TickSpan::new(at_most(tick), at_most(next)).expect("edges are sorted");
         match out.last_mut() {
             Some(last) if last.run == run && last.span.end() == span.start() => last.span = last.span.hull(span),
             _ => out.push(Owned { span, run }),
@@ -76,25 +80,45 @@ pub(crate) fn owners(layers: &[(Option<TickSpan>, usize)]) -> Vec<Owned> {
     out
 }
 
+/// The first tick past `span`, as [Owned::span] counts: past the last one for a span that ends there.
+fn past(span: TickSpan) -> i128 {
+    let end = span.end().0;
+    i128::from(end) + i128::from(end == i64::MAX)
+}
+
+/// The index in `owned` of the first span that holds `tick` or a later one; past them all for none. Two spans end at
+/// the last tick only where the second is that tick alone, and it owns it.
+fn reaching(owned: &[Owned], tick: i64) -> usize {
+    match owned.last() {
+        Some(last) if tick == i64::MAX && last.span.end().0 == tick => owned.len() - 1,
+        _ => owned.partition_point(|o| o.span.end().0 <= tick),
+    }
+}
+
 /// The index in `owned` of the span holding `tick`, if any.
 pub(crate) fn owner_at(owned: &[Owned], tick: i64) -> Option<usize> {
-    let i = owned.partition_point(|o| o.span.end().0 <= tick);
+    let i = reaching(owned, tick);
     owned.get(i).filter(|o| o.span.start().0 <= tick).map(|_| i)
 }
 
 /// Whether run `run` owns every tick from `first` to `last`, both included: a part whose starts lie there shows whole.
 pub(crate) fn owns_all(owned: &[Owned], run: usize, first: i64, last: i64) -> bool {
-    owner_at(owned, first)
-        .and_then(|i| owned.get(i))
-        .is_some_and(|o| o.run == run && last < o.span.end().0)
+    owner_at(owned, first).is_some_and(|i| {
+        owned
+            .get(i)
+            .is_some_and(|o| o.run == run && (last < o.span.end().0 || owner_at(owned, last) == Some(i)))
+    })
 }
 
 /// Keep the items of run `run`, sorted by start, whose start it owns: one walk over items and spans together.
 pub(crate) fn keep_owned(items: &mut Vec<EventItem>, owned: &[Owned], run: usize) {
     let Some(first) = items.first() else { return };
-    let mut i = owned.partition_point(|o| o.span.end().0 <= first.start);
+    let mut i = reaching(owned, first.start);
     items.retain(|it| {
-        while owned.get(i).is_some_and(|o| o.span.end().0 <= it.start) {
+        if it.start == i64::MAX {
+            i = reaching(owned, it.start);
+        }
+        while it.start < i64::MAX && owned.get(i).is_some_and(|o| o.span.end().0 <= it.start) {
             i += 1;
         }
         owned.get(i).is_some_and(|o| o.run == run && o.span.start().0 <= it.start)
@@ -103,7 +127,7 @@ pub(crate) fn keep_owned(items: &mut Vec<EventItem>, owned: &[Owned], run: usize
 
 /// Whether run `run` owns a tick from `first` to `last`, both included.
 pub(crate) fn touches(owned: &[Owned], run: usize, first: i64, last: i64) -> bool {
-    let mut i = owned.partition_point(|o| o.span.end().0 <= first);
+    let mut i = reaching(owned, first);
     while let Some(o) = owned.get(i)
         && o.span.start().0 <= last
     {
@@ -549,6 +573,35 @@ mod tests {
     fn layers() -> impl Strategy<Value = Vec<(Option<TickSpan>, usize)>> {
         prop::collection::vec((prop::option::weighted(0.9, (-50i64..50, -50i64..50)), 0usize..4), 0..8)
             .prop_map(|v| v.into_iter().map(|(r, run)| (r.map(|(a, b)| span(a, b)), run)).collect())
+    }
+
+    /// No tick comes after the last, so no half-open span would hold it (FEED-7).
+    #[test]
+    fn the_last_tick_has_an_owner() {
+        const LAST: i64 = i64::MAX;
+        let run_at = |owned: &[Owned], t| owner_at(owned, t).map(|i| owned[i].run);
+        let alone = owners(&[(Some(span(LAST, LAST)), 0)]);
+        assert_eq!(run_at(&alone, LAST), Some(0), "a layer of that tick alone");
+        assert_eq!(run_at(&alone, LAST - 1), None, "and of no other");
+        assert!(owns_all(&alone, 0, LAST, LAST) && touches(&alone, 0, LAST, LAST), "an item there shows");
+
+        let over = owners(&[(Some(span(10, LAST)), 0), (Some(span(LAST, LAST)), 1)]);
+        assert_eq!(
+            [10, LAST - 1, LAST].map(|t| run_at(&over, t)),
+            [Some(0), Some(0), Some(1)],
+            "the newer layer owns it"
+        );
+        assert!(owns_all(&over, 0, 10, LAST - 1) && !owns_all(&over, 0, 10, LAST), "the older one owns up to it");
+        assert!(touches(&over, 1, 10, LAST) && !touches(&over, 1, 10, LAST - 1), "the newer one owns it alone");
+        let all = [item(10, 0), item(LAST, 1), item(LAST, 2)];
+        let kept = |run| {
+            let mut items = all.to_vec();
+            keep_owned(&mut items, &over, run);
+            items
+        };
+        assert_eq!((kept(0), kept(1)), (all[..1].to_vec(), all[1..].to_vec()), "each run's own items");
+        let under = owners(&[(Some(span(LAST, LAST)), 1), (Some(span(10, LAST)), 0)]);
+        assert_eq!(run_at(&under, LAST), Some(0), "an older layer of the tick gives way");
     }
 
     proptest! {

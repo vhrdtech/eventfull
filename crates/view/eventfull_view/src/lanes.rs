@@ -291,6 +291,7 @@ impl LaneGroup {
         let key = GroupKeyOwned::User {
             name: def.name.clone(),
             clock: (!self.main).then_some(self.clock),
+            run: None,
         };
         let collapsed = layout.is_collapsed(&key);
         let found = self.entries.iter().position(|e| matches!(e, Entry::Group { key: k, .. } if *k == key));
@@ -473,7 +474,7 @@ fn lane_group(clock: ClockKey, main: bool, tracks: &[&TrackInfo], cx: &Cx) -> La
         if members.is_empty() {
             continue;
         }
-        let key = GroupKeyOwned::User { name: g.name.clone(), clock: (!main).then_some(clock) };
+        let key = GroupKeyOwned::User { name: g.name.clone(), clock: (!main).then_some(clock), run: None };
         let collapsed = cx.layout.is_collapsed(&key);
         out.entries.push(Entry::Group {
             label: g.name.clone(),

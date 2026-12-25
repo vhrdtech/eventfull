@@ -1,0 +1,76 @@
+//! The `main` of a step or reader module that is a program of its own (DATA-9, DATA-10).
+//!
+//! The steps and readers are the same as in an app: the kit's module serves them, and this serves the module.
+//!
+//! ```no_run
+//! # fn module() -> eventfull_step_module::Module {
+//! #     eventfull_step_module::Module::new("org.example.floor", "Floor", "1.0.0", "MIT")
+//! # }
+//! fn main() -> std::process::ExitCode {
+//!     eventfull_table_program::run_steps(module())
+//! }
+//! ```
+//!
+//! All calls share one thread. That is enough: a job is many short calls, and a work rests between them.
+#![forbid(unsafe_code)]
+
+use std::io::Write as _;
+use std::process::ExitCode;
+
+use eventfull_module_api::ShapeOwned;
+
+/// Serves steps.
+mod steps {
+    eventfull_module::serve! {
+        contract: eventfull_step_api :: StepModuleApi,
+        terms: eventfull_step_api::CONTRACT,
+        local: "eventfull_step_api::StepModule",
+        id: eventfull_step_api::STEP_MODULE_API_FULL_GID,
+        wire: eventfull_step_api::STEP_MODULE_API_WIRE_VERSION,
+        module: eventfull_step_module::Module,
+    }
+
+    pub(crate) use served::run;
+}
+
+/// Serves readers.
+mod readers {
+    eventfull_module::serve! {
+        contract: eventfull_reader_api :: ReaderModuleApi,
+        terms: eventfull_reader_api::CONTRACT,
+        local: "eventfull_reader_api::ReaderModule",
+        id: eventfull_reader_api::READER_MODULE_API_FULL_GID,
+        wire: eventfull_reader_api::READER_MODULE_API_WIRE_VERSION,
+        module: eventfull_reader_module::Module,
+    }
+
+    pub(crate) use served::run;
+}
+
+/// Runs the program: serves the steps of `module` on standard input and output until the app closes them.
+///
+/// With `--shape` it writes the shape file beside the program, with `--check-shape` it compares that file. Give the exit
+/// code back from `main` at once.
+///
+/// An error goes to standard error, which the app shows to the person, and the exit code is 1.
+pub fn run_steps(module: eventfull_step_module::Module) -> ExitCode {
+    let shape = module.shape();
+    run(shape, |shape| steps::run(module, shape))
+}
+
+/// Runs the program with the readers of `module`, as [run_steps] does with steps.
+pub fn run_readers(module: eventfull_reader_module::Module) -> ExitCode {
+    let shape = module.shape();
+    run(shape, |shape| readers::run(module, shape))
+}
+
+fn run(shape: Result<ShapeOwned, shrink_wrap::Error>, serve: impl FnOnce(&ShapeOwned) -> ExitCode) -> ExitCode {
+    match shape {
+        Ok(shape) => serve(&shape),
+        Err(error) => {
+            // nobody listens: the exit code still says it
+            drop(writeln!(std::io::stderr(), "the shape of the module cannot be written: {error:?}"));
+            ExitCode::FAILURE
+        }
+    }
+}

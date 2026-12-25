@@ -23,6 +23,7 @@ ww_tape_codecs = { workspace = true }
 ww_tape_fs = { workspace = true }
 ww_tape_mux = { workspace = true }
 ww_tape_summary = { workspace = true, features = ["std"] }
+ww_self = { workspace = true }
 # std's clocks, and the page's in a browser
 web-time = { workspace = true }
 

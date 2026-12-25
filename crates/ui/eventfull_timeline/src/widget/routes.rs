@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use eventfull_core::RunId;
 use eventfull_store::{ClockGraph, RouteRefused};
 use eventfull_time::{ClockKey, ClockMap};
 
@@ -14,14 +15,20 @@ pub(crate) struct Routes {
     graph: Option<Arc<ClockGraph>>,
     /// The view's clock they reach.
     to: Option<ClockKey>,
-    /// The route from each clock asked for, or why there is none.
-    maps: BTreeMap<ClockKey, Result<Arc<ClockMap>, RouteRefused>>,
+    /// The route from each clock asked for, or why there is none; by the run too where the run gives maps of its own.
+    maps: BTreeMap<(Option<RunId>, ClockKey), Result<Arc<ClockMap>, RouteRefused>>,
 }
 
 impl Routes {
-    /// The map from `from` to `to` in `graph`; None from `to` itself, which needs none. Routes found in another graph
-    /// or to another clock are dropped first.
-    pub(crate) fn get(&mut self, graph: &Arc<ClockGraph>, from: ClockKey, to: ClockKey) -> Result<Option<&Arc<ClockMap>>, RouteRefused> {
+    /// The map from `from` to `to` in `graph` for the data of `run`; None from `to` itself, which needs none. Routes
+    /// found in another graph or to another clock are dropped first.
+    pub(crate) fn get(
+        &mut self,
+        graph: &Arc<ClockGraph>,
+        run: RunId,
+        from: ClockKey,
+        to: ClockKey,
+    ) -> Result<Option<&Arc<ClockMap>>, RouteRefused> {
         if self.to != Some(to) || !self.graph.as_ref().is_some_and(|g| Arc::ptr_eq(g, graph)) {
             self.graph = Some(Arc::clone(graph));
             self.to = Some(to);
@@ -30,7 +37,8 @@ impl Routes {
         if from == to {
             return Ok(None);
         }
-        let route = self.maps.entry(from).or_insert_with(|| graph.route(from, to).map(|r| Arc::new(r.map)));
+        let key = (graph.has_own_maps(run).then_some(run), from);
+        let route = self.maps.entry(key).or_insert_with(|| graph.route_for(run, from, to).map(|r| Arc::new(r.map)));
         route.as_ref().map(Some).map_err(|e| *e)
     }
 }

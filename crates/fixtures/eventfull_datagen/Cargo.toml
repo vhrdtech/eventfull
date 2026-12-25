@@ -18,7 +18,7 @@ libm = { workspace = true }
 shrink_wrap = { workspace = true }
 ww_numeric = { workspace = true }
 ww_self = { workspace = true }
-ww_tape = { workspace = true }
+ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true }
 
 [lints]

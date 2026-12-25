@@ -227,6 +227,7 @@ impl Written {
                     clock: ELSEWHERE,
                     place: Place::At(Tick(i64::try_from(n)?)),
                     on: OnOwned::Time,
+                    run: None,
                 };
                 return self.post(actor, vec![anchor], None, comment(format!("thread {n}: on the other box"), &[]));
             }
@@ -417,6 +418,7 @@ impl ReviewComments {
             clock: w.env.clock,
             place: Place::At(Tick(0)),
             on: OnOwned::Items { first, count: 1, field: String::new() },
+            run: None,
         };
         let timeline = w.store().timeline()?;
         let state = timeline.resolve(&anchor, None)?.state;
@@ -484,6 +486,12 @@ impl ReviewComments {
         };
         let mut want: Vec<_> = w.store().project().threads(&ThreadFilter::default());
         want.retain(|t| carried.contains(&t.root.id));
+        let mut anchors = want.iter().flat_map(|t| &t.anchors);
+        ctx.check("each exported anchor names a run of its clock", anchors.all(|a| a.run.is_some()), "");
+        // a CSV names no run, and the project it comes into has none that defines the clock: there its key says it alone
+        for a in want.iter_mut().flat_map(|t| &mut t.anchors) {
+            a.run = None;
+        }
         let mut want: Vec<_> = want.iter().map(words).collect();
         let mut got: Vec<_> = other.project().threads(&ThreadFilter::default()).iter().map(words).collect();
         want.sort_by_key(|t| t.2.first().map(|p| p.1.clone()));

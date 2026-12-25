@@ -29,7 +29,9 @@ eventfull_audio_out = { path = "crates/media/eventfull_audio_out" }
 eventfull_bursts = { path = "crates/store/eventfull_bursts" }
 eventfull_core = { path = "crates/model/eventfull_core" }
 eventfull_datagen = { path = "crates/fixtures/eventfull_datagen" }
+eventfull_curve = { path = "crates/model/eventfull_curve" }
 eventfull_dataset = { path = "crates/store/eventfull_dataset" }
+eventfull_dataset_blocks = { path = "crates/store/eventfull_dataset_blocks" }
 eventfull_dataset_view = { path = "crates/view/eventfull_dataset_view" }
 eventfull_dsp = { path = "crates/model/eventfull_dsp" }
 eventfull_export = { path = "crates/view/eventfull_export" }
@@ -40,6 +42,9 @@ eventfull_export_module = { path = "crates/modules/eventfull_export_module" }
 eventfull_export_program = { path = "crates/modules/eventfull_export_program" }
 eventfull_export_testkit = { path = "crates/fixtures/eventfull_export_testkit" }
 eventfull_export_text = { path = "crates/modules/eventfull_export_text" }
+eventfull_feed = { path = "crates/model/eventfull_feed" }
+eventfull_feed_api = { path = "crates/model/eventfull_feed_api" }
+eventfull_feed_store = { path = "crates/store/eventfull_feed_store" }
 eventfull_field = { path = "crates/store/eventfull_field" }
 eventfull_filter = { path = "crates/store/eventfull_filter" }
 eventfull_follow = { path = "crates/store/eventfull_follow" }
@@ -57,11 +62,17 @@ eventfull_image = { path = "crates/media/eventfull_image" }
 eventfull_locations = { path = "crates/store/eventfull_locations" }
 eventfull_module = { path = "crates/modules/eventfull_module" }
 eventfull_module_api = { path = "crates/model/eventfull_module_api" }
+eventfull_module_client = { path = "crates/modules/eventfull_module_client" }
 eventfull_module_host = { path = "crates/modules/eventfull_module_host" }
+eventfull_module_kit = { path = "crates/modules/eventfull_module_kit" }
+eventfull_module_trial = { path = "crates/fixtures/eventfull_module_trial" }
 eventfull_module_trial_api = { path = "crates/fixtures/eventfull_module_trial_api" }
 eventfull_packets = { path = "crates/media/eventfull_packets" }
 eventfull_picture = { path = "crates/model/eventfull_picture" }
 eventfull_player = { path = "crates/media/eventfull_player" }
+eventfull_program_testkit = { path = "crates/fixtures/eventfull_program_testkit" }
+eventfull_reader_api = { path = "crates/model/eventfull_reader_api" }
+eventfull_reader_module = { path = "crates/modules/eventfull_reader_module" }
 eventfull_sample_decoders = { path = "crates/fixtures/eventfull_sample_decoders" }
 eventfull_scenario = { path = "crates/apps/eventfull_scenario" }
 eventfull_scenarios = { path = "crates/apps/eventfull_scenarios" }
@@ -72,8 +83,15 @@ eventfull_series_op = { path = "crates/store/eventfull_series_op" }
 eventfull_selfperf = { path = "crates/store/eventfull_selfperf" }
 eventfull_sound = { path = "crates/model/eventfull_sound" }
 eventfull_spread = { path = "crates/store/eventfull_spread" }
+eventfull_step_api = { path = "crates/model/eventfull_step_api" }
+eventfull_step_module = { path = "crates/modules/eventfull_step_module" }
 eventfull_store = { path = "crates/store/eventfull_store" }
 eventfull_symphonia = { path = "crates/media/eventfull_symphonia" }
+eventfull_table_api = { path = "crates/model/eventfull_table_api" }
+eventfull_table_client = { path = "crates/modules/eventfull_table_client" }
+eventfull_table_host = { path = "crates/modules/eventfull_table_host" }
+eventfull_table_program = { path = "crates/modules/eventfull_table_program" }
+eventfull_table_testkit = { path = "crates/fixtures/eventfull_table_testkit" }
 eventfull_testalloc = { path = "crates/fixtures/eventfull_testalloc" }
 eventfull_testfork = { path = "crates/fixtures/eventfull_testfork" }
 eventfull_time = { path = "crates/model/eventfull_time" }
@@ -91,6 +109,7 @@ ww_numeric = { git = "https://github.com/vhrdtech/ww_base", default-features = f
 # A USB device's identity, one type across WireWeaver: id, serial, port path (STD-139)
 ww_si = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
 ww_usb_id = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
+ww_stream = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 ww_self = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
 ww_quantity = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 ww_snapshots = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }

@@ -21,6 +21,7 @@ pub mod check;
 pub mod checkpoints;
 pub mod claims;
 pub mod clock_graph;
+pub mod clock_names;
 mod compact;
 mod contain;
 pub mod describe;
@@ -50,9 +51,11 @@ mod placed;
 pub mod project;
 pub mod read;
 pub mod read_times;
+mod readers;
 pub mod references;
 mod relations;
 pub mod repeating;
+mod run_cursor;
 mod series;
 mod series_writer;
 mod sink;
@@ -78,9 +81,10 @@ pub use chain::ClosedPiece;
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
 pub use clock_graph::{
-    ClockGraph, Conversion, CurrentMap, Estimate, MapConflict, MapFailure, MapFault, MapLoop, MapSource, MapUse, REFIT_TICKS_MAX, Route,
-    RouteRefused,
+    ClockGraph, Conversion, CurrentMap, Estimate, LeftOutWhy, MapConflict, MapFailure, MapFault, MapLeftOut, MapLoop, MapSource, MapUse,
+    REFIT_TICKS_MAX, Route, RouteRefused,
 };
+pub use clock_names::{ClockConflict, ClockNames, ClockSaid, TakenItem};
 pub use compact::Compacted;
 pub use contain::Contained;
 pub use describe::{Described, TrackOwner};
@@ -131,10 +135,12 @@ pub use read::{
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats, INDEX_PAGES_BYTES_DEFAULT, KeyAt, KeyValue, KeysAt, NumberBufs, zero_of};
 pub use read::{GridBlocks, GridCells, GridIndex, GridNode, GridShape, GridStretch, GridValues, GridVisit};
 pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
+pub use readers::{Behind, Pressure, ReaderStats, TrackLag};
 pub use references::{Finder, Found, Held, Looked, MissingReferences, ReferenceError, ReferenceInfo, SourceStore};
 pub use repeating::{
     REPEAT_DEPTH_MAX, REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatEnd, RepeatFinder, RepeatOptions, find_repeats, write_repeats,
 };
+pub use run_cursor::{CursorHeld, CursorItems, OpenItems, RunCursor, RunEnd};
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{
@@ -157,8 +163,8 @@ pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, 
 pub use unsaved::{UNSAVED_TOTAL_BYTES_DEFAULT, UNSAVED_WARN_PERCENT_DEFAULT, UnsavedHeld, UnsavedRuns};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
 pub use write::{
-    CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, Storage, UNSAVED_BYTES_DEFAULT, WallClock,
-    WallSource, run_id, run_id_noted,
+    CloseAs, EventsChain, EventsOptions, REPLACED_MAPS_BYTES_MAX_DEFAULT, RunClosed, RunOptions, RunWriter, SeriesChain, Storage,
+    UNSAVED_BYTES_DEFAULT, WallClock, WallSource, run_id, run_id_noted,
 };
 pub use ww_tape::TrackHash;
 /// Writes what the stores of a browser page hold queued: an app there calls it once per frame.

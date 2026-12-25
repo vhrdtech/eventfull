@@ -19,6 +19,7 @@ mod window;
 use std::sync::Arc;
 
 use egui::{Color32, Context, Rect};
+use eventfull_core::RunId;
 use eventfull_store::{LaneTrack, Store, Tracks};
 use eventfull_time::{ClockKey, Tick};
 use eventfull_view::colour::LaneHue;
@@ -74,8 +75,8 @@ pub(crate) struct Shown<'a> {
 pub(crate) struct Asked {
     /// The track whose lane is to be in sight.
     pub(crate) lane: Option<LaneTrack>,
-    /// Where the cursor is to go, on the clock its tick counts on.
-    pub(crate) cursor: Option<(ClockKey, Tick)>,
+    /// Where the cursor is to go, on the clock its tick counts on, and the run whose data lies there.
+    pub(crate) cursor: Option<(RunId, ClockKey, Tick)>,
 }
 
 /// The inspector windows open, in the order opened, one per track.
@@ -126,18 +127,18 @@ impl Inspector {
             let Some(facts) = shown.tracks.get(w.lane) else { return false };
             let (keep, ask) = w.show(ctx, (shown, facts), at);
             at += 1;
-            asks.extend(ask);
+            asks.extend(ask.map(|a| (facts.run, a)));
             keep
         });
         let mut asked = Asked::default();
-        for ask in asks {
+        for (run, ask) in asks {
             match ask {
                 InspectorAsk::Open(track, section) => {
                     self.open(track, section);
                     ctx.request_repaint();
                 }
                 InspectorAsk::Lane(track) => asked.lane = Some(track),
-                InspectorAsk::Cursor { clock, tick } => asked.cursor = Some((clock, tick)),
+                InspectorAsk::Cursor { clock, tick } => asked.cursor = Some((run, clock, tick)),
             }
         }
         asked

@@ -14,6 +14,7 @@
 //! [Tracks] version moves only when the facts or the [clock graph](crate::clock_graph) changed, so a view rebuilds its
 //! lanes on the version alone.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ use ww_tape::{ElementDesc, Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, Type
 use crate::StoreError;
 use crate::apart::{Apart, LaneTrack};
 use crate::clock_graph::{ClockGraph, graph_of};
+use crate::clock_names::ClockNames;
 use crate::describe::{Described, track_def_id};
 use crate::store::{Change, Store};
 
@@ -175,6 +177,12 @@ impl Tracks {
         &self.clocks
     }
 
+    /// The clock that the track of `facts` counts, as its run defines it in `described`, under the name the graph gives
+    /// it ([ClockNames]); None when the run does not define it.
+    pub fn clock_of<'d>(&self, facts: &TrackFacts, described: &'d Described) -> Option<Cow<'d, Clock>> {
+        self.clocks.names().clock_of(facts.run, described, facts.clock)
+    }
+
     /// The projects whose layers the facts keep apart ([Catalogue::set_apart]).
     pub fn apart(&self) -> &Apart {
         &self.apart
@@ -236,6 +244,7 @@ impl Catalogue {
     pub fn structural(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match *c {
             Change::Run { .. } | Change::Project { .. } => true,
+            Change::Covered { .. } => false,
             Change::Track { run, track, .. } => !self.seen.contains(&(run, track)) || self.map_tracks.contains(&track),
         })
     }
@@ -251,7 +260,7 @@ impl Catalogue {
                 // reopened, closed or gone: read again
                 Change::Run { run, .. } => _ = self.runs.remove(&run),
                 Change::Track { run, track, .. } => _ = self.seen.insert((run, track)),
-                Change::Project { .. } => {}
+                Change::Project { .. } | Change::Covered { .. } => {}
             }
         }
         let snap = store.snapshot()?;
@@ -277,13 +286,14 @@ impl Catalogue {
                 }
             }
         }
+        let names = store.inner.clock_names();
         let mut facts = BTreeMap::new();
         for (&lane, layers) in &lanes {
             let track = lane.track;
             let found = layers.iter().rev().find_map(|l| Some((l.run, self.runs.get(&l.run)?.track_by_id(track)?)));
             if let Some((run, def)) = found
                 && let Some(d) = self.runs.get(&run)
-                && let Some(mut f) = facts_of(track, run, snap.runs.contains_key(&run), d, def)
+                && let Some(mut f) = facts_of(track, run, snap.runs.contains_key(&run), (d.as_ref(), names.as_ref()), def)
             {
                 f.project = lane.project;
                 facts.insert(lane, f);
@@ -294,10 +304,14 @@ impl Catalogue {
                 continue;
             }
             let Some(d) = self.runs.get(run) else { continue };
+            let own: BTreeSet<TrackId> = d.own_tracks().collect();
             for def in d.tracks.values() {
                 let id = track_def_id(def);
+                if own.contains(&id) {
+                    continue;
+                }
                 let shown = facts.range(LaneTrack::of(id)..).next().is_some_and(|(l, _)| l.track == id);
-                if !shown && let Some(f) = facts_of(id, *run, true, d, def) {
+                if !shown && let Some(f) = facts_of(id, *run, true, (d.as_ref(), names.as_ref()), def) {
                     facts.insert(LaneTrack::of(id), f);
                 }
             }
@@ -309,7 +323,7 @@ impl Catalogue {
             self.map_tracks.extend(maps.map(track_def_id));
         }
         self.built = true;
-        let clocks = graph_of(&store.inner, &snap.layers, &self.runs)?;
+        let clocks = graph_of(&store.inner, &snap.layers, &self.runs, &names)?;
         if facts == self.tracks.facts && clocks == *self.tracks.clocks && self.apart == self.tracks.apart {
             return Ok(false);
         }
@@ -320,10 +334,11 @@ impl Catalogue {
     }
 }
 
-/// The facts of track `id` defined by `def` in run `run`, described by `d`; None when its clock isn't defined or it
+/// The facts of track `id` defined by `def` in run `run`, described by `d`, its
+/// clocks named by `names`; None when its clock isn't defined or it
 /// has more channels than a [u16] counts or more fixed axes than a [u8], or its kind is not known.
-fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOwned) -> Option<TrackFacts> {
-    let clock = d.clocks.get(&def.clock.get()).map(Clock::key)?;
+fn facts_of(id: TrackId, run: RunId, live: bool, (d, names): (&Described, &ClockNames), def: &TrackDefOwned) -> Option<TrackFacts> {
+    let clock = names.name(run, d.clocks.get(&def.clock.get()).map(Clock::key)?);
     let label = if def.label.is_empty() {
         format!("{:016x}", id.0)
     } else {

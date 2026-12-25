@@ -1,6 +1,6 @@
 //! A view's link to a context on another clock (API-7): its times cross a two-way clock map both ways.
 
-use eventfull_time::{At, AxisAnchor, Clock, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{At, AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
 
 use crate::context::Skim;
 use crate::window::Window;
@@ -40,6 +40,17 @@ impl Through {
     /// The way through `to_context`, a map from the view's clock to `context`, and its inverse.
     pub(crate) fn new(context: Clock, to_context: ClockMap, from_context: ClockMap) -> Self {
         Self { context, to_context, from_context }
+    }
+
+    /// The context's clock.
+    pub(crate) fn context(&self) -> &Clock {
+        &self.context
+    }
+
+    /// The same way under the name `clock` of the context's clock. The maps keep the names they were made with, which
+    /// only they read.
+    pub(crate) fn rename_context(&mut self, clock: ClockKey) {
+        self.context = self.context.clone().with_key(clock);
     }
 
     /// `t` of the view's clock on the context's, none where the map has no segment or the image leaves `i64`.

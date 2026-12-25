@@ -10,7 +10,7 @@
 //! no lock of the writer: sealed chunks are read from their pieces through a [ChunkCache], which checks each chunk
 //! once and keeps it parsed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -21,7 +21,7 @@ use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan};
 use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
-use crate::describe::Described;
+use crate::describe::{Described, Seen};
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
@@ -1618,9 +1618,94 @@ pub struct LiveRun {
     /// The writer whose describe records [Self::described] reads, set once it is made
     writer: OnceLock<Weak<crate::write::Shared>>,
     /// The definitions read so far and the writer's additions they hold
-    described: Mutex<(usize, Arc<Described>)>,
-    /// Per clock, the tick up to which the writer has written every track of the run: the live edge ([Self::covered])
-    covered: Mutex<BTreeMap<ClockKey, i64>>,
+    described: Mutex<(Seen, Arc<Described>)>,
+    /// How far its writer said it has written, by track and by clock ([Self::covered], [Self::covered_of])
+    covered: Mutex<Coverage>,
+    /// How often one of these ticks moved or the writer added a definition
+    writer_moves: AtomicU64,
+    /// Its writer went without closing it ([Self::leave])
+    left: AtomicBool,
+}
+
+/// How far a run's writer said it has written.
+#[derive(Debug, Default)]
+struct Coverage {
+    clocks: BTreeMap<ClockKey, ClockCoverage>,
+    /// The producer's tracks, each with its clock and up to where it is written
+    tracks: BTreeMap<TrackId, (ClockKey, Option<i64>)>,
+}
+
+/// How far a run is written on one clock.
+#[derive(Debug, Default)]
+struct ClockCoverage {
+    /// Up to where the writer said every track is written
+    said: Option<i64>,
+    /// The tracks of the clock that have not ended
+    open: BTreeSet<TrackId>,
+    /// The live edge as last found; it never goes back
+    edge: Option<i64>,
+    /// A track moved, came or ended since the edge was found
+    stale: bool,
+}
+
+impl Coverage {
+    /// The live edge of `clock`: what was said of the whole run, else the least of its tracks that have not ended,
+    /// none while one of these has nothing said of it. The tracks are looked at once after a change, not at each ask.
+    fn edge(&mut self, clock: ClockKey) -> Option<i64> {
+        let c = self.clocks.get_mut(&clock)?;
+        if c.stale && c.said.is_none() {
+            let of = |t: &TrackId| self.tracks.get(t).and_then(|(_, to)| *to);
+            // one without a tick is the least of all
+            let least = c.open.iter().map(of).min().flatten();
+            c.edge = c.edge.max(least);
+        }
+        c.stale = false;
+        c.edge
+    }
+
+    /// Track `id` on `clock` is written from now on: it holds the edge back until something is said of it.
+    fn add(&mut self, id: TrackId, clock: ClockKey) {
+        // the edge as it is without the track
+        self.edge(clock);
+        self.tracks.insert(id, (clock, None));
+        let c = self.clocks.entry(clock).or_default();
+        c.open.insert(id);
+        c.stale = true;
+    }
+
+    /// Every track is written up to `t` of `clock`; whether that moved.
+    fn cover_clock(&mut self, clock: ClockKey, t: i64) -> bool {
+        self.edge(clock);
+        let c = self.clocks.entry(clock).or_default();
+        let moved = c.said < Some(t);
+        c.said = c.said.max(Some(t));
+        c.edge = c.edge.max(c.said);
+        moved
+    }
+
+    /// Track `id` is written up to `t`; whether that moved. One the producer does not write is passed over.
+    fn cover_track(&mut self, id: TrackId, t: i64) -> bool {
+        let Some((clock, to)) = self.tracks.get_mut(&id) else {
+            return false;
+        };
+        let moved = *to < Some(t);
+        *to = (*to).max(Some(t));
+        if let Some(c) = self.clocks.get_mut(&*clock) {
+            c.stale |= moved;
+        }
+        moved
+    }
+
+    /// Track `id` gets nothing more; whether it held the edge back until now.
+    fn end(&mut self, id: TrackId) -> bool {
+        let Some(&(clock, _)) = self.tracks.get(&id) else { return false };
+        // the edge as the track lets it: once the last one ended, no track says where it is
+        self.edge(clock);
+        let Some(c) = self.clocks.get_mut(&clock) else { return false };
+        let ended = c.open.remove(&id);
+        c.stale |= ended;
+        ended
+    }
 }
 
 /// When a run being written is on the timeline.
@@ -1659,6 +1744,8 @@ impl LiveRun {
             writer: OnceLock::new(),
             described: Mutex::default(),
             covered: Mutex::default(),
+            writer_moves: AtomicU64::new(0),
+            left: AtomicBool::new(false),
         })
     }
 
@@ -1667,32 +1754,78 @@ impl LiveRun {
         self.shows == Shows::KeptBack
     }
 
-    /// The tick of `clock` up to which the writer has written every track of the run, as it last said
-    /// ([crate::RunWriter::cover_to]); None before it said any. Past a track's newest sample, up to this tick, the
-    /// track holds that sample: nothing newer is still to come there. A live reader puts its cursor here.
+    /// The run's live edge on `clock`, for drawing: the tick up to which its writer said that every track is written
+    /// ([crate::RunWriter::cover_to]), or where it said nothing of the clock as a whole, the least of what it said of the clock's
+    /// tracks that have not ended ([crate::RunWriter::cover_track_to]). None while one of these has nothing said of it.
+    /// It never goes back, not for a track that comes later either.
+    ///
+    /// A live reader puts its cursor here and draws each track's newest sample up to it. It promises nothing for a
+    /// track: a module may say anything, and a track added since may still get items before it. What a track is written
+    /// up to is told by a cursor ([crate::RunCursor::complete_to]).
     pub fn covered(&self, clock: ClockKey) -> Option<i64> {
-        self.covered.held("no panic holds the covered ticks").get(&clock).copied()
+        self.covered.held("no panic holds the covered ticks").edge(clock)
+    }
+
+    /// The tick up to which track `id`, on `clock`, is written: the later of what its writer said of the track and of
+    /// the whole run on the clock.
+    pub(crate) fn covered_of(&self, id: TrackId, clock: ClockKey) -> Option<i64> {
+        let covered = self.covered.held("no panic holds the covered ticks");
+        let said = covered.clocks.get(&clock).and_then(|c| c.said);
+        said.max(covered.tracks.get(&id).and_then(|(_, to)| *to))
     }
 
     /// The writer has written every track of the run up to `t` of `clock`; a tick before the last one said changes
     /// nothing. Subscribers are raised when it moves.
     pub(crate) fn cover_to(&self, clock: ClockKey, t: i64) {
-        let moved = {
-            let mut covered = self.covered.held("no panic holds the covered ticks");
-            let at = covered.entry(clock).or_insert(i64::MIN);
-            let moved = t > *at;
-            *at = (*at).max(t);
-            moved
-        };
+        self.covers(|c| c.cover_clock(clock, t));
+    }
+
+    /// The writer has written track `id` up to `t` of its clock, as [Self::cover_to].
+    pub(crate) fn cover_track_to(&self, id: TrackId, t: i64) {
+        self.covers(|c| c.cover_track(id, t));
+    }
+
+    /// Track `id` gets nothing more and holds the live edge back no longer.
+    pub(crate) fn end_track(&self, id: TrackId) {
+        self.covers(|c| c.end(id));
+    }
+
+    /// The producer writes track `id` on `clock`, which holds the live edge back until something is said of it.
+    pub(crate) fn writes_track(&self, id: TrackId, clock: ClockKey) {
+        self.covered.held("no panic holds the covered ticks").add(id, clock);
+    }
+
+    /// What `change` does to the coverage; subscribers are raised when it says that something moved.
+    fn covers(&self, change: impl FnOnce(&mut Coverage) -> bool) {
+        let moved = change(&mut self.covered.held("no panic holds the covered ticks"));
         if moved {
+            self.writer_moves.fetch_add(1, Ordering::Release);
             self.notify.raise();
         }
+    }
+
+    /// The writer added a clock, a map or a bundle, or changed a map: subscribers are raised.
+    pub(crate) fn defined(&self) {
+        self.writer_moves.fetch_add(1, Ordering::Release);
+        self.notify.raise();
+    }
+
+    /// How often a covered tick moved or a definition was added.
+    pub(crate) fn writer_moves(&self) -> u64 {
+        self.writer_moves.load(Ordering::Acquire)
     }
 
     /// Read the definitions from `writer` from now on.
     pub(crate) fn describe_from(&self, writer: Weak<crate::write::Shared>) {
         // set once, by the writer's maker
         _ = self.writer.set(writer);
+    }
+
+    /// The tracks that the project file defines, which [Self::described] does not tell, and the clocks it gives the run
+    /// once closed; None once its writer is gone.
+    pub(crate) fn in_file(&self) -> Option<(Vec<TrackId>, Vec<eventfull_time::Clock>)> {
+        let writer = self.writer.get()?.upgrade()?;
+        Some((writer.shared_tracks(), writer.clocks_in_file()))
     }
 
     /// What the run's definitions and typed items say now, as its files will hold them; only what the writer added
@@ -1757,6 +1890,26 @@ impl LiveRun {
                 t.waits.log_written(|| t.counts());
             }
         }
+    }
+
+    /// The run's writer went without closing it, and its backfill runs' with it: readers of this process find the run
+    /// at its end. Nothing is written, so the next open of the project recovers the run.
+    pub(crate) fn leave(&self) {
+        if let Some(b) = self.backfill() {
+            b.leave();
+        }
+        self.left.store(true, Ordering::Release);
+        self.notify.raise();
+    }
+
+    /// Whether the run's writer went without closing it.
+    ///
+    /// A push looks here before it puts an item in and again after. A reader looks here first, then takes the open
+    /// items, under the lock the push puts its item in with. So a push whose item came after the reader took them sees
+    /// the run left at its second look and is refused: no push is said to be taken that a reader of the end missed.
+    /// One refused so may still be in the run, as its item may have come before the reader's look.
+    pub(crate) fn is_left(&self) -> bool {
+        self.left.load(Ordering::Acquire)
     }
 
     /// End the item waits on this run's tracks and its backfill runs', now and to come: `how` from each track's
@@ -1878,6 +2031,24 @@ impl LiveRun {
             .map(|(t, f)| (*t, Arc::clone(f)))
             .collect();
         open.into_iter().map(|(t, f)| (t, f.open_series())).filter(|(_, o)| !o.is_empty()).collect()
+    }
+
+    /// The open frames of series track `id` now; None when it holds none, or is no series this run writes. No other
+    /// track's frames are taken.
+    pub(crate) fn series_open_of(&self, id: TrackId) -> Option<OpenSeries> {
+        let frames = self.series_open.held("no panic holds the series' open frames").get(&id).cloned()?;
+        Some(frames.open_series()).filter(|o| !o.is_empty())
+    }
+
+    /// How many items of track `id` are final, samples of a series all of them; None when this run writes none of it.
+    /// Once its writer went all are, as nothing comes any more that could move one.
+    pub(crate) fn final_items(&self, id: TrackId) -> Option<u64> {
+        if let Some(track) = self.track(id) {
+            let left = self.is_left();
+            return Some(if left { track.snapshot().len() } else { track.counts().stable });
+        }
+        let frames = self.series_open.held("no panic holds the series' open frames").get(&id).cloned();
+        frames.map(|f| f.end())
     }
 
     /// Events track `id` of this run, None when it has none.

@@ -142,7 +142,7 @@ const FIXTURE_MAIN: [u8; 4] = [0xd8, 0x4a, 0x01, 0x05];
 
 /// The record of the run in `tests/fixtures/w4_8_backfill`: one whose bytes the new field's empty list changes,
 /// its application item typed by the application's bundle, the same in every eventfull build.
-fn fixture_record() -> RunRecordOwned {
+pub(crate) fn fixture_record() -> RunRecordOwned {
     let ty = TypeRefOwned {
         bundle: vec![7; 4],
         krate: FullVersionOwned::new("app".into(), VersionOwned::new(1, 0, 0)),

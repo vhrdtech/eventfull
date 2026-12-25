@@ -223,3 +223,24 @@ fn a_project_two_others_reference_is_opened_once() {
     assert_eq!(source_path(&p, rz), path("z"));
     p.close().expect("close");
 }
+
+/// A put that names a track its run does not have changes nothing: the run of the other project stays unknown here.
+#[test]
+fn a_refused_put_of_a_referenced_run_leaves_it_unknown() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (x, run) = project_with(&dir.path().join("x.wwt"), 1, &[0, 1]);
+    let p = Store::open(&dir.path().join("p.wwt"), own_id()).expect("create");
+    p.refer(x, "x.wwt", false).expect("refer x");
+    let put = eventfull_core::PutOwned {
+        run,
+        tracks: vec![eventfull_core::TrackId(1)],
+        range: None,
+        over: Vec::new(),
+        from: Some(x),
+    };
+    let refused = p.project().call(eventfull_core::CallOwned::Put(put)).expect_err("no such track");
+    assert!(matches!(refused, StoreError::Project(Refusal::Missing(_))), "{refused}");
+    assert!(!p.project().state().runs.contains_key(&run), "a refused call changes nothing");
+    p.put_from(x, run, &[track_id()], None, Aborted::Refuse).expect("shown");
+    assert!(p.project().state().runs.contains_key(&run));
+}

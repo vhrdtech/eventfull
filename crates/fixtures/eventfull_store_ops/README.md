@@ -6,4 +6,5 @@ and compares what each reads with a naive model of the items. `decode` makes ope
 
 - `tests/it/model.rs`: the property test, random operations through proptest.
 - `tests/it/seeds.rs`: every file of `seeds/` replayed, the fuzz target's corpus.
+- `tests/it/marks.rs`: comments on the clocks of runs that go and come back (`MarkOp`), and `seeds-marks/` replayed.
 - `fuzz/` at the repository root: the cargo-fuzz target `store-ops` over `decode` and `check` (`just fuzz-smoke`).

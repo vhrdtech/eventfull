@@ -12,7 +12,7 @@ publish = false
 
 [features]
 # module_gpu and its tests: a confined program that computes on a real GPU. wgpu is much to build, so only on request
-gpu-work = ["dep:futures-lite", "dep:wgpu"]
+gpu-work = ["dep:wgpu"]
 
 [[bin]]
 name = "module_gpu"
@@ -20,15 +20,21 @@ path = "src/bin/module_gpu.rs"
 required-features = ["gpu-work"]
 
 [dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["std", "local"] }
+eventfull_feed_store = { workspace = true }
 eventfull_module = { workspace = true }
 eventfull_module_api = { workspace = true, features = ["local"] }
 eventfull_module_host = { workspace = true }
 eventfull_module_trial_api = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["std", "information"] }
-futures-lite = { workspace = true, optional = true }
+futures-lite = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 # test-util: paused time, so a hang in memory shows at once
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "test-util", "time"] }
 tokio-util = { workspace = true, features = ["compat"] }
 toml_edit = { workspace = true }
 wgpu = { workspace = true, optional = true }
@@ -39,6 +45,9 @@ ww_client_server = { workspace = true, features = ["std"] }
 ww_device = { workspace = true }
 ww_self = { workspace = true }
 ww_si = { workspace = true, features = ["std"] }
+# named by the generated code of a credit sink
+ww_stream = { workspace = true }
+ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -46,7 +55,7 @@ ww_version = { workspace = true, features = ["std"] }
 rustix = { workspace = true, features = ["net", "process"] }
 
 [dev-dependencies]
-futures-lite = { workspace = true }
+eventfull_testalloc = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
@@ -65,3 +74,7 @@ landlock = { workspace = true }
 
 [lints]
 workspace = true
+
+# ww_stream is named only by code that `serve!` generates, eventfull_feed_api by the client of a contract that mounts it
+[package.metadata.cargo-machete]
+ignored = ["eventfull_feed_api", "ww_stream"]

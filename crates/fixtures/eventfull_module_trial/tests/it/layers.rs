@@ -104,7 +104,7 @@ fn nested_group() -> SettingsGroupOwned {
     let renamed = |name: &str, ty: TypeOwned| FieldOwned { ident: Some(name.to_owned()), ty, ..field("header") };
 
     let mut limits = settings.clone();
-    limits.ident = "Limits".into();
+    limits.ident = "NestedLimits".into();
     limits.fields = FieldsOwned::Named(vec![field("header"), field("digits")]);
     let at = UNib32(u32::try_from(bundle.types.len()).expect("a bundle has few types"));
     let limits_ty = TypeOwned::OutOfLine { type_idx: at };
@@ -872,7 +872,7 @@ fn defaults_without_a_text_are_refused_with_their_cause() {
         // what is called a quantity but has no number
         let crate_idx = UNib32(u32::try_from(bundle.ext_crates.len()).expect("a bundle has few crates"));
         bundle.ext_crates.push(FullVersion::new("ww_si", Version::new(0, 2, 0)).make_owned());
-        let mut quantity = struct_mut(bundle, "Limits").clone();
+        let mut quantity = struct_mut(bundle, "NestedLimits").clone();
         quantity.ident = "AnyQuantity".into();
         quantity.crate_idx = crate_idx;
         fields_mut(&mut quantity).truncate(1);
@@ -920,10 +920,10 @@ fn the_causes_of_a_refused_model_can_not_steer_the_terminal() {
             .types
             .iter()
             .position(
-                |location| matches!(location, TypeLocationOwned::InLine { ty: TypeOwned::Struct(item), .. } if item.ident == "Limits"),
+                |location| matches!(location, TypeLocationOwned::InLine { ty: TypeOwned::Struct(item), .. } if item.ident == "NestedLimits"),
             )
             .expect("the group has the struct");
-        let limits = struct_mut(bundle, "Limits");
+        let limits = struct_mut(bundle, "NestedLimits");
         limits.ident = format!("\u{1b}[2J\u{202e}{}", "x".repeat(10_000));
         // a type that contains itself is refused by its name
         let type_idx = UNib32(u32::try_from(at).expect("a bundle has few types"));
@@ -982,7 +982,7 @@ fn a_variant_name_that_misleads_or_is_too_long_is_refused() {
 fn a_wrong_field_name_in_the_type_of_a_field_is_refused() {
     for name in ["limits.header", "unset_to_none", "header"] {
         let refused = changed_types(|bundle| {
-            let mut limits = struct_mut(bundle, "Limits").clone();
+            let mut limits = struct_mut(bundle, "NestedLimits").clone();
             if let Some(field) = fields_mut(&mut limits).last_mut() {
                 field.ident = Some(name.to_owned());
             }

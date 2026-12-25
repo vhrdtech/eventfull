@@ -18,6 +18,8 @@ use shrink_wrap::SerializeShrinkWrapOwned;
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use wire_weaver::CallContext;
+#[cfg(target_os = "linux")]
+use wire_weaver_client::{ConnectionEvent, GapReason, Overrun};
 
 use crate::support::{HANG_MAX, HOSTILE, RELAY, TRIAL, connected, granted, install, shape_file, variables};
 
@@ -1094,27 +1096,34 @@ async fn answers_nobody_asked_for_take_no_memory_of_the_host() {
     assert!(grown < GROWTH_MAX, "{grown} bytes more");
 }
 
-/// Nobody reads the open stream `progress`. Data over the stream's limit is dropped, and events without data always get in:
-/// `EventSender::send` in wire_weaver_client's `event_loop/event_queue.rs`.
+/// Nobody reads the open stream `progress`. Events without data can't be dropped, so the client ends the link at its limit and
+/// says why.
 #[cfg(target_os = "linux")]
-#[ignore = "MOD-7, P2401#24dec-1424: wire_weaver's client keeps every event without data of a stream nobody reads"]
 #[tokio::test]
-async fn events_of_an_unread_stream_take_no_memory_of_the_host() {
+async fn events_of_an_unread_stream_end_the_link_with_the_reason() {
     let host = Host::new();
     let (_folder, started) = start_long(&host, None, STAYS_LIMIT).await;
+    let cx = CallContext::local();
     let level = Trialled::module(&started.client);
-    let unread = eventfull_module_api::Module::progress(&level, &CallContext::local())
-        .await
-        .expect("the stream opens");
-    let grown = growth_by(&started, "sidebands", &[]).await;
-    drop(unread);
+    let unread = eventfull_module_api::Module::progress(&level, &cx).await.expect("the stream opens");
+    let mut events = started.client.cmd.connection_events();
+    let before = resident();
+    let answer = Trialled::act(&started.client, &cx, "sidebands".to_owned()).await;
+    let grown = resident().saturating_sub(before);
+    assert!(answer.is_err(), "the flood has no end, and {answer:?}");
     assert!(grown < GROWTH_MAX, "{grown} bytes more");
+    let ended = timeout(HANG_MAX, events.recv()).await.expect("the end is told").expect("the events are open");
+    let ConnectionEvent::Disconnected { reason, reconnecting: false } = ended else {
+        panic!("{ended:?}");
+    };
+    let flooded = matches!(&reason, GapReason::DeviceOverrun(Some(Overrun::StreamFlood { .. })));
+    assert!(flooded, "{reason:?}");
+    drop(unread);
 }
 
 /// The module reads nothing, so the client waits in a write. Meanwhile each loopback answer goes into a queue without a limit that
 /// only the waiting half empties: `mpsc::unbounded_channel` in wire_weaver_client's `event_loop/core.rs`.
 #[cfg(target_os = "linux")]
-#[ignore = "MOD-7, P2401#24dec-1424: wire_weaver's client keeps loopback answers nobody asked for while a write waits"]
 #[tokio::test]
 async fn loopback_answers_nobody_asked_for_take_no_memory_of_the_host() {
     let host = Host::new();

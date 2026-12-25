@@ -217,6 +217,17 @@ impl SeriesTrack {
         shared.sync_stream(&mut own.chain)
     }
 
+    /// Refused when the last of `frames` more frames has no tick: past the last tick, no seal could write them.
+    fn check_room(&self, frames: u64) -> Result<(), StoreError> {
+        let Some(more) = frames.checked_sub(1) else { return Ok(()) };
+        // an index past u64 has no tick either
+        let last = self.next_index.saturating_add(self.open.open_frames()).saturating_add(more);
+        let index = ww_tape::ItemNum::new(last);
+        self.grid
+            .tick(self.period, index)
+            .map_or(Err(series_err(SeriesError::TickOverflow { index })), |_| Ok(()))
+    }
+
     /// Append whole frames handed with `flags`; see [SeriesWriter::push_flagged].
     fn push_samples<T: Sample + Send + Sync + 'static>(&mut self, shared: &Shared, values: &[T], flags: u32) -> Result<(), StoreError> {
         let track = self.number;
@@ -228,6 +239,7 @@ impl SeriesTrack {
         if !values.len().is_multiple_of(lanes) {
             return Err(bad(ItemRule::NotWholeFrames));
         }
+        self.check_room((values.len() / lanes) as u64)?;
         let mut rest = values;
         while !rest.is_empty() {
             if self.open.flag_runs() >= FLAG_RUNS_MAX {
@@ -548,10 +560,16 @@ impl SeriesWriter {
 
     /// Append samples as [Self::push_samples] does, handed with `flags`: the summaries' flags statistic is the OR of
     /// the flags of a node's samples (a driver's overrun or a lost lock).
+    ///
+    /// Refused as [Refused::Closed] once the run is closed or its writer was dropped. Samples refused while the writer
+    /// is dropped on another thread may still be in the run: don't write them again elsewhere as if they were lost.
+    ///
+    /// Samples of which one would lie past the last tick are refused whole ([SeriesError::TickOverflow]).
     pub fn push_flagged<T: Sample + Send + Sync + 'static>(&mut self, values: &[T], flags: u32) -> Result<(), StoreError> {
         self.shared.check_data()?;
         let shared = Arc::clone(&self.shared);
-        self.t().push_samples(&shared, values, flags)
+        self.t().push_samples(&shared, values, flags)?;
+        shared.check_left()
     }
 
     /// Start a new stretch after a gap or a restart: the next sample is at `tick`, on a new grid, at the current
@@ -619,6 +637,99 @@ impl Drop for SeriesWriter {
     fn drop(&mut self) {
         if let Some(t) = self.t.take() {
             self.shared.park(t.number, Parked::Series(t));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_core::{ProducerOwned, RunRecordOwned};
+    use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
+    use ww_tape::{Element, ElementDesc, GridDefOwned};
+
+    use super::*;
+    use crate::{CloseAs, MemoryBound, ProjectOptions, RunOptions, Store, StoreOptions, StoreWriter};
+
+    fn record() -> RunRecordOwned {
+        RunRecordOwned {
+            producer: ProducerOwned {
+                id: "test".into(),
+                version: ww_version::FullVersionOwned::new("eventfull_store".into(), ww_version::VersionOwned::new(0, 10, 1)),
+                git_sha: String::new(),
+            },
+            settings: None,
+            inputs: vec![],
+            covers: None,
+            application: None,
+            aliases: Vec::new(),
+            covers_parts: Vec::new(),
+        }
+    }
+
+    /// Series `number`, a sample per tick, its first at `first`.
+    fn series(w: &mut StoreWriter, number: u32, first: i64) -> SeriesWriter {
+        let def = TrackDefOwned {
+            number: ww_tape::TrackNum::new(number),
+            key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Index(number)]),
+            clock: ww_tape::ClockNum::new(1),
+            dimensions: Vec::new(),
+            items: ww_tape::ItemsOwned::Numbers { element: ElementDesc::of(Element::I32), unit: None },
+            label: number.to_string(),
+            repeat: ww_tape::TrackRepeat::Stream,
+            kind: TrackKindOwned::Series(GridDefOwned {
+                channels: UNib32(1),
+                period: Ratio64::ONE,
+                scale: Magnitude::ONE,
+                summaries: None,
+                media: None,
+                axes: Vec::new(),
+            }),
+            owner: [0; 32],
+            relations: Vec::new(),
+            defined_twice: false,
+        };
+        w.add_series_track(&def, Tick(first), None, SeriesChain::Shared).expect("a series")
+    }
+
+    /// A track whose chunk no seal can make, as a disk fault leaves it, between two that close (FEED-7).
+    #[test]
+    fn a_track_that_fails_to_seal_keeps_no_other_from_closing() {
+        let root = tempfile::tempdir().expect("scratch");
+        for in_file in [true, false] {
+            let options = StoreOptions::new(ProjectOptions::deterministic());
+            let store = if in_file {
+                Store::open(&root.path().join("p.wwt"), options)
+            } else {
+                Store::memory(options, MemoryBound::default())
+            };
+            let store = store.expect("a store");
+            let mut w = store.begin_run(&record(), RunOptions::deterministic()).expect("begin");
+            let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
+            w.add_clock(&clock.expect("a clock")).expect("added");
+            let mut tracks: Vec<SeriesWriter> = (1..=3).map(|n| series(&mut w, n, 0)).collect();
+            for t in &mut tracks {
+                t.push_samples(&[7i32, 8]).expect("taken");
+            }
+            // past the check of the push: the second sample has no tick any more
+            let bad = tracks.get_mut(1).expect("three tracks").t();
+            bad.grid = SeriesGrid::start(0, i64::MAX, Magnitude::ONE);
+            let ids: Vec<TrackId> = tracks.iter().map(SeriesWriter::id).collect();
+            drop(tracks);
+            let run = w.id();
+            let failed = w.close(CloseAs::Closed);
+            let overflow = matches!(failed, Err(StoreError::Codec(CodecError::Series(SeriesError::TickOverflow { .. }))));
+            assert!(overflow, "the failure is told: {failed:?}");
+            assert!(
+                store.project().state().runs.get(&run).is_some_and(|r| r.is_closed()),
+                "the run is closed all the same"
+            );
+            let again = w.close(CloseAs::Closed);
+            assert!(matches!(again, Err(StoreError::Refused(Refused::Closed))), "once: {again:?}");
+            drop(w);
+            let r = store.read_run(run).expect("reads");
+            let samples = |id: TrackId| r.chain_of(id).chunks(id).expect("chunks").iter().map(|c| c.count).sum::<u64>();
+            assert_eq!(ids.into_iter().map(samples).collect::<Vec<_>>(), [2, 0, 2], "the others hold their samples");
+            store.close().expect("closes");
         }
     }
 }

@@ -33,7 +33,7 @@ pub enum Incoming<'c> {
     /// Samples of the stream on `channel`.
     Samples {
         /// The stream's channel.
-        channel: u32, // spirit-level: allow(C0033) the server's number for the stream, not a count
+        channel: u32,
         /// The samples' bytes.
         bytes: &'c [u8],
     },

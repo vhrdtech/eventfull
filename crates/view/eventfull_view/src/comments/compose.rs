@@ -183,13 +183,18 @@ fn anchors_of(target: &Target<'_>, clock: ClockKey, env: &dyn AnchorEnv) -> Resu
     let mut anchors = items_anchors(sel.items(), env)?;
     if let Some(range) = sel.range() {
         match sel.tracks() {
-            None => anchors.push(AnchorOwned { clock, place: place_of(range), on: OnOwned::Time }),
+            None => anchors.push(AnchorOwned { clock, place: place_of(range), on: OnOwned::Time, run: None }),
             Some(tracks) => {
                 for &track in tracks {
                     let on = env.track_clock(track).ok_or(CommentError::NoMap(track))?;
                     let span = if on == clock { Some(range) } else { env.map(range, clock, on) };
                     let span = span.ok_or(CommentError::NoMap(track))?;
-                    anchors.push(AnchorOwned { clock: on, place: place_of(span), on: OnOwned::Track(track) });
+                    anchors.push(AnchorOwned {
+                        clock: on,
+                        place: place_of(span),
+                        on: OnOwned::Track(track),
+                        run: None,
+                    });
                 }
             }
         }
@@ -198,7 +203,7 @@ fn anchors_of(target: &Target<'_>, clock: ClockKey, env: &dyn AnchorEnv) -> Resu
         if let Some(item) = target.hover {
             anchors = items_anchors(&[item], env)?;
         } else if let Some(t) = target.cursor {
-            anchors.push(AnchorOwned { clock, place: Place::At(t), on: OnOwned::Time });
+            anchors.push(AnchorOwned { clock, place: Place::At(t), on: OnOwned::Time, run: None });
         } else {
             return Err(CommentError::NothingToAnchor);
         }
@@ -229,6 +234,7 @@ fn items_anchors(items: &[ItemRef], env: &dyn AnchorEnv) -> Result<Vec<AnchorOwn
                 count: last.ordinal - first.ordinal + 1,
                 field: String::new(),
             },
+            run: None,
         });
     }
     Ok(anchors)
@@ -258,7 +264,7 @@ pub(super) fn fit_anchors(anchors: &mut Vec<AnchorOwned>) -> Result<bool, Commen
                 // the merged anchor takes the place of the track's first item anchor
                 first = false;
                 let place = hull.map_or(a.place, place_of);
-                kept.push(AnchorOwned { clock: a.clock, place, on: OnOwned::Track(track) });
+                kept.push(AnchorOwned { clock: a.clock, place, on: OnOwned::Track(track), run: a.run });
             }
         }
         *anchors = kept;
@@ -433,7 +439,9 @@ impl CommentView {
             cursor: view.cursor(),
         };
         let (more, _) = anchors_of(&target, self.clock, env)?;
-        let more: Vec<AnchorOwned> = more.into_iter().filter(|a| !read.item.anchors.contains(a)).collect();
+        let names = store.clock_names();
+        let more = more.into_iter().map(|a| names.saved_anchor(a));
+        let more: Vec<AnchorOwned> = more.filter(|a| !read.item.anchors.contains(a)).collect();
         self.write(writer, store, CommentWrite::Attach { root: read, more })
     }
 
@@ -456,7 +464,14 @@ impl CommentView {
     /// # Errors
     ///
     /// What the writer refused.
-    pub fn write(&mut self, writer: &mut dyn CommentWriter, store: &Store, write: CommentWrite) -> Result<Written, CommentError> {
+    pub fn write(&mut self, writer: &mut dyn CommentWriter, store: &Store, mut write: CommentWrite) -> Result<Written, CommentError> {
+        if let CommentWrite::Post { anchors, drawings, .. } = &mut write {
+            // the writer may send them to a process with other names for the clocks
+            let names = store.clock_names();
+            for a in anchors.iter_mut().chain(drawings.iter_mut().map(|(a, _)| a)) {
+                *a = names.saved_anchor(a.clone());
+            }
+        }
         let written = writer.write(store, write)?;
         self.read = None;
         Ok(written)

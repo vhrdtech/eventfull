@@ -39,6 +39,7 @@ fn head_of(wire: Option<WireVersion>) -> Vec<u8> {
             resolution: Magnitude::pow10(-9).into(),
             origin: ClockOrigin::UnixEpoch,
             label: "wall",
+            owner: [0; 32],
         })
         .expect("the clock");
     let track = mux

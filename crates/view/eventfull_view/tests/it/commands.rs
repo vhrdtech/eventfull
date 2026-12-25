@@ -103,7 +103,7 @@ fn ids_are_unique_and_parse_back() {
         Command::ShowLane(TrackId(4)),
         Command::HideView("eventfull.comments".into()),
         Command::ShowView("eventfull.comments".into()),
-        Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None }),
+        Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None, run: None }),
         Command::Unfold(GroupKeyOwned::Path { segments: vec!["a".into()] }),
         Command::DebugOverlay(true),
         Command::DebugOverlayStyle(eventfull_view::overlay::OverlayStyle::Layout),
@@ -457,7 +457,7 @@ fn layout_commands_undo_and_redo() {
     apply(&Command::HideLane(TrackId(3)), &mut v, &mut layout, &mut h, &env).expect("hides");
     apply(&Command::PinLanesMatching("a.".into()), &mut v, &mut layout, &mut h, &env).expect("pins");
     apply(
-        &Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None }),
+        &Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None, run: None }),
         &mut v,
         &mut layout,
         &mut h,
@@ -465,7 +465,7 @@ fn layout_commands_undo_and_redo() {
     )
     .expect("folds");
     apply(
-        &Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None }),
+        &Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None, run: None }),
         &mut v,
         &mut layout,
         &mut h,

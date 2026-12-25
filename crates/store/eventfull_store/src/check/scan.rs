@@ -11,6 +11,7 @@ use ww_tape::index::IndexBlock;
 use ww_tape::{Block, BlockKind, DescribeOwned, FileBlocks, FileError, KeyedItem, RecordTrack, Recovery, SessionTag};
 
 use crate::check::Step;
+use crate::check::shared::SharedDefinitions;
 use crate::describe::{is_entry_key, store_key};
 use crate::error::{Refused, StoreError, fs_err, io};
 use crate::project::state::STATE_TRACK;
@@ -78,6 +79,8 @@ pub(crate) struct Scan {
     pub head_after: usize,
     /// What the slots count now
     pub counts: Counts,
+    /// What the definitions say of the clocks that runs of older builds share
+    pub shared: SharedDefinitions,
 }
 
 /// The files of the project at `path`, oldest first.
@@ -220,13 +223,17 @@ impl Scan {
         for record in block.records() {
             let record = record.map_err(StoreError::Block)?;
             let RecordTrack::Data(track) = record.track else {
-                if let Ok(DescribeOwned::Track(t)) = DescribeOwned::from_ww_bytes_owned(record.item) {
+                let Ok(definition) = DescribeOwned::from_ww_bytes_owned(record.item) else {
+                    continue;
+                };
+                if let DescribeOwned::Track(t) = &definition {
                     if is_entry_key(&t.key) {
                         w.tracks.entries.insert(t.number.get());
                     } else if t.key == store_key(STATE_TRACK) {
                         w.tracks.state = Some(t.number.get());
                     }
                 }
+                self.shared.take(definition);
                 continue;
             };
             if w.tracks.entries.contains(&track.get()) {

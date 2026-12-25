@@ -14,6 +14,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_step_module`: a step as one async function that takes rows, gives rows and says how far it is (DATA-9).
+- `eventfull_reader_module`: a reader as one async function that asks for bytes and gives rows (DATA-10).
+- `eventfull_table_host` runs steps and readers, checks every answer and limits what comes out (DATA-9, DATA-10).
+- `eventfull_table_program` and `eventfull_table_client`: steps and readers as programs of their own (DATA-9, DATA-10).
+- `eventfull_table_testkit`: `check_steps` and `check_readers`, the test every such module passes (DATA-9, DATA-10).
+- `eventfull_dataset_blocks` carries tables of `eventfull_dataset` to steps and back from steps and readers (DATA-12).
+- `eventfull_module_kit` and `eventfull_module_client`: what the kits and clients of every contract share (MOD-14).
+- `eventfull_step_api`: the contract of modules that make tables, bands, marks, figures and notes from a table (DATA-9).
+- `eventfull_reader_api`: the contract of modules that read files of other programs into tables and grids (DATA-10).
+- `eventfull_table_api`: blocks of table cells, conditions, notes and drawn settings, shared by both contracts (DATA-11).
 - `Shape::Grid`: values over time and one more axis, such as a spectrogram; `GridTable` makes a table (CORE-230).
 - `Verdict::about`: what an export's files will be, said before: length, rate, shape, type and size (CORE-230).
 - `Preview::Sound`, `Preview::Arrays` and `Preview::None` tell how a format is shown before the export (CORE-230).
@@ -28,6 +38,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ColumnFacts::order` says whether a column rises or falls; `TableSource::picked` reads rows wherever they are (DATA-1).
 - `MapData` puts a large grid together to about the points shown, keeping the greatest and least of each block (DATA-4).
 - `MapSpec` takes a range per axis, and `ColourFit::Quantiles` leaves outliers out of the colours (DATA-4).
+- `eventfull_curve`: steps on curves: spikes, baseline, smoothing, ripple, normalising, cutting and resampling, each with what it took away (DATA-7).
+- `eventfull_curve`: finds bands and fits Lorentz, Gauss, pseudo-Voigt and Voigt shapes, with errors, correlations and ratios (DATA-8).
+- `eventfull_curve`: every long step also runs in short turns, tells how far it is and can be stopped (DATA-7, DATA-8).
 - `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
@@ -46,6 +59,50 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `start` asks the allow list itself; `StartError::NotAllowed` and `TooLittle` are new (MOD-9).
 - A module can't listen for connections, see the screens' serial numbers or keep the rights of root (MOD-8, MOD-9).
 - `clear_work`: removes the module folders a killed app left, called at the app's start (MOD-4).
+- A module's contract may have credit sinks, buffered as `Contract::credit` says; its link holds no message back (MOD-12).
+- `eventfull_feed_api`: the contract of a block feed, tracks of a run from one program to another as tape blocks (FEED-1).
+- `eventfull_feed`: both ends of a block feed; every frame is checked, a broken feed resumes (FEED-2, FEED-3).
+- `eventfull_feed_store`: tracks of a store's runs as the source of a feed, a run as its sink (FEED-5, FEED-6).
+- `RunCursor` reads tracks of a run by item number and goes on as the run grows (FEED-4).
+- `RunWriter::add_feed_numbers_track` keeps which numbers items had in their feed and what was left out; hidden, as origin tracks (FEED-6).
+- `Store::own_tracks`: the tracks of a run that eventfull wrote about its other tracks (FEED-5).
+- `eventfull_feed_api`: each side says how many frames it has taken, and `Attach` carries a number (FEED-8).
+- `Store::readers` lists the cursors that read a store's runs and how far each is behind (FEED-4).
+- `Store::clock_names`: which clock a key means for each run, and the keys that runs define differently (CORE-235).
+- `ViewState::follow_names`: a view keeps its clock when clocks' names change; the timeline widget calls it each frame (CORE-235).
+- `ClockNames::taken_item` and `Clipboard::taken` take items over from another project and name the clocks it lacks (CORE-235).
+- A module's run defines at most 256 clocks (`MODULE_CLOCKS_MAX`), else `ClockRefused::TooMany` (CORE-235).
+- `ef check` names runs of older builds whose shared clock or map was defined again (CORE-235).
+- Core wire `w4.18`: `StoreNote::FeedNumbers` and `StoreNote::ByModule`; older readers see an unknown note (FEED-6, FEED-7).
+- `StoreSink::stored_item` says which stored item a feed's number is after a gap; `FeedNumbers` reads it from the run (FEED-6).
+- Each track of a `StoreSink` states its origin: what the app gives and the feed's inputs (FEED-6).
+- `StoreSource` marks where a track is complete, counts late items, skips items for a slow reader (FEED-5).
+- `FeedWriter` writes items over a carrier and keeps them until the other side took them (FEED-7).
+- `ByTime` gives the items of several tracks in order of time, within a limit of bytes (FEED-7).
+- `StoreReader` reads tracks of a store in the same program as a feed gives them, without blocks (FEED-7).
+- `eventfull_feed::go_on` reads where a source goes on from the answer of an attach (FEED-5).
+- `WriteItems::begin_track` says the number a track begins at; `start_samples` takes the source's time grid (FEED-7).
+- `News::Restart` and `WriteItems::restart` say that a track's run is over (FEED-3, FEED-7).
+- `StoreSink` refuses another run of a track it holds (FEED-6).
+- `StoreSink` refuses a second, different map between equal clocks (FEED-6).
+- `StoreSink::for_module` marks its run as a module's; `for_app` does not, unless a module made what it copies (FEED-6).
+- A track is refused whose owner is neither the run of a `StoreSink` nor among its inputs (FEED-6).
+- `RunWriter::mark_by_module` and `Described::by_module`: a run and all made of it say that a module made it (FEED-6).
+- A copy of a copy through a feed keeps the item numbers of the first run (FEED-5).
+- `StoreSink::with_bytes_max` limits the size of a module's run, 64 GiB by default (FEED-6).
+- A fed track's origin says how many items were left out; their causes are kept from its first item (FEED-6).
+- A module's clock that contradicts one of the project, and that no input defines, is refused by name (FEED-6).
+- `ClockGraph::left_out` names maps of modules that would move recordings and are not used; the inspector shows them (FEED-6).
+- `RunWriter::memory_newest_piece` is the number of the newest piece a run in memory holds (FEED-6).
+- `RunWriter::cover_track_to` and `end_track`: how far one track is complete, apart from others on its clock (FEED-4).
+- `StoreSource` made after a restart gives clocks the numbers they had, so a reader can go on (FEED-5).
+- A feed refuses more than 16 MiB of maps that replace others in one run (FEED-3).
+- `GapCause::TooLarge` names an item that the other side cannot take (FEED-1).
+- An attach whose limits are too small for a block is refused (FEED-1).
+- `StoreSink::close` is told how the feed ended (FEED-6).
+- `RunWriter::add_map` between the same two clocks replaces the map before (FEED-5).
+- `HostCarrier` and `ModuleCarrier`: a block feed over the link to a confined module (FEED-8).
+- `eventfull_benchmarks -- block-feed` measures a feed into a module, calls beside it and a stuck reader (FEED-10).
 - `eventfull_export_api`: one contract for every export format, in the app or as a program of its own (CORE-230).
 - `eventfull_export_module`: write an export format as two small traits; requests, blocks and output steps are checked for it (CORE-230).
 - `eventfull_export_testkit`: `check_module` checks that a module keeps the export contract (CORE-230).
@@ -99,6 +156,29 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Results of two inputs are named by the input's dimension, `(file=ice.wav)`, its key only where needed (CORE-111).
+- `eventfull_export_module::Module` answers the module level by its `module()`, no longer by itself (MOD-14).
+- Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
+- ww_tape is at 0.34.1; a clock that counts rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
+- Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
+- Breaking: `Compact` keeps the clocks of the runs it removes; it and `Prune` name kept clocks to let go (CORE-235).
+- Breaking: `Entry::clocks` keeps each run's clock that a mark names, so the mark outlives the run (CORE-235).
+- A run keeps at most 4096 clocks for marks (`KEPT_CLOCKS_MAX`); one more is refused as `Limit::KeptClocks` (CORE-235).
+- `EntriesLost::kept_clocks` counts a file's kept clocks past that limit; the file opens without them (CORE-235).
+- A run that a compact removes keeps at most 4096 clocks too; `EntriesLost::kept_clocks` counts the rest (CORE-235).
+- A chain of undos, redos and reverts, each of the one before, has at most 1024 (`UNDO_DEPTH_MAX`) (CORE-241).
+- A mark on a clock that its run defined otherwise before is refused as `Refused::ClockDefinedAgain` (CORE-235).
+- A clock that a run defines is saved with that run, never by its key alone (CORE-235).
+- A call on a clock's name that no clock has any more is refused as `Refused::NoClock` (CORE-235).
+- A run whose inputs are all of modules counts as a module's (FEED-7).
+- Breaking: view `ClockRef` and `GroupKey::User` have `run`; hosts call `save_clocks` and `load_clocks` around a saved layout (CORE-235).
+- Breaking: views find clocks by name: `Lineage::spans`, `ClockFacts::of` and `Maps::read` take or give names (CORE-235).
+- Breaking: a run's data is converted with `ClockGraph::route_for` and `convert_for`, by its own maps first (CORE-235).
+- Breaking: `clock_differs` asks the inputs alone; `ClockRefused::OtherInProject` is `OtherInInput` (CORE-235).
+- Layouts are `w5.35`; `Layout::clocks` keeps each clock's rate and origin, to find it in another project (CORE-235).
+- The JSON export of threads has each anchor's `run`, null where no run defines the clock (CORE-235).
+- Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
+- Breaking: new variant `Change::Covered`: a run covers more time, or has a new clock, bundle or map (FEED-5).
+- Breaking: pushes to a track after its `StoreWriter` was dropped are refused as closed (FEED-4).
 - Breaking: `notices` takes the recording's `Mode`; `Endpoint`, `State` and `StreamInfo` have new fields, wire `w2.7` (AUD-17).
 - CSV and tab-separated text are previewed as a table (CORE-222).
 - A workbook refuses a table of more rows than its sheets hold before the start (CORE-222).
@@ -143,10 +223,21 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A crafted entry that repeats runs, tracks or stretches no longer takes seconds or gigabytes to read (CORE-241).
+- A module stayed busy for good after 16 jobs whose code had panicked (MOD-14).
+- A run no longer reads the clock or map that a later run defined under the same key (CORE-235).
+- A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).
+- A map added to a reopened run without a new track is in the file once the run closes (CORE-121).
+- Clocks' names are made when a project opens, reads on or closes a run, not while drawing (CORE-235).
+- The note on one key's many clocks lists 8 and counts the rest (CORE-235).
+- An unsaved run takes no clock's plain key from a recording (CORE-235).
 - While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).
 - A track that stopped no longer says "live: being recorded" while its run is still written (TL-370).
 - A heat map's colours no longer start hundreds of decibels too low where digital silence lies between the sound (TL-367).
 - A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
+- An event at a clock's last tick no longer breaks its timeline; samples past it are refused (FEED-4).
+- A track that cannot be finished no longer keeps its run from closing (FEED-4).
+- Subscribers and readers of a run hear when its writer is dropped without closing it (FEED-4).
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 - An XY view draws a path of thousands of pictures right, not as one dot or nothing (TL-374).
 - A picture of a view whose light takes many passes has all of it (TL-61, TL-374).

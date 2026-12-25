@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use egui::{Context, Rect};
+use eventfull_core::RunId;
 use eventfull_store::{LaneTrack, LayerPlace};
 use eventfull_time::{ClockKey, Tick};
 use eventfull_view::ViewState;
@@ -74,12 +75,13 @@ impl Timeline {
         true
     }
 
-    /// `tick` of the clock `from` on the clock `to`; None where no map leads there or none holds the tick.
-    fn on_clock(&self, (from, tick): (ClockKey, Tick), to: ClockKey) -> Option<Tick> {
+    /// `tick` of the clock `from`, of the data of `run`, on the clock `to`; None where no map leads there or none holds
+    /// the tick.
+    fn on_clock(&self, (run, from, tick): (RunId, ClockKey, Tick), to: ClockKey) -> Option<Tick> {
         if from == to {
             return Some(tick);
         }
-        let route = self.shown.tracks.clock_graph().route(from, to).ok()?;
+        let route = self.shown.tracks.clock_graph().route_for(run, from, to).ok()?;
         LayerPlace::new(Arc::new(route.map)).start(tick.0).map(Tick)
     }
 }

@@ -14,16 +14,14 @@ publish = false
 eventfull_export_module = { workspace = true }
 eventfull_export_program = { workspace = true }
 eventfull_export_text = { workspace = true }
-eventfull_module_host = { workspace = true }
+eventfull_program_testkit = { workspace = true }
 
 [dev-dependencies]
 eventfull_export_client = { workspace = true }
 eventfull_export_host = { workspace = true }
 eventfull_export_testkit = { workspace = true }
-exact_units = { workspace = true, features = ["std", "information"] }
+eventfull_module_host = { workspace = true }
 futures-lite = { workspace = true }
-tempfile = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread"] }
 wire_weaver = { workspace = true, features = ["std"] }
 
 [lints]

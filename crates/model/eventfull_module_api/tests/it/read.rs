@@ -1,7 +1,7 @@
 use eventfull_module_api::{
     ABOUT_MAX, DeviceKind, DeviceOwned, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, MODEL_MAX, NeedsOwned, PERMISSIONS_MAX, Part,
     PermissionKindOwned, PermissionOwned, SERVES_MAX, SHAPE_MAX, ServedOwned, SettingsGroupOwned, Shape, ShapeError, ShapeOwned, VERSION,
-    is_id, misleads,
+    is_id, misleads, one_line,
 };
 use exact_units::{Bytes, Count};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -192,6 +192,13 @@ fn an_id_is_ascii_and_has_no_other_characters() {
         let is_inside = is_letter || c.is_ascii_digit() || matches!(c, '-' | '_');
         assert_eq!(is_id(&format!("tech.a{c}")), is_inside, "{c:?} inside");
     }
+}
+
+#[test]
+fn a_text_is_cut_to_one_line_at_a_whole_character() {
+    assert_eq!(one_line("é".repeat(8), 8), "é".repeat(4), "no more than the limit");
+    assert_eq!(one_line(format!("a{}", "é".repeat(8)), 8).len(), 7, "no half character");
+    assert_eq!(one_line(" no\r\n\tdisk \u{202e}left\u{200b} ".into(), 100), "no disk left");
 }
 
 #[test]

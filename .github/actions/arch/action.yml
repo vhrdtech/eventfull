@@ -63,17 +63,17 @@ runs:
       uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
       with:
         tool: ${{ inputs.tools }}
-    # spl, spirit_level's CLI, at its 0.20.0 release; the built binary is kept between runs
+    # spl, spirit_level's CLI, at its 0.22.0 release; the built binary is kept between runs
     - if: inputs.spl == 'true'
       id: spl-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cargo/bin/spl
-        key: spl-df3c0e1e19a5ed73c054ac5fecb80e892a86c60e-archlinux
+        key: spl-5fe5b24f9d241a16cfac2af1114ddd7baad02d2c-archlinux
     - if: inputs.spl == 'true' && steps.spl-cache.outputs.cache-hit != 'true'
       shell: bash
       run: >-
-        cargo install --locked --git https://github.com/romixlab/spirit_level --rev df3c0e1e19a5ed73c054ac5fecb80e892a86c60e
+        cargo install --locked --git https://github.com/romixlab/spirit_level --rev 5fe5b24f9d241a16cfac2af1114ddd7baad02d2c
         spirit_level_cli
     # the tools the lints run, at the versions spl tests them with
     - if: inputs.spl == 'true'

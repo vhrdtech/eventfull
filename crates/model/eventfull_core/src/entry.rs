@@ -13,11 +13,11 @@ use ww_version::FullVersion;
 use ww_version::FullVersionOwned;
 
 use crate::blobs::{DropBlobs, StoredBlob};
-use crate::ids::{RunId, TrackId};
+use crate::ids::{ClockRef, RunId, TrackId};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
 use crate::{blobs::DropBlobsOwned, user::ActorDefOwned, user::UserItemOwned};
-use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
+use eventfull_time::{ClockKey, ClockOrigin, ClockSpan, MapSegment, Rate, Tick, TickSpan};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
@@ -79,6 +79,11 @@ pub struct Entry<'i> {
     #[default = None]
     #[since = "w4.6"]
     pub place: Option<u64>,
+    /// The clocks the project keeps from this entry on: those the call names by a run, unless an entry before kept them.
+    /// Whatever becomes of the run, what names it and the key means this clock. An undo of the entry keeps them.
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub clocks: RefVec<'i, KeptClock>,
 }
 
 /// One entry of a run's facts track: its place among the run's [Entry] records in track order, from 0.
@@ -549,6 +554,22 @@ pub struct PutMapSegment {
     #[default = false]
     #[since = "w3.2"]
     pub one_way: bool,
+    /// A run that defines clock `from`: the clock is the one it defines. None for a clock that no run defines, and in
+    /// what older builds saved ([ClockRef]).
+    #[default = None]
+    #[since = "w4.18"]
+    pub from_run: Option<RunId>,
+    /// [Self::from_run] of clock `to`.
+    #[default = None]
+    #[since = "w4.18"]
+    pub to_run: Option<RunId>,
+}
+
+impl PutMapSegment {
+    /// The clocks the segment leads from and to.
+    pub fn clocks(&self) -> (ClockRef, ClockRef) {
+        (ClockRef { key: self.from, run: self.from_run }, ClockRef { key: self.to, run: self.to_run })
+    }
 }
 
 /// The manual segment from `from` to `to` that starts at `a0`, dropped.
@@ -557,6 +578,21 @@ pub struct DropMapSegment {
     pub from: ClockKey,
     pub to: ClockKey,
     pub a0: Tick,
+    /// As [PutMapSegment::from_run].
+    #[default = None]
+    #[since = "w4.18"]
+    pub from_run: Option<RunId>,
+    /// As [PutMapSegment::to_run].
+    #[default = None]
+    #[since = "w4.18"]
+    pub to_run: Option<RunId>,
+}
+
+impl DropMapSegment {
+    /// The clocks the segment leads from and to.
+    pub fn clocks(&self) -> (ClockRef, ClockRef) {
+        (ClockRef { key: self.from, run: self.from_run }, ClockRef { key: self.to, run: self.to_run })
+    }
 }
 
 /// Run `run` pinned as shown for track `track` over `range`, or over all it holds: a layer above every put of the
@@ -597,6 +633,11 @@ pub struct Prune<'i> {
     #[default = None]
     #[since = "w4.6"]
     pub runs: Option<RefVec<'i, RunId>>,
+    /// The runs whose kept clocks ([Entry::clocks]) the project lets go: no longer its own, and nothing names them, nor
+    /// can an undo bring back what did.
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub forgets: RefVec<'i, RunId>,
 }
 
 /// A cut of the project's pieces: the entry that starts the piece the cut makes, its wall time the piece's start
@@ -611,6 +652,25 @@ pub struct PieceCut<'i> {
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Compact<'i> {
     pub runs: RefVec<'i, RunId>,
+    /// The clocks of these runs, as far as they were read: what names a run and a key still means its clock.
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub clocks: RefVec<'i, KeptClock>,
+    /// As [Prune::forgets].
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub forgets: RefVec<'i, RunId>,
+}
+
+/// A clock of a run as the project keeps it for when the run is gone, as far as it tells one clock from another.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct KeptClock {
+    pub run: RunId,
+    pub key: ClockKey,
+    pub rate: Rate,
+    pub origin: ClockOrigin,
+    /// A module made the run: its clocks are a module's still.
+    pub by_module: bool,
 }
 
 /// A mirror at `path` of tracks of the project: the whole file when none, else these and always the project track

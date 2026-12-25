@@ -330,8 +330,8 @@ fn bring(view: &View<'_>, (one, two): (&Chosen, &Chosen), (start, args): (TickSp
         match (&one.clock, &two.clock) {
             (Some(a), Some(b)) if a.key() != b.key() => {
                 let mapless = |e: QueryError| QueryError::Nothing(format!("{e}; \"align\" puts their starts together instead"));
-                let there = map(view, b, a).map_err(mapless)?;
-                let back = map(view, a, b).map_err(mapless)?;
+                let there = map(view, two.run, b, a).map_err(mapless)?;
+                let back = map(view, two.run, a, b).map_err(mapless)?;
                 words = "by the map between their clocks".to_owned();
                 Way::Map { there, back, keys: (b.key(), a.key()) }
             }

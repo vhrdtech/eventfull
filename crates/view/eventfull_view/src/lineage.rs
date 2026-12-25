@@ -13,8 +13,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{ClockSpan, RunId, TrackId};
-use eventfull_store::{LaneTrack, Store, Tracks};
+use eventfull_core::{ClockSpan, InputReadOwned, RunId, TrackId, TrackReadOwned};
+use eventfull_store::{ClockNames, LaneTrack, Store, Tracks};
 
 use crate::Orientation;
 use crate::arrange::{Area, Arrangement, Slot, SlotKind};
@@ -31,7 +31,7 @@ pub struct Lineage {
     named: BTreeMap<TrackId, Vec<TrackId>>,
     /// The ranges of a source a derived track's runs read, by (derived, source), each once: only where every run
     /// read a range of it.
-    spans: BTreeMap<(TrackId, TrackId), Vec<ClockSpan>>,
+    spans: BTreeMap<(TrackId, TrackId), Vec<(RunId, ClockSpan)>>,
 }
 
 impl Lineage {
@@ -40,16 +40,17 @@ impl Lineage {
     /// stay.
     pub fn reread(&mut self, store: &Store, tracks: &Tracks) {
         let layers = store.all_layers();
-        let mut inputs: BTreeMap<RunId, Vec<(TrackId, Option<ClockSpan>)>> = BTreeMap::new();
+        let names = tracks.clock_graph().names();
+        let mut inputs: BTreeMap<RunId, Vec<ReadOf>> = BTreeMap::new();
         let mut recorded: BTreeMap<TrackId, Vec<TrackId>> = BTreeMap::new();
-        let mut spans: BTreeMap<(TrackId, TrackId), Vec<ClockSpan>> = BTreeMap::new();
+        let mut spans: BTreeMap<(TrackId, TrackId), Vec<(RunId, ClockSpan)>> = BTreeMap::new();
         let mut whole: BTreeSet<(TrackId, TrackId)> = BTreeSet::new();
         for facts in tracks.facts() {
             let shown = layers.get(&facts.id).into_iter().flatten().filter(|l| l.hidden_by.is_none()).map(|l| l.run);
             let runs: BTreeSet<RunId> = shown.chain([facts.run]).collect();
             for run in runs {
-                let read = inputs.entry(run).or_insert_with(|| read_by(store, run));
-                for &(source, range) in read.iter().filter(|(s, _)| *s != facts.id) {
+                let read = inputs.entry(run).or_insert_with(|| read_by(store, names, run));
+                for &(source, of, range) in read.iter().filter(|(s, ..)| *s != facts.id) {
                     let into = recorded.entry(facts.id).or_default();
                     if !into.contains(&source) {
                         into.push(source);
@@ -59,8 +60,8 @@ impl Lineage {
                         None => _ = whole.insert(pair),
                         Some(r) => {
                             let into = spans.entry(pair).or_default();
-                            if !into.contains(&r) {
-                                into.push(r);
+                            if !into.contains(&(of, r)) {
+                                into.push((of, r));
                             }
                         }
                     }
@@ -101,9 +102,10 @@ impl Lineage {
         set.into_iter().collect()
     }
 
-    /// The ranges of `source` that `derived` read, on the source's clocks, when every run of `derived` that read it
+    /// The ranges of `source` that `derived` read, each with the run it was read of and on that run's clock by its name
+    /// ([ClockNames]), when every run of `derived` that read it
     /// recorded a range; empty when one read all of it, or the relation is only named.
-    pub fn spans(&self, derived: TrackId, source: TrackId) -> &[ClockSpan] {
+    pub fn spans(&self, derived: TrackId, source: TrackId) -> &[(RunId, ClockSpan)] {
         self.spans.get(&(derived, source)).map_or(&[], Vec::as_slice)
     }
 
@@ -113,12 +115,18 @@ impl Lineage {
     }
 }
 
-/// The tracks run `run` of `store` read, each with the range it read; none when its record does not read.
-fn read_by(store: &Store, run: RunId) -> Vec<(TrackId, Option<ClockSpan>)> {
-    store.run_record(run).map_or_else(
-        |_| Vec::new(),
-        |r| r.inputs.iter().flat_map(|i| i.tracks.iter().map(|t| (t.identity.id(), t.range))).collect(),
-    )
+/// A track a run read, the run it was read of, and the range read.
+type ReadOf = (TrackId, RunId, Option<ClockSpan>);
+
+/// The tracks run `run` of `store` read, each range on its clock's name in `names`; none when its record does not read.
+fn read_by(store: &Store, names: &ClockNames, run: RunId) -> Vec<ReadOf> {
+    let Ok(record) = store.run_record(run) else { return Vec::new() };
+    let of = |i: &InputReadOwned| {
+        let from = i.run;
+        let read = |t: &TrackReadOwned| (t.identity.id(), from, t.range.map(|r| names.span(from, r)));
+        i.tracks.iter().map(read).collect::<Vec<_>>()
+    };
+    record.inputs.iter().flat_map(of).collect()
 }
 
 /// What the lane at a link's far end is to the lane hovered.

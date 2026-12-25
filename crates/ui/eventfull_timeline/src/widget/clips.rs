@@ -88,6 +88,10 @@ fn shows(store: &Store, readers: &mut Readers, input: &ClipInput<'_>, on: &ClipO
     let Some(source) = on.sources.first() else {
         return Ok(Shows::Nothing);
     };
+    // a clock of a run that no longer says what it counts
+    if source.run.is_some() {
+        return Ok(Shows::Nothing);
+    }
     let map = source_map(source, on.span, input.view.key()).map_err(LaneError::Clip)?;
     if input.framed.binary_search(&LaneTrack::of(source.track)).is_ok() {
         let facts = input.tracks.parts(source.track).next().ok_or(LaneError::NotReadable)?;

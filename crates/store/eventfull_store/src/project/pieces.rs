@@ -5,18 +5,18 @@
 //! a piece by itself: [ProjectFile::trim] removes the oldest on the caller's call, through the mux, so the chain
 //! still reads and resumes, also after a crash part way through.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{CallOwned, EntryOwned, EntryTrack, PruneOwned, RunId};
-use eventfull_time::Tick;
+use eventfull_core::{CallOwned, EntryOwned, EntryTrack, KEPT_CLOCKS_MAX, KeptClock, KeptClocks, PruneOwned, RunId};
+use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
 
 use super::{ProjectFile, ProjectInner, entries_at, entries_in};
 use crate::check::{CallAt, Lacks, StateRefused, taken};
 use crate::error::{Refused, StoreError, fs_err};
 use crate::live::FolderPieces;
-use crate::read::ChainReader;
+use crate::read::{ChainReader, ReadMode, RunReader};
 use crate::sources::{FolderChain, ProjectPieces, default_open_files};
 
 /// One piece of a project ([ProjectFile::pieces]).
@@ -142,6 +142,12 @@ impl ProjectFile {
         }
         // a crash before the pieces are removed leaves an attachment stored twice, the newest read
         self.inner.attachments_before_trim(&mux, folder, seq)?;
+        // the clocks an older build named and did not keep, read while the pieces are there: which runs leave is known after
+        let clocks = if fresh.is_empty() {
+            Vec::new()
+        } else {
+            self.inner.clocks_named(folder.dir())
+        };
         let left = mux.remove(&seqs).map_err(StoreError::Mux)?;
         let left_seqs: Vec<u64> = left.iter().flat_map(|l| &l.pieces).filter_map(|c| c.piece.ident.map(|i| i.seq)).collect();
         folder.set_left(left_seqs.clone());
@@ -156,9 +162,14 @@ impl ProjectFile {
         }
         // a crash before this entry leaves the runs in the project, and the next trim names them
         let runs = self.inner.runs_trimmed(folder.dir())?;
-        let call = CallOwned::Prune(PruneOwned { pieces: fresh.clone(), runs: (!runs.is_empty()).then_some(runs) });
+        let clocks = clocks.into_iter().filter(|c| runs.contains(&c.run)).collect();
+        let call = CallOwned::Prune(PruneOwned {
+            pieces: fresh.clone(),
+            forgets: self.inner.with_model(|m| m.kept_unneeded(&runs)),
+            runs: (!runs.is_empty()).then_some(runs),
+        });
         let mut w = self.inner.lock();
-        self.inner.call_unchecked(&mux, &mut w, self.inner.options.actor, call)?;
+        self.inner.call_unchecked(&mux, &mut w, self.inner.options.actor, super::Keeping { call, clocks })?;
         Ok(Trimmed { removed: fresh.len(), left })
     }
 
@@ -230,7 +241,7 @@ impl ProjectInner {
             super::offer_noted(&mut model, &entry.call, resolver, &mut failed);
             let track = entry.call.track();
             // a call refused for want of another project is no fault of the state
-            if model.apply(entry.wall, entry.actor, &entry.call).is_err() {
+            if model.apply_keeping(entry.wall, entry.actor, &entry.call, &entry.clocks).is_err() {
                 if model.base().is_some() || !model.state.references.is_empty() {
                     continue;
                 }
@@ -240,6 +251,29 @@ impl ProjectInner {
         }
         let took = held.into_iter().map(|(track, among)| (track, taken(&model, track), among));
         Ok(took.collect())
+    }
+
+    /// The clocks of the closed runs in `folder` that a user item or a map segment names and no entry kept; none of a run
+    /// that does not read, whose clocks no reader told before either.
+    fn clocks_named(&self, folder: &Path) -> Vec<KeptClock> {
+        let named: Vec<(RunId, ClockKey)> = self.with_model(|m| {
+            let closed = |run: RunId| m.state.runs.get(&run).is_some_and(eventfull_core::RunState::is_closed);
+            let kept = |run, key| m.state.kept.get(&run).is_some_and(|k: &KeptClocks| k.clock(key).is_some());
+            let named = m.clocks_named().into_iter().filter_map(|c| Some((c.run?, c.key)));
+            named.filter(|&(run, key)| !m.is_foreign(run) && closed(run) && !kept(run, key)).collect()
+        });
+        let mut out = Vec::new();
+        for of_run in named.chunk_by(|a, b| a.0 == b.0) {
+            let Some(&(run, _)) = of_run.first() else { continue };
+            let read = RunReader::open(folder, run, ReadMode::Prefix).and_then(|r| crate::parts::described_of(&r));
+            if let Ok(d) = read {
+                // as many as there is room for: a trim is not refused for them
+                let room = self.with_model(|m| m.state.kept.get(&run).map_or(KEPT_CLOCKS_MAX, KeptClocks::room));
+                let mut keys: BTreeSet<ClockKey> = of_run.iter().map(|(_, key)| *key).collect();
+                out.extend(crate::clock_names::clocks_of(run, &d).filter(|c| keys.remove(&c.key)).take(room));
+            }
+        }
+        out
     }
 
     /// The closed runs of the project in `folder` that left with its trimmed pieces: closed before the oldest piece

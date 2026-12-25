@@ -1,5 +1,6 @@
 //! The clocks of a project and the maps between them.
 
+use eventfull_store::ClockNames;
 use eventfull_time::{Clock, ClockKey};
 use eventfull_view::inspect::time::{ClockFacts, Maps};
 use serde::{Deserialize, Serialize};
@@ -29,9 +30,9 @@ pub struct ClocksAnswer {
 /// A clock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ClockRow {
-    /// What it is told apart by, 16 hex digits.
+    /// What it is told apart by, 16 hex digits. Runs may define one key as several clocks: each is a row then.
     pub key: String,
-    /// Its name; its key where it has none.
+    /// Its name; its key where it has none. With its run where the key alone means the clock of another run.
     pub name: String,
     /// What its tick 0 is.
     pub origin: &'static str,
@@ -69,9 +70,9 @@ pub(crate) fn key(key: ClockKey) -> String {
     format!("{:016x}", key.0)
 }
 
-/// `clock` with `maps`; none where the source knows no maps.
-pub(crate) fn row(clock: &Clock, maps: Option<Maps>) -> ClockRow {
-    let facts = ClockFacts::of(clock);
+/// `clock`, which goes by its name in `names`, with `maps`; none where the source knows no maps.
+pub(crate) fn row(clock: &Clock, names: &ClockNames, maps: Option<Maps>) -> ClockRow {
+    let facts = ClockFacts::of(clock, names);
     let (maps, maps_left, trouble) = maps.map_or_else(Default::default, |m| (m.maps, m.left, m.trouble));
     ClockRow {
         key: key(facts.key),
@@ -102,11 +103,11 @@ pub(crate) fn answer(view: &View<'_>, args: &ClocksArgs) -> Result<ClocksAnswer,
             let clocks = p.clocks();
             let all: Vec<&Clock> = clocks.iter().collect();
             let graph = p.tracks.clock_graph();
-            page(&all, at, |c| Ok(row(c, Some(Maps::read(graph, &clocks, c, None)))))?
+            page(&all, at, |c| Ok(row(c, clocks.names(), Some(Maps::read(graph, (&clocks, None), c, None)))))?
         }
         View::Tape(t) => {
             let all: Vec<&Clock> = t.described.clocks.values().collect();
-            page(&all, at, |c| Ok(row(c, None)))?
+            page(&all, at, |c| Ok(row(c, &ClockNames::default(), None)))?
         }
     };
     Ok(ClocksAnswer { clocks })

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use eventfull_query::{Question, Source, questions};
 use eventfull_samples::status::{INPUT_SAMPLES, Shown};
 use eventfull_store::{Store, StoreOptions};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 use serde_json::json;
 use ww_tape::{BlockKind, FileBlocks};
 
@@ -219,4 +220,54 @@ fn unknown_arguments_and_bad_times_are_refused_in_words() {
     let bad = refused(&source, r#"{"question": "items", "track": "rx.level", "from": "yesterday"}"#);
     assert!(bad.contains("from") && bad.contains("yesterday"), "{bad}");
     let _parsed = question(r#"{"question": "check"}"#);
+}
+
+/// Two recordings define one key at two rates: each is a clock of its own in the list, and both rows say so.
+#[test]
+fn a_key_that_runs_define_differently_is_two_clocks() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p.wwt");
+    let sample = sample(Shown::Done);
+    let record = sample.store.described(sample.run).expect("the definitions").run.clone().expect("a record");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("opens");
+    for (n, exponent) in [(1, 9), (2, 3)] {
+        let mut record = record.clone();
+        (record.producer.git_sha, record.inputs, record.covers) = (format!("{n}"), Vec::new(), None);
+        let mut w = store.begin_run(&record, eventfull_store::RunOptions::deterministic()).expect("a run");
+        let rate = eventfull_time::Rate::new(ww_tape::Magnitude::pow10(exponent));
+        let clock = Clock::with_tick_resolution(ClockKey(0xd1), ClockOrigin::Boot, rate, "device".into());
+        let clock = w.add_clock(&clock.expect("a clock")).expect("added");
+        let def = ww_tape::TrackDefOwned {
+            number: ww_tape::TrackNum::new(1),
+            key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name(&format!("track.{n}"))]),
+            clock: ww_tape::ClockNum::new(clock),
+            dimensions: Vec::new(),
+            items: ww_tape::ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned("Marker")),
+            label: format!("track.{n}"),
+            repeat: ww_tape::TrackRepeat::Stream,
+            kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: Vec::new(),
+            defined_twice: false,
+        };
+        let mut items = w.add_events_track(&def).expect("a track");
+        items.push(Tick(1), Tick(1), 0, b"x").expect("an item");
+        drop(items);
+        let run = w.id();
+        w.close(eventfull_store::CloseAs::Closed).expect("closes");
+        store.set_current(run).expect("shown");
+    }
+    let key = format!("{:016x}", 0xd1);
+    store.close().expect("closes");
+
+    let source = Source::open(&path, "eventfull_query tests").expect("opens");
+    let answer = ask(&source, r#"{"question": "clocks"}"#);
+    let told: Vec<_> = rows(&answer, "clocks").iter().filter(|c| c["key"] == json!(key)).collect();
+    assert_eq!(told.len(), 2, "both under the key that is in the file: {answer}");
+    assert_ne!(told[0]["rate"], told[1]["rate"]);
+    assert_ne!(told[0]["name"], told[1]["name"], "and told apart by name");
+    for clock in told {
+        let trouble = clock["trouble"].as_array().expect("a list");
+        assert!(trouble.iter().any(|t| t.as_str().is_some_and(|t| t.contains("differently"))), "{trouble:?}");
+    }
 }

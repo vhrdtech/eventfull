@@ -1,0 +1,49 @@
+[package]
+name = "eventfull_feed_api"
+description = "The contract of a block feed of eventfull: tape blocks between two programs in bounded frames, with their definitions, gaps and marks"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types: line 0, a design still open. The app and its own modules are built together
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[features]
+# The owned types (FrameOwned and the others), for whoever sends and receives
+std = [
+    "dep:eventfull_module_api",
+    "eventfull_time/std",
+    "exact_units/std",
+    "shrink_wrap/std",
+    "ww_api/std",
+    "ww_tape/std",
+    "ww_version/std",
+]
+# `Feed`, the contract as an async trait
+local = ["std", "dep:wire_weaver"]
+
+[dependencies]
+# its rule for texts shown to a person
+eventfull_module_api = { workspace = true, features = ["std"], optional = true }
+# ticks, as every other contract writes them
+eventfull_time = { workspace = true, features = ["shrink_wrap"] }
+exact_units = { workspace = true, features = ["shrink_wrap", "information", "dimensionless"] }
+shrink_wrap = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"], optional = true }
+ww_api = { workspace = true }
+# the numbers of tracks and items
+ww_tape = { workspace = true }
+# the contract's wire version
+ww_version = { workspace = true }
+
+[dev-dependencies]
+eventfull_feed_api = { workspace = true, features = ["local"] }
+
+[lints]
+workspace = true

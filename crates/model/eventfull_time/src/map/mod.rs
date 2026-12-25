@@ -399,6 +399,12 @@ impl ClockMap {
         self.one_way
     }
 
+    /// The same segments between clocks `from` and `to`.
+    #[must_use]
+    pub fn between(self, from: ClockKey, to: ClockKey) -> Self {
+        Self { from, to, ..self }
+    }
+
     /// The source clock.
     pub fn from(&self) -> ClockKey {
         self.from

@@ -427,6 +427,11 @@ impl Ring {
         })
     }
 
+    /// The seq of the newest piece seen, 0 before the first. Pieces are dropped only once a newer one is seen.
+    pub(crate) fn newest(&self) -> u64 {
+        self.newest.unwrap_or(0)
+    }
+
     /// The first tick of track `track` of run `run` in the pieces held, or of any of the run's tracks for None; None
     /// when no piece holds a chunk of it.
     pub(crate) fn first_tick(&self, run: RunId, track: Option<u64>) -> Option<i64> {

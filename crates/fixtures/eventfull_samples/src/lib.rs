@@ -246,7 +246,14 @@ pub fn file_clock() -> Result<Clock, SampleError> {
 /// tick.
 pub(crate) fn place_file(store: &eventfull_store::Store, at: Tick, slope: exact_units::Ratio64) -> Result<(), SampleError> {
     let segment = eventfull_time::MapSegment::new(Tick(0), None, at, slope, 0).ok_or(SampleError::Empty)?;
-    let put = eventfull_core::PutMapSegment { from: FILE_CLOCK, to: HOST, segment, one_way: false };
+    let put = eventfull_core::PutMapSegment {
+        from: FILE_CLOCK,
+        to: HOST,
+        segment,
+        one_way: false,
+        from_run: None,
+        to_run: None,
+    };
     store.call(eventfull_core::CallOwned::PutMapSegment(put))?;
     Ok(())
 }

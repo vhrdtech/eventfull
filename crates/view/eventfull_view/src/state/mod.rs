@@ -5,6 +5,7 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use eventfull_core::ItemRef;
+use eventfull_store::ClockNames;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, MapError, Rounding, Tick, TickSpan};
 
 use crate::axis::{IdleMode, TimeAxis};
@@ -92,6 +93,8 @@ impl core::error::Error for LinkError {
 #[derive(Debug, Clone)]
 pub struct ViewState {
     clock: Arc<Clock>,
+    /// The names of the runs' clocks that the clock goes by ([Self::follow_names]).
+    names: Option<Arc<ClockNames>>,
     settings: ViewSettings,
     window: Window,
     cursor: Option<Tick>,
@@ -158,6 +161,7 @@ impl ViewState {
         let mut v = Self {
             window: Window::new(window.anchor(), FloatSecs::of(0.0), FloatSecs::of(1.0))?,
             clock: Arc::new(clock),
+            names: None,
             settings: ViewSettings::default(),
             cursor: None,
             hover: None,
@@ -198,6 +202,42 @@ impl ViewState {
     /// The reference clock.
     pub fn clock(&self) -> &Clock {
         &self.clock
+    }
+
+    /// Goes by `names`, the names of the runs' clocks now: where they changed since the last call, the reference clock and
+    /// that of a linked context get the names they have now ([ClockNames::renamed]). True when the view's own did.
+    ///
+    /// A view made since goes by them already. A timeline does this each frame; a host does it before it takes the clock
+    /// of a view that no timeline shows.
+    pub fn follow_names(&mut self, names: &Arc<ClockNames>) -> bool {
+        let before = self.names.replace(Arc::clone(names));
+        let Some(before) = before.filter(|b| !Arc::ptr_eq(b, names)) else {
+            return false;
+        };
+        let was = self.clock.key();
+        let is = names.renamed(was, &before);
+        let shared = self.through.as_ref().map_or(was, |t| t.context().key());
+        let shared_is = names.renamed(shared, &before);
+        if shared != shared_is {
+            if let Some(link) = &self.link {
+                link.context().rename_clock(shared, shared_is);
+            }
+            if let Some(through) = &mut self.through {
+                Arc::make_mut(through).rename_context(shared_is);
+            }
+            if let Some(seen) = &mut self.seen {
+                seen.window = seen.window.map(|w| w.with_clock(shared_is));
+            }
+        }
+        if was == is {
+            return false;
+        }
+        self.clock = Arc::new(Clock::clone(&self.clock).with_key(is));
+        self.window = self.window.with_clock(is);
+        if let Some(glide) = &mut self.glide {
+            glide.rename_clock(is);
+        }
+        true
     }
 
     /// The UTC of the clock's tick 0, in nanoseconds since the Unix epoch, when the host knows it (TL-262).

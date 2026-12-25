@@ -1,0 +1,30 @@
+[package]
+name = "eventfull_feed_store"
+description = "Joins a block feed of eventfull to a store: sends the tracks of its runs, and writes what a feed brings into a run"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["std"] }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true, features = ["information", "std"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_self = { workspace = true }
+ww_tape = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_feed = { workspace = true, features = ["fakes"] }
+tempfile = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

@@ -1,5 +1,6 @@
 //! The tracks of a source, listed and one in full.
 
+use eventfull_store::ClockNames;
 use eventfull_store::describe::track_def_id;
 use eventfull_time::{Clock, Period, Tick, TickSpan};
 use eventfull_view::amount::sample_rate;
@@ -159,7 +160,7 @@ fn project_row(view: &View<'_>, project: &Project<'_>, chosen: &Chosen) -> Track
 }
 
 fn row(view: &View<'_>, chosen: &Chosen, (count, span): (Option<u64>, Option<TickSpan>), (runs, writing): (u64, bool)) -> TrackRow {
-    let times = Times::of(view, chosen.clock.clone());
+    let times = Times::of(view, chosen.run, chosen.clock.clone());
     TrackRow {
         kind: words::kind_name(&chosen.def),
         item: text::name(&words::item_type_name(&chosen.def)),
@@ -240,7 +241,7 @@ pub(crate) fn one(view: &View<'_>, args: &TrackArgs) -> Result<TrackAnswer, Quer
         stale: None,
     };
     match view {
-        View::Tape(_) => out.clock = chosen.clock.as_ref().map(|c| clock_row(c, None)),
+        View::Tape(_) => out.clock = chosen.clock.as_ref().map(|c| clock_row(c, &ClockNames::default(), None)),
         View::Project(p) => {
             if let Some(facts) = p.facts(chosen.id) {
                 out.dimensions = pairs(&facts.dimensions);
@@ -248,8 +249,8 @@ pub(crate) fn one(view: &View<'_>, args: &TrackArgs) -> Result<TrackAnswer, Quer
                 out.relations = facts.relations.iter().map(|r| (text::name(&r.name), r.target.map(|t| p.name(t)))).collect();
             }
             let clocks = p.clocks();
-            let maps = |c: &Clock| eventfull_view::inspect::time::Maps::read(p.tracks.clock_graph(), &clocks, c, None);
-            out.clock = chosen.clock.as_ref().map(|c| clock_row(c, Some(maps(c))));
+            let maps = |c: &Clock| eventfull_view::inspect::time::Maps::read(p.tracks.clock_graph(), (&clocks, Some(chosen.run)), c, None);
+            out.clock = chosen.clock.as_ref().map(|c| clock_row(c, clocks.names(), Some(maps(c))));
             let runs = runs_of(p, &chosen);
             out.runs_left = runs.len().saturating_sub(RUNS_READ_MAX) as u64;
             let mut makers = Makers::default();
@@ -258,13 +259,14 @@ pub(crate) fn one(view: &View<'_>, args: &TrackArgs) -> Result<TrackAnswer, Quer
                 // a run counts on its own clock, which another run's need not be
                 let own = p.store.described(run).ok().and_then(|d| {
                     let def = d.tracks.values().find(|t| track_def_id(t) == chosen.id)?;
-                    d.clocks.get(&def.clock.get()).cloned()
+                    let own = d.clocks.get(&def.clock.get())?;
+                    Some(own.clone().with_key(clocks.names().name(run, own.key())))
                 });
                 out.runs.push(RunFigures {
                     run: p.runs.of(run),
                     maker: makers.of(p, run),
                     count: held.map(|h| h.items),
-                    span: held.and_then(|h| span_of(h.ticks)).map(|s| Times::of(view, own).span(s)),
+                    span: held.and_then(|h| span_of(h.ticks)).map(|s| Times::of(view, run, own).span(s)),
                     writing: p.is_live(run),
                 });
             }

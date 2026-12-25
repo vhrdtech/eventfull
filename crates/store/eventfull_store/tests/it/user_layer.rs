@@ -40,7 +40,12 @@ fn options(actor: u64) -> ProjectOptions {
 fn marker(project: &ProjectFile, n: u64, at: i64) -> UserItemOwned {
     UserItemOwned {
         id: EntryRef::Project(ProjectRef { project: project.id(), ordinal: 1000 + n }),
-        anchors: vec![AnchorOwned { clock: HOST, place: Place::At(Tick(at)), on: OnOwned::Time }],
+        anchors: vec![AnchorOwned {
+            clock: HOST,
+            place: Place::At(Tick(at)),
+            on: OnOwned::Time,
+            run: None,
+        }],
         parent: None,
         payload: TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
         based_on: None,
