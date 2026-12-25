@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed_api::{Bad, DEFINITIONS_MAX, FrameOwned, Gap, HowOwned, Limits, Part, TRACKS_MAX};
+use eventfull_feed_api::{Bad, DEFINITIONS_MAX, FrameOwned, Gap, HowOwned, Limits, Part, REPLACED_MAPS_MAX, TRACKS_MAX};
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
 use ww_tape::open::check_definition;
@@ -41,6 +41,8 @@ pub(super) struct Written {
     records: Vec<Arc<[u8]>>,
     /// The bytes of all of them
     records_len: usize,
+    /// The bytes of the maps that took the place of another
+    replaced_len: usize,
     known: BTreeSet<Arc<[u8]>>,
     /// The same ones as the other side checks them
     definitions: Definitions,
@@ -72,6 +74,7 @@ impl Written {
             direction,
             records: Vec::new(),
             records_len: 0,
+            replaced_len: 0,
             known: BTreeSet::new(),
             definitions: Definitions::new(),
             unlinked: None,
@@ -161,6 +164,7 @@ impl Written {
         self.known.remove(&before);
         self.known.insert(Arc::clone(&record));
         self.records_len = self.records_len.saturating_sub(before.len()).saturating_add(record.len());
+        self.replaced_len = self.replaced_len.saturating_add(record.len());
         // over the next link it goes where the one before went: an epoch clock may stand by it
         *held = Arc::clone(&record);
         if place < self.defined {
@@ -185,6 +189,9 @@ impl Written {
         within(Part::Definition, len, self.takes.definition.get().min(self.takes.unfinished.get()))?;
         let held = self.records_len.saturating_sub(before.map_or(0, <[u8]>::len));
         within(Part::Definition, held.saturating_add(len), self.takes.definitions.get())?;
+        if before.is_some() {
+            within(Part::Definition, self.replaced_len.saturating_add(len), REPLACED_MAPS_MAX.get())?;
+        }
         let (count, count_max) = (
             self.records.len().saturating_add(usize::from(before.is_none())),
             u32::try_from(DEFINITIONS_MAX).unwrap_or(u32::MAX),

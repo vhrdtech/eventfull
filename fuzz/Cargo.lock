@@ -550,6 +550,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_feed_store"
+version = "0.132.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_feed",
+ "eventfull_feed_api",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_self",
+ "ww_tape",
+]
+
+[[package]]
 name = "eventfull_fuzz_targets"
 version = "0.0.0"
 dependencies = [
@@ -620,12 +635,15 @@ name = "eventfull_module_trial"
 version = "0.132.0"
 dependencies = [
  "drm",
+ "eventfull_core",
  "eventfull_feed",
  "eventfull_feed_api",
+ "eventfull_feed_store",
  "eventfull_module",
  "eventfull_module_api",
  "eventfull_module_host",
  "eventfull_module_trial_api",
+ "eventfull_store",
  "eventfull_time",
  "exact_units",
  "futures-lite",

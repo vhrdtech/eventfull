@@ -35,9 +35,7 @@ pub trait WriteItems {
     fn poll_room(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
 
     /// Defines a clock, a map, a type or a track. The same definition again changes nothing. A map between the same two
-    /// clocks as one before replaces it.
-    ///
-    /// Tracks of one clock are defined before its first mark: a track defined later may lie before what is covered.
+    /// clocks as one before replaces it. A track may come at any time, also after a mark of another track of its clock.
     fn define(&mut self, definition: &DescribeOwned) -> Result<(), Self::Error>;
 
     /// Says that the run which the track came from is over ([News::Restart](crate::News::Restart)). What follows under its

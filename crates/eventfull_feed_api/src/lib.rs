@@ -44,8 +44,8 @@ pub use frame::{BlockPart, DefinePart, End, Frame, Gap, GapCause, How, Late, Mar
 #[cfg(feature = "std")]
 pub use frame::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, HowOwned};
 pub use limits::{
-    BLOCK_MIN, DEFINITIONS_MAX, DELAY_MAX, FRAME_MIN, INPUT_CREDIT, Limits, OUTPUT_WINDOW, REASON_MAX, TRACKS_MAX, UNFINISHED_MIN,
-    UNPACKED_MIN,
+    BLOCK_MIN, DEFINITIONS_MAX, DELAY_MAX, FRAME_MIN, INPUT_CREDIT, Limits, OUTPUT_WINDOW, REASON_MAX, REPLACED_MAPS_MAX, TRACKS_MAX,
+    UNFINISHED_MIN, UNPACKED_MIN,
 };
 #[cfg(feature = "local")]
 pub use local::{Feed, FeedDyn};

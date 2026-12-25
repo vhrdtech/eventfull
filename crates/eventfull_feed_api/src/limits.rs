@@ -5,9 +5,9 @@ use exact_units::units::{Byte, Item};
 use exact_units::{Bytes, Count, Fixed, Millis};
 use shrink_wrap::prelude::*;
 
-/// The credit of `input`: 4 MiB. At 64 KiB a frame it is 64 frames on the way, enough for more than 500 MB/s between two
-/// programs of one PC. More only makes a call beside the feed wait longer.
-pub const INPUT_CREDIT: Bytes<u32> = Fixed::new(4 << 20);
+/// The credit of `input`: 1 MiB, 16 frames of 64 KiB on the way. Four times that was slower on two PCs, and a call beside
+/// the feed waited longer.
+pub const INPUT_CREDIT: Bytes<u32> = Fixed::new(1 << 20);
 /// The most of `output` on the way and not yet taken: 1 MiB. Four times that was no faster, and a call beside the feed
 /// waited three times as long.
 pub const OUTPUT_WINDOW: Bytes<u32> = Fixed::new(1 << 20);
@@ -21,6 +21,11 @@ pub const TRACKS_MAX: usize = 4096;
 /// Without it many tiny ones
 /// would take far more memory than their bytes. A map that replaces one is not counted again.
 pub const DEFINITIONS_MAX: usize = 4 * TRACKS_MAX;
+/// The most bytes of maps that take the place of another one, for each run of a feed: 16 MiB, as much as all definitions
+/// of an attach may have by default. A map of a recording of hours has some KiB, so it can change thousands of times.
+///
+/// Only the last map between two clocks is held, but each change is work for whoever stores it.
+pub const REPLACED_MAPS_MAX: Bytes<u32> = Fixed::new(16 << 20);
 /// The least that [Limits::frame] may be: smaller frames would cost more than what they carry.
 pub const FRAME_MIN: Bytes<u32> = Fixed::new(1 << 10);
 /// The least that [Limits::block] may be: a block holds the head of its chunk and one item of common size.

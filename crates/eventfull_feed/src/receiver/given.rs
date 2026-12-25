@@ -4,19 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use eventfull_feed_api::{DEFINITIONS_MAX, Limits, Part};
-use exact_units::{Bytes, Fixed};
+use eventfull_feed_api::{DEFINITIONS_MAX, Limits, Part, REPLACED_MAPS_MAX};
 use ww_self::signature::{SIGNATURE_LEN, api_hash};
 use ww_tape::{ClockNum, DescribeOwned};
 
 use super::assemble::{size, wide};
 use crate::error::Wrong;
-
-/// The most bytes of maps that take the place of another one, for each run of a feed: 16 MiB, as much as all definitions
-/// of an attach may have by default. A map of a recording of hours has some KiB, so it can change thousands of times.
-///
-/// Only the last map between two clocks is held, but each change is work for whoever stores it.
-const REPLACED_MAPS_MAX: Bytes<u32> = Fixed::new(16 << 20);
 
 type Hash = [u8; SIGNATURE_LEN];
 
@@ -35,8 +28,8 @@ pub(super) struct Given {
 }
 
 impl Given {
-    /// Forgets what was defined, but not how much was replaced. For the inputs of a module: another source of the same
-    /// runs may number their clocks anew.
+    /// Forgets what was defined, but not how much was replaced. For the inputs of a module: each attach may be
+    /// of other tracks.
     pub fn forget_definitions(&mut self) {
         *self = Self { replaced: self.replaced, ..Self::default() };
     }

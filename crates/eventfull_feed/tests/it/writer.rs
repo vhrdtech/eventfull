@@ -10,7 +10,9 @@ use eventfull_feed::{
     Begin, Broken, Carrier, EventBatch, EventRef, FeedReader, FeedWriter, LinkOptions, MemoryEnd, MemoryLink, Misuse, News, Pump,
     PumpError, ReadError, ReadItems as _, Receiver, SampleBatch, TrackForm, TrackShape, WriteError, WriteItems as _, halves,
 };
-use eventfull_feed_api::{Bad, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Next, Part, RunId, TRACKS_MAX};
+use eventfull_feed_api::{
+    Bad, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Next, Part, REPLACED_MAPS_MAX, RunId, TRACKS_MAX,
+};
 use eventfull_time::Tick;
 use exact_units::{Bytes, Count, Fixed};
 use ww_tape::{
@@ -666,6 +668,39 @@ fn a_map_defined_again_replaces_the_one_before() {
     all.pop();
     all.push(map(1002));
     assert_eq!(definitions(&mut pair), all, "a new link starts with the last one only");
+}
+
+/// What the other side ends the feed for, the author hears at the map, and may go on without it.
+#[test]
+fn a_map_that_changes_too_often_is_refused_before_it_is_sent() {
+    let clock = DescribeOwned::Clock(ClockDefOwned {
+        number: ClockNum::new(2),
+        key: ClockKey::new(2),
+        rate: eventfull_time::Rate::new(Magnitude::pow10(9)),
+        resolution: exact_units::MagnitudeOf::new(Magnitude::pow10(-9)),
+        origin: ClockOrigin::Boot,
+        label: "device".into(),
+    });
+    let map = |b0| {
+        let segment = |at: i64| MapSegment::new(at * 1000, Some(at * 1000 + 1000), b0 + at * 1000, Ratio64::ONE, 0).expect("a segment");
+        DescribeOwned::Map(ClockMapOwned {
+            from: ClockNum::new(2),
+            to: ClockNum::new(1),
+            segments: (0..8000).map(segment).collect(),
+        })
+    };
+    let mut pair = Pair::new(Limits::DEFAULT);
+    pair.writer.define(&clock).expect("a clock");
+    let len = record(&map(1)).len();
+    let changes = REPLACED_MAPS_MAX.get() as usize / len;
+    for change in 0..=changes {
+        pair.writer.define(&map(1 + (change % 2) as i64)).expect("within the limit");
+        definitions(&mut pair);
+    }
+    let refused = pair.writer.define(&map(3));
+    assert!(matches!(refused, Err(WriteError::Refused(_))), "one more: {refused:?}");
+    pair.writer.define(&made().definitions[0]).expect("the feed goes on");
+    assert!(!definitions(&mut pair).contains(&map(3)), "it was not sent");
 }
 
 /// A receiver of the output [RUN] that holds nothing.

@@ -218,8 +218,8 @@ async fn ask(client: &FeedTrialClient) {
 /// It is full when nothing more goes in after 100 calls there and back than before them. So those calls passed a full feed,
 /// however slow the PC is.
 async fn fill(carrier: &mut HostCarrier, client: &FeedTrialClient) -> u32 {
-    /// What the credit and the window of the link hold: 4 MiB in and 1 MiB out.
-    const HELD_MIN: u32 = 5 << 20;
+    /// What the credit and the window of the link hold: 1 MiB each way.
+    const HELD_MIN: u32 = 2 << 20;
     /// More than the link holds with the queues at each end: 32 MiB.
     const FRAMES: u32 = 1024;
     let mut sent = 0;
