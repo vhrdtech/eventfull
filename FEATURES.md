@@ -5448,12 +5448,10 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - A module's link holds no message back to gather more. Credit comes back at once, which more than doubled the rate into a module.
   - Where: `eventfull_module/src/{serve,run}.rs`, `eventfull_module_api/src/contract.rs`.
   - Tested: `eventfull_module_trial/tests/it/kit.rs`.
-- 🐛 **MOD-15 last-report-lost**
-  - The last report of a long call was once not sent: `a_thousand_reports_a_second_are_few_on_the_link` waited for it for 20 s, in one of
-    about 240 runs. A second try under load, alone and on two cores, did not bring it back.
-  - Suspected: the answer waits 1 ms of real time for the last report (`LAST_REPORT_WAIT`), and a report whose call is over is left out.
-    The answer should wait until each listener took it.
-  - Where: `eventfull_module/src/long.rs`.
+- ✅ **MOD-15 last-report-kept**
+  - The answer of a long call waits until every listener took its last report, at most 1 s. It waited 1 ms before, so a busy PC lost
+    the report.
+  - Where: `eventfull_module/src/long.rs`, with its tests.
 - ✅ **MOD-14 shared-module-kit**
   - What the kits, the clients and the tests of every contract have in common is there once: what a module says about itself, groups of
     settings, jobs side by side, a work written as one async function, a program called with a limit, a program started in a test.
