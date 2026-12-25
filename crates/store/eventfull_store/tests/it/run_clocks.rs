@@ -640,3 +640,29 @@ fn an_older_build_refuses_a_file_whose_runs_own_their_clocks() {
         assert!(!eventfull_core::reads_wire(WIRE_WITHOUT_BLOBS, wire), "piece {i} states {wire:?}");
     }
 }
+
+/// A map given to a run taken again, without another track, is in the file once the run is closed: a reader of the closed
+/// run is not to wait for the project's next piece to learn it.
+#[test]
+fn a_map_added_to_a_run_taken_again_is_read_once_it_is_closed() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open(&dir.path().join("p.wwt"));
+    let mut w = begin(&store, 1);
+    assert_eq!(w.add_clock(&device(FIRST.0)).expect("the device's clock"), 1);
+    add_track(&mut w, 1, 1);
+    let run = close(w);
+    let mut again = store.reopen(run, options(1, 0)).expect("reopens");
+    again.add_clock(&common::clock(HOST, "host")).expect("a clock");
+    again.add_map(&map(DEVICE, HOST, 5)).expect("a map of its clock");
+    close(again);
+    let said = |when: &str| {
+        let d = store.described(run).expect("the definitions");
+        assert_eq!((d.clocks.len(), d.maps.len()), (2, 1), "{when}");
+        assert_eq!(store.clock_names().name(run, HOST), HOST, "{when}");
+    };
+    said("closed");
+    store.compact().expect("compacts");
+    said("compacted");
+    store.project().cut().expect("a new piece");
+    said("in a new piece");
+}

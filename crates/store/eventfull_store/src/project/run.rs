@@ -36,6 +36,10 @@ pub(crate) struct ProjectRun {
     kept_clocks: BTreeMap<u32, ClockNum>,
     /// The mux's number of each track, by the run's own number
     tracks: BTreeMap<u32, TrackNum>,
+    /// A track of the run on each of the mux's clocks: a clock's maps are put with the definition of a track on it
+    on_clocks: BTreeMap<ClockNum, TrackNum>,
+    /// A map came after a track was defined: no definition put since may lead to it
+    late_map: bool,
     /// The run's describe items held by the mux: their bytes and hashes.
     items: Vec<(Vec<u8>, ww_tape::ItemHash)>,
     /// Where the run's own record blocks go: its live log
@@ -123,6 +127,8 @@ impl ProjectRun {
             clocks: BTreeMap::new(),
             kept_clocks: BTreeMap::new(),
             tracks: BTreeMap::new(),
+            on_clocks: BTreeMap::new(),
+            late_map: false,
             items: Vec::new(),
         };
         let bundles = bundles
@@ -155,6 +161,8 @@ impl ProjectRun {
             clocks: BTreeMap::new(),
             kept_clocks: BTreeMap::new(),
             tracks: BTreeMap::new(),
+            on_clocks: BTreeMap::new(),
+            late_map: false,
             items: Vec::new(),
         };
         // a reopen refused writes nothing
@@ -233,7 +241,7 @@ impl ProjectRun {
     }
 
     /// Define map `map`, between clocks numbered by the run, in the project file.
-    pub(crate) fn add_map(&self, map: &ww_tape::ClockMapOwned) -> Result<(), StoreError> {
+    pub(crate) fn add_map(&mut self, map: &ww_tape::ClockMapOwned) -> Result<(), StoreError> {
         let num = |n: ClockNum| {
             self.clocks
                 .get(&n.get())
@@ -247,7 +255,9 @@ impl ProjectRun {
         });
         let bytes = held.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let def = Describe::from_ww_bytes(&bytes).map_err(StoreError::Encode)?;
-        self.project.mux()?.define_all(&[def]).map_err(StoreError::Mux)
+        self.project.mux()?.define_all(&[def]).map_err(StoreError::Mux)?;
+        self.late_map |= !self.on_clocks.is_empty();
+        Ok(())
     }
 
     /// Define tracks `defs` of the run in the project file, each with its identity id, owned by the run and on the mux's
@@ -259,6 +269,9 @@ impl ProjectRun {
         }
         let numbers = defs.iter().map(|(def, ..)| self.define_only(def)).collect::<Result<Vec<_>, _>>()?;
         self.project.mux()?.put_definitions(&numbers).map_err(StoreError::Mux)?;
+        for ((def, ..), number) in defs.iter().zip(&numbers) {
+            self.note_clock(def, *number)?;
+        }
         self.tracks.extend(defs.iter().map(|(def, ..)| def.number.get()).zip(numbers.iter().copied()));
         let outs = defs
             .iter()
@@ -345,8 +358,16 @@ impl ProjectRun {
     /// number there.
     fn define(&mut self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
         let number = self.define_unnumbered(def)?;
+        self.note_clock(def, number)?;
         self.tracks.insert(def.number.get(), number);
         Ok(number)
+    }
+
+    /// Note that track `number`, defined as `def`, is on its clock.
+    fn note_clock(&mut self, def: &TrackDefOwned, number: TrackNum) -> Result<(), StoreError> {
+        let clock = LogOut::clock(self, def.number.get(), def.clock.get())?;
+        self.on_clocks.insert(clock, number);
+        Ok(())
     }
 
     /// Define track `def` as [Self::define] does, without a number of the run: a track the store keeps for the run,
@@ -403,6 +424,12 @@ impl ProjectRun {
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
     /// every unit sent before them placed.
     pub(crate) fn end(&mut self, facts: Vec<CallOwned>) -> Result<(), StoreError> {
+        if self.late_map {
+            // a closed run is read from the file: its maps are not to come there with a later piece
+            let tracks: Vec<TrackNum> = self.on_clocks.values().copied().collect();
+            self.project.mux()?.put_definitions(&tracks).map_err(StoreError::Mux)?;
+            self.late_map = false;
+        }
         for call in facts {
             self.project.call(call)?;
         }
