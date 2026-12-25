@@ -189,9 +189,18 @@ evolution:
 
 # eventfull_core embeds its version's snapshot, so a tagged tree builds only with them. eventfull_evolution compiles
 # none of them and runs while eventfull_core lacks that snapshot.
-# The release's files: the snapshots of saved data at the new version, checked (perch release, before commit and tag)
-release-files:
+# The release's files: the snapshots of saved data and the examples' shape files at the new version (perch release, before commit and tag)
+release-files: && example-shapes
     cargo run -q -p eventfull_evolution -- save {{ saved_crates }}
+
+# A shape file holds the version of the kit, so each version bump makes these stale.
+# Write the shape files of the example modules of docs/modules.md (then commit them)
+example-shapes:
+    cargo build -q -p eventfull_example_reader -p eventfull_example_step
+    target/debug/thermolog_reader --shape
+    target/debug/smoothing_step --shape
+    cp target/debug/thermolog_reader.shape crates/fixtures/eventfull_example_reader/
+    cp target/debug/smoothing_step.shape crates/fixtures/eventfull_example_step/
 
 # Refresh the kittest image snapshots after an intended visual change (then commit tests/snapshots/*.png)
 snapshots:
