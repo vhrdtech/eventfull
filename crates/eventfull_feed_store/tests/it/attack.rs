@@ -14,7 +14,7 @@ use eventfull_feed::{
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Limits, Mark, RunId as FeedRun};
 use eventfull_feed_store::{FeedEnd, SinkError, StoreSink, StoreSource, TrackRefused};
 use eventfull_store::describe::{clock_to_tape, segment_to_tape};
-use eventfull_store::{CloseAs, Pressure, Store};
+use eventfull_store::{CloseAs, Pressure, ProjectOptions, Store, StoreOptions};
 use eventfull_time::{At, Clock, ClockKey, ClockMap, MapSegment, Ratio64, Rounding, Tick};
 use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, TrackDefOwned, TrackNum};
 
@@ -293,4 +293,63 @@ fn an_item_at_the_last_tick_reads() {
     let mut cursor = timeline.track(track.id).expect("the track").cursor(None).expect("a cursor");
     let batch = cursor.next_batch(NonZeroUsize::MIN).expect("reads").expect("the item");
     assert_eq!(batch.items.len(), 1);
+}
+
+/// A project in a file, in `dir`.
+fn in_file(dir: &std::path::Path, name: &str) -> Arc<Store> {
+    let options = StoreOptions::new(ProjectOptions { deterministic: false, ..ProjectOptions::deterministic() });
+    Arc::new(Store::open(&dir.join(name), options).expect("a project file"))
+}
+
+/// A closed recording with an item on each of `clocks`, and `map` between the first two.
+fn recorded(store: &Store, name: &str, clocks: &[Clock], map: Option<i64>) -> (RunId, Vec<eventfull_feed_store::StoreTrack>) {
+    let mut writer = begin(store, name);
+    for clock in clocks {
+        writer.add_clock(clock).expect("a clock");
+    }
+    if let (Some(ahead), [one, two, ..]) = (map, clocks) {
+        writer
+            .add_map(&ClockMap::new(one.key(), two.key(), vec![segment(ahead)]).expect("a map"))
+            .expect("the map");
+    }
+    let mut tracks = Vec::new();
+    for number in (1..).take(clocks.len()) {
+        let def = TrackDefOwned {
+            clock: ClockNum::new(number),
+            ..instants(number, &format!("{name}.{number}"))
+        };
+        add(&mut writer, &def).push(Tick(10), Tick(10), 0, &[1]).expect("an event");
+        tracks.push(sent(&writer, number, &def));
+    }
+    let run = writer.id();
+    writer.close(CloseAs::Closed).expect("closes");
+    (run, tracks)
+}
+
+#[test]
+#[ignore = "FEED-7: the runs of a project file share one map per pair of clocks, and the last one written counts"]
+fn a_module_cannot_replace_the_map_of_a_recording() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    let clocks = [clock(11, "device 1"), clock(12, "device 2")];
+    let (run, _) = recorded(&store, "recorder", &clocks, Some(1000));
+    store.set_current(run).expect("shown");
+    assert_eq!(on_device_2(&store), 6000, "as the recorder measured it");
+
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
+    let def = instants(1, "made");
+    let news = vec![
+        define_clock(1, &clocks[0]),
+        define_clock(2, &clocks[1]),
+        define_map(1, 2, 777_000),
+        define_track(&def),
+        items(1, 0, &[10], 1),
+        end(1, 1),
+    ];
+    module_says(news, &mut sink);
+    sink.close(FeedEnd::Finished).expect("closes");
+    // the open store may still hold the definitions it read before
+    Arc::into_inner(store).expect("the only one").close().expect("closes");
+    let store = in_file(dir.path(), "p.wwt");
+    assert_eq!(on_device_2(&store), 6000, "the module's run is not even shown");
 }
