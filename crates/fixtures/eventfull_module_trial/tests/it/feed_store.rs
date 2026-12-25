@@ -317,3 +317,25 @@ fn seeds_do_no_harm_in_a_file() {
         assert_eq!(found.verdict(), Verdict::Whole, "{}: the file after it", seed.name);
     }
 }
+
+/// A run without a clock of its own under a key is copied with the definition that another run gave the key, and the project of the
+/// copy refuses it. Goes to the seeds once it passes: the target finds it within minutes.
+#[test]
+#[ignore = "P2555#25dec-0757: the runs of a project share one table of clocks"]
+fn a_copied_run_has_no_clock_of_another_run() {
+    let other = |said| Step::Clock { number: 3, whose: Whose::OtherOwn, said };
+    let steps = [
+        own_clock(1),
+        other(Said::Same),
+        map(3, TickAt::Tens(1)),
+        Step::Reopen,
+        own_clock(1),
+        track(3, Kind::Series),
+        other(Said::OtherLabel),
+        Step::Reopen,
+        own_clock(1),
+        track(1, Kind::Events),
+    ];
+    let refused = run(&steps, None);
+    assert!(refused.is_empty(), "the sink takes all of it: {refused:?}");
+}
