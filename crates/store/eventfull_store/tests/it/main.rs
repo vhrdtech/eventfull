@@ -44,6 +44,7 @@ mod live;
 mod live_series;
 mod livelog;
 mod lone;
+mod marks_attacked;
 mod memory;
 mod memory_tracks;
 mod module_maps;

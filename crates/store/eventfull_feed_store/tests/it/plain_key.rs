@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use eventfull_core::{ClockRef, InputReadOwned, ProjectId, RunId};
 use eventfull_feed::WriteItems as _;
+use eventfull_feed_api::Input;
 use eventfull_feed_store::{FeedEnd, SinkError, StoreSink};
 use eventfull_store::describe::{clock_to_tape, track_def_id};
 use eventfull_store::{Aborted, CloseAs, LeftOutWhy, MissingReferences, ProjectOptions, Store, StoreError, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
-use ww_tape::{ClockNum, DescribeOwned, Magnitude, TrackDefOwned};
+use ww_tape::{ClockNum, DescribeOwned, ItemNum, Magnitude, TrackDefOwned, TrackNum};
 
 use crate::attack::{define_clock, define_map, define_track, end, in_file, items, module_says, recorded};
 use crate::made::{begin, begin_of};
@@ -298,4 +299,52 @@ fn a_clock_is_the_senders_or_an_inputs_and_counts_time() {
     sink.define(&DescribeOwned::Clock(def)).expect("its own, by name");
     assert_eq!(store.clock_names().name(other, DEVICE), DEVICE);
     assert_ne!(store.clock_names().name(own, DEVICE), DEVICE);
+}
+
+/// A clock that no run defines, as that of the wall time, and a mark on it. A module defines its key, and a map from it.
+#[test]
+#[ignore = "CORE-235: a key nobody defines goes to who defines it"]
+fn a_module_does_not_place_a_clock_that_no_run_defines_and_a_mark_is_on() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    recorded(&store, "host", &[clock(HOST.0, "host")], None);
+    // how a comment on the clock is saved now
+    let saved = store.clock_names().saved(DEVICE);
+    let made = module(&store, &[slow(), clock(HOST.0, "host")], Some(1000));
+    store.set_current(made).expect("shown");
+    let on = store.clock_names().resolve(saved);
+    let graph = store.clock_graph().expect("the graph");
+    assert!(on.is_none_or(|clock| !graph.has_path(clock, HOST)), "the module places the mark");
+}
+
+/// An app writes a run of a recording and of a module's data, which is marked as a module's: the clock that comes from the
+/// recording is a recording's still.
+#[test]
+#[ignore = "CORE-235: one module input marks the whole run"]
+fn a_module_does_not_place_a_recordings_clock_that_an_app_copied_with_a_modules_data() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    recorded(&store, "host", &[clock(HOST.0, "host")], None);
+    let input = |track, by_module| Input {
+        track: TrackNum::new(track),
+        run: eventfull_feed_api::RunId { record: [u8::try_from(track).expect("small"); 16], nonce: 0 },
+        first_item: ItemNum::new(0),
+        by_module,
+    };
+    let device = clock(DEVICE.0, "device");
+    let mut copy = StoreSink::for_app(begin(&store, "copy"), &[input(1, false), input(2, true)]).expect("a sink");
+    module_says(
+        vec![
+            define_clock(1, &device),
+            define_track(&instants(1, "copied")),
+            items(1, 0, &[10], 1),
+            end(1, 1),
+        ],
+        &mut copy,
+    );
+    copy.close(FeedEnd::Finished).expect("closes");
+    let made = module(&store, &[device, clock(HOST.0, "host")], Some(1000));
+    store.set_current(made).expect("shown");
+    let graph = store.clock_graph().expect("the graph");
+    assert!(!graph.has_path(DEVICE, HOST), "another module places it");
 }
