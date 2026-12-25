@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_field::Field` reads a value by the name its producer gave it, from a list of named values (AX-23).
 - `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
