@@ -1,8 +1,9 @@
 //! The GPU side of [Beams](super::Beams): the pipelines, and each beam's textures and the segments drawn into them.
 //!
 //! A half float texture blends but keeps 11 bits: past some 2000 strokes over a pixel the next adds nothing. So segments
-//! are blended [BATCH_SEGMENTS_MAX] at a time into a batch, and each batch is added into a texture of whole floats, which
-//! holds millions of strokes a pixel (TL-374). That one cannot blend: two of them take turns, one read, one written.
+//! are blended [BATCH_SEGMENTS_MAX] at a time into a batch, and each batch is added into a sum of two half floats, a value
+//! and what it was rounded by, which holds millions of strokes a pixel (TL-374). Two sums take turns, one read, one written.
+//! Whole floats would do too, but wgpu's OpenGL backend draws into none.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -19,8 +20,8 @@ use super::BeamStats;
 const BEAMS_WGSL: &str = include_str!("beams.wgsl");
 /// Light is added in half floats: every wgpu backend blends them, and few blend whole ones.
 const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
-/// What light is summed in where the adapter draws into it, else in [LIGHT_FORMAT].
-const SUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// What light is summed in: every wgpu backend draws into it.
+const SUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The most segments blended before they are added into the sum: fewer than half a float's steps can lie on a pixel twice.
 const BATCH_SEGMENTS_MAX: usize = 1 << 15;
 /// Segments not drawn yet after which a beam gets no more: a window that does not draw keeps this much, 12 MB.
@@ -110,8 +111,8 @@ struct Light {
     /// Each sum with its halo and its spread, to show.
     shown: [wgpu::BindGroup; 2],
     buffer: GrowBuffer,
-    /// The unit the halo was blurred in.
-    halo_unit: f32,
+    /// The unit the sum and the halo are in.
+    unit: f32,
     /// The spread is that of the light as it is.
     spread_drawn: bool,
 }
@@ -217,7 +218,6 @@ pub(super) struct BeamsRenderer {
     beam_layout: wgpu::BindGroupLayout,
     source_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    sum_format: wgpu::TextureFormat,
     segments: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     add: wgpu::RenderPipeline,
@@ -237,14 +237,11 @@ impl BeamsRenderer {
         if renderer.callback_resources.get::<Self>().is_some_and(|r| r.target == target) {
             return;
         }
-        let usages = render_state.adapter.get_texture_format_features(SUM_FORMAT).allowed_usages;
-        let is_drawn = usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
-        let sum_format = if is_drawn { SUM_FORMAT } else { LIGHT_FORMAT };
-        let r = Self::new(&render_state.device, target, sum_format);
+        let r = Self::new(&render_state.device, target);
         renderer.callback_resources.insert(r);
     }
 
-    fn new(device: &wgpu::Device, target: Target, sum_format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, target: Target) -> Self {
         let screen = ScreenUniform::new(device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("eventfull beams"),
@@ -276,7 +273,7 @@ impl BeamsRenderer {
         let source_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("eventfull beam light"),
             entries: &[
-                // whole floats are read texel by texel
+                // the sum is read texel by texel
                 texture(0, false),
                 texture(1, true),
                 wgpu::BindGroupLayoutEntry {
@@ -303,7 +300,7 @@ impl BeamsRenderer {
         };
         let adding = layout(&[Some(screen.layout()), Some(&beam_layout)]);
         let reading = layout(&[Some(screen.layout()), Some(&beam_layout), Some(&source_layout)]);
-        let into = |format, blend| wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::RED };
+        let into = |format, blend| wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL };
         let into_light = |operation: Option<wgpu::BlendOperation>| {
             let blend = operation.map(|operation| {
                 let part = wgpu::BlendComponent {
@@ -357,11 +354,10 @@ impl BeamsRenderer {
             buffers: &segment_buffer,
         };
         Self {
-            sum_format,
             segments: pipeline(&strokes("fs_segment"), into_light(Some(wgpu::BlendOperation::Add))),
             line: pipeline(&strokes("fs_line"), into_light(Some(wgpu::BlendOperation::Max))),
-            add: pipeline(&reads("vs_whole", "fs_add"), into(sum_format, None)),
-            fade_add: pipeline(&reads("vs_whole", "fs_fade_add"), into(sum_format, None)),
+            add: pipeline(&reads("vs_whole", "fs_add"), into(SUM_FORMAT, None)),
+            fade_add: pipeline(&reads("vs_whole", "fs_fade_add"), into(SUM_FORMAT, None)),
             halo_x: pipeline(&reads("vs_whole", "fs_halo_x"), into_light(None)),
             halo_y: pipeline(&reads("vs_whole", "fs_halo_y"), into_light(None)),
             spread_x: pipeline(&reads("vs_whole", "fs_spread_x"), into_light(None)),
@@ -396,7 +392,7 @@ impl BeamsRenderer {
         };
         let batch = texture(LIGHT_FORMAT, w, h);
         let [w, h] = if is_line { [1, 1] } else { [w, h] };
-        let sums = [(); 2].map(|()| texture(self.sum_format, w, h));
+        let sums = [(); 2].map(|()| texture(SUM_FORMAT, w, h));
         let half = |w, h| texture(LIGHT_FORMAT, w, h);
         let halo_x = half(w.div_ceil(step), h);
         let halo = half(w.div_ceil(step), h.div_ceil(step));
@@ -447,7 +443,7 @@ impl BeamsRenderer {
             uniform,
             beam_group,
             buffer: GrowBuffer::new(device, "eventfull beam segments", wgpu::BufferUsages::VERTEX),
-            halo_unit: 0.0,
+            unit: 1.0,
             spread_drawn: false,
         }
     }
@@ -586,6 +582,15 @@ impl CallbackTrait for SlotCallback {
             s.is_fresh = true;
         }
         let Some(l) = &mut s.light else { return Vec::new() };
+        let again = std::mem::take(&mut s.is_fresh);
+        if !is_line && l.unit != s.light_unit {
+            // units are powers of two: the sum goes from one to the other exactly
+            s.fade *= l.unit / s.light_unit;
+            l.unit = s.light_unit;
+        }
+        if again {
+            s.fade = 1.0;
+        }
         let [w, h] = size_px;
         let [x, y] = place.centre_px;
         let values = [
@@ -607,7 +612,6 @@ impl CallbackTrait for SlotCallback {
         }
         queue.write_buffer(&l.uniform, 0, &uniform);
         let count = u32::try_from(s.pending.len() / SEGMENT_BYTES).unwrap_or(u32::MAX);
-        let again = std::mem::take(&mut s.is_fresh);
         let is_changed = again || count > 0 || s.fade != 1.0;
         if is_changed {
             l.buffer.write(device, queue, &s.pending);
@@ -621,10 +625,8 @@ impl CallbackTrait for SlotCallback {
         } else {
             if is_changed {
                 r.add_light(encoder, l, count, again);
-            }
-            if is_changed || l.halo_unit != s.light_unit {
                 r.draw_halo(encoder, l);
-                (l.halo_unit, l.spread_drawn) = (s.light_unit, false);
+                l.spread_drawn = false;
             }
             if s.spread > 0.0 && !l.spread_drawn {
                 r.draw_spread(encoder, l);
