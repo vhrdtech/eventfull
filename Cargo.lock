@@ -1909,6 +1909,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_dataset_blocks"
+version = "0.132.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_dataset",
+ "eventfull_table_api",
+ "eventfull_time",
+]
+
+[[package]]
 name = "eventfull_dataset_view"
 version = "0.132.0"
 dependencies = [
@@ -1981,9 +1991,8 @@ version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_module_api",
+ "eventfull_module_client",
  "eventfull_module_host",
- "tokio",
- "tokio-util",
  "wire_weaver",
  "wire_weaver_client",
 ]
@@ -2029,12 +2038,11 @@ version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_module_api",
+ "eventfull_module_kit",
  "eventfull_time",
- "futures-lite",
  "shrink_wrap",
  "wire_weaver",
  "ww_api",
- "ww_version",
 ]
 
 [[package]]
@@ -2093,13 +2101,10 @@ dependencies = [
  "eventfull_export_client",
  "eventfull_export_host",
  "eventfull_export_module",
- "eventfull_module_host",
+ "eventfull_program_testkit",
  "futures-lite",
  "shrink_wrap",
- "tempfile",
- "tokio",
  "wire_weaver",
- "wire_weaver_client",
 ]
 
 [[package]]
@@ -2127,10 +2132,8 @@ dependencies = [
  "eventfull_export_testkit",
  "eventfull_export_text",
  "eventfull_module_host",
- "exact_units",
+ "eventfull_program_testkit",
  "futures-lite",
- "tempfile",
- "tokio",
  "wire_weaver",
 ]
 
@@ -2428,6 +2431,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_module_client"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "tokio",
+ "tokio-util",
+ "wire_weaver",
+ "wire_weaver_client",
+]
+
+[[package]]
 name = "eventfull_module_host"
 version = "0.132.0"
 dependencies = [
@@ -2454,6 +2469,18 @@ dependencies = [
  "ww_json",
  "ww_self",
  "ww_tape",
+]
+
+[[package]]
+name = "eventfull_module_kit"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_table_api",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_version",
 ]
 
 [[package]]
@@ -2551,6 +2578,20 @@ dependencies = [
  "exact_units",
  "libm",
  "tempfile",
+]
+
+[[package]]
+name = "eventfull_program_testkit"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "exact_units",
+ "tempfile",
+ "tokio",
+ "wire_weaver",
+ "wire_weaver_client",
 ]
 
 [[package]]
@@ -2660,6 +2701,19 @@ dependencies = [
  "wire_weaver",
  "ww_api",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_reader_module"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_module_kit",
+ "eventfull_reader_api",
+ "eventfull_table_api",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
 ]
 
 [[package]]
@@ -2886,6 +2940,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_step_module"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_module_kit",
+ "eventfull_step_api",
+ "eventfull_table_api",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+]
+
+[[package]]
 name = "eventfull_store"
 version = "0.132.0"
 dependencies = [
@@ -2968,6 +3035,86 @@ dependencies = [
  "shrink_wrap",
  "ww_api",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_table_client"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "eventfull_reader_api",
+ "eventfull_step_api",
+ "eventfull_table_api",
+ "wire_weaver",
+ "wire_weaver_client",
+]
+
+[[package]]
+name = "eventfull_table_host"
+version = "0.132.0"
+dependencies = [
+ "eventfull_reader_api",
+ "eventfull_step_api",
+ "eventfull_table_api",
+ "exact_units",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_table_program"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module",
+ "eventfull_module_api",
+ "eventfull_reader_api",
+ "eventfull_reader_module",
+ "eventfull_step_api",
+ "eventfull_step_module",
+ "eventfull_table_api",
+ "shrink_wrap",
+ "wire_weaver",
+ "wire_weaver_server",
+ "ww_client_server",
+]
+
+[[package]]
+name = "eventfull_table_testkit"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_program_testkit",
+ "eventfull_reader_api",
+ "eventfull_step_api",
+ "eventfull_table_api",
+ "eventfull_table_client",
+ "eventfull_table_host",
+ "exact_units",
+ "futures-lite",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_table_trial"
+version = "0.132.0"
+dependencies = [
+ "eventfull_curve",
+ "eventfull_dataset",
+ "eventfull_dataset_blocks",
+ "eventfull_module_host",
+ "eventfull_program_testkit",
+ "eventfull_reader_module",
+ "eventfull_step_module",
+ "eventfull_table_client",
+ "eventfull_table_host",
+ "eventfull_table_program",
+ "eventfull_table_testkit",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
 ]
 
 [[package]]

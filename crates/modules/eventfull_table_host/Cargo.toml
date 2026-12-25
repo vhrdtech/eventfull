@@ -1,0 +1,23 @@
+[package]
+name = "eventfull_table_host"
+description = "The app's side of steps and readers of eventfull: rows or bytes carried to a module, every answer checked, results bounded, progress and stop"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_reader_api = { workspace = true, features = ["local"] }
+eventfull_step_api = { workspace = true, features = ["local"] }
+eventfull_table_api = { workspace = true, features = ["std"] }
+# how much of a work is done
+exact_units = { workspace = true, features = ["std", "dimensionless", "information"] }
+# the calls of the contracts' local traits
+wire_weaver = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

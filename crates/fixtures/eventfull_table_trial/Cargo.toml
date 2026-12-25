@@ -1,0 +1,38 @@
+[package]
+name = "eventfull_table_trial"
+description = "Tests only: step and reader modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# The settings are wire types: their models go into a module's shape
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[dependencies]
+eventfull_program_testkit = { workspace = true }
+eventfull_reader_module = { workspace = true }
+eventfull_step_module = { workspace = true }
+eventfull_table_program = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+wire_weaver = { workspace = true, features = ["std"] }
+ww_api = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_curve = { workspace = true }
+eventfull_dataset = { workspace = true }
+eventfull_dataset_blocks = { workspace = true }
+eventfull_module_host = { workspace = true }
+eventfull_table_client = { workspace = true }
+eventfull_table_host = { workspace = true }
+eventfull_table_testkit = { workspace = true }
+exact_units = { workspace = true, features = ["std", "information"] }
+futures-lite = { workspace = true }
+
+[lints]
+workspace = true

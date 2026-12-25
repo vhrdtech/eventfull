@@ -5,8 +5,7 @@
 //! it has. What the program answers is untrusted: the exporter checks it, as it checks every module's answers.
 #![forbid(unsafe_code)]
 
-mod client;
 mod program;
 
-pub use client::{ExportClient, link};
-pub use program::{ExportProgram, Level};
+pub use eventfull_module_client::link;
+pub use program::{ExportClient, ExportProgram, Level};
