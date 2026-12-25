@@ -1279,6 +1279,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/{describe,clock_graph}.rs`, `clock_names/`, `project/{run,resume,compact}.rs`,
     `check/shared.rs`; `eventfull_view/src/inspect/time/maps.rs`, `layout.rs`.
   - Tested: `eventfull_store/src/clock_names/anew.rs` (names kept against names made anew after random operations),
+    `eventfull_store_ops` (`marks.rs`, `seeds-marks/`; fuzz target `mark-ops`, `just fuzz-mark-ops`),
     `eventfull_store/tests/it/{run_clocks,taken_marks,module_maps,layer_clocks}.rs`,
     `eventfull_feed_store/tests/it/{attack,plain_key}.rs`, `eventfull_view/tests/it/{clock_names,inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
 - 🐛 **CORE-240 clock-names-after-trim**

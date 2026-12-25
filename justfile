@@ -69,6 +69,8 @@ fuzz-smoke:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops smoke ../crates/fixtures/eventfull_store_ops/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-unsaved && mkdir smoke-unsaved
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops smoke-unsaved ../crates/fixtures/eventfull_store_ops/seeds-unsaved -- -runs=30 -max_len=320 {{ fuzz_limits }}
+    rm -rf smoke-marks && mkdir smoke-marks
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} mark-ops smoke-marks ../crates/fixtures/eventfull_store_ops/seeds-marks -- -runs=30 -max_len=192 {{ fuzz_limits }}
     rm -rf smoke-shape && mkdir smoke-shape
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape smoke-shape ../crates/fixtures/eventfull_module_trial/seeds-shape -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-answers && mkdir smoke-answers
@@ -93,6 +95,13 @@ fuzz-store-ops *args:
 fuzz-unsaved-ops *args:
     mkdir -p corpus-unsaved
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops corpus-unsaved ../crates/fixtures/eventfull_store_ops/seeds-unsaved -- -max_len=320 {{ fuzz_limits }} {{ args }}
+
+# Fuzz comments on the clocks of runs that go and come back: trims, saves, discards and a library (CORE-235). The corpus
+# grows in fuzz/corpus-marks, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-mark-ops *args:
+    mkdir -p corpus-marks
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} mark-ops corpus-marks ../crates/fixtures/eventfull_store_ops/seeds-marks -- -max_len=192 {{ fuzz_limits }} {{ args }}
 
 # Fuzz a module's shape file: the reader and the settings models over untrusted bytes (MOD-7). The corpus grows in
 # fuzz/corpus-shape, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
