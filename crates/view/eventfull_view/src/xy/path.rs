@@ -425,6 +425,7 @@ impl XyPath {
             range: from..range.end,
             last: from.checked_sub(1),
             cap,
+            visited: 0,
             out,
         };
         t.node(k, j);
@@ -446,11 +447,54 @@ impl XyPath {
             range,
             last: None,
             cap,
+            visited: 0,
             out,
         };
         t.node(k, j);
         let stopped = t.out.points.len() >= cap;
         stopped.then_some(t.last).flatten()
+    }
+
+    /// Whether samples `range` draw within [TraceView::points_max] points at the view's own step: then `out` holds
+    /// them, else a part of them.
+    pub fn trace_fits(&self, view: &TraceView, range: Range<usize>, out: &mut Trace) -> bool {
+        let step = view.step_px.max(TRACE_STEP_MIN_PX);
+        self.trace_at((view, step, view.points_max.max(2)), range, out).is_none()
+    }
+
+    /// Traces the strokes from sample `range.start` to `range.end - 1` into `out`, whatever their number, those that
+    /// reach within `margin_px` of the view drawn as they are: the samples it looked at.
+    pub(super) fn trace_strokes(&self, (view, margin_px): (&TraceView, f64), range: Range<usize>, out: &mut Trace) -> usize {
+        out.clear();
+        let Some((k, j)) = self.top() else { return 0 };
+        let step = view.step_px.max(TRACE_STEP_MIN_PX);
+        let world = step / view.transform.px_per_unit();
+        let margin = margin_px / view.transform.px_per_unit();
+        let mut t = Tracing {
+            path: self,
+            transform: view.transform,
+            visible: view.transform.visible(view.size_px).grown(world + margin),
+            world,
+            step_sq: step * step,
+            range,
+            last: None,
+            cap: usize::MAX,
+            visited: 0,
+            out,
+        };
+        t.node(k, j);
+        t.visited
+    }
+
+    /// The world point of the last sample when no stroke comes to it: a piece just begun.
+    pub fn lone_end(&self) -> Option<[f64; 2]> {
+        let last = self.len().checked_sub(1)?;
+        self.point(last).filter(|_| self.starts_piece(last))
+    }
+
+    /// Whether sample `i` is a piece of its own; the last sample counts as one while none follows it.
+    pub(super) fn is_alone(&self, i: usize) -> bool {
+        self.starts_piece(i) && (i + 1 == self.len() || self.starts_piece(i + 1))
     }
 
     /// The first piece start after sample `a`.
@@ -552,6 +596,8 @@ struct Tracing<'a> {
     last: Option<usize>,
     /// The points this try draws before it stops.
     cap: usize,
+    /// The samples looked at.
+    visited: usize,
     out: &'a mut Trace,
 }
 
@@ -584,6 +630,7 @@ impl Tracing<'_> {
     }
 
     fn emit(&mut self, i: usize) {
+        self.visited += 1;
         if self.last == Some(i) {
             return;
         }
