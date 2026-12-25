@@ -643,7 +643,8 @@ fn run(steps: &[Step], layout: ProjectLayout) {
             }
             Op::Follow => {
                 main.store.project().flush().expect("flushes");
-                follower.refresh().err()
+                // the library is read on apart: a refresh is of the project's own file
+                follower.refresh().and_then(|_| follower.refresh_references()).err()
             }
             Op::Reload => {
                 main.writers.iter_mut().for_each(|w| *w = None);
@@ -679,6 +680,27 @@ fn run(steps: &[Step], layout: ProjectLayout) {
             }
         }
     }
+}
+
+/// A run of the library taken again: a follower that reads on in the project and in its library says so too.
+#[test]
+fn a_follower_reads_on_in_its_library() {
+    let begin = Op::Begin { seed: 0, module: false, unsaved: false };
+    let again = Op::Again { run: 2, key: false, exponent: 0 };
+    let marked = Op::Marked { seed: 2, key: true, exponent: 0 };
+    let steps = [
+        (begin, false, false),
+        (marked, true, false),
+        (Op::Refer(true), false, false),
+        (Op::Refer(true), false, false),
+        (Op::Follow, false, true),
+        (again, true, false),
+        (Op::RefreshReferences, false, false),
+        (Op::Follow, false, true),
+    ];
+    run(&steps, ProjectLayout::default());
+    // the library whole and for single puts
+    run(&steps[1..], ProjectLayout::default());
 }
 
 /// A project in a folder that made `before`, was closed and opened, and then made `after`: its names are those of its files.
