@@ -273,7 +273,8 @@ pub enum AnchorState {
     OlderResult { shown: Vec<RunId> },
     /// What it names is gone: it resolves by place alone.
     Gone(GoneWhy),
-    /// The anchor's clock has no map to the view's clock: listed, not drawn.
+    /// The anchor's clock has no map to the view's clock, or is that of a run which says nothing of it any more: listed,
+    /// not drawn.
     NoMap,
     /// A newer writer made the anchor's place or what it points at, of a kind this build does not know.
     Unknown,
@@ -328,10 +329,10 @@ impl Timeline {
             items: None,
             state: AnchorState::Exact,
         };
-        if view.is_some_and(|v| !v.tracks.has_path(anchor.clock, v.clock)) {
+        let Some(clock) = self.names().of_anchor(anchor).filter(|c| view.is_none_or(|v| v.tracks.has_path(*c, v.clock))) else {
             r.state = AnchorState::NoMap;
             return Ok(r);
-        }
+        };
         let Some(span) = span else {
             r.state = AnchorState::Unknown;
             return Ok(r);
@@ -346,9 +347,9 @@ impl Timeline {
                     AnchorState::Gone(GoneWhy::ItemGone)
                 }
             }
-            OnOwned::Track(track) => self.track_state(*track, anchor.clock)?.map_or(AnchorState::Exact, AnchorState::Gone),
+            OnOwned::Track(track) => self.track_state(*track, clock)?.map_or(AnchorState::Exact, AnchorState::Gone),
             OnOwned::Items { first, count, .. } => {
-                let state = self.items_state(*first, anchor.clock, span)?;
+                let state = self.items_state(*first, clock, span)?;
                 if state == AnchorState::Exact {
                     r.items = Some((*first, *count));
                 }

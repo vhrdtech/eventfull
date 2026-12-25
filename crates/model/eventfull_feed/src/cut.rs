@@ -526,6 +526,7 @@ mod tests {
             resolution: MagnitudeOf::new(Magnitude::pow10(-9)),
             origin: ClockOrigin::Boot,
             label: "host".into(),
+            owner: [0; 32],
         };
         let relation = |name: &str, monotone| RelationDefOwned {
             name: name.into(),

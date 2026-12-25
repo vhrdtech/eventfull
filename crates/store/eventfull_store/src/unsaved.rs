@@ -248,6 +248,7 @@ impl Inner {
         crate::kept_timeline::LayersStamp {
             project: self.project.inner().layers_stamp(),
             unsaved: self.unsaved.unsaved().iter().map(|u| (u.run(), u.store.project().inner().layers_stamp())).collect(),
+            names: self.clock_names(),
         }
     }
 

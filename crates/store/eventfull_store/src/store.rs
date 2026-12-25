@@ -253,6 +253,8 @@ pub(crate) struct Inner {
     backfills: Mutex<BTreeMap<RunId, RunId>>,
     /// Whose the clocks of runs read are, for the maps of modules' runs ([crate::clock_graph])
     run_clocks: Mutex<crate::clock_graph::RunClocksRead>,
+    /// The names of the clocks as they were made last, and what of
+    clock_names: Mutex<Option<(crate::clock_names::NamesOf, Arc<crate::ClockNames>)>>,
     /// What the run records learned say of each other: readers of each input, claims of each id; taken last
     index: Mutex<crate::claims::RecordIndex>,
     /// The reader of the project file another process writes, in a store open to read; taken before the run map
@@ -529,6 +531,7 @@ impl Inner {
             records: Mutex::default(),
             backfills: Mutex::default(),
             run_clocks: Mutex::default(),
+            clock_names: Mutex::default(),
             index: Mutex::default(),
             follower: follower.map(Mutex::new),
             stop: std::sync::atomic::AtomicBool::new(false),
@@ -714,6 +717,8 @@ impl Store {
         if options.storage == crate::Storage::Saved {
             self.inner.refuse_unsaved_inputs(run.inputs.iter().map(|i| i.run))?;
         }
+        let saved = self.inner.clock_names().save_record(run)?;
+        let run: &RunRecordOwned = &saved;
         let claims = RunWriter::ids_of(run, &options, note.as_ref())?;
         if let Some(id) = claims.first() {
             self.inner.lock_records().insert(*id, run.clone());
@@ -907,7 +912,10 @@ impl Store {
     /// Make `call` on the project ([ProjectFile::call]): a user item, a pin, a map segment, any edit. Subscribers
     /// hear of it. A manual map segment that would close a loop of maps is refused ([Refused::MapLoop]); one an undo
     /// or redo brings back is not, and the clock graph leaves it out ([ClockGraph::loops](crate::ClockGraph::loops)).
-    pub fn call(&self, call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
+    ///
+    /// A clock in it goes by its name ([ClockNames](crate::ClockNames)) or as it is saved, by its key and a run.
+    pub fn call(&self, mut call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
+        self.inner.clock_names().save_call(&mut call)?;
         self.check_map_loop(&call)?;
         let at = self.inner.project.call_unless(None, call, |c| self.inner.refuse_delete_of_taken(c))?;
         self.inner.raise();
@@ -915,7 +923,8 @@ impl Store {
     }
 
     /// [Store::call] made by `actor` ([ProjectFile::call_as]): a widget's edit, an agent's op. Subscribers hear of it.
-    pub fn call_as(&self, actor: eventfull_core::Actor, call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
+    pub fn call_as(&self, actor: eventfull_core::Actor, mut call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
+        self.inner.clock_names().save_call(&mut call)?;
         self.check_map_loop(&call)?;
         let at = self.inner.project.call_unless(Some(actor), call, |c| self.inner.refuse_delete_of_taken(c))?;
         self.inner.raise();
@@ -928,7 +937,16 @@ impl Store {
         actor: eventfull_core::Actor,
         make: impl FnOnce(&eventfull_core::ProjectModel, eventfull_core::EntryRef) -> Result<CallOwned, E>,
     ) -> Result<eventfull_core::EntryRef, crate::CallMadeError<E>> {
-        let at = self.inner.project.call_made_as(actor, make)?;
+        let names = self.inner.clock_names();
+        let saved = |model: &eventfull_core::ProjectModel, next: eventfull_core::EntryRef| -> Result<CallOwned, crate::CallMadeError<E>> {
+            let mut call = make(model, next).map_err(crate::CallMadeError::Maker)?;
+            names.save_call(&mut call).map_err(crate::CallMadeError::Store)?;
+            Ok(call)
+        };
+        let at = self.inner.project.call_made_as(actor, saved).map_err(|e| match e {
+            crate::CallMadeError::Maker(e) => e,
+            crate::CallMadeError::Store(e) => crate::CallMadeError::Store(e),
+        })?;
         self.inner.raise();
         Ok(at)
     }
@@ -938,7 +956,10 @@ impl Store {
         let CallOwned::PutMapSegment(p) = call else { return Ok(()) };
         let graph = self.clock_graph()?;
         // a manual segment goes before a module's map, which then gives way
-        if graph.current(p.from, p.to).is_none() && graph.has_path_without_modules(p.from, p.to) {
+        let named = |clock| graph.names().resolve(clock).ok_or(StoreError::Refused(Refused::NoClock { clock }));
+        let (from, to) = p.clocks();
+        let (from, to) = (named(from)?, named(to)?);
+        if graph.current(from, to).is_none() && graph.has_path_without_modules(from, to) {
             return Err(StoreError::Refused(Refused::MapLoop { from: p.from, to: p.to }));
         }
         Ok(())
@@ -1201,7 +1222,10 @@ impl Store {
     /// cursor. It is for drawing and promises nothing for a track, which [RunCursor::complete_to](crate::RunCursor)
     /// does. None for a run this process does not write, or whose writer said none yet.
     pub fn covered(&self, id: RunId, clock: ClockKey) -> Option<Tick> {
-        self.inner.live_of(id).and_then(|l| l.covered(clock)).map(Tick)
+        let live = self.inner.live_of(id)?;
+        // the run says it of the key: no names are made here, which a frame asks once a lane
+        let key = self.inner.lock_clock_names().as_ref().map_or(clock, |(_, names)| names.key(clock));
+        live.covered(key).map(Tick)
     }
 
     /// The run with id `id`, as the run records the store knows say.
@@ -1634,6 +1658,10 @@ impl Inner {
         self.run_clocks.held("no panic holds the runs' clocks")
     }
 
+    pub(crate) fn lock_clock_names(&self) -> MutexGuard<'_, Option<(crate::clock_names::NamesOf, Arc<crate::ClockNames>)>> {
+        self.clock_names.held("no panic holds the clocks' names")
+    }
+
     pub(crate) fn lock_records(&self) -> MutexGuard<'_, BTreeMap<RunId, RunRecordOwned>> {
         self.records.held("no panic holds the run records")
     }
@@ -1717,6 +1745,7 @@ impl Inner {
         range: Option<ClockSpan>,
         from: Option<ProjectId>,
     ) -> Result<FactRef, StoreError> {
+        let range = range.map(|r| self.clock_names().save_span(run, r)).transpose()?;
         if let Some(store) = self.unsaved_store(run).filter(|_| from.is_none()) {
             // an unsaved run is put in its own memory project, until a save puts it here
             let at = store.inner.put_unchecked(run, tracks, range, None)?;
@@ -2206,19 +2235,33 @@ impl Inner {
         let layers = self.layers();
         let origin = from.or_else(|| self.project.data_in(run)).unwrap_or_else(|| self.project.id());
         let mut graph: Option<crate::ClockGraph> = None;
+        let names = self.clock_names();
+        // this project may not know the clocks of a run of another project yet
+        let new = elsewhere.as_ref().and_then(|s| s.inner.run_clocks(run).ok().flatten());
+        let named = |key: ClockKey| {
+            let new = new.iter().flat_map(|of| &of.clocks).find(|c| c.key() == key);
+            new.map_or_else(|| names.name(run, key), |c| names.name_of(run, c))
+        };
+        let range = range.map(|r| {
+            if names.saved(r.clock).key == r.clock {
+                named(r.clock)
+            } else {
+                r.clock
+            }
+        });
         for track in tracks {
-            let of_run = r.clocks.get(track).copied();
+            let of_run = r.clocks.get(track).copied().map(named);
             // a track the run never defines has no data there: it gives nothing and counts no clock
             if of_run.is_none() && r.defined.contains(track) {
                 return Err(StoreError::Runs(crate::RunRefused::UnknownClock { run, track: *track }));
             }
-            let covers = range.map(|r| r.clock).or_else(|| source.record_of(run).and_then(|r| r.covers).map(|c| c.clock));
+            let covers = range.or_else(|| source.record_of(run).and_then(|r| r.covers).map(|c| named(c.clock)));
             let below = layers.get(track).into_iter().flatten().filter(|l| l.origin() == origin).filter_map(|l| {
                 let clock = self.track_clock(l.run, *track)?;
-                (l.run != run).then(|| l.range.map_or(clock, |r| r.clock))
+                (l.run != run).then(|| (l.run, l.range.map_or(clock, |r| names.span(l.run, r).clock)))
             });
             let mut clock: Option<ClockKey> = None;
-            for c in of_run.into_iter().chain(covers).chain(below) {
+            for (of, c) in of_run.into_iter().chain(covers).map(|c| (run, c)).chain(below) {
                 match clock {
                     Some(k) if k != c => {
                         // a clock the timeline places on the other through a two-way route (CORE-196)
@@ -2226,7 +2269,7 @@ impl Inner {
                             Some(g) => g,
                             None => graph.insert(self.clock_graph()?),
                         };
-                        if g.route(c, k).is_ok_and(|r| !r.map.is_one_way()) {
+                        if g.route_for(of, c, k).is_ok_and(|r| !r.map.is_one_way()) {
                             continue;
                         }
                         return Err(StoreError::Runs(crate::RunRefused::OtherClock { run, track: *track, clock: c }));
@@ -2238,12 +2281,18 @@ impl Inner {
         Ok(())
     }
 
-    /// The clock track `track` of run `run` counts, None when the run doesn't define it.
+    /// The clock track `track` of run `run` counts, by its name ([ClockNames](crate::ClockNames)); None when the run
+    /// doesn't define it.
     pub(crate) fn track_clock(&self, run: RunId, track: TrackId) -> Option<ClockKey> {
+        self.track_clock_key(run, track).map(|key| self.clock_names().name(run, key))
+    }
+
+    /// The key of the clock track `track` of run `run` counts.
+    fn track_clock_key(&self, run: RunId, track: TrackId) -> Option<ClockKey> {
         if let Some(p) = self.project.data_in(run)
             && p != self.project.id()
         {
-            return self.references.store(p)?.inner.track_clock(run, track);
+            return self.references.store(p)?.inner.track_clock_key(run, track);
         }
         if let Some(live) = self.live_snapshot(run) {
             return live.tracks.get(&track).and_then(|t| t.clock);

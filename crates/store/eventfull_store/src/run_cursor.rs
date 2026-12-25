@@ -592,6 +592,7 @@ impl RunCursor {
     /// What the definitions held say of the tracks, their clocks and the maps between these.
     fn lay_out(&mut self) {
         self.unordered = backfill_of(&self.held).is_some();
+        let names = self.store.inner.clock_names();
         let mut keys: Vec<ClockKey> = Vec::new();
         for place in &mut self.tracks {
             let described = self.held.chain_of(place.track).described();
@@ -601,7 +602,7 @@ impl RunCursor {
                 _ => None,
             };
             place.clock = described.clocks.get(&def.clock.get()).map(|clock| {
-                let key = clock.key();
+                let key = names.name(self.run, clock.key());
                 keys.iter().position(|k| *k == key).unwrap_or_else(|| {
                     keys.push(key);
                     keys.len() - 1
@@ -611,9 +612,9 @@ impl RunCursor {
         let chains = std::iter::once(&self.held.events).chain(self.held.streams.values());
         let given: Vec<_> = chains.map(|c| (self.run, c.described())).collect();
         // a module's run is laid out as the store's clock graph takes its maps
-        let modules = self.store.inner.modules(&given, BTreeSet::new());
-        let estimates = described_estimates(given.into_iter());
-        let graph = ClockGraph::build_with(estimates, &ProjectState::default(), keys.iter().copied(), &modules);
+        let modules = self.store.inner.modules(&given, BTreeSet::new(), &names);
+        let estimates = described_estimates(given.into_iter(), &names);
+        let graph = ClockGraph::build_with(estimates, &ProjectState::default(), keys.iter().copied(), &modules, names);
         self.clocks = joined(&graph, &keys);
         self.laid_out = true;
     }

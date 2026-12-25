@@ -591,9 +591,9 @@ pub(crate) struct ProjectFollower {
     verdicts: Arc<VerdictTable>,
     /// The entry tracks' definitions: of the project track and of every run's facts track
     entries: Described,
-    /// Definitions every run takes (clocks, maps, bundles, declared items), in file order, one that says again what
-    /// holds left out: a run's follow takes them when its data is read ([RunFollow::settle]). A run's own items
-    /// ([Passed::Run]) are taken by that run's follow alone.
+    /// Definitions every run takes (clocks without an owner, maps between them, bundles, declared items), in file order,
+    /// one that says again what holds left out: a run's follow takes them when its data is read ([RunFollow::settle]).
+    /// A run's own items, clocks and maps are taken by that run's follow alone.
     common: Vec<DescribeOwned>,
     /// The bytes of each of [Self::common]
     common_seen: BTreeSet<Vec<u8>>,
@@ -601,6 +601,8 @@ pub(crate) struct ProjectFollower {
     early: BTreeMap<OwnerId, Vec<DescribeOwned>>,
     /// Whose each track is, by number
     owners: BTreeMap<u32, OwnerId>,
+    /// Whose each clock is, by number; none for one without an owner
+    clock_owners: BTreeMap<u32, OwnerId>,
     runs: BTreeMap<OwnerId, RunFollow>,
     /// The sequence number of the piece read now, as its head names it
     piece: u64,
@@ -727,6 +729,7 @@ impl ProjectFollower {
             common_seen: BTreeSet::new(),
             early: BTreeMap::new(),
             owners: BTreeMap::new(),
+            clock_owners: BTreeMap::new(),
             runs: BTreeMap::new(),
             piece: 0,
             end: 0,
@@ -1085,7 +1088,7 @@ impl ProjectFollower {
         }
     }
 
-    /// Take one definition or typed item: a track's to its owner, any other to every run.
+    /// Take one definition or typed item: a track's, a clock's or a run's own to its owner, any other to every run.
     fn definition(&mut self, item: &[u8], walked: bool, out: &mut Refreshed) {
         // decoded once: every follow it goes to takes it decoded
         let Ok(d) = DescribeOwned::from_ww_bytes_owned(item) else {
@@ -1106,8 +1109,21 @@ impl ProjectFollower {
             self.own_definition(owner, d, walked, out);
             return;
         }
-        if let Some(Passed::Run { run, .. }) = Passed::of_decoded(&d) {
-            let owner = run.to_tape();
+        if let DescribeOwned::Clock(c) = &d
+            && c.owner == [0; 32]
+        {
+            self.clock_owners.remove(&c.number.get());
+        }
+        let own = match Passed::of_decoded(&d) {
+            Some(Passed::Run { run, .. }) => Some(run.to_tape()),
+            Some(Passed::Clock { owner, number }) => {
+                self.clock_owners.insert(number, OwnerId(owner));
+                Some(OwnerId(owner))
+            }
+            Some(Passed::Map { from, .. }) => self.clock_owners.get(&from).copied(),
+            Some(Passed::Track { .. }) | None => None,
+        };
+        if let Some(owner) = own {
             if self.runs.contains_key(&owner) {
                 self.own_definition(owner, d, walked, out);
             } else {

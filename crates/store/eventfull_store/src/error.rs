@@ -189,6 +189,8 @@ pub enum Refused {
     ClockTaken { key: ClockKey },
     /// No clock with this key was added.
     UnknownClock { key: ClockKey },
+    /// The run that the clock is named by defines no such clock ([ClockNames](crate::ClockNames)).
+    NoClock { clock: eventfull_core::ClockRef },
     /// A manual map segment of a pair with no current map whose clocks a path of maps joins already, or of a clock to
     /// itself: the map would close a loop ([ClockGraph::path](crate::ClockGraph::path) names the path).
     MapLoop { from: ClockKey, to: ClockKey },

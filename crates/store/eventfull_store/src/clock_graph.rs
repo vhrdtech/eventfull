@@ -4,7 +4,8 @@
 //!
 //! 1. the pair's map track, as the timeline merges its layers ([map_track](crate::map_track));
 //! 2. else the maps the runs read give in their definitions ([RunWriter::add_map](crate::RunWriter::add_map)); runs that
-//!    give differing maps are a [MapConflict], and the one of the lowest run id is taken;
+//!    give differing maps are a [MapConflict]: each run's data goes through its own ([ClockGraph::route_for]), all else
+//!    through that of the run that began first;
 //! 3. with the project's manual segments of the pair in force over their ranges
 //!    ([ProjectState::with_manual]); a pair with manual segments only is a map of those.
 //!
@@ -22,6 +23,10 @@
 //! same maps of it. A map track counts without the layers of modules' runs. What is left out for these reasons is a
 //! [MapLeftOut].
 //!
+//! A clock here goes by its name of [clock_names](crate::clock_names): its key, but where runs define one key as clocks of
+//! different rates or origins. Those are several clocks ([ClockNames::conflicts]), and a map joins the ones its own run
+//! defines.
+//!
 //! A conversion composes the maps along the path, a map walked backwards through its inverse, and reports the maps it
 //! used and the error bound. A one-way map is walked forward only.
 
@@ -29,11 +34,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use eventfull_core::{MapItem, ProjectState, RunId, StoreNote, TrackId, map_of_items};
-use eventfull_time::{At, Clock, ClockKey, ClockMap, ComposeError, ConvertError, MapError, Mapped, Refit, Rounding, Tick};
+use eventfull_core::{ClockRef, MapItem, ProjectState, RunId, StoreNote, TrackId, map_of_items};
+use eventfull_time::{At, Clock, ClockKey, ClockMap, ComposeError, ConvertError, MapError, MapSegment, Mapped, Refit, Rounding, Tick};
 use shrink_wrap::prelude::*;
 
 use crate::StoreError;
+use crate::clock_names::ClockNames;
 use crate::describe::Described;
 use crate::store::Inner;
 use crate::timeline::{Hole, Timeline};
@@ -89,7 +95,8 @@ pub struct MapConflict {
     pub from: ClockKey,
     /// The pair's target clock.
     pub to: ClockKey,
-    /// The runs, in order of id: the first one's map is taken.
+    /// The runs, in the order they began: each reads its data through its own map, and the first one's is taken for data
+    /// of no such run.
     pub runs: Vec<RunId>,
 }
 
@@ -128,6 +135,8 @@ pub enum MapFault {
     Hole(Hole),
     /// An item of the map track starting at `start` holds no [MapItem].
     Payload { start: Tick, why: shrink_wrap::Error },
+    /// A manual segment names a clock by a run that says nothing of it any more: it is on no clock.
+    NoClock,
 }
 
 /// A pair with no current map, and why.
@@ -263,7 +272,16 @@ pub struct ClockGraph {
     left_out: Vec<MapLeftOut>,
     /// The pairs of the forest whose map is of a module's run
     by_module: BTreeSet<(ClockKey, ClockKey)>,
+    /// The maps of each run whose maps are not all in the forest as it gives them, but those of pairs with a map track
+    own: BTreeMap<RunId, OwnMaps>,
+    names: Arc<ClockNames>,
 }
+
+/// A run's own maps, by (from, to).
+type OwnMaps = BTreeMap<(ClockKey, ClockKey), ClockMap>;
+
+/// The manual segments of a pair in force, and whether its map is one-way.
+type Manual = (Vec<MapSegment>, bool);
 
 /// What the maps of modules' runs need to know of the project's runs ([Inner::modules]).
 #[derive(Debug, Default)]
@@ -305,25 +323,34 @@ impl ClockGraph {
     /// map, each its own tree. Map tracks come first per pair, then definitions, see the [module docs](self). No
     /// estimate counts as a module's.
     pub fn build(estimates: Vec<Estimate>, state: &ProjectState, clocks: impl IntoIterator<Item = ClockKey>) -> Self {
-        Self::build_with(estimates, state, clocks, &Modules::default())
+        Self::build_with(estimates, state, clocks, &Modules::default(), Arc::default())
     }
 
-    /// [Self::build], the estimates of the runs that `modules` names counted as modules' maps.
+    /// [Self::build], the estimates of the runs that `modules` names counted as modules' maps, every clock under its name
+    /// of `names`.
     pub(crate) fn build_with(
         estimates: Vec<Estimate>,
         state: &ProjectState,
         clocks: impl IntoIterator<Item = ClockKey>,
         modules: &Modules,
+        names: Arc<ClockNames>,
     ) -> Self {
-        let mut g = Self::default();
+        let mut g = Self { names, ..Self::default() };
+        let manual = g.manual_of(state);
         let (of_modules, estimates): (Vec<_>, Vec<_>) = estimates.into_iter().partition(|e| modules.made(&e.source));
         let mut by_pair: BTreeMap<(ClockKey, ClockKey), Vec<Estimate>> = BTreeMap::new();
         for e in estimates {
             by_pair.entry((e.from, e.to)).or_default().push(e);
         }
         let mut current: Vec<CurrentMap> = Vec::new();
+        let given: BTreeSet<(ClockKey, ClockKey)> = by_pair.keys().copied().collect();
+        let mut own: BTreeMap<RunId, OwnMaps> = BTreeMap::new();
         for ((from, to), mut found) in by_pair {
-            found.sort_by(|a, b| rank(&a.source).cmp(&rank(&b.source)).then_with(|| run_of(&a.source).cmp(&run_of(&b.source))));
+            found.sort_by(|a, b| {
+                rank(&a.source)
+                    .cmp(&rank(&b.source))
+                    .then_with(|| g.order_of(&a.source).cmp(&g.order_of(&b.source)))
+            });
             let Some(first) = found.first() else { continue };
             let taken = if matches!(first.source, MapSource::Track { .. }) {
                 first.clone()
@@ -344,20 +371,23 @@ impl ClockGraph {
                     continue;
                 }
             };
-            let manual = !state.manual_segments(from, to).is_empty();
-            match state.with_manual(&estimate) {
-                Ok(map) => current.push(CurrentMap { map, source: taken.source, manual }),
+            let by_hand = manual.get(&(from, to));
+            let described = matches!(taken.source, MapSource::Described { .. });
+            match with_manual(&estimate, by_hand) {
+                Ok(map) => current.push(CurrentMap { map, source: taken.source, manual: by_hand.is_some() }),
                 Err(e) => g.failed.push(MapFailure { from, to, source: taken.source, why: MapFault::Map(e) }),
             }
+            if described {
+                g.take_own(&mut own, &found, by_hand);
+            }
         }
-        for (from, to) in state.manual_pairs() {
-            if current.iter().any(|c| (c.map.from(), c.map.to()) == (from, to)) || g.failed.iter().any(|f| (f.from, f.to) == (from, to)) {
+        for ((from, to), (segments, one_way)) in manual {
+            if given.contains(&(from, to)) {
                 continue;
             }
-            match state.manual_map(from, to) {
-                Some(Ok(map)) => current.push(CurrentMap { map, source: MapSource::Manual, manual: true }),
-                Some(Err(e)) => g.failed.push(MapFailure { from, to, source: MapSource::Manual, why: MapFault::Map(e) }),
-                None => {}
+            match ClockMap::of_kind(from, to, segments, one_way) {
+                Ok(map) => current.push(CurrentMap { map, source: MapSource::Manual, manual: true }),
+                Err(e) => g.failed.push(MapFailure { from, to, source: MapSource::Manual, why: MapFault::Map(e) }),
             }
         }
         current.sort_by(|a, b| {
@@ -371,14 +401,63 @@ impl ClockGraph {
         for c in current {
             g.join(c);
         }
+        // a run whose every map is in the forest as it gives it goes through the forest
+        own.retain(|_, maps| maps.iter().any(|(pair, map)| g.maps.get(pair).is_none_or(|c| c.map != *map)));
+        g.own = own;
         g.join_modules(of_modules, modules);
         g
+    }
+
+    /// The manual segments of `state` by the pairs of clocks they join, each pair's in order. One that names no clock the
+    /// project knows is reported.
+    fn manual_of(&mut self, state: &ProjectState) -> BTreeMap<(ClockKey, ClockKey), Manual> {
+        let mut by_pair: BTreeMap<(ClockKey, ClockKey), Manual> = BTreeMap::new();
+        for (from, to) in state.manual_pairs() {
+            let (Some(a), Some(b)) = (self.names.resolve(from), self.names.resolve(to)) else {
+                self.failed.push(MapFailure {
+                    from: from.key,
+                    to: to.key,
+                    source: MapSource::Manual,
+                    why: MapFault::NoClock,
+                });
+                continue;
+            };
+            let (segments, one_way) = by_pair.entry((a, b)).or_default();
+            segments.extend(state.manual_segments(from, to));
+            segments.sort_by_key(MapSegment::a0);
+            *one_way |= state.manual_one_way(from, to);
+        }
+        by_pair
+    }
+
+    /// Where the map of `source` comes among those of its kind: the run that began first goes first.
+    fn order_of(&self, source: &MapSource) -> Option<(usize, RunId)> {
+        run_of(source).map(|run| (self.names.place(run), run))
+    }
+
+    /// Take each map in `found` as its run's own, the manual segments in force. Where these do not fit it, that is
+    /// reported and the run keeps its map without them.
+    fn take_own(&mut self, own: &mut BTreeMap<RunId, OwnMaps>, found: &[Estimate], by_hand: Option<&Manual>) {
+        for e in found {
+            let (Some(run), Ok(map)) = (run_of(&e.source), &e.map) else {
+                continue;
+            };
+            let with = with_manual(map, by_hand).unwrap_or_else(|why| {
+                let why = MapFault::Map(why);
+                let failure = MapFailure { from: e.from, to: e.to, source: e.source.clone(), why };
+                if !self.failed.contains(&failure) {
+                    self.failed.push(failure);
+                }
+                map.clone()
+            });
+            own.entry(run).or_default().insert((e.from, e.to), with);
+        }
     }
 
     /// Put the maps `given` by modules' runs in the forest, below all others, or say why each is left out.
     fn join_modules(&mut self, given: Vec<Estimate>, modules: &Modules) {
         let mut given: Vec<(RunId, ClockMap)> = given.into_iter().filter_map(|e| Some((run_of(&e.source)?, e.map.ok()?))).collect();
-        given.sort_by_key(|(run, m)| (m.from(), m.to(), *run));
+        given.sort_by_key(|(run, m)| (m.from(), m.to(), self.names.place(*run), *run));
         let contested = modules.contested(&given);
         for same in given.chunk_by(|(_, a), (_, b)| (a.from(), a.to()) == (b.from(), b.to())) {
             let Some((first, map)) = same.first() else { continue };
@@ -405,6 +484,9 @@ impl ClockGraph {
             if same.iter().any(|(_, m)| m != map) {
                 let runs = same.iter().map(|(r, _)| *r).collect();
                 self.conflicts.push(MapConflict { from, to, runs });
+                for (run, own) in same.iter().filter(|(_, m)| m != map) {
+                    self.own.entry(*run).or_default().insert((from, to), own.clone());
+                }
             }
             self.join(CurrentMap {
                 map: map.clone(),
@@ -497,42 +579,44 @@ impl ClockGraph {
     /// The clocks of the path from `from` to `to`, both included; None when no path joins them. In a forest the path
     /// is unique.
     pub fn path(&self, from: ClockKey, to: ClockKey) -> Option<Vec<ClockKey>> {
-        if from == to {
-            return Some(vec![from]);
-        }
-        let mut came: BTreeMap<ClockKey, ClockKey> = BTreeMap::new();
-        let mut seen: BTreeSet<ClockKey> = BTreeSet::from([from]);
-        let mut queue = VecDeque::from([from]);
-        while let Some(c) = queue.pop_front() {
-            for e in self.edges.get(&c).into_iter().flatten() {
-                if !seen.insert(e.other) {
-                    continue;
-                }
-                came.insert(e.other, c);
-                if e.other == to {
-                    let mut path = vec![to];
-                    let mut at = to;
-                    while let Some(&p) = came.get(&at) {
-                        path.push(p);
-                        at = p;
-                    }
-                    path.reverse();
-                    return Some(path);
-                }
-                queue.push_back(e.other);
-            }
-        }
-        None
+        path_in(&self.edges, from, to)
     }
 
-    /// The map from `from` to `to` along the forest's path, composed, with the maps it used.
+    /// The names of the clocks: what the keys in a run's definitions and in saved things mean here.
+    pub fn names(&self) -> &Arc<ClockNames> {
+        &self.names
+    }
+
+    /// The map from `from` to `to` along the forest's path, composed, with the maps it used. For the data of a run,
+    /// [Self::route_for].
     pub fn route(&self, from: ClockKey, to: ClockKey) -> Result<Route, RouteRefused> {
-        let path = self.path(from, to).ok_or(RouteRefused::NoPath { from, to })?;
+        self.route_by(from, to, None)
+    }
+
+    /// [Self::route] for the data of run `run`. Where the run's own maps join the clocks, no other run's map moves the
+    /// data: the path goes through the run's own map of each pair without a map track, and past the forest where another
+    /// run's map is on its path. Clocks the run's own maps do not join go through the forest.
+    pub fn route_for(&self, run: RunId, from: ClockKey, to: ClockKey) -> Result<Route, RouteRefused> {
+        self.route_by(from, to, self.own.get(&run).map(|own| (run, own)))
+    }
+
+    /// Whether run `run` gives a map that is not in the forest as it gives it: [Self::route_for] may differ from
+    /// [Self::route].
+    pub fn has_own_maps(&self, run: RunId) -> bool {
+        self.own.contains_key(&run)
+    }
+
+    fn route_by(&self, from: ClockKey, to: ClockKey, own: Option<(RunId, &OwnMaps)>) -> Result<Route, RouteRefused> {
+        let path = match own {
+            Some((run, own)) if !self.is_of(run, own, from, to) => own_path(own, from, to),
+            _ => None,
+        };
+        let path = path.or_else(|| self.path(from, to)).ok_or(RouteRefused::NoPath { from, to })?;
         let mut used = Vec::with_capacity(path.len().saturating_sub(1));
         let mut map: Option<ClockMap> = None;
         for hop in path.windows(2) {
             let &[a, b] = hop else { continue };
-            let (step, u) = self.hop(a, b)?;
+            let (step, u) = self.hop(a, b, own)?;
             used.push(u);
             map = Some(match map {
                 None => step,
@@ -543,39 +627,99 @@ impl ClockGraph {
         Ok(Route { map, used })
     }
 
-    /// The map of one hop from `a` to `b` of a path, and its use.
-    fn hop(&self, a: ClockKey, b: ClockKey) -> Result<(ClockMap, MapUse), RouteRefused> {
-        if let Some(c) = self.maps.get(&(a, b)) {
-            let u = MapUse {
-                from: a,
-                to: b,
-                source: c.source.clone(),
-                manual: c.manual,
-                backward: false,
-            };
-            return Ok((c.map.clone(), u));
+    /// Whether the forest's path from `from` to `to` takes no other run's definitions than those of `run`, whose own maps
+    /// are `own`.
+    fn is_of(&self, run: RunId, own: &OwnMaps, from: ClockKey, to: ClockKey) -> bool {
+        let of_run = |pair: (ClockKey, ClockKey)| {
+            let Some(c) = self.maps.get(&pair) else { return false };
+            own.contains_key(&pair) || run_of(&c.source).is_none_or(|r| r == run)
+        };
+        let path = self.path(from, to);
+        path.is_some_and(|p| p.windows(2).all(|hop| matches!(hop, &[a, b] if of_run((a, b)) || of_run((b, a)))))
+    }
+
+    /// The map of `pair` and its use forwards: the one of `own` where it has the pair, else the forest's.
+    fn map_of(&self, pair: (ClockKey, ClockKey), own: Option<(RunId, &OwnMaps)>) -> Option<(ClockMap, MapUse)> {
+        let current = self.maps.get(&pair);
+        let own = own.and_then(|(run, maps)| Some((maps.get(&pair)?.clone(), MapSource::Described { run })));
+        let (map, source) = own.or_else(|| current.map(|c| (c.map.clone(), c.source.clone())))?;
+        let (from, to) = pair;
+        let manual = current.is_some_and(|c| c.manual);
+        Some((map, MapUse { from, to, source, manual, backward: false }))
+    }
+
+    /// The map of one hop from `a` to `b` of a path, and its use; the one of `own` where it has the pair.
+    fn hop(&self, a: ClockKey, b: ClockKey, own: Option<(RunId, &OwnMaps)>) -> Result<(ClockMap, MapUse), RouteRefused> {
+        let backward = own.is_some_and(|(_, maps)| maps.contains_key(&(b, a)) && !maps.contains_key(&(a, b)));
+        if !backward && let Some(found) = self.map_of((a, b), own) {
+            return Ok(found);
         }
-        let c = self.maps.get(&(b, a)).ok_or(RouteRefused::NoPath { from: a, to: b })?;
-        let map = c.map.inverse().map_err(|why| match why {
+        let (map, used) = self.map_of((b, a), own).ok_or(RouteRefused::NoPath { from: a, to: b })?;
+        let map = map.inverse().map_err(|why| match why {
             MapError::OneWay => RouteRefused::OneWay { from: b, to: a },
             why => RouteRefused::Inverse { from: b, to: a, why },
         })?;
-        Ok((
-            map,
-            MapUse {
-                from: b,
-                to: a,
-                source: c.source.clone(),
-                manual: c.manual,
-                backward: true,
-            },
-        ))
+        Ok((map, MapUse { backward: true, ..used }))
     }
 
     /// `at` on clock `to`, along the forest's path, with its error bound and the maps used.
     pub fn convert(&self, at: At, to: ClockKey, rounding: Rounding) -> Result<Conversion, RouteRefused> {
         self.route(at.clock, to)?.convert(at, rounding).map_err(RouteRefused::Convert)
     }
+
+    /// [Self::convert] for a point of the data of run `run` ([Self::route_for]).
+    pub fn convert_for(&self, run: RunId, at: At, to: ClockKey, rounding: Rounding) -> Result<Conversion, RouteRefused> {
+        self.route_for(run, at.clock, to)?.convert(at, rounding).map_err(RouteRefused::Convert)
+    }
+}
+
+/// The shortest path from `from` to `to` through the maps of one run, either way; None when they do not join the two.
+fn own_path(own: &OwnMaps, from: ClockKey, to: ClockKey) -> Option<Vec<ClockKey>> {
+    let mut edges: BTreeMap<ClockKey, Vec<Edge>> = BTreeMap::new();
+    for &pair in own.keys() {
+        edges.entry(pair.0).or_default().push(Edge { other: pair.1, pair });
+        edges.entry(pair.1).or_default().push(Edge { other: pair.0, pair });
+    }
+    path_in(&edges, from, to)
+}
+
+/// `map` with the manual segments of its pair in force.
+fn with_manual(map: &ClockMap, manual: Option<&Manual>) -> Result<ClockMap, MapError> {
+    match manual {
+        None => Ok(map.clone()),
+        Some((segments, true)) if !map.is_one_way() => map.clone().into_one_way().with_manual(segments),
+        Some((segments, _)) => map.with_manual(segments),
+    }
+}
+
+/// The clocks of a shortest path from `from` to `to` along `edges`, both included; None when none joins them.
+fn path_in(edges: &BTreeMap<ClockKey, Vec<Edge>>, from: ClockKey, to: ClockKey) -> Option<Vec<ClockKey>> {
+    if from == to {
+        return Some(vec![from]);
+    }
+    let mut came: BTreeMap<ClockKey, ClockKey> = BTreeMap::new();
+    let mut seen: BTreeSet<ClockKey> = BTreeSet::from([from]);
+    let mut queue = VecDeque::from([from]);
+    while let Some(c) = queue.pop_front() {
+        for e in edges.get(&c).into_iter().flatten() {
+            if !seen.insert(e.other) {
+                continue;
+            }
+            came.insert(e.other, c);
+            if e.other == to {
+                let mut path = vec![to];
+                let mut at = to;
+                while let Some(&p) = came.get(&at) {
+                    path.push(p);
+                    at = p;
+                }
+                path.reverse();
+                return Some(path);
+            }
+            queue.push_back(e.other);
+        }
+    }
+    None
 }
 
 /// The run of a source given by definitions.
@@ -586,15 +730,17 @@ fn run_of(source: &MapSource) -> Option<RunId> {
     }
 }
 
-/// The estimates of `runs`' definitions, every map each holds; epoch links among them.
-pub(crate) fn described_estimates<'a>(runs: impl Iterator<Item = (RunId, &'a Described)>) -> Vec<Estimate> {
+/// The estimates of `runs`' definitions, every map each holds, between the clocks `names` calls its run's; epoch links
+/// among them.
+pub(crate) fn described_estimates<'a>(runs: impl Iterator<Item = (RunId, &'a Described)>, names: &ClockNames) -> Vec<Estimate> {
     let mut out = Vec::new();
     for (run, d) in runs {
         for m in d.maps.values() {
+            let (from, to) = (names.name(run, m.from()), names.name(run, m.to()));
             out.push(Estimate {
-                map: Ok(m.clone()),
-                from: m.from(),
-                to: m.to(),
+                map: Ok(m.clone().between(from, to)),
+                from,
+                to,
                 source: MapSource::Described { run },
             });
         }
@@ -639,6 +785,7 @@ pub(crate) fn graph_of(
     runs: &BTreeMap<RunId, Arc<Described>>,
 ) -> Result<ClockGraph, StoreError> {
     let mut shown = inner.layers_apart(&crate::Apart::new());
+    let names = inner.clock_names();
     let by_module = |run: RunId| runs.get(&run).is_some_and(|d| d.by_module());
     let mut left_out = Vec::new();
     let mut pairs = Vec::new();
@@ -658,22 +805,38 @@ pub(crate) fn graph_of(
             let why = LeftOutWhy::Track { track };
             left_out.push(MapLeftOut { from, to, runs: of_modules.iter().copied().collect(), why });
         }
-        if track_layers.iter().any(|l| !of_modules.contains(&l.run)) {
-            pairs.push((track, from, to));
+        // layers whose runs mean different clocks are maps of different pairs
+        let mut by_clocks: BTreeMap<(ClockKey, ClockKey), BTreeSet<RunId>> = BTreeMap::new();
+        for l in track_layers.iter().filter(|l| !of_modules.contains(&l.run)) {
+            let pair = (names.name(l.run, from), names.name(l.run, to));
+            by_clocks.entry(pair).or_default().insert(l.run);
         }
+        let several = by_clocks.len() > 1;
+        pairs.extend(by_clocks.into_iter().map(|(pair, of)| (track, pair, several.then_some(of))));
     }
-    let timeline = Timeline::without_routes(Arc::clone(inner), shown);
-    let mut estimates = described_estimates(runs.iter().map(|(r, d)| (*r, d.as_ref())));
-    for &(track, from, to) in &pairs {
-        estimates.push(track_estimate(&timeline, track, from, to)?);
+    let timeline = Timeline::without_routes(Arc::clone(inner), Arc::clone(&shown));
+    let mut estimates = described_estimates(runs.iter().map(|(r, d)| (*r, d.as_ref())), &names);
+    for (track, (from, to), of) in &pairs {
+        let estimate = match of {
+            None => track_estimate(&timeline, *track, *from, *to)?,
+            Some(of) => {
+                let lane = crate::LaneTrack::of(*track);
+                let mut layers = shown.get(&lane).cloned().unwrap_or_default();
+                layers.retain(|l| of.contains(&l.run));
+                let alone = Timeline::without_routes(Arc::clone(inner), Arc::new(BTreeMap::from([(lane, layers)])));
+                track_estimate(&alone, *track, *from, *to)?
+            }
+        };
+        estimates.push(estimate);
     }
     let state = inner.project.state();
-    let named = pairs.iter().map(|&(_, from, to)| (from, to)).chain(state.manual_pairs());
-    let foreign = named.flat_map(|(from, to)| [from, to]).collect();
+    let resolved = |c: ClockRef| names.resolve(c);
+    let by_hand = state.manual_pairs().flat_map(|(from, to)| [from, to]).filter_map(resolved);
+    let foreign = pairs.iter().flat_map(|&(_, (from, to), _)| [from, to]).chain(by_hand).collect();
     let given: Vec<_> = runs.iter().map(|(r, d)| (*r, d.as_ref())).collect();
-    let modules = inner.modules(&given, foreign);
-    let clocks = runs.values().flat_map(|d| d.clocks.values().map(Clock::key));
-    let mut graph = ClockGraph::build_with(estimates, &state, clocks, &modules);
+    let modules = inner.modules(&given, foreign, &names);
+    let clocks: BTreeSet<ClockKey> = runs.iter().flat_map(|(r, d)| d.clocks.values().map(|c| names.name(*r, c.key()))).collect();
+    let mut graph = ClockGraph::build_with(estimates, &state, clocks, &modules, names);
     graph.left_out.extend(left_out);
     Ok(graph)
 }
@@ -681,10 +844,10 @@ pub(crate) fn graph_of(
 /// What a run's definitions say of whose its clocks are.
 #[derive(Debug)]
 pub(crate) struct RunClocks {
-    by_module: bool,
+    pub by_module: bool,
     /// The run whose backfill run it is, or which it is a straightened copy of
     of: Option<RunId>,
-    clocks: Vec<Clock>,
+    pub clocks: Vec<Clock>,
 }
 
 impl RunClocks {
@@ -719,34 +882,17 @@ impl Inner {
     /// What the maps of the modules' runs among `runs` need to know, `foreign` being clocks that something else names. A
     /// run may come more than once, with the definitions of each of its chains.
     ///
-    /// Whether a clock is foreign is asked of every run the project knows, hidden and not opened ones too. That costs
-    /// nothing while no module's run gives a map, or while every clock of these maps is found in `runs`. Else the
-    /// definitions of each other run are read once, its items never, and what they say of clocks is kept
-    /// ([Self::run_clocks]). A run whose bytes are gone or do not read defines nothing.
-    pub(crate) fn modules(&self, runs: &[(RunId, &Described)], mut foreign: BTreeSet<ClockKey>) -> Modules {
+    /// A clock is foreign when a run that no module made defines it, any run the project knows, hidden and not opened
+    /// ones too: `names` knows them all.
+    pub(crate) fn modules(&self, runs: &[(RunId, &Described)], mut foreign: BTreeSet<ClockKey>, names: &ClockNames) -> Modules {
         let mut families = BTreeMap::new();
         for (run, d) in runs.iter().filter(|(_, d)| d.by_module()) {
             families.insert(*run, made_of(d).map_or(*run, |of| self.family_of(of)));
         }
-        let mut open: BTreeSet<ClockKey> = BTreeSet::new();
-        for (run, d) in runs {
-            if families.contains_key(run) {
-                open.extend(d.maps.values().flat_map(|m| [m.from(), m.to()]));
-            } else {
-                foreign.extend(d.clocks.values().map(Clock::key));
-            }
-        }
-        open.retain(|c| !foreign.contains(c));
-        let given: BTreeSet<RunId> = runs.iter().map(|(r, _)| *r).collect();
-        for run in self.known_runs().difference(&given) {
-            if open.is_empty() {
-                break;
-            }
-            if let Ok(Some(of)) = self.run_clocks(*run)
-                && !of.by_module
-            {
-                foreign.extend(of.clocks.iter().map(Clock::key).filter(|c| open.remove(c)));
-            }
+        foreign.extend(names.recorded());
+        // a run read before the project knows it
+        for (run, d) in runs.iter().filter(|(run, _)| !families.contains_key(run)) {
+            foreign.extend(d.clocks.values().map(|c| names.name(*run, c.key())));
         }
         Modules { families, foreign }
     }
@@ -765,7 +911,7 @@ impl Inner {
     }
 
     /// Every run the project knows, those hidden, written now or read from another project too.
-    fn known_runs(&self) -> BTreeSet<RunId> {
+    pub(crate) fn known_runs(&self) -> BTreeSet<RunId> {
         let mut runs: BTreeSet<RunId> = self.lock_runs().keys().copied().collect();
         self.project.inner().with_model(|m| runs.extend(m.state.runs.keys().copied()));
         runs
@@ -773,7 +919,7 @@ impl Inner {
 
     /// Whose the clocks of run `run` are; None for a run without a begin or whose bytes were removed. Those of a closed
     /// run are kept: they change only with its sessions.
-    fn run_clocks(&self, run: RunId) -> Result<Option<Arc<RunClocks>>, StoreError> {
+    pub(crate) fn run_clocks(&self, run: RunId) -> Result<Option<Arc<RunClocks>>, StoreError> {
         if let Some(d) = self.described_held(run) {
             return Ok(Some(Arc::new(RunClocks::of(d?.as_ref()))));
         }
@@ -806,11 +952,11 @@ impl Inner {
 }
 
 impl crate::StoreWriter {
-    /// Whether another run of the project defines the key of `clock` with another definition, shown or not: the two
-    /// would count as one clock. It looks at the definitions of every run, each read once and kept, at no items.
+    /// Whether runs of `inputs` define the key of `clock`, and none of them as `clock` does: what the run writes of it
+    /// would not lie where its inputs do.
     ///
-    /// A clock that one of `inputs` defines alike differs from none, whatever the other runs say. A run whose bytes are gone or do
-    /// not read says nothing.
+    /// No other run is asked: each run of a project reads its own clocks, and those that define a key otherwise are other
+    /// clocks ([clock_names](crate::clock_names)). A run whose bytes are gone or do not read says nothing.
     #[must_use]
     pub fn clock_differs(&self, clock: &Clock, inputs: &BTreeSet<RunId>) -> bool {
         // whether the run says the same of the key; None where it says nothing
@@ -818,11 +964,8 @@ impl crate::StoreWriter {
             let of = self.inner.run_clocks(run).ok().flatten()?;
             of.clocks.iter().find(|c| c.key() == clock.key()).map(|c| c == clock)
         };
-        if inputs.iter().any(|run| alike(*run) == Some(true)) {
-            return false;
-        }
-        let own = self.id();
-        self.inner.known_runs().into_iter().any(|run| run != own && alike(run) == Some(false))
+        let said: Vec<bool> = inputs.iter().filter_map(|run| alike(*run)).collect();
+        !said.is_empty() && !said.contains(&true)
     }
 }
 

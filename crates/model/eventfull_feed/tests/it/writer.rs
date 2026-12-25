@@ -638,6 +638,7 @@ fn a_map_defined_again_replaces_the_one_before() {
         resolution: exact_units::MagnitudeOf::new(Magnitude::pow10(-9)),
         origin: ClockOrigin::Boot,
         label: "device".into(),
+        owner: [0; 32],
     });
     let map = |b0| {
         DescribeOwned::Map(ClockMapOwned {
@@ -680,6 +681,7 @@ fn a_map_that_changes_too_often_is_refused_before_it_is_sent() {
         resolution: exact_units::MagnitudeOf::new(Magnitude::pow10(-9)),
         origin: ClockOrigin::Boot,
         label: "device".into(),
+        owner: [0; 32],
     });
     let map = |b0| {
         let segment = |at: i64| MapSegment::new(at * 1000, Some(at * 1000 + 1000), b0 + at * 1000, Ratio64::ONE, 0).expect("a segment");

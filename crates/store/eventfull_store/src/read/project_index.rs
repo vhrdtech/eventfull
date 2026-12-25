@@ -7,8 +7,8 @@
 //!
 //! [ProjectIndex] reads it once. Each definition is classified by whose it is ([Passed]) and filed under that owner,
 //! each entry under the owner of its track, or of the records in its block. A run's reader is given its own alone: its
-//! open costs what its own data costs, whatever other runs the project holds. What is no one run's goes to every
-//! reader: a clock, a map, a bundle, an entry whose owner can't be told (a block that doesn't read, a track no
+//! open costs what its own data costs, whatever other runs the project holds. A clock is its run's too, and
+//! so is a map between its clocks. What is no one run's goes to every reader: a clock without an owner, a bundle, an entry whose owner can't be told (a block that doesn't read, a track no
 //! definition names). So does each definition of a track number that definitions of the file give to several owners: a
 //! reader lets its track of that number go where another owner takes it
 //! ([Described::pass](crate::describe::Described::pass)).
@@ -163,8 +163,13 @@ fn bundles_of(found: &PieceFound) -> Bundles {
         .collect()
 }
 
-/// Whose each track number of a file is by all its pieces' definitions: every reader's where they name several owners.
-type Numbers = BTreeMap<u32, Whose>;
+/// Whose each track and clock number of a file is by all its pieces' definitions: every reader's where they name several
+/// owners.
+#[derive(Debug, Default)]
+struct Numbers {
+    tracks: BTreeMap<u32, Whose>,
+    clocks: BTreeMap<u32, Whose>,
+}
 
 /// Who takes an entry of a piece read for one owner's tracks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +199,7 @@ impl ProjectIndex {
         let mut t = TapeReader::open(src).map_err(read_err)?;
         let mut pieces = Vec::with_capacity(t.pieces().len());
         let mut known = super::known::KnownDefinitions::default();
-        let mut numbers = Numbers::new();
+        let mut numbers = Numbers::default();
         let mut found = Vec::with_capacity(t.pieces().len());
         for piece in 0..t.pieces().len() {
             found.push(piece_found(&mut t, (piece, 0), true, ahead, (&mut known, &mut damage))?);
@@ -441,13 +446,18 @@ impl Filed {
     }
 
     /// File the definitions and the pages of puts of a piece `piece` owns, by the owners `numbers` gives the file's
-    /// track numbers.
+    /// track and clock numbers.
     fn file_shared(&mut self, piece: Option<OwnerId>, numbers: &Numbers) {
+        let of_clock = |n: u32| numbers.clocks.get(&n).copied().unwrap_or(Whose::Every);
         for (n, passed) in self.found.passed.iter().enumerate() {
             let whose = match *passed {
                 None => Whose::Every,
                 Some(Passed::Run { run, .. }) => Whose::Of(run.to_tape().0),
-                Some(Passed::Track { owner, number, entry }) => match numbers.get(&number) {
+                Some(Passed::Clock { number, .. }) => of_clock(number),
+                // a map between the clocks of two owners is nobody's: every reader passes it over
+                Some(Passed::Map { from, to }) if of_clock(from) == of_clock(to) => of_clock(from),
+                Some(Passed::Map { .. }) => Whose::Every,
+                Some(Passed::Track { owner, number, entry }) => match numbers.tracks.get(&number) {
                     Some(Whose::Every) => Whose::Every,
                     _ => whose_track(owner, (number, entry), piece),
                 },
@@ -456,7 +466,7 @@ impl Filed {
         }
         // a number this piece doesn't define may be one a reader holds from the piece before
         let (tracks, ids) = (std::mem::take(&mut self.tracks), std::mem::take(&mut self.ids));
-        let of_number = |n: u32| tracks.contains_key(&n).then(|| numbers.get(&n).copied()).flatten().unwrap_or(Whose::Every);
+        let of_number = |n: u32| tracks.contains_key(&n).then(|| numbers.tracks.get(&n).copied()).flatten().unwrap_or(Whose::Every);
         for (n, page) in self.found.pages.pages.iter().enumerate() {
             let whose = match page.row.number {
                 Some(number) => of_number(number),
@@ -498,11 +508,19 @@ where
     let mut tracks: BTreeMap<u32, Whose> = BTreeMap::new();
     // and each track id's, every reader's where two definitions name other owners
     let mut ids: BTreeMap<u64, Whose> = BTreeMap::new();
+    for passed in found.passed.iter().flatten() {
+        if let Passed::Clock { owner, number } = *passed {
+            let known = numbers.clocks.entry(number).or_insert(Whose::Of(owner));
+            if *known != Whose::Of(owner) {
+                *known = Whose::Every;
+            }
+        }
+    }
     for d in found.definitions.iter() {
         for t in tracks_defined(d) {
             let whose = whose_track(t.owner, (t.number, t.entry), piece);
             tracks.insert(t.number, whose);
-            for known in [ids.entry(t.id.0).or_insert(whose), numbers.entry(t.number).or_insert(whose)] {
+            for known in [ids.entry(t.id.0).or_insert(whose), numbers.tracks.entry(t.number).or_insert(whose)] {
                 if *known != whose {
                     *known = Whose::Every;
                 }
@@ -823,7 +841,7 @@ mod tests {
             ]
         };
 
-        let mut numbers = Numbers::new();
+        let mut numbers = Numbers::default();
         let mut filed: Vec<Filed> = pieces().into_iter().map(|f| file(&[][..], &info, f, &mut numbers).expect("filed")).collect();
         for f in &mut filed {
             f.file_shared(piece_owner(&info), &numbers);

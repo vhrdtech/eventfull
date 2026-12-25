@@ -257,7 +257,16 @@ fn a_manual_segment_goes_before_a_modules_map() {
     let store = memory();
     let _recorder = recorder(&store, 1, &[(ONE, TWO, 1_000)]);
     let _made = module(&store, 2, &[(OWN, ONE, 50)]);
-    let put = |from, to, at| store.call(CallOwned::PutMapSegment(PutMapSegment { from, to, segment: segment(at), one_way: false }));
+    let put = |from, to, at| {
+        store.call(CallOwned::PutMapSegment(PutMapSegment {
+            from,
+            to,
+            segment: segment(at),
+            one_way: false,
+            from_run: None,
+            to_run: None,
+        }))
+    };
     put(OWN, TWO, 2_003).expect("the module's map gives way");
     let g = graph(&store);
     assert_eq!((told(&g, OWN, TWO), told(&g, OWN, ONE)), (Some(2_103), Some(1_103)), "over the devices' map");
@@ -270,22 +279,21 @@ fn a_manual_segment_goes_before_a_modules_map() {
 }
 
 #[test]
-fn a_clock_defined_otherwise_by_another_run_is_found() {
+fn only_the_inputs_are_asked_whether_a_clock_differs() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect("open");
     let hidden = recorded(&store, 1);
     store.call(CallOwned::DeleteRun(RunOnly { run: hidden })).expect("deletes");
-    let mut w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
-    let none = BTreeSet::new();
-    let differs = |w: &StoreWriter, clock: ClockKey, label: &str| w.clock_differs(&common::clock(clock, label), &none);
-    assert!(!differs(&w, ONE, "a clock"), "defined alike");
-    assert!(differs(&w, ONE, "another"), "by a run that is hidden");
-    assert!(!differs(&w, HOST, "host"), "by no run");
-    w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    assert!(!differs(&w, HOST, "another"), "its own definition is not another run's");
+    let w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
+    let given = BTreeSet::from([hidden]);
+    let differs = |clock: ClockKey, label: &str, inputs| w.clock_differs(&common::clock(clock, label), inputs);
+    assert!(!differs(ONE, "a clock", &given), "defined alike");
+    assert!(differs(ONE, "another", &given), "by an input that is hidden");
+    assert!(!differs(ONE, "another", &BTreeSet::new()), "a run that is no input has clocks of its own");
+    assert!(!differs(HOST, "host", &given), "by no input");
     let mut live = store.begin_run(&common::run_record(3), options(1, 0)).expect("begin");
     live.add_clock(&common::clock(HOST, "host")).expect("clock");
-    assert!(differs(&w, HOST, "another"), "by a run being written");
+    assert!(differs(HOST, "another", &BTreeSet::from([live.id()])), "by an input being written");
 }
 
 #[test]
@@ -302,7 +310,7 @@ fn a_clock_as_an_input_defines_it_differs_from_none() {
         let inputs = inputs.iter().map(|i| i.id()).collect();
         w.clock_differs(&common::clock(ONE, label), &inputs)
     };
-    assert!(differs("device", &[]), "the other run has another name for it");
+    assert!(!differs("device", &[]) && !differs("a third name", &[]), "without inputs it is the run's own");
     assert!(!differs("device", &[&input]), "as the input defines it");
     assert!(!differs("device", &[&other, &input]), "one of the inputs is enough");
     assert!(differs("device", &[&other]), "the input defines it otherwise");
@@ -324,8 +332,11 @@ fn a_run_that_does_not_read_says_nothing_of_a_clock() {
     let w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
     std::fs::remove_file(&path).expect("the file is there");
     store.read_run(run).map(|_| ()).expect_err("the run does not read");
-    let differs = |label: &str| w.clock_differs(&common::clock(ONE, label), &BTreeSet::from([run]));
-    assert!(!differs("a clock") && !differs("another"), "nothing is known of it");
-    let _other = recorder(&store, 3, &[]);
-    assert!(differs("another"), "a run that reads still counts");
+    let differs = |label: &str, inputs: &[RunId]| {
+        let inputs = inputs.iter().copied().collect();
+        w.clock_differs(&common::clock(ONE, label), &inputs)
+    };
+    assert!(!differs("a clock", &[run]) && !differs("another", &[run]), "nothing is known of it");
+    let other = recorder(&store, 3, &[]);
+    assert!(differs("another", &[run, other.id()]), "an input that reads still counts");
 }

@@ -283,6 +283,16 @@ fn take(
     for map in &resumed.held_maps {
         p.add_map(map)?;
     }
+    // the tracks an older build wrote stay on the clocks it shared among the runs, which are written as they are
+    for t in d.tracks.values() {
+        let Some(clock) = d.shared_clock(t.clock.get()) else { continue };
+        let number = if d.is_log_track(t.number.get()) {
+            crate::livelog::LIVE_LOG_TRACK
+        } else {
+            t.number.get()
+        };
+        p.keep_clock(number, &crate::describe::clock_to_tape(t.clock.get(), clock))?;
+    }
     if let Some((clock, track)) = &log {
         p.add_live_log((clock, track))?;
     }

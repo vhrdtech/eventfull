@@ -70,6 +70,7 @@ impl Store {
         if project.folder().is_some() {
             return Err(StoreError::Refused(Refused::Layout { what: "a compact" }));
         }
+        let (names, says) = (inner.clock_names(), inner.runs_say());
         // asked with the project's writer held: no run begins or reopens meanwhile
         let done = project.compact(inner.options.unsure_state, |runs| {
             if let Some(run) = inner.writing() {
@@ -78,7 +79,7 @@ impl Store {
             if let Some(run) = runs.iter().find(|r| inner.held_out(**r)) {
                 return Err(StoreError::Runs(RunRefused::Held { run: *run }));
             }
-            Ok(())
+            Ok(names.removed_clocks(runs, &says))
         })?;
         if done.runs.is_empty() && done.attachments.is_empty() {
             return Ok(Compacted {

@@ -61,6 +61,7 @@ pub fn made() -> Made {
         resolution: MagnitudeOf::new(Magnitude::pow10(-9)),
         origin: ww_tape::ClockOrigin::Boot,
         label: "host".into(),
+        owner: [0; 32],
     });
     let element = |s| ItemsOwned::Numbers { element: ElementDesc::of_scalar(s, 1), unit: None };
     let grid = GridDefOwned {

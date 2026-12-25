@@ -21,6 +21,7 @@ pub mod check;
 pub mod checkpoints;
 pub mod claims;
 pub mod clock_graph;
+pub mod clock_names;
 mod compact;
 mod contain;
 pub mod describe;
@@ -83,6 +84,7 @@ pub use clock_graph::{
     ClockGraph, Conversion, CurrentMap, Estimate, LeftOutWhy, MapConflict, MapFailure, MapFault, MapLeftOut, MapLoop, MapSource, MapUse,
     REFIT_TICKS_MAX, Route, RouteRefused,
 };
+pub use clock_names::{ClockConflict, ClockNames, ClockSaid};
 pub use compact::Compacted;
 pub use contain::Contained;
 pub use describe::{Described, TrackOwner};

@@ -395,8 +395,10 @@ pub enum ClockRefused {
     Unknown,
     /// Another clock has its number in the feed, or its key in the run.
     Other,
-    /// Another run of the project has another clock under its key, no input has this one, and this run is made by a module.
-    OtherInProject,
+    /// Its owner is neither the run of the sink nor a run among its inputs. Nobody shares a clock with every run.
+    NotAnInput,
+    /// An input has another clock under its key, no input has this one, and this run is made by a module.
+    OtherInInput,
     /// A segment of its map is refused.
     Segment,
     /// Its map leads to the clock itself.
@@ -459,7 +461,8 @@ impl fmt::Display for ClockRefused {
         f.write_str(match self {
             Self::Unknown => "not defined",
             Self::Other => "another clock has its number or its key",
-            Self::OtherInProject => "another run of the project has another clock with its key",
+            Self::NotAnInput => "its owner is neither this run nor a run among its inputs",
+            Self::OtherInInput => "an input has another clock with its key",
             Self::Segment => "a segment of its map is refused",
             Self::ToItself => "its map leads to itself",
             Self::OtherMap => "equal clocks under other numbers have another map",
@@ -676,6 +679,11 @@ impl StoreSink {
 
     fn define_clock(&mut self, def: &ClockDefOwned) -> Result<(), SinkError> {
         let other = SinkError::Clock { clock: def.number, why: ClockRefused::Other };
+        // one that names no owner is the sending run's, as a track is
+        let of = RunId::from_tape(&OwnerId(def.owner));
+        if def.owner != [0; 32] && of.is_none_or(|run| run != self.writer.id() && !self.input_runs.contains(&run)) {
+            return Err(SinkError::Clock { clock: def.number, why: ClockRefused::NotAnInput });
+        }
         let clock = clock_from_tape(def)?;
         if let Some((_, known)) = self.clocks.get(&def.number) {
             return if *known == clock { Ok(()) } else { Err(other) };
@@ -684,9 +692,9 @@ impl StoreSink {
         let number = if let Some(number) = self.writer.clock_number(&clock) {
             number
         } else {
-            // a module does not change what the project says of a clock, and may repeat what its inputs say
+            // the run's clocks are its own; a module that says a clock of its inputs says it as they do
             if self.by_module && self.writer.clock_differs(&clock, &self.input_runs) {
-                return Err(SinkError::Clock { clock: def.number, why: ClockRefused::OtherInProject });
+                return Err(SinkError::Clock { clock: def.number, why: ClockRefused::OtherInInput });
             }
             match self.writer.add_clock(&clock) {
                 Err(StoreError::Refused(Refused::ClockTaken { .. })) => return Err(other),

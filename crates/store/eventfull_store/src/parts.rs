@@ -100,11 +100,16 @@ pub(crate) fn take_stream_def(d: &mut Described, track: TrackId, stream: &Descri
     let mut def = def.clone();
     // clock numbers are each file's own: the clock under the shared chain's number for it, else a free one
     if let Some(c) = stream.clocks.get(&def.clock.get()) {
-        let number = if let Some((n, _)) = d.clocks.iter().find(|(_, k)| k.key() == c.key()) {
-            *n
+        let number = if let Some(n) = d.clock_of_key(c.key()) {
+            n
         } else {
-            let free = (1..=u32::MAX).find(|n| !d.clocks.contains_key(n)).expect("fewer clocks than numbers");
-            let clock = DescribeOwned::Clock(crate::describe::clock_to_tape(free, c));
+            let free = (1..=u32::MAX).find(|n| !d.holds_clock(*n)).expect("fewer clocks than numbers");
+            let mut clock = crate::describe::clock_to_tape(free, c);
+            // as the track below: the stream file's clocks are its run's
+            if let crate::describe::TrackOwner::Of(o) = d.owner() {
+                clock.owner = o.0;
+            }
+            let clock = DescribeOwned::Clock(clock);
             d.take(&clock.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
             free
         };

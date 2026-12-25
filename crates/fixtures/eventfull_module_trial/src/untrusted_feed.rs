@@ -871,6 +871,7 @@ pub fn clock(number: u32, origin: ClockOrigin) -> DescribeOwned {
         resolution: MagnitudeOf::new(Magnitude::pow10(-9)),
         origin,
         label: String::new(),
+        owner: [0; 32],
     })
 }
 

@@ -13,6 +13,7 @@ use eventfull_feed::{
 };
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Limits, Mark, RunId as FeedRun};
 use eventfull_feed_store::{ClockRefused, FeedEnd, SinkError, StoreSink, StoreSource, TrackRefused};
+use eventfull_store::clock_graph::LeftOutWhy;
 use eventfull_store::describe::{clock_to_tape, segment_to_tape};
 use eventfull_store::{Aborted, CloseAs, Pressure, ProjectOptions, Store, StoreOptions};
 use eventfull_time::{At, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Rounding, Tick};
@@ -333,7 +334,6 @@ fn clock_of(store: &Store, run: RunId, key: u64) -> Option<Clock> {
 }
 
 #[test]
-#[ignore = "P2555#25dec-0757: the runs of a project file share one map per pair of clocks, and the last one written counts"]
 fn a_module_cannot_replace_the_map_of_a_recording() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = in_file(dir.path(), "p.wwt");
@@ -360,9 +360,8 @@ fn a_module_cannot_replace_the_map_of_a_recording() {
     assert_eq!(on_device_2(&store), 6000, "the module's run is not even shown");
 }
 
-/// No module takes part: the definitions of a project file are shared by its runs.
+/// No module takes part.
 #[test]
-#[ignore = "P2555#25dec-0757: the runs of a project file share one definition per clock key, and the last one written counts"]
 fn a_recording_keeps_its_clock_when_a_later_one_defines_the_key_otherwise() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = in_file(dir.path(), "p.wwt");
@@ -375,7 +374,6 @@ fn a_recording_keeps_its_clock_when_a_later_one_defines_the_key_otherwise() {
 }
 
 #[test]
-#[ignore = "P2555#25dec-0757: a closed recording reads the clock as the last run of the project file defined it"]
 fn a_module_says_the_clock_of_its_input_though_another_recording_names_it_otherwise() {
     let store = memory();
     // one device, renamed between two recordings
@@ -387,21 +385,110 @@ fn a_module_says_the_clock_of_its_input_though_another_recording_names_it_otherw
     assert!(said.is_ok(), "it is the clock of the recording that the module was given: {said:?}");
 }
 
+/// The module's clock is its own: what the project reads of the recording stays, and the two are told apart.
 #[test]
-fn a_module_cannot_redefine_a_clock_of_a_referenced_project() {
+fn a_module_that_uses_the_key_of_a_referenced_clock_changes_nothing_of_it() {
     let dir = tempfile::tempdir().expect("scratch");
     let lib = in_file(dir.path(), "lib.wwt");
     let (run, tracks) = recorded(&lib, "recorder", &[clock(7, "device")], None);
-    let shown = [tracks.first().expect("a track").id];
-    lib.put(run, &shown, None, Aborted::Refuse).expect("shown");
+    let track = *tracks.first().expect("a track");
+    lib.put(run, &[track.id], None, Aborted::Refuse).expect("shown");
     let id = lib.project().id();
     Arc::into_inner(lib).expect("the only one").close().expect("closes");
     let store = in_file(dir.path(), "p.wwt");
     store.refer(id, "lib.wwt", false).expect("refers");
-    store.put_from(id, run, &shown, None, Aborted::Refuse).expect("shown");
+    store.put_from(id, run, &[track.id], None, Aborted::Refuse).expect("shown");
 
+    let slow = Clock::with_tick_resolution(ClockKey(7), ClockOrigin::Boot, Rate::new(Magnitude::pow10(6)), "device".into());
+    let slow = DescribeOwned::Clock(clock_to_tape(1, &slow.expect("a clock")));
     let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
-    let said = sink.define(&DescribeOwned::Clock(clock_to_tape(1, &clock(7, "another"))));
-    let refused = matches!(said, Err(SinkError::Clock { why: ClockRefused::OtherInProject, .. }));
-    assert!(refused, "the project shows a recording with that clock: {said:?}");
+    sink.define(&slow).expect("a clock of its own");
+    let graph = store.clock_graph().expect("the graph");
+    let [conflict] = graph.names().conflicts() else {
+        panic!("one key: {:?}", graph.names())
+    };
+    let [recording, module] = conflict.clocks.as_slice() else {
+        panic!("two clocks: {conflict:?}")
+    };
+    assert_eq!(
+        (recording.name, recording.runs.as_slice()),
+        (ClockKey(7), [run].as_slice()),
+        "the recording keeps the key"
+    );
+    assert_eq!(module.runs, [sink.writer().id()]);
+    assert!(!graph.has_path(recording.name, module.name), "they are not lined up");
+    assert_eq!(clock_of(&store, run, 7), Some(clock(7, "device")));
+
+    let given = StoreSource::new(Arc::clone(&store), vec![track], Pressure::Everything)
+        .inputs()
+        .expect("the inputs");
+    let mut sink = StoreSink::for_module(begin(&store, "module of it"), &given).expect("a sink");
+    let said = sink.define(&slow);
+    let refused = matches!(said, Err(SinkError::Clock { why: ClockRefused::OtherInInput, .. }));
+    assert!(refused, "it was given a recording with that clock: {said:?}");
+}
+
+/// Two honest recordings of one pair of devices, the devices started anew between them.
+#[test]
+fn two_recordings_with_other_offsets_each_keep_their_own() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    let clocks = [clock(11, "device 1"), clock(12, "device 2")];
+    let (first, _) = recorded(&store, "first", &clocks, Some(1000));
+    let (second, _) = recorded(&store, "second", &clocks, Some(9000));
+    for run in [first, second] {
+        store.set_current(run).expect("shown");
+    }
+    let assert_apart = |store: &Store| {
+        let graph = store.clock_graph().expect("the graph");
+        let of = |run| {
+            let at = At::new(ClockKey(11), Tick(5000));
+            graph.convert_for(run, at, ClockKey(12), Rounding::Floor).expect("joined").mapped.at.tick.0
+        };
+        assert_eq!((of(first), of(second)), (6000, 14_000), "each as it was recorded");
+        let [conflict] = graph.conflicts() else {
+            panic!("told once: {:?}", graph.conflicts())
+        };
+        assert_eq!(conflict.runs, [first, second], "in the order they began");
+    };
+    assert_apart(&store);
+    Arc::into_inner(store).expect("the only one").close().expect("closes");
+    assert_apart(&in_file(dir.path(), "p.wwt"));
+}
+
+/// Data without a map of its own goes through that of another recording, never through that of a module.
+#[test]
+fn a_module_gives_no_map_to_a_recording_without_one() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    let clocks = [clock(11, "device 1"), clock(12, "device 2")];
+    let (run, _) = recorded(&store, "recorder", &clocks, None);
+    store.set_current(run).expect("shown");
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
+    let made = sink.writer().id();
+    let def = instants(1, "made");
+    let news = vec![
+        define_clock(1, &clocks[0]),
+        define_clock(2, &clocks[1]),
+        define_map(1, 2, 777_000),
+        define_track(&def),
+        items(1, 0, &[10], 1),
+        end(1, 1),
+    ];
+    module_says(news, &mut sink);
+    sink.close(FeedEnd::Finished).expect("closes");
+    store.set_current(made).expect("shown");
+    let assert_apart = |store: &Store| {
+        let graph = store.clock_graph().expect("the graph");
+        for of in [run, made] {
+            graph.route_for(of, ClockKey(11), ClockKey(12)).expect_err("nobody but the module joins them");
+        }
+        let [left] = graph.left_out() else {
+            panic!("it is told: {:?}", graph.left_out())
+        };
+        assert_eq!((left.runs.as_slice(), left.why), ([made].as_slice(), LeftOutWhy::Foreign));
+    };
+    assert_apart(&store);
+    Arc::into_inner(store).expect("the only one").close().expect("closes");
+    assert_apart(&in_file(dir.path(), "p.wwt"));
 }

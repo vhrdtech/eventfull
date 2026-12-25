@@ -1547,30 +1547,56 @@ fn the_app_can_limit_its_own_copy_too() {
 }
 
 #[test]
-fn a_module_cannot_define_a_clock_of_the_project_otherwise() {
+fn a_module_cannot_define_a_clock_of_its_input_otherwise() {
     let store = memory();
-    let (_, mut own) = sink(&store, "recording");
+    let (recording, mut own) = sink(&store, "recording");
     own.define(&DescribeOwned::Clock(clock_to_tape(2, &clock(2, "device"))))
         .expect("the clock of the recording");
     let other = DescribeOwned::Clock(clock_to_tape(2, &clock(2, "another device")));
-    let (_, mut module) = module_sink(&store, "module", Bytes::new(10_000));
+    let mut module = StoreSink::for_module(begin(&store, "module"), &[input_of(recording, 1)]).expect("a sink");
     let refused = module.define(&other);
     assert!(
-        matches!(refused, Err(SinkError::Clock { clock, why: ClockRefused::OtherInProject }) if clock.get() == 2),
-        "the project knows another clock by that key: {refused:?}"
+        matches!(refused, Err(SinkError::Clock { clock, why: ClockRefused::OtherInInput }) if clock.get() == 2),
+        "its input has another clock by that key: {refused:?}"
     );
     module
         .define(&DescribeOwned::Clock(clock_to_tape(2, &clock(2, "device"))))
-        .expect("the one that the project knows");
-    let marked = Input { by_module: true, ..input_of(SOURCE, 999) };
+        .expect("the one that its input has");
+    let marked = Input { by_module: true, ..input_of(recording, 1) };
     let mut copy = StoreSink::for_app(begin(&store, "copy of a module"), &[marked]).expect("a sink");
     let refused = copy.define(&other);
     assert!(
-        matches!(refused, Err(SinkError::Clock { why: ClockRefused::OtherInProject, .. })),
+        matches!(refused, Err(SinkError::Clock { why: ClockRefused::OtherInInput, .. })),
         "a copy of a module's run is marked too: {refused:?}"
     );
+    let (_, mut apart) = module_sink(&store, "module without the recording", Bytes::new(10_000));
+    apart.define(&other).expect("its clocks are its own, whatever runs it was not given define");
     let (_, mut copy) = sink(&store, "copy");
     copy.define(&other).expect("a copy of a recording is what it was");
+}
+
+#[test]
+fn a_clock_of_a_run_that_is_no_input_is_refused() {
+    let store = memory();
+    let (recording, _own) = sink(&store, "recording");
+    let owned = |run: RunId| {
+        let def = clock_to_tape(2, &clock(2, "device"));
+        DescribeOwned::Clock(ww_tape::ClockDefOwned { owner: run.to_tape().0, ..def })
+    };
+    let mut module = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
+    let refused = module.define(&owned(recording));
+    assert!(
+        matches!(refused, Err(SinkError::Clock { why: ClockRefused::NotAnInput, .. })),
+        "it was never given that recording: {refused:?}"
+    );
+    let nobody = DescribeOwned::Clock(ww_tape::ClockDefOwned { owner: [7; 32], ..clock_to_tape(2, &clock(2, "device")) });
+    let refused = module.define(&nobody);
+    assert!(
+        matches!(refused, Err(SinkError::Clock { why: ClockRefused::NotAnInput, .. })),
+        "that is no run: {refused:?}"
+    );
+    let own = module.writer().id();
+    module.define(&owned(own)).expect("its own clock, named as its own");
 }
 
 #[test]
@@ -1587,7 +1613,7 @@ fn a_module_repeats_the_clock_of_its_input_though_another_run_has_another() {
     let mut say = |label: &str| module.define(&DescribeOwned::Clock(clock_to_tape(2, &clock(2, label))));
     let refused = say("device, renamed");
     assert!(
-        matches!(refused, Err(SinkError::Clock { why: ClockRefused::OtherInProject, .. })),
+        matches!(refused, Err(SinkError::Clock { why: ClockRefused::OtherInInput, .. })),
         "it was not given that recording: {refused:?}"
     );
     say("device").expect("as the recording that it was given defines it");

@@ -236,7 +236,8 @@ struct Written {
     shown_at: u64,
     /// The slots in the file, as this open wrote or found them; None in a project open to read
     slots: Option<state::SlotsWritten>,
-    /// The wire version the project track states, raised by the first call of blobs
+    /// The wire version the project track states, raised by the first call of blobs and by the first clock of a run's
+    /// own
     wire: eventfull_core::WireVersion,
     /// The blobs put in this open that no item named since: kept by a compact
     fresh: BTreeSet<eventfull_core::ContentHash>,
@@ -849,7 +850,7 @@ impl ProjectInner {
             }
         };
         let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], options.chain(each), options.mux).map_err(StoreError::Mux)?;
-        let mut project = Self::start(home, id, options, mux, (model, state::Known::default()))?;
+        let mut project = Self::start(home, id, options, mux, (model, state::Known::default(), None))?;
         project.resolver = resolver;
         let create = CreateOwned {
             project: id,
@@ -870,7 +871,7 @@ impl ProjectInner {
         let mux = TapeMux::create(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, &[], chain, options.mux).map_err(StoreError::Mux)?;
         let ring = memory::Ring::new(tapes, bound);
         let home = Home::Memory { bound, full: ring.full_flag(), ring: Mutex::new(ring) };
-        let project = Self::start(home, id, options, mux, (ProjectModel::new(id), state::Known::default()))?;
+        let project = Self::start(home, id, options, mux, (ProjectModel::new(id), state::Known::default(), None))?;
         let create = CreateOwned {
             project: id,
             version: eventfull_core::crate_version().make_owned(),
@@ -892,7 +893,7 @@ impl ProjectInner {
         let read = read_model(path, base, resolver.as_deref(), ReadFor::Writing)?;
         let Some(read) = read else {
             // torn before its first entry was whole: the project was never made, its create is made now
-            let mut project = Self::start(home_at(path), id, options, mux, (ProjectModel::new(id), state::Known::default()))?;
+            let mut project = Self::start(home_at(path), id, options, mux, (ProjectModel::new(id), state::Known::default(), None))?;
             project.resolver = resolver;
             project.call(CallOwned::Create(CreateOwned {
                 project: id,
@@ -914,7 +915,7 @@ impl ProjectInner {
         read: ModelRead,
         (base, resolver): (Option<ProjectId>, Option<Arc<dyn Resolve>>),
     ) -> Result<Self, StoreError> {
-        let ModelRead { project: read, model, lost, known, newest, hole } = read;
+        let ModelRead { project: read, model, lost, known, newest, hole, wire } = read;
         if read != id {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
@@ -922,7 +923,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::Hole { offset }));
         }
         check_offered(&model, base, resolver.is_some())?;
-        let mut project = Self::start(home, id, options, mux, (model, known.unwrap_or_default()))?;
+        let mut project = Self::start(home, id, options, mux, (model, known.unwrap_or_default(), wire))?;
         project.lost = Mutex::new(Arc::new(lost));
         project.newest = newest;
         project.resolver = resolver;
@@ -1078,15 +1079,17 @@ impl ProjectInner {
         self.read_only || self.wrote()
     }
 
-    /// The project written by `mux`, with its entry tracks defined (again, after a resume: same numbers).
+    /// The project written by `mux`, with its entry tracks defined (again, after a resume: same numbers), on the wire
+    /// the file `stated` when it is newer than what the model needs.
     fn start(
         home: Home,
         id: ProjectId,
         options: ProjectOptions,
         mux: TapeMux<RunTapes>,
-        (model, known): (ProjectModel, state::Known),
+        (model, known, stated): (ProjectModel, state::Known, Option<eventfull_core::WireVersion>),
     ) -> Result<Self, StoreError> {
-        let wire = model.wire();
+        // what the file states already stands: a run's own clocks raise it, and no entry names them
+        let wire = stated.map_or(model.wire(), |w| w.max(model.wire()));
         let tracks = EntryTracks::define(&mux, wire)?;
         let slots = state::SlotsWritten::new(&mux, tracks.state, known)?;
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
@@ -1367,6 +1370,12 @@ impl ProjectInner {
         self.call_locked(&mux, &mut w, actor, call).map(Ok)
     }
 
+    /// State this build's wire version on the project track, once, before the first clock of a run's own: an older
+    /// build knows one clock per key, so it would give the others' numbers away again. It refuses the file from then on.
+    pub(crate) fn state_owned_clocks(&self, mux: &TapeMux<RunTapes>) -> Result<(), StoreError> {
+        self.state_wire(mux, &mut self.lock())
+    }
+
     /// Begin run `run`: check its [Began](eventfull_core::Call::Began) entry as the model would, with nothing written,
     /// then let `put` send the run's describe items, its record among them, and write the entry after them. Every run
     /// the file names has its record there: a kill before the entry leaves describe items no entry names, never read.
@@ -1450,8 +1459,8 @@ impl ProjectInner {
         }
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
-        if call.is_of_blobs() {
-            self.state_blob_wire(mux, w)?;
+        if call.needs_newest_wire() {
+            self.state_wire(mux, w)?;
         }
         let place = w.model.next_place();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
@@ -1667,6 +1676,7 @@ fn entry_clock() -> ClockSpec<'static> {
         resolution: Magnitude::pow10(-9).into(),
         origin: ClockOrigin::UnixEpoch,
         label: ENTRY_CLOCK,
+        owner: [0; 32],
     }
 }
 
@@ -1735,6 +1745,8 @@ pub(crate) struct ModelRead {
     newest: Option<(u64, Option<Tick>)>,
     /// Where the newest piece holds bytes that are no block, before others that may be
     hole: Option<u64>,
+    /// The wire version its project track states
+    wire: Option<eventfull_core::WireVersion>,
 }
 
 /// What an open does with the entries it reads.
@@ -1880,7 +1892,19 @@ fn read_chain(
         ReadFor::State => None,
         ReadFor::Writing => Some(state::known_at_end(r, read.model.next_place())?),
     };
-    Ok(Some((ModelRead { project: id, model: read.model, lost, known, newest: None, hole }, read.failed)))
+    let wire = r.described().entry_track_wire(PROJECT_TRACK);
+    Ok(Some((
+        ModelRead {
+            project: id,
+            model: read.model,
+            lost,
+            known,
+            newest: None,
+            hole,
+            wire,
+        },
+        read.failed,
+    )))
 }
 
 /// What [replay] made of a project's entries.

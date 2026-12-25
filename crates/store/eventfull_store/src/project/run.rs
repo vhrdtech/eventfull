@@ -31,6 +31,9 @@ pub(crate) struct ProjectRun {
     owner: OwnerId,
     /// The mux's number of each clock, by the run's own number
     clocks: BTreeMap<u32, ClockNum>,
+    /// The mux's number of the clock without an owner that a track of an older build's run stays on, by the run's own
+    /// number of the track ([Self::keep_clock])
+    kept_clocks: BTreeMap<u32, ClockNum>,
     /// The mux's number of each track, by the run's own number
     tracks: BTreeMap<u32, TrackNum>,
     /// The run's describe items held by the mux: their bytes and hashes.
@@ -118,6 +121,7 @@ impl ProjectRun {
             project,
             run,
             clocks: BTreeMap::new(),
+            kept_clocks: BTreeMap::new(),
             tracks: BTreeMap::new(),
             items: Vec::new(),
         };
@@ -149,6 +153,7 @@ impl ProjectRun {
             project,
             run,
             clocks: BTreeMap::new(),
+            kept_clocks: BTreeMap::new(),
             tracks: BTreeMap::new(),
             items: Vec::new(),
         };
@@ -202,17 +207,22 @@ impl ProjectRun {
         Ok(())
     }
 
-    /// Define clock `def`, numbered `def.number` by the run, in the project file.
+    /// Define clock `def`, numbered `def.number` by the run, in the project file as the run's own: another run's clock
+    /// of its key stays as it is.
     pub(crate) fn add_clock(&mut self, def: &ClockDefOwned) -> Result<(), StoreError> {
-        let spec = ClockSpec {
-            key: def.key,
-            rate: def.rate,
-            resolution: def.resolution,
-            origin: def.origin,
-            label: &def.label,
-        };
-        let n = self.project.mux()?.define_clock(spec).map_err(StoreError::Mux)?;
+        let mux = self.project.mux()?;
+        self.project.state_owned_clocks(&mux)?;
+        let n = mux.define_clock(clock_spec(def, self.owner.0)).map_err(StoreError::Mux)?;
         self.clocks.insert(def.number.get(), n);
+        Ok(())
+    }
+
+    /// Leave track `track`, by the run's own number, on clock `def` of the project file, which names no owner: what an
+    /// older build wrote of a run taken again stays on the clock it was written on. `def` is that clock as the run
+    /// reads it, so its definition stays as it is.
+    pub(crate) fn keep_clock(&mut self, track: u32, def: &ClockDefOwned) -> Result<(), StoreError> {
+        let n = self.project.mux()?.define_clock(clock_spec(def, [0; 32])).map_err(StoreError::Mux)?;
+        self.kept_clocks.insert(track, n);
         Ok(())
     }
 
@@ -350,7 +360,7 @@ impl ProjectRun {
 
     /// Define track `def` in the mux, its definition not put into the file yet.
     fn define_only(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
-        let clock = LogOut::clock(self, def.clock.get())?;
+        let clock = LogOut::clock(self, def.number.get(), def.clock.get())?;
         let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
         spec.clock = clock;
@@ -429,9 +439,9 @@ impl LogOut for ProjectRun {
         self.tracks.get(&track).copied().ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))
     }
 
-    fn clock(&self, clock: u32) -> Result<ClockNum, StoreError> {
-        self.clocks
-            .get(&clock)
+    fn clock(&self, track: u32, clock: u32) -> Result<ClockNum, StoreError> {
+        let kept = self.kept_clocks.get(&track);
+        kept.or_else(|| self.clocks.get(&clock))
             .copied()
             .ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: clock }))
     }
@@ -439,6 +449,18 @@ impl LogOut for ProjectRun {
     fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError> {
         self.records.send(block.to_vec()).map_err(StoreError::Mux)?;
         Ok(())
+    }
+}
+
+/// Clock `def` as ww_tape takes it, `owner`'s.
+fn clock_spec(def: &ClockDefOwned, owner: [u8; 32]) -> ClockSpec<'_> {
+    ClockSpec {
+        key: def.key,
+        rate: def.rate,
+        resolution: def.resolution,
+        origin: def.origin,
+        label: &def.label,
+        owner,
     }
 }
 

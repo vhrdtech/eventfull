@@ -69,6 +69,7 @@ mod repeating;
 mod replaced_maps;
 mod residency;
 mod round_trip;
+mod run_clocks;
 mod run_cursor;
 mod run_file;
 mod runs;

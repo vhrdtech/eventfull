@@ -25,6 +25,7 @@ fn defs() -> (Definitions, TrackNum) {
             resolution: Magnitude::pow10(-9).into(),
             origin: ClockOrigin::Boot,
             label: "overlap",
+            owner: [0; 32],
         })
         .expect("clock");
     let track = defs

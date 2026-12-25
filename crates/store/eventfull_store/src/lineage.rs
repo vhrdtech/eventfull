@@ -171,10 +171,10 @@ impl PlacedRead {
 }
 
 impl Timeline {
-    /// The range `read` where it lies on clock `clock`, by the two-way route between the two; None without a route,
-    /// or where the route places nothing of it.
-    fn placed_read(&self, read: ClockSpan, clock: ClockKey) -> Result<Option<PlacedRead>, StoreError> {
-        let (Some(to), Some(back)) = (self.route(read.clock, clock)?, self.route(clock, read.clock)?) else {
+    /// The range `read` of run `run` where it lies on clock `clock`, by the run's two-way route between the two; None
+    /// without a route, or where the route places nothing of it.
+    fn placed_read(&self, run: RunId, read: ClockSpan, clock: ClockKey) -> Result<Option<PlacedRead>, StoreError> {
+        let (Some(to), Some(back)) = (self.route(run, read.clock, clock)?, self.route(run, clock, read.clock)?) else {
             return Ok(None);
         };
         Ok(crate::placed::span_on(&to, read.span).map(|on| PlacedRead { read: read.span, on, back }))
@@ -234,13 +234,13 @@ impl Timeline {
                     }
                     let tj = self.track(j)?;
                     let mut placed = None;
-                    let range = if let Some(r) = read.range {
+                    let range = if let Some(r) = read.range.map(|r| self.names().span(input.run, r)) {
                         if shows_itself {
                             continue;
                         }
                         match tj.clock.filter(|c| *c != r.clock) {
                             Some(clock) => {
-                                let Some(place) = self.placed_read(r, clock)? else {
+                                let Some(place) = self.placed_read(input.run, r, clock)? else {
                                     out.push(stale(Stale::OtherClock { clock }));
                                     continue;
                                 };
@@ -311,13 +311,17 @@ impl Timeline {
             for read in &input.tracks {
                 let track = read.identity.id();
                 let reads = match read.range {
-                    Some(r) => r,
+                    Some(r) => self.names().span(input.run, r),
                     None => match self.run_extent(input.run, track) {
                         Ok(Some(r)) => r,
                         _ => continue,
                     },
                 };
-                let p = RunProgress { input: track, reads, edge: live.covered(reads.clock).map(Tick) };
+                let p = RunProgress {
+                    input: track,
+                    reads,
+                    edge: live.covered(self.names().key(reads.clock)).map(Tick),
+                };
                 if behind.is_none_or(|b| p.fraction() < b.fraction()) {
                     behind = Some(p);
                 }

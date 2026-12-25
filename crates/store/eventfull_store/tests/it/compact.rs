@@ -255,7 +255,7 @@ fn a_compact_is_refused_while_it_cannot_remove_the_bytes() {
         assert!(run_files(root.path(), a).iter().all(|f| f.exists()), "{what}: the stream files stay");
     };
 
-    match store.call(CallOwned::Compact(CompactOwned { runs: vec![a] })) {
+    match store.call(CallOwned::Compact(CompactOwned { runs: vec![a], clocks: vec![] })) {
         Err(StoreError::Refused(Refused::OwnApi { .. })) => {}
         other => panic!("the call itself: {other:?}"),
     }
@@ -263,7 +263,7 @@ fn a_compact_is_refused_while_it_cannot_remove_the_bytes() {
 
     for verdict in [
         eventfull_store::HookVerdict::Veto("not now"),
-        eventfull_store::HookVerdict::Adjust(Box::new(CallOwned::Compact(CompactOwned { runs: vec![] }))),
+        eventfull_store::HookVerdict::Adjust(Box::new(CallOwned::Compact(CompactOwned { runs: vec![], clocks: vec![] }))),
     ] {
         store.project().set_hook(Some(std::sync::Arc::new(Hook(verdict.clone()))));
         match store.compact() {
