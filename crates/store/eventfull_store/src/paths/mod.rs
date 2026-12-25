@@ -1,7 +1,9 @@
 //! Paths of an open project (CORE-236): files, tables, scripts and settings under a name such as `data/bench/gain`.
 //!
 //! [Store::edit_paths] changes several by one entry, all or none, which one undo takes back. [Store::path_value] reads what is
-//! there, [Store::paths_below] lists names a page at a time and [Store::path_versions] tells what was there before.
+//! there, [Store::paths_below] lists names a page at a time and [Store::path_versions] tells what was there before,
+//! [Store::path_trail] under the names it had earlier too. [Store::move_paths] renames a path or a folder,
+//! [Store::restore_path] puts an older version back.
 //! The rules of a path and its value are [eventfull_core::EditPaths]'s.
 //!
 //! The bytes a value names are stored first ([Store::blob_writer]), the runs begun first; an edit that names others is
@@ -9,15 +11,20 @@
 //!
 //! From the first path on, builds that know none refuse the file ([Refused::WireLine](crate::Refused::WireLine)).
 
+mod history;
 mod typed;
+mod undo;
 mod watch;
+mod write;
 
 use core::ops::Bound;
 
-use eventfull_core::{Actor, CallOwned, EditPathsOwned, EntryMark, EntryRef, PathEditOwned, PathValueOwned};
+use eventfull_core::{Actor, EntryMark, EntryRef, PathEditOwned, PathValueOwned, PathVersion};
 use exact_units::{Count, units};
 
 use crate::{Store, StoreError};
+
+pub use history::{PathStep, PathTrail};
 
 /// Some of the paths below a folder, in the order of their bytes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,15 +46,29 @@ pub struct StoredPathVersion {
     pub moved_from: Option<String>,
 }
 
+impl From<PathVersion<'_>> for StoredPathVersion {
+    fn from(v: PathVersion<'_>) -> Self {
+        Self {
+            by: v.by,
+            value: v.value.cloned(),
+            moved_from: v.moved_from.map(str::to_owned),
+        }
+    }
+}
+
 impl Store {
     /// Change paths by one entry of the open's actor, all or none, durable as every entry is. Subscribers hear of it.
+    ///
+    /// The entry holds the values put and those they replace, for an undo: together at most
+    /// [ENTRY_BYTES_MAX](crate::project::ENTRY_BYTES_MAX), else it is refused ([Refused::TooMany](crate::Refused::TooMany)).
+    /// Larger values go into blobs ([Store::blob_writer]).
     pub fn edit_paths(&self, edits: Vec<PathEditOwned>) -> Result<EntryRef, StoreError> {
-        self.call(CallOwned::EditPaths(EditPathsOwned { edits }))
+        self.edit_paths_as(self.inner.options.project.actor, edits)
     }
 
     /// [Store::edit_paths] by `actor`.
     pub fn edit_paths_as(&self, actor: Actor, edits: Vec<PathEditOwned>) -> Result<EntryRef, StoreError> {
-        self.call_as(actor, CallOwned::EditPaths(EditPathsOwned { edits }))
+        self.edit_paths_made(actor, |_| Ok(edits))
     }
 
     /// What is at `path` now; none where nothing is.
@@ -56,7 +77,8 @@ impl Store {
     }
 
     /// At most `count` of the paths in folder `folder` and the folders in it, `data` or `files/bench`, those after `after`
-    /// where one is given: the last of the page before.
+    /// where one is given: the last of the page before, which need not be there any more. A path named as the folder
+    /// itself is not among them.
     pub fn paths_below(&self, folder: &str, after: Option<&str>, count: Count<units::Item, u32>) -> PathPage {
         let folder = format!("{}/", folder.trim_end_matches('/'));
         let from = after.filter(|a| **a > *folder).unwrap_or(&folder);
@@ -70,13 +92,6 @@ impl Store {
 
     /// The versions of `path` in force, the oldest first; a path that was moved here starts at the move.
     pub fn path_versions(&self, path: &str) -> Vec<StoredPathVersion> {
-        self.inner.project.inner().with_model(|m| {
-            let owned = |v: eventfull_core::PathVersion<'_>| StoredPathVersion {
-                by: v.by,
-                value: v.value.cloned(),
-                moved_from: v.moved_from.map(str::to_owned),
-            };
-            m.path_versions(path).map(owned).collect()
-        })
+        self.inner.project.inner().with_model(|m| m.path_versions(path).map(StoredPathVersion::from).collect())
     }
 }

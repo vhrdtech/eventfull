@@ -53,6 +53,19 @@ pub fn remove(path: &str) -> PathEditOwned {
     PathEditOwned::Remove(RemovePathOwned { path: path.into() })
 }
 
+/// `value` moved from `from` to `to`: the two edits of it.
+pub fn moved(from: &str, to: &str, value: PathValueOwned) -> [PathEditOwned; 2] {
+    let put = PutPathOwned { path: to.into(), value, moved_from: Some(from.into()) };
+    [PathEditOwned::Put(put), remove(from)]
+}
+
+/// `bytes` stored in one part.
+pub fn stored(store: &Store, bytes: &[u8]) -> BlobRef {
+    let mut writer = store.blob_writer();
+    writer.write(bytes).expect("a part");
+    writer.finish().expect("stored")
+}
+
 /// The bytes of `blob`, read in parts.
 pub fn read(store: &Store, blob: &BlobRef) -> Vec<u8> {
     let mut reader = store.blob_reader(blob).expect("the bytes");
