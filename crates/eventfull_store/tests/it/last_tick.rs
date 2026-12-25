@@ -3,7 +3,7 @@
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Catalogue, CloseAs, CodecError, MemoryBound, SeriesChain, Store, StoreError, StoreOptions, StoreWriter};
-use eventfull_time::{Ratio64, Tick};
+use eventfull_time::{ClockSpan, Ratio64, Tick, TickSpan};
 use ww_tape::{Element, ElementDesc, Magnitude, SampleShape, SeriesError};
 
 use crate::common::{self, HOST};
@@ -54,6 +54,7 @@ fn items_up_to_the_last_tick_read_live_and_closed() {
             for (start, end) in written {
                 items.push(Tick(*start), Tick(*end), 0, b"x").expect("taken");
             }
+            store.put(run, &[track], None, eventfull_store::Aborted::Allow).expect("shown while it is written");
             assert_eq!(read(&store, track), written, "while it is written");
             drop(items);
             w.close(CloseAs::Closed).expect("closes");
@@ -65,13 +66,18 @@ fn items_up_to_the_last_tick_read_live_and_closed() {
     }
 }
 
-/// A newer run that holds the last tick alone takes it from the older one, and nothing else.
+/// A newer run shown over the last tick alone takes it from the older one, and nothing else.
 #[test]
 fn the_newer_run_owns_the_last_tick() {
     let dir = tempfile::tempdir().expect("scratch");
     for store in stores(&dir) {
         let def = common::track(1, 1, "link.rx", "a", SPANS);
-        for (seed, written) in [(1, [(3, 4), (LAST, LAST)].as_slice()), (2, [(LAST, LAST)].as_slice())] {
+        // a put without a range would take the place of the one before whole
+        let last = ClockSpan { clock: HOST, span: TickSpan::instant(Tick(LAST)) };
+        for (seed, written, range) in [
+            (1, [(3, 4), (LAST, LAST)].as_slice(), None),
+            (2, [(LAST, LAST)].as_slice(), Some(last)),
+        ] {
             let mut w = store.begin_run(&common::run_record(seed), options(1, 0)).expect("begin");
             w.add_clock(&common::clock(HOST, "host")).expect("clock");
             let mut items = w.add_events_track(&def).expect("a track");
@@ -81,7 +87,7 @@ fn the_newer_run_owns_the_last_tick() {
             drop(items);
             let run = w.id();
             w.close(CloseAs::Closed).expect("closes");
-            store.put(run, &[track_def_id(&def)], None, eventfull_store::Aborted::Allow).expect("put");
+            store.put(run, &[track_def_id(&def)], range, eventfull_store::Aborted::Allow).expect("put");
         }
         assert_eq!(read(&store, track_def_id(&def)), [(3, 4), (LAST, LAST)], "one item at the last tick, not two");
         store.close().expect("closes");

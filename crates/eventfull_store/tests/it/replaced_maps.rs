@@ -27,7 +27,8 @@ fn maps(d: &Described) -> Vec<ClockMap> {
     d.maps.values().cloned().collect()
 }
 
-/// A series with a stream file of its own takes no item between the changes, so it learns of them once, at the end.
+/// A series with a stream file of its own takes no item between the changes, so it learns of them once, with the sample after them. A
+/// file holds the maps from the clocks that its tracks are on.
 #[test]
 fn a_map_changed_thousands_of_times_ends_as_the_last_one_in_every_file() {
     const CHANGES: i64 = 5_000;
@@ -37,11 +38,11 @@ fn a_map_changed_thousands_of_times_ends_as_the_last_one_in_every_file() {
     let mut w = begin(&store, options(4, 0));
     let run = w.id();
     let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
-    let slow = crate::series::series_track(10, 1, "adc.v", shape, Ratio64::ONE, Magnitude::ONE);
+    let slow = crate::series::series_track(10, 2, "adc.v", shape, Ratio64::ONE, Magnitude::ONE);
     let mut samples = w.add_series_track(&slow, Tick(0), None, eventfull_store::SeriesChain::Own).expect("a series");
     samples.push_samples(&[1i32, 2, 3]).expect("taken");
     samples.seal().expect("seals");
-    let quick = common::track(1, 1, "link.rx", "a", EventsDef::INSTANTS);
+    let quick = common::track(1, 2, "link.rx", "a", EventsDef::INSTANTS);
     let mut items = w.add_events_track(&quick).expect("a track");
     for at in 1..=CHANGES {
         w.add_map(&map(DEV, at)).expect("replaces the one before");
@@ -51,6 +52,8 @@ fn a_map_changed_thousands_of_times_ends_as_the_last_one_in_every_file() {
     }
     let last = [map(DEV, CHANGES)];
     assert_eq!(maps(&store.described(run).expect("reads")), last, "one is held while the run is written");
+    // a file says a changed map before the next data that needs it
+    samples.push_samples(&[4i32]).expect("taken");
     drop((items, samples));
     w.close(CloseAs::Closed).expect("closes");
     drop(w);

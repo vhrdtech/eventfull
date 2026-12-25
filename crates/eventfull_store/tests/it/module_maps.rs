@@ -46,6 +46,17 @@ fn recorder(store: &Store, seed: u64, maps: &[Given]) -> StoreWriter {
     w
 }
 
+/// [recorder], with an item on each device's clock, closed: a file holds the clocks that its tracks are on.
+fn recorded(store: &Store, seed: u64) -> RunId {
+    let mut w = recorder(store, seed, &[]);
+    for clock in [1, 2] {
+        let def = common::track(clock, clock, &format!("device.{clock}"), "a", EventsDef::INSTANTS);
+        let mut items = w.add_events_track(&def).expect("a track");
+        items.push(Tick(1), Tick(1), 0, b"x").expect("an item");
+    }
+    close(w)
+}
+
 /// [recorder], of a module.
 fn module(store: &Store, seed: u64, maps: &[Given]) -> StoreWriter {
     let w = recorder(store, seed, maps);
@@ -133,7 +144,7 @@ fn a_clock_of_a_recording_that_is_not_shown_is_not_the_modules_own() {
     let dir = tempfile::tempdir().expect("scratch");
     let open = || Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect("open");
     let store = open();
-    let one = close(recorder(&store, 1, &[]));
+    let one = recorded(&store, 1);
     let mut made = module(&store, 2, &[(ONE, TWO, 5)]);
     let apart = |store: &Store, what: &str| assert_eq!(told(&graph(store), ONE, TWO), None, "{what}");
     apart(&store, "closed and not put");
@@ -210,6 +221,8 @@ fn the_runs_made_of_a_modules_run_place_its_clock_as_it_does() {
     assert_eq!((told(&g, OWN, ONE), left_out(&g)), (Some(150), vec![]), "one map, given by each");
 
     let mut again = store.reopen(run, options(1, 0)).expect("reopens");
+    // a run taken again has the clocks of its tracks; its producer says the others again
+    again.add_clock(&common::clock(ONE, "a clock")).expect("clock");
     again.add_map(&map((OWN, ONE, 60))).expect("another map");
     let g = graph(&store);
     assert!(told(&g, OWN, ONE).is_some(), "the family's clock is still placed");
@@ -258,7 +271,7 @@ fn a_manual_segment_goes_before_a_modules_map() {
 fn a_clock_defined_otherwise_by_another_run_is_found() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect("open");
-    let hidden = close(recorder(&store, 1, &[]));
+    let hidden = recorded(&store, 1);
     store.call(CallOwned::DeleteRun(RunOnly { run: hidden })).expect("deletes");
     let mut w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
     let differs = |w: &StoreWriter, clock: ClockKey, label: &str| w.clock_differs(&common::clock(clock, label)).expect("reads");
