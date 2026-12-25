@@ -1,0 +1,31 @@
+[package]
+name = "eventfull_dataset"
+description = "Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[features]
+# MemoryTable and MemoryGrid: a sweep and a map made up in memory, which grow, break and count their reads on demand
+fakes = ["dep:libm"]
+
+[dependencies]
+# the number a column is stored as (Element)
+eventfull_core = { workspace = true }
+# the clock and the ticks of a time column
+eventfull_time = { workspace = true, features = ["std"] }
+# rows and columns counted in types, a date's unit, and every unit by its symbol
+exact_units = { workspace = true, features = ["std"] }
+# the made-up sweep, the same bits on every PC
+libm = { workspace = true, optional = true }
+
+[dev-dependencies]
+eventfull_dataset = { workspace = true, features = ["fakes"] }
+
+[lints]
+workspace = true

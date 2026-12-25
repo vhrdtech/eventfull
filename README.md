@@ -28,6 +28,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_async`](crates/store/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_audio_record`](crates/store/eventfull_audio_record) | store | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back |
 | [`eventfull_bursts`](crates/store/eventfull_bursts) | store | The burst detector: bursts of a series (cracks, clicks, hits) as events with peak, energy, rise time and spectral centroid |
+| [`eventfull_dataset`](crates/store/eventfull_dataset) | store | Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through |
 | [`eventfull_field`](crates/store/eventfull_field) | store | A numeric field of a track's items read by its path through their type's API bundle, and a filter on it |
 | [`eventfull_filter`](crates/store/eventfull_filter) | store | The filter producer: the items of an events track whose field passes a filter, copied into an events track of a run of its own |
 | [`eventfull_follow`](crates/store/eventfull_follow) | store | A series track's sealed samples followed for a producer: the input's facts, its samples at full scale, the run record |
@@ -39,6 +40,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_spectrogram`](crates/store/eventfull_spectrogram) | store | The spectrogram producer: power spectra of a real or complex series as a grid track over frequency |
 | [`eventfull_spread`](crates/store/eventfull_spread) | store | The spread of a whole track: its fields, samples or cells counted into bins, with least, middle, 95 %, most and mean, in bounded pieces on a thread of its own |
 | [`eventfull_store`](crates/store/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
+| [`eventfull_dataset_view`](crates/view/eventfull_dataset_view) | view | What a table or a grid without time looks like, without egui: plots of any column against any other, maps and cuts, families, limits |
 | [`eventfull_export`](crates/view/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
 | [`eventfull_query`](crates/view/eventfull_query) | view | Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why |
 | [`eventfull_query_mcp`](crates/view/eventfull_query_mcp) | view | eventfull_query's questions as MCP tools over any byte stream, for agents |
