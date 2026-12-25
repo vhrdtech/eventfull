@@ -6,8 +6,8 @@ use core::fmt;
 use shrink_wrap::prelude::*;
 
 use crate::endpoint::{
-    Consent, EndpointOwned, EngineLevels, Gain, Holder, HolderOwned, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session,
-    SessionOwned, SessionState, StateOwned,
+    Consent, EngineLevels, Gain, Holder, HolderOwned, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned,
+    SessionState, StateOwned,
 };
 use crate::format::{Format, Rate};
 use crate::mode::{Mode, Shared, SharedOwned};
@@ -143,7 +143,8 @@ pub fn notices(probe: &ProbeOwned, state: &StateOwned, mode: Mode, format: Optio
 
 /// [notices] of a shared recording of `endpoint` whose device was not probed: the system's engine opens the device, so
 /// nothing of a probe is needed. The device's own gain is left out, as only a probe tells whether it is hardware.
-pub(crate) fn unprobed(endpoint: &EndpointOwned, state: &StateOwned) -> Vec<NoticeOwned> {
+#[cfg(feature = "serve")]
+pub(crate) fn unprobed(endpoint: &crate::endpoint::EndpointOwned, state: &StateOwned) -> Vec<NoticeOwned> {
     let mut found = Vec::new();
     levels(None, state, &mut found);
     consent(state, &mut found);

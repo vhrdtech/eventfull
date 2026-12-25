@@ -14,6 +14,9 @@ publish = false
 # FakeServer: a scripted sound server over socket pairs, and the fuzz target's body, for tests
 fakes = []
 
+[dependencies]
+exact_units = { workspace = true }
+
 [dev-dependencies]
 eventfull_pulse = { workspace = true, features = ["fakes"] }
 tempfile = { workspace = true }

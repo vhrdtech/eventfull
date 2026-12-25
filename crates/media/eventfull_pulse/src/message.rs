@@ -334,7 +334,7 @@ pub fn delay(from: &mut Reader<'_>) -> Result<Duration, Error> {
     let (_monitor, source, _playing) = (from.usec()?, from.usec()?, from.bool()?);
     let (_asked, _answered) = (from.time()?, from.time()?);
     let (_written, _read) = (from.s64()?, from.s64()?);
-    Ok(Duration::from_micros(source))
+    Ok(Duration::from_micros(source.get()))
 }
 
 /// Something the server tells unasked.
@@ -377,9 +377,9 @@ const CHANGE_GONE: u32 = 0x20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// The answer to the request of that number.
-    Reply(u32),
+    Reply(RequestId),
     /// The request of that number was refused, with the protocol's code.
-    Refused(u32, u32),
+    Refused(RequestId, u32),
     /// Something told unasked.
     Event(Event),
 }
@@ -393,8 +393,8 @@ pub fn kind(from: &mut Reader<'_>) -> Result<Kind, Error> {
     let command = Command(from.u32()?);
     let number = from.u32()?;
     Ok(match command {
-        Command::REPLY => Kind::Reply(number),
-        Command::ERROR => Kind::Refused(number, from.u32()?),
+        Command::REPLY => Kind::Reply(RequestId(number)),
+        Command::ERROR => Kind::Refused(RequestId(number), from.u32()?),
         Command::SUBSCRIBE_EVENT => {
             let (what, index) = (from.u32()?, from.u32()?);
             Kind::Event(match (what & FACILITY, what & CHANGE) {
@@ -408,6 +408,10 @@ pub fn kind(from: &mut Reader<'_>) -> Result<Kind, Error> {
         _ => Kind::Event(Event::Other),
     })
 }
+
+/// A request as its answer names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestId(pub(crate) u32);
 
 /// A control message: `command` as request `number` with the arguments `write` gives it.
 pub fn request(command: Command, number: u32, write: impl FnOnce(&mut Writer)) -> Vec<u8> {

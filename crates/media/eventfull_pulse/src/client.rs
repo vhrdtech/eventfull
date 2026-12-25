@@ -9,9 +9,11 @@ use crate::error::Error;
 use crate::find::{Address, Cookie};
 use crate::frame::{HEADER_BYTES, Header};
 use crate::message::{
-    Command, Event, Kind, Record, Recorder, Recording, SUBSCRIBE_SOURCES, Server, Source, VERSION, VERSION_MIN, delay, kind, list, request,
+    Command, Event, Kind, Record, Recorder, Recording, RequestId, SUBSCRIBE_SOURCES, Server, Source, VERSION, VERSION_MIN, delay, kind,
+    list, request,
 };
 use crate::tag::{Reader, Writer};
+use exact_units::{Micros, Secs};
 
 /// Longest wait for the server to answer, and to take what is sent.
 pub const REPLY_WAIT: Duration = Duration::from_secs(2);
@@ -36,9 +38,9 @@ pub enum Incoming<'c> {
         bytes: &'c [u8],
     },
     /// The answer to the request of that number, with its values.
-    Reply(u32, &'c [u8]),
+    Reply(RequestId, &'c [u8]),
     /// The request of that number was refused, with the protocol's code.
-    Refused(u32, u32),
+    Refused(RequestId, u32),
     /// Something told unasked.
     Event(Event),
 }
@@ -147,7 +149,7 @@ impl Client {
     }
 
     /// Starts the stream on `channel`; its samples and the answer come through [Self::next], the samples perhaps first.
-    pub fn run(&mut self, channel: u32) -> Result<u32, Error> {
+    pub fn run(&mut self, channel: u32) -> Result<RequestId, Error> {
         let paused = false;
         self.send(Command::CORK_RECORD_STREAM, |to| {
             to.u32(channel).bool(paused);
@@ -155,14 +157,14 @@ impl Client {
     }
 
     /// Asks how late the samples on `channel` are; the answer, for [Self::delay], comes through [Self::next].
-    pub fn ask_delay(&mut self, channel: u32) -> Result<u32, Error> {
+    pub fn ask_delay(&mut self, channel: u32) -> Result<RequestId, Error> {
         self.send(Command::GET_RECORD_LATENCY, |to| {
-            to.u32(channel).time(0, 0);
+            to.u32(channel).time(Secs::new(0), Micros::new(0));
         })
     }
 
     /// Asks for source `index` anew; the answer, a [Source], comes through [Self::next].
-    pub fn ask_source(&mut self, index: u32) -> Result<u32, Error> {
+    pub fn ask_source(&mut self, index: u32) -> Result<RequestId, Error> {
         self.send(Command::GET_SOURCE_INFO, |to| {
             to.index(Some(index)).string(None);
         })
@@ -179,14 +181,14 @@ impl Client {
     }
 
     /// Sends a request and gives its number.
-    fn send(&mut self, command: Command, write: impl FnOnce(&mut Writer)) -> Result<u32, Error> {
+    fn send(&mut self, command: Command, write: impl FnOnce(&mut Writer)) -> Result<RequestId, Error> {
         let number = self.next;
         self.next = self.next.wrapping_add(1);
         let message = request(command, number, write);
         let mut bytes = Header::write(message.len(), None).to_vec();
         bytes.extend_from_slice(&message);
         match self.socket.write_all(&bytes) {
-            Ok(()) => Ok(number),
+            Ok(()) => Ok(RequestId(number)),
             Err(source) if closed(source.kind()) => Err(Error::Closed),
             Err(source) => Err(Error::Io { call: "writing to the sound server", source }),
         }

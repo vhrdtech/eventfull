@@ -2510,6 +2510,7 @@ name = "eventfull_pulse"
 version = "0.132.0"
 dependencies = [
  "eventfull_pulse",
+ "exact_units",
  "tempfile",
 ]
 

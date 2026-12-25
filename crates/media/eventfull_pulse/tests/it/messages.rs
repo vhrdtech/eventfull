@@ -3,6 +3,7 @@
 use eventfull_pulse::message::{ENTRIES_MAX, SILENCE_DB, VOLUME_NORM, gain_db, list};
 use eventfull_pulse::tag::{CHANNELS_MAX, PROPERTIES_MAX, RATE_MAX, Reader, Spec, Writer};
 use eventfull_pulse::{DATA_BYTES_MAX, Error, HEADER_BYTES, Header, MESSAGE_BYTES_MAX};
+use exact_units::{Micros, Secs};
 
 fn header(words: [u32; 5]) -> Result<Header, Error> {
     let mut bytes = [0; HEADER_BYTES];
@@ -44,14 +45,24 @@ fn a_header_is_held_to_the_limits() {
 fn values_read_back_as_written() {
     let spec = Spec { format: 5, channels: 2, rate: 48_000 };
     let mut to = Writer::default();
-    to.u32(7).index(None).u8(3).s64(-5).usec(9).time(1, 2).bool(true).bool(false);
+    to.u32(7)
+        .index(None)
+        .u8(3)
+        .s64(-5)
+        .usec(Micros::new(9))
+        .time(Secs::new(1), Micros::new(2))
+        .bool(true)
+        .bool(false);
     to.string(Some("a source")).string(None).arbitrary(&[1, 2]).spec(spec).map(&[1, 2]);
     to.volumes(&[4, 5]).volume(6).properties([("key", "value")]).plain_format();
     let bytes = to.into_bytes();
     let mut from = Reader::new(&bytes);
     let ok = "as written";
     assert_eq!((from.u32().expect(ok), from.index().expect(ok), from.u8().expect(ok)), (7, None, 3));
-    assert_eq!((from.s64().expect(ok), from.usec().expect(ok), from.time().expect(ok)), (-5, 9, (1, 2)));
+    assert_eq!(
+        (from.s64().expect(ok), from.usec().expect(ok), from.time().expect(ok)),
+        (-5, Micros::new(9), (Secs::new(1), Micros::new(2)))
+    );
     assert_eq!((from.bool().expect(ok), from.bool().expect(ok)), (true, false));
     assert_eq!((from.string().expect(ok).as_deref(), from.string().expect(ok)), (Some("a source"), None));
     assert_eq!(

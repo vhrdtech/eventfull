@@ -6,6 +6,8 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
+use exact_units::{Micros, Secs};
+
 use crate::frame::{HEADER_BYTES, Header};
 use crate::message::{Command, Recorder, Source, VERSION, VOLUME_NORM, request};
 use crate::tag::{FLOAT32_LE, Properties, Reader, Spec, Writer};
@@ -63,7 +65,7 @@ impl core::fmt::Debug for FakeServer {
 const CHANNEL: u32 = 7;
 
 /// How late the samples are, in microseconds.
-const DELAY: u64 = 5_000;
+const DELAY: Micros<u64> = Micros::new(5_000);
 
 impl FakeServer {
     /// A server of `sources`, the first its default.
@@ -380,11 +382,17 @@ pub fn write_source(source: &Source, to: &mut Writer) {
 pub fn write_recorder(recorder: &Recorder, to: &mut Writer) {
     to.u32(1).string(Some("recording")).index(None).index(Some(3)).index(recorder.source);
     to.spec(Spec { format: FLOAT32_LE, channels: 1, rate: 48_000 }).map(&[0]);
-    to.usec(0).usec(0).string(None).string(Some("fake"));
+    to.usec(Micros::new(0)).usec(Micros::new(0)).string(None).string(Some("fake"));
     write_properties(&recorder.properties, to);
     to.bool(recorder.paused).volumes(&[VOLUME_NORM]).bool(false).bool(true).bool(true).plain_format();
 }
 
 fn write_delay(to: &mut Writer) {
-    to.usec(0).usec(DELAY).bool(true).time(0, 0).time(0, 0).s64(0).s64(0);
+    to.usec(Micros::new(0))
+        .usec(DELAY)
+        .bool(true)
+        .time(Secs::new(0), Micros::new(0))
+        .time(Secs::new(0), Micros::new(0))
+        .s64(0)
+        .s64(0);
 }

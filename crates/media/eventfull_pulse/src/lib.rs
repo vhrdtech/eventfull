@@ -27,3 +27,4 @@ pub use error::Error;
 pub use fake::{Answer, FakeServer, write_recorder, write_source};
 pub use find::{Address, Cookie};
 pub use frame::{DATA_BYTES_MAX, HEADER_BYTES, Header, MESSAGE_BYTES_MAX};
+pub use message::RequestId;

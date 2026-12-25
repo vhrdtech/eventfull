@@ -1,5 +1,7 @@
 //! The protocol's tagged values: each has a byte for its type, then its bytes, big endian.
 
+use exact_units::{Micros, Secs};
+
 use crate::error::Error;
 
 /// Most channels of a stream, as the protocol has it.
@@ -24,7 +26,7 @@ const ARBITRARY: u8 = b'x';
 const TRUE: u8 = b'1';
 const FALSE: u8 = b'0';
 const TIME: u8 = b'T';
-const USEC: u8 = b'U';
+const USEC: u8 = b'U'; // spirit-level: allow(C0033) the protocol's tag byte, not a length of time
 const MAP: u8 = b'm';
 const VOLUMES: u8 = b'v';
 const PROPERTIES: u8 = b'P';
@@ -143,16 +145,16 @@ impl<'a> Reader<'a> {
         self.array().map(i64::from_be_bytes)
     }
 
-    /// A length of time in microseconds.
-    pub fn usec(&mut self) -> Result<u64, Error> {
+    /// A length of time.
+    pub fn usec(&mut self) -> Result<Micros<u64>, Error> {
         self.tag(USEC)?;
-        self.array().map(u64::from_be_bytes)
+        self.array().map(|bytes| Micros::new(u64::from_be_bytes(bytes)))
     }
 
     /// A time of day in seconds and microseconds, as its sender wrote it.
-    pub fn time(&mut self) -> Result<(u32, u32), Error> {
+    pub fn time(&mut self) -> Result<(Secs<u32>, Micros<u32>), Error> {
         self.tag(TIME)?;
-        Ok((self.word()?, self.word()?))
+        Ok((Secs::new(self.word()?), Micros::new(self.word()?)))
     }
 
     /// Yes or no.
@@ -290,15 +292,15 @@ impl Writer {
         self.tagged(S64, &value.to_be_bytes())
     }
 
-    /// A length of time in microseconds.
-    pub fn usec(&mut self, value: u64) -> &mut Self {
-        self.tagged(USEC, &value.to_be_bytes())
+    /// A length of time.
+    pub fn usec(&mut self, value: Micros<u64>) -> &mut Self {
+        self.tagged(USEC, &value.get().to_be_bytes())
     }
 
-    /// A time of day in seconds and microseconds.
-    pub fn time(&mut self, seconds: u32, micros: u32) -> &mut Self {
-        self.tagged(TIME, &seconds.to_be_bytes());
-        self.bytes.extend_from_slice(&micros.to_be_bytes());
+    /// A time of day: its whole seconds and the rest.
+    pub fn time(&mut self, whole: Secs<u32>, rest: Micros<u32>) -> &mut Self {
+        self.tagged(TIME, &whole.get().to_be_bytes());
+        self.bytes.extend_from_slice(&rest.get().to_be_bytes());
         self
     }
 

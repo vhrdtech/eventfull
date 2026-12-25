@@ -625,6 +625,9 @@ dependencies = [
 [[package]]
 name = "eventfull_pulse"
 version = "0.132.0"
+dependencies = [
+ "exact_units",
+]
 
 [[package]]
 name = "eventfull_store"

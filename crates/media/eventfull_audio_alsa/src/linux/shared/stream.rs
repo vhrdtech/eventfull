@@ -12,7 +12,7 @@ use eventfull_audio_in::{
     BlockFlags, Continuity, EngineLevels, EventOwned, Format, Mode, Period, RefusalOwned, StopCauseOwned, StreamInfoOwned, VolumeOwned,
 };
 use eventfull_pulse::message::{Event, Record, Source, VOLUME_NORM, gain_db};
-use eventfull_pulse::{Client, DATA_BYTES_MAX, Error, Incoming, REPLY_WAIT};
+use eventfull_pulse::{Client, DATA_BYTES_MAX, Error, Incoming, REPLY_WAIT, RequestId};
 use exact_units::units::Frame;
 use exact_units::{Count, Fixed, Index, Nanos};
 
@@ -98,9 +98,9 @@ struct Session {
     wait: Duration,
     levels: EngineLevels,
     /// The requests under way.
-    starting: Option<u32>,
-    asked_delay: Option<u32>,
-    asked_source: Option<u32>,
+    starting: Option<RequestId>,
+    asked_delay: Option<RequestId>,
+    asked_source: Option<RequestId>,
 }
 
 impl Session {

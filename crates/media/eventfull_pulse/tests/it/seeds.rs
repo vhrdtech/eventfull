@@ -1,5 +1,6 @@
 //! The fuzz target's seeds, replayed; they are messages of the fake server, whole and cut.
 
+use exact_units::{Micros, Secs};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -39,7 +40,13 @@ fn seeds() -> BTreeMap<String, Vec<u8>> {
         to.u32(7).u32(1).u32(4_194_304).u32(3_840).spec(Spec { format: 5, channels: 2, rate: 48_000 });
     });
     let delay = with(&|to| {
-        to.usec(0).usec(5_000).bool(true).time(0, 0).time(0, 0).s64(0).s64(0);
+        to.usec(Micros::new(0))
+            .usec(Micros::new(5_000))
+            .bool(true)
+            .time(Secs::new(0), Micros::new(0))
+            .time(Secs::new(0), Micros::new(0))
+            .s64(0)
+            .s64(0);
     });
     let mut header = vec![newest];
     header.extend(Header::write(12, None));
