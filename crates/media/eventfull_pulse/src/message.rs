@@ -90,7 +90,7 @@ impl Server {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     /// Its number, until it goes away.
-    pub index: u32, // spirit-level: allow(C0033) the server's number for it, not a count
+    pub index: u32,
     /// Its name.
     pub name: String,
     /// Its name for people.
@@ -190,7 +190,7 @@ pub fn gain_db(volume: u32) -> f32 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorder {
     /// The number of the source; `None` for a stream that has none now, such as a filter's.
-    pub source: Option<u32>, // spirit-level: allow(C0033) the server's number for it, not a count
+    pub source: Option<u32>,
     /// Whether the program paused it.
     pub paused: bool,
     /// Its properties, the program's among them.
@@ -251,7 +251,7 @@ pub fn list<T>(from: &mut Reader<'_>, mut read: impl FnMut(&mut Reader<'_>) -> R
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     /// The number of the source.
-    pub source: u32, // spirit-level: allow(C0033) the server's number for it, not a count
+    pub source: u32,
     /// Its rate.
     pub rate: u32, // spirit-level: allow(C0033) the protocol's own number, as in Spec
     /// Where its channels are, one entry each.
@@ -303,9 +303,9 @@ impl Record {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Recording {
     /// The channel its samples come on.
-    pub channel: u32, // spirit-level: allow(C0033) the server's number for the stream, not a count
+    pub channel: u32,
     /// Most bytes the server keeps for a slow reader.
-    pub buffer: u32, // spirit-level: allow(C0033) the protocol's own number, given its unit by the caller
+    pub buffer: u32,
     /// Bytes the server sends at a time.
     pub fragment: u32, // spirit-level: allow(C0033) the protocol's own number, given its unit by the caller
     /// How its samples are laid out.
@@ -343,22 +343,22 @@ pub enum Event {
     /// A source changed: its volume, its mute, or how it runs.
     SourceChanged {
         /// Its number.
-        index: u32, // spirit-level: allow(C0033) the server's number for it, not a count
+        index: u32,
     },
     /// A source went away.
     SourceGone {
         /// Its number.
-        index: u32, // spirit-level: allow(C0033) the server's number for it, not a count
+        index: u32,
     },
     /// The server ended a stream: its source went away, or somebody asked it to.
     StreamKilled {
         /// Its channel.
-        channel: u32, // spirit-level: allow(C0033) the server's number for the stream, not a count
+        channel: u32,
     },
     /// A stream records from another source now, though this client asks that it does not.
     StreamMoved {
         /// Its channel.
-        channel: u32, // spirit-level: allow(C0033) the server's number for the stream, not a count
+        channel: u32,
     },
     /// Something this client has no use for.
     Other,

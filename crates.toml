@@ -237,7 +237,8 @@ eventfull_player = { layer = "media", desc = "A media player for eventfull: deco
     "eventfull_time",
     "eventfull_view",
 ] }
-eventfull_pulse = { layer = "media", desc = "A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded", deps = [] }
+eventfull_pulse = { layer = "media", desc = "A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded", deps = [
+] }
 eventfull_symphonia = { layer = "media", wasm = true, desc = "Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape", deps = [
     "eventfull_sound",
     "eventfull_time",

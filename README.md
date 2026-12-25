@@ -55,6 +55,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_image`](crates/media/eventfull_image) | media | Still pictures for eventfull: PNG and JPEG decoded to pictures, a still or a folder of stills as a VideoRead, JPEG encoding |
 | [`eventfull_packets`](crates/media/eventfull_packets) | media | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
 | [`eventfull_player`](crates/media/eventfull_player) | media | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
+| [`eventfull_pulse`](crates/media/eventfull_pulse) | media | A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded |
 | [`eventfull_symphonia`](crates/media/eventfull_symphonia) | media | Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape |
 | [`eventfull_export_can`](crates/modules/eventfull_export_can) | modules | CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng |
 | [`eventfull_export_client`](crates/modules/eventfull_export_client) | modules | Export modules of eventfull that are programs of their own, called by an app as those built in: started, each call with a limit, ended |
