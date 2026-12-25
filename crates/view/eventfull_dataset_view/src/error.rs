@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use eventfull_dataset::DatasetError;
+use eventfull_dataset::{CellCount, DatasetError};
 
 /// Why something can't be drawn or compared. Its text is for a person: a menu shows it beside what it disables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +25,15 @@ pub enum ViewError {
     Nothing,
     /// A value of a description can't be one, and why: `the range of a log axis begins above 0`.
     Value(&'static str),
+    /// A map takes more cells than it can. A part of the grid can be shown.
+    TooManyCells {
+        /// The cells asked for.
+        asked: CellCount,
+        /// The most it takes.
+        max: CellCount,
+        /// What they are for: `find their quantiles`.
+        to: &'static str,
+    },
     /// The table has no column of numbers that was set, so there is nothing to compare along.
     NoIndependent,
 }
@@ -40,6 +49,9 @@ impl fmt::Display for ViewError {
             Self::NoRoom => f.write_str("no room to draw in"),
             Self::Nothing => f.write_str("no column to draw"),
             Self::Value(why) => f.write_str(why),
+            Self::TooManyCells { asked, max, to } => {
+                write!(f, "{} cells to {to}, {} at most: show a part of the grid", asked.get(), max.get())
+            }
             Self::NoIndependent => f.write_str("no column of numbers is marked as set, so there is nothing to compare along"),
         }
     }

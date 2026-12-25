@@ -5362,7 +5362,7 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
 - 🚧 **DATA-1 tables**
   - Columns of numbers, dates, times on a clock, texts and choices, each with a unit and a role, under conditions such as
     `temperature = 85 °C`. A missing cell stays missing. Whoever shows a table reads it through `TableSource`: a range, every
-    nth row, or the rows that keep each peak; a read too large is refused, never cut short.
+    nth row, rows picked one by one, or the rows that keep each peak; a read too large is refused, never cut short.
   - Open: a table kept in a project file. So far tables are in memory (`HeldTable`; `MemoryTable` for tests).
   - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
 - 📋 **DATA-2 rows-are-no-lanes**
@@ -5371,16 +5371,23 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - Any column of numbers against any other or against the rows, described by plain values (`PlotSpec`): linear and log axes,
     a second axis, error bars, other tables underneath. It names the row at a point and all rows in a box.
   - A line breaks at a missing cell, and a log axis says how many values it has no place for.
-  - Open: ticks for rows of long labels, points of a cloud too dense to draw one by one.
+  - A zoom reads the rows of a range of the axis across, and those just outside (`PlotData::zoomed`, `read_range`). A
+    column that rises or falls is searched; any other is read whole, and rows that are no neighbours are never joined.
+  - Open: ticks for rows of long labels, points of a cloud too dense to draw one by one, a whole linear sweep on a log
+    axis (its rows are reduced evenly, so the low decades show few until a zoom reads them).
   - Where: `eventfull_dataset_view/src/plot/`. Tested: `eventfull_dataset_view/tests/it/plot.rs`.
 - 🚧 **DATA-4 grids-and-cuts**
   - A grid has axes with even or uneven places and real or complex cells. Two axes show as a map with cells of true width; a
     cut along one axis is a table that knows where it was cut.
-  - Open: a grid kept in a project file, colours, contours, maps larger than the screen.
+  - A grid of more cells than points is put together to about the points (`MapData`), each block with its greatest and
+    least number. A range of an axis reads its cells alone. A map reads 67 108 864 cells at most and says so.
+  - The colours reach from the least to the greatest number, or between two exact quantiles the caller names.
+  - Open: a grid kept in a project file, colours, contours.
   - Where: `eventfull_dataset/src/grid.rs`, `eventfull_dataset_view/src/map/`. Tested: `eventfull_dataset_view/tests/it/map.rs`.
 - 🚧 **DATA-5 table-families**
   - Tables with the same columns are a family by the conditions that differ, which are its legend. The difference of two
-    is read between rows on a straight line, never beyond the ends, and is a table itself.
+    is read between rows on a straight line, never beyond the ends, and is a table itself. Several reference rows at
+    one value are a step.
   - Open: other ways to read between rows.
   - Where: `eventfull_dataset_view/src/family/`. Tested: `eventfull_dataset_view/tests/it/family.rs`.
 - 🚧 **DATA-6 table-limits**

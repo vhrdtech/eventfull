@@ -59,6 +59,16 @@ impl RowSet {
         RowCount::new(self.0.iter().map(|r| r.end.get() - r.start.get()).sum())
     }
 
+    /// The next stretch of a table to read for these rows: from the first of them at or after `from` to the last less
+    /// than `rows_max` rows on. None where there is no more.
+    pub(crate) fn within(&self, from: u64, rows_max: RowCount) -> Option<Range<RowIndex>> {
+        let at = self.0.partition_point(|r| r.end.get() <= from);
+        let start = self.0.get(at)?.start.get().max(from);
+        let end = start.saturating_add(rows_max.get());
+        let last = self.0.partition_point(|r| r.start.get() < end).checked_sub(1)?;
+        Some(RowIndex::new(start)..RowIndex::new(self.0.get(last)?.end.get().min(end)))
+    }
+
     /// Whether there is none.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

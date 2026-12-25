@@ -7,7 +7,7 @@
 //! ```
 //! # fn main() -> Result<(), eventfull_dataset_view::ViewError> {
 //! use eventfull_dataset::{MemoryTable, TableSource};
-//! use eventfull_dataset_view::{Plot, PlotData, PlotSpec, Scale, Size, Table};
+//! use eventfull_dataset_view::{Plot, PlotData, PlotSpec, Scale, Size, Table, ValueRange};
 //!
 //! let table = MemoryTable::sweep();
 //! let mut spec = PlotSpec::first(table.columns())?;
@@ -17,14 +17,24 @@
 //! let plot = Plot::layout(&data, &spec, Size { width: 800.0, height: 300.0 })?;
 //! assert_eq!(plot.bottom.title, "frequency (Hz)");
 //! assert_eq!(plot.right.as_ref().unwrap().title, "phase (°)");
+//!
+//! // zoomed in to a decade: what the whole read learned of the columns is kept, the rows there are read anew
+//! let decade = ValueRange { lo: 1e4, hi: 1e5 };
+//! spec.bottom.range = Some(decade);
+//! let part = data.zoomed(&tables, &spec, decade, 800)?;
+//! let plot = Plot::layout(&part, &spec, Size { width: 800.0, height: 300.0 })?;
+//! // its 101 rows and the one beside each end
+//! assert_eq!(plot.curves[0].strokes[0].len(), 103);
 //! # Ok(())
 //! # }
 //! ```
 
 mod data;
 mod layout;
+mod range;
 mod spec;
 
 pub use data::{PlotData, Table};
 pub use layout::{Curve, Near, Plot, PlotAxis, PlotPoint};
+pub(crate) use spec::check_range;
 pub use spec::{Across, AxisLook, CurveSpec, Drawn, PlotSpec, Side};

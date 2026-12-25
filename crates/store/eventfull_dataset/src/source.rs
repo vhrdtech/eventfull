@@ -4,7 +4,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::{ControlFlow, Range};
 
 use crate::page::{check_cells, held};
-use crate::{ColumnFacts, ColumnIndex, Columns, Conditions, DatasetError, Page, RowCount, RowIndex, Values};
+use crate::{ColumnFacts, ColumnIndex, Columns, Conditions, DatasetError, Page, RowCount, RowIndex, RowSet, Values};
 
 /// The rows a scan reads at a time, of [TableSource::reduced] and its like as this trait gives them.
 pub const SCAN_ROWS: RowCount = RowCount::new(4096);
@@ -83,6 +83,21 @@ pub trait TableSource: Send + Sync {
         })
     }
 
+    /// The rows `rows`, wherever they are in the table: what a box in a plot picked. Those past the end are left out. As
+    /// [Self::rows] else. Only the parts of the table that hold one of them are read.
+    fn picked(&self, columns: &[ColumnIndex], rows: &RowSet) -> Result<Page, DatasetError> {
+        check_cells(rows.count().get(), columns.len())?;
+        let mut gathered = Gathered::new(self, columns)?;
+        let mut from = 0;
+        while let Some(part) = rows.within(from, SCAN_ROWS) {
+            let page = self.rows(columns, part.clone())?;
+            let places = page.rows().iter().enumerate().filter(|(_, row)| rows.contains(**row)).map(|(at, _)| at);
+            gathered.add(&page, &places.collect::<Vec<_>>())?;
+            from = part.end.get();
+        }
+        gathered.page()
+    }
+
     /// The rows of `rows` that show what a long column does: they are cut into `buckets` stretches of the same number
     /// of rows, and each gives its rows of the least and the greatest number of each column, its first and last row,
     /// and the first row where a number is missing.
@@ -156,19 +171,10 @@ fn gather<S: TableSource + ?Sized>(
     rows: Range<RowIndex>,
     mut pick: impl FnMut(&Page) -> Vec<usize>,
 ) -> Result<Page, DatasetError> {
-    let mut picked = Vec::new();
-    let kinds = columns.iter().map(|at| Ok((*at, Values::of(&source.columns().get(*at)?.kind))));
-    let mut cells = kinds.collect::<Result<Vec<_>, DatasetError>>()?;
+    let mut gathered = Gathered::new(source, columns)?;
     let mut fits = Ok(());
     scan(source, columns, rows, |page| {
-        let places = pick(page);
-        picked.extend(places.iter().filter_map(|at| page.row(*at)));
-        fits = check_cells(picked.len() as u64, columns.len());
-        for ((_, cells), (_, more)) in cells.iter_mut().zip(page.columns()) {
-            if !cells.extend_from(more, places.iter().copied()) {
-                fits = Err(DatasetError::Damaged("a read gave cells of another kind than its column".into()));
-            }
-        }
+        fits = gathered.add(page, &pick(page));
         if fits.is_ok() {
             ControlFlow::Continue(())
         } else {
@@ -176,7 +182,39 @@ fn gather<S: TableSource + ?Sized>(
         }
     })?;
     fits?;
-    Page::new(picked, cells)
+    gathered.page()
+}
+
+/// Rows chosen from one part of a table after the other, no more than one read gives.
+struct Gathered {
+    rows: Vec<RowIndex>,
+    cells: Vec<(ColumnIndex, Values)>,
+}
+
+impl Gathered {
+    fn new<S: TableSource + ?Sized>(source: &S, columns: &[ColumnIndex]) -> Result<Self, DatasetError> {
+        let kinds = columns.iter().map(|at| Ok((*at, Values::of(&source.columns().get(*at)?.kind))));
+        Ok(Self {
+            rows: Vec::new(),
+            cells: kinds.collect::<Result<_, DatasetError>>()?,
+        })
+    }
+
+    /// Takes the rows of `page` at `places`, rising.
+    fn add(&mut self, page: &Page, places: &[usize]) -> Result<(), DatasetError> {
+        self.rows.extend(places.iter().filter_map(|at| page.row(*at)));
+        check_cells(self.rows.len() as u64, self.cells.len())?;
+        for ((_, cells), (_, more)) in self.cells.iter_mut().zip(page.columns()) {
+            if !cells.extend_from(more, places.iter().copied()) {
+                return Err(DatasetError::Damaged("a read gave cells of another kind than its column".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn page(self) -> Result<Page, DatasetError> {
+        Page::new(self.rows, self.cells)
+    }
 }
 
 /// Picks the rows of [TableSource::reduced], a part at a time. A bucket that a part ends in is picked from both sides:

@@ -4,8 +4,8 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Range;
 
 use eventfull_dataset::{
-    CELLS_MAX, Cell, Column, ColumnFacts, ColumnIndex, Columns, Conditions, DatasetError, HeldTable, MemoryTable, RowIndex, TableSource,
-    TableState, Values,
+    CELLS_MAX, Cell, Column, ColumnFacts, ColumnIndex, Columns, Conditions, DatasetError, HeldTable, MemoryTable, Order, RowIndex, RowSet,
+    TableSource, TableState, Values,
 };
 
 fn rows(from: u64, to: u64) -> Range<RowIndex> {
@@ -135,4 +135,42 @@ fn a_read_of_too_much_is_refused_and_says_how_much() {
     // the reduced read of all of it is small
     let few = NonZeroU32::new(10).expect("some");
     assert!(table.reduced(&table.columns().places(), table.all_rows(), few).is_ok());
+}
+
+#[test]
+fn facts_say_which_way_a_column_goes() {
+    let order = |numbers: &[f64]| {
+        let mut facts = ColumnFacts::default();
+        // in two parts, as a scan shows them
+        let (first, rest) = numbers.split_at(numbers.len() / 2);
+        for part in [first, rest] {
+            facts.add(&Values::Numbers(part.to_vec()));
+        }
+        facts.order
+    };
+    assert_eq!(order(&[]), Order::Unsorted);
+    assert_eq!(order(&[3.0, 3.0, 3.0]), Order::Rising);
+    assert_eq!(order(&[1.0, 1.0, f64::NAN, 2.0, 2.0]), Order::Rising);
+    assert_eq!(order(&[3.0, 3.0, 2.0, 2.0, 1.0]), Order::Falling);
+    assert_eq!(order(&[1.0, 2.0, 1.5]), Order::Unsorted);
+    assert_eq!(order(&[2.0, 1.0, 1.5, 0.0]), Order::Unsorted);
+}
+
+#[test]
+fn picked_rows_are_read_from_their_parts_alone() {
+    let numbers: Vec<f64> = (0..100_000).map(f64::from).collect();
+    let columns = Columns::new(vec![Column::number("level", "V")]).expect("one column");
+    let held = HeldTable::new(columns, Conditions::default(), vec![Values::Numbers(numbers)]).expect("a long table");
+    let table = MemoryTable::new(held);
+    let level = ColumnIndex::new(0);
+    let wanted = [3, 4, 5_000, 99_999, 100_500];
+    let page = table
+        .picked(&[level], &wanted.map(RowIndex::new).into_iter().collect::<RowSet>())
+        .expect("four rows");
+    assert_eq!(page.numbers(level), Some(&[3.0, 4.0, 5_000.0, 99_999.0][..]));
+    assert_eq!(table.cells_read().get(), 4);
+    assert!(table.picked(&[level], &RowSet::new()).expect("no rows").is_empty());
+    let mut all = RowSet::new();
+    all.insert(rows(0, CELLS_MAX.get() + 1));
+    assert!(matches!(table.picked(&[level], &all), Err(DatasetError::TooMany { .. })));
 }

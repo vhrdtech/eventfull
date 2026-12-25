@@ -18,13 +18,32 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # Large grids
+//!
+//! [MapData::read] reads on a job's thread, [Map::placed] lays out what was read in every frame. A grid of more cells
+//! than points is put together to about the points there are, each block with its greatest and its least number. A range
+//! of an axis reads the cells there alone.
+//!
+//! # Colours
+//!
+//! The ends of the colours are the least and the greatest number read, or two quantiles of them, which leaves a few
+//! outliers out ([ColourFit]). A missing or an infinite cell is no number of either, and [Map] counts both.
+
+mod axis;
+mod data;
+
+use std::ops::Range;
+use std::sync::Arc;
 
 use eventfull_dataset::{
-    Axis, CellBox, Column, Columns, Condition, GridSource, HeldTable, Parts, PlaceIndex, ReadPart, Role, Unit, Values,
+    Axis, CellBox, CellCount, Column, Columns, Condition, GridSource, HeldTable, Parts, PlaceIndex, ReadPart, Role, Unit, Values,
 };
+use eventfull_view::histogram::Fraction;
 
-use crate::place::ticks_of;
-use crate::{Place, Scale, Size, Tick, ValueAxis, ValueRange, ViewError};
+pub use self::axis::{CellPlaces, MapAxis};
+pub use self::data::MapData;
+use crate::{Place, Scale, Size, ValueRange, ViewError};
 
 /// The number of a cell that is shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -64,8 +83,47 @@ pub struct MapSpec {
     pub across_scale: Scale,
     /// How the values upwards are placed.
     pub up_scale: Scale,
-    /// The numbers at the ends of the colours; None fits the cells.
+    /// The values at the ends of the axis across, in its unit: a zoom. None shows all of it.
+    pub across_range: Option<ValueRange>,
+    /// The values at the ends of the axis upwards.
+    pub up_range: Option<ValueRange>,
+    /// Which number colours a block of cells too narrow to tell apart.
+    pub block: BlockShown,
+    /// The numbers at the ends of the colours; None fits the cells as [Self::fit] says. Zoomed in, fewer cells are
+    /// read, so colours that shall stay as they are take the range of the map before.
     pub range: Option<ValueRange>,
+    /// How the colours fit the cells where no range is set.
+    pub fit: ColourFit,
+}
+
+/// How the ends of the colours are found among the finite numbers of the cells read.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum ColourFit {
+    /// The least and the greatest number.
+    #[default]
+    All,
+    /// Two quantiles, so that a few outliers do not take the colours from the rest: `low` 0.02 and `high` 0.98 leave
+    /// out 2 % at each end.
+    ///
+    /// The quantile `q` of `n` numbers in rising order, the first numbered 0, is the one at `q · (n - 1)`; between two
+    /// it is on the straight line from one to the other. It is exact: every cell read counts once, also those of a
+    /// block. 0 and 1 are the least and the greatest.
+    Quantiles {
+        /// The share of the numbers below the low end.
+        low: Fraction,
+        /// The share of the numbers below the high end, above `low`.
+        high: Fraction,
+    },
+}
+
+/// Which number of a block of cells colours it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BlockShown {
+    /// The greatest, so a peak of one cell is seen.
+    #[default]
+    Greatest,
+    /// The least, so a dip is.
+    Least,
 }
 
 impl MapSpec {
@@ -83,35 +141,24 @@ impl MapSpec {
     }
 }
 
-/// One axis of a map.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MapAxis {
-    /// Its name with the unit: `load current (A)`.
-    pub title: String,
-    /// The unit of its places.
-    pub unit: Unit,
-    /// Its scale and range, from the outer edge of its lowest place to that of its highest.
-    pub values: ValueAxis,
-    /// Its ticks.
-    pub ticks: Vec<Tick>,
-    /// The edges of its cells in points from its low end, rising, one more than there are cells: an uneven axis has
-    /// cells of uneven width.
-    pub edges: Vec<f64>,
-    /// The place of each cell, from the low end: against the grid's order where the axis falls.
-    pub places: Vec<PlaceIndex>,
-    /// The value at each of [Self::places], in the axis' unit. Between uneven places it is not the middle of the cell.
-    pub at: Vec<f64>,
-}
-
-/// The cell under a place.
+/// The cell under a place, or the block of cells.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MapCell {
-    /// Its place along the axis across, and the value there.
-    pub across: (PlaceIndex, f64),
-    /// Its place along the axis upwards, and the value there.
-    pub up: (PlaceIndex, f64),
-    /// Its number; None where it is missing.
+    /// Its places along the axis across.
+    pub across: CellPlaces,
+    /// Its places along the axis upwards.
+    pub up: CellPlaces,
+    /// The number that colours it; None where it is missing, in a block where every cell is.
     pub value: Option<f64>,
+    /// The least and the greatest finite number of its cells; None where there is none.
+    pub ends: Option<(f64, f64)>,
+}
+
+impl MapCell {
+    /// How many cells of the grid it covers.
+    pub fn count(&self) -> CellCount {
+        CellCount::new(u64::from(self.across.count()) * u64::from(self.up.count()))
+    }
 }
 
 /// A map laid out: the edges of its cells in points, the number of each, and the range of the colours.
@@ -123,58 +170,60 @@ pub struct Map {
     pub across: MapAxis,
     /// The axis upwards.
     pub up: MapAxis,
-    /// The number of each cell, NaN where it is missing: a row of cells along [Self::across] after the other, the
-    /// lowest first.
-    pub numbers: Vec<f64>,
+    /// The least number of each cell, NaN where it is missing: a row of cells along [Self::across] after the other, the
+    /// lowest first. A block has that of its finite numbers.
+    pub least: Arc<[f64]>,
+    /// The greatest number of each cell in the same order; the same as [Self::least] where a cell covers one place.
+    pub greatest: Arc<[f64]>,
+    /// Which of the two colours a cell ([Self::numbers]).
+    pub block: BlockShown,
     /// The name of the numbers, with the unit: `efficiency (%)`.
     pub title: String,
     /// The unit of the numbers.
     pub unit: Unit,
-    /// The numbers at the ends of the colours; None where every cell is missing.
+    /// The numbers at the ends of the colours; None where no cell read has a finite number.
     pub range: Option<ValueRange>,
+    /// The cells of the grid that were read and are missing.
+    pub missing: CellCount,
+    /// Those that are infinite, which no end of the colours counts either.
+    pub infinite: CellCount,
 }
 
 impl Map {
-    /// Reads and places the cells `spec` shows of `grid` in a picture of `size`. It may wait for a disk.
-    ///
-    /// An error for an axis the grid does not have or that is named twice, a place past an axis' end, a number the cells
-    /// do not have, places at or below 0 on a log axis, and no room.
+    /// Reads and places the cells `spec` shows of `grid` in a picture of `size`: [MapData::read] and [Self::placed] in
+    /// one. It may wait for a disk, so it is for a job, not for a frame.
     pub fn layout(grid: &dyn GridSource, spec: &MapSpec, size: Size) -> Result<Self, ViewError> {
-        let axes = grid.axes();
-        let (across, up) = (grid.axis(&spec.across)?, grid.axis(&spec.up)?);
-        if across == up {
-            return Err(ViewError::Value("a map needs two axes of the grid"));
-        }
-        let read = read_shown(grid, &box_of(grid, &[across, up], &spec.at)?, spec.shown)?;
-        let axis = |at: usize, scale, len_px, stands| match axes.get(at) {
-            Some(axis) => map_axis(axis, scale, len_px, stands),
-            None => Err(ViewError::Nothing),
-        };
-        let (columns, rows) = (axis(across, spec.across_scale, size.width, false)?, axis(up, spec.up_scale, size.height, true)?);
-        // the cells come with the grid's later axis fastest
-        let side = if across > up { columns.places.len() } else { rows.places.len() };
-        let mut numbers = Vec::with_capacity(read.len());
-        for row in &rows.places {
-            for column in &columns.places {
-                let (slow, fast) = if across > up { (row, column) } else { (column, row) };
-                numbers.push(read.get(slow.get() as usize * side + fast.get() as usize).copied().unwrap_or(f64::NAN));
-            }
-        }
-        let range = spec.range.or_else(|| range_of(&numbers));
-        let (title, unit) = named(grid, spec.shown);
-        Ok(Self { size, across: columns, up: rows, numbers, title, unit, range })
+        Self::placed(&MapData::read(grid, spec, size)?, spec, size)
     }
 
-    /// The cell under `place`; None outside the picture.
+    /// Places `data`, read for `spec`, in a picture of `size`: quick enough for every frame.
+    ///
+    /// With another size, another range of an axis or of the colours, or the other number of a block, `data` stays good:
+    /// a zoom shows what was read until the finer read is there. Anything else needs another read.
+    ///
+    /// An error for no room, a range an axis can't have, and a `spec` that `data` was not read for.
+    pub fn placed(data: &MapData, spec: &MapSpec, size: Size) -> Result<Self, ViewError> {
+        data.place(spec, size)
+    }
+
+    /// The number that colours each cell, NaN where it is missing, in the order of [Self::least].
+    pub fn numbers(&self) -> &[f64] {
+        match self.block {
+            BlockShown::Greatest => &self.greatest,
+            BlockShown::Least => &self.least,
+        }
+    }
+
+    /// The cell under `place`; None outside the picture and where nothing was read.
     pub fn at(&self, place: Place) -> Option<MapCell> {
-        let (column, row) = (cell_at(&self.across, place.x)?, cell_at(&self.up, self.size.height - place.y)?);
-        let value = |axis: &MapAxis, cell: usize| Some((*axis.places.get(cell)?, *axis.at.get(cell)?));
-        let number = self.numbers.get(row * self.across.places.len() + column)?;
-        let value_of = Some(*number).filter(|v| !v.is_nan());
+        let (column, row) = (self.across.cell_at(place.x)?, self.up.cell_at(self.size.height - place.y)?);
+        let at = row * self.across.cells.len() + column;
+        let ends = (*self.least.get(at)?, *self.greatest.get(at)?);
         Some(MapCell {
-            across: value(&self.across, column)?,
-            up: value(&self.up, row)?,
-            value: value_of,
+            across: *self.across.cells.get(column)?,
+            up: *self.up.cells.get(row)?,
+            value: self.numbers().get(at).copied().filter(|v| !v.is_nan()),
+            ends: Some(ends).filter(|(least, greatest)| least.is_finite() && greatest.is_finite()),
         })
     }
 
@@ -185,12 +234,11 @@ impl Map {
     /// [Family](crate::Family).
     pub fn cut(grid: &dyn GridSource, along: &str, at: &[HeldPlace], shown: Shown) -> Result<HeldTable, ViewError> {
         let axis = grid.axis(along)?;
-        let numbers = read_shown(grid, &box_of(grid, &[axis], at)?, shown)?;
+        let numbers = read_shown(grid, &box_of(grid, &[(axis, 0..grid_places(grid, axis)?)], at)?, shown)?;
         let mut conditions = grid.conditions().clone();
-        for (other, held) in grid.axes().iter().enumerate().filter(|(other, _)| *other != axis) {
+        for (_, held) in grid.axes().iter().enumerate().filter(|(other, _)| *other != axis) {
             let place = place_of(held, at)?;
             let value = held.at(place).ok_or(ViewError::Value("a place lies past the end of its axis"))?;
-            debug_assert!(other != axis, "the axis cut along holds no place");
             conditions = conditions.with(Condition::number(held.name(), value, held.unit().symbol()))?;
         }
         let along = grid.axes().get(axis).ok_or(ViewError::Nothing)?;
@@ -221,14 +269,19 @@ fn place_of(axis: &Axis, at: &[HeldPlace]) -> Result<PlaceIndex, ViewError> {
     }
 }
 
-/// All places along the axes `whole`, one along each other.
-fn box_of(grid: &dyn GridSource, whole: &[usize], at: &[HeldPlace]) -> Result<CellBox, ViewError> {
+/// How many places the axis at `axis` has.
+fn grid_places(grid: &dyn GridSource, axis: usize) -> Result<u32, ViewError> {
+    Ok(grid.axes().get(axis).ok_or(ViewError::Nothing)?.count())
+}
+
+/// The places `along` some axes, and one place along each other.
+fn box_of(grid: &dyn GridSource, along: &[(usize, Range<u32>)], at: &[HeldPlace]) -> Result<CellBox, ViewError> {
     if let Some(unknown) = at.iter().find(|held| grid.axis(&held.axis).is_err()) {
         grid.axis(&unknown.axis)?;
     }
     let ranges = grid.axes().iter().enumerate().map(|(i, axis)| {
-        if whole.contains(&i) {
-            return Ok(0..axis.count());
+        if let Some((_, places)) = along.iter().find(|(at, _)| *at == i) {
+            return Ok(places.clone());
         }
         let place = place_of(axis, at)?.get();
         Ok(place..place + 1)
@@ -273,53 +326,4 @@ fn named(grid: &dyn GridSource, shown: Shown) -> (String, Unit) {
     };
     let name = shown_name(grid, shown);
     (if unit.is_none() { name } else { format!("{name} ({unit})") }, unit)
-}
-
-/// An axis with the edges of its cells: half way between two places on the scale, and as far beyond the outer ones.
-fn map_axis(axis: &Axis, scale: Scale, len_px: f64, stands: bool) -> Result<MapAxis, ViewError> {
-    let mut places: Vec<_> = (0..axis.count()).map(PlaceIndex::new).filter_map(|p| Some((p, axis.at(p)?))).collect();
-    places.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let along = |v: f64| if scale == Scale::Log { v.ln() } else { v };
-    let back = |v: f64| if scale == Scale::Log { v.exp() } else { v };
-    if scale == Scale::Log && places.iter().any(|(_, v)| *v <= 0.0) {
-        return Err(ViewError::Value("a log axis has no place for 0 and below"));
-    }
-    let at: Vec<f64> = places.iter().map(|(_, v)| along(*v)).collect();
-    let mut edges: Vec<f64> = at.windows(2).filter_map(|two| Some(two.first()?.midpoint(*two.last()?))).collect();
-    let (Some(first), Some(last)) = (at.first(), at.last()) else {
-        return Err(ViewError::Nothing);
-    };
-    // one place alone is a cell of width 1, or of a tenth of a large value
-    let alone = first.abs().max(5.0) * 0.1;
-    let (low, high) = (edges.first().map_or(alone, |e| e - first), edges.last().map_or(alone, |e| last - e));
-    edges.insert(0, first - low);
-    edges.push(last + high);
-    let (lo, hi) = (edges.first().copied().unwrap_or(0.0), edges.last().copied().unwrap_or(1.0));
-    let range = ValueRange { lo: back(lo), hi: back(hi) };
-    let values = ValueAxis::new(scale, range, len_px).ok_or(ViewError::NoRoom)?;
-    Ok(MapAxis {
-        title: if axis.unit().is_none() {
-            axis.name().to_owned()
-        } else {
-            format!("{} ({})", axis.name(), axis.unit())
-        },
-        unit: axis.unit().clone(),
-        ticks: ticks_of(&values, stands),
-        edges: edges.iter().map(|e| (e - lo) / (hi - lo) * len_px).collect(),
-        values,
-        at: places.iter().map(|(_, v)| *v).collect(),
-        places: places.into_iter().map(|(place, _)| place).collect(),
-    })
-}
-
-/// The cell of `axis` at `at` points from its low end.
-fn cell_at(axis: &MapAxis, at: f64) -> Option<usize> {
-    let after = axis.edges.partition_point(|edge| *edge <= at);
-    after.checked_sub(1).filter(|cell| *cell < axis.places.len())
-}
-
-/// From the least to the greatest number there is.
-fn range_of(numbers: &[f64]) -> Option<ValueRange> {
-    let finite = || numbers.iter().copied().filter(|v| v.is_finite());
-    ValueRange::new(finite().reduce(f64::min)?, finite().reduce(f64::max)?)
 }
