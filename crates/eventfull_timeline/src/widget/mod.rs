@@ -124,6 +124,7 @@ pub use settings::{
     PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
 };
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
+pub use comments::ThreadPart;
 pub use sources::{BADGE_LABEL, ColourHook, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL};
 pub use transport::{Click, CursorMove};
 pub use under::{UNDER_ITEMS_MAX, Under, UnderItem, UnderTrack, UnderValues};
@@ -389,6 +390,8 @@ pub struct Timeline {
     strips: Vec<usize>,
     /// What the commentary lane's posts go to in place of the editor.
     comment_writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>,
+    /// What the host adds to a thread's card.
+    thread_part: Option<ThreadPart>,
     /// The frame sources the host handed and the picture lanes tiled from them (TL-38).
     pictures: pictures::Pictures,
     /// The series drawn for a sound source's clips, by source (TL-163).
@@ -497,6 +500,7 @@ impl Timeline {
             views: views::Views::default(),
             strips: Vec::new(),
             comment_writer: None,
+            thread_part: None,
             pictures: pictures::Pictures::default(),
             waveforms: BTreeMap::new(),
             sources: sources::Sources::default(),
@@ -591,6 +595,11 @@ impl Timeline {
     /// key opens the composer while editing is off. None posts through the editor again.
     pub fn set_comment_writer(&mut self, writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>) {
         self.comment_writer = writer;
+    }
+
+    /// Has `part` draw what the host knows of the focused thread in its card, under the posts (MRK-5). None adds nothing.
+    pub fn set_thread_part(&mut self, part: Option<ThreadPart>) {
+        self.thread_part = part;
     }
 
     /// The comment view, while the commentary lane is on.
@@ -1775,7 +1784,7 @@ impl Timeline {
             Some(w) => Some(w.as_mut()),
             None => editor.map(|e| e as &mut dyn eventfull_view::comments::CommentWriter),
         };
-        c.cards(ui, view, &cards, comments::Hand { names, writer })
+        c.cards(ui, view, &cards, comments::Hand { names, writer, part: self.thread_part.as_mut() })
     }
 
     /// A click at `along` on `track`'s packet lane selects the row there, or lets go of it when it was selected.

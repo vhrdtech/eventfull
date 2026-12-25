@@ -74,11 +74,17 @@ pub(super) struct Commenting {
     compose_asked: bool,
 }
 
+/// Draws what a host knows of a thread in its card, under the posts: called each frame the card shows, with the
+/// thread's root.
+pub type ThreadPart = Box<dyn FnMut(&mut Ui, EntryRef) + Send>;
+
 /// Who posts the cards' changes, and the names the host gave actors.
 pub(in super::super) struct Hand<'a> {
     pub(in super::super) names: Option<&'a BTreeMap<ActorId, String>>,
     /// The host's comment writer, else the editor; none while neither is on.
     pub(in super::super) writer: Option<&'a mut dyn CommentWriter>,
+    /// What the host adds to a thread's card.
+    pub(in super::super) part: Option<&'a mut ThreadPart>,
 }
 
 impl Commenting {

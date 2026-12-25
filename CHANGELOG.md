@@ -71,6 +71,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `UserItem::attachments` names them; they stay while an item or an undo needs them, then go at a compact (MRK-14).
 - `ProjectOptions::attachments` limits each attachment (64 MiB) and all of a project (no limit by default) (MRK-14).
 - Editing a base comment copies its pictures into the overlay, so they stay when the base drops them (MRK-14).
+- `Timeline::set_thread_part`: a host draws what it knows of a thread in the thread's card (MRK-5).
 
 ### Changed
 
