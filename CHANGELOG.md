@@ -120,6 +120,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 - An XY view draws a path of thousands of pictures right, not as one dot or nothing (TL-374).
+- A picture of a view whose light takes many passes has all of it (TL-61, TL-374).
 
 ## [0.132.0] - 2026-12-24
 
