@@ -3,7 +3,7 @@
 use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Answer, Describes, Group, Jobs, Level, Result, answer, own_fault};
 use eventfull_step_api::{CONTRACT, PlanOwned, RequestOwned, StepModule, StepOwned, StepsOwned};
-use eventfull_table_api::{BlockOwned, JobErrorOwned, JobId, sentence};
+use eventfull_table_api::{BlockOwned, ConditionValueOwned, JobErrorOwned, JobId, NAME_MAX, SENTENCE_MAX, is_text, name, sentence};
 use wire_weaver::CallContext;
 use wire_weaver::call::Error;
 
@@ -74,10 +74,32 @@ impl Module {
         let (step, info) = steps.find(|(_, info)| info.id == request.step).ok_or(JobErrorOwned::NoEntry)?;
         request.check(&info)?;
         let mut plan = step.check(request)?;
-        plan.notes.iter_mut().for_each(|note| note.text = sentence(&note.text));
+        fit(&mut plan);
         plan.check(request).map_err(own_fault)?;
         Ok((step, plan))
     }
+}
+
+/// Makes the texts of `plan` fit to be shown: a name a step makes of the input's may be too long. One that fits stays.
+fn fit(plan: &mut PlanOwned) {
+    let fit_name = |text: &mut String| {
+        if !is_text(text, NAME_MAX) {
+            *text = name(text);
+        }
+    };
+    for table in &mut plan.tables {
+        fit_name(&mut table.name);
+        table.columns.iter_mut().for_each(|column| fit_name(&mut column.column.name));
+        for condition in &mut table.conditions {
+            fit_name(&mut condition.name);
+            match &mut condition.value {
+                ConditionValueOwned::Text(text) if !is_text(text, SENTENCE_MAX) => *text = sentence(text),
+                ConditionValueOwned::Number { unit, .. } => fit_name(unit),
+                _ => {}
+            }
+        }
+    }
+    plan.notes.iter_mut().for_each(|note| note.text = sentence(&note.text));
 }
 
 impl Describes for Module {
@@ -124,5 +146,80 @@ impl StepModule for Module {
     async fn cancel(&self, _: &CallContext, job: JobId) -> core::result::Result<(), Error> {
         self.jobs.cancel(job.0);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_step_api::{
+        FindingsOwned, InputColumnOwned, InputInfoOwned, InputOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned,
+        RoleNeeded, Rows, StepInfoOwned,
+    };
+    use eventfull_table_api::{ColumnAt, ColumnOwned, KindOwned, NAME_MAX, Role, Stored};
+
+    use super::Module;
+    use crate::{Desk, Result, Step, Work, column, need};
+
+    /// Names its column after the input's.
+    struct Longer;
+
+    impl Step for Longer {
+        fn info(&self) -> StepInfoOwned {
+            StepInfoOwned {
+                id: "longer".to_owned(),
+                label: "Longer".to_owned(),
+                about: "Names its column after the input's.".to_owned(),
+                menu: "Test".to_owned(),
+                settings: vec![],
+                inputs: vec![InputInfoOwned {
+                    label: "Curve".to_owned(),
+                    tables_min: 1,
+                    tables_max: 1,
+                    needs: vec![need("Values", RoleNeeded::Measured)],
+                }],
+                drawn: vec![],
+            }
+        }
+
+        fn check(&self, request: &RequestOwned) -> Result<PlanOwned> {
+            let of = column(request, ColumnAt { table: 0, column: 0 })?;
+            let longer = ColumnOwned { name: format!("removed from {}", of.name), ..of.clone() };
+            let table = OutputOwned {
+                name: "Result".to_owned(),
+                rows: Rows::Of { table: 0 },
+                columns: vec![OutputColumnOwned { column: longer, relation: Relation::New }],
+                conditions: vec![],
+            };
+            Ok(PlanOwned { tables: vec![table], notes: vec![] })
+        }
+
+        fn run(&self, _request: RequestOwned, _desk: Desk) -> Work<Result<FindingsOwned>> {
+            Box::pin(async { Ok(FindingsOwned::default()) })
+        }
+    }
+
+    #[test]
+    fn a_name_made_too_long_is_cut() {
+        let module = Module::new("org.example.longer", "Longer", "1.0.0", "MIT").step(Longer);
+        let values = ColumnOwned {
+            name: "v".repeat(NAME_MAX),
+            unit: String::new(),
+            role: Role::Measured,
+            kind: KindOwned::Number { stored: Stored::F64 },
+        };
+        let request = RequestOwned {
+            step: "longer".to_owned(),
+            tables: vec![InputOwned {
+                input: 0,
+                name: "Curve".to_owned(),
+                columns: vec![InputColumnOwned { need: 0, column: values }],
+                conditions: vec![],
+                rows: 1,
+            }],
+            settings: vec![],
+        };
+        let plan = module.checked(&request).map(|(_, plan)| plan).expect("a plan with a long name");
+        let made = &plan.tables[0].columns[0].column.name;
+        assert!(made.len() <= NAME_MAX && made.starts_with("removed from v") && made.ends_with('…'), "{made}");
     }
 }
