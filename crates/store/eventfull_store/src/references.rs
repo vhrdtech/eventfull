@@ -448,10 +448,11 @@ impl Resolve for Resolver {
         Ok(Some(model))
     }
 
-    fn attachment(&self, blob: &eventfull_core::BlobRef) -> Option<Vec<u8>> {
+    fn blob_reader(&self, blob: &eventfull_core::BlobRef) -> Option<crate::BlobReader> {
         // let go before reading: a store asks its own references
         let stores: Vec<Arc<Store>> = self.registry.lock().stores.values().cloned().collect();
-        stores.iter().find_map(|s| s.attachment(blob).ok())
+        let mut readers = stores.iter().filter_map(|s| s.blob_reader(blob).ok());
+        Some(readers.next()?.or(readers))
     }
 }
 

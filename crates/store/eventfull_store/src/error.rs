@@ -53,6 +53,8 @@ pub enum StoreError {
     Reference(crate::references::ReferenceError),
     /// The project's state lacks calls the project holds, or can't be told whole: it is not rewritten from that state.
     State(Box<crate::check::StateRefused>),
+    /// An edit puts a type at a path that the application does not take there ([RootTypes](crate::RootTypes)).
+    PathType(Box<crate::PathTypeRefused>),
 }
 
 impl StoreError {
@@ -171,6 +173,16 @@ pub enum Refused {
     /// An entry this open applied failed to be written: the open takes no more calls, as its model is ahead of its
     /// file. Opened again, the project reads what the file holds.
     EntryUnwritten,
+    /// The project's state, which each piece carries, is at its limit
+    /// ([ProjectOptions::state_bytes_max](crate::ProjectOptions::state_bytes_max), half of
+    /// [ProjectOptions::index](crate::ProjectOptions::index)'s state entries): a call that adds to it is refused, nothing
+    /// is changed, and the project stays open. What takes away and what a recording says of its run still goes on.
+    StateFull {
+        slots: u64,
+        slots_max: u64,
+        bytes: u64,
+        bytes_max: u64,
+    },
     /// The project is open to read ([Store::open_read](crate::Store::open_read)): it takes no calls, runs or items.
     ReadOnly,
     /// The project file names base `named` and was opened on `given` (CORE-159): an overlay opens only on the project
@@ -282,6 +294,12 @@ pub enum Refused {
     /// ([AttachmentLimits::total](crate::AttachmentLimits::total)) at most. A [compact](crate::Store::compact) lets go
     /// of those nothing needs.
     AttachmentsFull { bytes: u64, held: u64, max: u64 },
+    /// `max` attachments are being put already ([BLOB_LANES_MAX](eventfull_core::BLOB_LANES_MAX)), each on a track of its
+    /// own: put this one once one of them ends.
+    BlobLanesHeld { max: u16 },
+    /// A compact of the project, or a trim of the pieces its first parts lay in, let go of an attachment still being put in
+    /// parts ([BlobWriter](crate::BlobWriter)): nothing of it is stored, put it again.
+    BlobLetGo,
     /// Neither the project nor one it references holds these bytes: never put, or let go since.
     NoAttachment { blob: eventfull_core::BlobRef },
     /// A piece to join into one file ([Store::join_pieces](crate::Store::join_pieces)), `seq`, does not end closed:
@@ -450,7 +468,12 @@ pub enum RunRefused {
     /// stay, as the value at path `path` or an older version of it names the run, and hold `over` bytes more than the
     /// bound `bytes_max`. [Store::memory_kept](crate::Store::memory_kept) tells it before. A spill
     /// ([Store::spill](crate::Store::spill)) or an undo of that put makes room.
-    KeptByPath { run: RunId, path: String, over: u64, bytes_max: u64 },
+    KeptByPath {
+        run: RunId,
+        path: String,
+        over: u64,
+        bytes_max: u64,
+    },
     /// The samples or items of the run's track lie in a stream file beside the project file, which the file's bytes
     /// alone ([Store::from_file_bytes](crate::Store::from_file_bytes)) don't hold.
     StreamFile { run: RunId, track: TrackId },
@@ -557,6 +580,7 @@ impl core::fmt::Display for StoreError {
             Self::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),
             Self::Reference(r) => write!(f, "{r}"),
             Self::State(r) => write!(f, "{r}"),
+            Self::PathType(r) => write!(f, "{r}"),
             Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run in memory is no longer held: its bound dropped it"),
         }
     }
@@ -573,6 +597,7 @@ impl std::error::Error for StoreError {
             Self::Clock(e) => Some(e),
             Self::Output(e) => Some(e),
             Self::State(r) => Some(r.as_ref()),
+            Self::PathType(r) => Some(r.as_ref()),
             _ => None,
         }
     }

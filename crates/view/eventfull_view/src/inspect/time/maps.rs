@@ -55,7 +55,8 @@ impl Maps {
         let mut trouble = faults(graph, clocks, from);
         let (mut apart, mut past) = (0_usize, 0_usize);
         // a run's file defines the store's own clocks too
-        let other = |k: &ClockKey| *k != from && !is_store_clock(*k);
+        // and no map leads to one that counts the rows of a table
+        let other = |k: &ClockKey| *k != from && !is_store_clock(*k) && clocks.get(*k).is_none_or(Clock::counts_time);
         let mut others: Vec<ClockKey> = graph.clocks().chain(clocks.by_name.keys().copied()).filter(other).collect();
         others.sort_unstable();
         others.dedup();

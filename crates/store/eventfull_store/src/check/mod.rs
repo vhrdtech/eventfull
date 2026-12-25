@@ -59,6 +59,9 @@ pub struct Check {
     /// Places in the file with bytes that are no good block, where the entries around them show that none is missing:
     /// recorded data is damaged there
     pub damaged_data: u64,
+    /// Bytes of attachments no entry names: of puts a crash or a cancel ended before their entry, or that are still under
+    /// way, and of bytes put again. No damage: the next compact frees them
+    pub unnamed_bytes: u64,
     /// Runs of an older build that share a clock with other runs, where the clock or a map from it was defined
     /// differently again: their times may be read by what another run said. A definition replaced is still in the
     /// file, as long as the piece it lies in: the newest of its number before the first track of the run
@@ -301,7 +304,7 @@ fn compare(
     } else {
         undecided.push(Undecided::FirstPiecesGone);
         let slots = decoded(scan.before.as_ref().unwrap_or(&scan.slots));
-        ProjectModel::from_slots(project, slots).map_err(|_unlike| StoreError::Refused(Refused::StateNotHeld))?
+        ProjectModel::from_held_slots(project, slots)
     };
     let replay = replay::replay(scan, start, resolver);
     let damaged = scan.damaged_entries();
@@ -339,6 +342,7 @@ fn compare(
         runs: scan.entries.iter().filter(|e| matches!(e.entry.call, CallOwned::Began(_))).count() as u64,
         runs_when_opened: opened.as_ref().map_or(0, |m| m.state.runs.len() as u64),
         damaged_data: (scan.damage.len() - damaged.len()) as u64,
+        unnamed_bytes: scan.parts.unnamed_bytes(replay.model.state.blobs.values()),
         clocks_redefined: scan.shared.redefined(),
         differs: Vec::new(),
         conflicts: replay

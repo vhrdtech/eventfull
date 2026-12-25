@@ -202,6 +202,7 @@ eventfull_export = { layer = "view", desc = "Comment threads of an eventfull pro
 ] }
 eventfull_query = { layer = "view", wasm = true, desc = "Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why", deps = [
     "eventfull_core",
+    "eventfull_dataset",
     "eventfull_dsp",
     "eventfull_export",
     "eventfull_spread",

@@ -22,7 +22,7 @@ use eventfull_time::TickSpan;
 use ww_tape::bitpack::GROUP;
 use ww_tape::payloads::{Payloads, PayloadsError};
 use ww_tape::times::{EventTimes, RelationColumn, StoredRelations, TimesError};
-use ww_tape::{Block, ChunkHead, ColumnKind, ColumnSpec};
+use ww_tape::{Block, BlockKind, ChunkHead, ColumnKind, ColumnSpec, FlagRuns, FlagRunsError};
 
 use super::group_sums::ChunkSums;
 use super::{EventItem, overlaps};
@@ -154,6 +154,9 @@ struct Columns<'b> {
     /// A series chunk's samples column, and whether a salvage left bytes of it bad; None for an events chunk or a
     /// series one without the column
     samples: Option<(ww_tape::chunk::Column<'b>, bool)>,
+    /// A series chunk's flag runs, checked, no run for one without the column; None for an events chunk and for a
+    /// column a salvage left bytes of bad
+    flag_runs: Option<Result<FlagRuns<'b>, FlagRunsError>>,
 }
 
 /// A block read from its bytes, checked or salvaged.
@@ -317,6 +320,12 @@ impl ParsedChunk {
         self.views().columns.as_ref().and_then(|c| c.samples)
     }
 
+    /// A series chunk's flag runs, no run when no sample is flagged; None for a block that is no series chunk, or whose
+    /// flags column a salvage left bytes of bad.
+    pub(crate) fn flag_runs(&self) -> Option<Result<FlagRuns<'_>, FlagRunsError>> {
+        self.views().columns.as_ref().and_then(|c| c.flag_runs)
+    }
+
     /// The values of relation `relation` (its place in the track's relations) of a track keeping `stored`: None for
     /// a block that is not a chunk, inside None for a relation without a column. The chunk's relation columns are
     /// checked against `stored` first; a salvaged chunk's column may hold suspect items.
@@ -450,9 +459,16 @@ fn views<'b>(block: &Block<'b>) -> Views<'b> {
                 .columns()
                 .find(|c| c.kind == ww_tape::ColumnKind::Samples)
                 .map(|c| (c, !intact && chunk.column_damaged(&c))),
+            flag_runs: flag_runs(&chunk, intact),
         }
     });
     Views { columns, intact }
+}
+
+/// The flag runs of `chunk`, a series chunk whose column a salvage (not `intact`) left whole.
+fn flag_runs<'b>(chunk: &ww_tape::Chunk<'b>, intact: bool) -> Option<Result<FlagRuns<'b>, FlagRunsError>> {
+    let bad = || chunk.find(ColumnKind::Flags, 0).is_some_and(|c| chunk.column_damaged(&c));
+    (chunk.head().kind == BlockKind::Series && (intact || !bad())).then(|| chunk.flag_runs())
 }
 
 /// Each relation column of `chunk`, opened as the columns it holds say (which track's relations they are is checked

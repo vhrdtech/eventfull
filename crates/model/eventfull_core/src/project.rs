@@ -27,7 +27,7 @@ pub enum Refusal {
     /// A put of the run is shown; or, refusing a [Dereference](crate::Dereference), a put or a pin of the run, reached
     /// through the project it names, is in force; or a path's value names the run.
     Shown { run: RunId },
-    /// The entry has no inverse, or is undone already.
+    /// The entry has no inverse, is undone already, or ends a chain of undos as long as one may be (`UNDO_DEPTH_MAX`).
     NotUndoable { of: EntryRef },
     /// A list of the call is longer than its limit.
     TooMany,
@@ -104,7 +104,7 @@ pub enum Limit {
     /// [ATTACHMENTS_MAX](crate::ATTACHMENTS_MAX) blobs one item names.
     #[since = "w4.17"]
     Attachments,
-    /// [BLOB_BYTES_MAX](crate::BLOB_BYTES_MAX) bytes of one blob.
+    /// Bytes of one blob: given by builds before [WIRE_OF_LARGE_BLOBS](crate::WIRE_OF_LARGE_BLOBS), which has no such limit.
     #[since = "w4.17"]
     BlobBytes,
     /// [BLOBS_MAX](crate::BLOBS_MAX) blobs of one project.
