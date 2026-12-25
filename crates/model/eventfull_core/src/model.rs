@@ -430,6 +430,7 @@ impl ProjectModel {
                 self.remerge();
             }
             CallOwned::DefineActor(a) => self.owns_actor(a.id),
+            CallOwned::EditPaths(_) => self.paths.note_edits(at, call),
             _ => {}
         }
         let kept = self.keep_clocks(call, clocks);

@@ -22,7 +22,10 @@ use crate::{
     slots::{PathSlotOwned, PathVersionKey, PathVersionSlotOwned},
 };
 #[cfg(feature = "std")]
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::LazyCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// Bytes of one path.
 pub const PATH_BYTES_MAX: usize = 1024;
@@ -202,6 +205,16 @@ pub(crate) struct KnownPaths {
     pub names: BTreeMap<PathKey, String>,
     /// The versions made before the slots the model started from.
     pub carried: BTreeMap<PathVersionKey, PathVersionSlotOwned>,
+    /// The place of each version among the edits of its entry, for the entries the model applied.
+    edits: BTreeMap<PathVersionKey, usize>,
+}
+
+#[cfg(feature = "std")]
+impl KnownPaths {
+    /// The entry at `at` made `call`: where each path it changes lies among its edits.
+    pub fn note_edits(&mut self, at: EntryRef, call: &CallOwned) {
+        self.edits.extend(versions_by(at, call).enumerate().map(|(n, k)| (k, n)));
+    }
 }
 
 #[cfg(feature = "std")]
@@ -289,8 +302,7 @@ impl ProjectModel {
         if let Some(v) = self.paths.carried.get(&k) {
             return Some(PathVersion { by, value: v.value.as_ref(), moved_from: v.moved_from.as_deref() });
         }
-        let name = self.paths.names.get(&k.path)?;
-        let edit = self.call_of(k.by)?.path_edits().iter().find(|e| e.path() == Some(name))?;
+        let edit = self.call_of(k.by)?.path_edits().get(*self.paths.edits.get(&k)?)?;
         let moved_from = match edit {
             PathEditOwned::Put(p) => p.moved_from.as_deref(),
             _ => None,
@@ -372,15 +384,16 @@ impl ProjectModel {
     /// removes names them already: a table whose run is lost still takes a new name.
     pub(crate) fn check_path_names(&self, call: &CallOwned) -> Result<(), Refusal> {
         let edits = call.path_edits();
-        let before: Vec<&PathValueOwned> = edits.iter().filter_map(|e| self.state.paths.get(e.path()?)).collect();
+        let before = || edits.iter().filter_map(|e| self.state.paths.get(e.path()?));
+        // made once, and only for a call that names what the project doesn't hold
+        let runs_before: LazyCell<BTreeSet<RunId>, _> = LazyCell::new(|| before().flat_map(|v| v.runs.iter().copied()).collect());
+        let blobs_before: LazyCell<BTreeSet<BlobRef>, _> = LazyCell::new(|| before().flat_map(PathValueOwned::needed_blobs).collect());
         for value in call.path_values() {
-            let lost = |run: &&RunId| !self.state.runs.contains_key(run) && !before.iter().any(|b| b.runs.contains(run));
+            let lost = |run: &&RunId| !self.state.runs.contains_key(run) && !runs_before.contains(run);
             if let Some(run) = value.runs.iter().find(lost) {
                 return Err(Refusal::Missing(Missing::Run(*run)));
             }
-            let held = |b: &BlobRef| {
-                self.state.blobs.get(&b.hash).is_some_and(|s| s.blob == *b) || before.iter().any(|v| v.needed_blobs().any(|x| x == *b))
-            };
+            let held = |b: &BlobRef| self.state.blobs.get(&b.hash).is_some_and(|s| s.blob == *b) || blobs_before.contains(b);
             if let Some(blob) = value.needed_blobs().find(|b| !held(b)) {
                 return Err(Refusal::Missing(Missing::Blob(blob)));
             }

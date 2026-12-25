@@ -248,3 +248,16 @@ fn a_slot_of_another_path_is_refused() {
         assert_eq!(made(slot(key, path)), Err(SlotKey::Path(PathKey::of(key))), "{path}");
     }
 }
+
+/// Each version of an entry with the most paths is found by its own path, whichever place its edit has.
+#[test]
+fn every_path_of_a_full_entry_has_its_own_version() {
+    let mut m = ProjectModel::new(PROJECT);
+    let name = |n: usize| format!("files/{n}");
+    let of = |n: usize| u8::try_from(n % 251).expect("small");
+    let at = apply(&mut m, &edit((0..EDIT_PATHS_MAX).map(|n| put(&name(n), of(n))).collect()));
+    for n in 0..EDIT_PATHS_MAX {
+        let versions: Vec<_> = m.path_versions(&name(n)).map(|v| (v.by.at, v.value.cloned())).collect();
+        assert_eq!(versions, [(at, Some(typed_value(of(n), Vec::new())))], "{n}");
+    }
+}
