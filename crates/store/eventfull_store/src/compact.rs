@@ -63,7 +63,8 @@ impl Store {
     /// [Refused::ReadOnly] in a store open to read, [Refused::InMemory] for a memory project, [Refused::Layout] for
     /// one kept in piece files, whose oldest the caller trims ([ProjectFile::trim](crate::ProjectFile::trim));
     /// [RunRefused::Writing] while any run is written, and [RunRefused::Held] while a reader holds a run to remove (asked
-    /// again once it lets go); [StoreError::State] when the project's state lacks calls its file holds, or, with
+    /// again once it lets go); [Refused::SlotsLeftOut] when the open left out slots of the state, which may name what would go;
+    /// [StoreError::State] when the project's state lacks calls its file holds, or, with
     /// [UnsureState::Refuse](crate::check::UnsureState::Refuse), can't be told whole; a veto of the project's [CallHook](crate::CallHook). A failure before the rename leaves
     /// the project file as it was; one after it leaves it compacted, and the project closed in this store when its
     /// writer could not open the new file again (another process took its lock first).

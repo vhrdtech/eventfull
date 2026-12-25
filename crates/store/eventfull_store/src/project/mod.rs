@@ -1508,6 +1508,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
         w.model.prune_refusal(run, track).map_err(StoreError::Project)?;
+        self.no_slot_left_out("a prune")?;
         if let Some(path) = w.model.path_needing_run(run) {
             return Err(StoreError::Runs(crate::RunRefused::NamedByPath { run, track, path: path.to_owned() }));
         }
@@ -1524,6 +1525,15 @@ impl ProjectInner {
         let at = self.call_locked(&mux, &mut w, self.options.actor, call)?;
         mux.sync().map_err(StoreError::Mux)?;
         Ok(at)
+    }
+
+    /// Refused for `what`, which removes data no path is known to name, when the open left out slots of the state
+    /// ([Refused::SlotsLeftOut]). Asked of the open, not of the model: a cut makes that again from its own slots.
+    fn no_slot_left_out(&self, what: &'static str) -> Result<(), StoreError> {
+        match self.lost.held("no panic holds what the read passed over").slots {
+            0 => Ok(()),
+            slots => Err(StoreError::Refused(Refused::SlotsLeftOut { what, slots })),
+        }
     }
 
     /// Cut the piece being written, after `before` (a label set), under the model's lock. Slots behind the model are

@@ -893,7 +893,8 @@ impl Store {
     /// [RunRefused::NotFound](crate::RunRefused::NotFound) for a run this store doesn't know, and
     /// [RunRefused::NoStreamFile](crate::RunRefused::NoStreamFile) for a track in the project file or a memory
     /// project; [RunRefused::NamedByPath](crate::RunRefused::NamedByPath) for a run that a path or an older version of
-    /// one names. [Refused::ReadOnly] in a store open to read.
+    /// one names. [Refused::SlotsLeftOut] where the open left out slots, which may name it too. [Refused::ReadOnly] in a store
+    /// open to read.
     pub fn prune_track(&self, run: RunId, track: TrackId) -> Result<EntryRef, StoreError> {
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));

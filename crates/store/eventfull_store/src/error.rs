@@ -183,6 +183,10 @@ pub enum Refused {
         bytes: u64,
         bytes_max: u64,
     },
+    /// The open left out `slots` slots of the project's state that did not read
+    /// ([EntriesLost::slots](crate::project::EntriesLost::slots)): one may be a version of a path that names a table or bytes,
+    /// so `what`, which removes data that nothing is known to name, removes nothing.
+    SlotsLeftOut { what: &'static str, slots: u64 },
     /// The project is open to read ([Store::open_read](crate::Store::open_read)): it takes no calls, runs or items.
     ReadOnly,
     /// The project file names base `named` and was opened on `given` (CORE-159): an overlay opens only on the project
