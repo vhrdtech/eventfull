@@ -75,6 +75,8 @@ fn broken_bytes_never_panic() {
     for at in 0..good.len() * 8 {
         let mut flipped = good.clone();
         flipped[at / 8] ^= 1 << (at % 8);
-        drop(Readers::read(&flipped).map(|readers| readers.readers.iter().any(|r| r.is_ok_and(|r| r.knows(b"MADE")))));
+        if let Ok(readers) = Readers::read(&flipped) {
+            assert!(readers.readers.iter().all(|reader| reader.is_ok()), "what was read decodes");
+        }
     }
 }

@@ -42,8 +42,6 @@ mod turns;
 use core::time::Duration;
 
 use eventfull_module_api::Contract;
-#[cfg(feature = "std")]
-use eventfull_table_api::JobErrorOwned;
 use eventfull_table_api::{JobError, JobId};
 use ww_api::prelude::*;
 

@@ -42,8 +42,6 @@ use core::time::Duration;
 
 use eventfull_module_api::Contract;
 use eventfull_table_api::{Block, JobError, JobId};
-#[cfg(feature = "std")]
-use eventfull_table_api::{BlockOwned, JobErrorOwned};
 use ww_api::prelude::*;
 
 pub use answer::{Band, Findings, Mark, MarkAt, Measure, Next, Output, OutputColumn, Plan, Relation, Rows, Step};
