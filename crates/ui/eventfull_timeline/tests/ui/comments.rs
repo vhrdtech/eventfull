@@ -623,3 +623,26 @@ fn an_empty_lane_without_posting_still_hints() {
     assert!(empty_lane_hint_drawn(&mut h), "the hint drawn over the empty lane");
     h.snapshot_options("comment_lane_empty_no_editor", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }
+
+/// A thread's card shows the host's part of it under the posts, and none once the host takes it back.
+#[test]
+fn the_hosts_part_shows_in_a_threads_card() {
+    let mut h = harness(48, true);
+    let root = post_on_selection(&mut h, (0.5, 0.6), "look");
+    let asked: Arc<Mutex<Vec<EntryRef>>> = Arc::default();
+    let kept = Arc::clone(&asked);
+    let part = move |ui: &mut egui::Ui, of: EntryRef| {
+        kept.lock().expect("not poisoned").push(of);
+        ui.label("the host's part");
+    };
+    h.state_mut().timeline.as_mut().expect("shown").set_thread_part(Some(Box::new(part)));
+    h.step();
+    h.step();
+    let (text, part) = (h.get_by_label("look").rect(), h.get_by_label("the host's part").rect());
+    assert!(text.bottom() <= part.top(), "under the posts");
+    assert!(asked.lock().expect("not poisoned").iter().all(|of| *of == root), "for the open thread");
+    h.state_mut().timeline.as_mut().expect("shown").set_thread_part(None);
+    h.step();
+    h.step();
+    assert!(h.query_by_label("the host's part").is_none());
+}

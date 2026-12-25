@@ -373,7 +373,7 @@ fn a_live_path_reads_on_past_its_items_across_a_seal() {
     run.push(1000).expect("push");
     assert_eq!(
         step(&store, &mut held, &mut path),
-        XyReadOn { samples: 3000, points: 1000, waiting: 0 },
+        XyReadOn { samples: 3000, points: 1000, waiting: 0, left: 0 },
         "open frames read"
     );
     assert_eq!(step(&store, &mut held, &mut path), XyReadOn::default(), "nothing new, nothing read");
@@ -381,7 +381,7 @@ fn a_live_path_reads_on_past_its_items_across_a_seal() {
     run.push(2500).expect("push");
     assert_eq!(
         step(&store, &mut held, &mut path),
-        XyReadOn { samples: 4500, points: 1500, waiting: 0 },
+        XyReadOn { samples: 4500, points: 1500, waiting: 0, left: 0 },
         "past the seal, only the new samples"
     );
     run.seal().expect("seal");
@@ -390,14 +390,14 @@ fn a_live_path_reads_on_past_its_items_across_a_seal() {
     run.push_one(PoseSeries::X, 3000).expect("x ahead");
     assert_eq!(
         step(&store, &mut held, &mut path),
-        XyReadOn { samples: 500, points: 0, waiting: 500 },
+        XyReadOn { samples: 500, points: 0, waiting: 500, left: 0 },
         "x waits for y and the heading"
     );
     run.push_one(PoseSeries::Y, 3000).expect("y");
     run.push_one(PoseSeries::Heading, 2800).expect("heading behind");
-    assert_eq!(step(&store, &mut held, &mut path), XyReadOn { samples: 800, points: 300, waiting: 200 });
+    assert_eq!(step(&store, &mut held, &mut path), XyReadOn { samples: 800, points: 300, waiting: 200, left: 0 });
     run.push(3000).expect("heading");
-    assert_eq!(step(&store, &mut held, &mut path), XyReadOn { samples: 200, points: 200, waiting: 0 });
+    assert_eq!(step(&store, &mut held, &mut path), XyReadOn { samples: 200, points: 200, waiting: 0, left: 0 });
     assert_eq!(read.next_item(), 3000);
     assert_eq!(read.settle(&mut path).expect("settle"), 0, "nothing left to join");
 
@@ -421,12 +421,41 @@ fn a_path_read_on_settles_the_x_samples_left_waiting() {
     let mut path = XyPath::new(true);
     assert_eq!(
         read.read_on(XyRuns::of(&held), &mut path).expect("read"),
-        XyReadOn { samples: 1800, points: 500, waiting: 300 }
+        XyReadOn { samples: 1800, points: 500, waiting: 300, left: 0 }
     );
     assert_eq!(read.settle(&mut path).expect("settle"), 300, "y and the heading held from their last samples");
     assert_eq!(path.len(), 800);
     assert_eq!(path.point(799).map(|p| p[1]), path.point(499).map(|p| p[1]), "y held");
     drop(held);
     let id = run.close().expect("close");
+    assert_same_path(&path, &read_path(&store, id, &tracks, clock).expect("a path"));
+}
+
+/// A path read a step a time takes no more than the step from each series, and ends as one read at once, also where x
+/// runs on past the others (TL-374).
+#[test]
+fn a_path_read_in_steps_is_the_path_read_at_once() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&dir.path().join("run.wwt"), StoreOptions::deterministic()).expect("store");
+    let clock = eventfull_samples::ns_clock().expect("clock").key();
+    let mut run = PoseRun::begin(&store, 0).expect("run");
+    let tracks = pose_tracks(&run);
+    run.push(5000).expect("push");
+    run.push_one(PoseSeries::X, 8000).expect("x ahead");
+    let id = run.close().expect("close");
+    let held = store.read_run(id).expect("held");
+    let mut read = XyRead::new(tracks, clock);
+    let mut path = XyPath::new(true);
+    let mut steps = 0;
+    loop {
+        let step = read.read_step(XyRuns::of(&held), &mut path, 300).expect("a step");
+        assert!((1..=900).contains(&step.samples), "{step:?}");
+        steps += 1;
+        if step.left == 0 {
+            break;
+        }
+    }
+    read.settle(&mut path).expect("settle");
+    assert_eq!((steps, path.len()), (27, 8000), "300 of 8000 a step");
     assert_same_path(&path, &read_path(&store, id, &tracks, clock).expect("a path"));
 }

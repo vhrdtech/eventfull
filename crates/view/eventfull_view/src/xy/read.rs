@@ -156,6 +156,9 @@ pub struct XyReadOn {
     pub points: usize,
     /// The x samples read that wait for y or the heading to reach their tick.
     pub waiting: usize,
+    /// The samples past the most a step reads that the path still needs, every channel together; 0 once it has all there
+    /// are.
+    pub left: u64,
 }
 
 impl XyRead {
@@ -182,13 +185,30 @@ impl XyRead {
     /// A run being written is followed in place: [Store::refresh_held] reads its chains on and takes its writer's open
     /// frames, then this reads the samples they hold. A sample read from an open frame stays as it is once sealed.
     pub fn read_on(&mut self, runs: XyRuns<'_>, path: &mut XyPath) -> Result<XyReadOn, XyError> {
-        let mut samples = read_followed(runs.x.chain_of(self.tracks.x.track), (self.tracks.x, self.clock), &mut self.x, &mut self.bufs)?;
-        samples += read_followed(runs.y.chain_of(self.tracks.y.track), (self.tracks.y, self.clock), &mut self.y, &mut self.bufs)?;
+        self.read_step(runs, path, u64::MAX)
+    }
+
+    /// As [Self::read_on], at most `items_max` items of each series: a long path is read over several frames, until
+    /// [XyReadOn::left] is 0. A series that is ahead of the others by that much waits for them.
+    pub fn read_step(&mut self, runs: XyRuns<'_>, path: &mut XyPath, items_max: u64) -> Result<XyReadOn, XyError> {
+        let (clock, bufs) = (self.clock, &mut self.bufs);
+        // a series ahead waits for the others with a full queue, which the join empties as they come
+        let room = |f: &Followed| items_max.saturating_sub(f.queue.len() as u64);
+        let y_room = room(&self.y);
+        let mut read = read_followed(runs.y.chain_of(self.tracks.y.track), (self.tracks.y, clock), (&mut self.y, y_room), bufs)?;
         if let (Some(c), Some(h)) = (self.tracks.heading, &mut self.heading) {
-            samples += read_followed(runs.heading.chain_of(c.track), (c, self.clock), h, &mut self.bufs)?;
+            let h_room = room(h);
+            read += read_followed(runs.heading.chain_of(c.track), (c, clock), (h, h_room), bufs)?;
         }
+        // nothing more comes for x to wait for: it waits for the run's end
+        let x_room = if read.left == 0 { items_max } else { room(&self.x) };
+        let x = read_followed(runs.x.chain_of(self.tracks.x.track), (self.tracks.x, clock), (&mut self.x, x_room), bufs)?;
+        read += x;
         let points = self.join(path, Join::Final)?;
-        Ok(XyReadOn { samples, points, waiting: self.x.queue.len() })
+        let waiting = self.x.queue.len();
+        // y and the heading past the last x make no point
+        let left = if x.left == 0 && waiting == 0 { 0 } else { read.left };
+        Ok(XyReadOn { samples: read.samples, points, waiting, left })
     }
 
     /// Joins the x samples that wait, y and the heading held from their last samples: the run is closed, no sample
@@ -201,6 +221,10 @@ impl XyRead {
     fn join(&mut self, path: &mut XyPath, join: Join) -> Result<usize, XyError> {
         let mut points = 0;
         while let Some(&(t, vx, starts)) = self.x.queue.front() {
+            self.y.held_at(t);
+            if let Some(h) = &mut self.heading {
+                h.held_at(t);
+            }
             let reached = |f: &Followed| f.last.is_some_and(|l| l >= t);
             if join == Join::Final && !(reached(&self.y) && self.heading.as_ref().is_none_or(reached)) {
                 break;
@@ -272,14 +296,30 @@ pub fn runs_with(store: &Store, tracks: &XyTracks) -> Result<Vec<RunId>, XyError
     Ok(out)
 }
 
-/// Channel `c` of its track in `chain` read on from `f`'s next item, its ticks on `clock`, into `f`'s queue; the
-/// samples read.
+/// What was read of a channel.
+#[derive(Debug, Clone, Copy, Default)]
+struct Read {
+    /// The samples read.
+    samples: usize,
+    /// The samples there are past those.
+    left: u64,
+}
+
+impl core::ops::AddAssign for Read {
+    fn add_assign(&mut self, o: Self) {
+        self.samples += o.samples;
+        self.left += o.left;
+    }
+}
+
+/// Channel `c` of its track in `chain` read on from `f`'s next item, its ticks on `clock`, into `f`'s queue: at most
+/// `room` items.
 fn read_followed<P: PieceSources>(
     chain: &ChainReader<P>,
     (c, clock): (XyChannel, ClockKey),
-    f: &mut Followed,
+    (f, mut room): (&mut Followed, u64),
     bufs: &mut NumberBufs,
-) -> Result<usize, XyError> {
+) -> Result<Read, XyError> {
     let d = chain.described();
     let def = d.track_by_id(c.track).ok_or(XyError::NotSeries(c.track))?;
     let (TrackKindOwned::Series(grid), ww_tape::ItemsOwned::Numbers { element, .. }) = (&def.kind, &def.items) else {
@@ -300,15 +340,21 @@ fn read_followed<P: PieceSources>(
     }
     let (timeline, _) = chain.series_timeline(c.track)?;
     let period = timeline.period();
-    let mut read = 0;
+    let mut read = Read::default();
     let stretches = timeline.stretches();
     let from = stretches.partition_point(|s| s.end_item.get() <= f.next);
     for s in stretches.get(from..).unwrap_or_default() {
         let scale = s.grid.scale.to_f64();
-        let range = s.first_item.get().max(f.next)..s.end_item.get();
+        let first = s.first_item.get().max(f.next);
+        let range = first..s.end_item.get().min(first.saturating_add(room));
+        read.left += s.end_item.get() - range.end;
+        if range.is_empty() {
+            continue;
+        }
+        room -= range.end - range.start;
         chain.visit_numbers(c.track, range.clone(), bufs, &mut |first, values| {
             for (k, sample) in values.chunks(channels).enumerate() {
-                read += 1;
+                read.samples += 1;
                 let (Some(v), Some(t)) = (sample.get(channel), s.grid.tick(period, ww_tape::ItemNum::new(first + k as u64))) else {
                     continue;
                 };
