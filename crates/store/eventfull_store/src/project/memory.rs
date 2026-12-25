@@ -1,11 +1,11 @@
 //! A project kept in memory ([ProjectFile::memory](crate::ProjectFile::memory)): its pieces are memory tapes, one per
 //! piece, cut by bytes, the oldest dropped once they hold more than the project's [MemoryBound], or kept until it spills.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use eventfull_core::{EvictedOwned, EvictedTrack, RunId, TrackId};
+use eventfull_core::{EvictedOwned, EvictedTrack, ProjectModel, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::ByteSource;
 use ww_tape::sink::MemError;
@@ -35,8 +35,9 @@ use crate::sink::{MemTapes, SinkError};
 ///
 /// Dropping stops before the first piece with data of a run that a path or an older version of one names
 /// ([ProjectModel::runs_of_paths](eventfull_core::ProjectModel::runs_of_paths)): the pieces are one chain, so none goes
-/// from its middle. Once the pieces from there on hold more than the bound, new data is refused as in a project kept
-/// whole, until no version names such a run or the project spills.
+/// from its middle. Once the pieces from there on hold more than the bound, new data is refused
+/// ([RunRefused::KeptByPath](crate::RunRefused::KeptByPath)) until no version names such a run or the project spills;
+/// past three quarters of it the project shows as [MemoryHeld::warned].
 ///
 /// Kept whole, a piece is cut at [ProjectOptions::cut](crate::ProjectOptions::cut) bytes or an eighth of the bound,
 /// whichever is less: a spill copies whole pieces into piece files, so they are no smaller than they need to be.
@@ -130,11 +131,32 @@ pub struct MemoryHeld {
     pub dropped_pieces: u64,
     /// Bytes of the pieces dropped.
     pub dropped_bytes: u64,
-    /// A project kept whole holds more than its warning bytes ([WhenFull::Keep]).
+    /// Data will be refused soon: a project kept whole holds more than its warning bytes ([WhenFull::Keep]), or one that
+    /// drops keeps more than three quarters of its bound for a path ([Store::memory_kept](crate::Store::memory_kept)).
     pub warned: bool,
     /// Data is refused until it spills: a project kept whole holds its bound ([WhenFull::Keep]), or one that drops
     /// holds more than it in pieces a path keeps.
     pub full: bool,
+}
+
+/// What a memory project that drops its oldest pieces keeps for a path ([Store::memory_kept](crate::Store::memory_kept)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryKept {
+    /// The run whose first piece is the oldest that stays.
+    pub run: RunId,
+    /// The path whose value, or an older version of it, names the run.
+    pub path: String,
+    /// Bytes of that piece and all after it, the one being written too.
+    pub bytes: u64,
+    /// The bound's bytes.
+    pub bytes_max: u64,
+    /// Bytes of [Self::bytes] past the bound: 0 while data is taken.
+    pub over: u64,
+}
+
+/// The runs the paths of `model` need, each with such a path: what [Ring::set_needed] takes.
+pub(crate) fn needed_by(model: &ProjectModel) -> BTreeMap<RunId, String> {
+    model.runs_with_paths().into_iter().map(|(run, path)| (run, path.to_owned())).collect()
 }
 
 /// What the chunks of each run's track placed in a piece held, by run and track id.
@@ -180,13 +202,14 @@ pub(crate) struct Ring {
     pub(crate) tapes: MemTapes,
     bytes_max: u64,
     when_full: WhenFull,
-    /// Kept whole, the pieces in memory held more than the warning bytes at the last cut or spill
+    /// Kept whole, the pieces in memory held more than the warning bytes at the last cut or spill; dropping, those
+    /// [Self::needed] keeps held most of the bound
     warned: bool,
     /// Kept whole, the pieces in memory held the bound at the last cut or spill; dropping, those [Self::needed] keeps held
     /// more; read by writers without the lock
     full: Arc<AtomicBool>,
-    /// The runs whose pieces no bound drops, nor any piece after them: those the paths need
-    needed: BTreeSet<RunId>,
+    /// The runs whose pieces no bound drops, nor any piece after them: those the paths need, with such a path
+    needed: BTreeMap<RunId, String>,
     dropped_pieces: u64,
     dropped_bytes: u64,
     /// For each piece a chunk was placed in, oldest first: its seq and the first and last start of each run's
@@ -216,7 +239,7 @@ impl Ring {
             when_full: bound.when_full,
             warned: false,
             full: Arc::default(),
-            needed: BTreeSet::new(),
+            needed: BTreeMap::new(),
             dropped_pieces: 0,
             dropped_bytes: 0,
             starts: VecDeque::new(),
@@ -235,8 +258,9 @@ impl Ring {
         Ok(ring)
     }
 
-    /// The runs the paths need are `runs` from now on: pieces kept for others go at once past a bound that drops.
-    pub(crate) fn set_needed(&mut self, runs: BTreeSet<RunId>) -> Result<(), StoreError> {
+    /// The runs the paths need are `runs`, each with such a path ([needed_by]), from now on: pieces kept for others go at
+    /// once past a bound that drops.
+    pub(crate) fn set_needed(&mut self, runs: BTreeMap<RunId, String>) -> Result<(), StoreError> {
         if self.needed == runs {
             return Ok(());
         }
@@ -244,10 +268,24 @@ impl Ring {
         self.trim()
     }
 
-    /// The seq of the oldest piece with a chunk of a run the paths need: it and those after it stay.
-    fn needed_from(&self) -> Option<u64> {
-        let needs = |starts: &Starts| starts.keys().any(|(run, _)| self.needed.contains(run));
-        self.starts.iter().find(|(_, starts)| needs(starts)).map(|(seq, _)| *seq)
+    /// The seq of the oldest piece with a chunk of a run the paths need, that run and its path: the piece and those after
+    /// it stay.
+    fn needed_from(&self) -> Option<(u64, RunId, &str)> {
+        self.starts.iter().find_map(|(seq, starts)| {
+            let needed = starts.keys().find_map(|(run, _)| self.needed.get_key_value(run));
+            needed.map(|(run, path)| (*seq, *run, path.as_str()))
+        })
+    }
+
+    /// What the paths keep from being dropped; None for a project kept whole, or while they need no piece held.
+    pub(crate) fn kept(&self) -> Result<Option<MemoryKept>, StoreError> {
+        let Some((from, run, path)) = self.needed_from().filter(|_| self.when_full == WhenFull::DropOldest) else {
+            return Ok(None);
+        };
+        let (keys, sizes) = self.sizes()?;
+        let bytes: u64 = keys.iter().zip(&sizes).filter(|(seq, _)| **seq >= from).map(|(_, size)| *size).sum();
+        let bytes_max = self.bytes_max;
+        Ok(Some(MemoryKept { run, path: path.to_owned(), bytes, bytes_max, over: bytes.saturating_sub(bytes_max) }))
     }
 
     /// Readers of run `live` see its chunks of dropped pieces go.
@@ -324,8 +362,9 @@ impl Ring {
             return self.recount();
         }
         self.trim_to(self.bytes_max)?;
-        let held: u64 = self.sizes()?.1.iter().sum();
-        self.full.store(held > self.bytes_max && self.needed_from().is_some(), Ordering::Release);
+        let kept = self.kept()?;
+        self.warned = kept.as_ref().is_some_and(|k| k.bytes > self.bytes_max / 4 * 3);
+        self.full.store(kept.is_some_and(|k| k.over > 0), Ordering::Release);
         Ok(())
     }
 
@@ -382,7 +421,7 @@ impl Ring {
         let mut held: u64 = sizes.iter().sum();
         let mut first = None;
         let mut dropped = Starts::new();
-        let needed = self.needed_from();
+        let needed = self.needed_from().map(|(seq, ..)| seq);
         for (k, size) in keys.iter().zip(&sizes).take(keys.len().saturating_sub(1)) {
             if held <= limit || needed.is_some_and(|from| *k >= from) {
                 break;
@@ -505,17 +544,23 @@ mod tests {
         let tapes = MemPieces::new();
         let mut ring = Ring::new(MemTapes::new(tapes.clone()), MemoryBound::dropping(1000));
         let run = |n: u8| RunId { record: [n; 16], nonce: 0 };
-        ring.set_needed([run(1)].into()).expect("nothing held yet");
+        ring.set_needed([(run(1), "data/a".to_owned())].into()).expect("nothing held yet");
+        assert_eq!(ring.kept().expect("read"), None);
         for seq in 0..6 {
             piece(&tapes, seq, 400);
             let of = if seq == 2 { run(1) } else { run(0) };
             ring.placed(seq, (of, 0), (0, 1), 1).expect("trimmed");
+            let held = ring.held().expect("held");
+            assert_eq!((held.warned, held.full), (seq >= 3, seq >= 4), "warned before it is full, at piece {seq}");
         }
+        let kept = MemoryKept { run: run(1), path: "data/a".to_owned(), bytes: 1600, bytes_max: 1000, over: 600 };
+        assert_eq!(ring.kept().expect("read"), Some(kept));
         let held = ring.held().expect("held");
         assert_eq!((held.first_piece, held.dropped_pieces, held.full), (2, 2, true), "{held:?}");
         assert_eq!(ring.drop_oldest().expect("asked by a shared bound"), 0, "nothing may go");
-        ring.set_needed(BTreeSet::new()).expect("trimmed");
+        ring.set_needed(BTreeMap::new()).expect("trimmed");
         let held = ring.held().expect("held");
-        assert_eq!((held.first_piece, held.dropped_pieces, held.full), (4, 4, false), "{held:?}");
+        assert_eq!((held.first_piece, held.dropped_pieces, held.full, held.warned), (4, 4, false, false), "{held:?}");
+        assert_eq!(ring.kept().expect("read"), None);
     }
 }

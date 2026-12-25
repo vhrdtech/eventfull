@@ -46,7 +46,7 @@ use crate::sources::{OpenFiles, PieceFiles, PieceSources};
 use crate::sync::{Guarded, Shared};
 use crate::write::WallClock;
 pub use memory::{
-    MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, WhenFull,
+    MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, MemoryKept, WhenFull,
 };
 pub use pieces::{PieceListed, TrimLeft, Trimmed};
 
@@ -1550,7 +1550,7 @@ impl ProjectInner {
         }
         if !entry.call.path_edits().is_empty() || entry.call.of().is_some() {
             // the paths may need other runs now, an undo's among them
-            self.ring().map_or(Ok(()), |mut ring| ring.set_needed(w.model.runs_of_paths()))?;
+            self.ring().map_or(Ok(()), |mut ring| ring.set_needed(memory::needed_by(&w.model)))?;
         }
         self.trim_memory()?;
         w.wrote = true;
@@ -1610,12 +1610,19 @@ impl ProjectInner {
         mux.flush().map_err(StoreError::Mux)
     }
 
-    /// Refused while a memory project kept whole holds its bound ([Refused::MemoryFull]): a call that takes data asks
+    /// Refused while a memory project kept whole holds its bound ([Refused::MemoryFull]), or one that drops keeps more for a
+    /// path ([RunRefused::KeptByPath](crate::RunRefused::KeptByPath)): a call that takes data asks
     /// first, so a refused item is in no open chunk.
     pub(crate) fn check_room(&self) -> Result<(), StoreError> {
         match &self.home {
-            Home::Memory { bound, full, .. } if full.load(std::sync::atomic::Ordering::Acquire) => {
-                Err(StoreError::Refused(Refused::MemoryFull { bytes_max: bound.bytes_max }))
+            Home::Memory { bound, ring, full } if full.load(std::sync::atomic::Ordering::Acquire) => {
+                let kept = ring.held("no panic holds the memory project's pieces").kept()?;
+                Err(match kept {
+                    Some(memory::MemoryKept { run, path, over, bytes_max, .. }) => {
+                        StoreError::Runs(crate::RunRefused::KeptByPath { run, path, over, bytes_max })
+                    }
+                    None => StoreError::Refused(Refused::MemoryFull { bytes_max: bound.bytes_max }),
+                })
             }
             _ => Ok(()),
         }

@@ -412,20 +412,31 @@ fn a_dropping_memory_project_keeps_a_table_a_path_names() {
     w.add_events_track(&gain()).expect("a track");
     let payload = [7; 1024];
     let mut tick = 0;
+    let mut told = None;
     let refused = loop {
         match w.push(1, Tick(tick), Tick(tick), 0, &payload) {
             Ok(_) => tick += 1,
             Err(e) => break e,
         }
+        if store.memory_held().expect("in memory").expect("held").warned {
+            told = told.or(store.memory_kept().expect("read"));
+        }
         assert!(tick < 100_000, "the bound refuses data");
     };
-    assert!(matches!(refused, StoreError::Refused(Refused::MemoryFull { .. })), "{refused:?}");
+    let told = told.expect("told before data is refused");
+    assert_eq!((told.run, told.path.as_str(), told.bytes_max, told.over), (run, TABLE, MEMORY_BYTES_MIN, 0));
+    let StoreError::Runs(RunRefused::KeptByPath { run: of, path, over, bytes_max }) = refused else {
+        panic!("not refused for the path: {refused:?}");
+    };
+    assert_eq!((of, path.as_str(), bytes_max), (run, TABLE, MEMORY_BYTES_MIN));
+    assert!(over > 0, "the bound is passed");
     assert!(store.memory_held().expect("in memory").expect("held").full);
     assert_eq!(cells(&store, run, column), whole, "every row is there");
     assert_eq!(store.evicted(run, column), Vec::new());
 
     store.undo().expect("undone");
     assert!(!store.memory_held().expect("in memory").expect("held").full);
+    assert_eq!(store.memory_kept().expect("read"), None);
     assert!(!store.evicted(run, column).is_empty(), "no path needs it");
     w.push(1, Tick(tick), Tick(tick), 0, &payload).expect("data is taken again");
     w.close(CloseAs::Closed).expect("close");

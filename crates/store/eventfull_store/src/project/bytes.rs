@@ -96,7 +96,7 @@ impl ProjectInner {
         let read = read_tapes(&tapes, &*resolver)?.ok_or(StoreError::Refused(Refused::NotAProject))?;
         check_streams(&read.model, &streams)?;
         let mut ring = Ring::resumed(tapes, bound, starts)?;
-        ring.set_needed(read.model.runs_of_paths())?;
+        ring.set_needed(super::memory::needed_by(&read.model))?;
         let home = Home::Memory { bound, full: ring.full_flag(), ring: Mutex::new(ring) };
         Self::opened(home, id, options, mux, read, (None, Some(resolver)))
     }

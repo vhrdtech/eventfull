@@ -310,8 +310,22 @@ impl ProjectModel {
     /// The runs a path needs: those a value there now names, and those of every older version in force, of removed paths
     /// too. Without them an older version put back would name a run whose data is gone.
     pub fn runs_of_paths(&self) -> BTreeSet<RunId> {
-        let older = self.paths.names.keys().flat_map(|key| self.versions_of(*key)).filter_map(|v| v.value);
-        self.state.paths.values().chain(older).flat_map(|v| v.runs.iter().copied()).collect()
+        self.runs_with_paths().into_keys().collect()
+    }
+
+    /// The runs of [Self::runs_of_paths], each with a path that needs it as [Self::path_needing_run] says.
+    pub fn runs_with_paths(&self) -> BTreeMap<RunId, &str> {
+        let older = self.paths.names.iter().flat_map(|(key, path)| {
+            let values = self.versions_of(*key).filter_map(|v| v.value);
+            values.map(move |value| (path, value))
+        });
+        let mut runs = BTreeMap::new();
+        for (path, value) in self.state.paths.iter().chain(older) {
+            for run in &value.runs {
+                runs.entry(*run).or_insert(path.as_str());
+            }
+        }
+        runs
     }
 
     /// A path that needs run `run` ([Self::runs_of_paths]): one whose value names it now, else one with an older version

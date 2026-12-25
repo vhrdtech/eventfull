@@ -268,8 +268,8 @@ pub enum Refused {
     /// A project kept in memory doesn't take `what`: its ring frees its oldest bytes by its bound.
     InMemory { what: &'static str },
     /// A project kept in memory whole ([WhenFull::Keep](crate::WhenFull::Keep)) holds its bound, `bytes_max`: it takes
-    /// no more data until it spills ([Store::spill](crate::Store::spill)). So does one that drops its oldest pieces once
-    /// those from the first that a path needs on hold more than the bound.
+    /// no more data until it spills ([Store::spill](crate::Store::spill)). One that drops its oldest pieces and keeps too
+    /// many for a path says so by [RunRefused::KeptByPath].
     MemoryFull { bytes_max: u64 },
     /// The project's layout ([ProjectLayout](crate::ProjectLayout)) doesn't take `what`: a labelled cut or a trim
     /// of a project in one file, a compact or a copy of a project in piece files.
@@ -446,6 +446,11 @@ pub enum RunRefused {
     /// The value at path `path`, or an older version of it, names the run: its track is not pruned, as the table there
     /// would lose a column.
     NamedByPath { run: RunId, track: TrackId, path: String },
+    /// A project kept in memory that drops its oldest pieces takes no more data: those from the first piece of run `run` on
+    /// stay, as the value at path `path` or an older version of it names the run, and hold `over` bytes more than the
+    /// bound `bytes_max`. [Store::memory_kept](crate::Store::memory_kept) tells it before. A spill
+    /// ([Store::spill](crate::Store::spill)) or an undo of that put makes room.
+    KeptByPath { run: RunId, path: String, over: u64, bytes_max: u64 },
     /// The samples or items of the run's track lie in a stream file beside the project file, which the file's bytes
     /// alone ([Store::from_file_bytes](crate::Store::from_file_bytes)) don't hold.
     StreamFile { run: RunId, track: TrackId },

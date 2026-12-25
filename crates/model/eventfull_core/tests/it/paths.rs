@@ -196,6 +196,8 @@ fn a_run_of_every_version_is_needed() {
     let paths = |m: &ProjectModel| [1, 2, 3, 4].map(|n| m.path_needing_run(run(n)).map(str::to_owned));
     let named = |path: &str| Some(path.to_owned());
     assert_eq!(paths(&m), [named("data/a"), named("data/a"), named("data/b"), named("data/c")]);
+    let with: Vec<Option<String>> = m.runs_with_paths().into_values().map(|path| Some(path.to_owned())).collect();
+    assert_eq!(with, paths(&m), "the same paths, all at once");
     apply(&mut m, &CallOwned::Undo(Undo { of }));
     assert_eq!(needed(&m), [run(1), run(2), run(3)]);
     assert_eq!(paths(&m), [named("data/a"), named("data/a"), named("data/b"), None]);
