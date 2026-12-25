@@ -195,6 +195,23 @@ fn a_later_recording_takes_no_key_from_one_of_a_referenced_project() {
     assert_eq!(store.clock_names().name(run, DEVICE), DEVICE, "the recording was there first");
 }
 
+/// The name in memory of a second clock is made of its key and run, which a module is given.
+#[test]
+#[ignore = "CORE-235: a key equal to a name changes the name"]
+fn a_module_that_defines_the_name_of_a_clock_as_a_key_changes_no_name() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    recorded(&store, "first", &[clock(DEVICE.0, "device")], None);
+    let (second, _) = recorded(&store, "second", &[slow()], None);
+    let name = store.clock_names().name(second, DEVICE);
+    module(&store, &[clock(name.0, "guessed")], None);
+    assert_eq!(
+        store.clock_names().name(second, DEVICE),
+        name,
+        "a view that holds the name now means the module's clock"
+    );
+}
+
 #[test]
 fn a_clock_is_the_senders_or_an_inputs_and_counts_time() {
     let store = crate::made::memory();
