@@ -34,7 +34,7 @@ impl ReadItems for Said {
 }
 
 /// Sends `news` out of a module, over a link and through the checks of the receiver, into `sink`.
-fn module_says(news: Vec<News>, sink: &mut StoreSink) {
+pub fn module_says(news: Vec<News>, sink: &mut StoreSink) {
     let run = sink.writer().id();
     let link = MemoryLink::new(1, LinkOptions { break_permille: 0, ..LinkOptions::default() });
     let (near, far) = link.connect();
@@ -71,12 +71,12 @@ fn module_says(news: Vec<News>, sink: &mut StoreSink) {
     panic!("the feed does not end");
 }
 
-fn define_clock(number: u32, clock: &Clock) -> News {
+pub fn define_clock(number: u32, clock: &Clock) -> News {
     News::Define(Box::new(DescribeOwned::Clock(clock_to_tape(number, clock))))
 }
 
 /// The map between clocks `from` and `to` by their numbers: `to` is `ahead` ticks ahead.
-fn define_map(from: u32, to: u32, ahead: i64) -> News {
+pub fn define_map(from: u32, to: u32, ahead: i64) -> News {
     let map = ClockMap::new(ClockKey(1), ClockKey(2), vec![segment(ahead)]).expect("a map");
     let segments = map.segments().iter().map(|s| segment_to_tape(s).expect("a segment")).collect();
     News::Define(Box::new(DescribeOwned::Map(ClockMapOwned {
@@ -90,12 +90,12 @@ fn segment(ahead: i64) -> MapSegment {
     MapSegment::new(Tick(0), None, Tick(ahead), Ratio64::new(1, 1).expect("one"), 0).expect("a segment")
 }
 
-fn define_track(def: &TrackDefOwned) -> News {
+pub fn define_track(def: &TrackDefOwned) -> News {
     News::Define(Box::new(DescribeOwned::Track(def.clone())))
 }
 
 /// Items of track `track` from number `first_item` on, one at each of `ticks`.
-fn items(track: u32, first_item: u64, ticks: &[i64], payload: u8) -> News {
+pub fn items(track: u32, first_item: u64, ticks: &[i64], payload: u8) -> News {
     let items = EventItems {
         starts: ticks.to_vec(),
         ends: ticks.to_vec(),
@@ -111,7 +111,7 @@ fn items(track: u32, first_item: u64, ticks: &[i64], payload: u8) -> News {
     })
 }
 
-fn end(track: u32, items: u64) -> News {
+pub fn end(track: u32, items: u64) -> News {
     News::End(EndOwned {
         track: TrackNum::new(track),
         items: ItemNum::new(items),
@@ -297,13 +297,13 @@ fn an_item_at_the_last_tick_reads() {
 }
 
 /// A project in a file, in `dir`.
-fn in_file(dir: &std::path::Path, name: &str) -> Arc<Store> {
+pub fn in_file(dir: &std::path::Path, name: &str) -> Arc<Store> {
     let options = StoreOptions::new(ProjectOptions { deterministic: false, ..ProjectOptions::deterministic() });
     Arc::new(Store::open(&dir.join(name), options).expect("a project file"))
 }
 
 /// A closed recording with an item on each of `clocks`, and `map` between the first two.
-fn recorded(store: &Store, name: &str, clocks: &[Clock], map: Option<i64>) -> (RunId, Vec<eventfull_feed_store::StoreTrack>) {
+pub fn recorded(store: &Store, name: &str, clocks: &[Clock], map: Option<i64>) -> (RunId, Vec<eventfull_feed_store::StoreTrack>) {
     let mut writer = begin(store, name);
     for clock in clocks {
         writer.add_clock(clock).expect("a clock");

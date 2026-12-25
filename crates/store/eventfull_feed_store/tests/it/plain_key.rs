@@ -1,0 +1,87 @@
+//! What a module does to the clock that a key alone means: what was saved by the key of a recording's clock stays on
+//! that clock, and no module places it (FEED-7, CORE-235).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use eventfull_core::{ClockRef, ProjectId, RunId};
+use eventfull_feed::WriteItems as _;
+use eventfull_feed_store::{FeedEnd, SinkError, StoreSink};
+use eventfull_store::describe::clock_to_tape;
+use eventfull_store::{Aborted, Store, StoreError};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
+use ww_tape::{DescribeOwned, Magnitude};
+
+use crate::attack::{define_clock, define_map, define_track, end, in_file, items, module_says, recorded};
+use crate::made::begin;
+use crate::source::{clock, instants};
+
+const DEVICE: ClockKey = ClockKey(7);
+
+/// Another clock under the key of the device.
+fn slow() -> Clock {
+    Clock::with_tick_resolution(DEVICE, ClockOrigin::Boot, Rate::new(Magnitude::pow10(6)), "slow".into()).expect("a clock")
+}
+
+/// A module's run of one item on clock 1 of `clocks`, with a map from clock 1 to clock 2 `ahead` ticks ahead.
+fn module(store: &Store, clocks: &[Clock], ahead: Option<i64>) -> RunId {
+    let mut sink = StoreSink::for_module(begin(store, "module"), &[]).expect("a sink");
+    let run = sink.writer().id();
+    let mut news: Vec<_> = (1..).zip(clocks).map(|(n, c)| define_clock(n, c)).collect();
+    news.extend(ahead.map(|a| define_map(1, 2, a)));
+    news.extend([define_track(&instants(1, "made")), items(1, 0, &[10], 1), end(1, 1)]);
+    module_says(news, &mut sink);
+    sink.close(FeedEnd::Finished).expect("closes");
+    run
+}
+
+/// A project that shows a recording of another one, which counts the device at 1 GHz.
+fn with_library(dir: &Path) -> (Arc<Store>, ProjectId, RunId) {
+    let lib = in_file(dir, "lib.wwt");
+    let (run, tracks) = recorded(&lib, "recorder", &[clock(DEVICE.0, "device")], None);
+    let id = lib.project().id();
+    Arc::into_inner(lib).expect("the only one").close().expect("closes");
+    let store = in_file(dir, "p.wwt");
+    store.refer(id, "lib.wwt", false).expect("refers");
+    let track = tracks.first().expect("a track").id;
+    store.put_from(id, run, &[track], None, Aborted::Refuse).expect("shown");
+    (store, id, run)
+}
+
+/// The library compacts the recording away; what this project saved on its clock names the key alone.
+#[test]
+fn a_module_takes_no_key_from_a_recording_its_own_project_removed() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (store, _, run) = with_library(dir.path());
+    let made = module(&store, &[slow()], None);
+    Arc::into_inner(store).expect("the only one").close().expect("closes");
+    let lib = in_file(dir.path(), "lib.wwt");
+    lib.delete_run(run).expect("hides");
+    lib.compact().expect("compacts");
+    Arc::into_inner(lib).expect("the only one").close().expect("closes");
+    let store = in_file(dir.path(), "p.wwt");
+    assert_ne!(store.clock_names().name(made, DEVICE), DEVICE, "the key was the recording's");
+}
+
+#[test]
+fn a_clock_is_the_senders_or_an_inputs_and_counts_time() {
+    let store = crate::made::memory();
+    let (other, _) = recorded(&store, "recorder", &[clock(DEVICE.0, "device")], None);
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
+    let own = sink.writer().id();
+    let mut def = clock_to_tape(1, &slow());
+    for owner in [other.to_tape().0, [0xff; 32], [1; 32]] {
+        def.owner = owner;
+        let said = sink.define(&DescribeOwned::Clock(def.clone()));
+        assert!(matches!(said, Err(SinkError::Clock { .. })), "{said:?}");
+    }
+    def.owner = [0; 32];
+    def.origin = ww_tape::ClockOrigin::Order;
+    let said = sink.define(&DescribeOwned::Clock(def.clone()));
+    assert!(matches!(said, Err(SinkError::Store(StoreError::Refused(_)))), "{said:?}");
+    def.origin = ww_tape::ClockOrigin::Boot;
+    def.owner = own.to_tape().0;
+    sink.define(&DescribeOwned::Clock(def)).expect("its own, by name");
+    assert_eq!(store.clock_names().name(other, DEVICE), DEVICE);
+    assert_ne!(store.clock_names().name(own, DEVICE), DEVICE);
+}
