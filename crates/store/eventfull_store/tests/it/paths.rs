@@ -7,9 +7,9 @@ use eventfull_core::{
     BlobRef, EntryRef, Missing, PATH_VALUE_BYTES_MAX, PathContentOwned, PathFault, PathRefusal, PathValueOwned, Refusal, TypedItemOwned,
     UserRefusal,
 };
-use eventfull_store::check::{ObjectKind, Verdict, check};
+use eventfull_store::check::{ObjectKind, Undecided, Verdict, check};
 use eventfull_store::paths::PathTrail;
-use eventfull_store::{LostEntry, PathPage, ProjectLayout, ProjectOptions, Refused, Store, StoreError, StoreOptions};
+use eventfull_store::{LostEntry, MemoryBound, PathPage, ProjectLayout, ProjectOptions, Refused, Store, StoreError, StoreOptions};
 use exact_units::Count;
 
 use crate::common::{project_path, reseal};
@@ -535,6 +535,47 @@ fn a_slot_of_a_path_that_breaks_a_rule_costs_no_other_path() {
     let store = Store::open(&path, options()).expect("the other paths are whole");
     assert_eq!(page(&store, "files", None, 9), page_of(&["files/first", "files/last"], false));
     assert_eq!(store.project().lost().slots, 1, "its version is told");
+    drop(store);
+    let told = check(&path, &options()).expect("checks").undecided;
+    assert!(told.contains(&Undecided::SlotsLost { slots: 1 }), "{told:?}");
+}
+
+/// A trim that stores a file again adds nothing to the state, so it goes on where the state is full.
+#[test]
+fn a_trim_goes_on_when_the_state_is_full() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = ProjectOptions {
+        layout: ProjectLayout::Pieces,
+        state_bytes_max: exact_units::Bytes::new(1 << 20),
+        ..ProjectOptions::deterministic()
+    };
+    let store = Store::open(&root.path().join("pieces"), StoreOptions::new(project)).expect("open");
+    let blob = stored(&store, PARTS[0]);
+    store.edit_paths(vec![put(FILE, file(blob))]).expect("put");
+    store.cut().expect("cut");
+    fill(&store);
+    assert_eq!(store.project().trim(1).expect("trimmed").removed, 1);
+    assert_eq!(read(&store, &blob), PARTS[0]);
+}
+
+/// Each piece of a memory project carries the state, so the state is refused at a share of the memory's bound.
+#[test]
+fn the_state_of_a_memory_project_stays_within_its_bound() {
+    let bound = MemoryBound::dropping(4 << 20);
+    let store = Store::memory(StoreOptions::deterministic(), bound).expect("memory");
+    assert_eq!(fill(&store), bound.bytes_max / 4);
+}
+
+/// Put large values until the state is full; the most bytes it takes.
+fn fill(store: &Store) -> u64 {
+    for n in 0..100 {
+        match store.edit_paths(vec![put(&format!("data/{n}"), of_len(PATH_VALUE_BYTES_MAX))]) {
+            Ok(_) => {}
+            Err(StoreError::Refused(Refused::StateFull { bytes_max, .. })) => return bytes_max,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    panic!("no refusal");
 }
 
 /// Values of more than 64 MiB, the state a tape's writer keeps by itself, are carried by a cut and there after it.

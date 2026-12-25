@@ -114,8 +114,8 @@ pub struct ProjectOptions {
     /// adds to the state is refused ([Refused::StateFull]).
     pub index: ww_tape::IndexPolicy,
     /// The most bytes the project's state takes, which each piece carries and the writer holds in memory:
-    /// [STATE_BYTES_DEFAULT] by default, at most [STATE_BYTES_CEILING]. Past it a call that adds to the state is refused
-    /// ([Refused::StateFull]).
+    /// [STATE_BYTES_DEFAULT] by default, at most [STATE_BYTES_CEILING], and a quarter of a
+    /// [MemoryBound]. Past it a call that adds to the state is refused ([Refused::StateFull]).
     pub state_bytes_max: exact_units::Bytes<u64>,
     /// What the project's files outlast.
     pub outlasts: Outlasts,
@@ -1571,7 +1571,7 @@ impl ProjectInner {
         w.model.check_clocks(&clocks).map_err(StoreError::Project)?;
         check_entry_fits(&w.model, &call, clocks.len())?;
         if let Some(slots) = &w.slots {
-            slots.check_room(&call, state::StateRoom::of(&self.options))?;
+            slots.check_room(&w.model, &call, state::StateRoom::of(&self.options, self.memory_bound()))?;
         }
         let wire = if clocks.iter().any(|c| c.places) {
             eventfull_core::VERSION

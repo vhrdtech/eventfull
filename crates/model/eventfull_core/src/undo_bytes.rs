@@ -30,8 +30,9 @@ impl ProjectModel {
     /// ([Entry::inverse](crate::Entry::inverse)). Nothing is changed, and a call the model would refuse has a number too.
     pub fn undo_bytes_max(&self, call: &CallOwned) -> Result<usize, shrink_wrap::Error> {
         let Some(of) = call.of() else { return self.edit_undo_bytes(call) };
-        // it applies what undoes the entry it names; none of those names another entry
-        let applied = self.call_and_inverse(of).map_or(&[][..], |(_, inverse)| inverse);
+        // it applies what undoes the last entry that turned the edit; none of those calls names another entry
+        let (edit, _) = self.turned_by(of);
+        let applied = self.call_and_inverse(self.turns.last(edit)).map_or(&[][..], |(_, inverse)| inverse);
         applied.iter().try_fold(0, |sum: usize, c| Ok(sum.saturating_add(self.edit_undo_bytes(c)?)))
     }
 

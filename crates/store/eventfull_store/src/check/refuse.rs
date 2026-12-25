@@ -91,6 +91,11 @@ impl core::fmt::Display for Undecided {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::FirstPiecesGone => f.write_str("the first pieces are gone (trimmed or pruned), and their calls with them"),
+            Self::SlotsLost { slots } => write!(
+                f,
+                "{slots} object{} of the state can't be read, and the calls that made them are gone",
+                plural(*slots)
+            ),
             Self::Damage { places, first } => {
                 write!(
                     f,

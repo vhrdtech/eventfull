@@ -328,8 +328,8 @@ fn a_value_lies_in_the_slots_once() {
     let mut m = ProjectModel::new(PROJECT);
     apply(&mut m, &edit(vec![put("files/a", 1), put("files/b", 1)]));
     apply(&mut m, &edit(vec![put("files/a", 2), remove("files/b")]));
-    let head_and_mirrors = 2;
-    assert_eq!(m.slots().len() - head_and_mirrors, 4, "four versions");
+    let of_paths = m.slots().into_iter().filter(|(_, s)| matches!(s, SlotOwned::PathVersion(_))).count();
+    assert_eq!(of_paths, 4, "four versions");
     let again = ProjectModel::from_slots(PROJECT, m.slots()).expect("reads");
     assert_same(&m.state, &again.state, "from the slots");
     assert_eq!(again.state.paths.get("files/a"), Some(&typed_value(2, Vec::new())));

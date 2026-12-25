@@ -227,6 +227,8 @@ pub struct Conflict {
 pub enum Undecided {
     /// The project's first pieces are gone, their entries with them: trimmed or pruned
     FirstPiecesGone,
+    /// Of the state that is all there is of those pieces, slots that don't read or break a rule: an open leaves them out
+    SlotsLost { slots: u64 },
     /// Bytes that are no good block, with good ones after them
     Damage { places: u64, first: String },
     /// Entries of a newer eventfull, which this one doesn't read
@@ -303,8 +305,15 @@ fn compare(
         ProjectModel::new(project)
     } else {
         undecided.push(Undecided::FirstPiecesGone);
-        let slots = decoded(scan.before.as_ref().unwrap_or(&scan.slots));
-        ProjectModel::from_held_slots(project, slots)
+        let raw = scan.before.as_ref().unwrap_or(&scan.slots);
+        let slots = decoded(raw);
+        let unread = raw.len().saturating_sub(slots.len()) as u64;
+        let start = ProjectModel::from_held_slots(project, slots);
+        let slots = start.slots_left_out().saturating_add(unread);
+        if slots > 0 {
+            undecided.push(Undecided::SlotsLost { slots });
+        }
+        start
     };
     let replay = replay::replay(scan, start, resolver);
     let damaged = scan.damaged_entries();
