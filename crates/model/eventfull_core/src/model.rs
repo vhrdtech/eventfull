@@ -313,6 +313,8 @@ pub struct ProjectModel {
     pub(crate) paths: KnownPaths,
     /// Clocks not kept for want of room ([Self::kept_clocks_over]).
     pub(crate) clocks_over: u64,
+    /// Slots the model was made without ([Self::slots_left_out]).
+    pub(crate) slots_left_out: u64,
 }
 
 /// The result of one call: the inverse, or a refusal.
@@ -347,6 +349,7 @@ impl ProjectModel {
             horizon: BTreeMap::new(),
             paths: KnownPaths::default(),
             clocks_over: 0,
+            slots_left_out: 0,
         }
     }
 

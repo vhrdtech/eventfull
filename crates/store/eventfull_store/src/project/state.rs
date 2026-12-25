@@ -187,6 +187,10 @@ pub(crate) struct Known {
 
 /// The slots of the state track at `at`, a model of project `project` made of them and the place of the next entry
 /// it takes. None when the chain holds no state track, no head slot at `at`, or a key it lacks may change them.
+///
+/// A slot that doesn't read, or that breaks a rule, makes them none while the first piece is held: the entries hold the
+/// state. Without it the slots are all there is, so the others are taken and the model counts it
+/// ([ProjectModel::slots_left_out]).
 fn model_at<P: PieceSources>(r: &ChainReader<P>, project: ProjectId, at: i64) -> Result<Option<(ProjectModel, u64)>, StoreError> {
     let Some(keys) = r.keys_at(state_id(), Tick(at), &[])? else {
         return Ok(None);
@@ -195,22 +199,25 @@ fn model_at<P: PieceSources>(r: &ChainReader<P>, project: ProjectId, at: i64) ->
         return Ok(None);
     }
     let mut slots = Vec::with_capacity(keys.keys.len());
-    let mut applied = None;
+    let (mut applied, mut unread) = (None, 0);
     for (key, value) in &keys.keys {
-        // a slot that doesn't read is of a newer writer: the slots are not taken, the entries are
         let (Ok(k), Ok(v)) = (SlotKey::from_ww_bytes(key), SlotOwned::from_ww_bytes_owned(&value.value)) else {
-            return Ok(None);
+            unread += 1;
+            continue;
         };
-        if let SlotOwned::Head(HeadSlot { applied: a, .. }) = &v {
+        if let (SlotKey::Head, SlotOwned::Head(HeadSlot { applied: a, .. })) = (k, &v) {
             applied = Some(*a);
         }
         slots.push((k, v));
     }
     let Some(applied) = applied else { return Ok(None) };
-    match ProjectModel::from_slots(project, slots) {
-        Ok(m) => Ok(Some((m, applied))),
-        Err(_) => Ok(None),
+    if r.holds_first_piece() {
+        let whole = ProjectModel::from_slots(project, slots).ok().filter(|_| unread == 0);
+        return Ok(whole.map(|m| (m, applied)));
     }
+    let mut m = ProjectModel::from_held_slots(project, slots);
+    m.leave_out_slots(unread);
+    Ok(Some((m, applied)))
 }
 
 /// A model of project `project` made of the slots before entry place `place` in the project at `path` as it is now:

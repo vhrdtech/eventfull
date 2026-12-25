@@ -468,7 +468,6 @@ fn a_path_that_breaks_a_rule_is_left_out_and_told() {
 
 /// The same where the pieces with the entries are trimmed away, and the slots alone hold the paths.
 #[test]
-#[ignore = "CORE-236: one slot of a path that breaks a rule refuses every slot, and the open with them"]
 fn a_slot_of_a_path_that_breaks_a_rule_costs_no_other_path() {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("pieces");
@@ -483,7 +482,7 @@ fn a_slot_of_a_path_that_breaks_a_rule_costs_no_other_path() {
     assert!(pieces.map(|f| renamed_in_file(&f, SOUND, BROKEN)).sum::<usize>() >= 1, "its slot");
     let store = Store::open(&path, options()).expect("the other paths are whole");
     assert_eq!(page(&store, "files", None, 9), page_of(&["files/first", "files/last"], false));
-    assert!(!store.project().lost().is_empty(), "the path left out is told");
+    assert_eq!(store.project().lost().slots, 2, "its name and its version are told");
 }
 
 /// A project whose values take more than the 64 MiB of state a piece's writer keeps is still cut, and holds them after it.

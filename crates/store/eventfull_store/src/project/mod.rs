@@ -1947,6 +1947,7 @@ fn read_chain(
         refused: read.refused,
         from_slots: false,
         kept_clocks: 0,
+        slots: 0,
     };
     // entries lost: the slots at the chain's end hold what they did, put by the writer that made them. Without these
     // slots a write would put the poorer model's in their place, and the calls would be gone from the state for good
@@ -1960,6 +1961,7 @@ fn read_chain(
         }
     }
     lost.kept_clocks = read.model.kept_clocks_over();
+    lost.slots = read.model.slots_left_out();
     let known = match read_for {
         ReadFor::State => None,
         ReadFor::Writing => Some(state::known_at_end(r, read.model.next_place())?),
@@ -2304,12 +2306,15 @@ pub struct EntriesLost {
     /// Clocks of runs past [KEPT_CLOCKS_MAX](eventfull_core::KEPT_CLOCKS_MAX) of one run, which the file keeps for
     /// its marks: not taken. A mark on one is on what its run says itself, else on no clock known.
     pub kept_clocks: u64,
+    /// Slots of the project's state that did not read or broke a rule, in a file whose first pieces are gone: what they
+    /// held is not in the state, the rest of it is. With the first piece held the entries give the state instead.
+    pub slots: u64,
 }
 
 impl EntriesLost {
     /// Whether the open passed over nothing.
     pub fn is_empty(&self) -> bool {
-        self.damage.is_empty() && self.missing.is_empty() && self.refused.is_empty() && self.kept_clocks == 0
+        self.damage.is_empty() && self.missing.is_empty() && self.refused.is_empty() && self.kept_clocks == 0 && self.slots == 0
     }
 }
 

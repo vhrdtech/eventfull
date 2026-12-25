@@ -190,6 +190,37 @@ impl ProjectModel {
     /// projects beneath and referenced are offered to it as to a new one ([Self::offer]). Refused with the first key
     /// whose value is of another kind or a blob above the limits, or with a track's slot of a run that has none.
     pub fn from_slots(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>) -> Result<Self, SlotKey> {
+        let mut first = None;
+        let m = Self::taking(project, slots, &mut |key| _ = first.get_or_insert(key));
+        first.map_or(Ok(m), Err)
+    }
+
+    /// [Self::from_slots] of a file whose entries are gone, so that the slots are all there is of the state: a slot
+    /// that would be refused is left out and counted ([Self::slots_left_out]), and the others are taken. A run left out
+    /// takes its tracks along; of a path whose newest version is left out the one before it is there.
+    pub fn from_held_slots(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>) -> Self {
+        let mut left_out = 0;
+        let mut m = Self::taking(project, slots, &mut |_| left_out += 1);
+        m.slots_left_out = left_out;
+        m
+    }
+
+    /// How many slots [Self::from_held_slots] left out.
+    pub fn slots_left_out(&self) -> u64 {
+        self.slots_left_out
+    }
+
+    /// `count` more slots were left out: those whose bytes did not decode, which [Self::from_held_slots] was not given.
+    pub fn leave_out_slots(&mut self, count: u64) {
+        self.slots_left_out = self.slots_left_out.saturating_add(count);
+    }
+
+    /// The model of those of `slots` that hold what their keys say, `left_out` told the key of each other.
+    fn taking(
+        project: crate::ProjectId,
+        slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>,
+        left_out: &mut dyn FnMut(SlotKey),
+    ) -> Self {
         let mut m = Self::new(project);
         let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::new());
         for (key, value) in slots {
@@ -198,19 +229,18 @@ impl ProjectModel {
                 SlotKey::Tracks(TrackPage { run, .. }) | SlotKey::Track(RunTrackKey { run, .. }) => _ = tracks.entry(run).or_insert(key),
                 _ => {}
             }
-            m.take_slot(key, value).ok_or(key)?;
+            if m.take_slot(key, value).is_none() {
+                left_out(key);
+            }
         }
-        if let Some((_, key)) = tracks.into_iter().find(|(run, _)| !runs.contains(run)) {
-            return Err(key);
+        for (run, key) in tracks.into_iter().filter(|(run, _)| !runs.contains(run)) {
+            m.state.runs.remove(&run);
+            left_out(key);
         }
-        let mut unnamed = None;
-        m.settle_paths(&mut |key| _ = unnamed.get_or_insert(key));
-        if let Some(key) = unnamed {
-            return Err(key);
-        }
+        m.settle_paths(left_out);
         m.horizon = m.next.clone();
         m.remerge();
-        Ok(m)
+        m
     }
 
     /// This model as its slots alone: what a reader from them makes of it, the projects it was offered kept.

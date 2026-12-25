@@ -257,6 +257,32 @@ fn every_path_of_a_full_entry_has_its_own_version() {
     }
 }
 
+/// Where the slots are all there is of a state, one that breaks a rule is left out and counted, and costs no other.
+#[test]
+fn a_held_slot_that_breaks_a_rule_is_left_out() {
+    let mut m = begun();
+    apply(&mut m, &edit(vec![put("files/a", 1), put("files/b", 1)]));
+    apply(&mut m, &edit(vec![put("files/b", 2)]));
+    let key = SlotKey::Path(PathKey::of("files/a"));
+    let mut slots = m.slots();
+    for (k, slot) in &mut slots {
+        if *k == key {
+            *slot = SlotOwned::Path(PathSlotOwned { path: "files/../a".into() });
+        }
+    }
+    assert_eq!(ProjectModel::from_slots(m.project, slots.clone()).map(|_| ()), Err(key));
+    let held = ProjectModel::from_held_slots(m.project, slots);
+    assert_eq!(held.slots_left_out(), 2, "its name, and its version that has none now");
+    assert_eq!(held.state.paths.keys().collect::<Vec<_>>(), ["files/b"]);
+    assert_eq!(held.path_versions("files/b").count(), 2);
+    assert_eq!(held.state.runs, m.state.runs);
+    // a run whose own slot is gone takes its tracks along
+    let no_run = m.slots().into_iter().filter(|(k, _)| !matches!(k, SlotKey::Run(_)));
+    let held = ProjectModel::from_held_slots(m.project, no_run);
+    assert!(held.slots_left_out() > 0);
+    assert_eq!((held.state.runs.len(), held.state.paths.len()), (0, 2));
+}
+
 /// A value lies in the slots once, in that of its version: the newest one says what is at the path.
 #[test]
 fn a_value_lies_in_the_slots_once() {
