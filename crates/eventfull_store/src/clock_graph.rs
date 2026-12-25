@@ -809,22 +809,20 @@ impl crate::StoreWriter {
     /// Whether another run of the project defines the key of `clock` with another definition, shown or not: the two
     /// would count as one clock. It looks at the definitions of every run, each read once and kept, at no items.
     ///
-    /// # Errors
-    ///
-    /// No run that reads defines it otherwise, and one does not read.
-    pub fn clock_differs(&self, clock: &Clock) -> Result<bool, StoreError> {
-        let mut unread = None;
-        for run in self.inner.known_runs() {
-            if run == self.id() {
-                continue;
-            }
-            match self.inner.run_clocks(run) {
-                Ok(Some(of)) if of.clocks.iter().any(|c| c.key() == clock.key() && c != clock) => return Ok(true),
-                Ok(_) => {}
-                Err(e) => _ = unread.get_or_insert(e),
-            }
+    /// A clock that one of `inputs` defines alike differs from none, whatever the other runs say. A run whose bytes are gone or do
+    /// not read says nothing.
+    #[must_use]
+    pub fn clock_differs(&self, clock: &Clock, inputs: &BTreeSet<RunId>) -> bool {
+        // whether the run says the same of the key; None where it says nothing
+        let alike = |run: RunId| {
+            let of = self.inner.run_clocks(run).ok().flatten()?;
+            of.clocks.iter().find(|c| c.key() == clock.key()).map(|c| c == clock)
+        };
+        if inputs.iter().any(|run| alike(*run) == Some(true)) {
+            return false;
         }
-        unread.map_or(Ok(false), Err)
+        let own = self.id();
+        self.inner.known_runs().into_iter().any(|run| run != own && alike(run) == Some(false))
     }
 }
 

@@ -56,7 +56,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A copy of a copy through a feed keeps the item numbers of the first run (FEED-5).
 - `StoreSink::with_bytes_max` limits the size of a module's run, 64 GiB by default (FEED-6).
 - A fed track's origin says how many items were left out; their causes are kept from its first item (FEED-6).
-- A module's clock that contradicts one of the project is refused by name (FEED-6).
+- A module's clock that contradicts one of the project, and that no input defines, is refused by name (FEED-6).
 - `ClockGraph::left_out` names maps of modules that would move recordings and are not used; the inspector shows them (FEED-6).
 - `RunWriter::memory_newest_piece` is the number of the newest piece a run in memory holds (FEED-6).
 - `RunWriter::cover_track_to` and `end_track`: how far one track is complete, apart from others on its clock (FEED-4).

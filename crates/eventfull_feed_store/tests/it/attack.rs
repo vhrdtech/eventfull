@@ -333,7 +333,7 @@ fn clock_of(store: &Store, run: RunId, key: u64) -> Option<Clock> {
 }
 
 #[test]
-#[ignore = "FEED-7: the runs of a project file share one map per pair of clocks, and the last one written counts"]
+#[ignore = "P2555#25dec-0757: the runs of a project file share one map per pair of clocks, and the last one written counts"]
 fn a_module_cannot_replace_the_map_of_a_recording() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = in_file(dir.path(), "p.wwt");
@@ -362,7 +362,7 @@ fn a_module_cannot_replace_the_map_of_a_recording() {
 
 /// No module takes part: the definitions of a project file are shared by its runs.
 #[test]
-#[ignore = "FEED-7: the runs of a project file share one definition per clock key, and the last one written counts"]
+#[ignore = "P2555#25dec-0757: the runs of a project file share one definition per clock key, and the last one written counts"]
 fn a_recording_keeps_its_clock_when_a_later_one_defines_the_key_otherwise() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = in_file(dir.path(), "p.wwt");
@@ -375,7 +375,7 @@ fn a_recording_keeps_its_clock_when_a_later_one_defines_the_key_otherwise() {
 }
 
 #[test]
-#[ignore = "FEED-7: a module's clock is held against every run, not against the inputs it was given"]
+#[ignore = "P2555#25dec-0757: a closed recording reads the clock as the last run of the project file defined it"]
 fn a_module_says_the_clock_of_its_input_though_another_recording_names_it_otherwise() {
     let store = memory();
     // one device, renamed between two recordings

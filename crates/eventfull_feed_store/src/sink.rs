@@ -395,7 +395,7 @@ pub enum ClockRefused {
     Unknown,
     /// Another clock has its number in the feed, or its key in the run.
     Other,
-    /// Another run of the project has another clock under its key, and this run is made by a module.
+    /// Another run of the project has another clock under its key, no input has this one, and this run is made by a module.
     OtherInProject,
     /// A segment of its map is refused.
     Segment,
@@ -684,8 +684,8 @@ impl StoreSink {
         let number = if let Some(number) = self.writer.clock_number(&clock) {
             number
         } else {
-            // a project says one thing about a clock, and a module does not change it
-            if self.by_module && self.writer.clock_differs(&clock)? {
+            // a module does not change what the project says of a clock, and may repeat what its inputs say
+            if self.by_module && self.writer.clock_differs(&clock, &self.input_runs) {
                 return Err(SinkError::Clock { clock: def.number, why: ClockRefused::OtherInProject });
             }
             match self.writer.add_clock(&clock) {

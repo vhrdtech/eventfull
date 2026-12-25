@@ -1574,6 +1574,26 @@ fn a_module_cannot_define_a_clock_of_the_project_otherwise() {
 }
 
 #[test]
+fn a_module_repeats_the_clock_of_its_input_though_another_run_has_another() {
+    let store = memory();
+    let defined = |name: &str, label: &str| {
+        let mut writer = begin(&store, name);
+        writer.add_clock(&clock(2, label)).expect("a clock");
+        writer
+    };
+    let given = defined("first", "device");
+    let _renamed = defined("second", "device, renamed");
+    let mut module = StoreSink::for_module(begin(&store, "module"), &[input_of(given.id(), 1)]).expect("a sink");
+    let mut say = |label: &str| module.define(&DescribeOwned::Clock(clock_to_tape(2, &clock(2, label))));
+    let refused = say("device, renamed");
+    assert!(
+        matches!(refused, Err(SinkError::Clock { why: ClockRefused::OtherInProject, .. })),
+        "it was not given that recording: {refused:?}"
+    );
+    say("device").expect("as the recording that it was given defines it");
+}
+
+#[test]
 fn samples_past_the_last_tick_are_refused_and_change_nothing() {
     let store = memory();
     let (run, mut sink) = sink(&store, "copy");

@@ -1,5 +1,7 @@
 //! The maps of a module's run place the module's own clocks, and never say how two recordings lie (FEED-7).
 
+use std::collections::BTreeSet;
+
 use eventfull_core::{CallOwned, EventsDef, PutMapSegment, RunId, RunOnly};
 use eventfull_store::clock_graph::{LeftOutWhy, MapLeftOut};
 use eventfull_store::{ClockGraph, CloseAs, MapSource, MemoryBound, Refused, Store, StoreError, StoreOptions, StoreWriter};
@@ -274,7 +276,8 @@ fn a_clock_defined_otherwise_by_another_run_is_found() {
     let hidden = recorded(&store, 1);
     store.call(CallOwned::DeleteRun(RunOnly { run: hidden })).expect("deletes");
     let mut w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
-    let differs = |w: &StoreWriter, clock: ClockKey, label: &str| w.clock_differs(&common::clock(clock, label)).expect("reads");
+    let none = BTreeSet::new();
+    let differs = |w: &StoreWriter, clock: ClockKey, label: &str| w.clock_differs(&common::clock(clock, label), &none);
     assert!(!differs(&w, ONE, "a clock"), "defined alike");
     assert!(differs(&w, ONE, "another"), "by a run that is hidden");
     assert!(!differs(&w, HOST, "host"), "by no run");
@@ -283,4 +286,46 @@ fn a_clock_defined_otherwise_by_another_run_is_found() {
     let mut live = store.begin_run(&common::run_record(3), options(1, 0)).expect("begin");
     live.add_clock(&common::clock(HOST, "host")).expect("clock");
     assert!(differs(&w, HOST, "another"), "by a run being written");
+}
+
+#[test]
+fn a_clock_as_an_input_defines_it_differs_from_none() {
+    let store = memory();
+    let defined = |seed, label: &str| {
+        let mut w = store.begin_run(&common::run_record(seed), options(1, 0)).expect("begin");
+        w.add_clock(&common::clock(ONE, label)).expect("clock");
+        w
+    };
+    let (input, other) = (defined(1, "device"), defined(2, "device, renamed"));
+    let w = store.begin_run(&common::run_record(3), options(1, 0)).expect("begin");
+    let differs = |label: &str, inputs: &[&StoreWriter]| {
+        let inputs = inputs.iter().map(|i| i.id()).collect();
+        w.clock_differs(&common::clock(ONE, label), &inputs)
+    };
+    assert!(differs("device", &[]), "the other run has another name for it");
+    assert!(!differs("device", &[&input]), "as the input defines it");
+    assert!(!differs("device", &[&other, &input]), "one of the inputs is enough");
+    assert!(differs("device", &[&other]), "the input defines it otherwise");
+    assert!(differs("a third name", &[&input, &other]), "no input defines it so");
+}
+
+/// The project's file goes while it is open: its closed run does not read, those being written know their clocks.
+#[cfg(unix)]
+#[test]
+fn a_run_that_does_not_read_says_nothing_of_a_clock() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(dir.path());
+    let open = || Store::open(&path, StoreOptions::deterministic()).expect("open");
+    let store = open();
+    let run = recorded(&store, 1);
+    store.close().expect("closes");
+
+    let store = open();
+    let w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
+    std::fs::remove_file(&path).expect("the file is there");
+    store.read_run(run).map(|_| ()).expect_err("the run does not read");
+    let differs = |label: &str| w.clock_differs(&common::clock(ONE, label), &BTreeSet::from([run]));
+    assert!(!differs("a clock") && !differs("another"), "nothing is known of it");
+    let _other = recorder(&store, 3, &[]);
+    assert!(differs("another"), "a run that reads still counts");
 }

@@ -5326,6 +5326,9 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - Refused by name: a track whose owner is neither this run nor an input, the same track from two source runs, another run of a track after
     `Restart`, and a second, different map between equal clocks. So two live runs that share both clocks stop when one of them refines its map.
   - A module's clock with the key of one in the project and another definition is refused (`ClockRefused::OtherInProject`).
+    A clock as an input's run defines it is taken whatever other runs say, and a run that does not read is passed over.
+  - Open: the runs of a project file share one table of clocks and maps, so a module's map of a recorder's own pair replaces it
+    (P2555#25dec-0757).
   - A module's run is refused past `OUTPUT_BYTES_MAX` (64 GiB as it comes, `with_bytes_max`); the memory on the way is bounded by the window.
   - `late_items` gives how many items of a track the run lacks because they came too late.
   - Where: `eventfull_feed_store/src/{sink,numbers,numbering}.rs`, `RunWriter::{add_feed_numbers_track, mark_by_module}`.
