@@ -25,7 +25,7 @@ struct Cost {
     bytes: u64,
     /// The next open of the project
     open: Duration,
-    /// The names of the tables listed after it
+    /// The value of every path, asked for after it
     list: Duration,
 }
 
@@ -35,7 +35,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn Error>> {
     let rows = count("ROWS", 20)?;
     let dir = tempfile::tempdir_in(scratch)?;
     println!("{tables} tables of {rows} rows, 5 columns: 3 of f64, 1 of i32, 1 of texts");
-    println!("{:<20} {:>12} {:>10} {:>10} {:>10} {:>10}", "shape", "bytes/table", "median ms", "slowest", "open ms", "list ms");
+    println!("{:<20} {:>12} {:>10} {:>10} {:>10} {:>10}", "shape", "bytes/table", "median ms", "slowest", "open ms", "paths ms");
 
     let empty = dir.path().join("empty.wwt");
     drop(Store::open(&empty, StoreOptions::deterministic())?);
@@ -77,7 +77,7 @@ fn count(name: &str, default: u32) -> Result<u32, Box<dyn Error>> {
     }
 }
 
-/// `write` called for each table of a new project at `file`, then the project opened and its tables listed.
+/// `write` called for each table of a new project at `file`, then the project opened and each path asked for.
 fn cost(file: &Path, tables: u32, mut write: impl FnMut(&Store, u32) -> Result<(), Box<dyn Error>>) -> Result<Cost, Box<dyn Error>> {
     let store = Store::open(file, StoreOptions::deterministic())?;
     let mut times = Vec::with_capacity(tables as usize);

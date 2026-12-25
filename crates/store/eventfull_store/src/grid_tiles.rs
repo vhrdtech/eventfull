@@ -60,7 +60,7 @@ impl<S: GridValue> GridTiles<S> {
     /// Add grid track `def` to the run of `shared`, see [RunWriter::add_grid_tiles](crate::RunWriter::add_grid_tiles).
     pub(crate) fn add(shared: &Arc<Shared>, def: &TrackDefOwned, tick: Tick, codec: Option<Codec>) -> Result<Self, StoreError> {
         shared.check_open()?;
-        let (grid, codec) = checked::<S>(def, tick, codec)?;
+        let (grid, _, codec) = checked::<S>(def, tick, codec)?;
         let shape = GridShape::of(def).ok_or_else(|| refused("a grid's axes have no tiles"))?;
         let lanes = shape.shape.lanes().map(u64::from).ok_or_else(|| refused("a grid's cells have values"))?;
         let tile = grid.axes.iter().try_fold(lanes, |n, a| n.checked_mul(u64::from(a.tile_extent.0)));

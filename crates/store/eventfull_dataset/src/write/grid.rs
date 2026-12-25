@@ -5,10 +5,10 @@ use eventfull_store::Store;
 use eventfull_time::{Clock, Tick};
 use ww_tape::{ClockNum, ElementDesc, FixedAxisOwned, ItemsOwned, TrackDefOwned};
 
+use super::WriteError;
 use super::axes::{Boxes, fixed, tiles};
 use super::columns::{numbers, track, unit_ref};
 use super::place::{OpenRun, Place, ROWS_CLOCK, value_of};
-use super::WriteError;
 use crate::model::check_name;
 use crate::stored::{DatasetOwned, StoredGridOwned};
 use crate::{AXES_MAX, Axis, COLUMNS_MAX, CellBox, CellCount, Conditions, DatasetError, Parts, Quantity};
