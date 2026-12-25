@@ -192,6 +192,7 @@ impl PartOwned {
 impl AxisOwned {
     /// Whether its places are finite and rise or fall all the way.
     fn check(&self) -> Result<(), Breach> {
+        require(!matches!(self.places, AxisPlacesOwned::Unknown(_)), Breach::Newer(What::Axis))?;
         require(!self.places.is_empty(), Breach::TooFew(What::Axis))?;
         let right = match &self.places {
             AxisPlacesOwned::Regular { first, step, count } => {
@@ -200,7 +201,7 @@ impl AxisOwned {
             AxisPlacesOwned::Listed(listed) => {
                 listed.iter().all(|place| place.is_finite()) && (listed.is_sorted_by(|a, b| a < b) || listed.is_sorted_by(|a, b| a > b))
             }
-            AxisPlacesOwned::Unknown(_) => return Err(Breach::Newer(What::Axis)),
+            AxisPlacesOwned::Unknown(_) => false,
         };
         require(right, Breach::Number(What::Axis))
     }
