@@ -112,6 +112,29 @@ fn a_module_takes_no_key_from_a_removed_recording_that_another_agrees_with() {
     assert_ne!(store.clock_names().name(made, DEVICE), DEVICE, "the key was the recording's");
 }
 
+/// An app's run over a module's track, a filter say, defines the clock of that track again, and no module made it.
+#[test]
+#[ignore = "CORE-235: the key goes to a later run of the project itself"]
+fn a_run_made_of_a_modules_track_takes_no_key_from_a_recording() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (store, _, run) = with_library(dir.path());
+    module(&store, &[slow()], None);
+    assert_eq!(store.clock_names().name(run, DEVICE), DEVICE);
+    recorded(&store, "filter of the module's track", &[slow()], None);
+    assert_eq!(store.clock_names().name(run, DEVICE), DEVICE, "the recording was there first");
+}
+
+/// No module: a recording of the project's own after one of a library.
+#[test]
+#[ignore = "CORE-235: the key goes to a later run of the project itself"]
+fn a_later_recording_takes_no_key_from_one_of_a_referenced_project() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (store, _, run) = with_library(dir.path());
+    assert_eq!(store.clock_names().name(run, DEVICE), DEVICE);
+    recorded(&store, "later", &[slow()], None);
+    assert_eq!(store.clock_names().name(run, DEVICE), DEVICE, "the recording was there first");
+}
+
 #[test]
 fn a_clock_is_the_senders_or_an_inputs_and_counts_time() {
     let store = crate::made::memory();
