@@ -14,7 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `Shape::Grid`: values over time and one more axis, such as a spectrogram, also as a table by `GridTable` (CORE-230, CORE-222).
+- `Shape::Grid`: values over time and one more axis, such as a spectrogram; `GridTable` makes a table (CORE-230).
 - `Verdict::about`: what an export's files will be, said before: length, rate, shape, type and size (CORE-230).
 - `Preview::Sound`, `Preview::Arrays` and `Preview::None` tell how a format is shown before the export (CORE-230).
 - A NumPy archive takes a grid as an array of time and frequency, with the places of both axes (CORE-229).
