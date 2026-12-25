@@ -187,15 +187,16 @@ eventfull_view = { layer = "view", desc = "The view model of eventfull without e
 ] }
 
 # --- media
-eventfull_audio_alsa = { layer = "media", desc = "ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, mmap, xruns as gaps, the device reservation (Linux)", deps = [
+eventfull_audio_alsa = { layer = "media", desc = "ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, xruns as gaps, the device reservation; shared capture through the desktop's sound server (Linux)", deps = [
     "eventfull_audio_in",
+    "eventfull_pulse",
 ] }
 eventfull_audio_out = { layer = "media", desc = "Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device", deps = [
     "eventfull_player",
     "eventfull_sound",
     "eventfull_time",
 ] }
-eventfull_audio_wasapi = { layer = "media", unsafe = true, desc = "WASAPI exclusive capture behind eventfull's audio input contract: probes format by format, device state, an MMCSS capture thread (Windows)", deps = [
+eventfull_audio_wasapi = { layer = "media", unsafe = true, desc = "WASAPI capture behind eventfull's audio input contract, exclusive and shared: probes format by format, device state, an MMCSS capture thread (Windows)", deps = [
     "eventfull_audio_in",
 ] }
 eventfull_ffmpeg = { layer = "media", unsafe = true, desc = "FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native)", deps = [
@@ -220,6 +221,7 @@ eventfull_player = { layer = "media", desc = "A media player for eventfull: deco
     "eventfull_time",
     "eventfull_view",
 ] }
+eventfull_pulse = { layer = "media", desc = "A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded", deps = [] }
 eventfull_symphonia = { layer = "media", wasm = true, desc = "Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape", deps = [
     "eventfull_sound",
     "eventfull_time",

@@ -58,7 +58,7 @@ fuzz_host_triple := `rustc -vV | sed -n 's/^host: //p'`
 # The arguments of a fuzz recipe are libFuzzer's too and go after these, so they win: `just fuzz-module-shape -max_total_time=600`
 fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 
-# Every fuzz target for 300 runs from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops and eventfull_module_trial replay every seed)
+# Every fuzz target for 300 runs from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial and eventfull_pulse replay every seed)
 [working-directory('fuzz')]
 fuzz-smoke:
     rm -rf smoke && mkdir smoke
@@ -69,6 +69,8 @@ fuzz-smoke:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape smoke-shape ../crates/fixtures/eventfull_module_trial/seeds-shape -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-answers && mkdir smoke-answers
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers smoke-answers ../crates/fixtures/eventfull_module_trial/seeds-answers -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    rm -rf smoke-pulse && mkdir smoke-pulse
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} pulse-messages smoke-pulse ../crates/media/eventfull_pulse/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
 
 # Fuzz the store: a memory store and a file store against the model, operations from bytes (CORE-129). The corpus
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
@@ -95,6 +97,13 @@ fuzz-module-shape *args:
 fuzz-module-answers *args:
     mkdir -p corpus-answers
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers corpus-answers ../crates/fixtures/eventfull_module_trial/seeds-answers -- -max_len=4096 {{ fuzz_limits }} {{ args }}
+
+# Fuzz what a sound server sends: every message of PulseAudio's native protocol over untrusted bytes (AUD-17). The
+# corpus grows in fuzz/corpus-pulse, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-pulse-messages *args:
+    mkdir -p corpus-pulse
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} pulse-messages corpus-pulse ../crates/media/eventfull_pulse/seeds -- -max_len=4096 {{ fuzz_limits }} {{ args }}
 
 # Where the coverage build goes; the CLI tests find their binaries there by CARGO_TARGET_DIR
 cov_target := justfile_directory() / "target/llvm-cov-target"

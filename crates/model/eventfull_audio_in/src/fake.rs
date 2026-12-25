@@ -17,6 +17,7 @@ use crate::endpoint::{
     SameDeviceOwned, SessionOwned, SessionState, StateOwned, UsbDevice, UsbId, VolumeOwned, VolumeRange,
 };
 use crate::format::{Container, Format, Rate, SampleKind};
+use crate::mode::{Mode, ModesOwned, SharedOwned};
 use crate::quirks::quirks;
 use crate::refusal::RefusalOwned;
 use crate::ring::BlockMeta;
@@ -74,6 +75,8 @@ pub struct FakeEndpoint {
     pub script: Vec<(u64, FakeStep)>,
     /// Whether its gain and mute are refused while a stream of it is open, as a backend that cannot change them then.
     pub fixed_while_open: bool,
+    /// Whether it is probed only while nobody has it open, as a backend that opens the device to ask it.
+    pub probes_alone: bool,
     /// When its blocks come.
     pub pace: FakePace,
 }
@@ -102,6 +105,8 @@ struct Set {
     probes: u32,
     /// How many streams were opened.
     opens: u32,
+    /// How many shared opens are refused from now on, the engine not having the device back.
+    away: u32,
     /// What lets each endpoint's blocks out, by endpoint id.
     gates: Vec<(String, Arc<Gate>)>,
 }
@@ -170,6 +175,8 @@ struct Told {
     gains: Vec<f32>,
     /// Whether the device was unplugged.
     gone: bool,
+    /// Whether the stream has the device for itself.
+    mode: Mode,
 }
 
 impl Told {
@@ -245,6 +252,14 @@ impl FakeEndpoint {
                 presence: Presence::Active,
                 default: true,
                 remote: None,
+                modes: Some(ModesOwned {
+                    exclusive: true,
+                    shared: Some(SharedOwned {
+                        engine: "a fake engine".to_owned(),
+                        format: Format::float(48_000, 2, Container::bounded(32)).with_mask(0x3),
+                        switches_profile: false,
+                    }),
+                }),
             },
             formats,
             periods: Periods { default: Nanos::new(10_000_000), min: Nanos::new(3_000_000) },
@@ -276,13 +291,33 @@ impl FakeEndpoint {
                 }],
                 consent: Consent::Allowed,
                 reserved: None,
+                open: None,
+                clients: Vec::new(),
+                engine: None,
             },
             held: false,
             stamps_at_end: false,
             script: Vec::new(),
             fixed_while_open: false,
+            probes_alone: false,
             pace: FakePace::Free,
         }
+    }
+
+    /// The endpoint on a system that shares nothing: exclusive use alone.
+    #[must_use]
+    pub fn exclusive_only(mut self) -> Self {
+        self.endpoint.modes = Some(ModesOwned { exclusive: true, shared: None });
+        self
+    }
+
+    /// The endpoint as a Bluetooth headset's: its device changes profile as it is opened.
+    #[must_use]
+    pub fn switching_profile(mut self) -> Self {
+        if let Some(shared) = self.endpoint.modes.as_mut().and_then(|modes| modes.shared.as_mut()) {
+            shared.switches_profile = true;
+        }
+        self
     }
 
     /// The endpoint with its gain and mute refused while a stream of it is open.
@@ -310,6 +345,13 @@ impl FakeEndpoint {
     #[must_use]
     pub fn with_step(mut self, block: u64, step: FakeStep) -> Self {
         self.script.push((block, step));
+        self
+    }
+
+    /// The endpoint, probed only while nobody has it open.
+    #[must_use]
+    pub fn probed_alone(mut self) -> Self {
+        self.probes_alone = true;
         self
     }
 
@@ -422,6 +464,18 @@ impl FakeInput {
         Ok(())
     }
 
+    /// Refuses the next `opens` shared opens, as a sound server does until it has set a card up again that an exclusive
+    /// stream had.
+    pub fn keep_away(&self, opens: u32) {
+        locked(&self.set).away = opens;
+    }
+
+    /// The modes of the streams of endpoint `id` open now.
+    pub fn open_modes(&self, id: &str) -> Vec<Mode> {
+        let open = locked(&self.set).open(id);
+        open.iter().map(|told| locked(told).mode).collect()
+    }
+
     /// How many streams were opened on it.
     pub fn opens(&self) -> u32 {
         locked(&self.set).opens
@@ -482,6 +536,9 @@ impl AudioInput for FakeInput {
 
     fn probe(&self, id: &str) -> Result<ProbeOwned, RefusalOwned> {
         let e = self.find(id)?;
+        if e.probes_alone && !(self.open_modes(id).is_empty() && self.state(id)?.sessions.is_empty()) {
+            return Err(RefusalOwned::Held { reserved: None, sessions: self.state(id)?.sessions });
+        }
         locked(&self.set).probes += 1;
         let channels_max = e.formats.iter().map(|f| f.channels.get()).max().unwrap_or(0);
         let declared = DeclaredRange {
@@ -568,10 +625,7 @@ impl AudioInput for FakeInput {
     fn open(&self, id: &str, format: Format, period: Period) -> Result<FakeStream, RefusalOwned> {
         let e = self.find(id)?;
         format.check().map_err(|why| RefusalOwned::InvalidFormat { why: why.to_string() })?;
-        let mut state = self.state_of(e);
-        if e.endpoint.presence != Presence::Active || state.presence != Presence::Active {
-            return Err(RefusalOwned::EndpointGone);
-        }
+        self.usable(e, Mode::Exclusive)?;
         if !e.formats.contains(&format) {
             return Err(RefusalOwned::FormatRefused {
                 asked: format,
@@ -579,9 +633,43 @@ impl AudioInput for FakeInput {
                 held: e.state.same_device.iter().filter(|d| d.blocks(format.rate)).cloned().collect(),
             });
         }
+        self.opened(e, Mode::Exclusive, format, period)
+    }
+
+    fn open_shared(&self, id: &str, period: Period) -> Result<FakeStream, RefusalOwned> {
+        let e = self.find(id)?;
+        self.usable(e, Mode::Shared)?;
+        let away = {
+            let mut set = locked(&self.set);
+            let away = set.away > 0;
+            set.away = set.away.saturating_sub(1);
+            away
+        };
+        let shared = e.endpoint.shared().filter(|_| !away);
+        let shared = shared.ok_or_else(|| RefusalOwned::Unsupported { what: "shared use of the endpoint".to_owned() })?;
+        self.opened(e, Mode::Shared, shared.format, period)
+    }
+}
+
+impl FakeInput {
+    /// Refuses a stream in `mode` of an endpoint that is away, or that a stream in the other mode has.
+    fn usable(&self, e: &FakeEndpoint, mode: Mode) -> Result<(), RefusalOwned> {
+        if e.endpoint.presence != Presence::Active || self.state_of(e).presence != Presence::Active {
+            return Err(RefusalOwned::EndpointGone);
+        }
+        if self.open_modes(&e.endpoint.id).iter().any(|open| *open != mode) {
+            return Err(RefusalOwned::InUse);
+        }
+        Ok(())
+    }
+
+    /// The stream of `e` in `mode`, once its format was accepted.
+    fn opened(&self, e: &FakeEndpoint, mode: Mode, format: Format, period: Period) -> Result<FakeStream, RefusalOwned> {
         if e.held {
             return Err(RefusalOwned::InUse);
         }
+        let id = e.endpoint.id.as_str();
+        let mut state = self.state_of(e);
         let period = match period {
             Period::Default => e.periods.default,
             Period::Minimum => e.periods.min,
@@ -591,10 +679,13 @@ impl AudioInput for FakeInput {
             Period::Asked { period } => period,
             Period::Unknown(_) => return Err(RefusalOwned::Unsupported { what: "a period of a newer wire revision".to_owned() }),
         };
-        let told = Arc::new(Mutex::new(Told { events: VecDeque::new(), gains: gains(&state), gone: false }));
-        // the programs that had it lose their streams
-        for session in &mut state.sessions {
-            session.state = SessionState::Inactive;
+        let told = Told { events: VecDeque::new(), gains: gains(&state), gone: false, mode };
+        let told = Arc::new(Mutex::new(told));
+        if mode == Mode::Exclusive {
+            // the programs that had it lose their streams
+            for session in &mut state.sessions {
+                session.state = SessionState::Inactive;
+            }
         }
         let mut set = locked(&self.set);
         set.keep(id, state);
@@ -612,6 +703,7 @@ impl AudioInput for FakeInput {
                 buffer: Count::new(buffer),
                 backend: self.backend().to_owned(),
                 realtime: false,
+                mode,
             },
             script: e.script.clone(),
             phase: Phase::Opened,

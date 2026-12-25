@@ -10,7 +10,7 @@ use super::com::{com, win_refused};
 use super::{device, probe, session, state, volume, watch};
 use crate::BACKEND;
 
-/// WASAPI in exclusive mode as an [AudioInput]: holds nothing, so each call sees the devices as they are then.
+/// WASAPI as an [AudioInput]: holds nothing, so each call sees the devices as they are then.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WasapiInput;
 
@@ -50,6 +50,10 @@ impl AudioInput for WasapiInput {
 
     fn open(&self, id: &str, format: Format, period: Period) -> Result<WasapiStream, RefusalOwned> {
         WasapiStream::open(id, format, period)
+    }
+
+    fn open_shared(&self, id: &str, _period: Period) -> Result<WasapiStream, RefusalOwned> {
+        WasapiStream::open_shared(id)
     }
 
     fn set_gain(&self, id: &str, gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), RefusalOwned> {

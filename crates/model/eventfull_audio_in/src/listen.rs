@@ -8,6 +8,7 @@ use exact_units::units::Item;
 use shrink_wrap::prelude::*;
 
 use crate::endpoint::{Direction, SessionOwned, SessionState, StateOwned};
+use crate::mode::Mode;
 use crate::stream::{StreamInfo, StreamInfoOwned};
 
 /// What the host has the endpoint's stream open for.
@@ -38,8 +39,7 @@ pub struct User<'i> {
     pub process: u32,
     /// Its name; `None` when it is not known.
     pub name: Option<&'i str>,
-    /// The sound server that holds the device for it and does not tell which program it is; `None` for a program
-    /// that holds the device itself.
+    /// The sound server that holds the device for it; `None` for a program that holds the device itself.
     pub through: Option<&'i str>,
     /// Whether it plays through the device or captures from it.
     pub direction: Direction,
@@ -63,7 +63,8 @@ const SERVERS: [&str; 4] = ["pipewire", "pipewire-pulse", "wireplumber", "pulsea
 ///
 /// Only one that streams counts: a sound server that holds an idle card lets go of it. A program that plays through
 /// the same device counts where opening a stream takes the whole device from it: where the system has a reservation
-/// and somebody holds it.
+/// and somebody holds it. The programs a sound server names count in place of its session, which the host's own shared
+/// stream alone keeps active.
 pub fn users(state: &StateOwned, own: u32) -> Vec<UserOwned> {
     let captures = state.sessions.iter().map(|session| (session, Direction::Capture));
     let whole = state.reserved.as_ref().is_some_and(|holder| holder.process != Some(own));
@@ -75,11 +76,28 @@ pub fn users(state: &StateOwned, own: u32) -> Vec<UserOwned> {
             continue;
         }
         let user = user(session, direction);
-        if !found.contains(&user) {
+        let told = user.through.is_some() && direction == Direction::Capture && names_clients(state);
+        if !told && !found.contains(&user) {
             found.push(user);
         }
     }
+    let server = state.sessions.iter().find(|session| SERVERS.contains(&session.name.as_str()));
+    let clients = state.clients.iter().filter(|client| client.state == SessionState::Active && client.process != own);
+    for client in clients {
+        let client = UserOwned {
+            through: server.map(|server| server.name.clone()),
+            ..user(client, Direction::Capture)
+        };
+        if !found.contains(&client) {
+            found.push(client);
+        }
+    }
     found
+}
+
+/// Whether the programs behind the sound server are known, so that its own session tells nothing more.
+fn names_clients(state: &StateOwned) -> bool {
+    !state.clients.is_empty() || state.open == Some(Mode::Shared)
 }
 
 fn user(session: &SessionOwned, direction: Direction) -> UserOwned {
@@ -111,6 +129,9 @@ mod tests {
             same_device: Vec::new(),
             consent: Consent::Allowed,
             reserved: None,
+            open: None,
+            clients: Vec::new(),
+            engine: None,
         }
     }
 
@@ -130,6 +151,20 @@ mod tests {
         let [user] = found.as_slice() else { panic!("{found:?}") };
         assert_eq!((user.name.as_deref(), user.through.as_deref()), (None, Some("pipewire")));
         assert_eq!(user.to_string(), "Another program (through pipewire)");
+    }
+
+    #[test]
+    fn programs_the_server_names_count_and_the_host_s_own_shared_stream_does_not() {
+        let mut shared = state(vec![session(8, "pipewire", SessionState::Active)]);
+        shared.open = Some(Mode::Shared);
+        assert_eq!(users(&shared, OWN), [], "the server runs for the host's own stream");
+
+        shared.clients = vec![
+            session(OWN, "ours", SessionState::Active),
+            session(9, "a call", SessionState::Active),
+        ];
+        let found = users(&shared, OWN);
+        assert_eq!(found.iter().map(UserOwned::to_string).collect::<Vec<_>>(), ["a call (through pipewire)"]);
     }
 
     #[test]

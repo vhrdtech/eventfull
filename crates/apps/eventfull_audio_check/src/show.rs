@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use eventfull_audio_in::{
-    ClockOwned, Consent, EndpointOwned, Format, Level, LiveOwned, Presence, ProbeCause, ProbeOwned, SILENCE_DBFS, SameDeviceOwned,
-    SampleKind, SessionState, SourceOwned, StateOwned, StopCauseOwned, VolumeOwned,
+    ClockOwned, Consent, EndpointOwned, Format, Level, LiveOwned, Mode, Presence, ProbeCause, ProbeOwned, SILENCE_DBFS, SameDeviceOwned,
+    SampleKind, SessionOwned, SessionState, SourceOwned, StateOwned, StopCauseOwned, VolumeOwned,
 };
 
 use eventfull_core::RunId;
@@ -81,6 +81,15 @@ fn remote_line(out: &mut String, e: &EndpointOwned, paint: Paint<'_>) {
     }
 }
 
+/// How the system shares `e`, when it does.
+fn modes_line(out: &mut String, e: &EndpointOwned, paint: Paint<'_>) {
+    let Some(shared) = e.shared() else { return };
+    put(out, format_args!("    shared by {}: {}", shared.engine, shared.format));
+    if shared.switches_profile {
+        put(out, format_args!("    {}", paint(Tone::Warn, "opening it switches the headset's profile")));
+    }
+}
+
 /// Every endpoint, one per line with its device underneath: the default marked `*`.
 pub fn endpoints(list: &[EndpointOwned], paint: Paint<'_>) -> String {
     let mut out = String::new();
@@ -96,6 +105,7 @@ pub fn endpoints(list: &[EndpointOwned], paint: Paint<'_>) -> String {
         );
         put(&mut out, format_args!("    {}", device_line(e)));
         remote_line(&mut out, e, paint);
+        modes_line(&mut out, e, paint);
     }
     out
 }
@@ -255,6 +265,7 @@ fn endpoint(out: &mut String, e: &EndpointOwned, paint: Paint<'_>) {
     put(out, format_args!("endpoint   {}  {}", e.name, paint(Tone::Id, &e.id)));
     put(out, format_args!("device     {}", device_line(e)));
     remote_line(out, e, paint);
+    modes_line(out, e, paint);
 }
 
 /// A run's id in hex.
@@ -267,9 +278,28 @@ pub fn source(s: &SourceOwned, paint: Paint<'_>) -> String {
     let mut out = String::new();
     endpoint(&mut out, &s.endpoint, paint);
     put(&mut out, format_args!("backend    {}", s.stream.backend));
+    let mode = match s.stream.mode {
+        Mode::Shared => paint(Tone::Warn, "shared: the system may have resampled the samples, so they are not exact"),
+        mode => mode.to_string(),
+    };
+    put(&mut out, format_args!("mode       {mode}"));
     gains(&mut out, s.volume.as_ref(), s.mute, paint);
     put(&mut out, format_args!("note       {}", if s.note.is_empty() { "none" } else { &s.note }));
     out
+}
+
+/// The programs of a list, one per line.
+fn sessions(out: &mut String, title: &str, sessions: &[SessionOwned], paint: Paint<'_>) {
+    put(out, format_args!("{title}   {}", sessions.len()));
+    for session in sessions {
+        let state = match session.state {
+            SessionState::Active => paint(Tone::Warn, "streaming"),
+            SessionState::Inactive => "open".to_owned(),
+            SessionState::Expired | SessionState::Unknown(_) => "ended".to_owned(),
+        };
+        let name = if session.name.is_empty() { "(no name)" } else { &session.name };
+        put(out, format_args!("  process {}  {name}  {state}", session.process));
+    }
 }
 
 /// An endpoint's state.
@@ -288,15 +318,17 @@ pub fn state(s: &StateOwned, paint: Paint<'_>) -> String {
         .as_ref()
         .map_or_else(|| "nobody".to_owned(), |holder| paint(Tone::Warn, &holder.to_string()));
     put(&mut out, format_args!("reserved   {reserved}"));
-    put(&mut out, format_args!("sessions   {}", s.sessions.len()));
-    for session in &s.sessions {
-        let state = match session.state {
-            SessionState::Active => paint(Tone::Warn, "streaming"),
-            SessionState::Inactive => "open".to_owned(),
-            SessionState::Expired | SessionState::Unknown(_) => "ended".to_owned(),
+    sessions(&mut out, "sessions", &s.sessions, paint);
+    if !s.clients.is_empty() {
+        sessions(&mut out, "clients ", &s.clients, paint);
+    }
+    if let Some(engine) = &s.engine {
+        let mute = if engine.mute {
+            paint(Tone::Warn, "muted")
+        } else {
+            "not muted".to_owned()
         };
-        let name = if session.name.is_empty() { "(no name)" } else { &session.name };
-        put(&mut out, format_args!("  process {}  {name}  {state}", session.process));
+        put(&mut out, format_args!("engine     {} dB, {mute}", engine.gain.get()));
     }
     same_device(&mut out, &s.same_device, paint);
     out
