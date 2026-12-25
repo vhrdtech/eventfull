@@ -60,6 +60,15 @@ fn nothing_is_read_beyond_the_ends_or_beside_a_missing_cell() {
 }
 
 #[test]
+fn a_step_far_too_small_is_refused() {
+    let x = even(0.0, 1.0, 11);
+    for step in [1e-19, 1e-300, f64::MIN_POSITIVE] {
+        let read = resample(&Curve::new(&x, &x).unwrap(), &ResampleSettings::every(step).unwrap());
+        assert!(matches!(read, Err(CurveError::TooMany { what: "points", .. })), "step {step}: {read:?}");
+    }
+}
+
+#[test]
 fn a_step_reaches_the_last_point_it_divides() {
     let x = even(0.0, 0.1, 11);
     let read = resample(&Curve::new(&x, &x).unwrap(), &ResampleSettings::every(0.05).unwrap()).unwrap();

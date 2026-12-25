@@ -86,7 +86,7 @@ fn every(x: &[f64], step: f64) -> Result<Vec<f64>, CurveError> {
     let (first, last) = (x.first().copied().unwrap_or(0.0), x.last().copied().unwrap_or(0.0));
     // A hair of a step for the last digits, so that a step that divides the range reaches its end.
     let steps = libm::floor((last - first) / step + 1e-9);
-    at_most("points", steps as usize + 1, POINTS_MAX)?;
+    at_most("points", (steps as usize).saturating_add(1), POINTS_MAX)?;
     Ok((0..=steps as usize).map(|i| (first + i as f64 * step).min(last)).collect())
 }
 
