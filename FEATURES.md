@@ -1496,9 +1496,12 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-242 series-flags**
   - The flags given with a series' samples are kept in their chunk as runs and read back, sealed or open.
   - A chunk without a flag has no such column. A column that says what no writer writes makes a damaged chunk.
-  - Open: a grid track's flags have no such read, and the block feed carries samples without their flags.
-  - Where: `eventfull_store/src/series.rs`, `open_series.rs`, `read/series_flags.rs`.
-  - Tested: `eventfull_store/tests/it/series_flags.rs`.
+  - A grid's flags are those of its time steps, read from the chunks of one tile.
+  - The block feed carries them in the chunk's own column, wire `w0.0` as it is; an older receiver reads the samples alone.
+  - Flags in an unknown codec leave the samples readable; a salvaging read then can't tell that their flags are missing.
+  - Where: `eventfull_store/src/series.rs`, `open_series.rs`, `read/series_flags.rs`, `read/grid/flags.rs`; `eventfull_feed/src/flags.rs`.
+  - Tested: `eventfull_store/tests/it/series_flags.rs`; `eventfull_feed/tests/it/` (`cut.rs`, `writer.rs`, `pump.rs`,
+    `refuse/blocks.rs`); `eventfull_feed_store/tests/it/reader.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -3337,7 +3340,7 @@ checked against the code on 3 Dec 2026.
   - The reader folds the samples past its stored level-0 blocks into nodes of every level as they come
     (`ChainReader::fold_series_tail`), within what the frame's raw bound leaves; a summary read takes them where no
     stored node lies. Past the raw bound the lane folds first, under it after drawing, so the tail keeps up.
-    A tail node carries no flags; at most `TAIL_NODES_MAX` level-0 nodes.
+    A tail node carries its samples' flags (CORE-242); at most `TAIL_NODES_MAX` level-0 nodes.
   - Where: `eventfull_store/src/read/series_tail.rs`, `read/series_summaries.rs` (`visit_series_nodes`),
     `eventfull_view/src/series/mod.rs` (`fold_tails`); P2555#21dec-2342.
   - Tested: view `tests/it/series.rs` (`a_recording_lane_reaches_its_newest_frame`); store `tests/it/live_series.rs`

@@ -15,6 +15,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `ChainReader::visit_flags`: a series' flags are kept in its chunks and read back as runs (CORE-242).
+- `ChainReader::visit_flags` reads a grid's flags too, as runs of time steps (CORE-242).
+- Sound recordings keep the flags of their samples: gaps, silence, padding and wrong device times (CORE-242).
+- The block feed carries the flags of samples, so a copy of a run keeps them (CORE-242).
+- The newest samples of a zoomed-out live series tell their flags, before their summaries are stored (CORE-242).
 - `Store::edit_paths` puts, moves and removes named values of a project by one entry, which one undo takes back (CORE-236).
 - `Store::path_value`, `paths_below` and `path_versions` read a path, list a folder by pages and tell older versions (CORE-236).
 - `StoreOptions::with_path_types` says which types go at which paths; an edit of another is refused, `StoreError::PathType` (CORE-238).
@@ -187,6 +191,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The state of a memory project takes at most a quarter of its `MemoryBound`; past it edits are refused (CORE-236).
 - A compact, a trim and a prune are refused while the open left out state slots, `Refused::SlotsLeftOut` (CORE-236).
 - A check names objects an older build made differently, without damage; a cut redone there may read as undone (CORE-243).
+- Breaking: `WriteItems::push_flagged` replaces `push_samples` as the method to implement; `SampleBatch` has `flags` (CORE-242).
+- Breaking: `Cutter::values` takes the samples' flags beside the values (CORE-242).
 - `Compacted` has `kept`, `Trimmed` has `held_by`; a trim may stop early (CORE-236).
 - `prune_track` refuses a run that any version of a path names; copies take such runs of referenced projects (CORE-236).
 - Breaking: `BLOB_BYTES_MAX` is gone. An attachment has no length limit unless a host sets `AttachmentLimits` (CORE-237).

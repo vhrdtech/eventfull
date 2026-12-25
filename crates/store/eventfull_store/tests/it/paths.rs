@@ -577,7 +577,9 @@ fn a_slot_left_out_is_told_after_the_slots_are_written_again() {
     assert_eq!(store.project().trim(1).expect("trimmed").removed, 1);
     store.project().flush().expect("flush");
     let pieces = ww_tape_fs::chain::piece_files(&path).expect("the pieces");
-    let [piece] = &pieces[..] else { panic!("one piece is left: {pieces:?}") };
+    let [piece] = &pieces[..] else {
+        panic!("one piece is left: {pieces:?}")
+    };
     let blocks = |bytes: &[u8]| boundaries(bytes).last().copied().expect("a boundary");
     let before = blocks(&std::fs::read(&piece.path).expect("read"));
     store.edit_paths(vec![put("files/more", value(1))]).expect("put");

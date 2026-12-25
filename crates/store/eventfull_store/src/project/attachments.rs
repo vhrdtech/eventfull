@@ -772,7 +772,14 @@ mod tests {
     #[test]
     fn parts_named_twice_stay_named() {
         let track = |lane| lane_track(lane).get();
-        let entries = [named(0, 0, 100), named(0, 5, 1), named(0, 0, 1), named(1, 7, 2), named(0, 200, 0), named(0, u64::MAX, 9)];
+        let entries = [
+            named(0, 0, 100),
+            named(0, 5, 1),
+            named(0, 0, 1),
+            named(1, 7, 2),
+            named(0, 200, 0),
+            named(0, u64::MAX, 9),
+        ];
         let named = NamedParts::of(&entries);
         for item in [0, 5, 6, 50, 99] {
             assert!(named.holds(track(0), item), "part {item} of the longest");

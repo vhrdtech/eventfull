@@ -304,8 +304,8 @@ pub enum Refused {
     /// ([AttachmentLimits::total](crate::AttachmentLimits::total)) at most. A [compact](crate::Store::compact) lets go
     /// of those nothing needs.
     AttachmentsFull { bytes: u64, held: u64, max: u64 },
-    /// `max` attachments are being put already ([BLOB_LANES_MAX](eventfull_core::BLOB_LANES_MAX)), each on a track of its
-    /// own: put this one once one of them ends.
+    /// `max` attachments are being put already, each on a track of its own: put this one once one of them ends. One of the
+    /// [BLOB_LANES_MAX](eventfull_core::BLOB_LANES_MAX) tracks stays free for a trim and for an edit that copies one.
     BlobLanesHeld { max: u16 },
     /// A compact of the project, or a trim of the pieces its first parts lay in, let go of an attachment still being put in
     /// parts ([BlobWriter](crate::BlobWriter)): nothing of it is stored, put it again.

@@ -317,7 +317,11 @@ fn a_held_slot_that_breaks_a_rule_is_left_out() {
     assert_eq!(held.state.runs, m.state.runs);
     // a run whose own slot is gone takes its tracks along
     let no_run: Vec<_> = m.slots().into_iter().filter(|(k, _)| !matches!(k, SlotKey::Run(_))).collect();
-    let of_tracks: Vec<_> = no_run.iter().map(|(k, _)| *k).filter(|k| matches!(k, SlotKey::Tracks(_) | SlotKey::Track(_))).collect();
+    let of_tracks: Vec<_> = no_run
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| matches!(k, SlotKey::Tracks(_) | SlotKey::Track(_)))
+        .collect();
     let held = ProjectModel::from_held_slots(m.project, no_run);
     assert!(!of_tracks.is_empty(), "the run has tracks");
     assert_eq!(held.slots_left_out(), of_tracks.len() as u64);
