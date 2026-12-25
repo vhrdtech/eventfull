@@ -162,6 +162,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run no longer reads the clock or map that a later run of the project file defined under the same keys (CORE-235).
 - A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).
 - A map added to a reopened run without a new track is in the file once the run closes (CORE-121).
+- An unsaved run takes no clock's plain key from a recording (CORE-235).
 - While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).
 - A track that stopped no longer says "live: being recorded" while its run is still written (TL-370).
 - A heat map's colours no longer start hundreds of decibels too low where digital silence lies between the sound (TL-367).

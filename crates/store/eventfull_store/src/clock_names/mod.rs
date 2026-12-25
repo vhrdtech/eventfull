@@ -5,8 +5,8 @@
 //! them. A label or a resolution that differs makes no other clock.
 //!
 //! In memory every clock has a name of its own, a [ClockKey] again. The definition of the run that began first keeps
-//! the key itself: the project's own runs go before those of other projects, and a run that a module made goes after
-//! every other, so neither a later recording nor a module takes the key away. Every other definition is named by the
+//! the key itself: the project's own runs go before unsaved ones and those of other projects, and a run that a module
+//! made goes after every other, so neither a later recording nor a module takes the key away. Every other definition is named by the
 //! key and the first run that says so, hashed. Such a name is never saved: what is saved names the key and the run
 //! ([ClockRef], [ClockNames::saved]).
 //!
@@ -20,12 +20,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use eventfull_core::{
-    AnchorOwned, CallOwned, ClipOwned, ClockRef, ClockSpan, ItemEditOwned, OnOwned, RemovedClock, RunId, RunRecordOwned, UserItemOwned,
+    AnchorOwned, CallOwned, ClipOwned, ClockRef, ClockSpan, ItemEditOwned, OnOwned, ProjectId, RemovedClock, RunId, RunRecordOwned,
+    UserItemOwned,
 };
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
 use shrink_wrap::prelude::*;
 
-use crate::clock_graph::RunClocks;
+use crate::clock_graph::{RunClocks, Session};
 use crate::describe::Described;
 use crate::store::Inner;
 use crate::{Refused, StoreError};
@@ -65,10 +66,11 @@ pub struct ClockNames {
 }
 
 /// What a run says of clocks, for [ClockNames::of].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunSays {
     pub run: RunId,
     pub by_module: bool,
-    /// Another project holds it
+    /// Another project holds it, or will once it is saved: its entries are counted apart from this project's
     pub elsewhere: bool,
     /// The place of its begin among its project's entries
     pub began: u64,
@@ -76,7 +78,8 @@ pub(crate) struct RunSays {
 }
 
 impl ClockNames {
-    pub(crate) fn of(mut runs: Vec<RunSays>) -> Self {
+    pub(crate) fn of<'a>(runs: impl IntoIterator<Item = &'a RunSays>) -> Self {
+        let mut runs: Vec<&RunSays> = runs.into_iter().collect();
         runs.sort_by_key(|r| (r.by_module, r.elsewhere, r.began, r.run));
         let mut keys: BTreeMap<ClockKey, Vec<ClockSaid>> = BTreeMap::new();
         let known: BTreeSet<ClockKey> = runs.iter().flat_map(|r| r.clocks.iter().map(|c| c.0)).collect();
@@ -300,7 +303,7 @@ impl ClockNames {
 
     /// `call` with every clock in it as it is saved: a name of this memory never reaches a file.
     pub(crate) fn save_call(&self, call: &mut CallOwned) -> Result<(), StoreError> {
-        if self.saved.is_empty() {
+        if self.saved.is_empty() || !holds_clock(call) {
             return Ok(());
         }
         match call {
@@ -345,6 +348,20 @@ impl ClockNames {
     }
 }
 
+/// Whether `call` may hold a clock, which [ClockNames::save_call] writes as it is saved: no other call needs the names.
+fn holds_clock(call: &CallOwned) -> bool {
+    match call {
+        CallOwned::PutItem(_)
+        | CallOwned::PutItems(_)
+        | CallOwned::EditItems(_)
+        | CallOwned::PutMapSegment(_)
+        | CallOwned::DropMapSegment(_) => true,
+        CallOwned::Put(p) => p.range.is_some(),
+        CallOwned::Pin(p) => p.range.is_some(),
+        _ => false,
+    }
+}
+
 /// The name of the clock that run `run` defines under `key`, not one that `taken` knows.
 fn derived(key: ClockKey, run: RunId, taken: impl Fn(ClockKey) -> bool) -> ClockKey {
     let name = |salt: u64| {
@@ -355,78 +372,242 @@ fn derived(key: ClockKey, run: RunId, taken: impl Fn(ClockKey) -> bool) -> Clock
     (0..=u64::MAX).map(name).find(|n| *n != key && !taken(*n)).expect("fewer clocks than keys")
 }
 
-/// The state of the project that [ClockNames] were made of: the entries it had, the files read, and the runs written or
-/// followed with how much their definitions had changed.
+/// How far a store's entries, files and written runs are: while it stays the same, so does what its runs say.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NamesOf {
+struct StoreStamp {
     entries: u64,
     compacts: u64,
     runs: usize,
-    held: Vec<(RunId, u64)>,
+    /// The runs being written or followed, with how often their definitions changed
+    held: Vec<(RunId, Definitions)>,
+}
+
+/// The stores that the names rest on, each as of now: this one, its unsaved runs' and those of the projects it refers to.
+/// The same stamp means the same names; another one may.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NamesOf {
+    own: StoreStamp,
+    unsaved: Vec<(RunId, StoreStamp)>,
+    others: Vec<(ProjectId, StoreStamp)>,
+}
+
+/// How far the definitions of a run are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Definitions {
+    /// No process writes it now, as far as known
+    AtRest,
+    /// Written or followed, and changed so often
+    Changed(u64),
+    /// Written or followed, and not to be read
+    Unread,
+}
+
+/// The state of a run that what it says of clocks follows from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunNow {
+    run: RunId,
+    began: Option<u64>,
+    /// Its bytes are gone: this is what was kept of its clocks
+    removed: Option<Vec<RemovedClock>>,
+    /// The project whose file holds it, when it is another
+    elsewhere: Option<ProjectId>,
+    /// Which of the unsaved runs it is of, by the order they began; kept once that is saved
+    unsaved: Option<u64>,
+    session: Option<Session>,
+    definitions: Definitions,
+}
+
+/// The names as last made, and what they were made of.
+#[derive(Debug)]
+pub(crate) struct NamesMade {
+    of: NamesOf,
+    runs: Vec<RunNow>,
+    /// Some run did not read: it is asked again whenever something changed
+    unread: bool,
+    says: Arc<Vec<RunSays>>,
+    names: Arc<ClockNames>,
+}
+
+impl NamesMade {
+    pub(crate) fn names(&self) -> &Arc<ClockNames> {
+        &self.names
+    }
 }
 
 impl Inner {
     /// The names of the project's clocks as of now, of every run it knows, shown or not: what a key means must not
-    /// depend on what is shown. Each run's definitions are read once and kept. A run that does not read says nothing.
+    /// depend on what is shown. A run that does not read says nothing.
     pub(crate) fn clock_names(&self) -> Arc<ClockNames> {
-        let of = self.names_of();
-        if let Some((was, names)) = self.lock_clock_names().as_ref()
-            && *was == of
-        {
-            return Arc::clone(names);
+        self.names_and_says().0
+    }
+
+    /// `call` with every clock in it as it is saved ([ClockNames::save_call]); the names are not asked for one without a
+    /// clock.
+    pub(crate) fn save_call(&self, call: &mut CallOwned) -> Result<(), StoreError> {
+        if holds_clock(call) {
+            self.clock_names().save_call(call)
+        } else {
+            Ok(())
         }
-        let made = ClockNames::of(self.runs_say());
+    }
+
+    /// [Self::clock_names] with what each run says of clocks.
+    ///
+    /// This alone decides when names are made again: when the state of some run differs from the one they were made of
+    /// ([RunNow]). No list of events is kept that would have to name every way a run changes.
+    pub(crate) fn names_and_says(&self) -> (Arc<ClockNames>, Arc<Vec<RunSays>>) {
+        // each is taken before what it stands for is read: a change between makes the next question look again
+        let of = self.names_of();
+        if let Some(made) = self.lock_clock_names().as_ref()
+            && made.of == of
+        {
+            return (Arc::clone(&made.names), Arc::clone(&made.says));
+        }
+        let runs = self.runs_now();
+        if let Some(made) = self.lock_clock_names().as_mut()
+            && !made.unread
+            && made.runs == runs
+        {
+            made.of = of;
+            return (Arc::clone(&made.names), Arc::clone(&made.says));
+        }
+        let (says, unread) = self.runs_say(&runs);
+        let names = ClockNames::of(&says);
+        let says = Arc::new(says);
         let mut held = self.lock_clock_names();
         // names that did not change stay the same allocation: a view reads again only for others
         let names = match held.take() {
-            Some((_, names)) if *names == made => names,
-            _ => Arc::new(made),
+            Some(made) if *made.names == names => made.names,
+            _ => Arc::new(names),
         };
-        *held = Some((of, Arc::clone(&names)));
-        names
+        *held = Some(NamesMade {
+            of,
+            runs,
+            unread,
+            says: Arc::clone(&says),
+            names: Arc::clone(&names),
+        });
+        (names, says)
     }
 
     /// The names once run `run` of another project, whose clocks are `of`, is in this one too.
     pub(crate) fn clock_names_with(&self, run: RunId, of: &RunClocks) -> ClockNames {
-        let mut says = self.runs_say();
-        says.push(RunSays {
+        let says = self.names_and_says().1;
+        let new = RunSays {
             run,
             by_module: of.by_module,
             elsewhere: true,
             began: u64::MAX,
             clocks: of.said(),
-        });
-        ClockNames::of(says)
+        };
+        ClockNames::of(says.iter().chain([&new]))
     }
 
+    /// What the names rest on as of now.
     pub(crate) fn names_of(&self) -> NamesOf {
-        let changes = |run: RunId| self.described_held(run).and_then(Result::ok).map_or(0, |d| d.changes());
-        let project = self.project.inner();
-        let runs = self.lock_runs().len();
+        let others = self.references.stores();
         NamesOf {
-            entries: project.version(),
-            compacts: project.compacts(),
-            runs,
-            held: self.held_runs().into_iter().map(|run| (run, changes(run))).collect(),
+            own: self.store_stamp(),
+            unsaved: self.unsaved_now().into_iter().map(|(run, _, store)| (run, store.inner.store_stamp())).collect(),
+            others: others.into_iter().map(|(p, store)| (p, store.inner.store_stamp())).collect(),
         }
     }
 
-    /// What each run the project knows says of clocks, those a compact removed by what it kept of them.
-    pub(crate) fn runs_say(&self) -> Vec<RunSays> {
-        let runs = self.known_runs().into_iter();
-        runs.filter_map(|run| {
-            let state = self.with_run_state(run, |r| (r.began, r.removed, r.clocks.clone()));
-            let (began, removed, kept) = state.unwrap_or((u64::MAX, false, Vec::new()));
-            let elsewhere = self.project.data_in(run).is_some_and(|p| p != self.project.id());
-            let (by_module, clocks) = if removed {
+    fn store_stamp(&self) -> StoreStamp {
+        let project = self.project.inner();
+        let runs = self.lock_runs().len();
+        StoreStamp {
+            entries: project.version(),
+            compacts: project.compacts(),
+            runs,
+            held: self.unclosed_runs().into_iter().map(|run| (run, self.definitions_of(run))).collect(),
+        }
+    }
+
+    /// How far the definitions of run `run` are.
+    fn definitions_of(&self, run: RunId) -> Definitions {
+        match self.described_held(run) {
+            Some(Ok(d)) => Definitions::Changed(d.changes()),
+            Some(Err(_)) => Definitions::Unread,
+            None => Definitions::AtRest,
+        }
+    }
+
+    /// The state of every run the project knows, in the order of their ids.
+    fn runs_now(&self) -> Vec<RunNow> {
+        let unsaved: BTreeMap<RunId, (u64, Arc<crate::Store>)> =
+            self.unsaved_now().into_iter().map(|(run, begun, store)| (run, (begun, store))).collect();
+        let held: BTreeSet<RunId> = self.unclosed_runs().into_iter().collect();
+        let own = self.project.id();
+        let compacts = self.project.inner().compacts();
+        let mut runs = self.project.inner().map_runs(|run, state, data_in| RunNow {
+            run,
+            began: Some(state.began),
+            removed: state.removed.then(|| state.clocks.clone()),
+            elsewhere: data_in.filter(|p| *p != own),
+            unsaved: None,
+            session: Some(Session::of(compacts, state)),
+            definitions: Definitions::AtRest,
+        });
+        let known: BTreeSet<RunId> = self.lock_runs().keys().copied().collect();
+        let mut more: BTreeSet<RunId> = known.into_iter().chain(unsaved.keys().copied()).collect();
+        for r in &runs {
+            more.remove(&r.run);
+        }
+        runs.extend(more.into_iter().map(|run| RunNow {
+            run,
+            began: None,
+            removed: None,
+            elsewhere: None,
+            unsaved: None,
+            session: None,
+            definitions: Definitions::AtRest,
+        }));
+        for r in &mut runs {
+            if let Some((begun, store)) = unsaved.get(&r.run) {
+                let state = store.inner.with_run_state(r.run, |s| (s.began, s.removed.then(|| s.clocks.clone())));
+                r.unsaved = Some(*begun);
+                (r.began, r.removed) = state.map_or((None, None), |(began, removed)| (Some(began), removed));
+                (r.session, r.definitions) = (store.inner.session_of(r.run), store.inner.definitions_of(r.run));
+            } else if let Some(p) = r.elsewhere {
+                // its own store says how far it is, which may be ahead of what this project took of it
+                let source = self.referenced_store(p).ok();
+                r.session = source.as_ref().and_then(|s| s.inner.session_of(r.run));
+                r.definitions = source.map_or(Definitions::AtRest, |s| s.inner.definitions_of(r.run));
+            }
+            if held.contains(&r.run) {
+                r.definitions = self.definitions_of(r.run);
+            }
+        }
+        runs.sort_unstable_by_key(|r| r.run);
+        runs
+    }
+
+    /// What each of `runs` says of clocks, those a compact removed by what it kept of them; and whether one did not read.
+    fn runs_say(&self, runs: &[RunNow]) -> (Vec<RunSays>, bool) {
+        let from_file =
+            |r: &&RunNow| r.removed.is_none() && r.elsewhere.is_none() && r.unsaved.is_none() && r.definitions == Definitions::AtRest;
+        self.read_run_clocks(&runs.iter().filter(from_file).filter_map(|r| Some((r.run, r.session?))).collect::<Vec<_>>());
+        let mut unread = false;
+        let says = runs.iter().filter_map(|r| {
+            let (by_module, clocks) = if let Some(kept) = &r.removed {
                 (kept.iter().any(|c| c.by_module), kept.iter().map(|c| (c.key, c.rate, c.origin)).collect())
             } else {
-                let of = self.run_clocks(run).ok().flatten()?;
+                let of = self.run_clocks(r.run);
+                unread |= of.is_err();
+                let of = of.ok().flatten()?;
                 (of.by_module, of.said())
             };
-            Some(RunSays { run, by_module, elsewhere, began, clocks })
-        })
-        .collect()
+            Some(RunSays {
+                run: r.run,
+                by_module,
+                elsewhere: r.elsewhere.is_some() || r.unsaved.is_some(),
+                began: r.began.unwrap_or(u64::MAX),
+                clocks,
+            })
+        });
+        let says = says.collect();
+        (says, unread)
     }
 }
 
@@ -437,6 +618,10 @@ impl crate::Store {
         self.inner.clock_names()
     }
 }
+
+#[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "tests index what they built")]
+mod anew;
 
 #[cfg(test)]
 mod tests {
@@ -466,7 +651,7 @@ mod tests {
     #[test]
     fn the_run_that_began_first_keeps_the_key() {
         // the ids are in the other order
-        let names = ClockNames::of(vec![
+        let names = ClockNames::of(&[
             says(9, 1, false, &[(7, 9)]),
             says(3, 2, false, &[(7, 6)]),
             says(1, 3, false, &[(7, 6)]),
@@ -488,7 +673,7 @@ mod tests {
 
     #[test]
     fn a_module_never_takes_a_key_from_a_recording() {
-        let names = ClockNames::of(vec![says(1, 1, true, &[(7, 9)]), says(2, 2, false, &[(7, 6)])]);
+        let names = ClockNames::of(&[says(1, 1, true, &[(7, 9)]), says(2, 2, false, &[(7, 6)])]);
         assert_eq!(names.name(run(2), KEY), KEY);
         assert_ne!(names.name(run(1), KEY), KEY);
         assert_eq!(names.recorded(), &BTreeSet::from([KEY]));
@@ -497,8 +682,7 @@ mod tests {
     #[test]
     fn a_compact_keeps_what_tells_clocks_apart() {
         let all = [says(1, 1, false, &[(7, 9), (8, 0), (9, 0)]), says(2, 2, false, &[(7, 6), (8, 0)])];
-        let again = || vec![says(1, 1, false, &[(7, 9), (8, 0), (9, 0)]), says(2, 2, false, &[(7, 6), (8, 0)])];
-        let kept = ClockNames::of(again()).removed_clocks(&[run(1)], &all);
+        let kept = ClockNames::of(&all).removed_clocks(&[run(1)], &all);
         assert_eq!(kept.iter().map(|c| c.key.0).collect::<Vec<_>>(), [7, 9], "8 means the same without the run");
     }
 }

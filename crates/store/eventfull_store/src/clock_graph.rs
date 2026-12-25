@@ -43,7 +43,9 @@ use shrink_wrap::prelude::*;
 
 use crate::StoreError;
 use crate::clock_names::ClockNames;
-use crate::describe::Described;
+use crate::describe::{Described, TrackOwner};
+use crate::read::{ChainReader, ReadMode};
+use crate::sources::{PieceFiles, ProjectPieces};
 use crate::store::Inner;
 use crate::timeline::{Hole, Timeline};
 
@@ -859,7 +861,22 @@ impl RunClocks {
         self.clocks.iter().map(|c| (c.key(), c.rate(), c.origin())).collect()
     }
 
-    fn of(d: &Described) -> Self {
+    /// What the project file says of the run of `d`, which defines its tracks `shared`, once it is closed; None when it may say less. It holds the clocks that
+    /// the tracks in it are on and those that maps lead to from there: one defined for nothing yet is not in it, nor what
+    /// only a track in a file of its own leads to.
+    fn as_closed(d: &Described, shared: &[TrackId]) -> Option<Self> {
+        let mut written: BTreeSet<u32> = shared.iter().filter_map(|t| Some(d.track_by_id(*t)?.clock.get())).collect();
+        let mut more = true;
+        while more {
+            more = false;
+            for (from, to) in d.maps.keys() {
+                more |= written.contains(from) && written.insert(*to);
+            }
+        }
+        d.clocks.keys().all(|n| written.contains(n)).then(|| Self::of(d))
+    }
+
+    pub(crate) fn of(d: &Described) -> Self {
         Self {
             by_module: d.by_module(),
             of: made_of(d),
@@ -882,9 +899,23 @@ fn made_of(d: &Described) -> Option<RunId> {
     })
 }
 
-/// The clocks of runs closed, as [Inner::run_clocks] read them: each with the closes of the run and the start of its last
-/// session as they were then.
-pub(crate) type RunClocksRead = BTreeMap<RunId, ((u64, u64), Arc<RunClocks>)>;
+/// Which session of a closed run its clocks were read after: they change only with its sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Session {
+    /// The compacts of the project before: each counts the entries anew
+    compacts: u64,
+    closes: u64,
+    opened: u64,
+}
+
+impl Session {
+    pub(crate) fn of(compacts: u64, state: &eventfull_core::RunState) -> Self {
+        Self { compacts, closes: state.closes, opened: state.opened }
+    }
+}
+
+/// The clocks of runs closed, as [Inner::run_clocks] read them.
+pub(crate) type RunClocksRead = BTreeMap<RunId, (Session, Arc<RunClocks>)>;
 
 impl Inner {
     /// What the maps of the modules' runs among `runs` need to know, `foreign` being clocks that something else names. A
@@ -918,23 +949,26 @@ impl Inner {
         first
     }
 
-    /// Every run the project knows, those hidden, written now or read from another project too.
-    pub(crate) fn known_runs(&self) -> BTreeSet<RunId> {
-        let mut runs: BTreeSet<RunId> = self.lock_runs().keys().copied().collect();
-        self.project.inner().with_model(|m| runs.extend(m.state.runs.keys().copied()));
-        runs
-    }
-
     /// Whose the clocks of run `run` are; None for a run without a begin or whose bytes were removed. Those of a closed
     /// run are kept: they change only with its sessions.
     pub(crate) fn run_clocks(&self, run: RunId) -> Result<Option<Arc<RunClocks>>, StoreError> {
         if let Some(d) = self.described_held(run) {
             return Ok(Some(Arc::new(RunClocks::of(d?.as_ref()))));
         }
-        let Some(session) = self.with_run_state(run, |r| (!r.removed).then_some((r.closes, r.opened))).flatten() else {
+        let Some(false) = self.with_run_state(run, |r| r.removed) else {
             self.lock_run_clocks().remove(&run);
             return Ok(None);
         };
+        // a run of another store is kept there, with the sessions that store knows
+        if let Some(store) = self.unsaved_store(run) {
+            return store.inner.run_clocks(run);
+        }
+        if let Some(p) = self.project.data_in(run)
+            && p != self.project.id()
+        {
+            return self.referenced_store(p)?.inner.run_clocks(run);
+        }
+        let Some(session) = self.session_of(run) else { return Ok(None) };
         if let Some((of, held)) = self.lock_run_clocks().get(&run)
             && *of == session
         {
@@ -944,6 +978,87 @@ impl Inner {
         let read = Arc::new(RunClocks::of(crate::parts::described_of(&self.open_run(run)?)?.as_ref()));
         self.lock_run_clocks().insert(run, (session, Arc::clone(&read)));
         Ok(Some(read))
+    }
+
+    /// The last session of run `run` as this store knows it.
+    pub(crate) fn session_of(&self, run: RunId) -> Option<Session> {
+        let compacts = self.project.inner().compacts();
+        self.with_run_state(run, |r| Session::of(compacts, r))
+    }
+
+    /// Keep the clocks of the run of `live`, which its writer just closed: its file grows with the next run, and to read it
+    /// again for each run that ends would cost ever more. Not those of a run taken again: with its tracks the file may get
+    /// clocks and maps an earlier session defined for no track, which the run was not opened with.
+    pub(crate) fn keep_run_clocks(&self, live: &crate::live::LiveRun) {
+        let Some(said) = live
+            .described()
+            .ok()
+            .zip(live.shared_tracks())
+            .and_then(|(d, shared)| RunClocks::as_closed(&d, &shared))
+        else {
+            return;
+        };
+        let unsaved = self.unsaved_store(live.run);
+        let inner = unsaved.as_ref().map_or(self, |s| &s.inner);
+        let taken_again = inner.with_run_state(live.run, |r| r.opened != r.began);
+        if taken_again == Some(false)
+            && let Some(session) = inner.session_of(live.run)
+        {
+            inner.lock_run_clocks().insert(live.run, (session, Arc::new(said)));
+        }
+    }
+
+    /// Read the clocks of `runs`, closed runs of this project's file in the sessions given, for [Self::run_clocks]: all in
+    /// one pass over the file's index. Each says what opening it says; one the index can't tell for is left out.
+    pub(crate) fn read_run_clocks(&self, runs: &[(RunId, Session)]) {
+        let mut runs = runs.to_vec();
+        {
+            let held = self.lock_run_clocks();
+            runs.retain(|(run, session)| held.get(run).is_none_or(|(of, _)| of != session));
+        }
+        let project = self.project.inner();
+        let Some(path) = project.path().filter(|p| !runs.is_empty() && p.is_file()) else {
+            return;
+        };
+        let Some(index) = crate::read::project_index::index_at(path, &self.files, project.grows()) else {
+            return;
+        };
+        let mut read = Vec::new();
+        for (run, session) in runs {
+            if !self.copies(run) || !project.memory_tracks().chains_of(run).is_empty() {
+                continue;
+            }
+            // a pruned track is defined in its head, not in its stream file
+            if self.with_run_state(run, |r| r.pruned.is_empty()) != Some(true) {
+                continue;
+            }
+            let Some((mut d, elsewhere)) = index.clocks_of(run.to_tape()) else {
+                continue;
+            };
+            if self.take_stream_clocks(&mut d, run, path, &elsewhere).is_ok() {
+                read.push((run, (session, Arc::new(RunClocks::of(&d)))));
+            }
+        }
+        self.lock_run_clocks().extend(read);
+    }
+
+    /// Take into `d`, what the project file `path` says of run `run`, the clocks of `tracks`, which only their stream files
+    /// define, as [described_of](crate::parts::described_of) takes them. A file missing or that does not read gives none.
+    fn take_stream_clocks(&self, d: &mut Described, run: RunId, path: &std::path::Path, tracks: &[TrackId]) -> Result<(), StoreError> {
+        let dir = crate::layout::files_dir(path);
+        for track in tracks {
+            let file = crate::layout::stream_file(&dir, run, *track);
+            if self.files.look(&file, self.project.inner().grows()).is_none() {
+                continue;
+            }
+            let pieces = PieceFiles::new(vec![file], Arc::clone(&self.files));
+            // of one owner: read as it is, no index of it filed for other readers
+            let owner = TrackOwner::Of(run.to_tape());
+            if let Ok(stream) = ChainReader::open_indexed(ProjectPieces::File(pieces), ReadMode::Prefix, owner, &[None]) {
+                crate::parts::take_stream_def(d, *track, stream.described())?;
+            }
+        }
+        Ok(())
     }
 
     /// The clock graph as of now ([crate::Store::clock_graph]).

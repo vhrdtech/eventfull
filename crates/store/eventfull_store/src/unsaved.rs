@@ -324,6 +324,13 @@ impl Inner {
         self.unsaved.unsaved().iter().map(|u| u.store.project().inner().layers_apart(apart)).collect()
     }
 
+    /// Every run [Self::unsaved_store] finds, saved ones and backfill runs too, with the place of the unsaved run it is of
+    /// in the order they began and its store.
+    pub(crate) fn unsaved_now(&self) -> Vec<(RunId, u64, Arc<Store>)> {
+        let runs = self.unsaved.runs.held("no panic holds the unsaved runs");
+        runs.iter().map(|(id, u)| (*id, u.begun, Arc::clone(&u.store))).collect()
+    }
+
     /// Pieces the bounds dropped of unsaved run `id`'s memory project: a change means its readers read anew.
     pub(crate) fn unsaved_dropped(&self, id: RunId) -> u64 {
         self.unsaved

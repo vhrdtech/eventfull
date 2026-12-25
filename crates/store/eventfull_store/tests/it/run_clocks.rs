@@ -12,7 +12,8 @@ use eventfull_core::{
 };
 use eventfull_store::describe::clock_to_tape;
 use eventfull_store::{
-    Aborted, ClockGraph, CloseAs, Described, Refused, RunRefused, Store, StoreError, StoreOptions, StoreWriter, TrackOwner,
+    Aborted, ClockGraph, CloseAs, Described, Refused, RunOptions, RunRefused, Storage, Store, StoreError, StoreOptions, StoreWriter,
+    TrackOwner,
 };
 use eventfull_time::{At, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
@@ -104,6 +105,7 @@ fn assert_both(store: Store, path: &Path, [first, second]: [RunId; 2], when: &st
     assert_says(&store, first, FIRST, when);
     assert_says(&store, second, SECOND, when);
     store.close().expect("closes");
+    drop(store);
     let store = open(path);
     assert_says(&store, first, FIRST, &format!("{when}, opened again"));
     assert_says(&store, second, SECOND, &format!("{when}, opened again"));
@@ -254,6 +256,27 @@ fn a_closed_run_is_shown_over_another_by_its_own_map() {
     assert!(matches!(refused, StoreError::Runs(RunRefused::OtherClock { .. })), "{refused:?}");
 }
 
+/// An unsaved run counts its entries by itself: what it defines never takes the key from a run recorded before it, nor
+/// once it is saved.
+#[test]
+fn an_unsaved_run_takes_no_key_from_a_recording() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open(&dir.path().join("p.wwt"));
+    let recorded = [written(&store, 1, FIRST), written(&store, 2, FIRST)];
+    let o = RunOptions { storage: Storage::unsaved(), ..options(1, 0) };
+    let mut w = store.begin_run(&common::run_record(3), o).expect("begin");
+    define(&mut w, SECOND);
+    fill(&mut w);
+    let assert_keys = |when: &str| {
+        let names = store.clock_names();
+        assert_eq!(recorded.map(|r| names.name(r, DEVICE)), [DEVICE; 2], "{when}: the recordings keep the key");
+        assert_ne!(names.name(w.id(), DEVICE), DEVICE, "{when}: the unsaved run's clock is another");
+    };
+    assert_keys("unsaved");
+    store.save_run(w.id()).expect("saves");
+    assert_keys("saved");
+}
+
 #[test]
 fn copies_of_a_project_keep_the_clocks_of_every_run() {
     let dir = tempfile::tempdir().expect("scratch");
@@ -301,29 +324,82 @@ fn told(graph: &ClockGraph, from: ClockKey, to: ClockKey) -> Option<i64> {
     Some(at.mapped.at.tick.0)
 }
 
+/// A run begun with the device's clock at the rate `says` gives as number 1, and another device's as number 2.
+fn with_other_device(store: &Store, seed: u64, says: Says) -> StoreWriter {
+    let mut w = begin(store, seed);
+    w.add_clock(&device(says.0)).expect("clock");
+    w.add_clock(&common::clock(OTHER, "another device")).expect("clock");
+    w
+}
+
+/// Three closed runs with both devices: the second and the third agree on the device's rate, and the third maps it.
+fn three_with_other_device(store: &Store) -> [RunId; 3] {
+    [(1, FIRST), (2, SECOND), (3, SECOND)].map(|(seed, says)| {
+        let mut w = with_other_device(store, seed, says);
+        if seed == 3 {
+            // it agrees with the second run, and maps the device
+            w.add_map(&map(DEVICE, OTHER, 40)).expect("a map");
+        }
+        fill(&mut w);
+        close(w)
+    })
+}
+
+/// A closed run that counts the slow device and maps it to the host by a map track.
+fn with_map_track(store: &Store) -> RunId {
+    let mut four = with_other_device(store, 4, SECOND);
+    four.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let mut items = four.add_map_track(&device(SECOND.0), HOST, false).expect("a map track");
+    items.push(&segment(7_000)).expect("an item");
+    drop(items);
+    close(four)
+}
+
+/// A comment on the device `slow`, which the run `second` counts, and a pin on a range of it: refused to the run `first`.
+#[track_caller]
+fn comment_and_pin(store: &Store, [first, second]: [RunId; 2], slow: ClockKey) {
+    let actor = Actor { id: ActorId(7), session: 1 };
+    let comment = store.call_made_as(actor, |_, id| {
+        let anchor = AnchorOwned {
+            clock: slow,
+            place: Place::At(Tick(10)),
+            on: OnOwned::Time,
+            run: None,
+        };
+        Ok::<_, Infallible>(CallOwned::PutItem(UserItemOwned {
+            id,
+            anchors: vec![anchor],
+            parent: None,
+            payload: TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
+            based_on: None,
+            attachments: Vec::new(),
+        }))
+    });
+    let comment = comment.expect("a comment");
+    let state = store.project().state();
+    let item = state.items.get(&comment).expect("the comment");
+    assert_eq!(item.anchors[0].clock_ref(), ClockRef { key: DEVICE, run: Some(second) }, "saved by key and run");
+    assert_eq!(
+        store.clock_names().shown_item(UserItemOwned::clone(item)).anchors[0].clock,
+        slow,
+        "shown on the slow device"
+    );
+    drop(state);
+    let track = eventfull_store::describe::track_def_id(&common::track(1, 1, "track.1", "a", EventsDef::INSTANTS));
+    let range = |clock| ClockSpan { clock, span: TickSpan::new(Tick(0), Tick(50)).expect("ordered") };
+    let pin = |run, clock| store.call(CallOwned::Pin(Pin { track, run, range: Some(range(clock)) }));
+    pin(second, slow).expect("the run's own clock, by its name");
+    let refused = pin(first, slow).expect_err("the first run has another clock of that key");
+    assert!(matches!(refused, StoreError::Refused(Refused::NoClock { .. })), "{refused:?}");
+}
+
 /// Two runs define one key at two rates: each map, map track, manual segment, pin and comment joins the clock meant.
 #[test]
 fn a_key_with_two_rates_is_two_clocks() {
     let dir = tempfile::tempdir().expect("scratch");
     let path = dir.path().join("p.wwt");
     let store = open(&path);
-    let with_device = |seed, exponent| {
-        let mut w = begin(&store, seed);
-        w.add_clock(&device(exponent)).expect("clock");
-        w.add_clock(&common::clock(OTHER, "another device")).expect("clock");
-        w
-    };
-    let mut one = with_device(1, FIRST.0);
-    fill(&mut one);
-    let first = close(one);
-    let mut two = with_device(2, SECOND.0);
-    fill(&mut two);
-    let second = close(two);
-    // a third run agrees with the second, and maps the device
-    let mut three = with_device(3, SECOND.0);
-    three.add_map(&map(DEVICE, OTHER, 40)).expect("a map");
-    fill(&mut three);
-    let third = close(three);
+    let [first, second, third] = three_with_other_device(&store);
     store.set_current(third).expect("the graph takes the maps of the runs shown");
 
     let graph = store.clock_graph().expect("the graph");
@@ -332,21 +408,14 @@ fn a_key_with_two_rates_is_two_clocks() {
     assert_eq!(names.name(first, DEVICE), DEVICE, "the run that began first keeps the key");
     assert_ne!(slow, DEVICE);
     assert_eq!(names.name(third, DEVICE), slow, "runs that agree share a clock");
-    let [conflict] = names.conflicts() else {
-        panic!("one key is told: {:?}", names.conflicts())
-    };
-    let runs: Vec<_> = conflict.clocks.iter().map(|c| (c.name, c.runs.clone())).collect();
+    assert_eq!(names.conflicts().len(), 1, "one key is told");
+    let runs: Vec<_> = names.conflicts()[0].clocks.iter().map(|c| (c.name, c.runs.clone())).collect();
     assert_eq!(runs, [(DEVICE, vec![first]), (slow, vec![second, third])]);
     assert_eq!((told(&graph, slow, OTHER), told(&graph, DEVICE, OTHER)), (Some(140), None), "the third run's map");
     assert!(!graph.has_path(DEVICE, slow), "the key does not line them up");
 
     // a map track of a run that counts the slow device
-    let mut four = with_device(4, SECOND.0);
-    four.add_clock(&common::clock(HOST, "host")).expect("clock");
-    let mut items = four.add_map_track(&device(SECOND.0), HOST, false).expect("a map track");
-    items.push(&segment(7_000)).expect("an item");
-    drop(items);
-    let fourth = close(four);
+    let fourth = with_map_track(&store);
     store.set_current(fourth).expect("shown");
     let graph = store.clock_graph().expect("the graph");
     assert_eq!((told(&graph, slow, HOST), told(&graph, DEVICE, HOST)), (Some(7_100), None), "the map track");
@@ -369,40 +438,7 @@ fn a_key_with_two_rates_is_two_clocks() {
     let slow_saved = ClockRef { key: DEVICE, run: Some(second) };
     assert_eq!(by_hand, [(DEVICE.into(), slow_saved)], "saved by key and run, never by the name in memory");
 
-    // a comment on the slow device, and a pin on a range of it
-    let actor = Actor { id: ActorId(7), session: 1 };
-    let comment = store.call_made_as(actor, |_, id| {
-        let anchor = AnchorOwned {
-            clock: slow,
-            place: Place::At(Tick(10)),
-            on: OnOwned::Time,
-            run: None,
-        };
-        Ok::<_, Infallible>(CallOwned::PutItem(UserItemOwned {
-            id,
-            anchors: vec![anchor],
-            parent: None,
-            payload: TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
-            based_on: None,
-            attachments: Vec::new(),
-        }))
-    });
-    let comment = comment.expect("a comment");
-    let state = store.project().state();
-    let item = state.items.get(&comment).expect("the comment");
-    assert_eq!(item.anchors[0].clock_ref(), slow_saved, "saved by key and run");
-    assert_eq!(
-        graph.names().shown_item(UserItemOwned::clone(item)).anchors[0].clock,
-        slow,
-        "shown on the slow device"
-    );
-    drop(state);
-    let track = eventfull_store::describe::track_def_id(&common::track(1, 1, "track.1", "a", EventsDef::INSTANTS));
-    let range = |clock| ClockSpan { clock, span: TickSpan::new(Tick(0), Tick(50)).expect("ordered") };
-    let pin = |run, clock| store.call(CallOwned::Pin(Pin { track, run, range: Some(range(clock)) }));
-    pin(second, slow).expect("the run's own clock, by its name");
-    let refused = pin(first, slow).expect_err("the first run has another clock of that key");
-    assert!(matches!(refused, StoreError::Refused(Refused::NoClock { .. })), "{refused:?}");
+    comment_and_pin(&store, [first, second], slow);
     store.close().expect("closes");
 
     let store = open(&path);

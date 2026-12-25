@@ -70,7 +70,7 @@ impl Store {
         if project.folder().is_some() {
             return Err(StoreError::Refused(Refused::Layout { what: "a compact" }));
         }
-        let (names, says) = (inner.clock_names(), inner.runs_say());
+        let (names, says) = inner.names_and_says();
         // asked with the project's writer held: no run begins or reopens meanwhile
         let done = project.compact(inner.options.unsure_state, |runs| {
             if let Some(run) = inner.writing() {

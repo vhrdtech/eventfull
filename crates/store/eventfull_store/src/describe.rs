@@ -738,6 +738,11 @@ impl DescribeState {
         Ok(out)
     }
 
+    /// The tracks in the run's shared chain, which its project file defines.
+    pub(crate) fn shared_tracks(&self) -> &[TrackId] {
+        self.manifest.get(&ChainRef::Shared).map_or(&[], Vec::as_slice)
+    }
+
     /// The records of every addition from `from` on, whatever chain holds them, for a reader in the writer's
     /// process ([Described::take]): the run's describe with the notes added, the manifest left out.
     pub fn records_since(&self, from: Seen, out: &mut Vec<Vec<u8>>) -> Result<(), StoreError> {
@@ -916,8 +921,14 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
 /// a reader takes of it when the definition is another owner's, without decoding it ([Described::pass]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Passed {
-    /// A track definition naming `owner` (zeros for the piece's), of number `number`; `entry` for an entry track's key.
-    Track { owner: [u8; 32], number: u32, entry: bool },
+    /// A track definition naming `owner` (zeros for the piece's), of number `number` and identity `id`; `entry` for an
+    /// entry track's key.
+    Track {
+        owner: [u8; 32],
+        number: u32,
+        id: TrackId,
+        entry: bool,
+    },
     /// A clock definition of number `number` naming `owner`, not one without an owner: every reader decodes those.
     Clock { owner: [u8; 32], number: u32 },
     /// A map between the clocks of these numbers: of the owner of its clocks.
@@ -927,17 +938,13 @@ pub(crate) enum Passed {
 }
 
 impl Passed {
-    /// What definition `record` is to a reader of another owner's tracks; None for one every reader decodes.
-    pub(crate) fn of(record: &[u8]) -> Option<Self> {
-        Self::of_decoded(&DescribeOwned::from_ww_bytes_owned(record).ok()?)
-    }
-
-    /// [Self::of] a definition decoded already.
+    /// What definition `d` is to a reader of another owner's tracks; None for one every reader decodes.
     pub(crate) fn of_decoded(d: &DescribeOwned) -> Option<Self> {
         match d {
             DescribeOwned::Track(t) => Some(Self::Track {
                 owner: t.owner,
                 number: t.number.get(),
+                id: track_def_id(t),
                 entry: is_entry_key(&t.key),
             }),
             DescribeOwned::Clock(c) if c.owner != [0; 32] => Some(Self::Clock { owner: c.owner, number: c.number.get() }),
@@ -982,7 +989,12 @@ pub(crate) struct Defined {
 
 /// The tracks definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item.
 pub(crate) fn tracks_defined(record: &[u8]) -> Vec<Defined> {
-    defs_of(record, |t| Defined {
+    DescribeOwned::from_ww_bytes_owned(record).map_or_else(|_| Vec::new(), |d| tracks_defined_by(&d))
+}
+
+/// [tracks_defined] of a definition decoded already.
+pub(crate) fn tracks_defined_by(d: &DescribeOwned) -> Vec<Defined> {
+    defs_of(d, |t| Defined {
         id: track_def_id(t),
         number: t.number.get(),
         owner: t.owner,
@@ -991,11 +1003,11 @@ pub(crate) fn tracks_defined(record: &[u8]) -> Vec<Defined> {
     })
 }
 
-/// `track` of each track definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item.
-fn defs_of<T>(record: &[u8], track: impl Fn(&TrackDefOwned) -> T) -> Vec<T> {
-    match DescribeOwned::from_ww_bytes_owned(record) {
-        Ok(DescribeOwned::Track(t)) => vec![track(&t)],
-        Ok(DescribeOwned::Item(item)) => declared_of(&item)
+/// `track` of each track definition `d` defines, itself or in a [Declared](eventfull_core::Declared) item.
+fn defs_of<T>(d: &DescribeOwned, track: impl Fn(&TrackDefOwned) -> T) -> Vec<T> {
+    match d {
+        DescribeOwned::Track(t) => vec![track(t)],
+        DescribeOwned::Item(item) => declared_of(item)
             .unwrap_or_default()
             .iter()
             .filter_map(|d| match d {
@@ -1039,16 +1051,12 @@ pub(crate) struct Wires {
 }
 
 impl Wires {
-    /// What `definitions` state; one that doesn't decode states nothing.
-    pub(crate) fn of<'a>(definitions: impl IntoIterator<Item = &'a [u8]>) -> Self {
-        let mut out = Self::default();
-        for d in definitions.into_iter().filter_map(|d| DescribeOwned::from_ww_bytes_owned(d).ok()) {
-            match own_wire(&d) {
-                Ok(file) => out.newest = out.newest.max(file),
-                Err(refused) => out.refused = out.refused.or(Some(refused)),
-            }
+    /// Take what definition `d` states.
+    pub(crate) fn take(&mut self, d: &DescribeOwned) {
+        match own_wire(d) {
+            Ok(file) => self.newest = self.newest.max(file),
+            Err(refused) => self.refused = self.refused.or(Some(refused)),
         }
-        out
     }
 }
 
@@ -1486,7 +1494,7 @@ impl Described {
     pub(crate) fn pass(&mut self, passed: &Passed) -> bool {
         let TrackOwner::Of(_) = self.owner else { return false };
         match *passed {
-            Passed::Track { owner, number, entry } => {
+            Passed::Track { owner, number, entry, .. } => {
                 if number != LIVE_LOG_TRACK && self.owns_named(&owner, entry) {
                     return false;
                 }

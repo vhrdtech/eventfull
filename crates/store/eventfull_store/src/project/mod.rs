@@ -1158,6 +1158,13 @@ impl ProjectInner {
         w.shown.as_ref().unwrap_or(&w.model.state).runs.get(&run).map(f)
     }
 
+    /// What `f` makes of each run of the state shown, and of the project whose file holds it, in the order of their ids.
+    pub(crate) fn map_runs<R>(&self, f: impl Fn(RunId, &eventfull_core::RunState, Option<ProjectId>) -> R) -> Vec<R> {
+        let w = self.lock();
+        let state = w.shown.as_ref().unwrap_or(&w.model.state);
+        state.runs.iter().map(|(run, r)| f(*run, r, w.model.data_in(*run))).collect()
+    }
+
     /// In a project open to read, the state as of every entry the follower applied so far, the refresh under way
     /// included, and the model's version then.
     pub(crate) fn followed_state(&self) -> (ProjectState, u64) {

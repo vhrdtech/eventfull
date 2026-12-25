@@ -1821,6 +1821,11 @@ impl LiveRun {
         _ = self.writer.set(writer);
     }
 
+    /// The tracks that the project file defines, which [Self::described] does not tell; None once its writer is gone.
+    pub(crate) fn shared_tracks(&self) -> Option<Vec<TrackId>> {
+        Some(self.writer.get()?.upgrade()?.shared_tracks())
+    }
+
     /// What the run's definitions and typed items say now, as its files will hold them; only what the writer added
     /// since the last call is decoded. Once the writer is gone, what was read last.
     ///

@@ -1253,10 +1253,12 @@ checked against the code on 3 Dec 2026.
   - `ef check` names the older runs whose shared clock or map was defined differently again. The definition that was
     replaced stands in the file before the first track of the later run, while that piece is kept.
   - Not told apart: a run of an older build that corrected its own map while another run shared it.
-  - Open: not compiled and not tested yet (P2555#25dec-0757).
-  - Where: `eventfull_store/src/{describe,clock_names,clock_graph}.rs`, `project/{run,resume,compact}.rs`,
+  - Names are made again when the state of any run differs from the one they were made of (`RunNow`), never by a list of
+    events; closed runs are read in one pass over the file's index.
+  - Where: `eventfull_store/src/{describe,clock_graph}.rs`, `clock_names/`, `project/{run,resume,compact}.rs`,
     `check/shared.rs`; `eventfull_view/src/inspect/time/maps.rs`, `layout.rs`.
-  - Tested: `eventfull_store/tests/it/{run_clocks,module_maps,layer_clocks}.rs`, `eventfull_feed_store/tests/it/attack.rs`,
+  - Tested: `eventfull_store/src/clock_names/anew.rs` (names kept against names made anew after random operations),
+    `eventfull_store/tests/it/{run_clocks,module_maps,layer_clocks}.rs`, `eventfull_feed_store/tests/it/attack.rs`,
     `eventfull_view/tests/it/{inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
 - 🐛 **CORE-208 compact-carries-every-definition**
   - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track

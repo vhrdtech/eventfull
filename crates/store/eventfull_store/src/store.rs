@@ -254,7 +254,7 @@ pub(crate) struct Inner {
     /// Whose the clocks of runs read are, for the maps of modules' runs ([crate::clock_graph])
     run_clocks: Mutex<crate::clock_graph::RunClocksRead>,
     /// The names of the clocks as they were made last, and what of
-    clock_names: Mutex<Option<(crate::clock_names::NamesOf, Arc<crate::ClockNames>)>>,
+    clock_names: Mutex<Option<crate::clock_names::NamesMade>>,
     /// What the run records learned say of each other: readers of each input, claims of each id; taken last
     index: Mutex<crate::claims::RecordIndex>,
     /// The reader of the project file another process writes, in a store open to read; taken before the run map
@@ -590,6 +590,11 @@ impl Inner {
         }
     }
 
+    /// Whether the project file, when it is a copy beside another project's, holds run `id`.
+    pub(crate) fn copies(&self, id: RunId) -> bool {
+        self.copied.get().is_none_or(|runs| runs.contains(&id))
+    }
+
     /// Run `id` read from the project, its readers as they open.
     fn open_run_as_found(&self, id: RunId) -> Result<RunReader, StoreError> {
         if let Some(store) = self.unsaved_store(id) {
@@ -601,9 +606,7 @@ impl Inner {
             // a run of another project: its record, chains and stream files are that project's
             return self.referenced_store(p)?.inner.open_run_as_found(id);
         }
-        if let Some(runs) = self.copied.get()
-            && !runs.contains(&id)
-        {
+        if !self.copies(id) {
             let project = self.project.id();
             return Err(StoreError::Reference(crate::references::ReferenceError::NotCopied { project, run: id }));
         }
@@ -915,7 +918,7 @@ impl Store {
     ///
     /// A clock in it goes by its name ([ClockNames](crate::ClockNames)) or as it is saved, by its key and a run.
     pub fn call(&self, mut call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
-        self.inner.clock_names().save_call(&mut call)?;
+        self.inner.save_call(&mut call)?;
         self.check_map_loop(&call)?;
         let at = self.inner.project.call_unless(None, call, |c| self.inner.refuse_delete_of_taken(c))?;
         self.inner.raise();
@@ -924,7 +927,7 @@ impl Store {
 
     /// [Store::call] made by `actor` ([ProjectFile::call_as]): a widget's edit, an agent's op. Subscribers hear of it.
     pub fn call_as(&self, actor: eventfull_core::Actor, mut call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
-        self.inner.clock_names().save_call(&mut call)?;
+        self.inner.save_call(&mut call)?;
         self.check_map_loop(&call)?;
         let at = self.inner.project.call_unless(Some(actor), call, |c| self.inner.refuse_delete_of_taken(c))?;
         self.inner.raise();
@@ -1224,7 +1227,7 @@ impl Store {
     pub fn covered(&self, id: RunId, clock: ClockKey) -> Option<Tick> {
         let live = self.inner.live_of(id)?;
         // the run says it of the key: no names are made here, which a frame asks once a lane
-        let key = self.inner.lock_clock_names().as_ref().map_or(clock, |(_, names)| names.key(clock));
+        let key = self.inner.lock_clock_names().as_ref().map_or(clock, |made| made.names().key(clock));
         live.covered(key).map(Tick)
     }
 
@@ -1611,6 +1614,12 @@ impl Inner {
             .collect()
     }
 
+    /// The runs that are not closed for good: written, followed, or taken by this process.
+    pub(crate) fn unclosed_runs(&self) -> Vec<RunId> {
+        let runs = self.lock_runs();
+        runs.iter().filter(|(_, e)| !matches!(e, Entry::Closed)).map(|(id, _)| *id).collect()
+    }
+
     /// The definitions of run `id` while this process writes it, or as last read while it is followed.
     pub(crate) fn described_held(&self, id: RunId) -> Option<Result<Arc<Described>, StoreError>> {
         if let Some(Entry::Followed(_, d)) = self.lock_runs().get(&id) {
@@ -1658,7 +1667,7 @@ impl Inner {
         self.run_clocks.held("no panic holds the runs' clocks")
     }
 
-    pub(crate) fn lock_clock_names(&self) -> MutexGuard<'_, Option<(crate::clock_names::NamesOf, Arc<crate::ClockNames>)>> {
+    pub(crate) fn lock_clock_names(&self) -> MutexGuard<'_, Option<crate::clock_names::NamesMade>> {
         self.clock_names.held("no panic holds the clocks' names")
     }
 
@@ -2108,6 +2117,9 @@ impl Inner {
             }
             lives
         };
+        for l in &lives {
+            self.keep_run_clocks(l);
+        }
         {
             let mut closed = self.lock_closed();
             for l in &lives {

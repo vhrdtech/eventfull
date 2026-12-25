@@ -717,6 +717,11 @@ impl Shared {
         Ok(core.describe.seen())
     }
 
+    /// The tracks that the project file defines, not a stream file of their own.
+    pub(crate) fn shared_tracks(&self) -> Vec<TrackId> {
+        self.core().describe.shared_tracks().to_vec()
+    }
+
     /// `shared` behind its [Arc], its live run reading the definitions from it.
     pub(crate) fn into_arc(shared: Self) -> Arc<Self> {
         let shared = Arc::new(shared);
