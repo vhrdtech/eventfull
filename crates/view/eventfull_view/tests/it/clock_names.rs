@@ -150,3 +150,39 @@ fn a_layout_in_memory_goes_on_with_its_clock_when_another_takes_the_name() {
     layout.save_clocks(&store.clock_names());
     assert_eq!(layout.reference.expect("a clock").run, Some(module.id()));
 }
+
+/// A run is taken again and defines the key otherwise than when a comment named it. The store refuses a comment on the new
+/// clock; a layout on it is not saved as one on the other.
+#[test]
+#[ignore = "CORE-235: a layout is saved where a comment is refused"]
+fn a_layout_on_a_clock_that_nothing_is_saved_on_is_not_saved_on_another() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("a store");
+    let mut w = run(&store, "device", false, &[clock(KEY, 9)]);
+    let actor = Actor { id: ActorId(7), session: 1 };
+    let made = store.call_made_as(actor, |_, id| {
+        Ok::<_, std::convert::Infallible>(eventfull_core::CallOwned::PutItem(eventfull_core::UserItemOwned {
+            id,
+            anchors: vec![eventfull_core::AnchorOwned {
+                clock: KEY,
+                place: eventfull_core::Place::At(Tick(1)),
+                on: eventfull_core::OnOwned::Time,
+                run: None,
+            }],
+            parent: None,
+            payload: eventfull_core::TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
+            based_on: None,
+            attachments: Vec::new(),
+        }))
+    });
+    made.expect("a comment");
+    w.close(eventfull_store::CloseAs::Closed).expect("closes");
+    let mut w = store.reopen(w.id(), RunOptions::deterministic()).expect("taken again");
+    w.add_clock(&clock(KEY, 6)).expect("the file does not have the clock");
+    let names = store.clock_names();
+    let mut layout = on_clock(names.name(w.id(), KEY));
+    layout.save_clocks(&names);
+    let saved = layout.reference.expect("a clock");
+    let said = names.said(ClockRef { key: saved.key, run: saved.run }).map(|(rate, _)| rate);
+    assert_ne!(said, Some(clock(KEY, 9).rate()), "the comment's clock, not the layout's");
+}

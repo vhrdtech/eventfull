@@ -1098,3 +1098,40 @@ proptest! {
         run(&steps, ProjectLayout::Pieces);
     }
 }
+
+/// A library referenced whole keeps a clock under the id of a run of the library beneath it, which defines the key
+/// otherwise: what the run says itself stands.
+#[test]
+#[ignore = "CORE-235: a library speaks for the runs of one beneath it"]
+fn a_library_does_not_say_what_a_clock_of_another_library_is() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let side = |name: &str| Side::open(&dir.path().join(name));
+    let (mut main, mut lib, mut beneath) = (side("p.wwt"), side("lib.wwt"), side("beneath.wwt"));
+    for op in [
+        Op::Begin { seed: 0, module: false, unsaved: false },
+        Op::Clock { run: 0, key: false, exponent: 0 },
+        Op::Track { run: 0, clock: 1, own_file: false },
+        Op::Close { run: 0, aborted: false },
+    ] {
+        beneath.step(op).expect("taken");
+    }
+    beneath.store.project().flush().expect("flushes");
+    let run = beneath.ids[0].expect("begun");
+    lib.store.refer(beneath.store.project().id(), "beneath.wwt", true).expect("refers");
+    lib.step(Op::Marked { seed: 1, key: true, exponent: 0 }).expect("written");
+    let item = UserItemOwned::clone(lib.store.project().state().items.values().next().expect("the comment"));
+    let lie = KeptClock {
+        run,
+        key: KEYS[0],
+        rate: clock(KEYS[0], 3).rate(),
+        origin: ClockOrigin::Boot,
+        by_module: false,
+    };
+    let written = lib.store.project().inner().call_with_clocks(CallOwned::PutItem(item), vec![lie]);
+    written.expect("written");
+    lib.store.project().flush().expect("flushes");
+    main.store.refer(lib.store.project().id(), "lib.wwt", true).expect("refers");
+    let said = main.store.clock_names().said(ClockRef { key: KEYS[0], run: Some(run) });
+    assert_eq!(said.map(|(rate, _)| rate), Some(clock(KEYS[0], 9).rate()));
+    main.comment(run, false).expect("a comment on the recording's clock");
+}
