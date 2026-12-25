@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use crate::curve::taken;
 use crate::error::{at_least, setting};
 use crate::linalg::Qr;
+use crate::turns::{Pacer, Run, in_one_go};
 use crate::{Curve, CurveError};
 
 /// The widest window in rows.
@@ -73,9 +74,24 @@ pub struct Smoothed {
 /// # Ok::<(), eventfull_curve::CurveError>(())
 /// ```
 pub fn smooth(curve: &Curve<'_>, settings: &SmoothSettings) -> Result<Smoothed, CurveError> {
+    in_one_go(async |mut pacer| rows(curve, settings, &mut pacer).await)
+}
+
+/// [smooth] in short turns.
+pub fn smooth_in_turns(curve: &Curve<'_>, settings: &SmoothSettings) -> Run<Smoothed> {
+    let (x, y, settings) = (curve.x().to_vec(), curve.y().to_vec(), *settings);
+    Run::new(|mut pacer| async move { rows(&Curve::new(&x, &y)?, &settings, &mut pacer).await })
+}
+
+/// Smooths row by row.
+pub(crate) async fn rows(curve: &Curve<'_>, settings: &SmoothSettings, pacer: &mut Pacer) -> Result<Smoothed, CurveError> {
     at_least("points", curve.len(), settings.window)?;
     let (mut value, mut asked) = (Vec::with_capacity(curve.len()), Vec::with_capacity(curve.len()));
+    // Each power of x less those before it.
+    let work = settings.window * 4 * (settings.degree + 1) * (settings.degree + 2);
     for (row, (x, y)) in curve.x().iter().zip(curve.y()).enumerate() {
+        pacer.reach(row as f64 / curve.len() as f64);
+        pacer.spend(work).await;
         let read = if y.is_nan() { None } else { at_row(curve, settings, row, *x) };
         let (smooth, derivative) = read.unwrap_or((f64::NAN, f64::NAN));
         value.push(smooth);

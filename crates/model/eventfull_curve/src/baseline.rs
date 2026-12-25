@@ -18,6 +18,7 @@ use crate::curve::Points;
 use crate::error::{at_least, at_most, setting};
 use crate::linalg::Curvature;
 use crate::polynomial::Span;
+use crate::turns::{Pacer, Run, in_one_go};
 use crate::{Curve, CurveError, Region};
 
 /// The most regions left out of one baseline.
@@ -162,15 +163,26 @@ pub struct Unbased {
 
 /// Finds the baseline of a curve and takes it away.
 pub fn remove_baseline(curve: &Curve<'_>, settings: &BaselineSettings) -> Result<Unbased, CurveError> {
+    in_one_go(|pacer| baseline(curve, settings, pacer))
+}
+
+/// [remove_baseline] in short turns.
+pub fn remove_baseline_in_turns(curve: &Curve<'_>, settings: &BaselineSettings) -> Run<Unbased> {
+    let (x, y, settings) = (curve.x().to_vec(), curve.y().to_vec(), settings.clone());
+    Run::new(|pacer| async move { baseline(&Curve::new(&x, &y)?, &settings, pacer).await })
+}
+
+async fn baseline(curve: &Curve<'_>, settings: &BaselineSettings, mut pacer: Pacer) -> Result<Unbased, CurveError> {
+    let pacer = &mut pacer;
     let masked = |x: f64| settings.masks.iter().any(|mask| mask.contains(x));
     let found = match settings.method {
         BaselineMethod::Asls { stiffness, asymmetry } => {
             let weigh = |rest: &[Option<f64>]| Some(rest.iter().map(|rest| asls_weight(*rest, asymmetry)).collect());
-            penalised(curve, stiffness, settings, masked, weigh)?
+            penalised(curve, stiffness, settings, masked, weigh, pacer).await?
         }
-        BaselineMethod::Arpls { stiffness } => penalised(curve, stiffness, settings, masked, arpls_weights)?,
-        BaselineMethod::Polynomial { degree } => polynomial(curve, degree, false, settings, masked)?,
-        BaselineMethod::PolynomialUnder { degree } => polynomial(curve, degree, true, settings, masked)?,
+        BaselineMethod::Arpls { stiffness } => penalised(curve, stiffness, settings, masked, arpls_weights, pacer).await?,
+        BaselineMethod::Polynomial { degree } => polynomial(curve, degree, false, settings, masked, pacer).await?,
+        BaselineMethod::PolynomialUnder { degree } => polynomial(curve, degree, true, settings, masked, pacer).await?,
     };
     Ok(Unbased {
         y: curve.y().iter().zip(&found.baseline).map(|(y, baseline)| y - baseline).collect(),
@@ -180,6 +192,9 @@ pub fn remove_baseline(curve: &Curve<'_>, settings: &BaselineSettings) -> Result
     })
 }
 
+/// The operations of a penalised round for each point, roughly.
+const SMOOTH_WORK: usize = 128;
+
 struct Found {
     baseline: Vec<f64>,
     iterations: usize,
@@ -188,12 +203,13 @@ struct Found {
 
 /// The penalised baseline, its weights made new from what is left above and below it. A cell that does not count has
 /// no weight; `weigh` gives None where it can't go on.
-fn penalised(
+async fn penalised(
     curve: &Curve<'_>,
     stiffness: f64,
     settings: &BaselineSettings,
     masked: impl Fn(f64) -> bool,
     weigh: impl Fn(&[Option<f64>]) -> Option<Vec<f64>>,
+    pacer: &mut Pacer,
 ) -> Result<Found, CurveError> {
     let counts: Vec<bool> = curve.x().iter().zip(curve.y()).map(|(x, y)| !y.is_nan() && !masked(*x)).collect();
     at_least("points outside the masked regions", counts.iter().filter(|c| **c).count(), 3)?;
@@ -201,6 +217,8 @@ fn penalised(
     let mut weights: Vec<f64> = counts.iter().map(|c| f64::from(u8::from(*c))).collect();
     let mut iterations = 0;
     loop {
+        pacer.reach(iterations as f64 / settings.iterations_max as f64);
+        pacer.spend(curve.len() * SMOOTH_WORK).await;
         let baseline = curvature.smooth(curve.y(), &weights).ok_or(CurveError::Undetermined("the baseline"))?;
         iterations += 1;
         let rest: Vec<Option<f64>> = curve
@@ -251,12 +269,13 @@ fn change(last: &[f64], next: &[f64]) -> f64 {
     libm::sqrt(off) / libm::sqrt(size).max(f64::MIN_POSITIVE)
 }
 
-fn polynomial(
+async fn polynomial(
     curve: &Curve<'_>,
     degree: usize,
     under: bool,
     settings: &BaselineSettings,
     masked: impl Fn(f64) -> bool,
+    pacer: &mut Pacer,
 ) -> Result<Found, CurveError> {
     let mut points = Points::default();
     for (row, x, y) in curve.present().filter(|(_, x, _)| !masked(*x)) {
@@ -270,6 +289,8 @@ fn polynomial(
     let mut coefficients = factors.solve(&points.y);
     let (mut iterations, mut converged) = (1, !under);
     while !converged && iterations < settings.iterations_max {
+        pacer.reach(iterations as f64 / settings.iterations_max as f64);
+        pacer.spend(points.x.len() * 16 * (degree + 1)).await;
         let before = span.at(&points.x, &coefficients);
         points.y.iter_mut().zip(&before).for_each(|(y, before)| *y = y.min(*before));
         coefficients = factors.solve(&points.y);

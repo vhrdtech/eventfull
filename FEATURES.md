@@ -5421,6 +5421,7 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - A periodic ripple in a region, with period and amplitude. Its period may drift on a line where the caller allows it.
     One below the noise is left unless asked for, because the feet of strong bands can look like it.
   - Normalising to a height, an area or the largest value; cutting; resampling. The same bits on every platform.
+  - Each step, and the fit, also runs in short turns: a caller sees how far it is and stops it by dropping it.
   - Open: the steps are not yet used by a table or a plot; a long region with drift takes seconds.
   - Where: `eventfull_curve/src/`. Tested: `eventfull_curve/tests/it/` (made curves, properties, numbers of scipy and pybaselines).
 - 🚧 **DATA-8 band-fit**
@@ -5435,8 +5436,7 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - What makes a better table of a table is a module (MOD-1). It says before it runs which tables come out and whether each
     column replaces one of the input, is taken from it or lies over it. Bands and figures come with errors. A mask, a place
     or a band is a setting drawn in the plot. A module that breaks the contract is stopped with the first thing that is wrong.
-  - Open: the kit of a step's author, the app's side with the kept results, the steps themselves. A long fit of `eventfull_curve`
-    cannot be stopped or say how far it is.
+  - Open: the kit of a step's author, the app's side with the kept results, the steps themselves.
   - Where: `eventfull_step_api/src/`. Tested: `eventfull_step_api/tests/it/` (the baseline and fit of `eventfull_curve`, a hostile module).
 - 🚧 **DATA-10 reader-contract**
   - The file of another program is read by a module that never opens it: it asks for bytes at an offset. It says which tables
