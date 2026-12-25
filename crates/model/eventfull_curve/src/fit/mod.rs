@@ -25,6 +25,7 @@ use crate::linalg::{Qr, dot};
 use crate::noise::neighbour_correlation;
 use crate::polynomial::Span;
 use crate::shape::{Ready, area, full_width, slopes_of};
+use crate::turns::{Pacer, Run, in_one_go};
 use crate::{Band, Curve, CurveError, Region, Role, Shape};
 use solve::{Problem, Solved};
 
@@ -324,6 +325,24 @@ fn spread(covariance: &[f64], slopes: &[f64]) -> Option<f64> {
 /// # Ok::<(), eventfull_curve::CurveError>(())
 /// ```
 pub fn fit_bands(curve: &Curve<'_>, settings: &FitSettings, noise: Noise<'_>) -> Result<Fit, CurveError> {
+    in_one_go(|pacer| fit(curve, settings, noise, pacer))
+}
+
+/// [fit_bands] in short turns.
+pub fn fit_bands_in_turns(curve: &Curve<'_>, settings: &FitSettings, noise: Noise<'_>) -> Run<Fit> {
+    let (x, y, settings) = (curve.x().to_vec(), curve.y().to_vec(), settings.clone());
+    let (per_row, of_all) = match noise {
+        Noise::PerRow(noises) => (Some(noises.to_vec()), Noise::FromResiduals),
+        Noise::Same(noise) => (None, Noise::Same(noise)),
+        Noise::FromResiduals => (None, Noise::FromResiduals),
+    };
+    Run::new(|pacer| async move {
+        let noise = per_row.as_deref().map_or(of_all, Noise::PerRow);
+        fit(&Curve::new(&x, &y)?, &settings, noise, pacer).await
+    })
+}
+
+async fn fit(curve: &Curve<'_>, settings: &FitSettings, noise: Noise<'_>, mut pacer: Pacer) -> Result<Fit, CurveError> {
     let points = curve.points(settings.region);
     at_most("points in the fit", points.x.len(), FIT_POINTS_MAX)?;
     at_least("points in the fit", points.x.len(), 2)?;
@@ -333,7 +352,7 @@ pub fn fit_bands(curve: &Curve<'_>, settings: &FitSettings, noise: Noise<'_>) ->
     at_least("points in the fit", points.x.len(), free + 1)?;
     model.start_baseline(&points, &weights)?;
     let problem = Problem { model: &model, x: &points.x, y: &points.y, weights: &weights };
-    let solved = problem.solve(settings.iterations_max);
+    let solved = problem.solve(settings.iterations_max, &mut pacer).await;
     Ok(answer(curve, settings, noise, &points, &weights, &model, &solved))
 }
 

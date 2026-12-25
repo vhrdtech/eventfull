@@ -20,6 +20,7 @@ use core::ops::Range;
 use crate::curve::taken;
 use crate::error::{at_least, positive, setting};
 use crate::noise::{deviations, scatter};
+use crate::turns::{Pacer, Run, in_one_go};
 use crate::{Curve, CurveError};
 
 /// The widest spike in rows.
@@ -130,16 +131,31 @@ pub struct Despiked {
 /// # Ok::<(), eventfull_curve::CurveError>(())
 /// ```
 pub fn remove_spikes(curve: &Curve<'_>, settings: &SpikeSettings) -> Result<Despiked, CurveError> {
+    in_one_go(|pacer| despike(curve, settings, pacer))
+}
+
+/// [remove_spikes] in short turns.
+pub fn remove_spikes_in_turns(curve: &Curve<'_>, settings: &SpikeSettings) -> Run<Despiked> {
+    let (x, y, settings) = (curve.x().to_vec(), curve.y().to_vec(), *settings);
+    Run::new(|pacer| async move { despike(&Curve::new(&x, &y)?, &settings, pacer).await })
+}
+
+async fn despike(curve: &Curve<'_>, settings: &SpikeSettings, mut pacer: Pacer) -> Result<Despiked, CurveError> {
     let points = curve.points(None);
     at_least("points", points.x.len(), 2 * settings.width + 3)?;
     let noise = scatter(deviations(&points.x, &points.y));
     let mut y = points.y.clone();
-    for _ in 0..SPIKE_PASSES_MAX {
+    // Two windows, the wide one four times the other, each passed over twice.
+    let work = points.x.len() * 10 * (settings.width + 1);
+    for passes in 0..SPIKE_PASSES_MAX {
+        pacer.reach(passes as f64 / SPIKE_PASSES_MAX as f64);
         let mut found = false;
         if settings.direction != Direction::Down {
+            pacer.spend(work).await;
             found |= pass(&points.x, &mut y, noise, settings);
         }
         if settings.direction != Direction::Up {
+            pacer.spend(work).await;
             let mut turned: Vec<f64> = y.iter().map(|y| -y).collect();
             found |= pass(&points.x, &mut turned, noise, settings);
             y = turned.iter().map(|y| -y).collect();

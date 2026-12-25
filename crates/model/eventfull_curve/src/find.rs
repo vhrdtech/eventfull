@@ -4,7 +4,9 @@ use alloc::vec::Vec;
 
 use crate::error::{at_most, positive, setting};
 use crate::noise::{median, noise_of};
-use crate::{BANDS_MAX, Band, Curve, CurveError, Shape, SmoothSettings, smooth};
+use crate::smooth::rows;
+use crate::turns::{Pacer, Run, in_one_go};
+use crate::{BANDS_MAX, Band, Curve, CurveError, Shape, SmoothSettings};
 
 /// How bands are found.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -109,8 +111,19 @@ pub struct Found {
 /// # Ok::<(), eventfull_curve::CurveError>(())
 /// ```
 pub fn find_bands(curve: &Curve<'_>, settings: &FindSettings) -> Result<Found, CurveError> {
+    in_one_go(|pacer| find(curve, settings, pacer))
+}
+
+/// [find_bands] in short turns.
+pub fn find_bands_in_turns(curve: &Curve<'_>, settings: &FindSettings) -> Run<Found> {
+    let (x, y, settings) = (curve.x().to_vec(), curve.y().to_vec(), *settings);
+    Run::new(|pacer| async move { find(&Curve::new(&x, &y)?, &settings, pacer).await })
+}
+
+async fn find(curve: &Curve<'_>, settings: &FindSettings, mut pacer: Pacer) -> Result<Found, CurveError> {
     let noise = noise_of(curve).ok_or(CurveError::TooFew { what: "points", has: curve.present().count(), needs: 3 })?;
-    let smoothed = smooth(curve, &settings.window)?;
+    pacer.enter(0.0, if settings.shoulders { 0.5 } else { 1.0 });
+    let smoothed = rows(curve, &settings.window, &mut pacer).await?;
     let n = settings.window.window() as f64;
     // What smoothing with a parabola over n even points leaves of independent noise, in the value and in the bend.
     let left = libm::sqrt(3.0 * (3.0 * n * n - 7.0) / (4.0 * n * (n * n - 4.0)));
@@ -119,7 +132,8 @@ pub fn find_bands(curve: &Curve<'_>, settings: &FindSettings) -> Result<Found, C
     let in_widths = |band: &FoundBand| settings.widths.first() <= Some(&band.width) && Some(&band.width) <= settings.widths.last();
     let mut bands: Vec<FoundBand> = line.tops().iter().filter(|top| top.prominence > least).map(|top| line.band(top)).collect();
     if settings.shoulders {
-        let bend = smooth(curve, &settings.window.derivative(2)?)?;
+        pacer.enter(0.5, 1.0);
+        let bend = rows(curve, &settings.window.derivative(2)?, &mut pacer).await?;
         let mut steps: Vec<f64> = curve.x().windows(2).map(|x| x.iter().rev().copied().reduce(|b, a| b - a).unwrap_or(1.0)).collect();
         let step = median(&mut steps).unwrap_or(1.0);
         let left = libm::sqrt(720.0 / (n * (n * n - 1.0) * (n * n - 4.0))) / (step * step);

@@ -5432,6 +5432,7 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - A periodic ripple in a region, with period and amplitude. Its period may drift on a line where the caller allows it.
     One below the noise is left unless asked for, because the feet of strong bands can look like it.
   - Normalising to a height, an area or the largest value; cutting; resampling. The same bits on every platform.
+  - Each step, and the fit, also runs in short turns: a caller sees how far it is and stops it by dropping it.
   - Open: the steps are not yet used by a table or a plot; a long region with drift takes seconds.
   - Where: `eventfull_curve/src/`. Tested: `eventfull_curve/tests/it/` (made curves, properties, numbers of scipy and pybaselines).
 - 🚧 **DATA-8 band-fit**
