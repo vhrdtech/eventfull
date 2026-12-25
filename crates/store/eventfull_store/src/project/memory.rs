@@ -42,6 +42,10 @@ use crate::sink::{MemTapes, SinkError};
 /// The pieces of memory-only tracks ([SeriesChain::Memory](crate::SeriesChain::Memory)) are not among them: their own bound
 /// drops the oldest whatever a path names, so a table with a column on such a track loses its first rows.
 ///
+/// Each piece carries the project's state, which the bound counts in each: so the state takes at most a quarter of the bound,
+/// or [ProjectOptions::state_bytes_max](crate::ProjectOptions::state_bytes_max) where that is less. A call that adds to it
+/// past that is refused ([Refused::StateFull](crate::Refused::StateFull)).
+///
 /// Kept whole, a piece is cut at [ProjectOptions::cut](crate::ProjectOptions::cut) bytes or an eighth of the bound,
 /// whichever is less: a spill copies whole pieces into piece files, so they are no smaller than they need to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +81,11 @@ impl MemoryBound {
     /// A bound of `bytes_max` that keeps every piece and refuses data past it, warned past `warn_bytes`.
     pub const fn keeping(bytes_max: u64, warn_bytes: u64) -> Self {
         Self { bytes_max, when_full: WhenFull::Keep { warn_bytes } }
+    }
+
+    /// Bytes of state its pieces carry at most: a quarter of the bound.
+    pub(crate) const fn state_bytes_max(self) -> u64 {
+        self.bytes_max / 4
     }
 
     /// Whether the project keeps every piece ([WhenFull::Keep]).

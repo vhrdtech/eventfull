@@ -86,14 +86,15 @@ pub(super) struct StateRoom {
 }
 
 impl StateRoom {
-    /// The room `options` give.
-    pub(super) fn of(options: &super::ProjectOptions) -> Self {
+    /// The room `options` give a project, one kept in memory within `bound`.
+    pub(super) fn of(options: &super::ProjectOptions, bound: Option<super::MemoryBound>) -> Self {
         let entries = options.index.state_entries_max.get();
+        let bytes_max = options.state_bytes_max.get().min(super::STATE_BYTES_CEILING.get());
         Self {
             // a piece lists each slot carried, then each put: past half of it the pieces would hold little else
             slots_max: entries / 2,
             slots_reserve: entries / 4,
-            bytes_max: options.state_bytes_max.get().min(super::STATE_BYTES_CEILING.get()),
+            bytes_max: bound.map_or(bytes_max, |b| bytes_max.min(b.state_bytes_max())),
         }
     }
 }
@@ -108,8 +109,10 @@ enum Grows {
     Frees,
 }
 
-fn grows(call: &CallOwned) -> Grows {
+fn grows(call: &CallOwned, model: &ProjectModel) -> Grows {
     match call {
+        // bytes stored again, by a trim or over damaged ones: their slot is replaced
+        CallOwned::PutBlob(p) if model.state.blobs.contains_key(&p.blob.hash) => Grows::Frees,
         CallOwned::EditPaths(_)
         | CallOwned::PutItem(_)
         | CallOwned::PutItems(_)
@@ -160,11 +163,11 @@ impl SlotsWritten {
         Ok(Self { handle, keys: known.keys, bytes, behind: known.behind })
     }
 
-    /// Refused ([Refused::StateFull]) when `call` adds to a state that is at the limit of `room`: asked before the model
-    /// takes it, so that no entry stands whose slots a cut can't carry.
-    pub(super) fn check_room(&self, call: &CallOwned, room: StateRoom) -> Result<(), StoreError> {
+    /// Refused ([Refused::StateFull]) when `call` adds to the state of `model` at the limit of `room`: asked before it
+    /// takes the call, so that no entry stands whose slots a cut can't carry.
+    pub(super) fn check_room(&self, model: &ProjectModel, call: &CallOwned, room: StateRoom) -> Result<(), StoreError> {
         let slots = self.keys.len() as u64;
-        let (slots_max, bytes_max) = match grows(call) {
+        let (slots_max, bytes_max) = match grows(call, model) {
             Grows::Adds => (room.slots_max, room.bytes_max),
             Grows::Tells => (
                 room.slots_max.saturating_add(room.slots_reserve),

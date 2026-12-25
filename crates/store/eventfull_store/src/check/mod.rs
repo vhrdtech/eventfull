@@ -152,7 +152,7 @@ impl ObjectKind {
             SlotKey::Reference(_) => Some(Self::Reference),
             SlotKey::Absorbed(_) => Some(Self::Copy),
             SlotKey::Blob(_) => Some(Self::Attachment),
-            SlotKey::Path(_) => Some(Self::Path),
+            SlotKey::PathVersion(_) => Some(Self::Path),
             _ => None,
         }
     }
@@ -232,6 +232,8 @@ pub struct Conflict {
 pub enum Undecided {
     /// The project's first pieces are gone, their entries with them: trimmed or pruned
     FirstPiecesGone,
+    /// Of the state that is all there is of those pieces, slots that don't read or break a rule: an open leaves them out
+    SlotsLost { slots: u64 },
     /// Bytes that are no good block, with good ones after them
     Damage { places: u64, first: String },
     /// Entries of a newer eventfull, which this one doesn't read
@@ -308,8 +310,15 @@ fn compare(
         ProjectModel::new(project)
     } else {
         undecided.push(Undecided::FirstPiecesGone);
-        let slots = decoded(scan.before.as_ref().unwrap_or(&scan.slots));
-        ProjectModel::from_held_slots(project, slots)
+        let raw = scan.before.as_ref().unwrap_or(&scan.slots);
+        let slots = decoded(raw);
+        let unread = raw.len().saturating_sub(slots.len()) as u64;
+        let start = ProjectModel::from_held_slots(project, slots);
+        let slots = start.slots_left_out().saturating_add(unread);
+        if slots > 0 {
+            undecided.push(Undecided::SlotsLost { slots });
+        }
+        start
     };
     let replay = replay::replay(scan, start.clone(), resolver, Undos::AsOpened);
     let damaged = scan.damaged_entries();
@@ -415,7 +424,10 @@ fn decoded(raw: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeMap<SlotKey, SlotOwned> {
 fn objects(made: &ProjectModel, in_file: Option<&BTreeMap<SlotKey, SlotOwned>>, opened: Option<&ProjectModel>) -> Vec<Objects> {
     let count = |keys: &mut dyn Iterator<Item = SlotKey>| -> BTreeMap<ObjectKind, u64> {
         let mut n = BTreeMap::new();
-        keys.filter_map(|k| ObjectKind::of(&k)).for_each(|k| *n.entry(k).or_insert(0) += 1);
+        // a path has a slot for each of its versions
+        let mut paths = BTreeSet::new();
+        let first = |k: &SlotKey| !matches!(k, SlotKey::PathVersion(v) if !paths.insert(v.path));
+        keys.filter(first).filter_map(|k| ObjectKind::of(&k)).for_each(|k| *n.entry(k).or_insert(0) += 1);
         n
     };
     let of_model = |m: &ProjectModel| count(&mut m.slots().into_iter().map(|(k, _)| k));
@@ -584,6 +596,7 @@ fn without_places(mut slot: SlotOwned) -> SlotOwned {
             i.versions.iter_mut().for_each(|v| clear(&mut v.by));
         }
         SlotOwned::Pin(p) => clear(&mut p.by),
+        SlotOwned::PathVersion(v) => clear(&mut v.by),
         SlotOwned::Reference(r) => r.first = r.first.map(|_| 0),
         _ => {}
     }

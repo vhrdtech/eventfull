@@ -19,7 +19,7 @@ use ww_tape::TypedItemOwned;
 use crate::{
     CallOwned, EntryMark, EntryRef, Missing, ProjectModel, Refusal, UserRefusal,
     model::{Applied, Subject},
-    slots::{PathSlotOwned, PathVersionKey, PathVersionSlotOwned, SlotKey},
+    slots::{PathVersionKey, PathVersionSlotOwned},
 };
 #[cfg(feature = "std")]
 use std::{
@@ -29,8 +29,9 @@ use std::{
 
 /// Bytes of one path.
 pub const PATH_BYTES_MAX: usize = 1024;
-/// Paths one [EditPaths] changes.
-pub const EDIT_PATHS_MAX: usize = 4096;
+/// Paths one [EditPaths] changes, so a folder of half as many is moved by one: with names of 40 bytes and values of a few
+/// tens, the entry and what undoes it stay within 4 MiB.
+pub const EDIT_PATHS_MAX: usize = 16_384;
 /// Bytes of one typed value. A longer one is a blob.
 pub const PATH_VALUE_BYTES_MAX: usize = 256 << 10;
 /// Bytes of all typed values one [EditPaths] puts, replaces and removes together: its entry holds each, to do it and to
@@ -202,12 +203,20 @@ pub struct PathVersion<'m> {
 #[cfg(feature = "std")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KnownPaths {
-    /// Every path ever put, removed ones included.
+    /// Every path with a version in force or an entry applied, removed ones included.
     pub names: BTreeMap<PathKey, String>,
     /// The versions made before the slots the model started from.
-    pub carried: BTreeMap<PathVersionKey, PathVersionSlotOwned>,
+    pub carried: BTreeMap<PathVersionKey, CarriedVersion>,
     /// The place of each version among the edits of its entry, for the entries the model applied.
     edits: BTreeMap<PathVersionKey, usize>,
+}
+
+/// What a [PathVersionSlot](crate::PathVersionSlot) says beside its path and its entry, which the model has already.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone)]
+pub(crate) struct CarriedVersion {
+    pub value: Option<PathValueOwned>,
+    pub moved_from: Option<String>,
 }
 
 #[cfg(feature = "std")]
@@ -448,64 +457,45 @@ impl ProjectModel {
         self.state.paths.values().chain(carried).flat_map(PathValueOwned::needed_blobs)
     }
 
-    /// The slot of the path `key` names.
-    pub(crate) fn path_slot(&self, key: PathKey) -> Option<PathSlotOwned> {
-        Some(PathSlotOwned { path: self.paths.names.get(&key)?.clone() })
-    }
-
     /// The slot of one version.
     pub(crate) fn path_version_slot(&self, k: PathVersionKey) -> Option<PathVersionSlotOwned> {
         let v = self.path_version(k)?;
         Some(PathVersionSlotOwned {
+            path: self.paths.names.get(&k.path)?.clone(),
             by: v.by,
             value: v.value.cloned(),
             moved_from: v.moved_from.map(str::to_owned),
         })
     }
 
-    /// Take a path's slot; none when it is not `key`'s, or breaks a rule of paths.
-    pub(crate) fn take_path(&mut self, key: PathKey, slot: PathSlotOwned) -> Option<()> {
-        if PathKey::of(&slot.path) != key || PathRoot::of(&slot.path).is_err() {
-            return None;
-        }
-        self.touched.entry(Subject::Path(key)).or_default();
-        self.paths.names.insert(key, slot.path);
-        Some(())
-    }
-
     /// Take a version's slot; none when it is not `k`'s, is not in force, or breaks a rule of paths.
     pub(crate) fn take_path_version(&mut self, k: PathVersionKey, slot: PathVersionSlotOwned) -> Option<()> {
-        if slot.by.at != k.by || !slot.by.in_force || slot.value.as_ref().is_some_and(|v| v.fault().is_some()) {
+        let PathVersionSlotOwned { path, by, value, moved_from } = slot;
+        if PathKey::of(&path) != k.path || PathRoot::of(&path).is_err() {
             return None;
         }
-        self.carried.insert(k.by, slot.by);
+        if by.at != k.by || !by.in_force || value.as_ref().is_some_and(|v| v.fault().is_some()) {
+            return None;
+        }
+        self.carried.insert(k.by, by);
         self.touched.entry(Subject::Path(k.path)).or_default().push(k.by);
-        self.paths.carried.insert(k, slot);
+        self.paths.names.insert(k.path, path);
+        self.paths.carried.insert(k, CarriedVersion { value, moved_from });
         Some(())
     }
 
     /// Once every slot is taken: the entries of each path in file order (the key order of the slots is another), and at
-    /// each path the value of its newest version. The versions of a path without a slot are left out, `left_out` told each.
-    pub(crate) fn settle_paths(&mut self, left_out: &mut dyn FnMut(SlotKey)) {
+    /// each path the value of its newest version.
+    pub(crate) fn settle_paths(&mut self) {
         let Self { touched, paths, carried, state, .. } = self;
-        let KnownPaths { names, carried: versions, .. } = paths;
-        versions.retain(|k, _| {
-            let named = names.contains_key(&k.path);
-            if !named {
-                left_out(SlotKey::PathVersion(*k));
-            }
-            named
-        });
-        touched.retain(|subject, entries| {
-            let Subject::Path(key) = subject else { return true };
-            let Some(path) = names.get(key) else { return false };
+        for (subject, entries) in touched {
+            let Subject::Path(key) = subject else { continue };
             entries.sort_by_key(|at| carried.get(at).map(|m| m.place));
-            let newest = entries.last().and_then(|by| versions.get(&PathVersionKey { path: *key, by: *by }));
-            if let Some(value) = newest.and_then(|v| v.value.clone()) {
+            let newest = entries.last().and_then(|by| paths.carried.get(&PathVersionKey { path: *key, by: *by }));
+            if let Some((path, value)) = paths.names.get(key).zip(newest.and_then(|v| v.value.clone())) {
                 state.paths.insert(path.clone(), value);
             }
-            true
-        });
+        }
     }
 }
 

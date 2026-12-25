@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use eventfull_core::{
-    BlobRef, EntryRef, Missing, PATH_VALUE_BYTES_MAX, PathContentOwned, PathFault, PathRefusal, PathValueOwned, Refusal, TypedItemOwned,
-    UserRefusal,
+    BlobRef, EDIT_PATHS_MAX, EntryRef, Missing, PATH_VALUE_BYTES_MAX, PathContentOwned, PathFault, PathRefusal, PathValueOwned, Refusal,
+    TypedItemOwned, UserRefusal,
 };
-use eventfull_store::check::{ObjectKind, Verdict, check};
+use eventfull_store::check::{ObjectKind, Undecided, Verdict, check};
 use eventfull_store::paths::PathTrail;
-use eventfull_store::{LostEntry, PathPage, ProjectLayout, ProjectOptions, Refused, Store, StoreError, StoreOptions};
+use eventfull_store::{LostEntry, MemoryBound, PathPage, ProjectLayout, ProjectOptions, Refused, Store, StoreError, StoreOptions};
 use exact_units::Count;
 
 use crate::common::{project_path, reseal};
@@ -138,7 +138,10 @@ fn an_edit_too_large_for_its_entry_does_not_stop_the_open() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
     let many = |count: usize| (0..count).map(|n| put(&format!("data/{n}"), of_len(PATH_VALUE_BYTES_MAX))).collect::<Vec<_>>();
-    let refused = |r: Result<EntryRef, StoreError>| assert!(matches!(r, Err(StoreError::Refused(Refused::TooMany))), "{r:?}");
+    let refused = |r: Result<EntryRef, StoreError>| match r {
+        Err(StoreError::Refused(Refused::EntryTooLong { bytes, bytes_max })) => assert!(bytes > bytes_max, "{bytes} of {bytes_max}"),
+        r => panic!("{r:?}"),
+    };
     refused(store.edit_paths(many(17)));
     assert_eq!(paths(&store), Paths::new());
     store.edit_paths(many(10)).expect("2.5 MiB fit");
@@ -203,13 +206,31 @@ fn a_move_that_cannot_be_made_changes_nothing() {
     assert_eq!(fault("data/a", "data/a"), PathFault::Twice, "to itself");
     assert_eq!(fault("data/a", "data/a/b"), PathFault::Twice, "data/a/b/x is there already");
     assert_eq!(fault("data/a", "elsewhere/a"), PathFault::NoRoot);
-    let many = |from: usize| (from..from + 1025).map(|n| put(&format!("files/{n:04}"), value(1))).collect();
-    store.edit_paths(many(0)).expect("put");
-    store.edit_paths(many(1025)).expect("put");
-    let refused = store.move_paths("files", "scripts");
-    assert!(matches!(refused, Err(StoreError::Project(Refusal::TooMany))), "2 050 paths: {refused:?}");
-    let kept: Paths = paths(&store).into_iter().filter(|(p, _)| p.starts_with("data/")).collect();
-    assert_eq!(kept, before);
+    assert_eq!(paths(&store), before);
+}
+
+/// A move takes as many paths as one entry has room for, and says how many there are and how many that is past it.
+#[test]
+fn a_folder_of_the_most_paths_is_renamed_by_one_entry() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(&project_path(root.path()));
+    let most = EDIT_PATHS_MAX / 2;
+    store.edit_paths((0..most).map(|n| put(&format!("data/old/{n:05}"), value(1))).collect()).expect("put");
+    store.move_paths("data/old", "data/new").expect("renamed");
+    let count = |store: &Store, folder: &str| paths(store).keys().filter(|p| p.starts_with(folder)).count();
+    assert_eq!((count(&store, "data/new/"), count(&store, "data/old/")), (most, 0));
+    store.edit_paths(vec![put("data/new/more", value(1))]).expect("put");
+    let (before, version) = (paths(&store), store.project().version());
+    let refused = |r: Result<EntryRef, StoreError>| match r {
+        Err(StoreError::Refused(Refused::TooManyPaths { paths, paths_max })) => (paths, paths_max),
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(refused(store.move_paths("data/new", "data/old")), (most + 1, most));
+    let more = (0..=EDIT_PATHS_MAX).map(|n| put(&format!("files/{n}"), value(1))).collect();
+    assert_eq!(refused(store.edit_paths(more)), (EDIT_PATHS_MAX + 1, EDIT_PATHS_MAX));
+    assert_eq!((paths(&store), store.project().version()), (before.clone(), version));
+    drop(store);
+    assert_eq!(paths(&open(&project_path(root.path()))), before);
 }
 
 /// A move over a path that is there replaces its value, which stays as a version there and is no part of the moved one's
@@ -534,7 +555,48 @@ fn a_slot_of_a_path_that_breaks_a_rule_costs_no_other_path() {
     assert!(pieces.map(|f| renamed_in_file(&f, SOUND, BROKEN)).sum::<usize>() >= 1, "its slot");
     let store = Store::open(&path, options()).expect("the other paths are whole");
     assert_eq!(page(&store, "files", None, 9), page_of(&["files/first", "files/last"], false));
-    assert_eq!(store.project().lost().slots, 2, "its name and its version are told");
+    assert_eq!(store.project().lost().slots, 1, "its version is told");
+    drop(store);
+    let told = check(&path, &options()).expect("checks").undecided;
+    assert!(told.contains(&Undecided::SlotsLost { slots: 1 }), "{told:?}");
+}
+
+/// A trim that stores a file again adds nothing to the state, so it goes on where the state is full.
+#[test]
+fn a_trim_goes_on_when_the_state_is_full() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = ProjectOptions {
+        layout: ProjectLayout::Pieces,
+        state_bytes_max: exact_units::Bytes::new(1 << 20),
+        ..ProjectOptions::deterministic()
+    };
+    let store = Store::open(&root.path().join("pieces"), StoreOptions::new(project)).expect("open");
+    let blob = stored(&store, PARTS[0]);
+    store.edit_paths(vec![put(FILE, file(blob))]).expect("put");
+    store.cut().expect("cut");
+    fill(&store);
+    assert_eq!(store.project().trim(1).expect("trimmed").removed, 1);
+    assert_eq!(read(&store, &blob), PARTS[0]);
+}
+
+/// Each piece of a memory project carries the state, so the state is refused at a share of the memory's bound.
+#[test]
+fn the_state_of_a_memory_project_stays_within_its_bound() {
+    let bound = MemoryBound::dropping(4 << 20);
+    let store = Store::memory(StoreOptions::deterministic(), bound).expect("memory");
+    assert_eq!(fill(&store), bound.bytes_max / 4);
+}
+
+/// Put large values until the state is full; the most bytes it takes.
+fn fill(store: &Store) -> u64 {
+    for n in 0..100 {
+        match store.edit_paths(vec![put(&format!("data/{n}"), of_len(PATH_VALUE_BYTES_MAX))]) {
+            Ok(_) => {}
+            Err(StoreError::Refused(Refused::StateFull { bytes_max, .. })) => return bytes_max,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    panic!("no refusal");
 }
 
 /// Values of more than 64 MiB, the state a tape's writer keeps by itself, are carried by a cut and there after it.

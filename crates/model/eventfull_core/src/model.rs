@@ -1357,7 +1357,7 @@ impl ProjectModel {
     }
 
     /// The edit at the end of the chain of entries `of` names, and whether it leaves force when `of` is taken back.
-    fn turned_by(&self, of: EntryRef) -> (EntryRef, bool) {
+    pub(crate) fn turned_by(&self, of: EntryRef) -> (EntryRef, bool) {
         let (mut x, mut leaves) = (of, true);
         while let Some(t) = self.entries.get(&x).and_then(|a| a.call.of()) {
             (x, leaves) = (t, !leaves);

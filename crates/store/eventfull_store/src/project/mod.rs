@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use eventfull_core::{
-    Actor, CallOwned, CreateOwned, EntryOwned, EntryRef, KeptClock, KeptClocks, OpenId, OpenedOwned, ProjectId, ProjectModel, ProjectState,
-    RunId,
+    Actor, CallOwned, CreateOwned, EDIT_PATHS_MAX, EntryOwned, EntryRef, KeptClock, KeptClocks, OpenId, OpenedOwned, ProjectId,
+    ProjectModel, ProjectState, RunId,
 };
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
@@ -86,7 +86,7 @@ pub const STATE_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new
 pub const STATE_BYTES_CEILING: exact_units::Bytes<u64> = exact_units::Bytes::new(480 << 20);
 
 /// State entries a piece of a project lists at most by default ([ProjectOptions::index]): 4 Mi. The state takes at most
-/// half of them, so a cut leaves room for as many again: a million paths are two million.
+/// half of them, so a cut leaves room for as many again: each version of a path is one.
 pub const STATE_ENTRIES_DEFAULT: exact_units::Count<exact_units::units::Entry, u64> = exact_units::Count::new(4 << 20);
 
 /// How a project is opened and written.
@@ -114,8 +114,8 @@ pub struct ProjectOptions {
     /// adds to the state is refused ([Refused::StateFull]).
     pub index: ww_tape::IndexPolicy,
     /// The most bytes the project's state takes, which each piece carries and the writer holds in memory:
-    /// [STATE_BYTES_DEFAULT] by default, at most [STATE_BYTES_CEILING]. Past it a call that adds to the state is refused
-    /// ([Refused::StateFull]).
+    /// [STATE_BYTES_DEFAULT] by default, at most [STATE_BYTES_CEILING], and a quarter of a
+    /// [MemoryBound]. Past it a call that adds to the state is refused ([Refused::StateFull]).
     pub state_bytes_max: exact_units::Bytes<u64>,
     /// What the project's files outlast.
     pub outlasts: Outlasts,
@@ -1576,7 +1576,7 @@ impl ProjectInner {
         w.model.check_clocks(&clocks).map_err(StoreError::Project)?;
         check_entry_fits(&w.model, &call, clocks.len())?;
         if let Some(slots) = &w.slots {
-            slots.check_room(&call, state::StateRoom::of(&self.options))?;
+            slots.check_room(&w.model, &call, state::StateRoom::of(&self.options, self.memory_bound()))?;
         }
         let wire = if clocks.iter().any(|c| c.places) {
             eventfull_core::VERSION
@@ -1863,15 +1863,21 @@ fn project_track(clock: ClockNum, wire: eventfull_core::WireVersion) -> TrackSpe
     }
 }
 
-/// Refused ([Refused::TooMany]) when the entry of `call`, with what undoes it and `clocks` clocks, may be longer than
-/// [ENTRY_BYTES_MAX]: asked before the model takes the call, for an entry applied and not written stops the open.
+/// Refused when `call` changes more paths than one entry may ([Refused::TooManyPaths]), or when its entry, with what undoes
+/// it and `clocks` clocks, may be longer than [ENTRY_BYTES_MAX] ([Refused::EntryTooLong]): asked
+/// before the model takes the call, for an entry applied and not written stops the open.
 fn check_entry_fits(model: &ProjectModel, call: &CallOwned, clocks: usize) -> Result<(), StoreError> {
+    let edits = call.path_edits().len();
+    if edits > EDIT_PATHS_MAX {
+        return Err(StoreError::Refused(Refused::TooManyPaths { paths: edits, paths_max: EDIT_PATHS_MAX }));
+    }
     let own = call.to_ww_bytes_owned().map_err(StoreError::Encode)?.len();
     let undo = model.undo_bytes_max(call).map_err(StoreError::Encode)?;
     let clocks = clocks.saturating_mul(ENTRY_CLOCK_BYTES);
     let parts = [own, undo, clocks, ENTRY_HEAD_BYTES, ENTRY_BLOCK_EXTRA_BYTES];
-    if parts.into_iter().fold(0, usize::saturating_add) > ENTRY_BYTES_MAX {
-        return Err(StoreError::Refused(Refused::TooMany));
+    let bytes = parts.into_iter().fold(0, usize::saturating_add);
+    if bytes > ENTRY_BYTES_MAX {
+        return Err(StoreError::Refused(Refused::EntryTooLong { bytes, bytes_max: ENTRY_BYTES_MAX }));
     }
     Ok(())
 }
