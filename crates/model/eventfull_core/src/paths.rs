@@ -369,8 +369,15 @@ impl ProjectModel {
     }
 
     /// Refused when a value `call` puts names a run or bytes the project doesn't hold, unless a value it replaces or
-    /// removes names them already: a table whose run is lost still takes a new name.
+    /// removes names them already: a table whose run is lost still takes a new name. An undo, a redo or a revert that
+    /// brings a value back is asked for its runs alone: bytes it needs stay where the entry it takes back is kept.
     pub(crate) fn check_path_names(&self, call: &CallOwned) -> Result<(), Refusal> {
+        let Some(of) = call.of() else { return self.has_path_names(call, true) };
+        self.taking_back(of).iter().try_for_each(|c| self.has_path_names(c, false))
+    }
+
+    /// [Self::check_path_names] of a call that puts its values itself; `blobs`: of the bytes they need too.
+    fn has_path_names(&self, call: &CallOwned, blobs: bool) -> Result<(), Refusal> {
         let edits = call.path_edits();
         let before: Vec<&PathValueOwned> = edits.iter().filter_map(|e| self.state.paths.get(e.path()?)).collect();
         for value in call.path_values() {
@@ -381,7 +388,7 @@ impl ProjectModel {
             let held = |b: &BlobRef| {
                 self.state.blobs.get(&b.hash).is_some_and(|s| s.blob == *b) || before.iter().any(|v| v.needed_blobs().any(|x| x == *b))
             };
-            if let Some(blob) = value.needed_blobs().find(|b| !held(b)) {
+            if let Some(blob) = value.needed_blobs().find(|b| blobs && !held(b)) {
                 return Err(Refusal::Missing(Missing::Blob(blob)));
             }
         }

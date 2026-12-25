@@ -1299,6 +1299,16 @@ impl ProjectModel {
         Ok(undoes)
     }
 
+    /// The calls an undo, a redo or a revert of entry `of` would apply now; none where the state is already as it wants
+    /// it. Whether it goes is asked by applying it.
+    pub(crate) fn taking_back(&self, of: EntryRef) -> &[CallOwned] {
+        let (edit, leaves) = self.turned_by(of);
+        if self.in_force(edit) != leaves {
+            return &[];
+        }
+        self.call_and_inverse(self.turns.last(edit)).map_or(&[], |(_, inverse)| inverse)
+    }
+
     /// The keep that entry `from` made: by its own call, or as the undo or the redo of another; none where it made none.
     fn keep_applied(&self, from: EntryRef) -> Option<&KeepOwned> {
         let (call, _) = self.call_and_inverse(from)?;

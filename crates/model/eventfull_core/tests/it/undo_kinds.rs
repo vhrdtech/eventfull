@@ -796,3 +796,66 @@ fn the_state_is_what_the_entries_in_force_make() {
     want.insert("DeleteItem".to_owned());
     assert_eq!(tally.edits, want, "an edit of each kind was made");
 }
+
+/// A table with run 1's data at `path`.
+fn put_table(path: &str, moved_from: Option<&str>) -> PathEditOwned {
+    let value = typed_value(1, vec![run(1)]);
+    PathEditOwned::Put(PutPathOwned { path: path.into(), value, moved_from: moved_from.map(Into::into) })
+}
+
+/// Pieces trimmed away with run 1.
+fn trim() -> CallOwned {
+    CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run(1)]), forgets: vec![] })
+}
+
+/// No undo and no redo brings back a table whose run a trim took, by the calls it applies and not by those of the
+/// entry it names; an entry read back is applied all the same.
+#[test]
+fn a_table_whose_run_is_gone_does_not_come_back() {
+    let gone = Err(Refusal::Missing(Missing::Run(run(1))));
+    let mut m = begun();
+    apply(&mut m, &edit(vec![put_table("data/a", None)]));
+    apply(&mut m, &edit(vec![remove("data/a")]));
+    let undo_remove = m.undo_next(ACTOR.id).expect("the removal");
+    assert_eq!(m.check_attachments(&undo_remove), Ok(()), "while the run is there");
+    let mut undone = m.clone();
+    apply(&mut m, &trim());
+    assert_eq!(m.check_attachments(&undo_remove), gone, "an undo");
+    apply(&mut m, &undo_remove);
+
+    for _ in 0..2 {
+        step(&mut undone, ACTOR, UndoKinds::NONE, false);
+    }
+    apply(&mut undone, &trim());
+    let redo_put = undone.redo_next(ACTOR.id).expect("the put");
+    assert_eq!(undone.check_attachments(&redo_put), gone, "a redo");
+}
+
+/// A table whose run is lost while it is there keeps its undos: a move of it is taken back.
+#[test]
+fn a_table_there_without_its_run_is_moved_back() {
+    let mut m = begun();
+    apply(&mut m, &edit(vec![put_table("data/a", None)]));
+    apply(&mut m, &edit(vec![put_table("data/b", Some("data/a")), remove("data/a")]));
+    apply(&mut m, &trim());
+    let undo = m.undo_next(ACTOR.id).expect("the move");
+    assert_eq!(m.check_attachments(&undo), Ok(()));
+    apply(&mut m, &undo);
+    assert!(m.state.paths.contains_key("data/a"));
+}
+
+/// The bytes an undo needs are those of what it applies: after a redo that is not what the edit first took away.
+#[test]
+fn an_undo_needs_the_blobs_of_what_it_applies() {
+    let mut m = begun();
+    let blob = |n| BlobRef { hash: ContentHash([n; 32]), len: 10 };
+    let with = |n| CallOwned::PutItem(UserItemOwned { attachments: vec![blob(n)], ..base_item(1, 0) });
+    apply(&mut m, &with(1));
+    let of = apply(&mut m, &with(2));
+    let undo = CallOwned::Undo(Undo { of });
+    assert_eq!(m.unheld_blobs(&undo), BTreeSet::from([blob(1), blob(2)]));
+    let undone = apply(&mut m, &undo);
+    step(&mut m, ACTOR, UndoKinds::NONE, false);
+    apply(&mut m, &CallOwned::Redo(Redo { of: undone }));
+    assert_eq!(m.unheld_blobs(&undo), BTreeSet::from([blob(2)]), "the first version is not put back");
+}
