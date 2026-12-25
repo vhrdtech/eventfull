@@ -49,7 +49,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_feed_api`: each side says how many frames it has taken, and `Attach` carries a number (FEED-8).
 - `Store::readers` lists the cursors that read a store's runs and how far each is behind (FEED-4).
 - `Store::clock_names`: which clock a key means for each run, and the keys that runs define differently (CORE-235).
-- `ClockNames::taken_item` takes an item over from another project and names the clocks it lacks (CORE-235).
+- `ViewState::follow_names`: a view keeps its clock when clocks' names change; the timeline widget calls it each frame (CORE-235).
+- `ClockNames::taken_item` and `Clipboard::taken` take items over from another project and name the clocks it lacks (CORE-235).
 - A module's run defines at most 256 clocks (`MODULE_CLOCKS_MAX`), else `ClockRefused::TooMany` (CORE-235).
 - `ef check` names runs of older builds whose shared clock or map was defined again (CORE-235).
 - Core wire `w4.18`: `StoreNote::FeedNumbers` and `StoreNote::ByModule`; older readers see an unknown note (FEED-6, FEED-7).
@@ -187,6 +188,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).
 - A map added to a reopened run without a new track is in the file once the run closes (CORE-121).
 - Names of clocks are made when a project opens, reads on or closes a run, not while a view draws (CORE-235).
+- The note on one key's many clocks lists 8 and counts the rest (CORE-235).
 - An unsaved run takes no clock's plain key from a recording (CORE-235).
 - While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).
 - A track that stopped no longer says "live: being recorded" while its run is still written (TL-370).

@@ -228,10 +228,13 @@ fn unmapped_text(clock: &Clock, unmapped: &[TickSpan]) -> Option<String> {
     (ticks > 0).then(|| format!("{} of it unmapped", duration_on(clock, ticks)))
 }
 
+/// Most clocks of one key told in a line, the others counted: a module may define one in run after run.
+const CLOCKS_TOLD_MAX: usize = 8;
+
 /// That runs define one key as several clocks, and how they differ: in what a tick is, else in what tick 0 is.
 fn conflict_text(clocks: &Clocks, c: &ClockConflict) -> String {
     let rates_differ = c.clocks.windows(2).any(|w| w.first().map(|s| s.rate) != w.last().map(|s| s.rate));
-    let said = c.clocks.iter().map(|s| {
+    let said = c.clocks.iter().take(CLOCKS_TOLD_MAX).map(|s| {
         let runs = run_list(&s.runs);
         // of a clock whose run is not shown, only what the names say is known
         match s.rate.to_ratio64() {
@@ -239,7 +242,10 @@ fn conflict_text(clocks: &Clocks, c: &ClockConflict) -> String {
             _ => format!("run {runs} from {}", super::origin_text(s.origin)),
         }
     });
-    let said = said.collect::<Vec<_>>().join(", ");
+    let mut said = said.collect::<Vec<_>>().join(", ");
+    if let more @ 1.. = c.clocks.len().saturating_sub(CLOCKS_TOLD_MAX) {
+        said = format!("{said} and {} clocks more", group_digits(more as u64));
+    }
     format!(
         "Runs define {} differently: {said}. Without a map between them they are not lined up.",
         clocks.name(c.key)

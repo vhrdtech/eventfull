@@ -261,8 +261,8 @@ fn clock_name(names: &ClockNames, key: ClockKey, clock: Option<&Clock>) -> Strin
         _ => format!("clock {:x}", saved.key.0),
     };
     match saved.run {
-        Some(run) => format!("{name} of run {}", run_short(run)),
-        None => name,
+        Some(run) if names.is_told_apart(key) => format!("{name} of run {}", run_short(run)),
+        _ => name,
     }
 }
 

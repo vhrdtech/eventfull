@@ -739,7 +739,7 @@ fn a_saved_layout_names_a_clock_by_key_and_run() {
     let saved = l.reference.as_ref().expect("a clock");
     assert_eq!((saved.key, saved.run), (ClockKey(1), Some(second.id())));
     assert!(l.is_collapsed(&folded(ClockKey(1), Some(second.id()))), "{:?}", l.collapsed);
-    assert!(l.is_collapsed(&folded(ClockKey(1), None)), "the first run's clock is its key");
+    assert!(l.is_collapsed(&folded(ClockKey(1), Some(first.id()))), "the first run's clock too");
     rt(&l);
     l.load_clocks(&names);
     assert_eq!(l, before, "shown again as it was");

@@ -356,6 +356,27 @@ fn a_key_that_runs_define_differently_is_told() {
     assert!(trouble.ends_with("they are not lined up."), "{trouble}");
 }
 
+/// The sentence on a key that many runs define differently names the first of them and counts the others.
+#[test]
+fn a_key_of_many_clocks_is_told_in_a_bounded_line() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("a store");
+    let (run, track) = write_stereo(&store);
+    store.put(run, &[track], None, Aborted::Refuse).expect("shown");
+    let others = (0..19).filter(|e| *e != 9).map(|exponent| {
+        let rate = Rate::new(Magnitude::pow10(exponent));
+        let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into()).expect("a clock");
+        let mut w = store.begin_run(&record(&format!("other {exponent}")), RunOptions::deterministic()).expect("a run");
+        w.add_clock(&clock).expect("added");
+        w
+    });
+    let _others: Vec<_> = others.collect();
+    let t = time(&store, track);
+    let trouble = only(&t.trouble);
+    assert_eq!(trouble.matches("run ").count(), 8, "{trouble}");
+    assert!(trouble.contains(" and 11 clocks more. Without a map"), "{trouble}");
+}
+
 /// A module that says how two recordings lie is not believed, and the page of either clock says so (FEED-7).
 #[test]
 fn a_map_a_module_may_not_give_is_told() {

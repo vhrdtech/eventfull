@@ -122,12 +122,12 @@ impl Shared {
 /// the state is replaced only after it returns, and the context goes on working for every view.
 #[derive(Debug, Clone)]
 pub struct ViewContext {
-    clock: ClockKey,
     inner: Arc<Mutex<Inner>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Inner {
+    clock: ClockKey,
     version: u64,
     shared: Shared,
     /// Views linked so far, for the next [ViewId].
@@ -137,12 +137,23 @@ struct Inner {
 impl ViewContext {
     /// An empty context on `clock`, at version 0.
     pub fn new(clock: ClockKey) -> Self {
-        Self { clock, inner: Arc::new(Mutex::new(Inner::default())) }
+        let inner = Inner { clock, version: 0, shared: Shared::default(), views: 0 };
+        Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
     /// The reference clock every tick and window here counts.
     pub fn clock(&self) -> ClockKey {
-        self.clock
+        self.lock().clock
+    }
+
+    /// The reference clock goes by the name `to` where it went by `from`: the names of the runs' clocks changed, the clock
+    /// did not, so the version stays.
+    pub(crate) fn rename_clock(&self, from: ClockKey, to: ClockKey) {
+        let mut g = self.lock();
+        if g.clock == from {
+            g.clock = to;
+            g.shared.window = g.shared.window.map(|w| w.with_clock(to));
+        }
     }
 
     /// The version: 0 when made, one up per change.
@@ -166,9 +177,9 @@ impl ViewContext {
         let mut next = g.shared.clone();
         f(&mut next);
         if let Some(w) = &next.window
-            && w.clock() != self.clock
+            && w.clock() != g.clock
         {
-            return Err(WindowError::ClockMismatch { expected: self.clock, got: w.clock() });
+            return Err(WindowError::ClockMismatch { expected: g.clock, got: w.clock() });
         }
         if next != g.shared {
             g.shared = next;

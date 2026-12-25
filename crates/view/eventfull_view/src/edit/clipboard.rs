@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::{ClockKey, ClockRef, EntryRef, OnOwned, Place, TickSpan, Ticks, UserItemOwned};
+use eventfull_store::{ClockNames, StoreError};
 use eventfull_time::Tick;
 
 use super::ShownItem;
@@ -40,6 +41,27 @@ impl Clipboard {
     /// `item` alone, its children left out: what an Alt-drag copies.
     pub(crate) fn one(item: UserItemOwned) -> Self {
         Self { items: vec![item] }
+    }
+
+    /// The items copied from a project of clocks `from`, for a paste into another of clocks `here`, and the clocks of them
+    /// that it does not know ([ClockNames::taken_item]). An item holds its clocks by names of the project it was read in,
+    /// which mean nothing in another.
+    ///
+    /// # Errors
+    ///
+    /// As [ClockNames::saved_item].
+    pub fn taken(&self, from: &ClockNames, here: &ClockNames) -> Result<(Self, Vec<ClockRef>), StoreError> {
+        let (mut items, mut unknown) = (Vec::with_capacity(self.items.len()), Vec::new());
+        for item in &self.items {
+            let taken = here.taken_item(from.saved_item(item.clone())?, from)?;
+            items.push(here.shown_item(taken.item));
+            for clock in taken.unknown {
+                if !unknown.contains(&clock) {
+                    unknown.push(clock);
+                }
+            }
+        }
+        Ok((Self { items }, unknown))
     }
 
     /// The items copied, parents first.
