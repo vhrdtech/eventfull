@@ -9,6 +9,7 @@
 //! it is one of these, is in force again. An actor's undo takes back its newest edit in force
 //! ([ProjectModel::undo_next]), its redo its newest undo in force since its last edit ([ProjectModel::redo_next]).
 //! An entry is undone only while nothing in force after it changed what it changed ([Refusal::ChangedSince]).
+//! An edit undone and redone is taken back by the inverse of its redo, which knows the state the redo met.
 //!
 //! User items form threads one level deep: an item's parent has no parent of its own. A delete of an item takes its
 //! children with it in the same entry, and its inverse puts every one back.
@@ -36,7 +37,7 @@ use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
 use crate::slots::EntryMark;
 use crate::stretches::cut_again;
-use crate::undo_kinds::UndoKinds;
+use crate::undo_kinds::{Turns, UndoKinds};
 use crate::user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_SOURCES_MAX,
     ClipOwned, ClipSource, EDIT_ITEMS_MAX, OnOwned, PUT_ITEMS_MAX, Place, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
@@ -287,6 +288,8 @@ pub struct ProjectModel {
     order: Vec<EntryRef>,
     /// Entries in force no more, each with the undo, redo or revert in force that took it back.
     negated: BTreeMap<EntryRef, EntryRef>,
+    /// Which entry last took each edit out of force or into it.
+    pub(crate) turns: Turns,
     /// The entries that changed each subject, in file order; undos, redos and reverts are not listed.
     pub(crate) touched: BTreeMap<Subject, Vec<EntryRef>>,
     /// Who makes the entry being applied.
@@ -347,6 +350,7 @@ impl ProjectModel {
             order: Vec::new(),
             keepers: BTreeMap::new(),
             negated: BTreeMap::new(),
+            turns: Turns::default(),
             touched: BTreeMap::new(),
             actor: ActorId(0),
             made: BTreeMap::new(),
@@ -1190,7 +1194,8 @@ impl ProjectModel {
         Ok(newest_first(undo))
     }
 
-    /// The edits of a refused [EditItems](crate::EditItems) taken back by `undo`, their inverses, newest first.
+    /// The edits of user items a refused entry made before the one refused, taken back by `undo`, their inverses, newest
+    /// first.
     fn roll_back(&mut self, undo: &[CallOwned]) {
         for call in undo {
             let back = match call {
@@ -1243,14 +1248,48 @@ impl ProjectModel {
             return Err(Refusal::OtherActor { of });
         }
         let undoes = matches!(a.call, CallOwned::Undo(_) | CallOwned::Revert(_));
-        if a.inverse.is_empty() || !self.in_force(of) || (redo && !undoes) {
+        let (edit, leaves) = self.turned_by(of);
+        let nothing = self.entries.get(&edit).is_some_and(|e| e.inverse.is_empty());
+        if nothing || !self.in_force(of) || (redo && !undoes) {
             return Err(Refusal::NotUndoable { of });
         }
         self.check_chain(of)?;
-        let inverse = a.inverse.clone();
-        let undoes = self.apply_all(at, &inverse)?;
+        if self.in_force(edit) != leaves {
+            // an undo and a revert both took the edit back, or both brought it back: the state is as this call wants it
+            self.flip(of, at);
+            return Ok(Vec::new());
+        }
+        let from = self.turns.last(edit);
+        let (_, inverse) = self.call_and_inverse(from).expect("an edit is turned only by entries the model applied");
+        let inverse = inverse.to_vec();
+        let undoes = self.apply_all(at, &inverse).map_err(|r| self.earlier_gone(of, edit).unwrap_or(r))?;
         self.flip(of, at);
+        self.turns.turn(edit, at);
         Ok(undoes)
+    }
+
+    /// The edit at the end of the chain of entries `of` names, and whether it leaves force when `of` is taken back.
+    fn turned_by(&self, of: EntryRef) -> (EntryRef, bool) {
+        let (mut x, mut leaves) = (of, true);
+        while let Some(t) = self.entries.get(&x).and_then(|a| a.call.of()) {
+            (x, leaves) = (t, !leaves);
+        }
+        (x, leaves)
+    }
+
+    /// The refusal that names why edit `edit` can't come back by taking `of` back: since it left, an entry took back an
+    /// earlier change of the same, which `edit` was made on. None where no entry did.
+    fn earlier_gone(&self, of: EntryRef, edit: EntryRef) -> Option<Refusal> {
+        if self.in_force(edit) {
+            return None;
+        }
+        let e = self.entries.get(&edit)?;
+        let left = self.entries.get(&self.turns.last(edit))?.place;
+        let subjects = subjects(edit, &e.call, &e.inverse);
+        let earlier = subjects.iter().filter_map(|s| self.touched.get(s)).flatten();
+        let gone = earlier.filter(|at| self.entries.get(*at).is_some_and(|a| a.place < e.place)).filter_map(|at| self.negated.get(at));
+        let by = gone.filter_map(|by| Some((self.entries.get(by)?.place, *by))).filter(|(place, _)| *place > left).max()?.1;
+        Some(Refusal::ChangedSince { of, by })
     }
 
     /// Refused where taking `of` back changes back what a later entry in force changed: along the chain of entries
@@ -1300,7 +1339,8 @@ impl ProjectModel {
         }
     }
 
-    /// Apply `calls` in order as parts of the entry at `at`; the calls that undo them all, in the order to apply.
+    /// Apply `calls` in order as parts of the entry at `at`, all or none; the calls that undo them all, in the order to
+    /// apply.
     fn apply_all(&mut self, at: EntryRef, calls: &[CallOwned]) -> Applied {
         let replaying = core::mem::replace(&mut self.replaying, true);
         let mut undoes = Vec::new();
@@ -1308,6 +1348,8 @@ impl ProjectModel {
             match self.take(at, c) {
                 Ok(u) => undoes.push(u),
                 Err(r) => {
+                    // more than one call undoes only an edit of user items
+                    self.roll_back(&newest_first(undoes));
                     self.replaying = replaying;
                     return Err(r);
                 }
