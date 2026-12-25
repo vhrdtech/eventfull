@@ -2562,12 +2562,13 @@ checked against the code on 3 Dec 2026.
     the view says so and what helps.
   - `LIT_SAMPLES_MAX` samples a frame at most, fewer while frames are slow, shared by the paths of a view.
   - The GPU keeps textures of the view's size, no list of strokes: memory does not grow with the path. The light is
-    32 bit floats, so millions of strokes add up without loss, where the adapter can draw into them, else 16 bit.
+    summed in two half floats, a value and its rest, so millions of strokes add up without loss on every backend, OpenGL too.
   - A provider that lost a beam's light, such as one in another window, says so (`BeamProvider::kept`); the beam begins again.
   - Where: `eventfull_view/src/xy/beam/`, `xy/read.rs`; `eventfull_timeline/src/xy/long.rs`; `eventfull_gpu/src/beams/`;
     bench `xy-film`.
   - Tested: `eventfull_gpu/tests/it/xy_film.rs` (the picture at the cursor forwards, after a jump, backwards; for ever and
-    lines); kittests `eventfull_timeline/tests/ui/xy_long.rs`; `xy::beam::tests`; `eventfull_view/tests/it/xy.rs`.
+    lines; the few strokes of every frame); kittests `eventfull_timeline/tests/ui/xy_long.rs`; `xy::beam::tests`;
+    `eventfull_view/tests/it/xy.rs`.
   - Open: the frame time on a fast GPU is not measured.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
