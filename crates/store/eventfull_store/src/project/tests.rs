@@ -514,3 +514,28 @@ fn a_file_with_too_many_kept_clocks_opens_and_says_so() {
     p.close().expect("closed");
     assert_eq!(mirrors(&ProjectFile::open(&path, options()).expect("opened again")), ["a", "b", "c", "m"]);
 }
+
+/// While the file a compact left is read again, a store open to read shows the paths of its last whole refresh.
+#[test]
+fn a_store_open_to_read_shows_its_paths_while_the_file_is_read_again() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let value = eventfull_core::PathValueOwned {
+        content: eventfull_core::PathContentOwned::Typed(eventfull_core::TypedItemOwned {
+            ty: eventfull_core::type_ref_owned("Marker"),
+            value: vec![1],
+        }),
+        runs: Vec::new(),
+        blobs: Vec::new(),
+    };
+    let put = eventfull_core::PutPathOwned { path: "data/a".into(), value: value.clone(), moved_from: None };
+    let w = crate::Store::open(&path, crate::StoreOptions::deterministic()).expect("opened");
+    w.edit_paths(vec![eventfull_core::PathEditOwned::Put(put)]).expect("put");
+    w.close().expect("closed");
+    let r = crate::Store::open_read(&path, crate::StoreOptions::deterministic(), crate::Follow::OnRefresh).expect("opened to read");
+    // what the follower does before it takes the entries of the new file
+    let inner = r.project().inner();
+    inner.seed_followed(ProjectModel::new(inner.project_id()));
+    assert_eq!(r.path_value("data/a"), Some(value));
+    assert_eq!(r.paths_below("data", None, exact_units::Count::new(9)).paths, ["data/a"]);
+}

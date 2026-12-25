@@ -80,26 +80,27 @@ impl Store {
         self.edit_paths_made(actor, |_| Ok(edits))
     }
 
-    /// What is at `path` now; none where nothing is.
+    /// What is at `path` now; none where nothing is. In a store open to read, as of its last whole refresh.
     pub fn path_value(&self, path: &str) -> Option<PathValueOwned> {
-        self.inner.project.inner().with_model(|m| m.state.paths.get(path).cloned())
+        self.inner.project.inner().with_state(|s| s.paths.get(path).cloned())
     }
 
     /// At most `count` of the paths in folder `folder` and the folders in it, `data` or `files/bench`, those after `after`
     /// where one is given: the last of the page before, which need not be there any more. A path named as the folder
-    /// itself is not among them.
+    /// itself is not among them. In a store open to read, as of its last whole refresh.
     pub fn paths_below(&self, folder: &str, after: Option<&str>, count: Count<units::Item, u32>) -> PathPage {
         let folder = format!("{}/", folder.trim_end_matches('/'));
         let from = after.filter(|a| **a > *folder).unwrap_or(&folder);
-        self.inner.project.inner().with_model(|m| {
-            let rest = m.state.paths.range::<str, _>((Bound::Excluded(from), Bound::Unbounded));
+        self.inner.project.inner().with_state(|s| {
+            let rest = s.paths.range::<str, _>((Bound::Excluded(from), Bound::Unbounded));
             let mut below = rest.map(|(path, _)| path).take_while(|path| path.starts_with(&folder));
             let paths = below.by_ref().take(count.get() as usize).cloned().collect();
             PathPage { paths, more: below.next().is_some() }
         })
     }
 
-    /// The versions of `path` in force, the oldest first; a path that was moved here starts at the move.
+    /// The versions of `path` in force, the oldest first; a path that was moved here starts at the move. In a store open to
+    /// read, those of the entries read so far: fewer while a file that a compact replaced is read again.
     pub fn path_versions(&self, path: &str) -> Vec<StoredPathVersion> {
         self.inner
             .project

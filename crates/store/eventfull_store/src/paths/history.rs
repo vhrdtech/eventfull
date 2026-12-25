@@ -25,7 +25,7 @@ pub struct PathTrail {
 impl Store {
     /// At most `count` versions in force of what is at `path`, the newest first, followed back through its moves: before a
     /// move come the versions of the path it was moved from, never those of a value it was moved over
-    /// ([Store::path_versions] has them).
+    /// ([Store::path_versions] has them, and says which a store open to read knows).
     pub fn path_trail(&self, path: &str, count: Count<units::Item, u32>) -> PathTrail {
         let count_max = count.get() as usize;
         self.inner.project.inner().with_model(|m| {
