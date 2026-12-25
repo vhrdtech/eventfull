@@ -1,0 +1,256 @@
+//! Fits against scipy, against the bands a curve was made of, and where a fit gives no answer.
+
+use eventfull_curve::{
+    BANDS_MAX, Band, Bound, Caution, Curve, CurveError, Fit, FitSettings, Noise, NoiseUsed, Outcome, Parameter, Region, Role, Shape,
+    SmoothSettings, fit_bands, smooth,
+};
+use proptest::prelude::*;
+
+use crate::made::{even, gauss, lorentz, near, noise, normal};
+use crate::reference::{FIT, FIT_CORRELATION, FIT_ERRORS, FIT_ERRORS_GIVEN, FULL_WIDTH, RATIOS};
+
+/// The curve of the reference: a Voigt and a pseudo-Voigt band that overlap, on a line, with uniform noise.
+fn overlapping() -> (Vec<f64>, Vec<f64>) {
+    let x = even(0.0, 0.5, 400);
+    let exact = Curve::new(&x, &x).unwrap();
+    let held = |values: [f64; 4]| values.map(Parameter::held);
+    let [a, b, c, d] = held([80.0, 70.0, 8.0, 6.0]);
+    let [e, f, g, h] = held([50.0, 95.0, 14.0, 0.4]);
+    let settings = FitSettings::new(vec![Band::voigt(a, b, c, d), Band::pseudo_voigt(e, f, g, h)]).unwrap();
+    let bands = fit_bands(&exact, &settings, Noise::FromResiduals).unwrap().fitted;
+    let y = x.iter().zip(bands).zip(noise(400, 11));
+    let y = y.map(|((x, bands), noise)| bands + 20.0 + 5.0 * (x - 99.75) / 99.75 + 0.8 * noise).collect();
+    (x, y)
+}
+
+fn start() -> FitSettings {
+    let bands = vec![Band::voigt(70.0, 68.0, 6.0, 6.0), Band::pseudo_voigt(40.0, 97.0, 12.0, 0.5)];
+    FitSettings::new(bands).unwrap().baseline(1).unwrap()
+}
+
+fn errors(fit: &Fit) -> Vec<f64> {
+    fit.parameters().map(|p| p.estimate.error.expect("a converged fit has errors")).collect()
+}
+
+#[test]
+fn parameters_errors_and_correlations_agree_with_scipy() {
+    let (x, y) = overlapping();
+    let curve = Curve::new(&x, &y).unwrap();
+    let fit = fit_bands(&curve, &start(), Noise::FromResiduals).unwrap();
+    assert_eq!(fit.outcome, Outcome::Converged);
+    for (i, parameter) in fit.parameters().enumerate() {
+        near(parameter.estimate.value, FIT[i], 1e-3 * FIT_ERRORS[i]);
+        near(errors(&fit)[i], FIT_ERRORS[i], 1e-3 * FIT_ERRORS[i]);
+        near(fit.correlation(0, i).unwrap(), FIT_CORRELATION[i], 1e-3);
+    }
+    let given = fit_bands(&curve, &start(), Noise::Same(0.5)).unwrap();
+    for (error, reference) in errors(&given).iter().zip(FIT_ERRORS_GIVEN) {
+        near(*error, reference, 1e-3 * reference);
+    }
+    assert_eq!(given.noise, NoiseUsed::Given);
+    assert!(given.cautions.is_empty(), "{:?}", given.cautions);
+    let per_row = fit_bands(&curve, &start(), Noise::PerRow(&[0.5; 400])).unwrap();
+    assert_eq!(per_row.bands, given.bands);
+}
+
+#[test]
+fn ratios_areas_and_widths_carry_their_errors() {
+    let (x, y) = overlapping();
+    let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &start(), Noise::FromResiduals).unwrap();
+    let heights = fit.height_ratio(1, 0).unwrap();
+    let areas = fit.area_ratio(1, 0).unwrap();
+    let figures = [heights, areas, fit.bands[0].area];
+    for (figure, reference) in figures.iter().zip(RATIOS.as_chunks::<2>().0) {
+        near(figure.value, reference[0], 1e-5 * reference[0]);
+        near(figure.error.unwrap(), reference[1], 1e-3 * reference[1]);
+    }
+    near(fit.bands[0].full_width.value, FULL_WIDTH[0], 1e-5 * FULL_WIDTH[0]);
+    near(fit.bands[0].full_width.error.unwrap(), FULL_WIDTH[1], 1e-3 * FULL_WIDTH[1]);
+    assert_eq!(fit.height_ratio(0, 2), None);
+}
+
+#[test]
+fn noise_from_the_data_is_said_and_smoothed_data_is_noticed() {
+    let (x, y) = overlapping();
+    let curve = Curve::new(&x, &y).unwrap();
+    let raw = fit_bands(&curve, &start(), Noise::FromResiduals).unwrap();
+    assert!(matches!(raw.noise, NoiseUsed::FromResiduals(noise) if (noise - 0.8 / 3.0_f64.sqrt()).abs() < 0.05));
+    assert_eq!(raw.cautions, [Caution::NoiseFromData]);
+    assert!(raw.cautions[0].to_string().contains("smoothed or resampled, the errors are too small"));
+
+    let smoothed = smooth(&curve, &SmoothSettings::new(9, 2).unwrap()).unwrap();
+    let fit = fit_bands(&Curve::new(&x, &smoothed.y).unwrap(), &start(), Noise::FromResiduals).unwrap();
+    assert!(fit.cautions.iter().any(|c| matches!(c, Caution::PointsNotIndependent(_))), "{:?}", fit.cautions);
+    assert!(errors(&fit)[0] < 0.8 * errors(&raw)[0], "the errors are too small, as the docs say");
+}
+
+#[test]
+fn a_parameter_at_its_bound_is_named() {
+    let x = even(0.0, 1.0, 100);
+    let y: Vec<f64> = x.iter().zip(normal(100, 8)).map(|(x, n)| lorentz(*x, 50.0, 50.0, 20.0) + 0.1 * n).collect();
+    let narrow = Parameter::from(8.0).between(2.0, 12.0);
+    let fit = fit_bands(
+        &Curve::new(&x, &y).unwrap(),
+        &FitSettings::new(vec![Band::lorentz(40.0, 48.0, narrow)]).unwrap(),
+        Noise::Same(0.1),
+    )
+    .unwrap();
+    assert_eq!(fit.outcome, Outcome::Converged);
+    let width = fit.bands[0].parameters[2];
+    assert_eq!((width.estimate.value, width.bound, width.estimate.error), (12.0, Some(Bound::Most), None));
+    assert!(fit.bands[0].parameters[0].estimate.error.is_some());
+    assert!(fit.cautions.contains(&Caution::AtBound));
+    assert_eq!(fit.correlation(0, 2), None);
+}
+
+#[test]
+fn a_held_parameter_stays_and_has_no_error() {
+    let x = even(0.0, 1.0, 100);
+    let y: Vec<f64> = x.iter().map(|x| gauss(*x, 50.0, 50.0, 20.0)).collect();
+    let settings = FitSettings::new(vec![Band::gauss(40.0, Parameter::held(51.0), 15.0)]).unwrap();
+    let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &settings, Noise::Same(1.0)).unwrap();
+    let centre = fit.bands[0].parameters[1];
+    assert_eq!((centre.estimate.value, centre.estimate.error, centre.held, centre.bound), (51.0, None, true, None));
+    assert_eq!(fit.freedom, 98);
+}
+
+#[test]
+fn a_fit_cut_short_or_undetermined_gives_no_errors() {
+    let (x, y) = overlapping();
+    let curve = Curve::new(&x, &y).unwrap();
+    let short = fit_bands(&curve, &start().iterations_max(2).unwrap(), Noise::Same(0.5)).unwrap();
+    assert_eq!(short.outcome, Outcome::RoundsRanOut);
+    assert!(short.cautions.contains(&Caution::NotConverged));
+    assert!(short.parameters().all(|p| p.estimate.error.is_none()));
+
+    // Two equal bands in one place: the curve does not say which of them has which height.
+    let twins = FitSettings::new(vec![Band::lorentz(20.0, 70.0, 10.0), Band::lorentz(20.0, 70.0, 10.0)]).unwrap();
+    let y: Vec<f64> = x.iter().map(|x| lorentz(*x, 50.0, 70.0, 12.0)).collect();
+    let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &twins, Noise::Same(0.5)).unwrap();
+    assert_eq!(fit.outcome, Outcome::Converged);
+    assert!(fit.cautions.contains(&Caution::Undetermined), "{:?}", fit.cautions);
+    near(fit.bands[0].parameters[0].estimate.value + fit.bands[1].parameters[0].estimate.value, 50.0, 1e-6);
+}
+
+#[test]
+fn a_region_and_missing_cells_are_left_out() {
+    let x = even(0.0, 1.0, 200);
+    let mut y: Vec<f64> = x.iter().map(|x| lorentz(*x, 50.0, 60.0, 20.0) + if *x > 120.0 { 1e4 } else { 0.0 }).collect();
+    y[55] = f64::NAN;
+    let settings = FitSettings::new(vec![Band::lorentz(30.0, 55.0, 10.0)])
+        .unwrap()
+        .region(Region::new(0.0, 120.0).unwrap());
+    let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &settings, Noise::FromResiduals).unwrap();
+    near(fit.bands[0].parameters[2].estimate.value, 20.0, 1e-7);
+    assert!(fit.residuals[55].is_nan() && fit.fitted[55].is_finite() && fit.fitted[150].is_nan());
+}
+
+#[test]
+fn starts_that_no_fit_can_have_are_refused() {
+    let x = even(0.0, 1.0, 20);
+    let curve = Curve::new(&x, &x).unwrap();
+    let refused = |band: Band| fit_bands(&curve, &FitSettings::new(vec![band]).unwrap(), Noise::FromResiduals).unwrap_err();
+    assert!(matches!(refused(Band::lorentz(1.0, 50.0, 3.0)), CurveError::Setting { .. }), "a centre outside");
+    assert!(matches!(refused(Band::lorentz(1.0, 5.0, -3.0)), CurveError::Setting { .. }), "a negative width");
+    assert!(
+        matches!(refused(Band::pseudo_voigt(1.0, 5.0, 3.0, 1.5)), CurveError::Setting { .. }),
+        "a share past 1"
+    );
+    assert!(matches!(refused(Band::gauss(f64::NAN, 5.0, 3.0)), CurveError::Setting { .. }), "no height");
+    let bands = |n: usize| vec![Band::lorentz(1.0, 5.0, 3.0); n];
+    assert!(FitSettings::new(bands(0)).is_err() && FitSettings::new(bands(BANDS_MAX + 1)).is_err());
+    let many = fit_bands(&curve, &FitSettings::new(bands(7)).unwrap(), Noise::FromResiduals);
+    assert!(matches!(many, Err(CurveError::TooFew { has: 20, needs: 22, .. })), "{many:?}");
+    let settings = FitSettings::new(bands(1)).unwrap();
+    assert!(fit_bands(&curve, &settings, Noise::Same(0.0)).is_err());
+    assert!(fit_bands(&curve, &settings, Noise::PerRow(&[1.0])).is_err());
+}
+
+/// The errors are those that repeated measurements scatter by.
+#[test]
+fn errors_are_the_scatter_of_repeated_fits() {
+    let x = even(0.0, 1.0, 120);
+    let (mut widths, mut told) = (Vec::new(), 0.0);
+    for seed in 0..300 {
+        let y: Vec<f64> = x.iter().zip(normal(120, 1000 + seed)).map(|(x, n)| gauss(*x, 30.0, 60.0, 18.0) + n).collect();
+        let settings = FitSettings::new(vec![Band::gauss(20.0, 58.0, 14.0)]).unwrap();
+        let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &settings, Noise::FromResiduals).unwrap();
+        let width = fit.bands[0].parameters[2].estimate;
+        widths.push(width.value);
+        told += width.error.unwrap() / 300.0;
+    }
+    let mean = widths.iter().sum::<f64>() / 300.0;
+    let scatter = (widths.iter().map(|w| (w - mean).powi(2)).sum::<f64>() / 299.0).sqrt();
+    near(scatter / told, 1.0, 0.13);
+}
+
+/// Pinned, so that a platform or a compiler that computes otherwise is noticed.
+#[test]
+fn a_fit_has_the_same_bits_everywhere() {
+    let (x, y) = overlapping();
+    let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &start(), Noise::FromResiduals).unwrap();
+    let bits: Vec<u64> = fit.parameters().map(|p| p.estimate.value.to_bits()).collect();
+    assert_eq!(bits, PINNED, "{bits:?}");
+}
+
+const PINNED: [u64; 10] = [
+    4_635_322_279_110_635_528,
+    4_634_625_909_357_841_862,
+    4_620_790_491_148_616_122,
+    4_618_205_049_258_474_994,
+    4_632_269_321_958_813_499,
+    4_636_383_773_678_959_003,
+    4_624_053_967_757_086_618,
+    4_601_301_533_946_852_457,
+    4_626_311_451_105_146_764,
+    4_617_318_899_678_879_379,
+];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Every shape is found again from a start some way off, without noise.
+    #[test]
+    fn a_band_is_found_again(shape in 0_usize..4, height in 1.0..1e5, centre in 60.0..140.0, width in 6.0..30.0, off in -0.3..0.3, share in 0.1..0.9) {
+        let shape = [Shape::Lorentz, Shape::Gauss, Shape::PseudoVoigt, Shape::Voigt][shape];
+        let true_band = match shape {
+            Shape::PseudoVoigt => vec![height, centre, width, share],
+            Shape::Voigt => vec![height, centre, width, width * share],
+            Shape::Lorentz | Shape::Gauss => vec![height, centre, width],
+        };
+        let x = even(0.0, 0.5, 400);
+        let held: Vec<Parameter> = true_band.iter().map(|value| Parameter::held(*value)).collect();
+        let band = match (shape, held.as_slice()) {
+            (Shape::Lorentz, [a, b, c]) => Band::lorentz(*a, *b, *c),
+            (Shape::Gauss, [a, b, c]) => Band::gauss(*a, *b, *c),
+            (Shape::PseudoVoigt, [a, b, c, d]) => Band::pseudo_voigt(*a, *b, *c, *d),
+            (_, [a, b, c, d]) => Band::voigt(*a, *b, *c, *d),
+            _ => unreachable!("every shape has three or four parameters"),
+        };
+        let y = fit_bands(&Curve::new(&x, &x).unwrap(), &FitSettings::new(vec![band]).unwrap(), Noise::FromResiduals).unwrap().fitted;
+        let start = Band::of(shape, height * (1.0 + off), centre + off * width, width * (1.0 - off));
+        let settings = FitSettings::new(vec![start]).unwrap().baseline(1).unwrap();
+        let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &settings, Noise::FromResiduals).unwrap();
+        prop_assert_eq!(fit.outcome, Outcome::Converged);
+        for (fitted, exact) in fit.bands[0].parameters.iter().zip(&true_band) {
+            prop_assert!((fitted.estimate.value - exact).abs() < 1e-5 * exact.abs(), "{:?}: {} for {exact}", fitted.role, fitted.estimate.value);
+        }
+        prop_assert!(fit.bands[0].get(Role::Height).is_some());
+    }
+
+    /// No parameter ever leaves its bounds, whatever the points say.
+    #[test]
+    fn bounds_hold_over_any_points(seed: u64, least in 1.0..5.0, room in 0.1..5.0, rounds in 1_usize..40) {
+        let x = even(0.0, 1.0, 60);
+        let y: Vec<f64> = noise(60, seed).iter().map(|y| y * 100.0).collect();
+        let width = Parameter::from(least + room / 2.0).between(least, least + room);
+        let centre = Parameter::from(30.0).between(28.0, 33.0);
+        let settings = FitSettings::new(vec![Band::voigt(10.0, centre, width, 1.0)]).unwrap().iterations_max(rounds).unwrap();
+        let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &settings, Noise::FromResiduals).unwrap();
+        let [_, centre, width, lorentz] = fit.bands[0].parameters.as_slice() else { panic!("a Voigt band has four parameters") };
+        prop_assert!((28.0..=33.0).contains(&centre.estimate.value));
+        prop_assert!(width.estimate.value >= least && width.estimate.value <= least + room);
+        prop_assert!(lorentz.estimate.value >= 0.0);
+        prop_assert!(fit.fitted.iter().all(|y| y.is_finite()));
+    }
+}
