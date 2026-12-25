@@ -967,6 +967,78 @@ mod tests {
         assert_eq!(first.definitions.len(), 2, "not the track that is only the other run's");
     }
 
+    /// A project of two pieces with a run on a clock, written to `path`; the run.
+    fn clocked(path: &std::path::Path) -> OwnerId {
+        use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
+        let project = crate::ProjectFile::create(path, crate::ProjectOptions::deterministic()).expect("created");
+        let mut w = crate::RunWriter::begin_in(&project, &record(), crate::RunOptions::deterministic()).expect("run");
+        let rate = Rate::new(ww_tape::Magnitude::pow10(9));
+        let clock = Clock::with_tick_resolution(ClockKey(7), ClockOrigin::Boot, rate, "c".into()).expect("a clock");
+        let clock = w.add_clock(&clock).expect("defined");
+        w.add_events_track(&crate::describe::store_track(1, clock, "t", "Entry")).expect("added");
+        project.cut().expect("cut");
+        let run = w.id().to_tape();
+        w.close(crate::CloseAs::Closed).expect("closed");
+        project.close().expect("closed");
+        run
+    }
+
+    /// A reader takes the pieces in the order of their chain, the index holds them as they lie: where the two differ, the
+    /// index says nothing of a run's clocks, and the run is to be opened.
+    #[test]
+    fn an_index_of_pieces_out_of_order_tells_no_clocks() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        let run = clocked(&path);
+        let bytes = std::fs::read(&path).expect("the file");
+        let index = ProjectIndex::read(&bytes[..]).expect("the index");
+        let (said, elsewhere) = index.clocks_of(run).expect("pieces in order tell");
+        assert_eq!((said.clocks.len(), elsewhere), (1, Vec::new()));
+
+        let at = |p: &KeptPiece| usize::try_from(p.start).expect("small")..usize::try_from(p.end).expect("small");
+        let [first, second] = &index.infos[..] else {
+            panic!("two pieces: {}", index.infos.len())
+        };
+        let swapped = [second, first].map(|p| bytes.get(at(p)).expect("in the file")).concat();
+        let index = ProjectIndex::read(&swapped[..]).expect("the index");
+        assert_eq!(index.infos.len(), 2, "both pieces read");
+        assert!(index.damage.is_empty() && index.pieces.iter().all(Option::is_some), "no damage but the order");
+        assert!(index.clocks_of(run).is_none(), "the order a reader takes them in is another");
+    }
+
+    /// A definition that does not decode may be a clock of any run: the index says nothing of a run's clocks then, and
+    /// opening the run says what is wrong.
+    #[test]
+    fn an_index_with_a_definition_that_does_not_decode_tells_no_clocks() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        let run = clocked(&path);
+        let bytes = std::fs::read(&path).expect("the file");
+        // the file's index, its last piece with one definition more
+        let told = |more: Option<Vec<u8>>| {
+            let mut index = ProjectIndex::read(&bytes[..]).expect("the index");
+            let info = index.infos.last().expect("a piece").clone();
+            let mut found = index.pieces.pop().flatten().expect("reads").found;
+            let hashes = more.iter().map(|d| ItemHash::of(d));
+            found.hashes = found.hashes.iter().copied().chain(hashes).collect();
+            found.definitions = found.definitions.iter().cloned().chain(more.map(Arc::from)).collect();
+            let mut numbers = Numbers::default();
+            let mut filed = file(&bytes[..], &info, found, &mut numbers).expect("filed");
+            filed.file_shared(piece_owner(&info), &numbers);
+            index.pieces.push(Some(filed));
+            index.clocks_of(run).map(|(d, _)| d.clocks.len())
+        };
+        assert_eq!(told(None), Some(1));
+        let index = ProjectIndex::read(&bytes[..]).expect("the index");
+        let mut definitions = index.pieces.iter().flatten().flat_map(|p| p.found.definitions.iter());
+        let clock = definitions
+            .find(|d| matches!(DescribeOwned::from_ww_bytes_owned(d), Ok(DescribeOwned::Clock(_))))
+            .expect("a clock");
+        let short: Vec<u8> = clock.iter().copied().take(clock.len() / 2).collect();
+        assert!(DescribeOwned::from_ww_bytes_owned(&short).is_err(), "does not decode");
+        assert_eq!(told(Some(short)), None);
+    }
+
     /// A bundle of the file is read once: every run's reader holds the same bytes, however many runs there are.
     #[test]
     fn the_readers_of_a_file_share_its_bundles() {
