@@ -561,6 +561,46 @@ fn a_slot_of_a_path_that_breaks_a_rule_costs_no_other_path() {
     assert!(told.contains(&Undecided::SlotsLost { slots: 1 }), "{told:?}");
 }
 
+/// A writer killed before the slots of its last entry were written leaves them behind, so the next one writes them all again:
+/// the slot that was left out stays and is told by every later open.
+#[test]
+fn a_slot_left_out_is_told_after_the_slots_are_written_again() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("pieces");
+    let options = || StoreOptions::new(ProjectOptions { layout: ProjectLayout::Pieces, ..ProjectOptions::deterministic() });
+    let store = Store::open(&path, options()).expect("open");
+    store.edit_paths(["files/first", SOUND].map(|n| put(n, value(1))).into()).expect("put");
+    store.cut().expect("cut");
+    store.edit_paths(vec![put("files/last", value(1))]).expect("put");
+    assert_eq!(store.project().trim(1).expect("trimmed").removed, 1);
+    store.project().flush().expect("flush");
+    let pieces = ww_tape_fs::chain::piece_files(&path).expect("the pieces");
+    let [piece] = &pieces[..] else { panic!("one piece is left: {pieces:?}") };
+    let blocks = |bytes: &[u8]| boundaries(bytes).last().copied().expect("a boundary");
+    let before = blocks(&std::fs::read(&piece.path).expect("read"));
+    store.edit_paths(vec![put("files/more", value(1))]).expect("put");
+    drop(store);
+    assert!(renamed_in_file(&piece.path, SOUND, BROKEN) >= 1, "its slot");
+    let whole = std::fs::read(&piece.path).expect("read");
+    let cuts: Vec<usize> = boundaries(&whole).into_iter().filter(|at| *at >= before).collect();
+    assert!(cuts.len() > 2, "an entry and its slots");
+    let mut kept = BTreeSet::new();
+    for cut in cuts {
+        let path = root.path().join(format!("cut-{cut}"));
+        std::fs::create_dir(&path).expect("a folder");
+        std::fs::write(path.join(piece.path.file_name().expect("a name")), &whole[..cut]).expect("write");
+        let store = Store::open(&path, options()).expect("open");
+        assert_eq!(store.project().lost().slots, 1, "cut at {cut}");
+        kept.insert(store.path_value("files/more").is_some());
+        store.edit_paths(vec![put("files/next", value(1))]).expect("put");
+        drop(store);
+        let store = Store::open(&path, options()).expect("open again");
+        assert_eq!(store.project().lost().slots, 1, "cut at {cut}, after an edit");
+        assert_eq!(store.path_value("files/next"), Some(value(1)));
+    }
+    assert_eq!(kept, BTreeSet::from([false, true]), "cut before the entry and after it");
+}
+
 /// A trim that stores a file again adds nothing to the state, so it goes on where the state is full.
 #[test]
 fn a_trim_goes_on_when_the_state_is_full() {

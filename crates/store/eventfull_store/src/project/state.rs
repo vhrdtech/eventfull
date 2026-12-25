@@ -151,6 +151,8 @@ pub(super) struct SlotsWritten {
     keys: BTreeMap<Vec<u8>, u64>,
     /// The sum of the bytes of [Self::keys]
     bytes: u64,
+    /// Those of [Self::keys] the open left out of its model ([Known::left_out])
+    left_out: BTreeSet<Vec<u8>>,
     /// The file's slots may differ from the model's: the next write puts every slot
     behind: bool,
 }
@@ -160,7 +162,13 @@ impl SlotsWritten {
     pub(super) fn new(mux: &TapeMux<RunTapes>, track: TrackNum, known: Known) -> Result<Self, StoreError> {
         let handle = mux.state(track).map_err(StoreError::Mux)?;
         let bytes = known.keys.values().copied().fold(0, u64::saturating_add);
-        Ok(Self { handle, keys: known.keys, bytes, behind: known.behind })
+        Ok(Self {
+            handle,
+            keys: known.keys,
+            bytes,
+            left_out: known.left_out,
+            behind: known.behind,
+        })
     }
 
     /// Refused ([Refused::StateFull]) when `call` adds to the state of `model` at the limit of `room`: asked before it
@@ -216,7 +224,7 @@ impl SlotsWritten {
         debug_assert!(taken || self.behind, "slots the mux failed to take are behind");
     }
 
-    /// Put every slot of `model` when they are behind it, and delete every other key.
+    /// Put every slot of `model` when they are behind it, and delete every other key but those the open left out.
     pub(super) fn catch_up(&mut self, model: &ProjectModel) -> Result<(), StoreError> {
         let Some(last) = model.next_place().checked_sub(1).filter(|_| self.behind) else {
             return Ok(());
@@ -256,7 +264,9 @@ impl SlotsWritten {
         }
         if full {
             let live: BTreeSet<&Vec<u8>> = puts.iter().map(|(k, _)| k).chain(head.iter().map(|(k, _)| k)).collect();
-            let gone: Vec<Vec<u8>> = self.keys.keys().filter(|k| !live.contains(k)).cloned().collect();
+            // a slot left out is all there is of what it holds: deleted, no later open could tell it is lost
+            let stale = |k: &&Vec<u8>| !live.contains(k) && !self.left_out.contains(*k);
+            let gone: Vec<Vec<u8>> = self.keys.keys().filter(stale).cloned().collect();
             puts.extend(gone.into_iter().map(|k| (k, None)));
         }
         puts.extend(head);
@@ -295,6 +305,9 @@ impl SlotsWritten {
 pub(crate) struct Known {
     /// Every key live at the chain's end, with the bytes of its slot
     pub keys: BTreeMap<Vec<u8>, u64>,
+    /// Those of [Self::keys] the model the open read was made without ([ProjectModel::slots_left_out]): none while the
+    /// first piece is held, whose entries hold the state
+    pub left_out: BTreeSet<Vec<u8>>,
     /// The slots at the chain's end are not the model's the open read
     pub behind: bool,
 }
@@ -362,16 +375,26 @@ pub(crate) fn model_held(path: &std::path::Path, project: ProjectId) -> Result<O
     }
 }
 
-/// The keys live at the chain's end and whether they are behind a model that applied `applied` entries. Reads every
-/// live slot: only an open to write needs them.
-pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, applied: u64) -> Result<Known, StoreError> {
+/// The keys live at the chain's end, those `model` was made without, and whether they are behind it. Reads every live
+/// slot: only an open to write needs them.
+pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, model: &ProjectModel) -> Result<Known, StoreError> {
     let Some(keys) = r.keys_at(state_id(), Tick(i64::MAX), &[])? else {
-        return Ok(Known { keys: BTreeMap::new(), behind: true });
+        return Ok(Known { behind: true, ..Known::default() });
     };
     let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
     let at_end = keys.keys.get(&head).and_then(|v| applied_by(&v.value));
+    let lost = |key: &[u8], value: &[u8]| match SlotKey::from_ww_bytes(key) {
+        Ok(k) => model.is_slot_left_out(k) || SlotOwned::from_ww_bytes_owned(value).is_err(),
+        Err(_) => true,
+    };
+    let left_out = if r.holds_first_piece() {
+        BTreeSet::new()
+    } else {
+        keys.keys.iter().filter(|(k, v)| lost(k, &v.value)).map(|(k, _)| k.clone()).collect()
+    };
     Ok(Known {
-        behind: !keys.whole || at_end != Some(applied),
+        behind: !keys.whole || at_end != Some(model.next_place()),
+        left_out,
         keys: keys
             .keys
             .into_iter()

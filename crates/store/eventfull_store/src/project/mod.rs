@@ -2064,7 +2064,7 @@ fn read_chain(
     lost.slots = read.model.slots_left_out();
     let known = match read_for {
         ReadFor::State => None,
-        ReadFor::Writing => Some(state::known_at_end(r, read.model.next_place())?),
+        ReadFor::Writing => Some(state::known_at_end(r, &read.model)?),
     };
     let wire = r.described().entry_track_wire(PROJECT_TRACK);
     Ok(Some((
