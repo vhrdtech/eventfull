@@ -1,6 +1,7 @@
 //! What an author writes arrives, and what was on the way when a link broke goes again (FEED-7).
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
@@ -8,7 +9,7 @@ use std::time::Duration;
 
 use eventfull_feed::{
     Begin, Broken, Carrier, EventBatch, EventRef, FeedReader, FeedWriter, LinkOptions, MemoryEnd, MemoryLink, Misuse, News, Pump,
-    PumpError, ReadError, ReadItems as _, Receiver, SampleBatch, TrackForm, TrackShape, WriteError, WriteItems as _, halves,
+    PumpError, ReadError, ReadItems as _, Receiver, SampleBatch, SampleFlags, TrackForm, TrackShape, WriteError, WriteItems as _, halves,
 };
 use eventfull_feed_api::{
     Bad, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Next, Part, REPLACED_MAPS_MAX, RunId, TRACKS_MAX,
@@ -34,6 +35,8 @@ struct Got {
     events: Vec<Event>,
     /// Number, tick, values
     samples: Vec<(u64, i64, Vec<i16>)>,
+    /// Those of samples with flags, by number
+    flagged: BTreeMap<u64, u32>,
     /// First item, how many, why
     gaps: Vec<(u64, u64, GapCause)>,
     /// The last of each track
@@ -58,6 +61,10 @@ impl Got {
                 }
             }
             News::Samples(b) => {
+                for (run, flags) in b.flags.runs() {
+                    let numbers = run.map(|i| b.first_item.get() + u64::try_from(i).expect("small"));
+                    self.flagged.extend(numbers.map(|number| (number, flags)));
+                }
                 let period = Ratio64::new(8, 1).expect("a period");
                 let values = b.values.get::<i16>().expect("the element of the track");
                 for (number, sample) in (b.first_item.get()..).zip(values.chunks(2)) {
@@ -81,6 +88,20 @@ impl Got {
     fn payloads(&self) -> Vec<&[u8]> {
         self.events.iter().map(|e| e.4.as_slice()).collect()
     }
+}
+
+/// The flags of the samples `range` of the made run: runs that touch, runs apart, and samples without.
+fn flags_of(range: Range<usize>) -> SampleFlags {
+    let mut flags = SampleFlags::default();
+    for (at, sample) in range.enumerate() {
+        let word = match sample % 97 {
+            10..30 => 1,
+            30..33 => 6,
+            _ => 0,
+        };
+        flags.push(at..at + 1, word);
+    }
+    flags
 }
 
 /// The made run as news in batches of `step` items, the tracks in turn.
@@ -129,6 +150,7 @@ fn whole_run(step: usize) -> Vec<News> {
                 grid,
                 shape,
                 values: made.samples[sample * 2..until * 2].to_vec().into(),
+                flags: flags_of(sample..until),
             }));
         }
         sample = until;
@@ -147,6 +169,7 @@ fn whole_run_over(seed: u64) -> u32 {
     let news = whole_run(1 + usize::try_from(seed % 90).expect("small"));
     let mut want = Got::default();
     news.iter().cloned().for_each(|n| want.add(n));
+    assert!(want.flagged.len() > 400, "many samples are flagged");
 
     let link = MemoryLink::new(seed, LinkOptions { frames_max: 8, ..LinkOptions::default() });
     let limits = Limits { frame: Fixed::new(900), ..Limits::DEFAULT };

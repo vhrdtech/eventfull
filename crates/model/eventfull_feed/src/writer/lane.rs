@@ -4,20 +4,19 @@ use std::collections::VecDeque;
 
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
 use eventfull_time::Tick;
+use ww_tape::flag_runs::FLAG_RUN_LEN;
 use ww_tape::series::is_gap;
 use ww_tape::{ItemNum, Ratio64, SeriesGrid, TrackNum};
 
 use super::error::{Misuse, WriteError};
 use super::written::Direction;
 use crate::batch::{EVENT_COLUMNS, EventItems};
-use crate::cut::{Cut, CutLimits, CutPart, Cutter, Look};
+use crate::cut::{BLOCK_HEAD_MAX, Cut, CutLimits, CutPart, Cutter, Look};
+use crate::flags::SampleFlags;
 use crate::form::{TrackForm, TrackShape};
 use crate::source::{Supply, SupplyBlock};
 use crate::values::{FeedSample, SampleValues};
 use crate::write::EventRef;
-
-/// The most that the head and the ends of a block with one item take, in bytes.
-const BLOCK_HEAD_MAX: usize = 1024;
 
 /// The items of a track that the other side did not take yet, and what was said of the track.
 ///
@@ -93,7 +92,11 @@ enum Piece {
 #[derive(Debug)]
 enum Open {
     Events(EventItems),
-    Samples(Option<SampleValues>),
+    Samples {
+        values: Option<SampleValues>,
+        /// Those of `values`, counted from the first of them
+        flags: SampleFlags,
+    },
 }
 
 /// Where something was written.
@@ -142,7 +145,7 @@ impl Lane {
                 relations: vec![Vec::new(); stored.iter().count()],
                 ..EventItems::default()
             }),
-            TrackShape::Series { .. } => Open::Samples(None),
+            TrackShape::Series { .. } => Open::Samples { values: None, flags: SampleFlags::default() },
         };
         let first_item = asked.unwrap_or(ItemNum::ZERO);
         Self {
@@ -302,10 +305,11 @@ impl Lane {
         }
     }
 
-    /// Takes `values`. One sample of an output has to go into a block of `limits`.
-    pub fn push_samples<T: FeedSample>(&mut self, values: &[T], limits: CutLimits) -> Result<(), WriteError> {
+    /// Takes `values`, each sample with `flags`. One sample of an output has to go into a block of `limits` with its flags.
+    pub fn push_flagged<T: FeedSample>(&mut self, values: &[T], flags: u32, limits: CutLimits) -> Result<(), WriteError> {
         let here = self.here();
-        let (TrackShape::Series { shape, period }, Open::Samples(open)) = (&self.form.shape, &mut self.open) else {
+        let (TrackShape::Series { shape, period }, Open::Samples { values: open, flags: flagged }) = (&self.form.shape, &mut self.open)
+        else {
             return Err(here.misuse(Misuse::Kind));
         };
         let lanes = shape.lanes().and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0);
@@ -316,9 +320,13 @@ impl Lane {
             return Err(here.misuse(Misuse::Uneven));
         }
         if self.direction == Direction::Output {
+            let run = if flags == 0 { 0 } else { FLAG_RUN_LEN };
             here.fits(lanes.saturating_mul(size_of::<T>()), limits)?;
+            // its flags take bytes of the block, and are none of what its columns are counted as unpacked
+            here.fits(lanes.saturating_mul(size_of::<T>()).saturating_add(run), CutLimits { unpacked_max: usize::MAX, ..limits })?;
         }
-        let Some(before_last) = (values.len() / lanes).checked_sub(1) else {
+        let count = values.len() / lanes;
+        let Some(before_last) = count.checked_sub(1) else {
             return Ok(());
         };
         let Some(grid) = self.grid else {
@@ -333,16 +341,20 @@ impl Lane {
         if self.last_tick.is_some_and(|last| first_tick < last) || self.mark.now.is_some_and(|m| first_tick < m) {
             return Err(here.misuse(Misuse::Order));
         }
+        let from = open.as_ref().map_or(0, SampleValues::len) / lanes;
         match open.as_mut().map(T::of_mut) {
             Some(Some(open)) => open.extend_from_slice(values),
             // open values are of the element of the track, as these are
             Some(None) => return Err(here.misuse(Misuse::Kind)),
             None => *open = Some(T::wrap(values.to_vec())),
         }
+        let size = flagged.size();
+        flagged.push(from..from.saturating_add(count), flags);
+        let grown = flagged.size().saturating_sub(size).saturating_add(size_of_val(values));
         self.next_item = next;
         self.last_tick = Some(last_tick);
         self.last_grid = Some(grid);
-        self.held = self.held.saturating_add(wide(size_of_val(values)));
+        self.held = self.held.saturating_add(wide(grown));
         Ok(())
     }
 
@@ -513,14 +525,17 @@ impl Lane {
         }
         let (cut, size) = match (&self.open, self.grid) {
             (Open::Events(items), _) => (cutter.events(&self.form, self.open_from, items), items.size()),
-            (Open::Samples(Some(values)), Some(grid)) => (cutter.values(&self.form, (self.open_from, grid), values, 0), values.size()),
+            (Open::Samples { values: Some(values), flags }, Some(grid)) => {
+                let cut = cutter.values(&self.form, (self.open_from, grid), (values, flags), 0);
+                (cut, values.size().saturating_add(flags.size()))
+            }
             // no sample is open without values and a grid
-            (Open::Samples(_), _) => return Err(self.misuse(Misuse::NoStretch)),
+            (Open::Samples { .. }, _) => return Err(self.misuse(Misuse::NoStretch)),
         };
         let pieces = self.pieces_of(cut.map_err(WriteError::Cut)?)?;
         match &mut self.open {
             Open::Events(items) => items.clear(),
-            Open::Samples(values) => *values = None,
+            Open::Samples { values, flags } => (*values, *flags) = (None, SampleFlags::default()),
         }
         self.open_from = self.next_item;
         self.held = self.held.saturating_sub(wide(size));

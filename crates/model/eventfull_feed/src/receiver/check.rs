@@ -13,6 +13,7 @@ use ww_tape::{
 use super::assemble::{size, wide};
 use crate::batch::{EventBatch, EventItems, News, SampleBatch};
 use crate::error::Wrong;
+use crate::flags::SampleFlags;
 use crate::form::{TrackForm, TrackShape};
 use crate::values::SampleValues;
 
@@ -197,7 +198,7 @@ fn events(chunk: &Chunk<'_>, shape: &TrackShape) -> Result<EventItems, Wrong> {
     Ok(items)
 }
 
-/// The samples of a series chunk.
+/// The samples of a series chunk and their flags.
 fn samples(chunk: &Chunk<'_>, form: &TrackForm, (shape, period): (SampleShape, Ratio64)) -> Result<SampleBatch, Wrong> {
     let head = chunk.head();
     let grid = SeriesGrid::of_chunk(&head, period).map_err(Wrong::Grid)?;
@@ -205,6 +206,8 @@ fn samples(chunk: &Chunk<'_>, form: &TrackForm, (shape, period): (SampleShape, R
     let numbers = numbers(shape, count)?;
     let column = chunk.find(ColumnKind::Samples, 0).ok_or(Wrong::Mismatch("a chunk with samples"))?;
     let column = Samples::of(&column, shape, count).map_err(content)?;
+    // checked against the count of the chunk, and no more than its bytes hold
+    let flags = SampleFlags::of_chunk(chunk.flag_runs().map_err(content)?).map_err(content)?;
     Ok(SampleBatch {
         track: form.number,
         first_item: head.first_item,
@@ -212,6 +215,7 @@ fn samples(chunk: &Chunk<'_>, form: &TrackForm, (shape, period): (SampleShape, R
         grid,
         shape,
         values: SampleValues::decode(shape.element.scalar(), &column, numbers).map_err(content)?,
+        flags,
     })
 }
 

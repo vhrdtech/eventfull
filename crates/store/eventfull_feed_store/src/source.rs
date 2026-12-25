@@ -226,8 +226,8 @@ impl StoreSource {
                 self.ready.extend(cut.into_iter().map(supply_of));
                 return Ok(());
             }
-            Step::Samples { form, first_item, grid, values } => {
-                let cut = self.cutter.values(&form, (first_item, grid), &values, 0).map_err(SourceError::Cut)?;
+            Step::Samples { form, first_item, grid, values, flags } => {
+                let cut = self.cutter.values(&form, (first_item, grid), (&values, &flags), 0).map_err(SourceError::Cut)?;
                 self.ready.extend(cut.into_iter().map(supply_of));
                 return Ok(());
             }
