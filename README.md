@@ -19,6 +19,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 |---|---|---|
 | [`eventfull_audio_in`](crates/model/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
 | [`eventfull_core`](crates/model/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
+| [`eventfull_curve`](crates/model/eventfull_curve) | model | Steps on curves for eventfull: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, and a fit of bands with errors |
 | [`eventfull_dsp`](crates/model/eventfull_dsp) | model | Signal processing for eventfull: a radix-2 FFT, windows and the windowed short-time power spectrum, the same bits everywhere |
 | [`eventfull_export_api`](crates/model/eventfull_export_api) | model | The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back |
 | [`eventfull_module_api`](crates/model/eventfull_module_api) | model | What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use |
@@ -55,6 +56,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_image`](crates/media/eventfull_image) | media | Still pictures for eventfull: PNG and JPEG decoded to pictures, a still or a folder of stills as a VideoRead, JPEG encoding |
 | [`eventfull_packets`](crates/media/eventfull_packets) | media | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
 | [`eventfull_player`](crates/media/eventfull_player) | media | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
+| [`eventfull_pulse`](crates/media/eventfull_pulse) | media | A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded |
 | [`eventfull_symphonia`](crates/media/eventfull_symphonia) | media | Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape |
 | [`eventfull_export_can`](crates/modules/eventfull_export_can) | modules | CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng |
 | [`eventfull_export_client`](crates/modules/eventfull_export_client) | modules | Export modules of eventfull that are programs of their own, called by an app as those built in: started, each call with a limit, ended |
