@@ -722,6 +722,11 @@ impl Shared {
         self.core().describe.shared_tracks().to_vec()
     }
 
+    /// The clocks that the project file gives the run, once it is closed.
+    pub(crate) fn clocks_in_file(&self) -> Vec<Clock> {
+        self.core().project.clocks_in_file().to_vec()
+    }
+
     /// `shared` behind its [Arc], its live run reading the definitions from it.
     pub(crate) fn into_arc(shared: Self) -> Arc<Self> {
         let shared = Arc::new(shared);

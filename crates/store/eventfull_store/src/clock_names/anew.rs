@@ -183,6 +183,12 @@ fn options() -> StoreOptions {
     StoreOptions::new(ProjectOptions { deterministic: false, ..ProjectOptions::deterministic() })
 }
 
+/// The options of the run of `seed`: one has a live log, whose clock is in the file too.
+fn run_options(seed: u8) -> RunOptions {
+    let live_log = (seed == 2).then(crate::livelog::LiveLog::default);
+    RunOptions { embed_bundles: false, live_log, ..RunOptions::deterministic() }
+}
+
 /// The names of `inner`'s project by every run opened now, none of what the store keeps asked.
 fn names_anew(inner: &Inner) -> ClockNames {
     let mut runs: BTreeSet<RunId> = inner.lock_runs().keys().copied().collect();
@@ -238,7 +244,7 @@ impl Side {
         let store = &self.store;
         match op {
             Op::Begin { seed, module, unsaved } => {
-                let mut o = RunOptions { embed_bundles: false, ..RunOptions::deterministic() };
+                let mut o = run_options(seed);
                 if unsaved {
                     o.storage = Storage::unsaved();
                 }
@@ -279,7 +285,7 @@ impl Side {
             }
             Op::Leave { run } => self.writers[usize::from(run)] = None,
             Op::Reopen { run } => {
-                let w = store.reopen(id(self, run), RunOptions { embed_bundles: false, ..RunOptions::deterministic() })?;
+                let w = store.reopen(id(self, run), run_options(run))?;
                 self.writers[usize::from(run)] = Some(w);
             }
             Op::Again { run, key, exponent } => {
@@ -389,6 +395,14 @@ fn names_of_an_older_builds_file_are_those_made_anew() {
     main.step(Op::Clock { run: 0, key: true, exponent: 1 }).expect("defines a clock");
     main.step(Op::Close { run: 0, aborted: false }).expect("closes");
     check(&main.store, "written on");
+    main.ids[1] = main.store.project().state().runs.keys().copied().find(|id| Some(*id) != main.ids[0]);
+    main.step(Op::Again { run: 1, key: true, exponent: 1 })
+        .expect("takes a run of the older build again");
+    assert!(
+        kept(&main, 1).is_some_and(|k| k.contains(&device) && k.contains(&KEYS[1])),
+        "the shared clock and its own"
+    );
+    check(&main.store, "a run of the older build taken again");
 }
 
 /// A run of another project defines a clock more while it is written, and only that project's store reads on: no entry of
@@ -460,27 +474,38 @@ fn a_follower_names_the_clocks_of_a_compacted_file() {
     assert_eq!(write(&[Op::Compact, Op::Again { run: 1, key: false, exponent: 0 }]), 1);
 }
 
-/// The clocks of a run are kept as it closes, so the next run does not have the project file read again; those that the
-/// file may lack are read from it.
+/// The clocks that the store keeps of run `run` of `side`, in the session it is in; None when it is to read them again.
+fn kept(side: &Side, run: usize) -> Option<Vec<ClockKey>> {
+    let id = side.ids[run].expect("begun");
+    let session = side.store.inner.session_of(id).expect("known");
+    let kept = side.store.inner.lock_run_clocks().get(&id).filter(|(of, _)| *of == session).map(|(_, c)| c.said());
+    kept.map(|said| said.into_iter().map(|(key, ..)| key).collect())
+}
+
+/// The clocks of a run are kept as it closes, those that its file gives it: the next question does not read the project
+/// file again, however often the run is taken again. A view asks it on its window's thread.
 #[test]
 fn a_run_that_closes_has_its_clocks_kept() {
     let dir = tempfile::tempdir().expect("scratch");
     let mut main = Side::open(&dir.path().join("p.wwt"));
-    let kept = |side: &Side, run: usize| {
-        let id = side.ids[run].expect("begun");
-        let session = side.store.inner.session_of(id).expect("known");
-        side.store.inner.lock_run_clocks().get(&id).is_some_and(|(of, _)| *of == session)
-    };
     for seed in [0, 1] {
         main.step(Op::Begin { seed, module: false, unsaved: false }).expect("begins");
         main.step(Op::Clock { run: seed, key: false, exponent: 0 }).expect("defines a clock");
     }
     main.step(Op::Track { run: 0, clock: 1, own_file: false }).expect("adds a track");
     main.step(Op::Close { run: 0, aborted: false }).expect("closes");
-    assert!(kept(&main, 0), "its clock is in the project file with its track");
+    assert_eq!(kept(&main, 0), Some(vec![KEYS[0]]), "its clock is in the project file with its track");
     main.step(Op::Close { run: 1, aborted: false }).expect("closes");
-    assert!(!kept(&main, 1), "no track is on its clock: the file does not hold it");
+    assert_eq!(kept(&main, 1), Some(vec![]), "no track is on its clock: the file does not hold it");
     check(&main.store, "both closed");
+    main.step(Op::Again { run: 0, key: true, exponent: 0 }).expect("adds a track on another clock");
+    assert_eq!(kept(&main, 0), Some(KEYS.to_vec()), "taken again");
+    check(&main.store, "taken again");
+    main.step(Op::Reopen { run: 0 }).expect("reopens");
+    main.step(Op::Track { run: 0, clock: 3, own_file: true }).expect_err("no such clock");
+    main.step(Op::Close { run: 0, aborted: true }).expect("closes");
+    assert_eq!(kept(&main, 0), Some(KEYS.to_vec()), "taken again with nothing written");
+    check(&main.store, "taken again twice");
 }
 
 /// What a run defined for no track is written with a track of a later session, which did not know of it: the names have it.
@@ -493,6 +518,7 @@ fn a_clock_written_by_a_later_session_is_named() {
     main.step(Op::Map { run: 1, key: false }).expect("defines a map");
     main.step(Op::Close { run: 1, aborted: false }).expect("closes");
     main.step(Op::Again { run: 1, key: false, exponent: 0 }).expect("adds a track on the clock");
+    assert!(kept(&main, 1).is_some_and(|k| k.contains(&HOST)), "the file is not read for it");
     let run = main.ids[1].expect("begun");
     let of = main.store.inner.run_clocks(run).expect("reads").expect("known");
     assert!(of.said().iter().any(|(key, ..)| *key == HOST), "the file has the clock that the map leads to");

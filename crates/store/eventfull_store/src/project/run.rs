@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eventfull_core::{CallOwned, RunId, TracksOwned};
+use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 use ww_tape::{
     ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDef, TrackDefOwned,
@@ -17,6 +18,7 @@ use ww_tape::{DescribeError, InputError, WriteError};
 use ww_tape_mux::{CallError, ChunkSender, GridHandle, GridOptions, Leaves, MuxError, RecordsHandle, SampleLeaves, StateHandle, TapeMux};
 use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
+use super::held::HeldClocks;
 use super::{Home, ProjectInner};
 use crate::error::{CodecError, KeyedRefused, Refused, StoreError};
 use crate::live::{LiveRun, MemoryHome, PieceHome, PieceLoc};
@@ -40,6 +42,11 @@ pub(crate) struct ProjectRun {
     on_clocks: BTreeMap<ClockNum, TrackNum>,
     /// A map came after a track was defined: no definition put since may lead to it
     late_map: bool,
+    /// The run's own clocks and maps as the mux holds them, those of its sessions before that no track led to among them
+    held: HeldClocks,
+    /// The clocks the project file gave the run when it was taken again, none for a run begun; once it is ended, with
+    /// those written since
+    in_file: Vec<Clock>,
     /// The run's describe items held by the mux: their bytes and hashes.
     items: Vec<(Vec<u8>, ww_tape::ItemHash)>,
     /// Where the run's own record blocks go: its live log
@@ -129,6 +136,8 @@ impl ProjectRun {
             tracks: BTreeMap::new(),
             on_clocks: BTreeMap::new(),
             late_map: false,
+            held: HeldClocks::default(),
+            in_file: Vec::new(),
             items: Vec::new(),
         };
         let bundles = bundles
@@ -152,6 +161,7 @@ impl ProjectRun {
         items: &[Vec<u8>],
     ) -> Result<Self, StoreError> {
         let records = project.mux()?.records();
+        let held = project.held_items().clocks_of(run);
         let mut r = Self {
             home: home_of(&project, live),
             owner: run.to_tape(),
@@ -163,6 +173,8 @@ impl ProjectRun {
             tracks: BTreeMap::new(),
             on_clocks: BTreeMap::new(),
             late_map: false,
+            held,
+            in_file: Vec::new(),
             items: Vec::new(),
         };
         // a reopen refused writes nothing
@@ -222,6 +234,7 @@ impl ProjectRun {
         self.project.state_owned_clocks(&mux)?;
         let n = mux.define_clock(clock_spec(def, self.owner.0)).map_err(StoreError::Mux)?;
         self.clocks.insert(def.number.get(), n);
+        self.held.clocks.insert(n, crate::describe::clock_from_tape(def)?);
         Ok(())
     }
 
@@ -256,6 +269,7 @@ impl ProjectRun {
         let bytes = held.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let def = Describe::from_ww_bytes(&bytes).map_err(StoreError::Encode)?;
         self.project.mux()?.define_all(&[def]).map_err(StoreError::Mux)?;
+        self.held.maps.insert((num(map.from)?, num(map.to)?));
         self.late_map |= !self.on_clocks.is_empty();
         Ok(())
     }
@@ -434,7 +448,27 @@ impl ProjectRun {
             self.project.call(call)?;
         }
         self.let_items_go();
+        let written = self.held.written_with(self.on_clocks.keys().copied());
+        let unwritten = self.held.clocks.keys().any(|n| !written.contains(n));
+        let held = std::mem::take(&mut self.held);
+        for (_, clock) in held.clocks.iter().filter(|(n, _)| written.contains(n)) {
+            if !self.in_file.contains(clock) {
+                self.in_file.push(clock.clone());
+            }
+        }
+        self.project.held_items().clocks_ended(self.run, unwritten.then_some(held));
         Ok(())
+    }
+
+    /// The project file gave the run `clocks` as it was taken again.
+    pub(crate) fn opened_with(&mut self, clocks: Vec<Clock>) {
+        self.in_file = clocks;
+    }
+
+    /// The clocks that the project file gives the run, once [Self::end] ended it: those it was taken again with and those
+    /// written since.
+    pub(crate) fn clocks_in_file(&self) -> &[Clock] {
+        &self.in_file
     }
 
     /// The run is written no more: its items stay in the mux only while no other run needs their room.

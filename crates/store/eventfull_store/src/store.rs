@@ -2099,8 +2099,10 @@ impl Inner {
     fn closed(&self, claims: &[RunId], done: &RunClosed) {
         let mut backfill = done.backfill.as_deref();
         let mut ids = vec![done.id];
+        let mut streams = vec![&done.streams];
         while let Some(b) = backfill {
             ids.push(b.id);
+            streams.push(&b.streams);
             backfill = b.backfill.as_deref();
         }
         let lives: Vec<Arc<LiveRun>> = {
@@ -2117,8 +2119,8 @@ impl Inner {
             }
             lives
         };
-        for l in &lives {
-            self.keep_run_clocks(l);
+        for (l, streams) in lives.iter().zip(streams) {
+            self.keep_run_clocks(l, streams);
         }
         {
             let mut closed = self.lock_closed();
