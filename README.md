@@ -19,13 +19,17 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 |---|---|---|
 | [`eventfull_audio_in`](crates/model/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
 | [`eventfull_core`](crates/model/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
+| [`eventfull_curve`](crates/model/eventfull_curve) | model | Steps on curves for eventfull: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, and a fit of bands with errors |
 | [`eventfull_dsp`](crates/model/eventfull_dsp) | model | Signal processing for eventfull: a radix-2 FFT, windows and the windowed short-time power spectrum, the same bits everywhere |
 | [`eventfull_export_api`](crates/model/eventfull_export_api) | model | The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back |
 | [`eventfull_feed`](crates/model/eventfull_feed) | model | A block feed of eventfull: sends and receives the tracks of a run as tape blocks, over any carrier, without I/O or a clock |
 | [`eventfull_feed_api`](crates/model/eventfull_feed_api) | model | The contract of a block feed of eventfull: tape blocks between two programs in bounded frames, with their definitions, gaps and marks |
 | [`eventfull_module_api`](crates/model/eventfull_module_api) | model | What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use |
 | [`eventfull_picture`](crates/model/eventfull_picture) | model | Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index |
+| [`eventfull_reader_api`](crates/model/eventfull_reader_api) | model | The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables and grids with conditions given back |
 | [`eventfull_sound`](crates/model/eventfull_sound) | model | Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract |
+| [`eventfull_step_api`](crates/model/eventfull_step_api) | model | The contract of the step modules of eventfull: a table and settings in, tables, bands, marks and notes out, each output column with its relation to the input |
+| [`eventfull_table_api`](crates/model/eventfull_table_api) | model | What the contracts of steps and readers of eventfull share: tables in blocks of typed cells, conditions, notes, settings drawn on an axis, errors, limits |
 | [`eventfull_time`](crates/model/eventfull_time) | model | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps, epochs and axis anchors for eventfull |
 | [`eventfull_async`](crates/store/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_audio_record`](crates/store/eventfull_audio_record) | store | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back |

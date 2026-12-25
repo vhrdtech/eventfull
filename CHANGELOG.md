@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_step_api`: the contract of modules that make tables, bands, marks, figures and notes from a table (DATA-9).
+- `eventfull_reader_api`: the contract of modules that read files of other programs into tables and grids (DATA-10).
+- `eventfull_table_api`: blocks of table cells, conditions, notes and drawn settings, shared by both contracts (DATA-11).
 - `Shape::Grid`: values over time and one more axis, such as a spectrogram; `GridTable` makes a table (CORE-230).
 - `Verdict::about`: what an export's files will be, said before: length, rate, shape, type and size (CORE-230).
 - `Preview::Sound`, `Preview::Arrays` and `Preview::None` tell how a format is shown before the export (CORE-230).
@@ -28,6 +31,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ColumnFacts::order` says whether a column rises or falls; `TableSource::picked` reads rows wherever they are (DATA-1).
 - `MapData` puts a large grid together to about the points shown, keeping the greatest and least of each block (DATA-4).
 - `MapSpec` takes a range per axis, and `ColourFit::Quantiles` leaves outliers out of the colours (DATA-4).
+- `eventfull_curve`: steps on curves: spikes, baseline, smoothing, ripple, normalising, cutting and resampling, each with what it took away (DATA-7).
+- `eventfull_curve`: finds bands and fits Lorentz, Gauss, pseudo-Voigt and Voigt shapes, with errors, correlations and ratios (DATA-8).
+- `eventfull_curve`: every long step also runs in short turns, tells how far it is and can be stopped (DATA-7, DATA-8).
 - `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).

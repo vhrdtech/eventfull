@@ -81,7 +81,8 @@ jobs:
         with:
           tool: cargo-nextest@0.9.151
       - run: >-
-          cargo nextest run -p eventfull_module_api -p eventfull_feed_api -p eventfull_feed -p eventfull_export_api -p eventfull_export_module
+          cargo nextest run -p eventfull_module_api -p eventfull_feed_api -p eventfull_feed -p eventfull_table_api
+          -p eventfull_step_api -p eventfull_reader_api -p eventfull_export_api -p eventfull_export_module
           -p eventfull_export_host -p eventfull_export_text -p eventfull_export_xlsx -p eventfull_export_testkit
 
   coverage:
