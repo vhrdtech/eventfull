@@ -2460,7 +2460,8 @@ checked against the code on 3 Dec 2026.
   - A spatial view beside the timeline: a path from two series (x, y) with optional heading, over a host-drawn background.
     Cursor, skim and selection link both ways through `ViewContext` (API-1, IX-1): a click or a drag on the path puts
     the cursor, the selection draws its stretch, other runs draw as ghosts. Each path draws at most 16 384 points a
-    frame: three 1 h runs at 1 kHz take 4.3 ms a frame (`eventfull_benchmarks` README, XY view).
+    frame, a longer one on the GPU (TL-374): three 1 h runs at 1 kHz take 4.3 ms a frame, thinned (`eventfull_benchmarks`
+    README, XY view).
   - x, y and the heading each come from a run of their own on one clock (`XyRuns`), so two series recorded or computed
     apart draw against each other.
   - While a play runs its cursor goes on at its own window's rate, also with the timeline hidden (API-1).
@@ -2496,9 +2497,9 @@ checked against the code on 3 Dec 2026.
   - The same path, view, persistence and time draw the same picture, whatever frames came before (`xy::Beam`): each
     segment carries the time the beam spent on it, weighed from the start of an epoch of four decay times, and one
     factor fades all of it. The median light sets the exposure, so zoom and sample rate do not dim a path.
-  - `GpuLanes` adds the segments into a half float texture and shows it through a tone curve in `Colors::beam` and
-    `beam_hot`, green. A still view draws no segment, a live one its new ones; a new epoch, view or cursor going back
-    draws them all. Without a wgpu renderer the switch is disabled and says why.
+  - `GpuLanes` adds the segments into a float texture and shows it through a tone curve in `Colors::beam` and
+    `beam_hot`, green. A still view draws no segment, a live one its new ones; a new view or a cursor going back lights
+    again what still shows (TL-374). Without a wgpu renderer the switch is disabled and says why.
   - The switch, its persistence and Fit are one segmented control (`xy/controls.rs`): on is neutral, not blue.
   - `phosphor::BeamProvider` takes any `Beam`: series lanes can use it (TL-37). Ghosts and the selection stay lines.
   - Where: `eventfull_view/src/xy/beam/`, `xy/look.rs`; `eventfull_timeline/src/phosphor.rs`, `xy.rs`;
@@ -2544,6 +2545,24 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/layout.rs` `an_xy_view_s_screen_reads_back`; kittests in
     `eventfull_timeline/tests/ui/xy.rs`, `every_tube_on_every_screen_is_readable` over all pairs;
     `eventfull_gpu/tests/it/beams.rs` `glass_rounds_shades_and_spreads_and_costs_nothing_while_still`.
+- ✅ **TL-374 xy-long-paths**
+  - A path of any length draws right, such as a film of thousands of pictures drawn by a stereo sound. Before, every path
+    was cut down to 16 384 points, so a film showed one dot or nothing.
+  - Light that fades lights only the samples that still show at the cursor, nine decay times back. A frame of a play
+    lights the new ones alone.
+  - Light kept for ever lights every stroke at full detail, newest first, over several frames for a long path. The view says
+    how much is drawn, and so it does while its host still reads the path (`XyView::set_reading`, `XyRead::read_step`).
+  - A line of more than 16 384 points is drawn whole on the GPU too, over several frames. Without a GPU it is thinned, and
+    the view says so and what helps.
+  - `LIT_SAMPLES_MAX` samples a frame at most, fewer while frames are slow, shared by the paths of a view.
+  - The GPU keeps textures of the view's size, no list of strokes: memory does not grow with the path. The light is
+    32 bit floats, so millions of strokes add up without loss, where the adapter can draw into them, else 16 bit.
+  - A provider that lost a beam's light, such as one in another window, says so (`BeamProvider::kept`); the beam begins again.
+  - Where: `eventfull_view/src/xy/beam/`, `xy/read.rs`; `eventfull_timeline/src/xy/long.rs`; `eventfull_gpu/src/beams/`;
+    bench `xy-film`.
+  - Tested: `eventfull_gpu/tests/it/xy_film.rs` (the picture at the cursor forwards, after a jump, backwards; for ever and
+    lines); kittests `eventfull_timeline/tests/ui/xy_long.rs`; `xy::beam::tests`; `eventfull_view/tests/it/xy.rs`.
+  - Open: the frame time on a fast GPU is not measured.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.

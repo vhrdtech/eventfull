@@ -119,7 +119,7 @@ impl Host {
 }
 
 /// The median, the 95th percentile and the largest of `times`.
-fn spread(times: &mut [Duration]) -> (Duration, Duration, Duration) {
+pub(crate) fn spread(times: &mut [Duration]) -> (Duration, Duration, Duration) {
     times.sort();
     let at = |q: usize| times.get(times.len() * q / 100).or(times.last()).copied().unwrap_or_default();
     (at(50), at(95), times.last().copied().unwrap_or_default())

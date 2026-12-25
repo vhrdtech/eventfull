@@ -1,15 +1,21 @@
-//! The phosphor's light (TL-329): how much light the beam of a CRT display leaves along a traced path, how it decays,
-//! and how brightly to show it.
+//! The phosphor's light (TL-329): how much light the beam of a CRT display leaves along a path, how it decays, and how
+//! brightly to show it.
 //!
 //! - The beam spends the time between two samples on the way between them, so a slow stretch gets more light a point
 //!   than a fast one, and a crossing gets the light of both strokes ([segments](Beam::segments)).
-//! - Light falls to a tenth in the persistence, or stays for ever. Every weight is relative to an epoch, a multiple of
-//!   [EPOCH_DECAYS] decay times: until the next epoch light is only ever added, and one factor fades all of it.
+//! - Light falls to a tenth in the persistence, or stays for ever. Light that fades is lit only as far back as it still
+//!   shows, light that stays is lit from the whole path, every stroke of it (TL-374).
+//! - An update lights a bounded number of samples, the newest first: a long path takes several, [Beam::todo] says how
+//!   much is left. Strokes are handed to the renderer once and not kept, so a beam's memory does not grow with its path.
+//! - Every weight is relative to an epoch, a multiple of [EPOCH_DECAYS] decay times. A new epoch scales the light there
+//!   is ([Beam::faded]), and one factor fades all of it between two.
 //! - The exposure puts the path's median light at one place of the tone curve, so a path reads the same at any zoom,
 //!   sample rate and length.
 //!
-//! All of it follows from the path, the view, the persistence and the time shown alone, never from the frames drawn.
+//! Once nothing is left to do, all of it follows from the path, the view, the persistence and the time shown, never from
+//! the frames drawn.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use eventfull_time::Tick;
@@ -35,6 +41,12 @@ const CELLS_PER_SEGMENT_MAX: usize = 16;
 const CELLS_ACROSS_MAX: usize = 4000;
 /// How much brighter than an even spread the last hop to a drawn point may be before it gets a segment of its own.
 const UNEVEN_MAX: f64 = 2.0;
+/// The samples lit in one go, boxes of the path's hierarchy whole.
+const CHUNK_SAMPLES: usize = 4096;
+/// What a stretch costs beside its samples looked at, in samples: one outside the view looks at next to none.
+const CHUNK_COST: usize = 64;
+/// Light under this counts as none: its logarithm stays a number.
+const LIGHT_MIN: f32 = 1e-30;
 /// Powers of two the light's unit moves by.
 const UNIT_STEP_LOG2: f32 = 8.0;
 
@@ -62,33 +74,26 @@ impl BeamSegment {
     }
 }
 
-/// How a trace differs from the one [Beam::update] saw before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TraceChange {
-    /// Not at all.
-    Kept,
-    /// Points were added at its end.
-    Grown,
-    /// It is another trace, or drawn in another view.
-    Whole,
-}
-
 /// What [Beam::update] lights.
 #[derive(Debug, Clone, Copy)]
 pub struct BeamInput<'a> {
-    /// The path.
+    /// The path; since the last update it only grew.
     pub path: &'a XyPath,
-    /// Its trace in [Self::view].
-    pub trace: &'a Trace,
-    /// How the trace differs from the last one.
-    pub change: TraceChange,
-    /// Where it is drawn.
+    /// The first of its samples to light, 0 for all.
+    pub from: usize,
+    /// One past the last to light, at most the path's length.
+    pub to: usize,
+    /// Where it is drawn: strokes are joined while they stay within its step, however many points that makes.
     pub view: &'a TraceView,
     /// How fast light fades.
     pub decay: Decay,
     /// The time shown, as the playhead's; none is the path's last sample. Light that fades shows as at this time, the
     /// path after it dark; light that stays for ever shows the whole path.
     pub now: Option<Tick>,
+    /// The renderer still has the light of this beam; false begins it again.
+    pub kept: bool,
+    /// About the most samples this update looks at; what is left is lit by the next ones.
+    pub samples_max: usize,
 }
 
 /// How fast light fades, in ticks of the path's clock.
@@ -139,22 +144,33 @@ impl Epoch {
     }
 }
 
-/// The light a path leaves on the screen: segments added as it grows and as time goes on, begun again when what they
-/// are relative to changes. Kept from frame to frame.
+/// The light a path leaves on the screen: segments to add as it grows and as time goes on, begun again when what is
+/// shown changes. Kept from frame to frame.
 #[derive(Debug)]
 pub struct Beam {
     id: u64,
     version: u64,
+    /// The segments of the last update.
     segments: Vec<BeamSegment>,
+    /// The segments since the version began, those of the last update included.
+    added: u64,
     meter: Meter,
     decay: Decay,
     epoch: Option<Epoch>,
-    /// The trace's points whose segments are taken: the next segment starts at the last of them.
-    taken: usize,
-    /// The polylines begun up to there.
-    starts: usize,
-    /// The end of the last segment taken.
-    lit_until: i64,
+    /// The epochs passed since the version began, in decay times.
+    faded: f64,
+    /// The view the light is for; none before the first update.
+    view: Option<TraceView>,
+    from: usize,
+    /// The samples lit: every stroke between them.
+    lit: Range<usize>,
+    /// The samples that show and are not lit yet, and all that show.
+    todo: usize,
+    shown: usize,
+    /// The path's last sample was a piece of its own when it was lit: it gets its light once another follows.
+    alone: Option<usize>,
+    /// The trace of a stretch, kept for its room.
+    trace: Trace,
     /// What fades all light since the epoch's start.
     fade: f32,
 }
@@ -166,12 +182,18 @@ impl Default for Beam {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             version: 0,
             segments: Vec::new(),
+            added: 0,
             meter: Meter::default(),
             decay: Decay::NEVER,
             epoch: None,
-            taken: 0,
-            starts: 0,
-            lit_until: i64::MIN,
+            faded: 0.0,
+            view: None,
+            from: 0,
+            lit: 0..0,
+            todo: 0,
+            shown: 0,
+            alone: None,
+            trace: Trace::default(),
             fade: 1.0,
         }
     }
@@ -183,14 +205,38 @@ impl Beam {
         self.id
     }
 
-    /// Counts the times its segments were begun again. While it stays, segments are only added.
+    /// Counts the times its light was begun again. While it stays, segments are only added and faded.
     pub fn version(&self) -> u64 {
         self.version
     }
 
-    /// The segments of light since the last beginning, in the order of time.
+    /// The segments the last update added: a renderer adds them to the light it has, in any order.
     pub fn segments(&self) -> &[BeamSegment] {
         &self.segments
+    }
+
+    /// The segments added since the version began, [Self::segments] included: a renderer that has fewer missed some.
+    pub fn added(&self) -> u64 {
+        self.added
+    }
+
+    /// How far light has faded since the version began, in decay times, by the epochs passed. A renderer that saw less
+    /// multiplies the light it has by e to the minus difference before it adds [Self::segments].
+    pub fn faded(&self) -> f64 {
+        self.faded
+    }
+
+    /// The samples whose light shows and is not added yet, 0 once the light is complete.
+    pub fn todo(&self) -> usize {
+        self.todo
+    }
+
+    /// The part of the light added, 0 to 1.
+    pub fn done(&self) -> f32 {
+        if self.shown == 0 {
+            return 1.0;
+        }
+        1.0 - self.todo as f32 / self.shown as f32
     }
 
     /// The unit to keep light in, a power of two near the median: light over it stays within a half float's range.
@@ -204,21 +250,35 @@ impl Beam {
         self.meter.gain * self.fade
     }
 
-    /// Brings the light up to `input`: adds the segments not yet lit, or begins again.
+    /// Brings the light up to `input`: adds segments not yet lit, or begins again.
+    ///
+    /// The path's samples up to the time shown come first, then those before them, back to where the light is dark.
     pub fn update(&mut self, input: &BeamInput<'_>) {
-        let now = input.now.map(|t| t.0).or_else(|| input.path.ticks().last().copied()).unwrap_or(i64::MIN);
+        self.segments.clear();
+        let ticks = input.path.ticks();
+        let now = input.now.map(|t| t.0).or_else(|| ticks.last().copied()).unwrap_or(i64::MIN);
         let epoch = Epoch::at(input.decay, now);
-        let back = epoch.is_some() && now < self.lit_until;
-        if input.change == TraceChange::Whole || input.decay != self.decay || epoch != self.epoch || back {
-            self.version += 1;
-            self.segments.clear();
-            self.meter.clear(input.view.size_px);
-            (self.decay, self.epoch) = (input.decay, epoch);
-            (self.taken, self.starts, self.lit_until) = (0, 0, i64::MIN);
+        let shows = Self::shows(input, (epoch, now));
+        self.begin_or_go_on(input, epoch, &shows);
+        let before = self.added;
+        self.light_alone(input);
+        let mut left = input.samples_max;
+        while self.lit.end < shows.end && left > 0 {
+            let end = (self.lit.end + CHUNK_SAMPLES).min(shows.end);
+            // the stroke that leaves the last sample lit, if any is
+            let start = if self.lit.is_empty() { self.lit.end } else { self.lit.end - 1 };
+            left = left.saturating_sub(self.stretch(input, start..end));
+            self.lit.end = end;
         }
-        let before = self.taken;
-        self.take(input, now);
-        if self.taken != before || self.taken == 0 {
+        while self.lit.start > shows.start && left > 0 {
+            let start = (self.lit.start - 1) / CHUNK_SAMPLES * CHUNK_SAMPLES;
+            let start = start.max(shows.start);
+            left = left.saturating_sub(self.stretch(input, start..self.lit.start + 1));
+            self.lit.start = start;
+        }
+        self.shown = shows.len();
+        self.todo = (shows.end - self.lit.end.min(shows.end)) + self.lit.start.saturating_sub(shows.start);
+        if self.added != before {
             self.meter.expose();
         }
         self.fade = match epoch {
@@ -228,27 +288,73 @@ impl Beam {
         };
     }
 
-    /// Adds the segments from the last point taken to `now`.
-    fn take(&mut self, input: &BeamInput<'_>, now: i64) {
-        let (points, samples) = (input.trace.points(), input.trace.samples());
+    /// The samples whose light shows at `now`: those up to it, back to the last one before light is dark.
+    fn shows(input: &BeamInput<'_>, (epoch, now): (Option<Epoch>, i64)) -> Range<usize> {
         let ticks = input.path.ticks();
-        while let (Some(&to), Some(&s1)) = (points.get(self.taken), samples.get(self.taken)) {
+        let to = input.to.min(ticks.len());
+        let from = input.from.min(to);
+        let Some(e) = epoch else { return from..to };
+        let end = ticks.partition_point(|t| *t <= now).clamp(from, to);
+        let dark = now as f64 - DARK_DECAYS * e.decay_ticks;
+        let start = ticks.partition_point(|t| (*t as f64) <= dark).saturating_sub(1);
+        start.clamp(from, end)..end
+    }
+
+    /// Begins the light again where `input` shows other light than there is, else fades it into `epoch`.
+    fn begin_or_go_on(&mut self, input: &BeamInput<'_>, epoch: Option<Epoch>, shows: &Range<usize>) {
+        let same = input.kept && self.view.as_ref() == Some(input.view) && self.decay == input.decay && self.from == input.from;
+        // light only adds up: none of it can be taken away for a time before
+        let back = shows.end < self.lit.end;
+        // light that fades shows its newest part first, so what a frame cannot reach is not waited for
+        let far = epoch.is_some()
+            && !shows.is_empty()
+            && (self.lit.end <= shows.start || shows.end - self.lit.end.min(shows.end) > input.samples_max);
+        if !same || back || far {
+            self.version += 1;
+            self.meter.clear(input.view.size_px);
+            self.meter.expose();
+            (self.view, self.decay, self.from) = (Some(*input.view), input.decay, input.from);
+            (self.epoch, self.faded, self.added, self.alone) = (epoch, 0.0, 0, None);
+            self.lit = shows.end.saturating_sub(1).max(shows.start)..shows.end;
+            return;
+        }
+        if let (Some(was), Some(is)) = (self.epoch, epoch)
+            && was.start != is.start
+        {
+            let decays = is.decays(is.start as f64) - is.decays(was.start as f64);
+            self.faded += decays;
+            self.meter.fade(decays as f32);
+            self.meter.expose();
+        }
+        self.epoch = epoch;
+    }
+
+    /// Adds the strokes between samples `range`; what it cost, in samples.
+    fn stretch(&mut self, input: &BeamInput<'_>, range: Range<usize>) -> usize {
+        let mut trace = std::mem::take(&mut self.trace);
+        let cost = input.path.trace_strokes((input.view, LIGHT_MARGIN_PX), range, &mut trace);
+        self.take(input, &trace);
+        self.trace = trace;
+        cost + CHUNK_COST
+    }
+
+    /// Adds the segments of `trace`, a stretch of the path.
+    fn take(&mut self, input: &BeamInput<'_>, trace: &Trace) {
+        let ticks = input.path.ticks();
+        let size_px = input.view.size_px;
+        let mut starts = trace.starts().iter().copied().peekable();
+        let mut last: Option<([f32; 2], usize, i64)> = None;
+        for (i, (&to, &s1)) in trace.points().iter().zip(trace.samples()).enumerate() {
             let Some(&t1) = ticks.get(s1) else { return };
-            if self.epoch.is_some() && t1 > now {
-                return;
+            let begins = starts.next_if_eq(&i).is_some();
+            let before = last.replace((to, s1, t1));
+            // the first sample is the last of the stretch before: that one lit it
+            if begins && (i > 0 || s1 == 0) && input.path.is_alone(s1) {
+                self.rest(input, s1);
             }
-            let i = self.taken;
-            self.taken += 1;
-            self.lit_until = t1;
-            if input.trace.starts().get(self.starts) == Some(&i) {
-                self.starts += 1;
+            let Some((from, s0, t0)) = before.filter(|_| !begins) else {
                 continue;
-            }
-            let Some(p) = i.checked_sub(1) else { continue };
-            let (Some(&from), Some(&s0)) = (points.get(p), samples.get(p)) else {
-                return;
             };
-            let Some(&t0) = ticks.get(s0) else { return };
             // samples left out between the two lie at the first: a rest there, then a hop, is not an even stroke
             let hop = (s1 > s0 + 1).then(|| (input.path.point(s1 - 1), ticks.get(s1 - 1)));
             if let Some((Some(world), Some(&t))) = hop {
@@ -258,12 +364,40 @@ impl Beam {
                 let way = part(distance(mid, to), distance(from, to));
                 let time = part(t1 as f64 - t as f64, t1 as f64 - t0 as f64);
                 if way > UNEVEN_MAX * time {
-                    self.light((from, mid), (t0, t), input.view.size_px);
-                    self.light((mid, to), (t, t1), input.view.size_px);
+                    self.light((from, mid), (t0, t), size_px);
+                    self.light((mid, to), (t, t1), size_px);
                     continue;
                 }
             }
-            self.light((from, to), (t0, t1), input.view.size_px);
+            self.light((from, to), (t0, t1), size_px);
+        }
+    }
+
+    /// Lights sample `i`, which no stroke comes to or leaves, as long as the path's samples are apart in the mean. The
+    /// path's last sample waits: a stroke may still leave it.
+    fn rest(&mut self, input: &BeamInput<'_>, i: usize) {
+        if i + 1 == input.path.len() {
+            self.alone = Some(i);
+            return;
+        }
+        let ticks = input.path.ticks();
+        let (Some(first), Some(last), Some(&t)) = (ticks.first(), ticks.last(), ticks.get(i)) else {
+            return;
+        };
+        let Some(p) = input.path.point(i) else { return };
+        let apart = last.saturating_sub(*first) / i64::try_from(ticks.len() - 1).unwrap_or(i64::MAX).max(1);
+        let at = input.view.transform.to_screen(p).map(|v| v as f32);
+        self.light((at, at), (t, t.saturating_add(apart.max(1))), input.view.size_px);
+    }
+
+    /// Lights the sample that waited for another to follow it, unless a stroke now leaves it.
+    fn light_alone(&mut self, input: &BeamInput<'_>) {
+        let Some(i) = self.alone.filter(|i| i + 1 < input.path.len()) else {
+            return;
+        };
+        self.alone = None;
+        if input.path.is_alone(i) {
+            self.rest(input, i);
         }
     }
 
@@ -307,6 +441,7 @@ impl Beam {
             return;
         };
         self.segments.push(s);
+        self.added += 1;
         self.meter.add(&s, touched);
     }
 }
@@ -421,6 +556,20 @@ impl Meter {
         }
     }
 
+    /// Fades what was measured by `decays` decay times, into the epoch they lead to.
+    fn fade(&mut self, decays: f32) {
+        let left = (-decays).exp();
+        for &i in &self.lit {
+            if let (Some(cell), Some(time)) = (self.cells.get_mut(i), self.times.get_mut(i)) {
+                *cell *= left;
+                *time -= decays;
+            }
+        }
+        if !self.lit.is_empty() {
+            self.touched -= decays;
+        }
+    }
+
     /// Sets the exposure from the cells lit within a decay time of the last.
     fn expose(&mut self) {
         let recent = self.touched - 1.0;
@@ -428,11 +577,14 @@ impl Meter {
         let cells = self.lit.iter().filter(|i| self.times.get(**i).is_some_and(|t| *t >= recent));
         self.sorted.extend(cells.filter_map(|i| self.cells.get(*i)));
         let mid = self.sorted.len() / 2;
+        (self.unit, self.gain) = (1.0, 0.0);
         if mid >= self.sorted.len() {
-            (self.unit, self.gain) = (1.0, 0.0);
             return;
         }
         let median = *self.sorted.select_nth_unstable_by(mid, f32::total_cmp).1;
+        if median < LIGHT_MIN {
+            return;
+        }
         // a line of `median / CELL_PX` light a point is this bright in its middle
         let peak = median / CELL_PX as f32 / (SPOT_SIGMA_PX * core::f32::consts::TAU.sqrt());
         self.unit = ((peak.log2() / UNIT_STEP_LOG2).round() * UNIT_STEP_LOG2).exp2();

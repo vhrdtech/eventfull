@@ -68,6 +68,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The XY view plays on at its window's rate while the timeline is hidden; `XyView::cursor` tells its playhead (TL-150).
 - `ViewState::pause`, `watches_play` and `drive_by`, for hosts that play a view themselves (IX-15).
 - Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
+- An XY view says how much of a long path is drawn, and when it is thinned (TL-374).
+- `XyRead::read_step` reads a long path over several frames; `XyView::set_reading` shows how far it is (TL-374).
+- Benchmark `xy-film`: the XY view's CPU time at 60 frames a second for 40 s of 192 kHz stereo (TL-374).
 
 ### Changed
 
@@ -90,6 +93,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `UserItem::attachments` names them; they stay while an item or an undo needs them, then go at a compact (MRK-14).
 - `ProjectOptions::attachments` limits each attachment (64 MiB) and all of a project (no limit by default) (MRK-14).
 - Editing a base comment copies its pictures into the overlay, so they stay when the base drops them (MRK-14).
+- XY lines of more than 16 384 points are drawn whole on the GPU, over several frames (TL-374).
+- Breaking: `BeamProvider::kept` is required, `BeamFrame` has `line_px`, `XyReadOn` has `left`, `XyCost` more fields (TL-374).
+- Breaking: `BeamInput` takes the path itself, `Beam::segments` holds one update's, `TraceChange` is gone (TL-374).
 
 ### Changed
 
@@ -113,6 +119,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A heat map's colours no longer start hundreds of decibels too low where digital silence lies between the sound (TL-367).
 - A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
+- An XY view draws a path of thousands of pictures right, not as one dot or nothing (TL-374).
+- A picture of a view whose light takes many passes has all of it (TL-61, TL-374).
 
 ## [0.132.0] - 2026-12-24
 

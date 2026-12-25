@@ -77,6 +77,7 @@ mod widget;
 mod window;
 mod window_path;
 mod xy;
+mod xy_long;
 
 pub use eventfull_headless::cpu_harness;
 

@@ -4,10 +4,21 @@
 use egui::{Color32, Rect, Shape};
 use eventfull_view::xy::Beam;
 
+/// What a provider has of a beam's light.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeamKept {
+    /// All that was added.
+    Whole,
+    /// All that was added, much of it not drawn yet, as in a window that does not draw: add nothing more now.
+    Behind,
+    /// Not that of this beam in this view: it begins again.
+    Lost,
+}
+
 /// One beam's light as a frame shows it.
 #[derive(Debug, Clone, Copy)]
 pub struct BeamFrame<'a> {
-    /// The light. Its id and version tell a provider which segments it has already added.
+    /// The light. Its id, its version and its count of segments tell a provider whether it has all those before.
     pub beam: &'a Beam,
     /// The view on screen, the beam's points from its centre.
     pub rect: Rect,
@@ -19,6 +30,8 @@ pub struct BeamFrame<'a> {
     pub exposure: f32,
     /// How much of its light spreads far around bright parts in the glass, 0 for none to 1.
     pub spread: f32,
+    /// Draws the beam's way as a line this wide, in points, instead of its light: even, however often it passes.
+    pub line_px: Option<f32>,
 }
 
 /// A screen's glass over everything drawn on it: the same frame draws the same picture.
@@ -34,8 +47,12 @@ pub struct GlassFrame {
     pub edge: Color32,
 }
 
-/// Draws beams: a provider keeps the light of each between frames and adds only the segments that are new.
+/// Draws beams: a provider keeps the light of each between frames and adds the segments of each frame to it, for a beam
+/// hands them over once.
 pub trait BeamProvider {
+    /// What it has of the light of `beam` in the view `rect`: ask before [Beam::update], and tell the beam.
+    fn kept(&self, beam: &Beam, rect: Rect) -> BeamKept;
+
     /// The shape that draws `frame`'s light over what is under it, added to the painter once; none for a rect without
     /// size. The provider reads the beam now, so it may change before the shape is painted.
     fn beam(&mut self, frame: &BeamFrame<'_>) -> Option<Shape>;
