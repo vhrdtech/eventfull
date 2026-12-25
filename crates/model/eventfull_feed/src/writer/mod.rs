@@ -129,8 +129,8 @@ impl<C: Carrier> WriteItems for FeedWriter<C> {
         self.sender.source_mut().start_samples(track, grid)
     }
 
-    fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), WriteError> {
-        self.sender.source_mut().push_samples(track, values)
+    fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), WriteError> {
+        self.sender.source_mut().push_flagged(track, values, flags)
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), WriteError> {

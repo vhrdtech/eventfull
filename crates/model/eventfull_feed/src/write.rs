@@ -6,7 +6,7 @@ use eventfull_feed_api::{Gap, HowOwned, Late};
 use eventfull_time::Tick;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
-use crate::batch::EventItems;
+use crate::batch::{EventItems, SampleBatch};
 use crate::values::{FeedSample, SampleValues, with_values};
 
 /// One item of an events track.
@@ -60,8 +60,8 @@ pub trait WriteItems {
     /// be less than one tick off those of the source.
     fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), Self::Error>;
 
-    /// Writes whole samples of a series track, the channels interleaved.
-    fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), Self::Error>;
+    /// Writes whole samples of a series track, the channels interleaved, each with the flags `flags`, 0 for none.
+    fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), Self::Error>;
 
     /// Says that items are left out here.
     fn gap(&mut self, gap: Gap) -> Result<(), Self::Error>;
@@ -92,6 +92,28 @@ pub trait WriteItems {
             self.push(track, item)?;
         }
         Ok(())
+    }
+
+    /// [push_flagged](Self::push_flagged) of samples without flags.
+    fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), Self::Error> {
+        self.push_flagged(track, values, 0)
+    }
+
+    /// Writes the samples of `batch`, each with its flags: those that follow each other with the same flags at once.
+    fn push_batch(&mut self, batch: &SampleBatch) -> Result<(), Self::Error> {
+        if batch.flags.is_empty() || batch.is_empty() {
+            return self.push_values(batch.track, &batch.values);
+        }
+        let (count, lanes) = (batch.len(), batch.lanes());
+        with_values!(&batch.values, v => {
+            for (samples, flags) in batch.flags.spans(count) {
+                // a part of a sample goes with the last ones, for the writer to refuse
+                let end = if samples.end == count { v.len() } else { samples.end.saturating_mul(lanes) };
+                let part = v.get(samples.start.saturating_mul(lanes)..end).unwrap_or_default();
+                self.push_flagged(batch.track, part, flags)?;
+            }
+            Ok(())
+        })
     }
 
     /// [push_samples](Self::push_samples) of values of any type.

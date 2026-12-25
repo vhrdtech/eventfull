@@ -6,6 +6,7 @@ use eventfull_feed_api::{EndOwned, Gap, Late, Limits, Mark};
 use ww_tape::{DescribeOwned, ItemNum, SampleShape, SeriesGrid, TrackNum};
 
 use crate::error::Wrong;
+use crate::flags::SampleFlags;
 use crate::form::{TrackForm, TrackShape};
 use crate::receiver::check;
 use crate::values::SampleValues;
@@ -203,6 +204,8 @@ pub struct SampleBatch {
     pub shape: SampleShape,
     /// The numbers, whole samples, never none.
     pub values: SampleValues,
+    /// The flags of the samples, counted from the first of the batch.
+    pub flags: SampleFlags,
 }
 
 impl SampleBatch {
@@ -216,9 +219,9 @@ impl SampleBatch {
         self.len() == 0
     }
 
-    /// Whether the numbers are whole samples.
+    /// Whether the numbers are whole samples, and no flags are past the last one.
     pub fn is_even(&self) -> bool {
-        self.lanes() > 0 && self.values.len().is_multiple_of(self.lanes())
+        self.lanes() > 0 && self.values.len().is_multiple_of(self.lanes()) && self.flags.end() <= self.len()
     }
 
     /// Samples `range`, the first of them at `first_tick`; None when there are not as many.
@@ -229,11 +232,13 @@ impl SampleBatch {
             first_item: self.first_item.checked_add(u64::try_from(range.start).ok()?)?,
             first_tick,
             values: self.values.part(numbers)?,
+            flags: self.flags.part(range),
             ..*self
         })
     }
 
-    fn lanes(&self) -> usize {
+    /// The numbers of one sample; 0 for a shape without a size.
+    pub(crate) fn lanes(&self) -> usize {
         self.shape.lanes().and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
     }
 }

@@ -168,6 +168,9 @@ fn one_kernel_gives_the_same_over_a_feed_and_over_the_store() {
     let direct = over_the_store(0);
     assert_eq!(direct.events.len(), 510, "every event came through the kernel");
     assert_eq!(direct.stretches.len(), 2, "both stretches of samples did");
+    let first: Vec<_> = direct.flagged.iter().take(3).cloned().collect();
+    assert_eq!(first, [(0..5, 4), (30..45, 1), (70..85, 2)], "the flags of the samples");
+    assert_eq!(direct.flagged.len(), 31, "one run at the start and one at the end of each step");
     for (i, (start, _, _, payload)) in direct.events.iter().enumerate() {
         // a sample of two numbers every 8 ticks; at the same tick the samples' track is first, by its number
         let sample = usize::try_from(start / 8).expect("from 0 on").min(FIRST_STRETCH - 1);

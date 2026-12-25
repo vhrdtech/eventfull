@@ -577,7 +577,7 @@ fn assert_cut_again(track: u32, first: u64, news: &[News]) {
             }
             cutter.events(&form, batch.first_item, &batch.items)
         }
-        [News::Samples(batch)] => cutter.values(&form, (batch.first_item, batch.grid), &batch.values, 0),
+        [News::Samples(batch)] => cutter.values(&form, (batch.first_item, batch.grid), (&batch.values, &batch.flags), 0),
         // a block of which parts are missing
         [] => return,
         other => panic!("one block gave {other:?}"),

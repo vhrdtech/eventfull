@@ -315,6 +315,31 @@ fn a_payload_that_says_it_unpacks_to_more_than_the_limit_is_refused() {
 }
 
 #[test]
+fn flags_that_no_writer_writes_are_refused() {
+    let block = |runs: &[[u32; 3]]| {
+        let column: Vec<u8> = runs.iter().flatten().flat_map(|n| n.to_le_bytes()).collect();
+        Lie::of(&samples(0, 10, grid_of(0))).flagged(&column)
+    };
+    let news = receiver(Limits::DEFAULT).take(FrameOwned::Block(block(&[[2, 3, 1], [9, 1, 4]])));
+    let Ok(Some(News::Samples(batch))) = news else {
+        panic!("good flags: {news:?}")
+    };
+    assert_eq!(batch.flags.runs().collect::<Vec<_>>(), [(2..5, 1), (9..10, 4)], "good flags");
+    for (what, runs) in [
+        ("past the last sample", &[[8, 3, 1]][..]),
+        ("past the last number", &[[u32::MAX, u32::MAX, 1]]),
+        ("one over the other", &[[2, 3, 1], [4, 2, 2]]),
+        ("backwards", &[[5, 1, 1], [2, 1, 1]]),
+        ("of no samples", &[[2, 0, 1]]),
+    ] {
+        let fault = refused_block(block(runs));
+        assert!(matches!(fault.why, Wrong::Content(_)), "{what}: {fault}");
+    }
+    let fault = refused_block(Lie::of(&samples(0, 10, grid_of(0))).flagged(&[1; 11]));
+    assert!(matches!(fault.why, Wrong::Content(_)), "half a run: {fault}");
+}
+
+#[test]
 fn samples_off_their_grid_are_refused() {
     let fault = lie_of_samples(|l| {
         l.head.last_tick += 1;

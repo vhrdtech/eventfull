@@ -10,7 +10,7 @@ use eventfull_feed::{CutLimits, Cutter, EventItems, Fault, Receiver, TrackForm};
 use eventfull_feed_api::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, HowOwned, Input, Limits, RunId};
 use exact_units::Fixed;
 use ww_tape::chunk::{chunk_len, write_chunk};
-use ww_tape::{Block, BlockId, ChunkHead, ColumnSpec, DescribeOwned, ItemNum, SeriesGrid, SessionTag};
+use ww_tape::{Block, BlockId, ChunkHead, Codec, ColumnKind, ColumnSpec, DescribeOwned, ItemNum, SeriesGrid, SessionTag};
 
 use crate::made::{EVENTS, IQ, blocks_of, made, record, track};
 
@@ -139,4 +139,43 @@ impl Lie {
         bytes.truncate(len);
         part(self.head.track_number.get(), self.head.first_item.get(), bytes)
     }
+
+    /// The block with a last column of flag runs that holds `column`, whatever that says: a writer refuses a bad one.
+    fn flagged(mut self, column: &[u8]) -> BlockPartOwned {
+        /// A column kind that a writer lets through and no reader knows
+        const UNKNOWN: u8 = 200;
+        let spec = ColumnSpec {
+            kind: ColumnKind::Other(UNKNOWN),
+            codec: Codec::FLAG_RUNS,
+            param: 0,
+            len: column.len(),
+        };
+        self.columns.push((spec, column.to_vec()));
+        let mut block = self.block();
+        let bytes = &mut block.bytes;
+        // the kind in the entry of the column, then the checksums of the head and of the block
+        let entry = [UNKNOWN, Codec::FLAG_RUNS.0, 0, 0];
+        let kind = bytes.windows(entry.len()).position(|w| w == entry).expect("the entry of the column");
+        bytes[kind] = ColumnKind::Flags.to_u8();
+        let payload_at = u32::from_le_bytes(bytes[32..36].try_into().expect("4 bytes"));
+        let payload_at = usize::try_from(payload_at).expect("small");
+        let crc = crc32c(&[&bytes[..28], &bytes[32..payload_at]].concat());
+        bytes[28..32].copy_from_slice(&crc.to_le_bytes());
+        let end = bytes.len() - 4;
+        let crc = crc32c(&bytes[..end]);
+        bytes[end..].copy_from_slice(&crc.to_le_bytes());
+        block
+    }
+}
+
+/// CRC-32C bit by bit: the checksum of a block and of its head.
+fn crc32c(bytes: &[u8]) -> u32 {
+    let mut crc = !0_u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 0 { crc >> 1 } else { (crc >> 1) ^ 0x82f6_3b78 };
+        }
+    }
+    !crc
 }

@@ -15,6 +15,7 @@ mod by_time;
 mod carrier;
 mod cut;
 mod error;
+mod flags;
 mod form;
 #[cfg(feature = "fakes")]
 mod memory;
@@ -33,6 +34,7 @@ pub use by_time::ByTime;
 pub use carrier::{Broken, Carrier};
 pub use cut::{Cut, CutError, CutLimits, CutPart, Cutter, Look};
 pub use error::{Fault, Place, Wrong};
+pub use flags::SampleFlags;
 pub use form::{FormError, TrackForm, TrackShape};
 #[cfg(feature = "fakes")]
 pub use memory::{LinkOptions, MemoryEnd, MemoryLink};
