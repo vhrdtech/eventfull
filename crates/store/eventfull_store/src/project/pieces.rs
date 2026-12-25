@@ -8,7 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{CallOwned, EntryOwned, EntryTrack, KEPT_CLOCKS_MAX, KeptClock, KeptClocks, ProjectModel, PruneOwned, RunId, RunState};
+use eventfull_core::{
+    CallOwned, EntryOwned, EntryTrack, KEPT_CLOCKS_MAX, KeptClock, KeptClocks, ProjectModel, PruneOwned, RunId, RunState, TrackId,
+};
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
 
@@ -134,47 +136,76 @@ impl ProjectFile {
     /// trimmed earlier held can't be told, and is no refusal. Refused too while an attachment still needed that lies in
     /// the pieces doesn't read, until its bytes are [put](crate::Store::put_attachment) again.
     pub fn trim(&self, seq: u64) -> Result<Trimmed, StoreError> {
+        let prepared = self.trim_prepared(seq)?;
+        self.trim_done(prepared)
+    }
+
+    /// All a trim before piece `asked` does while calls go on, before a piece is removed.
+    fn trim_prepared(&self, asked: u64) -> Result<TrimPrepared, StoreError> {
         let folder = self.folder_only("a trim")?;
         let files = ww_tape_fs::chain::piece_files(folder.dir()).map_err(fs_err)?;
-        let below = |seq: u64| -> Vec<u64> { files.iter().map(|f| f.seq).filter(|s| *s < seq).collect() };
-        if below(seq).is_empty() {
-            return Ok(Trimmed { removed: 0, left: None, held_by: Vec::new() });
+        let before = folder.left();
+        let mut prepared = TrimPrepared {
+            asked,
+            seq: asked,
+            held_by: Vec::new(),
+            files,
+            before,
+            starts: Vec::new(),
+            streams: InStreams::of(folder.dir()),
+            clocks: Vec::new(),
+        };
+        if prepared.below(asked).is_empty() {
+            return Ok(prepared);
         }
         let mux = self.inner.mux()?;
-        let before = folder.left();
-        let streams = crate::layout::files_dir(folder.dir());
-        let starts = self.inner.piece_starts(&mux, folder, &before)?;
-        let asked = seq;
-        let (seq, _) = self.inner.with_model(|m| held_back(m, &starts, &streams, asked));
-        // pieces a trim before took off are named in its entry already
-        let not_named = |seqs: &[u64]| -> Vec<u64> { seqs.iter().copied().filter(|s| !before.contains(s)).collect() };
-        let fresh = not_named(&below(seq));
+        prepared.starts = self.inner.piece_starts(&mux, folder, &prepared.before)?;
+        // the stream files are looked for with no lock held
+        let closed = self.inner.with_model(closed_of_paths);
+        prepared.streams.look(closed);
+        (prepared.seq, prepared.held_by) = self.inner.with_model(|m| held_back(m, &prepared.starts, &mut prepared.streams, asked));
+        let fresh = prepared.fresh(prepared.seq);
         if !fresh.is_empty() {
             self.inner.trim_loses_no_call(&mux, folder)?;
         }
         // a crash before the pieces are removed leaves an attachment stored twice, the newest read
-        self.inner.attachments_before_trim(&mux, folder, seq)?;
+        self.inner.attachments_before_trim(&mux, folder, prepared.seq)?;
         // the clocks an older build named and did not keep, read while the pieces are there: which runs leave is known after
-        let clocks = if fresh.is_empty() {
-            Vec::new()
+        if !fresh.is_empty() {
+            prepared.clocks = self.inner.clocks_named(folder.dir());
+        }
+        Ok(prepared)
+    }
+
+    /// Remove the pieces `prepared` allows and write the entry that names them, with the project's writer held throughout:
+    /// no path comes to name a run between the loss of its pieces and the entry.
+    fn trim_done(&self, mut prepared: TrimPrepared) -> Result<Trimmed, StoreError> {
+        if prepared.below(prepared.asked).is_empty() {
+            return Ok(Trimmed { removed: 0, left: None, held_by: Vec::new() });
+        }
+        let folder = self.folder_only("a trim")?;
+        let mux = self.inner.mux()?;
+        let mut w = self.inner.lock();
+        // asked again: a path put since the preparation holds its runs too
+        let (seq, held_by) = held_back(&w.model, &prepared.starts, &mut prepared.streams, prepared.asked);
+        // a path taken back since holds none, but the pieces past those prepared for may hold what is still needed: the next
+        // trim takes them
+        let (seq, held_by) = if seq > prepared.seq {
+            (prepared.seq, core::mem::take(&mut prepared.held_by))
         } else {
-            self.inner.clocks_named(folder.dir())
+            (seq, held_by)
         };
-        // asked again under the lock an entry is written under: a path put since the first time holds its runs too
-        let w = self.inner.lock();
-        let (seq, held_by) = held_back(&w.model, &starts, &streams, asked);
-        let seqs = below(seq);
+        let seqs = prepared.below(seq);
         if seqs.is_empty() {
             return Ok(Trimmed { removed: 0, left: None, held_by });
         }
-        let fresh = not_named(&seqs);
+        let fresh = prepared.fresh(seq);
         let left = mux.remove(&seqs).map_err(StoreError::Mux)?;
-        drop(w);
         let left_seqs: Vec<u64> = left.iter().flat_map(|l| &l.pieces).filter_map(|c| c.piece.ident.map(|i| i.seq)).collect();
         folder.set_left(left_seqs.clone());
         folder.trimmed_before(seq);
         let left = left.map(|l| TrimLeft {
-            paths: files.iter().filter(|f| left_seqs.contains(&f.seq)).map(|f| f.path.clone()).collect(),
+            paths: prepared.files.iter().filter(|f| left_seqs.contains(&f.seq)).map(|f| f.path.clone()).collect(),
             seqs: left_seqs,
             error: crate::error::sink_err(l.error),
         });
@@ -182,16 +213,16 @@ impl ProjectFile {
             return Ok(Trimmed { removed: 0, left, held_by });
         }
         // a crash before this entry leaves the runs in the project, and the next trim names them
-        let runs = self.inner.runs_trimmed(folder.dir())?;
-        let clocks = clocks.into_iter().filter(|c| runs.contains(&c.run)).collect();
+        let runs = runs_trimmed(&w.model, folder.dir())?;
+        let clocks = prepared.clocks.into_iter().filter(|c| runs.contains(&c.run)).collect();
+        let removed = fresh.len();
         let call = CallOwned::Prune(PruneOwned {
-            pieces: fresh.clone(),
-            forgets: self.inner.with_model(|m| m.kept_unneeded(&runs)),
+            pieces: fresh,
+            forgets: w.model.kept_unneeded(&runs),
             runs: (!runs.is_empty()).then_some(runs),
         });
-        let mut w = self.inner.lock();
         self.inner.call_unchecked(&mux, &mut w, self.inner.options.actor, super::Keeping { call, clocks })?;
-        Ok(Trimmed { removed: fresh.len(), left, held_by })
+        Ok(Trimmed { removed, left, held_by })
     }
 
     /// The project's folder, or refused as `what` for a project of another layout.
@@ -203,19 +234,97 @@ impl ProjectFile {
 /// A piece held that holds an entry: its seq and the place of its first entry, none where the entry states no place.
 type PieceStart = (u64, Option<u64>);
 
+/// What a trim found and did before it removes a piece.
+struct TrimPrepared {
+    /// The seq the caller asked to trim before
+    asked: u64,
+    /// The seq the project is ready to be trimmed before, at most [Self::asked]: what is needed of the pieces before it is
+    /// stored after it
+    seq: u64,
+    /// The runs that keep it from [Self::asked]
+    held_by: Vec<RunId>,
+    files: Vec<ww_tape_fs::chain::PieceFile>,
+    /// The pieces a trim before took off whose files are left
+    before: Vec<u64>,
+    starts: Vec<PieceStart>,
+    streams: InStreams,
+    clocks: Vec<KeptClock>,
+}
+
+impl TrimPrepared {
+    /// The pieces in the folder before `seq`.
+    fn below(&self, seq: u64) -> Vec<u64> {
+        self.files.iter().map(|f| f.seq).filter(|s| *s < seq).collect()
+    }
+
+    /// Those of them that no trim before took off, whose entry named them already.
+    fn fresh(&self, seq: u64) -> Vec<u64> {
+        self.below(seq).into_iter().filter(|s| !self.before.contains(s)).collect()
+    }
+}
+
+/// Which runs have every track in a stream file of its own, each closed run's files looked for once.
+struct InStreams {
+    /// The folder of the stream files
+    files: PathBuf,
+    /// By run, the place of its last close when it was looked at and the answer: a run written on since is asked again
+    seen: BTreeMap<RunId, (u64, bool)>,
+}
+
+impl InStreams {
+    /// Those of the project in `folder`, none looked at.
+    fn of(folder: &Path) -> Self {
+        Self { files: crate::layout::files_dir(folder), seen: BTreeMap::new() }
+    }
+
+    fn all_there(&self, run: RunId, tracks: &BTreeSet<TrackId>) -> bool {
+        !tracks.is_empty() && tracks.iter().all(|t| crate::layout::stream_file(&self.files, run, *t).exists())
+    }
+
+    /// Look at `closed`: runs, the place of their last close and their tracks.
+    fn look(&mut self, closed: Vec<(RunId, u64, BTreeSet<TrackId>)>) {
+        for (run, at, tracks) in closed {
+            let all = self.all_there(run, &tracks);
+            self.seen.insert(run, (at, all));
+        }
+    }
+
+    /// Whether run `run`, whose state is `r`, keeps nothing in the pieces.
+    fn has_all_of(&mut self, run: RunId, r: &RunState) -> bool {
+        let Some(at) = r.last_closed.filter(|_| r.is_closed()) else {
+            return self.all_there(run, &r.tracks);
+        };
+        if let Some((_, all)) = self.seen.get(&run).filter(|(seen, _)| *seen == at) {
+            return *all;
+        }
+        let all = self.all_there(run, &r.tracks);
+        self.seen.insert(run, (at, all));
+        all
+    }
+}
+
+/// The closed runs that the paths of `m` need, for [InStreams::look].
+fn closed_of_paths(m: &ProjectModel) -> Vec<(RunId, u64, BTreeSet<TrackId>)> {
+    let runs = m.runs_of_paths().into_iter();
+    let closed = runs.filter_map(|run| {
+        let r = m.state.runs.get(&run).filter(|r| r.is_closed() && !r.removed)?;
+        Some((run, r.last_closed?, r.tracks.clone()))
+    });
+    closed.collect()
+}
+
 /// The seq a trim before `seq` may go to with the state `m`, and the runs that keep it from `seq`: a path or an older
 /// version of one names them, and pieces before `seq` hold data of theirs. `starts` are those of the pieces held, oldest
-/// first, `streams` is the folder of the stream files.
-fn held_back(m: &ProjectModel, starts: &[PieceStart], streams: &Path, seq: u64) -> (u64, Vec<RunId>) {
+/// first.
+fn held_back(m: &ProjectModel, starts: &[PieceStart], streams: &mut InStreams, seq: u64) -> (u64, Vec<RunId>) {
     let oldest = starts.first();
     let (mut to, mut runs) = (seq, Vec::new());
     for run in m.runs_of_paths() {
         let own = |r: &&RunState| !r.removed && m.data_in(run) == Some(m.project);
         let Some(r) = m.state.runs.get(&run).filter(own) else { continue };
-        let in_streams = !r.tracks.is_empty() && r.tracks.iter().all(|t| crate::layout::stream_file(streams, run, *t).exists());
         let closed = r.last_closed.filter(|_| r.is_closed());
         let gone = closed.zip(oldest.and_then(|(_, place)| *place)).is_some_and(|(closed, held)| closed < held);
-        if in_streams || gone {
+        if gone || streams.has_all_of(run, r) {
             continue;
         }
         // the newest piece that starts at or before the run does; the oldest where that can't be told
@@ -354,32 +463,6 @@ impl ProjectInner {
         out
     }
 
-    /// The closed runs of the project in `folder` that left with its trimmed pieces: closed before the oldest piece
-    /// held starts, its own, with no stream file of their own.
-    fn runs_trimmed(&self, folder: &Path) -> Result<Vec<RunId>, StoreError> {
-        let r = entries_at(folder)?;
-        let tracks: std::collections::BTreeSet<u32> = r.entry_order().iter().copied().collect();
-        // the place of the first entry held: those before it were in the pieces trimmed, and with none held, all were
-        let held = r.pieces().first()..r.pieces().end();
-        let r = &r;
-        let first = held.flat_map(|k| tracks.iter().filter_map(move |t| r.piece_records(k, *t).first())).next();
-        let start = match first {
-            Some((_, bytes)) => EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place),
-            None => Some(self.with_model(eventfull_core::ProjectModel::next_place)),
-        };
-        // an entry that states no place: nothing is known to be gone
-        let Some(start) = start else { return Ok(Vec::new()) };
-        let files = crate::layout::files_dir(folder);
-        Ok(self.with_model(|m| {
-            let gone = |(id, r): (&RunId, &eventfull_core::RunState)| {
-                let own = m.data_in(*id) == Some(m.project);
-                let streams = r.tracks.iter().any(|t| crate::layout::stream_file(&files, *id, *t).exists());
-                (own && r.is_closed() && r.last_closed.is_some_and(|c| c < start) && !streams).then_some(*id)
-            };
-            m.state.runs.iter().filter_map(gone).collect()
-        }))
-    }
-
     /// The project's one file, for `what`: refused for a project in piece files ([Refused::Layout]) or in memory
     /// ([Refused::InMemory]).
     pub(crate) fn one_file(&self, what: &'static str) -> Result<&Path, StoreError> {
@@ -389,6 +472,31 @@ impl ProjectInner {
             super::Home::Memory { .. } => Err(StoreError::Refused(Refused::InMemory { what })),
         }
     }
+}
+
+/// The closed runs of the project `m` in `folder` that left with its trimmed pieces: closed before the oldest piece held
+/// starts, its own, with no stream file of their own.
+fn runs_trimmed(m: &ProjectModel, folder: &Path) -> Result<Vec<RunId>, StoreError> {
+    let r = entries_at(folder)?;
+    let tracks: BTreeSet<u32> = r.entry_order().iter().copied().collect();
+    // the place of the first entry held: those before it were in the pieces trimmed, and with none held, all were
+    let held = r.pieces().first()..r.pieces().end();
+    let r = &r;
+    let first = held.flat_map(|k| tracks.iter().filter_map(move |t| r.piece_records(k, *t).first())).next();
+    let start = match first {
+        Some((_, bytes)) => EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place),
+        None => Some(m.next_place()),
+    };
+    // an entry that states no place: nothing is known to be gone
+    let Some(start) = start else { return Ok(Vec::new()) };
+    let files = crate::layout::files_dir(folder);
+    let gone = |(id, r): (&RunId, &RunState)| {
+        let left = m.data_in(*id) == Some(m.project) && r.is_closed() && r.last_closed.is_some_and(|c| c < start);
+        // the files of a run that stays are not looked for
+        let gone = left && !r.tracks.iter().any(|t| crate::layout::stream_file(&files, *id, *t).exists());
+        gone.then_some(*id)
+    };
+    Ok(m.state.runs.iter().filter_map(gone).collect())
 }
 
 /// The pieces of the project at `path`, oldest first; the newest ends at `now`, or at its newest entry for none.
@@ -471,4 +579,97 @@ pub(super) fn newest_start(r: &ChainReader<ProjectPieces>) -> Option<(u64, Optio
 /// Whether the entry `bytes` is a cut's ([CallOwned::PieceCut]).
 fn is_piece_cut(bytes: &[u8]) -> bool {
     EntryOwned::from_ww_bytes_owned(bytes).is_ok_and(|e| matches!(e.call, CallOwned::PieceCut(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_core::{PathBlobOwned, PathContentOwned, PathEditOwned, PathValueOwned, ProducerOwned, PutPathOwned, RunRecordOwned};
+    use ww_version::{FullVersionOwned, VersionOwned};
+
+    use super::*;
+    use crate::{CloseAs, ProjectLayout, ProjectOptions, RunOptions, Store, StoreOptions};
+
+    fn open(path: &Path) -> Store {
+        let project = ProjectOptions { layout: ProjectLayout::Pieces, ..ProjectOptions::deterministic() };
+        Store::open(path, StoreOptions { project, ..StoreOptions::deterministic() }).expect("open")
+    }
+
+    /// A closed run with no track: its entries alone lie in the piece written.
+    fn closed_run(store: &Store) -> RunId {
+        let record = RunRecordOwned {
+            producer: ProducerOwned {
+                id: "pieces".into(),
+                version: FullVersionOwned::new("eventfull_store".into(), VersionOwned::new(0, 1, 0)),
+                git_sha: String::new(),
+            },
+            settings: None,
+            inputs: vec![],
+            covers: None,
+            application: None,
+            aliases: Vec::new(),
+            covers_parts: Vec::new(),
+        };
+        let mut w = store.begin_run(&record, RunOptions::deterministic()).expect("run");
+        let run = w.id();
+        w.close(CloseAs::Closed).expect("closed");
+        run
+    }
+
+    /// Bytes put at `path`, by an entry that names `runs` too.
+    fn put(store: &Store, path: &str, bytes: &[u8], runs: Vec<RunId>) -> eventfull_core::BlobRef {
+        let mut writer = store.blob_writer();
+        writer.write(bytes).expect("a part");
+        let blob = writer.finish().expect("stored");
+        let value = PathValueOwned {
+            content: PathContentOwned::Blob(PathBlobOwned { blob, media_type: None }),
+            runs,
+            blobs: Vec::new(),
+        };
+        let edit = PathEditOwned::Put(PutPathOwned { path: path.into(), value, moved_from: None });
+        store.edit_paths(vec![edit]).expect("put");
+        blob
+    }
+
+    /// The trim was prepared to go no further than the table: what lies past it was not stored again.
+    #[test]
+    fn a_path_taken_back_while_a_trim_runs_loses_no_attachment() {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = root.path().join("p");
+        let store = open(&path);
+        let run = closed_run(&store);
+        store.cut().expect("cut");
+        let kept = put(&store, "files/kept", b"kept", Vec::new());
+        store.cut().expect("cut");
+        put(&store, "data/table", b"table", vec![run]);
+
+        let prepared = store.project().trim_prepared(2).expect("prepared");
+        assert_eq!((prepared.seq, prepared.held_by.clone()), (0, vec![run]));
+        store.undo().expect("undone");
+        let trimmed = store.project().trim_done(prepared).expect("trimmed");
+        assert_eq!((trimmed.removed, trimmed.held_by), (0, vec![run]), "no further than it was prepared for");
+        assert_eq!(store.attachment(&kept).expect("reads"), b"kept");
+
+        let next = store.project().trim(2).expect("trimmed");
+        assert_eq!((next.removed, next.held_by), (2, Vec::new()), "the next trim takes the rest");
+        drop(store);
+        let store = open(&path);
+        assert_eq!(store.attachment(&kept).expect("reads"), b"kept");
+        assert!(!store.project().state().runs.contains_key(&run));
+    }
+
+    #[test]
+    fn a_path_put_while_a_trim_runs_keeps_its_table() {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = root.path().join("p");
+        let store = open(&path);
+        let run = closed_run(&store);
+        store.cut().expect("cut");
+        let prepared = store.project().trim_prepared(1).expect("prepared");
+        assert_eq!((prepared.seq, prepared.held_by.clone()), (1, Vec::new()));
+        put(&store, "data/table", b"table", vec![run]);
+        let trimmed = store.project().trim_done(prepared).expect("trimmed");
+        assert_eq!((trimmed.removed, trimmed.held_by), (0, vec![run]));
+        drop(store);
+        assert!(open(&path).project().state().runs.contains_key(&run));
+    }
 }
