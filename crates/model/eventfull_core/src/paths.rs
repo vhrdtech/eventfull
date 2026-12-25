@@ -1,0 +1,458 @@
+//! Paths of a project (CORE-236): files, tables, scripts and settings, each a value under a name such as
+//! `data/bench/gain`.
+//!
+//! A path starts with one of four roots ([PathRoot]) and names a [PathValue], or nothing once removed. One
+//! [EditPaths] changes several, all or none, and one undo takes it back. A value replaced or removed stays as a version
+//! of its path ([ProjectModel::path_versions]).
+//!
+//! Paths are compared by their exact bytes. What a name may be on a disk is the application's to check: the rules here
+//! keep a path readable and its parts apart.
+
+use shrink_wrap::prelude::*;
+
+use crate::ids::{BlobRef, RunId};
+use ww_tape::TypedItem;
+#[cfg(feature = "std")]
+use ww_tape::TypedItemOwned;
+
+#[cfg(feature = "std")]
+use crate::{
+    CallOwned, EntryMark, EntryRef, Missing, ProjectModel, Refusal, UserRefusal,
+    model::{Applied, Subject},
+    slots::{PathSlotOwned, PathVersionKey, PathVersionSlotOwned},
+};
+#[cfg(feature = "std")]
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Bytes of one path.
+pub const PATH_BYTES_MAX: usize = 1024;
+/// Paths one [EditPaths] changes.
+pub const EDIT_PATHS_MAX: usize = 4096;
+/// Bytes of one typed value. A longer one is a blob.
+pub const PATH_VALUE_BYTES_MAX: usize = 256 << 10;
+/// Bytes of all typed values one [EditPaths] puts, and of all it replaces or removes, each.
+pub const PATH_EDIT_BYTES_MAX: usize = 16 << 20;
+/// Runs one value names, and blobs it names beside its own.
+pub const PATH_NAMED_MAX: usize = 256;
+/// Bytes of a media type.
+pub const MEDIA_TYPE_BYTES_MAX: usize = 255;
+
+/// What the first part of a path says it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PathRoot {
+    /// `files/`: files kept as they are.
+    Files,
+    /// `data/`: tables and grids.
+    Data,
+    /// `scripts/`: scripts.
+    Scripts,
+    /// `settings/`: settings of the project.
+    Settings,
+}
+
+impl PathRoot {
+    /// Every root.
+    pub const ALL: [Self; 4] = [Self::Files, Self::Data, Self::Scripts, Self::Settings];
+
+    /// The first part of its paths, without the `/`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Data => "data",
+            Self::Scripts => "scripts",
+            Self::Settings => "settings",
+        }
+    }
+
+    /// The root of `path`, which breaks no rule of a path.
+    pub fn of(path: &str) -> Result<Self, PathFault> {
+        if path.len() > PATH_BYTES_MAX {
+            return Err(PathFault::TooLong);
+        }
+        let (first, rest) = path.split_once('/').ok_or(PathFault::NoRoot)?;
+        let root = Self::ALL.into_iter().find(|r| r.name() == first).ok_or(PathFault::NoRoot)?;
+        let is_part = |part: &str| !matches!(part, "" | "." | "..") && !part.chars().any(char::is_control);
+        if rest.split('/').all(is_part) {
+            Ok(root)
+        } else {
+            Err(PathFault::BadPart)
+        }
+    }
+}
+
+/// The name of a path where names have one size, a [SlotKey](crate::SlotKey) for one: the BLAKE3 hash of its bytes.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct PathKey(pub [u8; 32]);
+
+impl PathKey {
+    /// The key of `path`.
+    pub fn of(path: &str) -> Self {
+        Self(ww_tape::piece::payload_hash(path.as_bytes()))
+    }
+}
+
+/// What a path names.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct PathValue<'i> {
+    pub content: PathContent<'i>,
+    /// The runs that hold data of it, each once: a table's rows. While the path is there none of them is deleted.
+    pub runs: RefVec<'i, RunId>,
+    /// The blobs it needs beside its own, each once.
+    pub blobs: RefVec<'i, BlobRef>,
+}
+
+/// The value itself.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u4)]
+pub enum PathContent<'i> {
+    /// Bytes in the project file.
+    Blob(PathBlob<'i>),
+    /// A value of a type, at most [PATH_VALUE_BYTES_MAX] bytes.
+    Typed(TypedItem<'i>),
+}
+
+/// Bytes a path names, as whoever put them says what they are.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct PathBlob<'i> {
+    pub blob: BlobRef,
+    /// Such as `text/csv`, at most [MEDIA_TYPE_BYTES_MAX] bytes; none where it is not known.
+    pub media_type: Option<&'i str>,
+}
+
+/// Paths one entry changes, all or none, each once, at most [EDIT_PATHS_MAX].
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct EditPaths<'i> {
+    pub edits: RefVec<'i, PathEdit<'i>>,
+}
+
+/// One change of an [EditPaths].
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u4)]
+pub enum PathEdit<'i> {
+    /// A value put at a path, new or over the one there.
+    Put(PutPath<'i>),
+    /// Nothing at a path from now on.
+    Remove(RemovePath<'i>),
+}
+
+/// A value put at `path`.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct PutPath<'i> {
+    pub path: &'i str,
+    pub value: PathValue<'i>,
+    /// The path this value was at before: a rename or a move, whose [EditPaths] removes it there. The older versions
+    /// are those of that path.
+    pub moved_from: Option<&'i str>,
+}
+
+/// The value at `path` removed.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct RemovePath<'i> {
+    pub path: &'i str,
+}
+
+/// Why an [EditPaths] is refused: its first edit at fault, from 0, and the fault.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct PathRefusal {
+    pub edit: u32,
+    pub why: PathFault,
+}
+
+/// What is wrong with a path or its value.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u8)]
+pub enum PathFault {
+    /// It does not start with a root ([PathRoot]) and a `/`.
+    NoRoot,
+    /// A part is empty, `.` or `..`, or holds a control character.
+    BadPart,
+    /// It is longer than [PATH_BYTES_MAX].
+    TooLong,
+    /// The call names the path twice.
+    Twice,
+    /// Nothing is there to remove.
+    NotThere,
+    /// Its typed value is longer than [PATH_VALUE_BYTES_MAX], or the values up to this edit than
+    /// [PATH_EDIT_BYTES_MAX].
+    ValueBytes,
+    /// Its media type is longer than [MEDIA_TYPE_BYTES_MAX].
+    MediaType,
+    /// It names more than [PATH_NAMED_MAX] runs or blobs.
+    Named,
+    /// It says it was moved, and the call does not remove the path it was at.
+    NotMoved,
+    /// An edit of a kind a newer revision writes.
+    UnknownEdit,
+}
+
+/// One version of a path: a value put or a removal, by an entry in force.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathVersion<'m> {
+    /// The entry, who made it and when.
+    pub by: EntryMark,
+    /// The value from then on; none for a removal.
+    pub value: Option<&'m PathValueOwned>,
+    /// The path the value was at before ([PutPath::moved_from]).
+    pub moved_from: Option<&'m str>,
+}
+
+/// The names of all paths a model knows, and the versions slots gave it.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct KnownPaths {
+    /// Every path ever put, removed ones included.
+    pub names: BTreeMap<PathKey, String>,
+    /// The versions made before the slots the model started from.
+    pub carried: BTreeMap<PathVersionKey, PathVersionSlotOwned>,
+}
+
+#[cfg(feature = "std")]
+impl PathValueOwned {
+    /// The blobs it needs, its own first.
+    pub fn needed_blobs(&self) -> impl Iterator<Item = BlobRef> + '_ {
+        let own = match &self.content {
+            PathContentOwned::Blob(b) => Some(b.blob),
+            _ => None,
+        };
+        own.into_iter().chain(self.blobs.iter().copied())
+    }
+
+    fn typed_bytes(&self) -> usize {
+        match &self.content {
+            PathContentOwned::Typed(t) => t.value.len(),
+            _ => 0,
+        }
+    }
+
+    fn fault(&self) -> Option<PathFault> {
+        let media = match &self.content {
+            PathContentOwned::Blob(b) => b.media_type.as_ref().map_or(0, String::len),
+            _ => 0,
+        };
+        if self.typed_bytes() > PATH_VALUE_BYTES_MAX {
+            return Some(PathFault::ValueBytes);
+        }
+        if media > MEDIA_TYPE_BYTES_MAX {
+            return Some(PathFault::MediaType);
+        }
+        (self.runs.len() > PATH_NAMED_MAX || self.blobs.len() > PATH_NAMED_MAX).then_some(PathFault::Named)
+    }
+}
+
+#[cfg(feature = "std")]
+impl PathEditOwned {
+    /// The path it changes; none for an edit of a newer revision.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Put(p) => Some(&p.path),
+            Self::Remove(r) => Some(&r.path),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The value it puts; none for a removal.
+    pub fn value(&self) -> Option<&PathValueOwned> {
+        match self {
+            Self::Put(p) => Some(&p.value),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl CallOwned {
+    /// The edits of paths this call makes; none for another call.
+    pub fn path_edits(&self) -> &[PathEditOwned] {
+        match self {
+            Self::EditPaths(e) => &e.edits,
+            _ => &[],
+        }
+    }
+
+    /// The values this call puts at paths.
+    pub(crate) fn path_values(&self) -> impl Iterator<Item = &PathValueOwned> {
+        self.path_edits().iter().filter_map(PathEditOwned::value)
+    }
+}
+
+#[cfg(feature = "std")]
+impl ProjectModel {
+    /// The versions of `path` in force, the oldest first: every value put there and every removal. The newest says what
+    /// is there now. A path that was moved here starts at the move ([PathVersion::moved_from]).
+    pub fn path_versions(&self, path: &str) -> impl Iterator<Item = PathVersion<'_>> + '_ {
+        let key = PathKey::of(path);
+        let entries = self.touched.get(&Subject::Path(key)).map_or(&[][..], Vec::as_slice);
+        entries.iter().filter_map(move |at| self.path_version(PathVersionKey { path: key, by: *at }))
+    }
+
+    /// The version entry `k.by` made of its path; none once the entry is taken back.
+    pub(crate) fn path_version(&self, k: PathVersionKey) -> Option<PathVersion<'_>> {
+        let by = self.mark(k.by).filter(|m| m.in_force)?;
+        if let Some(v) = self.paths.carried.get(&k) {
+            return Some(PathVersion { by, value: v.value.as_ref(), moved_from: v.moved_from.as_deref() });
+        }
+        let name = self.paths.names.get(&k.path)?;
+        let edit = self.call_of(k.by)?.path_edits().iter().find(|e| e.path() == Some(name))?;
+        let moved_from = match edit {
+            PathEditOwned::Put(p) => p.moved_from.as_deref(),
+            _ => None,
+        };
+        Some(PathVersion { by, value: edit.value(), moved_from })
+    }
+
+    /// The paths whose value names run `run` now.
+    pub fn paths_of_run(&self, run: RunId) -> impl Iterator<Item = &str> {
+        self.state.paths.iter().filter(move |(_, v)| v.runs.contains(&run)).map(|(path, _)| path.as_str())
+    }
+
+    /// Paths changed by one entry, all or none; one [EditPaths] that puts back what was there undoes it.
+    pub(crate) fn edit_paths(&mut self, edit: &EditPathsOwned) -> Applied {
+        if edit.edits.len() > EDIT_PATHS_MAX {
+            return Err(Refusal::TooMany);
+        }
+        self.check_edits(&edit.edits)?;
+        let mut undo = Vec::with_capacity(edit.edits.len());
+        for e in &edit.edits {
+            let (path, old) = match e {
+                PathEditOwned::Put(p) => (&p.path, self.state.paths.insert(p.path.clone(), p.value.clone())),
+                PathEditOwned::Remove(r) => (&r.path, self.state.paths.remove(&r.path)),
+                PathEditOwned::Unknown(_) => unreachable!("an unknown edit was refused"),
+            };
+            self.paths.names.entry(PathKey::of(path)).or_insert_with(|| path.clone());
+            undo.push(match old {
+                Some(value) => PathEditOwned::Put(PutPathOwned { path: path.clone(), value, moved_from: None }),
+                None => PathEditOwned::Remove(RemovePathOwned { path: path.clone() }),
+            });
+        }
+        undo.reverse();
+        Ok(vec![CallOwned::EditPaths(EditPathsOwned { edits: undo })])
+    }
+
+    fn check_edits(&self, edits: &[PathEditOwned]) -> Result<(), Refusal> {
+        let removed: BTreeSet<&str> = edits.iter().filter(|e| e.value().is_none()).filter_map(PathEditOwned::path).collect();
+        let mut seen = BTreeSet::new();
+        let (mut put_bytes, mut old_bytes) = (0usize, 0usize);
+        for (k, e) in edits.iter().enumerate() {
+            let fault = |why| Refusal::User(UserRefusal::Path(PathRefusal { edit: u32::try_from(k).unwrap_or(u32::MAX), why }));
+            let path = e.path().ok_or_else(|| fault(PathFault::UnknownEdit))?;
+            PathRoot::of(path).map_err(fault)?;
+            if !seen.insert(path) {
+                return Err(fault(PathFault::Twice));
+            }
+            let old = self.state.paths.get(path);
+            match e {
+                PathEditOwned::Put(p) => {
+                    if let Some(why) = p.value.fault() {
+                        return Err(fault(why));
+                    }
+                    if p.moved_from.as_deref().is_some_and(|from| !removed.contains(from)) {
+                        return Err(fault(PathFault::NotMoved));
+                    }
+                    self.has_no_hidden_run(&p.value)?;
+                }
+                _ if old.is_none() => return Err(fault(PathFault::NotThere)),
+                _ => {}
+            }
+            put_bytes = put_bytes.saturating_add(e.value().map_or(0, PathValueOwned::typed_bytes));
+            old_bytes = old_bytes.saturating_add(old.map_or(0, PathValueOwned::typed_bytes));
+            if put_bytes.max(old_bytes) > PATH_EDIT_BYTES_MAX {
+                return Err(fault(PathFault::ValueBytes));
+            }
+        }
+        Ok(())
+    }
+
+    fn has_no_hidden_run(&self, value: &PathValueOwned) -> Result<(), Refusal> {
+        let hidden = |run: &&RunId| self.state.runs.get(run).is_some_and(|r| r.hidden);
+        match value.runs.iter().find(hidden) {
+            Some(&run) => Err(Refusal::Hidden { run }),
+            None => Ok(()),
+        }
+    }
+
+    /// Refused when a value `call` puts names a run or bytes the project doesn't hold, unless a value it replaces or
+    /// removes names them already: a table whose run is lost still takes a new name.
+    pub(crate) fn check_path_names(&self, call: &CallOwned) -> Result<(), Refusal> {
+        let edits = call.path_edits();
+        let before: Vec<&PathValueOwned> = edits.iter().filter_map(|e| self.state.paths.get(e.path()?)).collect();
+        for value in call.path_values() {
+            let lost = |run: &&RunId| !self.state.runs.contains_key(run) && !before.iter().any(|b| b.runs.contains(run));
+            if let Some(run) = value.runs.iter().find(lost) {
+                return Err(Refusal::Missing(Missing::Run(*run)));
+            }
+            let held = |b: &BlobRef| {
+                self.state.blobs.get(&b.hash).is_some_and(|s| s.blob == *b) || before.iter().any(|v| v.needed_blobs().any(|x| x == *b))
+            };
+            if let Some(blob) = value.needed_blobs().find(|b| !held(b)) {
+                return Err(Refusal::Missing(Missing::Blob(blob)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The blobs the paths need: of the values there now, and of the older versions the slots carry.
+    pub(crate) fn blobs_of_paths(&self) -> impl Iterator<Item = BlobRef> + '_ {
+        let carried = self.paths.carried.values().filter_map(|v| v.value.as_ref());
+        self.state.paths.values().chain(carried).flat_map(PathValueOwned::needed_blobs)
+    }
+
+    /// The slot of the path `key` names.
+    pub(crate) fn path_slot(&self, key: PathKey) -> Option<PathSlotOwned> {
+        let path = self.paths.names.get(&key)?.clone();
+        let by = self.writer(&Subject::Path(key)).and_then(|at| self.mark(at));
+        Some(PathSlotOwned { value: self.state.paths.get(&path).cloned(), path, by })
+    }
+
+    /// The slot of one version.
+    pub(crate) fn path_version_slot(&self, k: PathVersionKey) -> Option<PathVersionSlotOwned> {
+        let v = self.path_version(k)?;
+        Some(PathVersionSlotOwned {
+            by: v.by,
+            value: v.value.cloned(),
+            moved_from: v.moved_from.map(str::to_owned),
+        })
+    }
+
+    /// Take a path's slot; none when it is not `key`'s, or breaks a rule of paths.
+    pub(crate) fn take_path(&mut self, key: PathKey, slot: PathSlotOwned) -> Option<()> {
+        let sound = PathKey::of(&slot.path) == key && PathRoot::of(&slot.path).is_ok();
+        if !sound || slot.value.as_ref().is_some_and(|v| v.fault().is_some()) {
+            return None;
+        }
+        self.touched.entry(Subject::Path(key)).or_default();
+        if let Some(by) = slot.by {
+            self.carried.insert(by.at, by);
+        }
+        if let Some(value) = slot.value {
+            self.state.paths.insert(slot.path.clone(), value);
+        }
+        self.paths.names.insert(key, slot.path);
+        Some(())
+    }
+
+    /// Take a version's slot; none when it is not `k`'s, or breaks a rule of paths.
+    pub(crate) fn take_path_version(&mut self, k: PathVersionKey, slot: PathVersionSlotOwned) -> Option<()> {
+        if slot.by.at != k.by || slot.value.as_ref().is_some_and(|v| v.fault().is_some()) {
+            return None;
+        }
+        self.carried.insert(k.by, slot.by);
+        self.touched.entry(Subject::Path(k.path)).or_default().push(k.by);
+        self.paths.carried.insert(k, slot);
+        Some(())
+    }
+
+    /// The entries of each path in file order, once every slot is taken: the key order of the slots is another.
+    pub(crate) fn order_path_versions(&mut self) {
+        let carried = &self.carried;
+        for (subject, entries) in &mut self.touched {
+            if matches!(subject, Subject::Path(_)) {
+                entries.sort_by_key(|at| carried.get(at).map(|m| m.place));
+            }
+        }
+    }
+}
+
+/// The slots of the versions the entry at `root` made of the paths of `call`.
+#[cfg(feature = "std")]
+pub(crate) fn versions_by(root: EntryRef, call: &CallOwned) -> impl Iterator<Item = PathVersionKey> + '_ {
+    let paths = call.path_edits().iter().filter_map(PathEditOwned::path);
+    paths.map(move |path| PathVersionKey { path: PathKey::of(path), by: root })
+}

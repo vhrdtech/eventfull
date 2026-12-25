@@ -50,6 +50,9 @@ fn assert_alike(a: &ProjectModel, b: &ProjectModel, what: &str) {
         assert_eq!(a.item_version(*id), b.item_version(*id), "{what}: version of {id:?}");
         assert_eq!(a.credit_of(*id), b.credit_of(*id), "{what}: credit of {id:?}");
     }
+    for path in ["files/a", "data/a", "scripts/a", "settings/a"] {
+        assert!(a.path_versions(path).eq(b.path_versions(path)), "{what}: versions of {path}");
+    }
 }
 
 proptest! {
@@ -256,7 +259,7 @@ fn a_prune_takes_a_closed_run_out_with_its_slots() {
     let kept: Vec<_> = m.state.gone.iter().map(|(run, clocks)| (*run, clocks.clone())).collect();
     assert_eq!(kept, [(run, vec![removed_clock(run)])], "its clocks stay, none of a run that did not go");
     assert!(m.changed_slots(at).contains(&SlotKey::Gone(run)), "the writer puts them");
-    assert_eq!(m.wire(), VERSION, "an older reader would lose them");
+    assert_eq!(m.wire(), WIRE_OF_OWNED_CLOCKS, "an older reader would lose them");
     assert!(m.slots().iter().all(|(k, _)| k.run() != Some(run)), "no slot of the run is left");
     assert!(m.changed_slots(at).contains(&SlotKey::Run(run)), "the writer deletes the run's slots");
     assert_alike(&m, &ProjectModel::from_slots(m.project, through_bytes(&m)).expect("from slots"), "after the prune");

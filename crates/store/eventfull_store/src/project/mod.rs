@@ -1384,10 +1384,10 @@ impl ProjectInner {
         self.call_locked(&mux, &mut w, actor, call).map(Ok)
     }
 
-    /// State this build's wire version on the project track, once, before the first clock of a run's own: an older
+    /// State the wire version of owned clocks on the project track, before the first clock of a run's own: an older
     /// build knows one clock per key, so it would give the others' numbers away again. It refuses the file from then on.
     pub(crate) fn state_owned_clocks(&self, mux: &TapeMux<RunTapes>) -> Result<(), StoreError> {
-        self.state_wire(mux, &mut self.lock())
+        self.state_wire(mux, &mut self.lock(), eventfull_core::WIRE_OF_OWNED_CLOCKS)
     }
 
     /// Begin run `run`: check its [Began](eventfull_core::Call::Began) entry as the model would, with nothing written,
@@ -1473,9 +1473,7 @@ impl ProjectInner {
         }
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
-        if call.needs_newest_wire() {
-            self.state_wire(mux, w)?;
-        }
+        self.state_wire(mux, w, call.wire())?;
         let place = w.model.next_place();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
         let (at, inverse) = w.model.apply(wall, actor, &call).map_err(StoreError::Project)?;
@@ -2267,6 +2265,7 @@ fn random_id() -> [u8; 16] {
 }
 
 pub(crate) mod attachments;
+pub(crate) mod blob_parts;
 mod bytes;
 pub(crate) mod compact;
 mod held;

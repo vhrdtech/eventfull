@@ -14,6 +14,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::edit_paths` puts, moves and removes named values of a project by one entry, which one undo takes back (CORE-236).
+- `Store::path_value`, `paths_below` and `path_versions` read a path, list a folder by pages and tell older versions (CORE-236).
+- `Store::blob_writer` and `blob_reader` put and read bytes in parts (CORE-237).
+- `ProjectModel::undo_kinds`, `undo_step` and `redo_step`: the kinds of an entry, and an undo that steps over some (CORE-239).
+- Wire `w4.19` of `eventfull_core`: `Call::EditPaths`; a file with a path states it, and older builds refuse the file (CORE-236).
 - `Shape::Grid`: values over time and one more axis, such as a spectrogram; `GridTable` makes a table (CORE-230).
 - `Verdict::about`: what an export's files will be, said before: length, rate, shape, type and size (CORE-230).
 - `Preview::Sound`, `Preview::Arrays` and `Preview::None` tell how a format is shown before the export (CORE-230).
@@ -132,6 +137,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `CallOwned::wire` tells the oldest wire a file taking the call may state, in place of `needs_newest_wire` (CORE-236).
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
 - ww_tape is at 0.34.1; a clock that counts rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).

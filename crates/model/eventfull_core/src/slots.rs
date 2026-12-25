@@ -15,9 +15,12 @@ use shrink_wrap::prelude::*;
 use crate::blobs::StoredBlob;
 use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, ProjectId, Reference, RemovedClock, SetMirror, Stretch};
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
+use crate::paths::{PathKey, PathValue};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
-use crate::{entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, user::ActorDefOwned, user::UserItemOwned};
+use crate::{
+    entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, paths::PathValueOwned, user::ActorDefOwned, user::UserItemOwned,
+};
 use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
 
 /// The path of [Slot] in this crate, the item type of a project's state track.
@@ -66,6 +69,12 @@ pub enum SlotKey {
     /// The clocks a prune kept of a run that left the project ([GoneSlot]).
     #[since = "w4.18"]
     Gone(RunId),
+    /// A path ever put, removed ones included, by its hash ([PathSlot]).
+    #[since = "w4.19"]
+    Path(PathKey),
+    /// One version of a path ([PathVersionSlot]): each its own slot, so a change writes no older value again.
+    #[since = "w4.19"]
+    PathVersion(PathVersionKey),
 }
 
 impl SlotKey {
@@ -148,6 +157,34 @@ pub enum Slot<'i> {
     Blob(StoredBlob),
     #[since = "w4.18"]
     Gone(GoneSlot<'i>),
+    #[since = "w4.19"]
+    Path(PathSlot<'i>),
+    #[since = "w4.19"]
+    PathVersion(PathVersionSlot<'i>),
+}
+
+/// The version entry `by` made of path `path`.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct PathVersionKey {
+    pub path: PathKey,
+    pub by: EntryRef,
+}
+
+/// A path: its name, what is there now, none once removed, and the entry in force that made it so.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct PathSlot<'i> {
+    pub path: &'i str,
+    pub value: Option<PathValue<'i>>,
+    pub by: Option<EntryMark>,
+}
+
+/// A version of a path in force: the value its entry put, none where it removed one.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct PathVersionSlot<'i> {
+    pub by: EntryMark,
+    pub value: Option<PathValue<'i>>,
+    /// The path the value was at before ([PutPath::moved_from](crate::PutPath::moved_from)).
+    pub moved_from: Option<&'i str>,
 }
 
 /// What stays of a run that a prune took out of the project ([Prune::clocks](crate::Prune::clocks)).

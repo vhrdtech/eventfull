@@ -12,6 +12,7 @@ mod chunk_list;
 mod claims;
 mod clock_maps;
 mod common;
+mod common_paths;
 mod compact;
 mod contain;
 mod coverage;
@@ -51,6 +52,7 @@ mod module_mark;
 mod open_reads;
 mod overlay;
 mod owners;
+mod paths;
 mod piece_files;
 #[cfg(unix)]
 mod procs;

@@ -11,8 +11,8 @@ use crate::Call;
 use crate::ids::{BlobRef, ContentHash};
 #[cfg(feature = "std")]
 use crate::{
-    CallOwned, ClockRef, EntryRef, Missing, OnOwned, ProjectModel, Refusal, RunId, UserItemOwned, UserRefusal, VERSION, WIRE_WITHOUT_BLOBS,
-    WireVersion, entry::ItemEditOwned, model::Applied, project::Limit,
+    CallOwned, ClockRef, EntryRef, Missing, OnOwned, ProjectModel, Refusal, RunId, UserItemOwned, UserRefusal, VERSION,
+    WIRE_OF_OWNED_CLOCKS, WIRE_WITHOUT_BLOBS, WireVersion, entry::ItemEditOwned, model::Applied, paths::PathValueOwned, project::Limit,
 };
 #[cfg(feature = "std")]
 use std::collections::BTreeSet;
@@ -86,15 +86,18 @@ impl ProjectModel {
     pub fn needed_blobs(&self) -> std::collections::BTreeSet<ContentHash> {
         let mut needed: std::collections::BTreeSet<ContentHash> =
             self.state.items.values().flat_map(|i| i.attachments.iter().map(|b| b.hash)).collect();
+        needed.extend(self.blobs_of_paths().map(|b| b.hash));
         needed.extend(self.held_calls().flat_map(CallOwned::attachments).map(|b| b.hash));
         needed
     }
 
-    /// Refused when an item `call` puts names bytes the project doesn't hold ([Missing::Blob]), unless the item it
-    /// changes names them already: a comment whose picture is lost still takes a new text.
+    /// Refused when an item or a path's value `call` puts names bytes the project doesn't hold ([Missing::Blob]), unless
+    /// what it changes names them already: a comment whose picture is lost still takes a new text. A path's runs
+    /// likewise ([Missing::Run]).
     ///
     /// Asked of a new call only. An entry read back is applied without it, so a lost blob costs no item.
     pub fn check_attachments(&self, call: &CallOwned) -> Result<(), Refusal> {
+        self.check_path_names(call)?;
         for item in items_of(call) {
             let before = self.state.items.get(&item.id).map(|i| i.attachments.as_slice()).unwrap_or_default();
             let held = |b: &BlobRef| self.state.blobs.get(&b.hash).is_some_and(|s| s.blob == *b) || before.contains(b);
@@ -119,23 +122,33 @@ impl ProjectModel {
             let ids = items_of(c).into_iter().map(|i| i.id).chain(deleted.iter().copied()).chain(children);
             let now = ids.filter_map(|id| self.state.items.get(&id));
             named.extend(now.flat_map(|i| i.attachments.iter().copied()));
+            let replaced = c.path_edits().iter().filter_map(|e| self.state.paths.get(e.path()?));
+            named.extend(replaced.flat_map(PathValueOwned::needed_blobs));
         }
         named.retain(|b| !self.state.blobs.contains_key(&b.hash));
         named
     }
 
-    /// The wire version a file of this model states on its project track: [VERSION] once it holds a call or an item an
-    /// older reader would lose bytes by, else [WIRE_WITHOUT_BLOBS].
+    /// The wire version a file of this model states on its project track: the oldest whose reader loses nothing of it.
+    /// [VERSION] once it has a path, [WIRE_OF_OWNED_CLOCKS] with a blob or a clock named by its run, else
+    /// [WIRE_WITHOUT_BLOBS].
     pub fn wire(&self) -> WireVersion {
         let blobs = !self.state.blobs.is_empty()
             || self.state.items.values().any(|i| !i.attachments.is_empty())
-            || self.held_calls().any(CallOwned::needs_newest_wire);
+            || self.held_calls().any(|c| c.wire() > WIRE_WITHOUT_BLOBS);
         let of_run = |clock: &ClockRef| clock.run.is_some();
         let clocks = self.state.items.values().any(names_clock_of_run)
             || self.state.manual_pairs().any(|(from, to)| of_run(&from) || of_run(&to))
             || self.state.runs.values().any(|r| !r.clocks.is_empty())
             || !self.state.gone.is_empty();
-        if blobs || clocks { VERSION } else { WIRE_WITHOUT_BLOBS }
+        if !self.paths.names.is_empty() {
+            return VERSION;
+        }
+        if blobs || clocks {
+            WIRE_OF_OWNED_CLOCKS
+        } else {
+            WIRE_WITHOUT_BLOBS
+        }
     }
 
     /// The runs whose clocks a user item or a manual map segment names.
@@ -156,6 +169,12 @@ impl ProjectModel {
         runs
     }
 
+    /// The paths whose value names the blob `hash` now.
+    pub fn blob_paths(&self, hash: ContentHash) -> impl Iterator<Item = &str> {
+        let names = move |v: &PathValueOwned| v.needed_blobs().any(|b| b.hash == hash);
+        self.state.paths.iter().filter(move |(_, v)| names(v)).map(|(path, _)| path.as_str())
+    }
+
     /// The items that name the blob `hash` now, by id.
     pub fn blob_users(&self, hash: ContentHash) -> impl Iterator<Item = EntryRef> + '_ {
         let names = move |i: &&UserItemOwned| i.attachments.iter().any(|b| b.hash == hash);
@@ -165,9 +184,10 @@ impl ProjectModel {
 
 #[cfg(feature = "std")]
 impl CallOwned {
-    /// The blobs the user items this call puts name.
+    /// The blobs the user items and the values of paths this call puts name.
     pub fn attachments(&self) -> impl Iterator<Item = BlobRef> + '_ {
-        items_of(self).into_iter().flat_map(|i| i.attachments.iter().copied())
+        let of_items = items_of(self).into_iter().flat_map(|i| i.attachments.iter().copied());
+        of_items.chain(self.path_values().flat_map(PathValueOwned::needed_blobs))
     }
 
     /// Whether a reader of [WIRE_WITHOUT_BLOBS] can't take this call whole: it stores or drops blobs, or an item it puts
@@ -176,17 +196,22 @@ impl CallOwned {
         matches!(self, Self::PutBlob(_) | Self::DropBlobs(_)) || self.attachments().next().is_some()
     }
 
-    /// Whether a file that takes this call must state [VERSION]: a reader of [WIRE_WITHOUT_BLOBS] would lose blobs by
-    /// it, or the run whose clock it names, and so take another clock.
-    pub fn needs_newest_wire(&self) -> bool {
+    /// The oldest wire version a file that takes this call may state. A reader of [WIRE_WITHOUT_BLOBS] would lose blobs,
+    /// or the run whose clock an item names, and so take another clock; one of [WIRE_OF_OWNED_CLOCKS] would lose paths.
+    pub fn wire(&self) -> WireVersion {
         let clocks = match self {
             Self::PutMapSegment(p) => p.from_run.is_some() || p.to_run.is_some(),
             Self::DropMapSegment(d) => d.from_run.is_some() || d.to_run.is_some(),
             Self::Compact(c) => !c.clocks.is_empty(),
             Self::Prune(p) => !p.clocks.is_empty(),
+            Self::EditPaths(_) => return VERSION,
             _ => items_of(self).into_iter().any(names_clock_of_run),
         };
-        clocks || self.is_of_blobs()
+        if clocks || self.is_of_blobs() {
+            WIRE_OF_OWNED_CLOCKS
+        } else {
+            WIRE_WITHOUT_BLOBS
+        }
     }
 }
 

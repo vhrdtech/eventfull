@@ -14,9 +14,10 @@ use ww_version::FullVersionOwned;
 
 use crate::blobs::{DropBlobs, StoredBlob};
 use crate::ids::{ClockRef, RunId, TrackId};
+use crate::paths::EditPaths;
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
-use crate::{blobs::DropBlobsOwned, user::ActorDefOwned, user::UserItemOwned};
+use crate::{blobs::DropBlobsOwned, paths::EditPathsOwned, user::ActorDefOwned, user::UserItemOwned};
 use eventfull_time::{ClockKey, ClockOrigin, ClockSpan, MapSegment, Rate, Tick, TickSpan};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
@@ -272,6 +273,11 @@ pub enum Call<'i> {
     /// Bytes no item and no undo needs, gone from the project file.
     #[since = "w4.17"]
     DropBlobs(DropBlobs<'i>),
+
+    // A call about the project, on the project track
+    /// Values put at paths and removed from them by one entry, so one undo takes them all back.
+    #[since = "w4.19"]
+    EditPaths(EditPaths<'i>),
 }
 
 /// User items one entry changes, in order and all or none, at most [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX). A new item

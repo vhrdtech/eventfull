@@ -4,6 +4,7 @@ use shrink_wrap::prelude::*;
 
 use crate::entry::{EntryRef, FileId, ProjectId};
 use crate::ids::{RunId, TrackId};
+use crate::paths::PathRefusal;
 use eventfull_time::Tick;
 
 /// Why a call is refused; nothing is written.
@@ -24,7 +25,7 @@ pub enum Refusal {
     /// Another process writes the run.
     WrittenElsewhere { run: RunId },
     /// A put of the run is shown; or, refusing a [Dereference](crate::Dereference), a put or a pin of the run, reached
-    /// through the project it names, is in force.
+    /// through the project it names, is in force; or a path's value names the run.
     Shown { run: RunId },
     /// The entry has no inverse, or is undone already.
     NotUndoable { of: EntryRef },
@@ -67,6 +68,9 @@ pub enum UserRefusal {
     /// An edit of an [EditItems](crate::EditItems) of a kind a newer revision writes.
     #[since = "w4.2"]
     UnknownEdit,
+    /// An edit of an [EditPaths](crate::EditPaths) breaks a rule of paths.
+    #[since = "w4.19"]
+    Path(PathRefusal),
 }
 
 /// A limit of user items and actors.

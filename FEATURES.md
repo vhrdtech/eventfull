@@ -1418,15 +1418,22 @@ checked against the code on 3 Dec 2026.
   - The first write after an open reads the newest piece back once more, about four reads a run: ww_tape's writer.
   - Where: `eventfull_store/src/file_hold.rs`, `sources.rs`, `read/project_index.rs`, `follow.rs`.
   - Tested: `eventfull_store/tests/it/open_reads.rs`, `follow.rs`, `check.rs`.
-- 📋 **CORE-236 dataset-paths**
+- 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
-- 📋 **CORE-237 streamed-blobs**
+  - One entry changes several, all or none. Every version stays with its bytes. A run that a path names is not deleted.
+  - Missing: copies, compact and trim tested with paths; paths of a project laid over another.
+  - Where: `eventfull_core/src/paths.rs`, `eventfull_store/src/paths/`. Tested: `paths.rs` in `tests/it/` of both.
+- 🚧 **CORE-237 streamed-blobs**
   - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
+  - `Store::blob_writer` and `blob_reader` take and give parts, at most 64 MiB. Missing: memory that stays flat, no cap.
+  - Where: `eventfull_store/src/project/blob_parts.rs`.
 - 📋 **CORE-238 typed-roots**
   - What a path holds states its type. A reader watches one path or all below it and learns of each change.
-- 📋 **CORE-239 undo-by-kind**
+- 🚧 **CORE-239 undo-by-kind**
   - Undo can step over the changes of a kind, such as settings, and leaves them as they are.
+  - The model tells an entry's kinds and the next step for a list of kinds. Missing: the store's undo takes a list.
+  - Where: `eventfull_core/src/undo_kinds.rs`. Tested: `eventfull_core/tests/it/undo_kinds.rs`.
 
 ## Timeline widget (`TL`)
 

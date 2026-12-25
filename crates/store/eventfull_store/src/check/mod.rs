@@ -125,6 +125,8 @@ pub enum ObjectKind {
     Copy,
     /// Bytes kept beside the items: a comment's picture
     Attachment,
+    /// A name of a file, a table, a script or a setting
+    Path,
 }
 
 impl ObjectKind {
@@ -142,6 +144,7 @@ impl ObjectKind {
             SlotKey::Reference(_) => Some(Self::Reference),
             SlotKey::Absorbed(_) => Some(Self::Copy),
             SlotKey::Blob(_) => Some(Self::Attachment),
+            SlotKey::Path(_) => Some(Self::Path),
             _ => None,
         }
     }
