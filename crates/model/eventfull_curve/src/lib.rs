@@ -1,0 +1,62 @@
+//! Steps on curves: y over a rising x, such as a spectrum. Each step takes a [Curve] and checked settings, and gives the
+//! new curve with what was taken away.
+//!
+//! | Step | What it gives beside the curve |
+//! |---|---|
+//! | [remove_spikes] | the spikes with place and height |
+//! | [remove_baseline] | the baseline: asls, arpls or a polynomial |
+//! | [smooth] | the smooth curve or a derivative, and the rest |
+//! | [remove_ripple] | the ripple with period and amplitude |
+//! | [normalise], [cut], [resample] | the divisor, the rows kept, what was lost |
+//! | [find_bands], [fit_bands] | bands, their errors, correlations and ratios, the residuals |
+//!
+//! x may be uneven; a missing cell of y is NaN and stays missing. Widths of windows and spikes are in rows, all else is
+//! in the unit of x and y. Limits are named constants, and what is past one is refused with a [CurveError], never cut
+//! short. A curve whose x falls is reversed by the caller.
+//!
+//! Results have the same bits on every platform: transcendental functions come from libm, sums run in one fixed order,
+//! nothing is random. no_std with alloc; no I/O, no threads.
+//!
+//! The banded solver, the fit and the Faddeeva function are the crate's own. No crate in pure Rust was found that fits
+//! with bounds, has a licence that suits and leaves the platform's `exp` and `sin` alone.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod baseline;
+mod curve;
+mod error;
+mod faddeeva;
+mod find;
+pub mod fit;
+mod linalg;
+mod noise;
+mod polynomial;
+mod resample;
+pub mod ripple;
+mod scale;
+mod shape;
+mod smooth;
+pub mod spikes;
+
+pub use baseline::{
+    BASELINE_DEGREE_MAX, BASELINE_ITERATIONS_MAX, BaselineMethod, BaselineSettings, MASKS_MAX, STIFFNESS_MAX, Unbased, remove_baseline,
+};
+pub use curve::{Curve, POINTS_MAX, Region};
+pub use error::CurveError;
+pub use find::{FindSettings, Found, FoundBand, find_bands};
+pub use fit::{
+    BANDS_MAX, Bound, Caution, Estimate, FIT_BASELINE_DEGREE_MAX, FIT_ITERATIONS_MAX, FIT_POINTS_MAX, Fit, FitSettings, Fitted, FittedBand,
+    Noise, NoiseUsed, Outcome, fit_bands,
+};
+pub use noise::noise_of;
+pub use resample::{Between, ResampleSettings, Resampled, resample};
+pub use ripple::{
+    DRIFT_MAX, ENVELOPE_DEGREE_MAX, PERIODS_MIN, PERIODS_TRIED_MAX, RIPPLE_POINTS_MAX, Ripple, RippleSettings, TREND_DEGREE_MAX, Unrippled,
+    remove_ripple,
+};
+pub use scale::{Cut, NormaliseTo, Normalised, area, cut, normalise};
+pub use shape::{Band, Parameter, Role, Shape};
+pub use smooth::{SMOOTH_DEGREE_MAX, SmoothSettings, Smoothed, WINDOW_MAX, smooth};
+pub use spikes::{Despiked, Direction, SPIKE_PASSES_MAX, SPIKE_WIDTH_MAX, Spike, SpikeSettings, remove_spikes};

@@ -1877,6 +1877,14 @@ name = "eventfull_coverage"
 version = "0.132.0"
 
 [[package]]
+name = "eventfull_curve"
+version = "0.132.0"
+dependencies = [
+ "libm",
+ "proptest",
+]
+
+[[package]]
 name = "eventfull_datagen"
 version = "0.132.0"
 dependencies = [

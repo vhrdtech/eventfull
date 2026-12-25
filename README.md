@@ -19,6 +19,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 |---|---|---|
 | [`eventfull_audio_in`](crates/model/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
 | [`eventfull_core`](crates/model/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
+| [`eventfull_curve`](crates/model/eventfull_curve) | model | Steps on curves for eventfull: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, and a fit of bands with errors |
 | [`eventfull_dsp`](crates/model/eventfull_dsp) | model | Signal processing for eventfull: a radix-2 FFT, windows and the windowed short-time power spectrum, the same bits everywhere |
 | [`eventfull_export_api`](crates/model/eventfull_export_api) | model | The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back |
 | [`eventfull_feed`](crates/model/eventfull_feed) | model | A block feed of eventfull: sends and receives the tracks of a run as tape blocks, over any carrier, without I/O or a clock |

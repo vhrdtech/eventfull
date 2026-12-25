@@ -61,6 +61,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_feed_api` | The contract of a block feed: attach with positions and limits, frames of definitions, blocks, gaps, marks and ends. no_std, builds for WASM. |
 | `eventfull_feed` | Both ends of a block feed without I/O or clock: sender, checking receiver, readers and writers for authors, a carrier in memory for tests. Builds for WASM. |
 | `eventfull_feed_store` | Joins a block feed to a store: tracks of a run as a source, a run as a sink. |
+| `eventfull_curve` | Steps on a curve of numbers: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, finding bands and fitting them with errors. no_std, builds for WASM. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
@@ -5613,6 +5614,23 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
     neither, and a table with one does not pass.
   - Open: limits kept with a table.
   - Where: `eventfull_dataset_view/src/limits/`. Tested: `eventfull_dataset_view/tests/it/limits.rs`.
+- 🚧 **DATA-7 curve-steps**
+  - Pure computation on y over a rising x, evenly spaced or not; a missing cell is NaN and stays missing. Each step takes
+    checked settings and gives the new curve with what it took away.
+  - Spikes, listed with place and height: a band whose full width at half height is at least one row more than the width
+    of a spike survives. Baseline by asls, arpls or a polynomial, regions left out. Savitzky-Golay with derivatives.
+  - A periodic ripple in a region, with period and amplitude. Its period may drift on a line where the caller allows it.
+    One below the noise is left unless asked for, because the feet of strong bands can look like it.
+  - Normalising to a height, an area or the largest value; cutting; resampling. The same bits on every platform.
+  - Open: the steps are not yet used by a table or a plot; a long region with drift takes seconds.
+  - Where: `eventfull_curve/src/`. Tested: `eventfull_curve/tests/it/` (made curves, properties, numbers of scipy and pybaselines).
+- 🚧 **DATA-8 band-fit**
+  - Finds bands and shoulders, and fits Lorentz, Gauss, pseudo-Voigt and Voigt bands with an optional baseline by a
+    bounded Levenberg-Marquardt: standard errors, correlations, residuals, ratios of heights and areas with their errors.
+  - The answer says whether the fit converged, which parameters stand at a bound, whether the noise came from the
+    residuals, and when neighbouring residuals move together, which makes the errors too small.
+  - Open: not yet used by a table or a plot; parameters of several bands cannot be tied to each other.
+  - Where: `eventfull_curve/src/{find,faddeeva,shape}.rs`, `src/fit/`. Tested: `eventfull_curve/tests/it/{find,fit}.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 
