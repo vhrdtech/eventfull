@@ -1,13 +1,14 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 use eventfull_audio_check::{Watch, watch};
-use eventfull_audio_in::{Container, FakeEndpoint, FakeInput, Format, Gain, LiveOwned, Period, SILENCE_DBFS, UMC202HD_ID};
+use eventfull_audio_in::{Container, FakeEndpoint, FakeInput, Format, Gain, LiveOwned, Mode, Period, SILENCE_DBFS, UMC202HD_ID};
 use exact_units::Count;
 
 fn asked(try_gain: Option<f32>, try_mute: bool) -> Watch<'static> {
     Watch {
         id: UMC202HD_ID,
         format: Format::int(48_000, 2, Container::bounded(32), 24).with_mask(0x3),
+        mode: Mode::Exclusive,
         period: Period::Default,
         frames: Count::new(4 * 48_000),
         every: Count::new(48_000),
@@ -71,4 +72,13 @@ fn a_watch_without_changes_sets_nothing() {
     let watched = watch(&input, &asked(None, false), |_| {}).expect("watches");
     assert_eq!(watched.changes, []);
     assert!(watched.restored());
+}
+
+#[test]
+fn a_shared_watch_takes_the_card_from_nobody() {
+    let input = FakeInput::new(FakeEndpoint::umc202hd().used_by(7, "a call"));
+    let asked = Watch { mode: Mode::Shared, ..asked(None, false) };
+    let watched = watch(&input, &asked, |_| ()).expect("watches");
+    assert_eq!(watched.live.expect("levels").counters.info.mode, Mode::Shared);
+    assert_eq!(watched.after.sessions.len(), 1, "the call goes on");
 }

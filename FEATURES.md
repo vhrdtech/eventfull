@@ -5250,8 +5250,22 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Where: `eventfull_audio_in/src/` (`listen.rs`, `metering.rs`, `serve/`: `keeper.rs` the thread that has the stream, `recording.rs`, `listener.rs`); `eventfull_audio_check/src/listen.rs`; P2482#23dec-2153.
   - Tested: `eventfull_audio_in/tests/it/listen.rs` on the fake (every end, the hand-over both ways, a refused format, a device in use, 500 blocks with 18 listeners and one stuck equal to those without); `eventfull_audio_check/tests/it/listen.rs`.
   - Open: `eventfull-audio-check listen` on a real card (UMC202HD), listening, recording, stop and unplug.
-- 📋 **AUD-16 pipewire-client-names**
-  - The program that records through PipeWire, named from PipeWire's own list of clients; until then `in_use` says "Another program (through pipewire)".
+- ✅ **AUD-16 pipewire-client-names**
+  - `State::clients` (wire `w2.7`) names the programs that record through the sound server, from its own list of record streams; `in_use` tells them in place of the server. Without a server's answer it still says "Another program (through pipewire)".
+  - Where: `eventfull_audio_alsa/src/linux/shared/mod.rs` (`Served::clients`), `eventfull_audio_in/src/listen.rs` (`users`).
+  - Tested: `eventfull_audio_alsa/src/linux/shared/tests.rs`, the unit tests of `listen.rs`.
+- 🚧 **AUD-17 shared-capture**
+  - An endpoint tells the modes it offers (`Endpoint::modes`, wire `w2.7`): `Mode::Exclusive`, exact samples and the device for one program, and `Mode::Shared`, beside other programs through the system's sound engine, which may resample and apply gain, so the samples are not exact. `Shared` names the engine, the one format a shared stream runs at, and whether opening it switches the device's profile (a Bluetooth headset): `EndpointOwned::quiet_to_open` is false then.
+  - `AudioInput::open` stays exclusive; `open_shared` opens beside others. `StreamInfo::mode` and so a recording's `Source`, `State::open`, and the notices `Shared`, `Engine` (the engine's gain or mute) and `NotOffered` say which it was. `State::engine` reads the sound server's gain and mute, which are never set.
+  - `AudioInputServer::listen_shared` listens in shared mode whatever a recording asks; `mode` (API, `rw`) is the recording's. An exclusive recording never joins a shared stream: that closes first, and the recording starts at its own position 0. After it the listeners' shared stream opens again, tried every 100 ms for up to 5 s while the system takes the device back; the recording's end does not wait for it.
+  - Linux: `eventfull_audio_alsa` through the desktop's sound server (`eventfull_pulse`), float 32 at the source's own rate and channels, 20 ms periods (5 ms at least). A source is an endpoint's by its card and device numbers, never its name; monitors are left out. Of several, the server's default goes first, then one in use. Times are estimates from the source's latency, good to some milliseconds; samples the server drops for a slow reader are not told by the protocol. Without a server: exclusive only, and `open_shared` says so.
+  - `eventfull_pulse`: a client of PulseAudio's native protocol, which PipeWire serves, in Rust alone without `unsafe`: at most 1 MiB a message, 256 KiB a block, 1,024 entries a list, memory grows by the bytes that came, an answer within 2 s, no shared memory, no server on another machine.
+  - Why a client of its own (25 Dec 2026): `pulseaudio` 0.3.2 (MIT, pure Rust, kept up) allocates by a length the server names, up to 4 GiB, does not bound a message, has no time limit for an answer, drops the events of a killed or moved stream, and has open issues on PipeWire's source states; `pipewire-native` 0.2.0 loads PipeWire's C plugins at run time, by its documentation (source not read); `oxisound-pulse` 0.2.1 has almost no users and was not read.
+  - Windows: `eventfull_audio_wasapi` in shared mode, event-driven, at the engine's mix format and period. Bluetooth is known by the device's bus. The first packet's discontinuity flag marks the stream's start, not a loss.
+  - `eventfull-audio-check shared` listens beside other programs and prints the levels each second; `list`, `probe` and `state` print the modes, the clients and the engine's gain.
+  - Where: `eventfull_audio_in/src/mode.rs`, `serve/keeper.rs`; `eventfull_pulse/src/`; `eventfull_audio_alsa/src/linux/shared/`; `eventfull_audio_wasapi/src/win/capture.rs`; P2482#25dec-2114.
+  - Tested: `eventfull_audio_in/tests/it/shared.rs` on the fake (the hand-over both ways, a device that comes back late); `eventfull_pulse/tests/it/` and `eventfull_audio_alsa/src/linux/shared/tests.rs` on a scripted server over socket pairs (hostile lengths, a server that goes away, a source that vanishes); the fuzz target `pulse-messages`, its seeds replayed.
+  - Open: a run against a real sound server; the Windows part is compiled and its pure parts tested, never run.
 
 ## Modules (`MOD`)
 

@@ -14,7 +14,7 @@ use alsa::poll::{Descriptors, pollfd};
 use alsa::{Ctl, ValueOr};
 use eventfull_audio_in::ring::{BlockMeta, Next, RingReader, RingSize, RingWriter, ring};
 use eventfull_audio_in::{
-    BlockFlags, CaptureStream, Captured, Continuity, EventOwned, Format, Period, Periods, Rate, RefusalOwned, StopCauseOwned,
+    BlockFlags, CaptureStream, Captured, Continuity, EventOwned, Format, Mode, Period, Periods, Rate, RefusalOwned, StopCauseOwned,
     StreamInfoOwned, VolumeOwned,
 };
 use exact_units::units::Frame;
@@ -38,17 +38,17 @@ const RING_SLOTS_MIN: u16 = 8;
 const RING_SLOTS_MAX: u16 = 4096;
 
 /// Events the ring holds besides its blocks.
-const RING_EVENTS: u16 = 64;
+pub(super) const RING_EVENTS: u16 = 64;
 
 /// Longest wait for the capture thread to open the device or answer a command; a holder of the reservation may take
 /// two seconds to let go.
 const COMMAND_WAIT_MAX: Duration = Duration::from_secs(8);
 
 /// Periods without frames before the thread reports a stall.
-const STALL_PERIODS: u32 = 4;
+pub(super) const STALL_PERIODS: u32 = 4;
 
 /// Shortest wait before a stall is reported.
-const STALL_WAIT_MIN: Duration = Duration::from_millis(100);
+pub(super) const STALL_WAIT_MIN: Duration = Duration::from_millis(100);
 
 /// Periods the card's buffer holds.
 const BUFFER_PERIODS: u32 = 4;
@@ -68,22 +68,35 @@ const CTL_EVENTS_MAX: u32 = 64;
 /// One second, the span a rate counts frames over.
 const SECOND: Duration = Duration::from_secs(1);
 
-enum Command {
+/// What a stream's owner asks of its capture thread.
+pub(super) enum Command {
+    /// Captures from now on.
     Start,
+    /// Ends the stream.
     Stop,
 }
 
 /// What the capture thread hands back once the device is open.
-struct Opened {
-    period: Nanos<u64>,
-    buffer: Count<Frame, u32>,
-    reading: Reading,
-    reader: RingReader,
+pub(super) struct Opened {
+    /// The stream as opened.
+    pub(super) info: StreamInfoOwned,
+    /// Where its blocks and events are read.
+    pub(super) reader: RingReader,
 }
 
-/// A capture stream on a card's `hw:` device, on a thread of its own.
+/// The capture thread's ends of a stream: it tells once that the device is open, then answers commands.
+pub(super) struct Handles {
+    /// Told once, before any command comes.
+    pub(super) ready: SyncSender<Result<Opened, RefusalOwned>>,
+    /// What the stream's owner asks.
+    pub(super) commands: Receiver<Command>,
+    /// The answer to each command.
+    pub(super) replies: SyncSender<Result<(), RefusalOwned>>,
+}
+
+/// A capture stream on a thread of its own: of a card's `hw:` device, or shared through the desktop's sound server.
 ///
-/// Blocks come in the card's own format, with their positions, `CLOCK_MONOTONIC` times and flags; xruns as
+/// Blocks of a `hw:` device come in the card's own format, with their positions, `CLOCK_MONOTONIC` times and flags; xruns as
 /// discontinuities with the frames lost, stalls and gain or mute changes arrive as events in order, and
 /// [EventOwned::Stopped] ends the stream. The card's device reservation is held while the stream is open.
 pub struct AlsaStream {
@@ -99,14 +112,20 @@ impl AlsaStream {
     /// Opens `id` at exactly `format`, stopped.
     pub(crate) fn open(settings: &Settings, id: &str, format: Format, period: Period) -> Result<Self, RefusalOwned> {
         format.check().map_err(|why| RefusalOwned::InvalidFormat { why: why.to_string() })?;
+        let owned = id.to_owned();
+        let settings = settings.clone();
+        Self::over("alsa capture", move |handles| run(&settings, &owned, format, period, handles))
+    }
+
+    /// The stream that `capture` runs on a thread named `name`, once that says it is open.
+    pub(super) fn over(name: &str, capture: impl FnOnce(&Handles) -> StopCauseOwned + Send + 'static) -> Result<Self, RefusalOwned> {
         let (ready_tx, ready_rx) = sync_channel(1);
         let (command_tx, command_rx) = sync_channel(2);
         let (reply_tx, reply_rx) = sync_channel(2);
-        let owned = id.to_owned();
-        let settings = settings.clone();
+        let handles = Handles { ready: ready_tx, commands: command_rx, replies: reply_tx };
         let thread = thread::Builder::new()
-            .name("alsa capture".to_owned())
-            .spawn(move || run(&settings, &owned, format, period, &ready_tx, &command_rx, &reply_tx))
+            .name(name.to_owned())
+            .spawn(move || capture(&handles))
             .map_err(|error| backend("spawn", &error))?;
         let opened = match ready_rx.recv_timeout(COMMAND_WAIT_MAX) {
             Ok(Ok(opened)) => opened,
@@ -117,14 +136,7 @@ impl AlsaStream {
             Err(error) => return Err(thread_lost("open", &error)),
         };
         Ok(Self {
-            info: StreamInfoOwned {
-                endpoint: id.to_owned(),
-                format,
-                period: opened.period,
-                buffer: opened.buffer,
-                backend: opened.reading.backend().to_owned(),
-                realtime: false,
-            },
+            info: opened.info,
             commands: command_tx,
             replies: reply_rx,
             reader: opened.reader,
@@ -214,26 +226,18 @@ impl Drop for AlsaStream {
 }
 
 /// The capture thread: opens the device, waits for start, captures until stop or a fault, then names the cause.
-fn run(
-    settings: &Settings,
-    id: &str,
-    format: Format,
-    period: Period,
-    ready: &SyncSender<Result<Opened, RefusalOwned>>,
-    commands: &Receiver<Command>,
-    replies: &SyncSender<Result<(), RefusalOwned>>,
-) -> StopCauseOwned {
+fn run(settings: &Settings, id: &str, format: Format, period: Period, handles: &Handles) -> StopCauseOwned {
     let (mut session, opened) = match Session::open(settings, id, format, period) {
         Ok(open) => open,
         Err(refusal) => {
-            ready.send(Err(refusal)).ok();
+            handles.ready.send(Err(refusal)).ok();
             return StopCauseOwned::Caller;
         }
     };
-    if ready.send(Ok(opened)).is_err() {
+    if handles.ready.send(Ok(opened)).is_err() {
         return StopCauseOwned::Caller;
     }
-    let cause = session.run(commands, replies);
+    let cause = session.run(&handles.commands, &handles.replies);
     session.writer.event(EventOwned::Stopped { cause: cause.clone() });
     cause
 }
@@ -263,14 +267,14 @@ fn alsa_failed(error: &alsa::Error) -> Failed {
 }
 
 /// Frames of `period` at `rate`, rounded to nearest; at least one.
-fn period_frames(period: Nanos<u64>, rate: Rate) -> Count<Frame, u64> {
+pub(super) fn period_frames(period: Nanos<u64>, rate: Rate) -> Count<Frame, u64> {
     let second = SECOND.as_nanos();
     let frames = (u128::from(period.get()) * u128::from(rate.get()) + second / 2) / second;
     Count::new(u64::try_from(frames).unwrap_or(u64::MAX).max(1))
 }
 
 /// The time `frames` take at `rate`, rounded down.
-fn period_span(frames: Count<Frame, u32>, rate: Rate) -> Nanos<u64> {
+pub(super) fn period_span(frames: Count<Frame, u32>, rate: Rate) -> Nanos<u64> {
     let nanos = u128::from(frames.get()) * SECOND.as_nanos() / u128::from(rate.get().max(1));
     Nanos::new(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
@@ -376,7 +380,7 @@ fn open_pcm(settings: &Settings, found: &Found, took: bool) -> Result<PCM, Refus
 }
 
 /// The ring's slots for blocks of `period`.
-fn ring_slots(period: Nanos<u64>) -> u16 {
+pub(super) fn ring_slots(period: Nanos<u64>) -> u16 {
     let span = u64::try_from(RING_SPAN.as_nanos()).unwrap_or(u64::MAX);
     let slots = span.div_ceil(period.get().max(1));
     u16::try_from(slots).unwrap_or(RING_SLOTS_MAX).clamp(RING_SLOTS_MIN, RING_SLOTS_MAX)
@@ -409,7 +413,7 @@ struct Session {
 impl Session {
     fn open(settings: &Settings, id: &str, format: Format, period: Period) -> Result<(Self, Opened), RefusalOwned> {
         let found = card::find(&settings.proc, id)?;
-        let refused_format = || probe::format_refused(&settings.proc, &settings.sys, &found, format);
+        let refused_format = || probe::format_refused(settings, &found, format);
         let carried = carrying(&format).ok_or_else(refused_format)?;
         let (reservation, took) = reserve_card(settings, &found)?;
         let pcm = open_pcm(settings, &found, took)?;
@@ -442,9 +446,15 @@ impl Session {
         });
         let wait = Duration::from_nanos(period_nanos.get()).saturating_mul(STALL_PERIODS).max(STALL_WAIT_MIN);
         let opened = Opened {
-            period: period_nanos,
-            buffer: setup.buffer,
-            reading: setup.reading,
+            info: StreamInfoOwned {
+                endpoint: id.to_owned(),
+                format,
+                period: period_nanos,
+                buffer: setup.buffer,
+                backend: setup.reading.backend().to_owned(),
+                realtime: false,
+                mode: Mode::Exclusive,
+            },
             reader,
         };
         let levels = mixer::levels(found.card.index, found.device);

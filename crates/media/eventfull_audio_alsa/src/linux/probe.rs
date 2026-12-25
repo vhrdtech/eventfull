@@ -9,9 +9,8 @@ use exact_units::{Count, Fixed, Nanos};
 
 use super::card::{self, Found, refused};
 use super::formats::{CARRIED, Carried, LEFT_OUT, format, msbits};
-use super::{mixer, state};
-use crate::procfs::Proc;
-use crate::sysfs::Sys;
+use super::input::Settings;
+use super::{mixer, shared, state};
 use crate::{BACKEND_MMAP, BACKEND_READ};
 
 /// The rates asked, within the card's range: the common ones from 8 kHz to 768 kHz.
@@ -185,9 +184,11 @@ fn left_out(space: &HwParams<'_>, reading: Option<Reading>) -> Vec<String> {
 }
 
 /// Every format the card takes and what it offers besides.
-pub(crate) fn probe(proc: &Proc, sys: &Sys, id: &str) -> Result<ProbeOwned, RefusalOwned> {
+pub(crate) fn probe(settings: &Settings, id: &str) -> Result<ProbeOwned, RefusalOwned> {
+    let proc = &settings.proc;
     let found = card::find(proc, id)?;
-    let endpoint = card::describe(proc, sys, &found);
+    // Read before the device is opened: a sound server lets go of it then.
+    let endpoint = card::describe(proc, &settings.sys, &found, shared::served(settings).as_ref());
     let pcm = card::open(proc, &found)?;
     let (space, reading) = space(&pcm)?;
     let (formats, declared, asked) = if reading.is_some() {
@@ -213,7 +214,7 @@ pub(crate) fn probe(proc: &Proc, sys: &Sys, id: &str) -> Result<ProbeOwned, Refu
         asked: Count::new(asked),
         declared,
         device_format: None,
-        mix_format: None,
+        mix_format: endpoint.shared().map(|shared| shared.format),
         periods,
         channel_names,
         controls,
@@ -229,8 +230,8 @@ pub(crate) fn probe(proc: &Proc, sys: &Sys, id: &str) -> Result<ProbeOwned, Refu
 }
 
 /// The refusal of `asked`, naming every format the card takes and the card's other devices held at another rate.
-pub(crate) fn format_refused(proc: &Proc, sys: &Sys, found: &Found, asked: Format) -> RefusalOwned {
-    match probe(proc, sys, &found.id.to_string()) {
+pub(crate) fn format_refused(settings: &Settings, found: &Found, asked: Format) -> RefusalOwned {
+    match probe(settings, &found.id.to_string()) {
         Ok(probe) => RefusalOwned::FormatRefused {
             asked,
             accepted: probe.formats,

@@ -18,6 +18,7 @@ fn an_endpoint_s_remote_reason_survives_the_wire() {
         presence: Presence::Active,
         default: true,
         remote: Some(Remote::Session),
+        modes: None,
     };
     let bytes = endpoint.to_ww_bytes_owned().expect("encodes");
     assert_eq!(EndpointOwned::from_ww_bytes_owned(&bytes).expect("decodes"), endpoint);

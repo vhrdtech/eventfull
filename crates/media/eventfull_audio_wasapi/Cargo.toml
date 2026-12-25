@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_audio_wasapi"
-description = "WASAPI exclusive capture behind eventfull's audio input contract: probes format by format, device state, an MMCSS capture thread (Windows)"
+description = "WASAPI capture behind eventfull's audio input contract, exclusive and shared: probes format by format, device state, an MMCSS capture thread (Windows)"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

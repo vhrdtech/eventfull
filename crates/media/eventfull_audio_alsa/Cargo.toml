@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_audio_alsa"
-description = "ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, mmap, xruns as gaps, the device reservation (Linux)"
+description = "ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, xruns as gaps, the device reservation; shared capture through the desktop's sound server (Linux)"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -18,12 +18,15 @@ ww_usb_id = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = { workspace = true }
+# shared capture through the desktop's sound server
+eventfull_pulse = { workspace = true }
 # the kernel's uevents (net), the watch's wake pipe (pipe), CLOCK_MONOTONIC (time), the device node's access (fs)
 rustix = { workspace = true, features = ["fs", "net", "pipe", "time"] }
 zbus = { workspace = true }
 zruntime = { workspace = true }
 
 [dev-dependencies]
+eventfull_pulse = { workspace = true, features = ["fakes"] }
 tempfile = { workspace = true }
 
 [lints]

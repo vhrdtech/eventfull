@@ -9,6 +9,11 @@
 //! Nothing is converted: no `plug` layer, only the formats the hardware takes as the contract carries them. A stream
 //! takes the card from a desktop sound server through the device reservation (`org.freedesktop.ReserveDevice1`) and
 //! gives it back when it closes; a holder that does not let go is named in the refusal.
+//!
+//! Shared use goes through the desktop's sound server instead (`eventfull_pulse`): a stream of the source whose card
+//! and device numbers are the endpoint's, at the server's rate, beside other programs. Its samples may be resampled and
+//! have the server's gain, and its times are estimates from the server's latency. Without a sound server an endpoint
+//! offers exclusive use alone.
 
 #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the Linux modules use it"))]
 mod file;
@@ -36,3 +41,7 @@ pub(crate) const BACKEND_MMAP: &str = "alsa hw mmap";
 /// The backend and its mode for a stream copied out by `snd_pcm_readi`, on a card without mmap.
 #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the Linux modules use it"))]
 pub(crate) const BACKEND_READ: &str = "alsa hw read";
+
+/// The backend of a shared stream, through the desktop's sound server.
+#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the Linux modules use it"))]
+pub(crate) const BACKEND_SHARED: &str = "sound server shared";

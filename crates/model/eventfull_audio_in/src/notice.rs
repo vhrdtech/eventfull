@@ -6,9 +6,11 @@ use core::fmt;
 use shrink_wrap::prelude::*;
 
 use crate::endpoint::{
-    Consent, Gain, Holder, HolderOwned, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned, SessionState, StateOwned,
+    Consent, EngineLevels, Gain, Holder, HolderOwned, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned,
+    SessionState, StateOwned,
 };
 use crate::format::{Format, Rate};
+use crate::mode::{Mode, Shared, SharedOwned};
 use crate::stream::{Event, EventOwned, StopCauseOwned};
 use crate::watch::ChangeKind;
 
@@ -73,12 +75,33 @@ pub enum Notice<'i> {
         /// Who holds it.
         holder: Holder<'i>,
     },
+    /// The recording is set to share the device with other programs: its samples are not exact.
+    #[since = "w2.7"]
+    Shared {
+        /// The engine that shares it, and the format it runs at.
+        engine: Shared<'i>,
+    },
+    /// The system's sound engine changes the samples of a shared recording: it applies a gain, or mutes them.
+    #[since = "w2.7"]
+    Engine {
+        /// Its gain and mute.
+        levels: EngineLevels,
+    },
+    /// The endpoint does not offer the mode the recording is set to: it is refused.
+    #[since = "w2.7"]
+    NotOffered {
+        /// The mode asked.
+        mode: Mode,
+    },
 }
 
 impl NoticeOwned {
     /// Whether a recording cannot start while it holds.
     pub fn blocks(&self) -> bool {
-        matches!(self, Self::Absent { .. } | Self::Held { .. } | Self::ConsentDenied | Self::NotTaken { .. })
+        matches!(
+            self,
+            Self::Absent { .. } | Self::Held { .. } | Self::ConsentDenied | Self::NotTaken { .. } | Self::NotOffered { .. }
+        )
     }
 
     /// The notice an event of a running stream gives; `None` for an event that changes nothing for the person (the
@@ -98,10 +121,32 @@ impl NoticeOwned {
     }
 }
 
-/// What the person must know before a recording of the endpoint `probe` describes, in `state`, at `format`; `None`
-/// asks for no format, so the rate checks are left out. At most [NOTICES_MAX].
-pub fn notices(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>) -> Vec<NoticeOwned> {
+/// What the person must know before a recording of the endpoint `probe` describes, in `state`.
+///
+/// The recording runs in `mode` at `format`; `None` asks for no format, so the rate checks are left out. A shared recording runs at the system's format, so
+/// `format` and who else uses the device do not matter to it. At most [NOTICES_MAX].
+pub fn notices(probe: &ProbeOwned, state: &StateOwned, mode: Mode, format: Option<&Format>) -> Vec<NoticeOwned> {
     let mut found = Vec::new();
+    levels(probe, state, &mut found);
+    match state.consent {
+        Consent::Allowed => {}
+        Consent::Denied => found.push(NoticeOwned::ConsentDenied),
+        Consent::Unreadable | Consent::Unknown(_) => found.push(NoticeOwned::ConsentUnreadable),
+    }
+    if !probe.endpoint.offers(mode) {
+        found.push(NoticeOwned::NotOffered { mode });
+    }
+    if mode == Mode::Shared {
+        shared(probe.endpoint.shared(), state, &mut found);
+    } else {
+        exclusive(probe, state, format, &mut found);
+    }
+    found.truncate(NOTICES_MAX);
+    found
+}
+
+/// The notices of the device's presence, gain stage and mute, which hold in every mode.
+fn levels(probe: &ProbeOwned, state: &StateOwned, found: &mut Vec<NoticeOwned>) {
     if state.presence != Presence::Active {
         found.push(NoticeOwned::Absent { presence: state.presence });
     }
@@ -114,6 +159,20 @@ pub fn notices(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>) 
     if state.mute == Some(true) {
         found.push(NoticeOwned::Muted);
     }
+}
+
+/// The notices of a shared recording: what the engine does to the samples.
+fn shared(engine: Option<&SharedOwned>, state: &StateOwned, found: &mut Vec<NoticeOwned>) {
+    if let Some(engine) = engine {
+        found.push(NoticeOwned::Shared { engine: engine.clone() });
+    }
+    if let Some(levels) = state.engine.filter(|levels| levels.mute || levels.gain.get() != 0.0) {
+        found.push(NoticeOwned::Engine { levels });
+    }
+}
+
+/// The notices of an exclusive recording: who else has the device, and whether it takes the format.
+fn exclusive(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>, found: &mut Vec<NoticeOwned>) {
     let own = own_process();
     if let Some(holder) = state.reserved.as_ref().filter(|holder| own.is_none() || holder.process != own) {
         found.push(NoticeOwned::Reserved { holder: holder.clone() });
@@ -125,11 +184,6 @@ pub fn notices(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>) 
     if !holding.is_empty() {
         found.push(NoticeOwned::Held { sessions: holding });
     }
-    match state.consent {
-        Consent::Allowed => {}
-        Consent::Denied => found.push(NoticeOwned::ConsentDenied),
-        Consent::Unreadable | Consent::Unknown(_) => found.push(NoticeOwned::ConsentUnreadable),
-    }
     if let Some(format) = format {
         if !probe.formats.contains(format) {
             found.push(NoticeOwned::NotTaken { format: *format });
@@ -137,8 +191,6 @@ pub fn notices(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>) 
         let blocking = state.same_device.iter().filter(|other| other.blocks(format.rate));
         found.extend(blocking.map(|other| NoticeOwned::SameDevice { other: other.clone(), rate: format.rate }));
     }
-    found.truncate(NOTICES_MAX);
-    found
 }
 
 /// This process, whose own stream of the endpoint is no other program's; `None` in the browser, which has none.
@@ -175,6 +227,20 @@ impl fmt::Display for NoticeOwned {
             Self::Reserved { holder } => {
                 write!(f, "{holder} holds the device; a recording asks it to let go and gives the device back after")
             }
+            Self::Shared { engine } => write!(
+                f,
+                "the recording shares the device through {}, which runs it at {} Hz and may resample and mix gain: the samples are not exact",
+                engine.engine,
+                engine.format.rate.get()
+            ),
+            Self::Engine { levels } if levels.mute => write!(f, "the system's sound engine mutes the device for shared use"),
+            Self::Engine { levels } => {
+                write!(f, "the system's sound engine applies a gain of {:.1} dB to the shared samples", levels.gain.get())
+            }
+            Self::NotOffered { mode: Mode::Shared } => {
+                write!(f, "the system does not share the device now, so a shared recording cannot start")
+            }
+            Self::NotOffered { mode } => write!(f, "the endpoint offers no {mode} use"),
             Self::Unknown(_) => write!(f, "a notice of a newer wire revision than this build knows"),
         }
     }

@@ -6,6 +6,7 @@ use exact_units::units::Channel;
 
 use super::capture::AlsaStream;
 use super::reserve::{Asker, PRIORITY_DEFAULT};
+use super::shared::{self, Desktop};
 use super::{card, mixer, probe, state, watch};
 use crate::procfs::Proc;
 use crate::sysfs::Sys;
@@ -19,6 +20,7 @@ pub(crate) struct Settings {
     pub(crate) proc: Proc,
     pub(crate) sys: Sys,
     pub(crate) asker: Asker,
+    pub(crate) desktop: Desktop,
 }
 
 /// ALSA's `hw:` devices as an [AudioInput]: holds nothing, so each call sees the cards as they are then.
@@ -26,7 +28,7 @@ pub(crate) struct Settings {
 /// A stream takes the card's device reservation from a desktop sound server and gives it back when it closes.
 #[derive(Debug, Clone)]
 pub struct AlsaInput {
-    settings: Settings,
+    pub(super) settings: Settings,
 }
 
 impl Default for AlsaInput {
@@ -47,6 +49,7 @@ impl AlsaInput {
                 proc: Proc::system(),
                 sys: Sys::system(),
                 asker: Asker { application, priority: PRIORITY_DEFAULT },
+                desktop: Desktop::system(),
             },
         }
     }
@@ -75,19 +78,25 @@ impl AudioInput for AlsaInput {
 
     fn endpoints(&self) -> Result<Vec<EndpointOwned>, RefusalOwned> {
         let Settings { proc, sys, .. } = &self.settings;
-        Ok(card::captures(proc).iter().map(|found| card::describe(proc, sys, found)).collect())
+        let found = card::captures(proc);
+        let served = if found.is_empty() { None } else { shared::served(&self.settings) };
+        Ok(found.iter().map(|found| card::describe(proc, sys, found, served.as_ref())).collect())
     }
 
     fn probe(&self, id: &str) -> Result<ProbeOwned, RefusalOwned> {
-        probe::probe(&self.settings.proc, &self.settings.sys, id)
+        probe::probe(&self.settings, id)
     }
 
     fn state(&self, id: &str) -> Result<StateOwned, RefusalOwned> {
-        state::state(&self.settings.proc, id)
+        state::state(&self.settings, id)
     }
 
     fn open(&self, id: &str, format: Format, period: Period) -> Result<AlsaStream, RefusalOwned> {
         AlsaStream::open(&self.settings, id, format, period)
+    }
+
+    fn open_shared(&self, id: &str, period: Period) -> Result<AlsaStream, RefusalOwned> {
+        shared::open(&self.settings, id, period)
     }
 
     fn set_gain(&self, id: &str, gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), RefusalOwned> {
