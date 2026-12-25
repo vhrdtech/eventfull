@@ -56,18 +56,18 @@ impl Tally {
     /// # Errors
     ///
     /// The first thing that is wrong with them.
-    pub fn columns<'a>(&mut self, columns: impl ExactSizeIterator<Item = &'a ColumnOwned> + Clone) -> Result<(), Breach> {
-        require(columns.len() > 0, Breach::TooFew(What::Column))?;
+    pub fn columns(&mut self, columns: &[&ColumnOwned]) -> Result<(), Breach> {
+        require(!columns.is_empty(), Breach::TooFew(What::Column))?;
         count(&mut self.columns, columns.len(), What::Column, COLUMNS_MAX)?;
         let mut names = BTreeSet::new();
-        for column in columns.clone() {
+        for &column in columns {
             self.text(What::Column, &column.name, NAME_MAX)?;
             require(names.insert(column.name.as_str()), Breach::Twice(What::Column))?;
             self.unit(&column.unit)?;
             self.kind(column)?;
             match column.role {
                 Role::ErrorOf(of) => {
-                    let of = columns.clone().nth(usize::from(of)).ok_or(Breach::NoPlace(What::Role))?;
+                    let of = *columns.get(usize::from(of)).ok_or(Breach::NoPlace(What::Role))?;
                     let numbers = is_number(of) && is_number(column);
                     let of_a_value = !matches!(of.role, Role::ErrorOf(_));
                     require(numbers && of_a_value && of.unit == column.unit, Breach::Unfit(What::Role))?;

@@ -46,7 +46,7 @@ impl RequestOwned {
 impl InputOwned {
     fn check(&self, info: &InputInfoOwned, tally: &mut Tally) -> Result<(), Breach> {
         tally.text(What::Table, &self.name, NAME_MAX)?;
-        tally.columns(self.columns.iter().map(|column| &column.column))?;
+        tally.columns(&self.columns.iter().map(|column| &column.column).collect::<Vec<_>>())?;
         tally.conditions(&self.conditions)?;
         require(self.rows <= ROWS_MAX, Breach::TooMany { what: What::Row, has: self.rows, max: ROWS_MAX })?;
         require(self.columns.is_sorted_by_key(|column| column.need), Breach::Unfit(What::Column))?;
@@ -80,7 +80,7 @@ impl PlanOwned {
         let mut replaced = Vec::new();
         for table in &self.tables {
             tally.text(What::Table, &table.name, NAME_MAX)?;
-            tally.columns(table.columns.iter().map(|column| &column.column))?;
+            tally.columns(&table.columns.iter().map(|column| &column.column).collect::<Vec<_>>())?;
             tally.conditions(&table.conditions)?;
             match table.rows {
                 Rows::Of { table } => require(usize::from(table) < request.tables.len(), Breach::NoPlace(What::Row))?,

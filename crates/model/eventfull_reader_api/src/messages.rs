@@ -89,7 +89,7 @@ impl FoundOwned {
         for part in &self.parts {
             tally.text(What::Table, &part.name, NAME_MAX)?;
             tally.conditions(&part.conditions)?;
-            tally.columns(part.columns().iter())?;
+            tally.columns(&part.columns().iter().collect::<Vec<_>>())?;
             part.check_size(&mut tally, &mut places)?;
         }
         check_said(&mut tally, &self.notes, &self.left_out, &self.columns(), size)

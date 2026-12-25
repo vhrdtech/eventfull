@@ -122,7 +122,7 @@ fn a_damaged_file_is_refused_in_words() {
     let whole = file(&[curve("Sample 7", 10.0, 5)]);
     for len in 0..whole.len() {
         match made(&whole[..len], all) {
-            Err(Stopped::Refused(JobErrorOwned::Unfit { reason, .. })) => assert!(!reason.is_empty()),
+            Err(Stopped::Refused(JobErrorOwned::Unfit { reason, .. })) => assert_ne!(reason, "", "cut at {len}"),
             other => panic!("cut at {len}: {other:?}"),
         }
     }

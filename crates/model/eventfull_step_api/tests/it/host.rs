@@ -144,16 +144,15 @@ fn rows(
     let mut next = NextOwned::Block;
     loop {
         let call = match next {
-            NextOwned::Block => match blocks.next() {
-                Some(block) => {
+            NextOwned::Block => {
+                if let Some(block) = blocks.next() {
                     check.write(&block)?;
                     module.write(cx, job, sent(&block))
-                }
-                None => {
+                } else {
                     check.finish()?;
                     module.finish(cx, job)
                 }
-            },
+            }
             NextOwned::Take { .. } => {
                 check.take()?;
                 module.take(cx, job)

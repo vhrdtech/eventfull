@@ -20,7 +20,7 @@ fn column(name: &str) -> ColumnOwned {
 fn columns(change: impl FnOnce(&mut Vec<ColumnOwned>)) -> Result<(), Breach> {
     let mut columns = vec![column("a"), column("b")];
     change(&mut columns);
-    Tally::default().columns(columns.iter())
+    Tally::default().columns(&columns.iter().collect::<Vec<_>>())
 }
 
 #[test]
@@ -36,6 +36,10 @@ fn columns_are_checked_against_each_other() {
     let other_unit = |c: &mut Vec<ColumnOwned>| (c[1].role, c[1].unit) = (Role::ErrorOf(0), "mV".to_owned());
     assert_eq!(columns(other_unit), Err(Breach::Unfit(What::Role)));
     assert_eq!(columns(|c| c[1].role = Role::Unknown(9)), Err(Breach::Newer(What::Role)));
+}
+
+#[test]
+fn the_kind_of_a_column_is_checked() {
     assert_eq!(columns(|c| c[1].kind = KindOwned::Unknown(9)), Err(Breach::Newer(What::Column)));
     assert_eq!(columns(|c| c[1].kind = KindOwned::Text), Err(Breach::Unfit(What::Unit)), "a text has no unit");
     let choice = |choices: &[&str]| KindOwned::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect() };
@@ -48,10 +52,11 @@ fn columns_are_checked_against_each_other() {
 #[test]
 fn a_count_holds_for_all_tables_of_a_message() {
     let half: Vec<ColumnOwned> = (0..=COLUMNS_MAX / 2).map(|n| column(&format!("c{n}"))).collect();
+    let half: Vec<_> = half.iter().collect();
     let mut tally = Tally::default();
-    assert_eq!(tally.columns(half.iter()), Ok(()));
+    assert_eq!(tally.columns(&half), Ok(()));
     let (has, max) = (COLUMNS_MAX as u64 + 2, COLUMNS_MAX as u64);
-    assert_eq!(tally.columns(half.iter()), Err(Breach::TooMany { what: What::Column, has, max }));
+    assert_eq!(tally.columns(&half), Err(Breach::TooMany { what: What::Column, has, max }));
 
     let condition = |n| ConditionOwned {
         name: format!("c{n}"),

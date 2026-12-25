@@ -88,7 +88,7 @@ fn a_missing_text_is_not_an_empty_one() {
     let texts = CellsOwned::texts([Some("ab"), None, Some("")]).expect("short");
     assert!(texts.are_of(&KindOwned::Text));
     assert_eq!((texts.text(0), texts.text(1), texts.text(2), texts.text(3)), (Some("ab"), None, Some(""), None));
-    assert!(CellsOwned::texts([Some("a")]).expect("short").missing.is_empty());
+    assert_eq!(CellsOwned::texts([Some("a")]).expect("short").missing, []);
 }
 
 #[test]
