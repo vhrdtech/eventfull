@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use eventfull_core::{
-    CallOwned, ClockSpan, EntryRef, FactRef, Layer, ProjectId, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote, TrackId, Undo,
-    WithdrawOwned,
+    CallOwned, ClockRef, ClockSpan, EntryRef, FactRef, Layer, ProjectId, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote,
+    TrackId, Undo, WithdrawOwned,
 };
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use ww_tape::TrackHash;
@@ -2235,19 +2235,14 @@ impl Inner {
         let layers = self.layers();
         let origin = from.or_else(|| self.project.data_in(run)).unwrap_or_else(|| self.project.id());
         let mut graph: Option<crate::ClockGraph> = None;
-        let names = self.clock_names();
         // this project may not know the clocks of a run of another project yet
+        let known = self.clock_names();
         let new = elsewhere.as_ref().and_then(|s| s.inner.run_clocks(run).ok().flatten());
-        let named = |key: ClockKey| {
-            let new = new.iter().flat_map(|of| &of.clocks).find(|c| c.key() == key);
-            new.map_or_else(|| names.name(run, key), |c| names.name_of(run, c))
-        };
-        let range = range.map(|r| {
-            if names.saved(r.clock).key == r.clock {
-                named(r.clock)
-            } else {
-                r.clock
-            }
+        let names = new.map_or_else(|| Arc::clone(&known), |of| Arc::new(self.clock_names_with(run, &of)));
+        let named = |key: ClockKey| names.name(run, key);
+        let range = range.map(|r| match known.saved(r.clock) {
+            ClockRef { run: None, key } => named(key),
+            saved => names.resolve(saved).unwrap_or(r.clock),
         });
         for track in tracks {
             let of_run = r.clocks.get(track).copied().map(named);
@@ -2257,7 +2252,7 @@ impl Inner {
             }
             let covers = range.or_else(|| source.record_of(run).and_then(|r| r.covers).map(|c| named(c.clock)));
             let below = layers.get(track).into_iter().flatten().filter(|l| l.origin() == origin).filter_map(|l| {
-                let clock = self.track_clock(l.run, *track)?;
+                let clock = names.name(l.run, self.track_clock_key(l.run, *track)?);
                 (l.run != run).then(|| (l.run, l.range.map_or(clock, |r| names.span(l.run, r).clock)))
             });
             let mut clock: Option<ClockKey> = None;
@@ -2267,7 +2262,8 @@ impl Inner {
                         // a clock the timeline places on the other through a two-way route (CORE-196)
                         let g = match &mut graph {
                             Some(g) => g,
-                            None => graph.insert(self.clock_graph()?),
+                            // with the maps of the run itself, which nothing may show yet
+                            None => graph.insert(self.clock_graph_with(run, source.described(run)?, &names)?),
                         };
                         if g.route_for(of, c, k).is_ok_and(|r| !r.map.is_one_way()) {
                             continue;

@@ -455,8 +455,10 @@ impl Filed {
                 Some(Passed::Run { run, .. }) => Whose::Of(run.to_tape().0),
                 Some(Passed::Clock { number, .. }) => of_clock(number),
                 // a map between the clocks of two owners is nobody's: every reader passes it over
-                Some(Passed::Map { from, to }) if of_clock(from) == of_clock(to) => of_clock(from),
-                Some(Passed::Map { .. }) => Whose::Every,
+                Some(Passed::Map { from, to }) => {
+                    let whose = of_clock(from);
+                    if whose == of_clock(to) { whose } else { Whose::Every }
+                }
                 Some(Passed::Track { owner, number, entry }) => match numbers.tracks.get(&number) {
                     Some(Whose::Every) => Whose::Every,
                     _ => whose_track(owner, (number, entry), piece),

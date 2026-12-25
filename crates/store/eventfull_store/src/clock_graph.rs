@@ -30,12 +30,15 @@
 //! A conversion composes the maps along the path, a map walked backwards through its inverse, and reports the maps it
 //! used and the error bound. A one-way map is walked forward only.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use eventfull_core::{ClockRef, MapItem, ProjectState, RunId, StoreNote, TrackId, map_of_items};
-use eventfull_time::{At, Clock, ClockKey, ClockMap, ComposeError, ConvertError, MapError, MapSegment, Mapped, Refit, Rounding, Tick};
+use eventfull_time::{
+    At, Clock, ClockKey, ClockMap, ClockOrigin, ComposeError, ConvertError, MapError, MapSegment, Mapped, Rate, Refit, Rounding, Tick,
+};
 use shrink_wrap::prelude::*;
 
 use crate::StoreError;
@@ -783,9 +786,9 @@ pub(crate) fn graph_of(
     inner: &Arc<Inner>,
     layers: &BTreeMap<TrackId, Vec<eventfull_core::Layer>>,
     runs: &BTreeMap<RunId, Arc<Described>>,
+    names: &Arc<ClockNames>,
 ) -> Result<ClockGraph, StoreError> {
     let mut shown = inner.layers_apart(&crate::Apart::new());
-    let names = inner.clock_names();
     let by_module = |run: RunId| runs.get(&run).is_some_and(|d| d.by_module());
     let mut left_out = Vec::new();
     let mut pairs = Vec::new();
@@ -815,7 +818,7 @@ pub(crate) fn graph_of(
         pairs.extend(by_clocks.into_iter().map(|(pair, of)| (track, pair, several.then_some(of))));
     }
     let timeline = Timeline::without_routes(Arc::clone(inner), Arc::clone(&shown));
-    let mut estimates = described_estimates(runs.iter().map(|(r, d)| (*r, d.as_ref())), &names);
+    let mut estimates = described_estimates(runs.iter().map(|(r, d)| (*r, d.as_ref())), names);
     for (track, (from, to), of) in &pairs {
         let estimate = match of {
             None => track_estimate(&timeline, *track, *from, *to)?,
@@ -834,9 +837,9 @@ pub(crate) fn graph_of(
     let by_hand = state.manual_pairs().flat_map(|(from, to)| [from, to]).filter_map(resolved);
     let foreign = pairs.iter().flat_map(|&(_, (from, to), _)| [from, to]).chain(by_hand).collect();
     let given: Vec<_> = runs.iter().map(|(r, d)| (*r, d.as_ref())).collect();
-    let modules = inner.modules(&given, foreign, &names);
+    let modules = inner.modules(&given, foreign, names);
     let clocks: BTreeSet<ClockKey> = runs.iter().flat_map(|(r, d)| d.clocks.values().map(|c| names.name(*r, c.key()))).collect();
-    let mut graph = ClockGraph::build_with(estimates, &state, clocks, &modules, names);
+    let mut graph = ClockGraph::build_with(estimates, &state, clocks, &modules, Arc::clone(names));
     graph.left_out.extend(left_out);
     Ok(graph)
 }
@@ -851,6 +854,11 @@ pub(crate) struct RunClocks {
 }
 
 impl RunClocks {
+    /// What it says each key counts.
+    pub(crate) fn said(&self) -> Vec<(ClockKey, Rate, ClockOrigin)> {
+        self.clocks.iter().map(|c| (c.key(), c.rate(), c.origin())).collect()
+    }
+
     fn of(d: &Described) -> Self {
         Self {
             by_module: d.by_module(),
@@ -940,14 +948,34 @@ impl Inner {
 
     /// The clock graph as of now ([crate::Store::clock_graph]).
     pub(crate) fn clock_graph(self: &Arc<Self>) -> Result<ClockGraph, StoreError> {
+        self.graph_of_shown(BTreeMap::new(), &self.clock_names())
+    }
+
+    /// [Self::clock_graph] as it is once run `run`, of definitions `described`, is shown; `names` name its clocks too.
+    pub(crate) fn clock_graph_with(
+        self: &Arc<Self>,
+        run: RunId,
+        described: Arc<Described>,
+        names: &Arc<ClockNames>,
+    ) -> Result<ClockGraph, StoreError> {
+        self.graph_of_shown(BTreeMap::from([(run, described)]), names)
+    }
+
+    /// The clock graph of the runs shown or written and of `runs`.
+    fn graph_of_shown(
+        self: &Arc<Self>,
+        mut runs: BTreeMap<RunId, Arc<Described>>,
+        names: &Arc<ClockNames>,
+    ) -> Result<ClockGraph, StoreError> {
         let layers = self.layers();
         let mut want: BTreeSet<RunId> = self.held_runs().into_iter().collect();
         want.extend(layers.values().flatten().map(|l| l.run));
-        let mut runs = BTreeMap::new();
         for run in want {
-            runs.insert(run, self.described(run)?);
+            if let Entry::Vacant(e) = runs.entry(run) {
+                e.insert(self.described(run)?);
+            }
         }
-        graph_of(self, &layers, &runs)
+        graph_of(self, &layers, &runs, names)
     }
 }
 

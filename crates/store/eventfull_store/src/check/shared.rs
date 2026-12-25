@@ -121,7 +121,9 @@ mod tests {
 
     fn redefined(all: Vec<DescribeOwned>) -> Vec<RunId> {
         let mut shared = SharedDefinitions::default();
-        all.into_iter().for_each(|d| shared.take(d));
+        for d in all {
+            shared.take(d);
+        }
         shared.redefined()
     }
 

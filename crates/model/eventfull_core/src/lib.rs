@@ -137,8 +137,10 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 /// by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
-/// The wire version a run's describe states when the run owns its clocks: each of its clock definitions names the run as
-/// owner, so other runs of the file with a clock of the same key change nothing of it.
+/// The wire version a run's describe states when the run owns its clocks.
+///
+/// Each of its clock definitions names the run as owner, so other runs of the file with a clock of the same key change
+/// nothing of it.
 ///
 /// A run whose describe states an older one was begun by a build that shared one definition per key among all runs. It
 /// keeps that wire when a later build writes it on.

@@ -11,7 +11,9 @@ use eventfull_core::{
     TypedItemOwned, UserItemOwned, WIRE_OF_OWNED_CLOCKS, WIRE_WITHOUT_BLOBS, WireVersion,
 };
 use eventfull_store::describe::clock_to_tape;
-use eventfull_store::{Aborted, ClockGraph, CloseAs, Described, Refused, Store, StoreError, StoreOptions, StoreWriter, TrackOwner};
+use eventfull_store::{
+    Aborted, ClockGraph, CloseAs, Described, Refused, RunRefused, Store, StoreError, StoreOptions, StoreWriter, TrackOwner,
+};
 use eventfull_time::{At, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockSpec, DescribeOwned, Items, Magnitude, TrackKind, TrackRepeat, TrackSpec};
@@ -228,6 +230,30 @@ fn a_key_never_moves_to_another_clock_by_a_compact() {
     assert_says(&store, second, SECOND, "the run left");
 }
 
+/// Two runs of one track, each with its own map from the device to the host: the second is shown over the first, since its
+/// own map places it, though nothing showed the run before. One without a map stays refused.
+#[test]
+fn a_closed_run_is_shown_over_another_by_its_own_map() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open(&dir.path().join("p.wwt"));
+    let [first, second] = [written(&store, 1, FIRST), written(&store, 2, SECOND)];
+    let mut w = begin(&store, 3);
+    w.add_clock(&device(3)).expect("a third rate");
+    add_track(&mut w, 1, 1);
+    let unmapped = close(w);
+    store.set_current(first).expect("shown");
+    store.set_current(second).expect("placed by its own map");
+    let track = eventfull_store::describe::track_def_id(&common::track(1, 1, "track.1", "a", EventsDef::INSTANTS));
+    let read = store.timeline().expect("timeline").track(track).expect("the track");
+    assert_eq!(
+        read.clock,
+        Some(store.clock_names().name(second, DEVICE)),
+        "it counts the clock of the run shown last"
+    );
+    let refused = store.set_current(unmapped).expect_err("nothing places it");
+    assert!(matches!(refused, StoreError::Runs(RunRefused::OtherClock { .. })), "{refused:?}");
+}
+
 #[test]
 fn copies_of_a_project_keep_the_clocks_of_every_run() {
     let dir = tempfile::tempdir().expect("scratch");
@@ -298,6 +324,7 @@ fn a_key_with_two_rates_is_two_clocks() {
     three.add_map(&map(DEVICE, OTHER, 40)).expect("a map");
     fill(&mut three);
     let third = close(three);
+    store.set_current(third).expect("the graph takes the maps of the runs shown");
 
     let graph = store.clock_graph().expect("the graph");
     let names = graph.names();
@@ -404,7 +431,7 @@ fn shared_by(path: &Path, runs: [RunId; 2]) {
     let root = ww_tape::api_root_id("run_clocks");
     for (run, exponent) in runs.into_iter().zip([FIRST.0, SECOND.0]) {
         let clock = mux.define_clock(ClockSpec {
-            key: DEVICE.0,
+            key: ww_tape::ClockKey::new(DEVICE.0),
             rate: Magnitude::pow10(exponent).into(),
             resolution: Magnitude::pow10(-exponent).into(),
             origin: ww_tape::ClockOrigin::Boot,

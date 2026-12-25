@@ -286,7 +286,7 @@ fn only_the_inputs_are_asked_whether_a_clock_differs() {
     store.call(CallOwned::DeleteRun(RunOnly { run: hidden })).expect("deletes");
     let w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
     let given = BTreeSet::from([hidden]);
-    let differs = |clock: ClockKey, label: &str, inputs| w.clock_differs(&common::clock(clock, label), inputs);
+    let differs = |clock: ClockKey, label: &str, inputs: &BTreeSet<RunId>| w.clock_differs(&common::clock(clock, label), inputs);
     assert!(!differs(ONE, "a clock", &given), "defined alike");
     assert!(differs(ONE, "another", &given), "by an input that is hidden");
     assert!(!differs(ONE, "another", &BTreeSet::new()), "a run that is no input has clocks of its own");
@@ -329,8 +329,9 @@ fn a_run_that_does_not_read_says_nothing_of_a_clock() {
     store.close().expect("closes");
 
     let store = open();
-    let w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
+    // before anything asks what the runs say of clocks, which a begin does and keeps
     std::fs::remove_file(&path).expect("the file is there");
+    let w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
     store.read_run(run).map(|_| ()).expect_err("the run does not read");
     let differs = |label: &str, inputs: &[RunId]| {
         let inputs = inputs.iter().copied().collect();

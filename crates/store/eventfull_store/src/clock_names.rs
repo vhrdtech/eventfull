@@ -25,6 +25,7 @@ use eventfull_core::{
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
 use shrink_wrap::prelude::*;
 
+use crate::clock_graph::RunClocks;
 use crate::describe::Described;
 use crate::store::Inner;
 use crate::{Refused, StoreError};
@@ -55,8 +56,6 @@ pub struct ClockNames {
     names: BTreeMap<(RunId, ClockKey), ClockKey>,
     /// How what is saved names a clock whose name is not its key
     saved: BTreeMap<ClockKey, ClockRef>,
-    /// What each key alone counts
-    first: BTreeMap<ClockKey, (Rate, ClockOrigin)>,
     /// The clocks of each key with more than one
     conflicts: Vec<ClockConflict>,
     /// The clocks that a run no module made defines
@@ -111,8 +110,6 @@ impl ClockNames {
                 }
             }
         }
-        let first = keys.iter().filter_map(|(key, said)| said.first().map(|c| (*key, (c.rate, c.origin))));
-        out.first = first.collect();
         let differ = keys.into_iter().filter(|(_, said)| said.len() > 1);
         out.conflicts = differ.map(|(key, clocks)| ClockConflict { key, clocks }).collect();
         out
@@ -229,24 +226,6 @@ impl ClockNames {
     /// The place of run `run` in the order they began, those that modules made last.
     pub(crate) fn place(&self, run: RunId) -> usize {
         self.places.get(&run).copied().unwrap_or(usize::MAX)
-    }
-
-    /// The name of a clock `clock` of a run this project does not know yet: that of the runs that define its key
-    /// alike, else a name of its own when another run defines the key.
-    pub(crate) fn name_of(&self, run: RunId, clock: &Clock) -> ClockKey {
-        let key = clock.key();
-        if let Some(known) = self.names.get(&(run, key)) {
-            return *known;
-        }
-        let counts = (clock.rate(), clock.origin());
-        if self.first.get(&key).is_none_or(|first| *first == counts) {
-            return key;
-        }
-        let split = self.conflicts.iter().find(|c| c.key == key);
-        if let Some(said) = split.and_then(|s| s.clocks.iter().find(|c| (c.rate, c.origin) == counts)) {
-            return said.name;
-        }
-        derived(key, run, |n| self.saved.contains_key(&n))
     }
 
     /// `item`, as it is saved, with each clock it names by its name, for a view to compare with the clocks it shows.
@@ -373,7 +352,7 @@ fn derived(key: ClockKey, run: RunId, taken: impl Fn(ClockKey) -> bool) -> Clock
         (key.0, run, salt).hash(&mut h);
         ClockKey(h.finish())
     };
-    (0..).map(name).find(|n| *n != key && !taken(*n)).expect("fewer clocks than keys")
+    (0..=u64::MAX).map(name).find(|n| *n != key && !taken(*n)).expect("fewer clocks than keys")
 }
 
 /// The state of the project that [ClockNames] were made of: the entries it had, the files read, and the runs written or
@@ -407,7 +386,20 @@ impl Inner {
         names
     }
 
-    fn names_of(&self) -> NamesOf {
+    /// The names once run `run` of another project, whose clocks are `of`, is in this one too.
+    pub(crate) fn clock_names_with(&self, run: RunId, of: &RunClocks) -> ClockNames {
+        let mut says = self.runs_say();
+        says.push(RunSays {
+            run,
+            by_module: of.by_module,
+            elsewhere: true,
+            began: u64::MAX,
+            clocks: of.said(),
+        });
+        ClockNames::of(says)
+    }
+
+    pub(crate) fn names_of(&self) -> NamesOf {
         let changes = |run: RunId| self.described_held(run).and_then(Result::ok).map_or(0, |d| d.changes());
         let project = self.project.inner();
         let runs = self.lock_runs().len();
@@ -430,7 +422,7 @@ impl Inner {
                 (kept.iter().any(|c| c.by_module), kept.iter().map(|c| (c.key, c.rate, c.origin)).collect())
             } else {
                 let of = self.run_clocks(run).ok().flatten()?;
-                (of.by_module, of.clocks.iter().map(|c| (c.key(), c.rate(), c.origin())).collect())
+                (of.by_module, of.said())
             };
             Some(RunSays { run, by_module, elsewhere, began, clocks })
         })
@@ -456,7 +448,7 @@ mod tests {
         RunId { record: [n; 16], nonce: 0 }
     }
 
-    fn says(n: u8, began: u64, by_module: bool, clocks: &[(u64, i32)]) -> RunSays {
+    fn says(n: u8, began: u64, by_module: bool, clocks: &[(u64, i8)]) -> RunSays {
         let clocks = clocks
             .iter()
             .map(|&(key, exp)| (ClockKey(key), Rate::new(Magnitude::pow10(exp)), ClockOrigin::Boot));
