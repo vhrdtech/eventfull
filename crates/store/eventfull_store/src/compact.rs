@@ -13,8 +13,12 @@ use crate::store::Store;
 /// What [Store::compact] removed and freed.
 #[derive(Debug)]
 pub struct Compacted {
-    /// The runs whose bytes are removed: every run hidden before the compact. [Store::restore_run] refuses them now.
+    /// The runs whose bytes are removed: every run hidden before the compact but those of [Self::kept].
+    /// [Store::restore_run] refuses them now.
     pub runs: Vec<RunId>,
+    /// The hidden runs that stay, as an older version of a path names them: [Store::restore_run] takes them, and then the
+    /// version can be put back.
+    pub kept: Vec<RunId>,
     /// The attachments removed ([crate::attachments]): no item names them and no undo brings one back that does.
     pub attachments: Vec<eventfull_core::BlobRef>,
     /// The project file's bytes before and after.
@@ -38,13 +42,14 @@ impl Compacted {
 }
 
 impl Store {
-    /// Remove the bytes of every hidden run ([Store::delete_run]) from the project: the project file is written anew
+    /// Remove the bytes of every hidden run ([Store::delete_run]) that no version of a path names
+    /// ([ProjectModel::runs_of_paths](eventfull_core::ProjectModel::runs_of_paths)) from the project: the project file is written anew
     /// without them and their stream files are deleted. Their entries stay, and the
     /// [Compact](eventfull_core::Call::Compact) entry naming them is written last: [Store::restore_run] refuses them
     /// from then on. Every other run reads as before. A reader of the project file opened before keeps reading the
     /// file it opened.
     /// The attachments nothing needs go the same way, named in a [DropBlobs](eventfull_core::Call::DropBlobs) entry
-    /// ([crate::attachments]). With no hidden run and no such attachment nothing is written.
+    /// ([crate::attachments]). With no run to remove and no such attachment nothing is written.
     ///
     /// The state decides what goes, so it is first held against every call the file holds ([check](crate::check)): the
     /// whole file is read once, with the project's writer held.
@@ -56,7 +61,7 @@ impl Store {
     ///
     /// [Refused::ReadOnly] in a store open to read, [Refused::InMemory] for a memory project, [Refused::Layout] for
     /// one kept in piece files, whose oldest the caller trims ([ProjectFile::trim](crate::ProjectFile::trim));
-    /// [RunRefused::Writing] while any run is written, and [RunRefused::Held] while a reader holds a hidden run (asked
+    /// [RunRefused::Writing] while any run is written, and [RunRefused::Held] while a reader holds a run to remove (asked
     /// again once it lets go); [StoreError::State] when the project's state lacks calls its file holds, or, with
     /// [UnsureState::Refuse](crate::check::UnsureState::Refuse), can't be told whole; a veto of the project's [CallHook](crate::CallHook). A failure before the rename leaves
     /// the project file as it was; one after it leaves it compacted, and the project closed in this store when its
@@ -84,6 +89,7 @@ impl Store {
         if done.runs.is_empty() && done.attachments.is_empty() {
             return Ok(Compacted {
                 runs: done.runs,
+                kept: done.kept,
                 attachments: done.attachments,
                 project_bytes: (done.bytes_before, done.bytes_after),
                 stream_bytes: 0,
@@ -112,6 +118,7 @@ impl Store {
         inner.raise();
         Ok(Compacted {
             runs: done.runs,
+            kept: done.kept,
             attachments: done.attachments,
             project_bytes: (done.bytes_before, done.bytes_after),
             stream_bytes: gone.bytes,

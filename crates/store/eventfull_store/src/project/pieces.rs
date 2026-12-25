@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{CallOwned, EntryOwned, EntryTrack, KEPT_CLOCKS_MAX, KeptClock, KeptClocks, PruneOwned, RunId};
+use eventfull_core::{CallOwned, EntryOwned, EntryTrack, KEPT_CLOCKS_MAX, KeptClock, KeptClocks, ProjectModel, PruneOwned, RunId, RunState};
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
 
@@ -47,6 +47,9 @@ pub struct Trimmed {
     /// The piece files taken off the project, by this trim or one before, that are still in its folder; None when
     /// every one was deleted.
     pub left: Option<TrimLeft>,
+    /// The runs that kept pieces it was asked to remove, as a path or an older version of one names them; empty when
+    /// none did.
+    pub held_by: Vec<RunId>,
 }
 
 /// Piece files a trim took off the project but could not delete ([ProjectFile::trim]). The project writes on; the
@@ -122,6 +125,10 @@ impl ProjectFile {
     /// project all the same, the project writes on, and the answer names the files left ([Trimmed::left]). The next
     /// trim past them deletes them first; [ProjectFile::pieces] lists them until then.
     ///
+    /// A piece with data of a run that a path or an older version of one names stays, and so does every piece after it
+    /// ([ProjectModel::runs_of_paths]): the trim stops before it, and the answer names those runs ([Trimmed::held_by]).
+    /// A run with all its tracks in stream files keeps no piece.
+    ///
     /// Refused, nothing removed, when the project's state lacks calls the pieces still hold ([StoreError::State]): the
     /// pieces after the trim carry the state alone. Only the entries are read for it, not the data. What pieces
     /// trimmed earlier held can't be told, and is no refusal. Refused too while an attachment still needed that lies in
@@ -129,14 +136,19 @@ impl ProjectFile {
     pub fn trim(&self, seq: u64) -> Result<Trimmed, StoreError> {
         let folder = self.folder_only("a trim")?;
         let files = ww_tape_fs::chain::piece_files(folder.dir()).map_err(fs_err)?;
-        let seqs: Vec<u64> = files.iter().map(|f| f.seq).filter(|s| *s < seq).collect();
-        if seqs.is_empty() {
-            return Ok(Trimmed { removed: 0, left: None });
+        let below = |seq: u64| -> Vec<u64> { files.iter().map(|f| f.seq).filter(|s| *s < seq).collect() };
+        if below(seq).is_empty() {
+            return Ok(Trimmed { removed: 0, left: None, held_by: Vec::new() });
         }
         let mux = self.inner.mux()?;
         let before = folder.left();
+        let streams = crate::layout::files_dir(folder.dir());
+        let starts = self.inner.piece_starts(&mux, folder, &before)?;
+        let asked = seq;
+        let (seq, _) = self.inner.with_model(|m| held_back(m, &starts, &streams, asked));
         // pieces a trim before took off are named in its entry already
-        let fresh: Vec<u64> = seqs.iter().copied().filter(|s| !before.contains(s)).collect();
+        let not_named = |seqs: &[u64]| -> Vec<u64> { seqs.iter().copied().filter(|s| !before.contains(s)).collect() };
+        let fresh = not_named(&below(seq));
         if !fresh.is_empty() {
             self.inner.trim_loses_no_call(&mux, folder)?;
         }
@@ -148,7 +160,16 @@ impl ProjectFile {
         } else {
             self.inner.clocks_named(folder.dir())
         };
+        // asked again under the lock an entry is written under: a path put since the first time holds its runs too
+        let w = self.inner.lock();
+        let (seq, held_by) = held_back(&w.model, &starts, &streams, asked);
+        let seqs = below(seq);
+        if seqs.is_empty() {
+            return Ok(Trimmed { removed: 0, left: None, held_by });
+        }
+        let fresh = not_named(&seqs);
         let left = mux.remove(&seqs).map_err(StoreError::Mux)?;
+        drop(w);
         let left_seqs: Vec<u64> = left.iter().flat_map(|l| &l.pieces).filter_map(|c| c.piece.ident.map(|i| i.seq)).collect();
         folder.set_left(left_seqs.clone());
         folder.trimmed_before(seq);
@@ -158,7 +179,7 @@ impl ProjectFile {
             error: crate::error::sink_err(l.error),
         });
         if fresh.is_empty() {
-            return Ok(Trimmed { removed: 0, left });
+            return Ok(Trimmed { removed: 0, left, held_by });
         }
         // a crash before this entry leaves the runs in the project, and the next trim names them
         let runs = self.inner.runs_trimmed(folder.dir())?;
@@ -170,7 +191,7 @@ impl ProjectFile {
         });
         let mut w = self.inner.lock();
         self.inner.call_unchecked(&mux, &mut w, self.inner.options.actor, super::Keeping { call, clocks })?;
-        Ok(Trimmed { removed: fresh.len(), left })
+        Ok(Trimmed { removed: fresh.len(), left, held_by })
     }
 
     /// The project's folder, or refused as `what` for a project of another layout.
@@ -179,7 +200,64 @@ impl ProjectFile {
     }
 }
 
+/// A piece held that holds an entry: its seq and the place of its first entry, none where the entry states no place.
+type PieceStart = (u64, Option<u64>);
+
+/// The seq a trim before `seq` may go to with the state `m`, and the runs that keep it from `seq`: a path or an older
+/// version of one names them, and pieces before `seq` hold data of theirs. `starts` are those of the pieces held, oldest
+/// first, `streams` is the folder of the stream files.
+fn held_back(m: &ProjectModel, starts: &[PieceStart], streams: &Path, seq: u64) -> (u64, Vec<RunId>) {
+    let oldest = starts.first();
+    let (mut to, mut runs) = (seq, Vec::new());
+    for run in m.runs_of_paths() {
+        let own = |r: &&RunState| !r.removed && m.data_in(run) == Some(m.project);
+        let Some(r) = m.state.runs.get(&run).filter(own) else { continue };
+        let in_streams = !r.tracks.is_empty() && r.tracks.iter().all(|t| crate::layout::stream_file(streams, run, *t).exists());
+        let closed = r.last_closed.filter(|_| r.is_closed());
+        let gone = closed.zip(oldest.and_then(|(_, place)| *place)).is_some_and(|(closed, held)| closed < held);
+        if in_streams || gone {
+            continue;
+        }
+        // the newest piece that starts at or before the run does; the oldest where that can't be told
+        let told = starts.iter().all(|(_, place)| place.is_some());
+        let from = starts.iter().rev().find(|(_, place)| told && place.is_some_and(|p| p <= r.began));
+        let from = from.or(oldest).map_or(0, |(seq, _)| *seq);
+        if from < seq {
+            to = to.min(from);
+            runs.push(run);
+        }
+    }
+    (to, runs)
+}
+
 impl ProjectInner {
+    /// Where the pieces in `folder` that hold an entry start, oldest first, but those in `left`, which are no part of the
+    /// project. None are read while no path names a run.
+    fn piece_starts(
+        &self,
+        mux: &ww_tape_mux::TapeMux<crate::sink::RunTapes>,
+        folder: &FolderPieces,
+        left: &[u64],
+    ) -> Result<Vec<PieceStart>, StoreError> {
+        if self.with_model(|m| m.runs_of_paths().is_empty()) {
+            return Ok(Vec::new());
+        }
+        mux.flush().map_err(StoreError::Mux)?;
+        let r = entries_at(folder.dir())?;
+        let tracks: BTreeSet<u32> = r.entry_order().iter().copied().collect();
+        let pieces = r.pieces();
+        let mut starts = Vec::new();
+        for k in pieces.first()..pieces.end() {
+            // a folder's source i is its piece i
+            let Some(seq) = pieces.get(k).map(|at| at.source as u64).filter(|s| !left.contains(s)) else { continue };
+            let firsts = tracks.iter().filter_map(|t| r.piece_records(k, *t).first());
+            // an entry that states no place is the least
+            let place = firsts.map(|(_, bytes)| EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place)).min();
+            starts.extend(place.map(|place| (seq, place)));
+        }
+        Ok(starts)
+    }
+
     /// Refused when the state this open holds lacks calls the pieces in `folder` hold. Calls go on while the pieces are
     /// read: each is in the state before it is in a piece, so the state read last lacks none of them.
     fn trim_loses_no_call(&self, mux: &ww_tape_mux::TapeMux<crate::sink::RunTapes>, folder: &FolderPieces) -> Result<(), StoreError> {

@@ -1,7 +1,8 @@
 //! Compact (CORE-134): the project file written again without the blocks of its removed runs.
 //!
-//! A compact removes every hidden run whose bytes are still there. The file's blocks are copied in file order into a
-//! new chain at a hidden name beside it ([compact_part](crate::layout::compact_part)), and the old pieces' cuts are kept. Left out are the data
+//! A compact removes every hidden run whose bytes are still there, but those a version of a path names (CORE-236).
+//! The file's blocks are copied in file order into a new chain at a hidden name beside it
+//! ([compact_part](crate::layout::compact_part)), and the old pieces' cuts are kept. Left out are the data
 //! blocks of the removed runs' tracks, their track definitions, their clocks with the maps between them, and their own
 //! typed items (describe, hints, lineage-off). Their facts tracks stay, with the whole project track: the model reads the same. Track and clock
 //! numbers stay as they were: a chain never gives a number twice. Attachments nothing needs ([super::attachments]) are left out too, and
@@ -23,7 +24,7 @@ use std::fs::File;
 use std::path::Path;
 
 use eventfull_core::{
-    BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, KeptClock, OpenedOwned, ProjectId, ProjectModel, RunId,
+    BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, KeptClock, OpenedOwned, ProjectId, ProjectModel, RunId, TrackId,
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -36,13 +37,13 @@ use ww_tape_mux::TapeMux;
 use super::hook::HookVerdict;
 use super::{EntryTracks, Home, ProjectInner, RunHole, chain_options, entry_block};
 use crate::check::{StateRefused, Undecided, UnsureState, Verdict, check_open};
-use crate::describe::{ItemOf, is_entry_key, item_of};
+use crate::describe::{ItemOf, is_entry_key, item_of, track_def_id};
 use crate::error::{Refused, StoreError, io};
 use crate::sink::RunTapes;
 use crate::sync::Guarded;
 use crate::sync::Shared;
 
-/// Why a compact is refused when the host's hook adjusts it: it removes every hidden run or none.
+/// Why a compact is refused when the host's hook adjusts it: it removes every run it may or none.
 pub const COMPACT_ADJUSTED: &str = "a compact is made as asked or vetoed, never adjusted";
 
 /// Bytes of a block rebuilt without some of its records, at most: a block's own limit.
@@ -53,6 +54,8 @@ const BLOCK_BYTES_MAX: usize = ww_tape::MAX_BLOCK_LEN;
 pub(crate) struct FileCompacted {
     /// The runs whose bytes it removed.
     pub runs: Vec<RunId>,
+    /// The hidden runs it left, as a version of a path names them.
+    pub kept: Vec<RunId>,
     /// The attachments it removed.
     pub attachments: Vec<BlobRef>,
     /// The project file's length before and after.
@@ -119,19 +122,17 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::ProjectClosed));
         };
         // the runs of other projects are theirs to compact
-        let runs: Vec<RunId> = self.with_model(|m| {
-            m.state
-                .runs
-                .iter()
-                .filter(|(id, r)| r.hidden && !r.removed && !m.is_foreign(**id))
-                .map(|(id, _)| *id)
-                .collect()
+        let (kept, runs): (Vec<RunId>, Vec<RunId>) = self.with_model(|m| {
+            let needed = m.runs_of_paths();
+            let hidden = m.state.runs.iter().filter(|(id, r)| r.hidden && !r.removed && !m.is_foreign(**id));
+            hidden.map(|(id, _)| *id).partition(|id| needed.contains(id))
         });
         let attachments = self.attachments_unneeded();
         if runs.is_empty() && attachments.is_empty() {
             let bytes = file_len(path)?;
             return Ok(FileCompacted {
                 runs,
+                kept,
                 attachments,
                 bytes_before: bytes,
                 bytes_after: bytes,
@@ -164,6 +165,7 @@ impl ProjectInner {
         *writer = Some(mux);
         Ok(FileCompacted {
             runs,
+            kept,
             attachments,
             bytes_before,
             bytes_after: file_len(path)?,
@@ -537,19 +539,20 @@ struct Removed {
     attachments: Option<AttachmentsKept>,
 }
 
-/// Which values of the attachments track a copy keeps.
+/// Which values of the attachments tracks a copy keeps: one track per lane, each numbering its items from 0.
 struct AttachmentsKept {
-    /// The item numbers of their parts by the first
-    items: BTreeMap<u64, core::ops::Range<u64>>,
-    /// The track's number, once defined
-    track: Option<u32>,
+    /// By track, the item numbers of their parts by the first
+    items: BTreeMap<TrackId, BTreeMap<u64, core::ops::Range<u64>>>,
+    /// The tracks by number, once defined
+    tracks: BTreeMap<u32, TrackId>,
 }
 
 impl AttachmentsKept {
     /// Whether the chunk of track `track` starting at `item` is of no value kept.
     fn drops(&self, track: u32, item: u64) -> bool {
-        let of_kept = || self.items.range(..=item).next_back().is_some_and(|(_, r)| r.contains(&item));
-        self.track == Some(track) && !of_kept()
+        let Some(id) = self.tracks.get(&track) else { return false };
+        let values = self.items.get(id).and_then(|items| items.range(..=item).next_back());
+        !values.is_some_and(|(_, parts)| parts.contains(&item))
     }
 }
 
@@ -566,8 +569,12 @@ impl Removed {
 
     /// With every attachment but `kept` removed too, and values a crash left that no entry names.
     fn attachments_but(mut self, kept: &BTreeMap<eventfull_core::ContentHash, eventfull_core::StoredBlob>) -> Self {
-        let items = kept.values().map(|s| (s.value, s.items())).collect();
-        self.attachments = Some(AttachmentsKept { items, track: None });
+        let mut items: BTreeMap<TrackId, BTreeMap<u64, core::ops::Range<u64>>> = BTreeMap::new();
+        for stored in kept.values() {
+            let of_track = items.entry(TrackId(super::attachments::blob_track(stored).get())).or_default();
+            of_track.insert(stored.value, stored.items());
+        }
+        self.attachments = Some(AttachmentsKept { items, tracks: BTreeMap::new() });
         self
     }
 
@@ -636,7 +643,7 @@ impl Removed {
             }
             Ok(DescribeOwned::Track(t)) => {
                 if let Some(kept) = self.attachments.as_mut().filter(|_| super::attachments::is_attachments(&t)) {
-                    kept.track = Some(t.number.get());
+                    kept.tracks.insert(t.number.get(), track_def_id(&t));
                 }
                 true
             }
