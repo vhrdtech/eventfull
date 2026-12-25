@@ -133,7 +133,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
-- ww_tape is at 0.34.1; a clock that counts table rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
+- ww_tape is at 0.34.1; a clock that counts rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
 - Breaking: `Compact` and `Prune` keep the clocks of the runs they remove, so marks on them stay (CORE-235).
 - A clock that a run defines is saved with that run, and is not known without it (CORE-235).
@@ -144,7 +144,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: a run's data is converted with `ClockGraph::route_for` and `convert_for`, by its own maps first (CORE-235).
 - Breaking: `clock_differs` asks the inputs alone; `ClockRefused::OtherInProject` is `OtherInInput` (CORE-235).
 - Layouts are `w5.35` (CORE-235).
-- The JSON export of threads has each anchor's `run`, null where the clock's key alone names it (CORE-235).
+- The JSON export of threads has each anchor's `run`, null where no run defines the clock (CORE-235).
 - Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
 - Breaking: new variant `Change::Covered`: a run covers more time, or has a new clock, bundle or map (FEED-5).
 - Breaking: pushes to a track after its `StoreWriter` was dropped are refused as closed (FEED-4).
