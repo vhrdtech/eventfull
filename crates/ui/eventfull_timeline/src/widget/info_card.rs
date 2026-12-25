@@ -14,6 +14,7 @@ use eventfull_view::colour::LaneHue;
 use eventfull_view::inspect::overview::{Line, Number, Overview, Picture, TrackState};
 use eventfull_view::inspect::section::Section;
 use eventfull_view::series::SeriesLane;
+use eventfull_view::status::StateKind;
 use ve_theme::shows_focus;
 
 use super::head::shape_icon;
@@ -72,6 +73,8 @@ pub(crate) struct Of<'a> {
     /// Where its items come from, as its producer says.
     pub(crate) origin: &'a [(String, String)],
     pub(crate) hue: Option<LaneHue>,
+    /// What the host says of the device it waits for: `For mic0 since 14:03:12`.
+    pub(crate) waits: Option<String>,
     pub(crate) kept: &'a Kept,
     pub(crate) place: Place,
 }
@@ -111,15 +114,20 @@ fn state(ui: &mut Ui, theme: &Theme, of: &Of<'_>, line: &str, state: TrackState)
         TrackState::Empty => Some(HeadState::NoData),
         TrackState::Closed => None,
     };
+    // a wait says more than whether the last run is open; lost or stale data is still the first thing to know
+    let waits = of.waits.as_deref().filter(|_| !matches!(state, TrackState::Damaged | TrackState::Stale));
+    let (light, word, meaning) = match waits {
+        Some(waits) => (Some(HeadState::Waiting), StateKind::Waiting.word(), waits),
+        None => (light, state.word(), state.meaning()),
+    };
     let ink = light.map_or(theme.colors.ink3, |l| l.ink(theme));
     // a centred layout takes all the height it is given: here one row's
     let row = vec2(ui.available_width(), ICON_PX.max(theme.sizes.text_ui_px));
     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-        ui.label(RichText::new(state.word()).font(theme.label_font()).color(ink))
-            .on_hover_text(state.meaning());
+        ui.label(RichText::new(word).font(theme.label_font()).color(ink)).on_hover_text(meaning);
         if let Some(light) = light {
             let (r, resp) = ui.allocate_exact_size(Vec2::splat(LIGHT_PX), Sense::hover());
-            resp.on_hover_text(state.meaning());
+            resp.on_hover_text(meaning);
             light.paint(ui.painter(), theme, r.center(), LIGHT_PX);
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

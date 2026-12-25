@@ -164,10 +164,11 @@ cov_target := justfile_directory() / "target/llvm-cov-target"
 
 # nextest (unit tests, the egui_kittest UI tests, the fuzz corpus replayed) under cargo-llvm-cov, which needs the
 # llvm-tools component. Doctests are not measured: cargo-llvm-cov runs them only on a nightly rustdoc.
+# Tests end programs by force, and one ended while it writes its profile leaves a broken file: it is told and left out.
 # Line coverage of the tests: target/coverage/lcov.info, and the table per crate in target/coverage/summary.md
 coverage:
     mkdir -p target/coverage
-    CARGO_TARGET_DIR={{ cov_target }} CARGO_LLVM_COV_TARGET_DIR={{ cov_target }} cargo llvm-cov nextest --workspace --all-targets --lcov --output-path target/coverage/lcov.info
+    CARGO_TARGET_DIR={{ cov_target }} CARGO_LLVM_COV_TARGET_DIR={{ cov_target }} cargo llvm-cov nextest --failure-mode all --workspace --all-targets --lcov --output-path target/coverage/lcov.info
     cargo run -q -p eventfull_coverage -- target/coverage/lcov.info > target/coverage/summary.md
     cat target/coverage/summary.md
 

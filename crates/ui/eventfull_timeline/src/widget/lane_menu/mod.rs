@@ -177,7 +177,10 @@ fn header(
         };
     }
     if let Some(top) = head.status.top() {
-        header = header.state(state_mark(top), head.status.tip());
+        header = match state_mark(top) {
+            Some(mark) => header.state(mark, head.status.tip()),
+            None => header.subtitle(top.line()),
+        };
     }
     let cursor = theme.colors.accent;
     header.show(ui, |ui| {

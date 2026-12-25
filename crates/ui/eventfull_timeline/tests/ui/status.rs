@@ -278,6 +278,53 @@ fn a_run_computed_over_a_span_still_says_computing() {
     assert_eq!(light(&h).1, StateKind::Computing);
 }
 
+/// A recording whose device is away waits: its light, the head's word and the info window say so, over an open run and
+/// over one that ended, until the host takes it back.
+#[test]
+fn a_recording_that_waits_for_its_device_says_so() {
+    for (shown, before) in [(Shown::Live, Some(StateKind::Live)), (Shown::Done, None)] {
+        let mut h = harness(shown, Mode::Light);
+        let lane = h.state().sample.lane;
+        let wait = LaneState::Waiting { device: "mic0".to_owned(), since: "14:03:12".to_owned() };
+        let timeline = |h: &mut Harness<'static, S>, state| {
+            h.state_mut().timeline.as_mut().expect("timeline").set_lane_status(lane, state);
+            settle(h);
+        };
+        settle(&mut h);
+        timeline(&mut h, Some(wait));
+        assert_eq!(light(&h).1, StateKind::Waiting, "{shown:?}");
+        assert_eq!(tip(&h).lines().next(), Some("waiting: for mic0 since 14:03:12"), "{shown:?}");
+        let rect = light(&h).0;
+        hover(&mut h, rect.center());
+        let popup = h.state().timeline().thing_popup().expect("the light's card");
+        let said = texts_at(&h, popup);
+        assert!(["Waiting", "for mic0 since 14:03:12"].iter().all(|c| said.iter().any(|t| t == c)), "{said:?}");
+        h.event(egui::Event::PointerGone);
+        h.run_steps(12);
+        if shown == Shown::Live {
+            h.snapshot_options("status_waiting", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+        }
+
+        h.state_mut().timeline.as_mut().expect("timeline").toggle_info(lane);
+        for _ in 0..200 {
+            if h.state().timeline().overview(lane).is_some() {
+                break;
+            }
+            std::thread::yield_now();
+            h.step();
+        }
+        h.step();
+        h.get_by_label("waiting");
+        timeline(&mut h, None);
+        assert_eq!(
+            h.state().timeline().lane_light(lane).and_then(|(_, s)| Some(s.top()?.kind())),
+            before,
+            "{shown:?}: back"
+        );
+        assert!(h.query_by_label("waiting").is_none(), "{shown:?}");
+    }
+}
+
 /// A host's failure replaces the store's done, and clearing it gives the store's state back: no light.
 #[test]
 fn a_hosts_state_comes_and_goes() {

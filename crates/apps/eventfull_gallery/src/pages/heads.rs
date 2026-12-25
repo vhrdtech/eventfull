@@ -48,11 +48,12 @@ const HIGH_LIMITS_PX: std::ops::RangeInclusive<f32> = 22.0..=120.0;
 const GAP_PX: f32 = 6.0;
 
 /// The states, each named as its column's title.
-const STATES: [(&str, Option<HeadState>); 9] = [
+const STATES: [(&str, Option<HeadState>); 10] = [
     ("recorded or done", None),
     ("live", Some(HeadState::Live)),
     ("computing", Some(HeadState::Computing(Some(0.62)))),
     ("computing, share unknown", Some(HeadState::Computing(None))),
+    ("waiting for its device", Some(HeadState::Waiting)),
     ("stale", Some(HeadState::Stale)),
     ("failed", Some(HeadState::Failed)),
     ("a layer missing", Some(HeadState::Missing)),
