@@ -142,6 +142,7 @@ impl ProjectInner {
                 unsure: Vec::new(),
             });
         }
+        self.no_slot_left_out("a compact")?;
         let clocks = check(&runs)?;
         let forgets = self.with_model(|m| m.kept_unneeded(&[]));
         let call = (!runs.is_empty()).then(|| CallOwned::Compact(CompactOwned { runs: runs.clone(), clocks, forgets }));

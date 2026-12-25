@@ -17,6 +17,7 @@ use ww_tape::TrackDefOwned;
 use crate::common::{self, project_path};
 use crate::common_paths::{FILE, SETTING, TABLE, file, open, put, read, remove, value};
 use crate::live::options;
+use crate::paths::renamed_in_file;
 use crate::prune::id;
 use crate::references::own_id;
 
@@ -443,6 +444,84 @@ fn a_dropping_memory_project_keeps_a_table_a_path_names() {
     assert!(!store.evicted(run, column).is_empty(), "no path needs it");
     w.push(1, Tick(tick), Tick(tick), 0, &payload).expect("data is taken again");
     w.close(CloseAs::Closed).expect("close");
+}
+
+/// A path of the length of [BROKEN], which breaks a rule of names: a slot so named is left out.
+const SOUND: &str = "data/ab/x";
+const BROKEN: &str = "data/../x";
+
+/// The slots of a path that names a table break a rule: a trim and a prune can't tell which tables are named and remove
+/// nothing, after a cut and another open too.
+#[test]
+fn a_trim_and_a_prune_remove_nothing_while_slots_are_left_out() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p");
+    let store = open_pieces(&path);
+    let streamed = table(&store, 2, Columns::InStream);
+    store.edit_paths(vec![put(SOUND, of_run(2, streamed))]).expect("put");
+    store.cut().expect("cut");
+    let stays = table(&store, 1, Columns::InProject);
+    store.cut().expect("cut");
+    assert_eq!(store.project().trim(1).expect("trim").removed, 1, "the slots alone hold the path from now on");
+    drop(store);
+    let pieces = || ww_tape_fs::chain::piece_files(&path).expect("the pieces");
+    let renamed: usize = pieces().iter().map(|f| renamed_in_file(&f.path, SOUND, BROKEN)).sum();
+    assert!(renamed >= 1, "its slots");
+
+    let mut store = open_pieces(&path);
+    let slots = store.project().lost().slots;
+    assert!(slots > 0, "the open tells it");
+    let assert_refused = |store: &Store, when: &str| {
+        let trimmed = store.project().trim(2);
+        let why = Refused::SlotsLeftOut { what: "a trim", slots };
+        assert!(matches!(&trimmed, Err(StoreError::Refused(r)) if *r == why), "{when}: {trimmed:?}");
+        let pruned = store.prune_track(streamed, id(&phase()));
+        let why = Refused::SlotsLeftOut { what: "a prune", slots };
+        assert!(matches!(&pruned, Err(StoreError::Refused(r)) if *r == why), "{when}: {pruned:?}");
+        assert_eq!(cells(store, stays, id(&gain())).len(), usize::from(ROWS_LEN), "{when}");
+        assert_eq!(cells(store, streamed, id(&phase())).len(), usize::from(ROWS_LEN), "{when}");
+    };
+    assert_refused(&store, "opened");
+    store.cut().expect("cut");
+    assert_refused(&store, "after a cut");
+    drop(store);
+    store = open_pieces(&path);
+    assert_eq!(store.project().lost().slots, slots, "still in the file");
+    assert_refused(&store, "opened again");
+}
+
+/// The same for a compact, in the file of a memory project that dropped its first pieces.
+#[test]
+fn a_compact_removes_nothing_while_slots_are_left_out() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    store.edit_paths(vec![put(SOUND, value(1))]).expect("put");
+    let mut w = common::W::new(store.begin_run(&common::run_record(2), options(4, 0)).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&gain()).expect("a track");
+    let mut tick = 0;
+    while store.memory_held().expect("in memory").expect("held").dropped_pieces == 0 {
+        assert!(tick < 100_000, "the bound drops pieces");
+        w.push(1, Tick(tick), Tick(tick), 0, &[7; 1024]).expect("an item");
+        tick += 1;
+    }
+    w.close(CloseAs::Closed).expect("close");
+    let hidden = table(&store, 1, Columns::InProject);
+    store.delete_run(hidden).expect("hidden");
+    store.spill(&path).expect("saved");
+    store.close().expect("close");
+    drop(store);
+    assert!(renamed_in_file(&path, SOUND, BROKEN) >= 1, "its slots");
+
+    let store = open(&path);
+    let slots = store.project().lost().slots;
+    assert!(slots > 0, "the open tells it");
+    let refused = store.compact();
+    let why = Refused::SlotsLeftOut { what: "a compact", slots };
+    assert!(matches!(&refused, Err(StoreError::Refused(r)) if *r == why), "{refused:?}");
+    store.restore_run(hidden).expect("its data is there");
+    assert_eq!(cells(&store, hidden, id(&gain())).len(), usize::from(ROWS_LEN));
 }
 
 /// Both sides have a table at one path: each is read from its own project, and an edit changes this side alone.

@@ -465,7 +465,7 @@ fn edits_killed_at_any_point_keep_every_one_that_had_returned() {
 
 /// The blocks of the file at `path` that hold `from` with `to` in its place, sealed again: a file of a writer that knows no
 /// rule of paths. The blocks changed.
-fn renamed_in_file(path: &Path, from: &str, to: &str) -> usize {
+pub(crate) fn renamed_in_file(path: &Path, from: &str, to: &str) -> usize {
     assert_eq!(from.len(), to.len(), "every length in the file stays");
     let mut bytes = std::fs::read(path).expect("read");
     let ends = boundaries(&bytes);

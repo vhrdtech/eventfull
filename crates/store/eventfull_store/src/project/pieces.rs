@@ -131,7 +131,8 @@ impl ProjectFile {
     /// ([ProjectModel::runs_of_paths]): the trim stops before it, and the answer names those runs ([Trimmed::held_by]).
     /// A run with all its tracks in stream files keeps no piece.
     ///
-    /// Refused, nothing removed, when the project's state lacks calls the pieces still hold ([StoreError::State]): the
+    /// Refused, nothing removed, when the open left out slots of the state, which may name what the pieces hold
+    /// ([Refused::SlotsLeftOut]), and when the project's state lacks calls the pieces still hold ([StoreError::State]): the
     /// pieces after the trim carry the state alone. Only the entries are read for it, not the data. What pieces
     /// trimmed earlier held can't be told, and is no refusal. Refused too while an attachment still needed that lies in
     /// the pieces doesn't read, until its bytes are [put](crate::Store::put_attachment) again.
@@ -166,6 +167,7 @@ impl ProjectFile {
         (prepared.seq, prepared.held_by) = self.inner.with_model(|m| held_back(m, &prepared.starts, &mut prepared.streams, asked));
         let fresh = prepared.fresh(prepared.seq);
         if !fresh.is_empty() {
+            self.inner.no_slot_left_out("a trim")?;
             self.inner.trim_loses_no_call(&mux, folder)?;
         }
         // a crash before the pieces are removed leaves an attachment stored twice, the newest read
