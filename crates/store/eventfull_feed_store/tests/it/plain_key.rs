@@ -291,12 +291,12 @@ fn a_clock_is_the_senders_or_an_inputs_and_counts_time() {
         assert!(matches!(said, Err(SinkError::Clock { .. })), "{said:?}");
     }
     def.owner = [0; 32];
-    let mut places = clock_to_tape(1, &Clock::order(DEVICE, "rows".to_owned()));
+    let mut places = clock_to_tape(1, &Clock::places(DEVICE, "rows".to_owned()));
     let said = sink.define(&DescribeOwned::Clock(places.clone()));
     assert!(matches!(said, Err(SinkError::Clock { why: ClockRefused::Places, .. })), "{said:?}");
     places.rate = def.rate;
     let said = sink.define(&DescribeOwned::Clock(places));
-    assert!(matches!(said, Err(SinkError::Store(StoreError::Clock(ClockError::OrderRate)))), "{said:?}");
+    assert!(matches!(said, Err(SinkError::Store(StoreError::Clock(ClockError::PlacesRate)))), "{said:?}");
     def.origin = ww_tape::ClockOrigin::Boot;
     def.owner = own.to_tape().0;
     sink.define(&DescribeOwned::Clock(def)).expect("its own, by name");

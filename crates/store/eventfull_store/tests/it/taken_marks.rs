@@ -94,7 +94,7 @@ impl Marked {
 fn rate_of(store: &Store, mark: EntryRef) -> Option<Rate> {
     let state = store.project().state();
     let anchor = state.items.get(&mark).expect("the comment").anchors[0].clock_ref();
-    store.clock_names().said(anchor).map(|(rate, _)| rate)
+    store.clock_names().said(anchor).and_then(|(rate, _)| rate)
 }
 
 fn open(path: &Path) -> Store {

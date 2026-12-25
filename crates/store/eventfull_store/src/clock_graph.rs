@@ -887,7 +887,7 @@ impl RunClocks {
 
 /// What `clocks` say of their keys.
 fn said<'a>(clocks: impl IntoIterator<Item = &'a Clock>) -> Arc<[Said]> {
-    clocks.into_iter().map(|c| (c.key(), c.to_def().rate, c.origin())).collect()
+    clocks.into_iter().map(|c| (c.key(), c.rate(), c.origin())).collect()
 }
 
 /// The run that the run of `d` is the backfill run or a straightened copy of.

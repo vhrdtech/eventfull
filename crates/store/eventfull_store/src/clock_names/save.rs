@@ -240,19 +240,13 @@ impl ClockNames {
             let idle = self.idle.get(&clock.key)?;
             return idle.iter().find(|c| c.run == run).copied();
         };
-        Some(KeptClock {
-            run,
-            key: clock.key,
-            rate,
-            origin,
-            by_module: self.is_by_module(run),
-        })
+        Some(KeptClock::new(run, (clock.key, rate, origin), self.is_by_module(run)))
     }
 
     /// The name of the clock here that is `kept` by its key, rate and origin, never by the key alone. A recording's clock
     /// is only one that a recording here has too: a module's run chooses what it says of its clocks.
     pub fn alike(&self, kept: &KeptClock) -> Option<ClockKey> {
-        let alike = |c: &&super::ClockSaid| (c.rate, c.origin) == (kept.rate, kept.origin);
+        let alike = |c: &&super::ClockSaid| (c.rate, c.origin) == (kept.time_rate(), kept.origin);
         let name = self.keys.get(&kept.key)?.clocks.iter().find(alike)?.name;
         (!self.unsaved.contains(&name) && (kept.by_module || self.recorded.contains(&name))).then_some(name)
     }

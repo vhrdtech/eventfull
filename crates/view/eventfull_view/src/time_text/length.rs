@@ -608,7 +608,7 @@ mod tests {
     /// A clock of a table's rows has no seconds: its lengths are counts, in every form.
     #[test]
     fn a_clock_of_places_counts_them() {
-        let rows = Clock::order(eventfull_time::ClockKey(1), "rows".to_owned());
+        let rows = Clock::places(eventfull_time::ClockKey(1), "rows".to_owned());
         let of = |ticks| plain(&duration_on(&rows, ticks).to_string());
         assert_eq!([of(1), of(5), of(-2), of(12_345)], ["1 place", "5 places", "−2 places", "12345 places"]);
         assert_eq!(duration_on(&rows, 3).in_full().to_string(), "3 places");

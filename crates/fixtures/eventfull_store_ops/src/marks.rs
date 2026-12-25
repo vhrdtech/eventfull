@@ -119,13 +119,13 @@ pub struct MarkMoved {
     /// The clock, as the comment names it.
     pub clock: ClockRef,
     /// What the clock was, rate and origin.
-    pub was: (Rate, ClockOrigin),
+    pub was: (Option<Rate>, ClockOrigin),
     /// What it is now; none where it is not known.
-    pub is: Option<(Rate, ClockOrigin)>,
+    pub is: Option<(Option<Rate>, ClockOrigin)>,
 }
 
 /// What a clock is beyond its key.
-type Means = (Rate, ClockOrigin);
+type Means = (Option<Rate>, ClockOrigin);
 
 /// Operations from `bytes`, at most [MARK_OPS_MAX]: four bytes each, missing ones read as 0.
 pub fn decode_marks(bytes: &[u8]) -> Vec<MarkOp> {

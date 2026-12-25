@@ -152,11 +152,11 @@ pub fn origin_to_tape(o: ClockOrigin) -> ww_tape::ClockOrigin {
         ClockOrigin::MediaStart => ww_tape::ClockOrigin::MediaStart,
         ClockOrigin::RunStart => ww_tape::ClockOrigin::SessionStart,
         ClockOrigin::Epoch => ww_tape::ClockOrigin::Epoch,
-        ClockOrigin::Order => ww_tape::ClockOrigin::Order,
     }
 }
 
-/// The `eventfull_time` clock origin of a ww_tape one; None for an origin of a newer writer.
+/// The `eventfull_time` clock origin of a ww_tape one; None for an origin of a newer writer, and for `Order`, whose clock
+/// is [Clock::places].
 pub fn origin_from_tape(o: ww_tape::ClockOrigin) -> Option<ClockOrigin> {
     Some(match o {
         ww_tape::ClockOrigin::Free => ClockOrigin::Free,
@@ -165,21 +165,22 @@ pub fn origin_from_tape(o: ww_tape::ClockOrigin) -> Option<ClockOrigin> {
         ww_tape::ClockOrigin::MediaStart => ClockOrigin::MediaStart,
         ww_tape::ClockOrigin::SessionStart => ClockOrigin::RunStart,
         ww_tape::ClockOrigin::Epoch => ClockOrigin::Epoch,
-        ww_tape::ClockOrigin::Order => ClockOrigin::Order,
-        ww_tape::ClockOrigin::Unknown(_) => return None,
+        ww_tape::ClockOrigin::Order | ww_tape::ClockOrigin::Unknown(_) => return None,
     })
 }
 
 /// A clock as ww_tape describes it, numbered `number` in the file, of the owner of the piece it is in.
 pub fn clock_to_tape(number: u32, c: &Clock) -> ClockDefOwned {
-    // of a clock that counts places both formats hold the same filler
-    let record = c.to_def();
     ClockDefOwned {
         number: ClockNum::new(number),
         key: ww_tape::ClockKey::new(c.key().0),
-        rate: record.rate,
-        resolution: record.resolution,
-        origin: origin_to_tape(c.origin()),
+        rate: c.rate().unwrap_or(Clock::PLACES_RATE),
+        resolution: c.resolution().unwrap_or(Clock::PLACES_RESOLUTION),
+        origin: if c.counts_time() {
+            origin_to_tape(c.origin())
+        } else {
+            ww_tape::ClockOrigin::Order
+        },
         label: c.label().to_owned(),
         owner: [0; 32],
     }
@@ -187,6 +188,13 @@ pub fn clock_to_tape(number: u32, c: &Clock) -> ClockDefOwned {
 
 /// The clock of a ww_tape clock record, refused where `eventfull_time` refuses it.
 pub fn clock_from_tape(c: &ClockDefOwned) -> Result<Clock, StoreError> {
+    if c.origin == ww_tape::ClockOrigin::Order {
+        return if (c.rate, c.resolution) == (Clock::PLACES_RATE, Clock::PLACES_RESOLUTION) {
+            Ok(Clock::places(ClockKey(c.key.get()), c.label.clone()))
+        } else {
+            Err(StoreError::Clock(eventfull_time::ClockError::PlacesRate))
+        };
+    }
     let origin = origin_from_tape(c.origin).ok_or(StoreError::Refused(Refused::UnknownOrigin))?;
     Clock::new(ClockKey(c.key.get()), origin, c.rate, c.resolution, c.label.clone()).map_err(StoreError::Clock)
 }
@@ -544,7 +552,7 @@ impl DescribeState {
             .ok_or(StoreError::Refused(Refused::TooMany))?;
         self.push_def(&DescribeOwned::Clock(clock_to_tape(number, c)))?;
         self.clocks.0.insert(c.key(), number);
-        if !c.origin().counts_time() {
+        if !c.counts_time() {
             self.places.insert(c.key());
         }
         Ok(number)
@@ -1765,13 +1773,13 @@ mod tests {
     /// A clock that counts places and no time goes to ww_tape's record and back; one with a rate is refused.
     #[test]
     fn a_clock_of_places_has_no_rate() {
-        let rows = eventfull_time::Clock::order(eventfull_time::ClockKey(7), "rows".to_owned());
+        let rows = eventfull_time::Clock::places(eventfull_time::ClockKey(7), "rows".to_owned());
         let mut def = super::clock_to_tape(1, &rows);
         assert_eq!((def.origin, def.time_rate(), def.time_resolution()), (ww_tape::ClockOrigin::Order, None, None));
         assert_eq!(super::clock_from_tape(&def).expect("reads"), rows);
         def.rate = exact_units::Magnitude::pow10(9).into();
         let refused = super::clock_from_tape(&def).expect_err("a rate");
-        assert!(matches!(refused, StoreError::Clock(eventfull_time::ClockError::OrderRate)), "{refused}");
+        assert!(matches!(refused, StoreError::Clock(eventfull_time::ClockError::PlacesRate)), "{refused}");
     }
 
     /// Settings of value `value` whose type's bundle has the hash `bundle`.

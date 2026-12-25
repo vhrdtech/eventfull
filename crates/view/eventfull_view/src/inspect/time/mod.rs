@@ -275,7 +275,6 @@ fn origin_text(origin: ClockOrigin) -> &'static str {
         ClockOrigin::MediaStart => "the start of the media",
         ClockOrigin::RunStart => "the start of the run",
         ClockOrigin::Epoch => "the end of the epoch before it",
-        ClockOrigin::Order => "the first place of its order",
     }
 }
 

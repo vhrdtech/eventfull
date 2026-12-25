@@ -32,6 +32,7 @@ pub(crate) fn kept_clock(run: RunId) -> KeptClock {
         rate: Rate::new(exact_units::Magnitude::pow10(9)),
         origin: ClockOrigin::Boot,
         by_module: false,
+        places: false,
     }
 }
 
@@ -275,6 +276,20 @@ fn a_prune_takes_a_closed_run_out_with_its_slots() {
         Err(Refusal::Missing(Missing::Run(run))),
         "an entry of it refused"
     );
+}
+
+/// The clock of a table's rows is kept as one without a rate, and a build that would take it for a time refuses the file.
+#[test]
+fn a_kept_clock_of_places_is_no_time() {
+    let run = crate::round_trip::run(9);
+    let mut m = begun();
+    let rows = KeptClock::new(run, (ClockKey(1), None, ClockOrigin::Free), false);
+    let named = CallOwned::PutItem(comment(m.next_place(), None, "on a row"));
+    m.apply_keeping(Tick(1), ACTOR, &named, &[rows]).expect("a comment");
+    let read = ProjectModel::from_slots(m.project, through_bytes(&m)).expect("from slots");
+    let clocks = &read.state.kept.get(&run).expect("kept").clocks;
+    assert_eq!(clocks.iter().map(KeptClock::time_rate).collect::<Vec<_>>(), [None]);
+    assert_eq!((m.wire(), read.wire()), (VERSION, VERSION));
 }
 
 /// The clock kept of a run stays while an item names it or an undo would bring one back that does, and one is kept once,

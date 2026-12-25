@@ -128,7 +128,7 @@ impl ProjectModel {
     }
 
     /// The wire version a file of this model states on its project track: the oldest whose reader loses nothing of it.
-    /// [VERSION] once it has a path, [WIRE_OF_OWNED_CLOCKS] with a blob or a clock named by its run, else
+    /// [VERSION] once it has a path or keeps a clock of places, [WIRE_OF_OWNED_CLOCKS] with a blob or a clock named by its run, else
     /// [WIRE_WITHOUT_BLOBS].
     pub fn wire(&self) -> WireVersion {
         let blobs = !self.state.blobs.is_empty()
@@ -139,7 +139,8 @@ impl ProjectModel {
             || self.state.manual_pairs().any(|(from, to)| of_run(&from) || of_run(&to))
             || self.state.runs.values().any(|r| !r.clocks.is_empty())
             || !self.state.kept.is_empty();
-        if !self.paths.names.is_empty() {
+        let places = self.state.kept.values().any(|k| k.clocks.iter().any(|c| c.places));
+        if places || !self.paths.names.is_empty() {
             return VERSION;
         }
         if blobs || clocks {
@@ -179,7 +180,8 @@ impl CallOwned {
     /// The oldest wire version a file that takes this call may state. A reader of [WIRE_WITHOUT_BLOBS] would lose blobs,
     /// or the run whose clock the call names, and so take another clock; one of [WIRE_OF_OWNED_CLOCKS] would lose paths.
     pub fn wire(&self) -> WireVersion {
-        if matches!(self, Self::EditPaths(_)) {
+        let places = matches!(self, Self::Compact(c) if c.clocks.iter().any(|c| c.places));
+        if places || matches!(self, Self::EditPaths(_)) {
             return VERSION;
         }
         let clocks = matches!(self, Self::Compact(c) if !c.clocks.is_empty()) || !self.clocks_of_runs().is_empty();

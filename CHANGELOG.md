@@ -18,7 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::path_value`, `paths_below` and `path_versions` read a path, list a folder by pages and tell older versions (CORE-236).
 - `Store::blob_writer` and `blob_reader` put and read bytes in parts (CORE-237).
 - `ProjectModel::undo_kinds`, `undo_step` and `redo_step`: the kinds of an entry, and an undo that steps over some (CORE-239).
-- `ClockOrigin::Order` (wire `w1.2` of `eventfull_time`) and `Clock::order`: a clock that counts places, not time (CORE-236).
+- `Clock::places`: a clock that counts places in an order, not time (CORE-236).
 - `eventfull_dataset::stored`: the saved description of a table or grid at a path under `data/` (DATA-1).
 - A feed that brings a clock of places is refused, `ClockRefused::Places` (CORE-236).
 - Wire `w4.19` of `eventfull_core`: `Call::EditPaths`; older builds refuse a file with a path (CORE-236).
@@ -155,6 +155,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Breaking: `Clock::rate`, `resolution` and `ticks_per_second` are `None` for a clock that counts places (CORE-236).
+- Breaking: `Clock::to_def` and `ClockDefOwned` from a clock are refused for one that counts places (CORE-236).
 - Breaking: `sample_rate` of `eventfull_view` and `time::seconds` of `eventfull_export` give an `Option` (CORE-236).
 - A map from or to a clock that counts places is refused as `Refused::MapOfPlaces` (CORE-236).
 - Breaking: `CallOwned::wire` tells the oldest wire a file taking the call may state, in place of `needs_newest_wire` (CORE-236).

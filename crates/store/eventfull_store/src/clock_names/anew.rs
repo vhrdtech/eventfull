@@ -241,7 +241,7 @@ fn names_anew(inner: &Inner) -> ClockNames {
     let mut runs: BTreeSet<RunId> = inner.lock_runs().keys().copied().collect();
     runs.extend(state.runs.keys());
     let unsaved: BTreeMap<RunId, u64> = inner.unsaved_now().into_iter().map(|(run, begun, _)| (run, begun)).collect();
-    let said = |kept: &[KeptClock]| kept.iter().map(|c| (c.key, c.rate, c.origin)).collect::<Vec<_>>();
+    let said = |kept: &[KeptClock]| kept.iter().map(|c| (c.key, c.time_rate(), c.origin)).collect::<Vec<_>>();
     let of_module = |kept: &[KeptClock]| kept.iter().any(|c| c.by_module);
     let kept = inner.project.inner().kept_clocks();
     runs.retain(|run| {
@@ -316,7 +316,7 @@ struct Side {
     writers: Vec<Option<StoreWriter>>,
     ids: Vec<Option<RunId>>,
     /// Each comment made, with what its clock was
-    comments: Vec<(EntryRef, (Rate, ClockOrigin))>,
+    comments: Vec<(EntryRef, (Option<Rate>, ClockOrigin))>,
     /// Deletes of comments, not taken back
     deleted: Vec<EntryRef>,
     /// A trim removed pieces: from then on the names may tell another set of clocks than the files, but as the project is
@@ -514,7 +514,7 @@ impl Side {
 /// A clock as it was when an entry saved it.
 #[derive(Debug, Clone, Copy)]
 struct Was {
-    says: (Rate, ClockOrigin),
+    says: (Option<Rate>, ClockOrigin),
     /// Known at the last look, its run at rest: from then on the file holds it. Of an open run it may not, for no track
     /// is on it
     in_file: bool,
@@ -865,9 +865,10 @@ fn a_file_whose_kept_clocks_contradict_opens() {
         let kept = |run, key, exponent| KeptClock {
             run,
             key,
-            rate: clock(key, exponent).to_def().rate,
+            rate: clock(key, exponent).rate().expect("counts time"),
             origin: ClockOrigin::Boot,
             by_module: exponent == 3,
+            places: false,
         };
         (item.anchors[0].clock, item.anchors[0].run) = (KEYS[1], Some(nobodys));
         let clocks = vec![
@@ -889,8 +890,8 @@ fn a_file_whose_kept_clocks_contradict_opens() {
         let store = Store::open(&path, options_in(layout)).expect("opens");
         check(&store, "opened");
         let said = |key, run| store.clock_names().said(ClockRef { key, run: Some(run) }).map(|(rate, _)| rate);
-        assert_eq!(said(KEYS[1], nobodys), clock(KEYS[1], 6).rate());
-        assert_eq!(said(KEYS[0], run), clock(KEYS[0], 9).rate(), "kept with its first comment");
+        assert_eq!(said(KEYS[1], nobodys), Some(clock(KEYS[1], 6).rate()));
+        assert_eq!(said(KEYS[0], run), Some(clock(KEYS[0], 9).rate()), "kept with its first comment");
         // only a project kept in a folder is trimmed
         store.project().cut().expect("cuts");
         assert_eq!(store.project().trim(1).is_ok(), layout == ProjectLayout::Pieces);

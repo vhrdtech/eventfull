@@ -241,8 +241,9 @@ fn conflict_text(clocks: &Clocks, c: &ClockConflict) -> String {
     let said = c.clocks.iter().take(CLOCKS_TOLD_MAX).map(|s| {
         let runs = run_list(&s.runs);
         // of a clock whose run is not shown, only what the names say is known
-        match s.rate.to_ratio64() {
-            Some(rate) if rates_differ && s.origin.counts_time() => format!("run {runs} at {}", super::rate_text(rate)),
+        match s.rate.and_then(|rate| rate.to_ratio64()) {
+            None if s.rate.is_none() => format!("run {runs} counts places"),
+            Some(rate) if rates_differ => format!("run {runs} at {}", super::rate_text(rate)),
             _ => format!("run {runs} from {}", super::origin_text(s.origin)),
         }
     });

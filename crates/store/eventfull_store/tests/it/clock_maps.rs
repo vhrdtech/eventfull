@@ -160,7 +160,7 @@ fn a_clock_of_places_takes_no_map() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path());
     let mut w = store.begin_run(&common::run_record(1), options(4, 0)).expect("begin");
-    let (rows, host) = (Clock::order(ROWS, "rows".into()), common::clock(HOST, "host"));
+    let (rows, host) = (Clock::places(ROWS, "rows".into()), common::clock(HOST, "host"));
     let number = w.add_clock(&rows).expect("clock");
     w.add_clock(&host).expect("clock");
     let refused = |e: StoreError| assert!(matches!(e, StoreError::Refused(Refused::MapOfPlaces { clock: ROWS })), "{e}");
@@ -187,10 +187,7 @@ fn a_clock_of_places_takes_no_map() {
     });
     refused(store.call(by_hand).map(|_| ()).expect_err("a segment by hand"));
     let kept = store.clock_graph().expect("graph");
-    assert_eq!(
-        kept.names().said(eventfull_core::ClockRef { key: ROWS, run: Some(id) }).map(|s| s.1),
-        Some(eventfull_time::ClockOrigin::Order)
-    );
+    assert_eq!(kept.names().said(eventfull_core::ClockRef { key: ROWS, run: Some(id) }).map(|s| s.0), Some(None));
 }
 
 #[test]

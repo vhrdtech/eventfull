@@ -13,7 +13,6 @@ use crate::map::{ClockMap, MapError, MapSegment};
 pub struct ClockDef<'i> {
     pub key: ClockKey,
     pub origin: ClockOrigin,
-    /// 1, a filler, for a clock of [ClockOrigin::Order], and so is the resolution.
     pub rate: Rate,
     pub resolution: Resolution,
     /// A name for people (`host`, `dev[3].boot[17]`).
@@ -73,15 +72,16 @@ fn validate_map(m: &impl Segments) -> Result<(), shrink_wrap::Error> {
 }
 
 impl Clock {
-    /// The clock as a wire record.
-    pub fn to_def(&self) -> ClockDef<'_> {
-        ClockDef {
+    /// The clock as a wire record; refused for one that counts places, which has no rate to record
+    /// ([ClockError::PlacesRate]).
+    pub fn to_def(&self) -> Result<ClockDef<'_>, ClockError> {
+        Ok(ClockDef {
             key: self.key(),
             origin: self.origin(),
-            rate: self.rate().unwrap_or(Self::ORDER_RATE),
-            resolution: self.resolution().unwrap_or(Self::ORDER_RESOLUTION),
+            rate: self.rate().ok_or(ClockError::PlacesRate)?,
+            resolution: self.resolution().ok_or(ClockError::PlacesRate)?,
             label: self.label(),
-        }
+        })
     }
 
     /// The clock of a wire record, refused where [Clock::new] refuses it.
@@ -119,15 +119,18 @@ impl ClockMap {
 }
 
 #[cfg(feature = "std")]
-impl From<&Clock> for ClockDefOwned {
-    fn from(c: &Clock) -> Self {
-        Self {
-            key: c.key(),
-            origin: c.origin(),
-            rate: c.rate().unwrap_or(Clock::ORDER_RATE),
-            resolution: c.resolution().unwrap_or(Clock::ORDER_RESOLUTION),
-            label: c.label().into(),
-        }
+impl TryFrom<&Clock> for ClockDefOwned {
+    type Error = ClockError;
+
+    /// Refused as [Clock::to_def].
+    fn try_from(c: &Clock) -> Result<Self, ClockError> {
+        c.to_def().map(|def| Self {
+            key: def.key,
+            origin: def.origin,
+            rate: def.rate,
+            resolution: def.resolution,
+            label: def.label.into(),
+        })
     }
 }
 

@@ -5584,7 +5584,7 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
 - 🚧 **DATA-2 rows-are-no-lanes**
   - A table of a project is a run whose rows are only in order. The timeline shows no lane and no time for it.
-  - Its clock counts places (`ClockOrigin::Order`): no rate, no date, no length of time, no map to another clock.
+  - Its clock counts places (`Clock::places`): no rate, no date, no length of time, no map to another clock.
   - Open: the lane and the questions of `ef` that say so. Where: `eventfull_time/src/clock.rs`.
 - 🚧 **DATA-3 table-plots**
   - Any column of numbers against any other or against the rows, described by plain values (`PlotSpec`): linear and log axes,

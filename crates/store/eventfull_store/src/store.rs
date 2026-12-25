@@ -989,7 +989,7 @@ impl Store {
         // a manual segment goes before a module's map, which then gives way
         let named = |clock| graph.names().means(clock).ok_or(StoreError::Refused(Refused::NoClock { clock }));
         let (from, to) = p.clocks();
-        let counts_places = |clock| graph.names().said(clock).is_some_and(|(_, origin)| !origin.counts_time());
+        let counts_places = |clock| graph.names().said(clock).is_some_and(|(rate, _)| rate.is_none());
         if let Some(places) = [from, to].into_iter().find(|c| counts_places(*c)) {
             return Err(StoreError::Refused(Refused::MapOfPlaces { clock: places.key }));
         }

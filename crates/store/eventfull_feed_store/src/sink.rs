@@ -697,7 +697,7 @@ impl StoreSink {
             return Err(SinkError::Clock { clock: def.number, why: ClockRefused::NotAnInput });
         }
         let clock = clock_from_tape(def)?;
-        if !clock.origin().counts_time() {
+        if !clock.counts_time() {
             return Err(SinkError::Clock { clock: def.number, why: ClockRefused::Places });
         }
         if let Some((_, known)) = self.clocks.get(&def.number) {

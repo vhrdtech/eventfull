@@ -1515,7 +1515,9 @@ impl ProjectInner {
         }
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
-        let wire = if clocks.is_empty() {
+        let wire = if clocks.iter().any(|c| c.places) {
+            eventfull_core::VERSION
+        } else if clocks.is_empty() {
             eventfull_core::WIRE_WITHOUT_BLOBS
         } else {
             eventfull_core::WIRE_OF_OWNED_CLOCKS

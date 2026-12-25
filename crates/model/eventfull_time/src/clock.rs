@@ -45,17 +45,6 @@ pub enum ClockOrigin {
     /// The next epoch of a counter: tick 0 is fixed by an exact offset map to the previous epoch's clock, see
     /// [EpochChain](crate::EpochChain).
     Epoch,
-    /// None: the clock counts places in an order, such as the rows of a table, and no time. It has no rate and no
-    /// resolution, and no map leads to or from it.
-    #[cfg_attr(feature = "shrink_wrap", since = "w1.2")]
-    Order,
-}
-
-impl ClockOrigin {
-    /// Whether a clock of this origin counts time: all but [Self::Order] do.
-    pub fn counts_time(self) -> bool {
-        self != Self::Order
-    }
 }
 
 /// Why a clock was refused.
@@ -65,8 +54,8 @@ pub enum ClockError {
     RateNotRational,
     /// The resolution is under one tick (`resolution · rate < 1`), or the product can't be formed.
     ResolutionUnderTick,
-    /// A clock of [ClockOrigin::Order] has no rate and no resolution: a record of one holds 1 for each.
-    OrderRate,
+    /// A clock that counts places has no rate and no resolution.
+    PlacesRate,
 }
 
 impl fmt::Display for ClockError {
@@ -74,7 +63,7 @@ impl fmt::Display for ClockError {
         match self {
             Self::RateNotRational => f.write_str("clock rate is not a fraction of two u64"),
             Self::ResolutionUnderTick => f.write_str("clock resolution is under one tick"),
-            Self::OrderRate => f.write_str("a clock that counts places has no rate and no resolution"),
+            Self::PlacesRate => f.write_str("a clock that counts places has no rate and no resolution"),
         }
     }
 }
@@ -89,7 +78,7 @@ impl core::error::Error for ClockError {}
 pub struct Clock {
     key: ClockKey,
     origin: ClockOrigin,
-    /// None for a clock of [ClockOrigin::Order]
+    /// None for a clock that counts places ([Clock::places])
     pace: Option<Pace>,
     label: String,
 }
@@ -104,27 +93,24 @@ struct Pace {
 }
 
 impl Clock {
-    /// What a record of a clock of [ClockOrigin::Order] holds for its rate: a filler, never a rate.
-    pub(crate) const ORDER_RATE: Rate = Rate::new(Magnitude::ONE);
-    /// What a record of a clock of [ClockOrigin::Order] holds for its resolution: a filler, never a resolution.
-    pub(crate) const ORDER_RESOLUTION: Resolution = Resolution::new(Magnitude::ONE);
+    /// What a format that must have a rate holds for a clock that counts places: a filler, never a rate.
+    pub const PLACES_RATE: Rate = Rate::new(Magnitude::ONE);
+    /// As [Self::PLACES_RATE], for the resolution.
+    pub const PLACES_RESOLUTION: Resolution = Resolution::new(Magnitude::ONE);
 
-    /// A clock that counts places in an order, such as the rows of a table, and no time.
-    pub fn order(key: ClockKey, label: String) -> Self {
-        Self { key, origin: ClockOrigin::Order, pace: None, label }
+    /// A clock that counts places in an order, such as the rows of a table, and no time. It has no rate and no
+    /// resolution, and no map leads to or from it. Its origin is [ClockOrigin::Free].
+    pub fn places(key: ClockKey, label: String) -> Self {
+        Self { key, origin: ClockOrigin::Free, pace: None, label }
     }
 
-    /// A clock, refused where the rate is not a fraction of two `u64`s or the resolution is under one tick; one of
-    /// [ClockOrigin::Order], which has neither, where they are not both 1.
+    /// Whether it counts time: all but a clock of [Self::places] do.
+    pub fn counts_time(&self) -> bool {
+        self.pace.is_some()
+    }
+
+    /// A clock, refused where the rate is not a fraction of two `u64`s or the resolution is under one tick.
     pub fn new(key: ClockKey, origin: ClockOrigin, rate: Rate, resolution: Resolution, label: String) -> Result<Self, ClockError> {
-        if !origin.counts_time() {
-            let filled = (rate, resolution) == (Self::ORDER_RATE, Self::ORDER_RESOLUTION);
-            return if filled {
-                Ok(Self::order(key, label))
-            } else {
-                Err(ClockError::OrderRate)
-            };
-        }
         let per_second = rate.to_ratio64().ok_or(ClockError::RateNotRational)?;
         if !resolution_ok(rate.magnitude(), resolution.magnitude()) {
             return Err(ClockError::ResolutionUnderTick);
@@ -249,18 +235,14 @@ mod tests {
 
     #[test]
     fn a_clock_of_places_has_no_time() {
-        let rows = Clock::order(ClockKey(1), "rows".to_owned());
+        let rows = Clock::places(ClockKey(1), "rows".to_owned());
+        assert!(!rows.counts_time());
+        assert_ne!(rows, clock(1, 1), "no clock of one tick a second");
         assert_eq!((rows.rate(), rows.resolution(), rows.ticks_per_second()), (None, None, None));
         assert_eq!(rows.seconds(Ticks(5)), None);
         assert_eq!(rows.ticks_in(Exact::<Second>::int(1), Rounding::Floor), None);
         assert!(rows.display(Tick(5), Rounding::NearestEven).is_none());
         assert!(rows.display_at(Ticks(5), 0, Rounding::NearestEven).is_none());
-        let of = |rate: u64| {
-            let rate = Rate::new(Magnitude::ratio(rate, 1));
-            Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Order, rate, "rows".to_owned())
-        };
-        assert_eq!(of(1), Ok(rows));
-        assert_eq!(of(2), Err(ClockError::OrderRate));
     }
 
     #[test]

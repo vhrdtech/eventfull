@@ -109,7 +109,7 @@ fn mark_on(store: &Store, mark: EntryRef) -> (ClockRef, Option<ClockKey>) {
 
 /// The rate of the clock that comment `mark` is on; None when it is not known.
 fn rate_of(store: &Store, mark: EntryRef) -> Option<Rate> {
-    store.clock_names().said(mark_on(store, mark).0).map(|(rate, _)| rate)
+    store.clock_names().said(mark_on(store, mark).0).and_then(|(rate, _)| rate)
 }
 
 fn open(path: &Path) -> Store {

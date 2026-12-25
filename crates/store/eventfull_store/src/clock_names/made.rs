@@ -172,7 +172,7 @@ impl RunNow {
 
 /// What kept clock `c` is.
 fn said_of(c: &KeptClock) -> Said {
-    (c.key, c.rate, c.origin)
+    (c.key, c.time_rate(), c.origin)
 }
 
 impl NamesMade {
