@@ -483,6 +483,35 @@ fn an_older_version_of_a_path_reads_on() {
     assert_eq!(first(&old), Some(vec![1.0]));
 }
 
+/// A table that is read on several threads while it is refreshed: each page is of the rows there were, whatever the
+/// order they run in.
+#[test]
+fn reads_go_on_while_the_table_is_refreshed() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = store(root.path());
+    let gain: Vec<f64> = (0..6000).map(f64::from).collect();
+    let mut writer = Writer::begin(&store, vec![(Column::number("gain", "dB"), Cells::F64(gain.clone()))]);
+    writer.write_to(1000);
+    put(&store, PATH, table_value(&writer.table));
+    let table = table_at(&store, PATH);
+    std::thread::scope(|threads| {
+        for _ in 0..3 {
+            threads.spawn(|| {
+                for _ in 0..20 {
+                    let rows = table.all_rows();
+                    let page = table.rows(&[at(0)], rows.clone()).expect("rows");
+                    assert_eq!(page.numbers(at(0)), Some(&gain[..rows.end.get() as usize]));
+                }
+            });
+        }
+        for to in [2000, 3000, 4000, 5000, 6000] {
+            writer.write_to(to);
+            assert_eq!(table.refresh(&store), Ok(TableState::Growing));
+            assert_eq!(table.row_count(), RowCount::new(to as u64));
+        }
+    });
+}
+
 /// Numbers that go up and down, with a missing one, an infinity and equal peaks here and there.
 fn uneven(rows: usize) -> Vec<f64> {
     let number = |i: usize| match i % 5003 {
@@ -637,7 +666,7 @@ fn axes() -> Vec<FixedAxisOwned> {
         downsample: false,
     };
     vec![
-        axis("load", SIDES[0], 2, Some(unit("A")), Magnitude::pow10(-1), AxisCoordsOwned::Listed(vec![1, 2, 5, 10, 20])),
+        axis("load", SIDES[0], 2, Some(unit("A")), Magnitude::pow10(-1), AxisCoordsOwned::Listed(vec![1, 3, 5, 10, 20])),
         axis("bin", SIDES[1], 64, None, Magnitude::ONE, AxisCoordsOwned::Regular { origin: 10, step: 2 }),
     ]
 }
@@ -695,6 +724,7 @@ fn a_box_of_a_grid_reads_its_cells() {
     let [load, bin] = gain.axes() else { panic!("two axes") };
     assert_eq!((load.name(), load.unit(), load.count()), ("load", &Unit::from("A"), 5));
     assert_eq!(load.at(PlaceIndex::new(3)), Some(1.0));
+    assert_eq!(load.at(PlaceIndex::new(1)), Some(0.3), "exactly");
     assert_eq!((bin.unit(), bin.at(PlaceIndex::new(299))), (&Unit::none(), Some(608.0)));
 
     // across tiles on both axes, and the whole

@@ -3,15 +3,16 @@
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::{ControlFlow, Range};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use eventfull_core::{ClockRef, PathContentOwned, TrackId};
 use eventfull_store::{ChunkCache, EventReads, HeldRun, NumberBufs, RunReader, Store, TrackSnapshot};
 use ww_tape::TrackKindOwned;
 
-use super::numbers::{Extremes, NumberColumn, Numbers, Search, element_of};
+use super::numbers::{NumberColumn, Numbers, Search, element_of};
 use super::{check_clock, check_note, events, track_of};
 use crate::page::{check_cells, held};
+use crate::source::Extremes;
 use crate::stored::{DatasetOwned, StoredKindOwned, StoredTableOwned};
 use crate::{
     COLUMNS_MAX, ColumnIndex, ColumnKind, Columns, Conditions, DatasetError, Page, RowCount, RowIndex, RowSet, SCAN_ROWS, TableSource,
@@ -21,9 +22,6 @@ use crate::{
 /// The most rows after its last cell that a table without a column of numbers may claim: no byte of the file stands
 /// for them, and a read of the whole table goes through each.
 const ROWS_WITHOUT_CELL_MAX: u64 = 1 << 20;
-
-/// Why the locks here are never poisoned.
-const NO_PANIC: &str = "no panic holds an open table";
 
 /// A table kept in a project, open to read.
 ///
@@ -40,13 +38,16 @@ pub struct StoredRows {
     columns: Columns,
     conditions: Conditions,
     cache: Arc<ChunkCache>,
-    extent: Mutex<(u64, TableState)>,
-    /// Behind the count and the state, which a window asks for while a refresh reads
-    now: RwLock<Now>,
+    /// What reads take: the lock is held to take it or to put another in its place, never while something is read
+    now: Mutex<Arc<Now>>,
+    /// The look before that one: once no read has it, a refresh reads on from it, not the run from its start
+    spare: Mutex<Option<Arc<Now>>>,
 }
 
-/// The run as the last look found it.
+/// The table as one look found it, which stays as it is while it is read.
 struct Now {
+    rows: u64,
+    state: TableState,
     run: HeldRun,
     /// The events tracks of a run being written, with the items no chunk holds yet
     live: BTreeMap<TrackId, TrackSnapshot>,
@@ -56,9 +57,11 @@ struct Now {
 
 impl std::fmt::Debug for StoredRows {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let now = self.now();
         f.debug_struct("StoredRows")
             .field("description", &self.description)
-            .field("extent", &self.extent)
+            .field("rows", &now.rows)
+            .field("state", &now.state)
             .finish_non_exhaustive()
     }
 }
@@ -85,16 +88,16 @@ impl StoredRows {
             names.resolve(on).ok_or_else(unknown)
         };
         let columns = description.columns(element, clock)?;
-        let mut now = Now { run, live: BTreeMap::new(), numbers: BTreeMap::new() };
-        let extent = now.look(store, &description, description.rows)?;
+        let mut now = Now::unread(run);
+        now.look(store, &description, description.rows)?;
         Ok(Self {
             description,
             path: None,
             columns,
             conditions,
             cache: Arc::clone(store.cache()),
-            extent: Mutex::new(extent),
-            now: RwLock::new(now),
+            now: Mutex::new(Arc::new(now)),
+            spare: Mutex::new(None),
         })
     }
 
@@ -115,36 +118,40 @@ impl StoredRows {
     }
 
     /// Takes in the rows written since the open or the last refresh, and whether more may come. `store` is the one it
-    /// was opened from. It reads what was added, not the table again; one that is whole is not looked at.
+    /// was opened from. It reads what was added, not the table again; one that is whole is not looked at. The first
+    /// refresh, and one while a long read of the look before goes on, takes in the run's index anew.
     ///
-    /// Reads of other threads wait for it; [TableSource::row_count] and [TableSource::state] do not. An error leaves the
-    /// rows seen before.
-    ///
-    /// # Panics
-    ///
-    /// When another thread panicked in a read of this table.
+    /// No read waits for it, and it waits for none: a read under way goes on with the rows there were. Refreshes of
+    /// several threads go one after the other. An error leaves the rows seen before.
     pub fn refresh(&self, store: &Store) -> Result<TableState, DatasetError> {
-        let (before, state) = self.extent();
-        if state == TableState::Finished {
-            return Ok(state);
+        // a refresh that panicked took the spare out and left nothing half done
+        let mut spare = self.spare.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = self.now();
+        if before.state == TableState::Finished {
+            return Ok(before.state);
         }
         // before the run is read on: the rows it says are written by then
         let stated = self.stated(store);
-        let mut now = self.now.write().expect(NO_PANIC);
-        if let Some(e) = store.refresh_held(&mut now.run).failed {
-            return Err(e.into());
-        }
-        let (rows, state) = now.look(store, &self.description, stated)?;
-        *self.extent.lock().expect(NO_PANIC) = (rows.max(before), state);
+        let mut next = match spare.take().and_then(Arc::into_inner) {
+            Some(mut now) => {
+                if let Some(e) = store.refresh_held(&mut now.run).failed {
+                    return Err(e.into());
+                }
+                now
+            }
+            None => Now::unread(store.read_run(self.description.run)?),
+        };
+        next.look(store, &self.description, stated)?;
+        next.rows = next.rows.max(before.rows);
+        let state = next.state;
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(next);
+        // one that is whole is not looked at again
+        *spare = (state != TableState::Finished).then_some(before);
         Ok(state)
     }
 
     /// How many cells of `column`, a column of choices, name none of its list: each reads as a missing cell. It reads
     /// the whole column.
-    ///
-    /// # Panics
-    ///
-    /// When another thread panicked in a read of this table.
     pub fn unknown_choices(&self, column: ColumnIndex) -> Result<RowCount, DatasetError> {
         let described = self.columns.get(column)?;
         let ColumnKind::Choice(choices) = &described.kind else {
@@ -154,8 +161,8 @@ impl StoredRows {
                 asked: "choices",
             });
         };
-        let (rows, _) = self.extent();
-        let now = self.now.read().expect(NO_PANIC);
+        let now = self.now();
+        let rows = now.rows;
         let reads = now.events(self.track(column)?, &self.cache)?;
         let mut unknown = 0;
         for from in (0..rows).step_by(SCAN_ROWS.get() as usize) {
@@ -165,8 +172,9 @@ impl StoredRows {
         Ok(RowCount::new(unknown))
     }
 
-    fn extent(&self) -> (u64, TableState) {
-        *self.extent.lock().expect(NO_PANIC)
+    /// The last look, to read without a lock.
+    fn now(&self) -> Arc<Now> {
+        Arc::clone(&self.now.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The rows that the description at its path says now, while that is still this table's.
@@ -190,7 +198,7 @@ impl StoredRows {
     /// The rows to keep of each bucket of `rows_each` of `rows`, through the summaries of the columns of numbers
     /// `columns`.
     fn kept_by_summaries(&self, columns: &[ColumnIndex], rows: Range<u64>, rows_each: u64) -> Result<RowSet, DatasetError> {
-        let now = self.now.read().expect(NO_PANIC);
+        let now = self.now();
         let searches = columns.iter().map(|at| {
             let name = &self.columns.get(*at)?.name;
             let track = self.track(*at)?;
@@ -248,19 +256,19 @@ impl TableSource for StoredRows {
     }
 
     fn row_count(&self) -> RowCount {
-        RowCount::new(self.extent().0)
+        RowCount::new(self.now().rows)
     }
 
     fn state(&self) -> TableState {
-        self.extent().1
+        self.now().state
     }
 
     fn rows(&self, columns: &[ColumnIndex], rows: Range<RowIndex>) -> Result<Page, DatasetError> {
-        let rows = held(&rows, self.row_count());
+        let now = self.now();
+        let rows = held(&rows, RowCount::new(now.rows));
         let count = rows.end - rows.start;
         // the numbers of the rows cost memory too
         check_cells(count, columns.len().max(1))?;
-        let now = self.now.read().expect(NO_PANIC);
         let mut bufs = NumberBufs::default();
         let cells = columns.iter().map(|at| {
             let column = self.columns.get(*at)?;
@@ -315,7 +323,7 @@ struct Bucket {
     first: u64,
     last: u64,
     /// The extremes of each column of numbers
-    seen: Vec<Extremes>,
+    seen: Vec<Extremes<u64>>,
 }
 
 impl Bucket {
@@ -329,15 +337,26 @@ impl Bucket {
     }
 
     fn keep(&self, kept: &mut RowSet) {
-        let extremes = self.seen.iter().flat_map(|seen| seen.rows());
+        let extremes = self.seen.iter().flat_map(Extremes::places);
         kept.extend([self.first, self.last].into_iter().chain(extremes).map(RowIndex::new));
     }
 }
 
 impl Now {
-    /// How many rows the table has and whether more may come, its run read by the caller just before. `stated` is what
-    /// its description says of its rows.
-    fn look(&mut self, store: &Store, table: &StoredTableOwned, stated: Option<u64>) -> Result<(u64, TableState), DatasetError> {
+    /// `run` before the first look at it.
+    fn unread(run: HeldRun) -> Self {
+        Self {
+            rows: 0,
+            state: TableState::Growing,
+            run,
+            live: BTreeMap::new(),
+            numbers: BTreeMap::new(),
+        }
+    }
+
+    /// Finds how many rows the table has and whether more may come, its run read by the caller just before. `stated` is
+    /// what its description says of its rows.
+    fn look(&mut self, store: &Store, table: &StoredTableOwned, stated: Option<u64>) -> Result<(), DatasetError> {
         self.measure(table)?;
         // after the numbers: whoever writes a row gives its numbers last, so the rows counted have their other cells here
         let writing = store.snapshot()?.runs.remove(&table.run);
@@ -356,13 +375,15 @@ impl Now {
             None => self.last_cells(table, store.cache())?,
         };
         let Some(rows) = stated else {
-            return Ok(if growing { (least, TableState::Growing) } else { (most, TableState::EndedEarly) });
+            (self.rows, self.state) = if growing { (least, TableState::Growing) } else { (most, TableState::EndedEarly) };
+            return Ok(());
         };
         let backed = if numbers.is_some() { most } else { most.saturating_add(ROWS_WITHOUT_CELL_MAX) };
         if rows > backed {
             return Err(DatasetError::Damaged(format!("it says that it has {rows} rows, but its columns hold {most}")));
         }
-        Ok((rows, TableState::Finished))
+        (self.rows, self.state) = (rows, TableState::Finished);
+        Ok(())
     }
 
     /// Takes in where the samples of each track of numbers are.

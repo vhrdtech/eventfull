@@ -12,7 +12,8 @@ use eventfull_store::{ChainReader, NumberBufs, RunReader, SummaryNode};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{ItemsOwned, TrackDefOwned, TrackKindOwned};
 
-use super::track_of;
+use super::{scaled, track_of};
+use crate::source::Extremes;
 use crate::{DatasetError, MISSING_FLAG, SCAN_ROWS};
 
 /// The type of the numbers of `def`, the track of the column `name`. Refused: any track that is not one number a row.
@@ -49,6 +50,9 @@ impl Numbers {
             let row = i64::try_from(s.first_item.get()).ok();
             if row.is_none() || s.grid.tick(Ratio64::ONE, s.first_item) != row {
                 return Err(DatasetError::Damaged(format!("column {name:?}: its numbers are not one a row from the first")));
+            }
+            if scaled(s.grid.scale, 1.0).is_none() {
+                return Err(DatasetError::Damaged(format!("column {name:?}: the scale of its numbers is no number")));
             }
             Ok((s.first_item.get()..s.end_item.get(), s.grid.scale))
         });
@@ -90,12 +94,17 @@ impl NumberColumn<'_> {
             whole &= first == next;
             if whole {
                 // a part is of one chunk, whose samples have one scale
-                let scale = self.numbers.scale(first).to_f64();
-                out.extend(part.iter().map(|v| v * scale));
+                let scale = self.numbers.scale(first);
+                if scale == Magnitude::ONE {
+                    out.extend_from_slice(part);
+                } else {
+                    // a scale that is no number was refused when the samples were found; one that slips by reads short
+                    out.extend(part.iter().map_while(|v| scaled(scale, *v)));
+                }
                 next += part.len() as u64;
             }
         })?;
-        if !whole || next != rows.end {
+        if !whole || next != rows.end || (out.len() - start) as u64 != rows.end - rows.start {
             return Err(DatasetError::Damaged(format!(
                 "column {:?}: not every number of the rows {} to {} reads",
                 self.name,
@@ -114,36 +123,6 @@ impl NumberColumn<'_> {
             })?;
         }
         Ok(())
-    }
-}
-
-/// The rows of the least and the greatest finite number of a stretch, the first of equal ones, and of the first
-/// missing number.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(super) struct Extremes {
-    pub least: Option<(f64, u64)>,
-    pub most: Option<(f64, u64)>,
-    pub missing: Option<u64>,
-}
-
-impl Extremes {
-    /// Takes in the number of row `row`, after every row before it.
-    pub(super) fn see(&mut self, row: u64, v: f64) {
-        if v.is_nan() {
-            self.missing.get_or_insert(row);
-        } else if v.is_finite() {
-            if self.least.is_none_or(|(least, _)| v < least) {
-                self.least = Some((v, row));
-            }
-            if self.most.is_none_or(|(most, _)| v > most) {
-                self.most = Some((v, row));
-            }
-        }
-    }
-
-    /// The rows it names, in no order.
-    pub(super) fn rows(self) -> impl Iterator<Item = u64> {
-        [self.least.map(|(_, row)| row), self.most.map(|(_, row)| row), self.missing].into_iter().flatten()
     }
 }
 
@@ -189,7 +168,7 @@ impl Seen {
     }
 
     /// Takes in a stretch after those before it, its rows known.
-    fn add(&mut self, e: Extremes) {
+    fn add(&mut self, e: Extremes<u64>) {
         if let (Some((least, a)), Some((most, b))) = (e.least, e.most) {
             self.number((least, most), (Found::Row(a), Found::Row(b)));
         }
@@ -222,12 +201,12 @@ impl<'r> Search<'r> {
     }
 
     /// The extremes of the rows `rows`: those a look at each of them finds.
-    pub(super) fn extremes(&mut self, rows: Range<u64>) -> Result<Extremes, DatasetError> {
+    pub(super) fn extremes(&mut self, rows: Range<u64>) -> Result<Extremes<u64>, DatasetError> {
         self.down(rows, self.levels.len())
     }
 
     /// The extremes of `rows` by the finest `levels` levels.
-    fn down(&mut self, rows: Range<u64>, levels: usize) -> Result<Extremes, DatasetError> {
+    fn down(&mut self, rows: Range<u64>, levels: usize) -> Result<Extremes<u64>, DatasetError> {
         let Some(finer) = levels.checked_sub(1) else {
             return self.scan(rows);
         };
@@ -262,11 +241,11 @@ impl<'r> Search<'r> {
     }
 
     /// The row of each number of `seen`, which the finest `levels` levels tell where it is only known to be in a node.
-    fn settle(&mut self, seen: Seen, rows: Range<u64>, levels: usize) -> Result<Extremes, DatasetError> {
+    fn settle(&mut self, seen: Seen, rows: Range<u64>, levels: usize) -> Result<Extremes<u64>, DatasetError> {
         let mut found = Extremes::default();
         // a node often holds more than one of them
-        let mut last: Option<(u64, Extremes)> = None;
-        let mut look = |search: &mut Self, within: Range<u64>| -> Result<Extremes, DatasetError> {
+        let mut last: Option<(u64, Extremes<u64>)> = None;
+        let mut look = |search: &mut Self, within: Range<u64>| -> Result<Extremes<u64>, DatasetError> {
             if let Some((_, e)) = last.filter(|(start, _)| *start == within.start) {
                 return Ok(e);
             }
@@ -307,17 +286,20 @@ impl<'r> Search<'r> {
 
     /// What `node` says; None where its rows have to be looked at: one holds an infinity, which hides the finite ones,
     /// or the stand-in of a missing number, or it counts on another scale than they do.
+    ///
+    /// The flags of a stored node are those of its samples and no others, so a node without [MISSING_FLAG] has none
+    /// missing. The nodes a reader folds of samples not summarised yet have no flags, and are never asked for here.
     fn says(&self, node: &SummaryNode) -> Option<NodeSays> {
         let stats = node.node.channels.first()?;
         let numbers = self.column.numbers;
         if node.node.scale != numbers.scale(node.first_item) || (numbers.flagged && stats.flags & MISSING_FLAG != 0) {
             return None;
         }
-        let scale = node.node.scale.to_f64();
+        let scale = node.node.scale;
         let [least, _] = stats.min;
         let [most, _] = stats.max;
         let [sum, _] = stats.sum;
-        let (least, most) = (least.as_f64() * scale, most.as_f64() * scale);
+        let (least, most) = (scaled(scale, least.as_f64())?, scaled(scale, most.as_f64())?);
         // a missing number makes the sum NaN; so may finite ones past the range of a sum, which a look tells apart
         let missing = !numbers.flagged && sum.is_nan();
         let range = if least.is_nan() && most.is_nan() && missing {
@@ -331,7 +313,7 @@ impl<'r> Search<'r> {
     }
 
     /// The extremes of `rows`, each looked at.
-    fn scan(&mut self, rows: Range<u64>) -> Result<Extremes, DatasetError> {
+    fn scan(&mut self, rows: Range<u64>) -> Result<Extremes<u64>, DatasetError> {
         let mut found = Extremes::default();
         let mut from = rows.start;
         while from < rows.end {

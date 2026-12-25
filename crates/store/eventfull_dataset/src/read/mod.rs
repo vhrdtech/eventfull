@@ -14,6 +14,7 @@ mod rows;
 
 use eventfull_core::{ClockKey, PathContentOwned, PathValueOwned, TrackId};
 use eventfull_store::{RunReader, Store};
+use exact_units::Magnitude;
 use ww_tape::TrackDefOwned;
 
 pub use self::cells::StoredCells;
@@ -83,6 +84,12 @@ fn track_of<'r>(run: &'r RunReader, track: TrackId, name: &str) -> Result<(&'r T
         return Err(DatasetError::Damaged(format!("the cells of {name:?} are on a clock that counts time, not places")));
     }
     Ok((def, clock.key()))
+}
+
+/// The stored number `v` in the unit of its track or axis, exact where a float can be: 3 at a scale of 1/10 is 0.3.
+/// None at a scale that is no plain number.
+fn scaled(scale: Magnitude, v: f64) -> Option<f64> {
+    if scale == Magnitude::ONE { Some(v) } else { scale.apply_f64(v) }
 }
 
 /// Refuses tracks on several clocks: the places of one are not those of another.

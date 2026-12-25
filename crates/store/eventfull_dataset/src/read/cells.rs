@@ -9,7 +9,7 @@ use eventfull_store::{GridIndex, GridShape, GridValue, GridValues, HeldRun, Stor
 use ww_tape::samples::Scalar;
 use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
 
-use super::{check_clock, check_note, track_of};
+use super::{check_clock, check_note, scaled, track_of};
 use crate::model::check_name;
 use crate::stored::StoredGridOwned;
 use crate::{
@@ -77,6 +77,9 @@ pub(super) fn open(store: &Store, grid: &StoredGridOwned) -> Result<Vec<StoredCe
         if shape.shape.element.zero.is_some() || shape.shape.element.scalar() == Scalar::Bool {
             return Err(damaged("its numbers are of a type no grid has"));
         }
+        if scaled(shape.scale, 1.0).is_none() {
+            return Err(damaged("the scale of its numbers is no number"));
+        }
         let axes = axes_of(&shape.axes)?;
         if let Some(first) = opened.first()
             && *first.axes != *axes
@@ -115,13 +118,16 @@ fn axes_of(fixed: &[FixedAxisOwned]) -> Result<Arc<[Axis]>, DatasetError> {
         if unit.len() > NAME_BYTES_MAX {
             return Err(DatasetError::Axis { axis: axis.name.clone(), why: "its unit is longer than 255 bytes" });
         }
-        let scale = axis.scale.to_f64();
+        let place = |at: i64| {
+            let why = "the scale of its places is no number";
+            scaled(axis.scale, at as f64).ok_or_else(|| DatasetError::Axis { axis: axis.name.clone(), why })
+        };
         let places = match &axis.coords {
             AxisCoordsOwned::Regular { origin, step } => {
-                Places::Regular { first: *origin as f64 * scale, step: *step as f64 * scale, count: axis.extent.0 }
+                Places::Regular { first: place(*origin)?, step: place(*step)?, count: axis.extent.0 }
             }
             AxisCoordsOwned::Listed(places) if places.len() == axis.extent.0 as usize => {
-                Places::Listed(places.iter().map(|at| *at as f64 * scale).collect())
+                Places::Listed(places.iter().map(|at| place(*at)).collect::<Result<_, _>>()?)
             }
             AxisCoordsOwned::Listed(_) => {
                 return Err(DatasetError::Axis { axis: axis.name.clone(), why: "it has not a value for each place" });
@@ -180,7 +186,6 @@ impl StoredCells {
     /// The number `part` of each cell of the box `asked`, stored as `T`. Only the tiles that meet the box are read.
     fn read<T: GridValue + Default>(&self, asked: &[Range<u32>], part: usize, number: impl Fn(T) -> f64) -> Result<Vec<f64>, DatasetError> {
         let shape = self.index.shape();
-        let scale = shape.scale.to_f64();
         let count = asked.iter().map(|r| (r.end - r.start) as usize).product();
         // the box was checked: no more cells than one read gives
         let mut out = vec![f64::NAN; count];
@@ -191,8 +196,10 @@ impl StoredCells {
                 let from = values.get(from * shape.lanes..(from + len) * shape.lanes).unwrap_or_default();
                 let cells = from.chunks_exact(shape.lanes).filter_map(|cell| cell.get(part));
                 for (cell, v) in out.iter_mut().skip(to).take(len).zip(cells) {
-                    *cell = number(*v) * scale;
-                    filled += 1;
+                    if let Some(v) = scaled(shape.scale, number(*v)) {
+                        *cell = v;
+                        filled += 1;
+                    }
                 }
             }
         })?;
