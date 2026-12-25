@@ -13,8 +13,8 @@ export NEXTEST_TEST_THREADS := if jobs != "" { jobs } else { env_var_or_default(
 # A random seed for `just explore`; replay a failure with `just seed=12345 explore`
 seed := `od -An -N8 -tu8 /dev/urandom | tr -d ' '`
 
-# The producers, whose runs save their settings, and the filter some of these name
-saved_producers := "eventfull_field eventfull_bursts eventfull_rate eventfull_filter eventfull_series_op eventfull_histogram eventfull_spectrogram"
+# The description of a table, and the producers, whose runs save their settings, with the filter some of these name
+saved_producers := "eventfull_dataset eventfull_field eventfull_bursts eventfull_rate eventfull_filter eventfull_series_op eventfull_histogram eventfull_spectrogram"
 # The folders of the crates of saved data, on stable wire_weaver lines, each after the crates whose types it names
 saved_crates := prepend("crates/model/", "eventfull_time eventfull_core") + " crates/view/eventfull_view crates/model/eventfull_audio_in " + prepend("crates/store/", saved_producers)
 # Their snapshots as git pathspecs, quoted so that git, not the shell, matches a snapshot gone from the tree

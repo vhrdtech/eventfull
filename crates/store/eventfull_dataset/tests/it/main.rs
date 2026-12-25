@@ -4,4 +4,5 @@
 
 mod grid;
 mod model;
+mod stored;
 mod sweep;

@@ -1,0 +1,259 @@
+// eventfull_dataset 0.132.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: 029d6028903e1839859ac7430ea101698c1d1688ad83514ead1fd7bf73e72677
+(magic: 2837124336, ww_self_version: (major: 0, minor: 17, patch: 0), root: (docs: [
+    "Tables and grids that have no place in time (DATA-1).",
+    "",
+    "- [Columns]: the [Column]s of a table in order, each with its [ColumnKind], [Unit] and [Role].",
+    "- [Conditions]: named values that hold for the whole of it, `temperature = 85 °C`.",
+    "- [TableSource]: a table to read, whatever holds it. A read gives a [Page] of [Values]: a range of rows, every nth",
+    "  row, rows picked one by one ([TableSource::picked]), or the rows that keep each peak ([TableSource::reduced]). [scan] shows a whole table a part at a time, and",
+    "  [ColumnFacts] say a column\'s range.",
+    "- [HeldTable]: a table whose rows are in memory: a cut through a grid, a difference of two tables, a paste.",
+    "- [GridSource]: a grid to read: its [Axis]es, its quantity, and its cells by [CellBox].",
+    "- [stored]: what a project keeps at a path under `data/`: the run with the cells, the columns and the conditions.",
+    "- [RowSet]: rows picked, as few ranges as they need.",
+    "",
+    "# Rows",
+    "",
+    "A [RowIndex] is a place in an order. It has no rate, no duration and no date, so nothing here takes a row for a time.",
+    "A column may hold times ([ColumnKind::Time]): then each cell is a tick of the clock the column names.",
+    "",
+    "# Missing cells",
+    "",
+    "A cell of any kind can be missing. In a column of numbers it reads as NaN, in every other as `None`, and",
+    "[Cell::Missing] says it for all of them. NaN is never a value; an infinity is one, though no plot has a place for it.",
+    "",
+    "# Feature `fakes`",
+    "",
+    "`MemoryTable` and `MemoryGrid` stand in for a stored table and grid in tests: made-up data that grows, breaks and",
+    "counts its reads on demand.",
+], crate_idx: 0, trait_name: "eventfull_dataset", items: [], compact_id: None, meta: None), types: [
+    SkippedFullVersion(crate_idx: 1, type_name: "ClockRef", signature: [
+        135,
+        56,
+        133,
+        74,
+        185,
+        109,
+        154,
+        183,
+        80,
+        147,
+        163,
+        54,
+        143,
+        82,
+        9,
+        169,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "RunId", signature: [
+        240,
+        119,
+        112,
+        102,
+        110,
+        222,
+        167,
+        138,
+        35,
+        184,
+        201,
+        217,
+        210,
+        89,
+        241,
+        157,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "TrackId", signature: [
+        178,
+        54,
+        48,
+        43,
+        142,
+        127,
+        75,
+        64,
+        217,
+        107,
+        109,
+        7,
+        74,
+        74,
+        241,
+        7,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A count of columns of a table.",
+    ], ident: "ColumnPlace", generics: [], fields: Unit, sparse: false, path: None, instance_of: None, extra: Some((transparent: false, marker: Some(Base((id: (crate_name: "eventfull_dataset", name: "ColumnPlace"), names: (symbol: "column", ascii: None, long: "", plural: "", aliases: "", ucum: None, prefixes: r#None), dim: (system: (crate_name: "exact_units", name: "Si"), exps: [
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+    ], bases: [
+        (base: (crate_name: "eventfull_dataset", name: "ColumnPlace"), exp: (halves: 2)),
+    ]), quantity: None, scale: (pow10: 0), provenance: Defined))))))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A count of cells, of a table or of a grid.",
+    ], ident: "GridCell", generics: [], fields: Unit, sparse: false, path: None, instance_of: None, extra: Some((transparent: false, marker: Some(Base((id: (crate_name: "eventfull_dataset", name: "GridCell"), names: (symbol: "cell", ascii: None, long: "", plural: "", aliases: "", ucum: None, prefixes: r#None), dim: (system: (crate_name: "exact_units", name: "Si"), exps: [
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+        (halves: 0),
+    ], bases: [
+        (base: (crate_name: "eventfull_dataset", name: "GridCell"), exp: (halves: 2)),
+    ]), quantity: None, scale: (pow10: 0), provenance: Defined))))))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The value at a path under `data/`.",
+    ], ident: "Dataset", generics: [], variants: [
+        (docs: [
+            "Rows and columns.",
+        ], ident: "Table", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 6), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "Cells along axes.",
+        ], ident: "Grid", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: Some([
+        "stored",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A table whose rows are the ticks of a clock that counts places, from 0, in one run.",
+    ], ident: "StoredTable", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+        (ident: Some("rows"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(U64))), docs: [
+            "The rows it has once it is whole; none while it is written, and for one whose writer went.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("columns"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 8)), docs: [
+            "From the left.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("conditions"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 9)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("note"), default: None, since: None, ty: String, docs: [
+            "A remark, at most [NOTE_BYTES_MAX] bytes.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: Some([
+        "stored",
+    ]), instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A grid: each quantity a grid track of one time step, at tick 0 of a clock that counts places. The axes are the",
+        "tracks\', the same for each.",
+    ], ident: "StoredGrid", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+        (ident: Some("quantities"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 10)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("conditions"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 9)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("note"), default: None, since: None, ty: String, docs: [
+            "A remark, at most [NOTE_BYTES_MAX] bytes.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: Some([
+        "stored",
+    ]), instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One column.",
+    ], ident: "StoredColumn", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 2), docs: [
+            "The track of the run with its cells: a series for numbers, events for every other kind.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 11), docs: [], slot: None, series_opaque: false),
+        (ident: Some("unit"), default: None, since: None, ty: String, docs: [
+            "Its symbol, empty for none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("role"), default: None, since: None, ty: OutOfLine(type_idx: 12), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: Some([
+        "stored",
+    ]), instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A named value that holds for the whole of it.",
+    ], ident: "StoredCondition", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        (ident: Some("value"), default: None, since: None, ty: OutOfLine(type_idx: 13), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: Some([
+        "stored",
+    ]), instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What the cells of one track of a grid say.",
+    ], ident: "StoredQuantity", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        (ident: Some("unit"), default: None, since: None, ty: String, docs: [
+            "Its symbol, empty for none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 2), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: Some([
+        "stored",
+    ]), instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a column\'s cells are.",
+    ], ident: "StoredKind", generics: [], variants: [
+        (docs: [
+            "Numbers of the type the track stores.",
+        ], ident: "Number", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Nanoseconds since 1970 in UTC.",
+        ], ident: "Date", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Ticks of this clock.",
+        ], ident: "Time", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 0), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [], ident: "Text", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "Places in this list.",
+        ], ident: "Choice", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(String), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+    ], path: Some([
+        "stored",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a column is for.",
+    ], ident: "StoredRole", generics: [], variants: [
+        (docs: [], ident: "Independent", fields: Unit, discriminant: 0, since: None),
+        (docs: [], ident: "Measured", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "How far the column of this name may be off.",
+        ], ident: "ErrorOf", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [], ident: "Label", fields: Unit, discriminant: 3, since: None),
+    ], path: Some([
+        "stored",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a condition says.",
+    ], ident: "StoredConditionValue", generics: [], variants: [
+        (docs: [], ident: "Number", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 14), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [], ident: "Text", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: Some([
+        "stored",
+    ]), instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A number in a unit.",
+    ], ident: "StoredNumber", generics: [], fields: Named([
+        (ident: Some("value"), default: None, since: None, ty: NumericAny(Base(F64)), docs: [
+            "Finite.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("unit"), default: None, since: None, ty: String, docs: [
+            "Its symbol, empty for none.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: Some([
+        "stored",
+    ]), instance_of: None, extra: None)), crate_idx: 0),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_dataset", version: (major: 0, minor: 132, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_core", version: (major: 0, minor: 132, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+    Some((line: 4, revision: 19)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)

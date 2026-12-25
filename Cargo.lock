@@ -1897,6 +1897,10 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "libm",
+ "shrink_wrap",
+ "ww_api",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
