@@ -405,3 +405,105 @@ fn a_run_made_of_a_module_of_a_library_beneath_is_a_modules() {
 fn a_run_made_of_a_library_module_is_a_modules_before_it_is_shown() {
     assert!(made_of_a_library_module(false));
 }
+
+/// Whether the clock that a recording had for no track is still what a comment on it means, put after the writer of the
+/// recording ended with `end`.
+fn on_idle_after(end: impl FnOnce(eventfull_store::StoreWriter)) -> Option<Rate> {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open(&dir.path().join("p.wwt"));
+    let mut w = store.begin_run(&common::run_record(1), options(1, 0)).expect("begin");
+    let host = w.add_clock(&clock(HOST, 9)).expect("the clock");
+    let def = common::track(1, host, "track", "a", EventsDef::INSTANTS);
+    w.add_events_track(&def).expect("a track").push(Tick(10), Tick(10), 0, b"x").expect("an item");
+    w.add_clock(&clock(DEVICE, 9)).expect("a clock without a track");
+    end(w);
+    let mark = comment(&store, DEVICE);
+    Writes { module: true, ..Writes::on(2, DEVICE, 3) }.write(&store);
+    rate_of(&store, mark)
+}
+
+/// A view may show a clock that is on no track while its recording ends. A module that defines the key later does not get
+/// the comment.
+#[test]
+#[ignore = "CORE-235: only a close remembers a clock without a track"]
+fn a_comment_on_an_idle_clock_is_no_modules_however_the_recording_ended() {
+    let nine = Some(clock(DEVICE, 9).rate());
+    assert_eq!(on_idle_after(|mut w| _ = w.close(CloseAs::Closed).expect("closes")), nine, "closed");
+    assert_eq!(
+        on_idle_after(|mut w| _ = w.close(CloseAs::Aborted { why: "test" }).expect("closes")),
+        nine,
+        "aborted"
+    );
+    assert_eq!(on_idle_after(drop), nine, "left");
+}
+
+/// A compact lets go what is kept of a run that is not here. An undo that the project still takes brings the comment back.
+#[test]
+fn a_comment_brought_back_after_a_compact_knows_its_clock() {
+    for cut in [false, true] {
+        let dir = tempfile::tempdir().expect("scratch");
+        let store = open(&dir.path().join("p.wwt"));
+        let gone = Writes { storage: Storage::unsaved(), ..Writes::on(1, DEVICE, 9) }.write(&store);
+        let mark = comment(&store, DEVICE);
+        store.discard_run(gone).expect("discarded");
+        let hidden = Writes::on(2, HOST, 9).write(&store);
+        store.delete_run(hidden).expect("hidden");
+        store.call(CallOwned::DeleteItem(DeleteItem { id: mark })).expect("deleted");
+        if cut {
+            store.cut().expect("cut");
+        }
+        store.compact().expect("compacts");
+        // no undo reaches back over the cut
+        assert_eq!(store.undo().is_ok(), !cut);
+        if !cut {
+            assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
+        }
+    }
+}
+
+/// What a person sees placed after a trim, before and after the project is opened again (CORE-240): a recording's marks, the
+/// module's map of the clock whose definition the trim took, and two recordings against each other.
+#[test]
+fn a_trim_moves_no_mark_when_the_project_is_opened_again() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p");
+    let store = open_folder(&path);
+    let mut w = store.begin_run(&common::run_record(1), options(1, 0)).expect("begin");
+    let host = w.add_clock(&clock(HOST, 9)).expect("the clock");
+    let own = eventfull_store::EventsOptions { chain: eventfull_store::EventsChain::Own, ..Default::default() };
+    let def = common::track(1, host, "track", "a", EventsDef::INSTANTS);
+    w.add_events_track_with(&def, own)
+        .expect("a track")
+        .push(Tick(10), Tick(10), 0, b"x")
+        .expect("an item");
+    let device = w.add_clock(&clock(DEVICE, 9)).expect("the clock");
+    let def = common::track(2, device, "more", "b", EventsDef::INSTANTS);
+    w.add_events_track(&def).expect("a track").push(Tick(10), Tick(10), 0, b"x").expect("an item");
+    let before = comment(&store, DEVICE);
+    w.close(CloseAs::Closed).expect("closes");
+    store.cut().expect("cut");
+    let segment = eventfull_time::MapSegment::new(Tick(0), None, Tick(5000), eventfull_time::Ratio64::ONE, 0).expect("a segment");
+    let mut m = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
+    m.mark_by_module().expect("marks");
+    let n = m.add_clock(&clock(DEVICE, 9)).expect("the clock");
+    m.add_clock(&clock(HOST, 9)).expect("the clock");
+    m.add_map(&eventfull_time::ClockMap::new(DEVICE, HOST, vec![segment]).expect("a map"))
+        .expect("a map");
+    let def = common::track(3, n, "module", "c", EventsDef::INSTANTS);
+    m.add_events_track(&def).expect("a track").push(Tick(10), Tick(10), 0, b"x").expect("an item");
+    m.close(CloseAs::Closed).expect("closes");
+    assert!(store.project().trim(1).expect("trims").removed > 0);
+    let after = comment(&store, DEVICE);
+    let seen = |store: &Store| {
+        let of = |mark| {
+            let (_, name) = mark_on(store, mark);
+            (rate_of(store, mark), name.map(|n| store.clock_graph().expect("the graph").has_path(n, HOST)))
+        };
+        (of(before), of(after))
+    };
+    let was = seen(&store);
+    store.close().expect("closes");
+    let store = open_folder(&path);
+    assert_eq!(seen(&store), was);
+    assert_eq!(was.0, (Some(clock(DEVICE, 9).rate()), Some(false)), "no module places it");
+}
