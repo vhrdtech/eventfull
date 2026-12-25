@@ -12,9 +12,9 @@ use eventfull_feed::{
     EventBatch, EventItems, FeedReader, FeedWriter, LinkOptions, MemoryLink, News, Pump, ReadItems, Receiver, Sender, WriteItems as _,
 };
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Limits, Mark, RunId as FeedRun};
-use eventfull_feed_store::{FeedEnd, SinkError, StoreSink, StoreSource, TrackRefused};
+use eventfull_feed_store::{ClockRefused, FeedEnd, SinkError, StoreSink, StoreSource, TrackRefused};
 use eventfull_store::describe::{clock_to_tape, segment_to_tape};
-use eventfull_store::{CloseAs, Pressure, ProjectOptions, Store, StoreOptions};
+use eventfull_store::{Aborted, CloseAs, Pressure, ProjectOptions, Store, StoreOptions};
 use eventfull_time::{At, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Rounding, Tick};
 use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, Magnitude, TrackDefOwned, TrackNum};
 
@@ -385,4 +385,23 @@ fn a_module_says_the_clock_of_its_input_though_another_recording_names_it_otherw
     let mut sink = StoreSink::for_module(begin(&store, "module"), &given).expect("a sink");
     let said = sink.define(&DescribeOwned::Clock(clock_to_tape(1, &clock(7, "device"))));
     assert!(said.is_ok(), "it is the clock of the recording that the module was given: {said:?}");
+}
+
+#[test]
+fn a_module_cannot_redefine_a_clock_of_a_referenced_project() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let lib = in_file(dir.path(), "lib.wwt");
+    let (run, tracks) = recorded(&lib, "recorder", &[clock(7, "device")], None);
+    let shown = [tracks.first().expect("a track").id];
+    lib.put(run, &shown, None, Aborted::Refuse).expect("shown");
+    let id = lib.project().id();
+    Arc::into_inner(lib).expect("the only one").close().expect("closes");
+    let store = in_file(dir.path(), "p.wwt");
+    store.refer(id, "lib.wwt", false).expect("refers");
+    store.put_from(id, run, &shown, None, Aborted::Refuse).expect("shown");
+
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
+    let said = sink.define(&DescribeOwned::Clock(clock_to_tape(1, &clock(7, "another"))));
+    let refused = matches!(said, Err(SinkError::Clock { why: ClockRefused::OtherInProject, .. }));
+    assert!(refused, "the project shows a recording with that clock: {said:?}");
 }
