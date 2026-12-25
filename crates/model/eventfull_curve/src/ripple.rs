@@ -23,6 +23,7 @@ use crate::error::{at_least, at_most, setting};
 use crate::linalg::{Qr, dot};
 use crate::noise::{deviations, median, neighbour_correlation, scatter};
 use crate::polynomial::Span;
+use crate::turns::{Pacer, Run, in_one_go};
 use crate::{Curve, CurveError, Region};
 
 /// The least number of periods in the region.
@@ -48,6 +49,12 @@ const STEPS_PAST: usize = 3;
 
 /// Rounds of scanning and weighing.
 const ROUNDS_MAX: usize = 8;
+
+/// The first scan, the rounds and the last look at what was found, each about as long.
+const STAGES: f64 = ROUNDS_MAX as f64 + 2.0;
+
+/// The operations that taking a column from another takes for each point, roughly: twice a product and a difference.
+const COLUMN_WORK: usize = 8;
 
 /// Rounds of weighing between scans.
 const WEIGH_ROUNDS: usize = 5;
@@ -154,6 +161,16 @@ pub struct Unrippled {
 
 /// Finds a periodic ripple in a region of a curve and takes it away.
 pub fn remove_ripple(curve: &Curve<'_>, settings: &RippleSettings) -> Result<Unrippled, CurveError> {
+    in_one_go(|pacer| ripple(curve, settings, pacer))
+}
+
+/// [remove_ripple] in short turns.
+pub fn remove_ripple_in_turns(curve: &Curve<'_>, settings: &RippleSettings) -> Run<Unrippled> {
+    let (x, y, settings) = (curve.x().to_vec(), curve.y().to_vec(), *settings);
+    Run::new(|pacer| async move { ripple(&Curve::new(&x, &y)?, &settings, pacer).await })
+}
+
+async fn ripple(curve: &Curve<'_>, settings: &RippleSettings, mut pacer: Pacer) -> Result<Unrippled, CurveError> {
     let points = curve.points(Some(settings.region));
     at_most("points in the region", points.x.len(), RIPPLE_POINTS_MAX)?;
     let width = match (points.x.first(), points.x.last()) {
@@ -180,7 +197,7 @@ pub fn remove_ripple(curve: &Curve<'_>, settings: &RippleSettings) -> Result<Unr
 
     let search = Search::new(&points, settings, trend, width)?;
     let least = settings.least * scatter(deviations(&points.x, &points.y));
-    let Some((sine, found)) = search.run()?.filter(|(_, found)| found.amplitude >= least) else {
+    let Some((sine, found)) = search.run(&mut pacer).await?.filter(|(_, found)| found.amplitude >= least) else {
         return Ok(Unrippled {
             y: curve.y().to_vec(),
             removed: taken(curve.y(), curve.y()),
@@ -343,21 +360,25 @@ impl<'a> Search<'a> {
     }
 
     /// The best pace and the weights of the points, scanned and weighed until the pace stays; None where a fit fails.
-    fn settle(&self) -> Option<(Scanned, Vec<f64>)> {
+    async fn settle(&self, pacer: &mut Pacer) -> Option<(Scanned, Vec<f64>)> {
         let mut weights = alloc::vec![1.0; self.points.x.len()];
+        pacer.enter(0.0, 1.0 / STAGES);
         for _ in 0..WEIGH_ROUNDS {
+            pacer.spend(self.describing()).await;
             weights = biweights(&self.less_trend(&weights)?);
         }
-        let mut best = self.scan(&self.points.y, &weights)?;
-        for _ in 0..ROUNDS_MAX {
-            let pace = self.refine(best.pace, &weights);
+        let mut best = self.scan(&self.points.y, &weights, pacer).await?;
+        for round in 1..=ROUNDS_MAX {
+            pacer.enter(round as f64 / STAGES, (round + 1) as f64 / STAGES);
+            let pace = self.refine(best.pace, &weights, pacer).await;
             for _ in 0..WEIGH_ROUNDS {
+                pacer.spend(self.describing()).await;
                 let rest = self.describe(pace, &weights)?.rest;
                 let slow = biweights(&self.averaged(&rest, 0.25 / pace.frequency));
                 weights = biweights(&rest).iter().zip(&slow).map(|(quick, slow)| quick * slow).collect();
             }
             let before = best.pace;
-            best = self.scan(&self.points.y, &weights)?;
+            best = self.scan(&self.points.y, &weights, pacer).await?;
             let [step, drift_step] = self.steps;
             let stays = (best.pace.frequency - before.frequency).abs() < step / 2.0;
             if stays && (best.pace.drift - before.drift).abs() <= drift_step / 2.0 {
@@ -368,10 +389,11 @@ impl<'a> Search<'a> {
     }
 
     /// The sine and its figures; None where there is no ripple.
-    fn run(&self) -> Result<Option<(Sine, Ripple)>, CurveError> {
+    async fn run(&self, pacer: &mut Pacer) -> Result<Option<(Sine, Ripple)>, CurveError> {
         let undetermined = CurveError::Undetermined("the ripple");
-        let (best, weights) = self.settle().ok_or(undetermined)?;
-        let pace = self.refine(best.pace, &weights);
+        let (best, weights) = self.settle(pacer).await.ok_or(undetermined)?;
+        pacer.enter((STAGES - 1.0) / STAGES, 1.0);
+        let pace = self.refine(best.pace, &weights, pacer).await;
         if !self.is_inside(pace) {
             return Ok(None);
         }
@@ -379,7 +401,7 @@ impl<'a> Search<'a> {
         let seen = self.seen(&described, &weights);
         // The chance that one of the periods explains this much where all explain as those of the rest do, which holds the
         // noise and the feet of bands.
-        let usual = self.scan(&described.rest, &weights).ok_or(undetermined)?.usual;
+        let usual = self.scan(&described.rest, &weights, pacer).await.ok_or(undetermined)?.usual;
         let among_periods = libm::log(self.tried.len() as f64) - if usual > 0.0 { best.most / usual } else { f64::INFINITY };
         let among_points = self.chance(&described, &weights).ok_or(undetermined)?;
         if among_periods.max(among_points) > CHANCE_MAX || seen < SEEN_SHARE {
@@ -449,7 +471,7 @@ impl<'a> Search<'a> {
     }
 
     /// The pace whose sine of one amplitude explains most of what the polynomial leaves of `y`.
-    fn scan(&self, y: &[f64], weights: &[f64]) -> Option<Scanned> {
+    async fn scan(&self, y: &[f64], weights: &[f64], pacer: &mut Pacer) -> Option<Scanned> {
         let trend = Qr::new(self.weighted_trend(weights))?;
         let mut rest = weighted(y, weights);
         trend.project_out(&mut rest);
@@ -464,28 +486,65 @@ impl<'a> Search<'a> {
                 dot(&parts, &parts)
             })
         };
-        let mut all: Vec<f64> = self.tried.iter().map(explained).collect();
+        // Two columns, each less the polynomial's.
+        let work = self.points.x.len() * COLUMN_WORK * 2 * (self.trend.len() + 2);
+        let mut all = Vec::with_capacity(self.tried.len());
+        for pace in &self.tried {
+            pacer.reach(all.len() as f64 / self.tried.len() as f64);
+            pacer.spend(work).await;
+            all.push(explained(pace));
+        }
         let (best, most) = all.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1))?;
         // The power of noise falls off exponentially, so its mean is its median over ln 2.
         let usual = median(&mut all)? / core::f64::consts::LN_2;
         Some(Scanned { pace: *self.tried.get(best)?, most, usual })
     }
 
+    /// The operations of one description, roughly: each column less those before it.
+    fn describing(&self) -> usize {
+        let columns = self.trend.len() + 2 * (self.envelope + 1);
+        self.points.x.len() * COLUMN_WORK * columns * columns / 2
+    }
+
     /// The best pace within a step of `near`, in frequency and drift by turns.
-    fn refine(&self, near: Pace, weights: &[f64]) -> Pace {
-        let cost = |pace: Pace| {
-            let rest = self.describe(pace, weights).map(|described| weighted(&described.rest, weights));
-            rest.map_or(f64::INFINITY, |rest| dot(&rest, &rest))
-        };
+    async fn refine(&self, near: Pace, weights: &[f64], pacer: &mut Pacer) -> Pace {
         let mut pace = near;
         let [step, drift_step] = self.steps;
         for _ in 0..if drift_step > 0.0 { 3 } else { 1 } {
-            pace.frequency = least(pace.frequency, step, |frequency| cost(Pace { frequency, ..pace }));
+            let to_frequency = |frequency| Pace { frequency, ..pace };
+            pace.frequency = self.least(pace.frequency, step, to_frequency, weights, pacer).await;
             if drift_step > 0.0 {
-                pace.drift = least(pace.drift, drift_step, |drift| cost(Pace { drift, ..pace }));
+                let to_drift = |drift| Pace { drift, ..pace };
+                pace.drift = self.least(pace.drift, drift_step, to_drift, weights, pacer).await;
             }
         }
         pace
+    }
+
+    /// Where the pace that `to_pace` makes of a number leaves least, within `reach` of `near`, by golden sections.
+    async fn least(&self, near: f64, reach: f64, to_pace: impl Fn(f64) -> Pace, weights: &[f64], pacer: &mut Pacer) -> f64 {
+        const GOLDEN: f64 = 0.618_033_988_749_894_8;
+        let cost = |at: f64| {
+            let rest = self.describe(to_pace(at), weights).map(|described| weighted(&described.rest, weights));
+            rest.map_or(f64::INFINITY, |rest| dot(&rest, &rest))
+        };
+        let (mut low, mut high) = (near - reach, near + reach);
+        let (mut a, mut b) = (high - GOLDEN * (high - low), low + GOLDEN * (high - low));
+        pacer.spend(2 * self.describing()).await;
+        let (mut cost_a, mut cost_b) = (cost(a), cost(b));
+        for _ in 0..16 {
+            pacer.spend(self.describing()).await;
+            if cost_a < cost_b {
+                (high, b, cost_b) = (b, a, cost_a);
+                a = high - GOLDEN * (high - low);
+                cost_a = cost(a);
+            } else {
+                (low, a, cost_a) = (a, b, cost_b);
+                b = low + GOLDEN * (high - low);
+                cost_b = cost(b);
+            }
+        }
+        f64::midpoint(low, high)
     }
 
     /// Polynomial and sine fitted together; None where the points do not determine them.
@@ -575,24 +634,4 @@ fn biweights(rest: &[f64]) -> Vec<f64> {
             }
         })
         .collect()
-}
-
-/// Where `cost` is least within `reach` of `near`, by golden sections.
-fn least(near: f64, reach: f64, cost: impl Fn(f64) -> f64) -> f64 {
-    const GOLDEN: f64 = 0.618_033_988_749_894_8;
-    let (mut low, mut high) = (near - reach, near + reach);
-    let (mut a, mut b) = (high - GOLDEN * (high - low), low + GOLDEN * (high - low));
-    let (mut cost_a, mut cost_b) = (cost(a), cost(b));
-    for _ in 0..16 {
-        if cost_a < cost_b {
-            (high, b, cost_b) = (b, a, cost_a);
-            a = high - GOLDEN * (high - low);
-            cost_a = cost(a);
-        } else {
-            (low, a, cost_a) = (a, b, cost_b);
-            b = low + GOLDEN * (high - low);
-            cost_b = cost(b);
-        }
-    }
-    f64::midpoint(low, high)
 }
