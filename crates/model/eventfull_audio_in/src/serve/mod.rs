@@ -24,7 +24,7 @@ use crate::listen::{Activity, ListeningOwned, UserOwned, users};
 use crate::meter::{ClockReadingOwned, CountersOwned, LevelsOwned, LiveOwned};
 use crate::metering::Metering;
 use crate::mode::Mode;
-use crate::notice::{NOTICES_MAX, NoticeOwned, notices};
+use crate::notice::{NOTICES_MAX, NoticeOwned, notices, unprobed};
 use crate::refusal::RefusalOwned;
 use crate::setup::SetupOwned;
 use crate::source::AudioInput;
@@ -467,11 +467,25 @@ impl<I: AudioInput<Stream: Send> + Send + Sync + 'static> Served<I> {
         }
     }
 
+    /// The notices of a shared recording, for which the device is never probed: other programs may use it.
+    fn shared_notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
+        let (endpoint, state) = (self.endpoint()?, self.state()?);
+        let kept = self.probe.lock().expect(POISONED).clone();
+        Ok(match kept {
+            // the system may share the endpoint only since it was probed
+            Some(probe) => notices(&ProbeOwned { endpoint, ..probe }, &state, Mode::Shared, None),
+            None => unprobed(&endpoint, &state),
+        })
+    }
+
     fn notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
-        let probe = self.probe()?;
-        let state = self.state()?;
         let chosen = self.chosen();
-        let mut found = notices(&probe, &state, chosen.mode, chosen.format.as_ref());
+        let mut found = if chosen.mode == Mode::Shared {
+            self.shared_notices()?
+        } else {
+            let probe = self.probe()?;
+            notices(&probe, &self.state()?, chosen.mode, chosen.format.as_ref())
+        };
         let told = self.told();
         let room = NOTICES_MAX.saturating_sub(found.len());
         found.extend(told.iter().skip(told.len().saturating_sub(room)).cloned());

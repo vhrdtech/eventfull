@@ -237,3 +237,14 @@ fn a_first_probe_puts_only_its_own_listeners_aside() {
     heard(&server, &mut listener, Mode::Shared);
     assert_eq!(server.probed().expect("kept").count.get(), 1);
 }
+
+#[test]
+fn a_shared_recording_of_a_card_another_program_uses_needs_no_probe() {
+    let server = server(FakeEndpoint::umc202hd().probed_alone().used_by(4711, "a call"));
+    write(&server, MODE, &Mode::Shared);
+    let told = server.notices().expect("told without the device");
+    assert!(told.iter().any(|notice| matches!(notice, NoticeOwned::Shared { .. })), "{told:?}");
+    assert!(!told.iter().any(NoticeOwned::blocks), "{told:?}");
+    drop(server.open().expect("opens beside the call"));
+    assert_eq!(server.probed(), None, "the device was not asked");
+}

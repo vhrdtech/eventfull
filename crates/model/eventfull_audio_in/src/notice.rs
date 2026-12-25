@@ -6,8 +6,8 @@ use core::fmt;
 use shrink_wrap::prelude::*;
 
 use crate::endpoint::{
-    Consent, EngineLevels, Gain, Holder, HolderOwned, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned,
-    SessionState, StateOwned,
+    Consent, EndpointOwned, EngineLevels, Gain, Holder, HolderOwned, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session,
+    SessionOwned, SessionState, StateOwned,
 };
 use crate::format::{Format, Rate};
 use crate::mode::{Mode, Shared, SharedOwned};
@@ -127,12 +127,8 @@ impl NoticeOwned {
 /// `format` and who else uses the device do not matter to it. At most [NOTICES_MAX].
 pub fn notices(probe: &ProbeOwned, state: &StateOwned, mode: Mode, format: Option<&Format>) -> Vec<NoticeOwned> {
     let mut found = Vec::new();
-    levels(probe, state, &mut found);
-    match state.consent {
-        Consent::Allowed => {}
-        Consent::Denied => found.push(NoticeOwned::ConsentDenied),
-        Consent::Unreadable | Consent::Unknown(_) => found.push(NoticeOwned::ConsentUnreadable),
-    }
+    levels(Some(probe), state, &mut found);
+    consent(state, &mut found);
     if !probe.endpoint.offers(mode) {
         found.push(NoticeOwned::NotOffered { mode });
     }
@@ -145,12 +141,35 @@ pub fn notices(probe: &ProbeOwned, state: &StateOwned, mode: Mode, format: Optio
     found
 }
 
+/// [notices] of a shared recording of `endpoint` whose device was not probed: the system's engine opens the device, so
+/// nothing of a probe is needed. The device's own gain is left out, as only a probe tells whether it is hardware.
+pub(crate) fn unprobed(endpoint: &EndpointOwned, state: &StateOwned) -> Vec<NoticeOwned> {
+    let mut found = Vec::new();
+    levels(None, state, &mut found);
+    consent(state, &mut found);
+    if !endpoint.offers(Mode::Shared) {
+        found.push(NoticeOwned::NotOffered { mode: Mode::Shared });
+    }
+    shared(endpoint.shared(), state, &mut found);
+    found.truncate(NOTICES_MAX);
+    found
+}
+
+/// The notice of the user's consent, where it is not given or cannot be read.
+fn consent(state: &StateOwned, found: &mut Vec<NoticeOwned>) {
+    match state.consent {
+        Consent::Allowed => {}
+        Consent::Denied => found.push(NoticeOwned::ConsentDenied),
+        Consent::Unreadable | Consent::Unknown(_) => found.push(NoticeOwned::ConsentUnreadable),
+    }
+}
+
 /// The notices of the device's presence, gain stage and mute, which hold in every mode.
-fn levels(probe: &ProbeOwned, state: &StateOwned, found: &mut Vec<NoticeOwned>) {
+fn levels(probe: Option<&ProbeOwned>, state: &StateOwned, found: &mut Vec<NoticeOwned>) {
     if state.presence != Presence::Active {
         found.push(NoticeOwned::Absent { presence: state.presence });
     }
-    if let Some(volume) = &state.volume
+    if let (Some(volume), Some(probe)) = (&state.volume, probe)
         && volume.master.get() != 0.0
     {
         let hardware = probe.controls.volume.is_some_and(|range| range.hardware);
