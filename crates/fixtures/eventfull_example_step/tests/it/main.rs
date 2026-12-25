@@ -59,7 +59,7 @@ fn each_row_is_the_mean_of_those_around_it() {
     assert_eq!(made.numbers(0, 0), [1.5, 4.0, 13.0 / 3.0, 4.0, 1.5]);
     assert_eq!(made.numbers(0, 1), [-0.5, -2.0, 9.0 - 13.0 / 3.0, -2.0, -0.5]);
     assert_eq!(made.plan.tables[0].columns[1].column.name, "removed from force");
-    assert!(made.plan.notes.is_empty());
+    assert_eq!(made.plan.notes, []);
 }
 
 #[test]

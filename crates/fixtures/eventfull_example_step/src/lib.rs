@@ -5,7 +5,7 @@ use eventfull_step_module::api::{
     FindingsOwned, InputInfoOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, RoleNeeded, Rows, StepInfoOwned,
 };
 use eventfull_step_module::tables::{CellsOwned, ColumnAt, ColumnOwned, NoteLevel, NoteOwned, Place, Role, name};
-use eventfull_step_module::{Desk, Group, Module, Result, Step, Work, column, need, settings, share};
+use eventfull_step_module::{Desk, Group, Module, Result as StepResult, Step, Work, column, need, settings, share};
 use exact_units::units::Item;
 use exact_units::{Count, Range};
 use shrink_wrap::prelude::*;
@@ -76,7 +76,7 @@ impl Step for RunningMean {
         }
     }
 
-    fn check(&self, request: &RequestOwned) -> Result<PlanOwned> {
+    fn check(&self, request: &RequestOwned) -> StepResult<PlanOwned> {
         let window = settings::<MeanSettings>(&request.settings)?.window.get();
         let values = ColumnOwned { role: Role::Measured, ..column(request, VALUES)?.clone() };
         // same unit as the values, under a name of its own
@@ -102,7 +102,7 @@ impl Step for RunningMean {
         Ok(PlanOwned { tables: vec![smoothed], notes: notes.into_iter().collect() })
     }
 
-    fn run(&self, request: RequestOwned, mut desk: Desk) -> Work<Result<FindingsOwned>> {
+    fn run(&self, request: RequestOwned, mut desk: Desk) -> Work<StepResult<FindingsOwned>> {
         Box::pin(async move {
             let half = usize::from(settings::<MeanSettings>(&request.settings)?.window.get() / 2);
             // the kit checked the request: one table with one column

@@ -8,7 +8,7 @@ use eventfull_reader_module::api::{
 use eventfull_reader_module::tables::{
     CellsOwned, ColumnAt, ColumnOwned, ConditionOwned, ConditionValueOwned, KindOwned, NoteLevel, NoteOwned, Place, Role, Stored,
 };
-use eventfull_reader_module::{Desk, Group, Module, Reader, Result, Work, settings, unfit};
+use eventfull_reader_module::{Desk, Group, Module, Reader, Result as ReadResult, Work, settings, unfit};
 use shrink_wrap::prelude::*;
 
 /// The first line of every file.
@@ -79,7 +79,7 @@ impl Reader for Thermolog {
         }
     }
 
-    fn read(&self, request: RequestOwned, mut desk: Desk) -> Work<Result<RestOwned>> {
+    fn read(&self, request: RequestOwned, mut desk: Desk) -> Work<ReadResult<RestOwned>> {
         Box::pin(async move {
             let decimal = settings::<LogSettings>(&request.settings)?.decimal;
             let bytes = desk.all(FILE_BYTES_MAX).await?;
@@ -106,7 +106,7 @@ struct Log {
 
 impl Log {
     /// Reads the text of a file. It comes from a stranger: every line is checked.
-    fn parse(text: &str, decimal: Decimal) -> Result<Self> {
+    fn parse(text: &str, decimal: Decimal) -> ReadResult<Self> {
         let mut log = Self::default();
         let mut lines = text.split_inclusive('\n').zip(1_u64..);
         let first = lines.next().map_or("", |(line, _)| line);
@@ -139,7 +139,7 @@ impl Log {
         Ok(log)
     }
 
-    fn header(&mut self, line: &str, number: u64, decimal: Decimal) -> Result<()> {
+    fn header(&mut self, line: &str, number: u64, decimal: Decimal) -> ReadResult<()> {
         let (key, value) = line.split_once('=').ok_or_else(|| wrong(number, "is not `name=value`"))?;
         match key {
             "ambient" => self.ambient = Some(parse_number(value, decimal).ok_or_else(|| wrong(number, "has no number"))?),
@@ -149,7 +149,7 @@ impl Log {
         Ok(())
     }
 
-    fn row(&mut self, line: &str, number: u64, decimal: Decimal) -> Result<()> {
+    fn row(&mut self, line: &str, number: u64, decimal: Decimal) -> ReadResult<()> {
         let (time, temperature) = line.split_once(';').ok_or_else(|| wrong(number, "is not `time;temperature`"))?;
         let time = parse_number(time, decimal).ok_or_else(|| wrong(number, "has no time; check the decimal mark setting"))?;
         let temperature = if temperature.trim().is_empty() {

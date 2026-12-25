@@ -56,7 +56,7 @@ ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = f
 eventfull_table_testkit = { git = "https://github.com/vhrdtech/eventfull" }
 ```
 
-The source file starts with the names it uses, and with the limits of the step. A step that holds a whole column needs a largest number of rows, so that a large table is refused and does not fill the memory.
+The source file starts with the names it uses, and with the limits of the step. A step that holds a whole column needs a largest number of rows, so that a large table is refused and does not fill the memory. The `Result` of the kit comes in under another name, because `derive_shrink_wrap` writes the plain `Result` of Rust into the settings types.
 
 <!-- whole: crates/fixtures/eventfull_example_step/src/lib.rs -->
 ```rust
@@ -67,7 +67,7 @@ use eventfull_step_module::api::{
     FindingsOwned, InputInfoOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, RoleNeeded, Rows, StepInfoOwned,
 };
 use eventfull_step_module::tables::{CellsOwned, ColumnAt, ColumnOwned, NoteLevel, NoteOwned, Place, Role, name};
-use eventfull_step_module::{Desk, Group, Module, Result, Step, Work, column, need, settings, share};
+use eventfull_step_module::{Desk, Group, Module, Result as StepResult, Step, Work, column, need, settings, share};
 use exact_units::units::Item;
 use exact_units::{Count, Range};
 use shrink_wrap::prelude::*;
@@ -175,7 +175,7 @@ A **note** tells the person something beside the numbers. Here it says that the 
 
 <!-- whole: crates/fixtures/eventfull_example_step/src/lib.rs -->
 ```rust
-    fn check(&self, request: &RequestOwned) -> Result<PlanOwned> {
+    fn check(&self, request: &RequestOwned) -> StepResult<PlanOwned> {
         let window = settings::<MeanSettings>(&request.settings)?.window.get();
         let values = ColumnOwned { role: Role::Measured, ..column(request, VALUES)?.clone() };
         // same unit as the values, under a name of its own
@@ -212,7 +212,7 @@ Between two waits, compute for a tenth of a second at most, and then call `rest`
 
 <!-- whole: crates/fixtures/eventfull_example_step/src/lib.rs -->
 ```rust
-    fn run(&self, request: RequestOwned, mut desk: Desk) -> Work<Result<FindingsOwned>> {
+    fn run(&self, request: RequestOwned, mut desk: Desk) -> Work<StepResult<FindingsOwned>> {
         Box::pin(async move {
             let half = usize::from(settings::<MeanSettings>(&request.settings)?.window.get() / 2);
             // the kit checked the request: one table with one column
@@ -276,7 +276,7 @@ fn each_row_is_the_mean_of_those_around_it() {
     assert_eq!(made.numbers(0, 0), [1.5, 4.0, 13.0 / 3.0, 4.0, 1.5]);
     assert_eq!(made.numbers(0, 1), [-0.5, -2.0, 9.0 - 13.0 / 3.0, -2.0, -0.5]);
     assert_eq!(made.plan.tables[0].columns[1].column.name, "removed from force");
-    assert!(made.plan.notes.is_empty());
+    assert_eq!(made.plan.notes, []);
 }
 ```
 
@@ -366,7 +366,7 @@ use eventfull_reader_module::api::{
 use eventfull_reader_module::tables::{
     CellsOwned, ColumnAt, ColumnOwned, ConditionOwned, ConditionValueOwned, KindOwned, NoteLevel, NoteOwned, Place, Role, Stored,
 };
-use eventfull_reader_module::{Desk, Group, Module, Reader, Result, Work, settings, unfit};
+use eventfull_reader_module::{Desk, Group, Module, Reader, Result as ReadResult, Work, settings, unfit};
 use shrink_wrap::prelude::*;
 
 /// The first line of every file.
@@ -458,7 +458,7 @@ The work asks for bytes, says what the file holds, and then gives rows. `desk.al
 
 <!-- whole: crates/fixtures/eventfull_example_reader/src/lib.rs -->
 ```rust
-    fn read(&self, request: RequestOwned, mut desk: Desk) -> Work<Result<RestOwned>> {
+    fn read(&self, request: RequestOwned, mut desk: Desk) -> Work<ReadResult<RestOwned>> {
         Box::pin(async move {
             let decimal = settings::<LogSettings>(&request.settings)?.decimal;
             let bytes = desk.all(FILE_BYTES_MAX).await?;
@@ -490,7 +490,7 @@ struct Log {
 
 impl Log {
     /// Reads the text of a file. It comes from a stranger: every line is checked.
-    fn parse(text: &str, decimal: Decimal) -> Result<Self> {
+    fn parse(text: &str, decimal: Decimal) -> ReadResult<Self> {
         let mut log = Self::default();
         let mut lines = text.split_inclusive('\n').zip(1_u64..);
         let first = lines.next().map_or("", |(line, _)| line);
@@ -523,7 +523,7 @@ impl Log {
         Ok(log)
     }
 
-    fn header(&mut self, line: &str, number: u64, decimal: Decimal) -> Result<()> {
+    fn header(&mut self, line: &str, number: u64, decimal: Decimal) -> ReadResult<()> {
         let (key, value) = line.split_once('=').ok_or_else(|| wrong(number, "is not `name=value`"))?;
         match key {
             "ambient" => self.ambient = Some(parse_number(value, decimal).ok_or_else(|| wrong(number, "has no number"))?),
@@ -533,7 +533,7 @@ impl Log {
         Ok(())
     }
 
-    fn row(&mut self, line: &str, number: u64, decimal: Decimal) -> Result<()> {
+    fn row(&mut self, line: &str, number: u64, decimal: Decimal) -> ReadResult<()> {
         let (time, temperature) = line.split_once(';').ok_or_else(|| wrong(number, "is not `time;temperature`"))?;
         let time = parse_number(time, decimal).ok_or_else(|| wrong(number, "has no time; check the decimal mark setting"))?;
         let temperature = if temperature.trim().is_empty() {
