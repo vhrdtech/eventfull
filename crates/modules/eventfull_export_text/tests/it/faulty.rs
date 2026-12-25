@@ -25,10 +25,10 @@ struct Twisted {
 type Answer<T> = Result<T, CallError<ExportErrorOwned>>;
 
 impl ExportModule for Twisted {
-    type Module<'a> = &'a Module;
+    type Module<'a> = <Module as ExportModule>::Module<'a>;
 
-    fn module(&self) -> &Module {
-        &self.honest
+    fn module(&self) -> Self::Module<'_> {
+        self.honest.module()
     }
     async fn check(&self, cx: &CallContext, request: RequestOwned) -> Answer<VerdictOwned> {
         let mut verdict = self.honest.check(cx, request).await?;

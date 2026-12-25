@@ -110,7 +110,9 @@ fn a_file_becomes_a_table_and_a_long_step_makes_another() {
         panic!("a table: {found:?}");
     };
     let mut table = TableBuilder::new(columns(read).unwrap(), conditions(&found.parts[0].conditions).unwrap());
-    blocks.iter().for_each(|block| table.add(block).unwrap());
+    for block in &blocks {
+        table.add(block).unwrap();
+    }
     let table = table.finish().unwrap();
 
     let steps = Module::new("org.example.steps", "Steps", "1.0.0", "MIT").step(Baseline);

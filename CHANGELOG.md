@@ -110,7 +110,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- A call of a module that is a program takes less than half the time: no wait for a packet to fill (MOD-14).
+- A call of a module that is a program takes less than half the time (MOD-14).
 - `eventfull_export_module::Module` answers the module level by its `module()`, no longer by itself (MOD-14).
 - Breaking: `notices` takes the recording's `Mode`; `Endpoint`, `State` and `StreamInfo` have new fields, wire `w2.7` (AUD-17).
 - CSV and tab-separated text are previewed as a table (CORE-222).

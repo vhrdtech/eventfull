@@ -5377,6 +5377,12 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - The host trusts no report: its text is cut and cleaned, and a few a second are shown.
   - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/long.rs`, `eventfull_module_host/src/{end,reports}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{start,hostile,kit}.rs`.
+- 🐛 **MOD-15 last-report-lost**
+  - The last report of a long call was once not sent: `a_thousand_reports_a_second_are_few_on_the_link` waited for it for 20 s, in one of
+    about 240 runs. A second try under load, alone and on two cores, did not bring it back.
+  - Suspected: the answer waits 1 ms of real time for the last report (`LAST_REPORT_WAIT`), and a report whose call is over is left out.
+    The answer should wait until each listener took it.
+  - Where: `eventfull_module/src/long.rs`.
 - ✅ **MOD-14 shared-module-kit**
   - What the kits, the clients and the tests of every contract have in common is there once: what a module says about itself, groups of
     settings, jobs side by side, a work written as one async function, a program called with a limit, a program started in a test.
