@@ -25,6 +25,7 @@ pub(crate) fn definitions() -> Res<(Definitions, TrackNum)> {
             resolution: Magnitude::pow10(-9).into(),
             origin: ClockOrigin::Boot,
             label: "bench",
+            owner: [0; 32],
         })
         .map_err(|e| format!("{e:?}"))?;
     let track = defs

@@ -15,10 +15,10 @@ use std::string::String;
 use std::sync::Arc;
 use std::vec::Vec;
 
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::Tick;
 
 use crate::entry::{AbsorbOwned, CallOwned, Dereference, EntryRef, ProjectId, ReferenceOwned, RunExtent};
-use crate::ids::RunId;
+use crate::ids::{ClockRef, RunId};
 use crate::layers::Source;
 use crate::model::{ProjectModel, Subject};
 use crate::project::{Missing, Refusal};
@@ -66,7 +66,7 @@ pub(crate) struct Foreign {
 pub(crate) struct Contributed {
     pub runs: BTreeSet<RunId>,
     pub items: BTreeSet<EntryRef>,
-    pub segments: BTreeSet<(ClockKey, ClockKey, Tick)>,
+    pub segments: BTreeSet<(ClockRef, ClockRef, Tick)>,
     pub actors: BTreeSet<ActorId>,
 }
 
@@ -266,6 +266,19 @@ impl ProjectModel {
         let f = model.foreign_of(run).unwrap_or(Foreign { data_in: from, missing: false });
         self.foreign.insert(run, f);
         Ok(())
+    }
+
+    /// Undo [Self::take_run] of `run` for a put refused after it: the run was `known` before or not, and `held` said whose
+    /// it was.
+    pub(crate) fn give_back_run(&mut self, run: RunId, known: bool, held: Option<Foreign>) {
+        if !known {
+            self.state.runs.remove(&run);
+            self.contributed.runs.remove(&run);
+        }
+        match held {
+            Some(f) => _ = self.foreign.insert(run, f),
+            None => _ = self.foreign.remove(&run),
+        }
     }
 
     /// Whether a project needed at any depth was not found.

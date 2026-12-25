@@ -423,7 +423,7 @@ const LINK_ERROR_MAX: usize = 500;
 
 impl LinkError {
     /// The texts of `error` and of what caused it.
-    fn of(error: &(dyn std::error::Error + 'static)) -> Self {
+    pub(crate) fn of(error: &(dyn std::error::Error + 'static)) -> Self {
         let causes = std::iter::successors(Some(error), |error| error.source()).take(LINK_CAUSES_MAX);
         let text = causes.map(ToString::to_string).collect::<Vec<_>>().join(": ");
         Self { text: one_line(&text, LINK_ERROR_MAX) }

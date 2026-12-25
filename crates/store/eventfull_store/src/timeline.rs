@@ -52,6 +52,7 @@ use ww_tape::TrackKindOwned;
 
 use crate::apart::LaneTrack;
 use crate::clock_graph::ClockGraph;
+use crate::clock_names::ClockNames;
 use crate::error::{Refused, StoreError};
 use crate::item_name::{ItemName, ProvisionalItem};
 use crate::kept_timeline::KeptTracks;
@@ -228,7 +229,7 @@ pub(crate) struct RunAt {
     /// series ([crate::ChainReader::grid_index])
     grid: Option<TickSpan>,
     pub clock: Option<ClockKey>,
-    /// The run record, as its files hold it
+    /// The run record as its files hold it, what it covers on the name of its clock
     pub record: Option<RunRecordOwned>,
     /// The stretches the run recorded nothing over on the track, as its entries say: in order, apart
     gaps: Vec<TickSpan>,
@@ -718,6 +719,8 @@ pub struct Timeline {
     /// The clock graph routing layers on another clock to their track's, made when a track first needs it; None for
     /// a timeline that routes none
     graph: Option<OnceLock<Arc<ClockGraph>>>,
+    /// The names of the runs' clocks, as of the first run read
+    names: OnceLock<Arc<ClockNames>>,
     /// The tracks the store keeps of this state of the project; not held, so a run they alone read can be let go of
     kept: Weak<KeptTracks>,
 }
@@ -736,6 +739,7 @@ impl Timeline {
             built: Mutex::default(),
             opened: Mutex::default(),
             graph: Some(OnceLock::new()),
+            names: OnceLock::new(),
             kept: Weak::new(),
         }
     }
@@ -746,29 +750,45 @@ impl Timeline {
         self
     }
 
-    /// A timeline whose layers on another clock than their track's are [Missing::OtherClock], routes or not: what the
-    /// clock graph reads map tracks through.
+    /// A timeline whose layers on another clock than their track's are [Missing::OtherClock], routes or not, each clock
+    /// under its key: what the clock graph reads map tracks through.
     pub(crate) fn without_routes(inner: Arc<Inner>, layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>) -> Self {
         Self { graph: None, ..Self::new(inner, layers) }
     }
 
-    /// The two-way map from clock `from` to clock `to` along the clock graph; None without one, or for a timeline that
-    /// routes none.
-    pub(crate) fn route(&self, from: ClockKey, to: ClockKey) -> Result<Option<Arc<ClockMap>>, StoreError> {
+    /// What the runs' clocks go by; every one by its key for a timeline that routes none.
+    pub(crate) fn names(&self) -> &Arc<ClockNames> {
+        self.names.get_or_init(|| {
+            if self.graph.is_some() {
+                self.inner.clock_names()
+            } else {
+                Arc::default()
+            }
+        })
+    }
+
+    /// The clock graph; None for a timeline that routes none.
+    fn graph(&self) -> Result<Option<&Arc<ClockGraph>>, StoreError> {
         let Some(cell) = &self.graph else { return Ok(None) };
-        let graph = if let Some(g) = cell.get() {
-            g
-        } else {
-            let g = Arc::new(self.inner.clock_graph()?);
-            cell.get_or_init(|| g)
-        };
-        Ok(graph.route(from, to).ok().map(|r| r.map).filter(|m| !m.is_one_way()).map(Arc::new))
+        if let Some(g) = cell.get() {
+            return Ok(Some(g));
+        }
+        let g = Arc::new(self.inner.clock_graph()?);
+        Ok(Some(cell.get_or_init(|| g)))
+    }
+
+    /// The two-way map from clock `from` to clock `to` for the data of run `run` ([ClockGraph::route_for]); None without
+    /// one, or for a timeline that routes none.
+    pub(crate) fn route(&self, run: RunId, from: ClockKey, to: ClockKey) -> Result<Option<Arc<ClockMap>>, StoreError> {
+        let Some(graph) = self.graph()? else { return Ok(None) };
+        Ok(graph.route_for(run, from, to).ok().map(|r| r.map).filter(|m| !m.is_one_way()).map(Arc::new))
     }
 
     /// The routes to clock `clock` of each run's clocks that differ: its track's, its covered range's, the ranges of
     /// its layers in `layers` (by slot `slots`), and what a missing run covered when nothing on `clock`.
     fn add_routes(&self, runs: &mut [RunAt], layers: &[Layer], slots: &[usize], clock: ClockKey) -> Result<(), StoreError> {
-        let mut found: BTreeMap<ClockKey, Option<Arc<ClockMap>>> = BTreeMap::new();
+        // runs without maps of their own share a clock's route
+        let mut found: BTreeMap<(Option<RunId>, ClockKey), Option<Arc<ClockMap>>> = BTreeMap::new();
         // the other clocks of each run's ranges, gathered in one pass over the layers
         let mut ranges: Vec<Vec<ClockKey>> = vec![Vec::new(); runs.len()];
         for (l, slot) in layers.iter().zip(slots) {
@@ -789,11 +809,12 @@ impl Timeline {
             want.sort_unstable();
             want.dedup();
             for c in want.into_iter().filter(|c| *c != clock) {
-                let map = if let Some(m) = found.get(&c) {
+                let by = self.graph()?.is_some_and(|g| g.has_own_maps(r.run)).then_some(r.run);
+                let map = if let Some(m) = found.get(&(by, c)) {
                     m.clone()
                 } else {
-                    let m = self.route(c, clock)?;
-                    found.insert(c, m.clone());
+                    let m = self.route(r.run, c, clock)?;
+                    found.insert((by, c), m.clone());
                     m
                 };
                 if let Some(m) = map {
@@ -881,7 +902,7 @@ impl Timeline {
         if from == to {
             return Ok(None);
         }
-        Ok(self.route(from, to)?.map(crate::LayerPlace::new))
+        Ok(self.route(run, from, to)?.map(crate::LayerPlace::new))
     }
 
     /// The sub-ranges of `range` on `track` and the run owning each ([TimelineTrack::coverage]).
@@ -908,6 +929,9 @@ impl Timeline {
 
     fn build(&self, lane: LaneTrack, layers: &[Layer]) -> Result<TimelineTrack, StoreError> {
         let track = lane.track;
+        // a layer's range counts the clock that its run defines
+        let named = |l: &Layer| Layer { range: l.range.map(|r| self.names().span(l.run, r)), ..l.clone() };
+        let layers: &[Layer] = &layers.iter().map(named).collect::<Vec<_>>();
         let mut runs: Vec<RunAt> = Vec::new();
         let mut slot_of: BTreeMap<RunId, usize> = BTreeMap::new();
         let mut slots = Vec::with_capacity(layers.len());
@@ -1040,7 +1064,8 @@ impl Timeline {
     pub(crate) fn run_at(&self, run: RunId, track: TrackId) -> Result<RunAt, StoreError> {
         if !self.inner.holds(run) || self.inner.run_state(run).is_some_and(|r| r.hidden || r.removed) {
             let mut at = RunAt::missing(run, Missing::Gone);
-            at.recorded = self.inner.project.inner().with_model(|m| m.recorded_extents(run));
+            let recorded = self.inner.project.inner().with_model(|m| m.recorded_extents(run));
+            at.recorded = recorded.into_iter().map(|s| self.names().span(run, s)).collect();
             return Ok(at);
         }
         let said = |r: &eventfull_core::RunState| {
@@ -1126,6 +1151,11 @@ impl Timeline {
         match at.record.as_ref().map(RunRecordOwned::covers_gaps).transpose() {
             Ok(gaps) => at.covers_gaps = gaps.unwrap_or_default(),
             Err(_) => at.state = TrackState::Missing(Missing::Unreadable),
+        }
+        // last: what is above asks the run's files by its keys
+        at.clock = at.clock.map(|key| self.names().name(run, key));
+        if let Some(covers) = at.record.as_mut().and_then(|r| r.covers.as_mut()) {
+            *covers = self.names().span(run, *covers);
         }
         Ok(at)
     }

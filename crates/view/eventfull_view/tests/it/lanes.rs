@@ -156,7 +156,7 @@ fn a_user_group_across_clocks_has_a_key_per_lane_group() {
             .collect()
     };
     let lanes = build(&tracks(), &layout, ClockKey(1), has_path);
-    let user = |clock| GroupKeyOwned::User { name: "mix".into(), clock };
+    let user = |clock| GroupKeyOwned::User { name: "mix".into(), clock, run: None };
     assert_eq!(keys(&lanes), [(ClockKey(1), user(None)), (ClockKey(3), user(Some(ClockKey(3))))]);
 
     layout.set_collapsed(&user(Some(ClockKey(3))), true);
@@ -270,8 +270,8 @@ fn view_lanes_fold_with_the_group_that_names_them() {
             "2:50"
         ]
     );
-    layout.set_collapsed(&GroupKeyOwned::User { name: "mine".into(), clock: None }, true);
-    layout.set_collapsed(&GroupKeyOwned::User { name: "seen".into(), clock: None }, true);
+    layout.set_collapsed(&GroupKeyOwned::User { name: "mine".into(), clock: None, run: None }, true);
+    layout.set_collapsed(&GroupKeyOwned::User { name: "seen".into(), clock: None, run: None }, true);
     assert_eq!(placed(&layout), ["0-mine", "0-seen", "0:40", "0+link[1]", "1+rx", "2:11", "2:10", "1+tx", "2:50"]);
     layout.view_mut("b").hidden = true;
     let mut lanes = build(&tracks(), &layout, ClockKey(1), has_path);

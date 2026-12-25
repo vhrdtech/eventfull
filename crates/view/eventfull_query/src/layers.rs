@@ -115,7 +115,7 @@ fn row(view: &View<'_>, project: &Project<'_>, makers: &mut Makers, (times, cloc
         maker: makers.of(project, layer.run),
         writing: project.is_live(layer.run),
         state: state_text(layer.state),
-        part: layer.range.map(|r| Times::of(view, clocks.get(r.clock).cloned()).span(r.span)),
+        part: layer.range.map(|r| Times::of(view, layer.run, clocks.get(r.clock).cloned()).span(r.span)),
         reach: layer.reach.map(|r| times.span(r)),
         concurrent: layer.concurrent,
     }

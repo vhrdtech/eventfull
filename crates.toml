@@ -58,6 +58,15 @@ eventfull_dsp = { layer = "model", no_std = true, wasm = true, desc = "Signal pr
 eventfull_export_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back", deps = [
     "eventfull_module_api",
 ] }
+eventfull_feed = { layer = "model", wasm = true, desc = "A block feed of eventfull: sends and receives the tracks of a run as tape blocks, over any carrier, without I/O or a clock", deps = [
+    "eventfull_feed_api",
+    "eventfull_module_api",
+    "eventfull_time",
+] }
+eventfull_feed_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of a block feed of eventfull: tape blocks between two programs in bounded frames, with their definitions, gaps and marks", deps = [
+    "eventfull_module_api",
+    "eventfull_time",
+] }
 eventfull_module_api = { layer = "model", no_std = true, wasm = true, desc = "What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use", deps = [
 ] }
 eventfull_picture = { layer = "model", no_std = true, wasm = true, desc = "Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index", deps = [
@@ -100,6 +109,13 @@ eventfull_bursts = { layer = "store", deterministic = true, desc = "The burst de
 ] }
 eventfull_dataset = { layer = "store", wasm = true, desc = "Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through", deps = [
     "eventfull_core",
+    "eventfull_time",
+] }
+eventfull_feed_store = { layer = "store", desc = "Joins a block feed of eventfull to a store: sends the tracks of its runs, and writes what a feed brings into a run", deps = [
+    "eventfull_core",
+    "eventfull_feed",
+    "eventfull_feed_api",
+    "eventfull_store",
     "eventfull_time",
 ] }
 eventfull_field = { layer = "store", deterministic = true, desc = "A numeric field of a track's items read by its path through their type's API bundle, and a filter on it", deps = [
@@ -293,9 +309,13 @@ eventfull_export_xlsx = { layer = "modules", wasm = true, desc = "XLSX for the e
     "eventfull_export_module",
 ] }
 eventfull_module = { layer = "modules", desc = "The author's kit for modules of eventfull: a program that serves a contract on its input and output, and writes its shape file", deps = [
+    "eventfull_feed",
+    "eventfull_feed_api",
     "eventfull_module_api",
 ] }
 eventfull_module_host = { layer = "modules", wasm = true, desc = "The host of modules of eventfull: finds them, starts only what the person allowed, confines and ends them, merges their settings", deps = [
+    "eventfull_feed",
+    "eventfull_feed_api",
     "eventfull_module_api",
 ] }
 
@@ -342,12 +362,19 @@ eventfull_export_trial = { layer = "fixtures", desc = "Tests only: export module
 eventfull_headless = { layer = "fixtures", desc = "egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC", deps = [
 ] }
 eventfull_module_trial = { layer = "fixtures", desc = "Tests only: the trial module, one that misbehaves on request, and the client that calls them", deps = [
+    "eventfull_core",
+    "eventfull_feed",
+    "eventfull_feed_api",
+    "eventfull_feed_store",
     "eventfull_module",
     "eventfull_module_api",
     "eventfull_module_host",
     "eventfull_module_trial_api",
+    "eventfull_store",
+    "eventfull_time",
 ] }
 eventfull_module_trial_api = { layer = "fixtures", desc = "Tests only: a small contract for the kit and the host of modules", deps = [
+    "eventfull_feed_api",
     "eventfull_module_api",
 ] }
 eventfull_sample_decoders = { layer = "fixtures", desc = "Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source", deps = [
@@ -402,8 +429,14 @@ eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of ev
     "eventfull_datagen",
     "eventfull_dataset",
     "eventfull_dataset_view",
+    "eventfull_feed",
+    "eventfull_feed_api",
+    "eventfull_feed_store",
     "eventfull_ffmpeg",
     "eventfull_gpu",
+    "eventfull_module_host",
+    "eventfull_module_trial",
+    "eventfull_module_trial_api",
     "eventfull_packets",
     "eventfull_picture",
     "eventfull_sample_decoders",
@@ -512,6 +545,7 @@ ww_snapshots = { git = "https://github.com/vhrdtech/wire_weaver", role = "model"
 ww_numeric = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
 ww_version = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
 ww_si = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
+ww_stream = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_usb_id = { git = "https://github.com/vhrdtech/ww_base", role = "model" }
 ww_tape = { git = "https://github.com/vhrdtech/ww_tape", role = "model" }
 ww_tape_codecs = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }

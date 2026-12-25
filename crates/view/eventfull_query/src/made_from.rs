@@ -242,12 +242,14 @@ fn stale(project: &Project<'_>, at: (Option<u32>, Option<&str>)) -> Result<Stale
 fn input_row(project: &Project<'_>, clocks: &Clocks, read: &Read, why: Option<&Stale>) -> InputRow {
     let shown = project.facts(read.track);
     let track = track_name(read.track, shown.map_or("", |f| &f.display));
-    let read_on = read.range.map(|r| clocks.name(r.clock));
+    // what is recorded names the clock by its key, as the run read defines it
+    let range = read.range.map(|r| clocks.names().span(read.run, r));
+    let read_on = range.map(|r| clocks.name(r.clock));
     let now_on = shown.map(|f| clocks.name(f.clock));
     let now = shown.map(|f| f.clock);
     InputRow {
         run: project.runs.of(read.run),
-        part: read.range.map(|r| Span::of(clocks.get(r.clock), r.span)),
+        part: range.map(|r| Span::of(clocks.get(r.clock), r.span)),
         stale: why.map(|why| {
             stale_text(
                 project,

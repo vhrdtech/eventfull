@@ -228,6 +228,10 @@ impl Editing {
                 painter.clone()
             };
             for (k, anchor) in shown.item.anchors.iter().enumerate().take(shown_on) {
+                // the clock of a run that no longer says what it counts is no clock of the view
+                if anchor.run.is_some() {
+                    continue;
+                }
                 let Some((row, a, b)) = place_on(s, &anchor.place, anchor.on.track(), anchor.clock) else {
                     continue;
                 };
@@ -289,7 +293,13 @@ impl Editing {
             } else {
                 1
             };
-            i.item.anchors.iter().take(n).filter(|a| a.clock == view_clock).cloned().collect::<Vec<_>>()
+            i.item
+                .anchors
+                .iter()
+                .take(n)
+                .filter(|a| a.clock_ref() == view_clock.into())
+                .cloned()
+                .collect::<Vec<_>>()
         };
         for anchor in self
             .editor
@@ -461,6 +471,7 @@ impl Editing {
                 clock: s.view.clock().key(),
                 place: Place::At(t),
                 on: eventfull_core::OnOwned::Track(track.track),
+                run: None,
             };
             self.editor.begin(match tool {
                 Some(tool) => Gesture::draw(anchor, tool, t, across_fraction(s.o, body, p)),

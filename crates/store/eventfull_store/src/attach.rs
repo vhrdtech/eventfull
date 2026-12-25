@@ -128,12 +128,13 @@ fn sessions_ended(store: &Store) -> u64 {
 /// What each run of `store` that is not hidden covers on each clock.
 pub(crate) fn extents_of(store: &Arc<Store>) -> Result<Vec<RunExtent>, StoreError> {
     let timeline = store.timeline()?;
+    let names = store.inner.clock_names();
     let mut out = Vec::new();
     for (run, _) in store.project().state().runs.iter().filter(|(_, r)| !r.hidden && !r.removed) {
         let mut by_clock: BTreeMap<ClockKey, TickSpan> = BTreeMap::new();
         for track in store.inner.tracks_of(*run)? {
             if let Some(s) = timeline.run_extent(*run, track)? {
-                by_clock.entry(s.clock).and_modify(|h| *h = h.hull(s.span)).or_insert(s.span);
+                by_clock.entry(names.key(s.clock)).and_modify(|h| *h = h.hull(s.span)).or_insert(s.span);
             }
         }
         out.extend(by_clock.into_iter().map(|(clock, span)| RunExtent { run: *run, span: ClockSpan { clock, span } }));

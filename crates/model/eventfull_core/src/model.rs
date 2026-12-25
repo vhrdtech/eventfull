@@ -22,13 +22,14 @@ use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, 
 
 use crate::blobs::{ATTACHMENTS_MAX, StoredBlob};
 use crate::carry::CarriedItem;
+use crate::clocks::KeptClocks;
 use crate::entry::Actor;
 use crate::entry::{
     AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, EvictedOwned,
-    Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned,
-    PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
+    Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, KeptClock, Pin, ProjectId, ProjectRef, PruneTrack,
+    PutItemsOwned, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
 };
-use crate::ids::{ContentHash, RunId, TrackId};
+use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
@@ -59,7 +60,7 @@ pub struct ProjectState {
     /// User items by id.
     pub items: BTreeMap<EntryRef, UserItemOwned>,
     /// Manual map segments by (from, to, start).
-    pub segments: BTreeMap<(ClockKey, ClockKey, Tick), ManualSegment>,
+    pub segments: BTreeMap<(ClockRef, ClockRef, Tick), ManualSegment>,
     /// Pins by (track, run), with their ranges.
     pub pins: BTreeMap<(TrackId, RunId), Option<ClockSpan>>,
     /// Attached files by id, at their current path.
@@ -74,6 +75,9 @@ pub struct ProjectState {
     pub absorbed: BTreeMap<ProjectId, AbsorbedState>,
     /// The bytes in the project's own file, by hash ([PutBlob](crate::Call::PutBlob)).
     pub blobs: BTreeMap<ContentHash, StoredBlob>,
+    /// The clocks that entries of this project named by a run, by run, kept for when the run is gone
+    /// ([Entry::clocks](crate::Entry::clocks)). Those of the projects beneath are theirs: [ProjectModel::kept_clocks] has all.
+    pub kept: BTreeMap<RunId, KeptClocks>,
 }
 
 /// One run of a [ProjectState].
@@ -109,6 +113,8 @@ pub struct RunState {
     pub opened: u64,
     /// The place of its last [Closed](crate::Call::Closed) entry among all the project's entries; none before one.
     pub last_closed: Option<u64>,
+    /// The clocks a compact that removed it kept of it ([Compact::clocks](crate::Compact::clocks)).
+    pub clocks: Vec<KeptClock>,
 }
 
 impl RunState {
@@ -154,24 +160,24 @@ impl ProjectState {
     }
 
     /// The manual map segments from clock `from` to clock `to`, in order.
-    pub fn manual_segments(&self, from: ClockKey, to: ClockKey) -> Vec<MapSegment> {
-        self.manual(from, to).map(|s| s.segment).collect()
+    pub fn manual_segments(&self, from: impl Into<ClockRef>, to: impl Into<ClockRef>) -> Vec<MapSegment> {
+        self.manual(from.into(), to.into()).map(|s| s.segment).collect()
     }
 
     /// Whether a manual segment from `from` to `to` belongs to a one-way map ([PutMapSegment::one_way]).
-    pub fn manual_one_way(&self, from: ClockKey, to: ClockKey) -> bool {
-        self.manual(from, to).any(|s| s.one_way)
+    pub fn manual_one_way(&self, from: impl Into<ClockRef>, to: impl Into<ClockRef>) -> bool {
+        self.manual(from.into(), to.into()).any(|s| s.one_way)
     }
 
     /// The clock pairs with manual segments, each once, in order.
-    pub fn manual_pairs(&self) -> impl Iterator<Item = (ClockKey, ClockKey)> + '_ {
+    pub fn manual_pairs(&self) -> impl Iterator<Item = (ClockRef, ClockRef)> + '_ {
         let mut last = None;
         self.segments
             .keys()
             .filter_map(move |&(from, to, _)| (last.replace((from, to)) != Some((from, to))).then_some((from, to)))
     }
 
-    fn manual(&self, from: ClockKey, to: ClockKey) -> impl Iterator<Item = &ManualSegment> + '_ {
+    fn manual(&self, from: ClockRef, to: ClockRef) -> impl Iterator<Item = &ManualSegment> + '_ {
         let range = (from, to, Tick(i64::MIN))..=(from, to, Tick(i64::MAX));
         self.segments.range(range).map(|(_, s)| s)
     }
@@ -229,7 +235,7 @@ impl ProjectState {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Subject {
     Item(EntryRef),
-    Segment(ClockKey, ClockKey, Tick),
+    Segment(ClockRef, ClockRef, Tick),
     Pin(TrackId, RunId),
     Put(FactRef),
     Cut(FactRef),
@@ -260,6 +266,8 @@ pub struct ProjectModel {
     pub(crate) next: BTreeMap<EntryTrack, u64>,
     /// Each entry applied.
     pub(crate) entries: BTreeMap<EntryRef, EntryApplied>,
+    /// The runs that entries kept clocks of, of those that did
+    keepers: BTreeMap<EntryRef, Vec<RunId>>,
     /// Every entry, in file order.
     order: Vec<EntryRef>,
     /// Entries in force no more, each with the undo, redo or revert in force that took it back.
@@ -310,6 +318,7 @@ impl ProjectModel {
             next: BTreeMap::new(),
             entries: BTreeMap::new(),
             order: Vec::new(),
+            keepers: BTreeMap::new(),
             negated: BTreeMap::new(),
             touched: BTreeMap::new(),
             actor: ActorId(0),
@@ -355,6 +364,11 @@ impl ProjectModel {
         self.entries.get(&at).map(|a| (&a.call, a.inverse.as_slice()))
     }
 
+    /// The runs that entry `at` kept clocks of, applied by this model.
+    pub(crate) fn runs_kept_by(&self, at: EntryRef) -> &[RunId] {
+        self.keepers.get(&at).map_or(&[], |runs| runs)
+    }
+
     /// The call of every entry this model holds, and the calls that undo it.
     pub(crate) fn held_calls(&self) -> impl Iterator<Item = &CallOwned> {
         self.entries.values().flat_map(|a| std::iter::once(&a.call).chain(&a.inverse))
@@ -363,6 +377,17 @@ impl ProjectModel {
     /// Apply `call`, written at `wall` by `actor`, as the next entry of its track: the entry and the calls that undo
     /// it. Nothing changes when it is refused.
     pub fn apply(&mut self, wall: Tick, actor: Actor, call: &CallOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
+        self.apply_keeping(wall, actor, call, &[])
+    }
+
+    /// [Self::apply] of an entry that keeps `clocks` ([Entry::clocks](crate::Entry::clocks)).
+    pub fn apply_keeping(
+        &mut self,
+        wall: Tick,
+        actor: Actor,
+        call: &CallOwned,
+        clocks: &[KeptClock],
+    ) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
         let track = call.track();
         if let EntryTrack::Facts(run) = track
             && self.is_foreign(run)
@@ -395,6 +420,10 @@ impl ProjectModel {
             }
             CallOwned::DefineActor(a) => self.owns_actor(a.id),
             _ => {}
+        }
+        let kept = self.keep_clocks(call, clocks);
+        if !kept.is_empty() {
+            self.keepers.insert(at, kept);
         }
         let place = self.applied;
         self.applied += 1;
@@ -691,11 +720,32 @@ impl ProjectModel {
         let EntryRef::Fact(at) = at else {
             unreachable!("a put goes on its run's facts track")
         };
-        if let Some(from) = p.from {
+        let over = if let Some(from) = p.from {
+            let (known, held) = (self.state.runs.contains_key(&p.run), self.foreign.get(&p.run).copied());
             self.take_run(p.run, from)?;
+            self.puts_over(p).inspect_err(|_| self.give_back_run(p.run, known, held))?
         } else if self.is_foreign(p.run) {
             return Err(Refusal::WrittenElsewhere { run: p.run });
+        } else {
+            self.puts_over(p)?
+        };
+        let tracks: BTreeSet<TrackId> = p.tracks.iter().copied().collect();
+        if tracks.is_empty() {
+            return Ok(Vec::new());
         }
+        let back = self.replaying.then(|| self.withdrawn(p, &over)).flatten();
+        if back.is_none() {
+            self.made.insert(at, Made { over: over.clone(), range: p.range, wall: self.wall });
+        }
+        let at = back.unwrap_or(at);
+        let empty = || PutState { tracks: BTreeSet::new(), range: p.range, over, from: p.from };
+        self.state.puts.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
+        Ok(vec![CallOwned::Withdraw(WithdrawOwned { put: at, tracks: tracks.into_iter().collect() })])
+    }
+
+    /// The puts that put `p` goes over, of those this model knows; refused where its run or a track of it is not to be
+    /// shown.
+    fn puts_over(&self, p: &PutOwned) -> Result<Vec<FactRef>, Refusal> {
         match self.state.runs.get(&p.run) {
             Some(r) if r.hidden => return Err(Refusal::Hidden { run: p.run }),
             Some(_) => self.has_tracks(p.run, &p.tracks)?,
@@ -713,18 +763,7 @@ impl ProjectModel {
         if let Some(missing) = over.iter().find(|o| !known(o)) {
             return Err(Refusal::Missing(self.missing_entry(EntryRef::Fact(*missing))));
         }
-        let tracks: BTreeSet<TrackId> = p.tracks.iter().copied().collect();
-        if tracks.is_empty() {
-            return Ok(Vec::new());
-        }
-        let back = self.replaying.then(|| self.withdrawn(p, &over)).flatten();
-        if back.is_none() {
-            self.made.insert(at, Made { over: over.clone(), range: p.range, wall: self.wall });
-        }
-        let at = back.unwrap_or(at);
-        let empty = || PutState { tracks: BTreeSet::new(), range: p.range, over, from: p.from };
-        self.state.puts.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
-        Ok(vec![CallOwned::Withdraw(WithdrawOwned { put: at, tracks: tracks.into_iter().collect() })])
+        Ok(over)
     }
 
     /// The newest put made of `p`'s run, range and over-references that shows none of its tracks: the put an undone
@@ -926,8 +965,16 @@ impl ProjectModel {
                 self.state.mirrors.remove(&f.path);
                 Ok(Vec::new())
             }
-            CallOwned::Compact(c) => self.compact(&c.runs),
-            CallOwned::Prune(p) => self.prune(p.runs.as_deref().unwrap_or_default()),
+            CallOwned::Compact(c) => {
+                let done = self.compact(&c.runs, &c.clocks);
+                self.forget_clocks(if done.is_ok() { &c.forgets } else { &[] });
+                done
+            }
+            CallOwned::Prune(p) => {
+                let done = self.prune(p.runs.as_deref().unwrap_or_default());
+                self.forget_clocks(if done.is_ok() { &p.forgets } else { &[] });
+                done
+            }
             _ => return None,
         })
     }
@@ -950,13 +997,15 @@ impl ProjectModel {
         Ok(Vec::new())
     }
 
-    /// Hidden runs whose bytes a compact removed: no restore brings them back.
-    fn compact(&mut self, runs: &[RunId]) -> Applied {
+    /// Hidden runs whose bytes a compact removed: no restore brings them back. `clocks` are what it keeps of theirs.
+    fn compact(&mut self, runs: &[RunId], clocks: &[KeptClock]) -> Applied {
         if let Some(&run) = runs.iter().find(|r| self.state.runs.get(r).is_some_and(|r| !r.hidden)) {
             return Err(Refusal::NotHidden { run });
         }
         for run in runs {
-            self.run(*run)?.removed = true;
+            let r = self.run(*run)?;
+            r.removed = true;
+            r.clocks = clocks.iter().filter(|c| c.run == *run).copied().collect();
         }
         Ok(Vec::new())
     }
@@ -976,7 +1025,8 @@ impl ProjectModel {
             CallOwned::PutMapSegment(p) => {
                 let a0 = p.segment.a0();
                 let lies = |o: &MapSegment| o.a0() != a0 && o.a1().is_none_or(|e| a0 < e) && p.segment.a1().is_none_or(|e| o.a0() < e);
-                if let Some(o) = self.state.manual(p.from, p.to).find(|o| lies(&o.segment)) {
+                let (from, to) = p.clocks();
+                if let Some(o) = self.state.manual(from, to).find(|o| lies(&o.segment)) {
                     return Some(Err(Refusal::MapOverlap { a0: o.segment.a0() }));
                 }
             }
@@ -995,20 +1045,29 @@ impl ProjectModel {
                 Ok(Vec::new())
             }
             CallOwned::PutMapSegment(p) => {
-                let key = (p.from, p.to, p.segment.a0());
+                let (from, to) = p.clocks();
+                let key = (from, to, p.segment.a0());
                 Ok(vec![
                     match s.segments.insert(key, ManualSegment { segment: p.segment, one_way: p.one_way }) {
                         Some(old) => CallOwned::PutMapSegment(PutMapSegment { segment: old.segment, one_way: old.one_way, ..*p }),
-                        None => CallOwned::DropMapSegment(DropMapSegment { from: p.from, to: p.to, a0: p.segment.a0() }),
+                        None => CallOwned::DropMapSegment(DropMapSegment {
+                            from: p.from,
+                            to: p.to,
+                            a0: p.segment.a0(),
+                            from_run: p.from_run,
+                            to_run: p.to_run,
+                        }),
                     },
                 ])
             }
-            CallOwned::DropMapSegment(d) => match s.segments.remove(&(d.from, d.to, d.a0)) {
+            CallOwned::DropMapSegment(d) => match s.segments.remove(&(d.clocks().0, d.clocks().1, d.a0)) {
                 Some(m) => Ok(vec![CallOwned::PutMapSegment(PutMapSegment {
                     from: d.from,
                     to: d.to,
                     segment: m.segment,
                     one_way: m.one_way,
+                    from_run: d.from_run,
+                    to_run: d.to_run,
                 })]),
                 None => Ok(Vec::new()),
             },
@@ -1346,8 +1405,8 @@ pub(crate) fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) ->
             });
             core::iter::once(Subject::Item(d.id)).chain(children).collect()
         }
-        CallOwned::PutMapSegment(p) => vec![Subject::Segment(p.from, p.to, p.segment.a0())],
-        CallOwned::DropMapSegment(d) => vec![Subject::Segment(d.from, d.to, d.a0)],
+        CallOwned::PutMapSegment(p) => vec![Subject::Segment(p.clocks().0, p.clocks().1, p.segment.a0())],
+        CallOwned::DropMapSegment(d) => vec![Subject::Segment(d.clocks().0, d.clocks().1, d.a0)],
         CallOwned::Pin(p) => vec![Subject::Pin(p.track, p.run)],
         CallOwned::Unpin(u) => vec![Subject::Pin(u.track, u.run)],
         CallOwned::Reference(r) => vec![Subject::Reference(r.project)],

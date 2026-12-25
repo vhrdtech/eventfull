@@ -152,8 +152,13 @@ fn place_playing(h: &mut Harness<'_, State>, at_ns: (i64, i64), plays_ns: (i64, 
     let span = TickSpan::new(Tick(at_ns.0), Tick(at_ns.1)).expect("a span");
     let range = TickSpan::new(Tick(plays_ns.0), Tick(plays_ns.1)).expect("a range");
     let host = h.state().view.clock().key();
-    let on = |track| AnchorOwned { clock: host, place: Place::Span(span), on: OnOwned::Track(track) };
-    let source = |anchor, track| ClipSource { anchor, track, clock: MEDIA_CLOCK, range };
+    let on = |track| AnchorOwned {
+        clock: host,
+        place: Place::Span(span),
+        on: OnOwned::Track(track),
+        run: None,
+    };
+    let source = |anchor, track| ClipSource { anchor, track, clock: MEDIA_CLOCK, range, run: None };
     let clip = ClipOwned {
         name: name.into(),
         colour: None,

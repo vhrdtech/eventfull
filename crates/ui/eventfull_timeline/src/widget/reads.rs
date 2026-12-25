@@ -29,9 +29,9 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    Apart, ChainReader, Change, Damage, DamagedChunk, Described, EventReads, EventSummary, GridIndex, HeldRun, Hole, HoleWhy, LaneTrack,
-    LayerPlace, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, StretchKind,
-    Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
+    Apart, ChainReader, Change, ClockNames, Damage, DamagedChunk, Described, EventReads, EventSummary, GridIndex, HeldRun, Hole, HoleWhy,
+    LaneTrack, LayerPlace, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot,
+    StretchKind, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
 use eventfull_view::LaneMap;
@@ -149,6 +149,8 @@ pub(crate) struct Runs {
     /// Where each closed run opened here ends on each clock its tracks count ([HeldRun::ends]): a track's value
     /// holds up to it, no further. A run whose end did not read is not listed.
     ends: BTreeMap<RunId, BTreeMap<ClockKey, Tick>>,
+    /// The names of the clocks as the epoch began: every clock here goes by its name.
+    names: Arc<ClockNames>,
     /// The projects whose layers the catalogue keeps apart as the epoch began: a lane reads its part of a track.
     apart: Apart,
     /// Each grid track of more than one layer: its layers' runs and the ticks each owns (TL-255).
@@ -271,7 +273,10 @@ impl Runs {
 
     /// [Self::open] for the tracks `of`, among those of `tracks`.
     fn open_for<'a>(store: &Store, tracks: &Tracks, of: impl Iterator<Item = &'a TrackFacts>, pinned: &BTreeSet<RunId>) -> Self {
-        let mut runs = Self::default();
+        let mut runs = Self {
+            names: Arc::clone(tracks.clock_graph().names()),
+            ..Self::default()
+        };
         if let Ok(snap) = store.snapshot() {
             runs.live = snap.runs.keys().copied().collect();
         }
@@ -486,6 +491,7 @@ impl Runs {
             Change::Track { run, track, .. } => self.open.contains_key(run) || self.waits.contains(&(*run, *track)),
             Change::Run { run, .. } => self.open.contains_key(run),
             Change::Project { .. } => true,
+            Change::Covered { .. } => false,
         })
     }
 }
@@ -510,7 +516,8 @@ fn open_one(store: &Store, runs: &mut Runs, run: RunId) {
     match store.read_run(run) {
         Ok(r) => {
             if let Ok(ends) = r.ends() {
-                runs.ends.insert(run, ends);
+                let ends = ends.into_iter().map(|(key, end)| (runs.names.name(run, key), end));
+                runs.ends.insert(run, ends.collect());
             }
             runs.open.insert(run, r);
         }
@@ -849,12 +856,12 @@ impl<'r> Readers<'r> {
         self.runs.holds_to(facts)
     }
 
-    /// The definitions of `run`.
+    /// The definitions of `run`, each clock under its name ([ClockNames::named]).
     pub(crate) fn described(&mut self, store: &Store, run: RunId) -> Result<Arc<Described>, LaneError> {
         if let Some(d) = self.described.get(&run) {
             return Ok(Arc::clone(d));
         }
-        let d = store.described(run)?;
+        let d = self.runs.names.named(run, &store.described(run)?);
         self.described.insert(run, Arc::clone(&d));
         Ok(d)
     }

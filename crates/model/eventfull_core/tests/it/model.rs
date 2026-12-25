@@ -99,11 +99,15 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
             to: ClockKey(9),
             segment: segment(),
             one_way: b & 4 != 0,
+            from_run: None,
+            to_run: None,
         }),
         17 => CallOwned::DropMapSegment(DropMapSegment {
             from: ClockKey(u64::from(b % 2)),
             to: ClockKey(9),
             a0: segment().a0(),
+            from_run: None,
+            to_run: None,
         }),
         18 => CallOwned::Pin(Pin {
             track,
@@ -128,7 +132,7 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
         _ => match y % 8 {
             0 => CallOwned::Undo(Undo { of: entry }),
             1 => CallOwned::Redo(Redo { of: entry }),
-            2 => CallOwned::Compact(CompactOwned { runs: vec![r] }),
+            2 => CallOwned::Compact(CompactOwned { runs: vec![r], clocks: vec![], forgets: vec![] }),
             3 => CallOwned::PruneTrack(PruneTrack { run: r, track, head: head(c) }),
             4 => {
                 let start = i64::from(x.rem_euclid(12));
@@ -256,7 +260,8 @@ fn delete_waits_for_withdrawal_and_compact_ends_restore() {
     m.apply(Tick(0), ACTOR, &CallOwned::DeleteRun(RunOnly { run: r })).expect("delete");
     let put_hidden = m.apply(Tick(0), ACTOR, &put);
     assert_eq!(put_hidden, Err(Refusal::Hidden { run: r }));
-    m.apply(Tick(0), ACTOR, &CallOwned::Compact(CompactOwned { runs: vec![r] })).expect("compact");
+    m.apply(Tick(0), ACTOR, &CallOwned::Compact(CompactOwned { runs: vec![r], clocks: vec![], forgets: vec![] }))
+        .expect("compact");
     assert_eq!(
         m.apply(Tick(0), ACTOR, &CallOwned::RestoreRun(RunOnly { run: r })),
         Err(Refusal::Removed { run: r })

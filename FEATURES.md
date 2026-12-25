@@ -59,6 +59,9 @@ checked against the code on 3 Dec 2026.
 | `eventfull_dataset` | Tables whose rows are no times, and grids: columns with a unit and a role, conditions, reads of a range, an every-nth or a peak-keeping selection. Builds for WASM. |
 | `eventfull_dataset_view` | What a table or a grid looks like without egui: plots of any column against any other, maps and cuts, families, limits. Builds for WASM. |
 | `eventfull_curve` | Steps on a curve of numbers: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, finding bands and fitting them with errors. no_std, builds for WASM. |
+| `eventfull_feed_api` | The contract of a block feed: attach with positions and limits, frames of definitions, blocks, gaps, marks and ends. no_std, builds for WASM. |
+| `eventfull_feed` | Both ends of a block feed without I/O or clock: sender, checking receiver, readers and writers for authors, a carrier in memory for tests. Builds for WASM. |
+| `eventfull_feed_store` | Joins a block feed to a store: tracks of a run as a source, a run as a sink. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
@@ -140,6 +143,7 @@ checked against the code on 3 Dec 2026.
     refused. A route composes the path's maps and reports them; a one-way map is walked forward only.
   - A manual segment from a tick on shifts a track's tail without rewriting an item (legacy `Track::timeshift`).
   - Where: `eventfull_store/src/clock_graph.rs`, `map_track.rs`. Tested: `eventfull_store/tests/it/clock_maps.rs`.
+  - Each run's data goes through that run's own maps first (CORE-235).
   - `MapFit` fits pairs of ticks seen on both clocks (a capture's frames and their arrival) into continuous segments
     within an error bound, the nominal rate kept where the pairs allow; a producer pushes them to a map track.
     Where: `eventfull_time/src/map/fit.rs`. Tested: its unit tests; `eventfull_packets/tests/it/host_map.rs`.
@@ -1241,6 +1245,51 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/check/` (`scan.rs`, `replay.rs`), the command in `eventfull_project_cli`.
   - Tested: `eventfull_store/tests/it/check.rs`, `eventfull_project_cli/tests/it/`; `eventfull_store_ops` checks each
     file store it drove.
+- 🚧 **CORE-235 clocks-of-each-run**
+  - Every run of a project file reads its own clocks and maps, whatever other runs define under the same keys: after a
+    reopen, a recovery, a compact, a cut and a copy too. A clock definition in the file names its run as owner.
+  - Data without a map of its own takes the map of the run that began first, never one that a module gave (FEED-7).
+    Runs with different maps are told as a conflict.
+  - One key with two rates or origins is two clocks, not lined up. The run that began first keeps the key.
+    In memory the others go by a name (`ClockNames`), which no module can change for a recording.
+  - A saved thing names the key and a run that defines it, always (`ClockRef`); it is never another clock of the key. A key
+    saved alone, by an older build, is the clock that goes by it now, not known while an earlier run does not read.
+  - The first mark on a clock keeps its rate and origin in its entry (`Entry::clocks`), 40 bytes once a clock. So it stays
+    known past a trim, a discard and a library let go, also where no track is on it. A trim or compact lets it go once
+    the run is gone and nothing names it, an undo included.
+  - A run taken again that defines such a key otherwise takes no new mark on it: `Refused::ClockDefinedAgain`.
+  - An item of another project goes through `ClockNames::taken_item`, a clipboard through `Clipboard::taken`: each clock
+    is put on a run here that agrees, a recording's only on a recording's, else told as unknown.
+  - A layout keeps rate and origin of its clocks. In another project each finds one that agrees on key, rate and origin.
+  - A run made of modules' runs alone counts as a module's. A module's run defines at most 256 clocks.
+  - Open: a mark made after a reopen on a clock that only a closed run had, on no track, is saved by its key alone: a module
+    can place it. An app's copy with one module among its inputs counts as a module's whole, a recording's clock in it too.
+    A layout that a host holds in memory keeps the old names of its groups. A run made of a library's module is known
+    as a module's only once it is shown. Each has an ignored test.
+  - A host calls `LayoutOwned::save_clocks` before it writes a layout and `load_clocks` after it reads one. A comment or
+    clip that goes to another process passes `ClockNames::saved_item`.
+  - A file with such clocks states core wire `w4.18`: an older build refuses it (`Refused::WireLine`).
+  - Runs of an older build share one clock per key and read as before. Such a run taken again gets clocks of its own for
+    new tracks; its earlier tracks stay on the shared ones.
+  - `ef check` names the older runs whose shared clock or map was defined differently again. The definition that was
+    replaced stands in the file before the first track of the later run, while that piece is kept.
+  - Not told apart: a run of an older build that corrected its own map while another run shared it.
+  - Names are made again when the state of any run differs from the one they were made of (`RunNow`), never by a list of
+    events; closed runs are read in one pass over the file's index. An open, a refresh, a close and a compact make them, so
+    a view that draws finds them made: with 1000 runs, 0.1 ms a frame while a module defines clocks, 0.9 ms at worst.
+  - Where: `eventfull_store/src/{describe,clock_graph}.rs`, `clock_names/`, `project/{run,resume,compact}.rs`,
+    `check/shared.rs`; `eventfull_view/src/inspect/time/maps.rs`, `layout.rs`.
+  - Tested: `eventfull_store/src/clock_names/anew.rs` (names kept against names made anew after random operations),
+    `eventfull_store_ops` (`marks.rs`, `seeds-marks/`; fuzz target `mark-ops`, `just fuzz-mark-ops`),
+    `eventfull_store/tests/it/{run_clocks,taken_marks,module_maps,layer_clocks}.rs`,
+    `eventfull_feed_store/tests/it/{attack,plain_key}.rs`, `eventfull_view/tests/it/{clock_names,inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
+- 🐛 **CORE-240 clock-names-after-trim**
+  - After a trim the names may tell another set of clocks than the files, until the project is opened again. A run left by
+    the trim keeps a clock whose definition went with the piece. A run begun again under a trimmed run's id lacks the
+    clocks that the file still says of that one; only fixed ids (`RunOptions::nonce`) come twice.
+  - No mark is affected: its clock is kept (CORE-235), and no clock is taken for another.
+  - Ignored tests: `eventfull_store/src/clock_names/anew.rs` (`a_run_begun_again_after_a_trim_says_what_its_file_says`,
+    `a_run_that_a_trim_leaves_says_what_its_files_say`).
 - 🐛 **CORE-208 compact-carries-every-definition**
   - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
     definitions, 4 KB on each compact after. No call or item is lost.
@@ -1250,7 +1299,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-209 run-open-own-part**
   - Opening a run of a project file walks its own definitions, index entries and pages, however many runs the file holds.
   - A run of 16 tracks: 54 entries at 80 runs and at 640, about 80 µs; before, 95 µs and 270 µs.
-  - Clocks, maps, bundles and other shared items go to every reader. A track number that changes owner within a file does
+  - Bundles and other shared items go to every reader, a clock and its maps to the run that owns it (CORE-235). A track number that changes owner within a file does
     too: the first run lets it go.
   - Not covered: a project kept as a folder of pieces, a memory project and pieces added while followed read whole indexes.
   - Where: `eventfull_store/src/read/project_index.rs` (`ByOwner`, `Filed::file_shared`), `read/work.rs` (`indexed`).
@@ -4619,7 +4668,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - A trim is refused while a needed picture in its pieces doesn't read, until the same bytes are put again. A read
     opens every piece of a folder project.
   - Core wire `w4.17`, stated by a project file from its first attachment on: an older build reads files without one
-    and refuses the others (`Refused::WireLine`). Layouts hold core's types: view wire `w5.34`.
+    and refuses the others (`Refused::WireLine`). Layouts hold core's types: view wire `w5.35`.
   - Where: `eventfull_core/src/blobs.rs`, `eventfull_store/src/attachments.rs`,
     `eventfull_store/src/project/attachments.rs`.
   - Tested: `eventfull_store/tests/it/attachments.rs` (cut at every block of a put, damage, limits, undo over a
@@ -5335,7 +5384,8 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Fuzz targets for the shape and for a module's answers; their corpora are replayed as tests.
   - The tests run on Linux and Windows in CI; macOS is built only.
   - Where: `eventfull_module_trial/src/bin/module_hostile.rs`, `fuzz/`, `.github/workflows/ci.yml`.
-  - Open: wire_weaver's client keeps two kinds of messages of a flooding module without a limit; two ignored tests show it (P2401#24dec-1424).
+  - A module that floods a stream nobody reads loses its link; the reason is in the client's connection events.
+  - Open: `EndReason::LinkLost` does not carry that reason.
   - Tested: `eventfull_module_trial/tests/it/hostile.rs`.
 - ✅ **MOD-8 module-call-filter**
   - A seccomp filter on a confined module on Linux refuses what Landlock leaves open: local sockets, so no service of the system
@@ -5372,6 +5422,147 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - The host trusts no report: its text is cut and cleaned, and a few a second are shown.
   - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/long.rs`, `eventfull_module_host/src/{end,reports}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{start,hostile,kit}.rs`.
+- ✅ **MOD-12 module-credit-sinks**
+  - A contract may have credit sinks: `serve!` hands each to the module as a method that reads its items.
+  - `Contract::credit` is the buffer of each, 16 KiB unless the contract says more; the host never has more on the way.
+  - The items of an open sink come while a call runs. Opening a sink or a stream waits for the calls before it, so a host opens them first.
+  - A module's link holds no message back to gather more. Credit comes back at once, which more than doubled the rate into a module.
+  - Where: `eventfull_module/src/{serve,run}.rs`, `eventfull_module_api/src/contract.rs`.
+  - Tested: `eventfull_module_trial/tests/it/kit.rs`.
+
+## Block feed (`FEED`)
+
+Tracks of a run, live or recorded, go from one program to another as tape blocks. A position is an item's number in its
+track of one run. The receiver believes nothing it is sent, and a recording never waits for a feed.
+
+- ✅ **FEED-1 feed-contract**
+  - `FeedApi`: `attach` with positions, limits and `delay_max`, a credit sink of frames in, a reliable stream of frames out, `detach`.
+  - `Frame`: part of a definition or a block, gap with count and cause, mark, count of late items, end of a track, finish of the feed.
+  - An item too large for the other side is left out as a gap of cause `TooLarge`; limits below `Limits::check`'s floors are refused in an attach.
+  - Frames are 64 KiB, the credit into a module and the window out of it 1 MiB each.
+  - `MemoryLink` (feature `fakes`) delays, cuts and breaks by a seed on a clock the test moves.
+  - Where: `eventfull_feed_api/src/`, `eventfull_feed/src/{carrier,memory}.rs`; P2555#24dec-1140b.
+  - Tested: `eventfull_feed_api/tests/it/`.
+- ✅ **FEED-2 feed-sender**
+  - `Sender` cuts what a `Source` supplies into frames; it holds one block at most and goes on from the receiver's positions.
+  - It names a time to be polled again only while the carrier has room.
+  - `Cutter` encodes items as blocks within the receiver's limits; a sealed chunk goes as it is where it fits.
+  - Only the tracks of an output count against the receiver's limit of tracks: an input has as many as were attached.
+  - Where: `eventfull_feed/src/{sender,source,cut}.rs`.
+  - Tested: `eventfull_feed/tests/it/{sender,order,feed}.rs`; `order.rs` over any order of news, acknowledgements, breaks and resumes.
+- ✅ **FEED-3 feed-receiver**
+  - `Receiver` checks frames, puts blocks together within the limits, checks blocks against their definitions, and keeps the next item per track.
+  - A frame out of place, a block that lies about its items, times or size, and an unknown track are refused by name.
+  - A bundle is taken only under the hash of its bytes. After a resume a track and its clock must be defined as before; maps may grow.
+  - An output's track names as its owner no run, the output's own or a run among the attach's inputs; another is refused by name.
+  - Maps that take the place of another may have 16 MiB per run (`REPLACED_MAPS_MAX`); an author hears it at the map, before it is sent.
+  - The definitions of an output count once over all attaches of its run.
+  - A track that had no items yet starts at the number a later attach gives as its first.
+  - Texts of an output that could read as something else are refused in a definition and cleaned in the reason of an end.
+  - Another run of an input starts from its beginning; an output goes on in the same run only. `News::Restart` says that a track's run is over.
+  - A map between the same two clocks replaces the one before; of the limit of definitions it takes the last one's bytes.
+  - `Late` counts a track's items that came too late: it never goes down within an attach, and is news only when it grew.
+  - Where: `eventfull_feed/src/receiver/`, `eventfull_feed/src/{form,error}.rs`.
+  - Tested: `eventfull_feed/tests/it/refuse/`, a test per check that breaks it.
+  - Open: names inside the bundle of an item type are not looked at; who decodes them has to.
+- ✅ **FEED-4 store-cursor**
+  - `RunCursor` reads tracks of a run by item number, sealed chunks and open items whose numbers are final, and goes on as the run grows.
+  - It looks when the store says that something changed, never by a timer, and keeps no item in the store.
+  - Among tracks of one clock, or of clocks with a map, the earliest next start comes first; clocks without a map take turns.
+  - A track with items waits for at most as many named gaps or ends as there are tracks, however far behind the others are.
+  - A track whose file is gone is refused with the path of the file.
+  - `Pressure::RealTime` goes on at the newest item once it is further behind than `behind_max`, and names what it left out.
+  - `Store::readers` lists each cursor with its policy, how far it is behind, and what it skipped or lost.
+  - `late_items` gives how many items of a track went to the backfill run.
+  - Items the memory limit dropped, items the files lack and the end of a track are given as such.
+  - A writer that goes without closing its run ends the tracks for every reader.
+  - A cursor that is stuck costs the writer nothing measurable: 58 ns per item pushed with it and without (release, quiet PC).
+  - Time covered is said per track (`RunWriter::cover_track_to`, `end_track`): a mark of one track says nothing of another on its clock.
+  - An item at the last tick is read, live and closed; samples past it are refused when pushed. A track that cannot be finished does not keep
+    its run from closing.
+  - Where: `eventfull_store/src/{run_cursor,readers}.rs`.
+  - Tested: `eventfull_store/tests/it/{run_cursor,coverage,last_tick}.rs`; the first has the measurement too.
+- 🚧 **FEED-5 store-source**
+  - `StoreSource` sends tracks of runs with the definitions they need, clocks and tracks renumbered for the feed; the numbers hold
+    over a resume, and a source made after a restart gives the same.
+  - Open items go in blocks of their own once the oldest has waited `delay_max`.
+  - After each block, and when the run is written further, a mark says up to where a track is complete.
+  - `Late` goes out when the late count of a track grows. Late items are in the backfill run and are not sent.
+  - A run that was aborted or cut ends its tracks as failed, with the reason.
+  - `go_on` is the one reading of an attach's answer: a position in another run is dropped, a track not attached is refused.
+  - It takes the cursor's policy; what that skips goes as a gap of cause `FellBehind`.
+  - A run that came through a feed goes under the numbers of its first run, holes as gaps with their causes, so a copy of a copy keeps them.
+  - The list of a run's numbers is read in pieces within a limit of bytes, and of a live run only what is new. A list that contradicts
+    itself is refused (`SourceError::Numbers`).
+  - A state track, and a track the store wrote for itself, are refused by name.
+  - Where: `eventfull_feed_store/src/{source,steps,define}.rs`.
+  - Tested: `eventfull_feed_store/tests/it/{source,feed}.rs`.
+  - Open: relation breaks, which only recordings of other programs have, are not told: an author sees the values
+    fall, `StoreSink` refuses by name (P2555#24dec-2343).
+  - Open: state tracks through a feed (P2555#24dec-2343b).
+- ✅ **FEED-6 store-sink**
+  - `StoreSink` writes what a feed brings into a run of its own; `close` is told how the feed ended, and one that
+    stopped leaves the run aborted, with the reason.
+  - `for_module` marks the run as made by a module (`StoreNote::ByModule`), `for_app` only when an input is of such a run. The mark is in the
+    run itself: it survives a reopening and goes to backfill runs, straightened runs and copies.
+  - The store numbers what it holds, so numbers after a gap differ from the feed's. `stored_item` says which stored item a feed's number is,
+    `FeedNumbers` reads the same from the run later, with what was left out and why.
+  - That list is a hidden track beside the fed one, written from the first item and before its track, so a run
+    that a crash ended has it.
+  - Each track states its origin: the rows the app gives, the inputs row among them; one that lacks items adds rows
+    with the count of late ones and of those left out. An app gives at most 14 rows, and none under the names the sink writes.
+  - Numbers that nobody can know, as the memory limit dropped their list, read as `Forgotten`. A track is refused past 65,536 told causes.
+  - Refused by name: a track whose owner is neither this run nor an input, the same track from two source runs, another run of a track after
+    `Restart`, and a second, different map between equal clocks. So two live runs that share both clocks stop when one of them refines its map.
+  - A module's clock with the key of one in its inputs and another definition is refused (`ClockRefused::OtherInInput`).
+    A clock as an input's run defines it is taken whatever other runs say, and a run that does not read is passed over.
+  - A module's clocks and maps are its run's own: they replace none of a recording (CORE-235).
+  - A module's run is refused past `OUTPUT_BYTES_MAX` (64 GiB as it comes, `with_bytes_max`); the memory on the way is bounded by the window.
+  - `late_items` gives how many items of a track the run lacks because they came too late.
+  - Where: `eventfull_feed_store/src/{sink,numbers,numbering}.rs`, `RunWriter::{add_feed_numbers_track, mark_by_module}`.
+  - Maps of a module's run place only clocks that no recording has: a map that would join others is left out and told
+    (`ClockGraph::left_out`), in the inspector too.
+  - Where the maps are chosen: `eventfull_store/src/clock_graph.rs`, `eventfull_view/src/inspect/time/maps.rs`.
+  - Tested: `eventfull_feed_store/tests/it/{sink,feed,copies,whole_way,numbering,numbers,attack}.rs`,
+    `eventfull_store/tests/it/{feed_numbers,module_mark,module_maps,replaced_maps}.rs`.
+- ✅ **FEED-7 feed-author**
+  - `ReadItems` and `WriteItems` are what an author reads and writes items with; `FeedReader` reads a carrier, `Pump` joins the two.
+  - A track begins at a number: a writer that keeps numbers goes on under it, for one that counts itself `Pump` moves the numbers of gaps.
+  - `start_samples` takes the time grid of the source, so a change of scale keeps the times.
+  - `FeedWriter` writes over a carrier and keeps what is on the way until the other side took it; it says when there is room again.
+    `FeedWriter::inputs` is a host's side: any label, as many tracks as were asked for.
+  - `halves` shares one carrier between a reader and a writer.
+  - `WriteItems::restart` says that a track's run is over: a writer that holds one run of a track refuses there.
+  - `StoreReader` reads a store in the same program, without blocks: one kernel gives the same over it and over a feed.
+  - `ByTime` gives items of several tracks in order of time by their marks, equal ticks by track number. At its limit of bytes it gives the
+    oldest and counts it as out of order.
+  - Where: `eventfull_feed/src/{read,write,pump,batch,values,answer}.rs`, `eventfull_feed/src/{writer,by_time}/`, `eventfull_feed_store/src/reader.rs`.
+  - Tested: `eventfull_feed/tests/it/{writer,by_time,pump,answer,feed}.rs`, `eventfull_feed_store/tests/it/reader.rs`.
+- ✅ **FEED-8 link-carrier**
+  - `HostCarrier` and `ModuleCarrier` are the two ends of a feed over a module's link: a credit sink in, a reliable stream out.
+  - Each way has a stream of `Taken` beside it: how many frames the other program took, not only received. A count is made when the one before was read.
+  - A caller opens all four streams anew after each answer to an attach; nothing of an earlier attach is taken.
+  - An author implements `FeedModule` and mounts `Feeds` in its contract.
+  - A call beside a full feed takes at most 5 ms in 99 of 100 cases. Measured with a credit of 1 MiB: at most 2.0 ms beside a feed into the
+    module, at most 0.94 ms beside one that is full both ways at 1105 to 1237 MiB/s each way.
+  - Opening a stream waits for the calls that run, so an app attaches a feed before a long call.
+  - Where: `eventfull_module_host/src/feed.rs`, `eventfull_module/src/feed.rs`.
+  - Tested: `eventfull_module_trial/tests/it/feed_link.rs`, through a confined module.
+- ✅ **FEED-9 hostile-feed**
+  - `module_feed_hostile` lies in every field of a frame, in its counts and in its answers, and floods past the window. Each lie is refused by
+    name or ends the link with the reason. A flood of frames of any size takes at most 32 MiB of the app's memory.
+  - Fuzz targets `feed-frames`, `feed-blocks` and `feed-store`; their seeds are replayed as tests.
+  - `feed-store` sends well-formed random news into the sink of a store with recordings, copies the run twice, reopens, and compares all.
+    `just fuzz-feed-store` runs for breadth, without a sanitizer; `just fuzz-feed-store-deep` with one, from a part of the same corpus.
+  - Where: `eventfull_module_trial/src/{untrusted_feed.rs,untrusted_store/}`, `eventfull_module_trial/src/bin/module_feed_hostile.rs`, `fuzz/`.
+  - Tested: `eventfull_module_trial/tests/it/{feed_hostile,feed_lies,feed_store}.rs`.
+- ✅ **FEED-10 feed-whole-path**
+  - `module_feed` takes raw IQ and CAN frames, live and recorded, and gives them back, compared item by item.
+  - A module that dies at any frame is replaced by a new one, which takes the run anew; one attached again goes on where each side is.
+  - `eventfull_benchmarks block-feed`, three runs: 924 to 1504 MB/s of samples into a module, 500 wanted. A recording keeps its rate
+    beside a stuck reader. A live item is there and back within 22.6 ms, 25 wanted; on a PC busy with other work the slowest took longer.
+  - Where: `eventfull_module_trial/src/bin/module_feed.rs`, `eventfull_benchmarks/src/block_feed.rs`.
+  - Tested: `eventfull_module_trial/tests/it/feed/`.
 
 ## Datasets (`DATA`)
 

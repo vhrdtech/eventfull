@@ -21,7 +21,12 @@ fn options() -> StoreOptions {
 
 /// A marker with text `text`, put on the project.
 fn marker(store: &Store, text: &str) {
-    let anchor = AnchorOwned { clock: ClockKey(1), place: Place::At(Tick(1)), on: OnOwned::Time };
+    let anchor = AnchorOwned {
+        clock: ClockKey(1),
+        place: Place::At(Tick(1)),
+        on: OnOwned::Time,
+        run: None,
+    };
     let payload = TypedItemOwned {
         ty: eventfull_core::type_ref_owned("Marker"),
         value: text.as_bytes().to_vec(),

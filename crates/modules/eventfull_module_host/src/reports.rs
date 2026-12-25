@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eventfull_module_api::{REPORT_MAX, ReportOwned, misleads};
+use eventfull_module_api::{REPORT_MAX, ReportOwned, one_line};
 use exact_units::Ppm;
 
 /// The least time between two reports shown: four a second can still be read.
@@ -23,20 +23,8 @@ pub struct ShownReport {
 impl ShownReport {
     /// `report` without what must not be shown. The cut comes first, so a long text costs no more than a short one.
     pub fn of(report: ReportOwned) -> Self {
-        let ReportOwned { text: mut said, done } = report;
-        said.truncate(said.floor_char_boundary(REPORT_MAX));
-        let mut text = String::with_capacity(said.len());
-        for c in said.chars() {
-            if c.is_whitespace() || c.is_control() {
-                // one space for a run of them, none at the start
-                if !text.is_empty() && !text.ends_with(' ') {
-                    text.push(' ');
-                }
-            } else if !misleads(c) {
-                text.push(c);
-            }
-        }
-        text.truncate(text.trim_end().len());
+        let ReportOwned { text, done } = report;
+        let text = one_line(text, REPORT_MAX);
         Self { text, done: done.filter(|done| *done <= ALL_DONE) }
     }
 }

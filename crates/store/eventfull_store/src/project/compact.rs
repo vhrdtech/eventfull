@@ -2,8 +2,8 @@
 //!
 //! A compact removes every hidden run whose bytes are still there. The file's blocks are copied in file order into a
 //! new chain at a hidden name beside it ([compact_part](crate::layout::compact_part)), and the old pieces' cuts are kept. Left out are the data
-//! blocks of the removed runs' tracks, their track definitions and their own typed items (describe, hints,
-//! lineage-off). Their facts tracks stay, with the whole project track: the model reads the same. Track and clock
+//! blocks of the removed runs' tracks, their track definitions, their clocks with the maps between them, and their own
+//! typed items (describe, hints, lineage-off). Their facts tracks stay, with the whole project track: the model reads the same. Track and clock
 //! numbers stay as they were: a chain never gives a number twice. Attachments nothing needs ([super::attachments]) are left out too, and
 //! named in a [DropBlobs](eventfull_core::Call::DropBlobs) entry after the compact's; those kept keep their item numbers.
 //! The heads track ([crate::head]) stays whole, its
@@ -22,7 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::Path;
 
-use eventfull_core::{BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, OpenedOwned, ProjectId, ProjectModel, RunId};
+use eventfull_core::{
+    BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, KeptClock, OpenedOwned, ProjectId, ProjectModel, RunId,
+};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     Block, BlockKind, BlockWriter, CutPolicy, Definitions, DescribeOwned, FileBlocks, KeyedItem, OwnerId, PieceChain, PieceTapes,
@@ -98,13 +100,13 @@ pub(crate) fn sync_folder(dir: &Path) -> Result<(), StoreError> {
 
 impl ProjectInner {
     /// Compact the project file, see the [module docs](self). `check` is asked, with the runs to remove and the
-    /// writer held (no call or run can start meanwhile), whether they may go; its refusal writes
-    /// nothing, and neither does that of a state that lacks calls ([Self::state_whole]). With no run and no
+    /// writer held (no call or run can start meanwhile), whether they may go and what the project keeps of their clocks; its
+    /// refusal writes nothing, and neither does that of a state that lacks calls ([Self::state_whole]). With no run and no
     /// attachment to remove nothing is written either.
     pub(crate) fn compact(
         &self,
         unsure: UnsureState,
-        check: impl FnOnce(&[RunId]) -> Result<(), StoreError>,
+        check: impl FnOnce(&[RunId]) -> Result<Vec<KeptClock>, StoreError>,
     ) -> Result<FileCompacted, StoreError> {
         let Home::File(path) = &self.home else {
             return Err(StoreError::Refused(Refused::InMemory { what: "a compact" }));
@@ -136,8 +138,9 @@ impl ProjectInner {
                 unsure: Vec::new(),
             });
         }
-        check(&runs)?;
-        let call = (!runs.is_empty()).then(|| CallOwned::Compact(CompactOwned { runs: runs.clone() }));
+        let clocks = check(&runs)?;
+        let forgets = self.with_model(|m| m.kept_unneeded(&[]));
+        let call = (!runs.is_empty()).then(|| CallOwned::Compact(CompactOwned { runs: runs.clone(), clocks, forgets }));
         let (mut model, opened) = self.compact_asked(call.as_ref())?;
         let hashes: Vec<_> = attachments.iter().map(|b| b.hash).collect();
         let drop_blobs = (!hashes.is_empty()).then_some(CallOwned::DropBlobs(DropBlobsOwned { hashes }));
@@ -279,7 +282,15 @@ impl ProjectInner {
             let actor = self.options.actor;
             let place = Some(model.next_place());
             let (at, inverse) = model.apply(wall, actor, &call).map_err(StoreError::Project)?;
-            let entry = EntryOwned { wall, actor, open: self.open, call, inverse, place };
+            let entry = EntryOwned {
+                wall,
+                actor,
+                open: self.open,
+                call,
+                inverse,
+                place,
+                clocks: Vec::new(),
+            };
             blocks.push(entry_block(tracks.clock, tracks.project, &entry)?);
             made.push(at);
         }
@@ -520,6 +531,8 @@ struct Removed {
     owners: BTreeSet<[u8; 32]>,
     /// The numbers of their tracks defined so far, entry tracks left out
     tracks: BTreeSet<u32>,
+    /// The numbers of their clocks defined so far
+    clocks: BTreeSet<u32>,
     /// The attachments that stay; None: all, with values no entry names
     attachments: Option<AttachmentsKept>,
 }
@@ -546,6 +559,7 @@ impl Removed {
             runs: runs.iter().copied().collect(),
             owners: runs.iter().map(|r| r.to_tape().0).collect(),
             tracks: BTreeSet::new(),
+            clocks: BTreeSet::new(),
             attachments: None,
         }
     }
@@ -609,7 +623,7 @@ impl Removed {
     }
 
     /// Whether `record` stays: a definition or item of no removed run, or a record of a track no removed run owns.
-    /// A definition of a removed run's track is noted, so its data is left out too.
+    /// A definition of a removed run's track is noted, so its data is left out too, and one of its clock, so its maps are.
     fn keeps(&mut self, record: &ww_tape::Record<'_>) -> bool {
         if let RecordTrack::Data(track) = record.track {
             return !self.tracks.contains(&track.get());
@@ -626,6 +640,16 @@ impl Removed {
                 }
                 true
             }
+            Ok(DescribeOwned::Clock(c)) => {
+                let gone = self.owners.contains(&c.owner);
+                if gone {
+                    self.clocks.insert(c.number.get());
+                } else {
+                    self.clocks.remove(&c.number.get());
+                }
+                !gone
+            }
+            Ok(DescribeOwned::Map(m)) => !self.clocks.contains(&m.from.get()) && !self.clocks.contains(&m.to.get()),
             Ok(DescribeOwned::Item(item)) => match item_of(&item) {
                 ItemOf::Run(run) => !self.runs.contains(&run),
                 ItemOf::Declared(owners) => owners.is_empty() || !owners.iter().all(|o| self.owners.contains(o)),

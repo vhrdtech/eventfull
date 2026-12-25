@@ -396,7 +396,7 @@ fn compacted(path: &Path, times: usize) -> ProjectFile {
         }
     }
     p.call(CallOwned::DeleteRun(RunOnly { run: a })).expect("hidden");
-    p.inner.compact(crate::check::UnsureState::Refuse, |_| Ok(())).expect("compacted");
+    p.inner.compact(crate::check::UnsureState::Refuse, |_| Ok(Vec::new())).expect("compacted");
     p
 }
 

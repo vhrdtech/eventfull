@@ -124,7 +124,14 @@ fn a_manual_shift_moves_conversions_and_rewrites_no_item() {
     // the device's time base jumped at tick 1_000_000: from there on its ticks are 2 ms later on the host
     let from = 1_000_000;
     let shifted = segment(from, Some(BOOT1_TICKS), host(&before, from) + 2_000_000, drift(), 0);
-    let put = CallOwned::PutMapSegment(PutMapSegment { from: BOOT1, to: HOST, segment: shifted, one_way: false });
+    let put = CallOwned::PutMapSegment(PutMapSegment {
+        from: BOOT1,
+        to: HOST,
+        segment: shifted,
+        one_way: false,
+        from_run: None,
+        to_run: None,
+    });
     store.call(put).expect("put");
     let after = store.clock_graph().expect("graph");
     assert!(after.current(BOOT1, HOST).expect("map").manual);
@@ -135,7 +142,13 @@ fn a_manual_shift_moves_conversions_and_rewrites_no_item() {
     assert!(used.first().is_some_and(|u| u.manual));
     // dropped, the estimate is in force again
     store
-        .call(CallOwned::DropMapSegment(DropMapSegment { from: BOOT1, to: HOST, a0: Tick(from) }))
+        .call(CallOwned::DropMapSegment(DropMapSegment {
+            from: BOOT1,
+            to: HOST,
+            a0: Tick(from),
+            from_run: None,
+            to_run: None,
+        }))
         .expect("drop");
     assert_eq!(host(&store.clock_graph().expect("graph"), 1_234_567), host(&before, 1_234_567));
 }
@@ -151,6 +164,8 @@ fn a_map_that_would_close_a_loop_is_refused_or_left_out_and_named() {
         to: BOOT1,
         segment: segment(0, None, 0, Ratio64::ONE, 0),
         one_way: false,
+        from_run: None,
+        to_run: None,
     });
     assert!(matches!(store.call(back), Err(StoreError::Refused(Refused::MapLoop { from: HOST, to: BOOT1 }))));
     let selfish = CallOwned::PutMapSegment(PutMapSegment {
@@ -158,6 +173,8 @@ fn a_map_that_would_close_a_loop_is_refused_or_left_out_and_named() {
         to: BOOT1,
         segment: segment(0, None, 0, Ratio64::ONE, 0),
         one_way: false,
+        from_run: None,
+        to_run: None,
     });
     assert!(matches!(store.call(selfish), Err(StoreError::Refused(Refused::MapLoop { .. }))));
     // a later run's definitions map boot 1 to boot 2: the map tracks came first, so this one closes the loop
@@ -212,7 +229,14 @@ fn a_one_way_edit_map_converts_forward_only() {
         (segment(100, Some(200), 1_040, half, 0), true),
     ] {
         store
-            .call(CallOwned::PutMapSegment(PutMapSegment { from: VIDEO, to: HOST, segment: s, one_way }))
+            .call(CallOwned::PutMapSegment(PutMapSegment {
+                from: VIDEO,
+                to: HOST,
+                segment: s,
+                one_way,
+                from_run: None,
+                to_run: None,
+            }))
             .expect("put");
     }
     let graph = store.clock_graph().expect("graph");

@@ -40,6 +40,8 @@ mod shape;
 
 use ww_api::prelude::*;
 
+#[cfg(feature = "std")]
+pub use check::one_line;
 pub use check::{is_id, is_own_group, misleads};
 pub use contract::{Contract, SafeStop, Unfit};
 pub use error::{Part, ShapeError};

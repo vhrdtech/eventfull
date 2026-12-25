@@ -1,0 +1,31 @@
+[package]
+name = "eventfull_feed"
+description = "A block feed of eventfull: sends and receives the tracks of a run as tape blocks, over any carrier, without I/O or a clock"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[features]
+# `MemoryLink`, a carrier in memory on a clock the test moves, which delays, cuts and breaks by a seed
+fakes = []
+
+[dependencies]
+eventfull_feed_api = { workspace = true, features = ["std"] }
+eventfull_module_api = { workspace = true, features = ["std"] }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true, features = ["information", "std"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+# the hash of an API bundle
+ww_self = { workspace = true }
+
+[dev-dependencies]
+eventfull_feed = { workspace = true, features = ["fakes"] }
+
+[lints]
+workspace = true

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eventfull_core::{CallOwned, RunId, TracksOwned};
+use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 use ww_tape::{
     ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDef, TrackDefOwned,
@@ -17,6 +18,7 @@ use ww_tape::{DescribeError, InputError, WriteError};
 use ww_tape_mux::{CallError, ChunkSender, GridHandle, GridOptions, Leaves, MuxError, RecordsHandle, SampleLeaves, StateHandle, TapeMux};
 use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
+use super::held::HeldClocks;
 use super::{Home, ProjectInner};
 use crate::error::{CodecError, KeyedRefused, Refused, StoreError};
 use crate::live::{LiveRun, MemoryHome, PieceHome, PieceLoc};
@@ -31,8 +33,20 @@ pub(crate) struct ProjectRun {
     owner: OwnerId,
     /// The mux's number of each clock, by the run's own number
     clocks: BTreeMap<u32, ClockNum>,
+    /// The mux's number of the clock without an owner that a track of an older build's run stays on, by the run's own
+    /// number of the track ([Self::keep_clock])
+    kept_clocks: BTreeMap<u32, ClockNum>,
     /// The mux's number of each track, by the run's own number
     tracks: BTreeMap<u32, TrackNum>,
+    /// A track of the run on each of the mux's clocks: a clock's maps are put with the definition of a track on it
+    on_clocks: BTreeMap<ClockNum, TrackNum>,
+    /// A map came after a track was defined: no definition put since may lead to it
+    late_map: bool,
+    /// The run's own clocks and maps as the mux holds them, those of its sessions before that no track led to among them
+    held: HeldClocks,
+    /// The clocks the project file gave the run when it was taken again, none for a run begun; once it is ended, with
+    /// those written since
+    in_file: Vec<Clock>,
     /// The run's describe items held by the mux: their bytes and hashes.
     items: Vec<(Vec<u8>, ww_tape::ItemHash)>,
     /// Where the run's own record blocks go: its live log
@@ -118,7 +132,12 @@ impl ProjectRun {
             project,
             run,
             clocks: BTreeMap::new(),
+            kept_clocks: BTreeMap::new(),
             tracks: BTreeMap::new(),
+            on_clocks: BTreeMap::new(),
+            late_map: false,
+            held: HeldClocks::default(),
+            in_file: Vec::new(),
             items: Vec::new(),
         };
         let bundles = bundles
@@ -142,6 +161,7 @@ impl ProjectRun {
         items: &[Vec<u8>],
     ) -> Result<Self, StoreError> {
         let records = project.mux()?.records();
+        let held = project.held_items().clocks_of(run);
         let mut r = Self {
             home: home_of(&project, live),
             owner: run.to_tape(),
@@ -149,7 +169,12 @@ impl ProjectRun {
             project,
             run,
             clocks: BTreeMap::new(),
+            kept_clocks: BTreeMap::new(),
             tracks: BTreeMap::new(),
+            on_clocks: BTreeMap::new(),
+            late_map: false,
+            held,
+            in_file: Vec::new(),
             items: Vec::new(),
         };
         // a reopen refused writes nothing
@@ -202,17 +227,23 @@ impl ProjectRun {
         Ok(())
     }
 
-    /// Define clock `def`, numbered `def.number` by the run, in the project file.
+    /// Define clock `def`, numbered `def.number` by the run, in the project file as the run's own: another run's clock
+    /// of its key stays as it is.
     pub(crate) fn add_clock(&mut self, def: &ClockDefOwned) -> Result<(), StoreError> {
-        let spec = ClockSpec {
-            key: def.key,
-            rate: def.rate,
-            resolution: def.resolution,
-            origin: def.origin,
-            label: &def.label,
-        };
-        let n = self.project.mux()?.define_clock(spec).map_err(StoreError::Mux)?;
+        let mux = self.project.mux()?;
+        self.project.state_owned_clocks(&mux)?;
+        let n = mux.define_clock(clock_spec(def, self.owner.0)).map_err(StoreError::Mux)?;
         self.clocks.insert(def.number.get(), n);
+        self.held.clocks.insert(n, crate::describe::clock_from_tape(def)?);
+        Ok(())
+    }
+
+    /// Leave track `track`, by the run's own number, on clock `def` of the project file, which names no owner: what an
+    /// older build wrote of a run taken again stays on the clock it was written on. `def` is that clock as the run
+    /// reads it, so its definition stays as it is.
+    pub(crate) fn keep_clock(&mut self, track: u32, def: &ClockDefOwned) -> Result<(), StoreError> {
+        let n = self.project.mux()?.define_clock(clock_spec(def, [0; 32])).map_err(StoreError::Mux)?;
+        self.kept_clocks.insert(track, n);
         Ok(())
     }
 
@@ -223,7 +254,7 @@ impl ProjectRun {
     }
 
     /// Define map `map`, between clocks numbered by the run, in the project file.
-    pub(crate) fn add_map(&self, map: &ww_tape::ClockMapOwned) -> Result<(), StoreError> {
+    pub(crate) fn add_map(&mut self, map: &ww_tape::ClockMapOwned) -> Result<(), StoreError> {
         let num = |n: ClockNum| {
             self.clocks
                 .get(&n.get())
@@ -237,7 +268,10 @@ impl ProjectRun {
         });
         let bytes = held.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let def = Describe::from_ww_bytes(&bytes).map_err(StoreError::Encode)?;
-        self.project.mux()?.define_all(&[def]).map_err(StoreError::Mux)
+        self.project.mux()?.define_all(&[def]).map_err(StoreError::Mux)?;
+        self.held.maps.insert((num(map.from)?, num(map.to)?));
+        self.late_map |= !self.on_clocks.is_empty();
+        Ok(())
     }
 
     /// Define tracks `defs` of the run in the project file, each with its identity id, owned by the run and on the mux's
@@ -249,6 +283,9 @@ impl ProjectRun {
         }
         let numbers = defs.iter().map(|(def, ..)| self.define_only(def)).collect::<Result<Vec<_>, _>>()?;
         self.project.mux()?.put_definitions(&numbers).map_err(StoreError::Mux)?;
+        for ((def, ..), number) in defs.iter().zip(&numbers) {
+            self.note_clock(def, *number)?;
+        }
         self.tracks.extend(defs.iter().map(|(def, ..)| def.number.get()).zip(numbers.iter().copied()));
         let outs = defs
             .iter()
@@ -335,8 +372,16 @@ impl ProjectRun {
     /// number there.
     fn define(&mut self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
         let number = self.define_unnumbered(def)?;
+        self.note_clock(def, number)?;
         self.tracks.insert(def.number.get(), number);
         Ok(number)
+    }
+
+    /// Take track `number`, defined as `def`, as one on its clock.
+    fn note_clock(&mut self, def: &TrackDefOwned, number: TrackNum) -> Result<(), StoreError> {
+        let clock = LogOut::clock(self, def.number.get(), def.clock.get())?;
+        self.on_clocks.insert(clock, number);
+        Ok(())
     }
 
     /// Define track `def` as [Self::define] does, without a number of the run: a track the store keeps for the run,
@@ -350,7 +395,7 @@ impl ProjectRun {
 
     /// Define track `def` in the mux, its definition not put into the file yet.
     fn define_only(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
-        let clock = LogOut::clock(self, def.clock.get())?;
+        let clock = LogOut::clock(self, def.number.get(), def.clock.get())?;
         let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
         spec.clock = clock;
@@ -393,11 +438,37 @@ impl ProjectRun {
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
     /// every unit sent before them placed.
     pub(crate) fn end(&mut self, facts: Vec<CallOwned>) -> Result<(), StoreError> {
+        if self.late_map {
+            // a closed run is read from the file: its maps are not to come there with a later piece
+            let tracks: Vec<TrackNum> = self.on_clocks.values().copied().collect();
+            self.project.mux()?.put_definitions(&tracks).map_err(StoreError::Mux)?;
+            self.late_map = false;
+        }
         for call in facts {
             self.project.call(call)?;
         }
         self.let_items_go();
+        let written = self.held.written_with(self.on_clocks.keys().copied());
+        let unwritten = self.held.clocks.keys().any(|n| !written.contains(n));
+        let held = std::mem::take(&mut self.held);
+        for (_, clock) in held.clocks.iter().filter(|(n, _)| written.contains(n)) {
+            if !self.in_file.contains(clock) {
+                self.in_file.push(clock.clone());
+            }
+        }
+        self.project.held_items().clocks_ended(self.run, unwritten.then_some(held));
         Ok(())
+    }
+
+    /// The project file gave the run `clocks` as it was taken again.
+    pub(crate) fn opened_with(&mut self, clocks: Vec<Clock>) {
+        self.in_file = clocks;
+    }
+
+    /// The clocks that the project file gives the run, once [Self::end] ended it: those it was taken again with and those
+    /// written since.
+    pub(crate) fn clocks_in_file(&self) -> &[Clock] {
+        &self.in_file
     }
 
     /// The run is written no more: its items stay in the mux only while no other run needs their room.
@@ -429,9 +500,9 @@ impl LogOut for ProjectRun {
         self.tracks.get(&track).copied().ok_or(StoreError::Refused(Refused::UnknownTrack { number: track }))
     }
 
-    fn clock(&self, clock: u32) -> Result<ClockNum, StoreError> {
-        self.clocks
-            .get(&clock)
+    fn clock(&self, track: u32, clock: u32) -> Result<ClockNum, StoreError> {
+        let kept = self.kept_clocks.get(&track);
+        kept.or_else(|| self.clocks.get(&clock))
             .copied()
             .ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: clock }))
     }
@@ -439,6 +510,18 @@ impl LogOut for ProjectRun {
     fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError> {
         self.records.send(block.to_vec()).map_err(StoreError::Mux)?;
         Ok(())
+    }
+}
+
+/// Clock `def` as ww_tape takes it, `owner`'s.
+fn clock_spec(def: &ClockDefOwned, owner: [u8; 32]) -> ClockSpec<'_> {
+    ClockSpec {
+        key: def.key,
+        rate: def.rate,
+        resolution: def.resolution,
+        origin: def.origin,
+        label: &def.label,
+        owner,
     }
 }
 

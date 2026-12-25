@@ -4,7 +4,7 @@
 
 use core::time::Duration;
 
-use eventfull_time::{Clock, FloatSecs};
+use eventfull_time::{Clock, ClockKey, FloatSecs};
 
 use crate::window::{Window, WindowError};
 
@@ -28,6 +28,13 @@ impl Glide {
     pub(crate) fn new(from: Window, to: Window, duration: Duration) -> Self {
         debug_assert!(!duration.is_zero(), "a glide takes time");
         Self { from, to, duration, gone: Duration::ZERO, shown: from }
+    }
+
+    /// The same move under the name `clock` of the reference clock.
+    pub(crate) fn rename_clock(&mut self, clock: ClockKey) {
+        for w in [&mut self.from, &mut self.to, &mut self.shown] {
+            *w = w.with_clock(clock);
+        }
     }
 
     /// Whether the view shows `window`, the one of the last step: the glide goes on from it.

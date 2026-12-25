@@ -33,6 +33,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mark-ops"
+path = "src/mark_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "module-shape"
 path = "src/module_shape.rs"
 test = false
@@ -42,6 +49,27 @@ bench = false
 [[bin]]
 name = "module-answers"
 path = "src/module_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feed-frames"
+path = "src/feed_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feed-blocks"
+path = "src/feed_blocks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feed-store"
+path = "src/feed_store.rs"
 test = false
 doc = false
 bench = false

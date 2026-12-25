@@ -411,6 +411,7 @@ fn an_agents_op_shows_in_a_running_view() {
         clock,
         place: Place::At(Tick(RUN_NS / 2)),
         on: eventfull_core::OnOwned::Time,
+        run: None,
     };
     let id = store
         .call_made_as(AGENT, |_, next| {

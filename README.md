@@ -22,6 +22,8 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_curve`](crates/model/eventfull_curve) | model | Steps on curves for eventfull: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, and a fit of bands with errors |
 | [`eventfull_dsp`](crates/model/eventfull_dsp) | model | Signal processing for eventfull: a radix-2 FFT, windows and the windowed short-time power spectrum, the same bits everywhere |
 | [`eventfull_export_api`](crates/model/eventfull_export_api) | model | The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back |
+| [`eventfull_feed`](crates/model/eventfull_feed) | model | A block feed of eventfull: sends and receives the tracks of a run as tape blocks, over any carrier, without I/O or a clock |
+| [`eventfull_feed_api`](crates/model/eventfull_feed_api) | model | The contract of a block feed of eventfull: tape blocks between two programs in bounded frames, with their definitions, gaps and marks |
 | [`eventfull_module_api`](crates/model/eventfull_module_api) | model | What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use |
 | [`eventfull_picture`](crates/model/eventfull_picture) | model | Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index |
 | [`eventfull_reader_api`](crates/model/eventfull_reader_api) | model | The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables and grids with conditions given back |
@@ -33,6 +35,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_audio_record`](crates/store/eventfull_audio_record) | store | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back |
 | [`eventfull_bursts`](crates/store/eventfull_bursts) | store | The burst detector: bursts of a series (cracks, clicks, hits) as events with peak, energy, rise time and spectral centroid |
 | [`eventfull_dataset`](crates/store/eventfull_dataset) | store | Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through |
+| [`eventfull_feed_store`](crates/store/eventfull_feed_store) | store | Joins a block feed of eventfull to a store: sends the tracks of its runs, and writes what a feed brings into a run |
 | [`eventfull_field`](crates/store/eventfull_field) | store | A numeric field of a track's items read by its path through their type's API bundle, and a filter on it |
 | [`eventfull_filter`](crates/store/eventfull_filter) | store | The filter producer: the items of an events track whose field passes a filter, copied into an events track of a run of its own |
 | [`eventfull_follow`](crates/store/eventfull_follow) | store | A series track's sealed samples followed for a producer: the input's facts, its samples at full scale, the run record |

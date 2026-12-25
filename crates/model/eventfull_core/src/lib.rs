@@ -7,6 +7,8 @@ mod blobs;
 mod burst;
 #[cfg(feature = "std")]
 mod carry;
+#[cfg(feature = "std")]
+mod clocks;
 mod entry;
 mod head;
 mod hints;
@@ -30,9 +32,9 @@ pub use burst::{BURST_PATH, Burst};
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
     EndMirror, Entry, EntryRef, EntryTrack, Evicted, EvictedTrack, Eviction, FactRef, FileId, Frontier, Gap, GapFrom, HeadRef, ItemEdit,
-    Keep, MirrorFailed, NewItem, OpenId, Opened, PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment,
-    Reach, Redo, Reference, Relink, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo,
-    Unpin, Withdraw,
+    Keep, KeptClock, MirrorFailed, NewItem, OpenId, Opened, PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems,
+    PutMapSegment, Reach, Redo, Reference, Relink, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch,
+    Tracks, Undo, Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -45,7 +47,7 @@ pub use hints::{
     ColourFamily, ColourHint, HintedTrack, PlaceHint, ShownHint, SizeClass, TRACK_NOTE_MAX, TRACK_ORIGIN_NAME_MAX, TRACK_ORIGIN_ROWS_MAX,
     TRACK_ORIGIN_VALUE_MAX, TrackHints, TrackNote, TrackOrigin,
 };
-pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
+pub use ids::{BlobRef, ClockRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use map_track::{
     MAP_FROM_DIMENSION, MAP_ITEM_PATH, MAP_TO_DIMENSION, MAP_TRACK_NAME, MAP_TRACK_ROOT, MapItem, map_track_key, map_track_pair,
 };
@@ -57,13 +59,14 @@ pub use media::{
 };
 pub use project::{Limit, Missing, Refusal, UserRefusal};
 pub use run::{
-    COVERS_PARTS_MAX, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, CoversPartsRefused, Declared, InputCheckpoint, InputRead,
-    LineageOff, LiveLogMark, OpenRead, OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote,
-    TrackRead, Unfolded,
+    COVERS_PARTS_MAX, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, CoversPartsRefused, Declared, FeedStretch,
+    InputCheckpoint, InputRead, LeftOut, LeftOutCause, LineageOff, LiveLogMark, OpenRead, OriginStretch, Producer, RangeHashed,
+    RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use slots::{
-    AbsorbedSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows, PutSlot,
-    ReferenceSlot, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot,
+    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows,
+    PutSlot, ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot,
+    TracksSlot,
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
@@ -73,6 +76,8 @@ pub use user::{
 
 #[cfg(feature = "std")]
 pub use blobs::DropBlobsOwned;
+#[cfg(feature = "std")]
+pub use clocks::KeptClocks;
 #[cfg(feature = "std")]
 pub use entry::{
     AbortOwned, AbsorbOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned,
@@ -101,12 +106,13 @@ pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, R
 pub use refs::{AbsorbedState, ReferenceState};
 #[cfg(feature = "std")]
 pub use run::{
-    ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned, RunRecordOwned, TrackReadOwned,
+    ChainEntryOwned, DeclaredOwned, FeedStretchOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned,
+    RunRecordOwned, TrackReadOwned,
 };
 #[cfg(feature = "std")]
 pub use slots::{
-    AbsorbedSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PutShowsOwned, PutSlotOwned,
-    ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
+    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PutShowsOwned,
+    PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
 };
 #[cfg(feature = "std")]
 pub use user::{
@@ -134,6 +140,15 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 /// A project that holds blobs ([Call::PutBlob]) states [VERSION] on its project track. One that never did stays readable
 /// by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
+
+/// The wire version a run's describe states when the run owns its clocks.
+///
+/// Each of its clock definitions names the run as owner, so other runs of the file with a clock of the same key change
+/// nothing of it.
+///
+/// A run whose describe states an older one was begun by a build that shared one definition per key among all runs. It
+/// keeps that wire when a later build writes it on.
+pub const WIRE_OF_OWNED_CLOCKS: WireVersion = WireVersion::new(4, 18);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and

@@ -79,7 +79,7 @@ pub(crate) fn unrecorded(
             eventfull_view::unrecorded::marks((gaps, Absence::NotComputed), axis, &aff, out.entry(ask.track).or_default());
             continue;
         }
-        let Ok(map) = routes.get(tracks.clock_graph(), facts.clock, r.clock.key()) else {
+        let Ok(map) = routes.get(tracks.clock_graph(), facts.run, facts.clock, r.clock.key()) else {
             continue;
         };
         if r.instead.iter().any(|(t, _)| *t == ask.track) || statuses.get(&ask.track).is_some_and(|f| f.derived) {

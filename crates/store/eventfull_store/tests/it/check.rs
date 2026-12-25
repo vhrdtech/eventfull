@@ -46,6 +46,7 @@ pub(crate) fn marker(store: &Store, text: &str) -> EntryRef {
         clock: common::HOST,
         place: Place::At(Tick(1)),
         on: OnOwned::Time,
+        run: None,
     };
     let payload = TypedItemOwned {
         ty: eventfull_core::type_ref_owned("Marker"),

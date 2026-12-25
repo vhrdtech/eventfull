@@ -368,7 +368,8 @@ impl<'a> Runs<'a> {
                 let (of, lost) = self.resolve(input.run);
                 let from = self.track(of, track, lost);
                 let why = stale.iter().filter(|s| s.run == run && s.track == track && (s.input == input.run || s.input == of));
-                let why = why.map(|s| &s.why).find(|why| changed(why, read.range.as_ref()));
+                let range = read.range.map(|r| self.tracks.clock_graph().names().span(of, r));
+                let why = why.map(|s| &s.why).find(|why| changed(why, range.as_ref()));
                 out.push(Input { part: self.part(of, read), from, stale: why.map(StaleWhy::from) });
             }
         }
@@ -401,7 +402,7 @@ impl<'a> Runs<'a> {
 }
 
 /// Whether `why`, said of a track that a run read, holds for its read of `range`: a run may read a track in parts, and
-/// only some of them changed.
+/// only some of them changed. The range counts its clock by name.
 fn changed(why: &Stale, range: Option<&ClockSpan>) -> bool {
     match why {
         Stale::NoPointer => true,

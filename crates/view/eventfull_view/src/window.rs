@@ -261,6 +261,12 @@ impl Window {
         self.anchor.clock
     }
 
+    /// The same window under the name `clock` of its reference clock.
+    pub(crate) fn with_clock(mut self, clock: ClockKey) -> Self {
+        self.anchor.clock = clock;
+        self
+    }
+
     /// The time from the anchor to the start edge, where time is earliest.
     pub fn start(&self) -> FloatSecs {
         self.start

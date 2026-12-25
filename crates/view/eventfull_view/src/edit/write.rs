@@ -87,7 +87,9 @@ pub enum ClipWrite {
 
 /// Takes the edits of clips: the blade's cuts, the drags of clips and their edges, and the clip keys.
 pub trait ClipWriter: Send {
-    /// Makes or sends `write`, `store` the project as the timeline read it; None when it changes nothing.
+    /// Makes or sends `write`, `store` the project as the timeline read it; None when it changes nothing. A writer that
+    /// sends it to another process sends each item as it is saved
+    /// ([ClockNames::saved_item](eventfull_store::ClockNames::saved_item)): the clocks' names hold in this process.
     ///
     /// # Errors
     ///

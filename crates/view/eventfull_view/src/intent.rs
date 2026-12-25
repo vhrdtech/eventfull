@@ -406,6 +406,7 @@ impl EditIntent {
             call,
             inverse,
             place: None,
+            clocks: Vec::new(),
         })
     }
 }

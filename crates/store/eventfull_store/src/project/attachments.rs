@@ -203,7 +203,7 @@ impl ProjectInner {
         &self,
         mux: &TapeMux<RunTapes>,
         w: &mut Written,
-        (actor, call): (Actor, CallOwned),
+        (actor, call): (Actor, super::Keeping),
         copies: &[(BlobRef, Vec<u8>)],
     ) -> Result<EntryRef, StoreError> {
         let mut stored = Vec::with_capacity(copies.len());
@@ -211,7 +211,7 @@ impl ProjectInner {
             stored.push(CallOwned::PutBlob(self.store_value(mux, w, *blob, bytes)?));
         }
         let at = w.model.next_ref(EntryTrack::Project);
-        let (before, after) = if ids_of_entry(&call, at) {
+        let (before, after) = if ids_of_entry(&call.call, at) {
             (Vec::new(), stored)
         } else {
             (stored, Vec::new())
@@ -239,7 +239,7 @@ impl ProjectInner {
     /// entry that says so.
     fn store_value(&self, mux: &TapeMux<RunTapes>, w: &mut Written, blob: BlobRef, bytes: &[u8]) -> Result<StoredBlob, StoreError> {
         let tracks = self.tracks.ok_or(StoreError::Refused(Refused::ReadOnly))?;
-        self.state_blob_wire(mux, w)?;
+        self.state_wire(mux, w)?;
         let track = mux.define_track(attachments_track(tracks.clock)).map_err(StoreError::Mux)?;
         let mut values = mux.bytes(track, BytesOptions::default()).map_err(StoreError::Mux)?;
         let id = values.begin(self.options.wall_now().0).map_err(StoreError::Mux)?;
@@ -263,7 +263,7 @@ impl ProjectInner {
 
     /// State this build's wire version on the project track, once, before the first thing an older reader would lose
     /// bytes by: such a reader refuses the file from then on.
-    pub(super) fn state_blob_wire(&self, mux: &TapeMux<RunTapes>, w: &mut Written) -> Result<(), StoreError> {
+    pub(super) fn state_wire(&self, mux: &TapeMux<RunTapes>, w: &mut Written) -> Result<(), StoreError> {
         if w.wire == VERSION {
             return Ok(());
         }

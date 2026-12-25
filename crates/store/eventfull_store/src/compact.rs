@@ -70,6 +70,7 @@ impl Store {
         if project.folder().is_some() {
             return Err(StoreError::Refused(Refused::Layout { what: "a compact" }));
         }
+        let says = inner.names_and_says().1;
         // asked with the project's writer held: no run begins or reopens meanwhile
         let done = project.compact(inner.options.unsure_state, |runs| {
             if let Some(run) = inner.writing() {
@@ -78,7 +79,7 @@ impl Store {
             if let Some(run) = runs.iter().find(|r| inner.held_out(**r)) {
                 return Err(StoreError::Runs(RunRefused::Held { run: *run }));
             }
-            Ok(())
+            Ok(crate::clock_names::removed_clocks(runs, &says))
         })?;
         if done.runs.is_empty() && done.attachments.is_empty() {
             return Ok(Compacted {
@@ -106,6 +107,8 @@ impl Store {
                 Err(why) => gone.left.push(RunHole { run: *first, why }),
             }
         }
+        // the file is another: what every run says of clocks is read from it here, not by the view that asks next
+        inner.make_clock_names();
         inner.raise();
         Ok(Compacted {
             runs: done.runs,

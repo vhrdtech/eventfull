@@ -864,7 +864,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()),
         };
         let to = if ask.clock.is_none() { r.clock.key() } else { facts.clock };
-        let map = routes.get(tracks.clock_graph(), facts.clock, to).map_err(LaneError::Route);
+        let map = routes.get(tracks.clock_graph(), facts.run, facts.clock, to).map_err(LaneError::Route);
         let body = list.lanes.entry(ask.track).or_default();
         // a lane that fails adds nothing here; the loop below shows why
         let laid = on.map(|on| {
@@ -906,7 +906,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         } else {
             list.icon_rows.remove(&ask.track);
         }
-        let map = routes.get(tracks.clock_graph(), facts.clock, to).map_err(LaneError::Route);
+        let map = routes.get(tracks.clock_graph(), facts.run, facts.clock, to).map_err(LaneError::Route);
         let laid = on.and_then(|on| lay_out_lane(store, readers, (&common, on, map), (lane, ask), (body, &mut *bins, &mut budget)));
         list.lane_times.push((ask.track, started.elapsed()));
         if let Err(e) = laid {
@@ -1038,7 +1038,7 @@ fn step(
     } else if let Some(o) = own.iter().find(|o| o.clock.key() == facts.clock) {
         StepClock::Own { view: (&r.clock, r.window), lane: (&o.clock, o.window) }
     } else {
-        let map = routes.get(tracks.clock_graph(), facts.clock, r.clock.key()).map_err(|e| e.to_string())?;
+        let map = routes.get(tracks.clock_graph(), facts.run, facts.clock, r.clock.key()).map_err(|e| e.to_string())?;
         match map {
             Some(m) => StepClock::Mapped(LayerPlace::new(Arc::clone(m))),
             None => return Err("the track's clock has no map to the view's".to_owned()),
@@ -1827,7 +1827,7 @@ fn build_bins(
         };
         // a lane of the view's group on another clock builds its bins through its route, as its layout reads them
         let to = if ask.clock.is_none() { c.r.clock.key() } else { facts.clock };
-        let Ok(map) = routes.get(c.tracks.clock_graph(), facts.clock, to) else {
+        let Ok(map) = routes.get(c.tracks.clock_graph(), facts.run, facts.clock, to) else {
             continue;
         };
         cold.push(ColdLane {

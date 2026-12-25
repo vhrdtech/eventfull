@@ -46,7 +46,7 @@ fn bundles_over_64_kb_read_back() {
     let bundles: Vec<(Vec<u8>, Vec<u8>)> = [80_000, 200_000]
         .map(|len| {
             let bytes: Vec<u8> = eventfull_core::SNAPSHOT_BUNDLE.iter().copied().cycle().take(len).collect();
-            (blake3::hash(&bytes).as_bytes().to_vec(), bytes)
+            (ww_self::signature::api_hash(&bytes).to_vec(), bytes)
         })
         .to_vec();
     let root = tempfile::tempdir().expect("scratch");

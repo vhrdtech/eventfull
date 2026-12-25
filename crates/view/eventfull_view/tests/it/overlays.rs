@@ -157,7 +157,7 @@ fn layers_count_in_folds_and_folded_groups() {
         members: vec![TrackId(1)],
         views: Vec::new(),
     });
-    layout.set_collapsed(&GroupKeyOwned::User { name: "mine".into(), clock: None }, true);
+    layout.set_collapsed(&GroupKeyOwned::User { name: "mine".into(), clock: None, run: None }, true);
     let l = lanes(&tracks, &layout);
     let members = l.groups.iter().flat_map(|g| &g.entries).find_map(|e| match e {
         Entry::Group { members, collapsed: true, .. } => Some(members.clone()),

@@ -25,7 +25,7 @@ fn carried(store: &Store) -> Vec<Carried> {
 /// quoting.
 fn time_only() -> (tempfile::TempDir, Store) {
     let (dir, store) = sample::store();
-    let at = |place| vec![AnchorOwned { clock: HOST, place, on: OnOwned::Time }];
+    let at = |place| vec![AnchorOwned { clock: HOST, place, on: OnOwned::Time, run: None }];
     let a = post(
         &store,
         ANA,

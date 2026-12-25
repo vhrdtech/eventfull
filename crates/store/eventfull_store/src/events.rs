@@ -834,6 +834,9 @@ impl EventsWriter {
     /// state is read by tick, but changes the state in force over a stretch a reader may have read: it is counted late
     /// ([TrackSnapshot::late_items](crate::TrackSnapshot::late_items)). A state track's items have no stable ordinals.
     ///
+    /// Refused as [Refused::Closed] once the run is closed or its writer was dropped. An item refused while the writer
+    /// is dropped on another thread may still be in the run: don't write it again elsewhere as if it were lost.
+    ///
     /// A track whose relations carry values refuses it ([ItemRule::RelationValues]): use [Self::push_related].
     pub fn push(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8]) -> Result<(), StoreError> {
         self.push_related(start, end, flags, payload, &[])
@@ -852,7 +855,8 @@ impl EventsWriter {
     pub fn push_related(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8], values: &[u64]) -> Result<(), StoreError> {
         self.shared.check_data()?;
         let shared = Arc::clone(&self.shared);
-        self.t().push(&shared, (start, end, flags, payload), values)
+        self.t().push(&shared, (start, end, flags, payload), values)?;
+        shared.check_left()
     }
 
     /// Put `value` of key `key` at `at` on a keyed state track ([ww_tape::TrackRepeat::Keyed]): the key's value from
@@ -868,7 +872,8 @@ impl EventsWriter {
     pub fn put_key(&mut self, at: Tick, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
         self.shared.check_data()?;
         let shared = Arc::clone(&self.shared);
-        self.t().put_key(&shared, at, key, Some(value))
+        self.t().put_key(&shared, at, key, Some(value))?;
+        shared.check_left()
     }
 
     /// Delete key `key` at `at` on a keyed state track: it has no value from then on, and later pieces don't carry it.
@@ -876,7 +881,8 @@ impl EventsWriter {
     pub fn delete_key(&mut self, at: Tick, key: &[u8]) -> Result<(), StoreError> {
         self.shared.check_data()?;
         let shared = Arc::clone(&self.shared);
-        self.t().put_key(&shared, at, key, None)
+        self.t().put_key(&shared, at, key, None)?;
+        shared.check_left()
     }
 
     /// Seal the whole open chunk now, so its items are in the files (a live writer's flush); the backfill run's

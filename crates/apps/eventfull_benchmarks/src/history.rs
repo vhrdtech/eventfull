@@ -173,7 +173,7 @@ fn shown(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn options_of(release: u64) -> RunOptions {
     let words = (0..BUNDLE_BYTES as u64 / 8).map(|i| (i + 1).wrapping_mul(release + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
     let bytes: Vec<u8> = words.flat_map(u64::to_le_bytes).collect();
-    let hash = bytes.iter().take(32).copied().collect();
+    let hash = ww_self::signature::api_hash(&bytes).to_vec();
     let mut options = RunOptions::deterministic();
     options.bundles.push((hash, bytes));
     options

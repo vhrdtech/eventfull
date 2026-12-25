@@ -29,7 +29,7 @@ pub struct Msg {
 }
 
 /// The API hash [type_ref] names.
-pub const HASH: [u8; 8] = *b"msgs0001";
+pub const HASH: [u8; 8] = [0x9d, 0xf6, 0xae, 0x15, 0xfe, 0x0f, 0xc5, 0x83];
 
 /// The crate that defines [Msg].
 pub fn krate() -> FullVersionOwned {
@@ -140,5 +140,15 @@ pub fn type_ref() -> TypeRefOwned {
         krate: krate(),
         path: "Msg".into(),
         wire: Some(WIRE),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hash_is_that_of_the_bundle() {
+        assert_eq!(ww_self::signature::api_hash(&bundle()), HASH);
     }
 }

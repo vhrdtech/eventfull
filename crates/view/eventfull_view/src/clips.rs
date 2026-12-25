@@ -53,7 +53,7 @@ pub fn clips_on(items: &[ShownItem], track: TrackId, clock: ClockKey) -> Vec<Cli
             let (OnOwned::Track(t), Place::Span(span)) = (&a.on, a.place) else {
                 continue;
             };
-            if *t != track || a.clock != clock {
+            if *t != track || a.clock_ref() != clock.into() {
                 continue;
             }
             out.push(ClipOn {
@@ -216,7 +216,7 @@ pub fn split_at(items: &[ShownItem], at: Tick, clock: ClockKey) -> Result<Vec<It
     let mut changes = Vec::new();
     let mut k = 0;
     for shown in items.iter().filter(|s| matches!(s.payload, UserPayload::Clip(_))) {
-        if shown.item.anchors.first().is_none_or(|a| a.clock != clock) {
+        if shown.item.anchors.first().is_none_or(|a| a.clock_ref() != clock.into()) {
             continue;
         }
         if let Some((before, after)) = split_clip(&shown.item, at, ItemChange::placeholder(k))? {
@@ -245,12 +245,13 @@ pub fn ripple_delete(items: &[ShownItem], id: EntryRef, locked: &dyn Fn(TrackId)
     let gap = spans.iter().copied().reduce(|a, b| a.hull(b)).ok_or(IntentError::NotAClip)?;
     let len = gap.len().ok_or(IntentError::OutOfRange)?;
     let back = Ticks(len.0.checked_neg().ok_or(IntentError::OutOfRange)?);
-    let clock = shown.item.anchors.first().map(|a| a.clock);
+    let clock = shown.item.anchors.first().map(AnchorOwned::clock_ref);
     let own: BTreeSet<TrackId> = shown.item.anchors.iter().filter_map(|a| a.on.track()).collect();
     let rippled = |t: TrackId| own.contains(&t) || locked(t);
     let mut later: Vec<(Tick, &ShownItem)> = Vec::new();
     for s in items.iter().filter(|s| s.item.id != id && matches!(s.payload, UserPayload::Clip(_))) {
-        if s.item.anchors.iter().any(|a| Some(a.clock) != clock) || !s.item.anchors.iter().any(|a| a.on.track().is_some_and(rippled)) {
+        if s.item.anchors.iter().any(|a| Some(a.clock_ref()) != clock) || !s.item.anchors.iter().any(|a| a.on.track().is_some_and(rippled))
+        {
             continue;
         }
         let Ok(spans) = spans_of(&s.item) else { continue };
@@ -392,11 +393,11 @@ fn clip_of(item: &UserItemOwned) -> Result<ClipOwned, IntentError> {
 
 /// The span of each anchor of clip `item`, all on one clock.
 fn spans_of(item: &UserItemOwned) -> Result<Vec<TickSpan>, IntentError> {
-    let clock = item.anchors.first().map(|a| a.clock);
+    let clock = item.anchors.first().map(AnchorOwned::clock_ref);
     item.anchors
         .iter()
         .map(|a| match a.place {
-            Place::Span(s) if Some(a.clock) == clock => Ok(s),
+            Place::Span(s) if Some(a.clock_ref()) == clock => Ok(s),
             Place::Span(_) => Err(IntentError::Clocks),
             _ => Err(IntentError::NotAClip),
         })
@@ -432,7 +433,7 @@ fn lies_over(a: &AnchorOwned, b: &AnchorOwned) -> bool {
     let (OnOwned::Track(ta), OnOwned::Track(tb), Place::Span(sa), Place::Span(sb)) = (&a.on, &b.on, a.place, b.place) else {
         return false;
     };
-    ta == tb && a.clock == b.clock && sa.start() < sb.end() && sb.start() < sa.end()
+    ta == tb && a.clock_ref() == b.clock_ref() && sa.start() < sb.end() && sb.start() < sa.end()
 }
 
 /// Whether `def` defines an edit track: its items are clips ([CLIP_PATH]), a producer's

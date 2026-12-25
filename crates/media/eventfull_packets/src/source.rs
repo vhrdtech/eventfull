@@ -253,6 +253,7 @@ impl TapePackets {
                     }
                 }
                 Change::Run { .. } | Change::Project { .. } => whole = true,
+                Change::Covered { .. } => {}
             }
         }
         if !touched && !whole {

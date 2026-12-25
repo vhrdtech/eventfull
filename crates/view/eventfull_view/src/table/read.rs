@@ -62,7 +62,7 @@ pub fn read_table(store: &Store, run: RunId, track: TrackId, decoders: &Decoders
     if !matches!(def.kind, TrackKindOwned::Events(_)) {
         return Err(TableError::NotEvents(track));
     }
-    let counts = described.clocks.get(&def.clock.get()).map(Clock::key);
+    let counts = described.clocks.get(&def.clock.get()).map(|c| store.clock_names().name(run, c.key()));
     if counts != Some(clock.key()) {
         return Err(TableError::OtherClock { track, clock: counts });
     }

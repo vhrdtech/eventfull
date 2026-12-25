@@ -333,7 +333,7 @@ fn call(threads: &[CsvThread], clock: &Clock, next: EntryRef) -> Result<CallOwne
         for c in &thread.comments {
             let id = next.item_id(items.len()).expect("read_csv holds a CSV to the rows one entry puts");
             let anchor = thread.place.filter(|_| root.is_none());
-            let anchor = anchor.map(|place| AnchorOwned { clock: clock.key(), place, on: OnOwned::Time });
+            let anchor = anchor.map(|place| AnchorOwned { clock: clock.key(), place, on: OnOwned::Time, run: None });
             let item = UserItemOwned {
                 id,
                 anchors: anchor.into_iter().collect(),
