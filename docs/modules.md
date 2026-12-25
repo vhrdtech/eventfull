@@ -266,7 +266,7 @@ fn the_program_keeps_the_contract() {
 }
 ```
 
-The test kit cannot know what your numbers should be. Write tests of your own for that, with `run_step`, which runs a step on columns you give.
+The test kit cannot know what your numbers should be. Write tests of your own for that, with `run_step`, which runs a step on columns you give. In this example, `smooth` and `window` are short helpers in the same test file.
 
 <!-- from: crates/fixtures/eventfull_example_step/tests/it/main.rs -->
 ```rust
