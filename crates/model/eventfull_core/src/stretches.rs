@@ -223,10 +223,10 @@ mod tests {
         (i64::MIN..i64::MIN + 4).chain(-3..12).chain(i64::MAX - 3..=i64::MAX)
     }
 
-    /// Of each tick, the frontier of the first of `stretches` that reaches it, as the project's state reads a cut.
-    fn first_at(stretches: &[Stretch], track: u64, tick: i64) -> Option<Option<Frontier>> {
+    /// The first of `stretches` that reaches `tick`: the project's state reads a cut by it.
+    fn first_at(stretches: &[Stretch], track: u64, tick: i64) -> Option<&Stretch> {
         let reaches = |s: &&Stretch| s.reach.start.0 <= tick && s.reach.end.is_none_or(|e| tick <= e.0);
-        stretches.iter().filter(|s| s.track == TrackId(track)).find(reaches).map(|s| s.frontier)
+        stretches.iter().filter(|s| s.track == TrackId(track)).find(reaches)
     }
 
     fn any_stretches() -> impl Strategy<Value = Vec<Stretch>> {
@@ -291,7 +291,8 @@ mod tests {
             let cut = CutState { stretches: apart, keeps };
             let (new, plain) = (cut_again(&cut, &kept), pair_by_pair(&cut, &kept));
             for (track, tick) in (0..2).flat_map(|t| ticks().map(move |at| (t, at))) {
-                prop_assert_eq!(first_at(&new, track, tick), first_at(&plain, track, tick), "track {} tick {}", track, tick);
+                let frontier = |of| first_at(of, track, tick).map(|s| s.frontier);
+                prop_assert_eq!(frontier(&new), frontier(&plain), "track {} tick {}", track, tick);
             }
             // as this program writes them: files it wrote hold the same stretches, so their state is the same too
             if cut.stretches.len() == 1 && kept.len() == 1 && kept.iter().chain(&cut.stretches).all(|s| ends_after_start(s.reach)) {
