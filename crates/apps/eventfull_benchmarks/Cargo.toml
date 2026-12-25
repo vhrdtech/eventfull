@@ -19,6 +19,9 @@ eventfull_timeline = { workspace = true }
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_gpu = { workspace = true }
 eventfull_datagen = { workspace = true }
+# dataset-plot: a table and a grid without time, their plot and their map
+eventfull_dataset = { workspace = true }
+eventfull_dataset_view = { workspace = true }
 # media-read and frame-index: the range reader, the packet scan and the synthetic recording
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 # packet-index: the packet track's frame index on demand, the synthetic stream and the scan

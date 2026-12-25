@@ -2,6 +2,18 @@
 
 use crate::{RowCount, Values};
 
+/// Which way the finite numbers of a column go from its first row to its last; two of the same go either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Order {
+    /// None is less than one before it.
+    Rising,
+    /// None is greater than one before it.
+    Falling,
+    /// Neither, or nobody looked: a reader takes nothing for granted.
+    #[default]
+    Unsorted,
+}
+
 /// What a column holds: how many cells are missing, and its range.
 ///
 /// The counts are of every row, not of the rows a plot picked, so "3 values at or below 0" is true at any width.
@@ -30,6 +42,11 @@ pub struct ColumnFacts {
     pub most: Option<f64>,
     /// The least finite number above 0, where a log axis can begin.
     pub least_positive: Option<f64>,
+    /// Which way the finite numbers go. A column that rises or falls and has a finite number in every row can be
+    /// searched for a value without reading all of it.
+    pub order: Order,
+    /// The last finite number, which the next one is compared with.
+    pub last: Option<f64>,
 }
 
 impl ColumnFacts {
@@ -58,6 +75,8 @@ impl ColumnFacts {
         } else if v.is_infinite() {
             self.infinite += one;
         } else {
+            self.order = self.order_with(v);
+            self.last = Some(v);
             self.least = Some(self.least.map_or(v, |least| least.min(v)));
             self.most = Some(self.most.map_or(v, |most| most.max(v)));
             if v > 0.0 {
@@ -65,6 +84,21 @@ impl ColumnFacts {
             } else {
                 self.not_positive += one;
             }
+        }
+    }
+
+    /// The order once the finite number `v` follows.
+    fn order_with(&self, v: f64) -> Order {
+        let Some(last) = self.last else {
+            return Order::Rising;
+        };
+        // numbers all the same so far count as rising, and fall as well
+        let same = self.least == self.most;
+        match self.order {
+            Order::Rising if v >= last => Order::Rising,
+            Order::Rising if same => Order::Falling,
+            Order::Falling if v <= last => Order::Falling,
+            _ => Order::Unsorted,
         }
     }
 }

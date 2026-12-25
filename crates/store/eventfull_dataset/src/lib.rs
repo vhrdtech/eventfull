@@ -3,7 +3,7 @@
 //! - [Columns]: the [Column]s of a table in order, each with its [ColumnKind], [Unit] and [Role].
 //! - [Conditions]: named values that hold for the whole of it, `temperature = 85 °C`.
 //! - [TableSource]: a table to read, whatever holds it. A read gives a [Page] of [Values]: a range of rows, every nth
-//!   row, or the rows that keep each peak ([TableSource::reduced]). [scan] shows a whole table a part at a time, and
+//!   row, rows picked one by one ([TableSource::picked]), or the rows that keep each peak ([TableSource::reduced]). [scan] shows a whole table a part at a time, and
 //!   [ColumnFacts] say a column's range.
 //! - [HeldTable]: a table whose rows are in memory: a cut through a grid, a difference of two tables, a paste.
 //! - [GridSource]: a grid to read: its [Axis]es, its quantity, and its cells by [CellBox].
@@ -42,7 +42,7 @@ mod values;
 pub use condition::{Condition, ConditionValue, Conditions};
 pub use counts::{CellCount, ColumnIndex, ColumnPlace, GridCell, PlaceIndex, RowCount, RowIndex};
 pub use error::DatasetError;
-pub use facts::ColumnFacts;
+pub use facts::{ColumnFacts, Order};
 pub use grid::{AXES_MAX, Axis, AxisPlace, CellBox, GridSource, Parts, Places, Quantity, ReadPart};
 pub use held::HeldTable;
 #[cfg(feature = "fakes")]

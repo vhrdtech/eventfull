@@ -57,6 +57,32 @@ fn a_difference_is_read_between_rows_and_never_beyond_the_ends() {
 }
 
 #[test]
+fn several_reference_rows_at_one_value_are_a_step() {
+    let own = pairs(vec![0.5, 1.0, 1.5, 2.0], vec![0.0; 4], "W");
+    // three rows at 1 A, their first and last not the greatest
+    let (loads, losses) = (vec![0.0, 1.0, 1.0, 1.0, 2.0], vec![0.0, 10.0, 30.0, 20.0, 40.0]);
+    let down = |of: &[f64]| of.iter().rev().copied().collect::<Vec<_>>();
+    for reference in [pairs(loads.clone(), losses.clone(), "W"), pairs(down(&loads), down(&losses), "W")] {
+        let difference = Difference::of(&own, &reference, "loss", Method::Linear).expect("a difference");
+        let column = difference.table.columns().find("loss, difference").expect("the difference");
+        // up to the first at 1 A, at it, on from the last, and the end
+        let cells = difference.table.cells(column).expect("its cells");
+        assert_eq!(cells, &Values::Numbers(vec![-5.0, -10.0, -30.0, -40.0]));
+        assert_eq!(difference.beyond.get(), 0);
+    }
+    // with no other value there is no line to read beside it
+    let alone = pairs(vec![1.0, 1.0], vec![3.0, 5.0], "W");
+    let difference = Difference::of(&own, &alone, "loss", Method::Linear).expect("a difference");
+    let page = difference
+        .table
+        .rows(&difference.table.columns().places(), difference.table.all_rows())
+        .expect("its rows");
+    let cells: Vec<_> = (0..4).filter_map(|at| page.cell(page.columns()[1].0, at)).collect();
+    assert_eq!(cells, [Cell::Missing, Cell::Number(-3.0), Cell::Missing, Cell::Missing]);
+    assert_eq!(difference.beyond.get(), 3);
+}
+
+#[test]
 fn a_difference_says_what_it_lacks() {
     let own = pairs(vec![0.0], vec![1.0], "W");
     let of = |other: &HeldTable, column: &str| Difference::of(&own, other, column, Method::Linear).map(|_| ());

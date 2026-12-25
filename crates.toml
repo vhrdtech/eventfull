@@ -384,6 +384,8 @@ eventfull_audio_check_cli = { layer = "apps", desc = "eventfull-audio-check: an 
 eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads", deps = [
     "eventfull_core",
     "eventfull_datagen",
+    "eventfull_dataset",
+    "eventfull_dataset_view",
     "eventfull_ffmpeg",
     "eventfull_gpu",
     "eventfull_packets",

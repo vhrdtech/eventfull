@@ -189,7 +189,11 @@ impl Difference {
     /// The column named `column` of `table`, less that of `reference`, along the column of numbers that was set in both.
     /// The result is in the table's units. It reads both and may wait for a disk.
     ///
-    /// The rows of the reference may be in any order. An error where a table lacks one of the columns, where units do
+    /// The rows of the reference may be in any order. Where several are at the same value, such as at a step, the line
+    /// comes in to the first of them and goes on from the last, along rising values; at the value itself it is at the
+    /// first. A reference that was taken from the greatest value down is read from its end, so it gives the same.
+    ///
+    /// An error where a table lacks one of the columns, where units do
     /// not go together, and where nothing was set to compare along.
     pub fn of(table: &dyn TableSource, reference: &dyn TableSource, column: &str, method: Method) -> Result<Self, ViewError> {
         let columns = table.columns();
@@ -198,6 +202,10 @@ impl Difference {
         let own = read_pairs(table, &along.name, column, (&along.unit, &compared.unit))?;
         let mut other = read_pairs(reference, &along.name, column, (&along.unit, &compared.unit))?;
         other.retain(|(x, y)| x.is_finite() && !y.is_nan());
+        // rows at the same value stay in their order along rising values
+        if other.first().zip(other.last()).is_some_and(|(first, last)| first.0 > last.0) {
+            other.reverse();
+        }
         other.sort_by(|a, b| a.0.total_cmp(&b.0));
         let ends = other.first().map(|p| p.0).zip(other.last().map(|p| p.0));
         let mut beyond = 0;

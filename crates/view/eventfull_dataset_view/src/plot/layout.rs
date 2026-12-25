@@ -98,6 +98,8 @@ impl Plot {
     /// columns, also those the read left out.
     ///
     /// Laid out again with another range, scale or size, `data` stays good; other columns or tables need another read.
+    /// A range of the axis across that is a part of what was read shows no more rows than were read for the whole:
+    /// [PlotData::zoomed] reads the rows there.
     ///
     /// An error for no room, and for a `spec` whose curves are not those of `data`.
     pub fn layout(data: &PlotData, spec: &PlotSpec, size: Size) -> Result<Self, ViewError> {
@@ -105,7 +107,7 @@ impl Plot {
             return Err(ViewError::Value("the plot was read for other curves"));
         }
         let bottom = match spec.across {
-            Across::Rows => rows_axis(data, size.width)?,
+            Across::Rows => rows_axis(data, spec.bottom.range, size.width)?,
             Across::Column(_) => {
                 let facts: Vec<_> = data.tables.iter().map(|t| t.across_facts).collect();
                 let title = titled(&data.across.0, &data.across.1);
@@ -213,6 +215,9 @@ impl Plot {
         };
         let down = |v: f64| axis.values.px(v).filter(|y| y.is_finite()).map(|y| self.size.height - y);
         for (at, (row, (x, y))) in table.rows.iter().zip(table.across.iter().zip(&curve.numbers)).enumerate() {
+            if table.starts.binary_search(&at).is_ok() && strokes.last().is_some_and(|s| !s.is_empty()) {
+                strokes.push(Vec::new());
+            }
             let place = self.bottom.values.px(*x).filter(|x| x.is_finite()).zip(down(*y));
             let Some((left, top)) = place else {
                 if strokes.last().is_some_and(|s| !s.is_empty()) {
@@ -295,18 +300,19 @@ fn fitted(scale: Scale, facts: &[ColumnFacts]) -> ValueRange {
     }
 }
 
-/// The axis of rows, one place each, the ticks their labels or their numbers from 1.
-fn rows_axis(data: &PlotData, width: f64) -> Result<PlotAxis, ViewError> {
+/// The axis of rows, one place each, the ticks their labels or their numbers from 1. All rows where no `range` is set.
+fn rows_axis(data: &PlotData, range: Option<ValueRange>, width: f64) -> Result<PlotAxis, ViewError> {
     let count = data.tables.iter().map(|t| t.count.get()).max().unwrap_or(0).max(1);
-    let range = ValueRange { lo: -0.5, hi: count as f64 - 0.5 };
+    let range = range.unwrap_or(ValueRange { lo: -0.5, hi: count as f64 - 0.5 });
     let values = ValueAxis::new(Scale::Linear, range, width).ok_or(ViewError::NoRoom)?;
     let ticks = data.tables.first().map_or_else(Vec::new, |table| {
-        let every = table.rows.len().div_ceil(LABELS_MAX).max(1);
+        let inside = |row: &RowIndex| range.contains(row.get() as f64);
+        let every = table.rows.iter().filter(|row| inside(row)).count().div_ceil(LABELS_MAX).max(1);
         let text = |at: usize, row: &RowIndex| match table.labels.get(at) {
             Some(label) => label.clone().unwrap_or_default(),
             None => (row.get() + 1).to_string(),
         };
-        let rows = table.rows.iter().enumerate().step_by(every);
+        let rows = table.rows.iter().enumerate().filter(|(_, row)| inside(row)).step_by(every);
         rows.filter_map(|(at, row)| Some(Tick { at: values.px(row.get() as f64)?, text: text(at, row) }))
             .collect()
     });

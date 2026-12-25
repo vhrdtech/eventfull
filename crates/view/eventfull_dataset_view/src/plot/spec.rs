@@ -108,12 +108,7 @@ impl PlotSpec {
             columns.find_number(name)?;
         }
         for look in [&self.bottom, &self.left, &self.right] {
-            if look.scale == Scale::Log && look.range.is_some_and(|r| r.lo <= 0.0) {
-                return Err(ViewError::Value("the range of a log axis begins above 0"));
-            }
-            if look.range.is_some_and(|r| r.lo >= r.hi) {
-                return Err(ViewError::Value("the range of an axis has two ends"));
-            }
+            look.range.map_or(Ok(()), |range| check_range(look.scale, range))?;
         }
         for curve in &self.curves {
             let column = columns.get(columns.find_number(&curve.column)?)?;
@@ -140,6 +135,17 @@ impl PlotSpec {
             None => Ok(Unit::none()),
         }
     }
+}
+
+/// Refuses a range that an axis of `scale` can't have.
+pub(crate) fn check_range(scale: Scale, range: ValueRange) -> Result<(), ViewError> {
+    if !(range.lo.is_finite() && range.hi.is_finite() && range.lo < range.hi) {
+        return Err(ViewError::Value("the range of an axis has two ends"));
+    }
+    if scale == Scale::Log && range.lo <= 0.0 {
+        return Err(ViewError::Value("the range of a log axis begins above 0"));
+    }
+    Ok(())
 }
 
 /// Refuses a column whose unit does not go with `unit`.
