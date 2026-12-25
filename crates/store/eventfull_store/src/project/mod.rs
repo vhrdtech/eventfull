@@ -1548,15 +1548,23 @@ impl ProjectInner {
         if let Some(slots) = w.slots.as_mut() {
             slots.after_entry(&w.model, at, place);
         }
-        if !entry.call.path_edits().is_empty() || entry.call.of().is_some() {
-            // the paths may need other runs now, an undo's among them
-            self.ring().map_or(Ok(()), |mut ring| ring.set_needed(memory::needed_by(&w.model)))?;
-        }
+        self.paths_need(&w.model, &entry.call)?;
         self.trim_memory()?;
         w.wrote = true;
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         self.write_evicted_locked(mux, w)?;
         Ok(at)
+    }
+
+    /// Tell the bound of a memory project which runs the paths of `model` need after `call`. All paths are walked only for an
+    /// entry that takes back or brings back an edit naming a run.
+    fn paths_need(&self, model: &ProjectModel, call: &CallOwned) -> Result<(), StoreError> {
+        let Some(mut ring) = self.ring() else { return Ok(()) };
+        match call.of() {
+            Some(of) if memory::changes_needed(model, of) => ring.set_needed(memory::needed_by(model)),
+            Some(_) => Ok(()),
+            None => ring.need_also(call.path_edits()),
+        }
     }
 
     /// Write an [Evicted](eventfull_core::Call::Evicted) entry for each run whose tracks lost pieces to the memory

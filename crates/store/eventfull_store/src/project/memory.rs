@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use eventfull_core::{EvictedOwned, EvictedTrack, ProjectModel, RunId, TrackId};
+use eventfull_core::{EntryRef, EvictedOwned, EvictedTrack, PathEditOwned, ProjectModel, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::ByteSource;
 use ww_tape::sink::MemError;
@@ -38,6 +38,9 @@ use crate::sink::{MemTapes, SinkError};
 /// from its middle. Once the pieces from there on hold more than the bound, new data is refused
 /// ([RunRefused::KeptByPath](crate::RunRefused::KeptByPath)) until no version names such a run or the project spills;
 /// past three quarters of it the project shows as [MemoryHeld::warned].
+///
+/// The pieces of memory-only tracks ([SeriesChain::Memory](crate::SeriesChain::Memory)) are not among them: their own bound
+/// drops the oldest whatever a path names, so a table with a column on such a track loses its first rows.
 ///
 /// Kept whole, a piece is cut at [ProjectOptions::cut](crate::ProjectOptions::cut) bytes or an eighth of the bound,
 /// whichever is less: a spill copies whole pieces into piece files, so they are no smaller than they need to be.
@@ -159,6 +162,20 @@ pub(crate) fn needed_by(model: &ProjectModel) -> BTreeMap<RunId, String> {
     model.runs_with_paths().into_iter().map(|(run, path)| (run, path.to_owned())).collect()
 }
 
+/// Whether taking back or bringing back entry `of` may change the runs the paths of `model` need: the edit it leads to names
+/// one, or is not known.
+pub(crate) fn changes_needed(model: &ProjectModel, of: EntryRef) -> bool {
+    let mut at = of;
+    // an entry names one applied before it, so this ends
+    while let Some(call) = model.call_of(at) {
+        match call.of() {
+            Some(before) => at = before,
+            None => return call.path_edits().iter().filter_map(PathEditOwned::value).any(|v| !v.runs.is_empty()),
+        }
+    }
+    true
+}
+
 /// What the chunks of each run's track placed in a piece held, by run and track id.
 pub(crate) type Starts = BTreeMap<(RunId, u64), InPiece>;
 
@@ -266,6 +283,19 @@ impl Ring {
         }
         self.needed = runs;
         self.trim()
+    }
+
+    /// `edits` were made: the paths need the runs they name too. A value replaced or removed stays as a version, so they need
+    /// none less.
+    pub(crate) fn need_also(&mut self, edits: &[PathEditOwned]) -> Result<(), StoreError> {
+        let before = self.needed.len();
+        for edit in edits {
+            let (Some(path), Some(value)) = (edit.path(), edit.value()) else { continue };
+            for run in &value.runs {
+                self.needed.entry(*run).or_insert_with(|| path.to_owned());
+            }
+        }
+        if self.needed.len() == before { Ok(()) } else { self.trim() }
     }
 
     /// The seq of the oldest piece with a chunk of a run the paths need, that run and its path: the piece and those after
