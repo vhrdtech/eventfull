@@ -26,9 +26,9 @@ use crate::entry::Actor;
 use crate::entry::{
     AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, EvictedOwned,
     Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned,
-    PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
+    PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RemovedClock, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
 };
-use crate::ids::{ContentHash, RunId, TrackId};
+use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
@@ -59,7 +59,7 @@ pub struct ProjectState {
     /// User items by id.
     pub items: BTreeMap<EntryRef, UserItemOwned>,
     /// Manual map segments by (from, to, start).
-    pub segments: BTreeMap<(ClockKey, ClockKey, Tick), ManualSegment>,
+    pub segments: BTreeMap<(ClockRef, ClockRef, Tick), ManualSegment>,
     /// Pins by (track, run), with their ranges.
     pub pins: BTreeMap<(TrackId, RunId), Option<ClockSpan>>,
     /// Attached files by id, at their current path.
@@ -109,6 +109,8 @@ pub struct RunState {
     pub opened: u64,
     /// The place of its last [Closed](crate::Call::Closed) entry among all the project's entries; none before one.
     pub last_closed: Option<u64>,
+    /// The clocks a compact that removed it kept of it ([Compact::clocks](crate::Compact::clocks)).
+    pub clocks: Vec<RemovedClock>,
 }
 
 impl RunState {
@@ -154,24 +156,24 @@ impl ProjectState {
     }
 
     /// The manual map segments from clock `from` to clock `to`, in order.
-    pub fn manual_segments(&self, from: ClockKey, to: ClockKey) -> Vec<MapSegment> {
-        self.manual(from, to).map(|s| s.segment).collect()
+    pub fn manual_segments(&self, from: impl Into<ClockRef>, to: impl Into<ClockRef>) -> Vec<MapSegment> {
+        self.manual(from.into(), to.into()).map(|s| s.segment).collect()
     }
 
     /// Whether a manual segment from `from` to `to` belongs to a one-way map ([PutMapSegment::one_way]).
-    pub fn manual_one_way(&self, from: ClockKey, to: ClockKey) -> bool {
-        self.manual(from, to).any(|s| s.one_way)
+    pub fn manual_one_way(&self, from: impl Into<ClockRef>, to: impl Into<ClockRef>) -> bool {
+        self.manual(from.into(), to.into()).any(|s| s.one_way)
     }
 
     /// The clock pairs with manual segments, each once, in order.
-    pub fn manual_pairs(&self) -> impl Iterator<Item = (ClockKey, ClockKey)> + '_ {
+    pub fn manual_pairs(&self) -> impl Iterator<Item = (ClockRef, ClockRef)> + '_ {
         let mut last = None;
         self.segments
             .keys()
             .filter_map(move |&(from, to, _)| (last.replace((from, to)) != Some((from, to))).then_some((from, to)))
     }
 
-    fn manual(&self, from: ClockKey, to: ClockKey) -> impl Iterator<Item = &ManualSegment> + '_ {
+    fn manual(&self, from: ClockRef, to: ClockRef) -> impl Iterator<Item = &ManualSegment> + '_ {
         let range = (from, to, Tick(i64::MIN))..=(from, to, Tick(i64::MAX));
         self.segments.range(range).map(|(_, s)| s)
     }
@@ -229,7 +231,7 @@ impl ProjectState {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Subject {
     Item(EntryRef),
-    Segment(ClockKey, ClockKey, Tick),
+    Segment(ClockRef, ClockRef, Tick),
     Pin(TrackId, RunId),
     Put(FactRef),
     Cut(FactRef),
@@ -926,7 +928,7 @@ impl ProjectModel {
                 self.state.mirrors.remove(&f.path);
                 Ok(Vec::new())
             }
-            CallOwned::Compact(c) => self.compact(&c.runs),
+            CallOwned::Compact(c) => self.compact(&c.runs, &c.clocks),
             CallOwned::Prune(p) => self.prune(p.runs.as_deref().unwrap_or_default()),
             _ => return None,
         })
@@ -950,13 +952,15 @@ impl ProjectModel {
         Ok(Vec::new())
     }
 
-    /// Hidden runs whose bytes a compact removed: no restore brings them back.
-    fn compact(&mut self, runs: &[RunId]) -> Applied {
+    /// Hidden runs whose bytes a compact removed: no restore brings them back. `clocks` are what it keeps of theirs.
+    fn compact(&mut self, runs: &[RunId], clocks: &[RemovedClock]) -> Applied {
         if let Some(&run) = runs.iter().find(|r| self.state.runs.get(r).is_some_and(|r| !r.hidden)) {
             return Err(Refusal::NotHidden { run });
         }
         for run in runs {
-            self.run(*run)?.removed = true;
+            let r = self.run(*run)?;
+            r.removed = true;
+            r.clocks = clocks.iter().filter(|c| c.run == *run).copied().collect();
         }
         Ok(Vec::new())
     }
@@ -976,7 +980,8 @@ impl ProjectModel {
             CallOwned::PutMapSegment(p) => {
                 let a0 = p.segment.a0();
                 let lies = |o: &MapSegment| o.a0() != a0 && o.a1().is_none_or(|e| a0 < e) && p.segment.a1().is_none_or(|e| o.a0() < e);
-                if let Some(o) = self.state.manual(p.from, p.to).find(|o| lies(&o.segment)) {
+                let (from, to) = p.clocks();
+                if let Some(o) = self.state.manual(from, to).find(|o| lies(&o.segment)) {
                     return Some(Err(Refusal::MapOverlap { a0: o.segment.a0() }));
                 }
             }
@@ -995,20 +1000,29 @@ impl ProjectModel {
                 Ok(Vec::new())
             }
             CallOwned::PutMapSegment(p) => {
-                let key = (p.from, p.to, p.segment.a0());
+                let (from, to) = p.clocks();
+                let key = (from, to, p.segment.a0());
                 Ok(vec![
                     match s.segments.insert(key, ManualSegment { segment: p.segment, one_way: p.one_way }) {
                         Some(old) => CallOwned::PutMapSegment(PutMapSegment { segment: old.segment, one_way: old.one_way, ..*p }),
-                        None => CallOwned::DropMapSegment(DropMapSegment { from: p.from, to: p.to, a0: p.segment.a0() }),
+                        None => CallOwned::DropMapSegment(DropMapSegment {
+                            from: p.from,
+                            to: p.to,
+                            a0: p.segment.a0(),
+                            from_run: p.from_run,
+                            to_run: p.to_run,
+                        }),
                     },
                 ])
             }
-            CallOwned::DropMapSegment(d) => match s.segments.remove(&(d.from, d.to, d.a0)) {
+            CallOwned::DropMapSegment(d) => match s.segments.remove(&(d.clocks().0, d.clocks().1, d.a0)) {
                 Some(m) => Ok(vec![CallOwned::PutMapSegment(PutMapSegment {
                     from: d.from,
                     to: d.to,
                     segment: m.segment,
                     one_way: m.one_way,
+                    from_run: d.from_run,
+                    to_run: d.to_run,
                 })]),
                 None => Ok(Vec::new()),
             },
@@ -1346,8 +1360,8 @@ pub(crate) fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) ->
             });
             core::iter::once(Subject::Item(d.id)).chain(children).collect()
         }
-        CallOwned::PutMapSegment(p) => vec![Subject::Segment(p.from, p.to, p.segment.a0())],
-        CallOwned::DropMapSegment(d) => vec![Subject::Segment(d.from, d.to, d.a0)],
+        CallOwned::PutMapSegment(p) => vec![Subject::Segment(p.clocks().0, p.clocks().1, p.segment.a0())],
+        CallOwned::DropMapSegment(d) => vec![Subject::Segment(d.clocks().0, d.clocks().1, d.a0)],
         CallOwned::Pin(p) => vec![Subject::Pin(p.track, p.run)],
         CallOwned::Unpin(u) => vec![Subject::Pin(u.track, u.run)],
         CallOwned::Reference(r) => vec![Subject::Reference(r.project)],

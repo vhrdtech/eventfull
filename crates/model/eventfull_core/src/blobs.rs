@@ -11,7 +11,7 @@ use crate::Call;
 use crate::ids::{BlobRef, ContentHash};
 #[cfg(feature = "std")]
 use crate::{
-    CallOwned, EntryRef, Missing, ProjectModel, Refusal, UserItemOwned, UserRefusal, VERSION, WIRE_WITHOUT_BLOBS, WireVersion,
+    CallOwned, ClockRef, EntryRef, Missing, ProjectModel, Refusal, UserItemOwned, UserRefusal, VERSION, WIRE_WITHOUT_BLOBS, WireVersion,
     entry::ItemEditOwned, model::Applied, project::Limit,
 };
 
@@ -127,8 +127,12 @@ impl ProjectModel {
     pub fn wire(&self) -> WireVersion {
         let blobs = !self.state.blobs.is_empty()
             || self.state.items.values().any(|i| !i.attachments.is_empty())
-            || self.held_calls().any(CallOwned::is_of_blobs);
-        if blobs { VERSION } else { WIRE_WITHOUT_BLOBS }
+            || self.held_calls().any(CallOwned::needs_newest_wire);
+        let of_run = |clock: &ClockRef| clock.run.is_some();
+        let clocks = self.state.items.values().any(names_clock_of_run)
+            || self.state.manual_pairs().any(|(from, to)| of_run(&from) || of_run(&to))
+            || self.state.runs.values().any(|r| !r.clocks.is_empty());
+        if blobs || clocks { VERSION } else { WIRE_WITHOUT_BLOBS }
     }
 
     /// The items that name the blob `hash` now, by id.
@@ -150,6 +154,18 @@ impl CallOwned {
     pub fn is_of_blobs(&self) -> bool {
         matches!(self, Self::PutBlob(_) | Self::DropBlobs(_)) || self.attachments().next().is_some()
     }
+
+    /// Whether a file that takes this call must state [VERSION]: a reader of [WIRE_WITHOUT_BLOBS] would lose blobs by
+    /// it, or the run whose clock it names, and so take another clock.
+    pub fn needs_newest_wire(&self) -> bool {
+        let clocks = match self {
+            Self::PutMapSegment(p) => p.from_run.is_some() || p.to_run.is_some(),
+            Self::DropMapSegment(d) => d.from_run.is_some() || d.to_run.is_some(),
+            Self::Compact(c) => !c.clocks.is_empty(),
+            _ => items_of(self).into_iter().any(names_clock_of_run),
+        };
+        clocks || self.is_of_blobs()
+    }
 }
 
 /// The ids of the user items `call` deletes; their children are the model's to know.
@@ -166,6 +182,13 @@ fn items_deleted(call: &CallOwned) -> Vec<EntryRef> {
         }
         _ => Vec::new(),
     }
+}
+
+/// Whether an anchor of `item`, or a source of the clip it holds, names a clock by the run that defines it.
+#[cfg(feature = "std")]
+fn names_clock_of_run(item: &UserItemOwned) -> bool {
+    let clip = || item.clip().and_then(Result::ok).is_some_and(|c| c.sources.iter().any(|s| s.run.is_some()));
+    item.anchors.iter().any(|a| a.run.is_some()) || clip()
 }
 
 /// The user items `call` puts.

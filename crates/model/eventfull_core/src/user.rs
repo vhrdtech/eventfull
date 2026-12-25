@@ -7,7 +7,7 @@
 use shrink_wrap::prelude::*;
 
 use crate::entry::EntryRef;
-use crate::ids::{BlobRef, ItemRef, TrackId};
+use crate::ids::{BlobRef, ClockRef, ItemRef, RunId, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::TypedItem;
 #[cfg(feature = "std")]
@@ -86,6 +86,11 @@ pub struct Anchor<'i> {
     pub clock: ClockKey,
     pub place: Place,
     pub on: On<'i>,
+    /// The run whose definition of `clock` is meant, when runs of the project define that key as clocks of different
+    /// rates or origins; none for the one its key names alone ([ClockRef]).
+    #[default = None]
+    #[since = "w4.18"]
+    pub run: Option<RunId>,
 }
 
 /// What an [Anchor] points at.
@@ -104,6 +109,14 @@ pub enum On<'i> {
     },
     /// Another user item: a marker, a drawing.
     User(EntryRef),
+}
+
+#[cfg(feature = "std")]
+impl AnchorOwned {
+    /// The clock `place` counts.
+    pub fn clock_ref(&self) -> ClockRef {
+        ClockRef { key: self.clock, run: self.run }
+    }
 }
 
 #[cfg(feature = "std")]
@@ -344,4 +357,15 @@ pub struct ClipSource {
     pub clock: ClockKey,
     /// The ticks played: the first at the anchor span's start, the end at its end. Never an instant.
     pub range: TickSpan,
+    /// The run whose definition of `clock` is meant, as [Anchor::run].
+    #[default = None]
+    #[since = "w4.18"]
+    pub run: Option<RunId>,
+}
+
+impl ClipSource {
+    /// The clock `range` counts.
+    pub fn clock_ref(&self) -> ClockRef {
+        ClockRef { key: self.clock, run: self.run }
+    }
 }

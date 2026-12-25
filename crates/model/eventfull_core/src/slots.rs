@@ -13,8 +13,8 @@
 use shrink_wrap::prelude::*;
 
 use crate::blobs::StoredBlob;
-use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, ProjectId, Reference, SetMirror, Stretch};
-use crate::ids::{ContentHash, RunId, TrackId};
+use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, ProjectId, Reference, RemovedClock, SetMirror, Stretch};
+use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
 use crate::{entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, user::ActorDefOwned, user::UserItemOwned};
@@ -60,6 +60,9 @@ pub enum SlotKey {
     /// Bytes in the project file, by their hash ([StoredBlob]).
     #[since = "w4.17"]
     Blob(ContentHash),
+    /// A manual map segment of a clock named with a run, else as [Self::Segment] ([SegmentSlot]).
+    #[since = "w4.18"]
+    RunSegment(RunSegmentKey),
 }
 
 impl SlotKey {
@@ -102,6 +105,14 @@ pub struct RunTrackKey {
 pub struct SegmentKey {
     pub from: ClockKey,
     pub to: ClockKey,
+    pub a0: Tick,
+}
+
+/// The manual map segment of clocks `from` to `to` starting at `a0`, one of them named with a run.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct RunSegmentKey {
+    pub from: ClockRef,
+    pub to: ClockRef,
     pub a0: Tick,
 }
 
@@ -174,6 +185,10 @@ pub struct RunSlot<'i> {
     pub began: u64,
     pub opened: u64,
     pub last_closed: Option<u64>,
+    /// The clocks a compact kept of it ([Compact::clocks](crate::Compact::clocks)).
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub clocks: RefVec<'i, RemovedClock>,
 }
 
 /// The tracks of a page of a run's: never empty, each once, in order.

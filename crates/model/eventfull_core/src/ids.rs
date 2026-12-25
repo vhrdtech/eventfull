@@ -5,6 +5,8 @@ use shrink_wrap::prelude::*;
 use ww_tape::DimensionOwned;
 use ww_tape::{Dimension, TrackKey, track_id};
 
+use eventfull_time::ClockKey;
+
 /// Which track this is, whatever run holds it: a stable key and declared dimensions.
 ///
 /// The key comes from the name path of the track's resource in its API bundle (ww_tape's `track_key(api_root,
@@ -140,4 +142,22 @@ pub struct ItemRef {
 pub struct BlobRef {
     pub hash: ContentHash,
     pub len: u64,
+}
+
+/// A clock as something saved names it: its key, and the run whose definition of the key is meant where the key alone
+/// does not say.
+///
+/// Runs of a project may define one key as clocks of different rates or origins. The key alone then means the clock of
+/// the run that began first, one no module made before any module's; every other clock is named with a run that
+/// defines it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct ClockRef {
+    pub key: ClockKey,
+    pub run: Option<RunId>,
+}
+
+impl From<ClockKey> for ClockRef {
+    fn from(key: ClockKey) -> Self {
+        Self { key, run: None }
+    }
 }

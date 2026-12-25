@@ -15,10 +15,10 @@ use std::string::String;
 use std::sync::Arc;
 use std::vec::Vec;
 
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::Tick;
 
 use crate::entry::{AbsorbOwned, CallOwned, Dereference, EntryRef, ProjectId, ReferenceOwned, RunExtent};
-use crate::ids::RunId;
+use crate::ids::{ClockRef, RunId};
 use crate::layers::Source;
 use crate::model::{ProjectModel, Subject};
 use crate::project::{Missing, Refusal};
@@ -66,7 +66,7 @@ pub(crate) struct Foreign {
 pub(crate) struct Contributed {
     pub runs: BTreeSet<RunId>,
     pub items: BTreeSet<EntryRef>,
-    pub segments: BTreeSet<(ClockKey, ClockKey, Tick)>,
+    pub segments: BTreeSet<(ClockRef, ClockRef, Tick)>,
     pub actors: BTreeSet<ActorId>,
 }
 

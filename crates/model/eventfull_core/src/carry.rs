@@ -10,16 +10,18 @@ use std::string::String;
 use std::vec::Vec;
 
 use crate::entry::{CallOwned, EntryRef, EntryTrack, FactRef, ItemEditOwned, SetMirrorOwned};
+use crate::ids::ClockRef;
 use crate::layers::Made;
 use crate::model::{CutState, ManualSegment, ProjectModel, PutState, RunState, Subject, subjects};
 use crate::project::Missing;
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
     AbsorbedSlotOwned, CutSlotOwned, EntryMark, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, NextSlot, PinKey,
-    PinSlot, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned,
-    TrackPage, TrackSlotOwned, TracksSlotOwned,
+    PinSlot, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey, RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey,
+    SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
 };
 use crate::user::UserItemOwned;
+use eventfull_time::Tick;
 
 /// What the slots carry of a user item beyond its value: for the history a view shows of it.
 #[derive(Debug, Clone, Default)]
@@ -96,14 +98,8 @@ impl ProjectModel {
                 })
             }
             SlotKey::Item(id) => SlotOwned::Item(self.item_slot(id)?),
-            SlotKey::Segment(k) => {
-                self.touched.get(&Subject::Segment(k.from, k.to, k.a0))?;
-                let s = self.state.segments.get(&(k.from, k.to, k.a0));
-                SlotOwned::Segment(SegmentSlot {
-                    segment: s.map(|s| s.segment),
-                    one_way: s.is_some_and(|s| s.one_way),
-                })
-            }
+            SlotKey::Segment(k) => SlotOwned::Segment(self.segment_slot(k.from.into(), k.to.into(), k.a0)?),
+            SlotKey::RunSegment(k) => SlotOwned::Segment(self.segment_slot(k.from, k.to, k.a0)?),
             SlotKey::Pin(k) => {
                 let range = *self.state.pins.get(&(k.track, k.run))?;
                 let by = self.mark(self.writer(&Subject::Pin(k.track, k.run))?)?;
@@ -274,6 +270,22 @@ impl ProjectModel {
         self.next.get(&track).copied().unwrap_or(0)
     }
 
+    fn segment_slot(&self, from: ClockRef, to: ClockRef, a0: Tick) -> Option<SegmentSlot> {
+        self.touched.get(&Subject::Segment(from, to, a0))?;
+        let s = self.state.segments.get(&(from, to, a0));
+        Some(SegmentSlot {
+            segment: s.map(|s| s.segment),
+            one_way: s.is_some_and(|s| s.one_way),
+        })
+    }
+
+    fn take_segment(&mut self, (from, to, a0): (ClockRef, ClockRef, Tick), s: SegmentSlot) {
+        self.touched.entry(Subject::Segment(from, to, a0)).or_default();
+        if let Some(segment) = s.segment {
+            self.state.segments.insert((from, to, a0), ManualSegment { segment, one_way: s.one_way });
+        }
+    }
+
     fn run_slot(&self, run: crate::RunId) -> Option<RunSlotOwned> {
         if self.contributed.runs.contains(&run) {
             return None;
@@ -289,6 +301,7 @@ impl ProjectModel {
             began: r.began,
             opened: r.opened,
             last_closed: r.last_closed,
+            clocks: r.clocks.clone(),
         })
     }
 
@@ -399,12 +412,8 @@ impl ProjectModel {
             (SlotKey::Blob(hash), SlotOwned::Blob(b)) if b.blob.hash == hash && self.check_blob(&b.blob).is_ok() => {
                 _ = self.state.blobs.insert(hash, b);
             }
-            (SlotKey::Segment(k), SlotOwned::Segment(s)) => {
-                self.touched.entry(Subject::Segment(k.from, k.to, k.a0)).or_default();
-                if let Some(segment) = s.segment {
-                    self.state.segments.insert((k.from, k.to, k.a0), ManualSegment { segment, one_way: s.one_way });
-                }
-            }
+            (SlotKey::Segment(k), SlotOwned::Segment(s)) => self.take_segment((k.from.into(), k.to.into(), k.a0), s),
+            (SlotKey::RunSegment(k), SlotOwned::Segment(s)) => self.take_segment((k.from, k.to, k.a0), s),
             (SlotKey::Pin(k), SlotOwned::Pin(p)) => {
                 self.carried.insert(p.by.at, p.by);
                 self.touched.entry(Subject::Pin(k.track, k.run)).or_default().push(p.by.at);
@@ -469,7 +478,11 @@ impl ProjectModel {
 fn slot_of(subject: &Subject) -> SlotKey {
     match subject {
         Subject::Item(id) => SlotKey::Item(*id),
-        Subject::Segment(from, to, a0) => SlotKey::Segment(SegmentKey { from: *from, to: *to, a0: *a0 }),
+        // a segment naming no run keeps the key it had before one could
+        Subject::Segment(ClockRef { key: from, run: None }, ClockRef { key: to, run: None }, a0) => {
+            SlotKey::Segment(SegmentKey { from: *from, to: *to, a0: *a0 })
+        }
+        Subject::Segment(from, to, a0) => SlotKey::RunSegment(RunSegmentKey { from: *from, to: *to, a0: *a0 }),
         Subject::Pin(track, run) => SlotKey::Pin(PinKey { track: *track, run: *run }),
         Subject::Put(f) => SlotKey::Put(*f),
         Subject::Cut(f) => SlotKey::Cut(*f),
@@ -491,6 +504,7 @@ fn take_run_slot(state: &mut RunState, r: RunSlotOwned) {
     state.began = r.began;
     state.opened = r.opened;
     state.last_closed = r.last_closed;
+    state.clocks = r.clocks;
 }
 
 /// Item `id` as `call` puts it; none for a call that puts it not.

@@ -13,11 +13,11 @@ use ww_version::FullVersion;
 use ww_version::FullVersionOwned;
 
 use crate::blobs::{DropBlobs, StoredBlob};
-use crate::ids::{RunId, TrackId};
+use crate::ids::{ClockRef, RunId, TrackId};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
 use crate::{blobs::DropBlobsOwned, user::ActorDefOwned, user::UserItemOwned};
-use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
+use eventfull_time::{ClockKey, ClockOrigin, ClockSpan, MapSegment, Rate, Tick, TickSpan};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
@@ -549,6 +549,22 @@ pub struct PutMapSegment {
     #[default = false]
     #[since = "w3.2"]
     pub one_way: bool,
+    /// The run whose definition of clock `from` is meant, when runs of the project define that key as clocks of
+    /// different rates or origins; none for the one its key names alone ([ClockRef]).
+    #[default = None]
+    #[since = "w4.18"]
+    pub from_run: Option<RunId>,
+    /// [Self::from_run] of clock `to`.
+    #[default = None]
+    #[since = "w4.18"]
+    pub to_run: Option<RunId>,
+}
+
+impl PutMapSegment {
+    /// The clocks the segment leads from and to.
+    pub fn clocks(&self) -> (ClockRef, ClockRef) {
+        (ClockRef { key: self.from, run: self.from_run }, ClockRef { key: self.to, run: self.to_run })
+    }
 }
 
 /// The manual segment from `from` to `to` that starts at `a0`, dropped.
@@ -557,6 +573,21 @@ pub struct DropMapSegment {
     pub from: ClockKey,
     pub to: ClockKey,
     pub a0: Tick,
+    /// As [PutMapSegment::from_run].
+    #[default = None]
+    #[since = "w4.18"]
+    pub from_run: Option<RunId>,
+    /// As [PutMapSegment::to_run].
+    #[default = None]
+    #[since = "w4.18"]
+    pub to_run: Option<RunId>,
+}
+
+impl DropMapSegment {
+    /// The clocks the segment leads from and to.
+    pub fn clocks(&self) -> (ClockRef, ClockRef) {
+        (ClockRef { key: self.from, run: self.from_run }, ClockRef { key: self.to, run: self.to_run })
+    }
 }
 
 /// Run `run` pinned as shown for track `track` over `range`, or over all it holds: a layer above every put of the
@@ -611,6 +642,22 @@ pub struct PieceCut<'i> {
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Compact<'i> {
     pub runs: RefVec<'i, RunId>,
+    /// The clocks of these runs that a key names alone, where no run left takes the key over with the same rate and
+    /// origin. What names only the key still means them.
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub clocks: RefVec<'i, RemovedClock>,
+}
+
+/// A clock of a run whose bytes are gone, as far as it tells one clock from another.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct RemovedClock {
+    pub run: RunId,
+    pub key: ClockKey,
+    pub rate: Rate,
+    pub origin: ClockOrigin,
+    /// A module made the run: a clock of any other run goes before it.
+    pub by_module: bool,
 }
 
 /// A mirror at `path` of tracks of the project: the whole file when none, else these and always the project track

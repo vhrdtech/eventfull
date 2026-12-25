@@ -31,8 +31,8 @@ pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
     EndMirror, Entry, EntryRef, EntryTrack, Evicted, EvictedTrack, Eviction, FactRef, FileId, Frontier, Gap, GapFrom, HeadRef, ItemEdit,
     Keep, MirrorFailed, NewItem, OpenId, Opened, PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment,
-    Reach, Redo, Reference, Relink, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo,
-    Unpin, Withdraw,
+    Reach, Redo, Reference, Relink, RemovedClock, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch,
+    Tracks, Undo, Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -45,7 +45,7 @@ pub use hints::{
     ColourFamily, ColourHint, HintedTrack, PlaceHint, ShownHint, SizeClass, TRACK_NOTE_MAX, TRACK_ORIGIN_NAME_MAX, TRACK_ORIGIN_ROWS_MAX,
     TRACK_ORIGIN_VALUE_MAX, TrackHints, TrackNote, TrackOrigin,
 };
-pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
+pub use ids::{BlobRef, ClockRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use map_track::{
     MAP_FROM_DIMENSION, MAP_ITEM_PATH, MAP_TO_DIMENSION, MAP_TRACK_NAME, MAP_TRACK_ROOT, MapItem, map_track_key, map_track_pair,
 };
@@ -63,7 +63,8 @@ pub use run::{
 };
 pub use slots::{
     AbsorbedSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows, PutSlot,
-    ReferenceSlot, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot,
+    ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot,
+    TracksSlot,
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
@@ -135,6 +136,13 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 /// A project that holds blobs ([Call::PutBlob]) states [VERSION] on its project track. One that never did stays readable
 /// by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
+
+/// The wire version a run's describe states when the run owns its clocks: each of its clock definitions names the run as
+/// owner, so other runs of the file with a clock of the same key change nothing of it.
+///
+/// A run whose describe states an older one was begun by a build that shared one definition per key among all runs. It
+/// keeps that wire when a later build writes it on.
+pub const WIRE_OF_OWNED_CLOCKS: WireVersion = WireVersion::new(4, 18);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
