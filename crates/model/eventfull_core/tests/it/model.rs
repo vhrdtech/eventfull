@@ -467,3 +467,71 @@ fn a_cut_removes_up_to_its_frontier() {
     assert_eq!(m.state.removed(r, TrackId(6), Tick(12), 0), None, "kept");
     assert_eq!(m.state.removed(r, TrackId(6), Tick(14), 0), Some(cut));
 }
+
+/// Stretches of tracks 5 to 7, any of them over others of its track.
+fn stretches() -> impl Strategy<Value = Vec<Stretch>> {
+    let one = any::<(u8, i8, i8)>().prop_map(|(t, x, y)| Stretch {
+        track: TrackId(u64::from(t % 3) + 5),
+        reach: reach(x, y),
+        frontier: frontier(y),
+    });
+    prop::collection::vec(one, 1..6)
+}
+
+proptest! {
+    /// Keeps that name a track more than once, on a cut that does too, are undone exactly.
+    #[test]
+    fn a_keep_of_many_stretches_is_undone(cut in stretches(), keeps in prop::collection::vec(stretches(), 1..4)) {
+        let mut m = begun();
+        let cut = CallOwned::Cut(CutOwned { run: run(1), stretches: cut, why: None });
+        let (EntryRef::Fact(of), _) = m.apply(Tick(0), ACTOR, &cut).expect("cut") else {
+            panic!("on the facts track")
+        };
+        for stretches in keeps {
+            let before = m.clone();
+            let (at, _) = m.apply(Tick(0), ACTOR, &CallOwned::Keep(KeepOwned { of, stretches })).expect("keep");
+            let mut undone = m.clone();
+            match undone.apply(Tick(0), ACTOR, &CallOwned::Undo(Undo { of: at })) {
+                Ok(_) => assert_same(&before.state, &undone.state, "undone"),
+                Err(e) => {
+                    assert_eq!(e, Refusal::NotUndoable { of: at });
+                    assert_same(&before.state, &m.state, "a keep nothing undoes changed nothing");
+                }
+            }
+        }
+    }
+
+    /// An entry that names a track many times evicts what as many entries of one stretch each do.
+    #[test]
+    fn an_eviction_of_many_stretches_is_those_of_each(
+        entries in prop::collection::vec((0u64..3, prop::collection::vec((0i64..60, 0i64..9), 1..8)), 1..6),
+    ) {
+        let (mut together, mut apart) = (begun(), begun());
+        for (wall, (bytes, spans)) in entries.into_iter().enumerate() {
+            let tracks: Vec<EvictedTrack> =
+                spans.into_iter().map(|(a, len)| EvictedTrack { track: TrackId(5), span: span(a, a + len) }).collect();
+            let evicted = |tracks| CallOwned::Evicted(EvictedOwned { run: run(3), tracks, bytes_max: exact_units::Bytes::new(bytes) });
+            let wall = Tick(i64::try_from(wall).expect("small"));
+            for t in &tracks {
+                apart.apply(wall, ACTOR, &evicted(vec![*t])).expect("evicted");
+            }
+            together.apply(wall, ACTOR, &evicted(tracks)).expect("evicted");
+        }
+        let of = |m: &ProjectModel| m.state.runs.get(&run(3)).expect("begun").evicted.clone();
+        assert_eq!(of(&together), of(&apart));
+    }
+}
+
+/// A chain of reverts, each of the one before, ends at its limit; each entry of it walks the whole chain.
+#[test]
+fn a_chain_of_reverts_has_a_limit() {
+    let mut m = begun();
+    let edit = CallOwned::SetMirror(SetMirrorOwned { path: "m".to_owned(), tracks: None });
+    let (mut of, _) = m.apply(Tick(0), ACTOR, &edit).expect("applied");
+    for _ in 0..UNDO_DEPTH_MAX {
+        (of, _) = m.apply(Tick(0), ACTOR, &CallOwned::Revert(Revert { of })).expect("within the limit");
+    }
+    let before = m.state.clone();
+    assert_eq!(m.apply(Tick(0), ACTOR, &CallOwned::Revert(Revert { of })), Err(Refusal::NotUndoable { of }));
+    assert_eq!(m.state, before);
+}

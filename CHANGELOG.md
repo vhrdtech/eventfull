@@ -154,6 +154,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `Entry::clocks` keeps each run's clock that a mark names, so the mark outlives the run (CORE-235).
 - A run keeps at most 4096 clocks for marks (`KEPT_CLOCKS_MAX`); one more is refused as `Limit::KeptClocks` (CORE-235).
 - `EntriesLost::kept_clocks` counts a file's kept clocks past that limit; the file opens without them (CORE-235).
+- A run that a compact removes keeps at most 4096 clocks too; `EntriesLost::kept_clocks` counts the rest (CORE-235).
+- A chain of undos, redos and reverts, each of the one before, has at most 1024 (`UNDO_DEPTH_MAX`) (CORE-241).
 - A mark on a clock that its run defined otherwise before is refused as `Refused::ClockDefinedAgain` (CORE-235).
 - A clock that a run defines is saved with that run, never by its key alone (CORE-235).
 - A call on a clock's name that no clock has any more is refused as `Refused::NoClock` (CORE-235).
@@ -211,6 +213,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A crafted entry that repeats runs, tracks or stretches no longer takes seconds or gigabytes to read (CORE-241).
 - A run no longer reads the clock or map that a later run defined under the same key (CORE-235).
 - A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).
 - A map added to a reopened run without a new track is in the file once the run closes (CORE-121).

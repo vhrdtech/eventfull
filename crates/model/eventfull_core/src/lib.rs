@@ -24,6 +24,8 @@ mod project;
 mod refs;
 mod run;
 mod slots;
+#[cfg(feature = "std")]
+mod stretches;
 mod user;
 mod wire;
 
@@ -101,7 +103,7 @@ pub use media::{
     VideoParamsOwned,
 };
 #[cfg(feature = "std")]
-pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, add_eviction};
+pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, UNDO_DEPTH_MAX, add_eviction};
 #[cfg(feature = "std")]
 pub use refs::{AbsorbedState, ReferenceState};
 #[cfg(feature = "std")]

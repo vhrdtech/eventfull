@@ -1259,7 +1259,7 @@ checked against the code on 3 Dec 2026.
     the run is gone and nothing names it, an undo included.
   - A run keeps 4096 clocks at most (`KEPT_CLOCKS_MAX`), 16 times a module's: a mark on one more is refused
     (`Limit::KeptClocks`). A file that holds more opens with the first ones. `EntriesLost::kept_clocks` and the project's
-    summary tell how many are left out. The cost of making the names grows in line with the number of clocks.
+    summary tell how many are left out. A run that a compact removes keeps no more either. The cost of making the names grows in line with the number of clocks.
   - A run taken again that defines such a key otherwise takes no new mark on it: `Refused::ClockDefinedAgain`.
   - An item of another project goes through `ClockNames::taken_item`, a clipboard through `Clipboard::taken`: each clock
     is put on a run here that agrees, a recording's only on a recording's, else told as unknown.
@@ -1294,6 +1294,16 @@ checked against the code on 3 Dec 2026.
   - No mark is affected: its clock is kept (CORE-235), and no clock is taken for another.
   - Ignored tests: `eventfull_store/src/clock_names/anew.rs` (`a_run_begun_again_after_a_trim_says_what_its_file_says`,
     `a_run_that_a_trim_leaves_says_what_its_files_say`).
+- 🐛 **CORE-241 crafted-entries-cost**
+  - One entry costs what it holds, not a product of its lists: `Compact`, `Keep`, `Evicted`, `EditItems` and undos. A
+    chain of undos has at most 1024 (`UNDO_DEPTH_MAX`).
+  - Open: many small entries of a crafted file still cost more than their bytes. The files eventfull writes have few of each.
+    - An undo or a redo keeps a copy of what it applies, so entries of some 60 bytes each can take the memory of a large one.
+    - Each entry goes over a list that earlier ones made: map segments of one clock pair, the pins at a `DeleteRun` or a
+      `Prune`, the puts at an undone `Withdraw`, the gaps of a track, the undone edits of one item, a cut's keeps, and
+      the whole state at a `Create` or a `Reference`.
+  - Where: `eventfull_core/src/model.rs`, `stretches.rs`, `refs.rs`.
+  - Tested: `eventfull_core/tests/it/{model,kept_clocks}.rs`, `eventfull_core/src/stretches.rs`.
 - 🐛 **CORE-208 compact-carries-every-definition**
   - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
     definitions, 4 KB on each compact after. No call or item is lost.

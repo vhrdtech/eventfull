@@ -397,7 +397,7 @@ impl ProjectModel {
                 self.set_base(h.base);
             }
             (SlotKey::Next(run), SlotOwned::Next(n)) => _ = self.next.insert(EntryTrack::Facts(run), n.next),
-            (SlotKey::Run(run), SlotOwned::Run(r)) => take_run_slot(self.state.runs.entry(run).or_default(), r),
+            (SlotKey::Run(run), SlotOwned::Run(r)) => self.clocks_over += take_run_slot(self.state.runs.entry(run).or_default(), r),
             (SlotKey::Tracks(p), SlotOwned::Tracks(t)) => {
                 let r = self.state.runs.entry(p.run).or_default();
                 r.tracks.extend(t.tracks.into_iter().filter(|t| TrackPage::of(p.run, *t) == p));
@@ -516,8 +516,8 @@ fn slot_of(subject: &Subject) -> SlotKey {
     }
 }
 
-/// Take a run's slot into its state, its tracks as their own slots give them.
-fn take_run_slot(state: &mut RunState, r: RunSlotOwned) {
+/// Take a run's slot into its state, its tracks as their own slots give them; how many clocks it had no room for.
+fn take_run_slot(state: &mut RunState, r: RunSlotOwned) -> u64 {
     state.abort = r.abort;
     state.aborted = r.aborted;
     state.closes = r.closes;
@@ -527,7 +527,7 @@ fn take_run_slot(state: &mut RunState, r: RunSlotOwned) {
     state.began = r.began;
     state.opened = r.opened;
     state.last_closed = r.last_closed;
-    state.clocks = r.clocks;
+    state.take_clocks(r.clocks)
 }
 
 /// Item `id` as `call` puts it; none for a call that puts it not.
