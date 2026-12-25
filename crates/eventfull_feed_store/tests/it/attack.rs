@@ -15,8 +15,8 @@ use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Limits, Mark, RunId 
 use eventfull_feed_store::{FeedEnd, SinkError, StoreSink, StoreSource, TrackRefused};
 use eventfull_store::describe::{clock_to_tape, segment_to_tape};
 use eventfull_store::{CloseAs, Pressure, ProjectOptions, Store, StoreOptions};
-use eventfull_time::{At, Clock, ClockKey, ClockMap, MapSegment, Ratio64, Rounding, Tick};
-use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, TrackDefOwned, TrackNum};
+use eventfull_time::{At, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Rounding, Tick};
+use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, Magnitude, TrackDefOwned, TrackNum};
 
 use crate::made::{begin, memory};
 use crate::source::{Reads, add, clock, instants, recorder, sent};
@@ -326,6 +326,12 @@ fn recorded(store: &Store, name: &str, clocks: &[Clock], map: Option<i64>) -> (R
     (run, tracks)
 }
 
+/// How the definitions of `run` say the clock of `key`.
+fn clock_of(store: &Store, run: RunId, key: u64) -> Option<Clock> {
+    let described = store.described(run).expect("the definitions");
+    described.clocks.values().find(|c| c.key() == ClockKey(key)).cloned()
+}
+
 #[test]
 #[ignore = "FEED-7: the runs of a project file share one map per pair of clocks, and the last one written counts"]
 fn a_module_cannot_replace_the_map_of_a_recording() {
@@ -352,4 +358,18 @@ fn a_module_cannot_replace_the_map_of_a_recording() {
     Arc::into_inner(store).expect("the only one").close().expect("closes");
     let store = in_file(dir.path(), "p.wwt");
     assert_eq!(on_device_2(&store), 6000, "the module's run is not even shown");
+}
+
+/// No module takes part: the definitions of a project file are shared by its runs.
+#[test]
+#[ignore = "FEED-7: the runs of a project file share one definition per clock key, and the last one written counts"]
+fn a_recording_keeps_its_clock_when_a_later_one_defines_the_key_otherwise() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    let slow = Clock::with_tick_resolution(ClockKey(7), ClockOrigin::Boot, Rate::new(Magnitude::pow10(6)), "device".into());
+    let (first, _) = recorded(&store, "first", &[clock(7, "device")], None);
+    recorded(&store, "second", &[slow.expect("a clock")], None);
+    Arc::into_inner(store).expect("the only one").close().expect("closes");
+    let store = in_file(dir.path(), "p.wwt");
+    assert_eq!(clock_of(&store, first, 7), Some(clock(7, "device")), "1 GHz, as it was recorded");
 }
