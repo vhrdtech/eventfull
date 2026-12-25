@@ -223,6 +223,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A crafted entry that repeats runs, tracks or stretches no longer takes seconds or gigabytes to read (CORE-241).
 - The last report of a long call always arrives before its answer, also from a busy PC (MOD-15).
+- `clear_work` no longer fails on Windows when another app uses a module folder at that moment (MOD-4).
 - A module stayed busy for good after 16 jobs whose code had panicked (MOD-14).
 - A run no longer reads the clock or map that a later run defined under the same key (CORE-235).
 - A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).

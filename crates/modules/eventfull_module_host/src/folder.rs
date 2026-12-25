@@ -38,8 +38,9 @@ const ENTRY_MIN: u64 = 4096;
 
 /// How often a refused access is looked at again.
 ///
-/// Windows refuses access to what is marked for deletion until the last program lets go of it. So a refusal may only mean
-/// that another app or a module is removing it. One that lasts is an error like any other.
+/// Windows refuses access to what is marked for deletion until the last program lets go of it, and to what another program
+/// has open just then. So a refusal may only mean that another app or a module is removing it. One that lasts is an error
+/// like any other.
 struct Patience(usize);
 
 impl Patience {
@@ -49,7 +50,7 @@ impl Patience {
             match ask() {
                 Ok(given) => return Ok(Some(given)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied && self.0 > 0 => {
+                Err(error) if is_refusal(&error) && self.0 > 0 => {
                     self.0 -= 1;
                     thread::sleep(TRY_AGAIN);
                 }
@@ -57,6 +58,18 @@ impl Patience {
             }
         }
     }
+}
+
+/// Whether the system refused access, which on Windows may last only a moment.
+fn is_refusal(error: &io::Error) -> bool {
+    /// `ERROR_SHARING_VIOLATION`: another program has the file open. The standard library has no kind for it.
+    #[cfg(windows)]
+    const IN_USE: i32 = 32;
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(IN_USE) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::PermissionDenied
 }
 
 /// Removes the private folders in `work` ([Starter::work](crate::Starter::work)) whose app ended without a word, and
@@ -154,7 +167,7 @@ impl PrivateFolder {
                 Ok(Some(lock)) => return Ok(Self { path, lock: Some(lock) }),
                 Ok(None) => {}
                 // Windows refuses access to what is just being deleted, so a clear_work may have come first
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                Err(error) if is_refusal(&error) => {
                     refused = Some(error);
                     // if it is still there it stays until the next clear_work
                     drop(fs::remove_dir(&path));
@@ -743,6 +756,28 @@ mod tests {
         let work = work();
         let left = leftover(work.path());
         assert!(clear(&left, refusing(LOOKS_MAX, open_plain)).expect("no error"));
+        assert!(!left.exists());
+    }
+
+    /// The refusal is the system's own: the lock file is open for one program alone until it was asked for once.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_in_use_for_a_moment_is_cleared() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let work = work();
+        let left = leftover(work.path());
+        let alone = OpenOptions::new().read(true).share_mode(0).open(left.join(LOCK)).expect("the lock file");
+        let alone = std::cell::Cell::new(Some(alone));
+        let refused = std::cell::Cell::new(0);
+        let open = |path: &Path| {
+            let opened = open_plain(path);
+            refused.set(refused.get() + usize::from(opened.is_err()));
+            drop(alone.take());
+            opened
+        };
+        assert!(clear(&left, open).expect("no error"));
+        assert_eq!(refused.get(), 1);
         assert!(!left.exists());
     }
 
