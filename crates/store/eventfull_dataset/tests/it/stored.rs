@@ -36,10 +36,12 @@ fn table() -> StoredTableOwned {
 }
 
 /// The number type as the track of the column stores it.
+#[expect(clippy::unnecessary_wraps, reason = "the signature that reading a description asks for")]
 fn element(track: TrackId) -> Result<Element, DatasetError> {
     Ok(if track == TrackId(12) { Element::I16 } else { Element::F64 })
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "the signature that reading a description asks for")]
 fn key(clock: ClockRef) -> Result<ClockKey, DatasetError> {
     Ok(clock.key)
 }
