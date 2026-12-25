@@ -693,11 +693,32 @@ impl ProjectModel {
         let EntryRef::Fact(at) = at else {
             unreachable!("a put goes on its run's facts track")
         };
-        if let Some(from) = p.from {
+        let over = if let Some(from) = p.from {
+            let (known, held) = (self.state.runs.contains_key(&p.run), self.foreign.get(&p.run).copied());
             self.take_run(p.run, from)?;
+            self.puts_over(p).inspect_err(|_| self.give_back_run(p.run, known, held))?
         } else if self.is_foreign(p.run) {
             return Err(Refusal::WrittenElsewhere { run: p.run });
+        } else {
+            self.puts_over(p)?
+        };
+        let tracks: BTreeSet<TrackId> = p.tracks.iter().copied().collect();
+        if tracks.is_empty() {
+            return Ok(Vec::new());
         }
+        let back = self.replaying.then(|| self.withdrawn(p, &over)).flatten();
+        if back.is_none() {
+            self.made.insert(at, Made { over: over.clone(), range: p.range, wall: self.wall });
+        }
+        let at = back.unwrap_or(at);
+        let empty = || PutState { tracks: BTreeSet::new(), range: p.range, over, from: p.from };
+        self.state.puts.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
+        Ok(vec![CallOwned::Withdraw(WithdrawOwned { put: at, tracks: tracks.into_iter().collect() })])
+    }
+
+    /// The puts that put `p` goes over, of those this model knows; refused where its run or a track of it is not to be
+    /// shown.
+    fn puts_over(&self, p: &PutOwned) -> Result<Vec<FactRef>, Refusal> {
         match self.state.runs.get(&p.run) {
             Some(r) if r.hidden => return Err(Refusal::Hidden { run: p.run }),
             Some(_) => self.has_tracks(p.run, &p.tracks)?,
@@ -715,18 +736,7 @@ impl ProjectModel {
         if let Some(missing) = over.iter().find(|o| !known(o)) {
             return Err(Refusal::Missing(self.missing_entry(EntryRef::Fact(*missing))));
         }
-        let tracks: BTreeSet<TrackId> = p.tracks.iter().copied().collect();
-        if tracks.is_empty() {
-            return Ok(Vec::new());
-        }
-        let back = self.replaying.then(|| self.withdrawn(p, &over)).flatten();
-        if back.is_none() {
-            self.made.insert(at, Made { over: over.clone(), range: p.range, wall: self.wall });
-        }
-        let at = back.unwrap_or(at);
-        let empty = || PutState { tracks: BTreeSet::new(), range: p.range, over, from: p.from };
-        self.state.puts.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
-        Ok(vec![CallOwned::Withdraw(WithdrawOwned { put: at, tracks: tracks.into_iter().collect() })])
+        Ok(over)
     }
 
     /// The newest put made of `p`'s run, range and over-references that shows none of its tracks: the put an undone

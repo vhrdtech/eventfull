@@ -268,6 +268,19 @@ impl ProjectModel {
         Ok(())
     }
 
+    /// Undo [Self::take_run] of `run` for a put refused after it: the run was `known` before or not, and `held` said whose
+    /// it was.
+    pub(crate) fn give_back_run(&mut self, run: RunId, known: bool, held: Option<Foreign>) {
+        if !known {
+            self.state.runs.remove(&run);
+            self.contributed.runs.remove(&run);
+        }
+        match held {
+            Some(f) => _ = self.foreign.insert(run, f),
+            None => _ = self.foreign.remove(&run),
+        }
+    }
+
     /// Whether a project needed at any depth was not found.
     fn unresolved_deep(&self) -> bool {
         !self.unresolved().is_empty() || self.offered.values().flatten().any(|m| m.unresolved_deep())
