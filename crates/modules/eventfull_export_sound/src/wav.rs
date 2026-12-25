@@ -4,11 +4,11 @@
 //! A file is RF64 from 4 GiB on. A `JUNK` chunk at the start keeps room for `ds64`, so the length need not be known
 //! before.
 
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Cursor, Seek, SeekFrom, Write};
 
 use eventfull_export_module::api::{
-    BlockOwned, DataOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview, RequestOwned, ShapeKind, Stored, Takes, ValuesOwned,
-    VerdictOwned,
+    BlockOwned, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview, RequestOwned, ScalarOwned, ShapeKind,
+    Stored, Takes, ValuesOwned, VerdictOwned,
 };
 use eventfull_export_module::settings::{Group as _, OriginSettings};
 use eventfull_export_module::{End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, unfit};
@@ -45,14 +45,14 @@ impl Format for Wav {
             extensions: vec!["wav".to_owned()],
             media_type: "audio/vnd.wave".to_owned(),
             takes: vec![Takes { shape: ShapeKind::Samples, tracks_max: 1 }],
-            preview: Preview::Rows,
+            preview: Preview::Sound,
             settings: vec![OriginSettings::ID.to_owned()],
         }
     }
 
     fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
         let sound = Sound::of(request.clone())?;
-        Form::of(&sound)?;
+        let form = Form::of(&sound)?;
         let mut told: Vec<LossOwned> = Vec::new();
         if sound.missing != Some(0) {
             told.push(losses::missing_as_silence(Place::Track(0), sound.missing));
@@ -64,12 +64,28 @@ impl Format for Wav {
         Ok(VerdictOwned {
             losses: told,
             files: vec![FilePlanOwned { suffix: String::new(), extension: "wav".to_owned() }],
+            about: about(&sound, form)?,
         })
     }
 
     fn begin(&self, request: RequestOwned, files: Files) -> Result<Box<dyn Writer>> {
         Ok(Box::new(Riff::begin(&Sound::of(request)?, files.file(0))?))
     }
+}
+
+/// What the file will be: its size is exact.
+fn about(sound: &Sound, form: Form) -> Result<Vec<FactOwned>> {
+    let mut about = crate::about(sound, u32::from(form.bits));
+    if form.is_float() {
+        about.push(crate::said("Samples", ScalarOwned::Text("floating point".to_owned()), ""));
+    }
+    if let Some(frames) = sound.frames {
+        let mut head = Cursor::new(Vec::new());
+        Riff::begin(sound, &mut head)?;
+        let data = i128::from(frames) * i128::from(form.align);
+        about.push(crate::said("Size", ScalarOwned::Int(head.into_inner().len() as i128 + data + data % 2), "B"));
+    }
+    Ok(about)
 }
 
 /// How the samples lie in the file.

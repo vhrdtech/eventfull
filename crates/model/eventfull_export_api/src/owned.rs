@@ -3,7 +3,8 @@
 use eventfull_module_api::misleads;
 
 use crate::{
-    CanFramesOwned, CellsOwned, DataOwned, ExportErrorOwned, LevelsOwned, SENTENCE_MAX, ShapeKind, ShapeOwned, StepOwned, ValuesOwned,
+    CanFramesOwned, CellsOwned, DataOwned, ExportErrorOwned, LevelsOwned, SENTENCE_MAX, ShapeKind, ShapeOwned, StepOwned, Stored,
+    ValuesOwned,
 };
 
 /// `text` as a dialog can show it: each character that misleads is a space, and what is over [SENTENCE_MAX] is cut.
@@ -44,27 +45,43 @@ impl ShapeOwned {
             Self::Samples { .. } => Some(ShapeKind::Samples),
             Self::CanFrames { .. } => Some(ShapeKind::CanFrames),
             Self::Levels { .. } => Some(ShapeKind::Levels),
+            Self::Grid { .. } => Some(ShapeKind::Grid),
             Self::Unknown(_) => None,
         }
     }
 
-    /// How many columns, channels, buses or signals it has.
+    /// How many columns, channels, buses or signals it has. A grid has one part, its cells.
     pub fn parts(&self) -> usize {
         match self {
             Self::Table { columns, .. } => columns.len(),
             Self::Samples { channels, .. } => channels.len(),
             Self::CanFrames { buses, .. } => buses.len(),
             Self::Levels { signals, .. } => signals.len(),
+            Self::Grid { .. } => 1,
             Self::Unknown(_) => 0,
         }
     }
 
-    /// How many rows, frames or changes come, where known.
+    /// How many rows, frames, changes or steps come, where known.
     pub const fn length(&self) -> Option<u64> {
         match self {
             Self::Table { rows, .. } => *rows,
             Self::Samples { frames, .. } | Self::CanFrames { frames, .. } => *frames,
             Self::Levels { changes, .. } => *changes,
+            Self::Grid { steps, .. } => *steps,
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+impl Stored {
+    /// The bytes a value travels in; none for a type this version does not know.
+    pub const fn size(self) -> Option<usize> {
+        match self {
+            Self::I8 | Self::U8 => Some(1),
+            Self::I16 | Self::U16 => Some(2),
+            Self::I24 | Self::I32 | Self::U32 | Self::F32 => Some(4),
+            Self::I64 | Self::U64 | Self::F64 => Some(8),
             Self::Unknown(_) => None,
         }
     }
@@ -78,6 +95,7 @@ impl DataOwned {
             Self::Samples { values, .. } => values.size(),
             Self::CanFrames(frames) => frames.size(),
             Self::Levels(levels) => levels.size(),
+            Self::Grid(steps) => steps.ticks.len() * 8 + steps.values.size(),
             Self::Unknown(_) => 0,
         }
     }

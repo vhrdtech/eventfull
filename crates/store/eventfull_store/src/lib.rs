@@ -84,7 +84,7 @@ pub use clock_graph::{
     ClockGraph, Conversion, CurrentMap, Estimate, LeftOutWhy, MapConflict, MapFailure, MapFault, MapLeftOut, MapLoop, MapSource, MapUse,
     REFIT_TICKS_MAX, Route, RouteRefused,
 };
-pub use clock_names::{ClockConflict, ClockNames, ClockSaid};
+pub use clock_names::{ClockConflict, ClockNames, ClockSaid, TakenItem};
 pub use compact::Compacted;
 pub use contain::Contained;
 pub use describe::{Described, TrackOwner};

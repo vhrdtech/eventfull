@@ -360,6 +360,7 @@ impl Editor {
     }
 
     /// Pastes the items `copied` holds with their first tick at `at`, as [Editor::paste] pastes the clipboard's.
+    /// Items of another project go through [Clipboard::taken] first.
     ///
     /// # Errors
     ///

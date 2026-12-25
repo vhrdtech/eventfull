@@ -24,6 +24,17 @@ fn through_bytes(m: &ProjectModel) -> Vec<(SlotKey, SlotOwned)> {
     slots
 }
 
+/// A clock of run `run`, as a prune keeps it.
+fn removed_clock(run: RunId) -> RemovedClock {
+    RemovedClock {
+        run,
+        key: ClockKey(1),
+        rate: Rate::new(exact_units::Magnitude::pow10(9)),
+        origin: ClockOrigin::Boot,
+        by_module: false,
+    }
+}
+
 /// What two models must agree on beyond their state: layers, the next entry of each track, each item's version, who
 /// took it away and its credit.
 fn assert_alike(a: &ProjectModel, b: &ProjectModel, what: &str) {
@@ -84,7 +95,7 @@ proptest! {
             let call = match raw.0 % 30 {
                 27 => CallOwned::Recovered(RunOnly { run: run() }),
                 28 => CallOwned::Reopened(RunOnly { run: run() }),
-                29 => CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run()]) }),
+                29 => CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run()]), clocks: vec![removed_clock(run())] }),
                 _ => call_of(raw),
             };
             if let Ok(at) = w.apply(&call) {
@@ -235,11 +246,17 @@ fn a_prune_takes_a_closed_run_out_with_its_slots() {
     // run 3 of [begun] is the one left open
     let mut m = begun();
     let run = crate::round_trip::run(3);
-    let prune = CallOwned::Prune(PruneOwned { pieces: vec![0, 1], runs: Some(vec![run]) });
+    let other = removed_clock(crate::round_trip::run(9));
+    let clocks = vec![removed_clock(run), other];
+    let prune = CallOwned::Prune(PruneOwned { pieces: vec![0, 1], runs: Some(vec![run]), clocks });
     assert_eq!(m.apply(Tick(1), ACTOR, &prune).map(|_| ()), Err(Refusal::Open { run }), "an open run stays");
     m.apply(Tick(2), ACTOR, &CallOwned::Closed(RunOnly { run })).expect("close");
     let (at, _) = m.apply(Tick(3), ACTOR, &prune).expect("prune");
     assert!(!m.state.runs.contains_key(&run), "the run left the project");
+    let kept: Vec<_> = m.state.gone.iter().map(|(run, clocks)| (*run, clocks.clone())).collect();
+    assert_eq!(kept, [(run, vec![removed_clock(run)])], "its clocks stay, none of a run that did not go");
+    assert!(m.changed_slots(at).contains(&SlotKey::Gone(run)), "the writer puts them");
+    assert_eq!(m.wire(), VERSION, "an older reader would lose them");
     assert!(m.slots().iter().all(|(k, _)| k.run() != Some(run)), "no slot of the run is left");
     assert!(m.changed_slots(at).contains(&SlotKey::Run(run)), "the writer deletes the run's slots");
     assert_alike(&m, &ProjectModel::from_slots(m.project, through_bytes(&m)).expect("from slots"), "after the prune");

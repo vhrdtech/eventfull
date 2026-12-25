@@ -62,8 +62,8 @@ pub use run::{
     RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use slots::{
-    AbsorbedSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows, PutSlot,
-    ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot,
+    AbsorbedSlot, CutSlot, EntryMark, GoneSlot, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows,
+    PutSlot, ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot,
     TracksSlot,
 };
 pub use user::{
@@ -107,8 +107,8 @@ pub use run::{
 };
 #[cfg(feature = "std")]
 pub use slots::{
-    AbsorbedSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PutShowsOwned, PutSlotOwned,
-    ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
+    AbsorbedSlotOwned, CutSlotOwned, GoneSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PutShowsOwned,
+    PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
 };
 #[cfg(feature = "std")]
 pub use user::{

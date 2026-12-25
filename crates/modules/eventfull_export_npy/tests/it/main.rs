@@ -10,7 +10,7 @@ use eventfull_export_module::Module;
 use eventfull_export_module::api::{DataOwned, LossKind, LossOwned, Place, Scale, ShapeOwned, Stored, ValuesOwned};
 use eventfull_export_module::settings::OriginSettings;
 use eventfull_export_npy::{GAPS_MAX, Npy};
-use eventfull_export_testkit::{Recorded, channel, check, clip, golden, order, samples, with, written};
+use eventfull_export_testkit::{Recorded, channel, check, clip, golden, order, samples, spectrogram, with, written};
 use flate2 as _;
 use npyz::{Deserialize, NpyFile, NpyHeader};
 use zip::{CompressionMethod, ZipArchive};
@@ -269,4 +269,45 @@ fn as_many_gaps_as_the_list_holds_are_written() {
 #[should_panic(expected = "gaps")]
 fn one_gap_more_is_refused() {
     npz(gapped(GAPS_MAX + 1));
+}
+
+#[test]
+fn a_spectrogram_is_an_array_of_time_and_frequency() {
+    let archive = npz(spectrogram());
+    let (shape, levels) = array::<i16>(&archive, "values.npy");
+    assert_eq!((shape, levels), (vec![3, 3], vec![-1000, -31, i16::MIN, -900, -30, -1, 0, 5, i16::MAX]));
+    assert_eq!(array::<i64>(&archive, "time.npy"), (vec![3], vec![0, 16, 1032]));
+    assert_eq!(array::<u64>(&archive, "clock.npy"), (vec![2], vec![1000, 1]));
+    assert_eq!(array::<f64>(&archive, "axis.npy"), (vec![3], vec![0.0, 62.5, 125.0]));
+    assert!(entry(&archive, "scale.npy").is_some(), "the levels are tenths");
+    let facts = facts(&archive);
+    for line in [
+        "Axis 0: time, the tick each step starts at in time.npy",
+        "Axis 1: Frequency in Hz, in axis.npy",
+        "FFT size: 4 samples",
+    ] {
+        assert!(facts.contains(line), "{line}: {facts}");
+    }
+}
+
+/// The facts `verdict` says of its archive, as texts.
+fn said(source: Recorded) -> Vec<String> {
+    let verdict = check(&module(), &order(&module(), "npz", "Bench run"), source).unwrap();
+    verdict
+        .about
+        .into_iter()
+        .map(|fact| format!("{}: {:?} {}", fact.name, fact.value, fact.unit))
+        .collect()
+}
+
+#[test]
+fn the_shape_the_type_and_the_size_are_said_before() {
+    let shape = "Shape: Text(\"(10, 2)\") ";
+    assert!(said(clip(Stored::I16)).iter().any(|said| said == shape), "{:?}", said(clip(Stored::I16)));
+    assert!(said(clip(Stored::I16)).iter().any(|said| said == "Size: Int(40) B"));
+    assert!(
+        said(spectrogram()).iter().any(|said| said == "Shape: Text(\"(3, 3)\") "),
+        "{:?}",
+        said(spectrogram())
+    );
 }

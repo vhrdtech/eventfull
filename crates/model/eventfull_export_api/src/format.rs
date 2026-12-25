@@ -51,6 +51,8 @@ pub enum ShapeKind {
     CanFrames,
     /// Changes of digital signals.
     Levels,
+    /// Values over time and one more axis.
+    Grid,
 }
 
 /// How a format is shown before the export.
@@ -58,6 +60,12 @@ pub enum ShapeKind {
 pub enum Preview {
     /// The file is text: its first lines are the preview.
     Text,
-    /// The host shows the rows it would send.
+    /// The file is a table: the host shows the first rows it would send.
     Rows,
+    /// The file is sound: the host draws the samples it would send, beside what [`Verdict::about`](crate::Verdict) says.
+    Sound,
+    /// The file is arrays of numbers: what [`Verdict::about`](crate::Verdict) says of them, then the first values.
+    Arrays,
+    /// The format has none; the host says so.
+    None,
 }

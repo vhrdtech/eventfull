@@ -138,8 +138,8 @@ pub struct ClockRef<'i> {
     pub origin: ClockOrigin,
     /// The clock's label when it was saved.
     pub label: &'i str,
-    /// The run whose definition of the key is meant, where runs of the project define it as clocks of different rates
-    /// or origins; none for the one that the key alone names ([LayoutOwned::save_clocks]).
+    /// A run that defines the key: the clock is the one it defines. None for a clock that no run defines, and in what older
+    /// builds saved ([LayoutOwned::save_clocks]).
     #[default = None]
     #[since = "w5.35"]
     pub run: Option<RunId>,
@@ -780,7 +780,7 @@ impl LayoutOwned {
         self.overlays.iter().find(|o| o.host_lane() == host)
     }
 
-    /// Writes each clock of the layout by its key and, where runs define that key differently, the run that is meant.
+    /// Writes each clock of the layout by its key and, where a run defines it, the run that is meant.
     /// A host saves the layout only after this: in memory a clock goes by its name ([ClockNames]), which no file holds.
     pub fn save_clocks(&mut self, names: &ClockNames) {
         self.each_clock(|clock| match clock.run {
@@ -790,9 +790,9 @@ impl LayoutOwned {
     }
 
     /// The other way: each clock saved with its run gets its name in this project. A host does this to a layout it read,
-    /// before it shows it. A clock of a run that no longer defines it stays as saved and matches no clock.
+    /// before it shows it. A clock that is not known, such as one of a run that is gone, matches no clock.
     pub fn load_clocks(&mut self, names: &ClockNames) {
-        self.each_clock(|clock| names.resolve(clock).map_or(clock, SavedClock::from));
+        self.each_clock(|clock| names.shown(clock));
     }
 
     /// Puts what `to` makes of each clock the layout names in its place.

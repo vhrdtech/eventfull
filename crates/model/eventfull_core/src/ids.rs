@@ -144,12 +144,11 @@ pub struct BlobRef {
     pub len: u64,
 }
 
-/// A clock as something saved names it: its key, and the run whose definition of the key is meant where the key alone
-/// does not say.
+/// A clock as something saved names it: its key, and a run that defines it.
 ///
-/// Runs of a project may define one key as clocks of different rates or origins. The key alone then means the clock of
-/// the run that began first, one no module made before any module's; every other clock is named with a run that
-/// defines it.
+/// Runs of a project may define one key as clocks of different rates or origins, and which of them the key alone means
+/// changes with the runs the project knows. A clock that a run defines is saved with a run, always; one that no run
+/// defines, that of the wall time for instance, is saved by its key alone, and so are all in files of older builds.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct ClockRef {
     pub key: ClockKey,

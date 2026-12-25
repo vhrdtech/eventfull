@@ -69,7 +69,7 @@ impl Commenting {
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_width(CARD_PX);
-                        action = self.thread_card(ui, s, t, &hand);
+                        action = self.thread_card(ui, s, t, &mut hand);
                         if reply_open {
                             ui.separator();
                             composed = self.composer(ui, s, can);
@@ -140,7 +140,7 @@ impl Commenting {
     }
 
     /// The card of thread `t`: its posts, its anchors as chips, its buttons and the newest refusal.
-    fn thread_card(&mut self, ui: &mut Ui, s: &CardScene<'_>, t: &ShownThread, hand: &Hand<'_>) -> Option<CardAction> {
+    fn thread_card(&mut self, ui: &mut Ui, s: &CardScene<'_>, t: &ShownThread, hand: &mut Hand<'_>) -> Option<CardAction> {
         let theme = s.theme;
         let thread = t.thread();
         let mut action = None;
@@ -166,6 +166,9 @@ impl Commenting {
             } else {
                 ui.label(RichText::new(&p.comment.text).font(theme.ui_font()));
             }
+        }
+        if let Some(part) = &mut hand.part {
+            part(ui, t.root());
         }
         ui.separator();
         let mut hot = None;

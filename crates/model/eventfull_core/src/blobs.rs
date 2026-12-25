@@ -11,9 +11,11 @@ use crate::Call;
 use crate::ids::{BlobRef, ContentHash};
 #[cfg(feature = "std")]
 use crate::{
-    CallOwned, ClockRef, EntryRef, Missing, ProjectModel, Refusal, UserItemOwned, UserRefusal, VERSION, WIRE_WITHOUT_BLOBS, WireVersion,
-    entry::ItemEditOwned, model::Applied, project::Limit,
+    CallOwned, ClockRef, EntryRef, Missing, OnOwned, ProjectModel, Refusal, RunId, UserItemOwned, UserRefusal, VERSION, WIRE_WITHOUT_BLOBS,
+    WireVersion, entry::ItemEditOwned, model::Applied, project::Limit,
 };
+#[cfg(feature = "std")]
+use std::collections::BTreeSet;
 
 /// Bytes of one blob: what a reader holds in memory at most. A host sets a lower limit of its own.
 pub const BLOB_BYTES_MAX: u64 = 64 << 20;
@@ -131,8 +133,27 @@ impl ProjectModel {
         let of_run = |clock: &ClockRef| clock.run.is_some();
         let clocks = self.state.items.values().any(names_clock_of_run)
             || self.state.manual_pairs().any(|(from, to)| of_run(&from) || of_run(&to))
-            || self.state.runs.values().any(|r| !r.clocks.is_empty());
+            || self.state.runs.values().any(|r| !r.clocks.is_empty())
+            || !self.state.gone.is_empty();
         if blobs || clocks { VERSION } else { WIRE_WITHOUT_BLOBS }
+    }
+
+    /// The runs whose clocks a user item or a manual map segment names.
+    pub fn runs_naming_clocks(&self) -> BTreeSet<RunId> {
+        let mut runs: BTreeSet<RunId> = self.state.manual_pairs().flat_map(|(from, to)| [from.run, to.run]).flatten().collect();
+        for item in self.state.items.values() {
+            for a in &item.anchors {
+                let of_items = match &a.on {
+                    OnOwned::Items { first, .. } => Some(first.run),
+                    _ => None,
+                };
+                runs.extend(a.run.or(of_items));
+            }
+            if let Some(Ok(clip)) = item.clip() {
+                runs.extend(clip.sources.iter().filter_map(|s| s.run));
+            }
+        }
+        runs
     }
 
     /// The items that name the blob `hash` now, by id.
@@ -162,6 +183,7 @@ impl CallOwned {
             Self::PutMapSegment(p) => p.from_run.is_some() || p.to_run.is_some(),
             Self::DropMapSegment(d) => d.from_run.is_some() || d.to_run.is_some(),
             Self::Compact(c) => !c.clocks.is_empty(),
+            Self::Prune(p) => !p.clocks.is_empty(),
             _ => items_of(self).into_iter().any(names_clock_of_run),
         };
         clocks || self.is_of_blobs()

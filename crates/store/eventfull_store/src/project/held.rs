@@ -6,17 +6,47 @@
 //! ended runs stay held only while there is room, those ended first let go for a new one. The mux refuses an item only
 //! when the runs being written fill it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use ww_tape::{ItemHash, OwnerId, TypedItem};
+use eventfull_core::RunId;
+use eventfull_time::Clock;
+use ww_tape::{ClockNum, ItemHash, OwnerId, TypedItem};
 use ww_tape_mux::{CallError, ItemCarry, MuxError, TapeMux};
 
 use crate::error::StoreError;
 use crate::sink::RunTapes;
 
+/// The clocks of a run that the mux holds and the maps between them, written or not: a clock is written with the first
+/// track that leads to it, which may be one of a later session.
+#[derive(Debug, Clone, Default)]
+pub(super) struct HeldClocks {
+    pub clocks: BTreeMap<ClockNum, Clock>,
+    /// From which clock to which
+    pub maps: BTreeSet<(ClockNum, ClockNum)>,
+}
+
+impl HeldClocks {
+    /// The clocks that the definitions of tracks on the clocks `on` are written with: those, and all that maps lead to
+    /// from there.
+    pub(super) fn written_with(&self, on: impl IntoIterator<Item = ClockNum>) -> BTreeSet<ClockNum> {
+        let mut written: BTreeSet<ClockNum> = on.into_iter().collect();
+        let mut more = true;
+        while more {
+            more = false;
+            for (from, to) in &self.maps {
+                more |= written.contains(from) && written.insert(*to);
+            }
+        }
+        written
+    }
+}
+
 /// Which of the items the mux holds a run being written needs. Runs with equal items share one in the mux.
 #[derive(Default)]
 pub(super) struct HeldItems {
+    /// The clocks of ended runs that hold one no track of theirs leads to: the mux writes it with a track of a later
+    /// session
+    clocks: BTreeMap<RunId, HeldClocks>,
     /// How many runs being written hold each item
     live: BTreeMap<ItemHash, usize>,
     /// Items of ended runs only, those ended first at the front
@@ -62,8 +92,22 @@ impl HeldItems {
         }
     }
 
-    /// The project's mux was made anew and holds no item of a run ended before.
+    /// Run `run` ended, `clocks` its clocks that the mux holds when some of them are not in the file.
+    pub(super) fn clocks_ended(&mut self, run: RunId, clocks: Option<HeldClocks>) {
+        match clocks {
+            Some(clocks) => _ = self.clocks.insert(run, clocks),
+            None => _ = self.clocks.remove(&run),
+        }
+    }
+
+    /// The clocks of run `run`, taken again, that the mux holds from a session before when some were not in the file.
+    pub(super) fn clocks_of(&self, run: RunId) -> HeldClocks {
+        self.clocks.get(&run).cloned().unwrap_or_default()
+    }
+
+    /// The project's mux was made anew and holds no item and no unwritten clock of a run ended before.
     pub(super) fn mux_renewed(&mut self) {
+        self.clocks.clear();
         self.ended.clear();
     }
 

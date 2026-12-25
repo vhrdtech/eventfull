@@ -39,6 +39,12 @@ pub const ORIGIN_ROWS_MAX: usize = TRACK_ORIGIN_ROWS_MAX - 2;
 /// One that never stops ends before it fills a usual disk.
 pub const OUTPUT_BYTES_MAX: Bytes<u64> = Bytes::new(64 << 30);
 
+/// Most clocks of a run that a module makes.
+///
+/// A module has a clock for each device or stream that it decodes, beside those of its inputs. Every clock of every run is
+/// looked at when a view names them, in the time of a frame.
+pub const MODULE_CLOCKS_MAX: usize = 256;
+
 /// Bytes counted for an item beside its payload and relations, so that empty items count: its start, its end, its flags
 /// and where its payload lies.
 const ITEM_BYTES: u64 = 32;
@@ -399,6 +405,8 @@ pub enum ClockRefused {
     NotAnInput,
     /// An input has another clock under its key, no input has this one, and this run is made by a module.
     OtherInInput,
+    /// The run is made by a module and has [MODULE_CLOCKS_MAX] clocks.
+    TooMany,
     /// A segment of its map is refused.
     Segment,
     /// Its map leads to the clock itself.
@@ -463,6 +471,7 @@ impl fmt::Display for ClockRefused {
             Self::Other => "another clock has its number or its key",
             Self::NotAnInput => "its owner is neither this run nor a run among its inputs",
             Self::OtherInInput => "an input has another clock with its key",
+            Self::TooMany => "a module's run has no more clocks than this one has",
             Self::Segment => "a segment of its map is refused",
             Self::ToItself => "its map leads to itself",
             Self::OtherMap => "equal clocks under other numbers have another map",
@@ -695,6 +704,9 @@ impl StoreSink {
             // the run's clocks are its own; a module that says a clock of its inputs says it as they do
             if self.by_module && self.writer.clock_differs(&clock, &self.input_runs) {
                 return Err(SinkError::Clock { clock: def.number, why: ClockRefused::OtherInInput });
+            }
+            if self.by_module && self.writer.clocks_len() >= MODULE_CLOCKS_MAX {
+                return Err(SinkError::Clock { clock: def.number, why: ClockRefused::TooMany });
             }
             match self.writer.add_clock(&clock) {
                 Err(StoreError::Refused(Refused::ClockTaken { .. })) => return Err(other),

@@ -63,6 +63,9 @@ pub enum SlotKey {
     /// A manual map segment of a clock named with a run, else as [Self::Segment] ([SegmentSlot]).
     #[since = "w4.18"]
     RunSegment(RunSegmentKey),
+    /// The clocks a prune kept of a run that left the project ([GoneSlot]).
+    #[since = "w4.18"]
+    Gone(RunId),
 }
 
 impl SlotKey {
@@ -143,6 +146,14 @@ pub enum Slot<'i> {
     Track(TrackSlot<'i>),
     #[since = "w4.17"]
     Blob(StoredBlob),
+    #[since = "w4.18"]
+    Gone(GoneSlot<'i>),
+}
+
+/// What stays of a run that a prune took out of the project ([Prune::clocks](crate::Prune::clocks)).
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct GoneSlot<'i> {
+    pub clocks: RefVec<'i, RemovedClock>,
 }
 
 /// An entry a slot names: who made it, when, its place among the project's entries, from 0, and whether it is in

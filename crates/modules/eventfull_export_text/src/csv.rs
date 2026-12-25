@@ -35,7 +35,7 @@ impl Format for Csv {
             extensions: vec!["csv".to_owned()],
             media_type: "text/csv".to_owned(),
             takes: vec![Takes { shape: ShapeKind::Table, tracks_max: 1 }],
-            preview: Preview::Text,
+            preview: Preview::Rows,
             settings: [CsvSettings::ID, TextSettings::ID, ValueSettings::ID, OriginSettings::ID]
                 .map(str::to_owned)
                 .to_vec(),
@@ -92,6 +92,7 @@ fn verdict(request: &RequestOwned, separator: Separator, extension: &str) -> Res
     Ok(VerdictOwned {
         losses: (0..).zip(&table.columns).filter_map(loss).collect(),
         files: vec![FilePlanOwned { suffix: String::new(), extension: extension.to_owned() }],
+        about: Vec::new(),
     })
 }
 

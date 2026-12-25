@@ -137,3 +137,25 @@ fn the_notice_of_a_hidden_lane_undoes_it_and_goes() {
     assert!(h.query_by_label(ONE).is_some(), "the line is there");
     assert!(h.query_by_label("can0.frames is hidden.").is_none(), "nothing was just hidden");
 }
+
+/// A lane shown alone, hidden or not, stands by itself, in the colour it has among the others: no line counts the others as
+/// hidden, and they come back.
+#[test]
+fn a_lane_alone_leaves_no_line_for_the_others() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let [frames, _, phase] = h.state().sample.tracks;
+    h.state_mut().layout.lane_mut(frames).hidden = true;
+    settle(&mut h, 8);
+    let alone = |h: &mut Harness<'_, State>, lane: Option<TrackId>| {
+        h.state_mut().timeline.as_mut().expect("drawn").set_alone(lane.map(Into::into));
+        settle(h, 8);
+    };
+    alone(&mut h, Some(frames));
+    assert!(head(&h, frames).is_some(), "the hidden lane shows");
+    assert!(head(&h, phase).is_none(), "and no other");
+    assert!(h.query_by_label_contains("hidden track").is_none(), "no line");
+    alone(&mut h, None);
+    assert!(head(&h, phase).is_some(), "the others again");
+    assert!(h.query_by_label(ONE).is_some(), "and the line of the one hidden");
+}

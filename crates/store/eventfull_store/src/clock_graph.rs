@@ -36,14 +36,13 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use eventfull_core::{ClockRef, MapItem, ProjectState, RunId, StoreNote, TrackId, map_of_items};
-use eventfull_time::{
-    At, Clock, ClockKey, ClockMap, ClockOrigin, ComposeError, ConvertError, MapError, MapSegment, Mapped, Rate, Refit, Rounding, Tick,
-};
+use eventfull_time::{At, Clock, ClockKey, ClockMap, ComposeError, ConvertError, MapError, MapSegment, Mapped, Refit, Rounding, Tick};
 use shrink_wrap::prelude::*;
 
-use crate::StoreError;
-use crate::clock_names::ClockNames;
-use crate::describe::{Described, TrackOwner};
+use crate::chain::ClosedPiece;
+use crate::clock_names::{ClockNames, Said};
+use crate::describe::{Described, TrackOwner, track_def_id};
+use crate::error::StoreError;
 use crate::read::{ChainReader, ReadMode};
 use crate::sources::{PieceFiles, ProjectPieces};
 use crate::store::Inner;
@@ -846,43 +845,49 @@ pub(crate) fn graph_of(
     Ok(graph)
 }
 
+/// The pieces of a closed run's stream files, by track.
+type Streams = BTreeMap<TrackId, Vec<ClosedPiece>>;
+
 /// What a run's definitions say of whose its clocks are.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunClocks {
     pub by_module: bool,
     /// The run whose backfill run it is, or which it is a straightened copy of
     of: Option<RunId>,
-    pub clocks: Vec<Clock>,
+    /// What it says each key counts, by the numbers of the clocks; shared with the names made of it
+    pub said: Arc<[Said]>,
 }
 
 impl RunClocks {
-    /// What it says each key counts.
-    pub(crate) fn said(&self) -> Vec<(ClockKey, Rate, ClockOrigin)> {
-        self.clocks.iter().map(|c| (c.key(), c.rate(), c.origin())).collect()
-    }
-
-    /// What the project file says of the run of `d`, which defines its tracks `shared`, once it is closed; None when it may say less. It holds the clocks that
-    /// the tracks in it are on and those that maps lead to from there: one defined for nothing yet is not in it, nor what
-    /// only a track in a file of its own leads to.
-    fn as_closed(d: &Described, shared: &[TrackId]) -> Option<Self> {
-        let mut written: BTreeSet<u32> = shared.iter().filter_map(|t| Some(d.track_by_id(*t)?.clock.get())).collect();
-        let mut more = true;
-        while more {
-            more = false;
-            for (from, to) in d.maps.keys() {
-                more |= written.contains(from) && written.insert(*to);
+    /// What opening the run of `d` says once it is closed: its project file defines its tracks `shared` and gives it the
+    /// clocks `clocks`, each track of `streams` has a stream file. None when some track is in neither.
+    fn as_closed(d: &Described, (shared, mut clocks): (Vec<TrackId>, Vec<Clock>), streams: &Streams) -> Option<Self> {
+        for t in d.tracks.values() {
+            let id = track_def_id(t);
+            if shared.contains(&id) {
+                continue;
+            }
+            // a track that only its stream file defines brings its clock from there, unless the project file gives one
+            let clock = streams.get(&id).and_then(|_| d.clocks.get(&t.clock.get()))?;
+            if !clocks.iter().any(|c| c.key() == clock.key()) {
+                clocks.push(clock.clone());
             }
         }
-        d.clocks.keys().all(|n| written.contains(n)).then(|| Self::of(d))
+        Some(Self { said: said(&clocks), ..Self::of(d) })
     }
 
     pub(crate) fn of(d: &Described) -> Self {
         Self {
             by_module: d.by_module(),
             of: made_of(d),
-            clocks: d.clocks.values().cloned().collect(),
+            said: said(d.clocks.values()),
         }
     }
+}
+
+/// What `clocks` say of their keys.
+fn said<'a>(clocks: impl IntoIterator<Item = &'a Clock>) -> Arc<[Said]> {
+    clocks.into_iter().map(|c| (c.key(), c.rate(), c.origin())).collect()
 }
 
 /// The run that the run of `d` is the backfill run or a straightened copy of.
@@ -912,6 +917,12 @@ impl Session {
     pub(crate) fn of(compacts: u64, state: &eventfull_core::RunState) -> Self {
         Self { compacts, closes: state.closes, opened: state.opened }
     }
+}
+
+/// Whether the project file's index can tell the clocks of the closed run of `state`: its bytes are there, and no track of
+/// it is pruned, which its head defines and not its stream file.
+pub(crate) fn can_tell_clocks(state: &eventfull_core::RunState) -> bool {
+    !state.removed && state.pruned.is_empty()
 }
 
 /// The clocks of runs closed, as [Inner::run_clocks] read them.
@@ -986,30 +997,30 @@ impl Inner {
         self.with_run_state(run, |r| Session::of(compacts, r))
     }
 
-    /// Keep the clocks of the run of `live`, which its writer just closed: its file grows with the next run, and to read it
-    /// again for each run that ends would cost ever more. Not those of a run taken again: with its tracks the file may get
-    /// clocks and maps an earlier session defined for no track, which the run was not opened with.
-    pub(crate) fn keep_run_clocks(&self, live: &crate::live::LiveRun) {
-        let Some(said) = live
-            .described()
-            .ok()
-            .zip(live.shared_tracks())
-            .and_then(|(d, shared)| RunClocks::as_closed(&d, &shared))
-        else {
+    /// Keep the clocks of the run of `live`, which its writer just closed with the stream files `streams`: its file grows
+    /// with each run, and to read it again for one that ends would cost ever more, on the thread that asks next.
+    pub(crate) fn keep_run_clocks(&self, live: &crate::live::LiveRun, streams: &Streams) {
+        let in_file = live.described().ok().zip(live.in_file());
+        let Some(said) = in_file.and_then(|(d, in_file)| RunClocks::as_closed(&d, in_file, streams)) else {
             return;
         };
         let unsaved = self.unsaved_store(live.run);
-        let inner = unsaved.as_ref().map_or(self, |s| &s.inner);
-        let taken_again = inner.with_run_state(live.run, |r| r.opened != r.began);
-        if taken_again == Some(false)
-            && let Some(session) = inner.session_of(live.run)
+        unsaved.as_ref().map_or(self, |s| &s.inner).keep_clocks(live.run, said);
+    }
+
+    /// Keep `said`, the clocks of the closed run `run` of this store, for its session.
+    fn keep_clocks(&self, run: RunId, said: RunClocks) {
+        // a pruned track is defined in its head, which no writer takes again
+        if self.with_run_state(run, |r| r.pruned.is_empty()) == Some(true)
+            && let Some(session) = self.session_of(run)
         {
-            inner.lock_run_clocks().insert(live.run, (session, Arc::new(said)));
+            self.lock_run_clocks().insert(run, (session, Arc::new(said)));
         }
     }
 
     /// Read the clocks of `runs`, closed runs of this project's file in the sessions given, for [Self::run_clocks]: all in
-    /// one pass over the file's index. Each says what opening it says; one the index can't tell for is left out.
+    /// one pass over the file's index. Each says what opening it says; one the index can't tell for is left out, and the
+    /// caller leaves out those that no index tells ([can_tell_clocks]).
     pub(crate) fn read_run_clocks(&self, runs: &[(RunId, Session)]) {
         let mut runs = runs.to_vec();
         {
@@ -1026,10 +1037,6 @@ impl Inner {
         let mut read = Vec::new();
         for (run, session) in runs {
             if !self.copies(run) || !project.memory_tracks().chains_of(run).is_empty() {
-                continue;
-            }
-            // a pruned track is defined in its head, not in its stream file
-            if self.with_run_state(run, |r| r.pruned.is_empty()) != Some(true) {
                 continue;
             }
             let Some((mut d, elsewhere)) = index.clocks_of(run.to_tape()) else {
@@ -1104,8 +1111,8 @@ impl crate::StoreWriter {
     pub fn clock_differs(&self, clock: &Clock, inputs: &BTreeSet<RunId>) -> bool {
         // whether the run says the same of the key; None where it says nothing
         let alike = |run: RunId| {
-            let of = self.inner.run_clocks(run).ok().flatten()?;
-            of.clocks.iter().find(|c| c.key() == clock.key()).map(|c| c == clock)
+            let of = self.inner.described(run).ok()?;
+            of.clocks.values().find(|c| c.key() == clock.key()).map(|c| c == clock)
         };
         let said: Vec<bool> = inputs.iter().filter_map(|run| alike(*run)).collect();
         !said.is_empty() && !said.contains(&true)

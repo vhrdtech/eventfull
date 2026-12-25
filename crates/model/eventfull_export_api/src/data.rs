@@ -29,6 +29,17 @@ pub enum Data<'i> {
     CanFrames(CanFrames<'i>),
     /// Changes of digital signals.
     Levels(Levels<'i>),
+    /// Steps of a grid.
+    Grid(GridSteps<'i>),
+}
+
+/// Whole steps of a grid in the order of time.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct GridSteps<'i> {
+    /// When each step starts. Time nobody recorded is a wider distance between two.
+    pub ticks: RefVec<'i, i64>,
+    /// The places of each step side by side.
+    pub values: Values<'i>,
 }
 
 /// The cells of one column.

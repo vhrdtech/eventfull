@@ -21,8 +21,10 @@ cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
 cargo run --release -p eventfull_benchmarks -- blocking SCRATCH
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- selfperf /tmp
+cargo run --release -p eventfull_benchmarks -- dataset-plot
 cargo run --release -p eventfull_benchmarks -- ruler
 cargo run --release -p eventfull_benchmarks -- xy-view
+cargo run --release -p eventfull_benchmarks -- xy-film
 cargo run --release -p eventfull_benchmarks -- refresh-cost SCRATCH
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-lane [EVENTS]
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-rows [EVENTS]
@@ -212,6 +214,26 @@ on the UI thread; the worker's warm list allocates nothing (`eventfull_timeline`
 - each style in both orientations at the five zooms of frame 12 on a 2000 point ruler
 - a true-time window over 100 000 idle and data stretches
 
+## Dataset plots
+
+`dataset-plot` times a plot and a map of data without time (`eventfull_dataset_view`, DATA-3 and DATA-4) at 1600 x 900
+points, both in memory. A read is a job's work, a layout is a frame's. A zoom reuses what the whole read learned of the
+columns.
+
+Measured on build-2 (AMD EPYC Genoa, 16 cores, load 32 from other work), 25 Dec 2026, median and slowest ms:
+
+| Case | Median | Slowest |
+|---|---|---|
+| 1 000 000 rows, read whole | 25.2 | 41.2 |
+| the same, a zoom to a hundredth, x rising | 0.21 | 0.31 |
+| the same, x up and down | 5.3 | 8.2 |
+| the same, x in no order | 61.5 | 84.3 |
+| the same, the whole laid out | 0.06 | 2.5 |
+| 4096 x 4096 cells, read whole | 99.7 | 151.7 |
+| the same, colours by quantiles | 277 | 291 |
+| the same, a zoom to a hundredth of each axis | 0.02 | 0.05 |
+| the same, the whole laid out | 0.01 | 0.06 |
+
 ## XY view
 
 `xy-view` times the XY view (`eventfull_timeline::xy`, TL-150) headless in an 800 x 600 point egui context. It draws
@@ -230,7 +252,8 @@ Measured on m1-omarchy (Apple M1, 10 cores), 4 Dec 2026, median ms over 200 fram
 | 3 x 1 h | panning | 31 984 | 3.62 | 4.27 | 4.77 |
 | 3 x 1 h | zoomed 1000 x | 22 428 | 1.01 | 1.50 | 1.96 |
 
-A path draws at most 16 384 points a frame however long it is: fitted, the hour's laps draw at a coarser step. Reading
+Without a GPU a path draws at most 16 384 points a frame however long it is: fitted, the hour's laps draw at a coarser
+step, and the view says so (TL-374). Reading
 a 10 min run takes 25 ms.
 
 The live lines (TL-271) write a fourth run while the view shows it: 16 poses a frame, read on with `XyRead::read_on`
@@ -259,6 +282,31 @@ of about 20, median ms over 200 frames:
 
 Lighting the texture and blurring its halo run before egui's pass, so only the wall time counts them. Not measured on a
 GPU yet.
+
+## XY film
+
+`xy-film` times a film on the XY view (TL-374): 40 s of 192 kHz stereo, 7 680 000 samples, that draw 60 pictures a second
+in a view of 1200 x 900 points. It counts what the UI thread pays a frame: the strokes found and handed to a provider
+that only copies them. egui's own work, the upload and the GPU are not in it, and no fast GPU was measured yet.
+
+On build-2 (16 threads), 25 Dec 2026, under a load of about 26, ms over 300 frames:
+
+| At 60 frames a second | Strokes a frame | Median | p95 | Slowest |
+|---|---|---|---|---|
+| play, 20 ms glow | 1603 | 0.20 | 2.60 | 5.24 |
+| play, 1 s glow | 1603 | 0.20 | 3.22 | 4.25 |
+| play, 10 s glow | 1603 | 0.21 | 3.23 | 6.24 |
+| backwards, 20 ms glow | 7518 | 0.91 | 3.93 | 4.13 |
+| backwards, 10 s glow | 28 365 | 3.97 | 5.11 | 8.45 |
+| a jump a frame, 20 ms glow | 7510 | 0.94 | 1.25 | 1.68 |
+
+A frame has 16.7 ms. Backwards with a glow of 10 s, every frame lights the newest strokes and leaves the oldest, faintest
+ones; the view says so.
+
+| The whole path | Frames | Median | p95 | Slowest | Together |
+|---|---|---|---|---|---|
+| light for ever | 144 | 2.65 | 8.98 | 11.64 | 625 |
+| lines | 178 | 7.41 | 9.73 | 12.86 | 1039 |
 
 ## Refresh cost
 

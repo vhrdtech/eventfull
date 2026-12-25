@@ -2,10 +2,11 @@
 
 use eventfull_export_module::api::{
     BlockOwned, CanFlags, CanFramesOwned, CellState, CellsOwned, ChannelOwned, ColumnOwned, DataOwned, ExportErrorOwned, ExportModule,
-    FilePlanOwned, FormatInfoOwned, Kind, Level, LevelsOwned, Preview, Ratio, RequestOwned, Role, ShapeKind, ShapeOwned, Stored, Takes,
-    ValuesOwned, VerdictOwned,
+    FilePlanOwned, FormatInfoOwned, GridStepsOwned, Kind, Level, LevelsOwned, Preview, Ratio, RequestOwned, Role, ShapeKind, ShapeOwned,
+    Stored, Takes, ValuesOwned, VerdictOwned,
 };
 use eventfull_export_module::{End, Files, Format, Module, Result, Writer};
+use eventfull_export_testkit::grid;
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
 
@@ -23,7 +24,15 @@ impl Format for Nothing {
             about: "Writes nothing.".into(),
             extensions: vec!["bin".into()],
             media_type: "application/octet-stream".into(),
-            takes: [ShapeKind::Table, ShapeKind::Samples, ShapeKind::CanFrames, ShapeKind::Levels].map(takes).to_vec(),
+            takes: [
+                ShapeKind::Table,
+                ShapeKind::Samples,
+                ShapeKind::CanFrames,
+                ShapeKind::Levels,
+                ShapeKind::Grid,
+            ]
+            .map(takes)
+            .to_vec(),
             preview: Preview::Rows,
             settings: vec![],
         }
@@ -32,6 +41,7 @@ impl Format for Nothing {
         Ok(VerdictOwned {
             losses: vec![],
             files: vec![FilePlanOwned { suffix: String::new(), extension: "bin".into() }],
+            about: vec![],
         })
     }
     fn begin(&self, _: RequestOwned, _: Files) -> Result<Box<dyn Writer>> {
@@ -126,12 +136,12 @@ fn as_much_comes_as_the_request_said() {
     let data = |n: usize| DataOwned::Table(vec![cells(ValuesOwned::Bool(vec![true; n])), cells(ValuesOwned::F64(vec![0.0; n]))]);
     assert_eq!(send(vec![table(&kinds, Some(3))], vec![(0, data(1)), (0, data(2))]), None);
     let more = send(vec![table(&kinds, Some(3))], vec![(0, data(4))]);
-    assert_eq!(more.unwrap(), "More rows, frames or changes than the request said.");
+    assert_eq!(more.unwrap(), "More rows, frames, changes or steps than the request said.");
     let two = vec![table(&kinds, Some(3)), table(&kinds, None)];
     assert_eq!(send(two.clone(), vec![(0, data(3))]), None);
     assert_eq!(
         send(two.clone(), vec![(0, data(2)), (1, data(1))]).unwrap(),
-        "Track 0 ends after 2 of 3 rows, frames or changes."
+        "Track 0 ends after 2 of 3 rows, frames, changes or steps."
     );
     assert!(
         send(two.clone(), vec![(0, data(3)), (1, data(1)), (0, data(1))]).is_some(),
@@ -232,4 +242,17 @@ fn levels_end_with_their_track() {
     assert_eq!(send(vec![shape()], data(5, 0)), None);
     assert!(send(vec![shape()], data(6, 0)).is_some(), "after the end");
     assert!(send(vec![shape()], data(5, 1)).is_some(), "no such signal");
+}
+
+#[test]
+fn a_grid_is_whole_steps_in_the_order_of_time() {
+    let steps = |ticks: Vec<i64>, values: Vec<i16>| vec![(0, DataOwned::Grid(GridStepsOwned { ticks, values: ValuesOwned::I16(values) }))];
+    let shape = |places| match grid(Stored::I16, places, vec![], ValuesOwned::I16(vec![])).track.shape {
+        ShapeOwned::Grid { cell, stored, axis, .. } => ShapeOwned::Grid { cell, stored, axis, steps: None },
+        other => other,
+    };
+    assert_eq!(send(vec![shape(2)], steps(vec![1, 5], vec![1, 2, 3, 4])), None);
+    assert!(send(vec![shape(2)], steps(vec![1, 5], vec![1, 2, 3])).is_some(), "half a step");
+    assert!(send(vec![shape(2)], steps(vec![1], vec![1, 2, 3, 4])).is_some(), "a step without a time");
+    assert!(send(vec![shape(2)], steps(vec![5, 1], vec![1, 2, 3, 4])).is_some(), "times that go back");
 }

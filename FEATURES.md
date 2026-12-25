@@ -56,6 +56,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_module_trial_api`, `eventfull_module_trial` | Tests only: a small contract, an honest and a hostile module of it. |
 | `eventfull_export_api` | The contract of the export modules: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back. no_std, builds for WASM. |
 | `eventfull_export_module` | The kit of an export format: `Format`, `Writer`, `Files`, the shared settings, exact values as text; checks every request and block. |
+| `eventfull_dataset` | Tables whose rows are no times, and grids: columns with a unit and a role, conditions, reads of a range, an every-nth or a peak-keeping selection. Builds for WASM. |
+| `eventfull_dataset_view` | What a table or a grid looks like without egui: plots of any column against any other, maps and cuts, families, limits. Builds for WASM. |
 | `eventfull_feed_api` | The contract of a block feed: attach with positions and limits, frames of definitions, blocks, gaps, marks and ends. no_std, builds for WASM. |
 | `eventfull_feed` | Both ends of a block feed without I/O or clock: sender, checking receiver, readers and writers for authors, a carrier in memory for tests. Builds for WASM. |
 | `eventfull_feed_store` | Joins a block feed to a store: tracks of a run as a source, a run as a sink. |
@@ -218,7 +220,8 @@ checked against the code on 3 Dec 2026.
     thread: progress, stop, no half file, typed errors, a preview of the first rows. The module's answers are checked.
     Values are exact: integers, decimals, ratios and ticks never pass through a float. What a format cannot hold it
     names before, as a `Loss`. Not recorded differs from empty and from 0.
-    Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `SamplesTable` shows samples as a table.
+    Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `SamplesTable` shows samples as a table,
+    `GridTable` a grid as a row for each step and place. A workbook refuses more rows than its sheets hold before the start.
   - Where: `crates/modules/eventfull_export_host`, `crates/modules/eventfull_export_text`, `crates/modules/eventfull_export_xlsx`; their tests'
     tables and samples in `crates/fixtures/eventfull_export_testkit`.
   - Tested: `eventfull_export_text/tests/it/`, `eventfull_export_xlsx/tests/it/`.
@@ -236,13 +239,16 @@ checked against the code on 3 Dec 2026.
   - A table as typed Parquet columns with units and dates, Snappy, without arrow.
   - Waits for a release of the crate `parquet` without chrono, which is unmaintained (RUSTSEC-2026-0543).
 - ✅ **CORE-229 export-npy**
-  - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts.
+  - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts. A grid, such as a
+    spectrogram, as an array of time and frequency with the places of both axes.
   - Where: `crates/modules/eventfull_export_npy`.
   - Tested: `eventfull_export_npy/tests/it/`, read back by another parser.
 - ✅ **CORE-230 export-modules**
   - One contract for every export format, in the app or in a program of its own: `check` names files and losses, `begin`,
     `write` a block, `finish`, `take`, `cancel`. A module answers with bytes; the app alone touches files.
-    A track is a table, samples, CAN frames or levels, with exact numbers. `Formats::read` takes untrusted bytes.
+    A track is a table, samples, CAN frames, levels or a grid over time and one more axis, with exact numbers.
+    `Formats::read` takes untrusted bytes. A format says how it is previewed (its text, a table, sound, arrays, or not at
+    all), and `check` answers what the files will be: length, shape, type, size.
     An author writes `Format` and `Writer`; the kit checks each request and block before they see it.
   - `eventfull_export_program::run` makes a program of a module. `ExportProgram` starts one the person allowed and is an
     `ExportModule` like one built in; a call past the limit ends it, and the error holds how it ended.
@@ -1244,7 +1250,16 @@ checked against the code on 3 Dec 2026.
   - Data without a map of its own takes the map of the run that began first, never one that a module gave (FEED-7).
     Runs with different maps are told as a conflict.
   - One key with two rates or origins is two clocks, not lined up. The run that began first keeps the key.
-    In memory the others go by a name (`ClockNames`); saved things name the key and the run (`ClockRef`).
+    In memory the others go by a name (`ClockNames`), which no module can change for a recording.
+  - A saved thing names the key and a run that defines it, always (`ClockRef`). Without that run, or while it does not
+    read, its clock is not known; it is never another one of the key. A key saved alone, by an older build, is the clock
+    that goes by it now, not known while an earlier run does not read.
+  - A compact keeps the clocks of the runs it removes, a trim those that some entry names.
+  - An item of another project goes through `ClockNames::taken_item`, a clipboard through `Clipboard::taken`: each clock
+    is put on a run here that agrees, else told as unknown.
+  - A run made of modules' runs alone counts as a module's. A module's run defines at most 256 clocks.
+  - Open: a mark on a clock that no track and no map in the file is on is not known once its run is closed, as the file
+    does not hold that clock. A layout that a host holds in memory keeps the old names of its groups.
   - A host calls `LayoutOwned::save_clocks` before it writes a layout and `load_clocks` after it reads one. A comment or
     clip that goes to another process passes `ClockNames::saved_item`.
   - A file with such clocks states core wire `w4.18`: an older build refuses it (`Refused::WireLine`).
@@ -1254,12 +1269,13 @@ checked against the code on 3 Dec 2026.
     replaced stands in the file before the first track of the later run, while that piece is kept.
   - Not told apart: a run of an older build that corrected its own map while another run shared it.
   - Names are made again when the state of any run differs from the one they were made of (`RunNow`), never by a list of
-    events; closed runs are read in one pass over the file's index.
+    events; closed runs are read in one pass over the file's index. An open, a refresh, a close and a compact make them, so
+    a view that draws finds them made: with 1000 runs, 0.1 ms a frame while a module defines clocks, 0.9 ms at worst.
   - Where: `eventfull_store/src/{describe,clock_graph}.rs`, `clock_names/`, `project/{run,resume,compact}.rs`,
     `check/shared.rs`; `eventfull_view/src/inspect/time/maps.rs`, `layout.rs`.
   - Tested: `eventfull_store/src/clock_names/anew.rs` (names kept against names made anew after random operations),
-    `eventfull_store/tests/it/{run_clocks,module_maps,layer_clocks}.rs`, `eventfull_feed_store/tests/it/attack.rs`,
-    `eventfull_view/tests/it/{inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
+    `eventfull_store/tests/it/{run_clocks,taken_marks,module_maps,layer_clocks}.rs`,
+    `eventfull_feed_store/tests/it/{attack,plain_key}.rs`, `eventfull_view/tests/it/{clock_names,inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
 - 🐛 **CORE-208 compact-carries-every-definition**
   - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
     definitions, 4 KB on each compact after. No call or item is lost.
@@ -1402,6 +1418,15 @@ checked against the code on 3 Dec 2026.
   - The first write after an open reads the newest piece back once more, about four reads a run: ww_tape's writer.
   - Where: `eventfull_store/src/file_hold.rs`, `sources.rs`, `read/project_index.rs`, `follow.rs`.
   - Tested: `eventfull_store/tests/it/open_reads.rs`, `follow.rs`, `check.rs`.
+- 📋 **CORE-236 dataset-paths**
+  - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
+    remove are entries of the project, so each is undone and redone.
+- 📋 **CORE-237 streamed-blobs**
+  - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
+- 📋 **CORE-238 typed-roots**
+  - What a path holds states its type. A reader watches one path or all below it and learns of each change.
+- 📋 **CORE-239 undo-by-kind**
+  - Undo can step over the changes of a kind, such as settings, and leaves them as they are.
 
 ## Timeline widget (`TL`)
 
@@ -1800,7 +1825,9 @@ checked against the code on 3 Dec 2026.
   - Exports the timeline, the spectrum or the XY view as PNG or SVG, for a report or a bug.
   - Where: `crates/modules/eventfull_export_picture`.
   - The window that asks for size, look and file is the app's: Scopewright offers it in each of these views.
-  - Tested: `eventfull_export_picture/tests/it/`, read back by a PNG and an SVG parser.
+  - `Timeline::set_alone` shows one lane by itself, so a host draws a picture of that lane without lines for the others.
+  - Tested: `eventfull_export_picture/tests/it/`, read back by a PNG and an SVG parser; `eventfull_timeline`
+    `tests/ui/hidden.rs`.
 - 💡 **TL-62 log-text-details**
   - Will add coloured saved searches, in-line match highlights, a severity filter and a log marker lane, two-way hover.
   - Open: details for TL-39 and TL-28.
@@ -2486,7 +2513,8 @@ checked against the code on 3 Dec 2026.
   - A spatial view beside the timeline: a path from two series (x, y) with optional heading, over a host-drawn background.
     Cursor, skim and selection link both ways through `ViewContext` (API-1, IX-1): a click or a drag on the path puts
     the cursor, the selection draws its stretch, other runs draw as ghosts. Each path draws at most 16 384 points a
-    frame: three 1 h runs at 1 kHz take 4.3 ms a frame (`eventfull_benchmarks` README, XY view).
+    frame, a longer one on the GPU (TL-374): three 1 h runs at 1 kHz take 4.3 ms a frame, thinned (`eventfull_benchmarks`
+    README, XY view).
   - x, y and the heading each come from a run of their own on one clock (`XyRuns`), so two series recorded or computed
     apart draw against each other.
   - While a play runs its cursor goes on at its own window's rate, also with the timeline hidden (API-1).
@@ -2522,9 +2550,9 @@ checked against the code on 3 Dec 2026.
   - The same path, view, persistence and time draw the same picture, whatever frames came before (`xy::Beam`): each
     segment carries the time the beam spent on it, weighed from the start of an epoch of four decay times, and one
     factor fades all of it. The median light sets the exposure, so zoom and sample rate do not dim a path.
-  - `GpuLanes` adds the segments into a half float texture and shows it through a tone curve in `Colors::beam` and
-    `beam_hot`, green. A still view draws no segment, a live one its new ones; a new epoch, view or cursor going back
-    draws them all. Without a wgpu renderer the switch is disabled and says why.
+  - `GpuLanes` adds the segments into a float texture and shows it through a tone curve in `Colors::beam` and
+    `beam_hot`, green. A still view draws no segment, a live one its new ones; a new view or a cursor going back lights
+    again what still shows (TL-374). Without a wgpu renderer the switch is disabled and says why.
   - The switch, its persistence and Fit are one segmented control (`xy/controls.rs`): on is neutral, not blue.
   - `phosphor::BeamProvider` takes any `Beam`: series lanes can use it (TL-37). Ghosts and the selection stay lines.
   - Where: `eventfull_view/src/xy/beam/`, `xy/look.rs`; `eventfull_timeline/src/phosphor.rs`, `xy.rs`;
@@ -2570,6 +2598,25 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/layout.rs` `an_xy_view_s_screen_reads_back`; kittests in
     `eventfull_timeline/tests/ui/xy.rs`, `every_tube_on_every_screen_is_readable` over all pairs;
     `eventfull_gpu/tests/it/beams.rs` `glass_rounds_shades_and_spreads_and_costs_nothing_while_still`.
+- ✅ **TL-374 xy-long-paths**
+  - A path of any length draws right, such as a film of thousands of pictures drawn by a stereo sound. Before, every path
+    was cut down to 16 384 points, so a film showed one dot or nothing.
+  - Light that fades lights only the samples that still show at the cursor, nine decay times back. A frame of a play
+    lights the new ones alone.
+  - Light kept for ever lights every stroke at full detail, newest first, over several frames for a long path. The view says
+    how much is drawn, and so it does while its host still reads the path (`XyView::set_reading`, `XyRead::read_step`).
+  - A line of more than 16 384 points is drawn whole on the GPU too, over several frames. Without a GPU it is thinned, and
+    the view says so and what helps.
+  - `LIT_SAMPLES_MAX` samples a frame at most, fewer while frames are slow, shared by the paths of a view.
+  - The GPU keeps textures of the view's size, no list of strokes: memory does not grow with the path. The light is
+    summed in two half floats, a value and its rest, so millions of strokes add up without loss on every backend, OpenGL too.
+  - A provider that lost a beam's light, such as one in another window, says so (`BeamProvider::kept`); the beam begins again.
+  - Where: `eventfull_view/src/xy/beam/`, `xy/read.rs`; `eventfull_timeline/src/xy/long.rs`; `eventfull_gpu/src/beams/`;
+    bench `xy-film`.
+  - Tested: `eventfull_gpu/tests/it/xy_film.rs` (the picture at the cursor forwards, after a jump, backwards; for ever and
+    lines; the few strokes of every frame); kittests `eventfull_timeline/tests/ui/xy_long.rs`; `xy::beam::tests`;
+    `eventfull_view/tests/it/xy.rs`.
+  - Open: the frame time on a fast GPU is not measured.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
@@ -4546,7 +4593,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     Resolve, Show all), its anchors lit on their lanes, arrows at the lane's ends counting anchors off screen. C opens
     the composer on the selection or the hovered item; Ctrl+Enter posts, Escape cancels, Discard asks first. A host's writer
     (`Timeline::set_comment_writer`) takes the posts with editing off. Controls that need an editor or a writer are
-    disabled and say why.
+    disabled and say why. `Timeline::set_thread_part` lets a host draw its own part under the posts of the open thread.
   - Where: `eventfull_core/src/user.rs`, `eventfull_core/src/model.rs`, `eventfull_store/src/threads.rs`,
     `eventfull_view/src/comments/`, `eventfull_timeline/src/widget/comments/`; the gallery's Commentary lane page.
   - Tested: `eventfull_core/tests/it/thread.rs`, `eventfull_store/tests/it/threads.rs` (cascade delete undone over
@@ -5485,6 +5532,47 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
     beside a stuck reader. A live item is there and back within 22.6 ms, 25 wanted; on a PC busy with other work the slowest took longer.
   - Where: `eventfull_module_trial/src/bin/module_feed.rs`, `eventfull_benchmarks/src/block_feed.rs`.
   - Tested: `eventfull_module_trial/tests/it/feed/`.
+
+## Datasets (`DATA`)
+
+Results that are no recording: a sweep, a limit test, an efficiency map. A row is no time and has no lane.
+
+- 🚧 **DATA-1 tables**
+  - Columns of numbers, dates, times on a clock, texts and choices, each with a unit and a role, under conditions such as
+    `temperature = 85 °C`. A missing cell stays missing. Whoever shows a table reads it through `TableSource`: a range, every
+    nth row, rows picked one by one, or the rows that keep each peak; a read too large is refused, never cut short.
+  - Open: a table kept in a project file. So far tables are in memory (`HeldTable`; `MemoryTable` for tests).
+  - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
+- 📋 **DATA-2 rows-are-no-lanes**
+  - A table of a project is a run whose rows are only in order. The timeline shows no lane and no time for it.
+- 🚧 **DATA-3 table-plots**
+  - Any column of numbers against any other or against the rows, described by plain values (`PlotSpec`): linear and log axes,
+    a second axis, error bars, other tables underneath. It names the row at a point and all rows in a box.
+  - A line breaks at a missing cell, and a log axis says how many values it has no place for.
+  - A zoom reads the rows of a range of the axis across, and those just outside (`PlotData::zoomed`, `read_range`). A
+    column that rises or falls is searched; any other is read whole, and rows that are no neighbours are never joined.
+  - Open: ticks for rows of long labels, points of a cloud too dense to draw one by one, a whole linear sweep on a log
+    axis (its rows are reduced evenly, so the low decades show few until a zoom reads them).
+  - Where: `eventfull_dataset_view/src/plot/`. Tested: `eventfull_dataset_view/tests/it/plot.rs`.
+- 🚧 **DATA-4 grids-and-cuts**
+  - A grid has axes with even or uneven places and real or complex cells. Two axes show as a map with cells of true width; a
+    cut along one axis is a table that knows where it was cut.
+  - A grid of more cells than points is put together to about the points (`MapData`), each block with its greatest and
+    least number. A range of an axis reads its cells alone. A map reads 67 108 864 cells at most and says so.
+  - The colours reach from the least to the greatest number, or between two exact quantiles the caller names.
+  - Open: a grid kept in a project file, colours, contours.
+  - Where: `eventfull_dataset/src/grid.rs`, `eventfull_dataset_view/src/map/`. Tested: `eventfull_dataset_view/tests/it/map.rs`.
+- 🚧 **DATA-5 table-families**
+  - Tables with the same columns are a family by the conditions that differ, which are its legend. The difference of two
+    is read between rows on a straight line, never beyond the ends, and is a table itself. Several reference rows at
+    one value are a step.
+  - Open: other ways to read between rows.
+  - Where: `eventfull_dataset_view/src/family/`. Tested: `eventfull_dataset_view/tests/it/family.rs`.
+- 🚧 **DATA-6 table-limits**
+  - Limits per column and masks over two columns say which rows lie outside. A value at a limit is inside, a missing one is
+    neither, and a table with one does not pass.
+  - Open: limits kept with a table.
+  - Where: `eventfull_dataset_view/src/limits/`. Tested: `eventfull_dataset_view/tests/it/limits.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

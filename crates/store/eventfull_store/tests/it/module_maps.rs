@@ -4,7 +4,11 @@ use std::collections::BTreeSet;
 
 use eventfull_core::{CallOwned, EventsDef, PutMapSegment, RunId, RunOnly};
 use eventfull_store::clock_graph::{LeftOutWhy, MapLeftOut};
-use eventfull_store::{ClockGraph, CloseAs, MapSource, MemoryBound, Refused, Store, StoreError, StoreOptions, StoreWriter};
+use eventfull_store::describe::track_def_id;
+use eventfull_store::{
+    Aborted, ClockGraph, CloseAs, MapSource, MemoryBound, MissingReferences, ProjectOptions, Refused, Store, StoreError, StoreOptions,
+    StoreWriter,
+};
 use eventfull_time::{At, ClockKey, ClockMap, MapSegment, Ratio64, Rounding, Tick};
 
 use crate::common::{self, HOST};
@@ -317,20 +321,30 @@ fn a_clock_as_an_input_defines_it_differs_from_none() {
     assert!(differs("a third name", &[&input, &other]), "no input defines it so");
 }
 
-/// The project's file goes while it is open: its closed run does not read, those being written know their clocks.
-#[cfg(unix)]
+/// The library that has a run is gone when the project opens: the run does not read, those being written know their clocks.
 #[test]
 fn a_run_that_does_not_read_says_nothing_of_a_clock() {
     let dir = tempfile::tempdir().expect("scratch");
-    let path = common::project_path(dir.path());
-    let open = || Store::open(&path, StoreOptions::deterministic()).expect("open");
-    let store = open();
-    let run = recorded(&store, 1);
+    let (path, lib) = (common::project_path(dir.path()), dir.path().join("lib.wwt"));
+    // each project has an id of its own
+    let of_its_own = ProjectOptions { deterministic: false, ..ProjectOptions::deterministic() };
+    let options_of = StoreOptions {
+        missing_references: MissingReferences::Listed,
+        ..StoreOptions::new(of_its_own)
+    };
+    let open = |path| Store::open(path, options_of.clone()).expect("open");
+    let library = open(&lib);
+    let run = recorded(&library, 1);
+    let id = library.project().id();
+    library.close().expect("closes");
+    let store = open(&path);
+    store.refer(id, "lib.wwt", false).expect("refers");
+    let track = track_def_id(&common::track(1, 1, "device.1", "a", EventsDef::INSTANTS));
+    store.put_from(id, run, &[track], None, Aborted::Refuse).expect("shown");
     store.close().expect("closes");
 
-    let store = open();
-    // before anything asks what the runs say of clocks, which a begin does and keeps
-    std::fs::remove_file(&path).expect("the file is there");
+    std::fs::remove_file(&lib).expect("the library is there");
+    let store = open(&path);
     let w = store.begin_run(&common::run_record(2), options(1, 0)).expect("begin");
     store.read_run(run).map(|_| ()).expect_err("the run does not read");
     let differs = |label: &str, inputs: &[RunId]| {

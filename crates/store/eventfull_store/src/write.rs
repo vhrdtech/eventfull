@@ -722,6 +722,11 @@ impl Shared {
         self.core().describe.shared_tracks().to_vec()
     }
 
+    /// The clocks that the project file gives the run, once it is closed.
+    pub(crate) fn clocks_in_file(&self) -> Vec<Clock> {
+        self.core().project.clocks_in_file().to_vec()
+    }
+
     /// `shared` behind its [Arc], its live run reading the definitions from it.
     pub(crate) fn into_arc(shared: Self) -> Arc<Self> {
         let shared = Arc::new(shared);
@@ -1624,6 +1629,11 @@ impl RunWriter {
         let core = self.shared.core();
         let i = core.clocks.iter().position(|c| c == clock)?;
         Some(u32::try_from(i + 1).expect("clock numbers fit u32"))
+    }
+
+    /// How many clocks the run has.
+    pub fn clocks_len(&self) -> usize {
+        self.shared.core().clocks.len()
     }
 
     /// A track number no track of the run has: one above the highest added, 1 for a run without tracks. A producer

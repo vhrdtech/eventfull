@@ -62,6 +62,7 @@
 #![warn(missing_docs)]
 
 pub mod absence;
+pub mod alone;
 pub mod amount;
 pub mod arrange;
 mod axis;

@@ -94,6 +94,10 @@ eventfull_bursts = { layer = "store", deterministic = true, desc = "The burst de
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_dataset = { layer = "store", wasm = true, desc = "Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through", deps = [
+    "eventfull_core",
+    "eventfull_time",
+] }
 eventfull_feed_store = { layer = "store", desc = "Joins a block feed of eventfull to a store: sends the tracks of its runs, and writes what a feed brings into a run", deps = [
     "eventfull_core",
     "eventfull_feed",
@@ -167,6 +171,10 @@ eventfull_store = { layer = "store", desc = "eventfull runs on disk: folders of 
 ] }
 
 # --- view
+eventfull_dataset_view = { layer = "view", wasm = true, desc = "What a table or a grid without time looks like, without egui: plots of any column against any other, maps and cuts, families, limits", deps = [
+    "eventfull_dataset",
+    "eventfull_view",
+] }
 eventfull_export = { layer = "view", desc = "Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV", deps = [
     "eventfull_core",
     "eventfull_store",
@@ -403,6 +411,8 @@ eventfull_audio_check_cli = { layer = "apps", desc = "eventfull-audio-check: an 
 eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads", deps = [
     "eventfull_core",
     "eventfull_datagen",
+    "eventfull_dataset",
+    "eventfull_dataset_view",
     "eventfull_feed",
     "eventfull_feed_api",
     "eventfull_feed_store",

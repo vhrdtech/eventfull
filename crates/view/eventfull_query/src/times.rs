@@ -101,7 +101,7 @@ impl Times {
                 let clocks = p.clocks();
                 for c in clocks.iter().filter(other) {
                     // the label alone, empty where there is none, unless a run tells it apart
-                    let told_apart = clocks.names().saved(c.key()).run.is_some();
+                    let told_apart = clocks.names().is_told_apart(c.key());
                     let name = if told_apart { clocks.name(c.key()) } else { c.label().to_owned() };
                     named.push(NamedClock { clock: c.key(), key: clocks.names().key(c.key()), name });
                     all.push(c.clone());

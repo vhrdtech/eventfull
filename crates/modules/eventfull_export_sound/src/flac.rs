@@ -6,8 +6,8 @@
 //! `flac-codec` 1.3 writes it (or panics with overflow checks on). Residuals of up to 24 bits stay far from it.
 
 use eventfull_export_module::api::{
-    BlockOwned, DataOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview, RequestOwned, ShapeKind, Stored, Takes, ValuesOwned,
-    VerdictOwned,
+    BlockOwned, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, LossOwned, Place, Preview, RequestOwned, ScalarOwned, ShapeKind,
+    Stored, Takes, ValuesOwned, VerdictOwned,
 };
 use eventfull_export_module::settings::{Group as _, OriginSettings};
 use eventfull_export_module::{End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, unfit};
@@ -33,14 +33,14 @@ impl Format for Flac {
             extensions: vec!["flac".to_owned()],
             media_type: "audio/flac".to_owned(),
             takes: vec![Takes { shape: ShapeKind::Samples, tracks_max: 1 }],
-            preview: Preview::Rows,
+            preview: Preview::Sound,
             settings: vec![OriginSettings::ID.to_owned()],
         }
     }
 
     fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
         let sound = Sound::of(request.clone())?;
-        bits(&sound)?;
+        let bits = bits(&sound)?;
         let mut told: Vec<LossOwned> = Vec::new();
         if sound.missing != Some(0) {
             told.push(losses::missing_as_silence(Place::Track(0), sound.missing));
@@ -51,6 +51,7 @@ impl Format for Flac {
         Ok(VerdictOwned {
             losses: told,
             files: vec![FilePlanOwned { suffix: String::new(), extension: "flac".to_owned() }],
+            about: about(&sound, bits),
         })
     }
 
@@ -76,6 +77,16 @@ impl Format for Flac {
             channels: usize::from(channels),
         }))
     }
+}
+
+/// What the file will be. How far the samples compress shows only while they are written.
+fn about(sound: &Sound, bits: u32) -> Vec<FactOwned> {
+    let mut about = crate::about(sound, bits);
+    if let Some(frames) = sound.frames {
+        let bytes = i128::from(frames) * sound.channels.len() as i128 * i128::from(bits / 8);
+        about.push(crate::said("Size before compression", ScalarOwned::Int(bytes), "B"));
+    }
+    about
 }
 
 /// The bits of a sample, or why FLAC does not take the track.

@@ -1821,9 +1821,11 @@ impl LiveRun {
         _ = self.writer.set(writer);
     }
 
-    /// The tracks that the project file defines, which [Self::described] does not tell; None once its writer is gone.
-    pub(crate) fn shared_tracks(&self) -> Option<Vec<TrackId>> {
-        Some(self.writer.get()?.upgrade()?.shared_tracks())
+    /// The tracks that the project file defines, which [Self::described] does not tell, and the clocks it gives the run
+    /// once closed; None once its writer is gone.
+    pub(crate) fn in_file(&self) -> Option<(Vec<TrackId>, Vec<eventfull_time::Clock>)> {
+        let writer = self.writer.get()?.upgrade()?;
+        Some((writer.shared_tracks(), writer.clocks_in_file()))
     }
 
     /// What the run's definitions and typed items say now, as its files will hold them; only what the writer added

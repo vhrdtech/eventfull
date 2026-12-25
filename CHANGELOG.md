@@ -14,6 +14,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Shape::Grid`: values over time and one more axis, such as a spectrogram; `GridTable` makes a table (CORE-230).
+- `Verdict::about`: what an export's files will be, said before: length, rate, shape, type and size (CORE-230).
+- `Preview::Sound`, `Preview::Arrays` and `Preview::None` tell how a format is shown before the export (CORE-230).
+- A NumPy archive takes a grid as an array of time and frequency, with the places of both axes (CORE-229).
+- `Timeline::set_alone` shows one lane by itself, for a picture of it (TL-61).
+- `Pixels::image` gives a drawn picture to egui, such as for a preview (TL-61).
+- `eventfull_field::Field` reads a value by the name its producer gave it, from a list of named values (AX-23).
+- `eventfull_dataset`: tables and grids without time, their columns, units, roles and conditions, read through `TableSource` and `GridSource` (DATA-1).
+- `eventfull_dataset_view`: plots of any column against any other, as plain values and a layout without egui (DATA-3).
+- `eventfull_dataset_view`: maps and cuts of a grid (DATA-4), families and differences (DATA-5), limits and masks (DATA-6).
+- `PlotData::zoomed` and `read_range` read the rows a range of the axis across shows, with those just outside (DATA-3).
+- `ColumnFacts::order` says whether a column rises or falls; `TableSource::picked` reads rows wherever they are (DATA-1).
+- `MapData` puts a large grid together to about the points shown, keeping the greatest and least of each block (DATA-4).
+- `MapSpec` takes a range per axis, and `ColourFit::Quantiles` leaves outliers out of the colours (DATA-4).
 - `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
@@ -42,6 +56,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_feed_api`: each side says how many frames it has taken, and `Attach` carries a number (FEED-8).
 - `Store::readers` lists the cursors that read a store's runs and how far each is behind (FEED-4).
 - `Store::clock_names`: which clock a key means for each run, and the keys that runs define differently (CORE-235).
+- `ViewState::follow_names`: a view keeps its clock when clocks' names change; the timeline widget calls it each frame (CORE-235).
+- `ClockNames::taken_item` and `Clipboard::taken` take items over from another project and name the clocks it lacks (CORE-235).
+- A module's run defines at most 256 clocks (`MODULE_CLOCKS_MAX`), else `ClockRefused::TooMany` (CORE-235).
 - `ef check` names runs of older builds whose shared clock or map was defined again (CORE-235).
 - Core wire `w4.18`: `StoreNote::FeedNumbers` and `StoreNote::ByModule`; older readers see an unknown note (FEED-6, FEED-7).
 - `StoreSink::stored_item` says which stored item a feed's number is after a gap; `FeedNumbers` reads it from the run (FEED-6).
@@ -109,21 +126,30 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The XY view plays on at its window's rate while the timeline is hidden; `XyView::cursor` tells its playhead (TL-150).
 - `ViewState::pause`, `watches_play` and `drive_by`, for hosts that play a view themselves (IX-15).
 - Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
+- An XY view says how much of a long path is drawn, and when it is thinned (TL-374).
+- `XyRead::read_step` reads a long path over several frames; `XyView::set_reading` shows how far it is (TL-374).
+- Benchmark `xy-film`: the XY view's CPU time at 60 frames a second for 40 s of 192 kHz stereo (TL-374).
 
 ### Changed
 
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
-- ww_tape is at e15cdb98; a clock that counts table rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
+- ww_tape is at 0.34.1; a clock that counts rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
+- Breaking: `Compact` and `Prune` keep the clocks of the runs they remove, so marks on them stay (CORE-235).
+- A clock that a run defines is saved with that run, and is not known without it (CORE-235).
+- A call on a clock's name that no clock has any more is refused as `Refused::NoClock` (CORE-235).
+- A run whose inputs are all of modules counts as a module's (FEED-7).
 - Breaking: view `ClockRef` and `GroupKey::User` have `run`; hosts call `save_clocks` and `load_clocks` around a saved layout (CORE-235).
 - Breaking: views find clocks by name: `Lineage::spans`, `ClockFacts::of` and `Maps::read` take or give names (CORE-235).
 - Breaking: a run's data is converted with `ClockGraph::route_for` and `convert_for`, by its own maps first (CORE-235).
 - Breaking: `clock_differs` asks the inputs alone; `ClockRefused::OtherInProject` is `OtherInInput` (CORE-235).
 - Layouts are `w5.35` (CORE-235).
-- The JSON export of threads has each anchor's `run`, null where the clock's key alone names it (CORE-235).
+- The JSON export of threads has each anchor's `run`, null where no run defines the clock (CORE-235).
 - Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
 - Breaking: new variant `Change::Covered`: a run covers more time, or has a new clock, bundle or map (FEED-5).
 - Breaking: pushes to a track after its `StoreWriter` was dropped are refused as closed (FEED-4).
+- CSV and tab-separated text are previewed as a table (CORE-222).
+- A workbook refuses a table of more rows than its sheets hold before the start (CORE-222).
 - **Breaking:** a packet FFmpeg refuses as invalid data is skipped: `FrameSink::skipped` tells of it, `Pumped::skipped` counts it (TL-372).
 - While recording, a heat map's colours open at once to a louder sound and otherwise move slowly (TL-369).
 - A heat map in decibels spans 60 dB at least, so noise alone stays dark; `set_least_level_span` sets another (TL-368).
@@ -143,6 +169,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `UserItem::attachments` names them; they stay while an item or an undo needs them, then go at a compact (MRK-14).
 - `ProjectOptions::attachments` limits each attachment (64 MiB) and all of a project (no limit by default) (MRK-14).
 - Editing a base comment copies its pictures into the overlay, so they stay when the base drops them (MRK-14).
+- XY lines of more than 16 384 points are drawn whole on the GPU, over several frames (TL-374).
+- Breaking: `BeamProvider::kept` is required, `BeamFrame` has `line_px`, `XyReadOn` has `left`, `XyCost` more fields (TL-374).
+- Breaking: `BeamInput` takes the path itself, `Beam::segments` holds one update's, `TraceChange` is gone (TL-374).
+- `Timeline::set_thread_part`: a host draws what it knows of a thread in the thread's card (MRK-5).
 
 ### Changed
 
@@ -164,6 +194,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run no longer reads the clock or map that a later run defined under the same key (CORE-235).
 - A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).
 - A map added to a reopened run without a new track is in the file once the run closes (CORE-121).
+- Clocks' names are made when a project opens, reads on or closes a run, not while drawing (CORE-235).
+- The note on one key's many clocks lists 8 and counts the rest (CORE-235).
 - An unsaved run takes no clock's plain key from a recording (CORE-235).
 - While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).
 - A track that stopped no longer says "live: being recorded" while its run is still written (TL-370).
@@ -173,6 +205,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A track that cannot be finished no longer keeps its run from closing (FEED-4).
 - Subscribers and readers of a run hear when its writer is dropped without closing it (FEED-4).
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
+- An XY view draws a path of thousands of pictures right, not as one dot or nothing (TL-374).
+- A picture of a view whose light takes many passes has all of it (TL-61, TL-374).
 
 ## [0.132.0] - 2026-12-24
 

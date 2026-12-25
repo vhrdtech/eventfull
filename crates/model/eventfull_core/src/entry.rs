@@ -549,8 +549,8 @@ pub struct PutMapSegment {
     #[default = false]
     #[since = "w3.2"]
     pub one_way: bool,
-    /// The run whose definition of clock `from` is meant, when runs of the project define that key as clocks of
-    /// different rates or origins; none for the one its key names alone ([ClockRef]).
+    /// A run that defines clock `from`: the clock is the one it defines. None for a clock that no run defines, and in
+    /// what older builds saved ([ClockRef]).
     #[default = None]
     #[since = "w4.18"]
     pub from_run: Option<RunId>,
@@ -628,6 +628,11 @@ pub struct Prune<'i> {
     #[default = None]
     #[since = "w4.6"]
     pub runs: Option<RefVec<'i, RunId>>,
+    /// The clocks of those of the runs that a user item or a map segment names, and of no other: a project trimmed for
+    /// years would else carry every run it ever had. What names one of these runs still means its clock.
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub clocks: RefVec<'i, RemovedClock>,
 }
 
 /// A cut of the project's pieces: the entry that starts the piece the cut makes, its wall time the piece's start
@@ -642,8 +647,7 @@ pub struct PieceCut<'i> {
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Compact<'i> {
     pub runs: RefVec<'i, RunId>,
-    /// The clocks of these runs that a key names alone, where no run left takes the key over with the same rate and
-    /// origin. What names only the key still means them.
+    /// The clocks of these runs, as far as they were read: what names a run and a key still means its clock.
     #[default = Default::default()]
     #[since = "w4.18"]
     pub clocks: RefVec<'i, RemovedClock>,
@@ -656,7 +660,7 @@ pub struct RemovedClock {
     pub key: ClockKey,
     pub rate: Rate,
     pub origin: ClockOrigin,
-    /// A module made the run: a clock of any other run goes before it.
+    /// A module made the run: its clocks are a module's still.
     pub by_module: bool,
 }
 

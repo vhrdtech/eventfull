@@ -257,3 +257,20 @@ fn bext_is_ascii_and_the_list_keeps_the_title() {
     let title = "Tön 1".as_bytes();
     assert!(chunk(&file, b"LIST").windows(title.len()).any(|w| w == title));
 }
+
+#[test]
+fn what_the_file_will_be_is_said_before_and_true() {
+    let said = |format: &str, stored| {
+        let module = module();
+        let verdict = check(&module, &order(&module, format, "Tone"), clip(stored)).expect("a format that takes it");
+        verdict.about.into_iter().map(|fact| (fact.name, fact.value)).collect::<Vec<_>>()
+    };
+    for stored in [Stored::U8, Stored::I24, Stored::F64] {
+        let size = said("wav", stored).into_iter().find(|(name, _)| name == "Size").expect("a size").1;
+        assert_eq!(size, ScalarOwned::Int(export("wav", clip(stored)).len() as i128), "{stored:?}");
+    }
+    let flac = said("flac", Stored::I16);
+    let length = ("Length".to_owned(), ScalarOwned::Ratio { num: 10, den: 48_000 });
+    assert!(flac.contains(&length), "{flac:?}");
+    assert!(flac.contains(&("Bits".to_owned(), ScalarOwned::Int(16))), "{flac:?}");
+}
