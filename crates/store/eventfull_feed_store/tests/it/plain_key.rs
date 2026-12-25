@@ -8,7 +8,7 @@ use eventfull_core::{ClockRef, ProjectId, RunId};
 use eventfull_feed::WriteItems as _;
 use eventfull_feed_store::{FeedEnd, SinkError, StoreSink};
 use eventfull_store::describe::clock_to_tape;
-use eventfull_store::{Aborted, Store, StoreError};
+use eventfull_store::{Aborted, MissingReferences, ProjectOptions, Store, StoreError, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
 use ww_tape::{DescribeOwned, Magnitude};
 
@@ -34,6 +34,11 @@ fn module(store: &Store, clocks: &[Clock], ahead: Option<i64>) -> RunId {
     module_says(news, &mut sink);
     sink.close(FeedEnd::Finished).expect("closes");
     run
+}
+
+fn reopened(store: Arc<Store>, dir: &Path) -> Arc<Store> {
+    Arc::into_inner(store).expect("the only one").close().expect("closes");
+    in_file(dir, "p.wwt")
 }
 
 /// A project that shows a recording of another one, which counts the device at 1 GHz.
@@ -78,6 +83,34 @@ fn a_key_stays_with_a_removed_recording_that_only_a_module_agrees_with() {
     store.compact().expect("compacts");
     let (later, _) = recorded(&store, "later", &[slow()], None);
     assert_ne!(store.clock_names().name(later, DEVICE), DEVICE, "the key was the 1 GHz clock's");
+}
+
+#[test]
+#[ignore = "CORE-235: a recording that does not read loses its key"]
+fn a_module_takes_no_key_while_a_recording_does_not_read() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (store, _, run) = with_library(dir.path());
+    let made = module(&store, &[slow()], None);
+    let of_module = store.clock_names().saved(store.clock_names().name(made, DEVICE));
+    assert_eq!(of_module, ClockRef { key: DEVICE, run: Some(made) }, "the recording keeps the key");
+    Arc::into_inner(store).expect("the only one").close().expect("closes");
+    let elsewhere = tempfile::tempdir().expect("scratch");
+    std::fs::copy(dir.path().join("lib.wwt"), elsewhere.path().join("lib.wwt")).expect("away");
+    std::fs::remove_file(dir.path().join("lib.wwt")).expect("away");
+    let options = StoreOptions {
+        missing_references: MissingReferences::Listed,
+        ..StoreOptions::new(ProjectOptions { deterministic: false, ..ProjectOptions::deterministic() })
+    };
+    let store = Arc::new(Store::open(&dir.path().join("p.wwt"), options).expect("opens without the library"));
+    let names = store.clock_names();
+    // a comment put on the module's clock now is saved so
+    let while_away = names.saved(names.name(made, DEVICE));
+    drop(names);
+    std::fs::copy(elsewhere.path().join("lib.wwt"), dir.path().join("lib.wwt")).expect("back");
+    let store = reopened(store, dir.path());
+    let names = store.clock_names();
+    assert_eq!(names.name(run, DEVICE), DEVICE);
+    assert_eq!(names.resolve(while_away), Some(names.name(made, DEVICE)), "the comment is on the recording's clock");
 }
 
 /// The library compacts the recording away; what this project saved on its clock names the key alone.
