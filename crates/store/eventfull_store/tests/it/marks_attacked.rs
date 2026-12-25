@@ -9,7 +9,7 @@ use eventfull_core::{
     TypedItemOwned, UserItemOwned,
 };
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Aborted, CloseAs, ProjectLayout, ProjectOptions, Storage, Store, StoreOptions};
+use eventfull_store::{Aborted, CloseAs, ProjectLayout, ProjectOptions, Refused, Storage, Store, StoreError, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use ww_tape::Magnitude;
 
@@ -124,7 +124,6 @@ fn open_folder(path: &Path) -> Store {
 /// A trim took the run out of the project, which kept its clock for a comment. A copy of the run in another project shows it
 /// here again.
 #[test]
-#[ignore = "CORE-235: a run both trimmed and shown panics"]
 fn a_trimmed_run_shown_again_from_a_copy_keeps_its_clock() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = open_folder(&dir.path().join("pieces"));
@@ -149,7 +148,6 @@ fn a_trimmed_run_shown_again_from_a_copy_keeps_its_clock() {
 
 /// As the last one: the project opens again.
 #[test]
-#[ignore = "CORE-235: a run both trimmed and shown panics"]
 fn a_project_with_a_trimmed_run_shown_again_opens() {
     let dir = tempfile::tempdir().expect("scratch");
     let folder = dir.path().join("pieces");
@@ -174,7 +172,6 @@ fn a_project_with_a_trimmed_run_shown_again_opens() {
 
 /// A comment deleted before a trim comes back with an undo after it.
 #[test]
-#[ignore = "CORE-235: a trim keeps no clock for an undo"]
 fn a_comment_brought_back_after_a_trim_knows_its_clock() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = open_folder(&dir.path().join("pieces"));
@@ -207,7 +204,6 @@ fn a_run_trimmed_in_two_steps_leaves_its_clock() {
 
 /// A comment on the clock of an unsaved run that is discarded, while a recording made later defines the same clock.
 #[test]
-#[ignore = "CORE-235: a discard keeps no clock"]
 fn a_comment_on_a_discarded_runs_clock_knows_it() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = open(&dir.path().join("p.wwt"));
@@ -236,7 +232,6 @@ fn a_run_saved_unshown_is_in_the_project_that_its_save_referenced() {
 }
 
 #[test]
-#[ignore = "CORE-235: the project does not know a run saved unshown"]
 fn a_comment_on_the_clock_of_a_run_saved_unshown_knows_it() {
     let dir = tempfile::tempdir().expect("scratch");
     let path = dir.path().join("p.wwt");
@@ -251,8 +246,7 @@ fn a_comment_on_the_clock_of_a_run_saved_unshown_knows_it() {
 
 /// A comment here on the clock of a library's run, which the library trims away later.
 #[test]
-#[ignore = "CORE-235: a library knows no marks of other projects"]
-fn a_comment_on_a_librarys_clock_knows_it_after_the_library_trims() {
+fn a_comment_on_a_library_clock_knows_it_after_the_library_trims() {
     let dir = tempfile::tempdir().expect("scratch");
     let folder = dir.path().join("lib");
     let lib = open_folder(&folder);
@@ -279,7 +273,6 @@ fn a_comment_on_a_librarys_clock_knows_it_after_the_library_trims() {
 
 /// A clock that no track is on is not in the file. The run taken again defines its key otherwise.
 #[test]
-#[ignore = "CORE-235: the file does not hold a clock without a track"]
 fn a_comment_does_not_go_to_what_a_run_taken_again_defines() {
     let dir = tempfile::tempdir().expect("scratch");
     let path = dir.path().join("p.wwt");
@@ -288,13 +281,62 @@ fn a_comment_does_not_go_to_what_a_run_taken_again_defines() {
     let mark = comment(&store, DEVICE);
     store.close().expect("closes");
     let store = open(&path);
-    assert_eq!(rate_of(&store, mark), None, "the file does not have the clock");
+    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "kept with the comment");
     let mut w = store.reopen(run, options(1, 0)).expect("taken again");
     let number = w.add_clock(&clock(DEVICE, 6)).expect("the key is free");
     let def = common::track(2, number, "later", "b", EventsDef::INSTANTS);
     w.add_events_track(&def).expect("a track").push(Tick(10), Tick(10), 0, b"x").expect("an item");
     w.close(CloseAs::Closed).expect("closes");
     assert_ne!(rate_of(&store, mark), Some(clock(DEVICE, 6).rate()), "another clock");
+}
+
+/// The run of the last test is taken again. A comment on the clock it defines now can't be told from the first, as both
+/// would be saved by the run and the key: it is refused with the reason, until another run defines the clock too.
+#[test]
+fn a_comment_on_a_key_defined_again_is_refused_with_the_reason() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p.wwt");
+    let store = open(&path);
+    let run = Writes { idle: &[(DEVICE, 9)], ..Writes::on(1, HOST, 9) }.write(&store);
+    let mark = comment(&store, DEVICE);
+    let again = |store: &Store| {
+        let mut w = store.reopen(run, options(1, 0)).expect("taken again");
+        let number = w.add_clock(&clock(DEVICE, 6)).expect("the key is free");
+        let def = common::track(2, number, "later", "b", EventsDef::INSTANTS);
+        w.add_events_track(&def).expect("a track").push(Tick(10), Tick(10), 0, b"x").expect("an item");
+        w.close(CloseAs::Closed).expect("closes");
+    };
+    again(&store);
+    let name = store.clock_names().name(run, DEVICE);
+    let mut item = UserItemOwned::clone(store.project().state().items.get(&mark).expect("the comment"));
+    (item.anchors[0].clock, item.anchors[0].run) = (name, None);
+    let count = store.project().state().items.len();
+    let refused = store.call(CallOwned::PutItem(item.clone())).expect_err("not told from the first");
+    assert!(
+        matches!(refused, StoreError::Refused(Refused::ClockDefinedAgain { clock }) if clock == ClockRef { key: DEVICE, run: Some(run) }),
+        "{refused:?}"
+    );
+    assert_eq!(store.project().state().items.len(), count, "nothing saved");
+    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "the first stays");
+    let other = Writes::on(2, DEVICE, 6).write(&store);
+    let mark = comment(&store, store.clock_names().name(run, DEVICE));
+    assert_eq!(mark_on(&store, mark).0.run, Some(other), "saved with the other run");
+    store.close().expect("closes");
+    assert_eq!(rate_of(&open(&path), mark), Some(clock(DEVICE, 6).rate()));
+}
+
+/// Two runs closed here defined a key differently for no track: a comment by the key alone would mean either.
+#[test]
+fn a_comment_on_one_of_two_clocks_that_no_file_holds_is_refused() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open(&dir.path().join("p.wwt"));
+    Writes { idle: &[(DEVICE, 9)], ..Writes::on(1, HOST, 9) }.write(&store);
+    Writes { idle: &[(DEVICE, 6)], ..Writes::on(2, HOST, 9) }.write(&store);
+    let mark = comment(&store, HOST);
+    let mut item = UserItemOwned::clone(store.project().state().items.get(&mark).expect("the comment"));
+    (item.anchors[0].clock, item.anchors[0].run) = (DEVICE, None);
+    let refused = store.call(CallOwned::PutItem(item)).expect_err("either");
+    assert!(matches!(refused, StoreError::Refused(Refused::NoClock { .. })), "{refused:?}");
 }
 
 /// A module chooses the key of a clock that no run defines and that a comment is on.
@@ -310,7 +352,6 @@ fn a_module_takes_no_comment_from_a_clock_that_no_run_defines() {
 
 /// As the last one, with the comment taken from another project.
 #[test]
-#[ignore = "CORE-235: a key nobody defined is not told"]
 fn a_comment_taken_over_goes_to_no_clock_of_a_key_that_nobody_defined() {
     let dir = tempfile::tempdir().expect("scratch");
     let from = open(&dir.path().join("from.wwt"));
@@ -328,7 +369,6 @@ fn a_comment_taken_over_goes_to_no_clock_of_a_key_that_nobody_defined() {
 
 /// A comment on a recording's clock, taken into a project where a module alone defines a clock alike.
 #[test]
-#[ignore = "CORE-235: a mark taken over may go to a module"]
 fn a_comment_taken_over_goes_to_no_modules_clock() {
     let dir = tempfile::tempdir().expect("scratch");
     let from = open(&dir.path().join("from.wwt"));
@@ -342,7 +382,7 @@ fn a_comment_taken_over_goes_to_no_modules_clock() {
 }
 
 /// Whether a run made here of a run that a module made in a library is marked as a module's.
-fn made_of_a_librarys_module(whole: bool) -> bool {
+fn made_of_a_library_module(whole: bool) -> bool {
     let dir = tempfile::tempdir().expect("scratch");
     let lib = open(&dir.path().join("lib.wwt"));
     let module = Writes { module: true, ..Writes::on(1, DEVICE, 9) }.write(&lib);
@@ -357,11 +397,11 @@ fn made_of_a_librarys_module(whole: bool) -> bool {
 
 #[test]
 fn a_run_made_of_a_module_of_a_library_beneath_is_a_modules() {
-    assert!(made_of_a_librarys_module(true));
+    assert!(made_of_a_library_module(true));
 }
 
 #[test]
 #[ignore = "CORE-235: the names miss a library run not shown"]
-fn a_run_made_of_a_librarys_module_is_a_modules_before_it_is_shown() {
-    assert!(made_of_a_librarys_module(false));
+fn a_run_made_of_a_library_module_is_a_modules_before_it_is_shown() {
+    assert!(made_of_a_library_module(false));
 }

@@ -1000,10 +1000,16 @@ impl Inner {
     /// Keep the clocks of the run of `live`, which its writer just closed with the stream files `streams`: its file grows
     /// with each run, and to read it again for one that ends would cost ever more, on the thread that asks next.
     pub(crate) fn keep_run_clocks(&self, live: &crate::live::LiveRun, streams: &Streams) {
-        let in_file = live.described().ok().zip(live.in_file());
-        let Some(said) = in_file.and_then(|(d, in_file)| RunClocks::as_closed(&d, in_file, streams)) else {
+        let Some((d, in_file)) = live.described().ok().zip(live.in_file()) else {
             return;
         };
+        let Some(said) = RunClocks::as_closed(&d, in_file, streams) else {
+            return;
+        };
+        if !said.by_module {
+            let idle = crate::clock_names::clocks_of(live.run, &d).filter(|c| !said.said.iter().any(|s| s.0 == c.key));
+            crate::clock_names::add_idle(&mut self.lock_idle_clocks(), idle);
+        }
         let unsaved = self.unsaved_store(live.run);
         unsaved.as_ref().map_or(self, |s| &s.inner).keep_clocks(live.run, said);
     }

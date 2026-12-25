@@ -5,17 +5,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use eventfull_core::{ClockRef, EventsDef, ProjectId, RemovedClock, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{
+    Actor, ActorId, AnchorOwned, CallOwned, ClockRef, DeleteItem, EntryRef, EventsDef, KeptClock, OnOwned, Place, ProjectId, RunId,
+    RunRecordOwned, TrackId, TypedItemOwned, UserItemOwned,
+};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick};
 use exact_units::Magnitude;
 use proptest::prelude::*;
 use ww_tape::TrackDefOwned;
 
-use super::{Came, ClockNames, RunSays};
+use super::{Came, ClockNames, RunSays, Said};
 use crate::clock_graph::RunClocks;
 use crate::store::Inner;
 use crate::{
-    Aborted, CloseAs, EventsChain, EventsOptions, Follow, ProjectOptions, RunOptions, Storage, Store, StoreError, StoreOptions, StoreWriter,
+    Aborted, CloseAs, EventsChain, EventsOptions, Follow, ProjectLayout, ProjectOptions, RunOptions, Storage, Store, StoreError,
+    StoreOptions, StoreWriter,
 };
 
 const KEYS: [ClockKey; 2] = [ClockKey(7), ClockKey(8)];
@@ -84,6 +88,36 @@ enum Op {
     Discard {
         run: u8,
     },
+    /// Put a comment on a clock that the names know, of the run and the key at these places among them
+    Comment {
+        run: u8,
+        key: bool,
+    },
+    /// Delete a comment, or take the last delete of one back
+    Delete {
+        comment: u8,
+    },
+    Undelete,
+    /// Cut, and remove the pieces before the one that starts so, but for `left`: their runs leave the project
+    Trim {
+        left: u8,
+    },
+    /// Begin a run, define a clock with a track on it, put a comment on it, and close the run
+    Marked {
+        seed: u8,
+        key: bool,
+        exponent: u8,
+    },
+    /// Delete a comment, trim, and take the delete back
+    UndoPastTrim {
+        comment: u8,
+    },
+    /// Take a run again and put a comment on a clock that no track is on; then again, and define its key otherwise
+    Redefined {
+        run: u8,
+        key: bool,
+        exponent: u8,
+    },
     Straighten {
         run: u8,
     },
@@ -127,6 +161,13 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Cut),
         1 => run.clone().prop_map(|run| Op::Save { run }),
         1 => run.clone().prop_map(|run| Op::Discard { run }),
+        8 => (0..6u8, any::<bool>()).prop_map(|(run, key)| Op::Comment { run, key }),
+        2 => any::<u8>().prop_map(|comment| Op::Delete { comment }),
+        2 => Just(Op::Undelete),
+        4 => (0..2u8).prop_map(|left| Op::Trim { left }),
+        4 => (run.clone(), any::<bool>(), 0..3u8).prop_map(|(seed, key, exponent)| Op::Marked { seed, key, exponent }),
+        2 => any::<u8>().prop_map(|comment| Op::UndoPastTrim { comment }),
+        2 => (run.clone(), any::<bool>(), 0..3u8).prop_map(|(run, key, exponent)| Op::Redefined { run, key, exponent }),
         1 => run.clone().prop_map(|run| Op::Straighten { run }),
         2 => prop::bool::weighted(0.8).prop_map(Op::Refer),
         3 => run.prop_map(|run| Op::PutFrom { run }),
@@ -181,7 +222,11 @@ fn track(clock: u8) -> TrackDefOwned {
 }
 
 fn options() -> StoreOptions {
-    StoreOptions::new(ProjectOptions { deterministic: false, ..ProjectOptions::deterministic() })
+    options_in(ProjectLayout::default())
+}
+
+fn options_in(layout: ProjectLayout) -> StoreOptions {
+    StoreOptions::new(ProjectOptions { deterministic: false, layout, ..ProjectOptions::deterministic() })
 }
 
 /// The options of the run of `seed`: one has a live log, whose clock is in the file too.
@@ -196,29 +241,39 @@ fn names_anew(inner: &Inner) -> ClockNames {
     let mut runs: BTreeSet<RunId> = inner.lock_runs().keys().copied().collect();
     runs.extend(state.runs.keys());
     let unsaved: BTreeMap<RunId, u64> = inner.unsaved_now().into_iter().map(|(run, begun, _)| (run, begun)).collect();
-    let kept_of = |kept: &[RemovedClock]| {
-        let clocks = kept.iter().map(|c| (c.key, c.rate, c.origin)).collect();
-        (kept.iter().any(|c| c.by_module), Some(clocks))
-    };
-    let gone = state.gone.iter().filter(|(run, _)| !runs.contains(run)).map(|(run, kept)| {
-        let (by_module, clocks) = kept_of(kept);
-        RunSays {
-            run: *run,
-            by_module,
-            elsewhere: false,
-            came: Came::Before,
-            clocks,
-        }
+    let said = |kept: &[KeptClock]| kept.iter().map(|c| (c.key, c.rate, c.origin)).collect::<Vec<_>>();
+    let of_module = |kept: &[KeptClock]| kept.iter().any(|c| c.by_module);
+    let kept = inner.project.inner().kept_clocks();
+    runs.retain(|run| {
+        !kept
+            .iter()
+            .any(|(of, k, _)| of == run && k.trimmed && !state.runs.contains_key(run) && !unsaved.contains_key(run))
+    });
+    let known = runs.clone();
+    let gone = kept.iter().filter(|(run, ..)| !known.contains(run)).map(|(run, k, put)| RunSays {
+        run: *run,
+        by_module: of_module(&k.clocks),
+        elsewhere: true,
+        came: match put {
+            _ if k.trimmed => Came::Before,
+            Some(put) => Came::With(*put),
+            None => Came::New,
+        },
+        clocks: Some(Arc::default()),
+        kept: said(&k.clocks),
     });
     let says = runs.iter().filter_map(|&run| {
         let of_run = inner.with_run_state(run, |r| (r.began, r.removed.then(|| r.clocks.clone())));
         let elsewhere = inner.project.data_in(run).filter(|p| *p != inner.project.id());
         let (began, removed) = of_run.unwrap_or((u64::MAX, None));
-        let (by_module, clocks) = match removed {
-            Some(kept) => kept_of(&kept),
+        let kept_here = kept.iter().find(|(of, ..)| *of == run).map_or(&[][..], |(_, k, _)| &k.clocks);
+        let (by_module, clocks): (bool, Option<Arc<[Said]>>) = match removed {
+            Some(removed) => (of_module(&removed), Some(said(&removed).into())),
             None => match says_opened(inner, run, elsewhere) {
-                Ok(of) => of.map(|of| (of.by_module, Some(Arc::clone(&of.said))))?,
-                Err(_) => (false, None),
+                Ok(Some(of)) => (of.by_module, Some(Arc::clone(&of.said))),
+                Ok(None) if !kept_here.is_empty() => (of_module(kept_here), Some(Arc::default())),
+                Ok(None) => return None,
+                Err(_) => (of_module(kept_here), None),
             },
         };
         let came = match (unsaved.get(&run), elsewhere) {
@@ -228,9 +283,13 @@ fn names_anew(inner: &Inner) -> ClockNames {
             (None, Some(_)) => inner.project.inner().with_model(|m| m.first_put(run)).map_or(Came::Below(began), Came::With),
         };
         let elsewhere = elsewhere.is_some() || unsaved.contains_key(&run);
-        Some(RunSays { run, by_module, elsewhere, came, clocks })
+        let mut kept = said(kept_here);
+        kept.retain(|c| !clocks.as_deref().unwrap_or_default().contains(c));
+        Some(RunSays { run, by_module, elsewhere, came, clocks, kept })
     });
-    ClockNames::of(&says.chain(gone).collect::<Vec<_>>())
+    let mut names = ClockNames::of(&says.chain(gone).collect::<Vec<_>>());
+    names.idle = Arc::clone(&inner.lock_idle_clocks());
+    names
 }
 
 /// What run `run` says as it is written, or as it opens.
@@ -256,14 +315,78 @@ struct Side {
     store: Store,
     writers: Vec<Option<StoreWriter>>,
     ids: Vec<Option<RunId>>,
+    /// Each comment made, with what its clock was
+    comments: Vec<(EntryRef, (Rate, ClockOrigin))>,
+    /// Deletes of comments, not taken back
+    deleted: Vec<EntryRef>,
+    /// A trim removed pieces: from then on the names may tell another set of clocks than the files, but as the project is
+    /// opened (CORE-240)
+    trimmed: bool,
 }
 
 impl Side {
     fn open(path: &Path) -> Self {
+        Self::open_in(path, ProjectLayout::default())
+    }
+
+    fn open_in(path: &Path, layout: ProjectLayout) -> Self {
         Self {
-            store: Store::open(path, options()).expect("opens"),
+            store: Store::open(path, options_in(layout)).expect("opens"),
             writers: (0..SEEDS).map(|_| None).collect(),
             ids: vec![None; usize::from(SEEDS)],
+            comments: Vec::new(),
+            deleted: Vec::new(),
+            trimmed: false,
+        }
+    }
+
+    /// Remove the pieces before the one being written, but for `left`.
+    fn trim(&mut self, left: u8) -> Result<(), StoreError> {
+        let written = self.store.project().piece_written()?.map_or(0, |p| p.seq);
+        self.trimmed |= self.store.project().trim(written.saturating_sub(left.into()))?.removed > 0;
+        Ok(())
+    }
+
+    /// Put a comment on the clock of key `key` of run `run`, if the names know it.
+    fn comment(&mut self, run: RunId, key: bool) -> Result<(), StoreError> {
+        let names = self.store.clock_names();
+        let Some(name) = names.own(run, KEYS[usize::from(key)]) else {
+            return Ok(());
+        };
+        let clocks = names.keys[&KEYS[usize::from(key)]].clocks.iter();
+        let is = clocks.filter(|c| c.name == name).map(|c| (c.rate, c.origin)).next().expect("a run's clock is said");
+        let actor = Actor { id: ActorId(7), session: 1 };
+        let made = self.store.call_made_as(actor, |_, id| {
+            Ok::<_, std::convert::Infallible>(CallOwned::PutItem(UserItemOwned {
+                id,
+                anchors: vec![AnchorOwned {
+                    clock: name,
+                    place: Place::At(Tick(1)),
+                    on: OnOwned::Time,
+                    run: None,
+                }],
+                parent: None,
+                payload: TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
+                based_on: None,
+                attachments: Vec::new(),
+            }))
+        });
+        match made {
+            Ok(id) => self.comments.push((id, is)),
+            Err(crate::CallMadeError::Store(e)) => return Err(e),
+            Err(crate::CallMadeError::Maker(e)) => match e {},
+        }
+        Ok(())
+    }
+
+    /// Assert that each comment `store` has is on the clock it was put on, whatever became of the clock's run.
+    #[track_caller]
+    fn check_comments(&self, store: &Store, what: &str) {
+        let (names, state) = (store.clock_names(), store.project().state());
+        for (id, is) in &self.comments {
+            let Some(item) = state.items.get(id) else { continue };
+            let clock = item.anchors[0].clock_ref();
+            assert_eq!(names.said(clock), Some(*is), "the comment {id:?} on {clock:?}, {what}");
         }
     }
 
@@ -337,6 +460,51 @@ impl Side {
             Op::Save { run } => _ = store.save_run(id(self, run))?,
             Op::Discard { run } => store.discard_run(id(self, run))?,
             Op::Straighten { run } => _ = store.straighten(id(self, run))?,
+            Op::Comment { run, key } => {
+                let runs: Vec<RunId> = store.clock_names().names.keys().copied().collect();
+                if let Some(run) = runs.get(usize::from(run) % runs.len().max(1)) {
+                    self.comment(*run, key)?;
+                }
+            }
+            Op::Marked { seed, key, exponent } => {
+                self.step(Op::Begin { seed, module: false, unsaved: false })?;
+                self.step(Op::Clock { run: seed, key, exponent })?;
+                self.step(Op::Track { run: seed, clock: 1, own_file: false })?;
+                self.comment(id(self, seed), key)?;
+                self.step(Op::Close { run: seed, aborted: false })?;
+            }
+            Op::UndoPastTrim { comment } => {
+                // no undo reaches back over a trim but to what the piece being written holds
+                self.step(Op::Cut)?;
+                self.step(Op::Delete { comment })?;
+                let trimmed = self.trim(0);
+                self.step(Op::Undelete)?;
+                trimmed?;
+            }
+            Op::Redefined { run, key, exponent } => {
+                for exponent in [exponent, exponent + 1] {
+                    self.step(Op::Reopen { run })?;
+                    self.store.clock_names();
+                    let defined = self.step(Op::Clock { run, key, exponent: exponent % 3 });
+                    let marked = defined.and_then(|()| self.comment(id(self, run), key));
+                    self.step(Op::Close { run, aborted: false })?;
+                    marked?;
+                }
+            }
+            Op::Delete { comment } => {
+                if let Some((id, _)) = self.comments.get(usize::from(comment) % self.comments.len().max(1)) {
+                    self.deleted.push(store.call(CallOwned::DeleteItem(DeleteItem { id: *id }))?);
+                }
+            }
+            Op::Undelete => {
+                if let Some(of) = self.deleted.pop() {
+                    store.undo_entry(of)?;
+                }
+            }
+            Op::Trim { left } => {
+                store.project().cut()?;
+                self.trim(left)?;
+            }
             Op::Refer(_) | Op::PutFrom { .. } | Op::RefreshReferences | Op::RefreshOther | Op::Follow | Op::Reload => {}
         }
         Ok(())
@@ -368,6 +536,12 @@ impl Saved {
             .retain(|clock, was| was.in_file || names.said(*clock).is_some() || !clock.run.is_some_and(unwritten));
     }
 
+    /// Forget the clocks of runs that `store` does not have, of which a copy may be shown that defines them otherwise.
+    fn forget_gone(&mut self, store: &Store) {
+        let state = store.project().state();
+        self.0.retain(|clock, _| clock.run.is_some_and(|run| state.runs.contains_key(&run)));
+    }
+
     /// Assert that each clock saved before is still the clock it was, or is not known, which none is whose run was at rest
     /// at the last look and is now; then save every clock that `store` knows now.
     #[track_caller]
@@ -384,7 +558,8 @@ impl Saved {
             was.in_file = rests && is.is_some();
         }
         for of_key in names.keys.values() {
-            for c in &of_key.clocks {
+            // nothing is saved on a clock that only runs taken again define, over one kept under their key
+            for c in of_key.clocks.iter().filter(|c| !names.unsaved.contains(&c.name)) {
                 let clock = names.saved(c.name);
                 let run = clock.run.expect("a clock that a run defines is saved with a run");
                 assert_eq!(names.resolve(clock), Some(c.name), "{what}");
@@ -409,10 +584,21 @@ fn check(store: &Store, what: &str) {
     assert_eq!(*store.clock_names(), names_anew(&store.inner), "{what}");
 }
 
-fn run(steps: &[Step]) {
+/// After a trim: no clock is another than the one that the files say, though one of the two may not know it.
+#[track_caller]
+fn check_agree(store: &Store, what: &str) {
+    let (names, anew) = (store.clock_names(), names_anew(&store.inner));
+    for clock in names.saved.values().chain(anew.saved.values()) {
+        if let (Some(kept), Some(made)) = (names.said(*clock), anew.said(*clock)) {
+            assert_eq!(kept, made, "{clock:?}, {what}");
+        }
+    }
+}
+
+fn run(steps: &[Step], layout: ProjectLayout) {
     let dir = tempfile::tempdir().expect("scratch");
     let (path, lib_path) = (dir.path().join("p.wwt"), dir.path().join("lib.wwt"));
-    let (mut main, mut lib) = (Side::open(&path), Side::open(&lib_path));
+    let (mut main, mut lib) = (Side::open_in(&path, layout), Side::open_in(&lib_path, layout));
     let lib_id = lib.store.project().id();
     let follower = Store::open_read(&path, options(), Follow::OnRefresh).expect("follows");
     // a run opened by a reader says what is in the file now, its state what it read last: the two are compared only while
@@ -420,13 +606,27 @@ fn run(steps: &[Step]) {
     let (mut main_moved, mut lib_moved) = (false, false);
     let (mut saved, mut saved_lib) = (Saved::default(), Saved::default());
     for (n, &(op, on_lib, asked)) in steps.iter().enumerate() {
-        if matches!(op, Op::Begin { .. } | Op::Again { .. } | Op::Reopen { .. }) {
+        if matches!(
+            op,
+            Op::Begin { .. } | Op::Again { .. } | Op::Reopen { .. } | Op::Marked { .. } | Op::Redefined { .. }
+        ) {
             saved.forget_unwritten(&main.store);
             saved_lib.forget_unwritten(&lib.store);
         }
+        if matches!(
+            op,
+            Op::Refer(true) | Op::PutFrom { .. } | Op::RefreshReferences | Op::Begin { .. } | Op::Marked { .. }
+        ) {
+            saved.forget_gone(&main.store);
+            saved_lib.forget_gone(&lib.store);
+        }
         // a refusal is an answer: the names are compared after it too
         let refused = match op {
-            Op::Refer(true) => main.store.refer(lib_id, "lib.wwt", n % 2 == 0).err(),
+            Op::Refer(true) => {
+                let whole = n % 2 == 0;
+                main.store.refer(lib_id, "lib.wwt", whole).expect("the library is where the path says");
+                None
+            }
             Op::Refer(false) => main.store.dereference(lib_id).err(),
             Op::PutFrom { run } => {
                 let tracks: Vec<TrackId> = [1, 2].map(|c| crate::describe::track_def_id(&track(c))).into();
@@ -448,7 +648,7 @@ fn run(steps: &[Step]) {
             Op::Reload => {
                 main.writers.iter_mut().for_each(|w| *w = None);
                 main.store.close().err();
-                main.store = Store::open(&path, options()).expect("opens again");
+                main.store = Store::open(&path, options_in(layout)).expect("opens again");
                 None
             }
             op if on_lib => lib.step(op).err(),
@@ -463,17 +663,58 @@ fn run(steps: &[Step]) {
         }
         if asked || n + 1 == steps.len() {
             let what = format!("step {n}, {op:?}, refused: {refused:?}");
+            main.check_comments(&main.store, &what);
+            lib.check_comments(&lib.store, &what);
             saved.check(&main.store, &what);
             saved_lib.check(&lib.store, &format!("the other project, {what}"));
-            check(&lib.store, &format!("the other project, {what}"));
+            let check = |store: &Store, trimmed, what: &str| if trimmed { check_agree(store, what) } else { check(store, what) };
+            check(&lib.store, lib.trimmed, &format!("the other project, {what}"));
             if !lib_moved {
-                check(&main.store, &what);
+                let opened = matches!(op, Op::Reload) && !lib.trimmed;
+                check(&main.store, (main.trimmed || lib.trimmed) && !opened, &what);
             }
             if !main_moved && !lib_moved {
-                check(&follower, &format!("the follower, {what}"));
+                check(&follower, main.trimmed || lib.trimmed, &format!("the follower, {what}"));
+                main.check_comments(&follower, &format!("the follower, {what}"));
             }
         }
     }
+}
+
+/// A project in a folder that made `before`, was closed and opened, and then made `after`: its names are those of its files.
+#[track_caller]
+fn names_of_files(before: &[Op], after: &[Op]) {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p.wwt");
+    let mut side = Side::open_in(&path, ProjectLayout::Pieces);
+    for op in before {
+        side.step(*op).expect("the store takes it");
+    }
+    side.writers.iter_mut().for_each(|w| *w = None);
+    side.store.close().expect("closes");
+    side.store = Store::open(&path, options_in(ProjectLayout::Pieces)).expect("opens again");
+    for op in after {
+        side.step(*op).expect("the store takes it");
+    }
+    check(&side.store, "after the last");
+}
+
+/// The file still says the clocks of the trimmed run, for the one begun under its id.
+#[test]
+#[ignore = "CORE-240: after a trim the names tell other clocks than the files until the project is opened again"]
+fn a_run_begun_again_after_a_trim_says_what_its_file_says() {
+    let marked = |key| Op::Marked { seed: 1, key, exponent: 0 };
+    names_of_files(&[marked(true), Op::Delete { comment: 0 }, Op::Trim { left: 0 }], &[marked(false)]);
+}
+
+/// The run stays for its track's own file, and the clock of its live log went with the piece.
+#[test]
+#[ignore = "CORE-240: after a trim the names tell other clocks than the files until the project is opened again"]
+fn a_run_that_a_trim_leaves_says_what_its_files_say() {
+    let begin = Op::Begin { seed: 2, module: false, unsaved: false };
+    let clock = Op::Clock { run: 2, key: false, exponent: 0 };
+    let track = Op::Track { run: 2, clock: 1, own_file: true };
+    names_of_files(&[begin, clock, track], &[Op::Trim { left: 0 }]);
 }
 
 /// A file of eventfull 0.132, whose runs share the clocks: every run says those that no run owns.
@@ -528,6 +769,114 @@ fn a_clock_added_to_a_run_of_another_project_is_named() {
     assert!(main.store.referenced(id).expect("found").refresh().expect("reads on"));
     assert_eq!(named(&main), 2);
     check(&main.store, "after the other store read on");
+}
+
+/// A run is taken again and defines a key under which a comment keeps another clock of it: the names hear of it while the
+/// run is written, and nothing more is saved on the clock.
+#[test]
+fn a_kept_key_defined_again_in_an_open_run_is_named() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let mut main = Side::open(&dir.path().join("p.wwt"));
+    main.step(Op::Begin { seed: 0, module: false, unsaved: false }).expect("begins");
+    main.step(Op::Clock { run: 0, key: false, exponent: 0 }).expect("defines a clock");
+    let run = main.ids[0].expect("begun");
+    main.comment(run, false).expect("a comment");
+    main.step(Op::Close { run: 0, aborted: false }).expect("closes");
+    main.step(Op::Reopen { run: 0 }).expect("taken again");
+    check(&main.store, "taken again");
+    main.step(Op::Clock { run: 0, key: false, exponent: 1 }).expect("the file does not have the clock");
+    check(&main.store, "defined again");
+    main.check_comments(&main.store, "defined again");
+    let names = main.store.clock_names();
+    assert_ne!(names.own(run, KEYS[0]), names.resolve(ClockRef { key: KEYS[0], run: Some(run) }));
+    let refused = main.comment(run, false).expect_err("the run and the key mean the other");
+    assert!(matches!(refused, StoreError::Refused(crate::Refused::ClockDefinedAgain { .. })), "{refused}");
+}
+
+/// A comment on the clock of a library's run keeps it when the reference is undone, while the store lists the run still.
+#[test]
+fn a_comment_keeps_its_clock_when_the_library_is_let_go() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (mut main, mut lib) = (Side::open(&dir.path().join("p.wwt")), Side::open(&dir.path().join("lib.wwt")));
+    lib.step(Op::Marked { seed: 1, key: false, exponent: 0 }).expect("written");
+    lib.store.project().flush().expect("flushes");
+    let id = lib.store.project().id();
+    main.store.refer(id, "lib.wwt", true).expect("refers");
+    main.comment(lib.ids[1].expect("begun"), false).expect("a comment");
+    main.store.undo().expect("undoes the reference");
+    main.check_comments(&main.store, "let go");
+    check(&main.store, "let go");
+    assert_eq!(main.comments.len(), 1);
+}
+
+/// A library referenced whole keeps a clock under the id of a run of this project, which defines the key otherwise: what
+/// the run says here stands.
+#[test]
+fn a_library_does_not_say_what_a_clock_of_this_project_is() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (mut main, mut lib) = (Side::open(&dir.path().join("p.wwt")), Side::open(&dir.path().join("lib.wwt")));
+    main.step(Op::Begin { seed: 0, module: false, unsaved: false }).expect("begins");
+    main.step(Op::Clock { run: 0, key: false, exponent: 0 }).expect("defines a clock");
+    lib.step(Op::Marked { seed: 0, key: false, exponent: 1 }).expect("written");
+    lib.store.project().flush().expect("flushes");
+    assert_eq!(main.ids[0], lib.ids[0], "one id");
+    let clock = ClockRef { key: KEYS[0], run: main.ids[0] };
+    let before = main.store.clock_names().said(clock);
+    assert!(before.is_some());
+    main.store.refer(lib.store.project().id(), "lib.wwt", true).expect("refers");
+    assert_eq!(main.store.clock_names().said(clock), before);
+}
+
+/// Entries of a file from elsewhere keep clocks that contradict each other and the run itself, and clocks of runs that
+/// nobody has: the project opens, and a comment is on the clock kept first.
+#[test]
+fn a_file_whose_kept_clocks_contradict_opens() {
+    let dir = tempfile::tempdir().expect("scratch");
+    for layout in [ProjectLayout::default(), ProjectLayout::Pieces] {
+        let path = dir.path().join(format!("{layout:?}"));
+        let mut main = Side::open_in(&path, layout);
+        main.step(Op::Marked { seed: 0, key: false, exponent: 0 }).expect("written");
+        let run = main.ids[0].expect("begun");
+        let state = main.store.project().state();
+        let mut item = UserItemOwned::clone(state.items.values().next().expect("the comment"));
+        let nobodys = RunId { record: [9; 16], nonce: 9 };
+        let kept = |run, key, exponent| KeptClock {
+            run,
+            key,
+            rate: clock(key, exponent).rate(),
+            origin: ClockOrigin::Boot,
+            by_module: exponent == 3,
+        };
+        (item.anchors[0].clock, item.anchors[0].run) = (KEYS[1], Some(nobodys));
+        let clocks = vec![
+            kept(run, KEYS[0], 3),
+            kept(run, KEYS[0], 6),
+            kept(nobodys, KEYS[1], 6),
+            kept(nobodys, KEYS[1], 3),
+            kept(nobodys, KEYS[0], 3),
+        ];
+        for _ in 0..2 {
+            main.store
+                .project()
+                .inner()
+                .call_with_clocks(CallOwned::PutItem(item.clone()), clocks.clone())
+                .expect("written");
+        }
+        check(&main.store, "written");
+        main.store.close().expect("closes");
+        let store = Store::open(&path, options_in(layout)).expect("opens");
+        check(&store, "opened");
+        let said = |key, run| store.clock_names().said(ClockRef { key, run: Some(run) }).map(|(rate, _)| rate);
+        assert_eq!(said(KEYS[1], nobodys), Some(clock(KEYS[1], 6).rate()));
+        assert_eq!(said(KEYS[0], run), Some(clock(KEYS[0], 9).rate()), "kept with its first comment");
+        // only a project kept in a folder is trimmed
+        store.project().cut().expect("cuts");
+        assert_eq!(store.project().trim(1).is_ok(), layout == ProjectLayout::Pieces);
+        check(&store, "trimmed");
+        store.close().expect("closes");
+        let store = Store::open(&path, options_in(layout)).expect("opens trimmed");
+        check(&store, "opened trimmed");
+    }
 }
 
 /// A map of a clock that only a track in a stream file is on never reaches the project file: neither does the clock it
@@ -716,6 +1065,14 @@ proptest! {
 
     #[test]
     fn names_kept_are_those_made_anew(steps in prop::collection::vec((op(), prop::bool::weighted(0.25), prop::bool::weighted(0.6)), 1..50)) {
-        run(&steps);
+        run(&steps, ProjectLayout::default());
+    }
+
+    /// The same in folders, whose pieces a trim removes.
+    #[test]
+    fn names_kept_of_trimmed_projects_are_those_made_anew(
+        steps in prop::collection::vec((op(), prop::bool::weighted(0.25), prop::bool::weighted(0.6)), 1..50),
+    ) {
+        run(&steps, ProjectLayout::Pieces);
     }
 }

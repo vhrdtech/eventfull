@@ -1251,15 +1251,19 @@ checked against the code on 3 Dec 2026.
     Runs with different maps are told as a conflict.
   - One key with two rates or origins is two clocks, not lined up. The run that began first keeps the key.
     In memory the others go by a name (`ClockNames`), which no module can change for a recording.
-  - A saved thing names the key and a run that defines it, always (`ClockRef`). Without that run, or while it does not
-    read, its clock is not known; it is never another one of the key. A key saved alone, by an older build, is the clock
-    that goes by it now, not known while an earlier run does not read.
-  - A compact keeps the clocks of the runs it removes, a trim those that some entry names.
+  - A saved thing names the key and a run that defines it, always (`ClockRef`); it is never another clock of the key. A key
+    saved alone, by an older build, is the clock that goes by it now, not known while an earlier run does not read.
+  - The first mark on a clock keeps its rate and origin in its entry (`Entry::clocks`), 40 bytes once a clock. So it stays
+    known past a trim, a discard and a library let go, also where no track is on it. A trim or compact lets it go once
+    the run is gone and nothing names it, an undo included.
+  - A run taken again that defines such a key otherwise takes no new mark on it: `Refused::ClockDefinedAgain`.
   - An item of another project goes through `ClockNames::taken_item`, a clipboard through `Clipboard::taken`: each clock
-    is put on a run here that agrees, else told as unknown.
+    is put on a run here that agrees, a recording's only on a recording's, else told as unknown.
   - A run made of modules' runs alone counts as a module's. A module's run defines at most 256 clocks.
-  - Open: a mark on a clock that no track and no map in the file is on is not known once its run is closed, as the file
-    does not hold that clock. A layout that a host holds in memory keeps the old names of its groups.
+  - Open: a mark made after a reopen on a clock that only a closed run had, on no track, is saved by its key alone: a module
+    can place it. An app's copy with one module among its inputs counts as a module's whole, a recording's clock in it too.
+    A layout that a host holds in memory keeps the old names of its groups. A run made of a library's module is known
+    as a module's only once it is shown. Each has an ignored test.
   - A host calls `LayoutOwned::save_clocks` before it writes a layout and `load_clocks` after it reads one. A comment or
     clip that goes to another process passes `ClockNames::saved_item`.
   - A file with such clocks states core wire `w4.18`: an older build refuses it (`Refused::WireLine`).
@@ -1276,6 +1280,13 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/src/clock_names/anew.rs` (names kept against names made anew after random operations),
     `eventfull_store/tests/it/{run_clocks,taken_marks,module_maps,layer_clocks}.rs`,
     `eventfull_feed_store/tests/it/{attack,plain_key}.rs`, `eventfull_view/tests/it/{clock_names,inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
+- 🐛 **CORE-240 clock-names-after-trim**
+  - After a trim the names may tell another set of clocks than the files, until the project is opened again. A run left by
+    the trim keeps a clock whose definition went with the piece. A run begun again under a trimmed run's id lacks the
+    clocks that the file still says of that one; only fixed ids (`RunOptions::nonce`) come twice.
+  - No mark is affected: its clock is kept (CORE-235), and no clock is taken for another.
+  - Ignored tests: `eventfull_store/src/clock_names/anew.rs` (`a_run_begun_again_after_a_trim_says_what_its_file_says`,
+    `a_run_that_a_trim_leaves_says_what_its_files_say`).
 - 🐛 **CORE-208 compact-carries-every-definition**
   - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
     definitions, 4 KB on each compact after. No call or item is lost.

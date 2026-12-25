@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::string::String;
 use std::vec::Vec;
 
+use crate::clocks::KeptClocks;
 use crate::entry::{CallOwned, EntryRef, EntryTrack, FactRef, ItemEditOwned, SetMirrorOwned};
 use crate::ids::ClockRef;
 use crate::layers::Made;
@@ -16,7 +17,7 @@ use crate::model::{CutState, ManualSegment, ProjectModel, PutState, RunState, Su
 use crate::project::Missing;
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
-    AbsorbedSlotOwned, CutSlotOwned, EntryMark, GoneSlotOwned, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned,
+    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned,
     NextSlot, PinKey, PinSlot, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey, RunSlotOwned, RunTrackKey, SegmentKey,
     SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
 };
@@ -59,6 +60,7 @@ impl ProjectModel {
                 _ => _ = keys.insert(SlotKey::Run(f.run)),
             }
         }
+        keys.extend(self.runs_kept_by(at).iter().map(|run| SlotKey::Clocks(*run)));
         let Some(root) = self.edit_root(at) else {
             return keys;
         };
@@ -72,7 +74,8 @@ impl ProjectModel {
             CallOwned::DefineActor(a) => _ = keys.insert(SlotKey::Actor(a.id)),
             CallOwned::Absorb(a) => _ = keys.insert(SlotKey::Absorbed(a.project)),
             CallOwned::PutBlob(p) => _ = keys.insert(SlotKey::Blob(p.blob.hash)),
-            CallOwned::Prune(p) => keys.extend(p.clocks.iter().map(|c| SlotKey::Gone(c.run))),
+            CallOwned::Prune(p) => keys.extend(p.runs.iter().flatten().chain(&p.forgets).map(|run| SlotKey::Clocks(*run))),
+            CallOwned::Compact(c) => keys.extend(c.forgets.iter().map(|run| SlotKey::Clocks(*run))),
             CallOwned::DropBlobs(d) => keys.extend(d.hashes.iter().map(|h| SlotKey::Blob(*h))),
             _ => {}
         }
@@ -135,7 +138,10 @@ impl ProjectModel {
             SlotKey::Tracks(p) => SlotOwned::Tracks(self.tracks_slot(p)?),
             SlotKey::Track(k) => SlotOwned::Track(self.track_slot(k)?),
             SlotKey::Blob(hash) => SlotOwned::Blob(*self.state.blobs.get(&hash)?),
-            SlotKey::Gone(run) => SlotOwned::Gone(GoneSlotOwned { clocks: self.state.gone.get(&run)?.clone() }),
+            SlotKey::Clocks(run) => {
+                let kept = self.state.kept.get(&run)?;
+                SlotOwned::Clocks(ClocksSlotOwned { clocks: kept.clocks.clone(), trimmed: kept.trimmed })
+            }
             SlotKey::Unknown(_) => return None,
         })
     }
@@ -166,7 +172,7 @@ impl ProjectModel {
         keys.extend(self.first_ref.keys().chain(self.state.references.keys()).map(|p| SlotKey::Reference(*p)));
         keys.extend(self.state.absorbed.keys().map(|p| SlotKey::Absorbed(*p)));
         keys.extend(self.state.blobs.keys().map(|h| SlotKey::Blob(*h)));
-        keys.extend(self.state.gone.keys().map(|run| SlotKey::Gone(*run)));
+        keys.extend(self.state.kept.keys().map(|run| SlotKey::Clocks(*run)));
         keys.into_iter().filter_map(|k| Some((k, self.slot(k)?))).collect()
     }
 
@@ -422,7 +428,11 @@ impl ProjectModel {
             (SlotKey::Blob(hash), SlotOwned::Blob(b)) if b.blob.hash == hash && self.check_blob(&b.blob).is_ok() => {
                 _ = self.state.blobs.insert(hash, b);
             }
-            (SlotKey::Gone(run), SlotOwned::Gone(g)) => _ = self.state.gone.insert(run, g.clocks),
+            (SlotKey::Clocks(run), SlotOwned::Clocks(c)) => {
+                let mut kept = KeptClocks { clocks: Vec::new(), trimmed: c.trimmed };
+                c.clocks.into_iter().filter(|c| c.run == run).for_each(|c| kept.keep(c));
+                self.state.kept.insert(run, kept);
+            }
             (SlotKey::Segment(k), SlotOwned::Segment(s)) => self.take_segment((k.from.into(), k.to.into(), k.a0), s),
             (SlotKey::RunSegment(k), SlotOwned::Segment(s)) => self.take_segment((k.from, k.to, k.a0), s),
             (SlotKey::Pin(k), SlotOwned::Pin(p)) => {

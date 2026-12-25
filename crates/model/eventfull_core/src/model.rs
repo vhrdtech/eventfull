@@ -22,11 +22,12 @@ use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, 
 
 use crate::blobs::{ATTACHMENTS_MAX, StoredBlob};
 use crate::carry::CarriedItem;
+use crate::clocks::KeptClocks;
 use crate::entry::Actor;
 use crate::entry::{
     AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, EvictedOwned,
-    Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned,
-    PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RemovedClock, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
+    Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, KeptClock, Pin, ProjectId, ProjectRef, PruneTrack,
+    PutItemsOwned, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
 };
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::layers::Made;
@@ -74,8 +75,9 @@ pub struct ProjectState {
     pub absorbed: BTreeMap<ProjectId, AbsorbedState>,
     /// The bytes in the project's own file, by hash ([PutBlob](crate::Call::PutBlob)).
     pub blobs: BTreeMap<ContentHash, StoredBlob>,
-    /// The clocks a prune kept of runs that left the project with it ([Prune::clocks](crate::Prune::clocks)).
-    pub gone: BTreeMap<RunId, Vec<RemovedClock>>,
+    /// The clocks that entries of this project named by a run, by run, kept for when the run is gone
+    /// ([Entry::clocks](crate::Entry::clocks)). Those of the projects beneath are theirs: [ProjectModel::kept_clocks] has all.
+    pub kept: BTreeMap<RunId, KeptClocks>,
 }
 
 /// One run of a [ProjectState].
@@ -112,7 +114,7 @@ pub struct RunState {
     /// The place of its last [Closed](crate::Call::Closed) entry among all the project's entries; none before one.
     pub last_closed: Option<u64>,
     /// The clocks a compact that removed it kept of it ([Compact::clocks](crate::Compact::clocks)).
-    pub clocks: Vec<RemovedClock>,
+    pub clocks: Vec<KeptClock>,
 }
 
 impl RunState {
@@ -264,6 +266,8 @@ pub struct ProjectModel {
     pub(crate) next: BTreeMap<EntryTrack, u64>,
     /// Each entry applied.
     pub(crate) entries: BTreeMap<EntryRef, EntryApplied>,
+    /// The runs that entries kept clocks of, of those that did
+    keepers: BTreeMap<EntryRef, Vec<RunId>>,
     /// Every entry, in file order.
     order: Vec<EntryRef>,
     /// Entries in force no more, each with the undo, redo or revert in force that took it back.
@@ -314,6 +318,7 @@ impl ProjectModel {
             next: BTreeMap::new(),
             entries: BTreeMap::new(),
             order: Vec::new(),
+            keepers: BTreeMap::new(),
             negated: BTreeMap::new(),
             touched: BTreeMap::new(),
             actor: ActorId(0),
@@ -359,6 +364,11 @@ impl ProjectModel {
         self.entries.get(&at).map(|a| (&a.call, a.inverse.as_slice()))
     }
 
+    /// The runs that entry `at` kept clocks of, applied by this model.
+    pub(crate) fn runs_kept_by(&self, at: EntryRef) -> &[RunId] {
+        self.keepers.get(&at).map_or(&[], |runs| runs)
+    }
+
     /// The call of every entry this model holds, and the calls that undo it.
     pub(crate) fn held_calls(&self) -> impl Iterator<Item = &CallOwned> {
         self.entries.values().flat_map(|a| std::iter::once(&a.call).chain(&a.inverse))
@@ -367,6 +377,17 @@ impl ProjectModel {
     /// Apply `call`, written at `wall` by `actor`, as the next entry of its track: the entry and the calls that undo
     /// it. Nothing changes when it is refused.
     pub fn apply(&mut self, wall: Tick, actor: Actor, call: &CallOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
+        self.apply_keeping(wall, actor, call, &[])
+    }
+
+    /// [Self::apply] of an entry that keeps `clocks` ([Entry::clocks](crate::Entry::clocks)).
+    pub fn apply_keeping(
+        &mut self,
+        wall: Tick,
+        actor: Actor,
+        call: &CallOwned,
+        clocks: &[KeptClock],
+    ) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
         let track = call.track();
         if let EntryTrack::Facts(run) = track
             && self.is_foreign(run)
@@ -399,6 +420,10 @@ impl ProjectModel {
             }
             CallOwned::DefineActor(a) => self.owns_actor(a.id),
             _ => {}
+        }
+        let kept = self.keep_clocks(call, clocks);
+        if !kept.is_empty() {
+            self.keepers.insert(at, kept);
         }
         let place = self.applied;
         self.applied += 1;
@@ -940,15 +965,23 @@ impl ProjectModel {
                 self.state.mirrors.remove(&f.path);
                 Ok(Vec::new())
             }
-            CallOwned::Compact(c) => self.compact(&c.runs, &c.clocks),
-            CallOwned::Prune(p) => self.prune(p.runs.as_deref().unwrap_or_default(), &p.clocks),
+            CallOwned::Compact(c) => {
+                let done = self.compact(&c.runs, &c.clocks);
+                self.forget_clocks(if done.is_ok() { &c.forgets } else { &[] });
+                done
+            }
+            CallOwned::Prune(p) => {
+                let done = self.prune(p.runs.as_deref().unwrap_or_default());
+                self.forget_clocks(if done.is_ok() { &p.forgets } else { &[] });
+                done
+            }
             _ => return None,
         })
     }
 
     /// Closed runs whose pieces a prune removed leave the project: their slots, puts, cuts and pins go, and an entry
-    /// naming them is refused from now on. No inverse: their bytes are gone. `clocks` are what it keeps of theirs.
-    fn prune(&mut self, runs: &[RunId], clocks: &[RemovedClock]) -> Applied {
+    /// naming them is refused from now on. No inverse: their bytes are gone.
+    fn prune(&mut self, runs: &[RunId]) -> Applied {
         for run in runs {
             if !self.run(*run)?.is_closed() {
                 return Err(Refusal::Open { run: *run });
@@ -961,14 +994,11 @@ impl ProjectModel {
         self.state.pins.retain(|(_, r), _| !runs.contains(r));
         self.made.retain(|f, _| !runs.contains(&f.run));
         self.next.retain(|t, _| !matches!(t, EntryTrack::Facts(r) if runs.contains(r)));
-        for c in clocks.iter().filter(|c| runs.contains(&c.run)) {
-            self.state.gone.entry(c.run).or_default().push(*c);
-        }
         Ok(Vec::new())
     }
 
     /// Hidden runs whose bytes a compact removed: no restore brings them back. `clocks` are what it keeps of theirs.
-    fn compact(&mut self, runs: &[RunId], clocks: &[RemovedClock]) -> Applied {
+    fn compact(&mut self, runs: &[RunId], clocks: &[KeptClock]) -> Applied {
         if let Some(&run) = runs.iter().find(|r| self.state.runs.get(r).is_some_and(|r| !r.hidden)) {
             return Err(Refusal::NotHidden { run });
         }

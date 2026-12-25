@@ -23,7 +23,7 @@ use std::fs::File;
 use std::path::Path;
 
 use eventfull_core::{
-    BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, OpenedOwned, ProjectId, ProjectModel, RemovedClock, RunId,
+    BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, KeptClock, OpenedOwned, ProjectId, ProjectModel, RunId,
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -106,7 +106,7 @@ impl ProjectInner {
     pub(crate) fn compact(
         &self,
         unsure: UnsureState,
-        check: impl FnOnce(&[RunId]) -> Result<Vec<RemovedClock>, StoreError>,
+        check: impl FnOnce(&[RunId]) -> Result<Vec<KeptClock>, StoreError>,
     ) -> Result<FileCompacted, StoreError> {
         let Home::File(path) = &self.home else {
             return Err(StoreError::Refused(Refused::InMemory { what: "a compact" }));
@@ -139,7 +139,8 @@ impl ProjectInner {
             });
         }
         let clocks = check(&runs)?;
-        let call = (!runs.is_empty()).then(|| CallOwned::Compact(CompactOwned { runs: runs.clone(), clocks }));
+        let forgets = self.with_model(|m| m.kept_unneeded(&[]));
+        let call = (!runs.is_empty()).then(|| CallOwned::Compact(CompactOwned { runs: runs.clone(), clocks, forgets }));
         let (mut model, opened) = self.compact_asked(call.as_ref())?;
         let hashes: Vec<_> = attachments.iter().map(|b| b.hash).collect();
         let drop_blobs = (!hashes.is_empty()).then_some(CallOwned::DropBlobs(DropBlobsOwned { hashes }));
@@ -281,7 +282,15 @@ impl ProjectInner {
             let actor = self.options.actor;
             let place = Some(model.next_place());
             let (at, inverse) = model.apply(wall, actor, &call).map_err(StoreError::Project)?;
-            let entry = EntryOwned { wall, actor, open: self.open, call, inverse, place };
+            let entry = EntryOwned {
+                wall,
+                actor,
+                open: self.open,
+                call,
+                inverse,
+                place,
+                clocks: Vec::new(),
+            };
             blocks.push(entry_block(tracks.clock, tracks.project, &entry)?);
             made.push(at);
         }

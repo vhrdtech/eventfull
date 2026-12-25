@@ -13,7 +13,7 @@
 use shrink_wrap::prelude::*;
 
 use crate::blobs::StoredBlob;
-use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, ProjectId, Reference, RemovedClock, SetMirror, Stretch};
+use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, KeptClock, ProjectId, Reference, SetMirror, Stretch};
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
@@ -63,9 +63,9 @@ pub enum SlotKey {
     /// A manual map segment of a clock named with a run, else as [Self::Segment] ([SegmentSlot]).
     #[since = "w4.18"]
     RunSegment(RunSegmentKey),
-    /// The clocks a prune kept of a run that left the project ([GoneSlot]).
+    /// The clocks of a run that entries name, kept for when it is gone ([ClocksSlot]).
     #[since = "w4.18"]
-    Gone(RunId),
+    Clocks(RunId),
 }
 
 impl SlotKey {
@@ -147,13 +147,15 @@ pub enum Slot<'i> {
     #[since = "w4.17"]
     Blob(StoredBlob),
     #[since = "w4.18"]
-    Gone(GoneSlot<'i>),
+    Clocks(ClocksSlot<'i>),
 }
 
-/// What stays of a run that a prune took out of the project ([Prune::clocks](crate::Prune::clocks)).
+/// The clocks kept of a run ([Entry::clocks](crate::Entry::clocks)).
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct GoneSlot<'i> {
-    pub clocks: RefVec<'i, RemovedClock>,
+pub struct ClocksSlot<'i> {
+    pub clocks: RefVec<'i, KeptClock>,
+    /// A prune took the run out of the project: it came before every run held.
+    pub trimmed: bool,
 }
 
 /// An entry a slot names: who made it, when, its place among the project's entries, from 0, and whether it is in
@@ -199,7 +201,7 @@ pub struct RunSlot<'i> {
     /// The clocks a compact kept of it ([Compact::clocks](crate::Compact::clocks)).
     #[default = Default::default()]
     #[since = "w4.18"]
-    pub clocks: RefVec<'i, RemovedClock>,
+    pub clocks: RefVec<'i, KeptClock>,
 }
 
 /// The tracks of a page of a run's: never empty, each once, in order.

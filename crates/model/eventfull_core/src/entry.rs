@@ -79,6 +79,11 @@ pub struct Entry<'i> {
     #[default = None]
     #[since = "w4.6"]
     pub place: Option<u64>,
+    /// The clocks the project keeps from this entry on: those the call names by a run, unless an entry before kept them.
+    /// Whatever becomes of the run, what names it and the key means this clock. An undo of the entry keeps them.
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub clocks: RefVec<'i, KeptClock>,
 }
 
 /// One entry of a run's facts track: its place among the run's [Entry] records in track order, from 0.
@@ -628,11 +633,11 @@ pub struct Prune<'i> {
     #[default = None]
     #[since = "w4.6"]
     pub runs: Option<RefVec<'i, RunId>>,
-    /// The clocks of those of the runs that a user item or a map segment names, and of no other: a project trimmed for
-    /// years would else carry every run it ever had. What names one of these runs still means its clock.
+    /// The runs whose kept clocks ([Entry::clocks]) the project lets go: no longer its own, and nothing names them, nor
+    /// can an undo bring back what did.
     #[default = Default::default()]
     #[since = "w4.18"]
-    pub clocks: RefVec<'i, RemovedClock>,
+    pub forgets: RefVec<'i, RunId>,
 }
 
 /// A cut of the project's pieces: the entry that starts the piece the cut makes, its wall time the piece's start
@@ -650,12 +655,16 @@ pub struct Compact<'i> {
     /// The clocks of these runs, as far as they were read: what names a run and a key still means its clock.
     #[default = Default::default()]
     #[since = "w4.18"]
-    pub clocks: RefVec<'i, RemovedClock>,
+    pub clocks: RefVec<'i, KeptClock>,
+    /// As [Prune::forgets].
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub forgets: RefVec<'i, RunId>,
 }
 
-/// A clock of a run whose bytes are gone, as far as it tells one clock from another.
+/// A clock of a run as the project keeps it for when the run is gone, as far as it tells one clock from another.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
-pub struct RemovedClock {
+pub struct KeptClock {
     pub run: RunId,
     pub key: ClockKey,
     pub rate: Rate,

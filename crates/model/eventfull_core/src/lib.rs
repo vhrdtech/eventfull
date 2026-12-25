@@ -7,6 +7,8 @@ mod blobs;
 mod burst;
 #[cfg(feature = "std")]
 mod carry;
+#[cfg(feature = "std")]
+mod clocks;
 mod entry;
 mod head;
 mod hints;
@@ -30,8 +32,8 @@ pub use burst::{BURST_PATH, Burst};
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
     EndMirror, Entry, EntryRef, EntryTrack, Evicted, EvictedTrack, Eviction, FactRef, FileId, Frontier, Gap, GapFrom, HeadRef, ItemEdit,
-    Keep, MirrorFailed, NewItem, OpenId, Opened, PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment,
-    Reach, Redo, Reference, Relink, RemovedClock, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch,
+    Keep, KeptClock, MirrorFailed, NewItem, OpenId, Opened, PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems,
+    PutMapSegment, Reach, Redo, Reference, Relink, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch,
     Tracks, Undo, Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
@@ -62,7 +64,7 @@ pub use run::{
     RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use slots::{
-    AbsorbedSlot, CutSlot, EntryMark, GoneSlot, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows,
+    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows,
     PutSlot, ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot,
     TracksSlot,
 };
@@ -74,6 +76,8 @@ pub use user::{
 
 #[cfg(feature = "std")]
 pub use blobs::DropBlobsOwned;
+#[cfg(feature = "std")]
+pub use clocks::KeptClocks;
 #[cfg(feature = "std")]
 pub use entry::{
     AbortOwned, AbsorbOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned,
@@ -107,7 +111,7 @@ pub use run::{
 };
 #[cfg(feature = "std")]
 pub use slots::{
-    AbsorbedSlotOwned, CutSlotOwned, GoneSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PutShowsOwned,
+    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PutShowsOwned,
     PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
 };
 #[cfg(feature = "std")]

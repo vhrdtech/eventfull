@@ -253,6 +253,8 @@ pub(crate) struct Inner {
     backfills: Mutex<BTreeMap<RunId, RunId>>,
     /// Whose the clocks of runs read are, for the maps of modules' runs ([crate::clock_graph])
     run_clocks: Mutex<crate::clock_graph::RunClocksRead>,
+    /// The clocks that runs closed here defined for no track
+    idle_clocks: Mutex<Arc<crate::clock_names::IdleClocks>>,
     /// The names of the clocks as they were made last, and what of
     clock_names: Mutex<Option<crate::clock_names::NamesMade>>,
     /// What the run records learned say of each other: readers of each input, claims of each id; taken last
@@ -535,6 +537,7 @@ impl Inner {
             records: Mutex::default(),
             backfills: Mutex::default(),
             run_clocks: Mutex::default(),
+            idle_clocks: Mutex::default(),
             clock_names: Mutex::default(),
             index: Mutex::default(),
             follower: follower.map(Mutex::new),
@@ -926,20 +929,33 @@ impl Store {
     /// hear of it. A manual map segment that would close a loop of maps is refused ([Refused::MapLoop]); one an undo
     /// or redo brings back is not, and the clock graph leaves it out ([ClockGraph::loops](crate::ClockGraph::loops)).
     ///
-    /// A clock in it goes by its name ([ClockNames](crate::ClockNames)) or as it is saved, by its key and a run.
+    /// A clock in it goes by its name ([ClockNames](crate::ClockNames)) or as it is saved, by its key and a run. The entry
+    /// keeps what the clock is, for when the run is gone.
+    ///
+    /// # Errors
+    ///
+    /// Tell the person of these, whose comment is not saved: [Refused::NoClock] for a name whose clock is no more, and
+    /// [Refused::ClockDefinedAgain] for a clock of a run that was taken again and defines the key otherwise than when an
+    /// earlier entry named it, unless another run defines the clock too.
     pub fn call(&self, mut call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
-        self.inner.save_call(&mut call)?;
+        let names = self.inner.save_call(&mut call)?;
         self.check_map_loop(&call)?;
-        let at = self.inner.project.call_unless(None, call, |c| self.inner.refuse_delete_of_taken(c))?;
+        let at = self
+            .inner
+            .project
+            .call_unless(None, call, names.as_deref(), |c| self.inner.refuse_delete_of_taken(c))?;
         self.inner.raise();
         Ok(at)
     }
 
     /// [Store::call] made by `actor` ([ProjectFile::call_as]): a widget's edit, an agent's op. Subscribers hear of it.
     pub fn call_as(&self, actor: eventfull_core::Actor, mut call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
-        self.inner.save_call(&mut call)?;
+        let names = self.inner.save_call(&mut call)?;
         self.check_map_loop(&call)?;
-        let at = self.inner.project.call_unless(Some(actor), call, |c| self.inner.refuse_delete_of_taken(c))?;
+        let at = self
+            .inner
+            .project
+            .call_unless(Some(actor), call, names.as_deref(), |c| self.inner.refuse_delete_of_taken(c))?;
         self.inner.raise();
         Ok(at)
     }
@@ -957,7 +973,7 @@ impl Store {
             names.save_call(&mut call, model).map_err(crate::CallMadeError::Store)?;
             Ok(call)
         };
-        let at = self.inner.project.call_made_as(actor, saved).map_err(|e| match e {
+        let at = self.inner.project.call_made_keeping(actor, Some(&names), saved).map_err(|e| match e {
             crate::CallMadeError::Maker(e) => e,
             crate::CallMadeError::Store(e) => crate::CallMadeError::Store(e),
         })?;
@@ -970,7 +986,7 @@ impl Store {
         let CallOwned::PutMapSegment(p) = call else { return Ok(()) };
         let graph = self.clock_graph()?;
         // a manual segment goes before a module's map, which then gives way
-        let named = |clock| graph.names().resolve(clock).ok_or(StoreError::Refused(Refused::NoClock { clock }));
+        let named = |clock| graph.names().means(clock).ok_or(StoreError::Refused(Refused::NoClock { clock }));
         let (from, to) = p.clocks();
         let (from, to) = (named(from)?, named(to)?);
         if graph.current(from, to).is_none() && graph.has_path_without_modules(from, to) {
@@ -1672,6 +1688,10 @@ impl Inner {
 
     pub(crate) fn lock_backfills(&self) -> MutexGuard<'_, BTreeMap<RunId, RunId>> {
         self.backfills.held("no panic holds the backfill map")
+    }
+
+    pub(crate) fn lock_idle_clocks(&self) -> MutexGuard<'_, Arc<crate::clock_names::IdleClocks>> {
+        self.idle_clocks.held("no panic holds the clocks without a track")
     }
 
     pub(crate) fn lock_run_clocks(&self) -> MutexGuard<'_, crate::clock_graph::RunClocksRead> {

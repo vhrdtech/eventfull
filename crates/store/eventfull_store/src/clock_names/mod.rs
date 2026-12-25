@@ -21,10 +21,13 @@
 //! saved with such a run, always, also where the key alone means it now ([Store::call](crate::Store::call) does so): what the
 //! key alone means depends on the runs known. Only a clock that no run defines is saved by its key alone.
 //!
-//! Read back, a clock saved with a run is the one the run defines, or not known: when the project does not have the run,
-//! or the run does not read now, or its clocks were lost with its bytes. It is never another clock of the same key. The
-//! clocks of a run that a compact removes stay with the project ([Compact::clocks](eventfull_core::Compact::clocks)); of
-//! a run that a trim takes out whole, those that some entry names do ([Prune::clocks](eventfull_core::Prune::clocks)).
+//! Read back, a clock saved with a run is the one the run defines, never another clock of the same key. The entry that
+//! named it keeps it too ([Entry::clocks](eventfull_core::Entry::clocks)), once a clock however many entries name it. So it is
+//! known when the run is trimmed, discarded, let go with its project or does not read, and when the run was closed with no
+//! track on the clock. It is not known where nothing kept it: named by an older build, or in a layout from elsewhere.
+//! Where the run was taken again and defines the key otherwise, the clock kept is meant, and nothing new is saved on the
+//! run's new clock ([Refused::ClockDefinedAgain]). The clocks of a run that a compact removes stay with the project whole
+//! ([Compact::clocks](eventfull_core::Compact::clocks)).
 //!
 //! A clock saved by its key alone, as older builds did, is the one that goes by the key now; not known while a run that
 //! came before the one that defines it does not read, as that run may define the key too. On items it is the clock of the
@@ -39,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use eventfull_core::{ClockRef, ClockSpan, RemovedClock, RunId, RunRecordOwned};
+use eventfull_core::{ClockRef, ClockSpan, KeptClock, RunId, RunRecordOwned};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
 
 pub(crate) use self::made::{NamesMade, NamesOf};
@@ -84,7 +87,28 @@ pub struct ClockNames {
     /// Keys that mean no clock when saved alone, though one goes by the key or by a name equal to it; each with the stand-in
     /// that a view gets for it
     unknown: BTreeMap<ClockKey, ClockKey>,
+    /// The name of the clock that a run and a key mean as saved, where the run says another one of the key now: taken again,
+    /// it defined the key otherwise than when an entry kept the clock
+    kept: BTreeMap<(RunId, ClockKey), ClockKey>,
+    /// The clocks that only such runs define: a run and the key mean the one kept, so nothing is saved on these
+    unsaved: BTreeSet<ClockKey>,
+    /// What an entry names by a key that no run defines, where a run closed here did
+    idle: Arc<IdleClocks>,
     runs: Arc<Runs>,
+}
+
+/// Clocks that recordings closed by this store defined for no track, by key: no file holds them, and a view may show one
+/// still, for a person to put a comment on. Two of a key at most, which says already that the key alone does not tell.
+pub(crate) type IdleClocks = BTreeMap<ClockKey, Vec<KeptClock>>;
+
+/// Add `clocks`, of a run that is closed now, to `idle`.
+pub(crate) fn add_idle(idle: &mut Arc<IdleClocks>, clocks: impl Iterator<Item = KeptClock>) {
+    for c in clocks {
+        let of_key = idle.get(&c.key).map_or(&[][..], |k| k);
+        if of_key.len() < 2 && !of_key.iter().any(|k| (k.rate, k.origin) == (c.rate, c.origin)) {
+            Arc::make_mut(idle).entry(c.key).or_default().push(c);
+        }
+    }
 }
 
 /// The runs of [ClockNames], in the order they came.
@@ -136,11 +160,13 @@ pub(crate) type Said = (ClockKey, Rate, ClockOrigin);
 pub(crate) struct RunSays {
     pub run: RunId,
     pub by_module: bool,
-    /// Another project holds it, or will once it is saved
+    /// Another project holds it, or will once it is saved, or none does
     pub elsewhere: bool,
     pub came: Came,
     /// Its clocks; none when it does not read now
     pub clocks: Option<Arc<[Said]>>,
+    /// Clocks that entries named by it and kept ([Entry::clocks](eventfull_core::Entry::clocks)), which it does not say now
+    pub kept: Vec<Said>,
 }
 
 impl RunSays {
@@ -170,6 +196,9 @@ impl ClockNames {
         let mut runs: Vec<&RunSays> = runs.into_iter().collect();
         // whether an unread run is a module's is not known: it goes with the recordings
         runs.sort_by_key(|r| (r.by_module, r.came, r.run));
+        // each once: a run has one place among the others
+        let mut seen = BTreeSet::new();
+        runs.retain(|r| seen.insert(r.run));
         let mut out = Self::default();
         let at = |(place, r): (usize, &&RunSays)| (r.run, RunAt { place, by_module: r.by_module, elsewhere: r.elsewhere });
         out.runs = Arc::new(Runs {
@@ -180,10 +209,11 @@ impl ClockNames {
         let mut keys = BTreeSet::new();
         for of_kind in runs.chunk_by(|a, b| a.by_module == b.by_module) {
             // a module's keys are not known yet when the recordings' clocks are named
-            keys.extend(of_kind.iter().flat_map(|r| r.said()).map(|c| c.0));
+            keys.extend(of_kind.iter().flat_map(|r| r.said().iter().chain(&r.kept)).map(|c| c.0));
             for r in of_kind {
                 let known = Known { keys: &keys, first_only: false };
-                out.say(r.run, r.said(), &known).expect("only a first choice is refused");
+                out.say(r.run, r.said(), &known).expect("the runs come in their order, each once");
+                out.say_kept(r.run, &r.kept, &known).expect("the runs come in their order, each once");
             }
         }
         out.told_apart();
@@ -205,58 +235,96 @@ impl ClockNames {
 
     /// Name `clocks`, which run `run` defines: those of the runs that came before it are named.
     fn say(&mut self, run: RunId, clocks: &[Said], known: &Known<'_>) -> Result<(), Anew> {
-        let at = *self.runs.at.get(&run).ok_or(Anew)?;
         let mut own: BTreeMap<ClockKey, ClockKey> = self.names.get(&run).map(|n| n.iter().copied().collect()).unwrap_or_default();
-        for &(key, rate, origin) in clocks {
-            let of_key = self.keys.get(&key).map_or(&[][..], |k| &k.clocks);
-            let place = |run: &RunId| self.runs.at.get(run).map_or(usize::MAX, |r| r.place);
-            let found = of_key.iter().position(|c| (c.rate, c.origin) == (rate, origin));
-            let first = match found {
-                Some(i) => of_key.get(i).and_then(|c| c.runs.first()),
-                None => of_key.last().and_then(|c| c.runs.first()),
-            };
-            if first.is_some_and(|f| place(f) > at.place) {
-                return Err(Anew);
-            }
-            let name = if let Some(c) = found.and_then(|i| of_key.get(i)) {
-                c.name
-            } else if of_key.is_empty() && !self.saved.contains_key(&key) {
-                key
-            } else {
-                self.derived(key, Some(run), known)?
-            };
-            if of_key.is_empty() && (name != key || self.runs.first_unread.is_some_and(|u| u < at.place)) {
-                let stand_in = self.derived(key, None, known)?;
-                self.unknown.insert(key, stand_in);
-                self.saved.insert(stand_in, ClockRef { key, run: None });
-            }
-            let better = self.saved.get(&name).and_then(|s| s.run).and_then(|r| self.runs.at.get(&r));
-            if better.is_none_or(|r| at.saves() < r.saves()) {
-                self.saved.insert(name, ClockRef { key, run: Some(run) });
-            }
-            let runs = Arc::clone(&self.runs);
-            let of_key = self.keys.entry(key).or_insert_with(|| Arc::new(ClockConflict { key, clocks: Vec::new() }));
-            let of_key = &mut Arc::make_mut(of_key).clocks;
-            match found.and_then(|i| of_key.get_mut(i)) {
-                Some(c) => {
-                    let before = |r: &RunId| runs.at.get(r).is_some_and(|r| r.place < at.place);
-                    let i = c.runs.partition_point(before);
-                    if c.runs.get(i) != Some(&run) {
-                        c.runs.insert(i, run);
-                    }
-                }
-                None => of_key.push(ClockSaid { name, rate, origin, runs: vec![run] }),
-            }
+        for clock in clocks {
+            let name = self.say_one(run, *clock, known)?;
             // a run of an older build may read a shared clock and one of its own under one key: they are alike
-            own.entry(key).or_insert(name);
-            if !at.by_module {
-                self.recorded.insert(name);
-            }
+            own.entry(clock.0).or_insert(name);
         }
         if !own.is_empty() {
             self.names.insert(run, own.into_iter().collect());
         }
         Ok(())
+    }
+
+    /// Name `kept`, the clocks that entries kept of run `run` and it does not say: under a key of which it says another
+    /// one, what is saved by the run and the key is on the one kept.
+    fn say_kept(&mut self, run: RunId, kept: &[Said], known: &Known<'_>) -> Result<(), Anew> {
+        for clock in kept {
+            let key = clock.0;
+            let Some(says) = self.own(run, key) else {
+                self.say(run, &[*clock], known)?;
+                continue;
+            };
+            if self.kept.contains_key(&(run, key)) {
+                continue;
+            }
+            let name = self.say_one(run, *clock, known)?;
+            self.kept.insert((run, key), name);
+            if self.saved.get(&says).is_some_and(|s| s.run == Some(run)) {
+                self.save_with_another(says, key);
+            }
+        }
+        Ok(())
+    }
+
+    /// Choose the run that the clock of name `name` and key `key` is saved with again: one that means it by the key.
+    fn save_with_another(&mut self, name: ClockKey, key: ClockKey) {
+        let of_key = self.keys.get(&key).map_or(&[][..], |k| &k.clocks);
+        let runs = of_key.iter().find(|c| c.name == name).map_or(&[][..], |c| &c.runs);
+        let means = runs.iter().filter(|run| !self.kept.contains_key(&(**run, key)));
+        match means.filter_map(|run| Some((self.runs.at.get(run)?.saves(), *run))).min() {
+            Some((_, run)) => _ = self.saved.insert(name, ClockRef { key, run: Some(run) }),
+            None => _ = self.unsaved.insert(name),
+        }
+    }
+
+    /// Name one clock that run `run` defines; its name.
+    fn say_one(&mut self, run: RunId, (key, rate, origin): Said, known: &Known<'_>) -> Result<ClockKey, Anew> {
+        let at = *self.runs.at.get(&run).ok_or(Anew)?;
+        let of_key = self.keys.get(&key).map_or(&[][..], |k| &k.clocks);
+        let place = |run: &RunId| self.runs.at.get(run).map_or(usize::MAX, |r| r.place);
+        let found = of_key.iter().position(|c| (c.rate, c.origin) == (rate, origin));
+        let first = match found {
+            Some(i) => of_key.get(i).and_then(|c| c.runs.first()),
+            None => of_key.last().and_then(|c| c.runs.first()),
+        };
+        if first.is_some_and(|f| place(f) > at.place) {
+            return Err(Anew);
+        }
+        let name = if let Some(c) = found.and_then(|i| of_key.get(i)) {
+            c.name
+        } else if of_key.is_empty() && !self.saved.contains_key(&key) {
+            key
+        } else {
+            self.derived(key, Some(run), known)?
+        };
+        if of_key.is_empty() && (name != key || self.runs.first_unread.is_some_and(|u| u < at.place)) {
+            let stand_in = self.derived(key, None, known)?;
+            self.unknown.insert(key, stand_in);
+            self.saved.insert(stand_in, ClockRef { key, run: None });
+        }
+        let better = self.saved.get(&name).and_then(|s| s.run).and_then(|r| self.runs.at.get(&r));
+        if self.unsaved.remove(&name) || better.is_none_or(|r| at.saves() < r.saves()) {
+            self.saved.insert(name, ClockRef { key, run: Some(run) });
+        }
+        let runs = Arc::clone(&self.runs);
+        let of_key = self.keys.entry(key).or_insert_with(|| Arc::new(ClockConflict { key, clocks: Vec::new() }));
+        let of_key = &mut Arc::make_mut(of_key).clocks;
+        match found.and_then(|i| of_key.get_mut(i)) {
+            Some(c) => {
+                let before = |r: &RunId| runs.at.get(r).is_some_and(|r| r.place < at.place);
+                let i = c.runs.partition_point(before);
+                if c.runs.get(i) != Some(&run) {
+                    c.runs.insert(i, run);
+                }
+            }
+            None => of_key.push(ClockSaid { name, rate, origin, runs: vec![run] }),
+        }
+        if !at.by_module {
+            self.recorded.insert(name);
+        }
+        Ok(name)
     }
 
     fn told_apart(&mut self) {
@@ -317,7 +385,7 @@ impl ClockNames {
     pub fn resolve(&self, clock: ClockRef) -> Option<ClockKey> {
         let ClockRef { key, run } = clock;
         if let Some(run) = run {
-            return self.own(run, key);
+            return self.kept.get(&(run, key)).copied().or_else(|| self.own(run, key));
         }
         let other = self.is_derived(key) || self.is_stale(key) || self.unknown.contains_key(&key);
         (!other).then_some(key)
@@ -425,23 +493,23 @@ impl ClockNames {
 }
 
 /// What a compact that removes `runs` keeps of their clocks: all, as far as the runs read.
-pub(crate) fn removed_clocks(runs: &[RunId], says: &[Arc<RunSays>]) -> Vec<RemovedClock> {
+pub(crate) fn removed_clocks(runs: &[RunId], says: &[Arc<RunSays>]) -> Vec<KeptClock> {
     let gone: BTreeSet<RunId> = runs.iter().copied().collect();
     let removed = says.iter().filter(|s| gone.contains(&s.run));
     let kept = |s: &'_ Arc<RunSays>| {
         let (run, by_module) = (s.run, s.by_module);
-        let of = |&(key, rate, origin): &Said| RemovedClock { run, key, rate, origin, by_module };
+        let of = |&(key, rate, origin): &Said| KeptClock { run, key, rate, origin, by_module };
         s.said().iter().map(of).collect::<Vec<_>>()
     };
     removed.flat_map(kept).collect()
 }
 
-/// What is kept of the clocks of run `run`, of definitions `d`, when it leaves the project.
-pub(crate) fn kept_clocks(run: RunId, d: &Described) -> impl Iterator<Item = RemovedClock> + '_ {
+/// The clocks of run `run`, of definitions `d`, as they are kept for when it is gone.
+pub(crate) fn clocks_of(run: RunId, d: &Described) -> impl Iterator<Item = KeptClock> + '_ {
     let by_module = d.by_module();
     d.clocks
         .values()
-        .map(move |c| RemovedClock { run, key: c.key(), rate: c.rate(), origin: c.origin(), by_module })
+        .map(move |c| KeptClock { run, key: c.key(), rate: c.rate(), origin: c.origin(), by_module })
 }
 
 #[cfg(test)]
@@ -475,6 +543,7 @@ mod tests {
             elsewhere: false,
             came: Came::With(came),
             clocks: Some(clocks.collect()),
+            kept: Vec::new(),
         }
     }
 
@@ -555,6 +624,24 @@ mod tests {
         assert!(alone.is_stale(gone), "the key is another clock's now: no clock has the name");
         assert_eq!(alone.renamed(gone, &alone), gone);
         assert_eq!(both.renamed(ClockKey(8), &alone), ClockKey(8), "no run defines it");
+    }
+
+    /// A file decides what runs say and what was kept of them: a run twice, a key twice, and a kept clock beside another of
+    /// its key make names, no panic.
+    #[test]
+    fn a_run_that_comes_twice_has_its_first_place() {
+        let kept = |clocks: &[(u64, i8)]| says(0, 0, false, clocks).said().to_vec();
+        let first = RunSays {
+            kept: kept(&[(7, 6), (7, 3), (8, 9)]),
+            ..says(1, 1, false, &[(7, 9)])
+        };
+        let again = says(1, 3, false, &[(7, 3), (9, 9)]);
+        let names = ClockNames::of(&[again, says(2, 2, false, &[(7, 9), (7, 6)]), first]);
+        let of_first = ClockRef { key: KEY, run: Some(run(1)) };
+        assert_eq!(names.name(run(1), KEY), KEY, "what the run says itself");
+        assert_eq!(names.said(of_first).map(|(rate, _)| rate), Some(Rate::new(Magnitude::pow10(6))), "the first kept");
+        assert_eq!(names.own(run(1), ClockKey(9)), None, "the second place is not read");
+        assert_eq!(names.saved(KEY).run, Some(run(2)), "the run that means the clock by the key");
     }
 
     #[test]

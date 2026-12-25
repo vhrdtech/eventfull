@@ -135,8 +135,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
 - ww_tape is at 0.34.1; a clock that counts rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
-- Breaking: `Compact` and `Prune` keep the clocks of the runs they remove, so marks on them stay (CORE-235).
-- A clock that a run defines is saved with that run, and is not known without it (CORE-235).
+- Breaking: `Compact` keeps the clocks of the runs it removes; it and `Prune` name kept clocks to let go (CORE-235).
+- Breaking: `Entry::clocks` keeps each run's clock that a mark names, so the mark outlives the run (CORE-235).
+- A mark on a clock that its run defined otherwise before is refused as `Refused::ClockDefinedAgain` (CORE-235).
+- A clock that a run defines is saved with that run, never by its key alone (CORE-235).
 - A call on a clock's name that no clock has any more is refused as `Refused::NoClock` (CORE-235).
 - A run whose inputs are all of modules counts as a module's (FEED-7).
 - Breaking: view `ClockRef` and `GroupKey::User` have `run`; hosts call `save_clocks` and `load_clocks` around a saved layout (CORE-235).
