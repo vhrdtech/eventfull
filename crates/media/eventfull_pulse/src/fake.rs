@@ -378,7 +378,7 @@ pub fn write_source(source: &Source, to: &mut Writer) {
 
 /// Writes `recorder` as a server of protocol [VERSION] does.
 pub fn write_recorder(recorder: &Recorder, to: &mut Writer) {
-    to.u32(1).string(Some("recording")).index(None).index(Some(3)).u32(recorder.source);
+    to.u32(1).string(Some("recording")).index(None).index(Some(3)).index(recorder.source);
     to.spec(Spec { format: FLOAT32_LE, channels: 1, rate: 48_000 }).map(&[0]);
     to.usec(0).usec(0).string(None).string(Some("fake"));
     write_properties(&recorder.properties, to);

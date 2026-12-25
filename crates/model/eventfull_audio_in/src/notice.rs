@@ -233,7 +233,9 @@ impl fmt::Display for NoticeOwned {
                 engine.engine,
                 engine.format.rate.get()
             ),
-            Self::Engine { levels } if levels.mute => write!(f, "the system's sound engine mutes the device for shared use"),
+            Self::Engine { levels } if levels.mute => {
+                write!(f, "the device is muted in the system's sound settings: a shared stream of it is silent")
+            }
             Self::Engine { levels } => {
                 write!(f, "the system's sound engine applies a gain of {:.1} dB to the shared samples", levels.gain.get())
             }

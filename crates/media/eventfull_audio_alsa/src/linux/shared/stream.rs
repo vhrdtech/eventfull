@@ -16,20 +16,19 @@ use eventfull_pulse::{Client, DATA_BYTES_MAX, Error, Incoming, REPLY_WAIT};
 use exact_units::units::Frame;
 use exact_units::{Count, Fixed, Index, Nanos};
 
-use super::{Served, code, format, gain, levels, refusal};
+use super::{Served, Target, code, format, gain, levels, refusal};
 use crate::linux::capture::{
     AlsaStream, Command, Handles, Opened, RING_EVENTS, STALL_PERIODS, STALL_WAIT_MIN, period_frames, period_span, ring_slots,
 };
-use crate::linux::card::{self, Found};
 use crate::linux::clock;
 use crate::linux::input::Settings;
 use crate::procfs::Proc;
 
 /// The period unless asked: a level meter's step, light for the server.
-const PERIOD_DEFAULT: Nanos<u64> = Nanos::new(20_000_000);
+pub(super) const PERIOD_DEFAULT: Nanos<u64> = Nanos::new(20_000_000);
 
 /// The shortest period: the server mixes in steps of some milliseconds.
-const PERIOD_MIN: Nanos<u64> = Nanos::new(5_000_000);
+pub(super) const PERIOD_MIN: Nanos<u64> = Nanos::new(5_000_000);
 
 /// The longest period.
 const PERIOD_MAX: Nanos<u64> = Nanos::new(500_000_000);
@@ -42,14 +41,15 @@ const COMMAND_EVERY: Duration = Duration::from_millis(20);
 
 /// Opens endpoint `id` through the sound server, stopped.
 pub(crate) fn open(settings: &Settings, id: &str, period: Period) -> Result<AlsaStream, RefusalOwned> {
-    let found = card::find(&settings.proc, id)?;
+    let target = Target::find(&settings.proc, id)?;
+    let id = id.to_owned();
     let settings = settings.clone();
-    AlsaStream::over("shared capture", move |handles| run(&settings, &found, period, handles))
+    AlsaStream::over("shared capture", move |handles| run(&settings, &id, target, period, handles))
 }
 
 /// The capture thread: makes the stream, waits for start, captures until stop or a fault, then names the cause.
-fn run(settings: &Settings, found: &Found, period: Period, handles: &Handles) -> StopCauseOwned {
-    let (mut session, opened) = match Session::open(settings, found, period) {
+fn run(settings: &Settings, id: &str, target: Target, period: Period, handles: &Handles) -> StopCauseOwned {
+    let (mut session, opened) = match Session::open(settings, id, target, period) {
         Ok(open) => open,
         Err(refusal) => {
             handles.ready.send(Err(refusal)).ok();
@@ -89,7 +89,7 @@ fn block(period: Period, format: &Format) -> Result<(Count<Frame, u32>, u32), Re
 struct Session {
     client: Client,
     proc: Proc,
-    found: Found,
+    target: Target,
     /// The source's number on the server.
     source: u32,
     /// The stream's channel on the server.
@@ -104,7 +104,7 @@ struct Session {
 }
 
 impl Session {
-    fn open(settings: &Settings, found: &Found, period: Period) -> Result<(Self, Opened), RefusalOwned> {
+    fn open(settings: &Settings, id: &str, target: Target, period: Period) -> Result<(Self, Opened), RefusalOwned> {
         let unsupported = |what: &str| RefusalOwned::Unsupported { what: what.to_owned() };
         let client = settings.desktop.connect(&settings.asker.application).map_err(|error| refusal(&error))?;
         let mut client = client.ok_or_else(|| unsupported("shared use: no sound server runs for this user"))?;
@@ -112,7 +112,7 @@ impl Session {
         // Subscribed before the source is read, so no change falls between.
         client.subscribe().map_err(refused)?;
         let served = Served::read(&mut client).map_err(refused)?;
-        let source = served.source(found);
+        let source = served.of(&target);
         let source = source.ok_or_else(|| unsupported("shared use: the sound server does not have the device now"))?;
         let format = format(source);
         let (frames, bytes) = block(period, &format)?;
@@ -137,7 +137,7 @@ impl Session {
         let (writer, reader) = ring(size);
         let frame = u32::try_from(format.frame_bytes()).expect("a frame is at most 32 channels of 4 bytes");
         let info = StreamInfoOwned {
-            endpoint: found.id.to_string(),
+            endpoint: id.to_owned(),
             format,
             period,
             buffer: Count::new(recording.buffer / frame),
@@ -148,7 +148,7 @@ impl Session {
         let session = Self {
             client,
             proc: settings.proc.clone(),
-            found: found.clone(),
+            target,
             source: source.index,
             channel: recording.channel,
             blocks: Blocks { writer, format, slot, position: 0, delay: None },
@@ -260,10 +260,9 @@ impl Session {
 
     /// Why the source went away: with its card, or taken from the server by a program that uses the card alone.
     fn gone(&self) -> StopCauseOwned {
-        if self.proc.card(&self.found.card.id).is_some() {
-            StopCauseOwned::Invalidated { code: 0 }
-        } else {
-            StopCauseOwned::DeviceGone
+        match &self.target {
+            Target::Card(found) if self.proc.card(&found.card.id).is_some() => StopCauseOwned::Invalidated { code: 0 },
+            Target::Card(_) | Target::Source(_) => StopCauseOwned::DeviceGone,
         }
     }
 

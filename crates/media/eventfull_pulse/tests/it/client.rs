@@ -48,7 +48,7 @@ fn reads_the_server_its_sources_and_who_records() {
     let server = server();
     let properties = [("application.name", "a call"), ("application.process.id", "77")];
     let properties = Properties(properties.map(|(key, value)| (key.to_owned(), value.to_owned())).to_vec());
-    server.set_recorders(vec![Recorder { source: 4, paused: false, properties }]);
+    server.set_recorders(vec![Recorder { source: Some(4), paused: false, properties }]);
     let mut client = connect(&server).expect("connects");
     let about = client.server().expect("answers");
     assert_eq!(about.title(), "PulseAudio (on a fake)");
@@ -57,7 +57,7 @@ fn reads_the_server_its_sources_and_who_records() {
     let [recorder] = recorders.as_slice() else {
         panic!("one program records: {recorders:?}")
     };
-    assert_eq!((recorder.program(), recorder.process(), recorder.source), ("a call", Some(77), 4));
+    assert_eq!((recorder.program(), recorder.process(), recorder.source), ("a call", Some(77), Some(4)));
 }
 
 #[test]

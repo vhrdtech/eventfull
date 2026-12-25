@@ -88,6 +88,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An audio endpoint tells the modes it offers, `Exclusive` and `Shared`; `AudioInput::open_shared` opens it beside other programs (AUD-17).
 - `AudioInputServer::listen_shared` listens without taking the device; an exclusive recording ends that stream and gives it back (AUD-17).
 - Shared capture on Linux through PipeWire or PulseAudio, and on Windows through the audio engine (AUD-17).
+- Inputs a Linux sound server has without a card, such as a filtered built-in microphone, are endpoints for shared use (AUD-17).
 - `eventfull_pulse`: a small client of PulseAudio's native protocol, every length from the server bounded (AUD-17).
 - `eventfull-audio-check shared` prints an endpoint's levels without taking it from other programs (AUD-17).
 - `in_use` names the programs that record through the sound server, not the server (AUD-16).

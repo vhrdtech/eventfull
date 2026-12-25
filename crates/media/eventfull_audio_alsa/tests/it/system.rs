@@ -13,7 +13,10 @@ const CAPTURE: Duration = Duration::from_secs(2);
 fn endpoints_list_without_error() {
     let endpoints = AlsaInput::new().endpoints().expect("the endpoint list");
     assert!(endpoints.iter().all(|e| !e.default), "ALSA names no default capture device: {endpoints:?}");
-    assert!(endpoints.iter().all(|e| e.id.starts_with("hw:CARD=")), "every id names a hw: device: {endpoints:?}");
+    assert!(
+        endpoints.iter().all(|e| e.id.starts_with("hw:CARD=") || e.id.starts_with("pulse:")),
+        "every id names a hw: device or a sound server's input: {endpoints:?}"
+    );
 }
 
 #[test]

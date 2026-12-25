@@ -189,8 +189,8 @@ pub fn gain_db(volume: u32) -> f32 {
 /// A program's stream that records from a source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorder {
-    /// The number of the source.
-    pub source: u32, // spirit-level: allow(C0033) the server's number for it, not a count
+    /// The number of the source; `None` for a stream that has none now, such as a filter's.
+    pub source: Option<u32>, // spirit-level: allow(C0033) the server's number for it, not a count
     /// Whether the program paused it.
     pub paused: bool,
     /// Its properties, the program's among them.
@@ -205,7 +205,7 @@ impl Recorder {
     /// [Error::Malformed].
     pub fn read(from: &mut Reader<'_>, version: u32) -> Result<Self, Error> {
         let (_index, _name, _module, _client) = (from.u32()?, from.string()?, from.index()?, from.index()?);
-        let source = from.u32()?;
+        let source = from.index()?;
         let (_spec, _map) = (from.spec()?, from.map()?);
         let (_buffered, _latency) = (from.usec()?, from.usec()?);
         let (_resampler, _driver) = (from.string()?, from.string()?);
@@ -224,7 +224,7 @@ impl Recorder {
         self.properties.number("application.process.id")
     }
 
-    /// The program's name; empty where the server does not know it.
+    /// The program's name; empty where the server does not know it, as for its own filters.
     pub fn program(&self) -> &str {
         let name = self.properties.get("application.name");
         name.or_else(|| self.properties.get("application.process.binary")).unwrap_or_default()

@@ -147,7 +147,11 @@ fn of_several_sources_the_default_goes_first_then_the_one_in_use() {
     let bench = served_by(&server);
     let index = || bench.served().source(&bench.found()).map(|source| source.index);
     assert_eq!(index(), Some(2));
-    server.set_recorders(vec![Recorder { source: 3, paused: false, properties: Properties::default() }]);
+    server.set_recorders(vec![Recorder {
+        source: Some(3),
+        paused: false,
+        properties: Properties::default(),
+    }]);
     assert_eq!(index(), Some(3));
 }
 
@@ -171,8 +175,14 @@ fn who_records_and_the_servers_levels_are_read() {
     let properties = [("application.name", "a call"), ("application.process.id", "77")];
     let properties = Properties(properties.map(|(key, value)| (key.to_owned(), value.to_owned())).to_vec());
     server.set_recorders(vec![
-        Recorder { source: 2, paused: false, properties },
-        Recorder { source: 9, paused: false, properties: Properties::default() },
+        Recorder { source: Some(2), paused: false, properties },
+        Recorder { source: None, paused: false, properties: Properties::default() },
+        // One of the server's own filters.
+        Recorder {
+            source: Some(2),
+            paused: false,
+            properties: Properties::default(),
+        },
     ]);
     let bench = served_by(&server);
     let clients = bench.served().clients(&bench.found());
@@ -286,4 +296,39 @@ fn a_period_the_server_cannot_keep_is_refused() {
     let asked = Nanos::new(1_000_000);
     let refused = bench.input.open_shared(ID, Period::Asked { period: asked }).err();
     assert!(matches!(refused, Some(RefusalOwned::PeriodRefused { .. })), "{refused:?}");
+}
+
+#[test]
+fn an_input_without_a_card_is_an_endpoint_for_shared_use_alone() {
+    let mut filtered = input(7);
+    filtered.properties.0.retain(|(key, _)| !key.starts_with("alsa.") && !key.starts_with("api.alsa."));
+    filtered.mute = true;
+    let id = format!("pulse:{}", filtered.name);
+    let mut played = filtered.clone();
+    (played.index, played.monitor_of) = (8, Some(8));
+    let server = FakeServer::new(vec![input(2), filtered, played]);
+    let bench = served_by(&server);
+    let endpoints = bench.input.endpoints().expect("lists");
+    let [card, cardless] = endpoints.as_slice() else {
+        panic!("a card and an input without one: {endpoints:?}")
+    };
+    assert_eq!((card.id.as_str(), cardless.id.as_str()), (ID, id.as_str()));
+    assert!(!cardless.offers(Mode::Exclusive));
+    assert!(cardless.quiet_to_open());
+
+    let probe = bench.input.probe(&id).expect("probes");
+    assert_eq!(probe.formats, [] as [eventfull_audio_in::Format; 0]);
+    let state = bench.input.state(&id).expect("reads");
+    assert!(state.engine.expect("told").mute, "muted in the system's settings");
+    let format = cardless.shared().expect("shared").format;
+    assert!(matches!(
+        bench.input.open(&id, format, Period::Default).err(),
+        Some(RefusalOwned::Unsupported { .. })
+    ));
+
+    let mut stream = bench.input.open_shared(&id, Period::Default).expect("opens");
+    stream.start().expect("starts");
+    server.remove(7);
+    assert_eq!(stopped(&mut stream), StopCauseOwned::DeviceGone);
+    assert!(matches!(bench.input.state(&id).err(), Some(RefusalOwned::NoSuchEndpoint { .. })));
 }

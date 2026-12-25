@@ -28,7 +28,7 @@ fn seeds() -> BTreeMap<String, Vec<u8>> {
         write_source(&eventfull_pulse::FakeServer::monitor(2, 0, 0), to);
     });
     let recorder = Recorder {
-        source: 1,
+        source: Some(1),
         paused: true,
         properties: Properties(vec![("application.name".into(), "a".into())]),
     };

@@ -4,6 +4,7 @@
 //! The server is read, never set: its gain and mute are told, not changed. Each call connects anew, so a server that
 //! started or went away meanwhile is seen as it is then.
 
+mod cardless;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -15,10 +16,39 @@ use eventfull_audio_in::{Container, EngineLevels, Format, Gain, RefusalOwned, Se
 use eventfull_pulse::message::{Recorder, Server, Source};
 use eventfull_pulse::{Address, Client, Cookie, Error};
 
-use super::card::Found;
+use super::card::{self, Found};
 use super::input::Settings;
+use crate::procfs::Proc;
 
+pub(crate) use cardless::{probe, state};
 pub(crate) use stream::open;
+
+/// What the id of a source without a card starts with; the source's name follows.
+const SOURCE_ID: &str = "pulse:";
+
+/// What a shared stream records: a card's capture device, or a source the server has without a card.
+#[derive(Debug, Clone)]
+pub(crate) enum Target {
+    /// The source of this capture device.
+    Card(Found),
+    /// The source of this name.
+    Source(String),
+}
+
+/// The name of the source `id` stands for; `None` for the id of a card's device.
+pub(crate) fn source_name(id: &str) -> Option<&str> {
+    id.strip_prefix(SOURCE_ID)
+}
+
+impl Target {
+    /// What `id` stands for.
+    fn find(proc: &Proc, id: &str) -> Result<Self, RefusalOwned> {
+        match source_name(id) {
+            Some(name) => Ok(Self::Source(name.to_owned())),
+            None => card::find(proc, id).map(Self::Card),
+        }
+    }
+}
 
 /// Connects to the sound server under a program's name; `None` where no server runs for this user.
 type Connect = dyn Fn(&str) -> Result<Option<Client>, Error> + Send + Sync;
@@ -90,25 +120,48 @@ impl Served {
     fn source(&self, found: &Found) -> Option<&Source> {
         self.sources.iter().filter(|source| is_input_of(source, found)).min_by_key(|source| {
             let default = self.server.default_source.as_deref() == Some(source.name.as_str());
-            let used = self.recorders.iter().any(|recorder| recorder.source == source.index && !recorder.paused);
+            let used = self.recorders.iter().any(|recorder| recorder.source == Some(source.index) && !recorder.paused);
             (!default, !used, source.index)
         })
     }
 
+    /// The source `target` stands for; `None` when the server does not have it now.
+    fn of(&self, target: &Target) -> Option<&Source> {
+        match target {
+            Target::Card(found) => self.source(found),
+            Target::Source(name) => self.cardless().find(|source| source.name == *name),
+        }
+    }
+
+    /// The inputs that are no card's: what a filter makes of a microphone, a Bluetooth headset.
+    fn cardless(&self) -> impl Iterator<Item = &Source> {
+        self.sources.iter().filter(|source| !is_monitor(source) && card_of(source).is_none())
+    }
+
     /// How the server shares `found`; `None` when it does not have it now.
     pub(crate) fn offer(&self, found: &Found) -> Option<SharedOwned> {
-        let source = self.source(found)?;
-        Some(SharedOwned {
+        self.source(found).map(|source| self.shares(source))
+    }
+
+    fn shares(&self, source: &Source) -> SharedOwned {
+        SharedOwned {
             engine: self.server.title(),
             format: format(source),
             switches_profile: switches_profile(source),
-        })
+        }
     }
 
     /// The programs that record from `found` through the server.
     pub(crate) fn clients(&self, found: &Found) -> Vec<SessionOwned> {
-        let Some(source) = self.source(found) else { return Vec::new() };
-        let of_source = self.recorders.iter().filter(|recorder| recorder.source == source.index);
+        self.source(found).map(|source| self.recorders_of(source)).unwrap_or_default()
+    }
+
+    /// The programs that record from `source`. The server's own filters, which have no name, are none.
+    fn recorders_of(&self, source: &Source) -> Vec<SessionOwned> {
+        let of_source = self
+            .recorders
+            .iter()
+            .filter(|recorder| recorder.source == Some(source.index) && !recorder.program().is_empty());
         let session = |recorder: &Recorder| SessionOwned {
             process: recorder.process().unwrap_or(0),
             name: recorder.program().to_owned(),
@@ -128,13 +181,20 @@ impl Served {
 }
 
 fn is_input_of(source: &Source, found: &Found) -> bool {
-    let properties = &source.properties;
-    let monitor = source.monitor_of.is_some()
-        || properties.get("device.class") == Some("monitor")
-        || properties.get("api.alsa.pcm.stream") == Some("playback");
-    let card = properties.number("alsa.card").or_else(|| properties.number("api.alsa.pcm.card"));
-    let device = properties.number("alsa.device").or_else(|| properties.number("api.alsa.pcm.device"));
-    !monitor && card == Some(found.card.index) && device == Some(found.device)
+    let device = source.properties.number("alsa.device").or_else(|| source.properties.number("api.alsa.pcm.device"));
+    !is_monitor(source) && card_of(source) == Some(found.card.index) && device == Some(found.device)
+}
+
+/// The number of the card `source` is on.
+fn card_of(source: &Source) -> Option<u32> {
+    source.properties.number("alsa.card").or_else(|| source.properties.number("api.alsa.pcm.card"))
+}
+
+/// Whether `source` gives what a sink plays.
+fn is_monitor(source: &Source) -> bool {
+    source.monitor_of.is_some()
+        || source.properties.get("device.class") == Some("monitor")
+        || source.properties.get("api.alsa.pcm.stream") == Some("playback")
 }
 
 /// Whether opening `source` changes how its device works: a Bluetooth headset leaves its music profile.
