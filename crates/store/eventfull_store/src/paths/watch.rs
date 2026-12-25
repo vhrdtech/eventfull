@@ -20,7 +20,11 @@ use crate::sync::Guarded;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathChange {
     pub path: String,
-    /// The entry that did it: for an undo the undo, not the edit it takes back
+    /// The entry that did it: for an undo the undo, not the edit it takes back.
+    ///
+    /// One exception, in a store open to read whose file another process compacted: what changed over that is told by
+    /// comparison, by the entry in force that put or removed the value, so where an undo did it by an older edit. Where the
+    /// new file tells no removal, it is the entry that had put the value.
     pub by: EntryRef,
     /// Whether there is a value after it
     pub has_value: bool,
@@ -83,7 +87,8 @@ impl PathWatch {
 
 impl Store {
     /// Watch the paths in folder `folder` and the folders in it, `data` or `files/bench`, and the path of that name itself;
-    /// every path of the project for an empty name. The watch hears of the changes made from now on.
+    /// every path of the project for an empty name. The watch hears of the changes made from now on, in a store open to read
+    /// of those it reads from now on.
     pub fn watch_paths(&self, folder: &str) -> PathWatch {
         let signal = self.inner.hub.subscribe();
         // a new subscriber starts raised, and this one has nothing to see; cleared before the watch is known, so a change
@@ -199,7 +204,8 @@ impl Watches {
     /// come again or are gone, so they are told by comparison once it is read ([Self::caught_up]).
     pub(crate) fn start_over(&self, model: &ProjectModel) {
         let mut watching = self.0.held("no panic holds the path watches");
-        if watching.before.is_none() && !watching.held().is_empty() {
+        // kept with no watch too: one that starts during the read must not hear every entry of the new file
+        if watching.before.is_none() {
             let put_by = values_by(model).into_iter().map(|(path, (_, by))| (path, by));
             watching.before = Some(put_by.collect());
         }
@@ -246,26 +252,56 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_dropped_watch_is_let_go_at_the_next_change() {
+    /// Put a value at `path` in `model`: the entry and what undoes it.
+    fn put(model: &mut ProjectModel, path: &str) -> (EntryRef, Vec<CallOwned>) {
         let typed = TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: vec![1] };
         let value = PathValueOwned {
             content: PathContentOwned::Typed(typed),
             runs: Vec::new(),
             blobs: Vec::new(),
         };
-        let put = PathEditOwned::Put(PutPathOwned { path: "data/a".into(), value, moved_from: None });
-        let mut model = ProjectModel::new(ProjectId([0; 16]));
-        let actor = Actor { id: ActorId(0), session: 0 };
+        let put = PathEditOwned::Put(PutPathOwned { path: path.into(), value, moved_from: None });
         let call = CallOwned::EditPaths(EditPathsOwned { edits: vec![put] });
-        let (at, inverse) = model.apply(Tick(0), actor, &call).expect("applied");
+        model.apply(Tick(0), Actor { id: ActorId(0), session: 0 }, &call).expect("applied")
+    }
 
+    fn change(path: &str, by: EntryRef) -> PathChange {
+        PathChange { path: path.into(), by, has_value: true }
+    }
+
+    #[test]
+    fn a_dropped_watch_is_let_go_at_the_next_change() {
+        let mut model = ProjectModel::new(ProjectId([0; 16]));
+        let (at, inverse) = put(&mut model, "data/a");
         let watches = Watches::default();
         let (dropped, held) = (watches.add("data"), watches.add("data"));
         drop(dropped);
         watches.tell(&model, at, &inverse);
         assert_eq!(watches.0.held("not poisoned").watches.len(), 1);
-        assert_eq!(held.take(), [PathChange { path: "data/a".into(), by: at, has_value: true }]);
+        assert_eq!(held.take(), [change("data/a", at)]);
+    }
+
+    /// Another process compacted the file, and nobody watched when its read began (CORE-238).
+    #[test]
+    fn a_watch_started_while_a_file_is_read_again_hears_only_what_differs() {
+        let project = ProjectId([0; 16]);
+        let mut old = ProjectModel::new(project);
+        put(&mut old, "data/a");
+        let watches = Watches::default();
+        watches.start_over(&old);
+
+        let mut new = ProjectModel::new(project);
+        let watch = watches.add("data");
+        let (at, inverse) = put(&mut new, "data/a");
+        watches.tell(&new, at, &inverse);
+        assert_eq!(watch.take(), [], "nothing is told before the file is read");
+        let (later, inverse) = put(&mut new, "data/b");
+        watches.tell(&new, later, &inverse);
+        watches.caught_up(&new);
+        assert_eq!(watch.take(), [change("data/b", later)], "the entry that comes again is no change");
+        let (last, inverse) = put(&mut new, "data/a");
+        watches.tell(&new, last, &inverse);
+        assert_eq!(watch.take(), [change("data/a", last)], "told as ever after");
     }
 
     #[test]
