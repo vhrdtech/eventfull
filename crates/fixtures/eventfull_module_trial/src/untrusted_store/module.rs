@@ -137,8 +137,8 @@ impl Module {
         self.tracks.values().any(|t| t.def.number == track && t.kind == Kind::Events)
     }
 
-    /// Does `step` where it is one of the module, or of those who read it.
-    pub fn step(&mut self, step: Step, project: &Project) {
+    /// Does `step` where it is one of the module, or of those who read it. Whether it did something.
+    pub fn step(&mut self, step: Step, project: &Project) -> bool {
         match step {
             Step::Read => self.read(project),
             Step::Break => {
@@ -148,13 +148,15 @@ impl Module {
                     None => Reader::attach(&project.store, tracks),
                 });
             }
-            _ if self.sink.is_none() => {}
+            _ if self.sink.is_none() => return false,
             _ => {
-                if let Some(news) = self.news(step, project) {
-                    self.say(step, &news);
-                }
+                let Some(news) = self.news(step, project) else {
+                    return false;
+                };
+                self.say(step, &news);
             }
         }
+        true
     }
 
     fn read(&mut self, project: &Project) {

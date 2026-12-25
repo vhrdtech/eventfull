@@ -8,9 +8,10 @@
 //!
 //! - **The scene.** A project has two recordings, of two devices, and a map between their clocks. A module is given a track of each.
 //!   Its run is then copied into a second project with the same recordings, and from there into a third. A project that no module
-//!   writes into says how the recordings were.
-//! - **After each step** the conversions between the devices are as they were, no track names a run that the module was not given,
-//!   no device is defined another way, the recordings that show hold their items, and a new reader gets what the sink took.
+//!   writes into says how the recordings were: its answers are kept between inputs, and no input changes them.
+//! - **After each step** that says something, the conversions between the devices are as they were, no track names a run that the
+//!   module was not given, no device is defined another way, the recordings that show hold their items, and a new reader gets what
+//!   the sink took.
 //! - **When the run is over**, because the feed is or because the sink refused something, it closes. A reader that went on with a new
 //!   source at any step has each item once and in order, no item came before a mark of its track, both copies hold the same, and the
 //!   run says how many items it lacks. Then it is shown, its timeline reads, and the
@@ -28,6 +29,7 @@ mod read;
 mod steps;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use eventfull_core::TrackId;
 use eventfull_feed_store::{FeedEnd, FeedNumbers, StoreTrack};
@@ -45,8 +47,15 @@ use read::read_now;
 /// Most runs that a module puts out in one input.
 const RUNS_MAX: usize = 4;
 
+/// With the first input, and after this many more, a program makes what it keeps between inputs anew, and compares.
+const KEPT_CHECK_EVERY: u32 = 4096;
+
 /// The body of the target `feed-store`: the steps of `bytes`, in memory.
 pub fn store(bytes: &[u8]) {
+    static INPUTS: AtomicU32 = AtomicU32::new(0);
+    if INPUTS.fetch_add(1, Ordering::Relaxed).is_multiple_of(KEPT_CHECK_EVERY) {
+        Project::check_untouched();
+    }
     run(&decode(bytes), None);
 }
 
@@ -57,6 +66,7 @@ pub fn run(steps: &[Step], folder: Option<&Path>) -> Vec<String> {
     let mut before: Vec<Step> = Vec::new();
     let mut done = 0;
     for step in steps {
+        let mut changed = false;
         if let Step::Repeat { last, times } = step {
             let from = before.len().saturating_sub(usize::from(*last));
             let again = before.get(from..).unwrap_or_default();
@@ -65,13 +75,16 @@ pub fn run(steps: &[Step], folder: Option<&Path>) -> Vec<String> {
                     break;
                 }
                 done += 1;
-                scene.step(*step);
+                changed |= scene.step(*step);
             }
         } else {
             before.push(*step);
-            scene.step(*step);
+            changed = scene.step(*step);
         }
-        scene.check();
+        // a step that says nothing leaves what was checked before
+        if changed {
+            scene.check();
+        }
     }
     scene.finish()
 }
@@ -79,10 +92,8 @@ pub fn run(steps: &[Step], folder: Option<&Path>) -> Vec<String> {
 struct Scene {
     /// Where the module's output goes
     project: Project,
-    /// Where it is copied to, and from there again
-    copies: [Project; 2],
-    /// Where no module writes
-    untouched: Project,
+    /// Where it is copied to, and from there again. None before the first run with tracks
+    copies: Option<[Project; 2]>,
     module: Module,
     /// The closed runs of the module, with their tracks of events
     over: Vec<Vec<StoreTrack>>,
@@ -95,20 +106,17 @@ impl Scene {
         let module = Module::begin(&project, "module 0");
         Self {
             project,
-            copies: [Project::new(None), Project::new(None)],
-            untouched: Project::new(None),
+            copies: None,
             module,
             over: Vec::new(),
             refused: Vec::new(),
         }
     }
 
-    fn step(&mut self, step: Step) {
+    /// Does `step`. Whether it did something.
+    fn step(&mut self, step: Step) -> bool {
         match step {
-            Step::Hide { recording } => {
-                self.project.hide(recording);
-                self.untouched.hide(recording);
-            }
+            Step::Hide { recording } => self.project.hide(recording),
             Step::Reopen => {
                 if self.over.len() + 1 < RUNS_MAX {
                     self.end_run(FeedEnd::Stopped { why: "the app closes" });
@@ -117,13 +125,14 @@ impl Scene {
                     self.module = Module::begin(&self.project, &format!("module {}", self.over.len()));
                 }
             }
-            step => self.module.step(step, &self.project),
+            step => return self.module.step(step, &self.project),
         }
+        true
     }
 
     /// What holds after every step.
     fn check(&self) {
-        self.project.check_recordings("the project of the module", &self.untouched);
+        self.project.check_recordings("the project of the module");
         self.module.check(&self.project);
     }
 
@@ -146,7 +155,7 @@ impl Scene {
             numbers.missing().to_vec()
         };
         let (mut from, mut tracks) = (&self.project, sent.clone());
-        for into in &mut self.copies {
+        for into in self.copies.get_or_insert_with(|| [Project::new(None), Project::new(None)]) {
             into.hide_as(&self.project);
             let (run, came) = copy(&from.store, tracks.clone(), into, &name);
             self.module.compare("what a copy is made of", &came);
@@ -156,7 +165,7 @@ impl Scene {
                 let (want, got) = (missing(from, before), missing(into, after));
                 assert_eq!(got, want, "what a copy lacks of track {}", before.number.get());
             }
-            into.check_recordings("the project of a copy", &self.untouched);
+            into.check_recordings("the project of a copy");
             (from, tracks) = (&*into, copied);
         }
         self.over.push(sent.into_iter().filter(|t| self.module.is_events(t.number)).collect());
@@ -166,7 +175,6 @@ impl Scene {
     fn finish(mut self) -> Vec<String> {
         self.end_run(FeedEnd::Finished);
         self.project.show_all();
-        self.untouched.show_all();
         self.check();
         for tracks in &self.over {
             for track in tracks {

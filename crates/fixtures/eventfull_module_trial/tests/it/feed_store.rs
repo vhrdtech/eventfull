@@ -225,7 +225,8 @@ fn findings_of_values() -> Vec<Seed> {
     ]
 }
 
-/// The seeds that are no finding: an honest feed of everything, so a run of the target begins with one.
+/// The seeds that are no finding: an honest feed of everything, so a run of the target begins with one, and a feed that this
+/// harness once took for a loss.
 fn honest() -> Vec<Seed> {
     let steps = vec![
         own_clock(1),
@@ -255,7 +256,17 @@ fn honest() -> Vec<Seed> {
         events(1, TickAt::Min, 1),
         end(1),
     ];
-    vec![seed("honest", Sink::Takes, steps)]
+    // both gaps wait for the item after them
+    let two_causes = vec![
+        own_clock(1),
+        track(1, Kind::Events),
+        Step::Gap { track: 1, items: Many::One, cause: Cause::Damaged },
+        Step::Gap { track: 1, items: Many::One, cause: Cause::FellBehind },
+    ];
+    vec![
+        seed("honest", Sink::Takes, steps),
+        seed("two-causes-at-the-end", Sink::Takes, two_causes),
+    ]
 }
 
 fn seeds() -> Vec<Seed> {
@@ -305,4 +316,26 @@ fn seeds_do_no_harm_in_a_file() {
         let found = check(&file, &StoreOptions::deterministic()).expect("the project file reads");
         assert_eq!(found.verdict(), Verdict::Whole, "{}: the file after it", seed.name);
     }
+}
+
+/// A run without a clock of its own under a key is copied with the definition that another run gave the key, and the project of the
+/// copy refuses it. Goes to the seeds once it passes: the target finds it within minutes.
+#[test]
+#[ignore = "P2555#25dec-0757: the runs of a project share one table of clocks"]
+fn a_copied_run_has_no_clock_of_another_run() {
+    let other = |said| Step::Clock { number: 3, whose: Whose::OtherOwn, said };
+    let steps = [
+        own_clock(1),
+        other(Said::Same),
+        map(3, TickAt::Tens(1)),
+        Step::Reopen,
+        own_clock(1),
+        track(3, Kind::Series),
+        other(Said::OtherLabel),
+        Step::Reopen,
+        own_clock(1),
+        track(1, Kind::Events),
+    ];
+    let refused = run(&steps, None);
+    assert!(refused.is_empty(), "the sink takes all of it: {refused:?}");
 }

@@ -146,7 +146,7 @@ pub(super) struct Maybe {
 /// Whether what a run says is final.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Written {
-    /// Items left out are written with the item after them, so the last ones can still be missing
+    /// Items left out are written with the item after them, so the last ones, of any causes, can still be missing
     Open,
     Closed,
 }
@@ -183,12 +183,10 @@ pub(super) fn check(who: &str, got: &Took, took: &Took, maybe: &Maybe, written: 
 }
 
 fn is(got: &[Piece], full: &[Piece], written: Written) -> bool {
-    if got == full {
-        return true;
-    }
-    match full {
-        [before @ .., Piece::Gap { .. }] => written == Written::Open && got == before,
-        _ => false,
+    match full.strip_prefix(got) {
+        Some([]) => true,
+        Some(missing) => written == Written::Open && missing.iter().all(|p| matches!(p, Piece::Gap { .. })),
+        None => false,
     }
 }
 
