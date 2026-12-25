@@ -94,7 +94,7 @@ pub enum SourceError {
         /// Its track.
         track: TrackId,
         /// Why.
-        why: SinkError,
+        why: Box<SinkError>,
     },
     /// The run says why items of the track were left out before, with a cause that this version does not know.
     UnknownCause(TrackId),
@@ -189,17 +189,16 @@ impl StoreSource {
         let mut inputs = Vec::new();
         for track in &self.tracks {
             let described = self.store.described(track.run).map_err(SourceError::Store)?;
-            let numbering = match definer.told(track) {
-                Some(told) => told,
-                None => {
-                    described.track_by_id(track.id).ok_or(SourceError::NoTrack(*track))?;
-                    let copied = CopiedRun::read(&self.store, track.run, [track.id], &described)?;
-                    let numbering = copied.and_then(|c| c.numbering(track.id));
-                    definer.tell(track, numbering);
-                    numbering
-                }
+            let whose = if let Some(told) = definer.told(track) {
+                told
+            } else {
+                described.track_by_id(track.id).ok_or(SourceError::NoTrack(*track))?;
+                let copied = CopiedRun::read(&self.store, track.run, [track.id], &described)?;
+                let whose = copied.and_then(|c| c.numbering(track.id)).into();
+                definer.tell(track, whose);
+                whose
             };
-            let (run, start) = numbering.map_or((track.run, ItemNum::ZERO), |n| (n.source, n.start));
+            let (run, start) = whose.source().map_or((track.run, ItemNum::ZERO), |n| (n.source, n.start));
             inputs.push(Input {
                 track: track.number,
                 run: eventfull_feed_api::RunId { record: run.record, nonce: run.nonce },

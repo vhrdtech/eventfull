@@ -73,7 +73,9 @@ impl Took {
             return;
         }
         let held = self.tracks.entry(track).or_default();
-        pieces.into_iter().for_each(|piece| add(held, piece));
+        for piece in pieces {
+            add(held, piece);
+        }
     }
 
     /// How many items of `track` did not come.

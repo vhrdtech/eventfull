@@ -268,8 +268,9 @@ fn list_dimensions(of: &TrackDefOwned) -> Vec<DimensionOwned> {
 
 /// The row of the list's origin that names `run` as the source.
 pub(crate) fn source_row(run: RunId) -> (String, String) {
-    let record: String = run.record.iter().map(|b| format!("{b:02x}")).collect();
-    (SOURCE_ROW.to_owned(), format!("{record}{:016x}", run.nonce))
+    // read as one number, most significant byte first, the record prints as its bytes do
+    let record = u128::from_be_bytes(run.record);
+    (SOURCE_ROW.to_owned(), format!("{record:032x}{:016x}", run.nonce))
 }
 
 /// The run that the origin `rows` of a list names; None when they name none.
@@ -432,7 +433,7 @@ impl FeedNumbers {
         }
         #[cfg(test)]
         {
-            self.decoded.0 += u64::try_from(read.stretches.len()).expect("small");
+            self.decoded.0 += read.stretches.len() as u64;
         }
         // it all holds: nothing before this changed what was known
         if anew {

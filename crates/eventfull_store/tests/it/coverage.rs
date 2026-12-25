@@ -25,7 +25,9 @@ impl Run {
         writer.add_clock(&common::clock(HOST, "host")).expect("clock");
         writer.add_clock(&common::clock(DEV, "dev")).expect("clock");
         let mut run = Self { store, writer, tracks: Vec::new() };
-        [1, 1, 2].into_iter().for_each(|clock| run.add(clock));
+        for clock in [1, 1, 2] {
+            run.add(clock);
+        }
         run
     }
 

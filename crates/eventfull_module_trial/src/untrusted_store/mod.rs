@@ -22,11 +22,6 @@
 //!
 //! Panics are the findings.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "tests only: a panic here is a finding or a fault of the test"
-)]
-
 mod module;
 mod project;
 mod read;

@@ -14,7 +14,7 @@ use eventfull_time::Tick;
 use ww_tape::samples::Scalar;
 use ww_tape::{ItemNum, SeriesGrid, TrackNum};
 
-use crate::define::Definer;
+use crate::define::{Definer, Whose};
 use crate::numbering::CopiedRun;
 use crate::source::{SourceError, StoreTrack};
 
@@ -142,12 +142,13 @@ impl Steps {
                 return Err(SourceError::NoTrack(*track));
             }
             // one that was told to go under the numbers of its run stays so
-            let ids = tracks.iter().filter(|t| definer.told(t) != Some(None)).map(|t| t.id);
+            let ids = tracks.iter().filter(|t| definer.told(t) != Some(Whose::Run)).map(|t| t.id);
             let mut copied = CopiedRun::read(store, run, ids, &described)?;
             let mut starts = BTreeMap::new();
             for track in &tracks {
-                let numbering = definer.told(track).unwrap_or_else(|| copied.as_ref()?.numbering(track.id));
-                definer.tell(track, numbering);
+                let whose = definer.told(track).unwrap_or_else(|| copied.as_ref().and_then(|c| c.numbering(track.id)).into());
+                definer.tell(track, whose);
+                let numbering = whose.source();
                 starts.insert(track.id, numbering.map_or(ItemNum::ZERO, |n| n.start));
             }
             let mut forms = BTreeMap::new();

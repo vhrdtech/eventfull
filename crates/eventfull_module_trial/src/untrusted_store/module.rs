@@ -151,7 +151,7 @@ impl Module {
             _ if self.sink.is_none() => {}
             _ => {
                 if let Some(news) = self.news(step, project) {
-                    self.say(step, news);
+                    self.say(step, &news);
                 }
             }
         }
@@ -166,18 +166,18 @@ impl Module {
     /// Gives `news` of `step` to the sink. A refusal closes the run.
     ///
     /// Panics where the sink refuses for the order of the items: that is kept here.
-    fn say(&mut self, step: Step, news: News) {
+    fn say(&mut self, step: Step, news: &News) {
         let sink = self.sink.as_mut().expect("the run is open");
         match give(&mut self.pump, sink, vec![news.clone()]) {
             Ok(()) => {
-                self.took.take(&news);
-                self.note(step, &news);
+                self.took.take(news);
+                self.note(step, news);
             }
             Err(refused) => {
                 let wrong = matches!(&refused, SinkError::Item { why: ItemRefused::Order, .. });
                 assert!(!wrong, "{step:?} keeps the order of its track, and is refused: {refused}");
                 if let Some(track) = news.track() {
-                    let pieces = pieces(&news);
+                    let pieces = pieces(news);
                     self.maybe = Maybe { track: track.get(), pieces };
                 }
                 let why = refused.to_string();
@@ -392,7 +392,7 @@ impl Going {
     fn marked(&self, until: TickAt) -> Option<News> {
         let until = until.tick();
         let on = self.mark.is_none_or(|mark| until > mark);
-        on.then(|| News::Mark(Mark { track: self.def.number, until: Tick(until) }))
+        on.then_some(News::Mark(Mark { track: self.def.number, until: Tick(until) }))
     }
 
     /// `items` more that came too late, said as the total.

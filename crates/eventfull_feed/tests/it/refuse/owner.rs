@@ -64,7 +64,7 @@ fn an_output_is_of_its_run_or_of_an_input() {
     }
     for owner in strangers() {
         let why = refused_for_owner(&mut output(&GIVEN), &owned_by(owner));
-        let hex: String = owner.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = owner.iter().fold(String::new(), |hex, b| format!("{hex}{b:02x}"));
         assert_eq!(
             why,
             format!("its owner {hex} is neither the run of the output nor that of an input"),

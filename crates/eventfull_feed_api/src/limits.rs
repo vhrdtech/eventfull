@@ -21,10 +21,10 @@ pub const TRACKS_MAX: usize = 4096;
 /// Without it many tiny ones
 /// would take far more memory than their bytes. A map that replaces one is not counted again.
 pub const DEFINITIONS_MAX: usize = 4 * TRACKS_MAX;
-/// The most bytes of maps that take the place of another one, for each run of a feed: 16 MiB, as much as all definitions
-/// of an attach may have by default. A map of a recording of hours has some KiB, so it can change thousands of times.
+/// The most bytes of maps that take the place of another one, for each run of a feed.
 ///
-/// Only the last map between two clocks is held, but each change is work for whoever stores it.
+/// 16 MiB is as much as all definitions of an attach may have by default. A map of a recording of hours has some KiB, so it
+/// can change thousands of times. Only the last map between two clocks is held, but each change is work for whoever stores it.
 pub const REPLACED_MAPS_MAX: Bytes<u32> = Fixed::new(16 << 20);
 /// The least that [Limits::frame] may be: smaller frames would cost more than what they carry.
 pub const FRAME_MIN: Bytes<u32> = Fixed::new(1 << 10);

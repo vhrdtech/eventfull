@@ -681,17 +681,16 @@ impl StoreSink {
             return if *known == clock { Ok(()) } else { Err(other) };
         }
         // equal clocks are one, also one that the app added to the run before
-        let number = match self.writer.clock_number(&clock) {
-            Some(number) => number,
-            None => {
-                // a project says one thing about a clock, and a module does not change it
-                if self.by_module && self.writer.clock_differs(&clock)? {
-                    return Err(SinkError::Clock { clock: def.number, why: ClockRefused::OtherInProject });
-                }
-                match self.writer.add_clock(&clock) {
-                    Err(StoreError::Refused(Refused::ClockTaken { .. })) => return Err(other),
-                    added => added?,
-                }
+        let number = if let Some(number) = self.writer.clock_number(&clock) {
+            number
+        } else {
+            // a project says one thing about a clock, and a module does not change it
+            if self.by_module && self.writer.clock_differs(&clock)? {
+                return Err(SinkError::Clock { clock: def.number, why: ClockRefused::OtherInProject });
+            }
+            match self.writer.add_clock(&clock) {
+                Err(StoreError::Refused(Refused::ClockTaken { .. })) => return Err(other),
+                added => added?,
             }
         };
         self.clocks.insert(def.number, (number, clock));

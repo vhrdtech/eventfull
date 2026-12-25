@@ -693,8 +693,8 @@ fn a_map_that_changes_too_often_is_refused_before_it_is_sent() {
     pair.writer.define(&clock).expect("a clock");
     let len = record(&map(1)).len();
     let changes = REPLACED_MAPS_MAX.get() as usize / len;
-    for change in 0..=changes {
-        pair.writer.define(&map(1 + (change % 2) as i64)).expect("within the limit");
+    for shift in [1, 2].into_iter().cycle().take(changes + 1) {
+        pair.writer.define(&map(shift)).expect("within the limit");
         definitions(&mut pair);
     }
     let refused = pair.writer.define(&map(3));

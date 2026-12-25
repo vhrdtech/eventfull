@@ -23,8 +23,33 @@ pub(crate) struct Definer {
     taken: BTreeSet<ClockNum>,
     /// What was given of each since the beginning: a run may replace a map
     given: BTreeMap<Slot, Arc<[u8]>>,
-    /// Whose numbers each track has, None for those of its run: once told, a feed keeps them at every attach
-    numberings: BTreeMap<(RunId, TrackId), Option<Numbering>>,
+    /// Whose numbers each track has: once told, a feed keeps them at every attach
+    numberings: BTreeMap<(RunId, TrackId), Whose>,
+}
+
+/// Whose numbers a track has in the feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Whose {
+    /// Those of its run.
+    Run,
+    /// Those of the run that its run is a copy of.
+    Source(Numbering),
+}
+
+impl Whose {
+    /// The numbers of the run it is a copy of; None for those of its own.
+    pub(crate) fn source(self) -> Option<Numbering> {
+        match self {
+            Self::Run => None,
+            Self::Source(numbering) => Some(numbering),
+        }
+    }
+}
+
+impl From<Option<Numbering>> for Whose {
+    fn from(source: Option<Numbering>) -> Self {
+        source.map_or(Self::Run, Self::Source)
+    }
 }
 
 /// What defines a track.
@@ -42,14 +67,14 @@ impl Definer {
         self.given.clear();
     }
 
-    /// Whose numbers `track` has in the feed, None within for those of its run; None when it was not told yet.
-    pub(crate) fn told(&self, track: &StoreTrack) -> Option<Option<Numbering>> {
+    /// Whose numbers `track` has in the feed; None when it was not told yet.
+    pub(crate) fn told(&self, track: &StoreTrack) -> Option<Whose> {
         self.numberings.get(&(track.run, track.id)).copied()
     }
 
     /// Whose numbers `track` has from now on.
-    pub(crate) fn tell(&mut self, track: &StoreTrack, numbering: Option<Numbering>) {
-        self.numberings.insert((track.run, track.id), numbering);
+    pub(crate) fn tell(&mut self, track: &StoreTrack, whose: Whose) {
+        self.numberings.insert((track.run, track.id), whose);
     }
 
     /// What each of `tracks`, all of `run`, needs of `described`, the run's definitions.
@@ -104,7 +129,7 @@ impl Definer {
             }
             def.number = track.number;
             // tracks of two runs may have one id, and the numbers may be those of a run before
-            let first = self.numberings.get(&(run, track.id)).copied().flatten();
+            let first = self.numberings.get(&(run, track.id)).and_then(|whose| whose.source());
             def.owner = first.map_or(run, |n| n.source).to_tape().0;
             let clock = key(def.clock.get()).ok_or(SourceError::NoTrack(*track))?;
             def.clock = self.clock(run, clock);

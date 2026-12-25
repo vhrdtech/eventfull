@@ -96,7 +96,7 @@ impl CopiedRun {
             Some(numbers) => numbers.source(),
             // defined a moment ago, and the files do not have it: the store knows it from the writer
             None => FeedNumbers::read(store, run, track)
-                .map_err(|why| SourceError::Numbers { run, track, why })?
+                .map_err(|why| SourceError::Numbers { run, track, why: Box::new(why) })?
                 .source(),
         };
         of.source.map(|_| ()).ok_or_else(|| unknown(run, track))
@@ -194,7 +194,7 @@ impl CopiedRun {
             let of = self.tracks.get_mut(&track).ok_or_else(|| unknown(self.run, track))?;
             match of.take(&self.held) {
                 Err(SinkError::Store(StoreError::NoLongerHeld { .. })) if again < LOOKS_MAX => again += 1,
-                taken => return taken.map_err(|why| SourceError::Numbers { run: self.run, track, why }),
+                taken => return taken.map_err(|why| SourceError::Numbers { run: self.run, track, why: Box::new(why) }),
             }
             self.open(store)?;
         }
@@ -363,7 +363,7 @@ impl CopiedTrack {
 
 /// The list of `track` does not say what number an item has.
 fn unknown(run: RunId, track: TrackId) -> SourceError {
-    SourceError::Numbers { run, track, why: SinkError::Shifts(track) }
+    SourceError::Numbers { run, track, why: Box::new(SinkError::Shifts(track)) }
 }
 
 /// Gaps of a track in the order of its items.

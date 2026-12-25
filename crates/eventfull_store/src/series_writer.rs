@@ -719,7 +719,10 @@ mod tests {
             let failed = w.close(CloseAs::Closed);
             let overflow = matches!(failed, Err(StoreError::Codec(CodecError::Series(SeriesError::TickOverflow { .. }))));
             assert!(overflow, "the failure is told: {failed:?}");
-            assert!(store.project().state().runs[&run].is_closed(), "the run is closed all the same");
+            assert!(
+                store.project().state().runs.get(&run).is_some_and(|r| r.is_closed()),
+                "the run is closed all the same"
+            );
             let again = w.close(CloseAs::Closed);
             assert!(matches!(again, Err(StoreError::Refused(Refused::Closed))), "once: {again:?}");
             drop(w);
