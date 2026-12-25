@@ -1,0 +1,20 @@
+//! What the authors' kits of all contracts share (MOD-14).
+//!
+//! - [About] is what a module says about itself, and [Level] answers with it for any contract.
+//! - [Group] is a group of settings.
+//! - [Jobs] are the works that run side by side.
+//! - [Talk] runs a work written as one async function, whose waits are the calls of the host.
+//! - [failed], [unfit], [too_large] and [own_fault] are the errors of steps and readers.
+#![forbid(unsafe_code)]
+
+mod about;
+mod group;
+mod job_error;
+mod jobs;
+mod talk;
+
+pub use about::{About, Describes, Level};
+pub use group::{Group, Refused, describe, read, value};
+pub use job_error::{Answer, Result, answer, failed, own_fault, too_large, unfit};
+pub use jobs::{JOBS_MAX, Jobs};
+pub use talk::{Line, Talk, Turn, Work};

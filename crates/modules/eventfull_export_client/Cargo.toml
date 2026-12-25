@@ -13,12 +13,14 @@ publish = false
 [dependencies]
 eventfull_export_api = { workspace = true, features = ["local"] }
 eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_module_client = { workspace = true }
 eventfull_module_host = { workspace = true }
-tokio = { workspace = true, features = ["rt"] }
-# a call polled by any executor finds the runtime of its program
-tokio-util = { workspace = true, features = ["rt"] }
 wire_weaver = { workspace = true, features = ["std"] }
 wire_weaver_client = { workspace = true, features = ["byte_stream"] }
+
+# only the code that `client!` generates names them, and that code is not in the sources; without any of them it does not compile
+[package.metadata.cargo-machete]
+ignored = ["eventfull_module_api", "eventfull_module_host", "wire_weaver_client"]
 
 [lints]
 workspace = true

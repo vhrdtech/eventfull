@@ -24,6 +24,8 @@ mod band;
 mod band_check;
 mod breach;
 mod cells;
+#[cfg(feature = "std")]
+mod cut;
 mod drawn;
 #[cfg(feature = "std")]
 mod drawn_check;
@@ -46,6 +48,8 @@ pub use breach::{Breach, What, require};
 pub use cells::{Block, Cells, Values};
 #[cfg(feature = "std")]
 pub use cells::{BlockOwned, CellsOwned, ValuesOwned};
+#[cfg(feature = "std")]
+pub use cut::blocks;
 pub use drawn::{DrawnBand, DrawnBands, DrawnPlaces, DrawnRegions, Region};
 #[cfg(feature = "std")]
 pub use drawn::{DrawnBandsOwned, DrawnPlacesOwned, DrawnRegionsOwned};

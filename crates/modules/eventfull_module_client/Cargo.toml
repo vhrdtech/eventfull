@@ -1,0 +1,23 @@
+[package]
+name = "eventfull_module_client"
+description = "A module of eventfull that is a program of its own, called by an app as one built in: started, each call with a limit, ended; for any contract"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_module_host = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
+# a call polled by any executor finds the runtime of its program
+tokio-util = { workspace = true, features = ["rt"] }
+wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_client = { workspace = true, features = ["byte_stream"] }
+
+[lints]
+workspace = true
