@@ -347,3 +347,15 @@ fn a_view_is_laid_out_again_and_read_back() {
     assert_eq!(at(10, 10), Some([200, 10, 30, 255]), "the view's colour, not changed on the way");
     assert_eq!(at(290, 10), Some(painted.ground.to_array()), "the ground of the light theme");
 }
+
+#[test]
+fn a_picture_shows_in_egui_with_its_transparency() {
+    let pixels = Pixels::from_premultiplied([2, 1], vec![128, 0, 0, 128, 0, 0, 255, 255]).expect("two pixels");
+    let image = pixels.image();
+    assert_eq!(image.size, [2, 1]);
+    let colours = [
+        egui::Color32::from_rgba_premultiplied(128, 0, 0, 128),
+        egui::Color32::from_rgb(0, 0, 255),
+    ];
+    assert_eq!(image.pixels, colours);
+}

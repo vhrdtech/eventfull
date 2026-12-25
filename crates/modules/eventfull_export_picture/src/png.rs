@@ -374,6 +374,13 @@ impl Pixels {
         self.size
     }
 
+    /// A copy of it as egui draws images, such as for a preview.
+    pub fn image(&self) -> egui::ColorImage {
+        let [width, height] = self.size.map(|side| side as usize);
+        let bytes: Vec<u8> = self.rows().flatten().copied().collect();
+        egui::ColorImage::from_rgba_premultiplied([width, height], &bytes)
+    }
+
     /// The rows from the top, each as long as the picture is wide.
     fn rows(&self) -> impl Iterator<Item = &[u8]> {
         let [width, height] = self.size;
