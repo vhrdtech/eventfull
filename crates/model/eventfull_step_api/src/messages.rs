@@ -5,8 +5,8 @@ use eventfull_table_api::{
 };
 
 use crate::{
-    BANDS_MAX, FIGURES_MAX, FindingsOwned, InputInfoOwned, InputOwned, KindNeeded, MARKS_MAX, MarkAt, Measure, PlanOwned, Relation,
-    RequestOwned, Rows, StepInfoOwned,
+    BANDS_MAX, BandOwned, FIGURES_MAX, FindingsOwned, InputInfoOwned, InputOwned, KindNeeded, MARKS_MAX, MarkAt, MarkOwned, Measure,
+    OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows, StepInfoOwned,
 };
 
 impl RequestOwned {
@@ -90,28 +90,12 @@ impl PlanOwned {
                 }
                 Rows::Unknown(_) => return Err(Breach::Newer(What::Row)),
             }
-            // a column without its axis has no place in a plot
-            let independent = table.columns.iter().any(|column| {
-                let column = &column.column;
-                column.role == Role::Independent && matches!(column.kind, KindOwned::Number { .. })
-            });
             for column in &table.columns {
-                let (of, right) = match column.relation {
-                    Relation::New => continue,
-                    Relation::Replaces(of) => {
-                        require(!replaced.contains(&of), Breach::Twice(What::Column))?;
-                        replaced.push(of);
-                        (of, matches!(table.rows, Rows::Own { .. }) || has_rows_of(table.rows, of))
-                    }
-                    Relation::TakenFrom(of) => (of, has_rows_of(table.rows, of) && same_numbers(request, of, &column.column)),
-                    Relation::Over(of) => {
-                        let along = has_rows_of(table.rows, of) || (independent && matches!(table.rows, Rows::Own { .. }));
-                        (of, along && same_numbers(request, of, &column.column))
-                    }
-                    Relation::Unknown(_) => return Err(Breach::Newer(What::Column)),
-                };
-                require(request.column(of).is_some(), Breach::NoPlace(What::Column))?;
-                require(right, Breach::Unfit(What::Column))?;
+                if let Relation::Replaces(of) = column.relation {
+                    require(!replaced.contains(&of), Breach::Twice(What::Column))?;
+                    replaced.push(of);
+                }
+                table.relation(request, column)?;
             }
         }
         tally.notes(&self.notes, Places { tables: &self.columns(), bands: 0 })
@@ -120,6 +104,31 @@ impl PlanOwned {
     /// How many columns each table has.
     fn columns(&self) -> Vec<usize> {
         self.tables.iter().map(|table| table.columns.len()).collect()
+    }
+}
+
+impl OutputOwned {
+    /// Whether `column`, one of its own, can be to the request what it says.
+    fn relation(&self, request: &RequestOwned, column: &OutputColumnOwned) -> Result<(), Breach> {
+        let own = matches!(self.rows, Rows::Own { .. });
+        let (of, right) = match column.relation {
+            Relation::New => return Ok(()),
+            Relation::Replaces(of) => (of, own || has_rows_of(self.rows, of)),
+            Relation::TakenFrom(of) => (of, has_rows_of(self.rows, of) && same_numbers(request, of, &column.column)),
+            Relation::Over(of) => {
+                let along = has_rows_of(self.rows, of) || (own && self.has_axis());
+                (of, along && same_numbers(request, of, &column.column))
+            }
+            Relation::Unknown(_) => return Err(Breach::Newer(What::Column)),
+        };
+        require(request.column(of).is_some(), Breach::NoPlace(What::Column))?;
+        require(right, Breach::Unfit(What::Column))
+    }
+
+    /// Whether it has a column to draw the others along: without one they have no place in a plot.
+    fn has_axis(&self) -> bool {
+        let mut columns = self.columns.iter().map(|column| &column.column);
+        columns.any(|column| column.role == Role::Independent && matches!(column.kind, KindOwned::Number { .. }))
     }
 }
 
@@ -147,25 +156,11 @@ impl FindingsOwned {
         at_most(What::Mark, self.marks.len(), MARKS_MAX)?;
         at_most(What::Figure, self.figures.len(), FIGURES_MAX)?;
         let mut tally = Tally::default();
-        let is_number = |at| request.column(at).is_some_and(|column| matches!(column.kind, KindOwned::Number { .. }));
         for band in &self.bands {
-            if !band.name.is_empty() {
-                tally.text(What::Band, &band.name, NAME_MAX)?;
-            }
-            let there = is_number(band.across) && is_number(band.of) && band.across.table == band.of.table;
-            require(there, Breach::NoPlace(What::Band))?;
-            let right = [band.place, band.width, band.height, band.area].into_iter().all(Measure::is_right);
-            require(right && band.width.value >= 0.0, Breach::Number(What::Band))?;
+            band.check(request, &mut tally)?;
         }
         for mark in &self.marks {
-            tally.text(What::Mark, &mark.name, NAME_MAX)?;
-            require(is_number(mark.across), Breach::NoPlace(What::Mark))?;
-            let right = match mark.at {
-                MarkAt::Point(place) => place.is_finite(),
-                MarkAt::Region(region) => region.is_right(),
-                MarkAt::Unknown(_) => return Err(Breach::Newer(What::Mark)),
-            };
-            require(right, Breach::Number(What::Mark))?;
+            mark.check(request, &mut tally)?;
         }
         let columns = plan.columns();
         let places = Places { tables: &columns, bands: self.bands.len() };
@@ -176,6 +171,36 @@ impl FindingsOwned {
             require(figure.number.is_right(), Breach::Number(What::Figure))?;
         }
         tally.notes(&self.notes, places)
+    }
+}
+
+/// Whether a column of numbers went in at `at`.
+fn is_number(request: &RequestOwned, at: ColumnAt) -> bool {
+    request.column(at).is_some_and(|column| matches!(column.kind, KindOwned::Number { .. }))
+}
+
+impl BandOwned {
+    fn check(&self, request: &RequestOwned, tally: &mut Tally) -> Result<(), Breach> {
+        if !self.name.is_empty() {
+            tally.text(What::Band, &self.name, NAME_MAX)?;
+        }
+        let there = is_number(request, self.across) && is_number(request, self.of) && self.across.table == self.of.table;
+        require(there, Breach::NoPlace(What::Band))?;
+        let right = [self.place, self.width, self.height, self.area].into_iter().all(Measure::is_right);
+        require(right && self.width.value >= 0.0, Breach::Number(What::Band))
+    }
+}
+
+impl MarkOwned {
+    fn check(&self, request: &RequestOwned, tally: &mut Tally) -> Result<(), Breach> {
+        tally.text(What::Mark, &self.name, NAME_MAX)?;
+        require(is_number(request, self.across), Breach::NoPlace(What::Mark))?;
+        let right = match self.at {
+            MarkAt::Point(place) => place.is_finite(),
+            MarkAt::Region(region) => region.is_right(),
+            MarkAt::Unknown(_) => return Err(Breach::Newer(What::Mark)),
+        };
+        require(right, Breach::Number(What::Mark))
     }
 }
 

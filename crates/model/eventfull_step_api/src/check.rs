@@ -60,6 +60,11 @@ impl<'i> StepInfo<'i> {
     fn check(&self, at: usize) -> Result<(), EntriesError> {
         self.entry().check(at)?;
         ensure(is_text(self.menu, LABEL_MAX), at, EntryPart::Menu)?;
+        self.check_inputs(at)?;
+        self.check_drawn(at)
+    }
+
+    fn check_inputs(&self, at: usize) -> Result<(), EntriesError> {
         ensure((1..=INPUTS_MAX).contains(&self.inputs.len()), at, EntryPart::Inputs)?;
         let mut tables = 0_usize;
         for (n, input) in self.inputs.iter().enumerate() {
@@ -69,7 +74,10 @@ impl<'i> StepInfo<'i> {
             tables = tables.saturating_add(usize::from(input.tables_max));
             ensure(input.is_right()?, at, EntryPart::Inputs)?;
         }
-        ensure(tables <= TABLES_MAX, at, EntryPart::Inputs)?;
+        ensure(tables <= TABLES_MAX, at, EntryPart::Inputs)
+    }
+
+    fn check_drawn(&self, at: usize) -> Result<(), EntriesError> {
         ensure(self.drawn.len() <= DRAWN_SETTINGS_MAX, at, EntryPart::Drawn)?;
         for (n, drawn) in self.drawn.iter().enumerate() {
             let drawn = drawn?;
