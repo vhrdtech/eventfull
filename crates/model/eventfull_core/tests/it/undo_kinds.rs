@@ -1,9 +1,10 @@
 //! The kinds of what an entry changed (CORE-239), and the undo that steps over some.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::*;
 use exact_units::Ratio64;
+use shrink_wrap::prelude::*;
 
 use crate::entries::{ACTOR, PROJECT, every_call};
 use crate::model::{assert_same, begun};
@@ -243,6 +244,39 @@ fn an_undo_an_older_build_wrote_is_applied_as_it_was() {
         assert_eq!(cut_ticks(&m).len(), 10, "undone in round {round}");
         assert!(m.changed_slots(again).contains(&SlotKey::Cut(own)), "the cut joined is written");
     }
+}
+
+/// Put the slots entry `at` changed in `m` to `written`, as a writer does; they are every slot of the model then.
+fn put_slots(written: &mut BTreeMap<SlotKey, SlotOwned>, m: &ProjectModel, at: EntryRef, what: &str) {
+    for k in m.changed_slots(at) {
+        match m.slot(k) {
+            Some(v) => _ = written.insert(k, v),
+            None => _ = written.remove(&k),
+        }
+    }
+    let all: BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
+    assert_eq!(*written, all, "the slots after {what}");
+}
+
+/// An undo that finds its edit out of force changes only which entries are in force: the slot of a cut that one of
+/// them made says so.
+#[test]
+fn an_undo_that_applies_nothing_writes_the_slots_of_its_chain() {
+    let mut m = begun();
+    let mut written: BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
+    let of = EntryRef::Fact(cut_and_keeps(&mut m, &[]));
+    put_slots(&mut written, &m, of, "the cut");
+    let undo = step(&mut m, ACTOR, UndoKinds::NONE, false);
+    put_slots(&mut written, &m, undo, "its undo");
+    let redo = older_entry(&m, CallOwned::Redo(Redo { of: undo }));
+    let (redone, _) = m.apply_written(Tick(0), &redo).expect("read back");
+    put_slots(&mut written, &m, redone, "a redo that made a cut of its own");
+    assert!(m.state.cuts.contains_key(&fact_of(redone)));
+    let again = step(&mut m, ACTOR, UndoKinds::NONE, false);
+    put_slots(&mut written, &m, again, "the undo again");
+    let reverted = apply(&mut m, &CallOwned::Revert(Revert { of: redone }));
+    put_slots(&mut written, &m, reverted, "a revert of the redo");
+    assert_eq!(cut_ticks(&m), [0_i64; 0]);
 }
 
 /// A redo refused for a cause of its own names that cause, whatever else was undone since.
@@ -507,6 +541,8 @@ struct Random {
     base: ProjectModel,
     m: ProjectModel,
     log: Vec<Made>,
+    /// The slots a writer put after each entry
+    written: BTreeMap<SlotKey, SlotOwned>,
     /// Tells apart the ranges of the puts
     puts: i64,
 }
@@ -532,7 +568,8 @@ impl Random {
             make(&cut(track));
         }
         let m = base.clone();
-        Self { rng: Rng(seed), base, m, log: Vec::new(), puts: 0 }
+        let written = m.slots().into_iter().collect();
+        Self { rng: Rng(seed), base, m, log: Vec::new(), written, puts: 0 }
     }
 
     /// An edit that the model may refuse; none where what it would change is not there.
@@ -686,6 +723,7 @@ impl Random {
     /// Apply `call`: a refused one changes nothing, and after either the state is the one of the entries in force.
     fn make(&mut self, actor: Actor, call: CallOwned) -> Result<EntryRef, Refusal> {
         let before = self.m.clone();
+        let bytes_max = before.undo_bytes_max(&call).expect("encodes");
         match self.m.apply(Tick(0), actor, &call) {
             Err(r) => {
                 assert_eq!(format!("{:?}", self.m), format!("{before:?}"), "{call:?} refused as {r:?}");
@@ -696,6 +734,9 @@ impl Random {
             }
             Ok((at, inverse)) => {
                 let what = format!("{call:?} at {at:?}");
+                let bytes: usize = inverse.iter().map(|c| c.to_ww_bytes_owned().expect("encodes").len()).sum();
+                assert!(bytes <= bytes_max, "{bytes} bytes undo {what}, {bytes_max} said");
+                put_slots(&mut self.written, &self.m, at, &what);
                 self.log.push(Made { at, actor, call, undoable: !inverse.is_empty() });
                 let replayed = self.replayed();
                 assert_same(&replayed.state, &self.m.state, &what);

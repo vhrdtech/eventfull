@@ -67,6 +67,7 @@ impl ProjectModel {
         };
         let (call, inverse) = self.call_and_inverse(root).expect("an entry's chain of undos ends at an entry applied");
         keys.extend(subjects(root, call, inverse).iter().map(slot_of));
+        keys.extend(self.slots_made_along(at));
         // a keep taken back joins its cut, which an undo of an older build may have made: what undoes this entry names it
         let undoes = self.call_and_inverse(at).map_or(&[][..], |(_, undoes)| undoes);
         keys.extend(undoes.iter().filter_map(|c| match c {
@@ -86,6 +87,22 @@ impl ProjectModel {
             CallOwned::DropBlobs(d) => keys.extend(d.hashes.iter().map(|h| SlotKey::Blob(*h))),
             CallOwned::EditPaths(_) => keys.extend(versions_by(root, call).map(SlotKey::PathVersion)),
             _ => {}
+        }
+        keys
+    }
+
+    /// The slots of the cuts and puts that entry `at` and those along its chain of undos made themselves: each tells whether
+    /// its entry is in force, which `at` changed along the whole chain.
+    fn slots_made_along(&self, at: EntryRef) -> Vec<SlotKey> {
+        let chain = std::iter::successors(Some(at), |x| self.call_of(*x).and_then(CallOwned::of));
+        let facts = chain.filter_map(|x| match x {
+            EntryRef::Fact(f) => Some(f),
+            EntryRef::Project(_) => None,
+        });
+        let mut keys = Vec::new();
+        for f in facts {
+            keys.extend(self.state.cuts.contains_key(&f).then_some(SlotKey::Cut(f)));
+            keys.extend(self.state.puts.contains_key(&f).then_some(SlotKey::Put(f)));
         }
         keys
     }

@@ -1324,6 +1324,11 @@ impl ProjectModel {
         self.call_and_inverse(self.turns.last(edit)).map_or(&[], |(_, inverse)| inverse)
     }
 
+    /// The keep that taking entry `of` back joins to its cut; none where it takes back none.
+    pub(crate) fn keep_joined(&self, of: EntryRef) -> Option<&KeepOwned> {
+        self.keep_applied(self.turns.last(self.turned_by(of).0))
+    }
+
     /// The keep that entry `from` made: by its own call, or as the undo or the redo of another; none where it made none.
     fn keep_applied(&self, from: EntryRef) -> Option<&KeepOwned> {
         let (call, _) = self.call_and_inverse(from)?;

@@ -149,7 +149,7 @@ impl Writer {
     }
 }
 
-/// A redo of an undone cut makes the cut again as its own: its slot is among those the redo changed (CORE-179).
+/// A redo of an undone cut makes the cut whole again: its slot is among those the redo changed (CORE-179).
 #[test]
 fn a_redo_of_an_undone_cut_names_its_cut_among_the_changed_slots() {
     let mut w = Writer::new();
@@ -166,10 +166,11 @@ fn a_redo_of_an_undone_cut_names_its_cut_among_the_changed_slots() {
     let at = w.apply(&cut, &[]).expect("cut");
     let undone = w.apply(&CallOwned::Undo(Undo { of: at }), &[]).expect("undone");
     let redone = w.apply(&CallOwned::Redo(Redo { of: undone }), &[]).expect("redone");
-    let EntryRef::Fact(again) = redone else {
-        panic!("a redo of a cut goes on its run's facts track")
+    let (EntryRef::Fact(first), EntryRef::Fact(again)) = (at, redone) else {
+        panic!("a cut and its redo go on its run's facts track")
     };
-    assert!(w.m.state.cuts.contains_key(&again), "the redo cuts again as itself");
+    assert_eq!(w.m.state.cuts.get(&first).map(|c| c.keeps.len()), Some(0), "nothing of the cut is kept");
+    assert!(!w.m.state.cuts.contains_key(&again), "the redo makes no cut of its own");
     assert_eq!(w.written, w.all(), "the slots written hold the cut made again");
 }
 
