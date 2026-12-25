@@ -373,3 +373,16 @@ fn a_recording_keeps_its_clock_when_a_later_one_defines_the_key_otherwise() {
     let store = in_file(dir.path(), "p.wwt");
     assert_eq!(clock_of(&store, first, 7), Some(clock(7, "device")), "1 GHz, as it was recorded");
 }
+
+#[test]
+#[ignore = "FEED-7: a module's clock is held against every run, not against the inputs it was given"]
+fn a_module_says_the_clock_of_its_input_though_another_recording_names_it_otherwise() {
+    let store = memory();
+    // one device, renamed between two recordings
+    let (_, tracks) = recorded(&store, "first", &[clock(7, "device")], None);
+    recorded(&store, "second", &[clock(7, "device, renamed")], None);
+    let given = StoreSource::new(Arc::clone(&store), tracks, Pressure::Everything).inputs().expect("the inputs");
+    let mut sink = StoreSink::for_module(begin(&store, "module"), &given).expect("a sink");
+    let said = sink.define(&DescribeOwned::Clock(clock_to_tape(1, &clock(7, "device"))));
+    assert!(said.is_ok(), "it is the clock of the recording that the module was given: {said:?}");
+}
