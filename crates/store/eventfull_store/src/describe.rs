@@ -164,6 +164,8 @@ pub fn origin_from_tape(o: ww_tape::ClockOrigin) -> Option<ClockOrigin> {
         ww_tape::ClockOrigin::MediaStart => ClockOrigin::MediaStart,
         ww_tape::ClockOrigin::SessionStart => ClockOrigin::RunStart,
         ww_tape::ClockOrigin::Epoch => ClockOrigin::Epoch,
+        // it counts the rows of a table: a clock here counts time
+        ww_tape::ClockOrigin::Order => return None,
         ww_tape::ClockOrigin::Unknown(_) => return None,
     })
 }
@@ -1733,6 +1735,23 @@ mod tests {
 
     const A: RunId = RunId { record: [0xa1; 16], nonce: 1 };
     const B: RunId = RunId { record: [0xb2; 16], nonce: 2 };
+
+    /// A clock that counts places and no time is no clock of a run.
+    #[test]
+    fn a_clock_of_places_is_refused() {
+        let time = eventfull_time::Clock::with_tick_resolution(
+            eventfull_time::ClockKey(7),
+            eventfull_time::ClockOrigin::Boot,
+            exact_units::Magnitude::pow10(9).into(),
+            "device".to_owned(),
+        )
+        .expect("a clock");
+        let mut def = super::clock_to_tape(1, &time);
+        super::clock_from_tape(&def).expect("a clock of time");
+        def.origin = ww_tape::ClockOrigin::Order;
+        let refused = super::clock_from_tape(&def).expect_err("a clock of places");
+        assert!(matches!(refused, StoreError::Refused(Refused::UnknownOrigin)), "{refused}");
+    }
 
     /// Settings of value `value` whose type's bundle has the hash `bundle`.
     fn settings(bundle: u8, value: u8) -> ww_tape::TypedItemOwned {

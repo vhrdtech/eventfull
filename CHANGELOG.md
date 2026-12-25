@@ -113,6 +113,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
+- ww_tape is at e15cdb98; a clock that counts table rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
 - Breaking: view `ClockRef` and `GroupKey::User` have `run`; hosts call `save_clocks` and `load_clocks` around a saved layout (CORE-235).
 - Breaking: views find clocks by name: `Lineage::spans`, `ClockFacts::of` and `Maps::read` take or give names (CORE-235).
