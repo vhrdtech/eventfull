@@ -140,10 +140,10 @@ struct Lax(Module, Lapse);
 type Answer<T> = core::result::Result<T, CallError<ExportErrorOwned>>;
 
 impl ExportModule for Lax {
-    type Module<'a> = &'a Module;
+    type Module<'a> = <Module as ExportModule>::Module<'a>;
 
-    fn module(&self) -> &Module {
-        &self.0
+    fn module(&self) -> Self::Module<'_> {
+        self.0.module()
     }
     async fn check(&self, cx: &CallContext, request: RequestOwned) -> Answer<VerdictOwned> {
         let mut verdict = self.0.check(cx, request).await?;

@@ -1,0 +1,26 @@
+[package]
+name = "eventfull_table_testkit"
+description = "What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_program_testkit = { workspace = true }
+eventfull_reader_api = { workspace = true, features = ["local"] }
+eventfull_step_api = { workspace = true, features = ["local"] }
+eventfull_table_api = { workspace = true, features = ["std"] }
+eventfull_table_client = { workspace = true }
+eventfull_table_host = { workspace = true }
+exact_units = { workspace = true, features = ["std", "information"] }
+futures-lite = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

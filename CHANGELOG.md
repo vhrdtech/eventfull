@@ -14,6 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_step_module`: a step as one async function that takes rows, gives rows and says how far it is (DATA-9).
+- `eventfull_reader_module`: a reader as one async function that asks for bytes and gives rows (DATA-10).
+- `eventfull_table_host` runs steps and readers, checks every answer and limits what comes out (DATA-9, DATA-10).
+- `eventfull_table_program` and `eventfull_table_client`: steps and readers as programs of their own (DATA-9, DATA-10).
+- `eventfull_table_testkit`: `check_steps` and `check_readers`, the test every such module passes (DATA-9, DATA-10).
+- `eventfull_dataset_blocks` carries tables of `eventfull_dataset` to steps and back from steps and readers (DATA-12).
+- `eventfull_module_kit` and `eventfull_module_client`: what the kits and clients of every contract share (MOD-14).
 - `eventfull_step_api`: the contract of modules that make tables, bands, marks, figures and notes from a table (DATA-9).
 - `eventfull_reader_api`: the contract of modules that read files of other programs into tables and grids (DATA-10).
 - `eventfull_table_api`: blocks of table cells, conditions, notes and drawn settings, shared by both contracts (DATA-11).
@@ -102,6 +109,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- A call of a module that is a program takes less than half the time: no wait for a packet to fill (MOD-14).
+- `eventfull_export_module::Module` answers the module level by its `module()`, no longer by itself (MOD-14).
 - Breaking: `notices` takes the recording's `Mode`; `Endpoint`, `State` and `StreamInfo` have new fields, wire `w2.7` (AUD-17).
 - CSV and tab-separated text are previewed as a table (CORE-222).
 - A workbook refuses a table of more rows than its sheets hold before the start (CORE-222).
@@ -146,6 +155,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A module stayed busy for good after 16 jobs whose code had panicked (MOD-14).
 - While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).
 - A track that stopped no longer says "live: being recorded" while its run is still written (TL-370).
 - A heat map's colours no longer start hundreds of decibels too low where digital silence lies between the sound (TL-367).

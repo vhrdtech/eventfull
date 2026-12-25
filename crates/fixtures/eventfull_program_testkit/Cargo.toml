@@ -1,0 +1,25 @@
+[package]
+name = "eventfull_program_testkit"
+description = "Tests only: a module of eventfull that is a program, installed, allowed and started as an app does, and the checks of such a program for any contract"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_module_client = { workspace = true }
+eventfull_module_host = { workspace = true }
+exact_units = { workspace = true, features = ["std", "information"] }
+tempfile = { workspace = true }
+# a module's program, called over its standard input and output
+tokio = { workspace = true, features = ["process", "rt-multi-thread", "time"] }
+wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_client = { workspace = true, features = ["byte_stream"] }
+
+[lints]
+workspace = true

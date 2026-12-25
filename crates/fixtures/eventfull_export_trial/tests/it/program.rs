@@ -12,7 +12,7 @@ use eventfull_module_host::EndReason;
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
 
-use crate::{Bench, TRIAL};
+use crate::{TRIAL, started};
 
 /// The only file of a table with every kind of value, written by `module`.
 fn written(module: &dyn ExportModuleDyn, order: &Order) -> Vec<u8> {
@@ -25,7 +25,7 @@ fn written(module: &dyn ExportModuleDyn, order: &Order) -> Vec<u8> {
 
 #[test]
 fn a_program_writes_what_the_same_formats_write_in_the_app() {
-    let bench = Bench::new(TRIAL);
+    let bench = started(TRIAL);
     for format in ["csv", "tsv"] {
         let order = order(&trial(), format, "Test");
         let file = written(&bench.program, &order);
@@ -37,7 +37,7 @@ fn a_program_writes_what_the_same_formats_write_in_the_app() {
 /// The host's limits and the confinement change nothing for an honest module.
 #[test]
 fn a_started_program_keeps_the_contract() {
-    check_module(&Bench::new(TRIAL).program);
+    check_module(&started(TRIAL).program);
 }
 
 #[test]
@@ -47,7 +47,6 @@ fn a_program_alone_keeps_the_contract() {
 
 #[test]
 fn a_program_ends_when_asked() {
-    let Bench { program, runtime, _folders } = Bench::new(TRIAL);
-    let ended = runtime.block_on(ExportProgram::end(program));
+    let ended = started(TRIAL).end(ExportProgram::end);
     assert_eq!(ended.reason, EndReason::Asked, "{ended}");
 }

@@ -1,0 +1,9 @@
+# eventfull_table_testkit
+
+What step and reader modules are tested with. Development dependency only.
+
+- `check_steps`: every step of a module over made curves, plain and awkward, whole and cut into rows, stopped at every call.
+- `check_readers`: every reader over given files, then over the same files cut short and damaged.
+- `check_steps_program` and `check_readers_program`: the same for a module that is a program of its own.
+
+Each fails the test with what the module did. A module's own tests check what its numbers are.

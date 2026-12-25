@@ -102,6 +102,11 @@ eventfull_dataset = { layer = "store", wasm = true, desc = "Tables and grids tha
     "eventfull_core",
     "eventfull_time",
 ] }
+eventfull_dataset_blocks = { layer = "store", wasm = true, desc = "Tables of eventfull_dataset as the steps and readers of eventfull send them, and back: columns, conditions and cells in blocks", deps = [
+    "eventfull_core",
+    "eventfull_dataset",
+    "eventfull_table_api",
+] }
 eventfull_field = { layer = "store", deterministic = true, desc = "A numeric field of a track's items read by its path through their type's API bundle, and a filter on it", deps = [
     "eventfull_core",
 ] }
@@ -249,6 +254,7 @@ eventfull_export_can = { layer = "modules", wasm = true, desc = "CAN logs for th
 eventfull_export_client = { layer = "modules", desc = "Export modules of eventfull that are programs of their own, called by an app as those built in: started, each call with a limit, ended", deps = [
     "eventfull_export_api",
     "eventfull_module_api",
+    "eventfull_module_client",
     "eventfull_module_host",
 ] }
 eventfull_export_host = { layer = "modules", wasm = true, desc = "The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview", deps = [
@@ -266,6 +272,7 @@ eventfull_export_mf4 = { layer = "modules", desc = "ASAM MDF 4 for the exports o
 eventfull_export_module = { layer = "modules", wasm = true, desc = "The author's kit for export modules of eventfull: a format and its writer as two plain traits, output files to write and seek in, shared settings, exact numbers as text", deps = [
     "eventfull_export_api",
     "eventfull_module_api",
+    "eventfull_module_kit",
     "eventfull_time",
 ] }
 eventfull_export_npy = { layer = "modules", wasm = true, desc = "NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in", deps = [
@@ -295,8 +302,50 @@ eventfull_export_xlsx = { layer = "modules", wasm = true, desc = "XLSX for the e
 eventfull_module = { layer = "modules", desc = "The author's kit for modules of eventfull: a program that serves a contract on its input and output, and writes its shape file", deps = [
     "eventfull_module_api",
 ] }
+eventfull_module_client = { layer = "modules", desc = "A module of eventfull that is a program of its own, called by an app as one built in: started, each call with a limit, ended; for any contract", deps = [
+    "eventfull_module_api",
+    "eventfull_module_host",
+] }
 eventfull_module_host = { layer = "modules", wasm = true, desc = "The host of modules of eventfull: finds them, starts only what the person allowed, confines and ends them, merges their settings", deps = [
     "eventfull_module_api",
+] }
+eventfull_module_kit = { layer = "modules", wasm = true, desc = "What the authors' kits of eventfull's contracts share: a module's description, settings groups, running jobs, work written as one async function", deps = [
+    "eventfull_module_api",
+    "eventfull_table_api",
+] }
+eventfull_reader_module = { layer = "modules", wasm = true, desc = "The author's kit for reader modules of eventfull: a reader as one async function that asks for bytes, says what the file holds and gives rows", deps = [
+    "eventfull_module_api",
+    "eventfull_module_kit",
+    "eventfull_reader_api",
+    "eventfull_table_api",
+] }
+eventfull_step_module = { layer = "modules", wasm = true, desc = "The author's kit for step modules of eventfull: a step as one async function that takes rows, gives rows and says how far it is", deps = [
+    "eventfull_module_api",
+    "eventfull_module_kit",
+    "eventfull_step_api",
+    "eventfull_table_api",
+] }
+eventfull_table_client = { layer = "modules", desc = "Step and reader modules of eventfull that are programs of their own, called by an app as those built in", deps = [
+    "eventfull_module_api",
+    "eventfull_module_client",
+    "eventfull_module_host",
+    "eventfull_reader_api",
+    "eventfull_step_api",
+    "eventfull_table_api",
+] }
+eventfull_table_host = { layer = "modules", wasm = true, desc = "The app's side of steps and readers of eventfull: rows or bytes carried to a module, every answer checked, results bounded, progress and stop", deps = [
+    "eventfull_reader_api",
+    "eventfull_step_api",
+    "eventfull_table_api",
+] }
+eventfull_table_program = { layer = "modules", desc = "The main of a step or reader module of eventfull that is a program of its own: serves it to an app, and writes its shape file", deps = [
+    "eventfull_module",
+    "eventfull_module_api",
+    "eventfull_reader_api",
+    "eventfull_reader_module",
+    "eventfull_step_api",
+    "eventfull_step_module",
+    "eventfull_table_api",
 ] }
 
 # --- ui
@@ -331,13 +380,13 @@ eventfull_export_testkit = { layer = "fixtures", desc = "What the export formats
     "eventfull_export_client",
     "eventfull_export_host",
     "eventfull_export_module",
-    "eventfull_module_host",
+    "eventfull_program_testkit",
 ] }
 eventfull_export_trial = { layer = "fixtures", desc = "Tests only: export modules as programs of their own, an honest one and one that never answers, started as an app does", deps = [
     "eventfull_export_module",
     "eventfull_export_program",
     "eventfull_export_text",
-    "eventfull_module_host",
+    "eventfull_program_testkit",
 ] }
 eventfull_headless = { layer = "fixtures", desc = "egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC", deps = [
 ] }
@@ -349,6 +398,11 @@ eventfull_module_trial = { layer = "fixtures", desc = "Tests only: the trial mod
 ] }
 eventfull_module_trial_api = { layer = "fixtures", desc = "Tests only: a small contract for the kit and the host of modules", deps = [
     "eventfull_module_api",
+] }
+eventfull_program_testkit = { layer = "fixtures", desc = "Tests only: a module of eventfull that is a program, installed, allowed and started as an app does, and the checks of such a program for any contract", deps = [
+    "eventfull_module_api",
+    "eventfull_module_client",
+    "eventfull_module_host",
 ] }
 eventfull_sample_decoders = { layer = "fixtures", desc = "Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source", deps = [
     "eventfull_datagen",
@@ -369,6 +423,21 @@ eventfull_store_ops = { layer = "fixtures", desc = "Tests only: operations on a 
     "eventfull_core",
     "eventfull_store",
     "eventfull_time",
+] }
+eventfull_table_testkit = { layer = "fixtures", desc = "What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call", deps = [
+    "eventfull_module_api",
+    "eventfull_program_testkit",
+    "eventfull_reader_api",
+    "eventfull_step_api",
+    "eventfull_table_api",
+    "eventfull_table_client",
+    "eventfull_table_host",
+] }
+eventfull_table_trial = { layer = "fixtures", desc = "Tests only: step and reader modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own", deps = [
+    "eventfull_program_testkit",
+    "eventfull_reader_module",
+    "eventfull_step_module",
+    "eventfull_table_program",
 ] }
 eventfull_testalloc = { layer = "fixtures", unsafe = true, desc = "Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations", deps = [
 ] }

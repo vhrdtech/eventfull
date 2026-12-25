@@ -1,0 +1,23 @@
+[package]
+name = "eventfull_dataset_blocks"
+description = "Tables of eventfull_dataset as the steps and readers of eventfull send them, and back: columns, conditions and cells in blocks"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+# the number a column is stored as
+eventfull_core = { workspace = true }
+eventfull_dataset = { workspace = true }
+eventfull_table_api = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_time = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

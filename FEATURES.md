@@ -54,6 +54,11 @@ checked against the code on 3 Dec 2026.
 | `eventfull_module` | The kit of a module's author: a contract served on standard input and output, the shape file. |
 | `eventfull_module_host` | The host of modules: finds, allows, confines, starts and ends them, merges their settings. Settings and shapes build for WASM. |
 | `eventfull_module_trial_api`, `eventfull_module_trial` | Tests only: a small contract, an honest and a hostile module of it. |
+| `eventfull_module_kit`, `eventfull_module_client`, `eventfull_program_testkit` | What the kits, the clients and the tests of every contract share. |
+| `eventfull_step_module`, `eventfull_reader_module` | The kits of the authors of steps and readers: a work as one async function. Build for WASM. |
+| `eventfull_table_host`, `eventfull_table_client`, `eventfull_table_program` | The app's side of steps and readers (builds for WASM), those that are programs, and their `main`. |
+| `eventfull_table_testkit`, `eventfull_table_trial` | Tests only: the check every module of steps or readers passes, honest and hostile modules. |
+| `eventfull_dataset_blocks` | Tables of `eventfull_dataset` as steps and readers send them, and back. Builds for WASM. |
 | `eventfull_export_api` | The contract of the export modules: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back. no_std, builds for WASM. |
 | `eventfull_export_module` | The kit of an export format: `Format`, `Writer`, `Files`, the shared settings, exact values as text; checks every request and block. |
 | `eventfull_dataset` | Tables whose rows are no times, and grids: columns with a unit and a role, conditions, reads of a range, an every-nth or a peak-keeping selection. Builds for WASM. |
@@ -5372,6 +5377,12 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - The host trusts no report: its text is cut and cleaned, and a few a second are shown.
   - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/long.rs`, `eventfull_module_host/src/{end,reports}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{start,hostile,kit}.rs`.
+- ✅ **MOD-14 shared-module-kit**
+  - What the kits, the clients and the tests of every contract have in common is there once: what a module says about itself, groups of
+    settings, jobs side by side, a work written as one async function, a program called with a limit, a program started in a test.
+  - A job whose code panics gives its place free. A call of a module that is a program waits for no packet to fill.
+  - Where: `eventfull_module_kit/src/`, `eventfull_module_client/src/`, `eventfull_program_testkit/src/`.
+  - Tested: `eventfull_module_kit/src/{jobs,talk}.rs`, `eventfull_export_trial/tests/it/`, `eventfull_table_trial/tests/it/`.
 
 ## Datasets (`DATA`)
 
@@ -5435,17 +5446,26 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - What makes a better table of a table is a module (MOD-1). It says before it runs which tables come out and whether each
     column replaces one of the input, is taken from it or lies over it. Bands and figures come with errors. A mask, a place
     or a band is a setting drawn in the plot. A module that breaks the contract is stopped with the first thing that is wrong.
-  - Open: the kit of a step's author, the app's side with the kept results, the steps themselves. A long fit of `eventfull_curve`
-    cannot be stopped or say how far it is.
-  - Where: `eventfull_step_api/src/`. Tested: `eventfull_step_api/tests/it/` (the baseline and fit of `eventfull_curve`, a hostile module).
+  - An author writes a step as one async function that takes rows, gives rows and rests (`eventfull_step_module`). An app runs it
+    by `Stepper`, in itself or as a program, with a limit on what comes out. `check_steps` is the test every module passes.
+  - Open: the kept results of an app, the steps themselves.
+  - Where: `eventfull_step_api/src/`, `eventfull_step_module/src/`, `eventfull_table_{host,client,program}/src/`.
+  - Tested: `eventfull_step_api/tests/it/` (the baseline and fit of `eventfull_curve`, a hostile module), `eventfull_table_trial/tests/it/`.
 - 🚧 **DATA-10 reader-contract**
   - The file of another program is read by a module that never opens it: it asks for bytes at an offset. It says which tables
     and grids there are and what it leaves out before any row is read. A file read over and over is stopped.
-  - Open: the kit of a reader's author, the app's side, files that belong together, the readers themselves.
-  - Where: `eventfull_reader_api/src/`. Tested: `eventfull_reader_api/tests/it/` (a made format, a hostile module).
+  - An author writes a reader as one async function that asks for bytes (`eventfull_reader_module`). An app reads by `Opening` and
+    `Reading`, one call at a time. `check_readers` is the test every module passes; it cuts and damages the files it is given.
+  - Open: files that belong together, the readers themselves.
+  - Where: `eventfull_reader_api/src/`, `eventfull_reader_module/src/`, `eventfull_table_{host,client,program}/src/`.
+  - Tested: `eventfull_reader_api/tests/it/` (a made format, a hostile module), `eventfull_table_trial/tests/it/`.
 - ✅ **DATA-11 shared-table-blocks**
   - Steps and readers describe tables alike and send rows in the same typed blocks, with the same limits, notes and errors.
   - Where: `eventfull_table_api/src/`. Tested: `eventfull_table_api/tests/it/`.
+- ✅ **DATA-12 dataset-blocks**
+  - A table of `eventfull_dataset` goes into a step and comes back from a step or a reader: columns, conditions and cells, a part at a
+    time. A column of times is refused by its name.
+  - Where: `eventfull_dataset_blocks/src/`. Tested: `eventfull_dataset_blocks/tests/it/`.
 
 ## Survey of other timelines (13 Oct 2026)
 

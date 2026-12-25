@@ -1,0 +1,24 @@
+[package]
+name = "eventfull_module_kit"
+description = "What the authors' kits of eventfull's contracts share: a module's description, settings groups, running jobs, work written as one async function"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_module_api = { workspace = true, features = ["local"] }
+# the errors steps and readers answer with
+eventfull_table_api = { workspace = true, features = ["std"] }
+futures-lite = { workspace = true }
+# settings groups travel as bytes
+shrink_wrap = { workspace = true, features = ["std"] }
+wire_weaver = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true
