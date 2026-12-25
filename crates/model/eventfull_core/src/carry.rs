@@ -66,10 +66,10 @@ impl ProjectModel {
             return keys;
         };
         let (call, inverse) = self.call_and_inverse(root).expect("an entry's chain of undos ends at an entry applied");
-        keys.extend(subjects(root, call, inverse).iter().map(slot_of));
+        keys.extend(subjects(root, call, inverse).iter().filter_map(slot_of));
         // an undo or a redo applies the inverse of the entry it names as its own entry: a cut made again is keyed by it
         if let Some((_, applied)) = self.call_of(at).and_then(CallOwned::of).and_then(|of| self.call_and_inverse(of)) {
-            keys.extend(applied.iter().flat_map(|c| subjects(at, c, &[])).map(|s| slot_of(&s)));
+            keys.extend(applied.iter().flat_map(|c| subjects(at, c, &[])).filter_map(|s| slot_of(&s)));
         }
         match call {
             CallOwned::DefineActor(a) => _ = keys.insert(SlotKey::Actor(a.id)),
@@ -144,7 +144,6 @@ impl ProjectModel {
                 let kept = self.state.kept.get(&run)?;
                 SlotOwned::Clocks(ClocksSlotOwned { clocks: kept.clocks.clone(), trimmed: kept.trimmed })
             }
-            SlotKey::Path(key) => SlotOwned::Path(self.path_slot(key)?),
             SlotKey::PathVersion(k) => SlotOwned::PathVersion(self.path_version_slot(k)?),
             SlotKey::Unknown(_) => return None,
         })
@@ -167,7 +166,7 @@ impl ProjectModel {
         keys.extend(self.made.keys().chain(self.state.puts.keys()).map(|f| SlotKey::Put(*f)));
         keys.extend(self.state.cuts.keys().map(|f| SlotKey::Cut(*f)));
         keys.extend(self.touched.keys().filter_map(|s| match s {
-            Subject::Item(_) | Subject::Segment(..) => Some(slot_of(s)),
+            Subject::Item(_) | Subject::Segment(..) => slot_of(s),
             _ => None,
         }));
         keys.extend(self.state.pins.keys().map(|(track, run)| SlotKey::Pin(PinKey { track: *track, run: *run })));
@@ -179,7 +178,6 @@ impl ProjectModel {
         keys.extend(self.state.kept.keys().map(|run| SlotKey::Clocks(*run)));
         for (subject, entries) in &self.touched {
             if let Subject::Path(path) = subject {
-                keys.insert(SlotKey::Path(*path));
                 keys.extend(entries.iter().map(|by| SlotKey::PathVersion(PathVersionKey { path: *path, by: *by })));
             }
         }
@@ -237,7 +235,7 @@ impl ProjectModel {
             m.state.runs.remove(&run);
             left_out(key);
         }
-        m.settle_paths(left_out);
+        m.settle_paths();
         m.horizon = m.next.clone();
         m.remerge();
         m
@@ -506,7 +504,6 @@ impl ProjectModel {
             (SlotKey::Absorbed(project), SlotOwned::Absorbed(a)) => {
                 self.state.absorbed.insert(project, AbsorbedState { runs: a.runs.into_iter().collect() });
             }
-            (SlotKey::Path(key), SlotOwned::Path(p)) => self.take_path(key, p)?,
             (SlotKey::PathVersion(k), SlotOwned::PathVersion(v)) => self.take_path_version(k, v)?,
             _ => return None,
         }
@@ -544,9 +541,9 @@ impl ProjectModel {
     }
 }
 
-/// The slot that holds what `subject` names.
-fn slot_of(subject: &Subject) -> SlotKey {
-    match subject {
+/// The slot that holds what `subject` names; none for a path, whose versions have a slot each.
+fn slot_of(subject: &Subject) -> Option<SlotKey> {
+    Some(match subject {
         Subject::Item(id) => SlotKey::Item(*id),
         // a segment naming no run keeps the key it had before one could
         Subject::Segment(ClockRef { key: from, run: None }, ClockRef { key: to, run: None }, a0) => {
@@ -560,8 +557,8 @@ fn slot_of(subject: &Subject) -> SlotKey {
         Subject::File(file) => SlotKey::File(*file),
         Subject::Mirror(_) => SlotKey::Mirrors,
         Subject::Reference(project) => SlotKey::Reference(*project),
-        Subject::Path(key) => SlotKey::Path(*key),
-    }
+        Subject::Path(_) => return None,
+    })
 }
 
 /// Take a run's slot into its state, its tracks as their own slots give them.

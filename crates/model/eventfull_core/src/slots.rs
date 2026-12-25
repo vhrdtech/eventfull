@@ -69,10 +69,8 @@ pub enum SlotKey {
     /// The clocks of a run that entries name, kept for when it is gone ([ClocksSlot]).
     #[since = "w4.18"]
     Clocks(RunId),
-    /// A path ever put, removed ones included, by its hash ([PathSlot]).
-    #[since = "w4.19"]
-    Path(PathKey),
-    /// One version of a path ([PathVersionSlot]): each its own slot, so a change writes no older value again.
+    /// One version of a path, removals included ([PathVersionSlot]): each its own slot, so a change writes no older value
+    /// again.
     #[since = "w4.19"]
     PathVersion(PathVersionKey),
 }
@@ -158,8 +156,6 @@ pub enum Slot<'i> {
     #[since = "w4.18"]
     Clocks(ClocksSlot<'i>),
     #[since = "w4.19"]
-    Path(PathSlot<'i>),
-    #[since = "w4.19"]
     PathVersion(PathVersionSlot<'i>),
 }
 
@@ -170,17 +166,12 @@ pub struct PathVersionKey {
     pub by: EntryRef,
 }
 
-/// A path: its name. What is there now is the value of its newest version ([PathVersionSlot]), so each value lies in
-/// the slots once.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct PathSlot<'i> {
-    pub path: &'i str,
-}
-
 /// A version of a path in force: the value its entry put, none where it removed one. The one of the latest place says
-/// what is at the path now.
+/// what is at the path now, so each value lies in the slots once. A path no entry in force changed has no slot.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct PathVersionSlot<'i> {
+    /// The path, whose hash the key has.
+    pub path: &'i str,
     pub by: EntryMark,
     pub value: Option<PathValue<'i>>,
     /// The path the value was at before ([PutPath::moved_from](crate::PutPath::moved_from)).

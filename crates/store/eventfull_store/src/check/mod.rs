@@ -144,7 +144,7 @@ impl ObjectKind {
             SlotKey::Reference(_) => Some(Self::Reference),
             SlotKey::Absorbed(_) => Some(Self::Copy),
             SlotKey::Blob(_) => Some(Self::Attachment),
-            SlotKey::Path(_) => Some(Self::Path),
+            SlotKey::PathVersion(_) => Some(Self::Path),
             _ => None,
         }
     }
@@ -401,7 +401,10 @@ fn decoded(raw: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeMap<SlotKey, SlotOwned> {
 fn objects(made: &ProjectModel, in_file: Option<&BTreeMap<SlotKey, SlotOwned>>, opened: Option<&ProjectModel>) -> Vec<Objects> {
     let count = |keys: &mut dyn Iterator<Item = SlotKey>| -> BTreeMap<ObjectKind, u64> {
         let mut n = BTreeMap::new();
-        keys.filter_map(|k| ObjectKind::of(&k)).for_each(|k| *n.entry(k).or_insert(0) += 1);
+        // a path has a slot for each of its versions
+        let mut paths = BTreeSet::new();
+        let first = |k: &SlotKey| !matches!(k, SlotKey::PathVersion(v) if !paths.insert(v.path));
+        keys.filter(first).filter_map(|k| ObjectKind::of(&k)).for_each(|k| *n.entry(k).or_insert(0) += 1);
         n
     };
     let of_model = |m: &ProjectModel| count(&mut m.slots().into_iter().map(|(k, _)| k));
@@ -560,6 +563,7 @@ fn without_places(mut slot: SlotOwned) -> SlotOwned {
             i.versions.iter_mut().for_each(|v| clear(&mut v.by));
         }
         SlotOwned::Pin(p) => clear(&mut p.by),
+        SlotOwned::PathVersion(v) => clear(&mut v.by),
         SlotOwned::Reference(r) => r.first = r.first.map(|_| 0),
         _ => {}
     }

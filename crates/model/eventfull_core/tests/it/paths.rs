@@ -229,19 +229,31 @@ fn a_file_with_a_path_states_the_newest_wire() {
     let of = apply(&mut m, &call);
     assert_eq!(m.wire(), VERSION);
     apply(&mut m, &CallOwned::Undo(Undo { of }));
-    assert_eq!(m.compacted().wire(), VERSION, "an older reader knows no slot of a path");
+    assert_eq!(m.wire(), VERSION, "its entries are of the newest wire");
+    assert_eq!(m.compacted().wire(), WIRE_WITHOUT_BLOBS, "no slot is of a path no entry in force changed");
 }
 
 /// A slot that names another path than its key, or a path no call could put, is refused with its key.
 #[test]
 fn a_slot_of_another_path_is_refused() {
-    let slot = |key: &str, path: &str| {
-        (SlotKey::Path(PathKey::of(key)), SlotOwned::Path(PathSlotOwned { path: path.into() }))
+    let mut m = ProjectModel::new(PROJECT);
+    apply(&mut m, &edit(vec![put("files/a", 1)]));
+    let made = |key: &str, path: &str| {
+        let mut slots = m.slots();
+        let mut of = None;
+        for (k, slot) in &mut slots {
+            if let (SlotKey::PathVersion(k), SlotOwned::PathVersion(v)) = (k, slot) {
+                (k.path, v.path) = (PathKey::of(key), path.to_owned());
+                of = Some(*k);
+            }
+        }
+        let made = ProjectModel::from_slots(PROJECT, slots).map(|m| m.path_versions(path).count());
+        (made, SlotKey::PathVersion(of.expect("a version")))
     };
-    let made = |s| ProjectModel::from_slots(PROJECT, vec![s]).map(|m| m.path_versions("files/a").count());
-    assert_eq!(made(slot("files/a", "files/a")), Ok(0));
+    assert_eq!(made("files/b", "files/b").0, Ok(1));
     for (key, path) in [("files/a", "files/b"), ("etc/a", "etc/a"), ("files/../a", "files/../a")] {
-        assert_eq!(made(slot(key, path)), Err(SlotKey::Path(PathKey::of(key))), "{path}");
+        let (made, of) = made(key, path);
+        assert_eq!(made, Err(of), "{path}");
     }
 }
 
@@ -264,16 +276,19 @@ fn a_held_slot_that_breaks_a_rule_is_left_out() {
     let mut m = begun();
     apply(&mut m, &edit(vec![put("files/a", 1), put("files/b", 1)]));
     apply(&mut m, &edit(vec![put("files/b", 2)]));
-    let key = SlotKey::Path(PathKey::of("files/a"));
     let mut slots = m.slots();
+    let mut key = None;
     for (k, slot) in &mut slots {
-        if *k == key {
-            *slot = SlotOwned::Path(PathSlotOwned { path: "files/../a".into() });
+        if let SlotOwned::PathVersion(v) = slot
+            && v.path == "files/a"
+        {
+            v.path = "files/../a".into();
+            key = Some(*k);
         }
     }
-    assert_eq!(ProjectModel::from_slots(m.project, slots.clone()).map(|_| ()), Err(key));
+    assert_eq!(ProjectModel::from_slots(m.project, slots.clone()).map(|_| ()), Err(key.expect("its version")));
     let held = ProjectModel::from_held_slots(m.project, slots);
-    assert_eq!(held.slots_left_out(), 2, "its name, and its version that has none now");
+    assert_eq!(held.slots_left_out(), 1);
     assert_eq!(held.state.paths.keys().collect::<Vec<_>>(), ["files/b"]);
     assert_eq!(held.path_versions("files/b").count(), 2);
     assert_eq!(held.state.runs, m.state.runs);
@@ -284,16 +299,14 @@ fn a_held_slot_that_breaks_a_rule_is_left_out() {
     assert_eq!((held.state.runs.len(), held.state.paths.len()), (0, 2));
 }
 
-/// A value lies in the slots once, in that of its version: the newest one says what is at the path.
+/// A path has a slot for each version and no other: the newest one says what is there.
 #[test]
 fn a_value_lies_in_the_slots_once() {
     let mut m = ProjectModel::new(PROJECT);
     apply(&mut m, &edit(vec![put("files/a", 1), put("files/b", 1)]));
     apply(&mut m, &edit(vec![put("files/a", 2), remove("files/b")]));
-    let of_path = |(k, _): &(SlotKey, SlotOwned)| matches!(k, SlotKey::Path(_) | SlotKey::PathVersion(_));
-    let slots: Vec<_> = m.slots().into_iter().filter(of_path).map(|(_, s)| s).collect();
-    let names = slots.iter().filter(|s| matches!(s, SlotOwned::Path(_))).count();
-    assert_eq!((names, slots.len()), (2, 6), "two names and four versions");
+    let head_and_mirrors = 2;
+    assert_eq!(m.slots().len() - head_and_mirrors, 4, "four versions");
     let again = ProjectModel::from_slots(PROJECT, m.slots()).expect("reads");
     assert_same(&m.state, &again.state, "from the slots");
     assert_eq!(again.state.paths.get("files/a"), Some(&typed_value(2, Vec::new())));

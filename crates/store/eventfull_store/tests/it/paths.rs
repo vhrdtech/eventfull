@@ -482,7 +482,7 @@ fn a_slot_of_a_path_that_breaks_a_rule_costs_no_other_path() {
     assert!(pieces.map(|f| renamed_in_file(&f, SOUND, BROKEN)).sum::<usize>() >= 1, "its slot");
     let store = Store::open(&path, options()).expect("the other paths are whole");
     assert_eq!(page(&store, "files", None, 9), page_of(&["files/first", "files/last"], false));
-    assert_eq!(store.project().lost().slots, 2, "its name and its version are told");
+    assert_eq!(store.project().lost().slots, 1, "its version is told");
 }
 
 /// Values of more than 64 MiB, the state a tape's writer keeps by itself, are carried by a cut and there after it.

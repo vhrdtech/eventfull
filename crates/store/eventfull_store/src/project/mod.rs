@@ -86,7 +86,7 @@ pub const STATE_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new
 pub const STATE_BYTES_CEILING: exact_units::Bytes<u64> = exact_units::Bytes::new(480 << 20);
 
 /// State entries a piece of a project lists at most by default ([ProjectOptions::index]): 4 Mi. The state takes at most
-/// half of them, so a cut leaves room for as many again: a million paths are two million.
+/// half of them, so a cut leaves room for as many again: each version of a path is one.
 pub const STATE_ENTRIES_DEFAULT: exact_units::Count<exact_units::units::Entry, u64> = exact_units::Count::new(4 << 20);
 
 /// How a project is opened and written.
