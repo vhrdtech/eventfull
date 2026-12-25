@@ -159,7 +159,7 @@ impl<'a> Pointed<'a> {
                             reaches_in: self.reaches_in,
                         });
                     }
-                    LaneState::Live | LaneState::Stale { .. } | LaneState::Unsaved | LaneState::Done => {}
+                    LaneState::Waiting { .. } | LaneState::Live | LaneState::Stale { .. } | LaneState::Unsaved | LaneState::Done => {}
                 }
             }
         }

@@ -53,6 +53,8 @@ pub(super) struct Shown<'a> {
     pub(super) from: From<'a>,
     pub(super) colour: &'a dyn Fn(LaneTrack) -> Option<LaneHue>,
     pub(super) notes: Option<&'a LaneNotes>,
+    /// What the host says of the device a track waits for.
+    pub(super) waits: &'a dyn Fn(LaneTrack) -> Option<String>,
     pub(super) views: &'a [super::views::Measured],
     pub(super) tip: &'a dyn Fn(&str, &mut Ui),
 }
@@ -171,6 +173,7 @@ impl InfoWindows {
                                     shape: facts.kind,
                                     origin: &facts.origin,
                                     hue: (shown.colour)(*track),
+                                    waits: (shown.waits)(*track),
                                     kept: &self.kept,
                                     place: Place::Window,
                                 };

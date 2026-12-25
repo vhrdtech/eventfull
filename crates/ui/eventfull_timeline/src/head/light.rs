@@ -22,6 +22,8 @@ pub enum HeadState {
     Computing(Option<f32>),
     /// A layer's data is missing.
     Missing,
+    /// The device it is recorded from is away; the recording goes on once it is back.
+    Waiting,
     /// The track is being recorded.
     Live,
     /// It was computed from inputs that changed since.
@@ -40,6 +42,7 @@ impl HeadState {
             LaneState::Failed { .. } => Some(Self::Failed),
             #[expect(clippy::cast_possible_truncation, reason = "a share from 0 to 1")]
             LaneState::Computing { progress } => Some(Self::Computing(progress.as_ref().map(|p| Progress::fraction(p) as f32))),
+            LaneState::Waiting { .. } => Some(Self::Waiting),
             LaneState::Live => Some(Self::Live),
             LaneState::Stale { .. } => Some(Self::Stale),
             LaneState::Unsaved => Some(Self::Unsaved),
@@ -59,6 +62,7 @@ impl HeadState {
             Self::Computing(Some(p)) => Some(format!("computing {} %", percent(p))),
             Self::Computing(None) => Some("computing".to_owned()),
             Self::Missing | Self::Live => None,
+            Self::Waiting => Some("waiting".to_owned()),
             Self::Stale => Some("stale".to_owned()),
             Self::Unsaved => Some("unsaved".to_owned()),
             Self::NoData => Some(Absence::NotYet.word().to_owned()),
@@ -99,10 +103,11 @@ impl HeadState {
             Self::Failed => 0,
             Self::Computing(_) => 1,
             Self::Missing => 2,
-            Self::Live => 3,
-            Self::Stale => 4,
-            Self::Unsaved => 5,
-            Self::NoData => 6,
+            Self::Waiting => 3,
+            Self::Live => 4,
+            Self::Stale => 5,
+            Self::Unsaved => 6,
+            Self::NoData => 7,
         }
     }
 
@@ -111,7 +116,7 @@ impl HeadState {
             Self::Failed | Self::Missing => Status::Crit,
             Self::Computing(_) => Status::Info,
             Self::Live => Status::Good,
-            Self::Stale | Self::Unsaved => Status::Warn,
+            Self::Waiting | Self::Stale | Self::Unsaved => Status::Warn,
             Self::NoData => Status::Off,
         }
     }

@@ -170,6 +170,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Transport: Shift+click and Ctrl+Shift+[ ] jump to any one lane's start or end; Ctrl+click rewinds (TL-359).
 - An XY view says how much of a long path is drawn, and when it is thinned (TL-374).
 - `XyRead::read_step` reads a long path over several frames; `XyView::set_reading` shows how far it is (TL-374).
+- **Breaking:** `LaneState::Waiting`: a light of its own for a lane whose recording waits for its device (TL-243).
 - Benchmark `xy-film`: the XY view's CPU time at 60 frames a second for 40 s of 192 kHz stereo (TL-374).
 - An audio endpoint tells the modes it offers, `Exclusive` and `Shared`; `AudioInput::open_shared` opens it beside other programs (AUD-17).
 - `AudioInputServer::listen_shared` listens without taking the device; an exclusive recording ends that stream and gives it back (AUD-17).
@@ -195,6 +196,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `sample_rate` of `eventfull_view` and `time::seconds` of `eventfull_export` give an `Option` (CORE-236).
 - A map from or to a clock that counts places is refused as `Refused::MapOfPlaces` (CORE-236).
 - Breaking: `CallOwned::wire` tells the oldest wire a file taking the call may state, in place of `needs_newest_wire` (CORE-236).
+- Results of two inputs are named by the input's dimension, `(file=ice.wav)`, its key only where needed (CORE-111).
 - `eventfull_export_module::Module` answers the module level by its `module()`, no longer by itself (MOD-14).
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
 - ww_tape is at 0.34.1; a clock that counts rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
@@ -268,6 +270,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An undo or redo that needs a trimmed run is refused (CORE-239).
 - An undo after a redo takes a cut or a value back again; a refused undo of several items changes nothing (CORE-239).
 - A crafted entry that repeats runs, tracks or stretches no longer takes seconds or gigabytes to read (CORE-241).
+- The last report of a long call always arrives before its answer, also from a busy PC (MOD-15).
+- `clear_work` no longer fails on Windows when another app uses a module folder at that moment (MOD-4).
 - A module stayed busy for good after 16 jobs whose code had panicked (MOD-14).
 - A run no longer reads the clock or map that a later run defined under the same key (CORE-235).
 - A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).

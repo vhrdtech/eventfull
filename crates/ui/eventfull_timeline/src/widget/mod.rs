@@ -1454,6 +1454,7 @@ impl Timeline {
             },
             colour: &|t| self.colours.get(&t).copied(),
             notes: self.notes.as_ref(),
+            waits: &|t| self.lights.waits(t),
             views: &self.views.measured,
             tip: &tip,
         };
