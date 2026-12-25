@@ -132,8 +132,12 @@ impl OfTrack<'_> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
-    use crate::entry::Frontier;
+    use crate::entry::{FactRef, Frontier};
+    use crate::ids::RunId;
+    use crate::model::ProjectState;
 
     fn stretch(start: i64, end: Option<i64>, next: Option<u64>) -> Stretch {
         Stretch {
@@ -163,5 +167,140 @@ mod tests {
         };
         assert_eq!(cut_again(&cut, &[stretch(0, None, None)]), [stretch(0, Some(4), None)]);
         assert_eq!(cut_again(&cut, &[stretch(9, Some(3), None)]), [], "a reach that ends before it starts");
+    }
+
+    /// The ticks two reaches share; none when they share none.
+    fn overlap(a: Reach, b: Reach) -> Option<Reach> {
+        let start = a.start.max(b.start);
+        let end = match (a.end, b.end) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, None) => x,
+            (None, y) => y,
+        };
+        end.is_none_or(|e| start <= e).then_some(Reach { start, end })
+    }
+
+    /// The ticks of `a` that are not in `b`: none, one or two reaches.
+    fn minus(a: Reach, b: Reach) -> Vec<Reach> {
+        let Some(shared) = overlap(a, b) else { return vec![a] };
+        let mut out = Vec::new();
+        if a.start < shared.start {
+            out.push(Reach { start: a.start, end: Some(Tick(shared.start.0 - 1)) });
+        }
+        // nothing comes after the last tick there is
+        if let Some(end) = shared.end
+            && a.end.is_none_or(|e| end < e)
+            && let Some(after) = end.0.checked_add(1)
+        {
+            out.push(Reach { start: Tick(after), end: a.end });
+        }
+        out
+    }
+
+    /// [cut_again] written plainly: each stretch kept against each of the cut, a tick as often as pairs reach it.
+    fn pair_by_pair(cut: &CutState, kept: &[Stretch]) -> Vec<Stretch> {
+        let mut again = Vec::new();
+        for k in kept {
+            for s in cut.stretches.iter().filter(|s| s.track == k.track) {
+                let earlier: Vec<&Stretch> = cut.keeps.iter().flatten().filter(|o| o.track == s.track).collect();
+                let frontier = s.frontier.or_else(|| earlier.iter().find_map(|o| o.frontier));
+                let mut pieces: Vec<Reach> = if frontier.is_none() && k.frontier.is_some() {
+                    vec![s.reach]
+                } else {
+                    overlap(s.reach, k.reach).into_iter().collect()
+                };
+                for o in &earlier {
+                    pieces = pieces.into_iter().flat_map(|p| minus(p, o.reach)).collect();
+                }
+                again.extend(pieces.into_iter().map(|reach| Stretch { track: s.track, reach, frontier }));
+            }
+        }
+        again
+    }
+
+    /// The ticks a reach is made of here: both ends of all ticks and some between.
+    fn ticks() -> impl Iterator<Item = i64> {
+        (i64::MIN..i64::MIN + 4).chain(-3..12).chain(i64::MAX - 3..=i64::MAX)
+    }
+
+    /// Of each tick, the frontier of the first of `stretches` that reaches it, as the project's state reads a cut.
+    fn first_at(stretches: &[Stretch], track: u64, tick: i64) -> Option<Option<Frontier>> {
+        let reaches = |s: &&Stretch| s.reach.start.0 <= tick && s.reach.end.is_none_or(|e| tick <= e.0);
+        stretches.iter().filter(|s| s.track == TrackId(track)).find(reaches).map(|s| s.frontier)
+    }
+
+    fn any_stretches() -> impl Strategy<Value = Vec<Stretch>> {
+        let all: Vec<i64> = ticks().collect();
+        let tick = prop::sample::select(all);
+        let one = (
+            0u64..2,
+            tick.clone(),
+            prop::option::weighted(0.8, tick),
+            prop::option::of((0u64..4, prop::option::of(0u64..4))),
+        );
+        let one = one.prop_map(|(track, start, end, f)| Stretch {
+            track: TrackId(track),
+            reach: Reach { start: Tick(start), end: end.map(Tick) },
+            frontier: f.map(|(next, backfill)| Frontier { next, backfill }),
+        });
+        prop::collection::vec(one, 0..7)
+    }
+
+    proptest! {
+        /// Undone, a keep leaves removed what was removed before it, item by item: none more, as that would take data away,
+        /// and none less, as that would bring removed data back. Each tick comes once.
+        #[test]
+        fn a_keep_undone_leaves_removed_what_was(
+            stretches in any_stretches(), keeps in prop::collection::vec(any_stretches(), 0..4), kept in any_stretches(),
+        ) {
+            let run = RunId { record: [1; 16], nonce: 1 };
+            let of = |cuts: Vec<CutState>| ProjectState {
+                cuts: (0..).zip(cuts).map(|(ordinal, cut)| (FactRef { run, ordinal }, cut)).collect(),
+                ..ProjectState::default()
+            };
+            let cut = CutState { stretches, keeps };
+            let new = cut_again(&cut, &kept);
+            let mut after = cut.clone();
+            after.keeps.push(kept);
+            let undone = of(vec![after, CutState { stretches: new.clone(), keeps: Vec::new() }]);
+            let before = of(vec![cut]);
+            for (track, tick) in (0..2).flat_map(|t| ticks().map(move |at| (t, at))) {
+                for ordinal in 0..5 {
+                    let at = (TrackId(track), Tick(tick));
+                    let removed = |s: &ProjectState| {
+                        (s.removed(run, at.0, at.1, ordinal).is_some(), s.removed_late(run, at.0, at.1, ordinal).is_some())
+                    };
+                    prop_assert_eq!(removed(&undone), removed(&before), "track {} tick {} item {}", track, tick, ordinal);
+                }
+                let reached = new.iter().filter(|s| first_at(&[**s], track, tick).is_some()).count();
+                prop_assert!(reached <= 1, "track {} tick {} comes {} times", track, tick, reached);
+            }
+        }
+
+        /// On a cut whose stretches lie apart, the ticks and frontiers are those that each pair of stretches gives.
+        #[test]
+        fn a_cut_again_is_what_each_pair_gives(
+            stretches in any_stretches(), keeps in prop::collection::vec(any_stretches(), 0..4), kept in any_stretches(),
+        ) {
+            let mut apart: Vec<Stretch> = Vec::new();
+            for s in stretches {
+                if apart.iter().all(|o| o.track != s.track || overlap(o.reach, s.reach).is_none()) {
+                    apart.push(s);
+                }
+            }
+            let cut = CutState { stretches: apart, keeps };
+            let (new, plain) = (cut_again(&cut, &kept), pair_by_pair(&cut, &kept));
+            for (track, tick) in (0..2).flat_map(|t| ticks().map(move |at| (t, at))) {
+                prop_assert_eq!(first_at(&new, track, tick), first_at(&plain, track, tick), "track {} tick {}", track, tick);
+            }
+            // as this program writes them: files it wrote hold the same stretches, so their state is the same too
+            if cut.stretches.len() == 1 && kept.len() == 1 && kept.iter().chain(&cut.stretches).all(|s| ends_after_start(s.reach)) {
+                prop_assert_eq!(new, plain);
+            }
+        }
+    }
+
+    fn ends_after_start(r: Reach) -> bool {
+        r.end.is_none_or(|e| r.start <= e)
     }
 }
