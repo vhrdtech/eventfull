@@ -6,8 +6,11 @@ use eventfull_store::LaneTrack;
 use crate::lanes::TrackInfo;
 use crate::layout::LayoutOwned;
 
-/// What [lanes::build](crate::lanes::build) makes `lane` from alone: its track and those drawn over it, of `tracks`, and `layout` without
-/// what puts the lane elsewhere or leaves it out. The lane stands without a group, also where it is hidden, and where another lane draws it as a layer.
+/// The tracks and layout that build `lane` alone.
+///
+/// [lanes::build](crate::lanes::build) takes them: the lane's track and those drawn over it, of `tracks`, and `layout`
+/// without what puts the lane elsewhere or leaves it out. The lane stands without a group, also where it is hidden, and
+/// where another lane draws it as a layer.
 pub fn alone(lane: LaneTrack, tracks: &[TrackInfo], layout: &LayoutOwned) -> (Vec<TrackInfo>, LayoutOwned) {
     let mut own = layout.clone();
     own.groups.clear();
