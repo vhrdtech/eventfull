@@ -1,0 +1,205 @@
+//! Marks on a run's clock after its run left, came back or was defined otherwise: each means the clock it was put on, or
+//! none, and never another one (CORE-235).
+
+use std::convert::Infallible;
+use std::path::Path;
+
+use eventfull_core::{
+    Actor, ActorId, AnchorOwned, CallOwned, ClockRef, EntryRef, EventsDef, InputReadOwned, OnOwned, Place, RunId,
+    TypedItemOwned, UserItemOwned,
+};
+use eventfull_store::describe::track_def_id;
+use eventfull_store::{Aborted, CloseAs, ProjectLayout, ProjectOptions, Storage, Store, StoreOptions};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+use ww_tape::Magnitude;
+
+use crate::common;
+use crate::live::options;
+use crate::references::own_id;
+
+const DEVICE: ClockKey = ClockKey(0xd1);
+const HOST: ClockKey = ClockKey(0xd2);
+
+/// A run to write: closed, with a track on the clock `on`, others defined for no track.
+struct Writes<'a> {
+    seed: u64,
+    on: (ClockKey, i8),
+    idle: &'a [(ClockKey, i8)],
+    storage: Storage,
+    module: bool,
+    inputs: &'a [RunId],
+    cut: bool,
+}
+
+impl Writes<'_> {
+    fn on(seed: u64, key: ClockKey, exponent: i8) -> Self {
+        Self {
+            seed,
+            on: (key, exponent),
+            idle: &[],
+            storage: Storage::default(),
+            module: false,
+            inputs: &[],
+            cut: false,
+        }
+    }
+
+    fn write(&self, store: &Store) -> RunId {
+        let options = eventfull_store::RunOptions { storage: self.storage, ..options(1, 0) };
+        let mut record = common::run_record(self.seed);
+        record.inputs = self
+            .inputs
+            .iter()
+            .map(|run| InputReadOwned { run: *run, tracks: vec![], last_close: None })
+            .collect();
+        let mut w = store.begin_run(&record, options).expect("begin");
+        if self.module {
+            w.mark_by_module().expect("marks");
+        }
+        let number = w.add_clock(&clock(self.on.0, self.on.1)).expect("the clock");
+        for (key, exponent) in self.idle {
+            w.add_clock(&clock(*key, *exponent)).expect("a clock without a track");
+        }
+        let def = common::track(1, number, "track", "a", EventsDef::INSTANTS);
+        let mut items = w.add_events_track(&def).expect("a track");
+        items.push(Tick(10), Tick(10), 0, b"x").expect("an item");
+        if self.cut {
+            store.cut().expect("cut");
+            items.push(Tick(20), Tick(20), 0, b"y").expect("an item");
+        }
+        drop(items);
+        let run = w.id();
+        w.close(CloseAs::Closed).expect("closes");
+        run
+    }
+}
+
+fn clock(key: ClockKey, exponent: i8) -> Clock {
+    let rate = Rate::new(Magnitude::pow10(exponent));
+    Clock::with_tick_resolution(key, ClockOrigin::Boot, rate, "device".into()).expect("a clock")
+}
+
+fn put_track() -> eventfull_core::TrackId {
+    track_def_id(&common::track(1, 1, "track", "a", EventsDef::INSTANTS))
+}
+
+fn comment(store: &Store, clock: ClockKey) -> EntryRef {
+    let actor = Actor { id: ActorId(7), session: 1 };
+    let made = store.call_made_as(actor, |_, id| {
+        Ok::<_, Infallible>(CallOwned::PutItem(UserItemOwned {
+            id,
+            anchors: vec![AnchorOwned { clock, place: Place::At(Tick(10)), on: OnOwned::Time, run: None }],
+            parent: None,
+            payload: TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
+            based_on: None,
+            attachments: Vec::new(),
+        }))
+    });
+    made.expect("a comment")
+}
+
+/// The clock that comment `mark` names, and the name it has now.
+fn mark_on(store: &Store, mark: EntryRef) -> (ClockRef, Option<ClockKey>) {
+    let state = store.project().state();
+    let saved = state.items.get(&mark).expect("the comment").anchors[0].clock_ref();
+    (saved, store.clock_names().resolve(saved))
+}
+
+/// The rate of the clock that comment `mark` is on; None when it is not known.
+fn rate_of(store: &Store, mark: EntryRef) -> Option<Rate> {
+    store.clock_names().said(mark_on(store, mark).0).map(|(rate, _)| rate)
+}
+
+fn open(path: &Path) -> Store {
+    Store::open(path, own_id()).expect("open")
+}
+
+fn open_folder(path: &Path) -> Store {
+    let project = ProjectOptions { layout: ProjectLayout::Pieces, ..own_id().project };
+    Store::open(path, StoreOptions::new(project)).expect("open")
+}
+
+/// A trim took the run out of the project, which kept its clock for a comment. A copy of the run in another project shows it
+/// here again.
+#[test]
+#[ignore = "CORE-235: a run both trimmed and shown panics"]
+fn a_trimmed_run_shown_again_from_a_copy_keeps_its_clock() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open_folder(&dir.path().join("pieces"));
+    let first = Writes::on(1, DEVICE, 9).write(&store);
+    let mark = comment(&store, DEVICE);
+    let library = dir.path().join("lib.wwt");
+    {
+        let lib = open(&library);
+        assert_eq!(Writes::on(1, DEVICE, 9).write(&lib), first, "the same run");
+        lib.close().expect("closes");
+    }
+    store.cut().expect("cut");
+    Writes::on(2, DEVICE, 9).write(&store);
+    store.cut().expect("cut");
+    assert_eq!(store.project().trim(1).expect("trims").removed, 1);
+    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "trimmed");
+    let id = eventfull_store::ProjectFile::read_id(&library).expect("an id");
+    store.refer(id, "../lib.wwt", false).expect("refers");
+    store.put_from(id, first, &[put_track()], None, Aborted::Refuse).expect("shown again");
+    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "shown again");
+}
+
+/// As the last one: the project opens again.
+#[test]
+#[ignore = "CORE-235: a run both trimmed and shown panics"]
+fn a_project_with_a_trimmed_run_shown_again_opens() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let folder = dir.path().join("pieces");
+    let store = open_folder(&folder);
+    let first = Writes::on(1, DEVICE, 9).write(&store);
+    comment(&store, DEVICE);
+    let library = dir.path().join("lib.wwt");
+    let lib = open(&library);
+    Writes::on(1, DEVICE, 9).write(&lib);
+    let id = lib.project().id();
+    lib.close().expect("closes");
+    store.cut().expect("cut");
+    Writes::on(2, DEVICE, 9).write(&store);
+    store.cut().expect("cut");
+    assert_eq!(store.project().trim(1).expect("trims").removed, 1);
+    store.refer(id, "../lib.wwt", false).expect("refers");
+    // nobody asks for the names before the close
+    store.put_from(id, first, &[put_track()], None, Aborted::Refuse).expect("shown again");
+    store.close().expect("closes");
+    open_folder(&folder).close().expect("closes");
+}
+
+/// A run over two pieces goes with the second trim.
+#[test]
+fn a_run_trimmed_in_two_steps_leaves_its_clock() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open_folder(&dir.path().join("pieces"));
+    let run = Writes { cut: true, ..Writes::on(1, DEVICE, 9) }.write(&store);
+    let mark = comment(&store, DEVICE);
+    store.cut().expect("cut");
+    Writes::on(2, DEVICE, 6).write(&store);
+    store.cut().expect("cut");
+    for seq in 1..3 {
+        assert_eq!(store.project().trim(seq).expect("trims").removed, 1, "in steps");
+    }
+    assert!(!store.project().state().runs.contains_key(&run), "it left");
+    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
+}
+
+/// A run saved without having been shown is no run of the project once it opens again: its data is in the project that the
+/// save referenced.
+#[test]
+fn a_run_saved_unshown_is_in_the_project_that_its_save_referenced() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p.wwt");
+    let store = open(&path);
+    let run = Writes { storage: Storage::unsaved(), ..Writes::on(1, DEVICE, 9) }.write(&store);
+    let saved = store.save_run(run).expect("saves").project;
+    store.close().expect("closes");
+    let store = open(&path);
+    assert!(!store.project().state().runs.contains_key(&run), "not one of the project's");
+    let held = store.referenced(saved).expect("found");
+    assert_eq!(held.described(run).expect("reads").clocks.len(), 1);
+    assert!(held.project().state().runs.contains_key(&run));
+}
