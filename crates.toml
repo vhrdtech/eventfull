@@ -51,6 +51,8 @@ eventfull_audio_in = { layer = "model", desc = "The audio input contract of even
 eventfull_core = { layer = "model", desc = "The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types", deps = [
     "eventfull_time",
 ] }
+eventfull_curve = { layer = "model", no_std = true, wasm = true, desc = "Steps on curves for eventfull: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, and a fit of bands with errors", deps = [
+] }
 eventfull_dsp = { layer = "model", no_std = true, wasm = true, desc = "Signal processing for eventfull: a radix-2 FFT, windows and the windowed short-time power spectrum, the same bits everywhere", deps = [
 ] }
 eventfull_export_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back", deps = [

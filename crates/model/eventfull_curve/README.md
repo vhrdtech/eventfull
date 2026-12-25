@@ -1,0 +1,29 @@
+# eventfull_curve
+
+Steps on curves: y over a rising x, evenly spaced or not, such as a spectrum. Each step takes a `Curve` and checked settings and gives the new curve with what was taken away.
+
+- `remove_spikes`: a few points far above their neighbours, listed with place and height. A band at least one row wider than a spike survives.
+- `remove_baseline`: asymmetric least squares (asls, arpls) or a polynomial, with regions left out.
+- `smooth`: Savitzky-Golay with derivatives, on the real places of uneven points.
+- `remove_ripple`: a periodic ripple in a region, with period and amplitude, both of which may change along x.
+- `normalise`, `area`, `cut`, `resample`.
+- `find_bands` and `fit_bands`: Lorentz, Gauss, pseudo-Voigt and Voigt bands with an optional baseline, standard errors, correlations, and ratios of heights and areas with their errors.
+
+A missing cell is NaN and stays missing. Limits are named constants; a step refuses what is past one and never cuts it short.
+
+## Errors of a fit
+
+The errors hold for noise that is independent from point to point. Without a given noise the fit takes it from the residuals, and the result says so. Smoothed or resampled data gives errors that are too small; `Fit::cautions` says so where the residuals show it.
+
+## Why the solvers are the crate's own
+
+The crate has its own banded solver, bounded Levenberg-Marquardt fit and Faddeeva function, on `libm` alone:
+
+| Crate looked at | Why not |
+|---|---|
+| `levenberg-marquardt` 0.15 | no bounds; brings in nalgebra |
+| `chifit` 0.3 | built on it, no bounds |
+| `rslmfit` 0.4 | GPL-3.0 |
+| `errorfunctions` 0.2 | takes `exp` from the platform, so results differ between platforms |
+
+Every result has the same bits on every platform. `tests/it/reference.rs` holds the numbers of scipy and pybaselines to compare with. `no_std` with `alloc`; builds for `wasm32-unknown-unknown`.
