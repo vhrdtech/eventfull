@@ -17,6 +17,7 @@ use crate::made::begin;
 use crate::source::{clock, instants};
 
 const DEVICE: ClockKey = ClockKey(7);
+const HOST: ClockKey = ClockKey(9);
 
 /// Another clock under the key of the device.
 fn slow() -> Clock {
@@ -48,6 +49,37 @@ fn with_library(dir: &Path) -> (Arc<Store>, ProjectId, RunId) {
     (store, id, run)
 }
 
+/// The recording is removed; a module repeated its clock, as one does that was given the recording.
+#[test]
+#[ignore = "CORE-235: a compact forgets the clock of a removed recording"]
+fn a_module_does_not_place_the_clock_of_a_recording_removed_by_a_compact() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    let (gone, _) = recorded(&store, "recorder", &[clock(DEVICE.0, "device")], None);
+    recorded(&store, "host", &[clock(HOST.0, "host")], None);
+    let made = module(&store, &[clock(DEVICE.0, "device"), clock(HOST.0, "host")], Some(777_000));
+    store.set_current(made).expect("shown");
+    let joined = |store: &Store| store.clock_graph().expect("the graph").has_path(DEVICE, HOST);
+    assert!(!joined(&store), "both clocks are of recordings");
+    store.delete_run(gone).expect("hides");
+    assert!(!joined(&store), "hidden");
+    store.compact().expect("compacts");
+    assert!(!joined(&store), "what was saved on the device's clock is placed by the module");
+}
+
+#[test]
+#[ignore = "CORE-235: a compact forgets the clock of a removed recording"]
+fn a_key_stays_with_a_removed_recording_that_only_a_module_agrees_with() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    let (gone, _) = recorded(&store, "recorder", &[clock(DEVICE.0, "device")], None);
+    module(&store, &[clock(DEVICE.0, "device")], None);
+    store.delete_run(gone).expect("hides");
+    store.compact().expect("compacts");
+    let (later, _) = recorded(&store, "later", &[slow()], None);
+    assert_ne!(store.clock_names().name(later, DEVICE), DEVICE, "the key was the 1 GHz clock's");
+}
+
 /// The library compacts the recording away; what this project saved on its clock names the key alone.
 #[test]
 fn a_module_takes_no_key_from_a_recording_its_own_project_removed() {
@@ -56,6 +88,23 @@ fn a_module_takes_no_key_from_a_recording_its_own_project_removed() {
     let made = module(&store, &[slow()], None);
     Arc::into_inner(store).expect("the only one").close().expect("closes");
     let lib = in_file(dir.path(), "lib.wwt");
+    lib.delete_run(run).expect("hides");
+    lib.compact().expect("compacts");
+    Arc::into_inner(lib).expect("the only one").close().expect("closes");
+    let store = in_file(dir.path(), "p.wwt");
+    assert_ne!(store.clock_names().name(made, DEVICE), DEVICE, "the key was the recording's");
+}
+
+/// As above, with another recording in the library that agrees with the one removed.
+#[test]
+#[ignore = "CORE-235: a compact forgets the clock of a removed recording"]
+fn a_module_takes_no_key_from_a_removed_recording_that_another_agrees_with() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (store, _, run) = with_library(dir.path());
+    let made = module(&store, &[slow()], None);
+    Arc::into_inner(store).expect("the only one").close().expect("closes");
+    let lib = in_file(dir.path(), "lib.wwt");
+    recorded(&lib, "second", &[clock(DEVICE.0, "device")], None);
     lib.delete_run(run).expect("hides");
     lib.compact().expect("compacts");
     Arc::into_inner(lib).expect("the only one").close().expect("closes");
