@@ -435,8 +435,8 @@ fn a_key_with_two_rates_is_two_clocks() {
     let graph = store.clock_graph().expect("the graph");
     assert_eq!(told(&graph, DEVICE, slow), Some(400), "lined up by hand");
     let by_hand: Vec<_> = store.project().state().manual_pairs().collect();
-    let slow_saved = ClockRef { key: DEVICE, run: Some(second) };
-    assert_eq!(by_hand, [(DEVICE.into(), slow_saved)], "saved by key and run, never by the name in memory");
+    let saved = |run| ClockRef { key: DEVICE, run: Some(run) };
+    assert_eq!(by_hand, [(saved(first), saved(second))], "saved by key and run, never by the name in memory");
 
     comment_and_pin(&store, [first, second], slow);
     store.close().expect("closes");
@@ -701,4 +701,36 @@ fn a_map_added_to_a_run_taken_again_is_read_once_it_is_closed() {
     said("compacted");
     store.project().cut().expect("a new piece");
     said("in a new piece");
+}
+
+/// A name that no clock has any more is refused in a call, by its own error: what a view kept too long is never saved as
+/// the key of a clock.
+#[test]
+fn a_name_that_no_clock_has_is_refused() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open(&dir.path().join("p.wwt"));
+    let [first, second] = [written(&store, 1, FIRST), written(&store, 2, SECOND)];
+    let slow = store.clock_names().name(second, DEVICE);
+    // no other name is made of its number
+    let gone = ClockKey(slow.0 ^ 1);
+    let put = |from| PutMapSegment {
+        from,
+        to: HOST,
+        segment: segment(1),
+        one_way: false,
+        from_run: None,
+        to_run: None,
+    };
+    let refused = store.call(CallOwned::PutMapSegment(put(gone))).expect_err("no clock");
+    assert!(
+        matches!(refused, StoreError::Refused(Refused::NoClock { clock }) if clock.key == gone),
+        "{refused:?}"
+    );
+    store.call(CallOwned::PutMapSegment(put(slow))).expect("the clock by its name");
+    // the clock of an app that no run defines
+    let apps = ClockKey(0x77);
+    store.call(CallOwned::PutMapSegment(put(apps))).expect("the app's own");
+    let saved: BTreeSet<ClockRef> = store.project().state().manual_pairs().map(|(from, _)| from).collect();
+    assert_eq!(saved, BTreeSet::from([ClockRef { key: DEVICE, run: Some(second) }, apps.into()]));
+    assert_eq!(store.clock_names().saved(HOST), ClockRef { key: HOST, run: Some(first) });
 }

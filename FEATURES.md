@@ -1248,7 +1248,16 @@ checked against the code on 3 Dec 2026.
   - Data without a map of its own takes the map of the run that began first, never one that a module gave (FEED-7).
     Runs with different maps are told as a conflict.
   - One key with two rates or origins is two clocks, not lined up. The run that began first keeps the key.
-    In memory the others go by a name (`ClockNames`); saved things name the key and the run (`ClockRef`).
+    In memory the others go by a name (`ClockNames`), which no module can change for a recording.
+  - A saved thing names the key and a run that defines it, always (`ClockRef`). Without that run, or while it does not
+    read, its clock is not known; it is never another one of the key. A key saved alone, by an older build, is the clock
+    that goes by it now, not known while an earlier run does not read.
+  - A compact keeps the clocks of the runs it removes, a trim those that some entry names.
+  - An item of another project goes through `ClockNames::taken_item`, a clipboard through `Clipboard::taken`: each clock
+    is put on a run here that agrees, else told as unknown.
+  - A run made of modules' runs alone counts as a module's. A module's run defines at most 256 clocks.
+  - Open: a mark on a clock that no track and no map in the file is on is not known once its run is closed, as the file
+    does not hold that clock. A layout that a host holds in memory keeps the old names of its groups.
   - A host calls `LayoutOwned::save_clocks` before it writes a layout and `load_clocks` after it reads one. A comment or
     clip that goes to another process passes `ClockNames::saved_item`.
   - A file with such clocks states core wire `w4.18`: an older build refuses it (`Refused::WireLine`).
@@ -1258,12 +1267,13 @@ checked against the code on 3 Dec 2026.
     replaced stands in the file before the first track of the later run, while that piece is kept.
   - Not told apart: a run of an older build that corrected its own map while another run shared it.
   - Names are made again when the state of any run differs from the one they were made of (`RunNow`), never by a list of
-    events; closed runs are read in one pass over the file's index.
+    events; closed runs are read in one pass over the file's index. An open, a refresh, a close and a compact make them, so
+    a view that draws finds them made: with 1000 runs, 0.1 ms a frame while a module defines clocks, 0.9 ms at worst.
   - Where: `eventfull_store/src/{describe,clock_graph}.rs`, `clock_names/`, `project/{run,resume,compact}.rs`,
     `check/shared.rs`; `eventfull_view/src/inspect/time/maps.rs`, `layout.rs`.
   - Tested: `eventfull_store/src/clock_names/anew.rs` (names kept against names made anew after random operations),
-    `eventfull_store/tests/it/{run_clocks,module_maps,layer_clocks}.rs`, `eventfull_feed_store/tests/it/attack.rs`,
-    `eventfull_view/tests/it/{inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
+    `eventfull_store/tests/it/{run_clocks,taken_marks,module_maps,layer_clocks}.rs`,
+    `eventfull_feed_store/tests/it/{attack,plain_key}.rs`, `eventfull_view/tests/it/{clock_names,inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
 - 🐛 **CORE-208 compact-carries-every-definition**
   - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
     definitions, 4 KB on each compact after. No call or item is lost.

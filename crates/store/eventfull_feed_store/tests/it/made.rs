@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{InputReadOwned, ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
     CloseAs, EventsOptions, EventsWriter, MemoryBound, RunOptions, SeriesChain, SeriesWriter, Store, StoreOptions, StoreWriter,
@@ -25,6 +25,11 @@ pub fn memory() -> Arc<Store> {
 }
 
 pub fn begin(store: &Store, name: &str) -> StoreWriter {
+    begin_of(store, name, vec![])
+}
+
+/// [begin] of a run that reads `inputs`.
+pub fn begin_of(store: &Store, name: &str, inputs: Vec<InputReadOwned>) -> StoreWriter {
     let record = RunRecordOwned {
         producer: ProducerOwned {
             id: name.into(),
@@ -32,7 +37,7 @@ pub fn begin(store: &Store, name: &str) -> StoreWriter {
             git_sha: String::new(),
         },
         settings: None,
-        inputs: vec![],
+        inputs,
         covers: None,
         application: None,
         aliases: vec![],

@@ -9,8 +9,8 @@ use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, LeftOutCause, RunId, Tr
 use eventfull_feed::{EventBatch, EventItems, EventRef, News, Pump, PumpError, ReadItems, WriteItems as _};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Late};
 use eventfull_feed_store::{
-    ClockRefused, FEED_DIMENSION, FeedEnd, FeedNumbers, ItemRefused, Missing, ORIGIN_ROWS_MAX, SinkError, StoreSink, StoredItem,
-    TrackRefused,
+    ClockRefused, FEED_DIMENSION, FeedEnd, FeedNumbers, ItemRefused, MODULE_CLOCKS_MAX, Missing, ORIGIN_ROWS_MAX, SinkError, StoreSink,
+    StoredItem, TrackRefused,
 };
 use eventfull_store::describe::{clock_to_tape, segment_to_tape, track_def_id};
 use eventfull_store::{MEMORY_BYTES_MIN, MemoryBound, Placed, Refused, Store, StoreError, StoreOptions};
@@ -1544,6 +1544,26 @@ fn the_app_can_limit_its_own_copy_too() {
     );
     let refused = sink.define(&DescribeOwned::Track(events_def(SOURCE)));
     assert!(matches!(refused, Err(SinkError::Full { .. })), "the app can set one: {refused:?}");
+}
+
+#[test]
+fn a_module_defines_a_bounded_number_of_clocks() {
+    let store = memory();
+    let define = |sink: &mut StoreSink, n: u32| sink.define(&DescribeOwned::Clock(clock_to_tape(n, &clock(n.into(), "device"))));
+    let most = u32::try_from(MODULE_CLOCKS_MAX).expect("few");
+    let mut module = StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink");
+    let mut app = StoreSink::for_app(begin(&store, "app"), &[]).expect("a sink");
+    for n in 1..=most {
+        define(&mut module, n).expect("up to the limit");
+        define(&mut app, n).expect("up to the limit");
+    }
+    let refused = define(&mut module, most + 1);
+    assert!(
+        matches!(refused, Err(SinkError::Clock { clock, why: ClockRefused::TooMany }) if clock.get() == most + 1),
+        "one more: {refused:?}"
+    );
+    define(&mut module, most).expect("one it has already");
+    define(&mut app, most + 1).expect("the app's own copy has no such limit");
 }
 
 #[test]

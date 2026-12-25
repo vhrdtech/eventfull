@@ -49,6 +49,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_feed_api`: each side says how many frames it has taken, and `Attach` carries a number (FEED-8).
 - `Store::readers` lists the cursors that read a store's runs and how far each is behind (FEED-4).
 - `Store::clock_names`: which clock a key means for each run, and the keys that runs define differently (CORE-235).
+- `ClockNames::taken_item` takes an item over from another project and names the clocks it lacks (CORE-235).
+- A module's run defines at most 256 clocks (`MODULE_CLOCKS_MAX`), else `ClockRefused::TooMany` (CORE-235).
 - `ef check` names runs of older builds whose shared clock or map was defined again (CORE-235).
 - Core wire `w4.18`: `StoreNote::FeedNumbers` and `StoreNote::ByModule`; older readers see an unknown note (FEED-6, FEED-7).
 - `StoreSink::stored_item` says which stored item a feed's number is after a gap; `FeedNumbers` reads it from the run (FEED-6).
@@ -125,6 +127,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
 - ww_tape is at e15cdb98; a clock that counts table rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
+- Breaking: `Compact` and `Prune` keep the clocks of the runs they remove, so marks on them stay (CORE-235).
+- A clock that a run defines is saved with that run; without the run it is not known, never another clock (CORE-235).
+- A call on a clock's name that no clock has any more is refused as `Refused::NoClock` (CORE-235).
+- A run whose inputs are all of modules counts as a module's (FEED-7).
 - Breaking: view `ClockRef` and `GroupKey::User` have `run`; hosts call `save_clocks` and `load_clocks` around a saved layout (CORE-235).
 - Breaking: views find clocks by name: `Lineage::spans`, `ClockFacts::of` and `Maps::read` take or give names (CORE-235).
 - Breaking: a run's data is converted with `ClockGraph::route_for` and `convert_for`, by its own maps first (CORE-235).
@@ -180,6 +186,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run no longer reads the clock or map that a later run defined under the same key (CORE-235).
 - A put of a referenced project's run that is refused leaves the run unknown to the project (CORE-160).
 - A map added to a reopened run without a new track is in the file once the run closes (CORE-121).
+- Names of clocks are made when a project opens, reads on or closes a run, not while a view draws (CORE-235).
 - An unsaved run takes no clock's plain key from a recording (CORE-235).
 - While recording, a loud moment no longer blackens a heat map's quieter parts (TL-371).
 - A track that stopped no longer says "live: being recorded" while its run is still written (TL-370).

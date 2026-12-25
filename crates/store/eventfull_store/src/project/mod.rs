@@ -1158,11 +1158,18 @@ impl ProjectInner {
         w.shown.as_ref().unwrap_or(&w.model.state).runs.get(&run).map(f)
     }
 
-    /// What `f` makes of each run of the state shown, and of the project whose file holds it, in the order of their ids.
-    pub(crate) fn map_runs<R>(&self, f: impl Fn(RunId, &eventfull_core::RunState, Option<ProjectId>) -> R) -> Vec<R> {
+    /// What is kept of the clocks of the runs that a trim took out of the project ([Prune::clocks](eventfull_core::Prune::clocks)).
+    pub(crate) fn runs_gone(&self) -> Vec<(RunId, Vec<eventfull_core::RemovedClock>)> {
         let w = self.lock();
         let state = w.shown.as_ref().unwrap_or(&w.model.state);
-        state.runs.iter().map(|(run, r)| f(*run, r, w.model.data_in(*run))).collect()
+        state.gone.iter().map(|(run, clocks)| (*run, clocks.clone())).collect()
+    }
+
+    /// What `f` makes of each run of the state shown, given the model too, in the order of their ids.
+    pub(crate) fn map_runs<R>(&self, f: impl Fn(RunId, &eventfull_core::RunState, &ProjectModel) -> R) -> Vec<R> {
+        let w = self.lock();
+        let state = w.shown.as_ref().unwrap_or(&w.model.state);
+        state.runs.iter().map(|(run, r)| f(*run, r, &w.model)).collect()
     }
 
     /// In a project open to read, the state as of every entry the follower applied so far, the refresh under way

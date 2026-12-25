@@ -1631,6 +1631,11 @@ impl RunWriter {
         Some(u32::try_from(i + 1).expect("clock numbers fit u32"))
     }
 
+    /// How many clocks the run has.
+    pub fn clocks_len(&self) -> usize {
+        self.shared.core().clocks.len()
+    }
+
     /// A track number no track of the run has: one above the highest added, 1 for a run without tracks. A producer
     /// joining a run it did not start numbers its tracks from here; none past the store's own numbers.
     pub fn next_track_number(&self) -> Result<u32, StoreError> {

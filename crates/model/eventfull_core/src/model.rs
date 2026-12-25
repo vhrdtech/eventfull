@@ -74,6 +74,8 @@ pub struct ProjectState {
     pub absorbed: BTreeMap<ProjectId, AbsorbedState>,
     /// The bytes in the project's own file, by hash ([PutBlob](crate::Call::PutBlob)).
     pub blobs: BTreeMap<ContentHash, StoredBlob>,
+    /// The clocks a prune kept of runs that left the project with it ([Prune::clocks](crate::Prune::clocks)).
+    pub gone: BTreeMap<RunId, Vec<RemovedClock>>,
 }
 
 /// One run of a [ProjectState].
@@ -939,14 +941,14 @@ impl ProjectModel {
                 Ok(Vec::new())
             }
             CallOwned::Compact(c) => self.compact(&c.runs, &c.clocks),
-            CallOwned::Prune(p) => self.prune(p.runs.as_deref().unwrap_or_default()),
+            CallOwned::Prune(p) => self.prune(p.runs.as_deref().unwrap_or_default(), &p.clocks),
             _ => return None,
         })
     }
 
     /// Closed runs whose pieces a prune removed leave the project: their slots, puts, cuts and pins go, and an entry
-    /// naming them is refused from now on. No inverse: their bytes are gone.
-    fn prune(&mut self, runs: &[RunId]) -> Applied {
+    /// naming them is refused from now on. No inverse: their bytes are gone. `clocks` are what it keeps of theirs.
+    fn prune(&mut self, runs: &[RunId], clocks: &[RemovedClock]) -> Applied {
         for run in runs {
             if !self.run(*run)?.is_closed() {
                 return Err(Refusal::Open { run: *run });
@@ -959,6 +961,9 @@ impl ProjectModel {
         self.state.pins.retain(|(_, r), _| !runs.contains(r));
         self.made.retain(|f, _| !runs.contains(&f.run));
         self.next.retain(|t, _| !matches!(t, EntryTrack::Facts(r) if runs.contains(r)));
+        for c in clocks.iter().filter(|c| runs.contains(&c.run)) {
+            self.state.gone.entry(c.run).or_default().push(*c);
+        }
         Ok(Vec::new())
     }
 

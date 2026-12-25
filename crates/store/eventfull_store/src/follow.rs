@@ -57,6 +57,7 @@ use ww_tape::piece::PieceHeadBlock;
 use ww_tape::{Block, BlockKind, Cut, DescribeOwned, OwnerId, PieceTapes, RecordTrack, TrackKindOwned};
 use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart, FollowWake, Followed};
 
+use crate::clock_graph::RunClocks;
 use crate::describe::{Described, Passed, TrackOwner, track_def_id};
 use crate::error::{Refused, StoreError};
 use crate::file_hold::Hold;
@@ -78,6 +79,8 @@ pub(crate) struct Refreshed {
     pub project: bool,
     /// The damage the walk stopped at changed.
     pub damage: bool,
+    /// What runs that were followed say of clocks, as of their close in this refresh; not one with stream files
+    pub closed: BTreeMap<RunId, RunClocks>,
     /// The project file was replaced by a compact and read again from its first block: what was read of the old one
     /// is let go.
     pub replaced: bool,
@@ -355,6 +358,8 @@ struct RunFollow {
     stream_defs: u64,
     /// A [Closed](CallOwned::Closed) entry of it was read, and no [Reopened](CallOwned::Reopened) after
     closed: bool,
+    /// A refresh ended with it open and showed it: its definitions are taken up to there
+    shown: bool,
 }
 
 impl RunFollow {
@@ -375,6 +380,7 @@ impl RunFollow {
             streams: BTreeMap::new(),
             stream_defs: 0,
             closed: false,
+            shown: false,
         }
     }
 
@@ -891,6 +897,7 @@ impl ProjectFollower {
     pub(crate) fn snapshot(&mut self, run: RunId) -> Option<(Arc<RunSnapshot>, Arc<Described>)> {
         let f = self.runs.get_mut(&run.to_tape())?;
         self.settled += f.settle(&self.common);
+        f.shown = true;
         let (snap, described) = f.snapshot(&self.verdicts, &self.damage);
         Some((Arc::new(snap), described))
     }
@@ -1194,6 +1201,14 @@ impl ProjectFollower {
                     if !f.pending.is_empty() {
                         out.runs.insert(f.run);
                     }
+                    // one that no refresh showed takes none of the definitions all runs share; a track in a stream file
+                    // may bring a clock that only its file defines
+                    if f.shown {
+                        self.settled += f.settle(&self.common);
+                        if !f.described.manifest.keys().any(|c| matches!(c, ChainRef::Stream(_))) {
+                            out.closed.insert(f.run, RunClocks::of(&f.described));
+                        }
+                    }
                     f.closed = true;
                     f.streams.clear();
                     f.stream_defs += 1;
@@ -1205,6 +1220,7 @@ impl ProjectFollower {
                     self.unread.insert(owner.0);
                 }
                 CallOwned::Reopened(_) => {
+                    out.closed.remove(&f.run);
                     f.closed = false;
                     // a run reopened before the walk's start kept its definitions, and takes its blocks with the runs
                     // open there

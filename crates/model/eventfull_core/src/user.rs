@@ -86,8 +86,8 @@ pub struct Anchor<'i> {
     pub clock: ClockKey,
     pub place: Place,
     pub on: On<'i>,
-    /// The run whose definition of `clock` is meant, when runs of the project define that key as clocks of different
-    /// rates or origins; none for the one its key names alone ([ClockRef]).
+    /// A run that defines `clock`: the clock is the one it defines. None for a clock that no run defines, and in what
+    /// older builds saved ([ClockRef]).
     #[default = None]
     #[since = "w4.18"]
     pub run: Option<RunId>,

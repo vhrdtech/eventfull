@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use eventfull_core::{
-    CallOwned, ClockRef, ClockSpan, EntryRef, FactRef, Layer, ProjectId, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote,
-    TrackId, Undo, WithdrawOwned,
+    CallOwned, ClockSpan, EntryRef, FactRef, Layer, ProjectId, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote, TrackId, Undo,
+    WithdrawOwned,
 };
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use ww_tape::TrackHash;
@@ -318,7 +318,9 @@ impl Store {
         } else {
             ProjectFile::create_resolved(path, options.project.clone(), below, resolver)?
         };
-        Ok(Self::opened(project, VerdictTable::of_project(path), (options, registry)))
+        let store = Self::opened(project, VerdictTable::of_project(path), (options, registry));
+        store.inner.make_clock_names();
+        Ok(store)
     }
 
     /// The store of `project`, open to write, every run it holds closed: the verdicts of its chunks kept in `verdicts`.
@@ -372,7 +374,9 @@ impl Store {
             registry.register(b);
         }
         let resolver = crate::references::Resolver::root(Arc::clone(&registry), path)?;
-        Self::open_following(path, options, follow, (resolver, given))
+        let store = Self::open_following(path, options, follow, (resolver, given))?;
+        store.inner.make_clock_names();
+        Ok(store)
     }
 
     /// A referenced project at `path`, opened to read with the options of the open that references it; a copy that
@@ -418,7 +422,7 @@ impl Store {
             return Err(e);
         }
         let inner = Arc::new(Inner::new(project, BTreeMap::new(), (Some(follower), verdicts), (options, registry)));
-        inner.take_followed(&first);
+        inner.take_followed(first);
         let watcher = match wake {
             Some(wake) => {
                 let weak = Arc::downgrade(&inner);
@@ -439,7 +443,7 @@ impl Store {
     pub fn refresh(&self) -> Result<bool, StoreError> {
         let Some(follower) = &self.inner.follower else { return Ok(false) };
         let found = follower.held("a follower that panicked leaves its runs in no state to trust").refresh()?;
-        Ok(self.inner.take_followed(&found))
+        Ok(self.inner.take_followed(found))
     }
 
     /// The newest failure of the follower's thread to read on since the last call ([Follow::Watched]); it goes on
@@ -720,7 +724,10 @@ impl Store {
         if options.storage == crate::Storage::Saved {
             self.inner.refuse_unsaved_inputs(run.inputs.iter().map(|i| i.run))?;
         }
-        let saved = self.inner.clock_names().save_record(run)?;
+        let names = self.inner.clock_names();
+        let saved = names.save_record(run)?;
+        // what a run makes of modules' data alone says no more of the clocks than the modules did
+        let of_modules = !run.inputs.is_empty() && run.inputs.iter().all(|i| names.is_by_module(i.run));
         let run: &RunRecordOwned = &saved;
         let claims = RunWriter::ids_of(run, &options, note.as_ref())?;
         if let Some(id) = claims.first() {
@@ -766,6 +773,9 @@ impl Store {
         }
         .map_err(unclaim)?;
         let id = writer.id();
+        if of_modules {
+            writer.mark_by_module().map_err(unclaim)?;
+        }
         if let Some((tracks, range)) = put {
             // over the tracks' tops as they are now: the rerun is the newest layer of each
             self.inner.put_unchecked(id, tracks, range, None).map_err(unclaim)?;
@@ -940,10 +950,11 @@ impl Store {
         actor: eventfull_core::Actor,
         make: impl FnOnce(&eventfull_core::ProjectModel, eventfull_core::EntryRef) -> Result<CallOwned, E>,
     ) -> Result<eventfull_core::EntryRef, crate::CallMadeError<E>> {
+        // of a call that puts no clock they are not needed, which is not known before it is made
         let names = self.inner.clock_names();
         let saved = |model: &eventfull_core::ProjectModel, next: eventfull_core::EntryRef| -> Result<CallOwned, crate::CallMadeError<E>> {
             let mut call = make(model, next).map_err(crate::CallMadeError::Maker)?;
-            names.save_call(&mut call).map_err(crate::CallMadeError::Store)?;
+            names.save_call(&mut call, model).map_err(crate::CallMadeError::Store)?;
             Ok(call)
         };
         let at = self.inner.project.call_made_as(actor, saved).map_err(|e| match e {
@@ -1375,7 +1386,7 @@ fn watch_loop(inner: &Weak<Inner>, wake: &FollowWake, poll: Duration) {
         let Some(follower) = &inner.follower else { return };
         let found = follower.held("a follower that panicked leaves its runs in no state to trust").refresh();
         match found {
-            Ok(found) => _ = inner.take_followed(&found),
+            Ok(found) => _ = inner.take_followed(found),
             // a read that failed is tried again at the next wake
             Err(e) => *inner.follow_failed.held("no panic holds the follower's failure") = Some(e),
         }
@@ -1813,7 +1824,7 @@ impl Inner {
 
     /// Take what a refresh of the follower found: a run being written shows as last read, one closed is read from
     /// the file; subscriptions are raised and waits on followed runs looked at again. Whether anything changed.
-    fn take_followed(&self, found: &Refreshed) -> bool {
+    fn take_followed(&self, mut found: Refreshed) -> bool {
         let Some(follower) = &self.follower else { return false };
         let mut follower = follower.held("a follower that panicked leaves its runs in no state to trust");
         *self.follow_status.held("no panic holds the follower's status") = (follower.damage().to_vec(), follower.passed());
@@ -1843,6 +1854,14 @@ impl Inner {
             }
         }
         drop(follower);
+        let compacts = self.project.inner().compacts();
+        let closed = seen.iter().filter(|(_, e)| matches!(e, Entry::Closed)).filter_map(|(run, _)| {
+            let of = state.runs.get(run).filter(|r| crate::clock_graph::can_tell_clocks(r))?;
+            // one of another project is read there
+            self.project.data_in(*run).filter(|p| *p == self.project.id())?;
+            Some((*run, crate::clock_graph::Session::of(compacts, of)))
+        });
+        let closed: Vec<_> = closed.collect();
         if found.replaced {
             let old = std::mem::replace(&mut *self.lock_runs(), seen.into_iter().collect());
             self.lock_readers().clear();
@@ -1862,7 +1881,22 @@ impl Inner {
             // a run a trim took out of the project (CORE-164)
             runs.retain(|id, e| !matches!(e, Entry::Closed) || state.runs.contains_key(id));
         }
+        // a view asks for the names of the clocks as it is drawn: what they need of the file is read here, before the
+        // state that names the runs shows
+        {
+            let mut kept = self.lock_run_clocks();
+            for (run, session) in &closed {
+                if let Some(of) = found.closed.remove(run) {
+                    kept.insert(*run, (*session, Arc::new(of)));
+                }
+            }
+        }
+        self.read_run_clocks(&closed);
         self.project.inner().show_followed((state, version));
+        // a store that nobody asked yet may be one that a project opens beneath it, holding locks that the names need
+        if self.lock_clock_names().is_some() {
+            self.make_clock_names();
+        }
         self.hub.raise();
         self.others.wake_if(
             |w| found.runs.contains(&w.run) || !matches!(self.locate(w.run, w.track), Located::Followed(_) | Located::NotYet),
@@ -2147,6 +2181,7 @@ impl Inner {
             pending.remove(id);
         }
         drop(pending);
+        self.make_clock_names();
         self.hub.raise();
         for l in &lives {
             l.end_waits(WaitsEnded::Closed);
@@ -2255,7 +2290,8 @@ impl Inner {
         let names = new.map_or_else(|| Arc::clone(&known), |of| Arc::new(self.clock_names_with(run, &of)));
         let named = |key: ClockKey| names.name(run, key);
         let range = range.map(|r| match known.saved(r.clock) {
-            ClockRef { run: None, key } => named(key),
+            // a key is the run's own clock of it, a name the clock of that name
+            saved if saved.key == r.clock => named(r.clock),
             saved => names.resolve(saved).unwrap_or(r.clock),
         });
         for track in tracks {
@@ -2756,7 +2792,7 @@ pub(crate) mod tests {
         assert_eq!(reader.project().state(), before, "the state before the store took the refresh");
         assert_eq!(reader.project().version(), version, "the version before the store took the refresh");
 
-        assert!(reader.inner.take_followed(&found), "the store took a change");
+        assert!(reader.inner.take_followed(found), "the store took a change");
         let state = reader.project().state();
         assert!(state.runs.get(&b).is_some_and(eventfull_core::RunState::is_closed), "run b is shown closed");
         assert!(reader.project().version() > version, "the version names the change");

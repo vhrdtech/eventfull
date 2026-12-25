@@ -16,9 +16,9 @@ use crate::model::{CutState, ManualSegment, ProjectModel, PutState, RunState, Su
 use crate::project::Missing;
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
-    AbsorbedSlotOwned, CutSlotOwned, EntryMark, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, NextSlot, PinKey,
-    PinSlot, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey, RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey,
-    SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
+    AbsorbedSlotOwned, CutSlotOwned, EntryMark, GoneSlotOwned, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned,
+    NextSlot, PinKey, PinSlot, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey, RunSlotOwned, RunTrackKey, SegmentKey,
+    SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
 };
 use crate::user::UserItemOwned;
 use eventfull_time::Tick;
@@ -72,6 +72,7 @@ impl ProjectModel {
             CallOwned::DefineActor(a) => _ = keys.insert(SlotKey::Actor(a.id)),
             CallOwned::Absorb(a) => _ = keys.insert(SlotKey::Absorbed(a.project)),
             CallOwned::PutBlob(p) => _ = keys.insert(SlotKey::Blob(p.blob.hash)),
+            CallOwned::Prune(p) => keys.extend(p.clocks.iter().map(|c| SlotKey::Gone(c.run))),
             CallOwned::DropBlobs(d) => keys.extend(d.hashes.iter().map(|h| SlotKey::Blob(*h))),
             _ => {}
         }
@@ -134,6 +135,7 @@ impl ProjectModel {
             SlotKey::Tracks(p) => SlotOwned::Tracks(self.tracks_slot(p)?),
             SlotKey::Track(k) => SlotOwned::Track(self.track_slot(k)?),
             SlotKey::Blob(hash) => SlotOwned::Blob(*self.state.blobs.get(&hash)?),
+            SlotKey::Gone(run) => SlotOwned::Gone(GoneSlotOwned { clocks: self.state.gone.get(&run)?.clone() }),
             SlotKey::Unknown(_) => return None,
         })
     }
@@ -164,6 +166,7 @@ impl ProjectModel {
         keys.extend(self.first_ref.keys().chain(self.state.references.keys()).map(|p| SlotKey::Reference(*p)));
         keys.extend(self.state.absorbed.keys().map(|p| SlotKey::Absorbed(*p)));
         keys.extend(self.state.blobs.keys().map(|h| SlotKey::Blob(*h)));
+        keys.extend(self.state.gone.keys().map(|run| SlotKey::Gone(*run)));
         keys.into_iter().filter_map(|k| Some((k, self.slot(k)?))).collect()
     }
 
@@ -247,6 +250,13 @@ impl ProjectModel {
             Some(call) => put_by(call, id),
             None => self.carried_items.get(&id)?.puts.get(&at),
         }
+    }
+
+    /// The place among this project's entries of the first put of run `run`: where the project first showed a run of
+    /// another one. None for a run never put.
+    pub fn first_put(&self, run: crate::RunId) -> Option<u64> {
+        let of_run = FactRef { run, ordinal: 0 }..=FactRef { run, ordinal: u64::MAX };
+        self.made.range(of_run).find_map(|(f, _)| self.mark(EntryRef::Fact(*f))).map(|m| m.place)
     }
 
     /// The mark of entry `at`, applied or carried.
@@ -412,6 +422,7 @@ impl ProjectModel {
             (SlotKey::Blob(hash), SlotOwned::Blob(b)) if b.blob.hash == hash && self.check_blob(&b.blob).is_ok() => {
                 _ = self.state.blobs.insert(hash, b);
             }
+            (SlotKey::Gone(run), SlotOwned::Gone(g)) => _ = self.state.gone.insert(run, g.clocks),
             (SlotKey::Segment(k), SlotOwned::Segment(s)) => self.take_segment((k.from.into(), k.to.into(), k.a0), s),
             (SlotKey::RunSegment(k), SlotOwned::Segment(s)) => self.take_segment((k.from, k.to, k.a0), s),
             (SlotKey::Pin(k), SlotOwned::Pin(p)) => {

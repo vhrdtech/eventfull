@@ -4,17 +4,17 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use eventfull_core::{ClockRef, ProjectId, RunId};
+use eventfull_core::{ClockRef, InputReadOwned, ProjectId, RunId};
 use eventfull_feed::WriteItems as _;
 use eventfull_feed_store::{FeedEnd, SinkError, StoreSink};
-use eventfull_store::describe::clock_to_tape;
-use eventfull_store::{Aborted, MissingReferences, ProjectOptions, Store, StoreError, StoreOptions};
-use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
-use ww_tape::{DescribeOwned, Magnitude};
+use eventfull_store::describe::{clock_to_tape, track_def_id};
+use eventfull_store::{Aborted, CloseAs, LeftOutWhy, MissingReferences, ProjectOptions, Store, StoreError, StoreOptions};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+use ww_tape::{ClockNum, DescribeOwned, Magnitude, TrackDefOwned};
 
 use crate::attack::{define_clock, define_map, define_track, end, in_file, items, module_says, recorded};
-use crate::made::begin;
-use crate::source::{clock, instants};
+use crate::made::{begin, begin_of};
+use crate::source::{add, clock, instants};
 
 const DEVICE: ClockKey = ClockKey(7);
 const HOST: ClockKey = ClockKey(9);
@@ -33,6 +33,17 @@ fn module(store: &Store, clocks: &[Clock], ahead: Option<i64>) -> RunId {
     news.extend([define_track(&instants(1, "made")), items(1, 0, &[10], 1), end(1, 1)]);
     module_says(news, &mut sink);
     sink.close(FeedEnd::Finished).expect("closes");
+    run
+}
+
+/// A run of an app made of the runs `inputs`, with a track on `clock`.
+fn made_of(store: &Store, name: &str, inputs: &[RunId], clock: &Clock) -> RunId {
+    let input = |run: &RunId| InputReadOwned { run: *run, tracks: vec![], last_close: None };
+    let mut writer = begin_of(store, name, inputs.iter().map(input).collect());
+    writer.add_clock(clock).expect("a clock");
+    add(&mut writer, &instants(1, name)).push(Tick(10), Tick(10), 0, &[1]).expect("an event");
+    let run = writer.id();
+    writer.close(CloseAs::Closed).expect("closes");
     run
 }
 
@@ -56,7 +67,6 @@ fn with_library(dir: &Path) -> (Arc<Store>, ProjectId, RunId) {
 
 /// The recording is removed; a module repeated its clock, as one does that was given the recording.
 #[test]
-#[ignore = "CORE-235: a compact forgets the clock of a removed recording"]
 fn a_module_does_not_place_the_clock_of_a_recording_removed_by_a_compact() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = in_file(dir.path(), "p.wwt");
@@ -73,7 +83,6 @@ fn a_module_does_not_place_the_clock_of_a_recording_removed_by_a_compact() {
 }
 
 #[test]
-#[ignore = "CORE-235: a compact forgets the clock of a removed recording"]
 fn a_key_stays_with_a_removed_recording_that_only_a_module_agrees_with() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = in_file(dir.path(), "p.wwt");
@@ -86,7 +95,6 @@ fn a_key_stays_with_a_removed_recording_that_only_a_module_agrees_with() {
 }
 
 #[test]
-#[ignore = "CORE-235: a recording that does not read loses its key"]
 fn a_module_takes_no_key_while_a_recording_does_not_read() {
     let dir = tempfile::tempdir().expect("scratch");
     let (store, _, run) = with_library(dir.path());
@@ -130,7 +138,6 @@ fn a_module_takes_no_key_from_a_recording_its_own_project_removed() {
 
 /// As above, with another recording in the library that agrees with the one removed.
 #[test]
-#[ignore = "CORE-235: a compact forgets the clock of a removed recording"]
 fn a_module_takes_no_key_from_a_removed_recording_that_another_agrees_with() {
     let dir = tempfile::tempdir().expect("scratch");
     let (store, _, run) = with_library(dir.path());
@@ -147,7 +154,6 @@ fn a_module_takes_no_key_from_a_removed_recording_that_another_agrees_with() {
 
 /// An app's run over a module's track, a filter say, defines the clock of that track again, and no module made it.
 #[test]
-#[ignore = "CORE-235: the key goes to a later run of the project itself"]
 fn a_run_made_of_a_modules_track_takes_no_key_from_a_recording() {
     let dir = tempfile::tempdir().expect("scratch");
     let (store, _, run) = with_library(dir.path());
@@ -158,7 +164,6 @@ fn a_run_made_of_a_modules_track_takes_no_key_from_a_recording() {
 }
 
 #[test]
-#[ignore = "CORE-235: an app run over a module track takes its clock"]
 fn a_run_made_of_a_modules_track_leaves_the_modules_map() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = in_file(dir.path(), "p.wwt");
@@ -167,13 +172,32 @@ fn a_run_made_of_a_modules_track_leaves_the_modules_map() {
     store.set_current(made).expect("shown");
     let joined = |store: &Store| store.clock_graph().expect("the graph").has_path(DEVICE, HOST);
     assert!(joined(&store), "the module places its own clock");
-    recorded(&store, "filter of the module's track", &[slow()], None);
+    made_of(&store, "filter of the module's track", &[made], &slow());
     assert!(joined(&store), "a filter over the module's track took it off the axis");
+}
+
+/// A run made of a module's data and of a recording's is no module's: what it says of a clock may come from the recording.
+/// So the clock is no longer the module's own, and the module's map does not place it.
+#[test]
+fn a_run_made_of_a_module_and_a_recording_is_no_modules() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = in_file(dir.path(), "p.wwt");
+    let (host, _) = recorded(&store, "host", &[clock(HOST.0, "host")], None);
+    let made = module(&store, &[slow(), clock(HOST.0, "host")], Some(1000));
+    store.set_current(made).expect("shown");
+    let of_both = made_of(&store, "of both", &[made, host], &slow());
+    let of_module = made_of(&store, "of the module's", &[made], &slow());
+    let of_that = made_of(&store, "of what is made of it", &[of_module], &slow());
+    let marked = |run| store.described(run).expect("the definitions").by_module();
+    assert_eq!([of_both, of_module, of_that].map(marked), [false, true, true]);
+    let graph = store.clock_graph().expect("the graph");
+    assert!(!graph.has_path(DEVICE, HOST), "the clock is not the module's own any more");
+    let whys: Vec<_> = graph.left_out().iter().map(|l| l.why).collect();
+    assert_eq!(whys, [LeftOutWhy::Foreign], "and the graph says so");
 }
 
 /// A comment on a module's clock, whose key nobody else has yet.
 #[test]
-#[ignore = "CORE-235: the key goes from a module to a later recording"]
 fn what_is_saved_on_a_modules_clock_stays_on_it_when_a_recording_comes() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = in_file(dir.path(), "p.wwt");
@@ -186,7 +210,6 @@ fn what_is_saved_on_a_modules_clock_stays_on_it_when_a_recording_comes() {
 
 /// No module: a recording of the project's own after one of a library.
 #[test]
-#[ignore = "CORE-235: the key goes to a later run of the project itself"]
 fn a_later_recording_takes_no_key_from_one_of_a_referenced_project() {
     let dir = tempfile::tempdir().expect("scratch");
     let (store, _, run) = with_library(dir.path());
@@ -197,7 +220,6 @@ fn a_later_recording_takes_no_key_from_one_of_a_referenced_project() {
 
 /// The name in memory of a second clock is made of its key and run, which a module is given.
 #[test]
-#[ignore = "CORE-235: a key equal to a name changes the name"]
 fn a_module_that_defines_the_name_of_a_clock_as_a_key_changes_no_name() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = in_file(dir.path(), "p.wwt");
@@ -210,6 +232,49 @@ fn a_module_that_defines_the_name_of_a_clock_as_a_key_changes_no_name() {
         name,
         "a view that holds the name now means the module's clock"
     );
+}
+
+/// The module writes in a library where nothing has the name, while the project that shows its run reads on in it.
+#[test]
+fn a_module_of_a_library_changes_no_name_of_the_project() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let lib = in_file(dir.path(), "lib.wwt");
+    let id = lib.project().id();
+    let mut writer = begin(&lib, "module");
+    writer.mark_by_module().expect("marks");
+    let made = writer.id();
+    let mut define = |n: u32, c: &Clock| {
+        // a file has the clocks that its tracks are on
+        let clock = ClockNum::new(writer.add_clock(c).expect("a clock"));
+        let def = TrackDefOwned { clock, ..instants(n, &format!("made.{n}")) };
+        add(&mut writer, &def).push(Tick(10), Tick(10), 0, &[1]).expect("an event");
+        lib.project().flush().expect("flushes");
+    };
+    define(1, &clock(HOST.0, "host"));
+
+    let store = in_file(dir.path(), "p.wwt");
+    recorded(&store, "first", &[clock(DEVICE.0, "device")], None);
+    let (second, _) = recorded(&store, "second", &[slow()], None);
+    store.refer(id, "lib.wwt", false).expect("refers");
+    let track = track_def_id(&instants(1, "made.1"));
+    store.put_from(id, made, &[track], None, Aborted::Allow).expect("shown");
+    let name = store.clock_names().name(second, DEVICE);
+    assert_ne!(name, DEVICE);
+
+    define(2, &clock(name.0, "guessed"));
+    let library = store.referenced(id).expect("found");
+    assert!(library.refresh().expect("reads on"));
+    let follows = |store: &Store, when: &str| {
+        let names = store.clock_names();
+        assert_eq!(names.name(second, DEVICE), name, "{when}: the recording's clock");
+        let guessed = names.name(made, name);
+        assert_ne!(guessed, name, "{when}: the module's clock gives way");
+        assert_eq!(names.saved(guessed), ClockRef { key: name, run: Some(made) }, "{when}");
+    };
+    follows(&store, "read on");
+    drop(library);
+    let store = reopened(store, dir.path());
+    follows(&store, "opened again");
 }
 
 #[test]

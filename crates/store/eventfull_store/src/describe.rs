@@ -1150,6 +1150,8 @@ pub struct Described {
     by_id: BTreeMap<eventfull_core::TrackId, u32>,
     /// Records taken that changed what it says
     changes: Changes,
+    /// Those of them that may have changed what it says of clocks
+    clock_changes: Changes,
     /// Whose tracks it takes
     owner: TrackOwner,
     /// The owner of the piece whose records it takes; none when not known (a piece whose head is lost)
@@ -1312,6 +1314,9 @@ impl Described {
             _ => false,
         };
         self.changes.0 += u64::from(changed);
+        // an item may own the clocks, or say who made the run
+        let of_clocks = matches!(d, DescribeOwned::Clock(_) | DescribeOwned::Item(_));
+        self.clock_changes.0 += u64::from(changed && of_clocks);
         Ok(())
     }
 
@@ -1511,6 +1516,7 @@ impl Described {
                 }
                 let changed = self.forget_clock(number);
                 self.changes.0 += u64::from(changed);
+                self.clock_changes.0 += u64::from(changed);
                 true
             }
             Passed::Map { from, to } => !(self.holds_clock(from) && self.holds_clock(to)),
@@ -1568,6 +1574,11 @@ impl Described {
     /// Records taken so far that changed what it says: equal counts of one reader say the same.
     pub fn changes(&self) -> u64 {
         self.changes.0
+    }
+
+    /// [Self::changes] that may have changed which clocks it defines or whose they are, none for a map or a track alone.
+    pub(crate) fn clock_changes(&self) -> u64 {
+        self.clock_changes.0
     }
 
     /// The newest wire version of `eventfull_core`'s types its records state, as each track and typed item states
