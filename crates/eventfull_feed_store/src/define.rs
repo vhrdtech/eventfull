@@ -7,16 +7,20 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_store::describe::{Described, clock_to_tape, segment_to_tape, track_def_id};
 use eventfull_time::{Clock, ClockKey};
 use shrink_wrap::prelude::*;
+use ww_self::signature::api_hash;
 use ww_tape::{ClockMapOwned, ClockNum, Definitions, Describe, DescribeOwned, Slot, TrackRepeat};
 
 use crate::numbering::Numbering;
 use crate::source::{SourceError, StoreTrack};
 
 /// Numbers the clocks of the runs of a feed: each clock of each run is one of its own, and keeps its number at every
-/// attach. The numbers a store gives are no guide: a run has others once it is closed.
+/// attach, also of a source made after a restart: the number comes from the run and the key. The numbers a store gives
+/// are no guide: a run has others once it is closed.
 #[derive(Debug, Default)]
 pub(crate) struct Definer {
     clocks: BTreeMap<(RunId, ClockKey), ClockNum>,
+    /// The numbers of `clocks`
+    taken: BTreeSet<ClockNum>,
     /// What was given of each since the beginning: a run may replace a map
     given: BTreeMap<Slot, Arc<[u8]>>,
     /// Whose numbers each track has, None for those of its run: once told, a feed keeps them at every attach
@@ -111,9 +115,25 @@ impl Definer {
 
     /// The number in the feed of clock `key` of `run`.
     fn clock(&mut self, run: RunId, key: ClockKey) -> ClockNum {
-        let next = u32::try_from(self.clocks.len()).unwrap_or(u32::MAX).saturating_add(1);
-        *self.clocks.entry((run, key)).or_insert(ClockNum::new(next))
+        if let Some(number) = self.clocks.get(&(run, key)) {
+            return *number;
+        }
+        let mut number = clock_number(run, key);
+        while !self.taken.insert(number) {
+            number = ClockNum::new(number.get().wrapping_add(1));
+        }
+        self.clocks.insert((run, key), number);
+        number
     }
+}
+
+/// The number of clock `key` of `run` in every feed. Two clocks of a feed that share one are a rare chance; the later one
+/// takes the next, which a source made after a restart may see the other way round. The receiver then refuses the feed.
+fn clock_number(run: RunId, key: ClockKey) -> ClockNum {
+    let mut named = run.to_tape().0.to_vec();
+    named.extend_from_slice(&key.0.to_le_bytes());
+    let [a, b, c, d, ..] = api_hash(&named);
+    ClockNum::new(u32::from_le_bytes([a, b, c, d]))
 }
 
 /// `needed`, what a track needs, so that each definition follows those it names. An epoch clock is not valid without
@@ -200,6 +220,7 @@ mod tests {
         described.tracks = BTreeMap::from([(1, def)]);
 
         let run = RunId { record: [1; 16], nonce: 0 };
+        let key_of = |number: ClockNum| [1, 2, 3].into_iter().find(|key| clock_number(run, ClockKey(*key)) == number);
         let track = StoreTrack { number: TrackNum::new(9), run, id, first_item: ItemNum::ZERO };
         let mut definer = Definer::default();
         let defined = definer.tracks(run, &[track], &described).expect("definitions that go together");
@@ -210,12 +231,23 @@ mod tests {
         for record in &defined.records {
             order.push(match Describe::from_ww_bytes(record).expect("a record") {
                 Describe::Clock(c) => c.label.to_owned(),
-                Describe::Map(m) => format!("{} to {}", m.from.get(), m.to.get()),
+                Describe::Map(m) => format!("{:?} to {:?}", key_of(m.from), key_of(m.to)),
                 Describe::Track(t) => format!("track {}", t.number.get()),
                 other => panic!("not needed: {other:?}"),
             });
         }
-        assert_eq!(order, ["clock 3", "clock 2", "2 to 3", "clock 1", "1 to 2", "track 9"], "each after those it needs");
+        assert_eq!(
+            order,
+            [
+                "clock 3",
+                "clock 2",
+                "Some(2) to Some(3)",
+                "clock 1",
+                "Some(1) to Some(2)",
+                "track 9"
+            ],
+            "each after those it needs"
+        );
         let again = definer.tracks(run, &[track], &described).expect("the same definitions");
         assert!(again.iter().all(|d| d.records.is_empty()), "what was given is not given again");
 
@@ -227,7 +259,7 @@ mod tests {
         };
         let map = Describe::from_ww_bytes(record).expect("a record");
         assert!(
-            matches!(map, Describe::Map(ref m) if (m.from.get(), m.to.get()) == (2, 3)),
+            matches!(map, Describe::Map(ref m) if (key_of(m.from), key_of(m.to)) == (Some(2), Some(3))),
             "that replaces it: {map:?}"
         );
     }

@@ -623,6 +623,8 @@ fn clocks_keep_their_numbers_though_a_closed_run_has_others() {
     assert_ne!(closed, written, "the store numbers clocks anew, else this shows nothing");
     reads.resume();
     assert_eq!(numbers(&reads.all(DELAY_MAX)), before, "the feed does not");
+    let mut anew = Reads::new(&store, sending);
+    assert_eq!(numbers(&anew.all(Duration::ZERO)), before, "nor does a source made after a restart");
 }
 
 #[test]
