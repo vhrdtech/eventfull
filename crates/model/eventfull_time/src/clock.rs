@@ -132,6 +132,12 @@ impl Clock {
         &self.label
     }
 
+    /// This clock under the key `key`: what a store calls it where runs define one key as different clocks.
+    #[must_use]
+    pub fn with_key(self, key: ClockKey) -> Self {
+        Self { key, ..self }
+    }
+
     /// `ticks` in seconds, exactly; `None` past `i128`.
     pub fn seconds(&self, ticks: Ticks) -> Option<Exact<Second>> {
         let (num, den) = self.per_second.parts();

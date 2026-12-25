@@ -44,7 +44,12 @@ fn folder_options() -> StoreOptions {
 fn comment(store: &Store, n: u64, attachments: Vec<BlobRef>) -> CallOwned {
     CallOwned::PutItem(UserItemOwned {
         id: item_id(store, n),
-        anchors: vec![AnchorOwned { clock: HOST, place: Place::At(Tick(4)), on: OnOwned::Time }],
+        anchors: vec![AnchorOwned {
+            clock: HOST,
+            place: Place::At(Tick(4)),
+            on: OnOwned::Time,
+            run: None,
+        }],
         parent: None,
         payload: TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: Vec::new() },
         based_on: None,

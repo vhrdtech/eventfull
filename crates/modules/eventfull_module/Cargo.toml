@@ -11,6 +11,8 @@ include.workspace = true
 publish = false
 
 [dependencies]
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["std", "local"] }
 eventfull_module_api = { workspace = true, features = ["local"] }
 futures-lite = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
@@ -25,7 +27,11 @@ ww_client_server = { workspace = true, features = ["std"] }
 ww_device = { workspace = true }
 
 [dev-dependencies]
+exact_units = { workspace = true, features = ["std"] }
 tempfile = { workspace = true }
+# paused time
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+ww_tape = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

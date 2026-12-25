@@ -16,9 +16,10 @@ mod place;
 mod write;
 
 use core::fmt;
+use std::sync::Arc;
 
 use eventfull_core::{ClockKey, EntryRef, ItemRef, TrackId};
-use eventfull_store::{ResolvedThread, Store, StoreError, Thread, ThreadFilter, ViewClock};
+use eventfull_store::{ClockNames, ResolvedThread, Store, StoreError, Thread, ThreadFilter, ViewClock};
 use eventfull_time::TickSpan;
 
 pub use compose::{CommentLimit, Draft, DraftOf, tags_of};
@@ -174,8 +175,8 @@ pub struct CommentView {
     /// The view's reference clock, which threads are placed on.
     clock: ClockKey,
     filter: CommentFilter,
-    /// The project's version the threads were read at; none to read again.
-    read: Option<u64>,
+    /// The project's version the threads were read at, and the names of its clocks then; none to read again.
+    read: Option<(u64, Arc<ClockNames>)>,
     /// In order of their hulls' starts, threads without a hull last, each order kept by root.
     threads: Vec<ShownThread>,
     focus: Option<focus::Focus>,
@@ -239,17 +240,18 @@ impl CommentView {
     /// The store did not read; the threads stay as they were.
     pub fn refresh(&mut self, store: &Store, view: Option<ViewClock<'_>>, env: &dyn AnchorEnv) -> Result<bool, StoreError> {
         let version = store.project().version();
-        if self.read == Some(version) {
+        let names = store.clock_names();
+        if self.read.as_ref().is_some_and(|(v, n)| *v == version && Arc::ptr_eq(n, &names)) {
             return Ok(false);
         }
         let read = store.threads(&self.filter.threads, view)?;
-        let mut threads: Vec<ShownThread> = read.into_iter().map(|t| self.placed(t, env)).collect();
+        let mut threads: Vec<ShownThread> = read.into_iter().map(|t| self.placed(t, &names, env)).collect();
         if let Some(sel) = &self.filter.selection {
             threads.retain(|t| t.on_selection(sel));
         }
         threads.sort_by_key(|t| (t.hull.is_none(), t.hull.map(TickSpan::start), t.root()));
         self.threads = threads;
-        self.read = Some(version);
+        self.read = Some((version, names));
         if let Some(f) = &self.focus
             && self.index(f.root).is_none()
         {
@@ -258,19 +260,19 @@ impl CommentView {
         Ok(true)
     }
 
-    /// `thread` with each anchor placed on the view's clock.
-    fn placed(&self, thread: ResolvedThread, env: &dyn AnchorEnv) -> ShownThread {
+    /// `thread` with each anchor placed on the view's clock, the clocks named by `names`.
+    fn placed(&self, thread: ResolvedThread, names: &ClockNames, env: &dyn AnchorEnv) -> ShownThread {
         let on_view: Vec<Option<TickSpan>> = thread
             .thread
             .anchors
             .iter()
             .zip(&thread.resolved)
             .map(|(a, r)| {
-                let span = r.span?;
+                let (span, clock) = (r.span?, names.of_anchor(a)?);
                 match r.state {
                     eventfull_store::AnchorState::NoMap | eventfull_store::AnchorState::Unknown => None,
-                    _ if a.clock == self.clock => Some(span),
-                    _ => env.map(span, a.clock, self.clock),
+                    _ if clock == self.clock => Some(span),
+                    _ => env.map(span, clock, self.clock),
                 }
             })
             .collect();

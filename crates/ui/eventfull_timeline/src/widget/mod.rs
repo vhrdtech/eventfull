@@ -1116,6 +1116,7 @@ impl Timeline {
         self.list_layout.keep_apart(&layout.apart());
         self.list_layout.set_pinned(&self.pinned_runs());
         self.list_layout.follow(&self.store, &mut self.shown);
+        view.follow_names(self.shown.tracks.clock_graph().names());
         view.set_quiet(self.list_layout.quiet(view.clock().key()));
         let picked = self.picked_tracks();
         let (stretches, edges) = self.list_layout.stretches(layout, &picked, frame.run);

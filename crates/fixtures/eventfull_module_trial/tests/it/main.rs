@@ -2,6 +2,11 @@
 
 mod confine;
 mod end;
+mod feed;
+mod feed_hostile;
+mod feed_lies;
+mod feed_link;
+mod feed_store;
 mod find;
 mod hostile;
 mod kit;

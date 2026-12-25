@@ -22,15 +22,19 @@
 ///
 /// - `contract`: the contract's crate, two colons, and the trait with `#[ww_api_root]` in it. The crate is written as one name.
 /// - `terms`: the constant of the contract's crate that is its `Contract`: how large a message may be, how long a call
-///   may take.
+///   may take, how much a credit sink buffers.
 /// - `local`: the path of the contract's local trait as text in quotes. `module` implements this trait.
 /// - `id`, `wire`: the two constants the contract's crate has for its API root, `<ROOT>_FULL_GID` and
 ///   `<ROOT>_WIRE_VERSION`. A host compares them with its own.
 /// - `module`: the author's type, by a path that starts with `crate::`. All calls share one value of it, so it is
 ///   `Send`, `Sync` and holds no borrow; what a call changes stands behind a lock.
 ///
+/// A sink of the contract is a method of the local trait that reads its items to their end. It runs beside the calls, on
+/// their thread: work between two items that takes long holds them up. The items of an open credit sink also come while a
+/// call runs, but opening any sink or stream waits for the calls before it: a host opens them before a long call.
+///
 /// The module's crate depends on the contract's crate, `eventfull_module_api` and `wire_weaver`, which the generated
-/// code names.
+/// code names, and on `ww_stream` where the contract has a credit sink.
 ///
 /// # The end
 ///
@@ -58,7 +62,7 @@ macro_rules! serve {
             use ::std::process::ExitCode;
             use ::std::sync::Arc;
 
-            use $crate::private::{Backend, COMPACT_VERSION, Connection, LinkConfig, Pumps, Serves};
+            use $crate::private::{Backend, COMPACT_VERSION, Connection, LinkConfig, Pumps, Serves, ServesSinks, SinkLimits};
 
             /// The server of one connection: the shared module and the connection's pumps.
             pub struct Server {
@@ -76,6 +80,18 @@ macro_rules! serve {
 
                 fn pumps(&self) -> &Pumps {
                     &self.pumps
+                }
+            }
+
+            impl ServesSinks for Server {
+                type Handle = Arc<$module>;
+
+                fn service_handle(&self) -> Arc<$module> {
+                    Arc::clone(&self.module)
+                }
+
+                fn sink_limits(&self) -> SinkLimits {
+                    SinkLimits::new(SinkLimits::DEFAULT.items_queued_max, $terms.credit.get())
                 }
             }
 

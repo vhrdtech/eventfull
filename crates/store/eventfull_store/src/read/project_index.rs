@@ -7,8 +7,8 @@
 //!
 //! [ProjectIndex] reads it once. Each definition is classified by whose it is ([Passed]) and filed under that owner,
 //! each entry under the owner of its track, or of the records in its block. A run's reader is given its own alone: its
-//! open costs what its own data costs, whatever other runs the project holds. What is no one run's goes to every
-//! reader: a clock, a map, a bundle, an entry whose owner can't be told (a block that doesn't read, a track no
+//! open costs what its own data costs, whatever other runs the project holds. A clock is its run's too, and
+//! so is a map between its clocks. What is no one run's goes to every reader: a clock without an owner, a bundle, an entry whose owner can't be told (a block that doesn't read, a track no
 //! definition names). So does each definition of a track number that definitions of the file give to several owners: a
 //! reader lets its track of that number go where another owner takes it
 //! ([Described::pass](crate::describe::Described::pass)).
@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex};
 
+use eventfull_core::{ChainRef, TrackId};
 use shrink_wrap::prelude::*;
 use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
 use ww_tape::{Block, BlockKind, ByteSource, DescribeOwned, ItemHash, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
@@ -39,9 +40,9 @@ use ww_tape_fs::follow::FollowFrom;
 use super::{
     Ahead, Damage, KeptPiece, PieceFound, SourceFound, kept_pieces, opened_blocks, piece_found, piece_owner, read_err, source_err,
 };
-use crate::describe::{Described, Passed, TrackOwner, Wires, tracks_defined};
+use crate::describe::{Defined, Described, ItemOf, Passed, TrackOwner, Wires, item_of, tracks_defined_by};
 use crate::error::StoreError;
-use crate::sources::{PieceFile, PieceSources};
+use crate::sources::{OpenFiles, PieceFile, PieceFiles, PieceSources};
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
 
@@ -64,8 +65,19 @@ pub(crate) struct ProjectIndex {
     damage: Vec<Damage>,
     /// Each piece's entries and definitions, None where its index doesn't read
     pieces: Vec<Option<Filed>>,
+    /// Whether a reader takes every piece, in the order they lie in the file
+    in_order: bool,
     /// Where a follower of the file starts: right after its last piece's newest checkpoint, or its last close
     from: Option<FollowFrom>,
+}
+
+/// Whether a reader of the pieces `infos` refuses none of them and takes them in this order.
+fn in_order(infos: &[KeptPiece]) -> bool {
+    let reads = |p: &KeptPiece| p.version.is_none() && p.close_error.is_none() && p.head_read().is_none_or(|h| h.error.is_none());
+    let summaries: Vec<_> = infos.iter().filter_map(|p| p.summary.clone()).collect();
+    infos.iter().all(reads)
+        && summaries.len() == infos.len()
+        && ww_tape::piece::check_chain(&summaries).order.iter().copied().eq(0..infos.len())
 }
 
 /// Where a follower of the project file `t` reads may start: right after the newest checkpoint of its last piece, or
@@ -113,6 +125,8 @@ struct Filed {
     definitions: ByOwner,
     pages: ByOwner,
     puts: ByOwner,
+    /// Positions of the definitions every reader takes that may say something of clocks
+    clocks_for_every: Vec<u32>,
 }
 
 /// Positions in a list of a piece, by the reader that takes what is there.
@@ -146,25 +160,13 @@ impl ByOwner {
 /// every bundle of the file, so the bytes are shared: a project keeps a set per release of each of its apps.
 pub(crate) type Bundles = BTreeMap<ItemHash, (Vec<u8>, Arc<[u8]>)>;
 
-/// The bundles among the definitions `found` lists.
-fn bundles_of(found: &PieceFound) -> Bundles {
-    // a bundle is nobody's own: what another owner's reader passes is none
-    let commons = found
-        .definitions
-        .iter()
-        .zip(found.hashes.iter())
-        .zip(found.passed.iter())
-        .filter(|(_, p)| p.is_none());
-    commons
-        .filter_map(|((item, hash), _)| match DescribeOwned::from_ww_bytes_owned(item).ok()? {
-            DescribeOwned::Bundle { hash: name, bytes } => Some((*hash, (name, Arc::from(bytes.as_slice())))),
-            _ => None,
-        })
-        .collect()
+/// Whose each track and clock number of a file is by all its pieces' definitions: every reader's where they name several
+/// owners.
+#[derive(Debug, Default)]
+struct Numbers {
+    tracks: BTreeMap<u32, Whose>,
+    clocks: BTreeMap<u32, Whose>,
 }
-
-/// Whose each track number of a file is by all its pieces' definitions: every reader's where they name several owners.
-type Numbers = BTreeMap<u32, Whose>;
 
 /// Who takes an entry of a piece read for one owner's tracks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +196,7 @@ impl ProjectIndex {
         let mut t = TapeReader::open(src).map_err(read_err)?;
         let mut pieces = Vec::with_capacity(t.pieces().len());
         let mut known = super::known::KnownDefinitions::default();
-        let mut numbers = Numbers::new();
+        let mut numbers = Numbers::default();
         let mut found = Vec::with_capacity(t.pieces().len());
         for piece in 0..t.pieces().len() {
             found.push(piece_found(&mut t, (piece, 0), true, ahead, (&mut known, &mut damage))?);
@@ -211,7 +213,8 @@ impl ProjectIndex {
             }
         }
         let from = start_of(&t).map_err(read_err)?;
-        Ok(Self { infos, len: t.len(), damage, pieces, from })
+        let in_order = in_order(&infos);
+        Ok(Self { infos, len: t.len(), damage, pieces, in_order, from })
     }
 
     /// [Self::read_with], nothing read ahead.
@@ -319,6 +322,63 @@ impl ProjectIndex {
                 _ = f.found.give((n, item, hash), d);
             }
         }
+    }
+
+    /// The definitions that say what clocks the run of `owner` has, and what it notes of itself, as a reader of its tracks
+    /// takes them, with the tracks that only their stream files define: each brings its clock from there. None where the
+    /// index can't tell for such a reader: a file it may refuse or whose pieces it takes in another order, a run without
+    /// a describe item, a definition that does not decode. The run is to be opened then.
+    pub(crate) fn clocks_of(&self, owner: OwnerId) -> Option<(Described, Vec<TrackId>)> {
+        if !self.in_order {
+            return None;
+        }
+        let d = self.says_of(owner, |p| matches!(p, None | Some(Passed::Clock { .. } | Passed::Run { describe: true, .. })))?;
+        let stream = |c: &ChainRef| if let ChainRef::Stream(t) = c { Some(*t) } else { None };
+        let mut elsewhere: Vec<TrackId> = d.manifest.keys().filter_map(stream).collect();
+        if !elsewhere.is_empty() {
+            let here = self.tracks_of(owner);
+            elsewhere.retain(|t| !here.contains(t));
+        }
+        (d.id.is_some() && d.refused().is_none()).then_some((d, elsewhere))
+    }
+
+    /// The definitions a reader of `owner`'s tracks takes, those among them that `of` takes and that may say something of
+    /// clocks. None when one does not decode.
+    fn says_of(&self, owner: OwnerId, of: impl Fn(Option<&Passed>) -> bool) -> Option<Described> {
+        let mut d = Described::of(TrackOwner::Of(owner));
+        for (info, f) in self.infos.iter().zip(&self.pieces).filter_map(|(i, f)| Some((i, f.as_ref()?))) {
+            d.at_piece(piece_owner(info));
+            d.take_wires(&f.found.wires);
+            let own = f.definitions.of.get(&owner.0).map_or(&[][..], Vec::as_slice);
+            for n in merged(own, &f.clocks_for_every) {
+                let n = n as usize;
+                let (item, hash) = (f.found.definitions.get(n)?, f.found.hashes.get(n)?);
+                if of(f.found.passed.get(n)?.as_ref()) {
+                    f.found.give((n, item, hash), &mut d).ok()?;
+                }
+            }
+        }
+        Some(d)
+    }
+
+    /// The tracks of `owner` that the file's definitions leave a reader of them, a number that changes hands or is defined
+    /// again taken as [Described::take] and [Described::pass] take it.
+    fn tracks_of(&self, owner: OwnerId) -> BTreeSet<TrackId> {
+        let mut held = BTreeMap::new();
+        for (info, f) in self.infos.iter().zip(&self.pieces).filter_map(|(i, f)| Some((i, f.as_ref()?))) {
+            let own = f.definitions.of.get(&owner.0).map_or(&[][..], Vec::as_slice);
+            for passed in merged(own, &f.clocks_for_every).filter_map(|n| f.found.passed.get(n as usize)?.as_ref()) {
+                let Passed::Track { owner: of, number, id, entry } = *passed else {
+                    continue;
+                };
+                if whose_track(of, (number, entry), piece_owner(info)) == Whose::Of(owner.0) {
+                    held.insert(number, id);
+                } else {
+                    held.remove(&number);
+                }
+            }
+        }
+        held.into_values().collect()
     }
 
     /// What finding the pieces passed over.
@@ -441,22 +501,35 @@ impl Filed {
     }
 
     /// File the definitions and the pages of puts of a piece `piece` owns, by the owners `numbers` gives the file's
-    /// track numbers.
+    /// track and clock numbers.
     fn file_shared(&mut self, piece: Option<OwnerId>, numbers: &Numbers) {
+        let of_clock = |n: u32| numbers.clocks.get(&n).copied().unwrap_or(Whose::Every);
         for (n, passed) in self.found.passed.iter().enumerate() {
             let whose = match *passed {
                 None => Whose::Every,
                 Some(Passed::Run { run, .. }) => Whose::Of(run.to_tape().0),
-                Some(Passed::Track { owner, number, entry }) => match numbers.get(&number) {
+                Some(Passed::Clock { number, .. }) => of_clock(number),
+                // a map between the clocks of two owners is nobody's: every reader passes it over
+                Some(Passed::Map { from, to }) => {
+                    let whose = of_clock(from);
+                    if whose == of_clock(to) { whose } else { Whose::Every }
+                }
+                Some(Passed::Track { owner, number, entry, .. }) => match numbers.tracks.get(&number) {
                     Some(Whose::Every) => Whose::Every,
                     _ => whose_track(owner, (number, entry), piece),
                 },
             };
             self.definitions.put(n, whose);
         }
+        let of_clocks = |n: &u32| {
+            let n = *n as usize;
+            let (passed, item) = (self.found.passed.get(n), self.found.definitions.get(n));
+            matches!(passed, Some(Some(_))) || item.is_some_and(|item| says_of_clocks(item))
+        };
+        self.clocks_for_every = self.definitions.every.iter().copied().filter(of_clocks).collect();
         // a number this piece doesn't define may be one a reader holds from the piece before
         let (tracks, ids) = (std::mem::take(&mut self.tracks), std::mem::take(&mut self.ids));
-        let of_number = |n: u32| tracks.contains_key(&n).then(|| numbers.get(&n).copied()).flatten().unwrap_or(Whose::Every);
+        let of_number = |n: u32| tracks.contains_key(&n).then(|| numbers.tracks.get(&n).copied()).flatten().unwrap_or(Whose::Every);
         for (n, page) in self.found.pages.pages.iter().enumerate() {
             let whose = match page.row.number {
                 Some(number) => of_number(number),
@@ -468,6 +541,16 @@ impl Filed {
         for (n, page) in self.found.pages.puts.iter().enumerate() {
             self.puts.put(n, of_number(page.key.state_track));
         }
+    }
+}
+
+/// Whether definition `record`, one of no single owner, may give a reader a clock: a clock or a map, or a declaration of
+/// some. One that does not decode may.
+fn says_of_clocks(record: &[u8]) -> bool {
+    match DescribeOwned::from_ww_bytes_owned(record) {
+        Ok(DescribeOwned::Clock(_) | DescribeOwned::Map(_)) | Err(_) => true,
+        Ok(DescribeOwned::Item(item)) => matches!(item_of(&item), ItemOf::Declared(_)),
+        Ok(_) => false,
     }
 }
 
@@ -484,28 +567,55 @@ fn whose_track(owner: [u8; 32], (number, entry): (u32, bool), piece: Option<Owne
     }
 }
 
+/// Set what the definitions of `found` are to every reader, each decoded once for all of it; the tracks they define, in
+/// order. One that does not decode is every reader's and says nothing.
+fn classify(found: &mut PieceFound) -> Vec<Defined> {
+    let mut passed = Vec::with_capacity(found.definitions.len());
+    let (mut wires, mut bundles, mut defined) = (Wires::default(), Bundles::new(), Vec::new());
+    for (item, hash) in found.definitions.iter().zip(found.hashes.iter()) {
+        let Ok(d) = DescribeOwned::from_ww_bytes_owned(item) else {
+            passed.push(None);
+            continue;
+        };
+        passed.push(Passed::of_decoded(&d));
+        wires.take(&d);
+        defined.extend(tracks_defined_by(&d));
+        if let DescribeOwned::Bundle { hash: name, bytes } = d {
+            bundles.insert(*hash, (name, Arc::from(bytes.as_slice())));
+        }
+    }
+    found.passed = passed.into();
+    found.wires = wires;
+    found.bundles = Arc::new(bundles);
+    defined
+}
+
 /// Piece `info` of `src` as `found` lists it, its definitions classified and its entries filed by owner. Its tracks'
 /// numbers go to `numbers`; [Filed::file_shared] files the rest by them.
 fn file<S: ByteSource + ?Sized>(src: &S, info: &PieceInfo, mut found: PieceFound, numbers: &mut Numbers) -> Result<Filed, StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
-    found.passed = found.definitions.iter().map(|d| Passed::of(d)).collect();
-    found.wires = Wires::of(found.definitions.iter().map(|d| &**d));
-    found.bundles = Arc::new(bundles_of(&found));
+    let defined = classify(&mut found);
     let piece = piece_owner(info);
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them
     let mut tracks: BTreeMap<u32, Whose> = BTreeMap::new();
     // and each track id's, every reader's where two definitions name other owners
     let mut ids: BTreeMap<u64, Whose> = BTreeMap::new();
-    for d in found.definitions.iter() {
-        for t in tracks_defined(d) {
-            let whose = whose_track(t.owner, (t.number, t.entry), piece);
-            tracks.insert(t.number, whose);
-            for known in [ids.entry(t.id.0).or_insert(whose), numbers.entry(t.number).or_insert(whose)] {
-                if *known != whose {
-                    *known = Whose::Every;
-                }
+    for passed in found.passed.iter().flatten() {
+        if let Passed::Clock { owner, number } = *passed {
+            let known = numbers.clocks.entry(number).or_insert(Whose::Of(owner));
+            if *known != Whose::Of(owner) {
+                *known = Whose::Every;
+            }
+        }
+    }
+    for t in defined {
+        let whose = whose_track(t.owner, (t.number, t.entry), piece);
+        tracks.insert(t.number, whose);
+        for known in [ids.entry(t.id.0).or_insert(whose), numbers.tracks.entry(t.number).or_insert(whose)] {
+            if *known != whose {
+                *known = Whose::Every;
             }
         }
     }
@@ -572,6 +682,7 @@ where
         definitions,
         pages,
         puts,
+        clocks_for_every: Vec::new(),
     })
 }
 
@@ -691,6 +802,16 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
     Ok(index)
 }
 
+/// The index of the project file at `path` as a reader of its runs takes it now, `newest` as of this moment; None where
+/// opening a run is to say why it does not read.
+pub(crate) fn index_at(path: &std::path::Path, open: &Arc<OpenFiles>, newest: bool) -> Option<Arc<ProjectIndex>> {
+    // a file kept open that a compact of another process renamed a new one over is let go
+    open.look(path, newest)?;
+    let files = PieceFiles::pinned(path.to_path_buf(), Arc::clone(open)).ok()?;
+    let id = files.pinned_id(newest)?;
+    kept(&id, || ProjectIndex::read_file(&files.open(0)?)).ok()
+}
+
 /// The index of each source of `sources` from the first held on that is a piece file, as the process holds it or reads it
 /// now; None for one that isn't, or that a reader is to read itself and say why it doesn't read.
 pub(crate) fn indexes_of(sources: &impl PieceSources, newest: bool) -> Vec<Option<Arc<ProjectIndex>>> {
@@ -704,7 +825,6 @@ pub(crate) fn indexes_of(sources: &impl PieceSources, newest: bool) -> Vec<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::PieceFiles;
 
     /// The index of the project file at `path` as a store open to read takes it, and the file's look then.
     fn index_now(path: &std::path::Path) -> PieceId {
@@ -823,12 +943,13 @@ mod tests {
             ]
         };
 
-        let mut numbers = Numbers::new();
+        let mut numbers = Numbers::default();
         let mut filed: Vec<Filed> = pieces().into_iter().map(|f| file(&[][..], &info, f, &mut numbers).expect("filed")).collect();
         for f in &mut filed {
             f.file_shared(piece_owner(&info), &numbers);
         }
         let index = ProjectIndex {
+            in_order: false,
             infos: Arc::new(vec![info.clone(); 3]),
             len: read.len,
             damage: Vec::new(),
@@ -844,6 +965,78 @@ mod tests {
         let (_, _, given) = index.of(B);
         let first = given.into_iter().flatten().next().expect("the first piece");
         assert_eq!(first.definitions.len(), 2, "not the track that is only the other run's");
+    }
+
+    /// A project of two pieces with a run on a clock, written to `path`; the run.
+    fn clocked(path: &std::path::Path) -> OwnerId {
+        use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
+        let project = crate::ProjectFile::create(path, crate::ProjectOptions::deterministic()).expect("created");
+        let mut w = crate::RunWriter::begin_in(&project, &record(), crate::RunOptions::deterministic()).expect("run");
+        let rate = Rate::new(ww_tape::Magnitude::pow10(9));
+        let clock = Clock::with_tick_resolution(ClockKey(7), ClockOrigin::Boot, rate, "c".into()).expect("a clock");
+        let clock = w.add_clock(&clock).expect("defined");
+        w.add_events_track(&crate::describe::store_track(1, clock, "t", "Entry")).expect("added");
+        project.cut().expect("cut");
+        let run = w.id().to_tape();
+        w.close(crate::CloseAs::Closed).expect("closed");
+        project.close().expect("closed");
+        run
+    }
+
+    /// A reader takes the pieces in the order of their chain, the index holds them as they lie: where the two differ, the
+    /// index says nothing of a run's clocks, and the run is to be opened.
+    #[test]
+    fn an_index_of_pieces_out_of_order_tells_no_clocks() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        let run = clocked(&path);
+        let bytes = std::fs::read(&path).expect("the file");
+        let index = ProjectIndex::read(&bytes[..]).expect("the index");
+        let (said, elsewhere) = index.clocks_of(run).expect("pieces in order tell");
+        assert_eq!((said.clocks.len(), elsewhere), (1, Vec::new()));
+
+        let at = |p: &KeptPiece| usize::try_from(p.start).expect("small")..usize::try_from(p.end).expect("small");
+        let [first, second] = &index.infos[..] else {
+            panic!("two pieces: {}", index.infos.len())
+        };
+        let swapped = [second, first].map(|p| bytes.get(at(p)).expect("in the file")).concat();
+        let index = ProjectIndex::read(&swapped[..]).expect("the index");
+        assert_eq!(index.infos.len(), 2, "both pieces read");
+        assert!(index.damage.is_empty() && index.pieces.iter().all(Option::is_some), "no damage but the order");
+        assert!(index.clocks_of(run).is_none(), "the order a reader takes them in is another");
+    }
+
+    /// A definition that does not decode may be a clock of any run: the index says nothing of a run's clocks then, and
+    /// opening the run says what is wrong.
+    #[test]
+    fn an_index_with_a_definition_that_does_not_decode_tells_no_clocks() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        let run = clocked(&path);
+        let bytes = std::fs::read(&path).expect("the file");
+        // the file's index, its last piece with one definition more
+        let told = |more: Option<Vec<u8>>| {
+            let mut index = ProjectIndex::read(&bytes[..]).expect("the index");
+            let info = index.infos.last().expect("a piece").clone();
+            let mut found = index.pieces.pop().flatten().expect("reads").found;
+            let hashes = more.iter().map(|d| ItemHash::of(d));
+            found.hashes = found.hashes.iter().copied().chain(hashes).collect();
+            found.definitions = found.definitions.iter().cloned().chain(more.map(Arc::from)).collect();
+            let mut numbers = Numbers::default();
+            let mut filed = file(&bytes[..], &info, found, &mut numbers).expect("filed");
+            filed.file_shared(piece_owner(&info), &numbers);
+            index.pieces.push(Some(filed));
+            index.clocks_of(run).map(|(d, _)| d.clocks.len())
+        };
+        assert_eq!(told(None), Some(1));
+        let index = ProjectIndex::read(&bytes[..]).expect("the index");
+        let mut definitions = index.pieces.iter().flatten().flat_map(|p| p.found.definitions.iter());
+        let clock = definitions
+            .find(|d| matches!(DescribeOwned::from_ww_bytes_owned(d), Ok(DescribeOwned::Clock(_))))
+            .expect("a clock");
+        let short: Vec<u8> = clock.iter().copied().take(clock.len() / 2).collect();
+        assert!(DescribeOwned::from_ww_bytes_owned(&short).is_err(), "does not decode");
+        assert_eq!(told(Some(short)), None);
     }
 
     /// A bundle of the file is read once: every run's reader holds the same bytes, however many runs there are.

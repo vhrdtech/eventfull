@@ -33,6 +33,7 @@ fn anchor(place: Place) -> AnchorOwned {
         clock: eventfull_time::ClockKey(1),
         place,
         on: OnOwned::Items { first: item(3, 9), count: 1, field: "header.len".into() },
+        run: None,
     }
 }
 

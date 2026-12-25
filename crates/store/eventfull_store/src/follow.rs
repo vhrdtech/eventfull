@@ -57,6 +57,7 @@ use ww_tape::piece::PieceHeadBlock;
 use ww_tape::{Block, BlockKind, Cut, DescribeOwned, OwnerId, PieceTapes, RecordTrack, TrackKindOwned};
 use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart, FollowWake, Followed};
 
+use crate::clock_graph::RunClocks;
 use crate::describe::{Described, Passed, TrackOwner, track_def_id};
 use crate::error::{Refused, StoreError};
 use crate::file_hold::Hold;
@@ -78,6 +79,8 @@ pub(crate) struct Refreshed {
     pub project: bool,
     /// The damage the walk stopped at changed.
     pub damage: bool,
+    /// What runs that were followed say of clocks, as of their close in this refresh; not one with stream files
+    pub closed: BTreeMap<RunId, RunClocks>,
     /// The project file was replaced by a compact and read again from its first block: what was read of the old one
     /// is let go.
     pub replaced: bool,
@@ -355,6 +358,8 @@ struct RunFollow {
     stream_defs: u64,
     /// A [Closed](CallOwned::Closed) entry of it was read, and no [Reopened](CallOwned::Reopened) after
     closed: bool,
+    /// A refresh ended with it open and showed it: its definitions are taken up to there
+    shown: bool,
 }
 
 impl RunFollow {
@@ -375,6 +380,7 @@ impl RunFollow {
             streams: BTreeMap::new(),
             stream_defs: 0,
             closed: false,
+            shown: false,
         }
     }
 
@@ -591,9 +597,9 @@ pub(crate) struct ProjectFollower {
     verdicts: Arc<VerdictTable>,
     /// The entry tracks' definitions: of the project track and of every run's facts track
     entries: Described,
-    /// Definitions every run takes (clocks, maps, bundles, declared items), in file order, one that says again what
-    /// holds left out: a run's follow takes them when its data is read ([RunFollow::settle]). A run's own items
-    /// ([Passed::Run]) are taken by that run's follow alone.
+    /// Definitions every run takes (clocks without an owner, maps between them, bundles, declared items), in file order,
+    /// one that says again what holds left out: a run's follow takes them when its data is read ([RunFollow::settle]).
+    /// A run's own items, clocks and maps are taken by that run's follow alone.
     common: Vec<DescribeOwned>,
     /// The bytes of each of [Self::common]
     common_seen: BTreeSet<Vec<u8>>,
@@ -601,6 +607,8 @@ pub(crate) struct ProjectFollower {
     early: BTreeMap<OwnerId, Vec<DescribeOwned>>,
     /// Whose each track is, by number
     owners: BTreeMap<u32, OwnerId>,
+    /// Whose each clock is, by number; none for one without an owner
+    clock_owners: BTreeMap<u32, OwnerId>,
     runs: BTreeMap<OwnerId, RunFollow>,
     /// The sequence number of the piece read now, as its head names it
     piece: u64,
@@ -727,6 +735,7 @@ impl ProjectFollower {
             common_seen: BTreeSet::new(),
             early: BTreeMap::new(),
             owners: BTreeMap::new(),
+            clock_owners: BTreeMap::new(),
             runs: BTreeMap::new(),
             piece: 0,
             end: 0,
@@ -888,6 +897,7 @@ impl ProjectFollower {
     pub(crate) fn snapshot(&mut self, run: RunId) -> Option<(Arc<RunSnapshot>, Arc<Described>)> {
         let f = self.runs.get_mut(&run.to_tape())?;
         self.settled += f.settle(&self.common);
+        f.shown = true;
         let (snap, described) = f.snapshot(&self.verdicts, &self.damage);
         Some((Arc::new(snap), described))
     }
@@ -1085,7 +1095,7 @@ impl ProjectFollower {
         }
     }
 
-    /// Take one definition or typed item: a track's to its owner, any other to every run.
+    /// Take one definition or typed item: a track's, a clock's or a run's own to its owner, any other to every run.
     fn definition(&mut self, item: &[u8], walked: bool, out: &mut Refreshed) {
         // decoded once: every follow it goes to takes it decoded
         let Ok(d) = DescribeOwned::from_ww_bytes_owned(item) else {
@@ -1106,8 +1116,21 @@ impl ProjectFollower {
             self.own_definition(owner, d, walked, out);
             return;
         }
-        if let Some(Passed::Run { run, .. }) = Passed::of_decoded(&d) {
-            let owner = run.to_tape();
+        if let DescribeOwned::Clock(c) = &d
+            && c.owner == [0; 32]
+        {
+            self.clock_owners.remove(&c.number.get());
+        }
+        let own = match Passed::of_decoded(&d) {
+            Some(Passed::Run { run, .. }) => Some(run.to_tape()),
+            Some(Passed::Clock { owner, number }) => {
+                self.clock_owners.insert(number, OwnerId(owner));
+                Some(OwnerId(owner))
+            }
+            Some(Passed::Map { from, .. }) => self.clock_owners.get(&from).copied(),
+            Some(Passed::Track { .. }) | None => None,
+        };
+        if let Some(owner) = own {
             if self.runs.contains_key(&owner) {
                 self.own_definition(owner, d, walked, out);
             } else {
@@ -1159,7 +1182,7 @@ impl ProjectFollower {
                 }
             }
         }
-        let at = match self.project.apply_followed(Tick(wall), entry.actor, (&entry.call, entry.place)) {
+        let at = match self.project.apply_followed(Tick(wall), entry.actor, (&entry.call, &entry.clocks, entry.place)) {
             Ok(Some(at)) => at,
             Ok(None) => return,
             Err(_) => {
@@ -1178,6 +1201,14 @@ impl ProjectFollower {
                     if !f.pending.is_empty() {
                         out.runs.insert(f.run);
                     }
+                    // one that no refresh showed takes none of the definitions all runs share; a track in a stream file
+                    // may bring a clock that only its file defines
+                    if f.shown {
+                        self.settled += f.settle(&self.common);
+                        if !f.described.manifest.keys().any(|c| matches!(c, ChainRef::Stream(_))) {
+                            out.closed.insert(f.run, RunClocks::of(&f.described));
+                        }
+                    }
                     f.closed = true;
                     f.streams.clear();
                     f.stream_defs += 1;
@@ -1189,6 +1220,7 @@ impl ProjectFollower {
                     self.unread.insert(owner.0);
                 }
                 CallOwned::Reopened(_) => {
+                    out.closed.remove(&f.run);
                     f.closed = false;
                     // a run reopened before the walk's start kept its definitions, and takes its blocks with the runs
                     // open there

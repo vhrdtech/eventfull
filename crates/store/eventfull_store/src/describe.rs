@@ -58,7 +58,7 @@ pub(crate) fn hold(held: &mut ww_tape::Definitions, defs: &[Describe<'_>]) -> Re
     for d in defs {
         match d {
             Describe::Track(t) => numbers.take_track(t.number, t.id(), t.owner),
-            Describe::Clock(c) => numbers.take_clock(c.number, c.key),
+            Describe::Clock(c) => numbers.take_clock(c.number, c.key, c.owner),
             _ => {}
         }
     }
@@ -164,11 +164,12 @@ pub fn origin_from_tape(o: ww_tape::ClockOrigin) -> Option<ClockOrigin> {
         ww_tape::ClockOrigin::MediaStart => ClockOrigin::MediaStart,
         ww_tape::ClockOrigin::SessionStart => ClockOrigin::RunStart,
         ww_tape::ClockOrigin::Epoch => ClockOrigin::Epoch,
-        ww_tape::ClockOrigin::Unknown(_) => return None,
+        // the first counts the rows of a table: a clock here counts time
+        ww_tape::ClockOrigin::Order | ww_tape::ClockOrigin::Unknown(_) => return None,
     })
 }
 
-/// A clock as ww_tape describes it, numbered `number` in the file.
+/// A clock as ww_tape describes it, numbered `number` in the file, of the owner of the piece it is in.
 pub fn clock_to_tape(number: u32, c: &Clock) -> ClockDefOwned {
     ClockDefOwned {
         number: ClockNum::new(number),
@@ -177,6 +178,7 @@ pub fn clock_to_tape(number: u32, c: &Clock) -> ClockDefOwned {
         resolution: c.resolution(),
         origin: origin_to_tape(c.origin()),
         label: c.label().to_owned(),
+        owner: [0; 32],
     }
 }
 
@@ -186,11 +188,13 @@ pub fn clock_from_tape(c: &ClockDefOwned) -> Result<Clock, StoreError> {
     Clock::new(ClockKey(c.key.get()), origin, c.rate, c.resolution, c.label.clone()).map_err(StoreError::Clock)
 }
 
-fn segment_to_tape(s: &MapSegment) -> Option<ww_tape::MapSegment> {
+/// A segment of a clock map as ww_tape describes it; None where ww_tape refuses it.
+pub fn segment_to_tape(s: &MapSegment) -> Option<ww_tape::MapSegment> {
     ww_tape::MapSegment::new(s.a0().0, s.a1().map(|t| t.0), s.b0().0, s.slope(), s.error())
 }
 
-fn segment_from_tape(s: &ww_tape::MapSegment) -> Option<MapSegment> {
+/// The segment of a ww_tape clock map; None where `eventfull_time` refuses it.
+pub fn segment_from_tape(s: &ww_tape::MapSegment) -> Option<MapSegment> {
     MapSegment::new(Tick(s.a0), s.a1.map(Tick), Tick(s.b0), s.slope, s.error)
 }
 
@@ -212,6 +216,26 @@ pub(crate) enum Scope {
     Shared,
     Stream(u32),
     Memory(u32),
+}
+
+/// How much of a [DescribeState] a chain or a reader took. It only grows, so of two the greater took more.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Seen {
+    /// Additions taken.
+    pub added: usize,
+    /// Changes of maps taken: each replaced the map of its two clocks.
+    pub replaced: u64,
+}
+
+/// Where the map of two clocks is in a [DescribeState], which holds the newest one alone.
+#[derive(Debug, Clone, Copy)]
+struct HeldMap {
+    /// Its index into the definitions
+    def: usize,
+    /// Its index into the additions
+    added: usize,
+    /// The state's count of changed maps when it took another's place; 0 for a pair's first map
+    replaced: u64,
 }
 
 /// One addition to a run's describe records, in the order made: what a chain takes since it last looked.
@@ -249,14 +273,22 @@ pub(crate) struct DescribeState {
     run: RunId,
     /// The run's chains and the ids of their tracks, in the order added
     manifest: BTreeMap<ChainRef, Vec<TrackId>>,
-    /// Every addition, in order
+    /// Every addition, in order; a map that takes another's place is none
     added: Vec<Added>,
+    /// The one map held from a clock to another, by their numbers
+    maps: BTreeMap<(u32, u32), HeldMap>,
+    /// How often a map took another's place
+    replaced: u64,
+    /// Encoded bytes of the maps that took another's place
+    replaced_bytes: u64,
     /// The producer's hints by track, each given once and written with the track's definition
     hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
     /// The revision the next note on a track takes, by track; 0 for a track without one
     note_revisions: BTreeMap<TrackId, u32>,
     /// The revision the next origin of a track takes, by track; 0 for a track without one
     origin_revisions: BTreeMap<TrackId, u32>,
+    /// Whether the run was begun by a build that gives each run clocks of its own, which its describe states
+    owns_clocks: bool,
 }
 
 /// A run's describe state made again from its project file ([DescribeState::resumed]).
@@ -290,9 +322,13 @@ impl DescribeState {
             run,
             manifest: BTreeMap::from([(ChainRef::Shared, Vec::new())]),
             added: Vec::new(),
+            maps: BTreeMap::new(),
+            replaced: 0,
+            replaced_bytes: 0,
             hints: BTreeMap::new(),
             note_revisions: BTreeMap::new(),
             origin_revisions: BTreeMap::new(),
+            owns_clocks: true,
         }
     }
 
@@ -338,6 +374,8 @@ impl DescribeState {
         bundles: Option<&[(Vec<u8>, Vec<u8>)]>,
     ) -> Result<Resumed, StoreError> {
         let mut s = Self::new(record, run, bundles, None)?;
+        // a run of an older build stays one: its earlier tracks are on clocks without an owner
+        s.owns_clocks = d.owns_clocks;
         let (mut clocks, mut maps, mut held_maps) = (Vec::new(), Vec::new(), Vec::new());
         for note in &d.notes {
             if !s.notes.contains(note) {
@@ -345,12 +383,14 @@ impl DescribeState {
             }
         }
         // the clocks the tracks are on, in the project file's order, then those only stream files hold in the order
-        // of their tracks: the mux writes a clock only once a track uses it
+        // of their tracks: the mux writes a clock only once a track uses it. Of a key the run owns and shares too, its
+        // own: defined later, under the higher number
         let by_key: BTreeMap<ClockKey, u32> = d.clocks.iter().map(|(n, c)| (c.key(), *n)).collect();
         let mut used: Vec<&Clock> = Vec::new();
         for (_, c) in tracks {
             if !used.iter().any(|u| u.key() == c.key()) {
-                used.push(c);
+                let own = by_key.get(&c.key()).filter(|n| d.shared_clock(**n).is_none());
+                used.push(own.and_then(|n| d.clocks.get(n)).unwrap_or(c));
             }
         }
         used.sort_by_key(|c| by_key.get(&c.key()).copied().unwrap_or(u32::MAX));
@@ -359,10 +399,11 @@ impl DescribeState {
             renumbered.insert(c.key(), s.add_clock(c)?);
             clocks.push(c.clone());
         }
-        for ((from, to), map) in &d.maps {
-            let held = |n: &u32| d.clocks.get(n).is_some_and(|c| renumbered.contains_key(&c.key()));
-            if held(from) && held(to) {
-                held_maps.push(s.add_map(map)?);
+        // one map per pair: the run's own, defined later, before the one it shares
+        let pairs: BTreeMap<(ClockKey, ClockKey), &ClockMap> = d.maps.values().map(|m| ((m.from(), m.to()), m)).collect();
+        for ((from, to), map) in pairs {
+            if renumbered.contains_key(&from) && renumbered.contains_key(&to) {
+                held_maps.extend(s.add_map(map, u64::MAX)?);
                 maps.push(map.clone());
             }
         }
@@ -403,9 +444,14 @@ impl DescribeState {
         Ok(Resumed { describe: s, tracks: added, clocks, maps, held_maps })
     }
 
-    /// Additions so far: a chain that took up to this many has taken everything.
+    /// Additions so far.
     pub fn len(&self) -> usize {
         self.added.len()
+    }
+
+    /// Additions and changed maps so far: a chain that took up to this has taken everything.
+    pub fn seen(&self) -> Seen {
+        Seen { added: self.added.len(), replaced: self.replaced }
     }
 
     /// The bundles the run's data names, encoded: [Self::new]'s.
@@ -433,6 +479,11 @@ impl DescribeState {
             }
         }
         self.notes.len() > had
+    }
+
+    /// Whether the run is noted as a module's ([StoreNote::ByModule]).
+    pub(crate) fn by_module(&self) -> bool {
+        self.notes.contains(&StoreNote::ByModule)
     }
 
     fn push_note(&mut self, note: StoreNote) {
@@ -500,8 +551,11 @@ impl DescribeState {
         Ok(self.defs.last().map(Vec::as_slice))
     }
 
-    /// Add a map between two clocks added before; the map as held, on the run's clock numbers.
-    pub fn add_map(&mut self, m: &ClockMap) -> Result<ClockMapOwned, StoreError> {
+    /// Hold map `m` between two clocks added before, in the place of the one from the same clock to the same one; the
+    /// map as held, on the run's clock numbers, or None where it is the one held. A chain gets the newest map alone,
+    /// however seldom it looks. Refused ([Refused::MapsReplacedMax]) once the maps that took another's place would
+    /// have more than `replaced_bytes_max` bytes: each is written to the run's files.
+    pub fn add_map(&mut self, m: &ClockMap, replaced_bytes_max: u64) -> Result<Option<ClockMapOwned>, StoreError> {
         let from = self.clocks.of(m.from())?;
         let to = self.clocks.of(m.to())?;
         let segments = m
@@ -511,13 +565,62 @@ impl DescribeState {
             .collect::<Option<Vec<_>>>()
             .ok_or(StoreError::Refused(Refused::BadMap))?;
         let map = ClockMapOwned { from: ClockNum::new(from), to: ClockNum::new(to), segments };
-        self.push_def(&DescribeOwned::Map(map.clone()))?;
-        Ok(map)
+        let Some(held) = self.maps.get_mut(&(from, to)) else {
+            self.push_def(&DescribeOwned::Map(map.clone()))?;
+            let place = HeldMap {
+                def: self.defs.len() - 1,
+                added: self.added.len() - 1,
+                replaced: 0,
+            };
+            self.maps.insert((from, to), place);
+            return Ok(Some(map));
+        };
+        let bytes = DescribeOwned::Map(map.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        let before = self.defs.get_mut(held.def).expect("a held map names a definition made");
+        if *before == bytes {
+            return Ok(None);
+        }
+        check_alone(&bytes)?;
+        let replaced_bytes = self.replaced_bytes.saturating_add(bytes.len() as u64);
+        if replaced_bytes > replaced_bytes_max {
+            return Err(StoreError::Refused(Refused::MapsReplacedMax { max: replaced_bytes_max }));
+        }
+        self.replaced_bytes = replaced_bytes;
+        self.replaced += 1;
+        held.replaced = self.replaced;
+        *before = bytes;
+        Ok(Some(map))
+    }
+
+    /// The definitions of the maps changed since `from` that were added before it: those added since come with the
+    /// additions.
+    fn maps_changed(&self, from: Seen) -> impl Iterator<Item = Vec<u8>> + '_ {
+        // most looks come after no change: the maps are gone through only after one
+        let changed = (self.replaced > from.replaced).then(|| self.maps.values());
+        changed
+            .into_iter()
+            .flatten()
+            .filter(move |m| m.replaced > from.replaced && m.added < from.added)
+            .map(|m| self.defs.get(m.def).expect("a held map names a definition made").clone())
     }
 
     /// Track numbers, ascending.
     pub fn track_numbers(&self) -> impl Iterator<Item = u32> + '_ {
         self.tracks.keys().copied()
+    }
+
+    /// The tracks' definitions, in order of number.
+    pub(crate) fn track_defs(&self) -> Vec<TrackDefOwned> {
+        let decoded = |(_, bytes): &(Scope, Vec<u8>)| match DescribeOwned::from_ww_bytes_owned(bytes) {
+            Ok(DescribeOwned::Track(t)) => Some(t),
+            _ => None,
+        };
+        self.tracks.values().filter_map(decoded).collect()
+    }
+
+    /// Whether eventfull wrote track `id` about another track of the run ([Described::own_tracks]).
+    pub(crate) fn is_own(&self, id: TrackId) -> bool {
+        self.notes.iter().any(|n| own_track(n) == Some(id))
     }
 
     /// Refused when track `def` can't be added: its number taken, its clock not added, its definition refused.
@@ -636,11 +739,17 @@ impl DescribeState {
         Ok(out)
     }
 
+    /// The tracks in the run's shared chain, which its project file defines.
+    pub(crate) fn shared_tracks(&self) -> &[TrackId] {
+        self.manifest.get(&ChainRef::Shared).map_or(&[], Vec::as_slice)
+    }
+
     /// The records of every addition from `from` on, whatever chain holds them, for a reader in the writer's
     /// process ([Described::take]): the run's describe with the notes added, the manifest left out.
-    pub fn records_since(&self, from: usize, out: &mut Vec<Vec<u8>>) -> Result<(), StoreError> {
+    pub fn records_since(&self, from: Seen, out: &mut Vec<Vec<u8>>) -> Result<(), StoreError> {
         let mut notes = Vec::new();
-        for a in self.added.get(from..).unwrap_or_default() {
+        out.extend(self.maps_changed(from));
+        for a in self.added.get(from.added..).unwrap_or_default() {
             match *a {
                 Added::Def(i) => out.push(self.defs.get(i).expect("additions name definitions made").clone()),
                 Added::Item(i) => out.push(self.items.get(i).expect("additions name items made").clone()),
@@ -649,7 +758,7 @@ impl DescribeState {
                 Added::Chain(_) | Added::InShared(_) => {}
             }
         }
-        if from == 0 || !notes.is_empty() {
+        if from.added == 0 || !notes.is_empty() {
             out.extend(self.describe_records(&notes, core::iter::empty())?);
         }
         Ok(())
@@ -658,11 +767,11 @@ impl DescribeState {
     /// What chain `scope` takes of the additions from `from` on: the definitions it holds (bundles, clocks, maps, its
     /// own tracks) and the typed items it puts (the run's items, its describe with the notes added and what the
     /// manifest gained: the shared chain its new chains and tracks, a series chain new chains only).
-    pub fn take(&self, scope: Scope, from: usize) -> Result<Taken, StoreError> {
-        let mut out = Taken::default();
+    pub fn take(&self, scope: Scope, from: Seen) -> Result<Taken, StoreError> {
+        let mut out = Taken { defs: self.maps_changed(from).collect(), items: Vec::new() };
         let mut chains: BTreeMap<ChainRef, Vec<TrackId>> = BTreeMap::new();
         let mut notes = Vec::new();
-        for a in self.added.get(from..).unwrap_or_default() {
+        for a in self.added.get(from.added..).unwrap_or_default() {
             match *a {
                 Added::Def(i) => out.defs.push(self.defs.get(i).expect("additions name definitions made").clone()),
                 Added::Item(i) => out.items.push(self.items.get(i).expect("additions name items made").clone()),
@@ -683,7 +792,7 @@ impl DescribeState {
                 }
             }
         }
-        if from == 0 || !notes.is_empty() || !chains.is_empty() {
+        if from.added == 0 || !notes.is_empty() || !chains.is_empty() {
             out.items.extend(self.describe_records(&notes, chains.into_iter())?);
         }
         Ok(out)
@@ -708,7 +817,11 @@ impl DescribeState {
             }
             .to_ww_bytes_owned()
             .map_err(StoreError::Encode)?;
-            out.push(item_record(RUN_DESCRIBE_PATH, value)?);
+            let mut item = eventfull_item(RUN_DESCRIBE_PATH, value);
+            if self.owns_clocks {
+                item.ty.wire = Some(eventfull_core::WIRE_OF_OWNED_CLOCKS);
+            }
+            out.push(DescribeOwned::Item(item).to_ww_bytes_owned().map_err(StoreError::Encode)?);
             Ok(())
         };
         let mut entries: Vec<ChainEntryOwned> = Vec::new();
@@ -809,26 +922,34 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
 /// a reader takes of it when the definition is another owner's, without decoding it ([Described::pass]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Passed {
-    /// A track definition naming `owner` (zeros for the piece's), of number `number`; `entry` for an entry track's key.
-    Track { owner: [u8; 32], number: u32, entry: bool },
+    /// A track definition naming `owner` (zeros for the piece's), of number `number` and identity `id`; `entry` for an
+    /// entry track's key.
+    Track {
+        owner: [u8; 32],
+        number: u32,
+        id: TrackId,
+        entry: bool,
+    },
+    /// A clock definition of number `number` naming `owner`, not one without an owner: every reader decodes those.
+    Clock { owner: [u8; 32], number: u32 },
+    /// A map between the clocks of these numbers: of the owner of its clocks.
+    Map { from: u32, to: u32 },
     /// A run's own typed item: its describe item (`describe`), a lineage-off or a hint.
     Run { run: RunId, describe: bool },
 }
 
 impl Passed {
-    /// What definition `record` is to a reader of another owner's tracks; None for one every reader decodes.
-    pub(crate) fn of(record: &[u8]) -> Option<Self> {
-        Self::of_decoded(&DescribeOwned::from_ww_bytes_owned(record).ok()?)
-    }
-
-    /// [Self::of] a definition decoded already.
+    /// What definition `d` is to a reader of another owner's tracks; None for one every reader decodes.
     pub(crate) fn of_decoded(d: &DescribeOwned) -> Option<Self> {
         match d {
             DescribeOwned::Track(t) => Some(Self::Track {
                 owner: t.owner,
                 number: t.number.get(),
+                id: track_def_id(t),
                 entry: is_entry_key(&t.key),
             }),
+            DescribeOwned::Clock(c) if c.owner != [0; 32] => Some(Self::Clock { owner: c.owner, number: c.number.get() }),
+            DescribeOwned::Map(m) => Some(Self::Map { from: m.from.get(), to: m.to.get() }),
             DescribeOwned::Item(item) => match item_of(item) {
                 ItemOf::Run(run) => Some(Self::Run { run, describe: is_eventfull(item, RUN_DESCRIBE_PATH) }),
                 ItemOf::Declared(_) | ItemOf::Other => None,
@@ -869,7 +990,12 @@ pub(crate) struct Defined {
 
 /// The tracks definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item.
 pub(crate) fn tracks_defined(record: &[u8]) -> Vec<Defined> {
-    defs_of(record, |t| Defined {
+    DescribeOwned::from_ww_bytes_owned(record).map_or_else(|_| Vec::new(), |d| tracks_defined_by(&d))
+}
+
+/// [tracks_defined] of a definition decoded already.
+pub(crate) fn tracks_defined_by(d: &DescribeOwned) -> Vec<Defined> {
+    defs_of(d, |t| Defined {
         id: track_def_id(t),
         number: t.number.get(),
         owner: t.owner,
@@ -878,11 +1004,11 @@ pub(crate) fn tracks_defined(record: &[u8]) -> Vec<Defined> {
     })
 }
 
-/// `track` of each track definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item.
-fn defs_of<T>(record: &[u8], track: impl Fn(&TrackDefOwned) -> T) -> Vec<T> {
-    match DescribeOwned::from_ww_bytes_owned(record) {
-        Ok(DescribeOwned::Track(t)) => vec![track(&t)],
-        Ok(DescribeOwned::Item(item)) => declared_of(&item)
+/// `track` of each track definition `d` defines, itself or in a [Declared](eventfull_core::Declared) item.
+fn defs_of<T>(d: &DescribeOwned, track: impl Fn(&TrackDefOwned) -> T) -> Vec<T> {
+    match d {
+        DescribeOwned::Track(t) => vec![track(t)],
+        DescribeOwned::Item(item) => declared_of(item)
             .unwrap_or_default()
             .iter()
             .filter_map(|d| match d {
@@ -926,16 +1052,12 @@ pub(crate) struct Wires {
 }
 
 impl Wires {
-    /// What `definitions` state; one that doesn't decode states nothing.
-    pub(crate) fn of<'a>(definitions: impl IntoIterator<Item = &'a [u8]>) -> Self {
-        let mut out = Self::default();
-        for d in definitions.into_iter().filter_map(|d| DescribeOwned::from_ww_bytes_owned(d).ok()) {
-            match own_wire(&d) {
-                Ok(file) => out.newest = out.newest.max(file),
-                Err(refused) => out.refused = out.refused.or(Some(refused)),
-            }
+    /// Take what definition `d` states.
+    pub(crate) fn take(&mut self, d: &DescribeOwned) {
+        match own_wire(d) {
+            Ok(file) => self.newest = self.newest.max(file),
+            Err(refused) => self.refused = self.refused.or(Some(refused)),
         }
-        out
     }
 }
 
@@ -986,10 +1108,15 @@ fn is_of_eventfull(item: &TypedItemOwned) -> bool {
 pub struct Described {
     /// The producer's name.
     pub producer: Option<String>,
-    /// Clocks by number.
+    /// Clocks by number. A reader of one owner's tracks among many ([TrackOwner::Of]) takes that owner's alone, and in
+    /// a run of an older build those without an owner too, which such a build shared among all runs of a file.
     pub clocks: BTreeMap<u32, Clock>,
-    /// Maps by (from, to) clock number.
+    /// Maps by (from, to) clock number, between [Self::clocks].
     pub maps: BTreeMap<(u32, u32), ClockMap>,
+    /// The clocks without an owner in pieces of another, and the maps between them
+    shared: SharedClocks,
+    /// Whether the run's describe says that the run owns its clocks: none of [Self::shared] is its own then
+    owns_clocks: bool,
     /// Tracks by number.
     pub tracks: BTreeMap<u32, TrackDefOwned>,
     /// The run's id, as its describe holds it.
@@ -1023,6 +1150,8 @@ pub struct Described {
     by_id: BTreeMap<eventfull_core::TrackId, u32>,
     /// Records taken that changed what it says
     changes: Changes,
+    /// Those of them that may have changed what it says of clocks
+    clock_changes: Changes,
     /// Whose tracks it takes
     owner: TrackOwner,
     /// The owner of the piece whose records it takes; none when not known (a piece whose head is lost)
@@ -1031,6 +1160,14 @@ pub struct Described {
     wire: Option<WireVersion>,
     /// Why this build refuses the first record of `eventfull_core`'s types it met that it doesn't read ([wire_refusal])
     refused: Option<Refused>,
+}
+
+/// The clocks of a project file that name no owner, by number, and the maps between them: those of its own entries, and
+/// in a file an older build wrote those of its runs, one per key, the last written in force.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct SharedClocks {
+    clocks: BTreeMap<u32, Clock>,
+    maps: BTreeMap<(u32, u32), ClockMap>,
 }
 
 /// Whose tracks a reader takes from a chain: one chain may hold the tracks of many owners, a ww_tape track definition
@@ -1046,6 +1183,15 @@ pub enum TrackOwner {
     /// The pieces' own tracks, and the entry tracks of every owner ([crate::project]): what a project's open replays.
     /// No run's describe items are taken.
     Entries,
+}
+
+/// Whose a clock definition is to a reader of one owner's tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClockOf {
+    /// The reader's
+    Own,
+    /// Nobody's: it names no owner, in a piece of another
+    Shared,
 }
 
 /// A count of changes, not part of what definitions say: any two are equal.
@@ -1088,7 +1234,31 @@ fn put<K: Ord, V: PartialEq>(map: &mut BTreeMap<K, V>, key: K, value: V) -> bool
     true
 }
 
+/// The track about others that `note` names.
+fn own_track(note: &StoreNote) -> Option<TrackId> {
+    match note {
+        StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } | StoreNote::FeedNumbers { map, .. } => Some(*map),
+        StoreNote::FloatSeries { .. }
+        | StoreNote::Backfill { .. }
+        | StoreNote::Straightened { .. }
+        | StoreNote::ReadUpTo { .. }
+        | StoreNote::ByModule
+        | StoreNote::Unknown(_) => None,
+    }
+}
+
 impl Described {
+    /// The tracks that eventfull wrote about other tracks of the run, as its notes say
+    /// ([Store::own_tracks](crate::Store::own_tracks)).
+    pub fn own_tracks(&self) -> impl Iterator<Item = TrackId> + '_ {
+        self.notes.iter().filter_map(own_track)
+    }
+
+    /// Whether a module made the run, or the run it is a copy of ([StoreNote::ByModule]).
+    pub fn by_module(&self) -> bool {
+        self.notes.contains(&StoreNote::ByModule)
+    }
+
     /// Take one definition or typed item; variants this reader doesn't know are skipped.
     pub fn take(&mut self, record: &[u8]) -> Result<(), StoreError> {
         let d = DescribeOwned::from_ww_bytes_owned(record).map_err(StoreError::Encode)?;
@@ -1125,22 +1295,8 @@ impl Described {
                 let other = self.note_other(track_def_id(t), t.owner);
                 self.forget(t.number.get()) || other
             }
-            DescribeOwned::Clock(c) => put(&mut self.clocks, c.number.get(), clock_from_tape(c)?),
-            DescribeOwned::Map(m) => {
-                let from = self.clocks.get(&m.from.get()).map(Clock::key);
-                let to = self.clocks.get(&m.to.get()).map(Clock::key);
-                let (Some(from), Some(to)) = (from, to) else {
-                    return Err(StoreError::Refused(Refused::UnknownClockNumber { number: m.from.get().max(m.to.get()) }));
-                };
-                let segments = m
-                    .segments
-                    .iter()
-                    .map(segment_from_tape)
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or(StoreError::Refused(Refused::BadMap))?;
-                let map = ClockMap::new(from, to, segments).map_err(|_e| StoreError::Refused(Refused::BadMap))?;
-                put(&mut self.maps, (m.from.get(), m.to.get()), map)
-            }
+            DescribeOwned::Clock(c) => self.take_clock(c)?,
+            DescribeOwned::Map(m) => self.take_map(m)?,
             DescribeOwned::Track(t) if self.tracks.get(&t.number.get()) == Some(t) => false,
             DescribeOwned::Track(t) => {
                 let number = t.number.get();
@@ -1158,7 +1314,110 @@ impl Described {
             _ => false,
         };
         self.changes.0 += u64::from(changed);
+        // an item may own the clocks, or say who made the run
+        let of_clocks = matches!(d, DescribeOwned::Clock(_) | DescribeOwned::Item(_));
+        self.clock_changes.0 += u64::from(changed && of_clocks);
         Ok(())
+    }
+
+    /// Take clock definition `c` when it is the reader's, or one without an owner; whether that changed anything.
+    fn take_clock(&mut self, c: &ClockDefOwned) -> Result<bool, StoreError> {
+        let number = c.number.get();
+        let whose = match self.owner {
+            TrackOwner::Piece | TrackOwner::Entries => ClockOf::Own,
+            TrackOwner::Of(o) if o.0 == c.owner => ClockOf::Own,
+            TrackOwner::Of(o) if c.owner == [0; 32] && self.piece == Some(o) => ClockOf::Own,
+            TrackOwner::Of(_) if c.owner == [0; 32] => ClockOf::Shared,
+            TrackOwner::Of(_) => return Ok(self.forget_clock(number)),
+        };
+        let clock = clock_from_tape(c)?;
+        if whose == ClockOf::Own {
+            let was_shared = self.shared.clocks.remove(&number).is_some();
+            return Ok(put(&mut self.clocks, number, clock) || was_shared);
+        }
+        if self.owns_clocks {
+            // a number an own clock had is that clock's no more
+            let had = self.clocks.remove(&number).is_some();
+            return Ok(put(&mut self.shared.clocks, number, clock) || had);
+        }
+        put(&mut self.shared.clocks, number, clock.clone());
+        Ok(put(&mut self.clocks, number, clock))
+    }
+
+    /// Take map definition `m` when both its clocks are the reader's own, or both without an owner; whether that changed
+    /// anything. One between other clocks is another owner's: passed over in a file of many, refused in a chain of one.
+    fn take_map(&mut self, m: &ClockMapOwned) -> Result<bool, StoreError> {
+        let pair = (m.from.get(), m.to.get());
+        let shared = self.shared.clocks.get(&pair.0).zip(self.shared.clocks.get(&pair.1));
+        let own = |n: &u32| self.clocks.get(n).filter(|_| !self.shared.clocks.contains_key(n));
+        let (from, to, is_shared) = match (shared, own(&pair.0).zip(own(&pair.1))) {
+            (Some((from, to)), _) => (from.key(), to.key(), true),
+            (None, Some((from, to))) => (from.key(), to.key(), false),
+            (None, None) if matches!(self.owner, TrackOwner::Of(_)) => return Ok(false),
+            (None, None) => return Err(StoreError::Refused(Refused::UnknownClockNumber { number: pair.0.max(pair.1) })),
+        };
+        let segments = m
+            .segments
+            .iter()
+            .map(segment_from_tape)
+            .collect::<Option<Vec<_>>>()
+            .ok_or(StoreError::Refused(Refused::BadMap))?;
+        let map = ClockMap::new(from, to, segments).map_err(|_e| StoreError::Refused(Refused::BadMap))?;
+        if is_shared {
+            let changed = put(&mut self.shared.maps, pair, map.clone());
+            return Ok(if self.owns_clocks {
+                changed
+            } else {
+                put(&mut self.maps, pair, map)
+            });
+        }
+        Ok(put(&mut self.maps, pair, map))
+    }
+
+    /// Clock number `number` is another owner's: one held under that number is no longer there, nor are its maps;
+    /// whether that changed anything.
+    fn forget_clock(&mut self, number: u32) -> bool {
+        let held = self.clocks.remove(&number).is_some() | self.shared.clocks.remove(&number).is_some();
+        if held {
+            let others = |(from, to): &(u32, u32), _: &mut ClockMap| *from != number && *to != number;
+            self.maps.retain(others);
+            self.shared.maps.retain(others);
+        }
+        held
+    }
+
+    /// The run's describe says that it owns its clocks: those without an owner are not its own; whether that changed
+    /// anything.
+    fn own_clocks(&mut self) -> bool {
+        if core::mem::replace(&mut self.owns_clocks, true) {
+            return false;
+        }
+        let shared = &self.shared;
+        self.clocks.retain(|n, _| !shared.clocks.contains_key(n));
+        self.maps.retain(|pair, _| !shared.maps.contains_key(pair));
+        true
+    }
+
+    /// Whether the run's describe says that the run owns its clocks: a build before
+    /// [WIRE_OF_OWNED_CLOCKS](eventfull_core::WIRE_OF_OWNED_CLOCKS) shared one definition per key among all runs.
+    pub fn owns_clocks(&self) -> bool {
+        self.owns_clocks
+    }
+
+    /// The clock of number `number` when the run, of an older build, shares it with the other runs of the file.
+    pub(crate) fn shared_clock(&self, number: u32) -> Option<&Clock> {
+        self.shared.clocks.get(&number).filter(|_| !self.owns_clocks)
+    }
+
+    /// Whether a clock it knows has number `number`, its own or one without an owner.
+    pub(crate) fn holds_clock(&self, number: u32) -> bool {
+        self.clocks.contains_key(&number) || self.shared.clocks.contains_key(&number)
+    }
+
+    /// The number of the clock of key `key`: the run's own before one it shares.
+    pub(crate) fn clock_of_key(&self, key: ClockKey) -> Option<u32> {
+        // an own clock is defined after the shared one of its key, under a higher number
+        self.clocks.iter().rev().find(|(_, c)| c.key() == key).map(|(n, _)| *n)
     }
 
     /// [Self::take] of the API bundle of hash `hash` read once for many readers: its bytes are shared, not copied.
@@ -1184,6 +1443,15 @@ impl Described {
     pub fn entry_track(&self, name: &str) -> Option<u32> {
         let key = store_key(name);
         self.tracks.iter().find(|(_, t)| t.key == key && t.owner == [0; 32]).map(|(n, _)| *n)
+    }
+
+    /// The wire version of `eventfull_core`'s types that the entry track `name` states ([Self::entry_track]).
+    pub(crate) fn entry_track_wire(&self, name: &str) -> Option<WireVersion> {
+        let track = self.entry_track(name).and_then(|n| self.tracks.get(&n))?;
+        match &track.items {
+            ItemsOwned::ShrinkWrap(ty) => ty.wire,
+            _ => None,
+        }
     }
 
     /// Whether track `number` is an entry track ([crate::project]): its items are [Entry](eventfull_core::Entry)
@@ -1232,7 +1500,7 @@ impl Described {
     pub(crate) fn pass(&mut self, passed: &Passed) -> bool {
         let TrackOwner::Of(_) = self.owner else { return false };
         match *passed {
-            Passed::Track { owner, number, entry } => {
+            Passed::Track { owner, number, entry, .. } => {
                 if number != LIVE_LOG_TRACK && self.owns_named(&owner, entry) {
                     return false;
                 }
@@ -1242,6 +1510,16 @@ impl Described {
                 }
                 true
             }
+            Passed::Clock { owner, number } => {
+                if TrackOwner::Of(ww_tape::OwnerId(owner)) == self.owner {
+                    return false;
+                }
+                let changed = self.forget_clock(number);
+                self.changes.0 += u64::from(changed);
+                self.clock_changes.0 += u64::from(changed);
+                true
+            }
+            Passed::Map { from, to } => !(self.holds_clock(from) && self.holds_clock(to)),
             Passed::Run { run, .. } => !self.owns_run(run),
         }
     }
@@ -1298,6 +1576,11 @@ impl Described {
         self.changes.0
     }
 
+    /// [Self::changes] that may have changed which clocks it defines or whose they are, none for a map or a track alone.
+    pub(crate) fn clock_changes(&self) -> u64 {
+        self.clock_changes.0
+    }
+
     /// The newest wire version of `eventfull_core`'s types its records state, as each track and typed item states
     /// its type's (ww_tape's `TypeRef::wire`); None in a tape of another writer.
     pub fn wire(&self) -> Option<WireVersion> {
@@ -1316,8 +1599,11 @@ impl Described {
             // a definition read stands; a later one replaces what this takes
             for d in definitions {
                 let held = match &d {
-                    DescribeOwned::Clock(c) => self.clocks.contains_key(&c.number.get()),
-                    DescribeOwned::Map(m) => self.maps.contains_key(&(m.from.get(), m.to.get())),
+                    DescribeOwned::Clock(c) => self.holds_clock(c.number.get()),
+                    DescribeOwned::Map(m) => {
+                        let pair = (m.from.get(), m.to.get());
+                        self.maps.contains_key(&pair) || self.shared.maps.contains_key(&pair)
+                    }
                     DescribeOwned::Track(t) => self.tracks.contains_key(&t.number.get()),
                     _ => false,
                 };
@@ -1330,7 +1616,9 @@ impl Described {
         let changed = if is_eventfull(item, RUN_DESCRIBE_PATH)
             && let Ok(d) = RunDescribeOwned::from_ww_bytes_owned(&item.value)
         {
-            self.owns_run(d.id) && self.take_describe(d)
+            let owns_clocks = item.ty.wire.is_some_and(|w| w >= eventfull_core::WIRE_OF_OWNED_CLOCKS);
+            // both are taken: neither short-circuits the other
+            self.owns_run(d.id) && (self.take_describe(d) | (owns_clocks && self.own_clocks()))
         } else if is_eventfull(item, LINEAGE_OFF_PATH)
             && let Ok(off) = eventfull_core::LineageOff::from_ww_bytes_owned(&item.value)
         {
@@ -1452,10 +1740,28 @@ mod tests {
     use eventfull_time::{Tick, TickSpan};
     use shrink_wrap::prelude::*;
 
-    use super::{DescribeState, Described, HINTS_PATH, LINEAGE_OFF_PATH, TrackOwner, item_record};
+    use super::{DescribeState, Described, HINTS_PATH, LINEAGE_OFF_PATH, Scope, Seen, TrackOwner, item_record};
+    use crate::error::{Refused, StoreError};
 
     const A: RunId = RunId { record: [0xa1; 16], nonce: 1 };
     const B: RunId = RunId { record: [0xb2; 16], nonce: 2 };
+
+    /// A clock that counts places and no time is no clock of a run.
+    #[test]
+    fn a_clock_of_places_is_refused() {
+        let time = eventfull_time::Clock::with_tick_resolution(
+            eventfull_time::ClockKey(7),
+            eventfull_time::ClockOrigin::Boot,
+            exact_units::Magnitude::pow10(9).into(),
+            "device".to_owned(),
+        )
+        .expect("a clock");
+        let mut def = super::clock_to_tape(1, &time);
+        super::clock_from_tape(&def).expect("a clock of time");
+        def.origin = ww_tape::ClockOrigin::Order;
+        let refused = super::clock_from_tape(&def).expect_err("a clock of places");
+        assert!(matches!(refused, StoreError::Refused(Refused::UnknownOrigin)), "{refused}");
+    }
 
     /// Settings of value `value` whose type's bundle has the hash `bundle`.
     fn settings(bundle: u8, value: u8) -> ww_tape::TypedItemOwned {
@@ -1476,6 +1782,72 @@ mod tests {
             d.take(item).expect("taken");
         }
         d.items
+    }
+
+    /// A state of three clocks of keys 1 to 3, with no map.
+    fn three_clocks() -> DescribeState {
+        let mut s = DescribeState::empty(A, None);
+        for key in 1..=3 {
+            let rate = eventfull_time::Rate::new(ww_tape::Magnitude::pow10(9));
+            let clock = eventfull_time::Clock::with_tick_resolution(
+                eventfull_time::ClockKey(key),
+                eventfull_time::ClockOrigin::Boot,
+                rate,
+                format!("clock {key}"),
+            );
+            s.add_clock(&clock.expect("a clock")).expect("added");
+        }
+        s
+    }
+
+    /// The map from clock `from` to clock `to` whose tick 0 is at `at`.
+    fn map(from: u64, to: u64, at: i64) -> eventfull_time::ClockMap {
+        let segment = eventfull_time::MapSegment::new(Tick(0), None, Tick(at), eventfull_time::Ratio64::ONE, 0).expect("a segment");
+        let clocks = (eventfull_time::ClockKey(from), eventfull_time::ClockKey(to));
+        eventfull_time::ClockMap::new(clocks.0, clocks.1, vec![segment]).expect("a map")
+    }
+
+    /// Where the maps among `defs` put tick 0, by their clocks.
+    fn maps_in(defs: &[Vec<u8>]) -> Vec<(u32, u32, i64)> {
+        let maps = defs.iter().filter_map(|d| match ww_tape::DescribeOwned::from_ww_bytes_owned(d) {
+            Ok(ww_tape::DescribeOwned::Map(m)) => Some((m.from.get(), m.to.get(), m.segments.first().expect("a segment").b0)),
+            _ => None,
+        });
+        maps.collect()
+    }
+
+    /// A module may change a map as often as it likes (FEED-7).
+    #[test]
+    fn a_map_changed_often_is_held_once() {
+        let mut s = three_clocks();
+        s.add_map(&map(1, 2, 0), u64::MAX).expect("added");
+        s.add_map(&map(1, 3, 7), u64::MAX).expect("added");
+        let held = |s: &DescribeState| (s.defs.len(), s.added.len(), s.maps.len());
+        let (before, early) = (held(&s), s.seen());
+        for at in 1..=5000 {
+            assert!(s.add_map(&map(1, 2, at), u64::MAX).expect("added").is_some(), "map {at} is another");
+        }
+        assert_eq!(held(&s), before, "memory holds one map per pair");
+        let late = s.take(Scope::Shared, early).expect("taken");
+        assert_eq!(maps_in(&late.defs), [(1, 2, 5000)], "a chain that looks seldom gets the last, and no other pair's");
+        let first = s.take(Scope::Shared, Seen::default()).expect("taken");
+        assert_eq!(maps_in(&first.defs), [(1, 2, 5000), (1, 3, 7)], "a chain made later gets each pair's last once");
+        assert_eq!(maps_in(&s.take(Scope::Shared, s.seen()).expect("taken").defs), [], "nothing is left to take");
+        let mut records = Vec::new();
+        s.records_since(early, &mut records).expect("read");
+        assert_eq!(maps_in(&records), [(1, 2, 5000)], "a reader of the writer's process too");
+    }
+
+    #[test]
+    fn the_maps_that_replace_others_have_a_limit() {
+        let mut s = three_clocks();
+        s.add_map(&map(1, 2, 0), 0).expect("the first map of a pair takes no place");
+        s.add_map(&map(1, 3, 0), 0).expect("nor does another pair's");
+        assert!(s.add_map(&map(1, 2, 0), 0).expect("an equal map costs nothing").is_none());
+        let refused = s.add_map(&map(1, 2, 1), 0);
+        assert!(matches!(refused, Err(StoreError::Refused(Refused::MapsReplacedMax { max: 0 }))), "{refused:?}");
+        let defs = s.take(Scope::Shared, Seen::default()).expect("taken").defs;
+        assert_eq!(maps_in(&defs), [(1, 2, 0), (1, 3, 0)], "the map before stays");
     }
 
     /// A chain writes a bundle only with an item or a track that names it (CORE-216).

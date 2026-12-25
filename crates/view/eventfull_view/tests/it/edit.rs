@@ -114,6 +114,7 @@ fn a_drawing_on_a_row() {
         clock: CLOCK,
         place: Place::At(Tick(0)),
         on: OnOwned::Track(TrackId(3)),
+        run: None,
     };
     e.begin(Gesture::draw(row.clone(), Tool::Stroke, Tick(100), 0.0));
     for (t, y) in [(150, 1.0), (200, 0.5)] {

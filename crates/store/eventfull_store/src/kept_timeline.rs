@@ -35,6 +35,9 @@ pub(crate) struct ProjectStamp {
 pub(crate) struct LayersStamp {
     pub project: ProjectStamp,
     pub unsaved: Vec<(RunId, ProjectStamp)>,
+    /// What the names of the runs' clocks rest on: a run being written may define a clock with no entry. Not the names,
+    /// which read every run
+    pub names: crate::clock_names::NamesOf,
 }
 
 /// The tracks built of one state of the project.

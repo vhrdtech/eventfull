@@ -867,12 +867,14 @@ fn definitions_taken(closed: u64) -> u64 {
         let mut o = options(16, 0);
         o.index.bytes = exact_units::Bytes::new(2048);
         o.embed_bundles = true;
-        o.bundles.push((seed.to_le_bytes().to_vec(), vec![7; 64]));
+        let bytes = [[7; 56].as_slice(), &seed.to_le_bytes()].concat();
+        let hash = ww_self::signature::api_hash(&bytes).to_vec();
+        o.bundles.push((hash.clone(), bytes));
         let mut w = writer(root.path(), 100 + seed, o);
         // a file holds the bundles its tracks name
         let mut typed = common::track(2, 1, "typed", "a", ww_tape::EventsDef::INSTANTS);
         if let ww_tape::ItemsOwned::WireWeaver { bundle, .. } = &mut typed.items {
-            *bundle = seed.to_le_bytes().to_vec();
+            *bundle = hash;
         }
         w.add_events_track(&typed).expect("a track of the run's own bundle");
         pushed(&mut w, &mut n, 100);

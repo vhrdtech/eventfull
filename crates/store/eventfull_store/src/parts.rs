@@ -80,7 +80,7 @@ impl RunIndex {
 /// What `run`'s definitions and typed items say: its shared chain's, and the definitions of each track in a stream
 /// file of its own, which may be there alone, with its clock: a run of such tracks only has no shared chain to define
 /// them. The shared chain's own, not a copy, unless a stream file adds a track.
-fn described_of(run: &RunReader) -> Result<Arc<Described>, StoreError> {
+pub(crate) fn described_of(run: &RunReader) -> Result<Arc<Described>, StoreError> {
     let mut d = run.events.described_shared();
     for (track, chain) in &run.streams {
         if d.track_by_id(*track).is_none() && chain.described().track_by_id(*track).is_some() {
@@ -100,11 +100,16 @@ pub(crate) fn take_stream_def(d: &mut Described, track: TrackId, stream: &Descri
     let mut def = def.clone();
     // clock numbers are each file's own: the clock under the shared chain's number for it, else a free one
     if let Some(c) = stream.clocks.get(&def.clock.get()) {
-        let number = if let Some((n, _)) = d.clocks.iter().find(|(_, k)| k.key() == c.key()) {
-            *n
+        let number = if let Some(n) = d.clock_of_key(c.key()) {
+            n
         } else {
-            let free = (1..=u32::MAX).find(|n| !d.clocks.contains_key(n)).expect("fewer clocks than numbers");
-            let clock = DescribeOwned::Clock(crate::describe::clock_to_tape(free, c));
+            let free = (1..=u32::MAX).find(|n| !d.holds_clock(*n)).expect("fewer clocks than numbers");
+            let mut clock = crate::describe::clock_to_tape(free, c);
+            // as the track below: the stream file's clocks are its run's
+            if let crate::describe::TrackOwner::Of(o) = d.owner() {
+                clock.owner = o.0;
+            }
+            let clock = DescribeOwned::Clock(clock);
             d.take(&clock.to_ww_bytes_owned().map_err(StoreError::Encode)?)?;
             free
         };
@@ -178,21 +183,22 @@ impl<C: ChunkTicks> ChunkOrder<C> {
                 end.max(last.saturating_add(1))
             })
             .max();
-        // each chunk holds starts from its first to its last tick: +1 there, -1 past it, ends before starts
-        let mut edges: Vec<(i64, i8)> = Vec::with_capacity(chunks.len() * 2);
+        // each chunk holds starts from its first to its last tick, both included: at one tick starts come before ends.
+        // No tick past the last start is named: the last tick has none
+        let mut edges: Vec<(i64, bool)> = Vec::with_capacity(chunks.len() * 2);
         for c in &chunks {
             let (first, last, _, _) = c.ticks();
-            edges.push((first, 1));
-            edges.push((last.max(first).saturating_add(1), -1));
+            edges.push((first, false));
+            edges.push((last.max(first), true));
         }
         edges.sort_unstable();
         let (mut at, mut depth) = (0usize, 0usize);
-        for (_, d) in edges {
-            if d > 0 {
+        for (_, ends) in edges {
+            if ends {
+                at -= 1;
+            } else {
                 at += 1;
                 depth = depth.max(at);
-            } else {
-                at -= 1;
             }
         }
         Self { chunks, reach, end, depth }
@@ -335,7 +341,8 @@ fn open_bounds(o: &OpenChunk) -> Option<(i64, i64, i64)> {
     Some((first, last, end))
 }
 
-/// The span from the first start to past the last start and the latest end.
+/// The span from the first start to past the last start and the latest end: to the last tick where that is the last
+/// start, which the owner of a span ending there owns ([Owned::span]).
 fn part_span(first: i64, last: i64, end: i64) -> TickSpan {
     let end = end.max(last.saturating_add(1));
     TickSpan::new(Tick(first), Tick(end.max(first))).expect("the end is past the first start")
@@ -498,20 +505,21 @@ impl Filter {
             }
         }
         match self.starts_on(first, last) {
-            Some(s) if touches(&self.owned, self.slot, s.start().0, s.end().0 - 1) => Verdict::Read,
+            Some((first, last)) if touches(&self.owned, self.slot, first, last) => Verdict::Read,
             _ => Verdict::Skip,
         }
     }
 
-    /// The ticks of the track's clock that starts from `first` to `last` of the source take, rounded outward; None
-    /// where the map takes none of them.
-    fn starts_on(&self, first: i64, last: i64) -> Option<TickSpan> {
-        let starts = TickSpan::new(Tick(first), Tick(last.saturating_add(1).max(first))).expect("ordered");
-        match &self.map {
-            Some(m) => crate::placed::span_on(m, starts),
-            None => Some(starts),
-        }
-        .filter(|s| !s.is_instant())
+    /// The first and last tick of the track's clock that starts from `first` to `last` of the source take, rounded
+    /// outward; None where the map takes none of them.
+    fn starts_on(&self, first: i64, last: i64) -> Option<(i64, i64)> {
+        let last = last.max(first);
+        let Some(m) = &self.map else { return Some((first, last)) };
+        // no span holds the last tick: the one before it stands for it, and the end is counted as taken
+        let at_end = last == i64::MAX;
+        let starts = TickSpan::new(Tick(if at_end { first.min(i64::MAX - 1) } else { first }), Tick(last.saturating_add(1)));
+        let on = crate::placed::span_on(m, starts.expect("ordered")).filter(|s| !s.is_instant())?;
+        Some((on.start().0, if at_end { on.end().0 } else { on.end().0 - 1 }))
     }
 
     /// Source tick `t` on the track's clock, rounded down; None where the map takes it nowhere.
@@ -532,7 +540,9 @@ impl Filter {
 
     /// A part whose items start from `first` to `last` that doesn't read: a hole over the starts its run owns.
     fn damaged(&self, first: i64, last: i64, damage: Damage) -> Loaded {
-        let spans = self.starts_on(first, last).map(|s| owned_parts(&self.owned, self.slot, s, self.range));
+        let starts = self.starts_on(first, last);
+        let starts = starts.and_then(|(a, b)| TickSpan::new(Tick(a), Tick(b.saturating_add(1))));
+        let spans = starts.map(|s| owned_parts(&self.owned, self.slot, s, self.range));
         Loaded::Damaged { spans: spans.unwrap_or_default(), damage }
     }
 
@@ -541,7 +551,7 @@ impl Filter {
     fn shows(&self, first: i64, last: i64) -> impl Fn(i64) -> bool + '_ {
         let all = self
             .starts_on(first, last)
-            .is_some_and(|s| owns_all(&self.owned, self.slot, s.start().0, s.end().0 - 1));
+            .is_some_and(|(first, last)| owns_all(&self.owned, self.slot, first, last));
         move |t| {
             all || self
                 .on_track(t)
@@ -825,6 +835,25 @@ mod tests {
                 .expect("a run the project doesn't hold reads as an empty run"),
             Arc::new(RunHold),
         ))
+    }
+
+    /// A chunk of the ticks given: first start, last start, latest end, first item.
+    impl ChunkTicks for (i64, i64, i64, u64) {
+        fn ticks(&self) -> (i64, i64, i64, u64) {
+            *self
+        }
+    }
+
+    /// The tick after the last one does not exist (FEED-7).
+    #[test]
+    fn chunks_that_end_at_the_last_tick_are_counted() {
+        const LAST: i64 = i64::MAX;
+        let depth = |chunks: &[(i64, i64, i64, u64)]| ChunkOrder::new(chunks.iter()).depth();
+        assert_eq!(depth(&[(LAST, LAST, LAST, 0)]), 1, "one item at the last tick");
+        assert_eq!(depth(&[(LAST, LAST, LAST, 0), (LAST, LAST, LAST, 1), (LAST, LAST, LAST, 2)]), 3, "several there");
+        assert_eq!(depth(&[(0, 5, LAST, 0), (6, LAST, LAST, 1)]), 1, "spans that end there, one after the other");
+        assert_eq!(depth(&[(0, 5, 5, 0), (5, 9, 9, 1), (10, 12, 12, 2)]), 2, "a tick cut into two chunks");
+        assert_eq!(depth(&[]), 0, "no chunk");
     }
 
     #[test]

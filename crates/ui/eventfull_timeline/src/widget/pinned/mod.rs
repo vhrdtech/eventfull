@@ -585,15 +585,21 @@ impl Timeline {
     /// `span` of `p` on the view's clock; none where no map leads there.
     fn on_view(&self, p: &Pin, span: TickSpan, view: &ViewState) -> Option<TickSpan> {
         let to = view.clock().key();
-        TickSpan::new(self.mapped((p.clock.key(), to), span.start())?, self.mapped((p.clock.key(), to), span.end())?)
+        TickSpan::new(self.mapped(p, to, span.start())?, self.mapped(p, to, span.end())?)
     }
 
-    /// Tick `t` of the clock `from` on the clock `to`; none where no map leads there.
-    fn mapped(&self, (from, to): (ClockKey, ClockKey), t: Tick) -> Option<Tick> {
+    /// Tick `t` of the clock of `p` on the clock `to`, by the maps of its run; none where none leads there.
+    fn mapped(&self, p: &Pin, to: ClockKey, t: Tick) -> Option<Tick> {
+        let from = p.clock.key();
         if from == to {
             return Some(t);
         }
-        let route = self.shown.tracks.clock_graph().route(from, to).ok()?;
+        let graph = self.shown.tracks.clock_graph();
+        let route = match p.run {
+            Some(run) => graph.route_for(run, from, to),
+            None => graph.route(from, to),
+        };
+        let route = route.ok()?;
         route.map.segment_at(t)?.map(t, Rounding::NearestEven)
     }
 
@@ -666,7 +672,7 @@ impl Timeline {
         if evicted.is_empty() {
             return None;
         }
-        let at = self.mapped((p.clock.key(), facts.clock), p.last?)?;
+        let at = self.mapped(p, facts.clock, p.last?)?;
         let dropped = evicted.iter().any(|e| e.span.start() <= at && at < e.span.end());
         dropped.then(|| Absence::Hole(HoleKind::Evicted).word())
     }

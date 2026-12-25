@@ -41,6 +41,7 @@ pub(super) fn place_clock() -> ClockSpec<'static> {
         resolution: Magnitude::pow10(0).into(),
         origin: ClockOrigin::Free,
         label: PLACE_CLOCK,
+        owner: [0; 32],
     }
 }
 

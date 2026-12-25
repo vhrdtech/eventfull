@@ -277,7 +277,7 @@ fn a_view_lane_folds_with_its_group() {
             Orientation::Horizontal => assert!(v.bottom() <= track.top() + 0.5, "before its group's track: {v:?} {track:?}"),
             Orientation::Vertical => assert!(v.right() <= track.left() + 0.5, "before its group's track: {v:?} {track:?}"),
         }
-        let key = GroupKeyOwned::User { name: "stretch".to_owned(), clock: None };
+        let key = GroupKeyOwned::User { name: "stretch".to_owned(), clock: None, run: None };
         h.state_mut().layout.set_collapsed(&key, true);
         settle(&mut h, 8);
         assert_eq!(timeline(&h).view_lane_rect(ID), None, "folded with its group, not kept in the pinned area");

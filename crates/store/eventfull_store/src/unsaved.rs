@@ -248,6 +248,7 @@ impl Inner {
         crate::kept_timeline::LayersStamp {
             project: self.project.inner().layers_stamp(),
             unsaved: self.unsaved.unsaved().iter().map(|u| (u.run(), u.store.project().inner().layers_stamp())).collect(),
+            names: self.names_of(),
         }
     }
 
@@ -321,6 +322,13 @@ impl Inner {
     /// begun.
     pub(crate) fn unsaved_layers(&self, apart: &crate::Apart) -> Vec<BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>>> {
         self.unsaved.unsaved().iter().map(|u| u.store.project().inner().layers_apart(apart)).collect()
+    }
+
+    /// Every run [Self::unsaved_store] finds, saved ones and backfill runs too, with the place of the unsaved run it is of
+    /// in the order they began and its store.
+    pub(crate) fn unsaved_now(&self) -> Vec<(RunId, u64, Arc<Store>)> {
+        let runs = self.unsaved.runs.held("no panic holds the unsaved runs");
+        runs.iter().map(|(id, u)| (*id, u.begun, Arc::clone(&u.store))).collect()
     }
 
     /// Pieces the bounds dropped of unsaved run `id`'s memory project: a change means its readers read anew.

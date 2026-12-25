@@ -275,6 +275,7 @@ fn take(
     let reopened = (how == Retake::Reopen).then_some(CallOwned::Reopened(RunOnly { run: id }));
     let live = LiveRun::new(id, verdicts, project.memory_bound().is_some(), crate::live::Shows::of(options.kept_back));
     let mut p = ProjectRun::resume(Arc::clone(project), (id, &live), (reopened, resumed.describe.bundle_defs()), &items)?;
+    p.opened_with(d.clocks.values().cloned().collect());
     name_tracks(project, id, &resumed.tracks)?;
     for (i, clock) in resumed.clocks.iter().enumerate() {
         let number = u32::try_from(i + 1).expect("clock numbers fit u32");
@@ -282,6 +283,16 @@ fn take(
     }
     for map in &resumed.held_maps {
         p.add_map(map)?;
+    }
+    // the tracks an older build wrote stay on the clocks it shared among the runs, which are written as they are
+    for t in d.tracks.values() {
+        let Some(clock) = d.shared_clock(t.clock.get()) else { continue };
+        let number = if d.is_log_track(t.number.get()) {
+            crate::livelog::LIVE_LOG_TRACK
+        } else {
+            t.number.get()
+        };
+        p.keep_clock(number, &crate::describe::clock_to_tape(t.clock.get(), clock))?;
     }
     if let Some((clock, track)) = &log {
         p.add_live_log((clock, track))?;

@@ -48,7 +48,14 @@ fn write(store: &Store, seed: u64, clock: ClockKey, items: &[(i64, i64)]) -> Run
 fn place_dev(store: &Store, b0: i64) {
     let segment = MapSegment::new(Tick(0), None, Tick(b0), Ratio64::ONE, 0).expect("not empty");
     store
-        .call(CallOwned::PutMapSegment(PutMapSegment { from: DEV, to: HOST, segment, one_way: false }))
+        .call(CallOwned::PutMapSegment(PutMapSegment {
+            from: DEV,
+            to: HOST,
+            segment,
+            one_way: false,
+            from_run: None,
+            to_run: None,
+        }))
         .expect("put the segment");
 }
 
@@ -149,7 +156,7 @@ fn a_clock_with_no_route_stays_refused_and_missing(b) {
     place_dev(&store, SHIFT);
     put(&store, dev, Some(ClockSpan { clock: DEV, span: span(5, 6) }));
     store
-        .call(CallOwned::DropMapSegment(DropMapSegment { from: DEV, to: HOST, a0: Tick(0) }))
+        .call(CallOwned::DropMapSegment(DropMapSegment { from: DEV, to: HOST, a0: Tick(0), from_run: None, to_run: None }))
         .expect("drop the segment");
     let t = store.timeline().expect("timeline").track(track_id()).expect("track");
     assert_eq!(t.clock, Some(DEV), "the newest giving run's clock");
@@ -280,7 +287,7 @@ fn a_result_stays_current_when_a_later_take_brings_its_own_clock(b) {
     );
 
     store
-        .call(CallOwned::DropMapSegment(DropMapSegment { from: DEV, to: HOST, a0: Tick(0) }))
+        .call(CallOwned::DropMapSegment(DropMapSegment { from: DEV, to: HOST, a0: Tick(0), from_run: None, to_run: None }))
         .expect("drop the segment");
     assert_eq!(crate::timeline::whys(&store, "result"), [Stale::OtherClock { clock: HOST }], "not comparable without a route");
 }

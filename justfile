@@ -58,17 +58,29 @@ fuzz_host_triple := `rustc -vV | sed -n 's/^host: //p'`
 # The arguments of a fuzz recipe are libFuzzer's too and go after these, so they win: `just fuzz-module-shape -max_total_time=600`
 fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 
-# Every fuzz target for 300 runs from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial and eventfull_pulse replay every seed)
+# Those of feed-store. One input of it writes, copies and reads whole runs: a seed at the limits takes 0.5 s in release and 20 s
+# under the sanitizer, so only what takes far longer hangs
+fuzz_limits_feed_store := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=120"
+
+# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial and eventfull_pulse replay every seed)
 [working-directory('fuzz')]
 fuzz-smoke:
     rm -rf smoke && mkdir smoke
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops smoke ../crates/fixtures/eventfull_store_ops/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-unsaved && mkdir smoke-unsaved
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops smoke-unsaved ../crates/fixtures/eventfull_store_ops/seeds-unsaved -- -runs=30 -max_len=320 {{ fuzz_limits }}
+    rm -rf smoke-marks && mkdir smoke-marks
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} mark-ops smoke-marks ../crates/fixtures/eventfull_store_ops/seeds-marks -- -runs=30 -max_len=192 {{ fuzz_limits }}
     rm -rf smoke-shape && mkdir smoke-shape
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape smoke-shape ../crates/fixtures/eventfull_module_trial/seeds-shape -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-answers && mkdir smoke-answers
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers smoke-answers ../crates/fixtures/eventfull_module_trial/seeds-answers -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    rm -rf smoke-frames && mkdir smoke-frames
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-frames smoke-frames ../crates/fixtures/eventfull_module_trial/seeds-frames -- -runs=300 -max_len=512 {{ fuzz_limits }}
+    rm -rf smoke-blocks && mkdir smoke-blocks
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-blocks smoke-blocks ../crates/fixtures/eventfull_module_trial/seeds-blocks -- -runs=300 -max_len=512 {{ fuzz_limits }}
+    rm -rf smoke-store && mkdir smoke-store
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store smoke-store ../crates/fixtures/eventfull_module_trial/seeds-store -- -runs=30 -max_len=512 {{ fuzz_limits_feed_store }}
     rm -rf smoke-pulse && mkdir smoke-pulse
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} pulse-messages smoke-pulse ../crates/media/eventfull_pulse/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
 
@@ -76,13 +88,22 @@ fuzz-smoke:
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-store-ops *args:
+    mkdir -p corpus
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/fixtures/eventfull_store_ops/seeds -- -max_len=1024 {{ fuzz_limits }} {{ args }}
 
 # Fuzz unsaved runs: pushes, bounds, saves, discards and reads against the same runs written saved (CORE-188). The
 # corpus grows in fuzz/corpus-unsaved, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-unsaved-ops *args:
+    mkdir -p corpus-unsaved
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops corpus-unsaved ../crates/fixtures/eventfull_store_ops/seeds-unsaved -- -max_len=320 {{ fuzz_limits }} {{ args }}
+
+# Fuzz comments on the clocks of runs that go and come back: trims, saves, discards and a library (CORE-235). The corpus
+# grows in fuzz/corpus-marks, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-mark-ops *args:
+    mkdir -p corpus-marks
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} mark-ops corpus-marks ../crates/fixtures/eventfull_store_ops/seeds-marks -- -max_len=192 {{ fuzz_limits }} {{ args }}
 
 # Fuzz a module's shape file: the reader and the settings models over untrusted bytes (MOD-7). The corpus grows in
 # fuzz/corpus-shape, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
@@ -97,6 +118,39 @@ fuzz-module-shape *args:
 fuzz-module-answers *args:
     mkdir -p corpus-answers
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers corpus-answers ../crates/fixtures/eventfull_module_trial/seeds-answers -- -max_len=4096 {{ fuzz_limits }} {{ args }}
+
+# Fuzz the frames of a feed: the receiver against a naive model of its tracks (FEED-9). The corpus grows in
+# fuzz/corpus-frames, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-feed-frames *args:
+    mkdir -p corpus-frames
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-frames corpus-frames ../crates/fixtures/eventfull_module_trial/seeds-frames -- -max_len=2048 {{ fuzz_limits }} {{ args }}
+
+# Fuzz the blocks of a feed: honest blocks taken apart and changed, taken whole or refused by name (FEED-9). The corpus grows in
+# fuzz/corpus-blocks, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-feed-blocks *args:
+    mkdir -p corpus-blocks
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-blocks corpus-blocks ../crates/fixtures/eventfull_module_trial/seeds-blocks -- -max_len=2048 {{ fuzz_limits }} {{ args }}
+
+# Fuzz what a module's output does to a project: any items into the sink of a store, copied on and reopened (FEED-9). The corpus
+# grows in fuzz/corpus-store, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-feed-store *args:
+    mkdir -p corpus-store corpus-store-deep
+    cp -rn corpus-store-deep/. corpus-store
+    cargo +{{ nightly }} fuzz run -O --sanitizer none --no-trace-compares --target {{ fuzz_host_triple }} feed-store corpus-store ../crates/fixtures/eventfull_module_trial/seeds-store -- -fork=5 -ignore_timeouts=0 -ignore_ooms=0 -max_len=512 {{ fuzz_limits_feed_store }} {{ args }}
+
+# The same target with the address sanitizer and the tracing of comparisons, about 30 times slower a run: it begins with 50
+# files of the corpus by chance, as all of them take over an hour. What it finds goes to the corpus with the next run of either.
+# The sanitizer keeps memory of its own, so the limit is 2 GiB
+[working-directory('fuzz')]
+fuzz-feed-store-deep *args:
+    mkdir -p corpus-store corpus-store-deep
+    cp -rn corpus-store-deep/. corpus-store
+    rm -rf corpus-store-deep && mkdir corpus-store-deep
+    find corpus-store -type f | shuf -n 50 | xargs -r cp -t corpus-store-deep
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store corpus-store-deep ../crates/fixtures/eventfull_module_trial/seeds-store -- -max_len=512 {{ fuzz_limits_feed_store }} -rss_limit_mb=2048 {{ args }}
 
 # Fuzz what a sound server sends: every message of PulseAudio's native protocol over untrusted bytes (AUD-17). The
 # corpus grows in fuzz/corpus-pulse, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
@@ -126,7 +180,7 @@ lint: && evolution windows
 # The Windows-only crates and the module crates built and linted for x86_64-pc-windows-msvc through cargo-xwin (it fetches the MSVC CRT and
 # Windows SDK once); a part of `lint`
 windows:
-    cargo xwin clippy --target x86_64-pc-windows-msvc -p eventfull_audio_wasapi -p eventfull_audio_check_cli -p eventfull_module_api -p eventfull_module -p eventfull_module_host -p eventfull_module_trial --all-targets -- -D warnings
+    cargo xwin clippy --target x86_64-pc-windows-msvc -p eventfull_audio_wasapi -p eventfull_audio_check_cli -p eventfull_module_api -p eventfull_feed_api -p eventfull_feed -p eventfull_module -p eventfull_module_host -p eventfull_module_trial --all-targets -- -D warnings
 
 # The evolution check of saved data, then main's snapshots left as they are (a part of `lint`, a CI job of its own)
 evolution:

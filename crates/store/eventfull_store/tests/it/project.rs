@@ -206,6 +206,31 @@ fn late_items_go_to_a_backfill_run_in_the_same_project() {
     project.close().expect("closed");
 }
 
+/// All runs of a project share one table of bundles by hash, so bytes under another bundle's hash would change how the
+/// other runs' items read (FEED-3).
+#[test]
+fn a_bundle_of_another_hash_is_refused_at_the_start_and_in_an_open_run() {
+    let project =
+        ProjectFile::memory(ProjectOptions::deterministic(), eventfull_store::MemoryBound::default()).expect("a project in memory");
+    let mut other = eventfull_core::SNAPSHOT_BUNDLE.to_vec();
+    *other.last_mut().expect("a bundle has bytes") ^= 1;
+    let hash = eventfull_core::SNAPSHOT_API_HASH;
+    let refused = |r: Result<(), eventfull_store::StoreError>| {
+        matches!(r, Err(eventfull_store::StoreError::Refused(eventfull_store::Refused::BundleHash)))
+    };
+
+    let options = RunOptions {
+        bundles: vec![(hash.to_vec(), other.clone())],
+        ..RunOptions::deterministic()
+    };
+    assert!(refused(RunWriter::begin_in(&project, &run_record(1), options).map(drop)), "given at the start");
+
+    let mut w = RunWriter::begin_in(&project, &run_record(1), RunOptions::deterministic()).expect("begun");
+    assert!(refused(w.add_bundle(&hash, &other)), "added later");
+    assert!(refused(w.add_bundle(&hash[..4], eventfull_core::SNAPSHOT_BUNDLE)), "a hash cut short");
+    w.add_bundle(&hash, eventfull_core::SNAPSHOT_BUNDLE).expect("its own bytes");
+}
+
 /// A device found while a run is written brings its API: the run's readers have it at once, its file and the file of
 /// its late items hold it (CORE-221).
 #[test]
@@ -216,7 +241,7 @@ fn a_bundle_added_to_an_open_run_is_read_from_it_and_from_its_file() {
     let options = RunOptions { lineage: None, live_log: None, ..RunOptions::deterministic() };
     let mut w = RunWriter::begin_in(&project, &run_record(1), options).expect("begun");
     w.add_clock(&clock(HOST, "host")).expect("clock");
-    let (hash, bytes) = (vec![7; 32], eventfull_core::SNAPSHOT_BUNDLE);
+    let (hash, bytes) = (eventfull_core::SNAPSHOT_API_HASH.to_vec(), eventfull_core::SNAPSHOT_BUNDLE);
     w.add_bundle(&hash, bytes).expect("added");
     w.add_bundle(&hash, bytes).expect("held already");
     assert!(

@@ -44,7 +44,7 @@ pub(crate) fn wire_of(bytes: &[u8]) -> Option<WireVersion> {
 }
 
 #[test]
-fn every_piece_of_a_file_without_attachments_states_the_wire_before_them() {
+fn every_piece_of_a_file_with_a_run_states_the_wire_of_owned_clocks() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut w = common::start(dir.path(), 5, cut_often());
     common::push_events(&mut w, 400, 5);
@@ -60,7 +60,7 @@ fn every_piece_of_a_file_without_attachments_states_the_wire_before_them() {
     let project_pieces = pieces(&project);
     assert!(project_pieces.len() > 1, "the project file is cut: {} pieces", project_pieces.len());
     for (i, p) in project_pieces.iter().enumerate() {
-        assert_eq!(wire_of(p), Some(eventfull_core::WIRE_WITHOUT_BLOBS), "piece {i} of the project file");
+        assert_eq!(wire_of(p), Some(eventfull_core::WIRE_OF_OWNED_CLOCKS), "piece {i} of the project file");
     }
     assert!(!closed.streams.is_empty(), "the series have stream files");
     for (track, closed_pieces) in &closed.streams {
@@ -68,7 +68,7 @@ fn every_piece_of_a_file_without_attachments_states_the_wire_before_them() {
         let stream = std::fs::read(path.as_ref().expect("a file")).expect("the stream file");
         let stream_pieces = pieces(&stream);
         for (i, p) in stream_pieces.iter().enumerate() {
-            assert_eq!(wire_of(p), Some(eventfull_core::WIRE_WITHOUT_BLOBS), "piece {i} of the stream file of {track:?}");
+            assert_eq!(wire_of(p), Some(eventfull_core::WIRE_OF_OWNED_CLOCKS), "piece {i} of the stream file of {track:?}");
         }
     }
 }
@@ -111,6 +111,7 @@ fn project_of_wire(root: &Path, wire: WireVersion) -> Vec<u8> {
             resolution: Magnitude::pow10(-9).into(),
             origin: ClockOrigin::UnixEpoch,
             label: eventfull_store::project::ENTRY_CLOCK,
+            owner: [0; 32],
         })
         .expect("the entry clock");
     let track = mux.define_track(project_track(clock, Some(wire))).expect("the project track again");
@@ -227,7 +228,8 @@ fn a_file_of_this_builds_wire_or_an_older_revision_reopens_and_reads() {
         let dir = tempfile::tempdir().expect("a folder");
         let bytes = project_of_wire(dir.path(), wire);
         let r = ChainReader::open(PieceBytes::from(vec![bytes]), ReadMode::Prefix).expect("reads");
-        let newest = wire.max(eventfull_core::WIRE_WITHOUT_BLOBS);
+        // its run owns its clocks, which its describe states
+        let newest = wire.max(eventfull_core::WIRE_OF_OWNED_CLOCKS);
         assert_eq!(r.described().wire(), Some(newest), "the newest wire stated");
         let store = Store::open(&common::project_path(dir.path()), StoreOptions::deterministic()).expect("opens");
         assert_eq!(store.project().state().runs.len(), 1, "its run");

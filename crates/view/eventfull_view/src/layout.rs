@@ -2,8 +2,8 @@
 
 use shrink_wrap::prelude::*;
 
-use eventfull_core::{ProjectId, RunId, ShownHint, TrackHints, TrackId};
-use eventfull_store::LaneTrack;
+use eventfull_core::{ClockRef as SavedClock, KeptClock, ProjectId, RunId, ShownHint, TrackHints, TrackId};
+use eventfull_store::{ClockNames, LaneTrack};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
 use crate::arrange::WindowSettings;
@@ -98,6 +98,11 @@ pub struct Layout<'i> {
     #[default = Default::default()]
     #[since = "w5.31"]
     pub xy: RefVec<'i, XyDef<'i>>,
+    /// What the clocks that the layout names by a run are, each once, for a project that does not have the run
+    /// ([LayoutOwned::save_clocks]). Empty in memory but for clocks not known there.
+    #[default = Default::default()]
+    #[since = "w5.35"]
+    pub clocks: RefVec<'i, KeptClock>,
 }
 
 /// One lane's place among the others, as a person dragged it (TL-18).
@@ -138,6 +143,11 @@ pub struct ClockRef<'i> {
     pub origin: ClockOrigin,
     /// The clock's label when it was saved.
     pub label: &'i str,
+    /// A run that defines the key: the clock is the one it defines. None for a clock that no run defines, and in what older
+    /// builds saved ([LayoutOwned::save_clocks]).
+    #[default = None]
+    #[since = "w5.35"]
+    pub run: Option<RunId>,
 }
 
 /// How a saved reference clock relates to a clock now.
@@ -159,12 +169,13 @@ impl ClockRefOwned {
             key: clock.key(),
             origin: clock.origin(),
             label: clock.label().to_owned(),
+            run: None,
         }
     }
 
     /// How this reference relates to `clock`.
     pub fn matches(&self, clock: &Clock) -> ClockMatch {
-        if self.key == clock.key() {
+        if self.key == clock.key() && self.run.is_none() {
             ClockMatch::Same
         } else if matches!(self.origin, ClockOrigin::Boot | ClockOrigin::Epoch)
             && self.origin == clock.origin()
@@ -444,6 +455,10 @@ pub enum GroupKey<'i> {
         name: &'i str,
         /// The clock of the lane group the header is in; none on the view's axis.
         clock: Option<ClockKey>,
+        /// The run whose definition of that clock is meant, as [ClockRef::run].
+        #[default = None]
+        #[since = "w5.35"]
+        run: Option<RunId>,
     },
     /// The lanes hanging under a track's lane: its children and derived tracks (TRK-17).
     Under {
@@ -630,6 +645,7 @@ impl LayoutOwned {
             lanes_stay_open: false,
             folded_px: None,
             xy: Vec::new(),
+            clocks: Vec::new(),
         }
     }
 
@@ -768,6 +784,58 @@ impl LayoutOwned {
     pub fn overlay_of(&self, host: impl Into<LaneTrack>) -> Option<&OverlayDefOwned> {
         let host = host.into();
         self.overlays.iter().find(|o| o.host_lane() == host)
+    }
+
+    /// Writes each clock of the layout by its key and, where a run defines it, the run that is meant and what the clock is.
+    /// A host saves the layout only after this: in memory a clock goes by its name ([ClockNames]), which no file holds.
+    pub fn save_clocks(&mut self, names: &ClockNames) {
+        self.each_clock(|clock| match clock.run {
+            None => names.saved(clock.key),
+            Some(_) => clock,
+        });
+        let mut clocks = std::mem::take(&mut self.clocks);
+        self.each_clock(|clock| {
+            let has = clocks.iter().any(|c| (c.key, Some(c.run)) == (clock.key, clock.run));
+            clocks.extend(names.to_keep(clock).filter(|_| !has));
+            clock
+        });
+        self.clocks = clocks;
+    }
+
+    /// The other way: each clock saved with its run gets its name in this project. A host does this to a layout it read,
+    /// before it shows it. A layout serves more than one project: a clock of a run that this one does not know is the clock
+    /// here of the same key, rate and origin ([ClockNames::alike]). Where there is none, it matches no clock.
+    pub fn load_clocks(&mut self, names: &ClockNames) {
+        let clocks = std::mem::take(&mut self.clocks);
+        let mut unknown = Vec::new();
+        self.each_clock(|clock| {
+            let shown = names.shown(clock);
+            let kept = clocks.iter().find(|c| (c.key, Some(c.run)) == (shown.key, shown.run));
+            let Some(kept) = kept else { return shown };
+            if let Some(name) = names.alike(kept) {
+                return name.into();
+            }
+            if !unknown.contains(kept) {
+                unknown.push(*kept);
+            }
+            shown
+        });
+        self.clocks = unknown;
+    }
+
+    /// Puts what `to` makes of each clock the layout names in its place.
+    fn each_clock(&mut self, mut to: impl FnMut(SavedClock) -> SavedClock) {
+        if let Some(r) = &mut self.reference {
+            let clock = to(SavedClock { key: r.key, run: r.run });
+            (r.key, r.run) = (clock.key, clock.run);
+        }
+        for k in &mut self.collapsed {
+            if let GroupKeyOwned::User { clock: Some(key), run, .. } = k {
+                let clock = to(SavedClock { key: *key, run: *run });
+                (*key, *run) = (clock.key, clock.run);
+            }
+        }
+        self.collapsed.sort();
     }
 
     /// Whether `key` is folded.

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use egui::epaint::CubicBezierShape;
 use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
-use eventfull_core::{ClockSpan, TrackId};
+use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_store::{LaneTrack, Store, Tracks};
 use eventfull_view::arrange::{Arrangement, Hit, Slot};
 use eventfull_view::lineage::{End, Lineage, Link, Role};
@@ -168,11 +168,11 @@ struct Place<'a> {
 
 /// Dims the body of `slot` outside `spans`, each mapped onto the view's clock through `routes`; the rects dimmed. A
 /// span whose clock has no route to the view's leaves the lane undimmed: where it lies is unknown.
-fn dim(painter: &Painter, theme: &Theme, (p, routes): (&Place<'_>, &mut Routes), slot: &Slot, spans: &[ClockSpan]) -> Vec<Rect> {
+fn dim(painter: &Painter, theme: &Theme, (p, routes): (&Place<'_>, &mut Routes), slot: &Slot, spans: &[(RunId, ClockSpan)]) -> Vec<Rect> {
     let mut kept: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
     let to = p.view.clock().key();
-    for s in spans {
-        let Ok(map) = routes.get(p.tracks.clock_graph(), s.clock, to) else {
+    for (run, s) in spans {
+        let Ok(map) = routes.get(p.tracks.clock_graph(), *run, s.clock, to) else {
             return Vec::new();
         };
         let span = match map {

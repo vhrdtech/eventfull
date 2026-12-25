@@ -45,7 +45,7 @@
 //! differ from run to run.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eventfull_core::{
@@ -57,8 +57,8 @@ use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOw
 
 use crate::chain::{Chain, ClosedPiece};
 use crate::describe::TrackOwner;
-use crate::describe::{DescribeState, Scope};
-use crate::error::{Refused, StoreError};
+use crate::describe::{DescribeState, Scope, Seen};
+use crate::error::{FirstError, Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
 use crate::grid_writer::{AnyGrid, GridValue, GridWriter};
 use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
@@ -89,6 +89,8 @@ pub const REORDER_WINDOW_DEFAULT: u32 = 64;
 pub const REORDER_WINDOW_MAX: u32 = CHUNK_ITEMS_MAX;
 /// Default of [RunOptions::own_chains_max].
 pub const OWN_CHAINS_MAX_DEFAULT: u32 = 128;
+/// Default of [RunOptions::replaced_maps_bytes_max]: 16 MiB.
+pub const REPLACED_MAPS_BYTES_MAX_DEFAULT: u64 = 16 << 20;
 /// Default of [RunOptions::summary_block_bytes]: 64 KiB.
 ///
 /// That is about 260 nodes of a three-channel series with every statistic. A run being written has up to a block's
@@ -114,7 +116,7 @@ pub struct RunOptions {
     /// [REORDER_WINDOW_MAX].
     pub window: u32,
     /// API bundles of the item types and of the run record's settings, as (hash, bytes), written with `eventfull_core`'s
-    /// own.
+    /// own. The hash is wire_weaver's ApiHash of the bytes, else [Refused::BundleHash].
     pub bundles: Vec<(Vec<u8>, Vec<u8>)>,
     /// Write the bundles into every piece's describe set; without them a reader looks the types up by hash.
     pub embed_bundles: bool,
@@ -122,6 +124,10 @@ pub struct RunOptions {
     pub live_log: Option<LiveLog>,
     /// Most tracks with a chain of their own: each keeps a file and its buffers open while written.
     pub own_chains_max: u32,
+    /// Most encoded bytes of the maps that take the place of another between the same two clocks, over the writer's
+    /// life ([RunWriter::add_map]); past it a map is refused ([Refused::MapsReplacedMax]). Memory holds one map per
+    /// pair, but the files get each change.
+    pub replaced_maps_bytes_max: u64,
     /// Bytes a series' summary block holds at most, at most [SUMMARY_BLOCK_BYTES_MAX]. Each block is an entry of
     /// its piece's index, which every open of the chain reads: larger blocks, fewer entries. A run in memory takes at
     /// most a sixteenth of its pieces.
@@ -234,6 +240,7 @@ impl RunOptions {
             embed_bundles: true,
             live_log: None,
             own_chains_max: OWN_CHAINS_MAX_DEFAULT,
+            replaced_maps_bytes_max: REPLACED_MAPS_BYTES_MAX_DEFAULT,
             summary_block_bytes: SUMMARY_BLOCK_BYTES_DEFAULT,
             lineage: Some(LineageOptions::deterministic()),
             actor: Actor { id: ActorId(0), session: 0 },
@@ -348,7 +355,19 @@ fn remove_unread(path: &std::path::Path) -> Result<(), StoreError> {
     }
 }
 
-/// Refused for a reorder window above [REORDER_WINDOW_MAX] or summary blocks above [SUMMARY_BLOCK_BYTES_MAX].
+/// Refused when `hash` is not the ApiHash of `bytes`.
+///
+/// One mux holds the bundles of all runs of a project by their hash: another run's types would be read by these bytes.
+fn check_bundle(hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
+    if ww_self::signature::api_hash(bytes) == hash {
+        Ok(())
+    } else {
+        Err(StoreError::Refused(Refused::BundleHash))
+    }
+}
+
+/// Refused for a reorder window above [REORDER_WINDOW_MAX], summary blocks above [SUMMARY_BLOCK_BYTES_MAX] or a bundle
+/// to write that is not of its hash.
 fn check_options(options: &RunOptions) -> Result<(), StoreError> {
     check_window(options.window)?;
     let bytes = options.summary_block_bytes;
@@ -357,6 +376,11 @@ fn check_options(options: &RunOptions) -> Result<(), StoreError> {
     }
     if let Some(l) = options.lineage.as_ref() {
         l.check()?;
+    }
+    if options.embed_bundles {
+        for (hash, bytes) in &options.bundles {
+            check_bundle(hash, bytes)?;
+        }
     }
     Ok(())
 }
@@ -464,6 +488,7 @@ impl Ending<'_> {
                 call,
                 inverse: Vec::new(),
                 place: None,
+                clocks: Vec::new(),
             })
             .collect()
     }
@@ -550,6 +575,13 @@ impl Core {
         self.project.put_items(&self.describe.whole_items(Scope::Shared)?)
     }
 
+    /// Track `def` with the key of its clock, unless the store wrote it about others: those have no live edge.
+    fn covered_on(&self, def: &TrackDefOwned) -> Option<(TrackId, eventfull_core::ClockKey)> {
+        let id = crate::describe::track_def_id(def);
+        let clock = (def.clock.get() as usize).checked_sub(1).and_then(|i| self.clocks.get(i))?;
+        (def.number.get() != LINEAGE_TRACK && !self.describe.is_own(id)).then(|| (id, clock.key()))
+    }
+
     /// Write the live log's waiting records.
     pub fn write_log(&mut self, log: &LogAt<'_>) -> Result<(), StoreError> {
         let mut taken = log.lock().take(log.now);
@@ -629,6 +661,8 @@ pub(crate) struct Shared {
     log: Mutex<LogWriter>,
     /// [DescribeState::len], read by stream files without the run's lock
     pub describe_len: AtomicUsize,
+    /// Changes of its maps ([Seen::replaced]), read as [Self::describe_len] is
+    maps_replaced: AtomicU64,
     /// Where late items go, made with the first one
     backfill: Mutex<Option<Arc<Self>>>,
     /// Each track's slot, by number: its writer while no handle holds it
@@ -645,6 +679,10 @@ impl Shared {
     /// Run `id` written with `core` from here on, seen by readers in this process through `live`.
     pub(crate) fn new(id: RunId, options: RunOptions, run: RunRecordOwned, unordered: bool, core: Core, live: Arc<LiveRun>) -> Self {
         let project = Arc::clone(core.project.project());
+        // a run taken again has tracks already
+        for (track, clock) in core.describe.track_defs().iter().filter_map(|def| core.covered_on(def)) {
+            live.writes_track(track, clock);
+        }
         Self {
             live,
             id,
@@ -652,6 +690,7 @@ impl Shared {
             run,
             unordered,
             describe_len: AtomicUsize::new(core.describe.len()),
+            maps_replaced: AtomicU64::new(core.describe.seen().replaced),
             core: Mutex::new(core),
             log: Mutex::default(),
             backfill: Mutex::default(),
@@ -672,11 +711,21 @@ impl Shared {
         CoreGuard { guard: Some(guard), live: &self.live }
     }
 
-    /// The describe records added from `from` on, into `out`, and how many additions there are now.
-    pub(crate) fn describe_since(&self, from: usize, out: &mut Vec<Vec<u8>>) -> Result<usize, StoreError> {
+    /// The describe records added or changed from `from` on, into `out`, and how much there is now.
+    pub(crate) fn describe_since(&self, from: Seen, out: &mut Vec<Vec<u8>>) -> Result<Seen, StoreError> {
         let core = self.core();
         core.describe.records_since(from, out)?;
-        Ok(core.describe.len())
+        Ok(core.describe.seen())
+    }
+
+    /// The tracks that the project file defines, not a stream file of their own.
+    pub(crate) fn shared_tracks(&self) -> Vec<TrackId> {
+        self.core().describe.shared_tracks().to_vec()
+    }
+
+    /// The clocks that the project file gives the run, once it is closed.
+    pub(crate) fn clocks_in_file(&self) -> Vec<Clock> {
+        self.core().project.clocks_in_file().to_vec()
     }
 
     /// `shared` behind its [Arc], its live run reading the definitions from it.
@@ -707,11 +756,21 @@ impl Shared {
         Ok(())
     }
 
-    /// [Self::check_open] for a call that takes data, refused too while a memory project kept whole is full
-    /// ([Refused::MemoryFull]): the refused data is in no open chunk.
+    /// [Self::check_open] for a call that takes data, refused too once the run's writer went ([Self::check_left]) and
+    /// while a memory project kept whole is full ([Refused::MemoryFull]): the refused data is in no open chunk.
     pub fn check_data(&self) -> Result<(), StoreError> {
         self.check_open()?;
+        self.check_left()?;
         self.project.check_room()
+    }
+
+    /// Refused once the run's writer went without closing it: what readers were told is its end. A call that takes
+    /// data asks again after it put it in ([LiveRun::is_left] says why).
+    pub fn check_left(&self) -> Result<(), StoreError> {
+        if self.live.is_left() {
+            return Err(StoreError::Refused(Refused::Closed));
+        }
+        Ok(())
     }
 
     /// The live log as a writer reaches it now; None without one.
@@ -807,25 +866,29 @@ impl Shared {
 
     /// Give backfill run `b` this run's clocks, maps and later bundles it lacks, and keep it in `slot`.
     fn take_backfill(&self, slot: &mut Option<Arc<Self>>, b: RunWriter) -> Result<Arc<Self>, StoreError> {
-        let (clocks, maps, bundles) = {
+        let (clocks, maps, bundles, by_module) = {
             let core = self.core();
             let bundles: Vec<Vec<u8>> = core.describe.bundle_defs().map(<[u8]>::to_vec).collect();
-            (core.clocks.clone(), core.maps.clone(), bundles)
+            (core.clocks.clone(), core.maps.clone(), bundles, core.describe.by_module())
         };
         let ready = (|| {
+            // before its maps, so no reader takes one for a recording's
+            if by_module {
+                b.shared.store_notes(&[StoreNote::ByModule])?;
+            }
             let (held_clocks, held_maps) = {
                 let core = b.shared.core();
                 (core.clocks.clone(), core.maps.clone())
             };
             for c in clocks.iter().filter(|c| !held_clocks.contains(c)) {
-                b.shared.add_clock(c)?;
+                b.shared.define_clock(c)?;
             }
             for m in maps.iter().filter(|m| !held_maps.contains(m)) {
-                b.shared.add_map(m)?;
+                b.shared.define_map(m)?;
             }
             for def in &bundles {
                 if let ww_tape::Describe::Bundle { hash, bytes } = ww_tape::Describe::from_ww_bytes(def).map_err(StoreError::Encode)? {
-                    b.shared.add_bundle(&hash, &bytes)?;
+                    b.shared.define_bundle(&hash, &bytes)?;
                 }
             }
             self.live.set_backfill(b.live())
@@ -838,9 +901,25 @@ impl Shared {
         Ok(Arc::clone(&b.shared))
     }
 
-    /// Add a clock to this run and to its backfill runs; returns its number. The backfill slot is held
-    /// throughout, so a backfill run made meanwhile gets the clock once.
+    /// Add a clock to this run and to its backfill runs; returns its number.
     pub(crate) fn add_clock(&self, clock: &Clock) -> Result<u32, StoreError> {
+        let n = self.define_clock(clock)?;
+        self.defined();
+        Ok(n)
+    }
+
+    /// Tell the readers of this run and of its backfill runs that it has another definition; called with no lock of
+    /// the run held.
+    fn defined(&self) {
+        self.live.defined();
+        if let Some(b) = self.backfill_now() {
+            b.defined();
+        }
+    }
+
+    /// [Self::add_clock] without telling the readers. The backfill slot is held throughout, so a backfill run made
+    /// meanwhile gets the clock once.
+    fn define_clock(&self, clock: &Clock) -> Result<u32, StoreError> {
         let slot = self.backfill.held("no panic holds the backfill slot");
         let n = {
             let mut core = self.core();
@@ -851,42 +930,82 @@ impl Shared {
             n
         };
         if let Some(b) = slot.as_ref() {
-            b.add_clock(clock)?;
+            b.define_clock(clock)?;
         }
         Ok(n)
     }
 
     /// Add an API bundle to this run and to its backfill runs, as [Self::add_clock]; one of a hash held changes nothing.
     fn add_bundle(&self, hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
-        let slot = self.backfill.held("no panic holds the backfill slot");
-        {
-            let mut core = self.core();
-            let core = &mut *core;
-            if let Some(def) = core.describe.add_bundle(hash, bytes)? {
-                core.project.add_bundle(def)?;
-                self.describe_len.store(core.describe.len(), Ordering::Release);
-            }
-        }
-        if let Some(b) = slot.as_ref() {
-            b.add_bundle(hash, bytes)?;
+        if self.define_bundle(hash, bytes)? {
+            self.defined();
         }
         Ok(())
     }
 
+    /// [Self::add_bundle] without telling the readers, as [Self::define_clock]; whether the run had none of that hash.
+    fn define_bundle(&self, hash: &[u8], bytes: &[u8]) -> Result<bool, StoreError> {
+        let slot = self.backfill.held("no panic holds the backfill slot");
+        let added = {
+            let mut core = self.core();
+            let core = &mut *core;
+            let def = core.describe.add_bundle(hash, bytes)?;
+            let added = def.is_some();
+            if let Some(def) = def {
+                core.project.add_bundle(def)?;
+                self.describe_len.store(core.describe.len(), Ordering::Release);
+            }
+            added
+        };
+        if let Some(b) = slot.as_ref() {
+            b.define_bundle(hash, bytes)?;
+        }
+        Ok(added)
+    }
+
     /// Add a map to this run and to its backfill runs, as [Self::add_clock].
     fn add_map(&self, map: &ClockMap) -> Result<(), StoreError> {
-        let slot = self.backfill.held("no panic holds the backfill slot");
-        {
-            let mut core = self.core();
-            let held = core.describe.add_map(map)?;
-            core.project.add_map(&held)?;
-            core.maps.push(map.clone());
-            self.describe_len.store(core.describe.len(), Ordering::Release);
-        }
-        if let Some(b) = slot.as_ref() {
-            b.add_map(map)?;
+        if self.define_map(map)? {
+            self.defined();
         }
         Ok(())
+    }
+
+    /// [Self::add_map] without telling the readers, as [Self::define_clock]; whether the run did not hold the same map,
+    /// which costs nothing.
+    fn define_map(&self, map: &ClockMap) -> Result<bool, StoreError> {
+        let slot = self.backfill.held("no panic holds the backfill slot");
+        let changed = {
+            let mut core = self.core();
+            let held = core.describe.add_map(map, self.options.replaced_maps_bytes_max)?;
+            if let Some(held) = &held {
+                core.project.add_map(held)?;
+                // another map between two clocks replaces the one before
+                let same_clocks = core.maps.iter_mut().find(|m| (m.from(), m.to()) == (map.from(), map.to()));
+                if let Some(before) = same_clocks {
+                    *before = map.clone();
+                } else {
+                    core.maps.push(map.clone());
+                }
+                self.maps_replaced.store(core.describe.seen().replaced, Ordering::Release);
+                self.describe_len.store(core.describe.len(), Ordering::Release);
+            }
+            held.is_some()
+        };
+        if let Some(b) = slot.as_ref() {
+            b.define_map(map)?;
+        }
+        Ok(changed)
+    }
+
+    /// Note this run and its backfill runs as a module's ([StoreNote::ByModule]).
+    fn mark_by_module(&self) -> Result<(), StoreError> {
+        let slot = self.backfill.held("no panic holds the backfill slot");
+        self.store_notes(&[StoreNote::ByModule])?;
+        match slot.as_ref() {
+            Some(b) => b.store_notes(&[StoreNote::ByModule]),
+            None => Ok(()),
+        }
     }
 
     /// The backfill run, when there is one.
@@ -918,7 +1037,11 @@ impl Shared {
     /// Take what the run added to its describe state into stream file `chain`, under the run's lock when there is
     /// anything to take.
     pub(crate) fn sync_stream(&self, chain: &mut Chain) -> Result<(), StoreError> {
-        if chain.describe_due(self.describe_len.load(Ordering::Acquire)) {
+        let now = Seen {
+            added: self.describe_len.load(Ordering::Acquire),
+            replaced: self.maps_replaced.load(Ordering::Acquire),
+        };
+        if chain.describe_due(now) {
             let core = self.core();
             chain.sync(&core.describe)?;
         }
@@ -1090,6 +1213,9 @@ impl Shared {
     pub fn add_track(&self, core: &mut Core, def: &TrackDefOwned, scope: Scope, note: Option<StoreNote>) -> Result<u64, StoreError> {
         let (id, targets) = Self::check_add(core, def)?;
         core.describe.add_track(def, scope, note)?;
+        if let Some((track, clock)) = core.covered_on(def) {
+            self.live.writes_track(track, clock);
+        }
         core.targets.extend(targets.into_iter().map(|t| (def.number.get(), t)));
         core.ids.insert(id, def.number.get());
         self.describe_len.store(core.describe.len(), Ordering::Release);
@@ -1217,7 +1343,17 @@ impl Shared {
     /// Seal everything, write the facts of `how` and close every chain with its reason. [Ending::Closed] is refused
     /// while a handle is out, and nothing changes; else a handle still out is left with what it sealed and refuses
     /// every later call.
+    ///
+    /// A track that fails to seal or to close keeps no other, nor the run, from closing: the first failure is told
+    /// once the run is closed.
     pub(crate) fn end(&self, how: Ending<'_>) -> Result<RunClosed, StoreError> {
+        let (done, failed) = self.end_whole(how)?;
+        failed.map_or(Ok(done), Err)
+    }
+
+    /// [Self::end], with the first failure of a track beside what the closed run is. An error alone says that the run
+    /// is not closed: refused with nothing changed, or its end not written.
+    fn end_whole(&self, how: Ending<'_>) -> Result<(RunClosed, Option<StoreError>), StoreError> {
         let close = how.close();
         let _ending = self.ending.held("no panic holds a run's end");
         self.check_open()?;
@@ -1240,24 +1376,28 @@ impl Shared {
         }
         // a handle out from here on refuses its next call
         self.closed.store(true, Ordering::Release);
-        let backfill = match self.backfill.held("no panic holds the backfill slot").take() {
-            Some(b) => Some(Box::new(b.end(how)?)),
-            None => None,
-        };
+        let mut failed = FirstError::default();
+        let backfill = self.backfill.held("no panic holds the backfill slot").take();
+        let backfill = backfill.and_then(|b| failed.of(b.end_whole(how))).map(|(done, late)| {
+            failed.of(late.map_or(Ok(()), Err));
+            Box::new(done)
+        });
         let mut own = Vec::new();
         for slot in slots.values() {
             let taken = lock_slot(slot).take();
             match taken {
                 Some(Parked::Events(mut t)) => {
-                    t.seal_all(self)?;
+                    failed.of(t.seal_all(self));
                     own.push(Parked::Events(t));
                 }
                 Some(Parked::Series(mut t)) => {
-                    t.seal(self)?;
+                    failed.of(t.seal(self));
                     own.push(Parked::Series(t));
                 }
                 // in the project file only: placed once flushed, nothing of its own to finish
-                Some(Parked::Grid(mut t)) => t.complete()?,
+                Some(Parked::Grid(mut t)) => {
+                    failed.of(t.complete());
+                }
                 Some(Parked::Dead) | None => {}
             }
         }
@@ -1266,32 +1406,34 @@ impl Shared {
             let core = self.core();
             for t in own {
                 let (id, finished, memory) = match t {
-                    Parked::Events(t) => (TrackId(t.id), t.finish_own(&core.describe, close)?, false),
+                    Parked::Events(t) => (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), false),
                     Parked::Series(t) => {
                         let memory = t.is_memory();
-                        (TrackId(t.id), t.finish_own(&core.describe, close)?, memory)
+                        (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), memory)
                     }
                     Parked::Grid(_) | Parked::Dead => continue,
                 };
                 // a memory chain is no stream file: its pieces stay with the project's memory-only tracks
                 if memory {
-                    core.project.project().memory_tracks().closed((self.id, id))?;
-                } else if let Some(finished) = finished {
+                    failed.of(core.project.project().memory_tracks().closed((self.id, id)));
+                } else if let Some(finished) = finished.flatten() {
                     streams.insert(id, finished);
                 }
             }
         }
         let mut core = self.core();
         if let Some(log) = self.log_at() {
-            core.write_log(&log)?;
+            failed.of(core.write_log(&log));
         }
-        core.write_checkpoints(true)?;
+        failed.of(core.write_checkpoints(true));
         let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
-        core.project.end(facts)?;
+        if let Err(e) = core.project.end(facts) {
+            return Err(failed.take().unwrap_or(e));
+        }
         drop(core);
         let tracks = self.live.tracks();
         let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
-        Ok(RunClosed { id: self.id, close, streams, backfill, late_items })
+        Ok((RunClosed { id: self.id, close, streams, backfill, late_items }, failed.take()))
     }
 }
 
@@ -1421,6 +1563,15 @@ impl RunWriter {
         Some(ring.held())
     }
 
+    /// The number of the newest piece of the memory project the run is in, 0 before the first; None for a run in a file.
+    ///
+    /// It costs the same however many pieces are held, so a writer may ask at each item.
+    pub fn memory_newest_piece(&self) -> Option<u64> {
+        let project = Arc::clone(self.shared.core().project.project());
+        let ring = project.ring()?;
+        Some(ring.newest())
+    }
+
     /// The first tick of track `id`'s chunks in the pieces a memory project holds, or of any of the run's tracks for
     /// None: what its bound left of the track. None for a run in a file, and while no piece holds a chunk of it.
     pub fn memory_first_tick(&self, id: Option<TrackId>) -> Option<i64> {
@@ -1448,6 +1599,18 @@ impl RunWriter {
         self.shared.live.cover_to(clock.key(), t.0);
     }
 
+    /// Says that track `track` is written up to tick `t` of its clock, and nothing of any other: what a cursor gives
+    /// as [crate::RunCursor::complete_to]. A tick before the last one said, or a track not of this run, changes nothing.
+    pub fn cover_track_to(&self, track: TrackId, t: Tick) {
+        self.shared.live.cover_track_to(track, t.0);
+    }
+
+    /// Says that track `track` gets nothing more: it holds the run's live edge back no longer ([LiveRun::covered]). It
+    /// is written up to where it was said to be, no further.
+    pub fn end_track(&self, track: TrackId) {
+        self.shared.live.end_track(track);
+    }
+
     /// Add a clock; returns its number in the run's files, which [TrackDefOwned::clock] names. Refused when a
     /// clock with its key was added before. A backfill run made before gets it too.
     pub fn add_clock(&mut self, clock: &Clock) -> Result<u32, StoreError> {
@@ -1467,6 +1630,11 @@ impl RunWriter {
         let core = self.shared.core();
         let i = core.clocks.iter().position(|c| c == clock)?;
         Some(u32::try_from(i + 1).expect("clock numbers fit u32"))
+    }
+
+    /// How many clocks the run has.
+    pub fn clocks_len(&self) -> usize {
+        self.shared.core().clocks.len()
     }
 
     /// A track number no track of the run has: one above the highest added, 1 for a run without tracks. A producer
@@ -1506,21 +1674,29 @@ impl RunWriter {
         crate::input::open(&self.shared, source, track, options, cache)
     }
 
-    /// Add the API bundle `bytes` of hash `hash`, as those of [RunOptions::bundles]: for a track whose types the run
+    /// Add the API bundle `bytes` of hash `hash`, wire_weaver's ApiHash of them, as those of [RunOptions::bundles]: for a track whose types the run
     /// did not know at its start, before the track is added. One of a hash held changes nothing, and none is written
     /// without [RunOptions::embed_bundles]. A backfill run gets it too.
     ///
     /// # Errors
     ///
-    /// [StoreError::Describe] for a definition a file refuses, [StoreError::Mux] when it cannot be written.
+    /// [Refused::BundleHash] for bytes of another hash, [StoreError::Describe] for a definition a file refuses,
+    /// [StoreError::Mux] when it cannot be written.
     pub fn add_bundle(&mut self, hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
+        check_bundle(hash, bytes)?;
         if !self.shared.options.embed_bundles {
             return Ok(());
         }
         self.shared.add_bundle(hash, bytes)
     }
 
-    /// Add a map between two clocks added before.
+    /// Add a map between two clocks added before. It takes the place of the one from the same clock to the same one:
+    /// the run's files get each, memory holds the newest. A map equal to the one held changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [Refused::MapsReplacedMax] past [RunOptions::replaced_maps_bytes_max], [Refused::UnknownClock] for a clock not
+    /// added, [StoreError::Describe] for a map a file refuses, [StoreError::Mux] when it cannot be written.
     pub fn add_map(&mut self, map: &ClockMap) -> Result<(), StoreError> {
         self.shared.add_map(map)
     }
@@ -1546,6 +1722,14 @@ impl RunWriter {
         let window = options.window.unwrap_or(self.shared.options.window);
         check_window(window)?;
         EventsWriter::add(&self.shared, def, None, (window, options.chain))
+    }
+
+    /// [Self::add_events_track] of the track that holds the numbers that track `of` had in a feed: one
+    /// [FeedStretch](eventfull_core::FeedStretch) at each item where they shift against its own
+    /// ([StoreNote::FeedNumbers]). It takes no put and is no lane ([Store::own_tracks](crate::Store::own_tracks)).
+    pub fn add_feed_numbers_track(&mut self, def: &TrackDefOwned, of: TrackId) -> Result<EventsWriter, StoreError> {
+        let map = crate::describe::track_def_id(def);
+        self.add_events_track_noted(def, StoreNote::FeedNumbers { map, of })
     }
 
     /// [Self::add_events_track] with the store's `note` about the track in the run's files.
@@ -1626,6 +1810,14 @@ impl RunWriter {
         self.shared.store_notes(notes)
     }
 
+    /// Say that the run holds what a module puts out, or a copy of that ([StoreNote::ByModule]). Its clock maps then
+    /// count for clocks that only it knows. Said before the first map; it stays with the run, its backfill runs and what
+    /// a [straighten](crate::Store::straighten) makes of them. A reader finds it in
+    /// [Described::by_module](crate::describe::Described::by_module).
+    pub fn mark_by_module(&self) -> Result<(), StoreError> {
+        self.shared.mark_by_module()
+    }
+
     /// Say where the items of track `track` come from, as name and value `rows` beside its identity: the device a
     /// stream is recorded from, its serial number and firmware ([TrackOrigin](eventfull_core::TrackOrigin)). Given
     /// before or after the track is added; a later origin of the track replaces it. A reader finds it in
@@ -1678,13 +1870,17 @@ impl RunWriter {
     /// [CloseAs::Closed] is refused with [Refused::TrackHeld] while a handle is out, and nothing changes: drop the
     /// handles and call again, or close [CloseAs::Aborted]. Aborted, handles still out keep only what they sealed (a
     /// series with a chain of its own leaves it unclosed) and refuse every later call with [Refused::Closed].
+    ///
+    /// A track that fails to seal keeps no other, nor the run, from closing: the run is closed without what that
+    /// track had not sealed, and its error is given.
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
-        self.end_as(how.into())
+        self.shared.end(how.into())
     }
 
-    /// [Self::close] as `how` says, a recovery's ending too.
-    pub(crate) fn end_as(&mut self, how: Ending<'_>) -> Result<RunClosed, StoreError> {
-        self.shared.end(how)
+    /// [Self::close] as `how` says, a recovery's ending too: what the closed run is, with the first failure of a
+    /// track. An error alone says that the run is not closed.
+    pub(crate) fn end_whole(&mut self, how: Ending<'_>) -> Result<(RunClosed, Option<StoreError>), StoreError> {
+        self.shared.end_whole(how)
     }
 }
 

@@ -125,7 +125,10 @@ impl From<XyPathError> for XyError {
 /// that grows while it is shown is read on with [XyRead] instead.
 pub fn read_path(store: &Store, run: RunId, tracks: &XyTracks, clock: ClockKey) -> Result<XyPath, XyError> {
     let reader = store.read_run(run)?;
-    let mut read = XyRead::new(*tracks, clock);
+    let names = store.clock_names();
+    // the run's own key where it means the clock asked for; else a name, which no run defines
+    let key = Some(names.key(clock)).filter(|key| names.name(run, *key) == clock);
+    let mut read = XyRead::new(*tracks, key.unwrap_or(clock));
     let mut path = XyPath::new(tracks.heading.is_some());
     read.read_on(XyRuns::of(&reader), &mut path)?;
     read.settle(&mut path)?;
@@ -162,7 +165,8 @@ pub struct XyReadOn {
 }
 
 impl XyRead {
-    /// A read of the series `tracks` names, their ticks on clock `clock`, from their first samples. Its path starts as
+    /// A read of the series `tracks` names, their ticks on clock `clock`, its key as the runs read define it, from their
+    /// first samples. Its path starts as
     /// `XyPath::new(tracks.heading.is_some())`.
     pub fn new(tracks: XyTracks, clock: ClockKey) -> Self {
         Self {

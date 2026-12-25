@@ -109,10 +109,10 @@ impl Timeline {
     fn hole_card(&self, track: LaneTrack, mark: &HoleMark) -> Option<NoDataHit> {
         let facts = self.shown.tracks.get(track)?;
         let described = self.store.described(facts.run).ok()?;
-        let clock = described.clocks.values().find(|k| k.key() == facts.clock)?;
+        let clock = self.shown.tracks.clock_of(facts, &described)?;
         let states = self.shown.words.get(&track).is_some_and(|w| w.states);
         let stretch = (Some(mark.span.start()), Some(mark.span.end()));
-        Some(self.hit(track, NoDataCard::hole(mark, states), clock, stretch))
+        Some(self.hit(track, NoDataCard::hole(mark, states), &clock, stretch))
     }
 
     /// The card of the gap `cut` of the series `track`, worded as a hole its writer told.

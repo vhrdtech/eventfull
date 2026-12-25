@@ -228,6 +228,18 @@ impl Registry {
             .find_map(|s| s.inner.references.store(project))
     }
 
+    /// Every store [Self::store] finds a project in, in the order of their ids.
+    pub(crate) fn stores(&self) -> BTreeMap<ProjectId, Arc<Store>> {
+        let mut all = self.lock().stores.clone();
+        let given: Vec<Arc<Store>> = all.values().filter(|s| !core::ptr::eq(Arc::as_ptr(&s.inner.references), self)).cloned().collect();
+        for store in given {
+            for (project, s) in store.inner.references.stores() {
+                all.entry(project).or_insert(s);
+            }
+        }
+        all
+    }
+
     /// Let go of the store of `project` and where it was found: a reference to it dropped, or made at another path,
     /// resolves it anew.
     pub(crate) fn forget(&self, project: ProjectId) {

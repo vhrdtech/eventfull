@@ -177,6 +177,9 @@ impl Store {
         let copied = (|| {
             // a run's files define only the clocks its data counts: the new run numbers them anew, by key
             let mut numbers = std::collections::BTreeMap::new();
+            if described.by_module() {
+                w.mark_by_module()?;
+            }
             for (number, clock) in &described.clocks {
                 numbers.insert(*number, w.add_clock(clock)?);
             }

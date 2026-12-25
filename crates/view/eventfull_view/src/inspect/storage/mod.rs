@@ -181,8 +181,10 @@ impl StorageReader {
             None
         };
         let relations: Vec<String> = def.iter().flat_map(|d| &d.relations).map(|r| r.name.clone()).collect();
+        let names = tracks.clock_graph().names();
+        let own = def.and_then(|d| chain.described().clocks.get(&d.clock.get()));
         let mut out = Storage {
-            clock: def.and_then(|d| chain.described().clocks.get(&d.clock.get())).cloned(),
+            clock: own.map(|c| c.clone().with_key(names.name(ask.run, c.key()))),
             run: ask.run,
             item: item_word(def),
             in_memory: chain.sources().in_memory(),
@@ -203,9 +205,9 @@ impl StorageReader {
                 return Ok(None);
             }
             let strip = hold(&mut self.held, &mut self.walk, store, run).and_then(|held| {
-                let clocks = &held.chain_of(track).described().clocks;
-                if let Some(c) = clocks.values().find(|c| Some(c.key()) == lane_clock) {
-                    out.clock = Some(c.clone());
+                let described = held.chain_of(track).described();
+                if let Some(c) = lane_clock.and_then(|name| names.clock_of(run, described, name)) {
+                    out.clock = Some(c.into_owned());
                 }
                 let place = placed(&timeline, ask.lane, run)?;
                 strip((store, &mut live), (held, run, track), &place, (run == ask.run).then_some(&out.file))

@@ -13,8 +13,8 @@
 use shrink_wrap::prelude::*;
 
 use crate::blobs::StoredBlob;
-use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, ProjectId, Reference, SetMirror, Stretch};
-use crate::ids::{ContentHash, RunId, TrackId};
+use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, KeptClock, ProjectId, Reference, SetMirror, Stretch};
+use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
 use crate::{entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, user::ActorDefOwned, user::UserItemOwned};
@@ -60,6 +60,12 @@ pub enum SlotKey {
     /// Bytes in the project file, by their hash ([StoredBlob]).
     #[since = "w4.17"]
     Blob(ContentHash),
+    /// A manual map segment of a clock named with a run, else as [Self::Segment] ([SegmentSlot]).
+    #[since = "w4.18"]
+    RunSegment(RunSegmentKey),
+    /// The clocks of a run that entries name, kept for when it is gone ([ClocksSlot]).
+    #[since = "w4.18"]
+    Clocks(RunId),
 }
 
 impl SlotKey {
@@ -105,6 +111,14 @@ pub struct SegmentKey {
     pub a0: Tick,
 }
 
+/// The manual map segment of clocks `from` to `to` starting at `a0`, one of them named with a run.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct RunSegmentKey {
+    pub from: ClockRef,
+    pub to: ClockRef,
+    pub a0: Tick,
+}
+
 /// The pin of run `run` for track `track`.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct PinKey {
@@ -132,6 +146,16 @@ pub enum Slot<'i> {
     Track(TrackSlot<'i>),
     #[since = "w4.17"]
     Blob(StoredBlob),
+    #[since = "w4.18"]
+    Clocks(ClocksSlot<'i>),
+}
+
+/// The clocks kept of a run ([Entry::clocks](crate::Entry::clocks)).
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct ClocksSlot<'i> {
+    pub clocks: RefVec<'i, KeptClock>,
+    /// A prune took the run out of the project: it came before every run held.
+    pub trimmed: bool,
 }
 
 /// An entry a slot names: who made it, when, its place among the project's entries, from 0, and whether it is in
@@ -174,6 +198,10 @@ pub struct RunSlot<'i> {
     pub began: u64,
     pub opened: u64,
     pub last_closed: Option<u64>,
+    /// The clocks a compact kept of it ([Compact::clocks](crate::Compact::clocks)).
+    #[default = Default::default()]
+    #[since = "w4.18"]
+    pub clocks: RefVec<'i, KeptClock>,
 }
 
 /// The tracks of a page of a run's: never empty, each once, in order.

@@ -77,6 +77,22 @@ impl StoreError {
     }
 }
 
+/// The first failure of steps that each go on after another's.
+#[derive(Default)]
+pub(crate) struct FirstError(Option<StoreError>);
+
+impl FirstError {
+    /// What `step` gave; its failure is kept when it is the first.
+    pub(crate) fn of<T>(&mut self, step: Result<T, StoreError>) -> Option<T> {
+        step.map_err(|e| self.0.get_or_insert(e)).ok()
+    }
+
+    /// The failure kept.
+    pub(crate) fn take(self) -> Option<StoreError> {
+        self.0
+    }
+}
+
 /// Why ww_tape's block writer refused a record block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockWriteError {
@@ -173,6 +189,11 @@ pub enum Refused {
     ClockTaken { key: ClockKey },
     /// No clock with this key was added.
     UnknownClock { key: ClockKey },
+    /// The run that the clock is named by defines no such clock ([ClockNames](crate::ClockNames)).
+    NoClock { clock: eventfull_core::ClockRef },
+    /// Nothing can be saved on this clock: its run and key, by which it would be saved, mean another one that an entry put
+    /// something on before. The run was taken again since, and defines the key otherwise.
+    ClockDefinedAgain { clock: eventfull_core::ClockRef },
     /// A manual map segment of a pair with no current map whose clocks a path of maps joins already, or of a clock to
     /// itself: the map would close a loop ([ClockGraph::path](crate::ClockGraph::path) names the path).
     MapLoop { from: ClockKey, to: ClockKey },
@@ -182,6 +203,9 @@ pub enum Refused {
     UnknownClockNumber { number: u32 },
     /// A map with an empty segment or one ww_tape can't hold.
     BadMap,
+    /// An API bundle whose bytes don't have the hash it was given under, wire_weaver's ApiHash of them. Kept, it would take
+    /// the place of the bundle of that hash for every run of the project.
+    BundleHash,
     /// Track number 0, or a number or identity already used.
     TrackNumberTaken { number: u32 },
     /// No track of the kind the call is for has this number.
@@ -210,6 +234,9 @@ pub enum Refused {
     /// The run has [RunOptions::own_chains_max](crate::RunOptions::own_chains_max) tracks with a chain of
     /// their own already: each holds a file open.
     OwnChainsMax { max: u32 },
+    /// The maps that took the place of another in the run would have more than
+    /// [RunOptions::replaced_maps_bytes_max](crate::RunOptions::replaced_maps_bytes_max) bytes; the map before stays.
+    MapsReplacedMax { max: u64 },
     /// A handle of this track is still out: a run finishes once every handle is dropped.
     TrackHeld { number: u32 },
     /// A reorder window above [REORDER_WINDOW_MAX](crate::write::REORDER_WINDOW_MAX).
@@ -378,8 +405,8 @@ pub enum RunRefused {
     Aborted { run: RunId },
     /// The run holds no track with this id, so a pointer of the track can't name it.
     NoTrack { run: RunId, track: TrackId },
-    /// The track is an origin track of the straightened run ([StoreNote::OriginMap](eventfull_core::StoreNote)): it
-    /// is read through its run only and takes no pointer.
+    /// The track is one that eventfull wrote about another track of the run ([Store::own_tracks](crate::Store::own_tracks)),
+    /// an origin track of a straightened run or the numbers of a feed: it is read through its run only and takes no pointer.
     OriginTrack { run: RunId, track: TrackId },
     /// The run's track, the layer's range or what the run covers counts clock `clock`, not the clock of the
     /// track in the other layers' runs, and no two-way route of the clock graph joins the two.

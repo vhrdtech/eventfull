@@ -151,8 +151,8 @@ pub(crate) trait LogOut {
     fn next_id(&self) -> ww_tape::BlockId;
     /// The number of the run's track `track` where the blocks go.
     fn track(&self, track: u32) -> Result<TrackNum, StoreError>;
-    /// The number of the run's clock `clock` where the blocks go.
-    fn clock(&self, clock: u32) -> Result<ClockNum, StoreError>;
+    /// The number of the run's clock `clock`, which its track `track` counts, where the blocks go.
+    fn clock(&self, track: u32, clock: u32) -> Result<ClockNum, StoreError>;
     fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError>;
 }
 
@@ -163,7 +163,7 @@ impl LogOut for crate::sink::Out<'_> {
     fn track(&self, track: u32) -> Result<TrackNum, StoreError> {
         Ok(TrackNum::new(track))
     }
-    fn clock(&self, clock: u32) -> Result<ClockNum, StoreError> {
+    fn clock(&self, _track: u32, clock: u32) -> Result<ClockNum, StoreError> {
         Ok(ClockNum::new(clock))
     }
     fn write_block(&mut self, block: &[u8]) -> Result<(), StoreError> {
@@ -278,7 +278,7 @@ impl LogWriter {
             let mut clocks: Vec<ClockNum> = Vec::new();
             let mut n = 0;
             for p in rest {
-                let clock = writer.clock(p.clock)?;
+                let clock = writer.clock(p.track, p.clock)?;
                 if !clocks.contains(&clock) {
                     if clocks.len() == LOG_BLOCK_CLOCKS_MAX {
                         break;
@@ -300,7 +300,7 @@ impl LogWriter {
                 } else {
                     std::borrow::Cow::Borrowed(p.item.as_slice())
                 };
-                match b.push(writer.track(p.track)?, ClockTime::new(writer.clock(p.clock)?, p.at), &[&item]) {
+                match b.push(writer.track(p.track)?, ClockTime::new(writer.clock(p.track, p.clock)?, p.at), &[&item]) {
                     Ok(()) => taken += 1,
                     Err(ww_tape::PushError::Full) => break,
                     Err(e) => return Err(push_error(e)),

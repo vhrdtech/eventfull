@@ -79,8 +79,16 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
             to: ClockKey(1),
             segment: segment(),
             one_way: false,
+            from_run: None,
+            to_run: None,
         }),
-        CallOwned::DropMapSegment(DropMapSegment { from: ClockKey(2), to: ClockKey(1), a0: Tick(-5) }),
+        CallOwned::DropMapSegment(DropMapSegment {
+            from: ClockKey(2),
+            to: ClockKey(1),
+            a0: Tick(-5),
+            from_run: None,
+            to_run: None,
+        }),
         CallOwned::Pin(Pin {
             track: TrackId(5),
             run: run(2),
@@ -89,8 +97,8 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::Unpin(Unpin { track: TrackId(5), run: run(2) }),
         CallOwned::StoreTransaction(StoreTransactionOwned { transaction: 12, name: "layout".into() }),
         CallOwned::RestorePoint(RestorePointOwned { name: "before rerun".into() }),
-        CallOwned::Prune(PruneOwned { pieces: vec![0, 1, 2], runs: Some(vec![run(7)]) }),
-        CallOwned::Compact(CompactOwned { runs: vec![run(4)] }),
+        CallOwned::Prune(PruneOwned { pieces: vec![0, 1, 2], runs: Some(vec![run(7)]), forgets: vec![] }),
+        CallOwned::Compact(CompactOwned { runs: vec![run(4)], clocks: vec![], forgets: vec![] }),
         CallOwned::SetMirror(SetMirrorOwned {
             path: "/mnt/backup/capture.wwt".into(),
             tracks: Some(vec![TrackId(5)]),
@@ -199,6 +207,7 @@ fn entry(call: CallOwned, inverse: Vec<CallOwned>) -> EntryOwned {
         call,
         inverse,
         place: Some(7),
+        clocks: vec![crate::slots::kept_clock(run(7))],
     }
 }
 

@@ -23,11 +23,12 @@ fn on(track: TrackId, a: i64, b: i64) -> AnchorOwned {
         clock: EDIT,
         place: Place::Span(span(a, b)),
         on: OnOwned::Track(track),
+        run: None,
     }
 }
 
 fn source(anchor: u16, track: TrackId, a: i64, b: i64) -> ClipSource {
-    ClipSource { anchor, track, clock: MEDIA, range: span(a, b) }
+    ClipSource { anchor, track, clock: MEDIA, range: span(a, b), run: None }
 }
 
 /// A picture and its sound from 5 s of the media, placed at 1 s of the edit for 2 s.

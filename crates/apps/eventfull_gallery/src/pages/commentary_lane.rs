@@ -86,7 +86,7 @@ impl Writer<'_> {
             .map(|&(track, a, b)| {
                 let span = secs(a, b).ok_or("an empty span")?;
                 let on = track.map_or(OnOwned::Time, OnOwned::Track);
-                Ok(AnchorOwned { clock: self.clock, place: Place::Span(span), on })
+                Ok(AnchorOwned { clock: self.clock, place: Place::Span(span), on, run: None })
             })
             .collect::<Result<Vec<_>, String>>()?;
         let comment = CommentOwned { text: text.to_owned(), tags: Vec::new(), state: None };

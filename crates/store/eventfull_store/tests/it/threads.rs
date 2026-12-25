@@ -40,7 +40,12 @@ fn comment(text: &str, tags: &[&str], state: Option<ThreadState>) -> CommentOwne
 }
 
 fn time_at(t: i64) -> AnchorOwned {
-    AnchorOwned { clock: HOST, place: Place::At(Tick(t)), on: OnOwned::Time }
+    AnchorOwned {
+        clock: HOST,
+        place: Place::At(Tick(t)),
+        on: OnOwned::Time,
+        run: None,
+    }
 }
 
 /// A put of a user item made by `actor`, its id the entry that puts it.
@@ -209,6 +214,7 @@ fn items_of(run: RunId, ordinal: u64, count: u64, place: Place) -> AnchorOwned {
         clock: HOST,
         place,
         on: OnOwned::Items { first, count, field: String::new() },
+        run: None,
     }
 }
 
@@ -232,6 +238,7 @@ fn anchors_resolve_exact_then_older_result_gone_and_without_a_map() {
             clock: HOST,
             place: Place::Span(span(0, 30)),
             on: OnOwned::Track(track_id()),
+            run: None,
         },
         time_at(15),
         AnchorOwned { on: OnOwned::User(marker), ..time_at(5) },

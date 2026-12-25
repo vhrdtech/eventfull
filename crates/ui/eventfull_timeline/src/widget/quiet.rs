@@ -147,7 +147,7 @@ fn find((runs, tracks): (&Runs, &Tracks), routes: &mut Routes, to: ClockKey) -> 
             known = false;
             continue;
         }
-        let Ok(map) = routes.get(tracks.clock_graph(), f.clock, to) else {
+        let Ok(map) = routes.get(tracks.clock_graph(), f.run, f.clock, to) else {
             continue;
         };
         let place = map.map(|m| LayerPlace::new(Arc::clone(m)));

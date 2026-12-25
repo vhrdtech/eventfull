@@ -33,6 +33,7 @@ fn layout(name: &str) -> LayoutOwned {
         key: ClockKey(1),
         origin: ClockOrigin::Free,
         label: "host".into(),
+        run: None,
     });
     l.window = Some(SavedWindow { anchor: Tick(-5), start_s: 0.25, span_s: 1e-3 });
     l.lane_mut(TrackId(3)).across_px = Some(48);
@@ -51,7 +52,7 @@ fn layout(name: &str) -> LayoutOwned {
         views: Vec::new(),
     });
     l.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);
-    l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }, true);
+    l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None, run: None }, true);
     let run = Some(RunId { record: [5; 16], nonce: 9 });
     l.overlays.push(OverlayDefOwned {
         host: TrackId(3),
@@ -291,8 +292,11 @@ fn lane_settings_keep_their_order() {
     let order: Vec<TrackId> = l.lanes.iter().map(|r| r.track).collect();
     assert_eq!(order, [TrackId(3), TrackId(1), TrackId(2), TrackId(4)]);
     let mut l = l;
-    assert!(!l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }, true), "already folded");
-    assert!(l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }, false));
+    assert!(
+        !l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None, run: None }, true),
+        "already folded"
+    );
+    assert!(l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None, run: None }, false));
 }
 
 /// A view's window survives view -> layout -> bytes -> layout -> view exactly, below one tick and far from 0.
@@ -316,6 +320,7 @@ fn view_layout_view_round_trips() {
         key: ClockKey(9),
         origin: ClockOrigin::Free,
         label: "host".into(),
+        run: None,
     });
     assert!(matches!(b.apply_layout(&other), Err(WindowError::ClockMismatch { .. })));
 }
@@ -334,6 +339,7 @@ fn saved_windows_are_checked() {
             key: ClockKey(1),
             origin: ClockOrigin::Free,
             label: "host".into(),
+            run: None,
         });
         l.window = Some(SavedWindow { anchor: Tick(0), start_s, span_s });
         let bytes = l.to_ww_bytes_owned().expect("encodes");
@@ -376,6 +382,7 @@ fn the_reference_clock_survives_a_device_restart() {
         key: ClockKey(99),
         origin: ClockOrigin::Free,
         label: "host".into(),
+        run: None,
     });
     assert!(matches!(free.apply_layout(&by_label), Err(WindowError::ClockMismatch { .. })));
 }
@@ -393,7 +400,10 @@ fn lanes_of_gone_tracks_are_dropped() {
     assert_eq!(l.drop_gone(|t| t == TrackId(2) || t == TrackId(7) || t == TrackId(8)), 1, "one lane had settings");
     assert!(l.lane(TrackId(2)).is_none() && l.lane(TrackId(3)).is_some());
     assert!(l.groups.is_empty(), "a group left with no member goes");
-    assert!(!l.is_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }), "and its fold");
+    assert!(
+        !l.is_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None, run: None }),
+        "and its fold"
+    );
     assert!(l.is_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }), "paths stay");
     assert!(!l.is_collapsed(&GroupKeyOwned::Under { track: TrackId(7) }), "the fold under a gone track goes");
     assert!(l.is_collapsed(&GroupKeyOwned::Under { track: TrackId(3) }), "a kept track's fold stays");
@@ -697,4 +707,53 @@ fn an_xy_view_s_tube_and_grid_read_back() {
     (later.tube, later.grid, later.modulation) = (XyTube::Unknown(15), XyGrid::Unknown(15), XyModulation::Unknown(15));
     (later.grid_strength, later.constellation_level) = (GRID_STRENGTH, Some(-1.0));
     assert_eq!(later.look(), XyLook::default(), "what a later build saved reads as the default");
+}
+
+/// A layout names a clock as the project does in memory; a file holds the key and the run, whatever the name was.
+#[test]
+fn a_saved_layout_names_a_clock_by_key_and_run() {
+    use eventfull_store::{RunOptions, Store, StoreOptions};
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("a store");
+    let begin = |name: &str, exponent| {
+        let rate = Rate::new(Magnitude::pow10(exponent));
+        let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into());
+        let record = crate::heatmap_levels::record(name);
+        let mut w = store.begin_run(&record, RunOptions::deterministic()).expect("a run");
+        w.add_clock(&clock.expect("a clock")).expect("added");
+        w
+    };
+    let (first, second) = (begin("first", 9), begin("second", 6));
+    let names = store.clock_names();
+    let slow = names.name(second.id(), ClockKey(1));
+    assert_ne!(slow, names.name(first.id(), ClockKey(1)));
+
+    let mut l = layout("two clocks");
+    let shown = |key| ClockRefOwned { key, origin: ClockOrigin::Boot, label: "host".into(), run: None };
+    let folded = |clock, run| GroupKeyOwned::User { name: "power".into(), clock: Some(clock), run };
+    l.reference = Some(shown(slow));
+    l.set_collapsed(&folded(slow, None), true);
+    l.set_collapsed(&folded(ClockKey(1), None), true);
+    let before = l.clone();
+    l.save_clocks(&names);
+    let saved = l.reference.as_ref().expect("a clock");
+    assert_eq!((saved.key, saved.run), (ClockKey(1), Some(second.id())));
+    assert!(l.is_collapsed(&folded(ClockKey(1), Some(second.id()))), "{:?}", l.collapsed);
+    assert!(l.is_collapsed(&folded(ClockKey(1), Some(first.id()))), "the first run's clock too");
+    rt(&l);
+    assert_eq!(l.clocks.len(), 2, "what each clock is, once");
+    let saved = l.clone();
+    l.load_clocks(&names);
+    assert_eq!(l, before, "shown again as it was");
+    // a project without the runs, where a recording has the key at another rate: on no clock, and saved as it was
+    let elsewhere = Store::open(&root.path().join("other.wwt"), StoreOptions::deterministic()).expect("a store");
+    let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(3)), "host".into());
+    let record = crate::heatmap_levels::record("third");
+    let mut third = elsewhere.begin_run(&record, RunOptions::deterministic()).expect("a run");
+    third.add_clock(&clock.expect("a clock")).expect("added");
+    let mut there = saved.clone();
+    there.load_clocks(&elsewhere.clock_names());
+    assert_eq!(there.reference, saved.reference, "never by the key alone");
+    there.save_clocks(&elsewhere.clock_names());
+    assert_eq!(there, saved);
 }

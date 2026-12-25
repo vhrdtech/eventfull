@@ -156,6 +156,27 @@ fn once<'a>(part: Part, mut before: impl Iterator<Item = Result<&'a str, ShapeEr
     }
 }
 
+/// `said` as one line that a person can be shown: at most `bytes_max` bytes of it, without a character that [misleads].
+///
+/// The cut comes first, so a long text costs no more than a short one. A run of spaces and controls becomes one space,
+/// none at either end.
+#[cfg(feature = "std")]
+pub fn one_line(mut said: String, bytes_max: usize) -> String {
+    said.truncate(said.floor_char_boundary(bytes_max));
+    let mut text = String::with_capacity(said.len());
+    for c in said.chars() {
+        if c.is_whitespace() || c.is_control() {
+            if !text.is_empty() && !text.ends_with(' ') {
+                text.push(' ');
+            }
+        } else if !misleads(c) {
+            text.push(c);
+        }
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
+
 /// Whether a character could make a text in a dialog read as something it is not.
 ///
 /// These are controls, line and paragraph separators, marks and overrides of direction, characters without a width or that

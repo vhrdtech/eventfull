@@ -111,8 +111,9 @@ fn place(t: &mut Timeline, sample: &SampleStore, view: &ViewState, at: (i64, i64
         clock: view.clock().key(),
         place: Place::Span(span),
         on: OnOwned::Track(track),
+        run: None,
     };
-    let source = |anchor, track| ClipSource { anchor, track, clock: MEDIA_CLOCK, range };
+    let source = |anchor, track| ClipSource { anchor, track, clock: MEDIA_CLOCK, range, run: None };
     let clip = ClipOwned {
         name: format!("cam {} ms", plays.0 / 1_000_000),
         colour: None,
