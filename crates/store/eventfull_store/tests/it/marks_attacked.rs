@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::path::Path;
 
 use eventfull_core::{
-    Actor, ActorId, AnchorOwned, CallOwned, ClockRef, EntryRef, EventsDef, InputReadOwned, OnOwned, Place, RunId,
+    Actor, ActorId, AnchorOwned, CallOwned, ClockRef, DeleteItem, EntryRef, EventsDef, InputReadOwned, OnOwned, Place, RunId,
     TypedItemOwned, UserItemOwned,
 };
 use eventfull_store::describe::track_def_id;
@@ -170,6 +170,22 @@ fn a_project_with_a_trimmed_run_shown_again_opens() {
     open_folder(&folder).close().expect("closes");
 }
 
+/// A comment deleted before a trim comes back with an undo after it.
+#[test]
+#[ignore = "CORE-235: a trim keeps no clock for an undo"]
+fn a_comment_brought_back_after_a_trim_knows_its_clock() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open_folder(&dir.path().join("pieces"));
+    Writes::on(1, DEVICE, 9).write(&store);
+    store.cut().expect("cut");
+    let mark = comment(&store, DEVICE);
+    let deleted = store.call(CallOwned::DeleteItem(DeleteItem { id: mark })).expect("deletes");
+    assert_eq!(store.project().trim(1).expect("trims").removed, 1);
+    store.undo_entry(deleted).expect("undoes");
+    Writes::on(2, DEVICE, 9).write(&store);
+    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
+}
+
 /// A run over two pieces goes with the second trim.
 #[test]
 fn a_run_trimmed_in_two_steps_leaves_its_clock() {
@@ -184,6 +200,19 @@ fn a_run_trimmed_in_two_steps_leaves_its_clock() {
         assert_eq!(store.project().trim(seq).expect("trims").removed, 1, "in steps");
     }
     assert!(!store.project().state().runs.contains_key(&run), "it left");
+    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
+}
+
+/// A comment on the clock of an unsaved run that is discarded, while a recording made later defines the same clock.
+#[test]
+#[ignore = "CORE-235: a discard keeps no clock"]
+fn a_comment_on_a_discarded_runs_clock_knows_it() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = open(&dir.path().join("p.wwt"));
+    let run = Writes { storage: Storage::unsaved(), ..Writes::on(1, DEVICE, 9) }.write(&store);
+    let mark = comment(&store, DEVICE);
+    store.discard_run(run).expect("discards");
+    Writes::on(2, DEVICE, 9).write(&store);
     assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
 }
 
@@ -202,4 +231,46 @@ fn a_run_saved_unshown_is_in_the_project_that_its_save_referenced() {
     let held = store.referenced(saved).expect("found");
     assert_eq!(held.described(run).expect("reads").clocks.len(), 1);
     assert!(held.project().state().runs.contains_key(&run));
+}
+
+#[test]
+#[ignore = "CORE-235: the project does not know a run saved unshown"]
+fn a_comment_on_the_clock_of_a_run_saved_unshown_knows_it() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p.wwt");
+    let store = open(&path);
+    let run = Writes { storage: Storage::unsaved(), ..Writes::on(1, DEVICE, 9) }.write(&store);
+    let mark = comment(&store, DEVICE);
+    store.save_run(run).expect("saves");
+    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "saved");
+    store.close().expect("closes");
+    assert_eq!(rate_of(&open(&path), mark), Some(clock(DEVICE, 9).rate()), "opened again");
+}
+
+/// A comment here on the clock of a library's run, which the library trims away later.
+#[test]
+#[ignore = "CORE-235: a library knows no marks of other projects"]
+fn a_comment_on_a_librarys_clock_knows_it_after_the_library_trims() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let folder = dir.path().join("lib");
+    let lib = open_folder(&folder);
+    let run = Writes::on(1, DEVICE, 9).write(&lib);
+    lib.cut().expect("cut");
+    let id = lib.project().id();
+    lib.close().expect("closes");
+    let path = dir.path().join("p.wwt");
+    let store = open(&path);
+    store.refer(id, "lib", false).expect("refers");
+    store.put_from(id, run, &[put_track()], None, Aborted::Refuse).expect("shown");
+    let mark = comment(&store, store.clock_names().name(run, DEVICE));
+    store.close().expect("closes");
+    let lib = open_folder(&folder);
+    Writes::on(2, HOST, 9).write(&lib);
+    lib.cut().expect("cut");
+    assert_eq!(lib.project().trim(1).expect("trims").removed, 1);
+    lib.close().expect("closes");
+    let store = open(&path);
+    // the library's data is gone; another recording has the clock
+    Writes::on(3, DEVICE, 9).write(&store);
+    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
 }
