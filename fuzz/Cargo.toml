@@ -58,3 +58,10 @@ path = "src/feed_blocks.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "feed-store"
+path = "src/feed_store.rs"
+test = false
+doc = false
+bench = false

@@ -20,12 +20,15 @@ path = "src/bin/module_gpu.rs"
 required-features = ["gpu-work"]
 
 [dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_feed = { workspace = true }
 eventfull_feed_api = { workspace = true, features = ["std", "local"] }
+eventfull_feed_store = { workspace = true }
 eventfull_module = { workspace = true }
 eventfull_module_api = { workspace = true, features = ["local"] }
 eventfull_module_host = { workspace = true }
 eventfull_module_trial_api = { workspace = true }
+eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["std", "information"] }
 futures-lite = { workspace = true }
@@ -52,9 +55,6 @@ ww_version = { workspace = true, features = ["std"] }
 rustix = { workspace = true, features = ["net", "process"] }
 
 [dev-dependencies]
-eventfull_core = { workspace = true, features = ["std"] }
-eventfull_feed_store = { workspace = true }
-eventfull_store = { workspace = true }
 eventfull_testalloc = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }
