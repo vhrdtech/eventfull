@@ -545,6 +545,8 @@ checked against the code on 3 Dec 2026.
   - A run being written shows its tracks without a put; one begun with `RunOptions::kept_back` shows none until a put.
   - `Catalogue` gives `TrackFacts` per track a view shows (label, path, dimensions, clock, kind, relations, hints), from
     the newest defining layer.
+  - A lane's name says what tells it from others of its label: a result has the input's own dimension, `(file=ice.wav)`, and
+    the input's key only where nothing else differs.
   - Where: `eventfull_store/src/catalogue.rs`.
   - Tested: `tests/it/catalogue.rs`.
 - ✅ **CORE-112 producer-hints**

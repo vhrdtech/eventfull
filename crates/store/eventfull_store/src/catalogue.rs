@@ -358,8 +358,25 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
     })
 }
 
+/// The name of `dimension` without the `input.` a result puts before each dimension it carries of its input
+/// ([derived_dimensions](crate::describe::derived_dimensions)): `file` for `input.file`, and for `input.input.file`.
+fn carried_name(mut dimension: &str) -> &str {
+    while let Some(rest) = dimension.strip_prefix("input.") {
+        dimension = rest;
+    }
+    dimension
+}
+
+/// Whether a dimension is the key of a result's input, a number that says nothing to a person.
+fn is_input_key((name, value): &(String, String)) -> bool {
+    carried_name(name) == "input" && value.starts_with("key 0x")
+}
+
 /// Give tracks that share a label a display name with the dimensions that tell them apart: those whose value is not
 /// the same in every track of the label (`frames (input=cam1)`).
+///
+/// A dimension a result carries of its input stands by its own name (`bursts (file=ice.wav)`), unless two would have
+/// that name. The key of the input stands only on tracks nothing else tells apart.
 fn name_variants(facts: &mut BTreeMap<LaneTrack, TrackFacts>) {
     let mut by_label: BTreeMap<&str, Vec<LaneTrack>> = BTreeMap::new();
     for f in facts.values() {
@@ -368,22 +385,58 @@ fn name_variants(facts: &mut BTreeMap<LaneTrack, TrackFacts>) {
     let shared: Vec<Vec<LaneTrack>> = by_label.into_values().filter(|ids| ids.len() > 1).collect();
     for ids in shared {
         let all: Vec<&TrackFacts> = ids.iter().filter_map(|id| facts.get(id)).collect();
-        let names: BTreeSet<&str> = all.iter().flat_map(|f| f.dimensions.iter().map(|(n, _)| n.as_str())).collect();
-        let telling: BTreeSet<String> = names
-            .into_iter()
-            .filter(|n| {
-                let value = |f: &TrackFacts| f.dimensions.iter().find(|(m, _)| m == n).map(|(_, v)| v.clone());
-                let first = all.first().map(|f| value(f));
-                all.iter().any(|f| Some(value(f)) != first)
+        let telling = telling_dimensions(&all);
+        let said = |f: &TrackFacts, with_keys: bool| -> String {
+            let dims = f
+                .dimensions
+                .iter()
+                .filter(|d| telling.contains_key(d.0.as_str()) && (with_keys || !is_input_key(d)));
+            let dims: Vec<String> = dims.map(|(n, v)| format!("{}={v}", telling.get(n.as_str()).unwrap_or(&n.as_str()))).collect();
+            dims.join(", ")
+        };
+        let mut times: BTreeMap<String, usize> = BTreeMap::new();
+        for f in &all {
+            *times.entry(said(f, false)).or_default() += 1;
+        }
+        let named: Vec<(LaneTrack, String)> = all
+            .iter()
+            .map(|f| {
+                let short = said(f, false);
+                let dims = if times.get(&short).is_some_and(|n| *n > 1) {
+                    said(f, true)
+                } else {
+                    short
+                };
+                (f.lane(), dims)
             })
-            .map(str::to_owned)
             .collect();
-        for id in ids {
-            let Some(f) = facts.get_mut(&id) else { continue };
-            let dims: Vec<String> = f.dimensions.iter().filter(|(n, _)| telling.contains(n)).map(|(n, v)| format!("{n}={v}")).collect();
-            if !dims.is_empty() {
-                f.display = format!("{} ({})", f.label, dims.join(", "));
+        for (id, dims) in named {
+            if let Some(f) = facts.get_mut(&id).filter(|_| !dims.is_empty()) {
+                f.display = format!("{} ({dims})", f.label);
             }
         }
     }
+}
+
+/// The dimensions whose value is not the same in each of `all`, each with the name it stands by: [carried_name], or its
+/// own where another of them has that one too.
+fn telling_dimensions<'a>(all: &[&'a TrackFacts]) -> BTreeMap<&'a str, &'a str> {
+    let value = |f: &'a TrackFacts, name: &str| f.dimensions.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+    let names: BTreeSet<&str> = all.iter().flat_map(|f| f.dimensions.iter().map(|(n, _)| n.as_str())).collect();
+    let telling: Vec<&str> = names
+        .into_iter()
+        .filter(|name| {
+            let mut values = all.iter().map(|f| value(f, name));
+            let first = values.next();
+            values.any(|v| Some(v) != first)
+        })
+        .collect();
+    let is_key = |name: &str| all.iter().flat_map(|f| &f.dimensions).filter(|d| d.0 == name).all(is_input_key);
+    let named = |name: &'a str| {
+        let short = carried_name(name);
+        // a key is left out where another dimension tells the tracks apart
+        let is_shared = telling.iter().filter(|other| carried_name(other) == short && !is_key(other)).count() > 1;
+        (name, if is_shared || is_key(name) { name } else { short })
+    };
+    telling.iter().map(|name| named(name)).collect()
 }

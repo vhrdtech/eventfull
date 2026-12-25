@@ -88,6 +88,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Results of two inputs are named by the input's own dimension, `(file=ice.wav)`, its key only where nothing else differs (CORE-111).
 - CSV and tab-separated text are previewed as a table (CORE-222).
 - A workbook refuses a table of more rows than its sheets hold before the start (CORE-222).
 - **Breaking:** a packet FFmpeg refuses as invalid data is skipped: `FrameSink::skipped` tells of it, `Pumped::skipped` counts it (TL-372).
