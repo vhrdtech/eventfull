@@ -5250,7 +5250,7 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `FeedApi`: `attach` with positions, limits and `delay_max`, a credit sink of frames in, a reliable stream of frames out, `detach`.
   - `Frame`: part of a definition or a block, gap with count and cause, mark, count of late items, end of a track, finish of the feed.
   - An item too large for the other side is left out as a gap of cause `TooLarge`; limits below `Limits::check`'s floors are refused in an attach.
-  - Frames are 64 KiB, the credit into a module 4 MiB, the window out of it 1 MiB.
+  - Frames are 64 KiB, the credit into a module and the window out of it 1 MiB each.
   - `MemoryLink` (feature `fakes`) delays, cuts and breaks by a seed on a clock the test moves.
   - Where: `eventfull_feed_api/src/`, `eventfull_feed/src/{carrier,memory}.rs`; P2555#24dec-1140b.
   - Tested: `eventfull_feed_api/tests/it/`.
@@ -5265,6 +5265,10 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `Receiver` checks frames, puts blocks together within the limits, checks blocks against their definitions, and keeps the next item per track.
   - A frame out of place, a block that lies about its items, times or size, and an unknown track are refused by name.
   - A bundle is taken only under the hash of its bytes. After a resume a track and its clock must be defined as before; maps may grow.
+  - An output's track names as its owner no run, the output's own or a run among the attach's inputs; another is refused by name.
+  - Maps that take the place of another may have 16 MiB per run (`REPLACED_MAPS_MAX`); an author hears it at the map, before it is sent.
+  - The definitions of an output count once over all attaches of its run.
+  - A track that had no items yet starts at the number a later attach gives as its first.
   - Texts of an output that could read as something else are refused in a definition and cleaned in the reason of an end.
   - Another run of an input starts from its beginning; an output goes on in the same run only. `News::Restart` says that a track's run is over.
   - A map between the same two clocks replaces the one before; of the limit of definitions it takes the last one's bytes.
@@ -5284,10 +5288,14 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - Items the memory limit dropped, items the files lack and the end of a track are given as such.
   - A writer that goes without closing its run ends the tracks for every reader.
   - A cursor that is stuck costs the writer nothing measurable: 58 ns per item pushed with it and without (release, quiet PC).
+  - Time covered is said per track (`RunWriter::cover_track_to`, `end_track`): a mark of one track says nothing of another on its clock.
+  - An item at the last tick is read, live and closed; samples past it are refused when pushed. A track that cannot be finished does not keep
+    its run from closing.
   - Where: `eventfull_store/src/{run_cursor,readers}.rs`.
-  - Tested: `eventfull_store/tests/it/run_cursor.rs`, which has the measurement too.
+  - Tested: `eventfull_store/tests/it/{run_cursor,coverage,last_tick}.rs`; the first has the measurement too.
 - 🚧 **FEED-5 store-source**
-  - `StoreSource` sends tracks of runs with the definitions they need, clocks and tracks renumbered for the feed; the numbers hold over a resume.
+  - `StoreSource` sends tracks of runs with the definitions they need, clocks and tracks renumbered for the feed; the numbers hold
+    over a resume, and a source made after a restart gives the same.
   - Open items go in blocks of their own once the oldest has waited `delay_max`.
   - After each block, and when the run is written further, a mark says up to where a track is complete.
   - `Late` goes out when the late count of a track grows. Late items are in the backfill run and are not sent.
@@ -5295,25 +5303,37 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `go_on` is the one reading of an attach's answer: a position in another run is dropped, a track not attached is refused.
   - It takes the cursor's policy; what that skips goes as a gap of cause `FellBehind`.
   - A run that came through a feed goes under the numbers of its first run, holes as gaps with their causes, so a copy of a copy keeps them.
+  - The list of a run's numbers is read in pieces within a limit of bytes, and of a live run only what is new. A list that contradicts
+    itself is refused (`SourceError::Numbers`).
   - A state track, and a track the store wrote for itself, are refused by name.
   - Where: `eventfull_feed_store/src/{source,steps,define}.rs`.
   - Tested: `eventfull_feed_store/tests/it/{source,feed}.rs`.
-  - Open: relation breaks, which only recordings of other programs have, are not told: an author sees the values fall, `StoreSink` refuses by name (P2555#24dec-2343).
+  - Open: relation breaks, which only recordings of other programs have, are not told: an author sees the values
+    fall, `StoreSink` refuses by name (P2555#24dec-2343).
   - Open: state tracks through a feed (P2555#24dec-2343b).
 - ✅ **FEED-6 store-sink**
-  - `StoreSink` writes what a feed brings into a run of its own; `close` is told how the feed ended, and one that stopped leaves the run aborted, with the reason.
+  - `StoreSink` writes what a feed brings into a run of its own; `close` is told how the feed ended, and one that
+    stopped leaves the run aborted, with the reason.
   - `for_module` marks the run as made by a module (`StoreNote::ByModule`), `for_app` only when an input is of such a run. The mark is in the
     run itself: it survives a reopening and goes to backfill runs, straightened runs and copies.
   - The store numbers what it holds, so numbers after a gap differ from the feed's. `stored_item` says which stored item a feed's number is,
     `FeedNumbers` reads the same from the run later, with what was left out and why.
-  - That list is a hidden track beside the fed one, written with its first shift, so a run that a crash ended has it.
-  - Each track states its origin: the rows the app gives, the inputs row among them; one that lacks late items adds a row with their count.
+  - That list is a hidden track beside the fed one, written from the first item and before its track, so a run
+    that a crash ended has it.
+  - Each track states its origin: the rows the app gives, the inputs row among them; one that lacks items adds rows
+    with the count of late ones and of those left out. An app gives at most 14 rows, and none under the names the sink writes.
   - Numbers that nobody can know, as the memory limit dropped their list, read as `Forgotten`. A track is refused past 65,536 told causes.
-  - Refused by name: a track whose owner is neither this run nor an input, the same track from two source runs, another run of a track after `Restart`, and a second, different map between equal
-    clocks. So two live runs that share both clocks stop when one of them refines its map.
+  - Refused by name: a track whose owner is neither this run nor an input, the same track from two source runs, another run of a track after
+    `Restart`, and a second, different map between equal clocks. So two live runs that share both clocks stop when one of them refines its map.
+  - A module's clock with the key of one in the project and another definition is refused (`ClockRefused::OtherInProject`).
+  - A module's run is refused past `OUTPUT_BYTES_MAX` (64 GiB as it comes, `with_bytes_max`); the memory on the way is bounded by the window.
   - `late_items` gives how many items of a track the run lacks because they came too late.
   - Where: `eventfull_feed_store/src/{sink,numbers,numbering}.rs`, `RunWriter::{add_feed_numbers_track, mark_by_module}`.
-  - Tested: `eventfull_feed_store/tests/it/{sink,feed,copies,whole_way}.rs`, `eventfull_store/tests/it/{feed_numbers,module_mark}.rs`.
+  - Maps of a module's run place only clocks that no recording has: a map that would join others is left out and told
+    (`ClockGraph::left_out`), in the inspector too.
+  - Where the maps are chosen: `eventfull_store/src/clock_graph.rs`, `eventfull_view/src/inspect/time/maps.rs`.
+  - Tested: `eventfull_feed_store/tests/it/{sink,feed,copies,whole_way,numbering,numbers,attack}.rs`,
+    `eventfull_store/tests/it/{feed_numbers,module_mark,module_maps,replaced_maps}.rs`.
 - ✅ **FEED-7 feed-author**
   - `ReadItems` and `WriteItems` are what an author reads and writes items with; `FeedReader` reads a carrier, `Pump` joins the two.
   - A track begins at a number: a writer that keeps numbers goes on under it, for one that counts itself `Pump` moves the numbers of gaps.
@@ -5341,9 +5361,10 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
 - 🚧 **FEED-9 hostile-feed**
   - `module_feed_hostile` lies in every field of a frame, in its counts and in its answers, and floods past the window. Each lie is refused by
     name or ends the link with the reason, except for the memory of tiny frames (below).
-  - Fuzz targets `feed-frames` and `feed-blocks`; their corpora are replayed as tests.
-  - Where: `eventfull_module_trial/src/bin/module_feed_hostile.rs`, `fuzz/`.
-  - Tested: `eventfull_module_trial/tests/it/{feed_hostile,feed_lies}.rs`.
+  - Fuzz targets `feed-frames`, `feed-blocks` and `feed-store`; their seeds are replayed as tests.
+  - `feed-store` sends well-formed random news into the sink of a store with recordings, copies the run twice, reopens, and compares all.
+  - Where: `eventfull_module_trial/src/{untrusted_feed.rs,untrusted_store/}`, `eventfull_module_trial/src/bin/module_feed_hostile.rs`, `fuzz/`.
+  - Tested: `eventfull_module_trial/tests/it/{feed_hostile,feed_lies,feed_store}.rs`.
   - Open: a module that floods an app with tiny frames makes it hold hundreds of MiB before the link ends (P2401#24dec-1746).
 - 🚧 **FEED-10 feed-whole-path**
   - `module_feed` takes raw IQ and CAN frames, live and recorded, and gives them back, compared item by item.

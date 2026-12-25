@@ -54,6 +54,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A track is refused whose owner is neither the run of a `StoreSink` nor among its inputs (FEED-6).
 - `RunWriter::mark_by_module` and `Described::by_module`: a run says that a module made it, as do all runs made of it (FEED-6).
 - A copy of a copy through a feed keeps the item numbers of the first run (FEED-5).
+- `StoreSink::with_bytes_max` limits the size of a module's run, 64 GiB by default (FEED-6).
+- A fed track's origin says how many items were left out, and why they are missing is kept from its first item (FEED-6).
+- A module's clock that contradicts one of the project is refused by name (FEED-6).
+- `ClockGraph::left_out` names maps of modules that would move recordings and are not used; the inspector shows them (FEED-6).
+- `RunWriter::cover_track_to` and `end_track`: how far one track is complete, apart from others on its clock (FEED-4).
+- `StoreSource` made after a restart gives clocks the numbers they had, so a reader can go on (FEED-5).
+- A feed refuses more than 16 MiB of maps that replace others in one run (FEED-3).
 - `GapCause::TooLarge` names an item that the other side cannot take (FEED-1).
 - An attach whose limits are too small for a block is refused (FEED-1).
 - `StoreSink::close` is told how the feed ended (FEED-6).
@@ -105,6 +112,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A group's card on a mapped clock names the item nearest the pointer, no longer the first (TL-55).
+- An event at the last tick of a clock no longer breaks its timeline; samples past it are refused when pushed (FEED-4).
+- A track that cannot be finished no longer keeps its run from closing (FEED-4).
 - Subscribers and readers of a run hear when its writer is dropped without closing it (FEED-4).
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 
