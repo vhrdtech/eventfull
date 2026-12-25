@@ -41,7 +41,7 @@ pub struct ClockFacts {
     pub name: String,
     /// What it is told apart by, as its runs define it.
     pub key: ClockKey,
-    /// What it goes by in memory ([ClockNames](eventfull_store::ClockNames)): the key, or another where runs define the
+    /// What it goes by in memory ([ClockNames]): the key, or another where runs define the
     /// key differently.
     pub name_key: ClockKey,
     /// What its tick 0 is.

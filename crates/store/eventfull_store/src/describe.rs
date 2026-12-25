@@ -164,9 +164,8 @@ pub fn origin_from_tape(o: ww_tape::ClockOrigin) -> Option<ClockOrigin> {
         ww_tape::ClockOrigin::MediaStart => ClockOrigin::MediaStart,
         ww_tape::ClockOrigin::SessionStart => ClockOrigin::RunStart,
         ww_tape::ClockOrigin::Epoch => ClockOrigin::Epoch,
-        // it counts the rows of a table: a clock here counts time
-        ww_tape::ClockOrigin::Order => return None,
-        ww_tape::ClockOrigin::Unknown(_) => return None,
+        // the first counts the rows of a table: a clock here counts time
+        ww_tape::ClockOrigin::Order | ww_tape::ClockOrigin::Unknown(_) => return None,
     })
 }
 

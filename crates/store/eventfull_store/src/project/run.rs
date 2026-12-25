@@ -363,7 +363,7 @@ impl ProjectRun {
         Ok(number)
     }
 
-    /// Note that track `number`, defined as `def`, is on its clock.
+    /// Take track `number`, defined as `def`, as one on its clock.
     fn note_clock(&mut self, def: &TrackDefOwned, number: TrackNum) -> Result<(), StoreError> {
         let clock = LogOut::clock(self, def.number.get(), def.clock.get())?;
         self.on_clocks.insert(clock, number);

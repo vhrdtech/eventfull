@@ -134,7 +134,7 @@ fn notes(out: &mut Text, check: &Check, all: bool, paint: Paint) {
             paint.warn("careful:"),
             count(check.clocks_redefined.len() as u64, "run")
         ));
-        out.list(check.clocks_redefined.iter().map(|r| paint.id(&run_id(*r)).to_string()), all, paint);
+        out.list(check.clocks_redefined.iter().map(|r| paint.id(&run_id(*r))), all, paint);
     }
     if check.compacts.is_empty() {
         out.line(
