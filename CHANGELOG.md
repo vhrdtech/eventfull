@@ -58,6 +58,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A fed track's origin says how many items were left out; their causes are kept from its first item (FEED-6).
 - A module's clock that contradicts one of the project is refused by name (FEED-6).
 - `ClockGraph::left_out` names maps of modules that would move recordings and are not used; the inspector shows them (FEED-6).
+- `RunWriter::memory_newest_piece` is the number of the newest piece a run in memory holds (FEED-6).
 - `RunWriter::cover_track_to` and `end_track`: how far one track is complete, apart from others on its clock (FEED-4).
 - `StoreSource` made after a restart gives clocks the numbers they had, so a reader can go on (FEED-5).
 - A feed refuses more than 16 MiB of maps that replace others in one run (FEED-3).
