@@ -6,9 +6,11 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use super::{Model, Outcome};
 use crate::linalg::{Cholesky, dot};
+use crate::turns::{Pacer, TURN_WORK};
 
 /// A share of the cost by which a step must lower it to go on.
 const COST_TOLERANCE: f64 = 1e-14;
@@ -24,6 +26,9 @@ const FLAT_TO_THE_DIGITS: f64 = 1e-5;
 
 /// The damping past which no smaller step is tried.
 const DAMPING_MAX: f64 = 1e15;
+
+/// The operations that reading the model at a point takes for each parameter, roughly.
+const READ_WORK: usize = 8;
 
 /// The points and the model to fit to them.
 pub(super) struct Problem<'a> {
@@ -56,13 +61,14 @@ struct Normal {
 
 impl Problem<'_> {
     /// The parameters with the least cost, from the model's start on, in at most `rounds` rounds.
-    pub fn solve(&self, rounds: usize) -> Solved {
+    pub async fn solve(&self, rounds: usize, pacer: &mut Pacer) -> Solved {
         let floor = self.rounding_floor();
         let mut parameters = self.model.start.clone();
-        let mut normal = self.normal(&parameters);
+        let mut normal = self.normal(&parameters, pacer).await;
         let (mut damping, mut growth) = (1e-3, 2.0);
         let (mut outcome, mut iterations) = (Outcome::RoundsRanOut, 0);
         while iterations < rounds {
+            pacer.reach(iterations as f64 / rounds as f64);
             iterations += 1;
             let free = self.free(&parameters, &normal);
             let steepest = normal.steepest(&free);
@@ -70,7 +76,7 @@ impl Problem<'_> {
                 outcome = Outcome::Converged;
                 break;
             }
-            let Some(step) = self.step(&parameters, &normal, &free, damping) else {
+            let Some(step) = self.step(&parameters, &normal, &free, damping, pacer).await else {
                 damping *= growth;
                 growth *= 2.0;
                 if damping > DAMPING_MAX {
@@ -80,14 +86,14 @@ impl Problem<'_> {
                 continue;
             };
             let next: Vec<f64> = parameters.iter().zip(&step).map(|(p, s)| p + s).collect();
-            let cost = self.cost(&next);
+            let cost = self.cost(&next, pacer).await;
             let promised = normal.promised(&step);
             let gained = normal.cost - cost;
             let small = small_step(&parameters, &step);
             if gained > 0.0 && gained.is_finite() {
                 let done = small || (gained <= COST_TOLERANCE * normal.cost && promised <= COST_TOLERANCE * normal.cost);
                 parameters = next;
-                normal = self.normal(&parameters);
+                normal = self.normal(&parameters, pacer).await;
                 let fit = 2.0 * gained / promised.max(f64::MIN_POSITIVE) - 1.0;
                 damping = (damping * (1.0 - fit * fit * fit).max(1.0 / 3.0)).max(1e-15);
                 growth = 2.0;
@@ -123,33 +129,53 @@ impl Problem<'_> {
         size * f64::EPSILON * f64::EPSILON
     }
 
-    fn cost(&self, parameters: &[f64]) -> f64 {
-        let ready = self.model.at(parameters);
-        let mut slopes = vec![0.0; parameters.len()];
-        let rows = self.x.iter().zip(self.y).zip(self.weights);
-        rows.map(|((x, y), w)| {
-            let rest = w * (y - ready.read(*x, &mut slopes));
-            rest * rest / 2.0
-        })
-        .sum()
+    /// The rows in parts of a turn at most, where each row takes about `work` operations.
+    fn parts(&self, work: usize) -> impl Iterator<Item = Range<usize>> + Send + use<> {
+        let (rows, part) = (self.x.len(), (TURN_WORK / work).max(1));
+        (0..rows).step_by(part).map(move |from| from..rows.min(from + part))
     }
 
-    fn normal(&self, parameters: &[f64]) -> Normal {
+    /// The points of `rows` with their weights.
+    fn points(&self, rows: Range<usize>) -> impl Iterator<Item = [f64; 3]> {
+        let points = self.x[rows.clone()].iter().zip(&self.y[rows.clone()]).zip(&self.weights[rows]);
+        points.map(|((x, y), w)| [*x, *y, *w])
+    }
+
+    async fn cost(&self, parameters: &[f64], pacer: &mut Pacer) -> f64 {
+        let ready = self.model.at(parameters);
+        let mut slopes = vec![0.0; parameters.len()];
+        let work = READ_WORK * (parameters.len() + 1);
+        let mut cost = 0.0;
+        for rows in self.parts(work) {
+            pacer.spend(work * rows.len()).await;
+            for [x, y, w] in self.points(rows) {
+                let rest = w * (y - ready.read(x, &mut slopes));
+                cost += rest * rest / 2.0;
+            }
+        }
+        cost
+    }
+
+    async fn normal(&self, parameters: &[f64], pacer: &mut Pacer) -> Normal {
         let n = parameters.len();
         let ready = self.model.at(parameters);
         let mut slopes = vec![0.0; n];
         let mut normal = Normal { cost: 0.0, slope: vec![0.0; n], matrix: vec![0.0; n * n] };
-        for ((x, y), w) in self.x.iter().zip(self.y).zip(self.weights) {
-            let rest = w * (y - ready.read(*x, &mut slopes));
-            normal.cost += rest * rest / 2.0;
-            for slope in &mut slopes {
-                *slope *= w;
-            }
-            for i in 0..n {
-                normal.slope[i] -= slopes[i] * rest;
-                let own = slopes[i];
-                let row = &mut normal.matrix[i * n..=i * n + i];
-                row.iter_mut().zip(&slopes).for_each(|(cell, other)| *cell += own * other);
+        let work = READ_WORK * (n + 1) + n * n / 2;
+        for rows in self.parts(work) {
+            pacer.spend(work * rows.len()).await;
+            for [x, y, w] in self.points(rows) {
+                let rest = w * (y - ready.read(x, &mut slopes));
+                normal.cost += rest * rest / 2.0;
+                for slope in &mut slopes {
+                    *slope *= w;
+                }
+                for i in 0..n {
+                    normal.slope[i] -= slopes[i] * rest;
+                    let own = slopes[i];
+                    let row = &mut normal.matrix[i * n..=i * n + i];
+                    row.iter_mut().zip(&slopes).for_each(|(cell, other)| *cell += own * other);
+                }
             }
         }
         for i in 0..n {
@@ -182,11 +208,12 @@ impl Problem<'_> {
     ///
     /// Where the step takes parameters to their bounds, the others are solved for again with these standing there, so
     /// that one bound does not spoil the step of all.
-    fn step(&self, parameters: &[f64], normal: &Normal, free: &[usize], damping: f64) -> Option<Vec<f64>> {
+    async fn step(&self, parameters: &[f64], normal: &Normal, free: &[usize], damping: f64, pacer: &mut Pacer) -> Option<Vec<f64>> {
         let n = parameters.len();
         let mut step = vec![0.0; n];
         let mut free = free.to_vec();
         while !free.is_empty() {
+            pacer.spend(free.len() * free.len() * free.len() / 6).await;
             let right: Vec<f64> = free.iter().map(|&i| -normal.slope[i] - dot(&normal.matrix[i * n..(i + 1) * n], &step)).collect();
             let solved = Cholesky::new(&normal.part(&free), free.len(), damping)?.solve(&right);
             let mut inside = Vec::with_capacity(free.len());

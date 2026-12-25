@@ -9,6 +9,8 @@ Steps on curves: y over a rising x, evenly spaced or not, such as a spectrum. Ea
 - `normalise`, `area`, `cut`, `resample`.
 - `find_bands` and `fit_bands`: Lorentz, Gauss, pseudo-Voigt and Voigt bands with an optional baseline, standard errors, correlations, and ratios of heights and areas with their errors.
 
+A step that can take long also runs in short turns: `fit_bands_in_turns` and its like give a `Run`, which says how much is done and stops when it is dropped. The result has the same bits.
+
 A missing cell is NaN and stays missing. Limits are named constants; a step refuses what is past one and never cuts it short.
 
 ## Errors of a fit

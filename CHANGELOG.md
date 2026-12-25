@@ -41,6 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `MapSpec` takes a range per axis, and `ColourFit::Quantiles` leaves outliers out of the colours (DATA-4).
 - `eventfull_curve`: steps on curves: spikes, baseline, smoothing, ripple, normalising, cutting and resampling, each with what it took away (DATA-7).
 - `eventfull_curve`: finds bands and fits Lorentz, Gauss, pseudo-Voigt and Voigt shapes, with errors, correlations and ratios (DATA-8).
+- `eventfull_curve`: every long step also runs in short turns, tells how far it is and can be stopped (DATA-7, DATA-8).
 - `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).
