@@ -220,39 +220,46 @@ impl ProjectModel {
     /// that would be refused is left out and counted ([Self::slots_left_out]), and the others are taken. A run left out
     /// takes its tracks along; of a path whose newest version is left out the one before it is there.
     pub fn from_held_slots(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>) -> Self {
-        let mut left_out = 0;
-        let mut m = Self::taking(project, slots, &mut |_| left_out += 1);
-        m.slots_left_out = left_out;
+        let mut left_out = BTreeSet::new();
+        let mut m = Self::taking(project, slots, &mut |key| _ = left_out.insert(key));
+        m.left_out = left_out;
         m
     }
 
     /// How many slots [Self::from_held_slots] left out.
     pub fn slots_left_out(&self) -> u64 {
-        self.slots_left_out
+        (self.left_out.len() as u64).saturating_add(self.slots_unread)
+    }
+
+    /// Whether [Self::from_held_slots] left out the slot `key`: the only trace of what it holds, so a writer keeps it.
+    pub fn is_slot_left_out(&self, key: SlotKey) -> bool {
+        self.left_out.contains(&key)
     }
 
     /// `count` more slots were left out: those whose bytes did not decode, which [Self::from_held_slots] was not given.
     pub fn leave_out_slots(&mut self, count: u64) {
-        self.slots_left_out = self.slots_left_out.saturating_add(count);
+        self.slots_unread = self.slots_unread.saturating_add(count);
     }
 
     /// The model of those of `slots` that hold what their keys say, `left_out` told the key of each other.
     fn taking(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>, left_out: &mut dyn FnMut(SlotKey)) -> Self {
         let mut m = Self::new(project);
-        let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::new());
+        let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::<_, Vec<SlotKey>>::new());
         for (key, value) in slots {
             match key {
                 SlotKey::Run(run) => _ = runs.insert(run),
-                SlotKey::Tracks(TrackPage { run, .. }) | SlotKey::Track(RunTrackKey { run, .. }) => _ = tracks.entry(run).or_insert(key),
+                SlotKey::Tracks(TrackPage { run, .. }) | SlotKey::Track(RunTrackKey { run, .. }) => {
+                    tracks.entry(run).or_default().push(key);
+                }
                 _ => {}
             }
             if m.take_slot(key, value).is_none() {
                 left_out(key);
             }
         }
-        for (run, key) in tracks.into_iter().filter(|(run, _)| !runs.contains(run)) {
+        for (run, keys) in tracks.into_iter().filter(|(run, _)| !runs.contains(run)) {
             m.state.runs.remove(&run);
-            left_out(key);
+            keys.into_iter().for_each(&mut *left_out);
         }
         m.settle_paths();
         m.horizon = m.next.clone();

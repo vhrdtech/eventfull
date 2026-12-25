@@ -1201,6 +1201,12 @@ impl ProjectInner {
         w.shown.as_ref().unwrap_or(&w.model.state).clone()
     }
 
+    /// What `f` makes of the state [Self::state] says, read under the model's lock: no copy of it.
+    pub(crate) fn with_state<R>(&self, f: impl FnOnce(&ProjectState) -> R) -> R {
+        let w = self.lock();
+        f(w.shown.as_ref().unwrap_or(&w.model.state))
+    }
+
     /// Run `run` as [Self::state] says, None for a run the project doesn't hold.
     pub(crate) fn run(&self, run: RunId) -> Option<eventfull_core::RunState> {
         self.with_run(run, Clone::clone)
@@ -2072,7 +2078,7 @@ fn read_chain(
     lost.slots = read.model.slots_left_out();
     let known = match read_for {
         ReadFor::State => None,
-        ReadFor::Writing => Some(state::known_at_end(r, read.model.next_place())?),
+        ReadFor::Writing => Some(state::known_at_end(r, &read.model)?),
     };
     let wire = r.described().entry_track_wire(PROJECT_TRACK);
     Ok(Some((

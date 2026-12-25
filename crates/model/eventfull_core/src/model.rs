@@ -328,8 +328,10 @@ pub struct ProjectModel {
     pub(crate) paths: KnownPaths,
     /// Clocks not kept for want of room ([Self::kept_clocks_over]).
     pub(crate) clocks_over: u64,
-    /// Slots the model was made without ([Self::slots_left_out]).
-    pub(crate) slots_left_out: u64,
+    /// The keys of slots the model was made without ([Self::is_slot_left_out]).
+    pub(crate) left_out: BTreeSet<crate::slots::SlotKey>,
+    /// Slots the model was made without whose bytes did not decode ([Self::leave_out_slots]).
+    pub(crate) slots_unread: u64,
 }
 
 /// How an undo, a redo or a revert takes its edit back.
@@ -384,7 +386,8 @@ impl ProjectModel {
             horizon: BTreeMap::new(),
             paths: KnownPaths::default(),
             clocks_over: 0,
-            slots_left_out: 0,
+            left_out: BTreeSet::new(),
+            slots_unread: 0,
         }
     }
 
