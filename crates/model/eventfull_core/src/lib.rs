@@ -28,6 +28,8 @@ mod slots;
 #[cfg(feature = "std")]
 mod stretches;
 #[cfg(feature = "std")]
+mod undo_bytes;
+#[cfg(feature = "std")]
 mod undo_kinds;
 mod user;
 mod wire;

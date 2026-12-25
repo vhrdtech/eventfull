@@ -63,6 +63,10 @@ pub const ENTRY_CLOCK: &str = "wall";
 pub const ENTRY_BYTES_MAX: usize = 4 << 20;
 /// Bytes of a record block around its one entry: heads and the clock, with room to spare.
 const ENTRY_BLOCK_EXTRA_BYTES: usize = 256;
+/// Bytes of an entry beside its call, what undoes it and its clocks, at most.
+const ENTRY_HEAD_BYTES: usize = 256;
+/// Bytes of one clock an entry keeps, at most.
+const ENTRY_CLOCK_BYTES: usize = 96;
 /// Tracks one put names at most.
 pub const PUT_TRACKS_MAX: usize = 4096;
 /// Why a prune is refused when the host's hook adjusts it: its head is written as asked, so the call can't change.
@@ -72,6 +76,18 @@ pub const PRUNE_ADJUSTED: &str = "a prune is made as asked or vetoed, never adju
 ///
 /// Past it the current piece is closed, so an open to write after a stopped writer replays about this much.
 pub const PROJECT_CUT_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new(64 << 20);
+
+/// Bytes of the project's state its pieces carry at most by default ([ProjectOptions::state_bytes_max]): 384 MiB, a
+/// million paths of a small value each.
+pub const STATE_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new(384 << 20);
+
+/// The most [ProjectOptions::state_bytes_max] may ask for: a lookup of the whole state reads and holds at most 1 GiB
+/// ([STATE_READ_MAX](ww_tape::reader::STATE_READ_MAX)).
+pub const STATE_BYTES_CEILING: exact_units::Bytes<u64> = exact_units::Bytes::new(480 << 20);
+
+/// State entries a piece of a project lists at most by default ([ProjectOptions::index]): 4 Mi. The state takes at most
+/// half of them, so a cut leaves room for as many again: a million paths are two million.
+pub const STATE_ENTRIES_DEFAULT: exact_units::Count<exact_units::units::Entry, u64> = exact_units::Count::new(4 << 20);
 
 /// How a project is opened and written.
 #[derive(Debug, Clone)]
@@ -93,8 +109,14 @@ pub struct ProjectOptions {
     /// ([ww_tape::IndexPolicy::state_entries_max]) or when asked ([ProjectFile::cut]). A long unattended recording
     /// sets a size, as [PROJECT_CUT_BYTES_DEFAULT], so an open after a stopped writer replays the last piece alone.
     pub cut: ww_tape::CutPolicy,
-    /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it.
+    /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it:
+    /// [STATE_ENTRIES_DEFAULT] by default. Half of them is the most slots the project's state takes: past it a call that
+    /// adds to the state is refused ([Refused::StateFull]).
     pub index: ww_tape::IndexPolicy,
+    /// The most bytes the project's state takes, which each piece carries and the writer holds in memory:
+    /// [STATE_BYTES_DEFAULT] by default, at most [STATE_BYTES_CEILING]. Past it a call that adds to the state is refused
+    /// ([Refused::StateFull]).
+    pub state_bytes_max: exact_units::Bytes<u64>,
     /// What the project's files outlast.
     pub outlasts: Outlasts,
     /// How a project created is laid out: in one file by default. An open takes the layout it finds.
@@ -164,7 +186,8 @@ impl ProjectOptions {
             wall: WallClock::System,
             mux: MuxOptions::default(),
             cut: ww_tape::CutPolicy::default(),
-            index: ww_tape::IndexPolicy::default(),
+            index: ww_tape::IndexPolicy { state_entries_max: STATE_ENTRIES_DEFAULT, ..ww_tape::IndexPolicy::default() },
+            state_bytes_max: STATE_BYTES_DEFAULT,
             outlasts: Outlasts::PowerFailure,
             layout: ProjectLayout::File,
             label: None,
@@ -1516,6 +1539,10 @@ impl ProjectInner {
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
         w.model.check_clocks(&clocks).map_err(StoreError::Project)?;
+        check_entry_fits(&w.model, &call, clocks.len())?;
+        if let Some(slots) = &w.slots {
+            slots.check_room(&call, state::StateRoom::of(&self.options))?;
+        }
         let wire = if clocks.iter().any(|c| c.places) {
             eventfull_core::VERSION
         } else if clocks.is_empty() {
@@ -1714,6 +1741,8 @@ fn chain_options(tapes: PieceTapes, cut: ww_tape::CutPolicy, index: ww_tape::Ind
         index,
         // every CRC and hash at once: range hashes, checkpoints and chunk verdicts read them from the index
         integrity: ww_tape::Integrity::Full,
+        // the project's own limit comes first ([state::StateRoom]): a copy holds what the file it copies did
+        near: ww_tape::NearPolicy { kept_bytes_max: state::KEPT_BYTES_MAX, ..ww_tape::NearPolicy::default() },
         ..ww_tape::WriterOptions::default()
     };
     ChainOptions { writer, tapes, cut }
@@ -1728,7 +1757,8 @@ fn memory_chain_options(options: &ProjectOptions, bound: MemoryBound) -> ChainOp
     let unset = most.min(PROJECT_CUT_BYTES_DEFAULT.get());
     cut.bytes = exact_units::Bytes::new(if cut.bytes.get() == 0 { unset } else { cut.bytes.get().min(most) });
     let mut chain = chain_options(PieceTapes::Each, cut, options.index);
-    chain.writer.near = crate::chain::memory_near_policy();
+    let kept_bytes_max = chain.writer.near.kept_bytes_max;
+    chain.writer.near = ww_tape::NearPolicy { kept_bytes_max, ..crate::chain::memory_near_policy() };
     chain
 }
 
@@ -1773,6 +1803,19 @@ fn project_track(clock: ClockNum, wire: eventfull_core::WireVersion) -> TrackSpe
         items: Items::ShrinkWrap(entry),
         ..entry_track(clock, PROJECT_TRACK, [0; 32])
     }
+}
+
+/// Refused ([Refused::TooMany]) when the entry of `call`, with what undoes it and `clocks` clocks, may be longer than
+/// [ENTRY_BYTES_MAX]: asked before the model takes the call, for an entry applied and not written stops the open.
+fn check_entry_fits(model: &ProjectModel, call: &CallOwned, clocks: usize) -> Result<(), StoreError> {
+    let own = call.to_ww_bytes_owned().map_err(StoreError::Encode)?.len();
+    let undo = model.undo_bytes_max(call).map_err(StoreError::Encode)?;
+    let clocks = clocks.saturating_mul(ENTRY_CLOCK_BYTES);
+    let parts = [own, undo, clocks, ENTRY_HEAD_BYTES, ENTRY_BLOCK_EXTRA_BYTES];
+    if parts.into_iter().fold(0, usize::saturating_add) > ENTRY_BYTES_MAX {
+        return Err(StoreError::Refused(Refused::TooMany));
+    }
+    Ok(())
 }
 
 /// One record block holding `entry` on `track`.
@@ -1947,6 +1990,7 @@ fn read_chain(
         refused: read.refused,
         from_slots: false,
         kept_clocks: 0,
+        slots: 0,
     };
     // entries lost: the slots at the chain's end hold what they did, put by the writer that made them. Without these
     // slots a write would put the poorer model's in their place, and the calls would be gone from the state for good
@@ -1960,6 +2004,7 @@ fn read_chain(
         }
     }
     lost.kept_clocks = read.model.kept_clocks_over();
+    lost.slots = read.model.slots_left_out();
     let known = match read_for {
         ReadFor::State => None,
         ReadFor::Writing => Some(state::known_at_end(r, read.model.next_place())?),
@@ -2304,12 +2349,15 @@ pub struct EntriesLost {
     /// Clocks of runs past [KEPT_CLOCKS_MAX](eventfull_core::KEPT_CLOCKS_MAX) of one run, which the file keeps for
     /// its marks: not taken. A mark on one is on what its run says itself, else on no clock known.
     pub kept_clocks: u64,
+    /// Slots of the project's state that did not read or broke a rule, in a file whose first pieces are gone: what they
+    /// held is not in the state, the rest of it is. With the first piece held the entries give the state instead.
+    pub slots: u64,
 }
 
 impl EntriesLost {
     /// Whether the open passed over nothing.
     pub fn is_empty(&self) -> bool {
-        self.damage.is_empty() && self.missing.is_empty() && self.refused.is_empty() && self.kept_clocks == 0
+        self.damage.is_empty() && self.missing.is_empty() && self.refused.is_empty() && self.kept_clocks == 0 && self.slots == 0
     }
 }
 

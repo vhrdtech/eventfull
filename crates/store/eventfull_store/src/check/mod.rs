@@ -301,7 +301,7 @@ fn compare(
     } else {
         undecided.push(Undecided::FirstPiecesGone);
         let slots = decoded(scan.before.as_ref().unwrap_or(&scan.slots));
-        ProjectModel::from_slots(project, slots).map_err(|_unlike| StoreError::Refused(Refused::StateNotHeld))?
+        ProjectModel::from_held_slots(project, slots)
     };
     let replay = replay::replay(scan, start, resolver);
     let damaged = scan.damaged_entries();

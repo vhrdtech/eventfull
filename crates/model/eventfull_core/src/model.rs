@@ -323,6 +323,8 @@ pub struct ProjectModel {
     pub(crate) paths: KnownPaths,
     /// Clocks not kept for want of room ([Self::kept_clocks_over]).
     pub(crate) clocks_over: u64,
+    /// Slots the model was made without ([Self::slots_left_out]).
+    pub(crate) slots_left_out: u64,
 }
 
 /// Undos, redos and reverts in one chain, each taking back the one before it.
@@ -363,6 +365,7 @@ impl ProjectModel {
             horizon: BTreeMap::new(),
             paths: KnownPaths::default(),
             clocks_over: 0,
+            slots_left_out: 0,
         }
     }
 
@@ -446,6 +449,7 @@ impl ProjectModel {
                 self.remerge();
             }
             CallOwned::DefineActor(a) => self.owns_actor(a.id),
+            CallOwned::EditPaths(_) => self.paths.note_edits(at, call),
             _ => {}
         }
         let kept = self.keep_clocks(call, clocks);
