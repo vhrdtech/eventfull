@@ -1781,6 +1781,8 @@ dependencies = [
  "egui-wgpu",
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_dataset",
+ "eventfull_dataset_view",
  "eventfull_feed",
  "eventfull_feed_api",
  "eventfull_feed_store",
@@ -1884,6 +1886,26 @@ dependencies = [
  "ww_self",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_dataset"
+version = "0.132.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_dataset",
+ "eventfull_time",
+ "exact_units",
+ "libm",
+]
+
+[[package]]
+name = "eventfull_dataset_view"
+version = "0.132.0"
+dependencies = [
+ "eventfull_dataset",
+ "eventfull_view",
+ "libm",
 ]
 
 [[package]]

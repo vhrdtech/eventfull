@@ -56,6 +56,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_module_trial_api`, `eventfull_module_trial` | Tests only: a small contract, an honest and a hostile module of it. |
 | `eventfull_export_api` | The contract of the export modules: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back. no_std, builds for WASM. |
 | `eventfull_export_module` | The kit of an export format: `Format`, `Writer`, `Files`, the shared settings, exact values as text; checks every request and block. |
+| `eventfull_dataset` | Tables whose rows are no times, and grids: columns with a unit and a role, conditions, reads of a range, an every-nth or a peak-keeping selection. Builds for WASM. |
+| `eventfull_dataset_view` | What a table or a grid looks like without egui: plots of any column against any other, maps and cuts, families, limits. Builds for WASM. |
 | `eventfull_feed_api` | The contract of a block feed: attach with positions and limits, frames of definitions, blocks, gaps, marks and ends. no_std, builds for WASM. |
 | `eventfull_feed` | Both ends of a block feed without I/O or clock: sender, checking receiver, readers and writers for authors, a carrier in memory for tests. Builds for WASM. |
 | `eventfull_feed_store` | Joins a block feed to a store: tracks of a run as a source, a run as a sink. |
@@ -1416,6 +1418,15 @@ checked against the code on 3 Dec 2026.
   - The first write after an open reads the newest piece back once more, about four reads a run: ww_tape's writer.
   - Where: `eventfull_store/src/file_hold.rs`, `sources.rs`, `read/project_index.rs`, `follow.rs`.
   - Tested: `eventfull_store/tests/it/open_reads.rs`, `follow.rs`, `check.rs`.
+- 📋 **CORE-236 dataset-paths**
+  - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
+    remove are entries of the project, so each is undone and redone.
+- 📋 **CORE-237 streamed-blobs**
+  - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
+- 📋 **CORE-238 typed-roots**
+  - What a path holds states its type. A reader watches one path or all below it and learns of each change.
+- 📋 **CORE-239 undo-by-kind**
+  - Undo can step over the changes of a kind, such as settings, and leaves them as they are.
 
 ## Timeline widget (`TL`)
 
@@ -5521,6 +5532,47 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
     beside a stuck reader. A live item is there and back within 22.6 ms, 25 wanted; on a PC busy with other work the slowest took longer.
   - Where: `eventfull_module_trial/src/bin/module_feed.rs`, `eventfull_benchmarks/src/block_feed.rs`.
   - Tested: `eventfull_module_trial/tests/it/feed/`.
+
+## Datasets (`DATA`)
+
+Results that are no recording: a sweep, a limit test, an efficiency map. A row is no time and has no lane.
+
+- 🚧 **DATA-1 tables**
+  - Columns of numbers, dates, times on a clock, texts and choices, each with a unit and a role, under conditions such as
+    `temperature = 85 °C`. A missing cell stays missing. Whoever shows a table reads it through `TableSource`: a range, every
+    nth row, rows picked one by one, or the rows that keep each peak; a read too large is refused, never cut short.
+  - Open: a table kept in a project file. So far tables are in memory (`HeldTable`; `MemoryTable` for tests).
+  - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
+- 📋 **DATA-2 rows-are-no-lanes**
+  - A table of a project is a run whose rows are only in order. The timeline shows no lane and no time for it.
+- 🚧 **DATA-3 table-plots**
+  - Any column of numbers against any other or against the rows, described by plain values (`PlotSpec`): linear and log axes,
+    a second axis, error bars, other tables underneath. It names the row at a point and all rows in a box.
+  - A line breaks at a missing cell, and a log axis says how many values it has no place for.
+  - A zoom reads the rows of a range of the axis across, and those just outside (`PlotData::zoomed`, `read_range`). A
+    column that rises or falls is searched; any other is read whole, and rows that are no neighbours are never joined.
+  - Open: ticks for rows of long labels, points of a cloud too dense to draw one by one, a whole linear sweep on a log
+    axis (its rows are reduced evenly, so the low decades show few until a zoom reads them).
+  - Where: `eventfull_dataset_view/src/plot/`. Tested: `eventfull_dataset_view/tests/it/plot.rs`.
+- 🚧 **DATA-4 grids-and-cuts**
+  - A grid has axes with even or uneven places and real or complex cells. Two axes show as a map with cells of true width; a
+    cut along one axis is a table that knows where it was cut.
+  - A grid of more cells than points is put together to about the points (`MapData`), each block with its greatest and
+    least number. A range of an axis reads its cells alone. A map reads 67 108 864 cells at most and says so.
+  - The colours reach from the least to the greatest number, or between two exact quantiles the caller names.
+  - Open: a grid kept in a project file, colours, contours.
+  - Where: `eventfull_dataset/src/grid.rs`, `eventfull_dataset_view/src/map/`. Tested: `eventfull_dataset_view/tests/it/map.rs`.
+- 🚧 **DATA-5 table-families**
+  - Tables with the same columns are a family by the conditions that differ, which are its legend. The difference of two
+    is read between rows on a straight line, never beyond the ends, and is a table itself. Several reference rows at
+    one value are a step.
+  - Open: other ways to read between rows.
+  - Where: `eventfull_dataset_view/src/family/`. Tested: `eventfull_dataset_view/tests/it/family.rs`.
+- 🚧 **DATA-6 table-limits**
+  - Limits per column and masks over two columns say which rows lie outside. A value at a limit is inside, a missing one is
+    neither, and a table with one does not pass.
+  - Open: limits kept with a table.
+  - Where: `eventfull_dataset_view/src/limits/`. Tested: `eventfull_dataset_view/tests/it/limits.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

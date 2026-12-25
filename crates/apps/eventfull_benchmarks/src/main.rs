@@ -39,6 +39,8 @@
 //!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
 //! - `widget [SCRATCH [EVENTS [HOURS]]]`: the timeline widget over a store (TL-92), headless: a 10 M event track and a
 //!   10 h series panned, 100 visible tracks at full zoom-out; first build, the frame and its layout, allocations (`CASE=` names one case).
+//! - `dataset-plot`: a plot of a table of a million rows and a map of a grid of 4096 by 4096 cells (DATA-3, DATA-4):
+//!   the whole read, zooms, and the layout alone.
 //! - `render`: per-pixel counts and flags for one widget lane, three methods.
 //! - `event-reads [SCRATCH]`: reads on packed chunks and item tree levels of a written run, checked against the
 //!   items and timed, 10 M events per workload (`N=` sets the count).
@@ -80,6 +82,7 @@ mod blocking;
 mod codec;
 mod cold;
 mod data;
+mod dataset_plot;
 mod dhat_top;
 mod event_lane;
 mod event_reads;
@@ -490,6 +493,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let frames = args.iter().skip(2).find_map(|a| a.parse().ok());
             gpu_lanes::run(pick, frames, save)?;
         }
+        Some("dataset-plot") => dataset_plot::run()?,
         Some("ruler") => ruler::run()?,
         Some("xy-film") => xy_film::run()?,
         Some("xy-view") => xy_view::run()?,

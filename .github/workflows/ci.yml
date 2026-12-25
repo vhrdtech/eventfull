@@ -8,8 +8,9 @@ name: CI
 
 on:
   push:
-    branches: [main, next]
+    branches: [main]
   pull_request:
+  # how `next` is tested: started by hand on its newest commit; main moves to a commit whose run is green
   workflow_dispatch:
 
 permissions:
