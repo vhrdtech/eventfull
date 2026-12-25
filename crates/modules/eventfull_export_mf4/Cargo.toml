@@ -1,0 +1,32 @@
+[package]
+name = "eventfull_export_mf4"
+description = "ASAM MDF 4 for the exports of eventfull: tables, samples and CAN frames in one measurement file, typed, with units and times"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "export_mf4"
+path = "src/main.rs"
+
+[dependencies]
+exact_units = { workspace = true }
+eventfull_export_module = { workspace = true }
+# the format is a program of its own, not built into an app
+eventfull_export_program = { workspace = true }
+
+[dev-dependencies]
+eventfull_export_host = { workspace = true }
+eventfull_export_testkit = { workspace = true }
+futures-lite = { workspace = true }
+# reads the files back; the crate writes the blocks by hand
+mdf4-rs = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

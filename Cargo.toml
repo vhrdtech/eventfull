@@ -15,64 +15,67 @@ include = [
 
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*/*"]
 
 [workspace.dependencies]
-eventfull_audio_in = { path = "crates/eventfull_audio_in" }
-eventfull_audio_record = { path = "crates/eventfull_audio_record" }
-eventfull_audio_wasapi = { path = "crates/eventfull_audio_wasapi" }
-eventfull_audio_alsa = { path = "crates/eventfull_audio_alsa" }
-eventfull_audio_check = { path = "crates/eventfull_audio_check" }
-eventfull_audio_check_args = { path = "crates/eventfull_audio_check_args" }
-eventfull_audio_out = { path = "crates/eventfull_audio_out" }
-eventfull_bursts = { path = "crates/eventfull_bursts" }
-eventfull_core = { path = "crates/eventfull_core" }
-eventfull_datagen = { path = "crates/eventfull_datagen" }
-eventfull_dsp = { path = "crates/eventfull_dsp" }
-eventfull_export = { path = "crates/eventfull_export" }
-eventfull_export_api = { path = "crates/eventfull_export_api" }
-eventfull_export_host = { path = "crates/eventfull_export_host" }
-eventfull_export_module = { path = "crates/eventfull_export_module" }
-eventfull_export_testkit = { path = "crates/eventfull_export_testkit" }
-eventfull_field = { path = "crates/eventfull_field" }
-eventfull_filter = { path = "crates/eventfull_filter" }
-eventfull_follow = { path = "crates/eventfull_follow" }
-eventfull_histogram = { path = "crates/eventfull_histogram" }
-eventfull_query = { path = "crates/eventfull_query" }
-eventfull_project_args = { path = "crates/eventfull_project_args" }
-eventfull_query_mcp = { path = "crates/eventfull_query_mcp" }
-eventfull_rate = { path = "crates/eventfull_rate" }
-eventfull_spectrogram = { path = "crates/eventfull_spectrogram" }
-eventfull_ffmpeg = { path = "crates/eventfull_ffmpeg" }
-eventfull_gallery = { path = "crates/eventfull_gallery" }
-eventfull_gpu = { path = "crates/eventfull_gpu" }
-eventfull_headless = { path = "crates/eventfull_headless" }
-eventfull_image = { path = "crates/eventfull_image" }
-eventfull_locations = { path = "crates/eventfull_locations" }
-eventfull_module = { path = "crates/eventfull_module" }
-eventfull_module_api = { path = "crates/eventfull_module_api" }
-eventfull_module_host = { path = "crates/eventfull_module_host" }
-eventfull_module_trial_api = { path = "crates/eventfull_module_trial_api" }
-eventfull_packets = { path = "crates/eventfull_packets" }
-eventfull_picture = { path = "crates/eventfull_picture" }
-eventfull_player = { path = "crates/eventfull_player" }
-eventfull_sample_decoders = { path = "crates/eventfull_sample_decoders" }
-eventfull_scenario = { path = "crates/eventfull_scenario" }
-eventfull_scenarios = { path = "crates/eventfull_scenarios" }
-eventfull_scenarios_args = { path = "crates/eventfull_scenarios_args" }
-eventfull_scenarios_ui = { path = "crates/eventfull_scenarios_ui" }
-eventfull_samples = { path = "crates/eventfull_samples" }
-eventfull_series_op = { path = "crates/eventfull_series_op" }
-eventfull_selfperf = { path = "crates/eventfull_selfperf" }
-eventfull_sound = { path = "crates/eventfull_sound" }
-eventfull_spread = { path = "crates/eventfull_spread" }
-eventfull_store = { path = "crates/eventfull_store" }
-eventfull_symphonia = { path = "crates/eventfull_symphonia" }
-eventfull_testalloc = { path = "crates/eventfull_testalloc" }
-eventfull_testfork = { path = "crates/eventfull_testfork" }
-eventfull_time = { path = "crates/eventfull_time" }
-eventfull_timeline = { path = "crates/eventfull_timeline" }
-eventfull_view = { path = "crates/eventfull_view" }
+eventfull_audio_in = { path = "crates/model/eventfull_audio_in" }
+eventfull_audio_record = { path = "crates/store/eventfull_audio_record" }
+eventfull_audio_wasapi = { path = "crates/media/eventfull_audio_wasapi" }
+eventfull_audio_alsa = { path = "crates/media/eventfull_audio_alsa" }
+eventfull_audio_check = { path = "crates/apps/eventfull_audio_check" }
+eventfull_audio_check_args = { path = "crates/apps/eventfull_audio_check_args" }
+eventfull_audio_out = { path = "crates/media/eventfull_audio_out" }
+eventfull_bursts = { path = "crates/store/eventfull_bursts" }
+eventfull_core = { path = "crates/model/eventfull_core" }
+eventfull_datagen = { path = "crates/fixtures/eventfull_datagen" }
+eventfull_dsp = { path = "crates/model/eventfull_dsp" }
+eventfull_export = { path = "crates/view/eventfull_export" }
+eventfull_export_api = { path = "crates/model/eventfull_export_api" }
+eventfull_export_client = { path = "crates/modules/eventfull_export_client" }
+eventfull_export_host = { path = "crates/modules/eventfull_export_host" }
+eventfull_export_module = { path = "crates/modules/eventfull_export_module" }
+eventfull_export_program = { path = "crates/modules/eventfull_export_program" }
+eventfull_export_testkit = { path = "crates/fixtures/eventfull_export_testkit" }
+eventfull_export_text = { path = "crates/modules/eventfull_export_text" }
+eventfull_field = { path = "crates/store/eventfull_field" }
+eventfull_filter = { path = "crates/store/eventfull_filter" }
+eventfull_follow = { path = "crates/store/eventfull_follow" }
+eventfull_histogram = { path = "crates/store/eventfull_histogram" }
+eventfull_query = { path = "crates/view/eventfull_query" }
+eventfull_project_args = { path = "crates/apps/eventfull_project_args" }
+eventfull_query_mcp = { path = "crates/view/eventfull_query_mcp" }
+eventfull_rate = { path = "crates/store/eventfull_rate" }
+eventfull_spectrogram = { path = "crates/store/eventfull_spectrogram" }
+eventfull_ffmpeg = { path = "crates/media/eventfull_ffmpeg" }
+eventfull_gallery = { path = "crates/apps/eventfull_gallery" }
+eventfull_gpu = { path = "crates/ui/eventfull_gpu" }
+eventfull_headless = { path = "crates/fixtures/eventfull_headless" }
+eventfull_image = { path = "crates/media/eventfull_image" }
+eventfull_locations = { path = "crates/store/eventfull_locations" }
+eventfull_module = { path = "crates/modules/eventfull_module" }
+eventfull_module_api = { path = "crates/model/eventfull_module_api" }
+eventfull_module_host = { path = "crates/modules/eventfull_module_host" }
+eventfull_module_trial_api = { path = "crates/fixtures/eventfull_module_trial_api" }
+eventfull_packets = { path = "crates/media/eventfull_packets" }
+eventfull_picture = { path = "crates/model/eventfull_picture" }
+eventfull_player = { path = "crates/media/eventfull_player" }
+eventfull_sample_decoders = { path = "crates/fixtures/eventfull_sample_decoders" }
+eventfull_scenario = { path = "crates/apps/eventfull_scenario" }
+eventfull_scenarios = { path = "crates/apps/eventfull_scenarios" }
+eventfull_scenarios_args = { path = "crates/apps/eventfull_scenarios_args" }
+eventfull_scenarios_ui = { path = "crates/apps/eventfull_scenarios_ui" }
+eventfull_samples = { path = "crates/fixtures/eventfull_samples" }
+eventfull_series_op = { path = "crates/store/eventfull_series_op" }
+eventfull_selfperf = { path = "crates/store/eventfull_selfperf" }
+eventfull_sound = { path = "crates/model/eventfull_sound" }
+eventfull_spread = { path = "crates/store/eventfull_spread" }
+eventfull_store = { path = "crates/store/eventfull_store" }
+eventfull_symphonia = { path = "crates/media/eventfull_symphonia" }
+eventfull_testalloc = { path = "crates/fixtures/eventfull_testalloc" }
+eventfull_testfork = { path = "crates/fixtures/eventfull_testfork" }
+eventfull_time = { path = "crates/model/eventfull_time" }
+eventfull_timeline = { path = "crates/ui/eventfull_timeline" }
+eventfull_view = { path = "crates/view/eventfull_view" }
 # Sibling repos by git, as wire_weaver takes them: shrink_wrap and exact_units from romixlab, ww_version from
 # ww_base, ww_tape, ww_tape_codecs, ww_tape_fs, ww_tape_mux and ww_tape_summary from their own repo, the framework crates from wire_weaver.
 # Cargo.lock pins each commit.
@@ -111,7 +114,7 @@ flac-codec = { version = "1.3", default-features = false }
 npyz = { version = "0.9", default-features = false }
 # Reads the value change dump back in its tests, as another implementation
 vcd = { version = "0.7", default-features = false }
-# Writes ASAM MDF 4 in pure Rust, in eventfull_export_mf4 only
+# Reads ASAM MDF 4 back in the tests of eventfull_export_mf4 only
 mdf4-rs = { version = "0.6", default-features = false, features = ["std"] }
 # The PNG export: the version image and egui_kittest take
 png = { version = "0.18", default-features = false }
@@ -210,7 +213,7 @@ tokio-util = { version = "0.7", default-features = false }
 drm = { version = "0.15", default-features = false }
 # tests only: reads and traces another program, without `unsafe` here
 nix = { version = "0.32", default-features = false, features = ["process", "ptrace", "signal", "uio"] }
-# tests only, behind a feature of eventfull_module_trial: work on the GPU from a confined program, the version egui-wgpu takes
+# the version egui-wgpu takes: its web backend (eventfull_export_picture), and tests of a confined program on the GPU
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal", "dx12"] }
 # Confining a module (eventfull_module_host): Landlock on Linux, the job object that ends and limits it on Windows
 landlock = { version = "0.4.8", default-features = false }

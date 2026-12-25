@@ -215,43 +215,51 @@ checked against the code on 3 Dec 2026.
     Values are exact: integers, decimals, ratios and ticks never pass through a float. What a format cannot hold it
     names before, as a `Loss`. Not recorded differs from empty and from 0.
     Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `SamplesTable` shows samples as a table.
-  - Where: `crates/eventfull_export_host`, `crates/eventfull_export_text`, `crates/eventfull_export_xlsx`; their tests'
-    tables and samples in `crates/eventfull_export_testkit`.
+  - Where: `crates/modules/eventfull_export_host`, `crates/modules/eventfull_export_text`, `crates/modules/eventfull_export_xlsx`; their tests'
+    tables and samples in `crates/fixtures/eventfull_export_testkit`.
   - Tested: `eventfull_export_text/tests/it/`, `eventfull_export_xlsx/tests/it/`.
-- 📋 **CORE-226 export-json**
+- ✅ **CORE-226 export-json**
   - A table as one JSON object: title, facts, columns, and a line per row. Whole numbers digit for digit, written in
     pieces.
-  - Where: `crates/eventfull_export_json`.
-- 📋 **CORE-227 export-sound**
+  - Where: `crates/modules/eventfull_export_json`.
+  - Tested: `eventfull_export_json/tests/it/`, read back by serde_json.
+- ✅ **CORE-227 export-sound**
   - Samples as WAV (RF64 past 4 GiB, `bext`, `LIST INFO`) and FLAC (Vorbis comments), in the type they were recorded in.
   - Frames missing are silence, told before with how many.
-  - Where: `crates/eventfull_export_sound`.
+  - Where: `crates/modules/eventfull_export_sound`.
+  - Tested: `eventfull_export_sound/tests/it/`, read back by symphonia.
 - 📋 **CORE-228 export-parquet**
   - A table as typed Parquet columns with units and dates, Snappy, without arrow.
   - Waits for a release of the crate `parquet` without chrono, which is unmaintained (RUSTSEC-2026-0543).
-  - Where: `crates/eventfull_export_parquet`.
-- 📋 **CORE-229 export-npy**
+- ✅ **CORE-229 export-npy**
   - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts.
-  - Where: `crates/eventfull_export_npy`.
-- 🚧 **CORE-230 export-modules**
+  - Where: `crates/modules/eventfull_export_npy`.
+  - Tested: `eventfull_export_npy/tests/it/`, read back by another parser.
+- ✅ **CORE-230 export-modules**
   - One contract for every export format, in the app or in a program of its own: `check` names files and losses, `begin`,
     `write` a block, `finish`, `take`, `cancel`. A module answers with bytes; the app alone touches files.
     A track is a table, samples, CAN frames or levels, with exact numbers. `Formats::read` takes untrusted bytes.
     An author writes `Format` and `Writer`; the kit checks each request and block before they see it.
-  - Where: `eventfull_export_api/src/`, its limits in `limits.rs`; the kit in `eventfull_export_module/src/`.
+  - `eventfull_export_program::run` makes a program of a module. `ExportProgram` starts one the person allowed and is an
+    `ExportModule` like one built in; a call past the limit ends it, and the error holds how it ended.
+  - Where: `eventfull_export_api/src/`, its limits in `limits.rs`; the kit in `eventfull_export_module/src/`;
+    `eventfull_export_program/`, `eventfull_export_client/`.
   - Tested: `eventfull_export_api/tests/it/`, `eventfull_export_testkit/tests/it/`; `check_module` of the testkit, which
-    every format passes: all kinds and bounds, wrong blocks, a stop at each step.
-  - Open: the kit as a program, and the host that starts it.
-- 📋 **CORE-231 export-can**
+    every format passes: all kinds and bounds, wrong blocks, a stop at each step. `check_program` does the same over a
+    program's input and output. `eventfull_export_trial/tests/it/`: started, confined, stuck, in a panic.
+- ✅ **CORE-231 export-can**
   - Frames of one or more CAN buses as a candump log, as Vector's ASC and as pcapng for Wireshark, merged by time.
-  - Where: `crates/eventfull_export_can`.
-- 📋 **CORE-232 export-vcd**
+  - Where: `crates/modules/eventfull_export_can`.
+  - Tested: `eventfull_export_can/tests/it/`, each format read back.
+- ✅ **CORE-232 export-vcd**
   - Levels of digital signals as a value change dump for GTKWave, Surfer and PulseView. Not recorded is `x`, and the last
     time of the file is the end of the span.
-  - Where: `crates/eventfull_export_vcd`.
-- 📋 **CORE-233 export-mf4**
+  - Where: `crates/modules/eventfull_export_vcd`.
+  - Tested: `eventfull_export_vcd/tests/it/`.
+- ✅ **CORE-233 export-mf4**
   - Tables, samples and CAN frames in one ASAM MDF 4 file, typed, with units and times; a program of its own.
-  - Where: `crates/eventfull_export_mf4`.
+  - Where: `crates/modules/eventfull_export_mf4`.
+  - Tested: `eventfull_export_mf4/tests/it/`, read back by `mdf4-rs`.
 - 📋 **CORE-49 import-export-formats**
   - Export tracks to CSV, XLS, JSON, RON and Matlab; import VCD and others; generic parts of IOWeaver's importers move
     here.
@@ -312,12 +320,12 @@ checked against the code on 3 Dec 2026.
     `EpochChain`, `AxisAnchor`; no_std, wasm32.
   - One-way maps (`ClockMap::one_way`) map several source ranges onto one and convert forward only; `ClockMap::pieces`
     gives the source ranges over a target span, `Mapped::order` orders two points within their error bounds (CORE-28).
-  - Where: `crates/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.1`, CORE-135).
+  - Where: `crates/model/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.1`, CORE-135).
   - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
 - ✅ **CORE-63 core-contract**
   - `eventfull_core` holds wire_weaver types only, no I/O: `TrackId`, `RunRecord`, `RunId`, the `Project` trait,
     `UserItem`s, media and hints types.
-  - Where: `crates/eventfull_core/src/`; saved data on wire `w2.0` (CORE-135), snapshots by `eventfull_evolution`.
+  - Where: `crates/model/eventfull_core/src/`; saved data on wire `w2.0` (CORE-135), snapshots by `eventfull_evolution`.
   - Tested: `eventfull_core/tests/it/round_trip.rs`, `evolution.rs`.
 - 🚧 **CORE-64 run-single-file**
   - The project file holds every run's events tracks and slow series; `SeriesChain::Shared` puts any series there
@@ -440,7 +448,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `read::group_sums::tests`, `tests/it/live.rs`, `tests/it/verdicts.rs`; bench `read-path` `sweep`.
 - 🚧 **CORE-92 async-handles**
   - Reader half: `Subscription::poll_changed` and `poll_items`; `eventfull_async` wraps them as futures and a stream.
-  - Where: `eventfull_store/src/notify.rs`, `crates/eventfull_async/`.
+  - Where: `eventfull_store/src/notify.rs`, `crates/store/eventfull_async/`.
   - Tested: `eventfull_async` `tests/it`, `store::tests`, `notify::tests`; bench `blocking`.
   - Open: the writer half with `try_push`; a cursor stream.
 - ✅ **CORE-93 hub-raise-per-subscriber**
@@ -617,7 +625,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-129 store-model-test**
   - `eventfull_store_ops`: store operations as data, checked against a naive model on a memory and a file store
     (`check`).
-  - Where: `crates/eventfull_store_ops/` (`ops.rs`, `model.rs`, `drive.rs`); `fuzz/` target `store-ops`.
+  - Where: `crates/fixtures/eventfull_store_ops/` (`ops.rs`, `model.rs`, `drive.rs`); `fuzz/` target `store-ops`.
   - Tested: proptest `tests/it/model.rs`; `tests/it/seeds.rs`; `just fuzz-store-ops`, `just fuzz-smoke`.
 - ✅ **CORE-130 live-series**
   - A series' open frames are read in the writer's process (`RunSnapshot::series`, `OpenSeries`,
@@ -647,7 +655,7 @@ checked against the code on 3 Dec 2026.
   - A release saves the snapshots of its version before its commit and tag: `perch release` runs `just release-files`,
     so the tagged tree builds as a git dependency (eventfull_core embeds its version's snapshot). Open: perch's side,
     P2619#18dec-1402.
-  - Where: `crates/eventfull_evolution/`; AGENTS.md *Saved formats*, *Versions*.
+  - Where: `crates/apps/eventfull_evolution/`; AGENTS.md *Saved formats*, *Versions*.
   - Tested: `eventfull_core/tests/it/evolution.rs`; `eventfull_evolution/tests/it/main.rs`
     (`each_crate_of_saved_data_holds_the_snapshot_of_its_version`).
 - ✅ **CORE-157 memory-only-tracks**
@@ -1762,16 +1770,18 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view` `tests/it/window.rs`, `eventfull_timeline` `tests/ui/window.rs`.
   - Open: animate the wheel zoom, draw the last result stretched while computing, and give handles drag
     thresholds and hit zones.
-- 📋 **TL-61 export-view-image**
-  - Will export the timeline, the spectrum or the XY view as PNG or SVG, for a report or a bug.
-  - Where: `crates/eventfull_export_picture`.
+- ✅ **TL-61 export-view-image**
+  - Exports the timeline, the spectrum or the XY view as PNG or SVG, for a report or a bug.
+  - Where: `crates/modules/eventfull_export_picture`.
+  - The window that asks for size, look and file is the app's: Scopewright offers it in each of these views.
+  - Tested: `eventfull_export_picture/tests/it/`, read back by a PNG and an SVG parser.
 - 💡 **TL-62 log-text-details**
   - Will add coloured saved searches, in-line match highlights, a severity filter and a log marker lane, two-way hover.
   - Open: details for TL-39 and TL-28.
 - ✅ **TL-63 ui-gallery**
   - `eventfull_gallery`: native window of UI element pages (`PageEntry`, TL-115), theme, orientation, zoom and text
     switches, frame times.
-  - Where: `crates/eventfull_gallery/src/` (`gallery.rs`, `registry.rs`, `frames.rs`, `pages/`); `just scenarios`
+  - Where: `crates/apps/eventfull_gallery/src/` (`gallery.rs`, `registry.rs`, `frames.rs`, `pages/`); `just scenarios`
     (SCN-2).
   - Tested: `pages/theme.rs` unit tests, `tests/it/pages.rs`, `tests/it/snapshots.rs`.
 - ✅ **TL-64 ruler-level-flip**
@@ -1824,7 +1834,7 @@ checked against the code on 3 Dec 2026.
     gallery `tests/it/overlay.rs`.
 - ✅ **TL-69 self-perf-tracks**
   - `SelfPerf::attach` records eventfull's own frame, store, memory, ingest and hitch tracks in a run the app lends.
-  - Where: `crates/eventfull_selfperf/src/` (`lib.rs`, `tracks.rs`, `host.rs`, `memory.rs`).
+  - Where: `crates/store/eventfull_selfperf/src/` (`lib.rs`, `tracks.rs`, `host.rs`, `memory.rs`).
   - Tested: `eventfull_selfperf` `tests/it/record.rs`, gallery `tests/it/live.rs`; bench `selfperf`.
 - ✅ **TL-70 point-columns-vanish**
   - An envelope column a point long always fills at least one pixel; ve_gpu's `Batch::columns` folds a pixel's columns.
@@ -1844,7 +1854,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `draw::tests::a_hatch_anchor_moves_with_its_glyph`; event lane snapshots in `eventfull_gpu/tests/snapshots`.
 - ✅ **TL-75 snapshots-per-host**
   - Snapshot tests render on a CPU rasteriser only (llvmpipe, else lavapipe), so they pass alike on every PC.
-  - Where: `crates/eventfull_headless/src/lib.rs` (`cpu_harness`, `gpu_harness`); `.config/nextest.toml`.
+  - Where: `crates/fixtures/eventfull_headless/src/lib.rs` (`cpu_harness`, `gpu_harness`); `.config/nextest.toml`.
 - ✅ **TL-76 overlay-styles**
   - The debug overlay (TL-68) has styles facts, layout and memory (`OverlayStyle`): chunk, pyramid and held-bytes bands
     per lane.
@@ -1862,7 +1872,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view` `tests/it/dropped.rs`, `eventfull_gpu` `tests/it/dropped.rs`.
 - ✅ **TL-79 book-shots**
   - `eventfull_book_shots` renders the ww_tape book's data figures from eventfull's painters (`just book-shots`).
-  - Where: `crates/eventfull_book_shots/` (`shots/`, `rf.rs`).
+  - Where: `crates/apps/eventfull_book_shots/` (`shots/`, `rf.rs`).
   - Tested: `tests/it/shots.rs` (deterministic, size bound, matches committed shots).
   - Open: log and temp lanes (CORE-109, TL-39), log-axis autorange (TL-45), damage shot (TL-81).
 - ✅ **TL-80 flags-unread-without-flags**
@@ -1947,11 +1957,11 @@ checked against the code on 3 Dec 2026.
     `a_small_bin_budget_builds_over_several_lists`.
 - ✅ **TL-95 gpu-lane-bodies**
   - `eventfull_gpu::GpuLanes`, a `SurfaceProvider` on `ve_gpu::Batch`, draws lane bodies on wgpu; texts stay egui.
-  - Where: `crates/eventfull_gpu/src/` (`lib.rs`, `events.rs`, `series.rs`, `packets.rs`, `draw.rs`).
+  - Where: `crates/ui/eventfull_gpu/src/` (`lib.rs`, `events.rs`, `series.rs`, `packets.rs`, `draw.rs`).
   - Tested: `eventfull_gpu` `tests/it/allocs.rs`; lane-body snapshots on llvmpipe.
 - ✅ **TL-96 envelope-edges-hairline**
   - An envelope's edges are a stroke of `EDGE_PX` (1 point) at any scale, not a one-pixel hairline.
-  - Where: `crates/eventfull_gpu/src/series.rs`; vhrd_egui GPU-7.
+  - Where: `crates/ui/eventfull_gpu/src/series.rs`; vhrd_egui GPU-7.
   - Tested: snapshots `*_2x` and the book shots.
 - ✅ **TL-97 overlay-lane-painting**
   - `Timeline` draws an overlay lane's layers (TRK-18) in one rect, with per-track chips (`Timeline::active_layer`).
@@ -2113,19 +2123,19 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-101 media-contracts**
   - no_std decoder contracts: `eventfull_picture` (`Picture`, `FrameIndex`, `VideoRead`) and `eventfull_sound` (`Sound`,
     `SoundRead`).
-  - Where: `crates/eventfull_picture/src/`, `crates/eventfull_sound/src/`.
+  - Where: `crates/model/eventfull_picture/src/`, `crates/model/eventfull_sound/src/`.
   - Tested: `eventfull_picture` `tests/it/`, `eventfull_sound` `tests/it/`, `eventfull_gpu` `tests/it/pictures.rs`.
 - ✅ **TL-102 ffmpeg-reader**
   - `eventfull_ffmpeg`: `VideoReader` and `SoundReader` implement the media contracts over FFmpeg, with VA-API or CUDA
     decode.
-  - Where: `crates/eventfull_ffmpeg/src/` (`source.rs`, `video/`, `sound/`, `hw.rs`).
+  - Where: `crates/media/eventfull_ffmpeg/src/` (`source.rs`, `video/`, `sound/`, `hw.rs`).
   - Tested: `eventfull_ffmpeg` `tests/it/` (`read.rs`, `wav.rs`, `contracts.rs`); bench `media-read`.
   - Open: Windows decode (TL-103).
 - ✅ **TL-189 grid-frames**
   - `VideoReader::set_frames(FrameSet::Grid { rate, references_only })` gives only the frames on a rate's slots, each
     on screen to the next slot. With `references_only` the decoder skips the frames no other refers to: a 12 fps
     stream with a reference frame every sixth frame reads as 2 fps for the cost of its reference frames.
-  - Where: `crates/eventfull_ffmpeg/src/video/mod.rs` (`FrameSet`), `video/frames.rs`.
+  - Where: `crates/media/eventfull_ffmpeg/src/video/mod.rs` (`FrameSet`), `video/frames.rs`.
   - Tested: `eventfull_ffmpeg` `tests/it/grid.rs`.
 - 📋 **TL-103 windows-decode**
   - Will add D3D11VA hardware decode on Windows, a cross-build check and a Windows run.
@@ -2134,7 +2144,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-104 media-player**
   - `eventfull_player`: plays any `VideoRead` and `SoundRead` on reader threads, clocked by the sound heard; seek,
     scrub, J/K/L; sound at every forward speed (TL-154).
-  - Where: `crates/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`).
+  - Where: `crates/media/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`).
   - `Player::drive` takes in the view's linked context first: a cursor put in another view while playing is a seek.
   - Tested: `eventfull_player` `tests/it/` (`play.rs`, `synth.rs`, `fast.rs`; sound only and live runs `live.rs`, TL-177).
     Clicks while playing: `eventfull_gallery` `media.rs`, `eventfull_timeline` `tests/ui/transport.rs`.
@@ -4863,9 +4873,10 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_store/src/read/numbers.rs`; `eventfull_follow/src/values.rs`, `input.rs` (`SeriesInput`).
   - Tested: `eventfull_follow/tests/it/` (every element, bits refused), `eventfull_spectrogram` and `eventfull_bursts`,
     `eventfull_view/tests/it/xy.rs`.
-- 📋 **AX-42 instance-table-export**
+- ✅ **AX-42 instance-table-export**
   - The instance table (AX-1) as a source of an export: its columns, its rows in the order shown.
   - Where: `eventfull_table/src/export.rs`.
+  - Tested: `eventfull_table/tests/it/export.rs`.
 - ✅ **AX-41 runs-define-their-types**
   - A run holds the definition of every type its tracks name, so its file alone says what they are. The spectrogram names
     hertz and decibels by their types (`units::Hertz`, `units::Decibel`) and gives its run the bundle that defines them;
@@ -4949,11 +4960,11 @@ steps; the same steps run in a window or headless with a report.
 
 - ✅ **SCN-1 scenario-frame**
   - A `Scenario`'s steps run in order (`run`, or a `Worker` thread), timed, with metrics and checks as report tables.
-  - Where: `crates/eventfull_scenario/`.
+  - Where: `crates/apps/eventfull_scenario/`.
   - Tested: `eventfull_scenario/tests/it/main.rs`.
 - ✅ **SCN-2 scenarios-window**
   - The gallery's Scenarios page: scenario, size, seed pickers, Step, Run all, Reset; the stage's store in the timeline.
-  - Where: `crates/eventfull_scenarios_ui/src/page.rs`.
+  - Where: `crates/apps/eventfull_scenarios_ui/src/page.rs`.
   - Tested: `eventfull_scenarios_ui/tests/it/main.rs` (`project_layers_runs_in_the_window`,
     `crash_recovery_runs_in_the_window`).
 - ✅ **SCN-3 scenarios-cli**
@@ -4986,8 +4997,8 @@ steps; the same steps run in a window or headless with a report.
 - 📋 **SCN-13 lane-render-benches**
   - Moves `eventfull_benchmarks`' lane benches into scenarios: layout headless, painting through SCN-11.
 - ✅ **SCN-14 review-comments**
-  - Two actors, 500 threads on a CAN and video sample: edits, resolve, undo and redo, a rerun under threads, reload, export and CSV import. `crates/eventfull_scenarios/src/review_comments.rs`.
-  - Gallery page "Lane and panel" shows the commentary lane and the comments panel over one comment view: `crates/eventfull_gallery/src/pages/comments.rs`.
+  - Two actors, 500 threads on a CAN and video sample: edits, resolve, undo and redo, a rerun under threads, reload, export and CSV import. `crates/apps/eventfull_scenarios/src/review_comments.rs`.
+  - Gallery page "Lane and panel" shows the commentary lane and the comments panel over one comment view: `crates/apps/eventfull_gallery/src/pages/comments.rs`.
 
 ## Build and CI (`BUILD`)
 
@@ -5008,11 +5019,11 @@ steps; the same steps run in a window or headless with a report.
   - Rustdoc built and checked; a check that IOWeaver and RockFace still build against `main`.
 - ✅ **BUILD-5 synthetic-workloads**
   - `eventfull_datagen` makes seeded event, span, CAN, series and video workloads; `eventfull_samples` caches each run.
-  - Where: `crates/eventfull_datagen/src/`; `crates/eventfull_samples/src/cache.rs`.
+  - Where: `crates/fixtures/eventfull_datagen/src/`; `crates/fixtures/eventfull_samples/src/cache.rs`.
   - Tested: `eventfull_datagen/tests/it/main.rs`; `eventfull_samples/tests/it/cache.rs`.
 - ✅ **BUILD-6 time-storage-benchmarks**
   - `eventfull_benchmarks` times start-tick codecs, SIMD bit layouts (AVX-512, AVX2, NEON) and per-pixel lane rendering.
-  - Where: `crates/eventfull_benchmarks/src/` (`codec.rs`, `simd.rs`, `render.rs`).
+  - Where: `crates/apps/eventfull_benchmarks/src/` (`codec.rs`, `simd.rs`, `render.rs`).
   - Tested: unit tests of every codec, layout and renderer.
 - ✅ **BUILD-7 samples-copy-shared**
   - `EventsRun::copied` keeps one copy per cached run in the samples cache (`<run>-copy`, made once, renamed whole);
@@ -5024,13 +5035,13 @@ steps; the same steps run in a window or headless with a report.
   - `eventfull_benchmarks alloc-survey` counts allocations and bytes per unit of each store, view and ww_tape path:
     ingest per push and chunk, open, close, reads, segments, lane layout and paint, tape writes and reads.
   - With feature `dhat` it writes a dhat profile per path; `dhat-top FILE` ranks its sites with their callers.
-  - Where: `crates/eventfull_benchmarks/src/` (`alloc_survey.rs`, `dhat_top.rs`, `tape_defs.rs`, `allocs.rs`).
+  - Where: `crates/apps/eventfull_benchmarks/src/` (`alloc_survey.rs`, `dhat_top.rs`, `tape_defs.rs`, `allocs.rs`).
   - Tested: run on build-1 (7 Dec 2026), counts matching between the counting allocator and dhat.
 - ✅ **BUILD-10 test-coverage**
   - `just coverage`: nextest under cargo-llvm-cov, lcov in `target/coverage/lcov.info`, line coverage per crate as a
     Markdown table (`eventfull-coverage`). CI uploads it to Codecov, puts the table in the job summary, keeps the lcov.
   - Doctests are not measured: cargo-llvm-cov runs them only on a nightly rustdoc.
-  - Where: `justfile`, `crates/eventfull_coverage/src/main.rs`, the `coverage` job of `.github/workflows/ci.yml`.
+  - Where: `justfile`, `crates/apps/eventfull_coverage/src/main.rs`, the `coverage` job of `.github/workflows/ci.yml`.
   - Tested: `eventfull_coverage` unit tests and `tests/it/main.rs` (the binary on an lcov file).
 - ✅ **BUILD-11 units-in-types**
   - Time quantities carry their unit in their type (spl C0033): exact_units' `Nanos`, `Millis`, `Secs`, eventfull_time's

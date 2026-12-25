@@ -1,8 +1,8 @@
-@font-face { font-family: "Plex"; src: local("IBM Plex Sans"), url("../../../../crates/eventfull_timeline/fonts/IBMPlexSans-Regular.ttf"); }
-@font-face { font-family: "Plex"; font-weight: 600; src: local("IBM Plex Sans SemiBold"), url("../../../../crates/eventfull_timeline/fonts/IBMPlexSans-SemiBold.ttf"); }
-@font-face { font-family: "Mono"; src: local("JetBrains Mono NL"), url("../../../../crates/eventfull_timeline/fonts/JetBrainsMonoNL-Regular.ttf"); }
+@font-face { font-family: "Plex"; src: local("IBM Plex Sans"), url("../../../../crates/ui/eventfull_timeline/fonts/IBMPlexSans-Regular.ttf"); }
+@font-face { font-family: "Plex"; font-weight: 600; src: local("IBM Plex Sans SemiBold"), url("../../../../crates/ui/eventfull_timeline/fonts/IBMPlexSans-SemiBold.ttf"); }
+@font-face { font-family: "Mono"; src: local("JetBrains Mono NL"), url("../../../../crates/ui/eventfull_timeline/fonts/JetBrainsMonoNL-Regular.ttf"); }
 
-/* eventfull's own colour tokens (crates/eventfull_timeline/src/theme/mod.rs) */
+/* eventfull's own colour tokens (crates/ui/eventfull_timeline/src/theme/mod.rs) */
 :root {
   --bg: #0f0f10; --surface: #161617; --raised: #1e1e20; --well: #101011; --line: #2c2c2f; --ink: #ececec; --ink2: #c4c4c6;
   --ink3: #8e8e92; --ink4: #505054; --accent: #f24c44; --wash: #f24c4426; --held: #9cc0ee; --shadow: 0 8px 28px #000a;

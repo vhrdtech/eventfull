@@ -14,8 +14,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-eventfull_module_trial = { path = "../crates/eventfull_module_trial" }
-eventfull_store_ops = { path = "../crates/eventfull_store_ops" }
+eventfull_module_trial = { path = "../crates/fixtures/eventfull_module_trial" }
+eventfull_store_ops = { path = "../crates/fixtures/eventfull_store_ops" }
 
 [[bin]]
 name = "store-ops"
