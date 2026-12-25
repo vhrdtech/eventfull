@@ -1877,6 +1877,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_dataset"
+version = "0.132.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_dataset",
+ "eventfull_time",
+ "exact_units",
+ "libm",
+]
+
+[[package]]
+name = "eventfull_dataset_view"
+version = "0.132.0"
+dependencies = [
+ "eventfull_dataset",
+ "eventfull_view",
+ "libm",
+]
+
+[[package]]
 name = "eventfull_dsp"
 version = "0.132.0"
 dependencies = [

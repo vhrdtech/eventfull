@@ -21,6 +21,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::set_alone` shows one lane by itself, for a picture of it (TL-61).
 - `Pixels::image` gives a drawn picture to egui, such as for a preview (TL-61).
 - `eventfull_field::Field` reads a value by the name its producer gave it, from a list of named values (AX-23).
+- `eventfull_dataset`: tables and grids without time, their columns, units, roles and conditions, read through `TableSource` and `GridSource` (DATA-1).
+- `eventfull_dataset_view`: plots of any column against any other, as plain values and a layout without egui (DATA-3).
+- `eventfull_dataset_view`: maps and cuts of a grid (DATA-4), families and differences (DATA-5), limits and masks (DATA-6).
 - `VideoReader::on_skipped` and `SoundReader::on_skipped` tell the caller of each `SkippedPacket` (TL-372).
 - `RecorderOptions::tracks_of` puts a take on the tracks its device had on another port; `endpoint_of_tracks` reads which (AUD-13).
 - `eventfull_module_api`: what a module says about itself, read and checked without starting it, and a contract's limits (MOD-1).

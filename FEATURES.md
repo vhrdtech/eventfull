@@ -56,6 +56,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_module_trial_api`, `eventfull_module_trial` | Tests only: a small contract, an honest and a hostile module of it. |
 | `eventfull_export_api` | The contract of the export modules: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back. no_std, builds for WASM. |
 | `eventfull_export_module` | The kit of an export format: `Format`, `Writer`, `Files`, the shared settings, exact values as text; checks every request and block. |
+| `eventfull_dataset` | Tables whose rows are no times, and grids: columns with a unit and a role, conditions, reads of a range, an every-nth or a peak-keeping selection. Builds for WASM. |
+| `eventfull_dataset_view` | What a table or a grid looks like without egui: plots of any column against any other, maps and cuts, families, limits. Builds for WASM. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
@@ -1380,6 +1382,15 @@ checked against the code on 3 Dec 2026.
   - The first write after an open reads the newest piece back once more, about four reads a run: ww_tape's writer.
   - Where: `eventfull_store/src/file_hold.rs`, `sources.rs`, `read/project_index.rs`, `follow.rs`.
   - Tested: `eventfull_store/tests/it/open_reads.rs`, `follow.rs`, `check.rs`.
+- 📋 **CORE-236 dataset-paths**
+  - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
+    remove are entries of the project, so each is undone and redone.
+- 📋 **CORE-237 streamed-blobs**
+  - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
+- 📋 **CORE-238 typed-roots**
+  - What a path holds states its type. A reader watches one path or all below it and learns of each change.
+- 📋 **CORE-239 undo-by-kind**
+  - Undo can step over the changes of a kind, such as settings, and leaves them as they are.
 
 ## Timeline widget (`TL`)
 
@@ -5343,6 +5354,40 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - The host trusts no report: its text is cut and cleaned, and a few a second are shown.
   - Where: `eventfull_module_api/src/report.rs`, `eventfull_module/src/long.rs`, `eventfull_module_host/src/{end,reports}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{start,hostile,kit}.rs`.
+
+## Datasets (`DATA`)
+
+Results that are no recording: a sweep, a limit test, an efficiency map. A row is no time and has no lane.
+
+- 🚧 **DATA-1 tables**
+  - Columns of numbers, dates, times on a clock, texts and choices, each with a unit and a role, under conditions such as
+    `temperature = 85 °C`. A missing cell stays missing. Whoever shows a table reads it through `TableSource`: a range, every
+    nth row, or the rows that keep each peak; a read too large is refused, never cut short.
+  - Open: a table kept in a project file. So far tables are in memory (`HeldTable`; `MemoryTable` for tests).
+  - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
+- 📋 **DATA-2 rows-are-no-lanes**
+  - A table of a project is a run whose rows are only in order. The timeline shows no lane and no time for it.
+- 🚧 **DATA-3 table-plots**
+  - Any column of numbers against any other or against the rows, described by plain values (`PlotSpec`): linear and log axes,
+    a second axis, error bars, other tables underneath. It names the row at a point and all rows in a box.
+  - A line breaks at a missing cell, and a log axis says how many values it has no place for.
+  - Open: ticks for rows of long labels, points of a cloud too dense to draw one by one.
+  - Where: `eventfull_dataset_view/src/plot/`. Tested: `eventfull_dataset_view/tests/it/plot.rs`.
+- 🚧 **DATA-4 grids-and-cuts**
+  - A grid has axes with even or uneven places and real or complex cells. Two axes show as a map with cells of true width; a
+    cut along one axis is a table that knows where it was cut.
+  - Open: a grid kept in a project file, colours, contours, maps larger than the screen.
+  - Where: `eventfull_dataset/src/grid.rs`, `eventfull_dataset_view/src/map/`. Tested: `eventfull_dataset_view/tests/it/map.rs`.
+- 🚧 **DATA-5 table-families**
+  - Tables with the same columns are a family by the conditions that differ, which are its legend. The difference of two
+    is read between rows on a straight line, never beyond the ends, and is a table itself.
+  - Open: other ways to read between rows.
+  - Where: `eventfull_dataset_view/src/family/`. Tested: `eventfull_dataset_view/tests/it/family.rs`.
+- 🚧 **DATA-6 table-limits**
+  - Limits per column and masks over two columns say which rows lie outside. A value at a limit is inside, a missing one is
+    neither, and a table with one does not pass.
+  - Open: limits kept with a table.
+  - Where: `eventfull_dataset_view/src/limits/`. Tested: `eventfull_dataset_view/tests/it/limits.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

@@ -85,6 +85,10 @@ eventfull_bursts = { layer = "store", deterministic = true, desc = "The burst de
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_dataset = { layer = "store", wasm = true, desc = "Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through", deps = [
+    "eventfull_core",
+    "eventfull_time",
+] }
 eventfull_field = { layer = "store", deterministic = true, desc = "A numeric field of a track's items read by its path through their type's API bundle, and a filter on it", deps = [
     "eventfull_core",
 ] }
@@ -151,6 +155,10 @@ eventfull_store = { layer = "store", desc = "eventfull runs on disk: folders of 
 ] }
 
 # --- view
+eventfull_dataset_view = { layer = "view", wasm = true, desc = "What a table or a grid without time looks like, without egui: plots of any column against any other, maps and cuts, families, limits", deps = [
+    "eventfull_dataset",
+    "eventfull_view",
+] }
 eventfull_export = { layer = "view", desc = "Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV", deps = [
     "eventfull_core",
     "eventfull_store",

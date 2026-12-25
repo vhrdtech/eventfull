@@ -1,0 +1,24 @@
+[package]
+name = "eventfull_dataset_view"
+description = "What a table or a grid without time looks like, without egui: plots of any column against any other, maps and cuts, families, limits"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_dataset = { workspace = true }
+# a value axis with its ticks, linear and log, as the histogram draws one
+eventfull_view = { workspace = true }
+# the size and the angle of a complex cell, the same bits on every PC
+libm = { workspace = true }
+
+[dev-dependencies]
+eventfull_dataset = { workspace = true, features = ["fakes"] }
+
+[lints]
+workspace = true
