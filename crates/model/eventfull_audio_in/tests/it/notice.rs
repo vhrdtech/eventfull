@@ -1,6 +1,6 @@
 use eventfull_audio_in::Container;
 use eventfull_audio_in::{
-    AudioInput, Consent, EventOwned, FakeEndpoint, FakeInput, Format, Gain, NoticeOwned, Presence, SessionOwned, SessionState,
+    AudioInput, Consent, EventOwned, FakeEndpoint, FakeInput, Format, Gain, Mode, NoticeOwned, Presence, SessionOwned, SessionState,
     StopCauseOwned, UMC202HD_ID, notices,
 };
 use exact_units::{Count, Fixed, Index, Nanos};
@@ -9,7 +9,7 @@ fn checked(endpoint: FakeEndpoint, format: Option<Format>) -> Vec<NoticeOwned> {
     let input = FakeInput::new(endpoint);
     let probe = input.probe(UMC202HD_ID).expect("probes");
     let state = input.state(UMC202HD_ID).expect("state");
-    notices(&probe, &state, format.as_ref())
+    notices(&probe, &state, Mode::Exclusive, format.as_ref())
 }
 
 fn at_96k() -> Format {

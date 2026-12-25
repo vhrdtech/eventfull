@@ -21,6 +21,7 @@ mod listen;
 mod meter;
 mod metering;
 mod missing;
+mod mode;
 mod notice;
 mod quirks;
 mod recorded;
@@ -40,7 +41,7 @@ pub use clock_fit::{ClockEstimate, ClockFit, Line, TRUSTED_PPM};
 pub use continuity::Continuity;
 pub use endpoint::{
     Clock, ClockOwned, Consent, Controls, DeclaredRange, Direction, Driver, DriverOwned, Effect, EffectOwned, Effects, EffectsOwned,
-    Endpoint, EndpointOwned, Gain, Holder, HolderOwned, Periods, Presence, Probe, ProbeOwned, Quirk, QuirkOwned, SameDevice,
+    Endpoint, EndpointOwned, EngineLevels, Gain, Holder, HolderOwned, Periods, Presence, Probe, ProbeOwned, Quirk, QuirkOwned, SameDevice,
     SameDeviceOwned, Session, SessionOwned, SessionState, State, StateOwned, UsbDevice, UsbId, Volume, VolumeOwned, VolumeRange,
 };
 #[cfg(feature = "fakes")]
@@ -53,6 +54,7 @@ pub use meter::{
 };
 pub use metering::{Metered, Metering};
 pub use missing::{Missing, MissingOwned, NoBackend, NoStream};
+pub use mode::{Mode, Modes, ModesOwned, Shared, SharedOwned};
 pub use notice::{NOTICES_MAX, Notice, NoticeOwned, notices};
 pub use quirks::quirks;
 pub use recorded::{BlockMark, Source, SourceOwned};

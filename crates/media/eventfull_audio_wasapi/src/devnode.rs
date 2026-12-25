@@ -18,6 +18,13 @@ pub(crate) fn is_usb_device(instance: &str) -> bool {
     usb_id(instance).is_some() && !instance.to_ascii_uppercase().contains("&MI_")
 }
 
+/// Whether `instance` is a node of a Bluetooth device: its enumerator is one of Windows' Bluetooth buses (`BTHENUM`,
+/// `BTHHFENUM`, `BTHLEDEVICE`). Opening the input of such a headset takes it out of its music profile.
+pub(crate) fn is_bluetooth(instance: &str) -> bool {
+    let enumerator = instance.split('\\').next().unwrap_or_default();
+    enumerator.get(..3).is_some_and(|bus| bus.eq_ignore_ascii_case("BTH"))
+}
+
 /// The USB device of a device node: its ids from the instance path, its serial, and its port from `location`, the
 /// node's first location path; `None` for a node of no USB device.
 pub(crate) fn usb_device(instance: &str, location: Option<&str>) -> Option<UsbDevice> {
@@ -84,6 +91,16 @@ mod tests {
         assert_eq!(usb_id(r"usb\vid_1397&pid_050a"), Some(UsbId::new(0x1397, 0x050a)));
         assert_eq!(usb_id(r"HDAUDIO\FUNC_01&VEN_10EC&DEV_0256"), None);
         assert_eq!(usb_id(r"USB\VID_13"), None);
+    }
+
+    #[test]
+    fn a_bluetooth_headset_is_known_by_its_bus() {
+        assert!(is_bluetooth(r"BTHHFENUM\BthHFPAudio\8&1A2B3C4D&0&97"));
+        assert!(is_bluetooth(r"bthenum\{0000111e-0000-1000-8000-00805f9b34fb}_LOCALMFG&0002\7&0&0"));
+        assert!(!is_bluetooth(r"USB\VID_1397&PID_0507&MI_00\7&2B1F&0&0000"));
+        assert!(!is_bluetooth(r"HDAUDIO\FUNC_01&VEN_BTH1"));
+        assert!(!is_bluetooth("BT"));
+        assert!(!is_bluetooth(""));
     }
 
     #[test]

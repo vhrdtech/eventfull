@@ -24,9 +24,9 @@ fn through_bytes(m: &ProjectModel) -> Vec<(SlotKey, SlotOwned)> {
     slots
 }
 
-/// A clock of run `run`, as a prune keeps it.
-fn removed_clock(run: RunId) -> RemovedClock {
-    RemovedClock {
+/// A clock of run `run`, as an entry keeps it.
+pub(crate) fn kept_clock(run: RunId) -> KeptClock {
+    KeptClock {
         run,
         key: ClockKey(1),
         rate: Rate::new(exact_units::Magnitude::pow10(9)),
@@ -98,10 +98,15 @@ proptest! {
             let call = match raw.0 % 30 {
                 27 => CallOwned::Recovered(RunOnly { run: run() }),
                 28 => CallOwned::Reopened(RunOnly { run: run() }),
-                29 => CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run()]), clocks: vec![removed_clock(run())] }),
+                29 => CallOwned::Prune(PruneOwned {
+                    pieces: vec![0],
+                    runs: Some(vec![run()]),
+                    forgets: w.m.kept_unneeded(&[run()]),
+                }),
                 _ => call_of(raw),
             };
-            if let Ok(at) = w.apply(&call) {
+            let clocks = if raw.2 % 4 == 0 { vec![kept_clock(run())] } else { Vec::new() };
+            if let Ok(at) = w.apply(&call, &clocks) {
                 prop_assert_eq!(&w.written, &w.all(), "after {:?} at {:?}", call, at);
             }
         }
@@ -122,8 +127,8 @@ impl Writer {
     }
 
     /// Apply `call` and put the slots it changed; the entry, or the refusal.
-    fn apply(&mut self, call: &CallOwned) -> Result<EntryRef, Refusal> {
-        let (at, _) = self.m.apply(Tick(1), ACTOR, call)?;
+    fn apply(&mut self, call: &CallOwned, clocks: &[KeptClock]) -> Result<EntryRef, Refusal> {
+        let (at, _) = self.m.apply_keeping(Tick(1), ACTOR, call, clocks)?;
         for k in self.m.changed_slots(at) {
             if let Some(v) = self.m.slot(k) {
                 self.written.insert(k, v);
@@ -157,9 +162,9 @@ fn a_redo_of_an_undone_cut_names_its_cut_among_the_changed_slots() {
         stretches: vec![stretch],
         why: None,
     });
-    let at = w.apply(&cut).expect("cut");
-    let undone = w.apply(&CallOwned::Undo(Undo { of: at })).expect("undone");
-    let redone = w.apply(&CallOwned::Redo(Redo { of: undone })).expect("redone");
+    let at = w.apply(&cut, &[]).expect("cut");
+    let undone = w.apply(&CallOwned::Undo(Undo { of: at }), &[]).expect("undone");
+    let redone = w.apply(&CallOwned::Redo(Redo { of: undone }), &[]).expect("redone");
     let EntryRef::Fact(again) = redone else {
         panic!("a redo of a cut goes on its run's facts track")
     };
@@ -178,9 +183,9 @@ fn a_redo_of_an_undone_put_shows_it_again_in_the_slots_written() {
         over: Vec::new(),
         from: None,
     });
-    let at = w.apply(&put).expect("put");
-    let undone = w.apply(&CallOwned::Undo(Undo { of: at })).expect("undone");
-    w.apply(&CallOwned::Redo(Redo { of: undone })).expect("redone");
+    let at = w.apply(&put, &[]).expect("put");
+    let undone = w.apply(&CallOwned::Undo(Undo { of: at }), &[]).expect("undone");
+    w.apply(&CallOwned::Redo(Redo { of: undone }), &[]).expect("redone");
     let EntryRef::Fact(first) = at else {
         panic!("a put goes on its run's facts track")
     };
@@ -249,16 +254,17 @@ fn a_prune_takes_a_closed_run_out_with_its_slots() {
     // run 3 of [begun] is the one left open
     let mut m = begun();
     let run = crate::round_trip::run(3);
-    let other = removed_clock(crate::round_trip::run(9));
-    let clocks = vec![removed_clock(run), other];
-    let prune = CallOwned::Prune(PruneOwned { pieces: vec![0, 1], runs: Some(vec![run]), clocks });
+    let named = CallOwned::PutItem(comment(m.next_place(), None, "on a clock of the run"));
+    let (mark, _) = m.apply_keeping(Tick(1), ACTOR, &named, &[kept_clock(run)]).expect("a comment");
+    assert!(m.changed_slots(mark).contains(&SlotKey::Clocks(run)), "the writer puts them");
+    let prune = CallOwned::Prune(PruneOwned { pieces: vec![0, 1], runs: Some(vec![run]), forgets: vec![] });
     assert_eq!(m.apply(Tick(1), ACTOR, &prune).map(|_| ()), Err(Refusal::Open { run }), "an open run stays");
     m.apply(Tick(2), ACTOR, &CallOwned::Closed(RunOnly { run })).expect("close");
     let (at, _) = m.apply(Tick(3), ACTOR, &prune).expect("prune");
     assert!(!m.state.runs.contains_key(&run), "the run left the project");
-    let kept: Vec<_> = m.state.gone.iter().map(|(run, clocks)| (*run, clocks.clone())).collect();
-    assert_eq!(kept, [(run, vec![removed_clock(run)])], "its clocks stay, none of a run that did not go");
-    assert!(m.changed_slots(at).contains(&SlotKey::Gone(run)), "the writer puts them");
+    let kept = KeptClocks { clocks: vec![kept_clock(run)], trimmed: true };
+    assert_eq!(m.state.kept, BTreeMap::from([(run, kept)]), "the clock named stays");
+    assert!(m.changed_slots(at).contains(&SlotKey::Clocks(run)), "the writer puts that it was trimmed");
     assert_eq!(m.wire(), WIRE_OF_OWNED_CLOCKS, "an older reader would lose them");
     assert!(m.slots().iter().all(|(k, _)| k.run() != Some(run)), "no slot of the run is left");
     assert!(m.changed_slots(at).contains(&SlotKey::Run(run)), "the writer deletes the run's slots");
@@ -269,6 +275,45 @@ fn a_prune_takes_a_closed_run_out_with_its_slots() {
         Err(Refusal::Missing(Missing::Run(run))),
         "an entry of it refused"
     );
+}
+
+/// The clock kept of a run stays while an item names it or an undo would bring one back that does, and one is kept once,
+/// as the first entry said it.
+#[test]
+fn a_kept_clock_goes_when_nothing_names_it() {
+    let run = crate::round_trip::run(9);
+    let mut m = begun();
+    let mut on_clock = comment(0, None, "on a clock of a run elsewhere");
+    let EntryRef::Project(id) = m.next_ref(EntryTrack::Project) else {
+        panic!("a project entry")
+    };
+    on_clock.id = EntryRef::Project(id);
+    for a in &mut on_clock.anchors {
+        (a.clock, a.run) = (ClockKey(1), Some(run));
+    }
+    assert_ne!(on_clock.anchors, []);
+    m.apply_keeping(Tick(1), ACTOR, &CallOwned::PutItem(on_clock.clone()), &[kept_clock(run)])
+        .expect("a comment");
+    assert_eq!(m.kept_unneeded(&[]), [], "the comment names it");
+    let otherwise = KeptClock { origin: ClockOrigin::UnixEpoch, ..kept_clock(run) };
+    let edited = UserItemOwned { ..on_clock.clone() };
+    m.apply_keeping(Tick(2), ACTOR, &CallOwned::PutItem(edited), &[otherwise]).expect("edited");
+    let kept = m.state.kept.get(&run).map(|k| k.clocks.clone());
+    assert_eq!(kept, Some(vec![kept_clock(run)]), "what the comment means stays");
+    let delete = CallOwned::DeleteItem(DeleteItem { id: on_clock.id });
+    let (deleted, _) = m.apply(Tick(3), ACTOR, &delete).expect("deleted");
+    assert_eq!(m.kept_unneeded(&[]), [], "an undo brings the comment back");
+    let mut cut = m.compacted();
+    assert_eq!(cut.state.kept, m.state.kept, "the slots hold it");
+    assert_eq!(cut.kept_unneeded(&[]), [run], "no undo reaches back over a cut");
+    let prune = CallOwned::Prune(PruneOwned { pieces: vec![0], runs: None, forgets: vec![run] });
+    let (at, _) = cut.apply(Tick(4), ACTOR, &prune).expect("prunes");
+    assert!(cut.state.kept.is_empty(), "let go");
+    assert!(cut.changed_slots(at).contains(&SlotKey::Clocks(run)), "the writer deletes its slot");
+    let (again, _) = m.apply(Tick(4), ACTOR, &CallOwned::Undo(Undo { of: deleted })).expect("undone");
+    assert!(m.in_force(again));
+    let named = m.state.items.get(&on_clock.id).map(|i| i.anchors.clone());
+    assert_eq!(named, Some(on_clock.anchors), "it names the clock again");
 }
 
 /// [TrackSlot] as wire w4.10 wrote it, before [TrackSlot::evicted].

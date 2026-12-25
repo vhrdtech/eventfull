@@ -21,7 +21,7 @@ pub const EXAMPLES: &str = "Examples:
 /// The backend a command runs on.
 #[derive(clap::Args, Debug, Clone)]
 pub struct BackendArg {
-    /// The backend: wasapi (exclusive mode, Windows), alsa (a card's hw: device, Linux) or fake (a simulated UMC202HD,
+    /// The backend: wasapi (Windows), alsa (a card's hw: device, and the sound server for shared use; Linux) or fake (a simulated UMC202HD,
     /// for trying the tool); this system's own by default. Reading a file needs none.
     #[arg(long, global = true, default_value = BACKEND_DEFAULT, value_parser = ["wasapi", "alsa", "fake"])]
     pub backend: String,
@@ -75,6 +75,10 @@ pub enum DeviceCmd {
         after_long_help = "Examples:\n  eventfull-audio-check live --endpoint UMC --rate 96000 --seconds 30\n  eventfull-audio-check live --rate 96000 --seconds 20 --try-gain -6 --try-mute"
     )]
     Live(LiveArgs),
+    /// Listens beside other programs, at the format the system's sound engine runs the endpoint at, and prints each
+    /// second's levels and clock as `live` does. It takes the device from nobody and changes nothing.
+    #[command(after_long_help = "Examples:\n  eventfull-audio-check shared --endpoint UMC --seconds 10")]
+    Shared(SharedArgs),
     /// Checks listening: levels with nothing recorded, a recording that joins the stream without opening the device
     /// again, the listener that hears on after it, and the stream closed after the last listener or by an unplug. Keeps
     /// no sound; prints pass or FAIL for each.
@@ -187,6 +191,16 @@ pub struct LiveArgs {
     /// Mutes the device halfway; put back at the end.
     #[arg(long)]
     pub try_mute: bool,
+}
+
+/// What listening beside other programs asks.
+#[derive(clap::Args, Debug, Clone)]
+pub struct SharedArgs {
+    #[command(flatten)]
+    pub endpoint: EndpointArg,
+    /// How long to listen.
+    #[arg(long, default_value_t = 10)]
+    pub seconds: u32, // spirit-level: allow(C0033) a command-line value, turned into frames at the engine's rate
 }
 
 /// What a check of listening asks.

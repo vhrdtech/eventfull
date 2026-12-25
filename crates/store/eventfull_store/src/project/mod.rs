@@ -25,7 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use eventfull_core::{
-    Actor, CallOwned, CreateOwned, EntryOwned, EntryRef, OpenId, OpenedOwned, ProjectId, ProjectModel, ProjectState, RunId,
+    Actor, CallOwned, CreateOwned, EntryOwned, EntryRef, KeptClock, KeptClocks, OpenId, OpenedOwned, ProjectId, ProjectModel, ProjectState,
+    RunId,
 };
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
@@ -665,15 +666,17 @@ impl ProjectFile {
     }
 
     /// [ProjectFile::call] made by `actor`, the open's when none, once `refuse` lets it: asked with the project's writer
-    /// held, so nothing is written between its answer and the call.
+    /// held, so nothing is written between its answer and the call. The entry keeps the clocks that the call names, which
+    /// `names` tells.
     pub(crate) fn call_unless(
         &self,
         actor: Option<Actor>,
         call: CallOwned,
+        names: Option<&crate::ClockNames>,
         refuse: impl FnOnce(&CallOwned) -> Result<(), StoreError>,
     ) -> Result<EntryRef, StoreError> {
         let actor = actor.unwrap_or(self.inner.options.actor);
-        self.inner.call_picked(actor, |_, _| refuse(&call).map(|()| call))?
+        self.inner.call_picked(actor, names, |_, _| refuse(&call).map(|()| call))?
     }
 
     /// The call `make` makes from the project's model as it is, made by `actor` as [ProjectFile::call_as] makes it,
@@ -686,7 +689,18 @@ impl ProjectFile {
         actor: Actor,
         make: impl FnOnce(&ProjectModel, EntryRef) -> Result<CallOwned, E>,
     ) -> Result<EntryRef, CallMadeError<E>> {
-        self.inner.call_picked(actor, make).map_err(CallMadeError::Store)?.map_err(CallMadeError::Maker)
+        self.call_made_keeping(actor, None, make)
+    }
+
+    /// [Self::call_made_as] of an entry that keeps the clocks the call names, which `names` tells.
+    pub(crate) fn call_made_keeping<E>(
+        &self,
+        actor: Actor,
+        names: Option<&crate::ClockNames>,
+        make: impl FnOnce(&ProjectModel, EntryRef) -> Result<CallOwned, E>,
+    ) -> Result<EntryRef, CallMadeError<E>> {
+        let made = self.inner.call_picked(actor, names, make).map_err(CallMadeError::Store)?;
+        made.map_err(CallMadeError::Maker)
     }
 
     /// Undo this open's actor's newest edit in force, on whichever track it is ([ProjectModel::undo_next]), through
@@ -979,7 +993,7 @@ impl ProjectInner {
         &self,
         wall: Tick,
         actor: Actor,
-        (call, place): (&CallOwned, Option<u64>),
+        (call, clocks, place): (&CallOwned, &[KeptClock], Option<u64>),
     ) -> Result<Option<EntryRef>, eventfull_core::Refusal> {
         let mut w = self.lock();
         if let Some(p) = place {
@@ -991,7 +1005,7 @@ impl ProjectInner {
         let mut failed = self.resolve_failed.held("no panic holds the failed resolutions");
         offer_noted(&mut w.model, call, self.resolver.as_deref(), &mut failed);
         drop(failed);
-        let applied = w.model.apply(wall, actor, call);
+        let applied = w.model.apply_keeping(wall, actor, call, clocks);
         if let Some(p) = place {
             w.model.pass_to(p + 1);
         }
@@ -1158,11 +1172,15 @@ impl ProjectInner {
         w.shown.as_ref().unwrap_or(&w.model.state).runs.get(&run).map(f)
     }
 
-    /// What is kept of the clocks of the runs that a trim took out of the project ([Prune::clocks](eventfull_core::Prune::clocks)).
-    pub(crate) fn runs_gone(&self) -> Vec<(RunId, Vec<eventfull_core::RemovedClock>)> {
+    /// The clocks kept of runs ([Entry::clocks](eventfull_core::Entry::clocks)) by this project and those beneath it, by run,
+    /// each with the place of the run's first put here.
+    pub(crate) fn kept_clocks(&self) -> Vec<(RunId, KeptClocks, Option<u64>)> {
         let w = self.lock();
-        let state = w.shown.as_ref().unwrap_or(&w.model.state);
-        state.gone.iter().map(|(run, clocks)| (*run, clocks.clone())).collect()
+        let mut kept = w.model.kept_clocks();
+        if let Some(shown) = &w.shown {
+            kept.extend(shown.kept.iter().map(|(run, k)| (*run, k)));
+        }
+        kept.into_iter().map(|(run, k)| (run, k.clone(), w.model.first_put(run))).collect()
     }
 
     /// What `f` makes of each run of the state shown, given the model too, in the order of their ids.
@@ -1313,7 +1331,14 @@ impl ProjectInner {
     }
 
     /// [ProjectInner::call] with the writer and the model's lock held.
-    fn call_locked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
+    fn call_locked(
+        &self,
+        mux: &TapeMux<RunTapes>,
+        w: &mut Written,
+        actor: Actor,
+        call: impl Into<Keeping>,
+    ) -> Result<EntryRef, StoreError> {
+        let Keeping { call, clocks } = call.into();
         match call {
             CallOwned::Compact(_) | CallOwned::DropBlobs(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" })),
             CallOwned::Prune(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::trim" })),
@@ -1326,14 +1351,28 @@ impl ProjectInner {
         w.model.check_attachments(&call).map_err(StoreError::Project)?;
         let copies = self.attachments_to_copy(mux, w, actor, &call)?;
         if copies.is_empty() {
-            return self.call_unchecked(mux, w, actor, call);
+            return self.call_unchecked(mux, w, actor, Keeping { call, clocks });
         }
-        self.call_with_copies(mux, w, (actor, call), &copies)
+        self.call_with_copies(mux, w, (actor, Keeping { call, clocks }), &copies)
+    }
+
+    /// Write `call` with `clocks` kept whatever they are, as a file from elsewhere may hold it.
+    #[cfg(test)]
+    pub(crate) fn call_with_clocks(&self, call: CallOwned, clocks: Vec<KeptClock>) -> Result<EntryRef, StoreError> {
+        let mux = self.mux()?;
+        self.call_unchecked(&mux, &mut self.lock(), self.options.actor, Keeping { call, clocks })
     }
 
     /// [ProjectInner::call_locked] of any call, those of the store's own API among them.
-    fn call_unchecked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
-        if !w.opened && !matches!(call, CallOwned::Create(_)) {
+    fn call_unchecked(
+        &self,
+        mux: &TapeMux<RunTapes>,
+        w: &mut Written,
+        actor: Actor,
+        call: impl Into<Keeping>,
+    ) -> Result<EntryRef, StoreError> {
+        let call = call.into();
+        if !w.opened && !matches!(call.call, CallOwned::Create(_)) {
             self.write_opened(mux, w)?;
         }
         self.write(mux, w, actor, call)
@@ -1345,21 +1384,22 @@ impl ProjectInner {
             machine: self.options.machine.clone(),
             version: eventfull_core::crate_version().make_owned(),
         };
-        self.write(mux, w, self.options.actor, CallOwned::Opened(opened))?;
+        self.write(mux, w, self.options.actor, CallOwned::Opened(opened).into())?;
         w.opened = true;
         Ok(())
     }
 
     /// Make the call `pick` takes from the model, or its refusal, passed through the hook, under the model's lock.
     fn call_checked(&self, actor: Actor, pick: impl FnOnce(&ProjectModel) -> Result<CallOwned, Refused>) -> Result<EntryRef, StoreError> {
-        self.call_picked(actor, |m, _| pick(m))?.map_err(StoreError::Refused)
+        self.call_picked(actor, None, |m, _| pick(m))?.map_err(StoreError::Refused)
     }
 
     /// [ProjectInner::call_checked] with the picker's own error, given back as it is: the outer result is the
-    /// project's, the inner one the picker's.
+    /// project's, the inner one the picker's. The entry keeps the clocks that the call names, as `names` tells them.
     fn call_picked<E>(
         &self,
         actor: Actor,
+        names: Option<&crate::ClockNames>,
         pick: impl FnOnce(&ProjectModel, EntryRef) -> Result<CallOwned, E>,
     ) -> Result<Result<EntryRef, E>, StoreError> {
         let hook = self.hook.held("no panic holds the project's hook").clone();
@@ -1381,7 +1421,8 @@ impl ProjectInner {
             hook::HookVerdict::Adjust(c) => *c,
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
         };
-        self.call_locked(&mux, &mut w, actor, call).map(Ok)
+        let clocks = names.map(|names| names.clocks_to_keep(&call, &w.model)).unwrap_or_default();
+        self.call_locked(&mux, &mut w, actor, Keeping { call, clocks }).map(Ok)
     }
 
     /// State the wire version of owned clocks on the project track, before the first clock of a run's own: an older
@@ -1459,12 +1500,13 @@ impl ProjectInner {
             w.model = w.model.compacted();
         }
         let cut = CallOwned::PieceCut(eventfull_core::PieceCutOwned { label });
-        self.write(&mux, w, self.options.actor, cut)?;
+        self.write(&mux, w, self.options.actor, cut.into())?;
         Ok(())
     }
 
     /// Apply `call` to the model and write its entry, under the model's lock.
-    fn write(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
+    fn write(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: Keeping) -> Result<EntryRef, StoreError> {
+        let Keeping { call, clocks } = call;
         if self.tracks.is_none() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
@@ -1473,11 +1515,24 @@ impl ProjectInner {
         }
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
-        self.state_wire(mux, w, call.wire())?;
+        let wire = if clocks.is_empty() {
+            eventfull_core::WIRE_WITHOUT_BLOBS
+        } else {
+            eventfull_core::WIRE_OF_OWNED_CLOCKS
+        };
+        self.state_wire(mux, w, call.wire().max(wire))?;
         let place = w.model.next_place();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
-        let (at, inverse) = w.model.apply(wall, actor, &call).map_err(StoreError::Project)?;
-        let entry = EntryOwned { wall, actor, open: self.open, call, inverse, place: Some(place) };
+        let (at, inverse) = w.model.apply_keeping(wall, actor, &call, &clocks).map_err(StoreError::Project)?;
+        let entry = EntryOwned {
+            wall,
+            actor,
+            open: self.open,
+            call,
+            inverse,
+            place: Some(place),
+            clocks,
+        };
         let written = self.write_entry(mux, w, at, &entry);
         w.unwritten = written.is_err();
         written?;
@@ -1987,7 +2042,7 @@ fn replay(
             check_base(c.base, given)?;
         }
         offer_noted(&mut read.model, &entry.call, resolver, &mut read.failed);
-        if let Err(why) = read.model.apply(Tick(*wall), entry.actor, &entry.call) {
+        if let Err(why) = read.model.apply_keeping(Tick(*wall), entry.actor, &entry.call, &entry.clocks) {
             read.refused.push((Tick(*wall), LostEntry::Refused(why)));
         }
         if let Some(p) = entry.place {
@@ -2185,6 +2240,18 @@ fn head_project(bytes: &[u8]) -> Result<ProjectId, StoreError> {
         }
     }
     Ok(id)
+}
+
+/// A call and the clocks its entry keeps ([Entry::clocks](eventfull_core::Entry::clocks)).
+struct Keeping {
+    call: CallOwned,
+    clocks: Vec<KeptClock>,
+}
+
+impl From<CallOwned> for Keeping {
+    fn from(call: CallOwned) -> Self {
+        Self { call, clocks: Vec::new() }
+    }
 }
 
 /// Why [ProjectFile::call_made_as] made no call.

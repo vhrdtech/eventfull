@@ -16,9 +16,9 @@ use eventfull_audio_check::{
     Listen, ListenEnd, Report, Stats, Take, Watch, choose_endpoint, choose_format, follow, listen, parse, record, record_run, replay, watch,
 };
 use eventfull_audio_check_args::{
-    BackendArg, Cmd, DeviceCmd, EXAMPLES, FileCmd, FollowArgs, GainArgs, ListenArgs, LiveArgs, MuteArgs, RecordArgs,
+    BackendArg, Cmd, DeviceCmd, EXAMPLES, FileCmd, FollowArgs, GainArgs, ListenArgs, LiveArgs, MuteArgs, RecordArgs, SharedArgs,
 };
-use eventfull_audio_in::{AudioInput, FakeInput, FakePace, Format, Gain};
+use eventfull_audio_in::{AudioInput, EndpointOwned, FakeInput, FakePace, Format, Gain, Mode, Period};
 use eventfull_audio_record::Recording;
 use eventfull_core::{Actor, ActorId};
 use eventfull_store::{Follow, ProjectOptions, Store, StoreOptions};
@@ -107,13 +107,15 @@ where
         DeviceCmd::Probe(e) | DeviceCmd::State(e) => e,
         DeviceCmd::Record(args) => &args.stream.endpoint,
         DeviceCmd::Live(args) => &args.stream.endpoint,
+        DeviceCmd::Shared(args) => &args.endpoint,
         DeviceCmd::Listen(args) => &args.stream.endpoint,
         DeviceCmd::Gain(args) => &args.endpoint,
         DeviceCmd::Mute(args) => &args.endpoint,
         DeviceCmd::Follow(args) => &args.endpoint,
     };
     let endpoints = input.endpoints().context("listing the capture endpoints")?;
-    let id = choose_endpoint(&endpoints, asked.endpoint.as_deref())?.id;
+    let endpoint = choose_endpoint(&endpoints, asked.endpoint.as_deref())?;
+    let id = endpoint.id.clone();
     let done = match command {
         // listed above, before an endpoint was chosen
         DeviceCmd::List => Ok(()),
@@ -121,6 +123,7 @@ where
         DeviceCmd::State(_) => show_state(input, &id),
         DeviceCmd::Record(args) => return record_to(input, &id, args),
         DeviceCmd::Live(args) => return live(input, &id, args),
+        DeviceCmd::Shared(args) => return listen_shared(input, &endpoint, args),
         DeviceCmd::Listen(args) => return listen_to(input, &id, args),
         DeviceCmd::Gain(args) => set_gain(input, &id, args),
         DeviceCmd::Mute(args) => set_mute(input, &id, args),
@@ -189,13 +192,43 @@ fn live<I: AudioInput>(input: &I, id: &str, args: &LiveArgs) -> anyhow::Result<b
     let asked = Watch {
         id,
         format,
+        mode: Mode::Exclusive,
         period: args.stream.period,
         frames: Count::new(args.stream.frames()),
         every: Count::new(u64::from(args.stream.rate)),
         try_gain,
         try_mute: args.try_mute,
     };
-    let watched = watch(input, &asked, |live| print!("{}", show::live_line(live, &paint))).with_context(|| format!("watching {id}"))?;
+    show_watched(input, &asked)
+}
+
+/// Listens to the endpoint beside other programs; false when it was not clean.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn listen_shared<I: AudioInput>(input: &I, endpoint: &EndpointOwned, args: &SharedArgs) -> anyhow::Result<bool> {
+    let shared = endpoint.shared().with_context(|| format!("the system does not share {} now", endpoint.name))?;
+    let rate = u64::from(shared.format.rate.get());
+    println!(
+        "listening  to {} beside other programs, {}, through {}, {} s",
+        endpoint.name, shared.format, shared.engine, args.seconds
+    );
+    let asked = Watch {
+        id: &endpoint.id,
+        format: shared.format,
+        mode: Mode::Shared,
+        period: Period::Default,
+        frames: Count::new(u64::from(args.seconds) * rate),
+        every: Count::new(rate),
+        try_gain: None,
+        try_mute: false,
+    };
+    show_watched(input, &asked)
+}
+
+/// Watches as `asked` and prints it; false when it was not clean or the device's gain and mute are not as before.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn show_watched<I: AudioInput>(input: &I, asked: &Watch<'_>) -> anyhow::Result<bool> {
+    let id = asked.id;
+    let watched = watch(input, asked, |live| print!("{}", show::live_line(live, &paint))).with_context(|| format!("watching {id}"))?;
     print!("{}", show::watched(&watched, &paint));
     let clean = watched.live.as_ref().is_some_and(|live| {
         let c = &live.counters;

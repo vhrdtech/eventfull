@@ -569,6 +569,7 @@ name = "eventfull_fuzz_targets"
 version = "0.0.0"
 dependencies = [
  "eventfull_module_trial",
+ "eventfull_pulse",
  "eventfull_store_ops",
  "libfuzzer-sys",
 ]
@@ -676,6 +677,13 @@ dependencies = [
  "ww_api",
  "ww_si",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_pulse"
+version = "0.132.0"
+dependencies = [
+ "exact_units",
 ]
 
 [[package]]

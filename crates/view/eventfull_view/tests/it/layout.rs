@@ -741,6 +741,19 @@ fn a_saved_layout_names_a_clock_by_key_and_run() {
     assert!(l.is_collapsed(&folded(ClockKey(1), Some(second.id()))), "{:?}", l.collapsed);
     assert!(l.is_collapsed(&folded(ClockKey(1), Some(first.id()))), "the first run's clock too");
     rt(&l);
+    assert_eq!(l.clocks.len(), 2, "what each clock is, once");
+    let saved = l.clone();
     l.load_clocks(&names);
     assert_eq!(l, before, "shown again as it was");
+    // a project without the runs, where a recording has the key at another rate: on no clock, and saved as it was
+    let elsewhere = Store::open(&root.path().join("other.wwt"), StoreOptions::deterministic()).expect("a store");
+    let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(3)), "host".into());
+    let record = crate::heatmap_levels::record("third");
+    let mut third = elsewhere.begin_run(&record, RunOptions::deterministic()).expect("a run");
+    third.add_clock(&clock.expect("a clock")).expect("added");
+    let mut there = saved.clone();
+    there.load_clocks(&elsewhere.clock_names());
+    assert_eq!(there.reference, saved.reference, "never by the key alone");
+    there.save_clocks(&elsewhere.clock_names());
+    assert_eq!(there, saved);
 }

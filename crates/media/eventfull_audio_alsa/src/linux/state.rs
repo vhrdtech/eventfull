@@ -8,7 +8,8 @@ use exact_units::Fixed;
 use rustix::fs::{Access, access};
 
 use super::card::{self, Found};
-use super::{mixer, reserve};
+use super::input::Settings;
+use super::{mixer, reserve, shared};
 use crate::id::HwId;
 use crate::procfs::{Proc, Stream};
 
@@ -62,10 +63,13 @@ fn consent(dev: &Path, found: &Found) -> Consent {
 }
 
 /// The device's state now, read without opening it.
-pub(crate) fn state(proc: &Proc, id: &str) -> Result<StateOwned, RefusalOwned> {
+pub(crate) fn state(settings: &Settings, id: &str) -> Result<StateOwned, RefusalOwned> {
+    let proc = &settings.proc;
     let found = card::find(proc, id)?;
     let (volume, mute) = mixer::levels(found.card.index, found.device);
     let reserved = reserve::holder(found.card.index, proc);
+    let served = shared::served(settings);
+    let (clients, engine) = served.map(|served| (served.clients(&found), served.levels(&found))).unwrap_or_default();
     Ok(StateOwned {
         presence: Presence::Active,
         volume,
@@ -74,5 +78,8 @@ pub(crate) fn state(proc: &Proc, id: &str) -> Result<StateOwned, RefusalOwned> {
         same_device: same_device(proc, &found),
         consent: consent(Path::new("/dev/snd"), &found),
         reserved,
+        open: None,
+        clients,
+        engine,
     })
 }

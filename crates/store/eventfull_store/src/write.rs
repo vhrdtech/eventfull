@@ -488,6 +488,7 @@ impl Ending<'_> {
                 call,
                 inverse: Vec::new(),
                 place: None,
+                clocks: Vec::new(),
             })
             .collect()
     }

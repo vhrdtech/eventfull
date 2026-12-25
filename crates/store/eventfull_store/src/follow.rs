@@ -1182,7 +1182,7 @@ impl ProjectFollower {
                 }
             }
         }
-        let at = match self.project.apply_followed(Tick(wall), entry.actor, (&entry.call, entry.place)) {
+        let at = match self.project.apply_followed(Tick(wall), entry.actor, (&entry.call, &entry.clocks, entry.place)) {
             Ok(Some(at)) => at,
             Ok(None) => return,
             Err(_) => {

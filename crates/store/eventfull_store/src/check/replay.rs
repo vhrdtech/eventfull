@@ -150,7 +150,7 @@ fn pass(scan: &Scan, start: ProjectModel, resolver: Option<&dyn Resolve>, ids: I
         let applied = names.settle(&mut call).and_then(|()| {
             offer_noted(&mut model, &call, resolver, &mut failed);
             model
-                .apply(entry.wall, entry.actor, &call)
+                .apply_keeping(entry.wall, entry.actor, &call, &entry.clocks)
                 .map_err(|why| format!("the project refuses it: {}", variant(&why)))
         });
         if let Err(why) = applied {
@@ -230,7 +230,7 @@ impl PieceStart {
         let Some(mut model) = self.model.clone() else { return gone };
         for (i, found) in entries.iter().enumerate().skip(self.entry) {
             let e = &found.entry;
-            if unseen(found) || model.apply(e.wall, e.actor, &e.call).is_err() {
+            if unseen(found) || model.apply_keeping(e.wall, e.actor, &e.call, &e.clocks).is_err() {
                 gone.insert(i);
             }
         }

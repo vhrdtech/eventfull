@@ -1251,15 +1251,20 @@ checked against the code on 3 Dec 2026.
     Runs with different maps are told as a conflict.
   - One key with two rates or origins is two clocks, not lined up. The run that began first keeps the key.
     In memory the others go by a name (`ClockNames`), which no module can change for a recording.
-  - A saved thing names the key and a run that defines it, always (`ClockRef`). Without that run, or while it does not
-    read, its clock is not known; it is never another one of the key. A key saved alone, by an older build, is the clock
-    that goes by it now, not known while an earlier run does not read.
-  - A compact keeps the clocks of the runs it removes, a trim those that some entry names.
+  - A saved thing names the key and a run that defines it, always (`ClockRef`); it is never another clock of the key. A key
+    saved alone, by an older build, is the clock that goes by it now, not known while an earlier run does not read.
+  - The first mark on a clock keeps its rate and origin in its entry (`Entry::clocks`), 40 bytes once a clock. So it stays
+    known past a trim, a discard and a library let go, also where no track is on it. A trim or compact lets it go once
+    the run is gone and nothing names it, an undo included.
+  - A run taken again that defines such a key otherwise takes no new mark on it: `Refused::ClockDefinedAgain`.
   - An item of another project goes through `ClockNames::taken_item`, a clipboard through `Clipboard::taken`: each clock
-    is put on a run here that agrees, else told as unknown.
+    is put on a run here that agrees, a recording's only on a recording's, else told as unknown.
+  - A layout keeps rate and origin of its clocks. In another project each finds one that agrees on key, rate and origin.
   - A run made of modules' runs alone counts as a module's. A module's run defines at most 256 clocks.
-  - Open: a mark on a clock that no track and no map in the file is on is not known once its run is closed, as the file
-    does not hold that clock. A layout that a host holds in memory keeps the old names of its groups.
+  - Open: a mark made after a reopen on a clock that only a closed run had, on no track, is saved by its key alone: a module
+    can place it. An app's copy with one module among its inputs counts as a module's whole, a recording's clock in it too.
+    A layout that a host holds in memory keeps the old names of its groups. A run made of a library's module is known
+    as a module's only once it is shown. Each has an ignored test.
   - A host calls `LayoutOwned::save_clocks` before it writes a layout and `load_clocks` after it reads one. A comment or
     clip that goes to another process passes `ClockNames::saved_item`.
   - A file with such clocks states core wire `w4.18`: an older build refuses it (`Refused::WireLine`).
@@ -1274,8 +1279,16 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/{describe,clock_graph}.rs`, `clock_names/`, `project/{run,resume,compact}.rs`,
     `check/shared.rs`; `eventfull_view/src/inspect/time/maps.rs`, `layout.rs`.
   - Tested: `eventfull_store/src/clock_names/anew.rs` (names kept against names made anew after random operations),
+    `eventfull_store_ops` (`marks.rs`, `seeds-marks/`; fuzz target `mark-ops`, `just fuzz-mark-ops`),
     `eventfull_store/tests/it/{run_clocks,taken_marks,module_maps,layer_clocks}.rs`,
     `eventfull_feed_store/tests/it/{attack,plain_key}.rs`, `eventfull_view/tests/it/{clock_names,inspect_time,layout}.rs`, `eventfull_query/tests/it/facts.rs`.
+- 🐛 **CORE-240 clock-names-after-trim**
+  - After a trim the names may tell another set of clocks than the files, until the project is opened again. A run left by
+    the trim keeps a clock whose definition went with the piece. A run begun again under a trimmed run's id lacks the
+    clocks that the file still says of that one; only fixed ids (`RunOptions::nonce`) come twice.
+  - No mark is affected: its clock is kept (CORE-235), and no clock is taken for another.
+  - Ignored tests: `eventfull_store/src/clock_names/anew.rs` (`a_run_begun_again_after_a_trim_says_what_its_file_says`,
+    `a_run_that_a_trim_leaves_says_what_its_files_say`).
 - 🐛 **CORE-208 compact-carries-every-definition**
   - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
     definitions, 4 KB on each compact after. No call or item is lost.
@@ -5293,8 +5306,25 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Where: `eventfull_audio_in/src/` (`listen.rs`, `metering.rs`, `serve/`: `keeper.rs` the thread that has the stream, `recording.rs`, `listener.rs`); `eventfull_audio_check/src/listen.rs`; P2482#23dec-2153.
   - Tested: `eventfull_audio_in/tests/it/listen.rs` on the fake (every end, the hand-over both ways, a refused format, a device in use, 500 blocks with 18 listeners and one stuck equal to those without); `eventfull_audio_check/tests/it/listen.rs`.
   - Open: `eventfull-audio-check listen` on a real card (UMC202HD), listening, recording, stop and unplug.
-- 📋 **AUD-16 pipewire-client-names**
-  - The program that records through PipeWire, named from PipeWire's own list of clients; until then `in_use` says "Another program (through pipewire)".
+- ✅ **AUD-16 pipewire-client-names**
+  - `State::clients` (wire `w2.7`) names the programs that record through the sound server, from its own list of record streams; `in_use` tells them in place of the server. Without a server's answer it still says "Another program (through pipewire)".
+  - Where: `eventfull_audio_alsa/src/linux/shared/mod.rs` (`Served::clients`), `eventfull_audio_in/src/listen.rs` (`users`).
+  - Tested: `eventfull_audio_alsa/src/linux/shared/tests.rs`, the unit tests of `listen.rs`.
+- 🚧 **AUD-17 shared-capture**
+  - An endpoint tells the modes it offers (`Endpoint::modes`, wire `w2.7`): `Mode::Exclusive`, exact samples and the device for one program, and `Mode::Shared`, beside other programs through the system's sound engine, which may resample and apply gain, so the samples are not exact. `Shared` names the engine, the one format a shared stream runs at, and whether opening it switches the device's profile (a Bluetooth headset): `EndpointOwned::quiet_to_open` is false then.
+  - `AudioInput::open` stays exclusive; `open_shared` opens beside others. `StreamInfo::mode` and so a recording's `Source`, `State::open`, and the notices `Shared`, `Engine` (the engine's gain or mute) and `NotOffered` say which it was. `State::engine` reads the sound server's gain and mute, which are never set.
+  - `AudioInputServer::listen_shared` listens in shared mode whatever a recording asks; `mode` (API, `rw`) is the recording's. An exclusive recording never joins a shared stream: that closes first, and the recording starts at its own position 0. After it the listeners' shared stream opens again, tried every 100 ms for up to 5 s while the system takes the device back; the recording's end does not wait for it.
+  - Linux: `eventfull_audio_alsa` through the desktop's sound server (`eventfull_pulse`), float 32 at the source's own rate and channels, 20 ms periods (5 ms at least). A source is an endpoint's by its card and device numbers, never its name; monitors are left out. Of several, the server's default goes first, then one in use. Times are estimates from the source's latency, good to some milliseconds; samples the server drops for a slow reader are not told by the protocol. Without a server: exclusive only, and `open_shared` says so.
+  - An input the server has without a card (a filter over a built-in microphone, a Bluetooth headset) is an endpoint of its own, `pulse:NAME`, that offers shared use alone; its gain and mute are read, not set, and its changes are not watched.
+  - `eventfull_pulse`: a client of PulseAudio's native protocol, which PipeWire serves, in Rust alone without `unsafe`: at most 1 MiB a message, 256 KiB a block, 1,024 entries a list, memory grows by the bytes that came, an answer within 2 s, no shared memory, no server on another machine.
+  - Why a client of its own (25 Dec 2026): `pulseaudio` 0.3.2 (MIT, pure Rust, kept up) allocates by a length the server names, up to 4 GiB, does not bound a message, has no time limit for an answer, drops the events of a killed or moved stream, and has open issues on PipeWire's source states; `pipewire-native` 0.2.0 loads PipeWire's C plugins at run time, by its documentation (source not read); `oxisound-pulse` 0.2.1 has almost no users and was not read.
+  - Windows: `eventfull_audio_wasapi` in shared mode, event-driven, at the engine's mix format and period. Bluetooth is known by the device's bus. The first packet's discontinuity flag marks the stream's start, not a loss.
+  - `eventfull-audio-check shared` listens beside other programs and prints the levels each second; `list`, `probe` and `state` print the modes, the clients and the engine's gain.
+  - Where: `eventfull_audio_in/src/mode.rs`, `serve/keeper.rs`; `eventfull_pulse/src/`; `eventfull_audio_alsa/src/linux/shared/`; `eventfull_audio_wasapi/src/win/capture.rs`; P2482#25dec-2114.
+  - Tested: `eventfull_audio_in/tests/it/shared.rs` on the fake (the hand-over both ways, a device that comes back late); `eventfull_pulse/tests/it/` and `eventfull_audio_alsa/src/linux/shared/tests.rs` on a scripted server over socket pairs (hostile lengths, a server that goes away, a source that vanishes); the fuzz target `pulse-messages`, its seeds replayed.
+  - A first probe while only this program listens puts its listeners aside, and on Linux has the sound server let go of the card for it; a card somebody uses is not touched.
+  - Real run 1 (25 Dec 2026, PipeWire 1.6.12, protocol 35): the example `sources` lists seven sources as `pactl` does; it opens no stream.
+  - Open: a shared stream on a real sound server; the Windows part is compiled and its pure parts tested, never run.
 
 ## Modules (`MOD`)
 

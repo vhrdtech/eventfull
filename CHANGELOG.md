@@ -136,6 +136,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An XY view says how much of a long path is drawn, and when it is thinned (TL-374).
 - `XyRead::read_step` reads a long path over several frames; `XyView::set_reading` shows how far it is (TL-374).
 - Benchmark `xy-film`: the XY view's CPU time at 60 frames a second for 40 s of 192 kHz stereo (TL-374).
+- An audio endpoint tells the modes it offers, `Exclusive` and `Shared`; `AudioInput::open_shared` opens it beside other programs (AUD-17).
+- `AudioInputServer::listen_shared` listens without taking the device; an exclusive recording ends that stream and gives it back (AUD-17).
+- Shared capture on Linux through PipeWire or PulseAudio, and on Windows through the audio engine (AUD-17).
+- Inputs a Linux sound server has without a card, such as a filtered microphone, are endpoints for shared use (AUD-17).
+- A shared recording starts without a probe, so also while another program uses the card (AUD-17).
+- A first probe works while only the program itself listens: its listeners step aside for it (AUD-17).
+- `eventfull_pulse`: a small client of PulseAudio's native protocol, every length from the server bounded (AUD-17).
+- `eventfull-audio-check shared` prints an endpoint's levels without taking it from other programs (AUD-17).
+- `in_use` names the programs that record through the sound server, not the server (AUD-16).
 
 ### Changed
 
@@ -146,19 +155,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).
 - ww_tape is at 0.34.1; a clock that counts rows and no time is refused as `Refused::UnknownOrigin` (CORE-235).
 - Breaking: `Anchor`, `ClipSource`, `PutMapSegment` and `DropMapSegment` name a run beside a clock's key (CORE-235).
-- Breaking: `Compact` and `Prune` keep the clocks of the runs they remove, so marks on them stay (CORE-235).
-- A clock that a run defines is saved with that run, and is not known without it (CORE-235).
+- Breaking: `Compact` keeps the clocks of the runs it removes; it and `Prune` name kept clocks to let go (CORE-235).
+- Breaking: `Entry::clocks` keeps each run's clock that a mark names, so the mark outlives the run (CORE-235).
+- A mark on a clock that its run defined otherwise before is refused as `Refused::ClockDefinedAgain` (CORE-235).
+- A clock that a run defines is saved with that run, never by its key alone (CORE-235).
 - A call on a clock's name that no clock has any more is refused as `Refused::NoClock` (CORE-235).
 - A run whose inputs are all of modules counts as a module's (FEED-7).
 - Breaking: view `ClockRef` and `GroupKey::User` have `run`; hosts call `save_clocks` and `load_clocks` around a saved layout (CORE-235).
 - Breaking: views find clocks by name: `Lineage::spans`, `ClockFacts::of` and `Maps::read` take or give names (CORE-235).
 - Breaking: a run's data is converted with `ClockGraph::route_for` and `convert_for`, by its own maps first (CORE-235).
 - Breaking: `clock_differs` asks the inputs alone; `ClockRefused::OtherInProject` is `OtherInInput` (CORE-235).
-- Layouts are `w5.35` (CORE-235).
+- Layouts are `w5.35`; `Layout::clocks` keeps each clock's rate and origin, to find it in another project (CORE-235).
 - The JSON export of threads has each anchor's `run`, null where no run defines the clock (CORE-235).
 - Breaking: a bundle given to a run under a hash that is not its ApiHash is refused, `Refused::BundleHash` (FEED-6).
 - Breaking: new variant `Change::Covered`: a run covers more time, or has a new clock, bundle or map (FEED-5).
 - Breaking: pushes to a track after its `StoreWriter` was dropped are refused as closed (FEED-4).
+- Breaking: `notices` takes the recording's `Mode`; `Endpoint`, `State` and `StreamInfo` have new fields, wire `w2.7` (AUD-17).
 - CSV and tab-separated text are previewed as a table (CORE-222).
 - A workbook refuses a table of more rows than its sheets hold before the start (CORE-222).
 - **Breaking:** a packet FFmpeg refuses as invalid data is skipped: `FrameSink::skipped` tells of it, `Pumped::skipped` counts it (TL-372).

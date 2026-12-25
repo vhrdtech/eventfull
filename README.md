@@ -48,13 +48,14 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_query`](crates/view/eventfull_query) | view | Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why |
 | [`eventfull_query_mcp`](crates/view/eventfull_query_mcp) | view | eventfull_query's questions as MCP tools over any byte stream, for agents |
 | [`eventfull_view`](crates/view/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |
-| [`eventfull_audio_alsa`](crates/media/eventfull_audio_alsa) | media | ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, mmap, xruns as gaps, the device reservation (Linux) |
+| [`eventfull_audio_alsa`](crates/media/eventfull_audio_alsa) | media | ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, xruns as gaps, the device reservation; shared capture through the desktop's sound server (Linux) |
 | [`eventfull_audio_out`](crates/media/eventfull_audio_out) | media | Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device |
-| [`eventfull_audio_wasapi`](crates/media/eventfull_audio_wasapi) | media | WASAPI exclusive capture behind eventfull's audio input contract: probes format by format, device state, an MMCSS capture thread (Windows) |
+| [`eventfull_audio_wasapi`](crates/media/eventfull_audio_wasapi) | media | WASAPI capture behind eventfull's audio input contract, exclusive and shared: probes format by format, device state, an MMCSS capture thread (Windows) |
 | [`eventfull_ffmpeg`](crates/media/eventfull_ffmpeg) | media | FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native) |
 | [`eventfull_image`](crates/media/eventfull_image) | media | Still pictures for eventfull: PNG and JPEG decoded to pictures, a still or a folder of stills as a VideoRead, JPEG encoding |
 | [`eventfull_packets`](crates/media/eventfull_packets) | media | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
 | [`eventfull_player`](crates/media/eventfull_player) | media | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
+| [`eventfull_pulse`](crates/media/eventfull_pulse) | media | A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded |
 | [`eventfull_symphonia`](crates/media/eventfull_symphonia) | media | Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape |
 | [`eventfull_export_can`](crates/modules/eventfull_export_can) | modules | CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng |
 | [`eventfull_export_client`](crates/modules/eventfull_export_client) | modules | Export modules of eventfull that are programs of their own, called by an app as those built in: started, each call with a limit, ended |

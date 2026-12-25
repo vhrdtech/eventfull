@@ -1,11 +1,13 @@
 //! What an entry names of clocks, between the names of this memory and what is saved.
 
 use eventfull_core::{
-    AnchorOwned, CallOwned, ClipOwned, ClockRef, ItemEditOwned, OnOwned, ProjectModel, ProjectState, RunId, UserItemOwned,
+    AnchorOwned, CallOwned, ClipOwned, ClockRef, ItemEditOwned, KeptClock, OnOwned, ProjectModel, ProjectState, RunId, UserItemOwned,
 };
 use eventfull_time::{ClockKey, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 
+#[cfg(doc)]
+use super::IdleClocks;
 use super::{ClockNames, derived_name};
 use crate::{Refused, StoreError};
 
@@ -87,6 +89,10 @@ impl ClockNames {
             return clock;
         }
         let was = before.saved(clock);
+        if before.unsaved.contains(&clock) {
+            // the run and the key mean another clock as saved: this one is what the run defines
+            return was.run.and_then(|run| self.own(run, was.key)).unwrap_or(clock);
+        }
         let gone = || match was.run {
             None => self.stand_in(was.key),
             run => {
@@ -117,7 +123,8 @@ impl ClockNames {
     ///
     /// # Errors
     ///
-    /// [StoreError::Encode] for a clip that does not encode, [Refused::NoClock] for a name whose clock is no more.
+    /// [StoreError::Encode] for a clip that does not encode, [Refused::NoClock] for a name whose clock is no more,
+    /// [Refused::ClockDefinedAgain] as [Store::call](crate::Store::call) gives it.
     pub fn saved_item(&self, mut item: UserItemOwned) -> Result<UserItemOwned, StoreError> {
         self.save_item(&mut item, None)?;
         Ok(item)
@@ -129,8 +136,22 @@ impl ClockNames {
         if self.is_stale(clock) {
             return Err(StoreError::Refused(Refused::NoClock { clock: clock.into() }));
         }
+        if self.unsaved.contains(&clock) {
+            return Err(StoreError::Refused(Refused::ClockDefinedAgain { clock: self.saved(clock) }));
+        }
         let same = |r: &ClockRef| r.run.is_some() && self.resolve(*r) == Some(clock);
-        Ok(before.into_iter().find(same).unwrap_or_else(|| self.saved(clock)))
+        let saved = before.into_iter().find(same).unwrap_or_else(|| self.saved(clock));
+        match self.idle.get(&saved.key).map(Vec::as_slice) {
+            Some([one]) if saved.run.is_none() => Ok(ClockRef { run: Some(one.run), ..saved }),
+            // two runs closed here defined the key differently: which of them is meant is not known
+            Some([_, ..]) if saved.run.is_none() => Err(StoreError::Refused(Refused::NoClock { clock: saved })),
+            _ => Ok(saved),
+        }
+    }
+
+    /// [Self::resolve] of a clock about to be saved, one that only a run closed here defined among them ([IdleClocks]).
+    pub(crate) fn means(&self, clock: ClockRef) -> Option<ClockKey> {
+        self.resolve(clock).or_else(|| self.to_keep(clock).map(|c| c.key))
     }
 
     /// `anchor` with its clock as it is saved. One that the item had among `before`, as saved, stays as it is.
@@ -141,7 +162,10 @@ impl ClockNames {
         let clock = self.save(anchor.clock, before.iter().map(AnchorOwned::clock_ref))?;
         // what names items goes with their run, whichever other run defines the clock too
         let of_items = match &anchor.on {
-            OnOwned::Items { first, .. } => Some(first.run).filter(|run| self.own(*run, clock.key) == Some(anchor.clock)),
+            OnOwned::Items { first, .. } => {
+                let of_run = |run: &RunId| self.resolve(ClockRef { key: clock.key, run: Some(*run) });
+                Some(first.run).filter(|run| of_run(run) == Some(anchor.clock))
+            }
             _ => None,
         };
         (anchor.clock, anchor.run) = (clock.key, of_items.or(clock.run));
@@ -186,11 +210,51 @@ impl ClockNames {
     ) -> Result<(ClockRef, ClockRef), StoreError> {
         let save = |c: ClockRef| if c.run.is_some() { Ok(c) } else { self.save(c.key, []) };
         let (from, to) = (save(from)?, save(to)?);
-        let of = |(from, to): (ClockRef, ClockRef)| Some((self.resolve(from)?, self.resolve(to)?));
+        let of = |(from, to): (ClockRef, ClockRef)| Some((self.means(from)?, self.means(to)?));
         let Some(clocks) = of((from, to)) else { return Ok((from, to)) };
         let held: Vec<_> = state.manual_pairs().filter(|pair| of(*pair) == Some(clocks)).collect();
         let liked = held.iter().find(|(from, to)| state.manual_segments(*from, *to).iter().any(&like));
         Ok(liked.or(held.first()).copied().unwrap_or((from, to)))
+    }
+
+    /// The clocks that `call`, as it is saved, names by a run and no entry of `model` kept: its own entry keeps them, for
+    /// when the run is gone. None for one that is not known here.
+    pub(crate) fn clocks_to_keep(&self, call: &CallOwned, model: &ProjectModel) -> Vec<KeptClock> {
+        let mut out: Vec<KeptClock> = Vec::new();
+        for clock in call.clocks_of_runs() {
+            let ClockRef { key, run: Some(run) } = clock else { continue };
+            let kept = model.state.kept.get(&run).is_some_and(|k| k.clock(key).is_some());
+            if kept || out.iter().any(|c| (c.run, c.key) == (run, key)) {
+                continue;
+            }
+            out.extend(self.to_keep(clock));
+        }
+        out
+    }
+
+    /// What to keep beside `clock`, as it is saved, for a reader that does not have its run: what the clock is. None for one
+    /// that names no run or is not known here.
+    pub fn to_keep(&self, clock: ClockRef) -> Option<KeptClock> {
+        let run = clock.run?;
+        let Some((rate, origin)) = self.said(clock) else {
+            let idle = self.idle.get(&clock.key)?;
+            return idle.iter().find(|c| c.run == run).copied();
+        };
+        Some(KeptClock {
+            run,
+            key: clock.key,
+            rate,
+            origin,
+            by_module: self.is_by_module(run),
+        })
+    }
+
+    /// The name of the clock here that is `kept` by its key, rate and origin, never by the key alone. A recording's clock
+    /// is only one that a recording here has too: a module's run chooses what it says of its clocks.
+    pub fn alike(&self, kept: &KeptClock) -> Option<ClockKey> {
+        let alike = |c: &&super::ClockSaid| (c.rate, c.origin) == (kept.rate, kept.origin);
+        let name = self.keys.get(&kept.key)?.clocks.iter().find(alike)?.name;
+        (!self.unsaved.contains(&name) && (kept.by_module || self.recorded.contains(&name))).then_some(name)
     }
 
     /// `call`, about to be made on `model`, with every clock in it as it is saved: a name of this memory never reaches a

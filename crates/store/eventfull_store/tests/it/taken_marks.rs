@@ -128,7 +128,8 @@ fn marks_stay_on_their_clocks_in_a_transferred_project() {
     marked.assert_kept(&open(&moved), "transferred");
 }
 
-/// A copy of one run of two has every entry of the project: a mark on the run left out is on no clock, never on the other.
+/// A copy of one run of two has every entry of the project: a mark on the run left out keeps its own clock, never the
+/// other, as the mark's entry says what the clock is.
 #[test]
 fn a_mark_on_a_run_that_a_copy_leaves_out_is_on_no_other_clock() {
     let dir = tempfile::tempdir().expect("scratch");
@@ -144,7 +145,7 @@ fn a_mark_on_a_run_that_a_copy_leaves_out_is_on_no_other_clock() {
     let [first, second] = marked.marks;
     let one = copy("second.wwt", &marked.runs[1..]);
     assert_eq!(rate_of(&one, second.0), device(second.1).rate(), "the run copied");
-    assert_eq!(rate_of(&one, first.0), None, "the run left out");
+    assert_eq!(rate_of(&one, first.0), device(first.1).rate(), "the run left out");
 }
 
 #[test]

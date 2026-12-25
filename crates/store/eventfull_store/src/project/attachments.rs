@@ -211,7 +211,7 @@ impl ProjectInner {
         &self,
         mux: &TapeMux<RunTapes>,
         w: &mut Written,
-        (actor, call): (Actor, CallOwned),
+        (actor, call): (Actor, super::Keeping),
         copies: &[(BlobRef, Vec<u8>)],
     ) -> Result<EntryRef, StoreError> {
         let mut stored = Vec::with_capacity(copies.len());
@@ -219,7 +219,7 @@ impl ProjectInner {
             stored.push(CallOwned::PutBlob(self.store_value(mux, w, *blob, bytes)?));
         }
         let at = w.model.next_ref(EntryTrack::Project);
-        let (before, after) = if ids_of_entry(&call, at) {
+        let (before, after) = if ids_of_entry(&call.call, at) {
             (Vec::new(), stored)
         } else {
             (stored, Vec::new())

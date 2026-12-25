@@ -6,10 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use eventfull_core::{CallOwned, ProjectId, RemovedClock, RunId};
+use eventfull_core::{CallOwned, KeptClock, ProjectId, RunId};
 
 use super::save::holds_clock;
-use super::{Came, ClockNames, RunSays};
+use super::{Came, ClockNames, RunSays, Said};
 use crate::StoreError;
 use crate::clock_graph::{RunClocks, Session, can_tell_clocks};
 use crate::store::Inner;
@@ -49,8 +49,12 @@ enum Definitions {
 struct RunNow {
     run: RunId,
     came: Came,
-    /// Its bytes are gone: this is what was kept of its clocks
-    removed: Option<Vec<RemovedClock>>,
+    /// Its bytes are gone: this is what a compact kept of its clocks
+    removed: Option<Vec<KeptClock>>,
+    /// What entries that name its clocks kept of them: said for it where it does not say them itself
+    kept: Vec<KeptClock>,
+    /// The project does not have it: `kept` is all there is
+    absent: bool,
     /// The project whose file holds it, when it is another
     elsewhere: Option<ProjectId>,
     /// It is of an unsaved run, or of one saved since
@@ -137,11 +141,23 @@ impl RunNow {
             run,
             came: Came::New,
             removed: None,
+            kept: Vec::new(),
+            absent: false,
             elsewhere: None,
             unsaved: false,
             session: None,
             definitions: Definitions::AtRest,
         }
+    }
+
+    /// Whether this is `before` but for what is kept, and that is what the run says itself in `says`: the names stay.
+    fn says_as(&self, before: &Self, says: &[Arc<RunSays>]) -> bool {
+        if self.kept == before.kept {
+            return self == before;
+        }
+        let said = says.binary_search_by_key(&self.run, |s| s.run).ok().and_then(|i| says.get(i));
+        let of_itself = said.is_some_and(|s| s.kept.is_empty() && self.kept.iter().map(said_of).all(|c| s.said().contains(&c)));
+        of_itself && *self == Self { kept: self.kept.clone(), ..before.clone() }
     }
 
     /// Whether its definitions are those of the store at `place`, as [Inner::runs_now] takes them.
@@ -152,6 +168,11 @@ impl RunNow {
             Place::Other(p) => !self.unsaved && self.elsewhere == Some(p),
         }
     }
+}
+
+/// What kept clock `c` is.
+fn said_of(c: &KeptClock) -> Said {
+    (c.key, c.rate, c.origin)
 }
 
 impl NamesMade {
@@ -168,13 +189,14 @@ impl Inner {
     }
 
     /// `call` with every clock in it as it is saved ([ClockNames::save_call]); the names are not asked for one without a
-    /// clock.
-    pub(crate) fn save_call(&self, call: &mut CallOwned) -> Result<(), StoreError> {
+    /// clock. The names it was saved by, for the clocks its entry keeps.
+    pub(crate) fn save_call(&self, call: &mut CallOwned) -> Result<Option<Arc<ClockNames>>, StoreError> {
         if !holds_clock(call) {
-            return Ok(());
+            return Ok(None);
         }
         let names = self.clock_names();
-        self.project.inner().with_model(|model| names.save_call(call, model))
+        self.project.inner().with_model(|model| names.save_call(call, model))?;
+        Ok(Some(names))
     }
 
     /// Make the names as of now, on the thread that opens the project, reads on in it or changes a run: a view asks for them
@@ -201,13 +223,15 @@ impl Inner {
         let runs = self.runs_now();
         if let Some(made) = self.lock_clock_names().as_mut()
             && !made.unread
-            && made.runs == runs
+            && made.runs.len() == runs.len()
+            && runs.iter().zip(&made.runs).all(|(now, before)| now.says_as(before, &made.says))
         {
-            made.of = of;
+            (made.of, made.runs) = (of, runs);
             return (Arc::clone(&made.names), Arc::clone(&made.says));
         }
         let (says, unread) = self.runs_say(&runs);
-        let names = ClockNames::of(says.iter().map(AsRef::as_ref));
+        let mut names = ClockNames::of(says.iter().map(AsRef::as_ref));
+        names.idle = Arc::clone(&self.lock_idle_clocks());
         let says = Arc::new(says);
         let mut held = self.lock_clock_names();
         // names that did not change stay the same allocation: a view reads again only for others
@@ -245,6 +269,10 @@ impl Inner {
             let clocks = Arc::clone(&now.said);
             let known = before.clocks.as_deref()?;
             let more = clocks.strip_prefix(known).filter(|_| now.by_module == before.by_module)?;
+            // a clock kept under the key was said for the run until now
+            if more.iter().any(|c| before.kept.iter().any(|kept| kept.0 == c.0)) {
+                return None;
+            }
             if !more.is_empty() {
                 names = Arc::new(names.with_clocks(run, more).ok()?);
                 let after = RunSays { clocks: Some(clocks), ..RunSays::clone(before) };
@@ -272,12 +300,14 @@ impl Inner {
     /// The names once run `run` of another project, whose clocks are `of`, is in this one too.
     pub(crate) fn clock_names_with(&self, run: RunId, of: &RunClocks) -> ClockNames {
         let says = self.names_and_says().1;
+        let kept = says.iter().filter(|s| s.run == run).flat_map(|s| s.said().iter().chain(&s.kept)).copied();
         let new = RunSays {
             run,
             by_module: of.by_module,
             elsewhere: true,
             came: Came::New,
             clocks: Some(Arc::clone(&of.said)),
+            kept: kept.filter(|c| !of.said.contains(c)).collect(),
         };
         let others = says.iter().map(AsRef::as_ref).filter(|s| s.run != run);
         ClockNames::of(others.chain([&new]))
@@ -332,18 +362,14 @@ impl Inner {
                 came,
                 removed: state.removed.then(|| state.clocks.clone()),
                 elsewhere,
-                unsaved: false,
                 session: Some(Session::of(compacts, state)),
-                definitions: Definitions::AtRest,
+                ..RunNow::unstated(run)
             }
         });
-        // a run that a trim took out of the project first: this store may hold it still
-        runs.extend(self.project.inner().runs_gone().into_iter().map(|(run, clocks)| RunNow {
-            came: Came::Before,
-            removed: Some(clocks),
-            ..RunNow::unstated(run)
-        }));
-        let known: BTreeSet<RunId> = self.lock_runs().keys().copied().collect();
+        let mut kept: BTreeMap<RunId, _> = self.project.inner().kept_clocks().into_iter().map(|(run, k, put)| (run, (k, put))).collect();
+        // a run that a trim took out: this store may list it still, and knows no more of it than what was kept
+        let trimmed = |run: &RunId| kept.get(run).is_some_and(|(k, _)| k.trimmed);
+        let known: BTreeSet<RunId> = self.lock_runs().keys().copied().filter(|run| !trimmed(run)).collect();
         let mut more: BTreeSet<RunId> = known.into_iter().chain(unsaved.keys().copied()).collect();
         for r in &runs {
             more.remove(&r.run);
@@ -364,13 +390,28 @@ impl Inner {
                 r.definitions = self.definitions_of(r.run);
             }
         }
+        // what a run says itself goes before what was kept of it, which stands alone only where the project has no such run
+        for r in &mut runs {
+            r.kept = kept.remove(&r.run).map(|(k, _)| k.clocks).unwrap_or_default();
+        }
+        runs.extend(kept.into_iter().map(|(run, (k, put))| RunNow {
+            came: if k.trimmed {
+                Came::Before
+            } else {
+                put.map_or(Came::New, Came::With)
+            },
+            kept: k.clocks,
+            absent: true,
+            ..RunNow::unstated(run)
+        }));
         runs.sort_unstable_by_key(|r| r.run);
         runs
     }
 
     /// What each of `runs` says of clocks, those a compact removed by what it kept of them; and whether one did not read.
     fn runs_say(&self, runs: &[RunNow]) -> (Vec<Arc<RunSays>>, bool) {
-        let from_file = |r: &&RunNow| r.removed.is_none() && r.elsewhere.is_none() && !r.unsaved && r.definitions == Definitions::AtRest;
+        let from_file =
+            |r: &&RunNow| !r.absent && r.removed.is_none() && r.elsewhere.is_none() && !r.unsaved && r.definitions == Definitions::AtRest;
         let told = |r: &&RunNow| self.with_run_state(r.run, can_tell_clocks) == Some(true);
         self.read_run_clocks(
             &runs
@@ -382,22 +423,31 @@ impl Inner {
         );
         let mut unread = false;
         let says = runs.iter().filter_map(|r| {
-            let (by_module, clocks) = if let Some(kept) = &r.removed {
-                let clocks = kept.iter().map(|c| (c.key, c.rate, c.origin)).collect();
-                (kept.iter().any(|c| c.by_module), Some(clocks))
+            let of_module = |kept: &[KeptClock]| kept.iter().any(|c| c.by_module);
+            let (by_module, clocks) = if r.absent {
+                (of_module(&r.kept), Some(Arc::default()))
+            } else if let Some(removed) = &r.removed {
+                (of_module(removed), Some(removed.iter().map(said_of).collect()))
             } else if let Ok(of) = self.run_clocks(r.run) {
-                let of = of?;
-                (of.by_module, Some(Arc::clone(&of.said)))
+                match of {
+                    Some(of) => (of.by_module, Some(Arc::clone(&of.said))),
+                    // listed still, and in no project that this one has: what was kept of it is all there is
+                    None if !r.kept.is_empty() => (of_module(&r.kept), Some(Arc::default())),
+                    None => return None,
+                }
             } else {
                 unread = true;
-                (false, None)
+                (of_module(&r.kept), None)
             };
+            let said = clocks.as_deref().unwrap_or_default();
+            let kept = r.kept.iter().map(said_of).filter(|c| !said.contains(c)).collect();
             Some(Arc::new(RunSays {
                 run: r.run,
                 by_module,
-                elsewhere: r.elsewhere.is_some() || r.unsaved,
+                elsewhere: r.elsewhere.is_some() || r.unsaved || r.absent,
                 came: r.came,
                 clocks,
+                kept,
             }))
         });
         let says = says.collect();

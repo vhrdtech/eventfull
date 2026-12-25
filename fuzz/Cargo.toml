@@ -2,19 +2,20 @@
 name = "eventfull_fuzz_targets"
 version = "0.0.0"
 edition = "2024"
-description = "cargo-fuzz targets of eventfull: the store, and what a module sends"
+description = "cargo-fuzz targets of eventfull: the store, what a module sends, and what a sound server sends"
 publish = false
 
 [package.metadata]
 cargo-fuzz = true
 
 # Built by cargo-fuzz on a nightly toolchain with its own flags: not a member of the root workspace.
-# The target bodies live in eventfull_store_ops and eventfull_module_trial, where seed replay runs them in `just test`.
+# The target bodies live in eventfull_store_ops, eventfull_module_trial and eventfull_pulse, where seed replay runs them in `just test`.
 [workspace]
 
 [dependencies]
 libfuzzer-sys = "0.4"
 eventfull_module_trial = { path = "../crates/fixtures/eventfull_module_trial" }
+eventfull_pulse = { path = "../crates/media/eventfull_pulse", features = ["fakes"] }
 eventfull_store_ops = { path = "../crates/fixtures/eventfull_store_ops" }
 
 [[bin]]
@@ -27,6 +28,13 @@ bench = false
 [[bin]]
 name = "unsaved-ops"
 path = "src/unsaved_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mark-ops"
+path = "src/mark_ops.rs"
 test = false
 doc = false
 bench = false
@@ -62,6 +70,13 @@ bench = false
 [[bin]]
 name = "feed-store"
 path = "src/feed_store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pulse-messages"
+path = "src/pulse_messages.rs"
 test = false
 doc = false
 bench = false
