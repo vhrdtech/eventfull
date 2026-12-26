@@ -86,6 +86,8 @@ pub struct Shown {
     pub rows: Vec<ShownRow>,
     /// Each field that is there with its value, those of nested structs by their path. The first 1024 of more.
     pub fields: Vec<ShownField>,
+    /// How many fields are there beside [fields](Self::fields), also where the look has rows of its own.
+    pub more_fields: usize,
 }
 
 /// A row of an item's details.
@@ -301,6 +303,7 @@ impl Shower {
                 leaves.listed.iter().map(|(path, leaf)| self.row(path, leaf, digits)).chain(more).collect()
             }
         };
+        let more_fields = leaves.more;
         Ok(Shown {
             title: if told.is_some() {
                 text(|texts| &texts.title)
@@ -311,6 +314,7 @@ impl Shower {
             key: told.map(|texts| texts.key.key(item)).unwrap_or_default(),
             rows,
             fields: leaves.listed.into_iter().map(|(path, leaf)| self.field(path, &leaf, digits)).collect(),
+            more_fields,
         })
     }
 
