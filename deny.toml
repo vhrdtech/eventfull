@@ -68,6 +68,8 @@ targets = [
 ]
 
 [advisories]
+# Named, as the default differs between versions of cargo-deny: also crates that only a dependency pulls in
+unmaintained = "all"
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono via arrow-array: an unmaintained notice, no vulnerability; reached only for times as text, which nothing here asks for" },
 ]
