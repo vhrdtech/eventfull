@@ -117,7 +117,7 @@ impl<'a> LayerDecoders<'a> {
         self.all().any(TrackDecoder::packets)
     }
 
-    /// Whether a decoder an app registered decodes any layer's items ([super::DecoderKind::Registered]): the only kind
+    /// Whether a registered decoder or a look decodes any layer's items ([super::DecoderKind::Registered]): the only kind
     /// that gives colour categories.
     pub fn registered(self) -> bool {
         self.all().any(|d| d.kind() == super::DecoderKind::Registered)

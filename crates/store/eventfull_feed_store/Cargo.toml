@@ -14,6 +14,7 @@ publish = false
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_feed = { workspace = true }
 eventfull_feed_api = { workspace = true, features = ["std"] }
+eventfull_look = { workspace = true, features = ["std"] }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["information", "std"] }

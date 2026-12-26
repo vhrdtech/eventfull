@@ -1,6 +1,8 @@
 //! A pipeline that writes down what it sees, and misbehaves where its settings say so (MOD-22). For tests only.
 #![forbid(unsafe_code)]
 
+pub mod hostile;
+
 use eventfull_pipeline::{
     Cause, Events, Gap, Group, Info, Look, Module, Outputs, Pipeline, Port, Result, Samples, Tracks, failed, iq, items,
 };

@@ -2,9 +2,14 @@
 #![forbid(unsafe_code)]
 
 mod check;
+mod contract;
+mod gaps;
 mod held;
 mod tape;
 
-pub use check::{Outcome, Program, check_pipeline, in_program, in_turns, in_turns_with, job, linked, linked_after, time_in, time_linked};
+pub use check::{
+    Outcome, Program, STOPS_MAX, check_pipeline, in_program, in_turns, in_turns_with, job, linked, linked_after, time_in, time_linked,
+};
+pub use contract::{ModuleFault, check_module, module_fault};
 pub use held::{Held, HeldItem, HeldSample};
 pub use tape::{Recording, Tape};

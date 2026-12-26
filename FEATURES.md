@@ -5578,9 +5578,10 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Open: starting a dead module again, replacing the run of a rebuilt module, following a live run by choice, and one view of a job for the app.
 - 🚧 **MOD-21 item-look**
   - `eventfull_look`: how items of a type are shown, as data that travels with the module: line, label, details, class, severity, fields.
-  - Where: `eventfull_look/src/`.
-  - Tested: `eventfull_look/tests/it/`.
-  - Open: the evaluator, and the timeline's decoder over it.
+  - A run keeps the look of each output as a typed item, at most 64 and 1 MiB of them. The lane reads it from the file alone, after a decoder the app registered.
+  - Where: `eventfull_look/src/`, `eventfull_pipeline_host/src/looks.rs`, `eventfull_store/src/describe/looks.rs`, `eventfull_view/src/decode/run_look.rs`.
+  - Tested: `eventfull_look/tests/it/`, `eventfull_store/tests/it/typed_item.rs`, `eventfull_view/tests/it/run_look.rs`.
+  - Open: a lane's red comes from item flags; the severity of a look shows in cards and groups only.
 - 🚧 **MOD-22 pipeline-testkit**
   - `check_pipeline` runs a job over made tracks linked, in short turns and as a program, and compares every item and sample.
   - Two examples: pulses joined into bursts with an output that can be off, and the level of IQ with a series and items.

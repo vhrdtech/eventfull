@@ -223,10 +223,11 @@ pub struct Recording {
 impl Recording {
     /// The recording as the inputs of a job, whose output goes into `into`.
     pub fn runs(&self, into: &Arc<Store>) -> StoreRuns {
-        let (into, chunks) = (Arc::clone(into), self.chunks);
+        let (output, chunks) = (Arc::clone(into), self.chunks);
         StoreRuns::new(Arc::clone(&self.store), self.tracks.clone(), Pressure::Everything, move || {
-            Ok(begin(&into, "pipeline", chunks)?)
+            Ok(begin(&output, "pipeline", chunks)?)
         })
+        .with_output(Arc::clone(into))
     }
 
     /// A copy that misses items at places that `seed` chooses, as after a store that fell behind. The same seed gives the

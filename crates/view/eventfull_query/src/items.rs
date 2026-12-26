@@ -133,9 +133,9 @@ fn decoder(view: &View<'_>, chosen: &Chosen, run: RunId) -> Option<TrackDecoder>
         View::Project(p) => {
             let reader = p.store.read_run(run).ok()?;
             let def = reader.events.described().track_by_id(chosen.id)?.clone();
-            Some(p.decoders.for_run_track(&def.items, RunAt::new(run, &reader)))
+            Some(p.decoders.for_run_def(&def, RunAt::new(run, &reader)))
         }
-        View::Tape(t) => Some(t.decoders.for_described_track(&chosen.def.items, &t.described)),
+        View::Tape(t) => Some(t.decoders.for_described_def(&chosen.def, &t.described)),
     }
 }
 

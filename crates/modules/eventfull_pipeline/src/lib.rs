@@ -21,6 +21,7 @@ mod outputs;
 mod pipeline;
 mod plan;
 mod tracks;
+mod windows;
 
 pub use control::{Control, Now};
 pub use engine::{Engine, EngineError, HELD_MAX, Step};
@@ -36,6 +37,7 @@ pub use outputs::{OUTPUT_BYTES_MAX, OutTrack, Outputs, Target, When};
 pub use pipeline::{Pipeline, Work};
 pub use plan::Planning;
 pub use tracks::{Track, Tracks};
+pub use windows::{WINDOW_BYTES_MAX, WINDOW_MAX, Window, Windows};
 
 /// A result with the error of pipelines.
 pub type Result<T, E = Error> = core::result::Result<T, E>;

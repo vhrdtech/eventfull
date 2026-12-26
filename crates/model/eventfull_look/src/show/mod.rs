@@ -257,7 +257,11 @@ impl Shower {
             _ => leaves.iter().map(|(path, leaf)| self.row(path, leaf, digits)).collect(),
         };
         Ok(Shown {
-            title: if told.is_some() { text(|texts| &texts.title) } else { self.name(&value) },
+            title: if told.is_some() {
+                text(|texts| &texts.title)
+            } else {
+                self.name(&value)
+            },
             like: text(|texts| &texts.like),
             key: text(|texts| &texts.key),
             rows,

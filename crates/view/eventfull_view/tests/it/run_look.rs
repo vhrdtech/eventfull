@@ -237,13 +237,20 @@ fn a_type_without_a_look_shows_field_by_field() {
 
 #[test]
 fn two_outputs_of_one_type_have_each_its_own_look() {
-    let looks = [kept(1, 1, LookOwned::line("sent {level}")), kept(2, 0, LookOwned::line("got {level}"))];
+    let looks = [
+        kept(1, 1, LookOwned::line("sent {level}")),
+        kept(2, 0, LookOwned::line("got {level}")),
+    ];
     let project = Project::new(3, &looks);
     let decoders = Decoders::default();
     let payload = bytes(&MSGS[0]);
     assert_eq!(labels(&project.decoder(&decoders, 1), &payload), ["sent 0.25"]);
     assert_eq!(labels(&project.decoder(&decoders, 2), &payload), ["got 0.25"]);
-    assert_eq!(labels(&project.decoder(&decoders, 3), &payload), ["got 0.25"], "a track of no output: the first output's");
+    assert_eq!(
+        labels(&project.decoder(&decoders, 3), &payload),
+        ["got 0.25"],
+        "a track of no output: the first output's"
+    );
     let (_store, described) = project.read();
     let by_type = decoders.for_described_track(&def(&described, 1).items, &described);
     assert_eq!(labels(&by_type, &payload), ["got 0.25"], "the type alone: the first output's");

@@ -11,9 +11,7 @@ use eventfull_feed_api::{Gap as FeedGap, GapCause, HowOwned, Input, Late, Positi
 use eventfull_pipeline_api::At;
 use eventfull_time::Tick;
 use exact_units::Bytes;
-use ww_tape::{
-    ClockNum, DescribeOwned, ItemNum, ItemsOwned, Ratio64, SampleShape, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum,
-};
+use ww_tape::{ClockNum, DescribeOwned, ItemNum, ItemsOwned, Ratio64, SampleShape, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::control::{Control, Now};
 use crate::input::Refusals;
@@ -521,7 +519,9 @@ impl Numbers {
         }
         for (cause, items) in std::mem::take(&mut self.owed) {
             // past the last number there is no item that could be missing
-            let Some(next) = self.next.checked_add(items).filter(|_| items > 0) else { continue };
+            let Some(next) = self.next.checked_add(items).filter(|_| items > 0) else {
+                continue;
+            };
             writer.gap(FeedGap { track, first_item: self.next, items, cause })?;
             self.next = next;
             self.left_out = self.left_out.saturating_add(items);

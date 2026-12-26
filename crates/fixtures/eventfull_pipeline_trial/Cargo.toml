@@ -21,19 +21,48 @@ path = "src/bin/trial_pipeline.rs"
 name = "trial_pipeline_relay"
 path = "src/bin/trial_pipeline_relay.rs"
 
+[[bin]]
+name = "hostile_pipeline"
+path = "src/bin/hostile_pipeline.rs"
+
 [dependencies]
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["local"] }
+eventfull_module = { workspace = true }
+# named by the code generated from the contracts
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_module_kit = { workspace = true }
 eventfull_pipeline = { workspace = true }
+eventfull_pipeline_api = { workspace = true, features = ["local"] }
 eventfull_pipeline_program = { workspace = true }
 eventfull_pipeline_testkit = { workspace = true }
 # the relay of the tests
 eventfull_program_testkit = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
+futures-lite = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
+wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_server = { workspace = true }
 ww_api = { workspace = true, features = ["std"] }
+ww_client_server = { workspace = true, features = ["std"] }
+ww_stream = { workspace = true }
+ww_tape = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-eventfull_feed_api = { workspace = true, features = ["std"] }
-ww_tape = { workspace = true, features = ["std"] }
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_feed_store = { workspace = true }
+eventfull_module_host = { workspace = true }
+eventfull_pipeline_client = { workspace = true }
+eventfull_pipeline_host = { workspace = true, features = ["program"] }
+eventfull_store = { workspace = true }
+exact_units = { workspace = true, features = ["std", "information"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
+ww_version = { workspace = true, features = ["std"] }
+
+# only the code that `serve!` generates names them
+[package.metadata.cargo-machete]
+ignored = ["wire_weaver_server", "ww_client_server", "ww_stream"]
 
 [lints]
 workspace = true

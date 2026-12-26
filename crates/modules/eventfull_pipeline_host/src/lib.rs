@@ -4,21 +4,44 @@
 #[cfg(feature = "program")]
 mod ends;
 mod error;
+#[cfg(feature = "program")]
+mod job;
+mod lag;
 mod linked;
+mod looks;
 mod policy;
 #[cfg(feature = "program")]
 mod remote;
+#[cfg(feature = "program")]
+mod replace;
 mod view;
 
 pub use error::HostError;
+#[cfg(feature = "program")]
+pub use job::{Ended, Job, JobHandle, Place, Programs};
+pub use lag::lag;
 pub use linked::Linked;
 pub use policy::{Policy, Recorded};
 #[cfg(feature = "program")]
 pub use remote::Remote;
+#[cfg(feature = "program")]
+pub use replace::{CHANGE_WAIT, Change, Replacing, ReplacingHandle, ReplacingView, Timer, TooLate, WRITTEN_SMALL_MAX, Wait, Waits};
 pub use view::{State, View};
 
-use eventfull_feed::Runs;
-use eventfull_pipeline_api::{OfferedOwned, RequestOwned};
+use eventfull_feed::{Runs, WriteItems};
+use eventfull_feed_api::RunId;
+use eventfull_pipeline_api::{OfferedOwned, PipelineInfoOwned, PlanOwned, RequestOwned};
+
+/// Keeps how the outputs are shown in their run `run`, before anything else goes there.
+fn keep_looks<W: WriteItems>(run: RunId, (info, plan): (&PipelineInfoOwned, &PlanOwned), writer: &mut W) -> Result<(), HostError>
+where
+    W::Error: std::error::Error + Send + Sync + 'static,
+{
+    for look in looks::looks(run, info, plan)? {
+        writer.define(&look).map_err(|e| HostError::Items(Box::new(e)))?;
+    }
+    Ok(())
+}
 
 /// What `runs` offers as the tracks of a request: the first `inputs[0]` of them for the first input, and so on.
 ///

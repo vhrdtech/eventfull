@@ -17,7 +17,7 @@ use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
 
 use crate::ends::Ends;
-use crate::{HostError, same_tracks};
+use crate::{HostError, keep_looks, same_tracks};
 
 /// The longest a live item waits for others before it goes to the module or comes back.
 const DELAY_MAX: Millis<u32> = Fixed::new(20);
@@ -57,7 +57,8 @@ impl<R: Runs> Remote<R> {
         let plan = program.start(&cx, request.clone()).await.map_err(failed)?;
         plan.check(&info, request).map_err(HostError::Module)?;
         let inputs = runs.inputs()?;
-        let (run, writer) = runs.begin()?;
+        let (run, mut writer) = runs.begin()?;
+        keep_looks(run, (&info, &plan), &mut writer)?;
         let attach = AttachOwned {
             number: 1,
             inputs: inputs.clone(),

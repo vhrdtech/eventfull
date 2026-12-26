@@ -84,7 +84,10 @@ impl LookDecoder {
 impl Decoder for LookDecoder {
     fn labels(&self, payload: &[u8], _flags: u32, digits: u8, out: &mut Texts) {
         let (mut line, mut label) = (String::new(), String::new());
-        let written = self.shower.line(payload, digits, &mut line).and_then(|()| self.shower.label(payload, digits, &mut label));
+        let written = self
+            .shower
+            .line(payload, digits, &mut line)
+            .and_then(|()| self.shower.label(payload, digits, &mut label));
         if written.is_err() {
             return fallback::labels(payload, out);
         }

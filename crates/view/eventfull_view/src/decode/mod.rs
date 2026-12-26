@@ -14,7 +14,11 @@
 //! decoder once: [Decoders::for_run_track] picks a track's decoder in a run, and a lane of several runs keeps one per
 //! layer ([LayerDecoders]). A track picked without its run ([Decoders::for_track]) takes the fallbacks.
 //!
-//! A type with no decoder falls back, in this order:
+//! A type with no decoder is shown by the look its run keeps of the track's items (MOD-21): a module states it, and the
+//! file alone is enough. [Decoders::for_run_def] and [Decoders::for_described_def] know the track, and take the look of
+//! its own output; where only the type is known, the first output's counts.
+//!
+//! A type with neither falls back, in this order:
 //!
 //! 1. its fields by name, decoded by wire_weaver's dynamic decoder (`ww_self`, W1) from the bundle the track names:
 //!    the one its run carries ([Decoders::for_described_track], [Decoders::for_run_track]), exact for an item of any
@@ -97,6 +101,7 @@ mod packet;
 mod resolution;
 mod run;
 mod run_bundles;
+mod run_look;
 mod tooltip;
 
 use std::collections::BTreeMap;
@@ -108,7 +113,7 @@ use eventfull_field::{find_stored, known_stream, known_type, stream_item};
 use eventfull_store::describe::Described;
 use eventfull_time::Tick;
 use ww_self::{ApiBundleOwned, TypeOwned};
-use ww_tape::{ItemsOwned, TypeRefOwned};
+use ww_tape::{ItemsOwned, TrackDefOwned, TypeRefOwned};
 
 use crate::digits::StackText;
 use crate::events::Severity;
@@ -128,6 +133,7 @@ pub use number::NumberField;
 pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
 pub use run::{DecoderFactory, LayerDecoders, RunAt};
 use run_bundles::RunBundles;
+use run_look::RunLooks;
 pub use tooltip::{RowMut, Tooltip, TooltipItem};
 
 /// An item type's identity: the crate defining it and its path in that crate, whatever bundle a track names it by.
@@ -483,23 +489,45 @@ impl Decoders {
     /// [Self::for_track] of a track whose run carries `run_bundle`, the bundle its type names: its fields decode by
     /// that bundle, exact for an item of any age, before any bundle given.
     pub fn for_track_in(&self, items: &ItemsOwned, run_bundle: Option<&Arc<ApiBundleOwned>>) -> TrackDecoder {
-        self.choose(items, &|_| run_bundle.cloned(), None)
+        self.choose(items, &|_| run_bundle.cloned(), None, None)
     }
 
     /// [Self::for_track] of a track of a run whose definitions are `described`: its fields decode by the bundle the
     /// run carries, before any bundle given. A type registered per run needs [Self::for_run_track] ([Self::per_run]).
     pub fn for_described_track(&self, items: &ItemsOwned, described: &Described) -> TrackDecoder {
-        self.choose(items, &|hash| self.of_runs.get(described, hash, &self.known), None)
+        self.choose_described(items, RunLooks::new(described, None), described)
+    }
+
+    /// [Self::for_described_track] of the track `def`: where the run keeps a look for each of several outputs of one
+    /// type, the track is shown by that of its own.
+    pub fn for_described_def(&self, def: &TrackDefOwned, described: &Described) -> TrackDecoder {
+        self.choose_described(&def.items, RunLooks::new(described, Some(def.key)), described)
+    }
+
+    fn choose_described(&self, items: &ItemsOwned, looks: RunLooks<'_>, described: &Described) -> TrackDecoder {
+        self.choose(items, &|hash| self.of_runs.get(described, hash, &self.known), None, Some(looks))
     }
 
     /// [Self::for_described_track] of a track of `run`: a type registered per run ([Self::register_per_run]) decodes
     /// by the decoder its factory makes for `run`. Called once per run and track.
     pub fn for_run_track(&self, items: &ItemsOwned, run: RunAt<'_>) -> TrackDecoder {
-        self.choose(items, &|hash| self.of_runs.get(run.reader().events.described(), hash, &self.known), Some(run))
+        self.choose_run(items, RunLooks::new(run.reader().events.described(), None), run)
     }
 
-    /// The decoder of a track whose items are `items`, of `run` where known, `of_run` giving its run's bundle.
-    fn choose(&self, items: &ItemsOwned, of_run: OfRun<'_>, run: Option<RunAt<'_>>) -> TrackDecoder {
+    /// [Self::for_run_track] of the track `def`: where the run keeps a look for each of several outputs of one type, the
+    /// track is shown by that of its own.
+    pub fn for_run_def(&self, def: &TrackDefOwned, run: RunAt<'_>) -> TrackDecoder {
+        self.choose_run(&def.items, RunLooks::new(run.reader().events.described(), Some(def.key)), run)
+    }
+
+    fn choose_run(&self, items: &ItemsOwned, looks: RunLooks<'_>, run: RunAt<'_>) -> TrackDecoder {
+        let of_run = |hash: &[u8]| self.of_runs.get(run.reader().events.described(), hash, &self.known);
+        self.choose(items, &of_run, Some(run), Some(looks))
+    }
+
+    /// The decoder of a track whose items are `items`, of `run` where known, `of_run` giving its run's bundle and `looks`
+    /// the looks the run keeps.
+    fn choose(&self, items: &ItemsOwned, of_run: OfRun<'_>, run: Option<RunAt<'_>>, looks: Option<RunLooks<'_>>) -> TrackDecoder {
         let stream = self.stream_fields(items, of_run);
         let ty = item_type(items).map(ItemType::from).or_else(|| stream.as_ref()?.item_type());
         let made = match ty.and_then(|ty| self.by_type.get(&ty)) {
@@ -507,7 +535,11 @@ impl Decoders {
             Some(Registered::PerRun(f)) => run.and_then(|r| f.for_run(r)),
             None => None,
         };
-        if let Some(d) = made {
+        let by_look = || {
+            let ty = item_type(items)?;
+            looks?.decoder(ty, || self.exact(&ty.bundle, of_run))
+        };
+        if let Some(d) = made.or_else(by_look) {
             return TrackDecoder::of(Chosen::Registered(d));
         }
         match stream.or_else(|| self.type_fields(item_type(items)?, of_run)) {
@@ -595,7 +627,7 @@ enum Chosen {
 /// Which way a [TrackDecoder] decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DecoderKind {
-    /// A decoder the app registered for the type.
+    /// A decoder the app registered for the type, or the look the run keeps of its items.
     Registered,
     /// Fields by name from the type's bundle, falling back to text or hex where a payload does not decode.
     Fields,

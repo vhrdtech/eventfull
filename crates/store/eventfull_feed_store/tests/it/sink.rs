@@ -1463,7 +1463,10 @@ fn look(run: RunId, line: &str) -> ww_tape::TypedItemOwned {
 fn a_run_takes_the_looks_of_its_own_items_alone() {
     let store = memory();
     let (run, mut sink) = sink(&store, "copy");
-    let bundle = DescribeOwned::Bundle { hash: SNAPSHOT_API_HASH.to_vec(), bytes: SNAPSHOT_BUNDLE.to_vec() };
+    let bundle = DescribeOwned::Bundle {
+        hash: SNAPSHOT_API_HASH.to_vec(),
+        bytes: SNAPSHOT_BUNDLE.to_vec(),
+    };
     sink.define(&bundle).expect("what defines a look");
     let mut keep = |item| sink.define(&DescribeOwned::Item(item));
     let other = keep(look(SOURCE, "x"));
@@ -1473,7 +1476,10 @@ fn a_run_takes_the_looks_of_its_own_items_alone() {
     keep(look(run, "{value:x}")).expect("its own");
     keep(look(run, "{value:x}")).expect("again");
     let second = keep(look(run, "another"));
-    assert!(matches!(second, Err(SinkError::Store(StoreError::Refused(Refused::HintedBefore { .. })))), "{second:?}");
+    assert!(
+        matches!(second, Err(SinkError::Store(StoreError::Refused(Refused::HintedBefore { .. })))),
+        "{second:?}"
+    );
     sink.close(FeedEnd::Finished).expect("closes");
     let described = store.described(run).expect("reads");
     let kept: Vec<_> = described.items.iter().filter(|item| item.ty.path == RUN_LOOK_PATH).collect();

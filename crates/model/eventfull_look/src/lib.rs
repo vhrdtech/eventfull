@@ -11,13 +11,24 @@
 mod check;
 #[cfg(feature = "std")]
 mod make;
+mod run_look;
+#[cfg(feature = "std")]
+mod show;
 
 use shrink_wrap::prelude::*;
 
 pub use check::{LookError, LookPart, PATH_MAX, ROWS_MAX, TEXT_MAX, TextPart, VALUES_MAX, parts};
+#[cfg(feature = "std")]
+pub use run_look::RunLookOwned;
+pub use run_look::{CRATE, RUN_LOOK_PATH, RunLook, is_run_look};
+#[cfg(feature = "std")]
+pub use show::{ShowError, Shower, Shown, ShownField, ShownRow, ShownValue};
 
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
+
+// SNAPSHOT_BUNDLE and SNAPSHOT_API_HASH: the bundle a run carries, so that its looks read without this crate
+ww_api::own_snapshot!();
 
 /// How the items of one type are shown. Each text but [line](Self::line) may be empty: then nothing is said.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]

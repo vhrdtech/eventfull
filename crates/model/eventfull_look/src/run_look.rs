@@ -1,13 +1,13 @@
 //! A [Look] as a run keeps it, so the file alone says how its items are shown.
 
 use shrink_wrap::prelude::*;
-use ww_version::{FullVersion, WireVersion};
 #[cfg(feature = "std")]
 use ww_version::FullVersionOwned;
+use ww_version::{FullVersion, WireVersion};
 
+use crate::{Look, VERSION};
 #[cfg(feature = "std")]
 use crate::{LookError, LookOwned};
-use crate::{Look, VERSION};
 
 /// The path of [RunLook] in this crate, as a typed item names it.
 pub const RUN_LOOK_PATH: &str = "RunLook";

@@ -47,7 +47,11 @@ fn events(number: u32, first: u64, starts: &[i64]) -> News {
         lengths: vec![0; starts.len()],
         ..EventItems::default()
     };
-    News::Events(EventBatch { track: TrackNum::new(number), first_item: ItemNum::new(first), items })
+    News::Events(EventBatch {
+        track: TrackNum::new(number),
+        first_item: ItemNum::new(first),
+        items,
+    })
 }
 
 fn mark(number: u32, until: i64) -> News {

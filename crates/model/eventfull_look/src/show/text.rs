@@ -52,7 +52,12 @@ pub(super) struct Form {
 impl Form {
     /// Numbers to `digits` significant digits, long lists cut.
     pub(super) fn usual(digits: u8) -> Self {
-        Self { how: How::Usual, digits, is_inner: false, elements_max: ELEMENTS_MAX }
+        Self {
+            how: How::Usual,
+            digits,
+            is_inner: false,
+            elements_max: ELEMENTS_MAX,
+        }
     }
 
     /// Every element of a list.
@@ -71,7 +76,11 @@ pub(super) struct Plain<'a>(pub(super) &'a str);
 impl Display for Plain<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.chars().try_for_each(|c| {
-            if misleads(c) { write!(f, "{}", c.escape_default()) } else { f.write_char(c) }
+            if misleads(c) {
+                write!(f, "{}", c.escape_default())
+            } else {
+                f.write_char(c)
+            }
         })
     }
 }
@@ -190,7 +199,11 @@ pub(super) fn write_value(w: &mut dyn Write, at: Place<'_>, form: Form) -> fmt::
         ValueOwned::Struct { .. } => write_fields(w, at, form),
         ValueOwned::Enum { variant, fields } => {
             write!(w, "{}", Plain(variant))?;
-            if matches!(fields, FieldsValueOwned::Unit) { Ok(()) } else { write_fields(w, at, form) }
+            if matches!(fields, FieldsValueOwned::Unit) {
+                Ok(())
+            } else {
+                write_fields(w, at, form)
+            }
         }
         ValueOwned::Result(_) => {
             w.write_str("Err(")?;
@@ -242,7 +255,11 @@ fn write_bytes(w: &mut dyn Write, bytes: &[u8], form: Form) -> fmt::Result {
             _ => write!(w, "{space}{byte:02X}")?,
         }
     }
-    if bytes.len() > form.elements_max { write!(w, " .. {} B", bytes.len()) } else { Ok(()) }
+    if bytes.len() > form.elements_max {
+        write!(w, " .. {} B", bytes.len())
+    } else {
+        Ok(())
+    }
 }
 
 fn write_list(w: &mut dyn Write, at: Place<'_>, (start, end): (&str, &str), form: Form) -> fmt::Result {

@@ -26,6 +26,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_pipeline_host`: `Linked` runs a pipeline on a thread or in short turns, `Remote` in a program (MOD-20).
 - `Runs` in `eventfull_feed` and `StoreRuns` in `eventfull_feed_store`: a job's input tracks and output run (MOD-20).
 - `eventfull_look`: how items of a type are shown, as data that travels with a module (MOD-21).
+- A run keeps the look of each output's items, so its file shows them without the module: `RunLook`, `RunWriter::typed_item` (MOD-21).
+- `Decoders::for_run_def` and `for_described_def` show a track by its own output's look, after a registered decoder (MOD-21).
+- `StoreSink` takes a look of its own run as a typed item; a feed still carries none (MOD-21).
 - `eventfull_pipeline_testkit::check_pipeline` compares a job linked, in turns and as a program, bit for bit (MOD-22).
 - `eventfull_edges`: a series' crossings of a level, or its changes of a bit, as events finer than a tick (AX-43).
 - `SeriesInput::of_numbers_or_bits` reads a series of bits too, and `at_full_scale` takes a value in the track's unit (AX-43).

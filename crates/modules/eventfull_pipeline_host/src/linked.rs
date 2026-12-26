@@ -11,7 +11,7 @@ use eventfull_feed_api::{HowOwned, RunId};
 use eventfull_pipeline::{Control, Engine, EngineError, Module, Now, Step};
 use eventfull_pipeline_api::{PlanOwned, RequestOwned};
 
-use crate::{HostError, same_tracks};
+use crate::{HostError, keep_looks, same_tracks};
 
 /// Wakes the thread that runs a job.
 struct Unpark(Thread);
@@ -47,7 +47,8 @@ impl<R: Runs> Linked<R> {
         let job = module.start(request)?;
         let plan = job.plan().clone();
         let (inputs, reader) = (runs.inputs()?, runs.reader()?);
-        let (run, writer) = runs.begin()?;
+        let (run, mut writer) = runs.begin()?;
+        keep_looks(run, (job.info(), &plan), &mut writer)?;
         let now: Arc<dyn Now> = Arc::new(now);
         let time = Arc::clone(&now);
         let engine = Engine::new(job, &inputs, reader, writer, move || time.now());

@@ -147,7 +147,12 @@ fn row(name: &str, text: &str) -> ShownRow {
 }
 
 fn field(path: &str, value: ShownValue, unit: Option<&str>) -> ShownField {
-    ShownField { path: path.to_owned(), name: path.to_owned(), value, unit: unit.map(str::to_owned) }
+    ShownField {
+        path: path.to_owned(),
+        name: path.to_owned(),
+        value,
+        unit: unit.map(str::to_owned),
+    }
 }
 
 fn text(text: &str) -> ShownValue {
@@ -196,7 +201,11 @@ fn an_item_that_no_rule_fits_is_usual_and_an_absent_row_is_left_out() {
         .row("Code", "{status.code}")
         .row("Length", "{kind.len} of {address}");
     let shower = shower("Call", Some(look));
-    let item = Call { kind: Kind::Read, status: Status { ok: true, code: None }, ..call() };
+    let item = Call {
+        kind: Kind::Read,
+        status: Status { ok: true, code: None },
+        ..call()
+    };
     let payload = bytes(&item);
     assert_eq!(shower.class(&payload).expect("an item"), 0);
     assert_eq!(shower.severity(&payload).expect("an item"), Severity::Normal);
@@ -252,7 +261,10 @@ fn numbers_take_the_digits_given_in() {
 #[test]
 fn a_long_time_stays_in_seconds() {
     let shower = shower("Span", Some(LookOwned::line("{took}, {count}")));
-    let span = |took| Span { took: exact_units::Fixed::try_new(took).expect("a number"), count: u64::MAX };
+    let span = |took| Span {
+        took: exact_units::Fixed::try_new(took).expect("a number"),
+        count: u64::MAX,
+    };
     let shown = |took| line(&shower, &span(took).to_ww_bytes_owned().expect("encodes"), 4);
     assert_eq!(shown(0.0025), "2.500 ms, 18\u{2009}446\u{2009}744\u{2009}073\u{2009}709\u{2009}551\u{2009}615");
     assert!(shown(1200.0).starts_with("1\u{2009}200 s,"), "{}", shown(1200.0));
@@ -334,7 +346,10 @@ fn a_text_that_misleads_is_escaped_and_a_long_one_is_cut() {
     let data = by_line("{data}", &long);
     assert!(data.ends_with("AB AB .. 300 B"), "{data}");
     let shown = shower("Call", None).show(&bytes(&long), 3).expect("an item");
-    assert!(shown.fields.contains(&field("data", ShownValue::Bytes(vec![0xAB; 300]), None)), "a cell has all of it");
+    assert!(
+        shown.fields.contains(&field("data", ShownValue::Bytes(vec![0xAB; 300]), None)),
+        "a cell has all of it"
+    );
 }
 
 #[test]
@@ -420,9 +435,13 @@ fn flags_and_wrapped_values_are_shown() {
     for ty in [modifier(), tag, structure("Key", FieldsOwned::Named(key))] {
         bundle.types.push(TypeLocationOwned::InLine { ty, crate_idx: UNib32(0) });
     }
-    let tag = ValueOwned::Struct { fields: FieldsValueOwned::Unnamed(vec![ValueOwned::String("left".to_owned())]) };
+    let tag = ValueOwned::Struct {
+        fields: FieldsValueOwned::Unnamed(vec![ValueOwned::String("left".to_owned())]),
+    };
     let held = ("held".to_owned(), ValueOwned::EnumSet(0b101));
-    let value = ValueOwned::Struct { fields: FieldsValueOwned::Named(vec![held, ("tag".to_owned(), tag)]) };
+    let value = ValueOwned::Struct {
+        fields: FieldsValueOwned::Named(vec![held, ("tag".to_owned(), tag)]),
+    };
     let payload = value.ser_shrink_wrap_dyn(&out_of_line(2), &bundle).expect("encodes");
     let look = LookOwned::line("{held} {held:b} {tag} {tag.0}").class("held", "Ctrl", 1).class("held", "Shift", 2);
     let shower = Shower::new(Arc::new(bundle), out_of_line(2), Some(look)).expect("a type of the bundle");

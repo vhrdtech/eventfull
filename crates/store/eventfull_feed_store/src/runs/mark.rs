@@ -51,7 +51,9 @@ pub(super) fn left_over(store: &Store, rows: &[(String, String)]) -> Vec<RunId> 
         if !unended || state.hidden || state.removed || !is_own || store.has_writer(run) {
             continue;
         }
-        let says = store.described(run).is_ok_and(|described| described.track_origins.get(&MARK).is_some_and(|said| said == rows));
+        let says = store
+            .described(run)
+            .is_ok_and(|described| described.track_origins.get(&MARK).is_some_and(|said| said == rows));
         if says {
             found.push((state.began, run));
         }

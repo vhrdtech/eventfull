@@ -299,7 +299,11 @@ mod tests {
         assert_eq!(windows.open(), Some(Tick(4)), "the second began at sample 15");
         windows.clear();
         assert_eq!(windows.open(), None);
-        assert_eq!(over(&mut windows, &batch(1, grid, 30, 1, &numbers(30))), [(8, 16, numbers(30))], "it began with sample 30");
+        assert_eq!(
+            over(&mut windows, &batch(1, grid, 30, 1, &numbers(30))),
+            [(8, 16, numbers(30))],
+            "it began with sample 30"
+        );
     }
 
     #[test]

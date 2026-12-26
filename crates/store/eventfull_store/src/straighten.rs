@@ -180,6 +180,12 @@ impl Store {
             if described.by_module() {
                 w.mark_by_module()?;
             }
+            for look in described.items.iter().filter(|item| crate::describe::is_look(item)) {
+                if let Some(bytes) = described.bundles.get(&look.ty.bundle) {
+                    w.add_bundle(&look.ty.bundle, bytes)?;
+                }
+                w.typed_item(look)?;
+            }
             for (number, clock) in &described.clocks {
                 numbers.insert(*number, w.add_clock(clock)?);
             }

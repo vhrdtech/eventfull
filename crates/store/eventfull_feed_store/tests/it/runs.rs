@@ -76,7 +76,11 @@ fn written(runs: &StoreRuns) -> (FeedRun, StoreOutput) {
     let mut cx = Context::from_waker(Waker::noop());
     let mut pump = Pump::default();
     // a pump gives control back now and then
-    while pump.poll(&mut cx, &mut reader, &mut output).map(|over| over.expect("everything is written")).is_pending() {}
+    while pump
+        .poll(&mut cx, &mut reader, &mut output)
+        .map(|over| over.expect("everything is written"))
+        .is_pending()
+    {}
     (run, output)
 }
 
@@ -171,7 +175,10 @@ struct Watch {
 
 impl CallHook for Watch {
     fn check(&self, _: &CallOwned, actor: Actor, state: &ProjectState) -> HookVerdict {
-        let is_shown = state.puts.iter().any(|(at, put): (&FactRef, _)| self.runs.contains(&at.run) && put.tracks.contains(&self.track));
+        let is_shown = state
+            .puts
+            .iter()
+            .any(|(at, put): (&FactRef, _)| self.runs.contains(&at.run) && put.tracks.contains(&self.track));
         self.seen.lock().expect("no panic held it").push((actor.id, is_shown));
         HookVerdict::Accept
     }
@@ -386,13 +393,7 @@ fn live_copy(store: &Store) -> (StoreSink, TrackDefOwned) {
 fn write(sink: &mut StoreSink, items: std::ops::Range<i64>) {
     for i in items {
         let (start, payload) = (Tick(i * 10), i.to_le_bytes());
-        let item = EventRef {
-            start,
-            end: start,
-            flags: 0,
-            payload: &payload,
-            relations: &[],
-        };
+        let item = EventRef { start, end: start, flags: 0, payload: &payload, relations: &[] };
         sink.push(TrackNum::new(1), item).expect("an item");
     }
 }
@@ -518,7 +519,13 @@ fn without_room_the_job_fails_and_what_was_written_stays() {
         // room that comes back does not hide what is missing
         left.store(u64::MAX, Ordering::Relaxed);
         let times = asked.load(Ordering::Relaxed);
-        let item = EventRef { start: Tick(1 << 40), end: Tick(1 << 40), flags: 0, payload: &[], relations: &[] };
+        let item = EventRef {
+            start: Tick(1 << 40),
+            end: Tick(1 << 40),
+            flags: 0,
+            payload: &[],
+            relations: &[],
+        };
         assert!(matches!(output.push(TrackNum::new(7), item), Err(OutputError::NoRoom { .. })));
         assert!(matches!(output.end(TrackNum::new(7), &HowOwned::Finished), Err(OutputError::NoRoom { .. })));
         assert_eq!(asked.load(Ordering::Relaxed), times, "the app is not asked again");
