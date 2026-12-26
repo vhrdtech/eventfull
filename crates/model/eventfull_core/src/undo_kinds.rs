@@ -8,6 +8,7 @@ use crate::model::ProjectModel;
 use crate::paths::{PathEditOwned, PathRoot};
 use crate::user::{ActorId, UserItemOwned, is_clip};
 use crate::{CallOwned, ItemEditOwned, Redo, Undo};
+use std::collections::BTreeMap;
 use std::vec::Vec;
 
 /// A kind of change a person may step over.
@@ -102,8 +103,38 @@ pub struct UndoStep {
     pub call: CallOwned,
     /// The entry whose change it takes back or brings back.
     pub edit: EntryRef,
-    /// The newer edits in force it steps over, the newest first.
+    /// The newer entries in force it steps over, the newest first: edits, and for a redo undos too.
     pub stepped_over: Vec<EntryRef>,
+}
+
+/// Which entry last took each edit out of force or into it.
+///
+/// That entry's inverse is what takes the change back, not always the edit's own: a redo makes a cut again under
+/// another name, or brings a value back over another one than the edit met.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Turns {
+    /// By edit, the newest entry that turned it; none for an edit never undone
+    newest: BTreeMap<EntryRef, EntryRef>,
+    /// By entry that turned an edit, the entry whose inverse it applied
+    applied: BTreeMap<EntryRef, EntryRef>,
+}
+
+impl Turns {
+    /// The entry whose inverse turns `edit` now: `edit` itself until it is undone.
+    pub(crate) fn last(&self, edit: EntryRef) -> EntryRef {
+        self.newest.get(&edit).copied().unwrap_or(edit)
+    }
+
+    /// The entry whose inverse the undo, redo or revert at `at` applied; none where it applied none.
+    pub(crate) fn applied_by(&self, at: EntryRef) -> Option<EntryRef> {
+        self.applied.get(&at).copied()
+    }
+
+    /// The entry at `at` turned `edit`, by the inverse [Self::last] names.
+    pub(crate) fn turn(&mut self, edit: EntryRef, at: EntryRef) {
+        self.applied.insert(at, self.last(edit));
+        self.newest.insert(edit, at);
+    }
 }
 
 impl CallOwned {

@@ -304,7 +304,7 @@ impl WriteItems for Nowhere {
         Ok(())
     }
 
-    fn push_samples<T: FeedSample>(&mut self, _: TrackNum, _: &[T]) -> Result<(), Infallible> {
+    fn push_flagged<T: FeedSample>(&mut self, _: TrackNum, _: &[T], _: u32) -> Result<(), Infallible> {
         Ok(())
     }
 

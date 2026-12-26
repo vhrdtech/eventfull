@@ -11,7 +11,7 @@
 //! A summary read ([ChainReader::series_summaries], [ChainReader::series_columns]) takes the tail's nodes where no stored node covers the range, level by level
 //! after the stored blocks, only a node that lies inside what is left uncovered, so no sample is counted twice when
 //! stored blocks catch up. The tail holds the newest [TAIL_NODES_MAX] level-0 nodes' samples at most; what the stored
-//! blocks cover is let go at the next fold. A tail's nodes carry no flags: samples read back hold none. A fold holds
+//! blocks cover is let go at the next fold. A tail's nodes carry the flags of their samples, as stored nodes do. A fold holds
 //! the chain's tails while it reads, so a summary read of the same chain on another thread waits for it.
 
 use std::any::Any;
@@ -57,10 +57,43 @@ struct Tail {
     levels: Vec<Level>,
 }
 
-/// The level-0 pass over samples of scalar `T` and the list its reads decode into.
+/// The level-0 pass over samples of scalar `T` and the lists its reads decode into.
 struct Pass<T: Scalar> {
     leaves: SeriesLeaves<T>,
     buf: Vec<T>,
+    /// The flagged runs of the samples read
+    runs: Vec<(Range<u64>, u32)>,
+}
+
+impl<T: Scalar> Pass<T> {
+    fn new(leaves: SeriesLeaves<T>) -> Self {
+        Self { leaves, buf: Vec::new(), runs: Vec::new() }
+    }
+}
+
+/// Push `part`, whole samples of `lanes` values from sample `first` on, to `leaves`, each with its flags of `runs`, in
+/// order and apart.
+fn push_part<T: Scalar>(
+    leaves: &mut SeriesLeaves<T>,
+    (first, part): (u64, &[T]),
+    lanes: usize,
+    runs: &[(Range<u64>, u32)],
+) -> Result<(), BuildError> {
+    let end = first + (part.len() / lanes) as u64;
+    let (mut at, mut rest) = (first, part);
+    let from = runs.partition_point(|(run, _)| run.end <= first);
+    for (run, flags) in runs.get(from..).unwrap_or_default().iter().take_while(|(run, _)| run.start < end) {
+        // those before the run, then the run
+        for (to, word) in [(run.start.max(at), 0), (run.end.min(end), *flags)] {
+            let count = usize::try_from(to - at).expect("no more than the part holds");
+            let (now, later) = rest.split_at(count * lanes);
+            if !now.is_empty() {
+                leaves.push(now, word)?;
+            }
+            (at, rest) = (to, later);
+        }
+    }
+    if rest.is_empty() { Ok(()) } else { leaves.push(rest, 0) }
 }
 
 /// One level of a tail: its nodes in blocks, in sample order.
@@ -241,15 +274,21 @@ impl<P: PieceSources> ChainReader<P> {
             if tail.pass.is_none() || tail.stretch != s.first_item.get() {
                 tail.end_pass::<T>(spec.base_shift)?;
                 let leaves = SeriesLeaves::<T>::new(shape, s.grid.scale, ww_tape::ItemNum::new(tail.next), spec).map_err(summary_err)?;
-                tail.pass = Some(Box::new(Pass { leaves, buf: Vec::new() }));
+                tail.pass = Some(Box::new(Pass::new(leaves)));
                 tail.stretch = s.first_item.get();
             }
             let to = s.end_item.get().min(tail.next.saturating_add(most - took));
-            let Pass { leaves, buf } = tail
+            let Pass { leaves, buf, runs } = tail
                 .pass
                 .as_mut()
                 .and_then(|p| p.downcast_mut::<Pass<T>>())
                 .expect("a tail's pass is of its track's scalar");
+            runs.clear();
+            match self.visit_flags(track, tail.next..to, &mut |run, flags| runs.push((run, flags))) {
+                // the samples stop at the same chunk, or read without the flags it can't give
+                Ok(()) | Err(StoreError::Damaged(_)) => {}
+                Err(e) => return Err(e),
+            }
             let (mut next, mut broke, mut failed) = (tail.next, None, None);
             self.visit_samples::<T>(track, Some(tail.next..to), buf, |first, part, _| {
                 if broke.is_some() || failed.is_some() {
@@ -259,7 +298,7 @@ impl<P: PieceSources> ChainReader<P> {
                     broke = Some(first);
                     return;
                 }
-                match leaves.push(part, 0) {
+                match push_part(leaves, (first, part), lanes, runs) {
                     Ok(()) => next += (part.len() / lanes) as u64,
                     Err(e) => failed = Some(e),
                 }

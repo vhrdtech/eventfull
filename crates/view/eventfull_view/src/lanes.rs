@@ -24,6 +24,10 @@
 //! by its [LaneTrack]; the layers of every other project merge into one lane per track. A relation or hint names a
 //! track: it means the lane of the same project, else the merged lane, else the only lane of that track. A group a
 //! person made, and a fold under a lane, name tracks: they hold every lane of each.
+//!
+//! Rows are no lanes (DATA-2): a track whose clock counts places, a column of a table, gets no lane, no group and no
+//! place among the hidden, also where the layout names it. [Lanes::rows] lists those it names, for a view to say
+//! [ROWS_NOT_TIME].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -33,6 +37,9 @@ use eventfull_store::{Apart, LaneTrack, TrackFacts, TrackShape, ValueType};
 use eventfull_time::ClockKey;
 
 use crate::layout::{GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, OverlayDefOwned};
+
+/// What every place says of a track whose clock counts the rows of a table and no time (DATA-2).
+pub const ROWS_NOT_TIME: &str = "Rows, not time. Open it on the Data page.";
 
 /// Hang levels that indent a lane; a lane hanging deeper keeps the indent of this level.
 pub const INDENT_MAX: u8 = 4;
@@ -54,6 +61,8 @@ pub struct TrackInfo {
     pub path: Vec<String>,
     /// The clock the track's items count.
     pub clock: ClockKey,
+    /// Whether that clock counts time; one that counts the rows of a table gives the track no lane (DATA-2).
+    pub counts_time: bool,
     /// The track its items are parts of (relation `parent`): its lane nests in that track's lane.
     pub parent: Option<TrackId>,
     /// The track its items were made from (relation `source`): its lane goes under that track's lane.
@@ -67,13 +76,14 @@ pub struct TrackInfo {
 }
 
 impl TrackInfo {
-    /// A track with no relations and no hints.
+    /// A track on a clock that counts time, with no relations and no hints.
     pub fn new(id: TrackId, path: Vec<String>, clock: ClockKey) -> Self {
         Self {
             id,
             project: None,
             path,
             clock,
+            counts_time: true,
             parent: None,
             source: None,
             hints: TrackHints::default(),
@@ -97,6 +107,7 @@ impl From<&TrackFacts> for TrackInfo {
             project: f.project,
             path: f.path.clone(),
             clock: f.clock,
+            counts_time: f.counts_time,
             parent: target("parent"),
             source: target("source"),
             hints: f.hints,
@@ -203,6 +214,9 @@ pub struct Lanes {
     pub hidden: Vec<LaneTrack>,
     /// Hidden view lanes by their ids, in the order registered (TL-202).
     pub hidden_views: Vec<String>,
+    /// Lanes the layout names, and does not hide, whose tracks count rows and no time, in lane order: none of them is
+    /// listed anywhere else. A view says [ROWS_NOT_TIME] of each (DATA-2).
+    pub rows: Vec<LaneTrack>,
 }
 
 /// A view lane a host registers (TL-202): what places it among the lanes.
@@ -345,14 +359,16 @@ fn after(entries: &[Entry], track: TrackId) -> Option<(usize, u8)> {
     Some((i + 1 + past.count(), *depth))
 }
 
-/// The lanes for `tracks` under `layout`, on the axis of `reference`; `has_path(from, to)` tells whether clock `from`
-/// has a map path to `to`. A lane listed twice counts once.
+/// The lanes for `tracks` under `layout`, on the axis of `reference`.
+///
+/// `has_path(from, to)` tells whether clock `from` has a map path to `to`. A lane listed twice counts once. A track that counts no time is in no lane group: at most
+/// [Lanes::rows] names it.
 pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, has_path: impl Fn(ClockKey, ClockKey) -> bool) -> Lanes {
     let cx = Cx::new(layout);
     let regrouped = regrouped(tracks, layout);
     let order = ordered(tracks, layout).into_iter().map(|t| regrouped.get(&t.lane()).unwrap_or(t));
 
-    let mut lanes = Lanes::default();
+    let mut lanes = Lanes { rows: named_rows(tracks, &cx), ..Lanes::default() };
     let mut mapped: BTreeMap<ClockKey, bool> = BTreeMap::new();
     let mut groups: Vec<(ClockKey, Vec<&TrackInfo>)> = Vec::new();
     for t in order {
@@ -375,11 +391,31 @@ pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, ha
     lanes
 }
 
-/// `tracks` in the order their lanes show, each lane once: as `layout` orders them (TL-18), a lane it does not list
+/// The lanes of the `tracks` that count no time which the layout names and does not hide, in lane order, each once.
+fn named_rows(tracks: &[TrackInfo], cx: &Cx) -> Vec<LaneTrack> {
+    let mut rows: Vec<&TrackInfo> = tracks.iter().filter(|t| !t.counts_time && !cx.hidden(t)).collect();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let layout = cx.layout;
+    let mut named: BTreeSet<LaneTrack> = layout.lanes.iter().map(LaneDef::lane).collect();
+    named.extend(layout.order.iter().map(|p| p.lane()));
+    for o in &layout.overlays {
+        named.insert(o.host_lane());
+        named.extend(o.layers.iter().map(|l| LaneTrack { run: None, ..l.lane() }));
+    }
+    rows.retain(|t| named.contains(&t.lane()) || cx.groups.contains_key(&t.id));
+    let apart = layout.apart();
+    rows.sort_by(|a, b| lane_order(a, &apart).cmp(&lane_order(b, &apart)));
+    let mut seen = BTreeSet::new();
+    rows.into_iter().map(TrackInfo::lane).filter(|l| seen.insert(*l)).collect()
+}
+
+/// `tracks` that count time in the order their lanes show, each lane once: as `layout` orders them (TL-18), a lane it does not list
 /// after the one before it by [lane_order]. A lane's settings in the layout never move it.
 pub(crate) fn ordered<'a>(tracks: &'a [TrackInfo], layout: &LayoutOwned) -> Vec<&'a TrackInfo> {
     let apart = layout.apart();
-    let mut order: Vec<&TrackInfo> = tracks.iter().collect();
+    let mut order: Vec<&TrackInfo> = tracks.iter().filter(|t| t.counts_time).collect();
     order.sort_by(|a, b| lane_order(a, &apart).cmp(&lane_order(b, &apart)));
     let mut seen = BTreeSet::new();
     order.retain(|t| seen.insert(t.lane()));
@@ -748,6 +784,8 @@ pub enum LayerRefused {
     Full,
     /// The layer's values are of a third type: a lane draws at most [SCALES_MAX] value ranges.
     ThirdScale(TrackId),
+    /// The host's or the layer's track counts the rows of a table and no time: it has no lane (DATA-2).
+    Rows(TrackId),
 }
 
 impl fmt::Display for LayerRefused {
@@ -761,6 +799,7 @@ impl fmt::Display for LayerRefused {
             Self::Taken(t) => write!(f, "track {:016x} is in another overlay", t.0),
             Self::Full => write!(f, "a lane draws at most {LAYERS_MAX} layers"),
             Self::ThirdScale(t) => write!(f, "track {:016x} would need a third value range", t.0),
+            Self::Rows(_) => f.write_str(ROWS_NOT_TIME),
         }
     }
 }
@@ -781,6 +820,10 @@ pub fn add_layer(
     layer: LayerRef,
 ) -> Result<(), LayerRefused> {
     let host = host.into();
+    let is_rows = |lane: LaneTrack| tracks.iter().any(|t| !t.counts_time && t.lane() == lane);
+    if let Some(l) = [host, layer.lane()].into_iter().find(|l| is_rows(LaneTrack { run: None, ..*l })) {
+        return Err(LayerRefused::Rows(l.track));
+    }
     let (layers, hinted) = {
         let cx = Cx::new(layout);
         let axis = |c: ClockKey| if c == reference || has_path(c, reference) { reference } else { c };
@@ -1009,6 +1052,87 @@ impl<'a> Cx<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::{GroupDefOwned, LanePlaceOwned};
+
+    const HOST: ClockKey = ClockKey(1);
+    const ROWS: ClockKey = ClockKey(2);
+
+    fn info(id: u64, path: &str, clock: ClockKey) -> TrackInfo {
+        let path = path.split('.').map(str::to_owned).collect();
+        TrackInfo {
+            counts_time: clock != ROWS,
+            ..TrackInfo::new(TrackId(id), path, clock)
+        }
+    }
+
+    fn built(tracks: &[TrackInfo], layout: &LayoutOwned) -> Lanes {
+        build(tracks, layout, HOST, |from, to| from == to)
+    }
+
+    /// Two recordings and two columns of a table (DATA-2), one of them hinted into a recording's lane.
+    fn beside_a_table() -> (Vec<TrackInfo>, Vec<TrackInfo>) {
+        let recorded = vec![info(1, "rx.level", HOST), info(2, "rx.mode", HOST)];
+        let mut gain = info(3, "gain", ROWS);
+        gain.hints.place = PlaceHint::Over(TrackId(1));
+        let mut all = vec![gain, info(4, "note", ROWS)];
+        all.extend(recorded.iter().cloned());
+        (recorded, all)
+    }
+
+    #[test]
+    fn a_table_changes_no_lane_of_the_recordings_beside_it() {
+        let (recorded, all) = beside_a_table();
+        let layout = LayoutOwned::new("v");
+        assert_eq!(built(&all, &layout), built(&recorded, &layout));
+        let tables = all.get(..2).expect("the two columns");
+        assert_eq!(built(tables, &layout), Lanes::default(), "a table alone has no group of its own");
+    }
+
+    #[test]
+    fn a_layout_that_names_rows_gives_them_no_lane_and_lists_them() {
+        let (recorded, all) = beside_a_table();
+        let column = LaneTrack::of(TrackId(3));
+        let layer = LayerRef::of(column);
+        type Edit<'a> = &'a dyn Fn(&mut LayoutOwned);
+        let ways: [(&str, Edit<'_>); 5] = [
+            ("lane", &|l| l.lane_mut(column).pinned = true),
+            ("order", &|l| l.order.push(LanePlaceOwned { track: column.track, project: None, group: None })),
+            ("group", &|l| {
+                l.groups.push(GroupDefOwned {
+                    name: "g".to_owned(),
+                    members: vec![column.track],
+                    views: Vec::new(),
+                });
+            }),
+            ("host", &|l| set_overlay(l, column, vec![LayerRef::of(LaneTrack::of(TrackId(1)))], &[])),
+            ("layer", &|l| set_overlay(l, LaneTrack::of(TrackId(1)), vec![layer], &[])),
+        ];
+        for (way, edit) in ways {
+            let mut layout = LayoutOwned::new("v");
+            edit(&mut layout);
+            let lanes = built(&all, &layout);
+            assert_eq!(lanes.rows, [column], "{way}");
+            assert_eq!(Lanes { rows: Vec::new(), ..lanes }, built(&recorded, &layout), "{way}");
+        }
+        let mut hidden = LayoutOwned::new("v");
+        hidden.lane_mut(column).hidden = true;
+        let lanes = built(&all, &hidden);
+        assert_eq!((lanes.rows, lanes.hidden), (vec![], vec![]), "what a person hid is not spoken of");
+    }
+
+    #[test]
+    fn rows_are_drawn_over_no_lane_and_no_lane_over_them() {
+        let (_, all) = beside_a_table();
+        let mut layout = LayoutOwned::new("v");
+        let mut add = |host: u64, layer: u64| {
+            let layer = LayerRef::of(LaneTrack::of(TrackId(layer)));
+            add_layer(&mut layout, &all, HOST, |from, to| from == to, TrackId(host), layer)
+        };
+        assert_eq!(add(1, 3), Err(LayerRefused::Rows(TrackId(3))));
+        assert_eq!(add(4, 1), Err(LayerRefused::Rows(TrackId(4))));
+        assert_eq!(LayerRefused::Rows(TrackId(4)).to_string(), ROWS_NOT_TIME);
+        assert_eq!(layout, LayoutOwned::new("v"));
+    }
 
     /// Two projects kept apart whose ids sort the other way than they were attached: the lane order follows
     /// `apart`'s attach order, never the ids' own random bytes (TRK-21).

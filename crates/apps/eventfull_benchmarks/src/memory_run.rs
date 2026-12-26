@@ -287,7 +287,7 @@ struct Followed {
 }
 
 /// The value of `key` in `/proc/self/status`, kB, as bytes.
-fn status_bytes(key: &str) -> Option<u64> {
+pub(crate) fn status_bytes(key: &str) -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|l| l.starts_with(key))?;
     let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
@@ -299,7 +299,7 @@ fn reset_peak() -> bool {
     std::fs::write("/proc/self/clear_refs", "5").is_ok()
 }
 
-fn mib(bytes: Option<u64>) -> String {
+pub(crate) fn mib(bytes: Option<u64>) -> String {
     bytes.map_or_else(|| "?".to_owned(), |b| format!("{:.1} MiB", b as f64 / f64::from(1 << 20)))
 }
 

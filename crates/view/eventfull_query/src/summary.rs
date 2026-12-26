@@ -99,6 +99,9 @@ fn of_project(p: &Project<'_>) -> SummaryAnswer {
         let max = eventfull_core::KEPT_CLOCKS_MAX;
         trouble.push(format!("{} clocks kept for marks are not read: a run has more than {max}", lost.kept_clocks));
     }
+    if lost.slots > 0 {
+        trouble.push(format!("{} parts of the project's state do not read and are left out; ask \"check\"", lost.slots));
+    }
     trouble.truncate(TROUBLE_MAX);
     let path = p.store.path();
     let (bytes, files) = path.map_or((None, 0), |path| {

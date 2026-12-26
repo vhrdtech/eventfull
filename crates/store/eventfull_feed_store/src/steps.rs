@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use eventfull_core::{RunId, StoreNote, TrackId};
-use eventfull_feed::{CutError, EventItems, News, SampleValues, TrackForm, TrackShape, Wrong};
+use eventfull_feed::{CutError, EventItems, News, SampleFlags, SampleValues, TrackForm, TrackShape, Wrong};
 use eventfull_feed_api::{Bad, EndOwned, Gap, GapCause, HowOwned, Late, Mark, Next, REASON_MAX};
 use eventfull_store::{CursorHeld, CursorItems, OpenChunk, OpenItems, OpenSeries, Pressure, RunCursor, RunEnd, Store, StoreError};
 use eventfull_time::Tick;
@@ -42,6 +42,8 @@ pub(crate) enum Step {
         first_item: ItemNum,
         grid: SeriesGrid,
         values: SampleValues,
+        /// Those of `values`, counted from the first of them
+        flags: SampleFlags,
     },
     /// Items that do not come.
     Gap(Gap),
@@ -407,9 +409,10 @@ fn held(form: &Arc<TrackForm>, items: CursorItems, first_item: ItemNum) -> Resul
         CursorHeld::Chunk(bytes) => moved(form, &items.items, first_item, &bytes)?,
         CursorHeld::Events(open) => Step::Events { form, first_item, items: events(open) },
         CursorHeld::Samples(open) => {
+            let flags = sample_flags(&open, &items.items);
             let values = samples(&open, &form, items.items)?;
             let grid = move_grid(open.grid(), by, &form)?;
-            Step::Samples { form, first_item, grid, values }
+            Step::Samples { form, first_item, grid, values, flags }
         }
         CursorHeld::End | CursorHeld::Skipped | CursorHeld::Dropped | CursorHeld::Missing => {
             unreachable!("they hold no items, and were given before")
@@ -428,7 +431,7 @@ fn moved(form: Arc<TrackForm>, items: &Range<u64>, first_item: ItemNum, bytes: &
         }
         Ok(News::Samples(batch)) if is_all(batch.len()) => {
             let grid = move_grid(batch.grid, first_item.get() - items.start, &form)?;
-            return Ok(Step::Samples { form, first_item, grid, values: batch.values });
+            return Ok(Step::Samples { form, first_item, grid, values: batch.values, flags: batch.flags });
         }
         Err(Wrong::Frame(Bad::TooLarge { .. })) => GapCause::TooLarge,
         Ok(_) | Err(_) => GapCause::Damaged,
@@ -578,6 +581,15 @@ fn samples(open: &OpenSeries, form: &TrackForm, items: Range<u64>) -> Result<Sam
         };
     }
     read!(I8 i8, I16 i16, I32 i32, I64 i64, U8 u8, U16 u16, U32 u32, U64 u64, F32 f32, F64 f64, Bool bool)
+}
+
+/// The flags of the samples `items` of `open`, counted from the first of them.
+fn sample_flags(open: &OpenSeries, items: &Range<u64>) -> SampleFlags {
+    let mut flags = SampleFlags::default();
+    // the samples are in memory, so a count of them fits
+    let at = |item: u64| usize::try_from(item.saturating_sub(items.start)).unwrap_or(usize::MAX);
+    open.visit_flags(items.clone(), &mut |run, word| flags.push(at(run.start)..at(run.end), word));
+    flags
 }
 
 /// How a track ended whose run ended so.

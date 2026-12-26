@@ -29,11 +29,11 @@ use crate::window;
 /// How long the notice of a hidden lane stays; the pointer or the keyboard's focus on it keeps it.
 const NOTICE: Duration = Duration::from_secs(6);
 /// The line's length with time down, in points: "2 hidden tracks" with its arrow.
-const DOWN_PX: f32 = 128.0;
+pub(super) const DOWN_PX: f32 = 128.0;
 /// The menu's width, in points.
-const MENU_PX: f32 = 240.0;
+pub(super) const MENU_PX: f32 = 240.0;
 /// Points from a row's edge to what it shows, and between its parts.
-const PAD_PX: f32 = 6.0;
+pub(super) const PAD_PX: f32 = 6.0;
 /// The box of a row's icon, in points.
 const ICON_BOX_PX: f32 = 12.0;
 /// Points the notice stays off the lanes' corner.
@@ -63,7 +63,7 @@ pub(super) fn list<'a>(
     views: impl Iterator<Item = (&'a str, &'a str)>,
     layout: &LayoutOwned,
 ) -> Vec<Hidden> {
-    let of_tracks = tracks.facts().filter(|facts| layout.hides(facts.lane(), &facts.hints));
+    let of_tracks = tracks.facts().filter(|facts| facts.counts_time && layout.hides(facts.lane(), &facts.hints));
     let mut out: Vec<_> = of_tracks
         .map(|facts| Hidden {
             lane: LaneId::Track(facts.lane()),
@@ -221,13 +221,13 @@ impl HiddenLanes {
         }
     }
 
-    /// Draws the line of `a` at `origin` with its list, takes its clicks into `layout`, and shows the notice. Gives how
+    /// Draws the line of `a` at `origin` in `place` with its list, takes its clicks into `layout`, and shows the notice. Gives how
     /// far the lanes are to scroll so that a list just opened is in view.
     pub(super) fn frame(
         &mut self,
         ui: &mut Ui,
         (theme, colours): Look<'_>,
-        (origin, a): (Pos2, &Arrangement),
+        (origin, a, place): (Pos2, &Arrangement, Rect),
         layout: &mut LayoutOwned,
     ) -> f32 {
         self.heads.clear();
@@ -238,7 +238,6 @@ impl HiddenLanes {
                 self.heads.insert(lane, at.is_positive().then_some(at));
             }
         }
-        let place = window::rect(origin, a.hidden);
         let mut by = 0.0;
         if !self.hidden.is_empty() && place.intersect(heads).is_positive() {
             by = self.line(ui, (theme, colours), (place, heads, a), layout);
@@ -389,7 +388,7 @@ fn share(gone: Duration, length: Duration) -> f32 {
 }
 
 /// A row of `size` that takes clicks and the keyboard: its wash under the pointer or the focus.
-fn row(ui: &mut Ui, theme: &Theme, size: egui::Vec2, label: &str) -> (Rect, Response) {
+pub(super) fn row(ui: &mut Ui, theme: &Theme, size: egui::Vec2, label: &str) -> (Rect, Response) {
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     if resp.hovered() || resp.has_focus() {

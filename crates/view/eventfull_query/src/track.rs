@@ -5,6 +5,7 @@ use eventfull_store::describe::track_def_id;
 use eventfull_time::{Clock, Period, Tick, TickSpan};
 use eventfull_view::amount::sample_rate;
 use eventfull_view::inspect::words;
+use eventfull_view::lanes::ROWS_NOT_TIME;
 use serde::{Deserialize, Serialize};
 use ww_tape::{TrackDefOwned, TrackKindOwned};
 
@@ -13,6 +14,7 @@ use crate::error::QueryError;
 use crate::names::{RunName, TrackName};
 use crate::page::{Rows, page};
 use crate::range::Span;
+use crate::runs::Datasets;
 use crate::source::{Chosen, Holds, Makers, Project, View, holds};
 use crate::text;
 use crate::times::Times;
@@ -74,6 +76,8 @@ pub struct TrackRow {
     pub runs: u64,
     /// Whether one of them is being written.
     pub writing: bool,
+    /// What its ticks are where they are no times ([ROWS_NOT_TIME]): it has no lane, and a range of it is one of rows.
+    pub note: Option<&'static str>,
 }
 
 /// The answer to the question `track`.
@@ -101,6 +105,8 @@ pub struct TrackAnswer {
     pub runs_left: u64,
     /// Whether an input of the runs it shows changed since; none where only the project tells.
     pub stale: Option<bool>,
+    /// The paths of the tables and grids it is a column of.
+    pub data: Vec<String>,
 }
 
 /// What a run holds of a track.
@@ -171,8 +177,14 @@ fn row(view: &View<'_>, chosen: &Chosen, (count, span): (Option<u64>, Option<Tic
         span: span.map(|s| times.span(s)),
         runs,
         writing,
+        note: counts_rows(chosen).then_some(ROWS_NOT_TIME),
         track: chosen.name.clone(),
     }
+}
+
+/// Whether the ticks of `chosen` are places in an order and no times.
+fn counts_rows(chosen: &Chosen) -> bool {
+    chosen.clock.as_ref().is_some_and(|c| !c.counts_time())
 }
 
 fn unit(def: &TrackDefOwned) -> String {
@@ -239,6 +251,7 @@ pub(crate) fn one(view: &View<'_>, args: &TrackArgs) -> Result<TrackAnswer, Quer
         runs: Vec::new(),
         runs_left: 0,
         stale: None,
+        data: Vec::new(),
     };
     match view {
         View::Tape(_) => out.clock = chosen.clock.as_ref().map(|c| clock_row(c, &ClockNames::default(), None)),
@@ -247,6 +260,9 @@ pub(crate) fn one(view: &View<'_>, args: &TrackArgs) -> Result<TrackAnswer, Quer
                 out.dimensions = pairs(&facts.dimensions);
                 out.origin = pairs(&facts.origin);
                 out.relations = facts.relations.iter().map(|r| (text::name(&r.name), r.target.map(|t| p.name(t)))).collect();
+            }
+            if counts_rows(&chosen) {
+                out.data = Datasets::read(view, Some(chosen.run)).paths_with(p, chosen.run, chosen.id);
             }
             let clocks = p.clocks();
             let maps = |c: &Clock| eventfull_view::inspect::time::Maps::read(p.tracks.clock_graph(), (&clocks, Some(chosen.run)), c, None);

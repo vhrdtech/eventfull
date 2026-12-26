@@ -189,9 +189,9 @@ impl WriteItems for Counting {
         self.sink.start_samples(track, grid)
     }
 
-    fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), SinkError> {
+    fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), SinkError> {
         self.back.values += values.len();
-        self.sink.push_samples(track, values)
+        self.sink.push_flagged(track, values, flags)
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), SinkError> {

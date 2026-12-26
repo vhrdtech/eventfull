@@ -1457,18 +1457,54 @@ checked against the code on 3 Dec 2026.
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
   - One entry changes several, all or none. Every version stays with its bytes. A run that a path names is not deleted.
-  - Missing: copies, compact and trim tested with paths; paths of a project laid over another.
-  - Where: `eventfull_core/src/paths.rs`, `eventfull_store/src/paths/`. Tested: `paths.rs` in `tests/it/` of both.
-- 🚧 **CORE-237 streamed-blobs**
+  - Open: a table's data written anew at the end of a memory project's chain would let its old pieces go.
+  - Open: every open to write reads all versions and every cut writes them again: both grow with versions, not with paths. A
+    limit of versions a path, or old ones left to the entries, would bound it. `eventfull_benchmarks paths-open` measures it.
+  - Open: a path takes over 4 KiB of memory while the project is open: 100 000 take 0.5 GiB, a million 4.3 GiB.
+  - Open: opening reads each slot by itself: 7 s for 100 000 paths after a cut, over 3 minutes for a million.
+  - Open: a removal keeps the versions, so only a higher `state_bytes_max` frees a full state (192 MiB or 2 Mi slots by
+    default, a quarter of its bound for a memory project).
+  - A state slot of a file that names an entry not made yet is left out and told; the entry's own value stands.
+  - Open: one bad path in an entry leaves out the whole entry, its good paths too.
+  - Open: a project with a state slot that does not read frees no space (`Refused::SlotsLeftOut`), and no call mends it.
+  - One entry changes 16 384 paths, so a folder of 8192 is renamed at once while the entry fits in 4 MiB. Past that a rename is
+    refused with the counts or bytes, and is made in parts.
+  - Where: `eventfull_core/src/paths.rs`, `eventfull_store/src/paths/`, `contain.rs`, `project/{compact,pieces,memory}.rs`.
+  - Tested: `paths.rs` in `tests/it/` of both, `eventfull_store/tests/it/paths_carry.rs`.
+- ✅ **CORE-237 streamed-blobs**
   - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
-  - `Store::blob_writer` and `blob_reader` take and give parts, at most 64 MiB. Missing: memory that stays flat, no cap.
-  - Where: `eventfull_store/src/project/blob_parts.rs`.
-- 📋 **CORE-238 typed-roots**
+  - `Store::blob_writer` and `blob_reader` take and give parts, a few MiB in memory whatever the length; no cap.
+  - The parts lie in the file before the entry that names them: a kill or a cancel leaves bytes nothing names, which
+    `check` tells as such and the next compact frees. Bytes held already are not named twice.
+  - A put waits after 4 MiB until they are placed, so a recording waits for no more. Up to 16 puts go on side by side,
+    each on a track of its own (`StoredBlob::lane`, `blob_track`).
+  - A compact while a put is under way, or a trim of its first parts, refuses that put (`Refused::BlobLetGo`).
+  - A file with a blob above 64 MiB or on a lane above 0 states wire `w4.19`: an older build refuses it.
+  - Where: `eventfull_store/src/project/{blob_parts,attachments}.rs`, `eventfull_core/src/blobs.rs`.
+  - Tested: `eventfull_store/tests/it/blob_parts.rs`; the 2 GiB tests run with `--run-ignored only`.
+- ✅ **CORE-238 typed-roots**
   - What a path holds states its type. A reader watches one path or all below it and learns of each change.
-- 🚧 **CORE-239 undo-by-kind**
+  - An application says the types it takes per folder when it opens the store (`StoreOptions::with_path_types`). An edit that
+    puts another is refused whole; what the file holds stays, and `Store::path_entry` tells known, newer and other.
+  - `Store::watch_paths` tells each change once, in order, undo and redo too. A slow watch keeps the newest per path.
+  - Where: `eventfull_store/src/paths/typed.rs`, `watch.rs`. Tested: `eventfull_store/tests/it/paths_typed.rs`.
+- ✅ **CORE-239 undo-by-kind**
   - Undo can step over the changes of a kind, such as settings, and leaves them as they are.
-  - The model tells an entry's kinds and the next step for a list of kinds. Missing: the store's undo takes a list.
-  - Where: `eventfull_core/src/undo_kinds.rs`. Tested: `eventfull_core/tests/it/undo_kinds.rs`.
+  - The model tells an entry's kinds and the next step for a list of kinds; `Store::undo_by` takes the list.
+  - Where: `eventfull_core/src/undo_kinds.rs`, `eventfull_store/src/undo_by.rs`. Tested: `undo_kinds.rs` in `tests/it/` of both.
+- ✅ **CORE-243 undone-keep-joins-its-cut**
+  - The undo of a keep joins the kept stretch to its cut again, so the undo of the cut brings everything back.
+  - A file an older build wrote opens as it was written; a check names what that build made differently, without damage.
+  - Where: `eventfull_core/src/model.rs` (`join`, `apply_written`). Tested: `eventfull_core/tests/it/undo_kinds.rs`.
+- ✅ **CORE-242 series-flags**
+  - The flags given with a series' samples are kept in their chunk as runs and read back, sealed or open.
+  - A chunk without a flag has no such column. A column that says what no writer writes makes a damaged chunk.
+  - A grid's flags are those of its time steps, read from the chunks of one tile.
+  - The block feed carries them in the chunk's own column, wire `w0.0` as it is; an older receiver reads the samples alone.
+  - Flags in an unknown codec leave the samples readable; a salvaging read then can't tell that their flags are missing.
+  - Where: `eventfull_store/src/series.rs`, `open_series.rs`, `read/series_flags.rs`, `read/grid/flags.rs`; `eventfull_feed/src/flags.rs`.
+  - Tested: `eventfull_store/tests/it/series_flags.rs`; `eventfull_feed/tests/it/` (`cut.rs`, `writer.rs`, `pump.rs`,
+    `refuse/blocks.rs`); `eventfull_feed_store/tests/it/reader.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -3307,7 +3343,7 @@ checked against the code on 3 Dec 2026.
   - The reader folds the samples past its stored level-0 blocks into nodes of every level as they come
     (`ChainReader::fold_series_tail`), within what the frame's raw bound leaves; a summary read takes them where no
     stored node lies. Past the raw bound the lane folds first, under it after drawing, so the tail keeps up.
-    A tail node carries no flags; at most `TAIL_NODES_MAX` level-0 nodes.
+    A tail node carries its samples' flags (CORE-242); at most `TAIL_NODES_MAX` level-0 nodes.
   - Where: `eventfull_store/src/read/series_tail.rs`, `read/series_summaries.rs` (`visit_series_nodes`),
     `eventfull_view/src/series/mod.rs` (`fold_tails`); P2555#21dec-2342.
   - Tested: view `tests/it/series.rs` (`a_recording_lane_reaches_its_newest_frame`); store `tests/it/live_series.rs`
@@ -4689,8 +4725,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     drops them. Undo ends at a cut, so a one-file project gives a deleted picture's bytes back at a cut and a compact.
   - An older version of a comment, once it can't be undone to, may name bytes that are gone.
   - Bytes put in this open and not named yet stay until it ends; those of a crash go at the next compact.
-  - `ProjectOptions::attachments` limits each (64 MiB) and all of a project (none by default), refused with a typed error;
-    `BLOB_BYTES_MAX` bounds every host.
+  - `ProjectOptions::attachments` limits each and all of a project, neither by default, refused with a typed error.
   - A save as, a self-contained copy and a spill take them along. An overlay reads its base's and stores its own.
     A memory project that drops its oldest pieces refuses them until it is spilled.
   - A call that changes a base's comment copies the pictures it or its undo names into the overlay, so the base may
@@ -5620,12 +5655,26 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
     `temperature = 85 °C`. A missing cell stays missing. Whoever shows a table reads it through `TableSource`: a range, every
     nth row, rows picked one by one, or the rows that keep each peak; a read too large is refused, never cut short.
   - What a path under `data/` holds is settled (`stored.rs`): the run, the columns with their tracks, the conditions.
-  - Open: a table kept in a project file. So far tables are in memory (`HeldTable`; `MemoryTable` for tests).
+  - `TableWriter` writes a table by rows or blocks; it is listed from its first moment, and says that it ended early when its
+    writer went. `write_grid` writes a grid a tile at a time.
+  - `TableDraft` and `list_tables` list the tables of one import together. `unlisted_runs` tells what a kill left unlisted.
+  - A path in use is replaced only when the caller says so; one undo brings the older table back.
+  - One read gives at most 64 MiB of texts; `scan` reads fewer rows at a time there, and a single longer row by fewer columns.
+  - A memory project keeps the cells of a draft until it is listed or given up.
+  - Open: small tables as one value of their path; `eventfull_benchmarks datasets` measures what that saves.
+  - Open: the values of one import take 3 MiB at most, which `list_tables` tells only once every table is written.
+  - Open: a limit of the rows between two cells as a table of another writer is opened; `scan` of one may take minutes.
   - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
-- 🚧 **DATA-2 rows-are-no-lanes**
+- ✅ **DATA-2 rows-are-no-lanes**
   - A table of a project is a run whose rows are only in order. The timeline shows no lane and no time for it.
   - Its clock counts places (`Clock::places`): no rate, no date, no length of time, no map to another clock.
-  - Open: the lane and the questions of `ef` that say so. Where: `eventfull_time/src/clock.rs`.
+  - Such a track gets no lane, no group and no place among the hidden. `Lanes::rows` lists those a layout names; what is said
+    of them is one sentence, `ROWS_NOT_TIME`.
+  - `ef runs` and `ef run` list a table under its path with rows and columns, and name a damaged one. `ef run` takes the path.
+  - The timeline says the sentence once, in a line under the last lane, while the layout names such tracks; a click lists them.
+  - Where: `eventfull_time/src/clock.rs`, `eventfull_view/src/lanes.rs`, `eventfull_query/src/runs.rs`,
+    `eventfull_timeline/src/widget/rows_note.rs`. Tested: `eventfull_query/tests/it/rows.rs`,
+    `eventfull_timeline/tests/ui/rows_note.rs`.
 - 🚧 **DATA-3 table-plots**
   - Any column of numbers against any other or against the rows, described by plain values (`PlotSpec`): linear and log axes,
     a second axis, error bars, other tables underneath. It names the row at a point and all rows in a box.

@@ -264,3 +264,56 @@ fn a_grids_open_time_steps_are_read_before_a_seal() {
     assert!(store.refresh_held(&mut held).failed.is_none());
     assert_eq!(held_cells(&held, id, 0), expected(60), "open steps after sealed ones");
 }
+
+/// A rerun whose grid has other axes shares the piece and the track's identity: each run reads its own cells, live and from
+/// the file.
+#[test]
+fn a_rerun_with_other_axes_reads_beside_the_first() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let axes = |cells: u32| {
+        let axis = frequency().remove(0);
+        vec![FixedAxisOwned {
+            extent: shrink_wrap::UNib32(cells),
+            tile_extent: shrink_wrap::UNib32(cells),
+            ..axis
+        }]
+    };
+    // the cells of the one axis
+    let all = |cells: u32| vec![std::ops::Range { start: 0, end: cells }];
+    let sizes = [CELLS, 3, 7];
+    let id = eventfull_store::describe::track_def_id(&grid(1, axes(3)));
+    let open = || Store::open(&path, StoreOptions::deterministic()).expect("open");
+    let assert_cells = |store: &Store, runs: &[eventfull_core::RunId], what: &str| {
+        for (run, cells) in runs.iter().zip(sizes) {
+            let run = store.read_run(*run).expect("the run");
+            let chain = run.chain_of(id);
+            let index = chain.grid_index(id).expect("the grid");
+            assert_eq!(index.items(), 0..1, "{what}: {cells} cells");
+            let mut read = Vec::new();
+            chain
+                .grid_cells::<f32>(&index, i64::MIN..i64::MAX, &all(cells), 0, |c| {
+                    let GridValues::Cells(values) = c.values else {
+                        panic!("the cells as written")
+                    };
+                    read.extend_from_slice(values);
+                })
+                .expect("read");
+            assert_eq!(read, (0..cells).map(|c| value(0, c)).collect::<Vec<_>>(), "{what}: {cells} cells");
+        }
+    };
+    let store = open();
+    let mut runs = Vec::new();
+    for (n, cells) in (90..).zip(sizes) {
+        let mut w = store.begin_run(&common::run_record(n), RunOptions::deterministic()).expect("begin");
+        w.add_clock(&common::clock(HOST, "host")).expect("clock");
+        let mut g = w.add_grid_tiles::<f32>(&grid(1, axes(cells)), Tick(START), None).expect("grid");
+        g.write(&all(cells), &(0..cells).map(|c| value(0, c)).collect::<Vec<_>>()).expect("the tile");
+        g.finish().expect("whole");
+        runs.push(w.id());
+        w.close(CloseAs::Closed).expect("close");
+        assert_cells(&store, &runs, "live");
+    }
+    drop(store);
+    assert_cells(&open(), &runs, "from the file");
+}

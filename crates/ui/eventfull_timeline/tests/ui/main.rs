@@ -55,6 +55,7 @@ mod pinned;
 mod project_colours;
 mod resize;
 mod rows;
+mod rows_note;
 mod ruler;
 mod run_decoders;
 mod run_end;

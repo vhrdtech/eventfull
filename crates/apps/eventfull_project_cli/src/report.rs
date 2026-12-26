@@ -71,6 +71,10 @@ pub(crate) fn report(path: &Path, check: &Check, all: bool, paint: Paint) -> Str
         out.line("  objects that are not what the calls make them:");
         out.list(check.differs.iter().map(differing), all, paint);
     }
+    if !check.made_by_older.is_empty() {
+        out.line("  objects an older eventfull made differently of the same calls, no damage:");
+        out.list(check.made_by_older.iter().map(differing), all, paint);
+    }
     if !check.conflicts.is_empty() {
         out.line("  calls a person must decide about, made on a poorer state:");
         out.list(check.conflicts.iter().map(|c| format!("{}: {}", call(&c.call, paint), c.why)), all, paint);
@@ -125,6 +129,12 @@ fn notes(out: &mut Text, check: &Check, all: bool, paint: Paint) {
             "  {} recorded data is damaged in {}; no call is missing there",
             paint.warn("careful:"),
             count(check.damaged_data, "place")
+        ));
+    }
+    if check.unnamed_bytes > 0 {
+        out.line(format_args!(
+            "  {} of attached files that were never put whole, or were put again; the next compact frees them",
+            bytes(check.unnamed_bytes)
         ));
     }
     if !check.clocks_redefined.is_empty() {

@@ -57,8 +57,9 @@ pub(crate) struct Good {
 }
 
 /// Whether parsed chunk `p` is chunk `e` of track `track`: its head says what the entry says and its columns read,
-/// an events chunk's times and payloads, a series chunk's samples column. A series chunk's head carries `grid` when
-/// given: the grid its track's timeline took it on from the index entries alone, its head unread
+/// an events chunk's times and payloads, a series chunk's samples column and flag runs. A salvage takes the samples
+/// alone, and flags in a codec this build doesn't know leave the samples readable. A series chunk's head carries `grid`
+/// when given: the grid its track's timeline took it on from the index entries alone, its head unread
 /// ([ww_tape::GridFollow]).
 pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry, grid: Option<SeriesGrid>) -> bool {
     let Some(h) = p.head() else { return false };
@@ -67,7 +68,10 @@ pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry, grid: Option<S
         BlockKind::Events => {
             p.times().is_some_and(|t| t.as_ref().is_ok_and(|t| t.len() as u64 == e.count)) && p.payloads().is_some_and(|p| p.is_ok())
         }
-        BlockKind::Series => p.samples().is_some(),
+        BlockKind::Series => {
+            let flags = || matches!(p.flag_runs(), Some(Ok(_) | Err(ww_tape::FlagRunsError::Codec(_))));
+            p.samples().is_some() && (!p.is_intact() || flags())
+        }
         _ => false,
     };
     same && readable()

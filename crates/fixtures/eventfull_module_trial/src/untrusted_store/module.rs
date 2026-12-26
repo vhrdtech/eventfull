@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use eventfull_core::RunId;
-use eventfull_feed::{EventBatch, EventItems, News, Pump, PumpError, ReadItems, SampleBatch, SampleValues};
+use eventfull_feed::{EventBatch, EventItems, News, Pump, PumpError, ReadItems, SampleBatch, SampleFlags, SampleValues};
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Input, Late, Mark};
 use eventfull_feed_store::{FeedEnd, FeedNumbers, ItemRefused, SinkError, StoreSink, StoreTrack};
 use eventfull_store::Store;
@@ -465,6 +465,7 @@ impl Going {
             grid,
             shape: SampleShape::new(ElementDesc::of_scalar(Scalar::I16, 1), 1),
             values: SampleValues::from(values),
+            flags: SampleFlags::default(),
         }))
     }
 }
