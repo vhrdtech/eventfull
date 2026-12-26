@@ -32,5 +32,9 @@ wire_weaver = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
+[dev-dependencies]
+# test-util: paused time, so no test waits
+tokio = { workspace = true, features = ["rt", "test-util"] }
+
 [lints]
 workspace = true

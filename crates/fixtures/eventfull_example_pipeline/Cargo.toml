@@ -36,8 +36,11 @@ ww_api = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["std"] }
 eventfull_pipeline_client = { workspace = true }
 eventfull_pipeline_testkit = { workspace = true }
+futures-lite = { workspace = true }
 
 [lints]
 workspace = true

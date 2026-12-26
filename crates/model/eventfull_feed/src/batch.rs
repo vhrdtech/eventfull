@@ -225,7 +225,7 @@ impl SampleBatch {
     }
 
     /// Samples `range`, the first of them at `first_tick`; None when there are not as many.
-    pub(crate) fn part(&self, range: Range<usize>, first_tick: i64) -> Option<Self> {
+    pub fn part(&self, range: Range<usize>, first_tick: i64) -> Option<Self> {
         let lanes = self.lanes();
         let numbers = range.start.checked_mul(lanes)?..range.end.checked_mul(lanes)?;
         Some(Self {

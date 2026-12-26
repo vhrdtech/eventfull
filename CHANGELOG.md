@@ -30,7 +30,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run keeps the look of each output's items, so its file shows them without the module: `RunLook`, `RunWriter::typed_item` (MOD-21).
 - `Decoders::for_run_def` and `for_described_def` show a track by its own output's look, after a registered decoder (MOD-21).
 - `StoreSink` takes a look of its own run as a typed item; a feed still carries none (MOD-21).
+- The items of a pipeline whose look says error or warning are flagged so, and lanes draw them red or amber (MOD-21).
+- `eventfull_look::Shower` shows an item by its look, or field by field, from its bytes and a bundle (MOD-21).
 - `eventfull_pipeline_testkit::check_pipeline` compares a job linked, in turns and as a program, bit for bit (MOD-22).
+- `check_pipeline` also runs over recordings with gaps and stops a job after each turn, up to 64 stops (MOD-22).
+- `eventfull_pipeline_testkit::check_module` checks a pipeline program against the contract; `module_fault` names what it breaks (MOD-22).
+- `eventfull_pipeline`: `Windows` cuts samples into windows of a fixed length, the same for every batch size (MOD-18).
+- `Engine::wake_at` and `Linked::wake_at` say when items waited long enough for an input that says nothing (MOD-18).
+- Outputs of a pipeline have the gaps of its inputs, with their number and cause (MOD-18).
+- `ByTime::waits_since`, `give_waited` and `late`: how long items wait for a silent track, and what came too late (FEED-7).
+- `Job` in `eventfull_pipeline_host` starts a dead or hung pipeline program again, by its `Policy` (MOD-20).
+- `JobHandle` shows, stops and switches a pipeline job over all its starts (MOD-20).
+- `Replacing` makes a result again after a change of module or settings; the old one stands until then (MOD-20).
+- `eventfull_pipeline_host::lag` says how far a job is behind the newest item of its inputs (MOD-20).
+- `StoreRuns` replaces, takes back and finds left-over outputs of an attachment, and asks for room before each write (MOD-20).
+- `Store::newest_final` tells the start of a track's newest final item, also while the run is written (MOD-20).
+- `docs/modules.md`: a chapter on pipeline modules, with three example pipelines (MOD-23).
 - `eventfull_edges`: a series' crossings of a level, or its changes of a bit, as events finer than a tick (AX-43).
 - `SeriesInput::of_numbers_or_bits` reads a series of bits too, and `at_full_scale` takes a value in the track's unit (AX-43).
 - `Sink::stretch` tells a sink the stretch it reads next, with its scale (AX-43).

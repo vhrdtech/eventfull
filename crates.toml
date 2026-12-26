@@ -548,6 +548,8 @@ eventfull_example_step = { layer = "fixtures", desc = "The example step of the g
     "eventfull_table_program",
 ] }
 eventfull_example_pipeline = { layer = "fixtures", desc = "The example pipelines of the guide to modules: pulses joined into bursts, and the level of IQ, in the app and as a program", deps = [
+    "eventfull_feed",
+    "eventfull_feed_api",
     "eventfull_pipeline",
     "eventfull_pipeline_client",
     "eventfull_pipeline_program",
