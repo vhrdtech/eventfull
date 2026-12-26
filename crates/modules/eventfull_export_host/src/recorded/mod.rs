@@ -204,7 +204,7 @@ impl BlockExporter<'_> {
         let request = order.request_of(sources.iter().map(|source| source.track()));
         let told = Told::new(total(sources), pace);
         let carry = async |running: &Running, files: &mut Files<'_>, told: &Told<'_>| carry(self, running, sources, files, told).await;
-        self.exporter.to_targets(request, targets, &told, carry).await
+        self.exporter.write_targets(request, targets, &told, carry).await
     }
 
     /// As [`Exporter::export_to`].
@@ -222,7 +222,7 @@ impl BlockExporter<'_> {
         let request = order.request_of(sources.iter().map(|source| source.track()));
         let told = Told::new(total(sources), pace);
         let carry = async |running: &Running, files: &mut Files<'_>, told: &Told<'_>| carry(self, running, sources, files, told).await;
-        self.exporter.to_outputs(request, outputs, &told, carry).await
+        self.exporter.write_outputs(request, outputs, &told, carry).await
     }
 }
 

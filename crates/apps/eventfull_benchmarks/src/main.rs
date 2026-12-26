@@ -437,8 +437,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args.get(1).map(String::as_str) {
         // export-blocks starts its module through this program, which confines itself and becomes it
         Some("relay") => {
-            let _ = eventfull_program_testkit::relay();
-            return Err("the relay did not become the module".into());
+            let code = eventfull_program_testkit::relay();
+            return Err(format!("the relay did not become the module: {code:?}").into());
         }
         Some("capture-timer") => {
             let v = data::capture_timer(std::time::Duration::from_secs(args[3].parse()?));
@@ -524,7 +524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| e as Box<dyn std::error::Error>)?,
         Some("export-blocks") => {
             export_blocks::run(args.get(2).map_or(".", String::as_str), args.get(3).map(|mib| mib.parse()).transpose()?)
-                .map_err(|e| e as Box<dyn std::error::Error>)?
+                .map_err(|e| e as Box<dyn std::error::Error>)?;
         }
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("events-open") => events_open::run(args.get(2).map_or(".", String::as_str))?,

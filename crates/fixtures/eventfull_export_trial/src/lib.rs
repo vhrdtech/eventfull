@@ -75,8 +75,9 @@ impl BlockFormat for FaultyBlocks {
             Self::Early => Box::pin(ready(Ok(vec![]))),
             Self::Floods => Box::pin(async move {
                 let mut file = job.file(0);
+                let zeros = vec![0; 1 << 20];
                 loop {
-                    file.write_all(&[0; 1 << 20]).map_err(failed)?;
+                    file.write_all(&zeros).map_err(failed)?;
                     let mut has_waited = false;
                     std::future::poll_fn(|_| {
                         if std::mem::replace(&mut has_waited, true) {

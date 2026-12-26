@@ -16,7 +16,6 @@ print(int(x[0].real), int(x[0].imag), int(x[-1].real), int(x[-1].imag))
 ";
 
 #[test]
-#[expect(clippy::print_stderr, reason = "a skipped test says so")]
 fn the_sigmf_package_opens_the_pair() {
     let python = std::env::var_os("SIGMF_PYTHON").unwrap_or_else(|| "python3".into());
     let has = Command::new(&python).args(["-c", "import sigmf"]).output();

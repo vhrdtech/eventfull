@@ -189,11 +189,11 @@ impl<'a> Exporter<'a> {
     ) -> Result<Done, ExportError> {
         let (request, told) = (order.request(sources), Told::new(total(sources), pace));
         let carry = async |running: &Running, files: &mut Files<'_>, told: &Told<'_>| self.carry(running, sources, files, told).await;
-        self.to_targets(request, targets, &told, carry).await
+        self.write_targets(request, targets, &told, carry).await
     }
 
     /// Writes `request` to the files `targets`, its data brought by `carry`.
-    pub(crate) async fn to_targets(
+    pub(crate) async fn write_targets(
         &self,
         request: RequestOwned,
         targets: &[PathBuf],
@@ -234,11 +234,11 @@ impl<'a> Exporter<'a> {
     ) -> Result<Done, ExportError> {
         let (request, told) = (order.request(sources), Told::new(total(sources), pace));
         let carry = async |running: &Running, files: &mut Files<'_>, told: &Told<'_>| self.carry(running, sources, files, told).await;
-        self.to_outputs(request, outputs, &told, carry).await
+        self.write_outputs(request, outputs, &told, carry).await
     }
 
     /// Writes `request` to `outputs`, its data brought by `carry`.
-    pub(crate) async fn to_outputs(
+    pub(crate) async fn write_outputs(
         &self,
         request: RequestOwned,
         outputs: Vec<Box<dyn Output + '_>>,

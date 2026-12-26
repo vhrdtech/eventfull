@@ -113,7 +113,7 @@ impl Take {
                 channels: (0..self.channels)
                     .map(|n| ChannelOwned { description: String::new(), ..channel(&format!("CH{n}"), "") })
                     .collect(),
-                stored: stored(&self.runs[0][0].1),
+                stored: stored(self.runs.iter().flatten().map(|(_, values)| values).next().expect("a stretch of samples")),
                 rate: self.rate,
                 first,
                 frames: Some(next),
@@ -283,7 +283,7 @@ impl StoredTrack {
     }
 
     /// The track of input `input`, from the first item wanted on.
-    fn from_first(&self, input: usize) -> Result<StoreTrack, SourceError> {
+    fn begun_at_first(&self, input: usize) -> Result<StoreTrack, SourceError> {
         let ShapeOwned::SampleBlocks { recorded, .. } = &self.track.shape else {
             return Err("not recorded blocks".into());
         };
@@ -300,14 +300,14 @@ impl BlockSource for StoredTrack {
     }
 
     fn blocks(&mut self, input: usize) -> Result<Recording, SourceError> {
-        let track = self.from_first(input)?;
+        let track = self.begun_at_first(input)?;
         let mut source = StoreSource::new(Arc::clone(&self.store), vec![track], Pressure::Everything);
         let input = source.inputs()?.pop().ok_or("the store names no input")?;
         Ok(Recording { input, source: Blocks::new(source) })
     }
 
     fn items(&mut self, input: usize) -> Result<Items, SourceError> {
-        let track = self.from_first(input)?;
+        let track = self.begun_at_first(input)?;
         Ok(items(StoreReader::new(&self.store, &[track], Pressure::Everything)?))
     }
 }

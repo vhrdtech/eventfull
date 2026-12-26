@@ -51,6 +51,7 @@ impl ExportProgram {
             limits: Limits { tracks: exact_units::Count::new(0), ..Limits::DEFAULT },
             delay_max: DELAY_MAX,
         };
+        // spirit-level: allow(T0001) one feed at a time: an input waits until the one before is taken
         let opening = self.0.opening_streams().await;
         // the call's limit takes the error of a call: the attach's own stands beside it
         let attached = self.0.call("attach", async {
@@ -66,7 +67,8 @@ impl ExportProgram {
             };
             Ok::<_, Error>(attached.await)
         });
-        let (answer, carrier) = attached.await.map_err(ExportError::Call)??;
+        // spirit-level: allow(T0001) calls that wait stay off the module until the streams are open
+        let (answer, carrier) = Box::pin(attached).await.map_err(ExportError::Call)??;
         drop(opening);
         let mut sender = Sender::new(source);
         // an input is sent whole and once: a link that breaks ends the export

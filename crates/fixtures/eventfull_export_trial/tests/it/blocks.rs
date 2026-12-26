@@ -108,7 +108,9 @@ fn fails_both_ways(track: &StoredTrack) -> String {
 fn writes_both_ways(track: &StoredTrack) -> Vec<Vec<u8>> {
     let bench = started(TRIAL);
     let near = run(sigmf(&trial(), track.clone())).unwrap();
-    assert!(near == run(sigmf(&bench.program, track.clone())).unwrap());
+    let far = run(sigmf(&bench.program, track.clone())).unwrap();
+    let is_same = near == far;
+    assert!(is_same, "the program writes other files than the app");
     near
 }
 
@@ -121,8 +123,8 @@ fn a_program_keeps_the_contract_of_blocks() {
 fn a_program_writes_what_the_format_writes_in_the_app() {
     let files = writes_both_ways(&long().in_memory());
     let noise = noise();
-    let want: Vec<u8> = noise.iter().chain(&noise[..NUMBERS / 2]).flat_map(|value| value.to_le_bytes()).collect();
-    assert!(files[0] == want);
+    let want: Vec<u8> = noise.iter().chain(noise.iter().take(NUMBERS / 2)).flat_map(|value| value.to_le_bytes()).collect();
+    assert!(files.first().is_some_and(|data| *data == want));
 }
 
 #[test]
@@ -130,7 +132,8 @@ fn two_exports_go_through_one_program_at_once() {
     let bench = started(TRIAL);
     let (one, two) = (long().in_memory(), Take { chunk: 700, ..long() }.in_memory());
     let (one, two) = run(async { futures_lite::future::zip(sigmf(&bench.program, one), sigmf(&bench.program, two)).await });
-    assert!(one.unwrap() == two.unwrap());
+    let is_same = one.unwrap() == two.unwrap();
+    assert!(is_same, "two exports of the same samples differ");
 }
 
 /// A module opens the streams of a feed only when none of its calls runs. Two calls for bytes wait there all the time, so an
@@ -142,7 +145,9 @@ fn calls_that_wait_keep_no_feed_from_opening() {
     let take = Take { runs: (0..12).map(stretch).collect(), ..long() };
     let (one, two) = (take.in_memory(), take.in_memory());
     let (one, two) = run(async { futures_lite::future::zip(sigmf(&bench.program, one), sigmf(&bench.program, two)).await });
-    assert_eq!((one.unwrap()[0].len(), two.unwrap()[0].len()), (12 * 400, 12 * 400));
+    for files in [one, two] {
+        assert_eq!(files.unwrap().first().map(Vec::len), Some(12 * 400));
+    }
 }
 
 #[test]
@@ -157,7 +162,7 @@ fn a_pruned_recording_fails_unless_it_was_counted() {
     let (frames, missing, ..) = track.shape();
     *missing = *frames;
     let files = writes_both_ways(&track);
-    assert!(files[0].is_empty(), "all of it is missing, and the request said so");
+    assert_eq!(files.first().map(Vec::len), Some(0), "all of it is missing, and the request said so");
 }
 
 #[test]
@@ -168,7 +173,8 @@ fn a_damaged_block_fails_unless_it_was_counted() {
     let largest = files_in(folder.path()).into_iter().max_by_key(|path| path.metadata().unwrap().len()).unwrap();
     let mut bytes = std::fs::read(&largest).unwrap();
     let middle = bytes.len() / 2;
-    bytes[middle] ^= 0x10;
+    let damaged = bytes.get_mut(middle).expect("a file with bytes");
+    *damaged ^= 0x10;
     std::fs::write(&largest, bytes).unwrap();
     track.store = Arc::new(Store::open(&file, StoreOptions::deterministic()).unwrap());
     let told = fails_both_ways(&track);
@@ -179,7 +185,7 @@ fn a_damaged_block_fails_unless_it_was_counted() {
     );
     *track.shape().1 = Some(5000);
     let files = writes_both_ways(&track);
-    assert_eq!(files[0].len(), (NUMBERS - 10_000) * 2, "one block of 5000 pairs is left out");
+    assert_eq!(files.first().map(Vec::len), Some((NUMBERS - 10_000) * 2), "one block of 5000 pairs is left out");
 }
 
 fn files_in(folder: &Path) -> Vec<PathBuf> {
@@ -238,7 +244,7 @@ fn fault(program: &ExportProgram, format: &str) -> ExportError {
 fn a_program_that_lies_about_its_file_is_not_believed() {
     let bench = started(FAULTY);
     let told = |format| match fault(&bench.program, format) {
-        ExportError::Answer(what) => what.to_string(),
+        ExportError::Answer(what) => what,
         other => panic!("{format}: {other:?}"),
     };
     assert!(told("blocks-early").contains("before its last block"));

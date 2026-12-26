@@ -149,7 +149,7 @@ impl Recording {
         )?)?;
         let def = def(SampleShape::scalar(ElementDesc::of(Element::ComplexI16)), false);
         let mut series = writer.add_series_track(&def, Tick(0), codec, SeriesChain::Shared)?;
-        let batches = bytes / (batch.len() * size_of::<i16>());
+        let batches = bytes / (size_of_val(batch));
         for _ in 0..batches {
             series.push_samples(batch)?;
         }
@@ -182,7 +182,7 @@ impl Recording {
         let start = Instant::now();
         match &module {
             None => self.direct(&store, &path(0))?,
-            Some(bench) => self.through(&bench.program, way, &store, [path(0), path(1)])?,
+            Some(bench) => self.through(&bench.program, way, &store, &[path(0), path(1)])?,
         }
         for n in 0..if way == Way::Blocks { 2 } else { 1 } {
             File::open(path(n))?.sync_all()?;
@@ -211,7 +211,7 @@ impl Recording {
         Ok(())
     }
 
-    fn through(&self, program: &ExportProgram, way: Way, store: &Arc<Store>, paths: [PathBuf; 2]) -> Result<(), Failed> {
+    fn through(&self, program: &ExportProgram, way: Way, store: &Arc<Store>, paths: &[PathBuf; 2]) -> Result<(), Failed> {
         let cx = CallContext::local();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build()?;
         let exporter = Exporter::new(program, &cx);
