@@ -41,7 +41,7 @@ fn files(files: &[FilePlanOwned]) -> Result<(), ExportError> {
         return Err(ExportError::Answer(format!("it names {} files, not 1 to {FILES_MAX}", files.len())));
     }
     for (n, file) in files.iter().enumerate() {
-        if !is_suffix(&file.suffix) || !is_extension(&file.extension) || (n == 0) != file.suffix.is_empty() {
+        if !is_suffix(&file.suffix) || !is_extension(&file.extension) || (n == 0 && !file.suffix.is_empty()) {
             return Err(ExportError::Answer(format!("the name of its file {n} cannot be used")));
         }
         if opens_as_program(&file.extension) {

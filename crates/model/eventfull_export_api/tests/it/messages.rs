@@ -2,8 +2,9 @@ use std::fmt::Debug;
 
 use eventfull_export_api::{
     AxisOwned, BLOCK_BYTES_MAX, BlockOwned, CanFlags, CanFramesOwned, CellState, CellsOwned, ChannelOwned, Clock, ColumnOwned, DataOwned,
-    ExportErrorOwned, FactOwned, FilePlanOwned, GridStepsOwned, Kind, Level, LevelsOwned, LossKind, LossOwned, NextOwned, PieceOwned,
-    Place, Ratio, RequestOwned, Role, ScalarOwned, Scale, ShapeOwned, StepOwned, Stored, TrackOwned, ValuesOwned, VerdictOwned,
+    ExportErrorOwned, FactOwned, FilePlanOwned, GridStepsOwned, Kind, Level, LevelsOwned, LossKind, LossOwned, NextOwned, Parts,
+    PieceOwned, Place, Ratio, RecordedInput, RecordedOwned, RequestOwned, Role, ScalarOwned, Scale, ShapeOwned, StepOwned, Stored,
+    TrackOwned, ValuesOwned, VerdictOwned,
 };
 use eventfull_module_api::GroupValueOwned;
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -65,7 +66,23 @@ fn a_request_with_every_shape_survives_the_wire() {
         description: String::new(),
         scale: Some(scale),
     };
+    let input = |shift| RecordedInput { first_item: 7, end_item: u64::MAX, shift };
     let tracks = vec![
+        track(ShapeOwned::SampleBlocks {
+            channels: vec![channel.clone()],
+            stored: Stored::I16,
+            rate: Ratio { num: 61_440_000, den: 1001 },
+            first: i64::MIN,
+            frames: Some(9),
+            missing: None,
+            recorded: RecordedOwned {
+                parts: Parts::Iq,
+                held: 4,
+                picked: vec![3, 0],
+                is_scaled: true,
+                inputs: vec![input(i64::MIN), input(0)],
+            },
+        }),
         track(ShapeOwned::Table {
             columns: kinds.into_iter().map(column).collect(),
             rows: Some(u64::MAX),

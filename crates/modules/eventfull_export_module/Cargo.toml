@@ -16,6 +16,9 @@ wire = "w0.0"
 
 [dependencies]
 eventfull_export_api = { workspace = true, features = ["local"] }
+# recorded samples, over a feed or straight from a store
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["local"] }
 eventfull_module_api = { workspace = true, features = ["local"] }
 # settings, jobs and the module's own description, as every kit has them
 eventfull_module_kit = { workspace = true }
@@ -23,10 +26,14 @@ eventfull_module_kit = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 # the shared settings groups travel as bytes
 shrink_wrap = { workspace = true, features = ["std"] }
+# what a stored number is worth
+exact_units = { workspace = true, features = ["std"] }
 # the calls of the contract's local trait
 wire_weaver = { workspace = true, features = ["std"] }
 # the models of the shared settings groups
 ww_api = { workspace = true, features = ["std"] }
+# the types of recorded numbers
+ww_tape = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

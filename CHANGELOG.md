@@ -14,6 +14,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- An export format may take samples as recorded blocks over the feed: `BlockFormat`, `Module::block_format`, `Exporter::over_blocks` (MOD-24).
+- `eventfull_export_iq` writes raw IQ and real samples with a SigMF 1.2.6 description beside them (MOD-24).
+- `check_blocks` tests a format over recorded blocks; `eventfull_benchmarks -- export-blocks` measures one (MOD-24).
+- An export's file extension may have hyphens within, such as `sigmf-data` (MOD-24).
+- A client of a module can keep waiting calls off it while a feed opens: `Program::waiting_call`, `opening_streams` (MOD-24).
+- A pruned track no longer stops a feed: its items are one gap of cause `Removed` (FEED-4).
 - `eventfull_edges`: a series' crossings of a level, or its changes of a bit, as events finer than a tick (AX-43).
 - `SeriesInput::of_numbers_or_bits` reads a series of bits too, and `at_full_scale` takes a value in the track's unit (AX-43).
 - `Sink::stretch` tells a sink the stretch it reads next, with its scale (AX-43).
@@ -218,6 +224,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `ExportModule` has a feed and the call `give`; `Shape` and `ShapeKind` have `SampleBlocks`: a match needs an arm (MOD-24).
+- `CursorHeld::Pruned` is new: a match on `CursorHeld` needs an arm for it (FEED-4).
+- The lock takes vhrd_egui at `c8bf7fd`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).
 - The lock takes vhrd_egui at `0e2da98`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).
 - A plot of a new table puts a frequency on a log axis (DATA-3).
 - `histogram::Axis::ticks` takes the axis' direction and unit, and gives fine lines too; `tick_texts` is gone (AX-2).

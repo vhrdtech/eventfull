@@ -84,6 +84,9 @@ fn every_extension_is_checked() {
     let extensions = FormatsError::Format { at: 1, part: FormatPart::Extensions };
     assert_eq!(refused(|f| f.extensions.clear()), extensions);
     assert_eq!(refused(|f| f.extensions = vec!["../txt".into()]), extensions);
+    for bad in ["-meta", "meta-", "a--b", "sigmf-"] {
+        assert_eq!(refused(|f| f.extensions = vec![bad.into()]), extensions, "{bad}");
+    }
     for program in ["exe", "LNK", "txt.html", "desktop"] {
         assert_eq!(refused(|f| f.extensions.push(program.into())), extensions, "{program}");
     }

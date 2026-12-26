@@ -7,7 +7,7 @@ use std::io::Cursor;
 use eventfull_export_host::{ExportError, Exporter, Order, Output, Source, held, split_off};
 use eventfull_export_module::api::{
     BlockOwned, CONTRACT, ExportErrorOwned, ExportModuleDyn, FormatInfoOwned, Formats, FormatsOwned, JobId, RequestOwned, SENTENCE_MAX,
-    Takes,
+    ShapeKind, Takes, TrackOwned,
 };
 use eventfull_export_module::module_api::{GroupValueOwned, Shape, ShapeOwned as ModuleShape};
 use eventfull_program_testkit::check_shape;
@@ -35,6 +35,8 @@ const STOPS_MAX: usize = 200;
 /// - Another block than the request said is refused, and so is an end before the last row.
 /// - An export stopped at any point is gone, and the module writes the next one as before.
 ///
+/// Formats of recorded blocks are left out: [check_blocks](crate::check_blocks) checks them.
+///
 /// Settings are the defaults. A format's own tests check other ones, what is in the files and which losses are named.
 ///
 /// # Panics
@@ -42,22 +44,28 @@ const STOPS_MAX: usize = 200;
 /// When the module does otherwise, with what it did.
 pub fn check_module(module: &dyn ExportModuleDyn) {
     let cx = CallContext::local();
-    let shape = block_on(module.module().shape(&cx)).expect("the shape of the module");
+    let (shape, formats) = block_on(shown(module, &cx));
+    for info in &formats {
+        for takes in info.takes.iter().filter(|takes| takes.shape != ShapeKind::SampleBlocks) {
+            Checked { module, cx: &cx, order: order(&shape, info), takes: *takes }.all();
+        }
+    }
+}
+
+/// What `module` says about itself, checked as an app does, and its formats.
+pub(crate) async fn shown(module: &dyn ExportModuleDyn, cx: &CallContext) -> (ModuleShape, Vec<FormatInfoOwned>) {
+    let shape = module.module().shape(cx).await.expect("the shape of the module");
     let bytes = shape.to_ww_bytes_owned().expect("the shape as bytes");
     let read = Shape::read(&bytes).expect("a shape an app accepts");
     Formats::of(&read).expect("formats an app accepts");
     check_shape(&shape);
     let served = shape.serves.iter().find(|served| served.contract.crate_id == CONTRACT.id).expect("the contract");
     let formats = FormatsOwned::from_ww_bytes_owned(&served.about).expect("the formats, read before");
-    for info in &formats.formats {
-        for takes in &info.takes {
-            Checked { module, cx: &cx, order: order(&shape, info), takes: *takes }.all();
-        }
-    }
+    (shape, formats.formats)
 }
 
 /// An export in the format `info` with the defaults of every settings group it names.
-fn order(shape: &ModuleShape, info: &FormatInfoOwned) -> Order {
+pub(crate) fn order(shape: &ModuleShape, info: &FormatInfoOwned) -> Order {
     let named = shape.groups.iter().filter(|group| info.settings.contains(&group.id));
     Order {
         format: info.id.clone(),
@@ -119,14 +127,14 @@ impl Checked<'_> {
         let name = format!("{}, {case}", self.name());
         let mut sources: Vec<Box<dyn Source>> = tracks.into_iter().map(|track| -> Box<dyn Source> { Box::new(track) }).collect();
         let exporter = Exporter::new(self.module, self.cx);
-        let answered = api(block_on(self.module.check(self.cx, request(&self.order, &sources))), &name);
+        let answered = api(block_on(self.module.check(self.cx, request(&self.order, tracks_of(&sources)))), &name);
         // the host gives texts and places that it had to change differently
         let shown = refused(block_on(exporter.check(&self.order, &sources)), &name);
         assert_eq!(answered, shown, "{name}: a text cannot be shown, or a place is not in the request");
         let verdict = match shown {
             Ok(verdict) => verdict,
             Err(e) => {
-                let begun = api(block_on(self.module.begin(self.cx, request(&self.order, &sources))), &name);
+                let begun = api(block_on(self.module.begin(self.cx, request(&self.order, tracks_of(&sources)))), &name);
                 assert_eq!(begun, Err(e.clone()), "{name}: begin answers otherwise than check");
                 assert!(!reason(&e).trim().is_empty(), "{name}: refused without a reason: {e:?}");
                 return Err(e);
@@ -148,7 +156,7 @@ impl Checked<'_> {
     fn begin(&self, tracks: &[Recorded]) -> JobId {
         let sources: Vec<Box<dyn Source>> = tracks.iter().map(|track| -> Box<dyn Source> { Box::new(track.clone()) }).collect();
         let name = self.name();
-        api(block_on(self.module.begin(self.cx, request(&self.order, &sources))), &name)
+        api(block_on(self.module.begin(self.cx, request(&self.order, tracks_of(&sources)))), &name)
             .unwrap_or_else(|e| panic!("{name}: an export does not begin: {e:?}"))
     }
 
@@ -156,7 +164,7 @@ impl Checked<'_> {
     fn wrong_requests(&self, small: &Recorded) {
         let name = self.name();
         let given: [Box<dyn Source>; 1] = [Box::new(small.clone())];
-        let right = request(&self.order, &given);
+        let right = request(&self.order, tracks_of(&given));
         let check = |request| api(block_on(self.module.check(self.cx, request)), &name);
         let answered = check(RequestOwned { format: "no-such-format".to_owned(), ..right.clone() });
         assert_eq!(answered, Err(ExportErrorOwned::NoFormat), "{name}: a format it does not have");
@@ -231,24 +239,30 @@ impl Checked<'_> {
     }
 }
 
-fn request(order: &Order, sources: &[Box<dyn Source>]) -> RequestOwned {
+/// The tracks of `sources`.
+fn tracks_of(sources: &[Box<dyn Source>]) -> impl Iterator<Item = &TrackOwned> {
+    sources.iter().map(|source| source.track())
+}
+
+/// What `order` asks of a module for `tracks`.
+pub(crate) fn request<'a>(order: &Order, tracks: impl IntoIterator<Item = &'a TrackOwned>) -> RequestOwned {
     RequestOwned {
         format: order.format.clone(),
         title: order.title.clone(),
         program: order.program.clone(),
         facts: order.facts.clone(),
-        tracks: sources.iter().map(|source| source.track().clone()).collect(),
+        tracks: tracks.into_iter().cloned().collect(),
         settings: order.settings.clone(),
     }
 }
 
 /// `answer` with the module's own error; a call that failed otherwise fails the test.
-fn api<T>(answer: Result<T, CallError<ExportErrorOwned>>, name: &str) -> Result<T, ExportErrorOwned> {
+pub(crate) fn api<T>(answer: Result<T, CallError<ExportErrorOwned>>, name: &str) -> Result<T, ExportErrorOwned> {
     answer.map_err(|e| e.into_api().unwrap_or_else(|e| panic!("{name}: a call failed: {e}")))
 }
 
 /// As [api], of what the host answers.
-fn refused<T>(answer: Result<T, ExportError>, name: &str) -> Result<T, ExportErrorOwned> {
+pub(crate) fn refused<T>(answer: Result<T, ExportError>, name: &str) -> Result<T, ExportErrorOwned> {
     answer.map_err(|e| match e {
         ExportError::Module(e) => e,
         e => panic!("{name}: {e}"),
@@ -256,7 +270,7 @@ fn refused<T>(answer: Result<T, ExportError>, name: &str) -> Result<T, ExportErr
 }
 
 /// The sentence of an error that has one.
-fn reason(error: &ExportErrorOwned) -> &str {
+pub(crate) fn reason(error: &ExportErrorOwned) -> &str {
     match error {
         ExportErrorOwned::Unfit { reason, .. }
         | ExportErrorOwned::Setting { reason, .. }

@@ -61,7 +61,7 @@ const I24_MIN: i32 = -(1 << 23);
 const I24_MAX: i32 = (1 << 23) - 1;
 
 /// The samples before the gap and behind it.
-fn values(stored: Stored) -> (ValuesOwned, ValuesOwned) {
+pub(crate) fn values(stored: Stored) -> (ValuesOwned, ValuesOwned) {
     match stored {
         Stored::I8 => (ValuesOwned::I8(vec![i8::MIN, i8::MAX, 0, -1, 1, 2]), ValuesOwned::I8(vec![3, 4, 5, 6])),
         Stored::U8 => (ValuesOwned::U8(vec![0, u8::MAX, 128, 127, 1, 2]), ValuesOwned::U8(vec![3, 4, 5, 6])),

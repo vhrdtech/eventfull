@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::io::{self, Error, ErrorKind, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use eventfull_export_api::{PieceOwned, STEP_BYTES_MAX};
+use eventfull_export_api::PieceOwned;
 
 /// The most bytes of one export that may wait for the host. A writer that would pass it gets an error: it gives the end
 /// of its files in parts with [End::More](crate::End).
@@ -20,6 +20,8 @@ pub struct Files(Arc<Mutex<Outputs>>);
 #[derive(Debug)]
 struct Outputs {
     files: Vec<Output>,
+    /// The most bytes of one piece.
+    piece_max: usize,
     /// The bytes that wait, over all files.
     waiting: usize,
 }
@@ -34,9 +36,11 @@ struct Output {
 }
 
 impl Files {
-    pub(crate) fn new(count: usize) -> Self {
+    /// `count` files, their bytes in pieces of at most `piece_max`.
+    pub(crate) fn new(count: usize, piece_max: usize) -> Self {
         Self(Arc::new(Mutex::new(Outputs {
             files: (0..count).map(|_| Output::default()).collect(),
+            piece_max,
             waiting: 0,
         })))
     }
@@ -51,11 +55,16 @@ impl Files {
         self.lock().waiting > 0
     }
 
-    /// The next bytes for the host, at most [STEP_BYTES_MAX].
+    /// How many bytes wait for the host.
+    pub(crate) fn waiting(&self) -> usize {
+        self.lock().waiting
+    }
+
+    /// The next bytes for the host, at most as many as a piece holds.
     pub(crate) fn take(&self) -> Vec<PieceOwned> {
         let mut outputs = self.lock();
-        let Outputs { files, waiting } = &mut *outputs;
-        let (mut taken, mut room) = (Vec::new(), STEP_BYTES_MAX);
+        let Outputs { files, waiting, piece_max } = &mut *outputs;
+        let (mut taken, mut room) = (Vec::new(), *piece_max);
         for (n, file) in (0_u16..).zip(files) {
             while room > 0 && taken.len() < PIECES_MAX {
                 let Some((at, mut bytes)) = file.pieces.pop_front() else { break };
@@ -83,14 +92,19 @@ impl Outputs {
             let reason = format!("more than {} MiB of the files wait to be written", WAITING_MAX >> 20);
             return Err(Error::new(ErrorKind::OutOfMemory, reason));
         }
+        let most = self.piece_max;
         let file = self.files.get_mut(usize::from(n)).ok_or_else(|| no_file(n))?;
         self.waiting += bytes.len();
         file.len = file.len.max(at + bytes.len() as u64);
         match file.pieces.back_mut() {
-            Some((start, last)) if *start + last.len() as u64 == at && last.len() + bytes.len() <= STEP_BYTES_MAX => {
+            Some((start, last)) if *start + last.len() as u64 == at && last.len() + bytes.len() <= most => {
                 last.extend_from_slice(bytes);
             }
-            _ => file.pieces.push_back((at, bytes.to_vec())),
+            _ => {
+                // whole pieces, so that taking one copies nothing
+                let parts = (at..).step_by(most).zip(bytes.chunks(most));
+                file.pieces.extend(parts.map(|(at, part)| (at, part.to_vec())));
+            }
         }
         Ok(())
     }

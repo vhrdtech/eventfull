@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eventfull_core::{InputReadOwned, ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
-    CloseAs, EventsOptions, EventsWriter, MemoryBound, RunOptions, SeriesChain, SeriesWriter, Store, StoreOptions, StoreWriter,
+    CloseAs, EventsChain, EventsOptions, EventsWriter, MemoryBound, RunOptions, SeriesChain, SeriesWriter, Store, StoreOptions, StoreWriter,
 };
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use shrink_wrap::prelude::UNib32;
@@ -79,7 +79,16 @@ pub struct Writing {
 
 impl Writing {
     pub fn begin(store: &Store) -> Self {
-        let mut writer = begin(store, "recorder");
+        Self::begin_with(store, "recorder", EventsChain::Shared, SeriesChain::Shared)
+    }
+
+    /// [Self::begin] of a run called `name` with a stream file for each track.
+    pub fn begin_apart(store: &Store, name: &str) -> Self {
+        Self::begin_with(store, name, EventsChain::Own, SeriesChain::Own)
+    }
+
+    fn begin_with(store: &Store, name: &str, events_chain: EventsChain, series_chain: SeriesChain) -> Self {
+        let mut writer = begin(store, name);
         let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
         let number = writer.add_clock(&clock.expect("a clock")).expect("the first clock");
         assert_eq!(number, 1, "the number the tracks name");
@@ -94,14 +103,14 @@ impl Writing {
         };
         let iq = def(2, "iq", Scalar::I16, TrackKindOwned::Series(grid));
         // the events come in order, so each is final at once
-        let in_order = EventsOptions { window: Some(0), ..EventsOptions::default() };
+        let in_order = EventsOptions { window: Some(0), chain: events_chain };
         Self {
             run: writer.id(),
             events: track_def_id(&events),
             iq: track_def_id(&iq),
             handles: Some((
                 writer.add_events_track_with(&events, in_order).expect("a track"),
-                writer.add_series_track(&iq, Tick(0), None, SeriesChain::Shared).expect("a track"),
+                writer.add_series_track(&iq, Tick(0), None, series_chain).expect("a track"),
             )),
             writer,
             step: 0,

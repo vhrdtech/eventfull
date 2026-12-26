@@ -1784,6 +1784,11 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_dataset",
  "eventfull_dataset_view",
+ "eventfull_export_client",
+ "eventfull_export_host",
+ "eventfull_export_module",
+ "eventfull_export_testkit",
+ "eventfull_export_trial",
  "eventfull_feed",
  "eventfull_feed_api",
  "eventfull_feed_store",
@@ -1794,6 +1799,7 @@ dependencies = [
  "eventfull_module_trial_api",
  "eventfull_packets",
  "eventfull_picture",
+ "eventfull_program_testkit",
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
@@ -2170,6 +2176,7 @@ name = "eventfull_export_api"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "shrink_wrap",
  "wire_weaver",
@@ -2195,9 +2202,14 @@ name = "eventfull_export_client"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
+ "eventfull_export_host",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "eventfull_module_client",
  "eventfull_module_host",
+ "exact_units",
+ "tokio",
  "wire_weaver",
  "wire_weaver_client",
 ]
@@ -2208,9 +2220,26 @@ version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_export_module",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "fs4",
  "wire_weaver",
+ "ww_tape",
+]
+
+[[package]]
+name = "eventfull_export_iq"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_host",
+ "eventfull_export_module",
+ "eventfull_export_testkit",
+ "futures-lite",
+ "serde_json",
+ "tempfile",
+ "wire_weaver",
+ "ww_tape",
 ]
 
 [[package]]
@@ -2242,12 +2271,16 @@ name = "eventfull_export_module"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "eventfull_module_kit",
  "eventfull_time",
+ "exact_units",
  "shrink_wrap",
  "wire_weaver",
  "ww_api",
+ "ww_tape",
 ]
 
 [[package]]
@@ -2281,11 +2314,15 @@ version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_export_module",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module",
  "eventfull_module_api",
+ "tokio",
  "wire_weaver",
  "wire_weaver_server",
  "ww_client_server",
+ "ww_stream",
 ]
 
 [[package]]
@@ -2303,13 +2340,20 @@ dependencies = [
 name = "eventfull_export_testkit"
 version = "0.132.0"
 dependencies = [
+ "eventfull_core",
  "eventfull_export_client",
  "eventfull_export_host",
  "eventfull_export_module",
+ "eventfull_feed_store",
  "eventfull_program_testkit",
+ "eventfull_store",
+ "eventfull_time",
  "futures-lite",
  "shrink_wrap",
+ "tokio",
  "wire_weaver",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
@@ -2332,13 +2376,18 @@ version = "0.132.0"
 dependencies = [
  "eventfull_export_client",
  "eventfull_export_host",
+ "eventfull_export_iq",
  "eventfull_export_module",
  "eventfull_export_program",
+ "eventfull_export_sound",
  "eventfull_export_testkit",
  "eventfull_export_text",
  "eventfull_module_host",
  "eventfull_program_testkit",
+ "eventfull_store",
  "futures-lite",
+ "tempfile",
+ "tokio",
  "wire_weaver",
 ]
 

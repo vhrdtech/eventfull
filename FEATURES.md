@@ -5552,6 +5552,27 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     frames. A test compares the guide's code with them, and CI checks the shape file of each program.
   - Where: `docs/modules.md`, `crates/fixtures/eventfull_example_{step,reader,chart}/`, `.github/workflows/ci.yml`.
   - Tested: `eventfull_example_reader/tests/it/` (the reader, the guide), `eventfull_example_{step,chart}/tests/it/`.
+- ✅ **MOD-24 block-exports**
+  - An export format says per shape which way its samples come: `ShapeKind::Samples` as columns in calls, `ShapeKind::SampleBlocks` as
+    recorded blocks over the block feed. Formats that take columns are unchanged.
+  - A `BlockFormat` is one async function over a `BlockJob`: `samples` gives stretches of samples at their frames with what is missing before
+    them, `OutFile` takes bytes. The same code reads the store directly in the app and the feed in a program.
+  - The kit cuts the chosen span, places the runs on the frames of the track, picks channels, scales where asked, and fails on missing
+    frames that the request did not count, with their range and why: deleted, damaged, dropped or too large.
+  - The bytes come out by numbered calls of `give`, two under way. The app alone opens, writes, syncs and renames files.
+  - Both programs hold a few blocks, however long the recording is.
+  - `Exporter::over_blocks` checks each answer as for columns: place and size of the bytes, files, order, an end before the last block.
+    A module that neither takes nor gives for a minute (`with_idle_max`) is stopped.
+  - The first real format is raw IQ, `sigmf`: `.sigmf-data` in ci8, ci16, ci32, cf32 or cf64, or their real and unsigned forms, and
+    `.sigmf-meta` after SigMF 1.2.6 with a capture per unbroken stretch. The element of the track says whether samples are I/Q pairs.
+  - The check names before the start what SigMF does not keep: a scale, a unit, a rate that is no exact number.
+    It leaves out `core:sha512`, which costs about a quarter of the rate.
+  - Measured with `eventfull_benchmarks -- export-blocks` on a busy laptop, through a confined module: 242 to 415 MB/s, columns 134 to 191.
+    The module holds 16 MiB at most, at 512 MiB and at 2 GiB. Its README has the table.
+  - Where: `eventfull_export_api/src/{recorded,grid}.rs`, `eventfull_export_module/src/recorded/`, `eventfull_export_host/src/{blocks.rs,recorded/}`,
+    `eventfull_export_program/src/over_link.rs`, `eventfull_export_client/src/program/feed.rs`, `eventfull_export_iq/`.
+  - Tested: `eventfull_export_testkit/src/check_blocks.rs`, which every such format passes; `eventfull_export_iq/tests/it/`, read back by the
+    Python package `sigmf` where it is; `eventfull_export_trial/tests/it/blocks.rs` through a confined program, honest and hostile.
 
 ## Block feed (`FEED`)
 
@@ -5598,13 +5619,14 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `Store::readers` lists each cursor with its policy, how far it is behind, and what it skipped or lost.
   - `late_items` gives how many items of a track went to the backfill run.
   - Items the memory limit dropped, items the files lack and the end of a track are given as such.
+  - The items of a pruned track are named as one range, `CursorHeld::Pruned`, which a feed sends as a gap of cause `Removed`.
   - A writer that goes without closing its run ends the tracks for every reader.
   - A cursor that is stuck costs the writer nothing measurable: 58 ns per item pushed with it and without (release, quiet PC).
   - Time covered is said per track (`RunWriter::cover_track_to`, `end_track`): a mark of one track says nothing of another on its clock.
   - An item at the last tick is read, live and closed; samples past it are refused when pushed. A track that cannot be finished does not keep
     its run from closing.
   - Where: `eventfull_store/src/{run_cursor,readers}.rs`.
-  - Tested: `eventfull_store/tests/it/{run_cursor,coverage,last_tick}.rs`; the first has the measurement too.
+  - Tested: `eventfull_store/tests/it/{run_cursor,coverage,last_tick}.rs`, the first has the measurement too; `eventfull_feed_store/tests/it/pruned.rs`.
 - 🚧 **FEED-5 store-source**
   - `StoreSource` sends tracks of runs with the definitions they need, clocks and tracks renumbered for the feed; the numbers hold
     over a resume, and a source made after a restart gives the same.

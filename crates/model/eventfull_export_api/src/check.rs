@@ -76,7 +76,7 @@ impl FormatInfo<'_> {
     /// Each kind once. A kind this version does not know is no fault: the format takes the others.
     fn check_takes(&self, at: usize) -> Result<(), FormatsError> {
         ensure(!self.takes.is_empty(), at, FormatPart::Takes)?;
-        let mut seen = [false; 5];
+        let mut seen = [false; 6];
         for takes in self.takes.iter() {
             let takes = takes?;
             let kind = match takes.shape {
@@ -85,6 +85,7 @@ impl FormatInfo<'_> {
                 ShapeKind::CanFrames => 2,
                 ShapeKind::Levels => 3,
                 ShapeKind::Grid => 4,
+                ShapeKind::SampleBlocks => 5,
                 ShapeKind::Unknown(_) => continue,
             };
             let new = seen.get_mut(kind).is_some_and(|seen| !core::mem::replace(seen, true));
@@ -116,10 +117,11 @@ pub fn is_format_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
-/// Whether `extension` can follow the dot of a file name: letters and digits, also several joined by single dots, as in
-/// `tar.gz`.
+/// Whether `extension` can follow the dot of a file name: letters and digits, also with hyphens within, as in
+/// `sigmf-data`, and several joined by single dots, as in `tar.gz`.
 pub fn is_extension(extension: &str) -> bool {
-    extension.len() <= NAME_PART_MAX && extension.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+    let word = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric());
+    extension.len() <= NAME_PART_MAX && extension.split(['.', '-']).all(word)
 }
 
 /// The extensions that Windows, macOS or a Linux desktop opens by running what is in the file, or by a program that runs

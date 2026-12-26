@@ -13,7 +13,7 @@ publish = false
 [dependencies]
 eventfull_module_api = { workspace = true, features = ["local"] }
 eventfull_module_host = { workspace = true }
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 # a call polled by any executor finds the runtime of its program
 tokio-util = { workspace = true, features = ["rt"] }
 wire_weaver = { workspace = true, features = ["std"] }

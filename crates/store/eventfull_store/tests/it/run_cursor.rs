@@ -19,6 +19,7 @@ use proptest::prelude::*;
 use ww_tape::{Element, ElementDesc};
 
 use crate::common::{self, DEV, HOST};
+use crate::prune;
 use crate::series::{id, voltage};
 
 /// Items of a chunk that [Track::step_chunk] writes.
@@ -151,6 +152,7 @@ fn kind(what: &CursorHeld) -> &'static str {
         CursorHeld::Events(_) | CursorHeld::Samples(_) => OPEN,
         CursorHeld::Skipped => SKIPPED,
         CursorHeld::Dropped => DROPPED,
+        CursorHeld::Pruned => "pruned",
         CursorHeld::Missing => "missing",
         CursorHeld::End => END,
     }
@@ -1529,4 +1531,33 @@ fn measure_what_a_stuck_cursor_costs_its_writer() {
     let least = |stuck| (0..ROUNDS).map(|_| cost_of_writing(stuck).1).min().expect("rounds");
     let (alone, stuck) = (least(None), least(Some(Pressure::Everything)));
     println!("{PUSHES} pushes, least of {ROUNDS} rounds: {alone} ns each without a cursor, {stuck} ns with one that is stuck");
+}
+
+/// What a cursor over the pruned series, the pruned events and the whole notes of a run gives, each from an item.
+fn over_pruned(store: &Arc<Store>, run: RunId, from: [u64; 3]) -> Vec<(TrackId, Range<u64>, &'static str)> {
+    let ids = [id(&prune::volts()), id(&prune::packets()), id(&prune::notes())];
+    let tracks: Vec<(TrackId, u64)> = ids.into_iter().zip(from).collect();
+    let mut cursor = RunCursor::new(Arc::clone(store), run, &tracks, Pressure::Everything).expect("a cursor over a pruned track");
+    std::iter::from_fn(|| next(&mut cursor, OpenItems::Leave))
+        .map(|i| (i.track, i.items.clone(), kind(&i.what)))
+        .collect()
+}
+
+#[test]
+fn the_items_of_a_pruned_track_are_named_and_the_others_come() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Arc::new(Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store"));
+    let run = prune::write(&store, 1);
+    let [volts, packets, notes] = [id(&prune::volts()), id(&prune::packets()), id(&prune::notes())];
+    store.prune_track(run, volts).expect("pruned");
+    store.prune_track(run, packets).expect("pruned");
+    for (from, left) in [([0; 3], [0..20_000, 0..3_000]), ([5_001, 7, 0], [5_001..20_000, 7..3_000])] {
+        let given = over_pruned(&store, run, from);
+        let of = |track| given.iter().filter(|g| g.0 == track).map(|g| (g.1.clone(), g.2)).collect::<Vec<_>>();
+        assert_eq!(of(volts), [(left[0].clone(), "pruned"), (20_000..20_000, END)]);
+        assert_eq!(of(packets), [(left[1].clone(), "pruned"), (3_000..3_000, END)]);
+        assert_eq!(of(notes).iter().filter(|(_, what)| *what == CHUNK).map(|(i, _)| i.end - i.start).sum::<u64>(), 100);
+    }
+    let ended = over_pruned(&store, run, [20_000, 3_000, 100]);
+    assert!(ended.iter().all(|(.., what)| *what == END), "nothing of it is left to name: {ended:?}");
 }

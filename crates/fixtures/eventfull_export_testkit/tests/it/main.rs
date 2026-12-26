@@ -14,7 +14,7 @@ use eventfull_export_module::api::{
     BlockOwned, DataOwned, ExportErrorOwned, ExportModule, FilePlanOwned, FormatInfoOwned, JobId, NextOwned, Place, Preview, RequestOwned,
     ShapeKind, StepOwned, Takes, VerdictOwned,
 };
-use eventfull_export_module::{End, Files, Format, Module, OutFile, Result, Writer, failed, losses, unfit};
+use eventfull_export_module::{End, Files, Format, Module, NoFeed, OutFile, Result, Writer, failed, losses, unfit};
 use eventfull_export_testkit::check_module;
 use wire_weaver::CallContext;
 use wire_weaver::call::{CallError, Error};
@@ -141,9 +141,13 @@ type Answer<T> = core::result::Result<T, CallError<ExportErrorOwned>>;
 
 impl ExportModule for Lax {
     type Module<'a> = <Module as ExportModule>::Module<'a>;
+    type Feed<'a> = NoFeed;
 
     fn module(&self) -> Self::Module<'_> {
         self.0.module()
+    }
+    fn feed(&self) -> NoFeed {
+        NoFeed
     }
     async fn check(&self, cx: &CallContext, request: RequestOwned) -> Answer<VerdictOwned> {
         let mut verdict = self.0.check(cx, request).await?;
@@ -166,6 +170,9 @@ impl ExportModule for Lax {
     }
     async fn take(&self, cx: &CallContext, job: JobId) -> Answer<StepOwned> {
         self.0.take(cx, job).await
+    }
+    async fn give(&self, cx: &CallContext, job: JobId, nth: u32) -> Answer<StepOwned> {
+        self.0.give(cx, job, nth).await
     }
     async fn cancel(&self, cx: &CallContext, job: JobId) -> core::result::Result<(), Error> {
         if self.1 == Lapse::Keeps {

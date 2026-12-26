@@ -295,7 +295,7 @@ pub(crate) fn status_bytes(key: &str) -> Option<u64> {
 }
 
 /// Start the process's peak resident set again from the resident set now (Linux 4.0 on); false where it can't.
-fn reset_peak() -> bool {
+pub(crate) fn reset_peak() -> bool {
     std::fs::write("/proc/self/clear_refs", "5").is_ok()
 }
 

@@ -46,6 +46,7 @@ impl ShapeOwned {
             Self::CanFrames { .. } => Some(ShapeKind::CanFrames),
             Self::Levels { .. } => Some(ShapeKind::Levels),
             Self::Grid { .. } => Some(ShapeKind::Grid),
+            Self::SampleBlocks { .. } => Some(ShapeKind::SampleBlocks),
             Self::Unknown(_) => None,
         }
     }
@@ -54,7 +55,7 @@ impl ShapeOwned {
     pub fn parts(&self) -> usize {
         match self {
             Self::Table { columns, .. } => columns.len(),
-            Self::Samples { channels, .. } => channels.len(),
+            Self::Samples { channels, .. } | Self::SampleBlocks { channels, .. } => channels.len(),
             Self::CanFrames { buses, .. } => buses.len(),
             Self::Levels { signals, .. } => signals.len(),
             Self::Grid { .. } => 1,
@@ -66,7 +67,7 @@ impl ShapeOwned {
     pub const fn length(&self) -> Option<u64> {
         match self {
             Self::Table { rows, .. } => *rows,
-            Self::Samples { frames, .. } | Self::CanFrames { frames, .. } => *frames,
+            Self::Samples { frames, .. } | Self::CanFrames { frames, .. } | Self::SampleBlocks { frames, .. } => *frames,
             Self::Levels { changes, .. } => *changes,
             Self::Grid { steps, .. } => *steps,
             Self::Unknown(_) => None,

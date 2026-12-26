@@ -12,6 +12,9 @@
 //!    `Next::Take` for calls of `take` first.
 //! 4. `finish` after the last block, then `take` until `Next::Done`.
 //!
+//! Tracks of [`Shape::SampleBlocks`] do not come in blocks of columns: after `begin` their recorded blocks go in over the
+//! feed, and calls of `give` take the bytes until `Next::Done`. `write`, `finish` and `take` are not for such an export.
+//!
 //! `cancel` stops it at any point. Any error ends it.
 //!
 //! What the types cannot say:
@@ -31,9 +34,11 @@ mod check;
 mod data;
 mod error;
 mod format;
+mod grid;
 mod limits;
 #[cfg(feature = "std")]
 mod owned;
+mod recorded;
 mod request;
 
 use core::time::Duration;
@@ -52,14 +57,18 @@ pub use error::{FormatPart, FormatsError};
 pub use format::{FormatInfo, Formats, Preview, ShapeKind, Takes};
 #[cfg(feature = "std")]
 pub use format::{FormatInfoOwned, FormatsOwned};
+pub use grid::FrameGrid;
 pub use limits::{
-    BLOCK_BYTES_MAX, COLUMNS_MAX, EXTENSIONS_MAX, FACTS_MAX, FILES_MAX, FORMAT_ABOUT_MAX, FORMATS_MAX, LOSSES_MAX, MEDIA_TYPE_MAX,
-    NAME_PART_MAX, SENTENCE_MAX, STEP_BYTES_MAX, TRACKS_MAX,
+    BLOCK_BYTES_MAX, COLUMNS_MAX, EXTENSIONS_MAX, FACTS_MAX, FILES_MAX, FORMAT_ABOUT_MAX, FORMATS_MAX, GIVE_BYTES, GIVES_MAX, INPUTS_MAX,
+    LOSSES_MAX, MEDIA_TYPE_MAX, NAME_PART_MAX, SENTENCE_MAX, STEP_BYTES_MAX, TRACKS_MAX,
 };
 #[cfg(feature = "local")]
 pub use local::{ExportModule, ExportModuleDyn};
 #[cfg(feature = "std")]
 pub use owned::sentence;
+#[cfg(feature = "std")]
+pub use recorded::RecordedOwned;
+pub use recorded::{Parts, Recorded, RecordedInput, feed_run, job_of};
 pub use request::{Axis, Channel, Clock, Column, Fact, Kind, Ratio, Request, Role, Scalar, Scale, Shape, Stored, Track};
 #[cfg(feature = "std")]
 pub use request::{AxisOwned, ChannelOwned, ColumnOwned, FactOwned, RequestOwned, ScalarOwned, ShapeOwned, TrackOwned};
@@ -67,14 +76,18 @@ pub use request::{AxisOwned, ChannelOwned, ColumnOwned, FactOwned, RequestOwned,
 /// The wire version of the contract, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
 
-/// How a host treats an export module: a minute per call, no safe stop, no devices.
-pub const CONTRACT: Contract = Contract::new("eventfull_export_api", VERSION, Duration::from_secs(60));
+/// How a host treats an export module: a minute per call, no safe stop, no devices, the credit of a feed.
+pub const CONTRACT: Contract =
+    Contract::new("eventfull_export_api", VERSION, Duration::from_secs(60)).with_credit(eventfull_feed_api::INPUT_CREDIT);
 
 /// Writes recorded data in the file formats of other programs.
 #[ww_api_root]
 pub trait ExportModuleApi {
     /// What the module says about itself. Its formats are in there too, see [Formats::of].
     ww_impl!(module: eventfull_module_api::ModuleApi);
+    /// Takes the inputs of tracks of [`Shape::SampleBlocks`], one attach each, in the order of the request. The output run of
+    /// an attach is [feed_run]; it takes no tracks back.
+    ww_impl!(feed: eventfull_feed_api::FeedApi);
     /// Whether this export can be written, what it would not keep, and which files it makes. Starts nothing.
     #[effect(read)]
     fn check(request: Request<'i>) -> Result<Verdict<'i>, ExportError<'i>>;
@@ -90,6 +103,11 @@ pub trait ExportModuleApi {
     /// The next bytes, after `Next::Take`.
     #[effect(edit)]
     fn take(job: JobId) -> Result<Step<'i>, ExportError<'i>>;
+    /// The next bytes of an export whose tracks come over the feed. It waits for them, and answers without any after a while.
+    ///
+    /// `nth` counts the calls of the export from 0, and the answers follow it: [GIVES_MAX] may wait at once.
+    #[effect(edit)]
+    fn give(job: JobId, nth: u32) -> Result<Step<'i>, ExportError<'i>>;
     /// Drops an export at any point. An export that is not there is no error.
     #[effect(edit)]
     fn cancel(job: JobId);

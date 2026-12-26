@@ -5,6 +5,9 @@
 //! its target and renamed over it, so a stopped or failed export leaves no half file. Only the files named by
 //! [Exporter::replacing] are written over.
 //!
+//! A format whose files are as large as the recording takes its samples as recorded blocks (MOD-24): a [BlockSource] brings
+//! them, and [`Exporter::over_blocks`] carries them past the calls.
+//!
 //! The calls are async, as the contract is. A module in the app answers at once; block on them on a thread of the export's
 //! own.
 
@@ -18,6 +21,7 @@ mod job;
 mod keep;
 mod mark;
 mod preview;
+mod recorded;
 mod rows;
 mod samples;
 mod source;
@@ -34,6 +38,7 @@ pub use grid::{GridError, GridTable};
 pub use job::{Done, Exporter, Order, Pace, Progress};
 pub use keep::is_there;
 pub use preview::PREVIEW_BYTES_MAX;
+pub use recorded::{BlockExporter, BlockModule, BlockSource, Blocks, Feeding, FeedingItems, Recording};
 pub use rows::{PIECE_ROWS_MAX, ROW_BYTES_MAX, RowError, Rows};
 pub use samples::{SamplesError, SamplesTable};
 pub use source::Source;

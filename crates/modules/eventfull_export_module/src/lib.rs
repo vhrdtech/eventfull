@@ -7,6 +7,9 @@
 //!   named, in order, with lists of matching lengths and valid text.
 //! - **Files** are [OutFile]s to write and seek in. The kit hands their bytes out in steps of the size the contract
 //!   allows. A format opens no file and knows no path.
+//! - **Recorded samples** of a format whose files are as large as the recording come as they were stored, not as columns in
+//!   calls: it is a [BlockFormat], one async function over a [BlockJob]. The kit cuts the span, places the runs and says what
+//!   is missing. The same format reads the store itself inside an app, and a feed in a program of its own.
 //! - **Settings** many formats share are ready in [settings].
 //!
 //! A format with one line per change of a digital signal:
@@ -65,12 +68,15 @@ mod files;
 mod format;
 pub mod losses;
 mod module;
+mod recorded;
 mod request;
 pub mod settings;
 pub mod text;
 
 /// The contract's types, and those of what a module says about itself.
 pub use eventfull_export_api as api;
+/// What recorded samples come as.
+pub use eventfull_feed as feed;
 pub use eventfull_module_api as module_api;
 
 pub use cell::Cell;
@@ -78,3 +84,4 @@ pub use eventfull_module_kit::JOBS_MAX;
 pub use files::{Files, OutFile, WAITING_MAX};
 pub use format::{End, Format, Result, Writer, bad_block, failed, too_large, unfit};
 pub use module::Module;
+pub use recorded::{BlockFormat, BlockJob, BlockWriting, InputItems, Items, NoFeed, ReadFault, Stretch, items};

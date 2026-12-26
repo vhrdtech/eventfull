@@ -27,6 +27,7 @@ pub(crate) fn plain(shape: ShapeKind) -> Recorded {
         ShapeKind::CanFrames => bus(),
         ShapeKind::Levels => pins(),
         ShapeKind::Grid => spectrogram(),
+        ShapeKind::SampleBlocks => panic!("check_blocks has its own tracks"),
         ShapeKind::Unknown(n) => panic!("a shape the contract does not have: {n}"),
     }
 }
@@ -109,11 +110,13 @@ pub(crate) fn largest(shape: ShapeKind) -> Recorded {
             let values = (i16::MIN..=i16::MAX).cycle().take(steps * 3).collect();
             grid(Stored::I16, 3, (0..).take(steps).collect(), ValuesOwned::I16(values))
         }
+        ShapeKind::SampleBlocks => panic!("check_blocks has its own tracks"),
         ShapeKind::Unknown(n) => panic!("a shape the contract does not have: {n}"),
     }
 }
 
-const STORED: [Stored; 11] = [
+/// Every type of a sample.
+pub(crate) const STORED: [Stored; 11] = [
     Stored::I8,
     Stored::U8,
     Stored::I16,
@@ -138,7 +141,7 @@ fn empty(recorded: Recorded) -> Recorded {
             *count = Some(0);
         }
         ShapeOwned::Samples { frames, missing, .. } => (*frames, *missing) = (Some(0), Some(0)),
-        ShapeOwned::Unknown(_) => {}
+        ShapeOwned::SampleBlocks { .. } | ShapeOwned::Unknown(_) => {}
     }
     Recorded::new(track, vec![])
 }
@@ -152,13 +155,13 @@ fn uncounted(mut recorded: Recorded) -> Recorded {
             *count = None;
         }
         ShapeOwned::Samples { frames, missing, .. } => (*frames, *missing) = (None, None),
-        ShapeOwned::Unknown(_) => {}
+        ShapeOwned::SampleBlocks { .. } | ShapeOwned::Unknown(_) => {}
     }
     recorded
 }
 
 /// A name with what has a meaning in some file format, and a character outside the 16-bit ones.
-const NAME: &str = "a \"b\"; <c> & 'd',\t#\r\n]]> \\ 🦀\u{0}";
+pub(crate) const NAME: &str = "a \"b\"; <c> & 'd',\t#\r\n]]> \\ 🦀\u{0}";
 
 /// `recorded` with a fact of every type at its bounds, on a clock with neither date nor whole rate, and with the same
 /// awkward name for each part.
@@ -200,7 +203,7 @@ fn awkward(mut recorded: Recorded) -> Recorded {
                 NAME.clone_into(text);
             }
         }
-        ShapeOwned::Unknown(_) => {}
+        ShapeOwned::SampleBlocks { .. } | ShapeOwned::Unknown(_) => {}
     }
     recorded
 }

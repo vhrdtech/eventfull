@@ -14,6 +14,14 @@ pub const MEDIA_TYPE_MAX: usize = 128;
 pub const FACTS_MAX: usize = 256;
 /// The tracks of one export.
 pub const TRACKS_MAX: usize = 1024;
+/// The parts of runs that the samples of one track come from.
+pub const INPUTS_MAX: usize = 1024;
+/// The calls of `give` that may wait at once in one export.
+pub const GIVES_MAX: u32 = 2;
+/// The bytes of all pieces an honest module gives in one answer to `give`. More is allowed, up to [STEP_BYTES_MAX].
+///
+/// Two answers of this size under way carry more than larger ones do.
+pub const GIVE_BYTES: usize = 512 << 10;
 /// The columns of a table, and the channels, buses or signals of a track.
 pub const COLUMNS_MAX: usize = 1024;
 /// The files one export makes.

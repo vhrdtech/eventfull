@@ -75,6 +75,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_export_can`](crates/modules/eventfull_export_can) | modules | CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng |
 | [`eventfull_export_client`](crates/modules/eventfull_export_client) | modules | Export modules of eventfull that are programs of their own, called by an app as those built in: started, each call with a limit, ended |
 | [`eventfull_export_host`](crates/modules/eventfull_export_host) | modules | The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview |
+| [`eventfull_export_iq`](crates/modules/eventfull_export_iq) | modules | Raw IQ for the exports of eventfull: samples as they were recorded, one after the other, with a SigMF description beside them |
 | [`eventfull_export_json`](crates/modules/eventfull_export_json) | modules | JSON for the exports of eventfull: a table as one object with its facts and columns, written in pieces |
 | [`eventfull_export_mf4`](crates/modules/eventfull_export_mf4) | modules | ASAM MDF 4 for the exports of eventfull: tables, samples and CAN frames in one measurement file, typed, with units and times |
 | [`eventfull_export_module`](crates/modules/eventfull_export_module) | modules | The author's kit for export modules of eventfull: a format and its writer as two plain traits, output files to write and seek in, shared settings, exact numbers as text |

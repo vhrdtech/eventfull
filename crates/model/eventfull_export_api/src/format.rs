@@ -53,6 +53,8 @@ pub enum ShapeKind {
     Levels,
     /// Values over time and one more axis.
     Grid,
+    /// Channels sampled at one rate, taken as the blocks they were recorded in over the feed.
+    SampleBlocks,
 }
 
 /// How a format is shown before the export.

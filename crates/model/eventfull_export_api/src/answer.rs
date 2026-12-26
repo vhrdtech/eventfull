@@ -22,7 +22,8 @@ pub struct Verdict<'i> {
 /// A file of an export. The host makes its path: the person's name, then `suffix`, a dot and `extension`.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct FilePlan<'i> {
-    /// What follows the person's name, empty for the first file. See [is_suffix](crate::is_suffix).
+    /// What follows the person's name: nothing for the first file, and for another only where its extension differs from
+    /// those of all others. See [is_suffix](crate::is_suffix).
     pub suffix: &'i str,
     /// The extension without the dot. See [is_extension](crate::is_extension).
     pub extension: &'i str,

@@ -69,7 +69,8 @@ impl First {
             ShapeOwned::CanFrames { frames, .. } => *frames = all,
             ShapeOwned::Levels { changes, .. } => *changes = all,
             ShapeOwned::Grid { steps, .. } => *steps = all,
-            ShapeOwned::Unknown(_) => {}
+            // recorded blocks have no preview: their files are not for reading
+            ShapeOwned::SampleBlocks { .. } | ShapeOwned::Unknown(_) => {}
         }
         Ok(Self { track, blocks, losses })
     }
