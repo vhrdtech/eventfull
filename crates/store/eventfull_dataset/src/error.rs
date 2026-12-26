@@ -4,6 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use eventfull_store::StoreError;
+use exact_units::Bytes;
 
 use crate::{CellCount, ColumnIndex, RowCount, WriteError};
 
@@ -51,6 +52,12 @@ pub enum DatasetError {
         asked: CellCount,
         /// The most one read gives.
         max: CellCount,
+    },
+    /// One read asks for texts of more bytes than [READ_BYTES_MAX](crate::READ_BYTES_MAX). Read fewer rows at a time;
+    /// [scan](crate::scan) does so by itself.
+    TooLong {
+        /// The most one read gives.
+        max: Bytes<u64>,
     },
     /// More columns or axes than a table or a grid may have.
     TooWide {
@@ -104,6 +111,7 @@ impl fmt::Display for DatasetError {
                 write!(f, "column {column:?} has {} cells where the first has {}", cells.get(), rows.get())
             }
             Self::TooMany { asked, max } => write!(f, "{} cells asked for at once, {} at most", asked.get(), max.get()),
+            Self::TooLong { max } => write!(f, "texts of more than {} bytes asked for at once", max.get()),
             Self::TooWide { has, max } => write!(f, "{has} columns or axes, {max} at most"),
             Self::Axis { axis, why } => write!(f, "axis {axis:?}: {why}"),
             Self::Damaged(how) => write!(f, "damaged: {how}"),

@@ -9,7 +9,7 @@ use eventfull_store::{ClockNames, Store, StoreError, WallClock};
 use eventfull_time::{Clock, Tick};
 use ww_tape::ClockNum;
 
-use super::columns::{Tracks, check_cells, definitions, rows_with_cells};
+use super::columns::{Tracks, check_cells, definitions, longest_gap, rows_with_cells};
 use super::place::{OpenRun, Place, ROWS_CLOCK, check_note, put_all, value_of};
 use super::{ROWS_WITHOUT_CELL_MAX, WriteError};
 use crate::stored::{DatasetOwned, StoredKindOwned, StoredTableOwned};
@@ -188,15 +188,15 @@ impl TableWriter {
         // the checks of a table held in memory are those of its cells
         let block = HeldTable::new(self.columns.clone(), Conditions::default(), cells)?;
         let all: Vec<&Values> = self.columns.places().into_iter().map(|at| block.cells(at)).collect::<Result<_, _>>()?;
-        let added = all.first().map_or(0, |values| values.len() as u64);
-        let ticks = self.ticks_of(added)?;
+        let added = all.first().map_or(0, |values| values.len());
+        let ticks = self.ticks_of(added as u64)?;
         for (column, values) in self.columns.iter().zip(&all) {
             check_cells(column, values, self.rows)?;
         }
         let with_cells = self.with_cells(&all, added)?;
-        let pushed = self.tracks.push(&all, added as usize, ticks.start);
+        let pushed = self.tracks.push(&all, added, ticks.start);
         self.keep(pushed)?;
-        self.rows += added;
+        self.rows += added as u64;
         self.with_cells = with_cells;
         if self.rows > 0 {
             // every column is written up to its last row, an item missing there too
@@ -219,12 +219,20 @@ impl TableWriter {
         Err(DatasetError::TooMany { asked, max })
     }
 
-    /// The rows up to the last cell once `cells` are added. Refused: too many after it in a table without numbers.
-    fn with_cells(&self, cells: &[&Values], added: u64) -> Result<u64, WriteError> {
-        let in_block = cells.iter().map(|values| rows_with_cells(values) as u64).max().unwrap_or(0);
+    /// The rows up to the last cell once the `added` rows of `cells` are. Refused: too many one after the other without a
+    /// cell, in a table without numbers.
+    fn with_cells(&self, cells: &[&Values], added: usize) -> Result<u64, WriteError> {
+        let in_block = cells.iter().map(|values| rows_with_cells(values)).max().unwrap_or(0) as u64;
         let with_cells = if in_block > 0 { self.rows + in_block } else { self.with_cells };
-        let rows = RowCount::new(self.rows + added - with_cells);
-        if rows > ROWS_WITHOUT_CELL_MAX && !self.columns.iter().any(Column::is_number) {
+        if self.columns.iter().any(Column::is_number) {
+            return Ok(with_cells);
+        }
+        let max = ROWS_WITHOUT_CELL_MAX.get();
+        let after = self.rows + added as u64 - with_cells;
+        // a shorter block is told by the rows after its last cell
+        let within = if added as u64 > max { longest_gap(cells, added) } else { 0 };
+        let rows = RowCount::new(after.max(within));
+        if rows > ROWS_WITHOUT_CELL_MAX {
             return Err(WriteError::NoCells { rows, max: ROWS_WITHOUT_CELL_MAX });
         }
         Ok(with_cells)

@@ -37,6 +37,7 @@ mod place;
 mod table;
 
 use crate::RowCount;
+pub(crate) use columns::is_first_track;
 pub use columns::{MISSING_FLAG, TEXT_BYTES_MAX};
 pub use error::WriteError;
 pub use grid::{GRID_CELLS_MAX, NewGrid, write_grid};

@@ -246,7 +246,7 @@ fn put(store: &Store, path: &str, value: PathValueOwned) {
 
 fn table_at(store: &Store, path: &str) -> StoredRows {
     match open(store, path).expect("opens") {
-        OpenDataset::Table(rows) => rows,
+        OpenDataset::Table(rows) => *rows,
         OpenDataset::Grid(_) => panic!("a grid"),
     }
 }
@@ -254,7 +254,7 @@ fn table_at(store: &Store, path: &str) -> StoredRows {
 /// The table that `table` describes, or why it does not open.
 fn described(store: &Store, table: &StoredTableOwned) -> Result<StoredRows, DatasetError> {
     match open_version(store, &table_value(table))? {
-        OpenDataset::Table(rows) => Ok(rows),
+        OpenDataset::Table(rows) => Ok(*rows),
         OpenDataset::Grid(_) => panic!("a grid"),
     }
 }

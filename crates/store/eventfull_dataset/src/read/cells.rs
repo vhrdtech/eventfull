@@ -200,16 +200,17 @@ impl StoredCells {
         let count = asked.iter().map(|r| (r.end - r.start) as usize).product();
         // the box was checked: no more cells than one read gives
         let mut out = vec![f64::NAN; count];
-        let mut filled = 0;
+        // told by cell, not by number: a tile read twice stands for no other
+        let mut seen = vec![false; count];
         let visit = self.run.chain_of(self.track).grid_cells::<T>(&self.index, 0..1, asked, 0, |tile| {
             let GridValues::Cells(values) = tile.values else { return };
             for (from, to, len) in overlap(tile.cells, asked) {
                 let from = values.get(from * shape.lanes..(from + len) * shape.lanes).unwrap_or_default();
                 let cells = from.chunks_exact(shape.lanes).filter_map(|cell| cell.get(part));
-                for (cell, v) in out.iter_mut().skip(to).take(len).zip(cells) {
+                for ((cell, seen), v) in out.iter_mut().zip(&mut seen).skip(to).take(len).zip(cells) {
                     if let Some(v) = scaled(shape.scale, number(*v)) {
                         *cell = v;
-                        filled += 1;
+                        *seen = true;
                     }
                 }
             }
@@ -217,6 +218,7 @@ impl StoredCells {
         if let Some(e) = visit.first_unread {
             return Err(e.into());
         }
+        let filled = seen.iter().filter(|seen| **seen).count();
         if filled != count {
             return Err(DatasetError::Damaged(format!(
                 "quantity {:?}: {filled} of {count} cells are there",

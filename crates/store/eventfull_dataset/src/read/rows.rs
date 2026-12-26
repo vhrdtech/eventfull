@@ -1,5 +1,6 @@
 //! A table kept in a project.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::{ControlFlow, Range};
@@ -16,8 +17,8 @@ use crate::source::Extremes;
 use crate::stored::{DatasetOwned, StoredKindOwned, StoredTableOwned};
 use crate::write::ROWS_WITHOUT_CELL_MAX;
 use crate::{
-    COLUMNS_MAX, ColumnIndex, ColumnKind, Columns, Conditions, DatasetError, Page, RowCount, RowIndex, RowSet, SCAN_ROWS, TableSource,
-    TableState, Values, scan,
+    COLUMNS_MAX, ColumnIndex, ColumnKind, Columns, Conditions, DatasetError, Page, READ_BYTES_MAX, RowCount, RowIndex, RowSet, SCAN_ROWS,
+    TableSource, TableState, Values, scan,
 };
 
 /// A table kept in a project, open to read.
@@ -267,6 +268,7 @@ impl TableSource for StoredRows {
         // the numbers of the rows cost memory too
         check_cells(count, columns.len().max(1))?;
         let mut bufs = NumberBufs::default();
+        let room = Cell::new(READ_BYTES_MAX.get());
         let cells = columns.iter().map(|at| {
             let column = self.columns.get(*at)?;
             let track = self.track(*at)?;
@@ -278,7 +280,7 @@ impl TableSource for StoredRows {
                 now.numbers_of(track, &column.name)?.read(rows.clone(), &mut bufs, &mut numbers)?;
                 Values::Numbers(numbers)
             } else {
-                events::values(&now.events(track, &self.cache)?, (&column.name, &column.kind), rows.clone())?
+                events::values(&now.events(track, &self.cache)?, (&column.name, &column.kind), rows.clone(), &room)?
             };
             Ok((*at, values))
         });
@@ -402,11 +404,20 @@ impl Now {
     }
 
     /// The rows up to the last cell of a column of items: of the column that ends first, and of the one that ends last.
+    /// Refused: more rows than so few cells stand for.
     fn last_cells(&self, table: &StoredTableOwned, cache: &Arc<ChunkCache>) -> Result<(u64, u64), DatasetError> {
         let mut ends = Vec::with_capacity(table.columns.len());
+        let mut cells = 0u64;
         for column in &table.columns {
-            let last = self.events(column.track, cache)?.extent().map(|(_, last)| last);
+            let reads = self.events(column.track, cache)?;
+            cells = cells.saturating_add(reads.len());
+            let last = reads.extent().map(|(_, last)| last);
             ends.push(last.and_then(|last| u64::try_from(last).ok()).map_or(0, |last| last + 1));
+        }
+        let most = ends.iter().copied().max().unwrap_or(0);
+        // a writer takes that many empty rows after the last cell, and as many again before the first of the next block
+        if most > cells.saturating_mul(2 * ROWS_WITHOUT_CELL_MAX.get() + 1) {
+            return Err(DatasetError::Damaged(format!("it has {cells} cells, the last in row {most}")));
         }
         Ok((ends.iter().copied().min().unwrap_or(0), ends.iter().copied().max().unwrap_or(0)))
     }

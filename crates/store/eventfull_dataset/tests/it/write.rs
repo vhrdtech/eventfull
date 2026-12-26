@@ -14,7 +14,8 @@ use eventfull_dataset::stored::{DatasetOwned, NOTE_BYTES_MAX};
 use eventfull_dataset::{
     Axis, CellBox, CellCount, Column, ColumnIndex, ColumnKind, Columns, Condition, Conditions, DatasetError, Date, GRID_CELLS_MAX,
     GridSource, NewGrid, NewTable, OpenDataset, Page, Parts, Quantity, ReadPart, RowCount, RowIndex, StoredCells, StoredRows,
-    TEXT_BYTES_MAX, TableDraft, TableSource, TableState, TableWriter, Unit, Values, WholeTable, WriteError, list_tables, open, write_grid,
+    TEXT_BYTES_MAX, TableDraft, TableSource, TableState, TableWriter, Unit, Values, WholeTable, WriteError, list_tables, open,
+    open_version, unlisted_runs, write_grid,
 };
 use eventfull_store::{CloseAs, RunOptions, Store, StoreOptions};
 use eventfull_time::{Clock, ClockOrigin, Rate, Tick};
@@ -87,7 +88,7 @@ fn texts(cells: &[Option<&str>]) -> Values {
 
 fn table(store: &Store, path: &str) -> StoredRows {
     match open(store, path).expect("opens") {
-        OpenDataset::Table(rows) => rows,
+        OpenDataset::Table(rows) => *rows,
         OpenDataset::Grid(_) => panic!("a grid"),
     }
 }
@@ -692,6 +693,59 @@ fn drafts_are_listed_together_by_one_entry_or_hidden() {
     assert!(is_hidden(&store, run));
     assert_eq!(store.path_value("data/g"), None);
     assert_eq!(list_tables(Vec::new()), Ok(None));
+}
+
+/// What a kill left before its import was listed is told at the next open: the file is cut before the entry that lists it.
+#[test]
+fn a_draft_that_a_kill_left_is_told_at_the_next_open() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (listed, left) = {
+        let store = store(root.path());
+        let mut writer = create(&store, PATH, gain());
+        writer.append(vec![numbers(&[1.0])]).expect("rows");
+        let listed = writer.run();
+        writer.finish().expect("whole");
+        let mut draft = TableDraft::begin(&store, new_table("data/a", gain())).expect("a draft");
+        draft.append(vec![numbers(&[1.0, 2.0])]).expect("rows");
+        let left = draft.run();
+        assert_eq!(unlisted_runs(&store), Ok(Vec::new()), "it is written");
+        let whole = draft.whole(String::new()).expect("whole");
+        // the file as a kill leaves it here
+        std::fs::copy(root.path().join("p.wwt"), root.path().join("killed.wwt")).expect("copied");
+        drop(whole);
+        assert_eq!(unlisted_runs(&store), Ok(Vec::new()), "one given up is hidden");
+        (listed, left)
+    };
+    let store = Store::open(&root.path().join("killed.wwt"), StoreOptions::deterministic()).expect("open");
+    assert_eq!(unlisted_runs(&store), Ok(vec![left]));
+    assert!(!is_hidden(&store, listed));
+    store.delete_run(left).expect("hidden");
+    assert_eq!(unlisted_runs(&store), Ok(Vec::new()));
+}
+
+/// A table put in the place of another leaves it one undo away, and among the older versions of the path.
+#[test]
+fn a_replaced_table_comes_back_by_one_undo() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = store(root.path());
+    let mut writer = create(&store, PATH, gain());
+    writer.append(vec![numbers(&[1.0, 2.0])]).expect("rows");
+    writer.finish().expect("whole");
+    let before = store.path_value(PATH);
+    let mut draft = TableDraft::begin(&store, NewTable { replace: true, ..new_table(PATH, gain()) }).expect("a draft");
+    draft.append(vec![numbers(&[7.0])]).expect("rows");
+    list_tables(vec![draft.whole(String::new()).expect("whole")]).expect("listed");
+    assert_eq!(stated(&store, PATH), Some(1));
+
+    let older = store.path_versions(PATH);
+    let kept = older.iter().find(|v| v.value == before).expect("among the older versions");
+    match open_version(&store, kept.value.as_ref().expect("a value")).expect("it reads") {
+        OpenDataset::Table(table) => assert_eq!(table.row_count(), RowCount::new(2)),
+        OpenDataset::Grid(_) => panic!("a grid"),
+    }
+    store.undo().expect("one undo");
+    assert_eq!(store.path_value(PATH), before);
+    assert_eq!(table(&store, PATH).row_count(), RowCount::new(2));
 }
 
 /// What a project does not take is refused before a run is begun.

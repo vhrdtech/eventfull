@@ -27,6 +27,11 @@ pub const TEXT_BYTES_MAX: usize = 1 << 20;
 /// The name space of the tracks' keys.
 const KEYS: u64 = ww_tape::api_root_id("eventfull_dataset");
 
+/// What the track of a table's column is in its key.
+pub(super) const COLUMN: &str = "column";
+/// What the track of a grid's quantity is in its key.
+pub(super) const QUANTITY: &str = "quantity";
+
 /// A level-0 summary node holds 2^this rows.
 const BASE_SHIFT: u8 = 6;
 
@@ -69,6 +74,13 @@ pub(super) fn track(what: &str, place: u32, name: &str, items: ItemsOwned, kind:
     }
 }
 
+/// Whether `def` is the first track of a table or a grid: its key is made of what it is, its place and its label. Its
+/// number is the file's by now.
+pub(crate) fn is_first_track(def: &TrackDefOwned) -> bool {
+    let key = |what| ww_tape::track_key(KEYS, &[Segment::Name(what), Segment::Index(0), Segment::Name(&def.label)]);
+    [COLUMN, QUANTITY].into_iter().any(|what| def.key == key(what))
+}
+
 /// Numbers of `element` with `channels` a cell, one sample or time step a tick; a grid with `axes`.
 pub(super) fn numbers(channels: u32, summaries: Option<SeriesSummarySpec>, axes: Vec<FixedAxisOwned>) -> TrackKindOwned {
     TrackKindOwned::Series(GridDefOwned {
@@ -103,7 +115,7 @@ pub(super) fn definitions(columns: &Columns) -> Vec<TrackDefOwned> {
             ColumnKind::Choice(_) => (plain(Element::U32), events.clone()),
             ColumnKind::Text => (ItemsOwned::RawBytes, events.clone()),
         };
-        track("column", place, &column.name, items, kind)
+        track(COLUMN, place, &column.name, items, kind)
     });
     each.collect()
 }
@@ -313,6 +325,36 @@ pub(super) fn rows_with_cells(values: &Values) -> usize {
         Values::Texts(cells) => cells.iter().rposition(Option::is_some),
     };
     last.map_or(0, |at| at + 1)
+}
+
+/// The most rows one after the other that have no cell, before one that has, of the `rows` rows of `values`.
+pub(super) fn longest_gap(values: &[&Values], rows: usize) -> u64 {
+    let mut has = vec![false; rows];
+    for cells in values {
+        match cells {
+            Values::Numbers(cells) => mark(&mut has, cells, |v| !v.is_nan()),
+            Values::Dates(cells) => mark(&mut has, cells, Option::is_some),
+            Values::Times(cells) => mark(&mut has, cells, Option::is_some),
+            Values::Texts(cells) => mark(&mut has, cells, Option::is_some),
+        }
+    }
+    let (mut longest, mut empty) = (0, 0);
+    for has in has {
+        if has {
+            longest = longest.max(empty);
+            empty = 0;
+        } else {
+            empty += 1;
+        }
+    }
+    longest
+}
+
+/// Marks in `has` the rows whose cell `is_there`.
+fn mark<C>(has: &mut [bool], cells: &[C], is_there: impl Fn(&C) -> bool) {
+    for (has, cell) in has.iter_mut().zip(cells) {
+        *has |= is_there(cell);
+    }
 }
 
 /// Push an item at the row of each cell that is there, its payload as `bytes` gives it.

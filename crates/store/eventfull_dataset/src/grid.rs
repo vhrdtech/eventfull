@@ -66,7 +66,10 @@ impl Axis {
                 if !(first + step * f64::from(*count)).is_finite() {
                     return refuse("a place is not finite");
                 }
-                if *step == 0.0 {
+                // where the step is lost in the rounding of a place, two of them are one
+                let at = |place: u32| first + step * f64::from(place);
+                let last = count - 1;
+                if last > 0 && (at(0) == at(1) || at(last - 1) == at(last)) || *step == 0.0 {
                     return refuse("its places neither rise nor fall");
                 }
             }

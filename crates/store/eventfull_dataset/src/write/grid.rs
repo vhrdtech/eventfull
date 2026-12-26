@@ -154,5 +154,5 @@ fn definition(quantity: &Quantity, parts: Parts, at: u32, axes: &[FixedAxisOwned
         element: ElementDesc::of(Element::F64),
         unit: unit_ref(&quantity.unit),
     };
-    track("quantity", at, &quantity.name, items, numbers(channels(parts), None, axes.to_vec()))
+    track(super::columns::QUANTITY, at, &quantity.name, items, numbers(channels(parts), None, axes.to_vec()))
 }

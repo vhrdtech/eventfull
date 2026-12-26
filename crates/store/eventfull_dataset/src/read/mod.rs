@@ -11,6 +11,7 @@ mod cells;
 mod events;
 mod numbers;
 mod rows;
+mod unlisted;
 
 use eventfull_core::{ClockKey, PathContentOwned, PathValueOwned, TrackId};
 use eventfull_store::{RunReader, Store};
@@ -21,12 +22,13 @@ pub use self::cells::StoredCells;
 pub use self::rows::StoredRows;
 use crate::DatasetError;
 use crate::stored::{DatasetOwned, NOTE_BYTES_MAX};
+pub use unlisted::unlisted_runs;
 
 /// What a path under `data/` holds, open to read.
 #[derive(Debug)]
 pub enum OpenDataset {
     /// Rows and columns.
-    Table(StoredRows),
+    Table(Box<StoredRows>),
     /// Cells along axes: one source for each quantity, their axes the same.
     Grid(Vec<StoredCells>),
 }
@@ -54,8 +56,13 @@ pub fn open_version(store: &Store, value: &PathValueOwned) -> Result<OpenDataset
     let PathContentOwned::Typed(item) = &value.content else {
         return Err(DatasetError::Damaged("the value at its path describes no table and no grid".to_owned()));
     };
-    match DatasetOwned::from_item(item)? {
-        DatasetOwned::Table(table) => StoredRows::open(store, table).map(OpenDataset::Table),
+    let dataset = DatasetOwned::from_item(item)?;
+    // a run that the path does not name is not kept for it: a compact could take its cells while it is shown
+    if dataset.run().is_some_and(|run| !value.runs.contains(&run)) {
+        return Err(DatasetError::Damaged("the value at its path does not name the run of its cells".to_owned()));
+    }
+    match dataset {
+        DatasetOwned::Table(table) => StoredRows::open(store, table).map(|rows| OpenDataset::Table(Box::new(rows))),
         DatasetOwned::Grid(grid) => cells::open(store, &grid).map(OpenDataset::Grid),
         DatasetOwned::Unknown(_) => Err(DatasetError::Damaged("a newer version wrote it".to_owned())),
     }

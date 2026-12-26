@@ -54,8 +54,8 @@ pub use held::HeldTable;
 #[cfg(feature = "fakes")]
 pub use memory::{MemoryGrid, MemoryTable};
 pub use model::{COLUMNS_MAX, Column, ColumnKind, Columns, NAME_BYTES_MAX, Role};
-pub use page::{CELLS_MAX, Page};
-pub use read::{OpenDataset, StoredCells, StoredRows, open, open_version};
+pub use page::{CELLS_MAX, Page, READ_BYTES_MAX};
+pub use read::{OpenDataset, StoredCells, StoredRows, open, open_version, unlisted_runs};
 pub use rows::RowSet;
 pub use source::{SCAN_ROWS, TableSource, TableState, scan};
 pub use unit::Unit;
