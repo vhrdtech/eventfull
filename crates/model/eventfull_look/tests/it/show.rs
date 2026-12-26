@@ -194,6 +194,26 @@ fn a_look_gives_every_part_of_an_item() {
 }
 
 #[test]
+fn what_is_alike_is_the_same_alone_and_among_the_details() {
+    let payload = bytes(&call());
+    let looks = [
+        (Some(LookOwned::line("x").like("{address:x} {gain}")), "1A3 0.561"),
+        (Some(LookOwned::line("x")), ""),
+        (Some(LookOwned::line("x").like("{nothing}")), ""),
+        (None, ""),
+    ];
+    for (look, want) in looks {
+        let shower = shower("Call", look.clone());
+        let mut like = "as ".to_owned();
+        shower.like(&payload, 3, &mut like).expect("an item");
+        assert_eq!(like, format!("as {want}"), "it adds to what is there: {look:?}");
+        assert_eq!(shower.show(&payload, 3).expect("an item").like, want, "{look:?}");
+        assert!(matches!(shower.like(&[], 3, &mut like), Err(ShowError::Item(_))), "no bytes");
+        assert_eq!(like, format!("as {want}"), "an error leaves it as it was");
+    }
+}
+
+#[test]
 fn an_item_that_no_rule_fits_is_usual_and_an_absent_row_is_left_out() {
     let look = LookOwned::line("{kind.len}")
         .class("kind", "Write", 2)

@@ -218,6 +218,21 @@ impl Shower {
         Ok(())
     }
 
+    /// Adds the kind of item it is among those of its track to `out`: [Shown::like], and nothing else is made.
+    ///
+    /// Adds nothing where the look does not say, or is not there.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that are no item of the type. `out` stays as it was.
+    pub fn like(&self, payload: &[u8], digits: u8, out: &mut String) -> Result<(), ShowError> {
+        let value = self.decode(payload)?;
+        if let Some(texts) = &self.texts {
+            texts.like.write(self.item(&value), digits, out);
+        }
+        Ok(())
+    }
+
     /// The class of the item, by which a lane colours it. 0 where the look names none.
     ///
     /// # Errors
