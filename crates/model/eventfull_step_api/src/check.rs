@@ -2,13 +2,10 @@
 
 use eventfull_module_api::{LABEL_MAX, Shape};
 use eventfull_table_api::entry::{self, Entry, EntryPart, ensure};
-use eventfull_table_api::{COLUMNS_MAX, DRAWN_MAX, EntriesError, TABLES_MAX, is_text};
+use eventfull_table_api::{DRAWN_MAX, EntriesError, is_text};
 use shrink_wrap::prelude::*;
 
-use crate::{
-    CONTRACT, DRAWN_SETTINGS_MAX, Drawn, DrawnAs, FIELD_MAX, INPUTS_MAX, InputInfo, KindNeeded, NEEDS_MAX, Need, RoleNeeded, StepInfo,
-    Steps,
-};
+use crate::{CONTRACT, DRAWN_SETTINGS_MAX, Drawn, DrawnAs, FIELD_MAX, KindNeeded, StepInfo, Steps};
 
 impl<'i> Steps<'i> {
     /// The steps a module's checked shape names, checked too. Every settings group they name is in the shape.
@@ -60,21 +57,11 @@ impl<'i> StepInfo<'i> {
     fn check(&self, at: usize) -> Result<(), EntriesError> {
         self.entry().check(at)?;
         ensure(is_text(self.menu, LABEL_MAX), at, EntryPart::Menu)?;
-        self.check_inputs(at)?;
+        entry::check_inputs(&self.inputs, at)?;
+        // a step without a table to work on is no step
+        let first = self.inputs.iter().next().transpose()?;
+        ensure(first.is_some_and(|input| input.tables_min > 0), at, EntryPart::Inputs)?;
         self.check_drawn(at)
-    }
-
-    fn check_inputs(&self, at: usize) -> Result<(), EntriesError> {
-        ensure((1..=INPUTS_MAX).contains(&self.inputs.len()), at, EntryPart::Inputs)?;
-        let mut tables = 0_usize;
-        for (n, input) in self.inputs.iter().enumerate() {
-            let input = input?;
-            // a step without a table to work on is no step
-            ensure(n > 0 || input.tables_min > 0, at, EntryPart::Inputs)?;
-            tables = tables.saturating_add(usize::from(input.tables_max));
-            ensure(input.is_right()?, at, EntryPart::Inputs)?;
-        }
-        ensure(tables <= TABLES_MAX, at, EntryPart::Inputs)
     }
 
     fn check_drawn(&self, at: usize) -> Result<(), EntriesError> {
@@ -102,30 +89,6 @@ impl<'i> StepInfo<'i> {
         let across = across?;
         let one_axis = input.tables_max == 1 && across.kind == KindNeeded::Number && across.columns_min == 1 && across.columns_max == 1;
         Ok(known && named && number && one_axis)
-    }
-}
-
-impl InputInfo<'_> {
-    fn is_right(&self) -> Result<bool, EntriesError> {
-        let mut right = is_text(self.label, LABEL_MAX)
-            && self.tables_max > 0
-            && self.tables_min <= self.tables_max
-            && (1..=NEEDS_MAX).contains(&self.needs.len());
-        for need in self.needs.iter() {
-            right = right && need?.is_right();
-        }
-        Ok(right)
-    }
-}
-
-impl Need<'_> {
-    fn is_right(&self) -> bool {
-        is_text(self.label, LABEL_MAX)
-            && !matches!(self.kind, KindNeeded::Unknown(_))
-            && !matches!(self.role, RoleNeeded::Unknown(_))
-            && self.columns_max > 0
-            && self.columns_min <= self.columns_max
-            && usize::from(self.columns_max) <= COLUMNS_MAX
     }
 }
 

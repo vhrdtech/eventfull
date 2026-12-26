@@ -516,7 +516,9 @@ version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
+ "exact_units",
  "shrink_wrap",
+ "wire_weaver",
  "ww_api",
  "ww_version",
 ]
@@ -531,11 +533,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_chart_module"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_module_api",
+ "eventfull_module_kit",
+ "eventfull_table_api",
+ "shrink_wrap",
+ "wire_weaver",
+]
+
+[[package]]
 name = "eventfull_chart_trial"
 version = "0.132.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_chart_draw",
+ "eventfull_chart_module",
  "eventfull_table_api",
  "libm",
  "shrink_wrap",
@@ -662,6 +677,19 @@ dependencies = [
  "wire_weaver_client",
  "ww_json",
  "ww_self",
+]
+
+[[package]]
+name = "eventfull_module_kit"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_table_api",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_version",
 ]
 
 [[package]]
@@ -1661,7 +1689,7 @@ checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 [[package]]
 name = "ve_chart"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 dependencies = [
  "exact_units",
  "libm",

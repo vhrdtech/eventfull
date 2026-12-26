@@ -65,6 +65,8 @@ pub(super) struct Floor {
     pub(super) has_right: bool,
     /// Whether the app has a scale of colours there already.
     has_colours: bool,
+    /// Whether it is a pane of the app.
+    pub(super) is_overlay: bool,
 }
 
 /// What kind of plane a pane has.
@@ -153,7 +155,12 @@ impl<'o, 'a> Counts<'o, 'a> {
                 On::Triangle { .. } => (PlaneKind::Triangle, false),
                 On::Unknown(_) => return Err(at(Why::Newer(What::Plane))),
             };
-            let floor = Floor { plane, has_right, has_colours: ground.has_colours };
+            let floor = Floor {
+                plane,
+                has_right,
+                has_colours: ground.has_colours,
+                is_overlay: true,
+            };
             self.layers(pane, &over.layers, floor)?;
         }
         Ok(())
@@ -203,7 +210,7 @@ impl<'o, 'a> Counts<'o, 'a> {
             }
             Plane::Unknown(_) => return Err(at(Why::Newer(What::Plane))),
         };
-        Ok(Floor { plane, has_right, has_colours: false })
+        Ok(Floor { plane, has_right, has_colours: false, is_overlay: false })
     }
 
     fn own_axis(&mut self, pane: usize, axis: AxisAt, own: &Axis<'_>) -> Result<(), Refused> {

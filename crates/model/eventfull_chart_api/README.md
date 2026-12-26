@@ -13,7 +13,20 @@ it with its own axes, fonts, colours and theme. A module never sends a picture, 
 - `Look`: what marks mean (`Role::Warning`), dashes, a symbol, a width. Never a colour.
 - `Layer::ids`, `Layer::card`, `Layer::click`: which thing a mark is, what its card says, and the one thing a click does.
 - `Click`: shows a track, selects a row, filters a table or copies a value, each by its place in what the app `Offered`.
-  The app gives each thing a key that it never gives to another. Setting a property of a device is refused unless a person allowed it.
+  The app gives each thing a key that it never gives to another. Setting a property of a device is refused unless a person
+  allowed it, and always in an overlay.
+
+## The call
+
+- `Charts` is what a module's shape says: each chart with its settings, the tables it needs, and how many tracks and properties
+  its clicks may name.
+- `Request`: one chart with its tables, settings, tracks, properties, the panes under an overlay, and the size and zoom of the tile.
+- `ChartModuleApi`: `begin`, `write` for each block of rows, `finish`, `take` for each message that comes out, and `cancel`. The
+  first message is the drawing, the others are its blocks.
+- `JobCheck` counts the turns on both sides: a message before all rows went in, or an end without a drawing, breaks the contract.
+- `Keys` are the app's keys of what a request names. A module never sees them.
+
+A call has 5 s (`CONTRACT`).
 
 ## How a drawing is taken
 

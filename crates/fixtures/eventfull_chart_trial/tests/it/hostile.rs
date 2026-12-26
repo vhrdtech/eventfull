@@ -4,7 +4,7 @@ use eventfull_chart_api::{
     AxisAt, AxisOfOwned, BlockOwned, ClickOwned, CountedOwned, Data, DrawnOwned, Error, FieldValuesOwned, Filler, Gap, GapWhy, LayerOwned,
     MarkOwned, OnOwned, OverOwned, Place, PlaneOwned, Refused, Role, Rule, Scale, Shown, Side, TimeOrigin, Track, What, Why, XyOwned,
 };
-use eventfull_chart_trial::{Sent, all_marks, axis, ladder, layer, offered, overlay, pack, series, smith};
+use eventfull_chart_trial::{Change as _, Sent, all_marks, axis, ladder, layer, offered, overlay, pack, series, smith};
 use eventfull_table_api::{ColumnAt, Region, ValuesOwned};
 use shrink_wrap::prelude::*;
 
@@ -311,7 +311,7 @@ fn an_overlay_names_each_pane_once() {
 
 #[test]
 fn a_block_out_of_turn_is_refused() {
-    let messages = pack().messages();
+    let messages = pack().messages().unwrap();
     let offered = offered(false);
     let filler = || Filler::new(&messages[0], &offered).unwrap();
     let send = |filler: &mut Filler, column, values| filler.block(&BlockOwned { column, values }.to_ww_bytes_owned().unwrap());
@@ -366,7 +366,7 @@ fn a_column_of_another_type_than_offered_is_not_drawn() {
 fn any_cut_of_a_drawing_is_refused_and_no_cut_of_a_block_panics() {
     let offered = offered(true);
     for sent in [smith(), ladder(), pack(), all_marks(), overlay()] {
-        let messages = sent.messages();
+        let messages = sent.messages().unwrap();
         for end in 0..messages[0].len() {
             let cut = Filler::new(&messages[0][..end], &offered);
             assert!(cut.is_err(), "{end} of {} bytes were taken", messages[0].len());

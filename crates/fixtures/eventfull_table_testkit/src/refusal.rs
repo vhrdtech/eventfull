@@ -6,10 +6,14 @@ use wire_weaver::call::CallError;
 
 /// The refusal in `result`. A module may refuse for its data or a setting, with a reason; anything else is a fault.
 ///
+/// # Errors
+///
+/// The refusal.
+///
 /// # Panics
 ///
 /// On a fault, with `case`.
-pub(crate) fn refusal<T>(case: &str, result: Result<T, RunError>) -> Result<T, JobErrorOwned> {
+pub fn refusal<T>(case: &str, result: Result<T, RunError>) -> Result<T, JobErrorOwned> {
     match result {
         Ok(right) => Ok(right),
         Err(RunError::Module(error)) => {
@@ -25,12 +29,20 @@ pub(crate) fn refusal<T>(case: &str, result: Result<T, RunError>) -> Result<T, J
 }
 
 /// Fails unless `result` tells the host that it broke the contract.
-pub(crate) fn is_bad_call<T: core::fmt::Debug>(case: &str, result: &Result<T, CallError<JobErrorOwned>>) {
+///
+/// # Panics
+///
+/// It does not, with `case`.
+pub fn is_bad_call<T: core::fmt::Debug>(case: &str, result: &Result<T, CallError<JobErrorOwned>>) {
     assert!(matches!(result, Err(CallError::Api(JobErrorOwned::BadCall { .. }))), "{case}: taken: {result:?}");
 }
 
 /// Fails unless `result` says that no such job runs.
-pub(crate) fn is_gone<T: core::fmt::Debug>(case: &str, result: &Result<T, CallError<JobErrorOwned>>) {
+///
+/// # Panics
+///
+/// It does not, with `case`.
+pub fn is_gone<T: core::fmt::Debug>(case: &str, result: &Result<T, CallError<JobErrorOwned>>) {
     assert!(
         matches!(result, Err(CallError::Api(JobErrorOwned::NoJob))),
         "{case}: the job still runs: {result:?}"

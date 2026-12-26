@@ -13,6 +13,10 @@ pub const ENTRY_ABOUT_MAX: usize = 300;
 pub const ENTRIES_MAX: usize = 64;
 /// The tables of one message.
 pub const TABLES_MAX: usize = 256;
+/// The kinds of tables a step or a chart takes: its own input, a reference.
+pub const INPUTS_MAX: usize = 16;
+/// The kinds of columns one input needs.
+pub const NEEDS_MAX: usize = 64;
 /// The columns of one message.
 pub const COLUMNS_MAX: usize = 4096;
 /// The conditions of one message.

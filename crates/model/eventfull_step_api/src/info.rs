@@ -1,5 +1,8 @@
 //! What a module says about its steps.
 
+use eventfull_table_api::InputInfo;
+#[cfg(feature = "std")]
+use eventfull_table_api::InputInfoOwned;
 use shrink_wrap::prelude::*;
 
 /// The steps of a module, as its shape carries them. [Steps::of] reads and checks them.
@@ -26,60 +29,6 @@ pub struct StepInfo<'i> {
     pub inputs: RefVec<'i, InputInfo<'i>>,
     /// The settings a person can draw in the plot.
     pub drawn: RefVec<'i, Drawn<'i>>,
-}
-
-/// A table a step takes: the one it works on, a reference, a bare substrate.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct InputInfo<'i> {
-    /// What it is, for the dialog that picks it.
-    pub label: &'i str,
-    /// The fewest tables of this kind: 0 where the step works without.
-    pub tables_min: u16,
-    /// The most tables of this kind.
-    pub tables_max: u16,
-    /// The columns it needs of each such table. It gets no other.
-    pub needs: RefVec<'i, Need<'i>>,
-}
-
-/// Columns a step needs of a table.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct Need<'i> {
-    /// What they are to the step: `Across`, `Counts`.
-    pub label: &'i str,
-    /// What their cells must be.
-    pub kind: KindNeeded,
-    /// The role of the columns an app proposes. The person may pick others: a role is often missing or wrong.
-    pub role: RoleNeeded,
-    /// The fewest columns.
-    pub columns_min: u16,
-    /// The most columns.
-    pub columns_max: u16,
-}
-
-/// What the cells of a needed column must be.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = unib32)]
-pub enum KindNeeded {
-    /// Numbers. They come as `F64`, whatever they are stored in.
-    Number,
-    /// Moments of the calendar.
-    Date,
-    /// Texts or choices.
-    Text,
-}
-
-/// The role of the columns an app proposes for a need.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = unib32)]
-pub enum RoleNeeded {
-    /// Any.
-    Any,
-    /// What was set: the axis across.
-    Independent,
-    /// What was measured.
-    Measured,
-    /// How far another may be off.
-    ErrorOf,
-    /// Names of rows.
-    Label,
 }
 
 /// A setting a person can draw in the plot of a table.

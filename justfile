@@ -206,10 +206,12 @@ release-files: && example-shapes
 # A shape file holds the version of the kit, so each version bump makes these stale.
 # Write the shape files of the example modules of docs/modules.md (then commit them)
 example-shapes:
-    cargo build -q -p eventfull_example_reader -p eventfull_example_step -p eventfull_example_pipeline
+    cargo build -q -p eventfull_example_chart -p eventfull_example_pipeline -p eventfull_example_reader -p eventfull_example_step
+    target/debug/ladder_chart --shape
+    target/debug/example_pipeline --shape
     target/debug/thermolog_reader --shape
     target/debug/smoothing_step --shape
-    target/debug/example_pipeline --shape
+    cp target/debug/ladder_chart.shape crates/fixtures/eventfull_example_chart/
     cp target/debug/thermolog_reader.shape crates/fixtures/eventfull_example_reader/
     cp target/debug/smoothing_step.shape crates/fixtures/eventfull_example_step/
     cp target/debug/example_pipeline.shape crates/fixtures/eventfull_example_pipeline/

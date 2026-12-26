@@ -5546,12 +5546,12 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Where: `eventfull_module_kit/src/`, `eventfull_module_client/src/`, `eventfull_program_testkit/src/`.
   - Tested: `eventfull_module_kit/src/{jobs,talk}.rs`, `eventfull_export_trial/tests/it/`, `eventfull_table_trial/tests/it/`.
 - ✅ **MOD-16 module-guide**
-  - A guide for authors of step and reader modules: a new crate, settings with units and ranges, the check, the work with
+  - A guide for authors of step, reader and chart modules: a new crate, settings with units and ranges, the check, the work with
     progress, the tests, the program, the shape file, the module folder, allowing, limits and changing settings later.
-  - Two example modules that the guide shows: a running mean over rows, and a reader of a made temperature log. A test compares
-    the guide's code with them, and CI checks the shape file of each program.
-  - Where: `docs/modules.md`, `crates/fixtures/eventfull_example_{step,reader}/`, `.github/workflows/ci.yml`.
-  - Tested: `eventfull_example_reader/tests/it/` (the reader, the guide), `eventfull_example_step/tests/it/`.
+  - Three example modules that the guide shows: a running mean over rows, a reader of a made temperature log, and a ladder of
+    frames. A test compares the guide's code with them, and CI checks the shape file of each program.
+  - Where: `docs/modules.md`, `crates/fixtures/eventfull_example_{step,reader,chart}/`, `.github/workflows/ci.yml`.
+  - Tested: `eventfull_example_reader/tests/it/` (the reader, the guide), `eventfull_example_{step,chart}/tests/it/`.
 - ✅ **MOD-17 pipeline-contract**
   - A pipeline module takes tracks and settings and gives tracks: `describe`, `check`, `start`, `switch`, `status`, `stop`, and the block feed.
   - `describe` gives each pipeline's inputs, outputs, looks and the definitions of its item types; `check` gives a plan with the definition of every output, or an error with its group, field, line and column.
@@ -5830,16 +5830,29 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
     It sends no picture, font, colour, link or command. An overlay lies on a chart of the app and must mean the
     same plane, units and scales.
   - A layer has at most one click: show a track, select a row, filter a table, copy a field. Setting a property of a device is
-    refused unless a person allowed it, when the drawing comes and again at the click. Things are found by key.
+    refused unless a person allowed it, when the drawing comes and again at the click. Never from an overlay. Things are found by key.
+  - The app asks for a picture of the tables, tracks and properties a person picked, for the size and zoom of a tile. Rows go in and
+    the drawing comes out by the same turns as in a step. A call has 5 s.
+  - An author writes a `Chart` as one async function with a `Sheet` for the marks. The kit cuts texts to their limits and checks each
+    drawing as an app does before it is sent.
   - Every limit is a constant. A refusal says which mark and why. 100 000 boxes with colours, ids, cards and clicks are encoded,
     checked and converted in about 20 ms.
-  - Open: the host and the kit of a module's author, handles that are dragged.
-  - Where: `eventfull_chart_api/src/`. Tested: `eventfull_chart_trial/tests/it/`, fuzz target `chart-drawing`.
+  - Open: handles that are dragged.
+  - Where: `eventfull_chart_api/src/`, `eventfull_chart_module/src/`, `eventfull_chart_{client,program}/src/`.
+  - Tested: `eventfull_chart_trial/tests/it/`, fuzz target `chart-drawing`, `eventfull_chart_testkit` (`check_charts`),
+    `eventfull_chart_module_trial/tests/it/`.
 - ✅ **DATA-14 chart-draw**
   - A checked drawing becomes a chart of `ve_chart`, or layers over one of the app, which says first what its panes mean (`Grounds`).
     An overlay moves no axis of the app, and its marks lie under the app's lines, which win a click.
   - Where: `eventfull_chart_draw/src/`. Tested: `eventfull_chart_trial/tests/it/pictures.rs` (a Smith chart, a ladder, a pack, every mark),
     `overlays.rs`.
+- ✅ **DATA-15 chart-host**
+  - A tile shows a chart of a module, which may hang, fail or panic: asking and showing return at once. A module draws one picture
+    at a time for all its tiles, on one thread, and of the asks of a tile only the newest is kept.
+  - The last good picture stays, marked as old after 1 s or once the newest failed. A picture has 30 s in all.
+  - A click sets a property only where a person allowed it for charts and for this module, on the picture that is shown and not old, and
+    only what the card said. The module hears of no property before.
+  - Where: `eventfull_chart_host/src/`. Tested: `eventfull_chart_module_trial/tests/it/{tile,host,program}.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 
