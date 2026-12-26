@@ -7,7 +7,7 @@ use eventfull_module_host::{
     AllowList, EndReason, Ended, ModuleClient, ModuleFile, OpenPart, Running, StartError, Started, Starter, start,
 };
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use tokio_util::context::TokioContext;
 use wire_weaver::CallContext;
 use wire_weaver::call::{Error, ErrorKind, ItemStream};
@@ -33,6 +33,8 @@ pub struct Program<C> {
     runtime: Handle,
     /// The number of the last attach of a feed, held by the feed that runs.
     attaches: Mutex<u32>,
+    /// Held for reading by calls that wait in the module, for writing while the streams of a feed open.
+    waiting_calls: RwLock<()>,
 }
 
 /// A client has no text of its own.
@@ -63,7 +65,7 @@ impl<C: ModuleClient + WwClient> Program<C> {
         let answer_max = contract.answer_max;
         async move {
             let Started { client, running, open } = started.await?;
-            Ok(Self { client, running, open, answer_max, runtime: Handle::current(), attaches: Mutex::new(0) })
+            Ok(Self { client, running, open, answer_max, runtime: Handle::current(), attaches: Mutex::new(0), waiting_calls: RwLock::new(()) })
         }
     }
 }
@@ -106,6 +108,19 @@ impl<C> Program<C> {
     /// it for each attach, and hold it until the feed is over: attaches to one program never overlap.
     pub async fn feed_turn(&self) -> MutexGuard<'_, u32> {
         self.attaches.lock().await
+    }
+
+    /// Hold this around a call that waits in the module for something to happen, such as for the bytes of a file. It waits
+    /// while a feed [opens its streams](Self::opening_streams).
+    pub async fn waiting_call(&self) -> RwLockReadGuard<'_, ()> {
+        self.waiting_calls.read().await
+    }
+
+    /// Hold this while the streams of a feed open: a module opens a stream only when none of its calls runs, so calls that
+    /// wait there one after the other would keep it from that for ever. It waits for the [ones](Self::waiting_call) under
+    /// way, and no new one begins.
+    pub async fn opening_streams(&self) -> RwLockWriteGuard<'_, ()> {
+        self.waiting_calls.write().await
     }
 
     /// Runs `work` where the program's streams and timers find their runtime. It has no limit: what may hang in it goes
