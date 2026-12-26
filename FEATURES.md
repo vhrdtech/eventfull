@@ -5256,6 +5256,7 @@ the same name was dropped (see below).
 - ✅ **QRY-2 range-analysis**
   - Questions over a range: `buckets` (count, least, most, mean, RMS), `histogram` (also of lengths and intervals),
     `spectrum` with its peaks, floor and bands, `search` by level, value or text, `compare` of two tracks, runs or ranges.
+    `search` takes a least `gap`: matches nearer to each other are one row, so a click that rings is found once.
   - Times are read and told on any clock of the project, or on the asking program's own (`Source::on_clock`).
     Reads and replies are bounded; a cut answer says where, and a caller sets lower limits or stops a question
     (`Budget`). Live and unsaved data of an open store is included.

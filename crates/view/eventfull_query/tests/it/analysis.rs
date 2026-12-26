@@ -11,7 +11,7 @@ use eventfull_samples::hosts;
 use eventfull_samples::status::Shown;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{MemoryBound, Store, StoreOptions};
-use eventfull_time::{ClockKey, ClockMap, Tick};
+use eventfull_time::{ClockKey, ClockMap, Tick, Ticks};
 use exact_units::Fixed;
 use serde_json::Value;
 
@@ -121,6 +121,60 @@ fn pages_of_a_search_find_the_same_as_one() {
     }
 }
 
+/// Three clicks a second apart, each 60 ms of a triangle at 10 kHz: it passes a level three times, 20 ms apart.
+fn clicks() -> (SampleStore, Source) {
+    let store = SampleStore::short(1).expect("the sample is written");
+    let stretches = [(0, 600), (1_000_000_000, 600), (2_000_000_000, 600)];
+    store.gapped_series("mic", Ticks(100_000), &stretches).expect("the clicks are written");
+    let source = Source::open(store.project_path(), "eventfull_query tests").expect("the sample opens");
+    (store, source)
+}
+
+#[test]
+fn a_least_gap_makes_one_row_of_a_click_that_rings() {
+    let (_store, source) = clicks();
+    let search = |more: &str| ask(&source, &format!(r#"{{"question": "search", "track": "mic", "above": 0.5{more}}}"#));
+    assert_eq!(rows(&search(""), "found").len(), 9, "each peak by itself");
+    // from the last sample of a peak to the first of the next: 15.2 ms
+    assert_eq!(rows(&search(r#", "gap": "15.2ms""#), "found").len(), 9, "no gap is under the least");
+    let whole = search(r#", "gap": "20ms""#);
+    let found = rows(&whole, "found");
+    let told: Vec<_> = found.iter().map(|f| (f["number"].as_u64(), f["count"].as_u64())).collect();
+    assert_eq!(told, [76, 676, 1_276].map(|first| (Some(first), Some(3 * 49))), "{whole}");
+    for f in found {
+        near(&f["value"], 1.0);
+        assert_eq!((&f["open_start"], &f["open_end"]), (&false.into(), &false.into()), "{f}");
+    }
+    let page = search(r#", "gap": "20ms", "limit": 2"#);
+    let cursor = page["found"]["next"].as_str().expect("a third click");
+    let rest = search(&format!(r#", "gap": "20ms", "limit": 2, "cursor": "{cursor}""#));
+    assert_eq!(rows(&rest, "found"), &found[2..]);
+}
+
+#[test]
+fn a_click_cut_by_the_budget_says_that_it_goes_on() {
+    let (_store, source) = clicks();
+    // each page ends between two peaks
+    let budget = Budget { values_max: 200, ..Budget::default() };
+    let (mut found, mut cursor) = (Vec::new(), String::new());
+    for _ in 0..100 {
+        let asked = format!(r#"{{"question": "search", "track": "mic", "above": 0.5, "gap": "20ms"{cursor}}}"#);
+        let answer = source.ask_within(&question(&asked), &budget).unwrap_or_else(|e| panic!("{asked}: {e}"));
+        let answer = serde_json::to_value(&answer).expect("an answer serialises");
+        found.extend(rows(&answer, "found").iter().cloned());
+        let Some(next) = answer["found"]["next"].as_str() else { break };
+        cursor = format!(r#", "cursor": "{next}""#);
+    }
+    assert!(found.len() > 3, "the pages cut the clicks: {found:?}");
+    // a click on two pages is a row of each, the later one open at its start
+    let clicks = found.iter().filter(|row| row["open_start"] == false).count();
+    let counted: u64 = found.iter().filter_map(|row| row["count"].as_u64()).sum();
+    assert_eq!((clicks, counted), (3, 9 * 49), "{found:?}");
+    for pair in found.windows(2) {
+        assert!(pair[1]["open_start"] == false || pair[0]["open_end"] == true, "{pair:?}");
+    }
+}
+
 #[test]
 fn a_search_says_what_it_lacks() {
     let sample = sample(Shown::Done);
@@ -131,6 +185,10 @@ fn a_search_says_what_it_lacks() {
     assert!(no.contains("samples hold no texts"), "{no}");
     let no = refused(&source, r#"{"question": "search", "track": "rx.level", "above": 1, "below": 0}"#);
     assert!(no.contains("above"), "{no}");
+    for gap in ["0ms", "-5ms", "soon"] {
+        let no = refused(&source, &format!(r#"{{"question": "search", "track": "rx.level", "above": 0, "gap": "{gap}"}}"#));
+        assert!(no.contains("gap"), "{no}");
+    }
 }
 
 #[test]
@@ -228,6 +286,16 @@ fn items_are_searched_by_field_length_and_interval() {
     };
     assert_eq!(search(r#""field": "peak", "above": 0.65"#), [7, 8, 9]);
     assert_eq!(search(r#""field": "peak", "above": 0.65, "edges": true"#), [7]);
+    // nine starts 10 ms after another, each 1 ms long: 9 ms from the end of one to the next
+    assert_eq!(search(r#""field": "peak", "above": 0.65, "gap": "9ms""#), [7, 8, 9]);
+    assert_eq!(search(r#""field": "peak", "above": 0.65, "gap": "10ms""#), [7]);
+    let joined = ask(
+        &source,
+        r#"{"question": "search", "track": "crackle", "field": "peak", "above": 0.65, "gap": "10ms"}"#,
+    );
+    let row = &rows(&joined, "found")[0];
+    assert_eq!(row["count"], 3, "{row}");
+    near(&row["value"], 0.9);
     assert_eq!(search(r#""field": "peak", "equals": "0.3""#), [3]);
     assert_eq!(search(r#""field": "(interval)", "above": 0.012"#), [5]);
     assert_eq!(search(r#""field": "(length)", "above": 0.5"#), [0_u64; 0]);

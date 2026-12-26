@@ -200,6 +200,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_pulse`: a small client of PulseAudio's native protocol, every length from the server bounded (AUD-17).
 - `eventfull-audio-check shared` prints an endpoint's levels without taking it from other programs (AUD-17).
 - `in_use` names the programs that record through the sound server, not the server (AUD-16).
+- `search` takes `gap`, the least time between two rows: a click that rings around the level is one row (QRY-2).
 
 ### Changed
 

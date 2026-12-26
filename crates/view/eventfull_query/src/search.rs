@@ -6,6 +6,7 @@ use eventfull_time::{Tick, TickSpan};
 use eventfull_view::decode::CellValue;
 use serde::{Deserialize, Serialize};
 
+use crate::compare::ticks_of;
 use crate::error::QueryError;
 use crate::items::{Field, FieldValue, field};
 use crate::names::TrackName;
@@ -49,6 +50,9 @@ pub struct SearchArgs {
     pub contains: Option<String>,
     /// Only the first of the items that match one after another. Samples always come so.
     pub edges: bool,
+    /// The least time between two rows: `5ms`. Matches nearer to each other are one row, so a click that rings around
+    /// the level is found once.
+    pub gap: Option<String>,
     /// The most rows.
     pub limit: Option<u32>,
     /// Where to go on.
@@ -74,7 +78,7 @@ pub struct SearchAnswer {
     pub trouble: Vec<String>,
 }
 
-/// An item that matches, or samples in a row that do.
+/// An item that matches, or samples in a row that do; with [SearchArgs::gap] those near to each other.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FoundRow {
     /// When it is.
@@ -83,21 +87,23 @@ pub struct FoundRow {
     pub run: String,
     /// Its number in its run, the first one of samples; none while it is not in the file yet.
     pub number: Option<u64>,
-    /// Samples in a row that match; 1 for an item.
+    /// How many match: samples in a row, 1 for an item; with [SearchArgs::gap] all those of the row.
     pub count: u64,
     /// The field or channel that matches.
     pub field: String,
-    /// Its value; of samples the one furthest above or below the level, else the first.
+    /// Its value; of several the one furthest above or below the level, else the first.
     pub value: FieldValue,
     /// Its unit; empty for none.
     pub unit: String,
-    /// All the fields of an item.
+    /// All the fields of an item, the first one of several.
     pub fields: Vec<Field>,
     /// Fields not shown.
     pub fields_left: u64,
-    /// Samples match from the first one read, or from a gap: the stretch may start earlier.
+    /// Samples match from the first one read, or from a break: the stretch may start earlier. With [SearchArgs::gap] the
+    /// row may go on that of the page before.
     pub open_start: bool,
-    /// Samples match up to the last one read, or to a gap: the stretch may end later.
+    /// Samples match up to the last one read, or to a break: the stretch may end later. With [SearchArgs::gap] the row
+    /// may go on on the next page.
     pub open_end: bool,
 }
 
@@ -205,7 +211,8 @@ impl Want {
     }
 }
 
-/// Where a page starts: `1200+3` after 3 items at tick 1200; `h` where the one before matched; `@1100` where it starts.
+/// Where a page starts: `1200+3` after 3 items at tick 1200; `h` where the one before matched; `@1100` where it starts;
+/// `~1150` where the last match ends, when a match that is near enough goes on its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Mark {
     tick: i64,
@@ -213,11 +220,16 @@ struct Mark {
     /// Whether what comes before matches too
     held: bool,
     previous: Option<i64>,
+    matched: Option<i64>,
 }
 
 impl Mark {
     fn read(cursor: &str) -> Option<Self> {
         let (tick, rest) = cursor.split_once('+')?;
+        let (rest, matched) = match rest.split_once('~') {
+            Some((rest, matched)) => (rest, Some(matched.parse().ok()?)),
+            None => (rest, None),
+        };
         let (rest, previous) = match rest.split_once('@') {
             Some((rest, previous)) => (rest, Some(previous.parse().ok()?)),
             None => (rest, None),
@@ -228,13 +240,15 @@ impl Mark {
             skip: skip.parse().ok()?,
             held,
             previous,
+            matched,
         })
     }
 
     fn text(self) -> String {
         let held = if self.held { "h" } else { "" };
         let previous = self.previous.map(|p| format!("@{p}")).unwrap_or_default();
-        format!("{}+{}{held}{previous}", self.tick, self.skip)
+        let matched = self.matched.map(|m| format!("~{m}")).unwrap_or_default();
+        format!("{}+{}{held}{previous}{matched}", self.tick, self.skip)
     }
 }
 
@@ -254,13 +268,14 @@ pub(crate) fn answer(view: &View<'_>, args: &SearchArgs) -> Result<SearchAnswer,
     let asked = times.range(view, &chosen, (args.from.as_deref(), args.to.as_deref()))?;
     let want = Want::new(args)?;
     let limit = limit(args.limit)?;
+    let gap = args.gap.as_deref().map(|typed| gap_of(&chosen, typed)).transpose()?;
     let wrong = || QueryError::Argument { name: "cursor", why: "not one of an answer".to_owned() };
     let mark = args.cursor.as_deref().map(|c| Mark::read(c).ok_or_else(wrong)).transpose()?;
     let span = match mark {
         Some(m) => TickSpan::new(Tick(m.tick.max(asked.start().0)), asked.end()).ok_or_else(wrong)?,
         None => asked,
     };
-    let place = Place { view, chosen: &chosen, times: &times, span, mark, limit };
+    let place = Place { view, chosen: &chosen, times: &times, span, mark, limit, gap };
     let page = match holding {
         Holding::Items => place.items(&want, args)?,
         Holding::Samples => place.samples(&want, args)?,
@@ -280,6 +295,14 @@ pub(crate) fn answer(view: &View<'_>, args: &SearchArgs) -> Result<SearchAnswer,
     })
 }
 
+/// The least gap `typed`, in ticks of `chosen`.
+fn gap_of(chosen: &Chosen, typed: &str) -> Result<i64, QueryError> {
+    match ticks_of(chosen, "gap", typed)? {
+        gap if gap > 0 => Ok(gap),
+        _ => Err(QueryError::Argument { name: "gap", why: "it is longer than nothing: 5ms".to_owned() }),
+    }
+}
+
 /// Where a page is searched.
 struct Place<'p> {
     view: &'p View<'p>,
@@ -288,6 +311,16 @@ struct Place<'p> {
     span: TickSpan,
     mark: Option<Mark>,
     limit: usize,
+    /// Matches nearer to each other than this are one row, in ticks
+    gap: Option<i64>,
+}
+
+/// The items of the row being filled.
+#[derive(Clone, Copy)]
+struct Joined {
+    first: i64,
+    /// The end of the last match
+    end: i64,
 }
 
 /// The field of an item that is looked at: one, or any.
@@ -310,6 +343,23 @@ impl Look<'_> {
 }
 
 impl Place<'_> {
+    /// Whether a match at `tick` goes on the row whose last match ends at `matched`.
+    fn is_near(&self, matched: i64, tick: i64) -> bool {
+        self.gap.is_some_and(|gap| tick.saturating_sub(matched) < gap)
+    }
+
+    /// Adds a match to `row`, the items of `joined` with it.
+    fn join(&self, row: &mut FoundRow, joined: Joined, found: &Field, want: &Want) {
+        row.count += 1;
+        row.at = self
+            .times
+            .span(TickSpan::new(Tick(joined.first), Tick(joined.end)).unwrap_or(TickSpan::instant(Tick(joined.first))));
+        let further = real(&found.value).zip(real(&row.value)).is_some_and(|(x, kept)| want.is_further(x, kept));
+        if further {
+            row.value = found.value.clone();
+        }
+    }
+
     fn items(&self, want: &Want, args: &SearchArgs) -> Result<Page, QueryError> {
         if want.is_level() && args.field.is_none() {
             return Err(QueryError::Argument {
@@ -328,6 +378,9 @@ impl Place<'_> {
         let skip = mark.filter(|m| m.tick == self.span.start().0).map_or(0, |m| m.skip);
         let mut held = mark.is_some_and(|m| m.held);
         let mut page = Page::default();
+        // the end of the last match of the page before; then the items of the row being filled
+        let carried = mark.and_then(|m| m.matched);
+        let mut joined: Option<Joined> = None;
         // the tick of the last item seen and how many were seen there
         let mut seen = (i64::MIN, 0_u64);
         page.cut = events_within(self.view, self.chosen, self.span, &mut |e| {
@@ -348,9 +401,24 @@ impl Place<'_> {
             };
             let found = look.found(want);
             let before = std::mem::replace(&mut held, found.is_some());
+            if let (Some(found), Some(j)) = (&found, &mut joined) {
+                let is_near = self.is_near(j.end, e.start);
+                if let Some(row) = page.rows.last_mut().filter(|_| is_near) {
+                    j.end = j.end.max(e.end);
+                    self.join(row, *j, found, want);
+                    page.read += 1;
+                    return ControlFlow::Continue(());
+                }
+            }
             if let Some(found) = found.filter(|_| !(args.edges && before)) {
                 if page.rows.len() == self.limit {
-                    page.next = Some(Mark { tick: e.start, skip: seen.1 - 1, held: before, previous });
+                    page.next = Some(Mark {
+                        tick: e.start,
+                        skip: seen.1 - 1,
+                        held: before,
+                        previous,
+                        matched: None,
+                    });
                     return ControlFlow::Break(());
                 }
                 let cells = match &mut look {
@@ -360,6 +428,7 @@ impl Place<'_> {
                 // a length or an interval is known without the fields
                 cells.read(e);
                 let (fields, fields_left) = cells.fields();
+                joined = Some(Joined { first: e.start, end: e.end });
                 page.rows.push(FoundRow {
                     at: self.times.span(e.span()),
                     run: self.view.runs().of(e.run).short,
@@ -370,7 +439,7 @@ impl Place<'_> {
                     unit: found.unit,
                     fields,
                     fields_left,
-                    open_start: false,
+                    open_start: carried.is_some_and(|matched| self.is_near(matched, e.start)),
                     open_end: false,
                 });
             }
@@ -382,7 +451,11 @@ impl Place<'_> {
                 Look::One(p) if p.is_interval() => p.previous,
                 _ => None,
             };
-            page.next = Some(Mark { tick: cut, skip: 0, held, previous });
+            let matched = joined.map(|j| j.end).or(carried).filter(|end| self.is_near(*end, cut));
+            if let Some(row) = page.rows.last_mut().filter(|_| matched.is_some()) {
+                row.open_end = true;
+            }
+            page.next = Some(Mark { tick: cut, skip: 0, held, previous, matched });
         }
         if let (Look::One(p), None) = (&look, mark) {
             if want.is_level() {
@@ -408,11 +481,13 @@ impl Place<'_> {
         let mut before: Option<Tail> = None;
         // whether the sample before is known not to match: a page starts where a stretch does, unless it says it went on
         let mut known = self.mark.is_some_and(|m| !m.held);
+        let carried = self.mark.and_then(|m| m.matched);
+        let named = (channel.name.as_str(), channel.unit.as_str());
         let max = self.view.budget().samples(channel.width);
         page.cut = samples(self.view, self.chosen, (self.span, max), &mut |part, first, numbers| {
             if first == part.samples.start {
                 if before.as_ref().is_some_and(|b| !part.follows(b)) {
-                    page.rows.extend(open.take().map(|s| self.row(s, (&channel.name, &channel.unit), true)));
+                    page.rows.extend(open.take().map(|s| self.row(s, named)));
                     known = false;
                 }
                 before = Some(part.tail());
@@ -421,20 +496,29 @@ impl Place<'_> {
                 let x = part.value(v);
                 page.read += 1;
                 if !want.holds_number(x) {
-                    page.rows.extend(open.take().map(|s| self.row(s, (&channel.name, &channel.unit), false)));
                     known = true;
+                    if let Some(s) = &mut open {
+                        s.goes_on = false;
+                        if !part.tick(i).is_some_and(|tick| self.is_near(s.last, tick)) {
+                            page.rows.extend(open.take().map(|s| self.row(s, named)));
+                        }
+                    }
                     continue;
                 }
                 let Some(tick) = part.tick(i) else { continue };
+                // the sample before was near enough, this one may not be
+                if open.as_ref().is_some_and(|s| !s.goes_on && !self.is_near(s.last, tick)) {
+                    page.rows.extend(open.take().map(|s| self.row(s, named)));
+                }
                 if let Some(s) = &mut open {
-                    (s.count, s.last, s.step) = (s.count + 1, tick, part.step());
+                    (s.count, s.last, s.step, s.goes_on) = (s.count + 1, tick, part.step(), true);
                     if want.is_further(x, s.value) {
                         s.value = x;
                     }
                     continue;
                 }
                 if page.rows.len() == self.limit {
-                    page.next = Some(Mark { tick, skip: 0, held: !known, previous: None });
+                    page.next = Some(Mark { tick, skip: 0, held: !known, previous: None, matched: None });
                     return ControlFlow::Break(());
                 }
                 open = Some(Stretch {
@@ -445,19 +529,25 @@ impl Place<'_> {
                     step: part.step(),
                     count: 1,
                     value: x,
-                    open_start: !known,
+                    open_start: !known || carried.is_some_and(|matched| self.is_near(matched, tick)),
+                    goes_on: true,
                 });
             }
             ControlFlow::Continue(())
         })?;
         if let Some(cut) = page.cut {
-            page.next = Some(Mark { tick: cut, skip: 0, held: open.is_some(), previous: None });
+            let held = open.as_ref().is_some_and(|s| s.goes_on);
+            let matched = open.as_ref().map(|s| s.last).or(carried).filter(|last| self.is_near(*last, cut));
+            page.next = Some(Mark { tick: cut, skip: 0, held, previous: None, matched });
+            if let Some(s) = &mut open {
+                s.goes_on = held || matched.is_some();
+            }
         }
-        page.rows.extend(open.map(|s| self.row(s, (&channel.name, &channel.unit), true)));
+        page.rows.extend(open.map(|s| self.row(s, named)));
         Ok(page)
     }
 
-    fn row(&self, s: Stretch, (field, unit): (&str, &str), open_end: bool) -> FoundRow {
+    fn row(&self, s: Stretch, (field, unit): (&str, &str)) -> FoundRow {
         #[expect(clippy::cast_possible_truncation, reason = "the ticks of one step")]
         let end = s.last.saturating_add((s.step.round() as i64).max(1));
         let span = TickSpan::new(Tick(s.first), Tick(end)).unwrap_or(TickSpan::instant(Tick(s.first)));
@@ -472,12 +562,12 @@ impl Place<'_> {
             fields: Vec::new(),
             fields_left: 0,
             open_start: s.open_start,
-            open_end,
+            open_end: s.goes_on,
         }
     }
 }
 
-/// Samples in a row that match.
+/// Samples in a row that match, or that are near enough to each other.
 struct Stretch {
     run: String,
     number: u64,
@@ -487,6 +577,17 @@ struct Stretch {
     count: u64,
     value: f64,
     open_start: bool,
+    /// Whether the last sample read matches
+    goes_on: bool,
+}
+
+/// A value as a number; none for a text or a flag.
+fn real(value: &FieldValue) -> Option<f64> {
+    match value {
+        FieldValue::Int(x) => number(CellValue::Int(*x)),
+        FieldValue::Number(x) => Some(*x),
+        FieldValue::Flag(_) | FieldValue::Text(_) => None,
+    }
 }
 
 #[cfg(test)]
@@ -495,16 +596,17 @@ mod tests {
 
     #[test]
     fn a_mark_reads_as_it_is_written() {
-        for (tick, skip, held, previous) in [
-            (5, 0, false, None),
-            (-3, 7, true, None),
-            (9, 1, true, Some(-8)),
-            (0, 0, false, Some(2)),
+        for (tick, skip, held, previous, matched) in [
+            (5, 0, false, None, None),
+            (-3, 7, true, None, None),
+            (9, 1, true, Some(-8), None),
+            (0, 0, false, Some(2), Some(-1)),
+            (0, 0, true, None, Some(3)),
         ] {
-            let mark = Mark { tick, skip, held, previous };
+            let mark = Mark { tick, skip, held, previous, matched };
             assert_eq!(Mark::read(&mark.text()), Some(mark));
         }
-        for bad in ["", "5", "5+", "5+h", "x+1", "5+1@", "5+1@x"] {
+        for bad in ["", "5", "5+", "5+h", "x+1", "5+1@", "5+1@x", "5+1~", "5+1~2@3"] {
             assert_eq!(Mark::read(bad), None, "{bad}");
         }
     }

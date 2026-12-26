@@ -153,6 +153,7 @@ asks!(SearchCommand, "search", page, |c, limit, cursor| Question::Search(SearchA
     equals: c.equals,
     contains: c.contains,
     edges: c.edges,
+    gap: c.gap,
     limit,
     cursor
 }));
