@@ -267,6 +267,10 @@ fn a_table_whose_path_does_not_name_its_run_is_refused() {
     let store = store(root.path());
     let value = texts_at(&store, &[0, 1, 2], Some(3));
     let run = value.runs[0];
+    let other = store.begin_run(&record("other"), RunOptions::deterministic()).expect("a run").id();
+    let second = PathValueOwned { runs: vec![other, run], ..value.clone() };
+    put(&store, PATH, second);
+    assert!(matches!(table(&store, PATH), Err(DatasetError::Damaged(_))), "only the first run keeps its rows");
     put(&store, PATH, PathValueOwned { runs: Vec::new(), ..value });
     if table(&store, PATH).is_err() {
         return;

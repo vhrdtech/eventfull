@@ -57,9 +57,9 @@ pub fn open_version(store: &Store, value: &PathValueOwned) -> Result<OpenDataset
         return Err(DatasetError::Damaged("the value at its path describes no table and no grid".to_owned()));
     };
     let dataset = DatasetOwned::from_item(item)?;
-    // a run that the path does not name is not kept for it: a compact could take its cells while it is shown
-    if dataset.run().is_some_and(|run| !value.runs.contains(&run)) {
-        return Err(DatasetError::Damaged("the value at its path does not name the run of its cells".to_owned()));
+    // a path keeps the data of the first run it names alone: the cells of another could go while the table is shown
+    if dataset.run().is_some_and(|run| value.runs.first() != Some(&run)) {
+        return Err(DatasetError::Damaged("the value at its path does not name the run of its cells first".to_owned()));
     }
     match dataset {
         DatasetOwned::Table(table) => StoredRows::open(store, table).map(|rows| OpenDataset::Table(Box::new(rows))),
