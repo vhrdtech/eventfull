@@ -1,13 +1,22 @@
 //! The runs of a job in a store.
+//!
+//! - An output names its attachment and its input runs from its first moment on ([mark]), so a later start of the app finds
+//!   what a crash left.
+//! - An output that nobody needs is hidden by entries of the machine ([shown]): no Undo of a person steps on them.
 
-use std::collections::BTreeMap;
+mod mark;
+mod output;
+mod shown;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::Arc;
 
 use eventfull_core::RunId;
 use eventfull_feed::{RunTrack, Runs, RunsError};
 use eventfull_feed_api::{HowOwned, Input, Position};
-use eventfull_store::{Pressure, Store, StoreWriter};
+use eventfull_store::{CloseAs, Pressure, Store, StoreWriter};
+use eventfull_time::Tick;
 use exact_units::Bytes;
 use ww_tape::{ClockDefOwned, ClockNum, DescribeOwned, TrackDefOwned, TrackNum};
 
@@ -16,10 +25,18 @@ use crate::reader::StoreReader;
 use crate::sink::{FeedEnd, OUTPUT_BYTES_MAX, StoreSink};
 use crate::source::{StoreSource, StoreTrack};
 
+use self::output::MayWrite;
+
+pub use self::output::{OutputError, StoreOutput};
+
 /// Begins the run that a job writes.
 pub type BeginRun = dyn Fn() -> Result<StoreWriter, Box<dyn Error + Send + Sync>> + Send + Sync;
 
 /// Tracks of a store as the inputs of a job, and runs of a store for what comes out.
+///
+/// Where the outputs go into another store than the inputs come from, [with_output](Self::with_output) names it: without
+/// it no output there can be replaced, taken back or found again.
+#[derive(Clone)]
 pub struct StoreRuns {
     store: Arc<Store>,
     tracks: Vec<StoreTrack>,
@@ -27,6 +44,11 @@ pub struct StoreRuns {
     begin: Arc<BeginRun>,
     origin: Vec<(String, String)>,
     bytes_max: Bytes<u64>,
+    /// The store of the outputs
+    output: Arc<Store>,
+    /// Whose outputs they are; None for a job that nobody looks for later
+    attachment: Option<String>,
+    room: Option<Arc<MayWrite>>,
 }
 
 impl StoreRuns {
@@ -38,6 +60,9 @@ impl StoreRuns {
         begin: impl Fn() -> Result<StoreWriter, Box<dyn Error + Send + Sync>> + Send + Sync + 'static,
     ) -> Self {
         Self {
+            output: Arc::clone(&store),
+            attachment: None,
+            room: None,
             store,
             tracks,
             pressure,
@@ -57,6 +82,45 @@ impl StoreRuns {
     #[must_use]
     pub fn with_bytes_max(self, max: Bytes<u64>) -> Self {
         Self { bytes_max: max, ..self }
+    }
+
+    /// The outputs go into `store`, which is where `begin` begins them. Without this it is the store of the inputs.
+    #[must_use]
+    pub fn with_output(self, store: Arc<Store>) -> Self {
+        Self { output: store, ..self }
+    }
+
+    /// The outputs are those of the attachment `name`: the place where the app has this pipeline attached, by a name that is
+    /// the same at the next start.
+    ///
+    /// Each output says so from its beginning, with the runs that go in. That is how [left_over](Runs::left_over) finds it
+    /// again, also after a crash. A name takes 1 to [TRACK_ORIGIN_VALUE_MAX](eventfull_core::TRACK_ORIGIN_VALUE_MAX) bytes;
+    /// no output begins under another.
+    #[must_use]
+    pub fn of_attachment(self, name: impl Into<String>) -> Self {
+        Self { attachment: Some(name.into()), ..self }
+    }
+
+    /// Asks `may_write` before each write of an output whether there is room for that many bytes more, on the disk for
+    /// example. They are counted as they come, not as the store packs them.
+    ///
+    /// A no ends the job as failed. Nothing is written after it, and what was written stays. The limit of each run
+    /// ([with_bytes_max](Self::with_bytes_max)) holds beside it.
+    #[must_use]
+    pub fn with_room(self, may_write: impl Fn(Bytes<u64>) -> bool + Send + Sync + 'static) -> Self {
+        Self { room: Some(Arc::new(may_write)), ..self }
+    }
+
+    /// What the hidden runs of the outputs' store take, on disk or in memory: replaced outputs, those taken back, and runs
+    /// hidden by others. A [compact](Store::compact) frees it.
+    ///
+    /// It reads the list of chunks of each hidden run, so it is for a page of settings and not for each frame.
+    ///
+    /// # Errors
+    ///
+    /// A run does not read.
+    pub fn hidden_bytes(&self) -> Result<Bytes<u64>, RunsError> {
+        shown::hidden_bytes(&self.output).map_err(runs)
     }
 
     fn defined(&self) -> Result<Vec<RunTrack>, Box<dyn Error + Send + Sync>> {
@@ -82,9 +146,24 @@ impl StoreRuns {
         all.ok_or_else(|| "a track of the job has no definition".into())
     }
 
+    /// The runs that go in, each once.
+    fn input_runs(&self) -> BTreeSet<RunId> {
+        self.tracks.iter().map(|track| track.run).collect()
+    }
+
     fn is_live(&self, run: RunId) -> bool {
         self.store.run_state(run).is_some_and(|state| !state.is_closed() && !state.ended_aborted())
     }
+}
+
+/// The id of a run as a feed has it.
+fn of_feed(run: RunId) -> eventfull_feed_api::RunId {
+    eventfull_feed_api::RunId { record: run.record, nonce: run.nonce }
+}
+
+/// The id of a run as the store has it.
+fn of_store(run: eventfull_feed_api::RunId) -> RunId {
+    RunId { record: run.record, nonce: run.nonce }
 }
 
 /// `error` as a cause.
@@ -95,7 +174,7 @@ fn runs(error: impl Into<Box<dyn Error + Send + Sync>>) -> RunsError {
 impl Runs for StoreRuns {
     type Source = StoreSource;
     type Reader = StoreReader;
-    type Writer = StoreSink;
+    type Writer = StoreOutput;
 
     fn tracks(&self) -> Result<Vec<RunTrack>, RunsError> {
         self.defined().map_err(RunsError)
@@ -113,21 +192,30 @@ impl Runs for StoreRuns {
         StoreReader::new(&self.store, &self.tracks, self.pressure).map_err(runs)
     }
 
-    fn begin(&self) -> Result<(eventfull_feed_api::RunId, StoreSink), RunsError> {
-        let writer = (self.begin)().map_err(RunsError)?;
-        let RunId { record, nonce } = writer.id();
-        let sink = StoreSink::for_module(writer, &self.inputs()?).map_err(runs)?;
+    fn begin(&self) -> Result<(eventfull_feed_api::RunId, StoreOutput), RunsError> {
+        let inputs = self.inputs()?;
+        let mark = self.attachment.as_deref().map(|name| mark::rows(name, &self.input_runs())).transpose()?;
+        let mut writer = (self.begin)().map_err(RunsError)?;
+        if let Some(rows) = mark
+            && let Err(refused) = writer.origin(mark::MARK, &rows)
+        {
+            // nobody could find it again; the first error is the one to tell
+            drop(writer.close(CloseAs::Aborted { why: "it could not be marked as an output" }));
+            return Err(runs(refused));
+        }
+        let run = writer.id();
+        let sink = StoreSink::for_module(writer, &inputs).map_err(runs)?;
         let sink = sink.with_origin(self.origin.clone()).with_bytes_max(self.bytes_max);
-        Ok((eventfull_feed_api::RunId { record, nonce }, sink))
+        Ok((of_feed(run), StoreOutput::new(sink, self.room.clone())))
     }
 
-    fn end(&self, writer: StoreSink, how: &HowOwned) -> Result<(), RunsError> {
+    fn end(&self, writer: StoreOutput, how: &HowOwned) -> Result<(), RunsError> {
         let end = match how {
             HowOwned::Finished => FeedEnd::Finished,
             HowOwned::Failed(why) => FeedEnd::Stopped { why },
             _ => FeedEnd::Stopped { why: "it was stopped" },
         };
-        writer.close(end).map(drop).map_err(runs)
+        writer.close(end).map_err(runs)
     }
 
     fn after(&self, done: &[Position]) -> Result<Self, RunsError> {
@@ -140,13 +228,38 @@ impl Runs for StoreRuns {
                 _ => return Err(runs(format!("track {} of this run does not go into the job", at.track.get()))),
             }
         }
-        Ok(Self {
-            store: Arc::clone(&self.store),
-            tracks,
-            pressure: self.pressure,
-            begin: Arc::clone(&self.begin),
-            origin: self.origin.clone(),
-            bytes_max: self.bytes_max,
-        })
+        Ok(Self { tracks, ..self.clone() })
+    }
+
+    fn newest(&self) -> Result<Vec<(TrackNum, Tick)>, RunsError> {
+        let mut newest = Vec::with_capacity(self.tracks.len());
+        for track in &self.tracks {
+            if let Some(start) = self.store.newest_final(track.run, track.id).map_err(runs)? {
+                newest.push((track.number, start));
+            }
+        }
+        Ok(newest)
+    }
+
+    /// Shows `new` over each track where `old` is shown, then hides `old`: at no moment is neither shown. The same call
+    /// again changes nothing. Refused, with nothing changed, where `new` is not whole or a named path holds `old`.
+    fn replace(&self, old: eventfull_feed_api::RunId, new: eventfull_feed_api::RunId) -> Result<(), RunsError> {
+        shown::replace(&self.output, of_store(old), of_store(new))
+    }
+
+    /// Hides `run`, and ends it first where a crash of its job left it open. The same call again changes nothing. Refused
+    /// while it is written, and where a named path holds it.
+    fn take_back(&self, run: eventfull_feed_api::RunId) -> Result<(), RunsError> {
+        shown::take_back(&self.output, of_store(run))
+    }
+
+    /// The outputs of this attachment over the same input runs that nobody writes and nobody closed: an open of the project
+    /// ended them, or their writer went in this process. None without [of_attachment](StoreRuns::of_attachment).
+    fn left_over(&self) -> Result<Vec<eventfull_feed_api::RunId>, RunsError> {
+        let Some(name) = &self.attachment else {
+            return Ok(Vec::new());
+        };
+        let rows = mark::rows(name, &self.input_runs())?;
+        Ok(mark::left_over(&self.output, &rows).into_iter().map(of_feed).collect())
     }
 }
