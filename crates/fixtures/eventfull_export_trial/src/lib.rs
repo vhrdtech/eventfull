@@ -6,11 +6,16 @@ use std::io::Write as _;
 use eventfull_export_iq::Iq;
 use eventfull_export_module::api::{FilePlanOwned, FormatInfoOwned, Preview, RequestOwned, ShapeKind, Takes, VerdictOwned};
 use eventfull_export_module::{BlockFormat, BlockJob, BlockWriting, Files, Format, Module, Result, Writer, failed};
+use eventfull_export_sound::Wav;
 use eventfull_export_text::{Csv, Tsv};
 
-/// An honest module: the text formats, and raw IQ over recorded blocks.
+/// An honest module: the text formats, WAV, and raw IQ over recorded blocks.
 pub fn trial() -> Module {
-    Module::new("tech.vhrd.export-trial", "Text", "1.0.0", "MIT").format(Csv).format(Tsv).block_format(Iq)
+    Module::new("tech.vhrd.export-trial", "Text", "1.0.0", "MIT")
+        .format(Csv)
+        .format(Tsv)
+        .format(Wav)
+        .block_format(Iq)
 }
 
 /// A module whose formats do what no format may.
@@ -73,7 +78,14 @@ impl BlockFormat for FaultyBlocks {
                 loop {
                     file.write_all(&[0; 1 << 20]).map_err(failed)?;
                     let mut has_waited = false;
-                    std::future::poll_fn(|_| if std::mem::replace(&mut has_waited, true) { std::task::Poll::Ready(()) } else { std::task::Poll::Pending }).await;
+                    std::future::poll_fn(|_| {
+                        if std::mem::replace(&mut has_waited, true) {
+                            std::task::Poll::Ready(())
+                        } else {
+                            std::task::Poll::Pending
+                        }
+                    })
+                    .await;
                 }
             }),
             Self::Panics => Box::pin(async move {

@@ -41,8 +41,10 @@ eventfull_export_host = { path = "crates/modules/eventfull_export_host" }
 eventfull_export_iq = { path = "crates/modules/eventfull_export_iq" }
 eventfull_export_module = { path = "crates/modules/eventfull_export_module" }
 eventfull_export_program = { path = "crates/modules/eventfull_export_program" }
+eventfull_export_sound = { path = "crates/modules/eventfull_export_sound" }
 eventfull_export_testkit = { path = "crates/fixtures/eventfull_export_testkit" }
 eventfull_export_text = { path = "crates/modules/eventfull_export_text" }
+eventfull_export_trial = { path = "crates/fixtures/eventfull_export_trial" }
 eventfull_feed = { path = "crates/model/eventfull_feed" }
 eventfull_feed_api = { path = "crates/model/eventfull_feed_api" }
 eventfull_feed_store = { path = "crates/store/eventfull_feed_store" }

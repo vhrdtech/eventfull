@@ -73,6 +73,8 @@
 //!   one hour and on six hours of 60 fps: median, p99 and maximum (`PAYLOAD=` bytes a packet).
 //! - `block-feed [SCRATCH] [PROGRAM]`: a block feed into a module over its pipes, calls beside it, a live item's delay,
 //!   recording with a stuck reader; PROGRAM is `module_feed`, by default the one beside this binary.
+//! - `export-blocks [SCRATCH] [MIB]`: a recording into a file through a confined export module, by columns and by blocks,
+//!   with the peak memory of both programs; the module is `export_trial` beside this binary.
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
 #![expect(clippy::indexing_slicing, reason = "bench loops index buffers whose bounds the code itself sets")]
 #![expect(clippy::print_stdout, reason = "a bench binary: each bench prints its own report as it runs")]
@@ -92,6 +94,7 @@ mod event_lane;
 mod event_reads;
 mod event_rows;
 mod events_open;
+mod export_blocks;
 mod frame_index;
 mod gpu_lanes;
 mod heatmap_lane;
@@ -432,6 +435,11 @@ fn hours_arg(arg: Option<&String>) -> Result<Option<eventfull_time::FloatSecs>, 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
+        // export-blocks starts its module through this program, which confines itself and becomes it
+        Some("relay") => {
+            let _ = eventfull_program_testkit::relay();
+            return Err("the relay did not become the module".into());
+        }
         Some("capture-timer") => {
             let v = data::capture_timer(std::time::Duration::from_secs(args[3].parse()?));
             data::save_i64(&args[2], &v)?;
@@ -514,6 +522,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?,
         Some("block-feed") => block_feed::run(args.get(2).map_or(".", String::as_str), args.get(3).map(String::as_str))
             .map_err(|e| e as Box<dyn std::error::Error>)?,
+        Some("export-blocks") => {
+            export_blocks::run(args.get(2).map_or(".", String::as_str), args.get(3).map(|mib| mib.parse()).transpose()?)
+                .map_err(|e| e as Box<dyn std::error::Error>)?
+        }
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("events-open") => events_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,

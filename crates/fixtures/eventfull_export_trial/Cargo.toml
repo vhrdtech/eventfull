@@ -14,6 +14,7 @@ publish = false
 eventfull_export_iq = { workspace = true }
 eventfull_export_module = { workspace = true }
 eventfull_export_program = { workspace = true }
+eventfull_export_sound = { workspace = true }
 eventfull_export_text = { workspace = true }
 eventfull_program_testkit = { workspace = true }
 
