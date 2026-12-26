@@ -14,9 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- The axes of charts have fine lines and numbers by their length, also inside a decade of a log axis (AX-2, DATA-3).
+- Chart axes have fine lines and numbers by their length, also inside a log axis' decade (AX-2, DATA-3).
 - The histogram shows a card with the count, range and share of the bar under the pointer (AX-2).
-- The histogram's value axis zooms and moves with the wheel as the timeline's preset says; Show all resets it (AX-2, IX-23).
+- The histogram's value axis zooms and moves by the timeline's wheel preset; Show all resets it (AX-2, IX-23).
 - `histogram::Settings::fine_lines` turns the fine lines of the histogram off; it has a button (AX-2).
 - `card::value::ValueCard` and `input::ChartTurn`: the value card and the wheel for a host's own charts (AX-2, IX-23).
 - `ChainReader::visit_flags`: a series' flags are kept in its chunks and read back as runs (CORE-242).
@@ -204,7 +204,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - A plot of a new table puts a frequency on a log axis (DATA-3).
-- `histogram::Axis::ticks` takes how the axis lies and its unit, and gives numbers with fine lines; `tick_texts` is gone (AX-2).
+- `histogram::Axis::ticks` takes the axis' direction and unit, and gives fine lines too; `tick_texts` is gone (AX-2).
 - Numbers on chart axes share one prefix, with the unit at the highest: "1.0 MHz", never "1e6" (AX-2, DATA-3).
 - `histogram::Settings` has two new fields, `shown` and `fine_lines`; `PlotAxis` has `fine` (AX-2, DATA-3).
 - An undo or redo that names a run whose data was pruned or dropped since is refused (CORE-236).

@@ -3,14 +3,14 @@
 //! It is one of the quick cards ([super::quick]) without a time. It moves with what it is about and not with the
 //! pointer, so it stands still while the pointer crosses a bar.
 
-use egui::{Align2, AreaState, Id, LayerId, Order, Pos2, Rect, Ui, pos2};
+use egui::{Align, Align2, AreaState, Id, LayerId, Order, Pos2, Rect, Ui, pos2};
 use eventfull_view::Orientation;
+use eventfull_view::arrange::Area;
 use eventfull_view::card::{KeyValue, Row};
-use eventfull_view::card_place::{CardAsk, Near, place};
+use eventfull_view::card_place::{CardAsk, Held, Near, place};
 
 use super::{Quick, frame, with_unit};
 use crate::theme::Theme;
-use crate::widget::{area_of, edge};
 
 /// What the card of a value says.
 #[derive(Debug, Clone, Copy)]
@@ -62,5 +62,18 @@ impl ValueCard<'_> {
                     });
                 });
             });
+    }
+}
+
+/// `r` as the view model's area.
+pub(crate) fn area_of(r: Rect) -> Area {
+    Area::new(r.min.x, r.min.y, r.max.x, r.max.y)
+}
+
+/// The edge of the card that `held` holds, and where.
+pub(crate) fn edge(held: Held) -> (Align, f32) {
+    match held {
+        Held::Start(at) => (Align::Min, at),
+        Held::End(at) => (Align::Max, at),
     }
 }

@@ -27,12 +27,12 @@ fn family(name: &str, priority: FontPriority) -> InsertFontFamily {
 
 /// Adds the four fonts to `ctx` under the `FAMILY_*` names; true once they are bound.
 ///
-/// Each family falls back to the other typeface for a glyph its own lacks, then to egui's Hack where `ctx` has it: the
-/// raised minus of "10⁻⁶" is in neither typeface, and egui's
-/// proportional family gets it last too. egui binds new fonts at the start of the
-/// next frame, and laying out text in a family not bound yet panics inside egui. So call it at the top of every frame
-/// and draw no text in the theme's fonts while it answers false; it asks for that next frame itself. A font already
-/// added is skipped, so the call is cheap.
+/// Each family falls back to the other typeface for a glyph its own lacks, then to egui's own monospace font where `ctx`
+/// has it: the raised minus of "10⁻⁶" is in neither typeface. egui's own families are left alone.
+///
+/// egui binds new fonts at the start of the next frame, and laying out text in a family not bound yet panics inside
+/// egui. So call it at the top of every frame and draw no text in the theme's fonts while it answers false; it asks for
+/// that next frame itself. A font already added is skipped, so the call is cheap.
 pub fn install_fonts(ctx: &egui::Context) -> bool {
     let bound = ctx.fonts(|f| {
         let families = &f.definitions().families;
@@ -73,8 +73,7 @@ pub fn install_fonts(ctx: &egui::Context) -> bool {
     let hack = ctx.fonts(|f| f.definitions().font_data.get(EGUI_MONO).map(|data| FontData::clone(data)));
     if let Some(hack) = hack {
         let own = [FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD].map(|name| family(name, Lowest));
-        let proportional = InsertFontFamily { family: FontFamily::Proportional, priority: Lowest };
-        ctx.add_font(FontInsert::new(FALLBACK, hack, own.into_iter().chain([proportional]).collect()));
+        ctx.add_font(FontInsert::new(FALLBACK, hack, own.to_vec()));
     }
     ctx.request_repaint();
     false

@@ -10,11 +10,11 @@ use eventfull_view::{Orientation, TimeAxis};
 use super::card::{Away, Fact, Lead, Line, ThingCard};
 use super::{Drawn, Thing};
 use crate::card::items_text;
+use crate::card::value::area_of;
 use crate::ruler::FLAG_PX;
 use crate::theme::Theme;
 use crate::widget::Timeline;
 use crate::widget::edit::along_in;
-use crate::widget::hover::area_of;
 use crate::window::{self, Marker, rect};
 
 /// How near the pointer is to an end of the project to mean it, in points.

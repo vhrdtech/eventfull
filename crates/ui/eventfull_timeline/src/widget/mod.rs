@@ -107,7 +107,6 @@ pub use heads::{
     HeadExtras, LANE_ACROSS_MAX_TIMES_VIEW, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
     ViewResize,
 };
-pub(crate) use hover::{area_of, edge};
 use hovered::HoverAsk;
 pub use jump::JUMP_REACH_PX;
 use lane_card::LanePointed;
