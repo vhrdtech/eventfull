@@ -7,7 +7,8 @@ use eventfull_chart_api::Refused;
 use eventfull_chart_draw::DrawError;
 use eventfull_table_host::RunError;
 
-/// Why a module gave no picture. Every text of it can be shown as it is.
+/// Why a module gave no picture. Its text can be shown as it is; that of its
+/// [source](std::error::Error::source) is for a log.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Failure {

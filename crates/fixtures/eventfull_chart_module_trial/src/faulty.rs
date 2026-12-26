@@ -20,6 +20,8 @@ pub enum Fault {
     Hangs,
     /// A call panics.
     Panics,
+    /// A call panics with something that panics when it is dropped.
+    Trap,
     /// It waits for what never comes.
     Waits,
     /// It rests for ever.
@@ -33,9 +35,10 @@ pub enum Fault {
 }
 
 impl Fault {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Hangs,
         Self::Panics,
+        Self::Trap,
         Self::Waits,
         Self::Idle,
         Self::Sets,
@@ -70,6 +73,7 @@ impl Chart for Fault {
                     std::thread::park();
                 },
                 Self::Panics => panic!("the panic of the trial"),
+                Self::Trap => std::panic::panic_any(Trapped),
                 Self::Waits => pending().await,
                 Self::Idle => loop {
                     desk.rest(None).await;
@@ -80,5 +84,14 @@ impl Chart for Fault {
             }
             Ok(Sheet::default().chart(vec![pane(xy(axis("", ""), axis("", "")), vec![points])], &[]))
         })
+    }
+}
+
+/// It panics when it is dropped.
+struct Trapped;
+
+impl Drop for Trapped {
+    fn drop(&mut self) {
+        panic!("the trap of the trial");
     }
 }

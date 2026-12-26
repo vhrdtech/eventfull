@@ -28,6 +28,7 @@ impl RequestOwned {
         self.tracks.iter().try_for_each(|name| tally.text(What::Track, name, NAME_MAX))?;
         at_most(What::Property, self.properties.len(), PROPERTIES_MAX.min(info.properties_max.into()))?;
         self.properties.iter().try_for_each(|property| property.check(&mut tally))?;
+        require(self.may_set || self.properties.is_empty(), Breach::Unfit(What::Property))?;
         match info.kind {
             ChartKind::Tile => require(self.grounds.is_empty(), Breach::Unfit(What::Ground))?,
             ChartKind::Overlay => {

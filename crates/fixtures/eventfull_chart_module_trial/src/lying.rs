@@ -44,11 +44,13 @@ pub enum Lie {
     Overlay,
     /// A text has a character that turns the text around.
     Misleads,
+    /// The reason why a call is denied has one.
+    Denies,
 }
 
 impl Lie {
     /// All of them.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Garbage,
         Self::Early,
         Self::DoneEarly,
@@ -64,6 +66,7 @@ impl Lie {
         Self::SetsOver,
         Self::Overlay,
         Self::Misleads,
+        Self::Denies,
     ];
 
     /// What it sends once the rows went in.
@@ -175,6 +178,7 @@ impl ChartModule for Lying {
             Lie::AllButDone => nothing(Next::Take { done: Some(Ppm::new(1_000_000)) }),
             Lie::Hungry => nothing(Next::Block),
             Lie::Newer => nothing(Next::Unknown(99)),
+            Lie::Denies => return Err(CallError::Denied(Some("safe \u{202e}gnihton".into()))),
             _ => self.send(),
         })
     }

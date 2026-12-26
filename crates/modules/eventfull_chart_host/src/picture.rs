@@ -44,7 +44,7 @@ impl Picture {
         &self.drawn
     }
 
-    /// The drawing itself.
+    /// The drawing itself. For a click ask the [Tile](crate::Tile), which knows the rights.
     pub const fn checked(&self) -> &Checked {
         &self.checked
     }

@@ -5,9 +5,9 @@ use core::time::Duration;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
-use eventfull_chart_api::{ChartInfoOwned, ChartModuleDyn, Deed, Offered, OfferedTable, Property, Why};
+use eventfull_chart_api::{ChartInfoOwned, ChartModuleDyn, Deed, Offered, OfferedTable, Property, What, Why};
 use eventfull_chart_draw::Origin;
-use eventfull_chart_host::{Actions, Failure, LATE, Maker, Port, Rights, State, Tile, WORK_MAX};
+use eventfull_chart_host::{Actions, Failure, LATE, Port, Rights, Source, State, Tile, WORK_MAX};
 use eventfull_chart_module_trial::{Fault, Gated, faulty, honest};
 use eventfull_table_host::RunError;
 
@@ -27,17 +27,23 @@ impl Clock {
     }
 }
 
-/// A tile on `clock`, and what hears of each finished picture.
-fn tile(module: Arc<dyn ChartModuleDyn>, info: &ChartInfoOwned, clock: &Clock) -> (Tile, Receiver<()>) {
+/// A module on `clock`, and what hears of each finished picture.
+fn source(module: Arc<dyn ChartModuleDyn>, clock: &Clock) -> (Arc<Source>, Receiver<()>) {
     let (sender, woken) = channel();
     let sender = Mutex::new(sender);
     let clock = clock.clone();
     let port = Port {
-        now: Arc::new(move || Duration::from_millis(clock.millis.fetch_add(clock.step, Ordering::Relaxed))),
+        now: Box::new(move || Duration::from_millis(clock.millis.fetch_add(clock.step, Ordering::Relaxed))),
         // the test may be over by then
-        wake: Arc::new(move || drop(sender.lock().unwrap().send(()))),
+        wake: Box::new(move || drop(sender.lock().unwrap().send(()))),
     };
-    (Tile::new(Maker { module, info: info.clone(), name: "Trial charts".to_owned() }, port), woken)
+    (Source::new(module, "Trial charts".to_owned(), port), woken)
+}
+
+/// The one tile of a module.
+fn tile(module: Arc<dyn ChartModuleDyn>, info: &ChartInfoOwned, clock: &Clock) -> (Tile, Receiver<()>) {
+    let (source, woken) = source(module, clock);
+    (Tile::new(source, info.clone()), woken)
 }
 
 fn chart(id: &str) -> ChartInfoOwned {
@@ -96,7 +102,9 @@ fn a_module_that_hangs_never_holds_the_tile() {
     assert!(Arc::ptr_eq(&first, shown.picture.as_ref().unwrap()));
     // the old picture still answers the pointer
     assert_eq!(tile.card(&first, mark(3), &NOW).unwrap().lines.len(), 1);
-    assert_eq!(tile.deed(&first, mark(3), &NOW), Ok(Some(Deed::Select { table: 0, row: 3 })));
+    let select = Deed::Select { table: 0, row: 3 };
+    assert_eq!(tile.deed(&first, mark(3), &select, &NOW), Ok(select));
+    assert_eq!(tile.deed(&first, mark(4), &select, &NOW), Err(Why::Unfit(What::Click)));
 
     // of the asks meanwhile only the newest is drawn
     open.send(()).unwrap();
@@ -162,6 +170,18 @@ fn a_panic_in_the_app_ends_only_the_picture() {
     }
 }
 
+/// What a module panics with may itself panic when it is dropped.
+#[test]
+fn a_panic_with_a_trap_leaves_the_tile_alive() {
+    let info = info(faulty().charts(), &Fault::Trap.id());
+    let (tile, woken) = tile(Arc::new(faulty()), &info, &Clock::default());
+    for _ in 0..2 {
+        tile.ask(ask(&info, 500.0));
+        woken.recv().unwrap();
+        assert!(matches!(tile.show().state, State::Failed(_)));
+    }
+}
+
 #[test]
 fn a_picture_that_takes_too_long_is_given_up() {
     let clock = Clock { step: WORK_MAX.as_millis() as u64 * 2 / 3, ..Clock::default() };
@@ -177,54 +197,99 @@ fn a_picture_that_takes_too_long_is_given_up() {
     );
 }
 
+const ONE_MISSING: [Rights; 3] = [
+    Rights { charts: Actions::ReadOnly, module: Actions::ReadOnly },
+    Rights { module: Actions::ReadOnly, ..MAY_SET },
+    Rights { charts: Actions::ReadOnly, ..MAY_SET },
+];
+
+const SET: Deed = Deed::Set { property: 2000, value: 2.0 };
+
 #[test]
 fn a_click_sets_only_with_both_rights_on_the_newest_picture() {
     let info = chart("supply");
     let (mut tile, woken) = tile(Arc::new(honest()), &info, &Clock::default());
-    let set = Ok(Some(Deed::Set { property: 2000, value: 2.0 }));
-    // the module is told of no right, and has no click
-    for rights in [
-        Rights::default(),
-        Rights { module: Actions::ReadOnly, ..MAY_SET },
-        Rights { charts: Actions::ReadOnly, ..MAY_SET },
-    ] {
+    // without a right the module is told of nothing to set, and has no click
+    for rights in ONE_MISSING {
         tile.allow(rights);
         tile.ask(ask(&info, 500.0));
         woken.recv().unwrap();
         let picture = tile.show().picture.unwrap();
-        assert_eq!(tile.deed(&picture, mark(1), &NOW), Ok(None));
         tile.allow(MAY_SET);
-        assert_eq!(tile.deed(&picture, mark(1), &NOW), Ok(None));
+        assert_eq!(tile.card(&picture, mark(1), &NOW).unwrap().click, Ok(None));
+        assert!(tile.deed(&picture, mark(1), &SET, &NOW).is_err());
     }
     tile.ask(ask(&info, 510.0));
     woken.recv().unwrap();
     let picture = tile.show().picture.unwrap();
-    assert_eq!(tile.deed(&picture, mark(1), &NOW), set);
-    // above what the property takes by now, and a property that is gone
-    assert!(tile.deed(&picture, mark(4), &NOW).is_err());
-    assert!(tile.deed(&picture, mark(1), &Offered { properties: &[], ..NOW }).is_err());
+    assert_eq!(tile.card(&picture, mark(1), &NOW).unwrap().click, Ok(Some(SET)));
+    assert_eq!(tile.deed(&picture, mark(1), &SET, &NOW), Ok(SET));
+    // the card said another value; above what the property takes by now; a property that is gone
+    assert_eq!(tile.deed(&picture, mark(0), &SET, &NOW), Err(Why::Unfit(What::Click)));
+    assert!(tile.deed(&picture, mark(4), &Deed::Set { property: 2000, value: 5.0 }, &NOW).is_err());
+    assert!(tile.deed(&picture, mark(1), &SET, &Offered { properties: &[], ..NOW }).is_err());
 
     // a right that is taken back holds for the picture that is there
-    for rights in [
-        Rights::default(),
-        Rights { module: Actions::ReadOnly, ..MAY_SET },
-        Rights { charts: Actions::ReadOnly, ..MAY_SET },
-    ] {
+    for rights in ONE_MISSING {
         tile.allow(rights);
-        assert!(matches!(tile.deed(&picture, mark(1), &NOW), Err(Why::NotAllowed(_))));
+        assert_eq!(tile.deed(&picture, mark(1), &SET, &NOW), Err(Why::NotAllowed(What::Click)));
     }
     tile.allow(MAY_SET);
-    assert_eq!(tile.deed(&picture, mark(1), &NOW), set);
+    assert_eq!(tile.deed(&picture, mark(1), &SET, &NOW), Ok(SET));
 
     // a picture that is not shown any more sets nothing
     tile.ask(ask(&info, 520.0));
     woken.recv().unwrap();
-    assert!(matches!(tile.deed(&picture, mark(1), &NOW), Err(Why::NotAllowed(_))));
+    assert_eq!(tile.deed(&picture, mark(1), &SET, &NOW), Err(Why::NotAllowed(What::Click)));
     let newest = tile.show().picture.unwrap();
-    assert_eq!(tile.deed(&newest, mark(1), &NOW), set);
+    assert_eq!(tile.deed(&newest, mark(1), &SET, &NOW), Ok(SET));
     // nor does one that is old
     tile.ask(ask(&chart("points"), 500.0));
     woken.recv().unwrap();
     assert!(tile.show().state.is_old());
-    assert!(matches!(tile.deed(&newest, mark(1), &NOW), Err(Why::NotAllowed(_))));
+    assert_eq!(tile.deed(&newest, mark(1), &SET, &NOW), Err(Why::NotAllowed(What::Click)));
+}
+
+/// What a person said yes to is asked again after the yes.
+#[test]
+fn a_yes_that_comes_late_holds_only_while_it_may() {
+    let (mut tile, _woken) = tile(Arc::new(honest()), &chart("supply"), &Clock::default());
+    for rights in ONE_MISSING {
+        tile.allow(rights);
+        assert_eq!(tile.still_may(&SET, &NOW), Err(Why::NotAllowed(What::Click)));
+    }
+    tile.allow(MAY_SET);
+    assert_eq!(tile.still_may(&SET, &NOW), Ok(()));
+    assert!(tile.still_may(&Deed::Set { property: 2000, value: 3.5 }, &NOW).is_err());
+    assert!(tile.still_may(&Deed::Set { property: 2000, value: f64::NAN }, &NOW).is_err());
+    assert!(tile.still_may(&SET, &Offered { properties: &[], ..NOW }).is_err());
+}
+
+#[test]
+fn a_module_hears_of_properties_only_with_the_right() {
+    let info = chart("supply");
+    let without = ask(&info, 500.0);
+    assert!(without.request().properties.is_empty() && without.keys().properties.is_empty());
+    let with = without.allow(MAY_SET);
+    assert_eq!(with.request().properties.len(), 1);
+    assert!(with.allow(Rights::default()).request().properties.is_empty());
+}
+
+/// More tiles than a module may have jobs: each gets its picture, one after the other.
+#[test]
+fn many_tiles_of_a_module_take_turns() {
+    let (gated, open, arrived) = Gated::new();
+    let info = chart("points");
+    let (source, woken) = source(Arc::new(gated), &Clock::default());
+    let tiles: Vec<_> = (0..40).map(|_| Tile::new(Arc::clone(&source), info.clone())).collect();
+    for (tile, width) in tiles.iter().zip(500_u16..) {
+        tile.ask(ask(&info, f32::from(width)));
+    }
+    for (tile, width) in tiles.iter().zip(500_u16..) {
+        assert_eq!(arrived.recv().unwrap().view.width, f32::from(width));
+        assert!(arrived.try_recv().is_err(), "two calls at a time");
+        open.send(()).unwrap();
+        woken.recv().unwrap();
+        assert!(matches!(tile.show().state, State::Current), "{:?}", tile.show().state);
+    }
 }

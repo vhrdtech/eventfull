@@ -2,40 +2,21 @@
 
 use core::ops::ControlFlow;
 use core::time::Duration;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use eventfull_chart_api::{Card, ChartInfoOwned, ChartKind, ChartModuleDyn, Deed, Offered, Why};
+use eventfull_chart_api::{Card, ChartInfoOwned, ChartKind, Deed, Offered, What, Why};
 use eventfull_chart_draw::Origin;
 use exact_units::Ppm;
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
 
-use crate::{Ask, Drafter, Failure, Picture, Rights};
+use crate::source::{Turn, caught, lock};
+use crate::{Ask, Drafter, Failure, Picture, Rights, Source};
 
 /// How long an ask waits before the picture that is there is marked as old.
 pub const LATE: Duration = Duration::from_secs(1);
 /// The longest a picture may take.
 pub const WORK_MAX: Duration = Duration::from_secs(30);
-
-/// A chart of a module, as a tile has it.
-pub struct Maker {
-    /// The module, in the app or a program of its own.
-    pub module: Arc<dyn ChartModuleDyn>,
-    /// Its chart.
-    pub info: ChartInfoOwned,
-    /// The module's name from its checked shape. The head of the tile always says it: "drawn by the module NAME".
-    pub name: String,
-}
-
-/// What a tile needs of the app.
-#[derive(Clone)]
-pub struct Port {
-    /// The time since some moment, which never goes back.
-    pub now: Arc<dyn Fn() -> Duration + Send + Sync>,
-    /// Called on a thread of the tile when there is something new to show, such as to ask for a frame.
-    pub wake: Arc<dyn Fn() + Send + Sync>,
-}
 
 /// The state of a tile's picture.
 #[derive(Debug, Clone)]
@@ -44,9 +25,11 @@ pub enum State {
     Idle,
     /// The picture is that of the last ask.
     Current,
-    /// A newer one is on its way.
+    /// A newer one is on its way. Clicks still go by the picture that is there.
     Waiting,
     /// It is on its way for longer than [LATE]. The picture is old.
+    ///
+    /// Nothing wakes the app for it. While a tile is [Waiting](Self::Waiting), look again after [LATE].
     Late {
         /// For how long.
         since: Duration,
@@ -75,27 +58,30 @@ pub struct Shown {
 
 /// One chart of a module in a tile, or over a chart of the app.
 ///
-/// [Self::ask] and [Self::show] return at once, whatever the module does. One picture is drawn at a time, on a thread that
-/// lives only as long as there is something to draw. Of the asks that come meanwhile only the newest is kept. A module
-/// that never answers keeps its one thread. One that is a program of its own is ended at the contract's limit of a call.
+/// [Self::ask] and [Self::show] return at once, whatever the module does. The [Source] draws one picture at a time, for this
+/// tile or another. Of the asks that come meanwhile only the newest is kept.
 ///
 /// A tile is for one chart: another chart is another tile, so that an old picture is never one of another chart.
 pub struct Tile {
-    maker: Arc<Maker>,
-    port: Port,
+    source: Arc<Source>,
     rights: Rights,
-    shared: Arc<Mutex<Work>>,
+    shared: Arc<Shared>,
 }
 
-/// What the tile and its thread share.
+/// What a tile and the thread of its source share.
+struct Shared {
+    info: ChartInfoOwned,
+    work: Mutex<Work>,
+}
+
 #[derive(Default)]
 struct Work {
     /// The newest ask, and since when one waits here.
     waiting: Option<(Duration, Box<Ask>)>,
     /// Since when the ask that is drawn was waiting.
     running: Option<Duration>,
-    /// There is a thread.
-    has_thread: bool,
+    /// It waits for its turn at the source.
+    is_queued: bool,
     /// The tile is gone.
     is_closed: bool,
     picture: Option<Arc<Picture>>,
@@ -105,19 +91,20 @@ struct Work {
 }
 
 impl Tile {
-    /// A tile that shows the chart of `maker`. No click sets anything until [Self::allow] says so.
-    pub fn new(maker: Maker, port: Port) -> Self {
-        Self {
-            maker: Arc::new(maker),
-            port,
-            rights: Rights::default(),
-            shared: Arc::default(),
-        }
+    /// A tile that shows the chart `info` of the module `source`. No click sets anything until [Self::allow] says so.
+    pub fn new(source: Arc<Source>, info: ChartInfoOwned) -> Self {
+        let shared = Arc::new(Shared { info, work: Mutex::default() });
+        Self { source, rights: Rights::default(), shared }
     }
 
-    /// The chart, and the name of its module for the head of the tile.
-    pub fn maker(&self) -> &Maker {
-        &self.maker
+    /// Its module, whose name the app writes above the picture.
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// Its chart.
+    pub fn info(&self) -> &ChartInfoOwned {
+        &self.shared.info
     }
 
     /// Says what clicks may do from now on, also those on the picture that is there. A module hears of it with the next
@@ -129,20 +116,18 @@ impl Tile {
     /// Asks for a picture. It takes the place of an ask that still waits.
     pub fn ask(&self, ask: Ask) {
         let ask = ask.allow(self.rights);
-        let now = (self.port.now)();
-        let mut work = lock(&self.shared);
+        let now = (self.source.port.now)();
+        let mut work = lock(&self.shared.work);
         let since = work.waiting.take().map_or(now, |(since, _)| since);
         work.waiting = Some((since, Box::new(ask)));
-        if work.has_thread {
+        if std::mem::replace(&mut work.is_queued, true) {
             return;
         }
-        work.has_thread = true;
         drop(work);
-        let (maker, port, shared) = (Arc::clone(&self.maker), self.port.clone(), Arc::clone(&self.shared));
-        let thread = std::thread::Builder::new().name("module chart".to_owned());
-        if let Err(cause) = thread.spawn(move || draw_all(&maker, &port, &shared)) {
-            let mut work = lock(&self.shared);
-            work.has_thread = false;
+        let turn: Arc<dyn Turn> = Arc::<Shared>::clone(&self.shared);
+        if let Err(cause) = self.source.push(turn) {
+            let mut work = lock(&self.shared.work);
+            work.is_queued = false;
             work.waiting = None;
             work.failure = Some(Arc::new(Failure::Thread(cause)));
         }
@@ -150,8 +135,8 @@ impl Tile {
 
     /// What there is to show now.
     pub fn show(&self) -> Shown {
-        let now = (self.port.now)();
-        let work = lock(&self.shared);
+        let now = (self.source.port.now)();
+        let work = lock(&self.shared.work);
         let since = work.running.or_else(|| work.waiting.as_ref().map(|(since, _)| *since));
         let since = since.map(|since| now.saturating_sub(since));
         let state = match (&work.failure, since) {
@@ -173,17 +158,43 @@ impl Tile {
         picture.card(origin, &self.now(picture, offered))
     }
 
-    /// What a click on the mark `origin` of `picture` does now. `picture` is the one whose card the person saw, never the
-    /// newest one: a click that sets a property is refused when another picture is there by now, or this one is old.
+    /// What a click on the mark `origin` of `picture` does now, when that is what the person saw.
+    ///
+    /// `seen` is what the [card](Self::card) said a click does, as it was on the screen at the click. A click before the card
+    /// was there does nothing. So neither a new picture under the pointer nor a mark that is hard to see does another thing
+    /// than the card says. A click that sets a property is also refused when another picture is there by now, or this one is
+    /// old.
     ///
     /// Nothing is done here: the app does it. Before it sets a property it says in its own words which device, which
-    /// property and which value.
+    /// property and which value. Where it asks for a yes, it calls [Self::still_may] after that.
     ///
     /// # Errors
     ///
-    /// What the click names is no longer there, or not allowed.
-    pub fn deed(&self, picture: &Arc<Picture>, origin: Origin, offered: &Offered<'_>) -> Result<Option<Deed>, Why> {
-        picture.deed(origin, &self.now(picture, offered))
+    /// What the click names is no longer there, not allowed, or not what the card said.
+    pub fn deed(&self, picture: &Arc<Picture>, origin: Origin, seen: &Deed, offered: &Offered<'_>) -> Result<Deed, Why> {
+        let deed = picture.deed(origin, &self.now(picture, offered))?;
+        deed.filter(|deed| deed == seen).ok_or(Why::Unfit(What::Click))
+    }
+
+    /// Whether `deed` may still be done, after a person took time to say yes: the rights hold, and the property is there and
+    /// takes the value. The picture may be another by then, as the person said yes to this value.
+    ///
+    /// # Errors
+    ///
+    /// It may not.
+    pub fn still_may(&self, deed: &Deed, offered: &Offered<'_>) -> Result<(), Why> {
+        let Deed::Set { property, value } = deed else {
+            return Ok(());
+        };
+        if !self.rights.may_set() {
+            return Err(Why::NotAllowed(What::Click));
+        }
+        let of = offered.properties.iter().find(|of| of.key == *property).ok_or(Why::NoPlace(What::Property))?;
+        if of.min <= *value && *value <= of.max {
+            Ok(())
+        } else {
+            Err(Why::Number(What::Property))
+        }
     }
 
     /// `offered` with the right that clicks on `picture` have now.
@@ -196,26 +207,27 @@ impl Tile {
     }
 }
 
-/// The thread ends at its next call. Nobody waits for it.
+/// The drawing ends before its next call. Nobody waits for it.
 impl Drop for Tile {
     fn drop(&mut self) {
-        let mut work = lock(&self.shared);
+        let mut work = lock(&self.shared.work);
         work.is_closed = true;
         work.waiting = None;
     }
 }
 
-fn lock(work: &Mutex<Work>) -> MutexGuard<'_, Work> {
-    // no code of a module or the app runs under this lock, so what it holds is whole
-    work.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Draws what is asked until nothing waits.
-fn draw_all(maker: &Maker, port: &Port, shared: &Mutex<Work>) {
-    while let Some(ask) = next(shared) {
+impl Turn for Shared {
+    fn draw(&self, source: &Source) {
+        let mut work = lock(&self.work);
+        work.is_queued = false;
+        let Some((since, ask)) = work.waiting.take() else {
+            return;
+        };
+        work.running = Some(since);
+        drop(work);
         // a panic of the module's code ends only this picture
-        let made = catch_unwind(AssertUnwindSafe(|| draw(maker, port, shared, &ask))).unwrap_or(Err(Failure::Panicked));
-        let mut work = lock(shared);
+        let made = caught(|| self.picture(source, &ask)).unwrap_or(Err(Failure::Panicked));
+        let mut work = lock(&self.work);
         work.running = None;
         work.done = None;
         match made {
@@ -225,43 +237,35 @@ fn draw_all(maker: &Maker, port: &Port, shared: &Mutex<Work>) {
             }
             Err(failure) => work.failure = Some(Arc::new(failure)),
         }
-        drop(work);
-        // the panic was told where it happened; the next picture is drawn all the same
-        drop(catch_unwind(AssertUnwindSafe(|| (port.wake)())));
     }
 }
 
-/// The next ask; without one the thread is done.
-fn next(shared: &Mutex<Work>) -> Option<Box<Ask>> {
-    let mut work = lock(shared);
-    let Some((since, ask)) = work.waiting.take() else {
-        work.has_thread = false;
-        return None;
-    };
-    work.running = Some(since);
-    Some(ask)
-}
-
-fn draw(maker: &Maker, port: &Port, shared: &Mutex<Work>, ask: &Ask) -> Result<Picture, Failure> {
-    let begun = (port.now)();
-    let is_too_long = || (port.now)().saturating_sub(begun) > WORK_MAX;
-    let pace = |done| {
-        let mut work = lock(shared);
-        work.done = done;
-        if work.is_closed || is_too_long() {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    };
-    let cx = CallContext::local();
-    let drawn = block_on(Drafter::new(&*maker.module, &cx, &maker.info).draw(ask, &pace));
-    let drawn = drawn.map_err(|failure| {
-        if is_too_long() {
-            Failure::TooLong { max: WORK_MAX }
-        } else {
-            failure
-        }
-    })?;
-    Picture::new(drawn, ask)
+impl Shared {
+    fn picture(&self, source: &Source, ask: &Ask) -> Result<Picture, Failure> {
+        let now = &source.port.now;
+        let begun = now();
+        let is_too_long = || now().saturating_sub(begun) > WORK_MAX;
+        let pace = |done| {
+            let is_closed = {
+                let mut work = lock(&self.work);
+                work.done = done;
+                work.is_closed
+            };
+            if is_closed || is_too_long() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let cx = CallContext::local();
+        let drawn = block_on(Drafter::new(&*source.module, &cx, &self.info).draw(ask, &pace));
+        let drawn = drawn.map_err(|failure| {
+            if is_too_long() {
+                Failure::TooLong { max: WORK_MAX }
+            } else {
+                failure
+            }
+        })?;
+        Picture::new(drawn, ask)
+    }
 }

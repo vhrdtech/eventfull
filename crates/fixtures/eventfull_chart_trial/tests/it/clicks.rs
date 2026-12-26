@@ -106,3 +106,21 @@ fn a_table_that_shrank_is_not_pointed_into() {
     assert!(matches!(after(&filter, now(60, 3)), Ok(Some(Deed::Filter { table: FRAMES, column: 2, .. }))));
     assert_eq!(after(&filter, now(60, 2)), Err(Why::NoPlace(What::Table)));
 }
+
+#[test]
+fn what_can_be_clicked_can_be_seen() {
+    let looks = |has_click: bool| {
+        let mut sent = supply();
+        let layer = sent.first();
+        (layer.look.width, layer.look.size) = (1e-6, 1e-6);
+        if !has_click {
+            layer.click = None;
+        }
+        let checked = sent.take(&offered(true), &()).unwrap();
+        let drawn = eventfull_chart_draw::chart(&checked).unwrap();
+        let look = drawn.chart().panes[0].layers[0].look;
+        (look.width, look.size)
+    };
+    assert_eq!(looks(true), (1.0, 3.0));
+    assert_eq!(looks(false), (1e-6, 1e-6));
+}

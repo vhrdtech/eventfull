@@ -2,7 +2,7 @@
 
 use eventfull_chart_api::{What, Why};
 use eventfull_chart_host::Failure;
-use eventfull_chart_module::tables::JobErrorOwned;
+use eventfull_chart_module::tables::{JobErrorOwned, is_text};
 use eventfull_chart_module_trial::{Fault, Lie, Lying, faulty, honest};
 use eventfull_chart_testkit::{Given, check_charts, draw, under};
 use eventfull_table_host::RunError;
@@ -31,10 +31,11 @@ fn a_module_that_lies_is_told_and_cancelled() {
             Lie::Early | Lie::DoneEarly | Lie::NeverDone | Lie::AllButDone | Lie::Hungry | Lie::Newer => {
                 matches!(failure, Failure::Run(RunError::Answer(_)))
             }
+            Lie::Denies => matches!(failure, Failure::Run(RunError::Call(_))),
             _ => matches!(failure, Failure::Refused(_)),
         };
         assert!(is_told, "{lie:?}: {failure:?}");
-        assert!(!failure.to_string().chars().any(char::is_control), "{lie:?}: {failure}");
+        assert!(is_text(&failure.to_string(), 1000), "{lie:?}: {failure}");
         assert_eq!(cancelled, 1, "{lie:?}");
     }
 }

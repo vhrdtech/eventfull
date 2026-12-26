@@ -303,6 +303,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- The reason with which a step or reader denies a call is cleaned before it is shown (DATA-9).
 - A project past about 60 000 versions of paths is cut again, with every version carried (CORE-236).
 - A state slot other than its entries say no longer stands over a later value; it is told (CORE-236).
 - Places and counts of a file that no project reaches are told as lost, and the rest opens (CORE-236).

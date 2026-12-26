@@ -5779,10 +5779,11 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - Where: `eventfull_chart_draw/src/`. Tested: `eventfull_chart_trial/tests/it/pictures.rs` (a Smith chart, a ladder, a pack, every mark),
     `overlays.rs`.
 - ✅ **DATA-15 chart-host**
-  - A tile shows a chart of a module, which may hang, fail or panic: asking and showing return at once. One picture is drawn at a
-    time, on a thread of the tile, and of the asks meanwhile only the newest is kept.
+  - A tile shows a chart of a module, which may hang, fail or panic: asking and showing return at once. A module draws one picture
+    at a time for all its tiles, on one thread, and of the asks of a tile only the newest is kept.
   - The last good picture stays, marked as old after 1 s or once the newest failed. A picture has 30 s in all.
-  - A click sets a property only where a person allowed it for charts and for this module, on the picture that is shown and not old.
+  - A click sets a property only where a person allowed it for charts and for this module, on the picture that is shown and not old, and
+    only what the card said. The module hears of no property before.
   - Where: `eventfull_chart_host/src/`. Tested: `eventfull_chart_module_trial/tests/it/{tile,host,program}.rs`.
 
 ## Survey of other timelines (13 Oct 2026)

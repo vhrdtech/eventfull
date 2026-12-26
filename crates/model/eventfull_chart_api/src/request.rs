@@ -26,7 +26,7 @@ pub struct Request<'i> {
     pub settings: RefVec<'i, GroupValue<'i>>,
     /// The names of the tracks that a click may show.
     pub tracks: RefVec<'i, &'i str>,
-    /// The properties that a click may set, where it [may](Self::may_set).
+    /// The properties that a click may set. None unless it [may](Self::may_set).
     pub properties: RefVec<'i, PropertyInfo<'i>>,
     /// Whether a person allowed this module to set them. A drawing with [Click::Set](crate::Click::Set) is refused where
     /// not, and always over a chart of the app.
