@@ -283,7 +283,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A project past about 60 000 versions of paths is cut again, with every version carried (CORE-236).
-- A state slot naming an entry not made yet no longer stands over a later value; it is told (CORE-236).
+- A state slot other than its entries say no longer stands over a later value; it is told (CORE-236).
 - Places and counts of a file that no project reaches are told as lost, and the rest opens (CORE-236).
 - What undoes the entries of a file takes bounded memory, whatever the file leaves out (CORE-236).
 - Records in a coded block are told as damage, never passed over in silence (CORE-121).
@@ -295,7 +295,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A read of one row is held to 64 MiB of texts too (DATA-1).
 - Giving up an import is no edit of the person: their undo takes back their own edit (DATA-1).
 - A regular axis whose rounded places are the same number is refused (DATA-1).
-- A path that comes to name a run with removed data is refused (CORE-236).
+- A path naming a run with removed rows is refused; the run of its clock may lose data (CORE-236).
 - An edit past the last place a project has is refused, never lost at the next open (CORE-236).
 - A call too long for its entry is refused before it is applied, and the project stays open (CORE-236).
 - A damaged state slot in a trimmed project is left out and counted, `EntriesLost::slots` (CORE-236).

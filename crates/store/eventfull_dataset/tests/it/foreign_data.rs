@@ -9,9 +9,9 @@ use eventfull_core::{
 };
 use eventfull_dataset::stored::{DatasetOwned, StoredTableOwned};
 use eventfull_dataset::{
-    Axis, CellBox, Column, ColumnIndex, Columns, Conditions, DatasetError, GridSource, NewGrid, NewTable, OpenDataset, Parts, Quantity,
-    ReadPart, RowIndex, StoredCells, StoredRows, TableDraft, TableSource, TableState, TableWriter, Unit, Values, list_tables, open, scan,
-    write_grid,
+    Axis, CellBox, Column, ColumnIndex, ColumnKind, Columns, Conditions, DatasetError, GridSource, NewGrid, NewTable, OpenDataset, Parts,
+    Quantity, ReadPart, RowIndex, StoredCells, StoredRows, TableDraft, TableSource, TableState, TableWriter, Unit, Values, list_tables,
+    open, scan, write_grid,
 };
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{ChunkRef, CloseAs, MEMORY_BYTES_MIN, MemoryBound, RunOptions, Store, StoreOptions};
@@ -321,6 +321,37 @@ fn a_draft_keeps_its_cells_until_it_is_listed() {
     list_tables(vec![whole]).expect("listed");
     let table = table(&store, PATH).expect("opens");
     assert_eq!(table.rows(&[FIRST], table.all_rows()).expect("rows").column(FIRST), Some(&cells));
+}
+
+/// A recording gives a table its clock: it may lose data before the table is made, and after.
+#[test]
+fn a_memory_bound_drops_data_of_a_recording_whose_clock_a_table_has() {
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    let options = RunOptions { chunk_items: 4, ..RunOptions::deterministic() };
+    let mut recording = store.begin_run(&record("recording"), options).expect("a run");
+    let clock = recording.add_clock(&Clock::places(ClockKey(0x31), "other".into())).expect("a clock");
+    let device = crate::write::device();
+    recording.add_clock(&device).expect("the clock of the table");
+    let mut items = recording
+        .add_events_track(&crate::read::track(1, clock, "a", ItemsOwned::RawBytes))
+        .expect("a track");
+    let run = recording.id();
+    let mut tick = 0;
+    let mut record_until_more_is_dropped = || {
+        let dropped = || store.project().state().runs[&run].evicted.clone();
+        let before = dropped();
+        while dropped() == before {
+            assert!(tick < 100_000, "the bound drops older data");
+            items.push(Tick(tick), Tick(tick), 0, &[7; 1024]).expect("it goes on");
+            tick += 1;
+        }
+    };
+    record_until_more_is_dropped();
+    let mut table = create(&store, PATH, vec![Column::new("moment", ColumnKind::Time(device.key()))]);
+    table.append(vec![Values::Times(vec![Some(Tick(7))])]).expect("a row");
+    table.finish().expect("whole");
+    assert!(store.path_value(PATH).expect("a value").runs.contains(&run), "it names the recording");
+    record_until_more_is_dropped();
 }
 
 /// The texts of one row take no more than any other read.

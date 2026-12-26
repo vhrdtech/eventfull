@@ -100,7 +100,9 @@ impl PathKey {
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct PathValue<'i> {
     pub content: PathContent<'i>,
-    /// The runs that hold data of it, each once: a table's rows. While the path is there none of them is deleted.
+    /// The runs it needs, each once. The first holds its data, a table's rows: it keeps them while the path or an older
+    /// version of it is there. The others define what it names, such as the clock of a column: they may lose data. None
+    /// of them is deleted while the path is there.
     pub runs: RefVec<'i, RunId>,
     /// The blobs it needs beside its own, each once.
     pub blobs: RefVec<'i, BlobRef>,
@@ -337,13 +339,23 @@ impl ProjectModel {
 
     /// The runs of [Self::runs_of_paths], each with a path that needs it as [Self::path_needing_run] says.
     pub fn runs_with_paths(&self) -> BTreeMap<RunId, &str> {
+        self.runs_of_values(|value| &value.runs)
+    }
+
+    /// Those of [Self::runs_with_paths] that hold the data of a value, the first it names.
+    pub fn runs_with_data(&self) -> BTreeMap<RunId, &str> {
+        self.runs_of_values(|value| value.runs.get(..1).unwrap_or_default())
+    }
+
+    /// The runs `of` each value in force, each with a path of such a value.
+    fn runs_of_values(&self, of: impl Fn(&PathValueOwned) -> &[RunId]) -> BTreeMap<RunId, &str> {
         let older = self.paths.names.iter().flat_map(|(key, path)| {
             let values = self.versions_of(*key).filter_map(|v| v.value);
             values.map(move |value| (path, value))
         });
         let mut runs = BTreeMap::new();
         for (path, value) in self.state.paths.iter().chain(older) {
-            for run in &value.runs {
+            for run in of(value) {
                 runs.entry(*run).or_insert(path.as_str());
             }
         }
@@ -442,7 +454,7 @@ impl ProjectModel {
         let blobs_before: LazyCell<BTreeSet<BlobRef>, _> = LazyCell::new(|| before().flat_map(PathValueOwned::needed_blobs).collect());
         for value in call.path_values() {
             // a path keeps what its runs hold: one that lost data is named by none that did not name it before
-            if let Some(refused) = value.runs.iter().filter(|r| !runs_before.contains(*r)).find_map(|r| self.emptied(*r)) {
+            if let Some(refused) = value.runs.first().filter(|r| !runs_before.contains(*r)).and_then(|r| self.emptied(*r)) {
                 return Err(refused);
             }
             let lost = |run: &&RunId| !self.state.runs.contains_key(run) && !runs_before.contains(run);

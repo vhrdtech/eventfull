@@ -140,7 +140,7 @@ fn define(store: &Store, clock: &Clock, nonce: u64) -> RunId {
     run.id()
 }
 
-fn device() -> Clock {
+pub(crate) fn device() -> Clock {
     Clock::with_tick_resolution(DEVICE, ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "device".into()).expect("a clock")
 }
 

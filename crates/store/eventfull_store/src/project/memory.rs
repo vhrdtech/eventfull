@@ -166,9 +166,9 @@ pub struct MemoryKept {
     pub over: u64,
 }
 
-/// The runs the paths of `model` need, each with such a path: what [Ring::set_needed] takes.
+/// The runs whose data the paths of `model` need, each with such a path: what [Ring::set_needed] takes.
 pub(crate) fn needed_by(model: &ProjectModel) -> BTreeMap<RunId, String> {
-    model.runs_with_paths().into_iter().map(|(run, path)| (run, path.to_owned())).collect()
+    model.runs_with_data().into_iter().map(|(run, path)| (run, path.to_owned())).collect()
 }
 
 /// Whether taking back or bringing back entry `of` may change the runs the paths of `model` need: the edit it leads to names
@@ -297,7 +297,7 @@ impl Ring {
         self.trim()
     }
 
-    /// `edits` were made: the paths need the runs they name too. A value replaced or removed stays as a version, so they need
+    /// `edits` were made: the paths need the data of the runs they name first too. A value replaced or removed stays as a version, so they need
     /// none less.
     pub(crate) fn need_also(&mut self, edits: &[PathEditOwned]) -> Result<(), StoreError> {
         let before = self.needed.len();
@@ -305,7 +305,8 @@ impl Ring {
             let (Some(path), Some(value)) = (edit.path(), edit.value()) else {
                 continue;
             };
-            for run in &value.runs {
+            // the others define what the value names: their data may go
+            if let Some(run) = value.runs.first() {
                 self.needed.entry(*run).or_insert_with(|| path.to_owned());
             }
         }

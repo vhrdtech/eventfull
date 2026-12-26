@@ -393,13 +393,8 @@ pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, model: &ProjectM
     } else {
         keys.keys.iter().filter(|(k, v)| lost(k, &v.value)).map(|(k, _)| k.clone()).collect()
     };
-    // a slot the entries know nothing of is not the state of the model, wherever the head stands
-    let has_stale = || {
-        let of_model = |key: &Vec<u8>| SlotKey::from_ww_bytes(key).is_ok_and(|k| model.is_slot_stale(k));
-        keys.keys.keys().any(of_model)
-    };
     Ok(Known {
-        behind: !keys.whole || at_end != Some(model.next_place()) || has_stale(),
+        behind: !keys.whole || at_end != Some(model.next_place()) || !are_of_model(model, &keys.keys)?,
         left_out,
         keys: keys
             .keys
@@ -410,6 +405,26 @@ pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, model: &ProjectM
             })
             .collect(),
     })
+}
+
+/// Whether the live `slots` are those of `model`, each with its value: one that is not would come to stand for what a later
+/// entry does, wherever the head stands. One left out of the model, or that does not read, tells nothing.
+fn are_of_model(model: &ProjectModel, slots: &BTreeMap<Vec<u8>, crate::read::KeyValue>) -> Result<bool, StoreError> {
+    let mut missing = model.slot_keys();
+    for (bytes, live) in slots {
+        let Ok(key) = SlotKey::from_ww_bytes(bytes) else {
+            continue;
+        };
+        missing.remove(&key);
+        if model.is_slot_left_out(key) || SlotOwned::from_ww_bytes_owned(&live.value).is_err() {
+            continue;
+        }
+        let value = model.slot(key).map(|s| s.to_ww_bytes_owned()).transpose().map_err(StoreError::Encode)?;
+        if value.as_ref() != Some(&live.value) {
+            return Ok(false);
+        }
+    }
+    Ok(missing.into_iter().all(|key| model.slot(key).is_none()))
 }
 
 /// The place after the entries the slots at the chain's end are the state of, by the head slot, the only one read.

@@ -152,10 +152,28 @@ impl OtherWriter {
 
     /// Start the next piece, which carries the slots, with an entry in it: the next open starts from the slots.
     fn cut(self, last: u64) {
+        self.cut_after(last);
+        self.close();
+    }
+
+    /// [Self::cut_after] and the head slot after it.
+    fn cut_with_head(self, last: u64) {
+        self.cut_after(last);
+        self.close_with_head(last);
+    }
+
+    /// A cut as the next entry after place `last`.
+    fn cut_after(&self, last: u64) {
         self.slots.flush().expect("flushed");
         self.mux.cut().expect("cut");
         let cut = CallOwned::PieceCut(eventfull_core::PieceCutOwned { label: None });
         self.write(cut, Some(last + 1));
+    }
+
+    /// The head slot after that cut.
+    fn close_with_head(self, last: u64) {
+        let head = HeadSlot { applied: last + 2, next: last + 2, base: None };
+        self.slot(last + 1, SlotKey::Head, &SlotOwned::Head(head));
         self.close();
     }
 
@@ -219,21 +237,16 @@ fn a_slot_of_an_entry_to_come_does_not_replace_a_later_edit() {
     assert_edit_stands(&path, 3);
 }
 
-/// The same where the head slot after it is right, for each place the later edits come to.
+/// The same where the head slot after it is right, for each place the later edits come to. An `entry` of the project may be
+/// the one it names.
 #[test]
 fn a_slot_of_an_entry_to_come_goes_though_the_head_is_right() {
-    for ahead in 2..=5 {
+    for (entry, place) in [(2, 2), (3, 3), (4, 4), (5, 5), (0, 2), (0, 4), (0, 5)] {
         let root = tempfile::tempdir().expect("scratch");
         let (path, last) = project(root.path());
         let other = OtherWriter::of(&path);
-        other.version(last, SCRIPT, (last + ahead, last + ahead), None);
-        other.slots.flush().expect("flushed");
-        other.mux.cut().expect("cut");
-        let cut = CallOwned::PieceCut(eventfull_core::PieceCutOwned { label: None });
-        other.write(cut, Some(last + 1));
-        let head = HeadSlot { applied: last + 2, next: last + 2, base: None };
-        other.slot(last + 1, SlotKey::Head, &SlotOwned::Head(head));
-        other.close();
+        other.version(last, SCRIPT, (last + entry, last + place), None);
+        other.cut_with_head(last);
 
         let store = open(&path);
         store.edit_paths(vec![put(SCRIPT, value(3))]).expect("an edit");
@@ -243,10 +256,46 @@ fn a_slot_of_an_entry_to_come_goes_though_the_head_is_right() {
         store.cut().expect("cut");
         store.close().expect("closes");
         let store = open(&path);
-        assert_eq!(store.path_value(SCRIPT), Some(value(3)), "{ahead} after the last");
+        assert_eq!(store.path_value(SCRIPT), Some(value(3)), "entry {entry}, place {place} after the last");
         let versions = store.path_versions(SCRIPT);
-        assert!(versions.iter().all(|v| v.value != Some(value(FOREIGN))), "{ahead}: {versions:?}");
+        assert!(versions.iter().all(|v| v.value != Some(value(FOREIGN))), "{entry}, {place}: {versions:?}");
     }
+}
+
+/// A slot of an entry there is, at its place, with another value than the entry gave.
+#[test]
+fn the_value_of_an_entry_stands_over_that_of_a_slot() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, last) = project(root.path());
+    let other = OtherWriter::of(&path);
+    other.cut_after(last);
+    other.version(last + 1, SCRIPT, (last, last), None);
+    other.close_with_head(last);
+    for n in 0..3 {
+        let store = open(&path);
+        assert_eq!(store.path_value(SCRIPT), Some(value(1)), "open {n}");
+        store.edit_paths(vec![put(OTHER, value(n))]).expect("an edit of another path");
+        store.cut().expect("cut");
+        store.close().expect("closes");
+    }
+}
+
+/// An open whose slots are those of its entries has none to put anew.
+#[test]
+fn an_edit_after_an_open_puts_its_own_slots_alone() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, _) = project(root.path());
+    let store = open(&path);
+    for n in 0..200 {
+        store.edit_paths(vec![put(&format!("scripts/{n}"), value(1))]).expect("an edit");
+    }
+    store.close().expect("closes");
+    let before = std::fs::metadata(&path).expect("there").len();
+    let store = open(&path);
+    store.edit_paths(vec![put(OTHER, value(9))]).expect("an edit");
+    store.close().expect("closes");
+    let grown = std::fs::metadata(&path).expect("there").len() - before;
+    assert!(grown < 8 * 1024, "{grown} bytes for one edit");
 }
 
 /// An edit that no later open would take is refused, not lost.

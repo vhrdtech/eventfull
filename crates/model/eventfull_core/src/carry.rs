@@ -190,6 +190,11 @@ impl ProjectModel {
 
     /// Every slot the model holds, by key.
     pub fn slots(&self) -> Vec<(SlotKey, SlotOwned)> {
+        self.slot_keys().into_iter().filter_map(|k| Some((k, self.slot(k)?))).collect()
+    }
+
+    /// The keys of [Self::slots], and some more that [Self::slot] has no value for.
+    pub fn slot_keys(&self) -> BTreeSet<SlotKey> {
         let mut keys = BTreeSet::from([SlotKey::Head, SlotKey::Mirrors]);
         for track in self.next.keys() {
             if let &EntryTrack::Facts(run) = track {
@@ -220,7 +225,7 @@ impl ProjectModel {
                 keys.extend(entries.iter().map(|by| SlotKey::PathVersion(PathVersionKey { path: *path, by: *by })));
             }
         }
-        keys.into_iter().filter_map(|k| Some((k, self.slot(k)?))).collect()
+        keys
     }
 
     /// Project `project`'s model from its slots: the state they hold, with no entry applied; undo stops at them. The
@@ -255,16 +260,6 @@ impl ProjectModel {
     /// come to stand for that entry once it is made.
     pub fn is_slot_left_out(&self, key: SlotKey) -> bool {
         self.left_out.contains(&key)
-    }
-
-    /// Whether the slot `key`, live in a file whose entries gave this model, is not one of it: a writer deletes it, or it
-    /// would come to stand for what a later entry does. So is one of an entry the project does not have yet.
-    pub fn is_slot_stale(&self, key: SlotKey) -> bool {
-        self.ahead.contains(&key)
-            || match key {
-                SlotKey::PathVersion(k) => self.path_version(k).is_none(),
-                _ => !self.left_out.contains(&key) && self.slot(key).is_none(),
-            }
     }
 
     /// `count` more slots were left out: those whose bytes did not decode, which [Self::from_held_slots] was not given.
