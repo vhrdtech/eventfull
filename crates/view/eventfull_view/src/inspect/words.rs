@@ -40,7 +40,7 @@ pub fn item_type_name(def: &TrackDefOwned) -> String {
             let stream = format!("{} {}.{}.{} at [{}]", api.crate_id, v.major.0, v.minor.0, v.patch.0, at.join(", "));
             match item {
                 Some(t) => format!("{} in {stream}", type_name(t)),
-                None => format!("the stream of {stream}"),
+                None => format!("items of {stream}"),
             }
         }
         ItemsOwned::ShrinkWrap(t) => type_name(t),

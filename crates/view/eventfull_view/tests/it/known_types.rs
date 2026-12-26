@@ -28,7 +28,7 @@ fn unit(path: &str, version: (u32, u32, u32)) -> TypeRefOwned {
 /// The name of the type `ty` as the program knows it, and where it was found.
 fn read(ty: &TypeRefOwned) -> (String, FoundIn) {
     let saved = SavedType::read(ty, &BTreeMap::new(), &known()).expect("known");
-    let record = saved.record(saved.entry()).expect("its entry");
+    let record = saved.record(saved.entry().expect("an entry")).expect("its entry");
     (record.name, saved.found())
 }
 

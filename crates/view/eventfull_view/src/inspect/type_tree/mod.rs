@@ -14,18 +14,19 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use eventfull_field::{StoredAt, find_stored, instantiate, known_type};
+use eventfull_field::{StoredAt, find_stored, instantiate, known_type, stream_item};
 use exact_units::Bytes;
+use shrink_wrap::UNib32;
 use ww_self::signature::Resolve;
-use ww_self::{ApiBundleOwned, TypeLocationOwned};
-use ww_tape::TypeRefOwned;
+use ww_self::{ApiBundleOwned, TypeLocationOwned, TypeOwned};
+use ww_tape::{ItemsOwned, TypeRefOwned};
 
 use crate::known_types::{CrateAt, Differs, KnownType, KnownTypes, NotKnown};
 
 pub use layout::{Bits, LAYOUT_STEPS_MAX, Size};
 pub use record::{
-    Around, CRATES_MAX, EntryNo, FieldAt, KEPT_TYPES_MAX, Kept, KeptCrate, KeptPart, NamedEntry, RECORD_ROWS_MAX, RECORD_TEXT_BYTES_MAX,
-    Record, RecordField, RecordKind, RecordText, RecordVariant,
+    Around, CRATES_MAX, EntryNo, FieldAt, KEPT_TYPES_MAX, Kept, KeptCrate, KeptItem, KeptPart, NamedEntry, RECORD_ROWS_MAX,
+    RECORD_TEXT_BYTES_MAX, Record, RecordField, RecordKind, RecordText, RecordVariant,
 };
 pub use structure::{
     Owner, PartRole, Place, Shape, TREE_DEPTH_MAX, TREE_NODES_MAX, TREE_TEXT_BYTES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
@@ -86,11 +87,45 @@ pub enum FoundIn {
 pub struct SavedType {
     /// As decoded: entry numbers and skipped entries are the file's own.
     bundle: ApiBundleOwned,
-    entry: EntryNo,
+    at: At,
     found: FoundIn,
 }
 
+/// Where in its bundle a [SavedType] stands.
+#[derive(Debug, Clone)]
+enum At {
+    /// It is this entry.
+    Entry(EntryNo),
+    /// It is the type of the stream or property at this path of the API.
+    Path(Vec<UNib32>),
+}
+
 impl SavedType {
+    /// The type of a track's `items`, which [Self::read] finds by its name; where a stream or property names none, by
+    /// its path in the bundle of its API. None for items without a type, and for a path no bundle of `bundles` tells
+    /// the type of.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::read]; for a path, only a bundle that does not read.
+    pub fn of_items(items: &ItemsOwned, bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>, known: &KnownTypes) -> Result<Option<Self>, TypeError> {
+        match items {
+            ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. } | ItemsOwned::Numbers { unit: Some(ty), .. } => {
+                Self::read(ty, bundles, known).map(Some)
+            }
+            ItemsOwned::WireWeaver { bundle, path, item: None, .. } => {
+                let Some(saved) = bundles.get(bundle) else {
+                    return Ok(None);
+                };
+                let found = FoundIn::Project(Bytes::new(saved.len() as u64));
+                let bundle = decoded(saved)?;
+                let is_told = stream_item(&bundle, path).is_some();
+                Ok(is_told.then(|| Self { bundle, at: At::Path(path.clone()), found }))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// The type `ty` names, in `bundles`, the project's by their API hash, else as the program knows it: in
     /// `eventfull_core`'s own bundle or in `known`.
     ///
@@ -108,7 +143,7 @@ impl SavedType {
         match known.find(ty) {
             Ok(KnownType { bundle, index, stored_at }) => Ok(Self {
                 bundle: bundle.clone(),
-                entry: EntryNo(index),
+                at: At::Entry(EntryNo(index)),
                 found: FoundIn::Known(stored_at),
             }),
             Err(NotKnown::Nowhere) => Err(TypeError::NoBundle),
@@ -123,7 +158,11 @@ impl SavedType {
             return Self::exact(ty, bundle, FoundIn::Known(None));
         }
         if let Some((index, at)) = known_type(&bundle, ty) {
-            return Ok(Self { bundle, entry: EntryNo(index), found: FoundIn::Known(Some(at)) });
+            return Ok(Self {
+                bundle,
+                at: At::Entry(EntryNo(index)),
+                found: FoundIn::Known(Some(at)),
+            });
         }
         let here = bundle.crate_version(0).map_err(|e| TypeError::Bundle(e.into()))?;
         let here = CrateAt { version: here.version.clone(), wire: bundle.crate_wire(0) };
@@ -133,12 +172,27 @@ impl SavedType {
     /// The type `ty` in `bundle`, the one it names.
     fn exact(ty: &TypeRefOwned, bundle: ApiBundleOwned, found: FoundIn) -> Result<Self, TypeError> {
         let index = find_stored(&bundle, &ty.krate, &ty.path).ok_or(TypeError::NoType)?;
-        Ok(Self { bundle, entry: EntryNo(index), found })
+        Ok(Self { bundle, at: At::Entry(EntryNo(index)), found })
     }
 
-    /// The type's own entry in the bundle.
-    pub fn entry(&self) -> EntryNo {
-        self.entry
+    /// The type's own entry in the bundle, a generic type's for an instance of it. None for a built-in type, as a
+    /// property of a plain number has.
+    pub fn entry(&self) -> Option<EntryNo> {
+        match &self.at {
+            At::Entry(no) => Some(*no),
+            At::Path(path) => match stream_item(&self.bundle, path)?.ty {
+                TypeOwned::OutOfLine { type_idx } | TypeOwned::Instance { type_idx, .. } => Some(EntryNo(type_idx.0)),
+                _ => None,
+            },
+        }
+    }
+
+    /// The stream or property whose path told the type, as it is kept. None for a type the track names.
+    pub fn item(&self) -> Option<KeptItem> {
+        let At::Path(path) = &self.at else {
+            return None;
+        };
+        stream_item(&self.bundle, path).map(|item| record::item(&self.bundle, item))
     }
 
     /// Where its definition was found.
@@ -163,7 +217,12 @@ impl SavedType {
             FoundIn::Known(at) => at,
             FoundIn::Project(_) => None,
         };
-        Ok(structure::tree(&bundle, self.entry, (stored, named)))
+        let ty = match &self.at {
+            At::Entry(no) => TypeOwned::OutOfLine { type_idx: UNib32(no.0) },
+            // taken again: its generic type is an instance now
+            At::Path(path) => stream_item(&bundle, path).ok_or(TypeError::NoType)?.ty.clone(),
+        };
+        Ok(structure::tree(&bundle, &ty, (stored, named)))
     }
 
     /// Entry `no` of the bundle as it is kept. None where the bundle has no such entry.

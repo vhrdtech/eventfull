@@ -578,7 +578,7 @@ impl Decoders {
         Some(fields::Fields::new(bundle, ty, &t.path, stored_at))
     }
 
-    /// The fields of the items of a WireWeaver stream whose track names no item type, by its path in the bundles
+    /// The fields of the items of a WireWeaver stream or property whose track names no item type, by its path in the bundles
     /// [Self::type_fields] reads, in the same order; None for any other `items`.
     fn stream_fields(&self, items: &ItemsOwned, of_run: OfRun<'_>) -> Option<fields::Fields> {
         let ItemsOwned::WireWeaver { api, bundle, path, item: None, wire, .. } = items else {

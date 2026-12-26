@@ -293,10 +293,9 @@ fn grid_hole(facts: &TrackFacts, figures: &[RunFigures], damage: Damage) -> Opti
 
 /// The item type of `def` as a tree, from the run's definitions, else from `known`; None for items without one.
 fn tree(def: &TrackDefOwned, described: &eventfull_store::describe::Described, known: &KnownTypes) -> Option<TypeTree> {
-    let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = &def.items else {
-        return None;
-    };
-    let saved = SavedType::read(ty, &described.bundles, known).ok()?;
+    // the type of plain numbers is their unit's
+    let items = Some(&def.items).filter(|items| !matches!(items, ItemsOwned::Numbers { .. }))?;
+    let saved = SavedType::of_items(items, &described.bundles, known).ok()??;
     saved.structure(&|version| known.resolve(version)).ok()
 }
 
