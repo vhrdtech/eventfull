@@ -11,6 +11,7 @@ use eventfull_feed_api::{Gap as FeedGap, GapCause, HowOwned, Input, Late, Positi
 use eventfull_pipeline_api::At;
 use eventfull_time::Tick;
 use exact_units::Bytes;
+use ww_tape::series::is_gap;
 use ww_tape::{ClockNum, DescribeOwned, ItemNum, ItemsOwned, Ratio64, SampleShape, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::control::{Control, Now};
@@ -58,6 +59,8 @@ pub struct Engine<R, W> {
     wake_at: Option<Duration>,
     /// For each track of the outputs, in their order
     numbers: Vec<Numbers>,
+    /// What the input in work lost: the outputs are told once what came before it is written
+    lost: Option<FeedGap>,
     over: Option<HowOwned>,
 }
 
@@ -194,6 +197,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             wait_max,
             wake_at: None,
             numbers: Vec::new(),
+            lost: None,
             over: None,
         }
     }
@@ -337,9 +341,10 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             News::Samples(batch) => {
                 let period = input.period.ok_or_else(|| failed("The app sends samples of a track of items."))?;
                 if pending.done == 0 && input.breaks(batch, period) {
-                    out.break_samples();
                     let gap = gap(Cause::Break, None, input);
                     control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
+                    // what it put there belongs to the stretch before
+                    out.break_samples();
                 }
                 let end = pending.done.saturating_add(self.batch.samples).min(batch.len());
                 let samples = Samples::of(batch, period, &(pending.done..end));
@@ -355,18 +360,18 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             }
             News::Gap(lost) => {
                 input.grid = None;
-                out.break_samples();
-                owe(&mut self.numbers, out, lost);
+                self.lost = Some(*lost);
                 let gap = gap(Cause::Lost(lost.cause), Some(lost.items), input);
                 control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
+                out.break_samples();
                 let next = lost.first_item.checked_add(lost.items).unwrap_or(lost.first_item);
                 input.position.next_item = input.position.next_item.max(next);
             }
             News::Restart(_) => {
                 input.grid = None;
-                out.break_samples();
                 let gap = gap(Cause::Restarted, None, input);
                 control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
+                out.break_samples();
             }
             News::Mark(mark) => input.until = input.until.max(Some(mark.until)),
             News::End(_) => input.ended = true,
@@ -404,6 +409,16 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             for piece in track.pieces.drain(..) {
                 numbers.write(number, series, piece, &mut self.writer)?;
             }
+        }
+        if let Some(lost) = self.lost.take() {
+            owe(&mut self.numbers, &self.outputs, &lost);
+            let events = self.outputs.tracks.iter().zip(&mut self.numbers).filter(|(track, _)| series_of(&track.def).is_none());
+            for (track, numbers) in events {
+                numbers.write_gaps(track.def.number, GAPS_MAX, &mut self.writer)?;
+            }
+        }
+        for track in &mut self.outputs.tracks {
+            let number = track.def.number;
             let (late, told) = track.late;
             if late != told {
                 self.writer.late(Late { track: number, items: late })?;
@@ -467,6 +482,8 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             }
         };
         for (track, numbers) in self.outputs.tracks.iter().zip(&mut self.numbers) {
+            // samples too: none goes on after the loss, so nothing shows that they lack none, and it is told once too often
+            // rather than not at all
             numbers.write_gaps(track.def.number, usize::MAX, &mut self.writer)?;
             self.writer.end(track.def.number, &how)?;
         }
@@ -530,6 +547,13 @@ impl Numbers {
         Ok(())
     }
 
+    /// Whether samples are missing between the last one and the next at `at`. By the rule of the tape for a new stretch, which
+    /// leaves room for the rounding of a grid that begins anew at a whole tick.
+    fn has_hole(&self, period: Ratio64, at: i64) -> bool {
+        let last = self.grid.zip(self.next.checked_sub(1)).and_then(|(grid, last)| grid.tick(period, last));
+        last.is_none_or(|last| is_gap(period, last, at))
+    }
+
     /// Writes `piece` of `track` under the numbers of the writer. `series` is the period and the numbers of one sample.
     fn write<W: WriteItems>(&mut self, track: TrackNum, series: Option<(Ratio64, usize)>, piece: Piece, writer: &mut W) -> Written<W> {
         match piece {
@@ -538,8 +562,7 @@ impl Numbers {
                 self.advance(items.len());
             }
             Piece::Grid(grid) => {
-                let expected = self.grid.zip(series).and_then(|(grid, (period, _))| grid.tick(period, self.next));
-                if expected.is_none_or(|expected| grid.grid_tick > expected) {
+                if series.is_none_or(|(period, _)| self.has_hole(period, grid.grid_tick)) {
                     self.write_gaps(track, GAPS_MAX, writer)?;
                 } else {
                     // they go on without a hole
@@ -600,5 +623,26 @@ impl InputTrack {
             return false;
         }
         next != batch.first_item || grid.tick(period, next) != Some(batch.first_tick)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ww_tape::Magnitude;
+
+    use super::*;
+
+    #[test]
+    fn a_grid_that_begins_anew_at_a_rounded_tick_is_no_hole() {
+        let period = Ratio64::new(1000, 3).expect("a period");
+        // sample 4 is at 1333 1/3, and its grid begins at 1333
+        let numbers = Numbers {
+            next: ItemNum::new(6),
+            grid: Some(SeriesGrid::start(4, 1333, Magnitude::ONE)),
+            ..Numbers::default()
+        };
+        assert!(!numbers.has_hole(period, 2000), "sample 6 is there, which its grid has at 1999 2/3");
+        assert!(numbers.has_hole(period, 2333), "sample 7 is there");
+        assert!(Numbers::default().has_hole(period, 0), "nothing says what came before the first");
     }
 }
