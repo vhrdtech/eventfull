@@ -5,13 +5,17 @@
 mod ends;
 mod error;
 mod linked;
+mod policy;
 #[cfg(feature = "program")]
 mod remote;
+mod view;
 
 pub use error::HostError;
 pub use linked::Linked;
+pub use policy::{Policy, Recorded};
 #[cfg(feature = "program")]
 pub use remote::Remote;
+pub use view::{State, View};
 
 use eventfull_feed::Runs;
 use eventfull_pipeline_api::{OfferedOwned, RequestOwned};

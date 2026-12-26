@@ -22,7 +22,7 @@ eventfull_pipeline = { workspace = true }
 eventfull_pipeline_api = { workspace = true, features = ["std"] }
 eventfull_pipeline_client = { workspace = true, optional = true }
 eventfull_time = { workspace = true, features = ["std"], optional = true }
-exact_units = { workspace = true, features = ["std"] }
+exact_units = { workspace = true, features = ["std", "dimensionless"] }
 futures-lite = { workspace = true }
 tokio = { workspace = true, features = ["time"], optional = true }
 wire_weaver = { workspace = true, features = ["std"], optional = true }

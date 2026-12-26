@@ -92,6 +92,7 @@ pub fn request() -> RequestOwned {
         settings: vec![],
         tracks: vec![OfferedOwned { input: 0, def: track(3, "Pulse"), clock, live: false }],
         on: vec![true],
+        wait_max: None,
     }
 }
 

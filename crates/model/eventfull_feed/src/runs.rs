@@ -3,8 +3,9 @@
 use std::error::Error;
 use std::fmt;
 
-use eventfull_feed_api::{HowOwned, Input, RunId};
-use ww_tape::{ClockDefOwned, TrackDefOwned};
+use eventfull_feed_api::{HowOwned, Input, Position, RunId};
+use eventfull_time::Tick;
+use ww_tape::{ClockDefOwned, TrackDefOwned, TrackNum};
 
 use crate::read::ReadItems;
 use crate::source::Source;
@@ -63,6 +64,54 @@ pub trait Runs: Send + 'static {
     ///
     /// The end of the run cannot be written.
     fn end(&self, writer: Self::Writer, how: &HowOwned) -> Result<(), RunsError>;
+
+    /// The same runs, read from the items at `done` on: a job goes on there after its program died. A track that `done`
+    /// does not name begins where it did.
+    ///
+    /// # Errors
+    ///
+    /// `done` names a track that does not go in, or another run of it.
+    fn after(&self, done: &[Position]) -> Result<Self, RunsError>
+    where
+        Self: Sized;
+
+    /// The start of the newest final item of each track, where it is known: what a job is behind. By default none is.
+    ///
+    /// # Errors
+    ///
+    /// They cannot be read.
+    fn newest(&self) -> Result<Vec<(TrackNum, Tick)>, RunsError> {
+        Ok(Vec::new())
+    }
+
+    /// The output `new` is whole and stands in the place of `old` from now on. By default both stay in view.
+    ///
+    /// # Errors
+    ///
+    /// The change cannot be written.
+    fn replace(&self, old: RunId, new: RunId) -> Result<(), RunsError> {
+        let _ = (old, new);
+        Ok(())
+    }
+
+    /// Takes an ended output back that nobody needs, such as a broken one that was made again. By default it stays.
+    ///
+    /// # Errors
+    ///
+    /// The change cannot be written.
+    fn take_back(&self, run: RunId) -> Result<(), RunsError> {
+        let _ = run;
+        Ok(())
+    }
+
+    /// Outputs of this job that an earlier start of the app left without an end. By default none is known.
+    ///
+    /// # Errors
+    ///
+    /// They cannot be read.
+    fn left_over(&self) -> Result<Vec<RunId>, RunsError> {
+        Ok(Vec::new())
+    }
 }
 
 /// A track that goes into a job.

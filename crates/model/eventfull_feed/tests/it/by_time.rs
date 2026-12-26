@@ -211,6 +211,31 @@ fn at_the_limit_the_oldest_items_go_and_are_counted() {
 }
 
 #[test]
+fn a_caller_who_waited_long_enough_gets_the_oldest() {
+    let news = vec![
+        define(1, 1),
+        define(2, 1),
+        events(1, 0, &[10, 20]),
+        mark(1, 25),
+        events(1, 2, &[30]),
+    ];
+    let mut by = ordered(PLENTY, news);
+    assert_eq!(after(&mut by, vec![]), [Defined(1), Defined(2)], "track 2 says nothing");
+    assert!(by.is_waiting());
+    assert!(by.give_oldest());
+    assert_eq!(
+        after(&mut by, vec![]),
+        [Item(1, 10), Item(1, 20), Until(1, 25)],
+        "what follows the items stays after them"
+    );
+    assert_eq!(by.out_of_order(), 2);
+    assert!(by.give_oldest());
+    assert_eq!(after(&mut by, vec![]), [Item(1, 30)]);
+    assert!(!by.is_waiting());
+    assert!(!by.give_oldest(), "nothing is left");
+}
+
+#[test]
 fn of_what_is_held_at_the_limit_the_oldest_goes_first() {
     let held: Vec<i64> = (0..100).map(|i| 1000 + i).collect();
     // one batch of 100 events is below the limit, two are above it

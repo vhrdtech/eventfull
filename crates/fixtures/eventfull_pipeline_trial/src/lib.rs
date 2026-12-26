@@ -40,6 +40,10 @@ pub struct TrialSettings {
     pub fails_at: u16,
     /// It puts an item in the past at this number; 0 for none.
     pub late_at: u16,
+    /// It panics at this number; 0 for none.
+    pub crashes_at: u16,
+    /// It works on this number until it is stopped; 0 for none.
+    pub hangs_at: u16,
 }
 
 impl Group for TrialSettings {
@@ -81,6 +85,10 @@ impl Pipeline for Trial {
             let value = item.value.value;
             if value != 0 && value == self.0.fails_at {
                 return Err(failed("the test's failure"));
+            }
+            assert!(value == 0 || value != self.0.crashes_at, "the test's crash");
+            while value != 0 && value == self.0.hangs_at && !out.stopped() {
+                std::thread::yield_now();
             }
             let late = value != 0 && value == self.0.late_at;
             let start = if late { Tick(0) } else { item.start };

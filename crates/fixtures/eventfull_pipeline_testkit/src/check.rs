@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eventfull_core::RunId;
-use eventfull_feed_api::HowOwned;
+use eventfull_feed::Runs as _;
+use eventfull_feed_api::{HowOwned, Position};
+use eventfull_feed_store::StoreRuns;
 use eventfull_pipeline::{Control, Group, Module};
 use eventfull_pipeline_api::RequestOwned;
 use eventfull_pipeline_client::PipelineProgram;
@@ -92,6 +94,7 @@ pub fn job<G: Group>(pipeline: &str, settings: &G, (recording, inputs): (&Record
         settings,
         tracks: offered(&recording.runs(&output()), inputs).unwrap_or_else(|e| panic!("the tracks of the recording: {e}: {e:?}")),
         on: on.to_vec(),
+        wait_max: None,
     }
 }
 
@@ -118,6 +121,17 @@ pub fn linked(module: &Module, request: &RequestOwned, recording: &Recording) ->
     Ok(run_linked(module, request, recording)?.outcome())
 }
 
+/// Runs the job linked over the items after `done`, as after a restart that goes on.
+///
+/// # Errors
+///
+/// It did not run, or `done` is not of the recording.
+pub fn linked_after(module: &Module, request: &RequestOwned, recording: &Recording, done: &[Position]) -> Result<Outcome, HostError> {
+    let store = output();
+    let runs = recording.runs(&store).after(done)?;
+    Ok(run_over(module, request, runs, store)?.outcome())
+}
+
 /// The same for a measurement: only how long the job took.
 ///
 /// # Errors
@@ -129,8 +143,12 @@ pub fn time_linked(module: &Module, request: &RequestOwned, recording: &Recordin
 
 fn run_linked(module: &Module, request: &RequestOwned, recording: &Recording) -> Result<Done, HostError> {
     let store = output();
+    run_over(module, request, recording.runs(&store), store)
+}
+
+fn run_over(module: &Module, request: &RequestOwned, runs: StoreRuns, store: Arc<Store>) -> Result<Done, HostError> {
     let started = Instant::now();
-    let job = Linked::begin(module, request, recording.runs(&store), move || started.elapsed())?;
+    let job = Linked::begin(module, request, runs, move || started.elapsed())?;
     let run = stored(job.run_id());
     let how = job.run()?;
     Ok(Done { how, store, run, took: started.elapsed() })

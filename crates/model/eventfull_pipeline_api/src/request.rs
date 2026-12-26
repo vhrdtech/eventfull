@@ -3,6 +3,7 @@
 use eventfull_module_api::GroupValue;
 #[cfg(feature = "std")]
 use eventfull_module_api::GroupValueOwned;
+use exact_units::Millis;
 use shrink_wrap::prelude::*;
 use ww_tape::{ClockDef, TrackDef};
 #[cfg(feature = "std")]
@@ -19,6 +20,9 @@ pub struct Request<'i> {
     pub tracks: RefVec<'i, Offered<'i>>,
     /// Whether each output is on, in the order of the pipeline's outputs.
     pub on: RefVec<'i, bool>,
+    /// How long items of the other inputs wait for one that says nothing; those given then count as out of order. None:
+    /// without a limit, so the same result comes at every run.
+    pub wait_max: Option<Millis<u32>>,
 }
 
 /// A track that goes in.

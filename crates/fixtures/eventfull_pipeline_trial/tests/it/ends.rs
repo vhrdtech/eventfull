@@ -1,7 +1,7 @@
 //! How a job ends, and what is seen of it while it runs.
 
 use eventfull_feed_api::HowOwned;
-use eventfull_pipeline_testkit::{Recording, Tape, in_turns_with, job, linked};
+use eventfull_pipeline_testkit::{Recording, Tape, in_turns_with, job, linked, linked_after};
 use eventfull_time::Tick;
 
 use eventfull_pipeline_trial::{EXTRA, Number, Short, TrialSettings, module, seen};
@@ -53,6 +53,24 @@ fn a_stop_ends_at_the_next_batch() {
     assert_eq!(given.how, HowOwned::Cancelled);
     let kept = seen(&given, "Seen").len();
     assert!((1..1000).contains(&kept), "a part of it is kept: {kept}");
+}
+
+#[test]
+fn a_job_goes_on_after_the_last_item_worked_off() {
+    let tape = numbers();
+    let request = job("trial", &TrialSettings::default(), (&tape, &[1, 0]), &[true, false]);
+    let mut done = Vec::new();
+    let first = in_turns_with(&module(), &request, &tape, (10, 1), |turn, control| {
+        if turn == 30 {
+            control.stop();
+            done = control.status().done;
+        }
+    });
+    let rest = linked_after(&module(), &request, &tape, &done).expect("it runs");
+    let mut both = seen(&first.expect("it runs"), "Seen");
+    both.extend(seen(&rest, "Seen"));
+    let whole = linked(&module(), &request, &tape).expect("it runs");
+    assert_eq!(both, seen(&whole, "Seen"), "no item twice and none left out");
 }
 
 #[test]

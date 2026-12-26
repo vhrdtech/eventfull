@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eventfull_core::RunId;
 use eventfull_feed::{RunTrack, Runs, RunsError};
-use eventfull_feed_api::{HowOwned, Input};
+use eventfull_feed_api::{HowOwned, Input, Position};
 use eventfull_store::{Pressure, Store, StoreWriter};
 use exact_units::Bytes;
 use ww_tape::{ClockDefOwned, ClockNum, DescribeOwned, TrackDefOwned, TrackNum};
@@ -17,14 +17,14 @@ use crate::sink::{FeedEnd, OUTPUT_BYTES_MAX, StoreSink};
 use crate::source::{StoreSource, StoreTrack};
 
 /// Begins the run that a job writes.
-pub type BeginRun = dyn Fn() -> Result<StoreWriter, Box<dyn Error + Send + Sync>> + Send;
+pub type BeginRun = dyn Fn() -> Result<StoreWriter, Box<dyn Error + Send + Sync>> + Send + Sync;
 
 /// Tracks of a store as the inputs of a job, and runs of a store for what comes out.
 pub struct StoreRuns {
     store: Arc<Store>,
     tracks: Vec<StoreTrack>,
     pressure: Pressure,
-    begin: Box<BeginRun>,
+    begin: Arc<BeginRun>,
     origin: Vec<(String, String)>,
     bytes_max: Bytes<u64>,
 }
@@ -35,13 +35,13 @@ impl StoreRuns {
         store: Arc<Store>,
         tracks: Vec<StoreTrack>,
         pressure: Pressure,
-        begin: impl Fn() -> Result<StoreWriter, Box<dyn Error + Send + Sync>> + Send + 'static,
+        begin: impl Fn() -> Result<StoreWriter, Box<dyn Error + Send + Sync>> + Send + Sync + 'static,
     ) -> Self {
         Self {
             store,
             tracks,
             pressure,
-            begin: Box::new(begin),
+            begin: Arc::new(begin),
             origin: Vec::new(),
             bytes_max: OUTPUT_BYTES_MAX,
         }
@@ -128,5 +128,25 @@ impl Runs for StoreRuns {
             _ => FeedEnd::Stopped { why: "it was stopped" },
         };
         writer.close(end).map(drop).map_err(runs)
+    }
+
+    fn after(&self, done: &[Position]) -> Result<Self, RunsError> {
+        let inputs = self.inputs()?;
+        let mut tracks = self.tracks.clone();
+        for at in done {
+            let of_run = inputs.iter().any(|input| input.track == at.track && input.run == at.run);
+            match tracks.iter_mut().find(|track| track.number == at.track) {
+                Some(track) if of_run => track.first_item = track.first_item.max(at.next_item),
+                _ => return Err(runs(format!("track {} of this run does not go into the job", at.track.get()))),
+            }
+        }
+        Ok(Self {
+            store: Arc::clone(&self.store),
+            tracks,
+            pressure: self.pressure,
+            begin: Arc::clone(&self.begin),
+            origin: self.origin.clone(),
+            bytes_max: self.bytes_max,
+        })
     }
 }

@@ -1,5 +1,7 @@
 //! The pipelines of a module, and a job of one of them.
 
+use std::time::Duration;
+
 use eventfull_module_api::{GroupValueOwned, NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Describes, Group, Refused, read};
 use eventfull_pipeline_api::{CONTRACT, PipelineInfoOwned, PipelinesOwned, PlanOwned, RequestOwned};
@@ -182,7 +184,14 @@ impl Module {
     pub fn start(&self, request: &RequestOwned) -> Result<Job> {
         let (info, tracks, plan) = self.planned(request)?;
         let work = self.find(&request.pipeline)?.start(&request.settings, &tracks)?;
-        Ok(Job { work, info, tracks, plan, on: request.on.clone() })
+        Ok(Job {
+            work,
+            info,
+            tracks,
+            plan,
+            on: request.on.clone(),
+            wait_max: request.wait_max.map(Duration::from),
+        })
     }
 
     fn find(&self, pipeline: &str) -> Result<&dyn Make> {
@@ -222,9 +231,15 @@ pub struct Job {
     tracks: Tracks,
     plan: PlanOwned,
     on: Vec<bool>,
+    wait_max: Option<Duration>,
 }
 
 impl Job {
+    /// How long items wait for an input that says nothing; None without a limit.
+    pub fn wait_max(&self) -> Option<Duration> {
+        self.wait_max
+    }
+
     /// What comes out.
     pub fn plan(&self) -> &PlanOwned {
         &self.plan
