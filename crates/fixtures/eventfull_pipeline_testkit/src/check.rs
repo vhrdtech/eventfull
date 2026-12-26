@@ -49,8 +49,9 @@ impl Outcome {
     }
 }
 
-/// Runs `pipeline` of `module` over `recording` on this thread, in short turns with batches of several sizes, and in
-/// `program` where there is one, and checks that every way gives the same. `inputs` says how many tracks each input gets,
+/// Checks that `pipeline` of `module` gives the same over `recording` in every way it can run.
+///
+/// The ways are: on this thread, in short turns with batches of several sizes, and in `program` where there is one. `inputs` says how many tracks each input gets,
 /// `on` is the switch of each output. Gives what came out.
 ///
 /// # Panics
@@ -215,7 +216,7 @@ fn run_in(bench: &Bench<PipelineProgram>, request: &RequestOwned, recording: &Re
     let store = output();
     let started = Instant::now();
     let (run, how) = bench.run(async |program: &PipelineProgram| {
-        let job = Remote::begin(program, request, recording.runs(&store)).await?;
+        let job = Box::pin(Remote::begin(program, request, recording.runs(&store))).await?;
         let run = stored(job.run_id());
         Ok::<_, HostError>((run, job.run().await?))
     })?;

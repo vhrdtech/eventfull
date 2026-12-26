@@ -9,7 +9,7 @@ use crate::{Events, Gap, Info, Outputs, Planning, Port, Result, Samples, Tracks}
 /// The app and a program run the same value the same way. It sees its items once, in order of time, and must give the same
 /// result however they are cut into batches. So it uses no time of day, no random numbers and no order of threads.
 pub trait Pipeline: Sized + Send + 'static {
-    /// Its settings; [NoSettings] for none.
+    /// Its settings; [NoSettings](crate::NoSettings) for none.
     type Settings: Group;
 
     /// Its name, what it takes and what it gives.

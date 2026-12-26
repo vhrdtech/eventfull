@@ -15,7 +15,6 @@ eventfull_core = { workspace = true, features = ["std"] }
 eventfull_feed = { workspace = true }
 eventfull_feed_api = { workspace = true, features = ["std"] }
 eventfull_feed_store = { workspace = true }
-eventfull_module_api = { workspace = true, features = ["std"] }
 eventfull_module_kit = { workspace = true }
 eventfull_pipeline = { workspace = true }
 eventfull_pipeline_api = { workspace = true, features = ["std"] }

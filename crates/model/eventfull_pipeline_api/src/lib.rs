@@ -35,7 +35,7 @@ use core::time::Duration;
 use eventfull_module_api::{Contract, GroupValue, SafeStop};
 use ww_api::prelude::*;
 
-pub use answer::{PipelineError, Plan, Planned, Script, Spot, Status, Switched};
+pub use answer::{At, PipelineError, Plan, Planned, Script, Spot, Status, Switched};
 #[cfg(feature = "std")]
 pub use answer::{PipelineErrorOwned, PlanOwned, PlannedOwned, ScriptOwned, StatusOwned};
 pub use info::{Bundle, Gives, InputPort, OutputPort, PipelineInfo, Pipelines, SamplesTaken, Takes};

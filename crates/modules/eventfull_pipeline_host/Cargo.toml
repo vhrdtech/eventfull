@@ -12,7 +12,14 @@ publish = false
 
 [features]
 # Jobs in a program of their own. Without it the crate builds for the browser
-program = ["dep:eventfull_module_host", "dep:eventfull_pipeline_client", "dep:eventfull_time", "dep:tokio", "dep:wire_weaver", "dep:ww_tape"]
+program = [
+    "dep:eventfull_module_host",
+    "dep:eventfull_pipeline_client",
+    "dep:eventfull_time",
+    "dep:tokio",
+    "dep:wire_weaver",
+    "dep:ww_tape",
+]
 
 [dependencies]
 eventfull_feed = { workspace = true }

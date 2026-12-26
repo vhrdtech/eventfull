@@ -96,7 +96,7 @@ impl Pipeline for Level {
     }
 
     fn samples(&mut self, _from: Port, iq: Samples<'_>, out: &mut Outputs) -> Result<()> {
-        for (at, pair) in iq.values::<i16>()?.chunks_exact(2).enumerate() {
+        for (at, pair) in iq.values::<i16>()?.as_chunks::<2>().0.iter().enumerate() {
             let power: u64 = pair.iter().map(|part| u64::from(part.unsigned_abs()).pow(2)).sum();
             let (start, sum, count) = match self.window {
                 Some(window) => window,

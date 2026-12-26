@@ -21,7 +21,6 @@ eventfull_module_kit = { workspace = true }
 eventfull_pipeline = { workspace = true }
 eventfull_pipeline_api = { workspace = true, features = ["local"] }
 futures-lite = { workspace = true }
-shrink_wrap = { workspace = true, features = ["std"] }
 # the job has a thread of its own, so a long batch keeps no call waiting
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 wire_weaver = { workspace = true, features = ["std"] }

@@ -11,7 +11,7 @@ use eventfull_feed_api::{AttachOwned, HowOwned, Limits, RunId};
 use eventfull_module_host::feed::HostCarrier;
 use eventfull_pipeline_api::{PipelineErrorOwned, PipelineModule, PlanOwned, RequestOwned};
 use eventfull_pipeline_client::PipelineProgram;
-use exact_units::Fixed;
+use exact_units::{Fixed, Millis};
 use tokio::time::{Instant, Sleep, sleep};
 use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
@@ -19,8 +19,8 @@ use wire_weaver::call::CallError;
 use crate::ends::Ends;
 use crate::{HostError, same_tracks};
 
-/// The longest a live item waits for others before it goes to the module or comes back, in milliseconds.
-const DELAY_MAX_MS: u32 = 20;
+/// The longest a live item waits for others before it goes to the module or comes back.
+const DELAY_MAX: Millis<u32> = Fixed::new(20);
 
 /// A job of a pipeline in a program of its own, which runs this job only.
 pub struct Remote<R: Runs> {
@@ -64,9 +64,9 @@ impl<R: Runs> Remote<R> {
             output: run,
             go_on: Vec::new(),
             limits: Limits::DEFAULT,
-            delay_max: Fixed::new(DELAY_MAX_MS),
+            delay_max: DELAY_MAX,
         };
-        let (answer, carrier) = program.attach(&cx, attach).await.map_err(|e| HostError::Program(Box::new(e)))?;
+        let (answer, carrier) = Box::pin(program.attach(&cx, attach)).await.map_err(|e| HostError::Program(Box::new(e)))?;
         let mut receiver = Receiver::new(Limits::DEFAULT);
         let input_runs: Vec<RunId> = inputs.iter().map(|input| input.run).collect();
         receiver.begin_output(run, &input_runs);
@@ -74,7 +74,7 @@ impl<R: Runs> Remote<R> {
         let begin = Begin {
             go_on: go_on(&inputs, &answer).map_err(|e| HostError::Program(Box::new(e)))?,
             limits: answer.limits,
-            delay_max: Duration::from_millis(DELAY_MAX_MS.into()),
+            delay_max: DELAY_MAX.into(),
         };
         sender.begin(&begin).map_err(|e| HostError::Items(Box::new(e)))?;
         Ok(Self {

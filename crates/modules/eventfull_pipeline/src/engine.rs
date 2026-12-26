@@ -7,6 +7,7 @@ use std::task::{Context, Poll, ready};
 
 use eventfull_feed::{ByTime, EventBatch, News, ReadItems, SampleBatch, WriteItems};
 use eventfull_feed_api::{HowOwned, Input, Late, Position};
+use eventfull_pipeline_api::At;
 use eventfull_time::Tick;
 use exact_units::Bytes;
 use ww_tape::{ClockNum, DescribeOwned, ItemNum, Ratio64, SeriesGrid, TrackKindOwned, TrackNum};
@@ -64,6 +65,13 @@ struct InputTrack {
     /// The grid of its last samples, and the sample after them
     grid: Option<(SeriesGrid, ItemNum)>,
     ended: bool,
+}
+
+impl InputTrack {
+    /// The first item of the batch in work.
+    fn first(&self) -> At {
+        At { track: self.position.track, item: self.position.next_item }
+    }
 }
 
 /// News of which a part is worked off.
@@ -249,7 +257,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 let (count, last) = (events.len(), batch.items.starts.get(pending.done.saturating_add(events.len()).saturating_sub(1)));
                 let first = batch.items.starts.get(pending.done).copied().map(Tick);
                 out.out_of_order = input.until > first;
-                control.batch(|| work.events(input.from, events, out)).map_err(|e| e.at(input.position))?;
+                control.batch(|| work.events(input.from, events, out)).map_err(|e| e.at(input.first()))?;
                 pending.done = pending.done.saturating_add(count);
                 pending.payload = payload;
                 input.advance(batch.first_item, pending.done, last.copied().map(Tick));
@@ -262,13 +270,13 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 if pending.done == 0 && input.breaks(batch, period) {
                     out.break_samples();
                     let gap = gap(Cause::Break, None, input);
-                    control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.position))?;
+                    control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
                 }
                 let end = pending.done.saturating_add(self.batch.samples).min(batch.len());
                 let samples = Samples::of(batch, period, &(pending.done..end));
                 let last = samples.tick(samples.len().saturating_sub(1))?;
                 out.out_of_order = input.until > Some(samples.tick(0)?);
-                control.batch(|| work.samples(input.from, samples, out)).map_err(|e| e.at(input.position))?;
+                control.batch(|| work.samples(input.from, samples, out)).map_err(|e| e.at(input.first()))?;
                 pending.done = end;
                 input.advance(batch.first_item, end, Some(last));
                 input.grid = Some((batch.grid, input.position.next_item));
@@ -280,7 +288,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 input.grid = None;
                 out.break_samples();
                 let gap = gap(Cause::Lost(lost.cause), Some(lost.items), input);
-                control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.position))?;
+                control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
                 let next = lost.first_item.checked_add(lost.items).unwrap_or(lost.first_item);
                 input.position.next_item = input.position.next_item.max(next);
             }
@@ -288,7 +296,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 input.grid = None;
                 out.break_samples();
                 let gap = gap(Cause::Restarted, None, input);
-                control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.position))?;
+                control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
             }
             News::Mark(mark) => input.until = input.until.max(Some(mark.until)),
             News::End(_) => input.ended = true,

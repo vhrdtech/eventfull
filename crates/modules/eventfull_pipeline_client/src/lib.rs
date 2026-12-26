@@ -77,6 +77,6 @@ impl PipelineProgram {
             };
             attach(&level, cx, request, links).await
         };
-        self.0.call("attach", attached).await
+        self.0.call("attach", Box::pin(attached)).await
     }
 }

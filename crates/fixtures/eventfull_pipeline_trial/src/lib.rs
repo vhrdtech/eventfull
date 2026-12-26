@@ -80,7 +80,9 @@ impl Pipeline for Trial {
 
     fn events(&mut self, _from: Port, items: Events<'_>, out: &mut Outputs) -> Result<()> {
         let track = items.track().get();
-        let from = u16::try_from(track).map_err(|_| failed("a large number"))?;
+        let Ok(from) = u16::try_from(track) else {
+            return Err(failed("a large number"));
+        };
         for item in items.read::<Number>() {
             let value = item.value.value;
             if value != 0 && value == self.0.fails_at {
@@ -99,7 +101,7 @@ impl Pipeline for Trial {
     }
 
     fn samples(&mut self, _from: Port, samples: Samples<'_>, out: &mut Outputs) -> Result<()> {
-        for (at, pair) in samples.values::<i16>()?.chunks_exact(2).enumerate() {
+        for (at, pair) in samples.values::<i16>()?.as_chunks::<2>().0.iter().enumerate() {
             let value = pair.first().map_or(0, |i| i.unsigned_abs());
             out.put(SEEN, samples.tick(at)?, &Seen { from: 0, value })?;
         }

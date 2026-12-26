@@ -1,5 +1,7 @@
 //! What a pipeline costs as a program, against the same one in the app: `cargo run --release --example measure -- FOLDER`,
 //! where FOLDER holds the two built programs `example_pipeline` and `pipeline_relay`. Linux only: it reads `/proc`.
+
+#![expect(clippy::print_stdout, reason = "it prints what it measured")]
 #![forbid(unsafe_code)]
 
 use std::path::Path;

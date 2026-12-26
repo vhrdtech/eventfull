@@ -1,6 +1,6 @@
 //! The one job of the program: ready, attached, over.
 
-use std::future::poll_fn;
+use std::future::{poll_fn, ready as now};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::thread;
@@ -98,8 +98,22 @@ pub struct JobFeed(pub std::sync::Arc<Work>);
 
 impl FeedModule for JobFeed {
     /// The feed begins with the job. One that lost its link is over: the app starts a new program, which does it again.
-    async fn attach(&self, request: AttachOwned, carrier: ModuleCarrier) -> Result<AttachedOwned, FeedErrorOwned> {
-        let mut engine = self.0.begin(&request, carrier)?;
+    fn attach(&self, request: AttachOwned, carrier: ModuleCarrier) -> impl Future<Output = Result<AttachedOwned, FeedErrorOwned>> + Send {
+        now(self.start(&request, carrier))
+    }
+
+    fn detach(&self) -> impl Future<Output = ()> + Send {
+        if let Some(control) = self.0.control() {
+            control.stop();
+        }
+        now(())
+    }
+}
+
+impl JobFeed {
+    /// Starts the thread of the job.
+    fn start(&self, request: &AttachOwned, carrier: ModuleCarrier) -> Result<AttachedOwned, FeedErrorOwned> {
+        let mut engine = self.0.begin(request, carrier)?;
         let thread = thread::Builder::new().name("pipeline".to_owned());
         let spawned = thread.spawn(move || {
             if let Err(error) = block_on(poll_fn(|cx| poll(&mut engine, cx))) {
@@ -108,12 +122,6 @@ impl FeedModule for JobFeed {
         });
         spawned.map_err(|e| FeedErrorOwned::Refused(format!("no thread for the job: {e}")))?;
         Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT })
-    }
-
-    async fn detach(&self) {
-        if let Some(control) = self.0.control() {
-            control.stop();
-        }
     }
 }
 

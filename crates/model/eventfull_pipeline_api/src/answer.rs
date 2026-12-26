@@ -6,7 +6,7 @@ use exact_units::{Micros, Permille};
 use shrink_wrap::prelude::*;
 #[cfg(feature = "std")]
 use ww_tape::TrackDefOwned;
-use ww_tape::{TrackDef, TrackNum};
+use ww_tape::{ItemNum, TrackDef, TrackNum};
 
 /// What comes out of a job.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
@@ -94,10 +94,19 @@ pub enum PipelineError<'i> {
         /// Why, in a sentence.
         reason: &'i str,
         /// The first item of the batch it stopped at.
-        at: Option<Position>,
+        at: Option<At>,
         /// The setting whose text was at work, such as a script.
         script: Option<Script<'i>>,
     },
+}
+
+/// An item of an input.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct At {
+    /// The number of its track in the feed.
+    pub track: TrackNum,
+    /// Its number in the track.
+    pub item: ItemNum,
 }
 
 /// A place in the text of a setting.
@@ -126,7 +135,7 @@ mod owned {
 
     use eventfull_table_api::sentence;
 
-    use super::{PipelineErrorOwned, Position, Spot};
+    use super::{At, PipelineErrorOwned, Spot};
 
     impl fmt::Display for PipelineErrorOwned {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -165,9 +174,9 @@ mod owned {
 
         /// The same, with the first item of the batch it stopped at.
         #[must_use]
-        pub fn at(self, position: Position) -> Self {
+        pub fn at(self, item: At) -> Self {
             match self {
-                Self::Failed { reason, at: None, script } => Self::Failed { reason, at: Some(position), script },
+                Self::Failed { reason, at: None, script } => Self::Failed { reason, at: Some(item), script },
                 other => other,
             }
         }
