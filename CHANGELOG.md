@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).
 - An export format may take samples as recorded blocks over the feed: `BlockFormat`, `Module::block_format`, `Exporter::over_blocks` (MOD-24).
 - `eventfull_export_iq` writes raw IQ and real samples with a SigMF 1.2.6 description beside them (MOD-24).
 - `check_blocks` tests a format over recorded blocks; `eventfull_benchmarks -- export-blocks` measures one (MOD-24).

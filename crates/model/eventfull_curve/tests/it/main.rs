@@ -6,6 +6,7 @@ mod baseline;
 mod curve;
 mod find;
 mod fit;
+mod known;
 mod made;
 mod reference;
 mod ripple;
