@@ -183,11 +183,17 @@ fn install_fonts_leaves_egui_families_alone() {
     let after = (first(&h.ctx, FontFamily::Proportional), first(&h.ctx, FontFamily::Monospace));
     assert_eq!(before, after);
     let mono = first(&h.ctx, FontFamily::Name(theme::FAMILY_MONO.into()));
-    assert_eq!(mono, Some(vec!["JetBrainsMonoNL-Regular".to_owned(), "IBMPlexSans-Regular".to_owned()]));
+    let mono_chain = ["JetBrainsMonoNL-Regular", "IBMPlexSans-Regular", "eventfull-fallback"].map(str::to_owned).to_vec();
+    assert_eq!(mono, Some(mono_chain));
     let caption = first(&h.ctx, FontFamily::Name(theme::FAMILY_SANS_SEMIBOLD.into()));
-    let caption_chain = ["IBMPlexSans-SemiBold", "IBMPlexSans-Regular", "JetBrainsMonoNL-Regular"]
-        .map(str::to_owned)
-        .to_vec();
+    let caption_chain = [
+        "IBMPlexSans-SemiBold",
+        "IBMPlexSans-Regular",
+        "JetBrainsMonoNL-Regular",
+        "eventfull-fallback",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     assert_eq!(caption, Some(caption_chain));
     drop(h);
     assert_eq!(answers.first(), Some(&false), "not bound on the first frame");

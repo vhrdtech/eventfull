@@ -14,7 +14,8 @@ use eventfull_view::{LayoutOwned, Orientation, TimeAxis, ViewState};
 
 pub(super) use self::card::{Lead, ThingCard};
 use super::Timeline;
-use super::hover::{Input, area_of, edge, repaint_after, secs};
+use super::hover::{Input, repaint_after, secs};
+use crate::card::value::{area_of, edge};
 use crate::theme::Theme;
 use crate::window::{self, Marker, WindowResponse};
 
